@@ -235,7 +235,10 @@ function AgentSections({
                 const stillListed = agentRows({ providerInstances: remaining, providers }).some(
                   (candidate) => candidate.instanceId === row.instanceId,
                 );
-                if (!stillListed && navigation.canGoBack()) navigation.goBack();
+                // Only from this page: Back while it ran already left it, and goBack would pop another.
+                if (!stillListed && navigation.isFocused() && navigation.canGoBack()) {
+                  navigation.goBack();
+                }
               });
           },
         },

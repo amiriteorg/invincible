@@ -294,7 +294,8 @@ function NameAgent({
         }),
       )
       .then((added) => {
-        if (added && navigation.canGoBack()) navigation.goBack();
+        // Only from this page: Back while it ran already left it, and goBack would pop another.
+        if (added && navigation.isFocused() && navigation.canGoBack()) navigation.goBack();
       });
   }
 
