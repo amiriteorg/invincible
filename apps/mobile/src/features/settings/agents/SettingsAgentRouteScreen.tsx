@@ -215,13 +215,13 @@ function AgentSections({
               .then(async (removed) => {
                 if (!removed) return;
                 const agentId = plan.uninstallAgentId;
-                // The server keeps files another agent still uses, so a failed cleanup only warns.
+                // `removed: false` is the server keeping files another agent still uses: no failure.
                 if (agentId) {
                   const cleaned = await uninstall({ environmentId, input: { agentId } });
                   if (cleaned._tag === "Failure") {
                     Dialog.alert(
                       gt`${{ agent: name }} was removed`,
-                      gt`Its downloaded files could not be removed from ${{ server }}.`,
+                      gt`Its downloaded files could not be removed and are still on ${{ server }}. To remove them, add the agent again, then remove it.`,
                     );
                   }
                 }
