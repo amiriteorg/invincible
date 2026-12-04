@@ -472,4 +472,63 @@ describe("planAgentCreate", () => {
       }),
     ).toEqual({ error: "Managed by Acme." });
   });
+
+  it("refuses at the tap what the create would, so nothing is prepared for an add that fails", () => {
+    const gemini = { type: "registry" as const, agent: registryAgent("gemini", "Gemini CLI") };
+    const shownInstanceId = id("acpRegistry_gemini_cli");
+    // Another client took the id the screen showed since it was drawn.
+    expect(
+      planAgentCreate({
+        providerInstances: instances({
+          acpRegistry_gemini_cli: { driver: driver("acpRegistry"), config: { agentId: "other" } },
+        }),
+        policy: undefined,
+        kind: gemini,
+        name: "Gemini CLI",
+        shownInstanceId,
+      }),
+    ).toEqual({
+      error:
+        "acpRegistry_gemini_cli is already taken on this server. Press Add again to save it as acpRegistry_gemini_cli_2.",
+    });
+    // A driver the policy doesn't allow would not be switched on.
+    expect(
+      planAgentCreate({
+        providerInstances,
+        policy: policy({ limits: { providers: { allowedDrivers: [driver("codex")] } } }),
+        kind: gemini,
+        name: "Gemini CLI",
+        shownInstanceId,
+      }),
+    ).toEqual({ error: "Acme's policy doesn't allow ACP Registry agents." });
+    expect(
+      planAgentCreate({
+        providerInstances,
+        policy: policy({ lockedSettings: ["providerInstances.acpRegistry_gemini_cli"] }),
+        kind: gemini,
+        name: "Gemini CLI",
+        shownInstanceId,
+      }),
+    ).toEqual({ error: "Managed by Acme." });
+    // The id the screen showed is still free: the create goes ahead under it.
+    expect(
+      planAgentCreate({
+        providerInstances,
+        policy: undefined,
+        kind: gemini,
+        name: "Gemini CLI",
+        shownInstanceId,
+      }),
+    ).toMatchObject({ mutation: { operation: "create", instanceId: "acpRegistry_gemini_cli" } });
+    // A lower id freed since leaves the shown one free, and the shown one is what is saved.
+    expect(
+      planAgentCreate({
+        providerInstances,
+        policy: undefined,
+        kind: gemini,
+        name: "Gemini CLI",
+        shownInstanceId: id("acpRegistry_gemini_cli_2"),
+      }),
+    ).toMatchObject({ mutation: { operation: "create", instanceId: "acpRegistry_gemini_cli_2" } });
+  });
 });

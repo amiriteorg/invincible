@@ -39,7 +39,7 @@ import {
   registryAgentChoices,
   type AgentKind,
 } from "./agent-list";
-import { useAgentCommand, useAgentServer } from "./agent-hooks";
+import { readSavedAgents, useAgentCommand, useAgentServer } from "./agent-hooks";
 
 const COMMAND_OPTIONS = { reportFailure: false, reportDefect: false } as const;
 const REGISTRY_SEARCH_DEBOUNCE_MS = 300;
@@ -254,14 +254,27 @@ function NameAgent({
     kind.type === "registry" ? kind.agent.name : (providerClients.get(driver)?.label ?? driver);
 
   function add() {
-    if (!readEnvironmentScope(environment.environmentId, AuthProvidersManageScope)) return;
-    if ("error" in plan) {
-      setInvalid(plan.error);
+    const environmentId = environment.environmentId;
+    if (!readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
+    // Against the newest saved agents, before a registry agent is prepared: a create the server
+    // would refuse downloads nothing. It saves under the id shown, refused once another agent has it.
+    const checked = planAgentCreate(
+      {
+        providerInstances:
+          readSavedAgents(environmentId) ?? environment.serverConfig.settings.providerInstances,
+        policy: environment.serverConfig.managedPolicy,
+        kind,
+        name,
+        ...("mutation" in plan ? { shownInstanceId: plan.mutation.instanceId } : {}),
+      },
+      messages,
+    );
+    if ("error" in checked) {
+      setInvalid(checked.error);
       return;
     }
     setInvalid(null);
-    const environmentId = environment.environmentId;
-    const mutation = plan.mutation;
+    const mutation = checked.mutation;
     const create = () =>
       mutate({ environmentId, input: { patch: {}, providerInstanceMutation: mutation } });
     // Preparing downloads or installs a registry agent on the server, so it waits for Add.
@@ -336,6 +349,14 @@ function NameAgent({
         {"mutation" in plan ? (
           <Text selectable textRole="footnote" className="text-foreground-muted">
             {gt`Saved as ${{ id: plan.mutation.instanceId }}`}
+          </Text>
+        ) : null}
+        {kind.type === "registry" && kind.agent.distribution !== "binary" ? (
+          // The server's uninstall removes only downloaded binaries, never an npm or uv package.
+          <Text textRole="footnote" className="text-foreground-muted">
+            {kind.agent.distribution === "npx"
+              ? gt`Adding it installs its npm package on ${{ server: environment.label }}. Removing the agent later leaves the package there.`
+              : gt`Adding it installs its Python package (uv) on ${{ server: environment.label }}. Removing the agent later leaves the package there.`}
           </Text>
         ) : null}
         {invalid || command.error ? (

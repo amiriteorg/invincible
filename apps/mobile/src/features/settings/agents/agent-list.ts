@@ -272,13 +272,18 @@ export type AgentKind =
   | { readonly type: "driver"; readonly driver: ProviderDriverKind }
   | { readonly type: "registry"; readonly agent: AcpRegistrySearchAgent };
 
-/** A new agent, on, under a free id made from its name, as the web's Add agent makes it. */
+/**
+ * A new agent, on, under a free id made from its name, as the web's Add agent makes it. At the tap
+ * it also refuses what the create would (before a registry agent is prepared): a driver the policy
+ * refuses, or `shownInstanceId`, the id the screen showed, taken since in the saved agents passed.
+ */
 export function planAgentCreate(
   input: {
     readonly providerInstances: ProviderInstances;
     readonly policy: ManagedPolicySummary | undefined;
     readonly kind: AgentKind;
     readonly name: string;
+    readonly shownInstanceId?: ProviderInstanceId;
   },
   resolve: MessageResolver = m,
 ): { readonly mutation: ProviderInstanceMutation } | { readonly error: string } {
@@ -286,17 +291,34 @@ export function planAgentCreate(
   if (name.length === 0) return { error: resolve(msg("Enter a name for this agent.")) };
   const driver = input.kind.type === "driver" ? input.kind.driver : ACP_REGISTRY_DRIVER;
   const driverLabel = providerClients.get(driver)?.label;
+  if (input.policy && !isManagedDriverAllowed(input.policy, driver)) {
+    return {
+      error: resolve(
+        msg`${{ organization: input.policy.organization }}'s policy doesn't allow ${{ agent: driverLabel ?? driver }} agents.`,
+      ),
+    };
+  }
   const fallback = input.kind.type === "driver" ? driver : `${driver}_custom`;
-  const instanceId = ProviderInstanceId.make(
+  const taken = new Set<string>([...ALWAYS_TAKEN_IDS, ...Object.keys(input.providerInstances)]);
+  const free = ProviderInstanceId.make(
     deriveAvailableInstanceId(
       (label) =>
         input.kind.type === "driver" && label === driverLabel
           ? driver
           : deriveInstanceId(driver, label) || fallback,
       name,
-      new Set([...ALWAYS_TAKEN_IDS, ...Object.keys(input.providerInstances)]),
+      taken,
     ),
   );
+  // The shown id is kept while it is free; once another agent has it, the person sees the next one.
+  if (input.shownInstanceId !== undefined && taken.has(input.shownInstanceId)) {
+    return {
+      error: resolve(
+        msg`${{ id: input.shownInstanceId }} is already taken on this server. Press Add again to save it as ${{ next: free }}.`,
+      ),
+    };
+  }
+  const instanceId = input.shownInstanceId ?? free;
   if (input.policy && isManagedSettingPath(input.policy, `providerInstances.${instanceId}`)) {
     return { error: resolve(msg`Managed by ${{ organization: input.policy.organization }}.`) };
   }
