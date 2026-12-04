@@ -330,7 +330,14 @@ function AgentSections({
       ) : null}
 
       {canUpdate || canInstallRecommended || installElsewhere ? (
-        <SettingsSection title={gt`Version`}>
+        <SettingsSection
+          title={gt`Version`}
+          footer={
+            canUpdate || canInstallRecommended
+              ? gt`On ${{ server }}, other ${{ kind: driverLabel }} agents can run the same installation, so a version installed here is theirs too.`
+              : undefined
+          }
+        >
           {canUpdate && provider.versionAdvisory?.latestVersion ? (
             <ListActionRow
               icon="arrow.up.circle"
@@ -346,7 +353,7 @@ function AgentSections({
               <ListActionRow
                 icon="arrow.down.circle"
                 label={gt`Install ${{ version: recommendedVersion }}`}
-                description={gt`The version recommended for this app.`}
+                description={gt`The version recommended for this app. Running threads that use it may be interrupted.`}
                 disabled={busy || !canManage}
                 onPress={() => update(recommendedVersion)}
               />
