@@ -107,7 +107,8 @@ else
   INV_KS_PASS=$(security find-generic-password -s invincible-android-release -a invincible -w) "$TOOLS/apksigner" sign \
     --ks "$KS" --ks-type PKCS12 --ks-key-alias invincible --ks-pass env:INV_KS_PASS --key-pass env:INV_KS_PASS --out "$APK" "$OUT/unsigned.apk"
   "$TOOLS/apksigner" verify "$APK"
-  cert=$("$TOOLS/apksigner" verify --print-certs "$APK" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+  # Every signer's certificate, once each: one, the existing app's.
+  cert=$("$TOOLS/apksigner" verify --print-certs "$APK" | fork/mobile/apk-certs.sh)
   [ "$cert" = "$ANDROID_CERT" ] || { echo "signed with another key than the existing app's: it wouldn't install over it" >&2; exit 1; }
   badging=$("$TOOLS/aapt2" dump badging "$APK")
   code=$(sed -n "s/^package: name='sh.invincible.bot' versionCode='\([0-9]*\)'.*/\1/p" <<< "$badging")
