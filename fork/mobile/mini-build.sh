@@ -6,8 +6,8 @@
 # - ios: archives that project, signed with the Apple Development identity in this user's keychain invincible-ios (its
 #   password in ~/.invincible-ios/keychain-pass). Automatic signing asks App Store Connect for profiles, so it needs that
 #   account's key: two lines, ASC_KEY_ID= and ASC_ISSUER_ID=, then the key, on stdin. The key is in a private folder for this
-#   step alone, removed on exit; the keychain is unlocked just before signing and locked again however the step ends; one
-#   signing step runs at a time. The team is the certificate's.
+#   step alone, removed on exit; the keychain is unlocked just before signing and locked again however the step ends (the
+#   step fails if it won't lock); one signing step runs at a time. The team is the certificate's.
 # - android: an arm64 APK, signed with React Native's debug key (fork/mobile/release.sh signs it with the app's own).
 # Out: ~/work/invapp-desk.noindex/out/<copy>.xcarchive or <copy>-arm64-unsigned.apk
 # usage: mini-build.sh <copy> <build yyyymmddHHMM> ios-prepare|ios|android
@@ -25,10 +25,25 @@ mkdir -p "$W/tmp" "$OUT"
 
 if [ "$WHAT" = ios ]; then
   [ -f "$KC" ] && [ -f "$PASS" ] || { echo "no iOS keychain for this user (FORK.md, The phone apps)" >&2; exit 1; }
-  # One signing step at a time: another's exit would lock the keychain under this one.
-  mkdir "$LOCK" 2> /dev/null || { echo "another iPhone build is signing ($LOCK)" >&2; exit 1; }
+  # One signing step at a time: another's exit would lock the keychain under this one. A lock whose process is gone was
+  # left by a step that was killed: its key folders go with it.
+  if ! mkdir "$LOCK" 2> /dev/null; then
+    owner=$(cat "$LOCK/pid" 2> /dev/null || true)
+    if [[ $owner =~ ^[0-9]+$ ]] && kill -0 "$owner" 2> /dev/null; then echo "another iPhone build is signing ($LOCK)" >&2; exit 1; fi
+    rm -rf "$W"/tmp/asc.* "$LOCK"
+    mkdir "$LOCK" || { echo "another iPhone build is signing ($LOCK)" >&2; exit 1; }
+  fi
+  KEYDIR=""
+  release() {
+    local code=$?
+    [ -z "$KEYDIR" ] || rm -rf "$KEYDIR"
+    security lock-keychain "$KC" || { echo "the iOS keychain did not lock: this step fails" >&2; code=1; }
+    rm -rf "$LOCK"
+    exit "$code"
+  }
+  trap release EXIT
+  echo $$ > "$LOCK/pid"
   KEYDIR=$(mktemp -d "$W/tmp/asc.XXXXXX")
-  trap 'rm -rf "$KEYDIR"; security lock-keychain "$KC" || echo "the iOS keychain did not lock" >&2; rmdir "$LOCK"' EXIT
   # The key first, while ssh's stdin is still there.
   IFS= read -r one || true
   IFS= read -r two || true

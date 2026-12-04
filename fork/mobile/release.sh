@@ -28,14 +28,25 @@ OUT=${INVAPP_PHONE_OUT:-$HOME/Library/Caches/invincible-phone}/$BUILD
 mkdir -p "$OUT"
 W=work/invapp-desk.noindex
 ssh() { command ssh -o BatchMode=yes -o ServerAliveInterval=30 "$@"; }
-echo "$WHAT $BUILD of ${SHA:0:12}: a copy to the mini"
-git archive --format=tar "$SHA" -- . ':!.repos' | ssh "$MINI" "set -e; mkdir $W/$COPY && tar -x -C $W/$COPY"
-build="bash $W/$COPY/fork/mobile/mini-build.sh $COPY $BUILD"
 tidy() { ssh "$MINI" "rm -rf $W/$COPY $W/out/$COPY.xcarchive $W/out/$COPY-arm64-unsigned.apk"; }
+# A run that fails removes the copy it made on the mini (its logs, out/<copy>-*.log, stay) and this Mac's key folder.
+KEYDIR="" COPIED=""
+cleanup() {
+  local code=$?
+  [ -z "$KEYDIR" ] || rm -rf "$KEYDIR"
+  if [ "$code" != 0 ] && [ -n "$COPIED" ]; then tidy || echo "the copy $COPY stays on the mini" >&2; fi
+  exit "$code"
+}
+trap cleanup EXIT
+echo "$WHAT $BUILD of ${SHA:0:12}: a copy to the mini"
+# mkdir fails on a copy that is there already, which is then another run's, not this one's to remove.
+ssh "$MINI" "mkdir $W/$COPY" < /dev/null
+COPIED=1
+git archive --format=tar "$SHA" -- . ':!.repos' | ssh "$MINI" "tar -x -C $W/$COPY"
+build="bash $W/$COPY/fork/mobile/mini-build.sh $COPY $BUILD"
 
 if [ "$WHAT" = ios ]; then
   KEYDIR=$(mktemp -d)
-  trap 'rm -rf "$KEYDIR"' EXIT
   kc() { security find-generic-password -s "$1" -a wckdboy -w; }
   kc asc-api-key | python3 -I -c '
 import re, sys
@@ -51,7 +62,7 @@ print("-----BEGIN PRIVATE KEY-----", *[body[i:i + 64] for i in range(0, len(body
   TEAM=$(codesign -d --entitlements - --xml "$APP" 2>/dev/null | plutil -convert json -o - - |
     python3 -I -c 'import json, sys; print(json.load(sys.stdin)["com.apple.developer.team-identifier"])')
   [[ $TEAM =~ ^[A-Z0-9]{10}$ ]] || { echo "the archive carries no team: was it signed?" >&2; exit 1; }
-  export_as() { # <destination: export|upload> <folder>
+  export_as() { # <destination: export> <folder>
     plutil -create xml1 "$2.plist"
     plutil -insert method -string app-store-connect "$2.plist"
     plutil -insert destination -string "$1" "$2.plist"
@@ -67,8 +78,11 @@ print("-----BEGIN PRIVATE KEY-----", *[body[i:i + 64] for i in range(0, len(body
   export_as export "$OUT/check"
   rm -rf "$OUT/ipa" && mkdir "$OUT/ipa" && ditto -x -k "$OUT"/check/*.ipa "$OUT/ipa"
   node fork/mobile/entitlements.mjs "$APP" "$OUT/ipa/Payload/Invincible.app"
+  # The IPA just checked is the one uploaded.
   echo "uploading build $BUILD"
-  export_as upload "$OUT/upload"
+  xcrun altool --upload-app -f "$(ls "$OUT"/check/*.ipa)" -t ios --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" \
+    --p8-file-path "$KEYDIR/AuthKey.p8" > "$OUT/upload.log" 2>&1 ||
+    { grep -iE "error|fail" "$OUT/upload.log" | sed -E 's/\b[A-Z0-9]{10}\b/<id>/g' | head -10; exit 1; }
   tidy
   echo "uploaded: sh.invincible.bot build $BUILD of ${SHA:0:12}. App Store Connect processes it (minutes), then TestFlight offers it."
 else

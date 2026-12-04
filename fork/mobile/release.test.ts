@@ -66,7 +66,7 @@ for (const [why, exported] of [
 /** release.sh in a repository of its own, with `ssh` and `git ls-remote`'s main stood in for. */
 function release(
   args: ReadonlyArray<string>,
-  { dirty = false, behind = false, mini = "galahad@mini.invalid" } = {},
+  { dirty = false, behind = false, mini = "galahad@mini.invalid", builds = false } = {},
 ) {
   const repo = temp();
   const git = (...more: string[]) =>
@@ -102,7 +102,10 @@ function release(
   const log = NodePath.join(bin, "ssh.log");
   NodeFS.writeFileSync(
     NodePath.join(bin, "ssh"),
-    `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> "${log}"\nexit 97\n`,
+    // `builds`: the mini takes the copy (mkdir, tar) and its build fails; otherwise it refuses everything.
+    builds
+      ? `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> "${log}"\ncat > /dev/null\ncase "$*" in *mini-build.sh*) exit 1 ;; esac\nexit 0\n`
+      : `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> "${log}"\nexit 97\n`,
     { mode: 0o755 },
   );
   const run = NodeChildProcess.spawnSync(
@@ -143,16 +146,13 @@ NodeTest.test("main's head, from a clean tree, goes to the mini", () => {
   // The stand-in refuses the copy, so the run stops there.
   NodeAssert.notEqual(run.status, 0);
   NodeAssert.equal(calls.length, 1, calls.join("\n"));
-  NodeAssert.match(
-    calls[0]!,
-    /mkdir work\/invapp-desk\.noindex\/phone-[0-9a-f]{12}-[0-9]{12} && tar -x/,
-  );
+  NodeAssert.match(calls[0]!, /mkdir work\/invapp-desk\.noindex\/phone-[0-9a-f]{12}-[0-9]{12}$/);
 });
 
 /** mini-build.sh as the mini runs it, in a home of its own. */
 function miniBuild(
   args: ReadonlyArray<string>,
-  { checkout = false, stdin = "", keychain = false, locked = false } = {},
+  { checkout = false, stdin = "", keychain = false, locked = false as boolean | "dead" } = {},
 ) {
   const home = temp();
   const copy = NodePath.join(
@@ -173,7 +173,14 @@ function miniBuild(
     NodeFS.writeFileSync(NodePath.join(home, ".invincible-ios", "keychain-pass"), "not-a-password");
   }
   const lock = NodePath.join(home, "work", "invapp-desk.noindex", "tmp", "ios-signing.lock");
-  if (locked) NodeFS.mkdirSync(lock, { recursive: true });
+  if (locked !== false) {
+    NodeFS.mkdirSync(lock, { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(lock, "pid"),
+      `${locked === "dead" ? 999_999 : process.pid}\n`,
+    );
+    NodeFS.mkdirSync(NodePath.join(home, "work", "invapp-desk.noindex", "tmp", "asc.left"));
+  }
   const run = NodeChildProcess.spawnSync("bash", [NodePath.join(HERE, "mini-build.sh"), ...args], {
     encoding: "utf8",
     input: stdin,
@@ -227,3 +234,24 @@ NodeTest.test(
     NodeAssert.ok(!NodeFS.existsSync(run.lock));
   },
 );
+
+NodeTest.test("a lock whose step was killed is taken over, and that step's key folders go", () => {
+  const run = miniBuild([COPY, "202612041200", "ios"], {
+    keychain: true,
+    locked: "dead",
+    stdin: SIGNING_INPUT,
+  });
+  NodeAssert.match(run.stderr, /run ios-prepare first/);
+  NodeAssert.ok(!NodeFS.existsSync(run.lock));
+  NodeAssert.ok(!NodeFS.existsSync(NodePath.join(NodePath.dirname(run.lock), "asc.left")));
+});
+
+NodeTest.test("a release whose build fails removes the copy it made on the mini", () => {
+  const { run, calls } = release(["android"], { builds: true });
+  NodeAssert.notEqual(run.status, 0);
+  NodeAssert.match(calls.at(-2)!, /mini-build\.sh phone-[0-9a-f]{12}-[0-9]{12} [0-9]{12} android$/);
+  NodeAssert.match(
+    calls.at(-1)!,
+    /rm -rf work\/invapp-desk\.noindex\/phone-[0-9a-f]{12}-[0-9]{12} /,
+  );
+});
