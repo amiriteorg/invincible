@@ -24,16 +24,20 @@ MAIN=$(git ls-remote "${INVAPP_MAIN_REMOTE:-https://github.com/amiriteorg/invinc
 [ "$SHA" = "$MAIN" ] || { echo "a release is of main's head (${MAIN:-unknown}), from a checkout of it; this is $SHA" >&2; exit 1; }
 BUILD=$(date -u +%Y%m%d%H%M)
 COPY=phone-${SHA:0:12}-$BUILD
-OUT=${INVAPP_PHONE_OUT:-$HOME/Library/Caches/invincible-phone}/$BUILD
-mkdir -p "$OUT"
+# This run's own folder, named as its copy on the mini is: two runs never share one.
+OUT=${INVAPP_PHONE_OUT:-$HOME/Library/Caches/invincible-phone}/$COPY
+mkdir -p "$(dirname "$OUT")"
+mkdir "$OUT" || { echo "$OUT is there already: another run's" >&2; exit 1; }
 W=work/invapp-desk.noindex
 ssh() { command ssh -o BatchMode=yes -o ServerAliveInterval=30 "$@"; }
 tidy() { ssh "$MINI" "rm -rf $W/$COPY $W/out/$COPY.xcarchive $W/out/$COPY-arm64-unsigned.apk"; }
 # A run that fails removes the copy it made on the mini (its logs, out/<copy>-*.log, stay) and this Mac's key folder.
-KEYDIR="" COPIED=""
+KEYDIR="" COPIED="" SENDING=""
 cleanup() {
   local code=$?
   [ -z "$KEYDIR" ] || rm -rf "$KEYDIR"
+  # Failed while sending to Apple or GitHub, whose side may have it: what to look at before a run again.
+  [ "$code" = 0 ] || [ -z "$SENDING" ] || echo "stopped while $SENDING: check it there before running again" >&2
   if [ "$code" != 0 ] && [ -n "$COPIED" ]; then tidy || echo "the copy $COPY stays on the mini" >&2; fi
   exit "$code"
 }
@@ -80,9 +84,11 @@ print("-----BEGIN PRIVATE KEY-----", *[body[i:i + 64] for i in range(0, len(body
   node fork/mobile/entitlements.mjs "$APP" "$OUT/ipa/Payload/Invincible.app"
   # The IPA just checked is the one uploaded.
   echo "uploading build $BUILD"
+  SENDING="uploading build $BUILD to App Store Connect (TestFlight, sh.invincible.bot)"
   xcrun altool --upload-app -f "$(ls "$OUT"/check/*.ipa)" -t ios --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" \
     --p8-file-path "$KEYDIR/AuthKey.p8" > "$OUT/upload.log" 2>&1 ||
     { grep -iE "error|fail" "$OUT/upload.log" | sed -E 's/\b[A-Z0-9]{10}\b/<id>/g' | head -10; exit 1; }
+  SENDING=""
   # Uploaded: a copy that won't go is no failure of the release.
   tidy || echo "the copy $COPY stays on the mini" >&2
   echo "uploaded: sh.invincible.bot build $BUILD of ${SHA:0:12}. App Store Connect processes it (minutes), then TestFlight offers it."
@@ -112,12 +118,14 @@ Invincible for Android, built from main \`${SHA:0:12}\`.
 To install: download \`Invincible-$BUILD.apk\` on the phone and open it (allow installs from your browser if Android asks).
 NOTES
   # A draft until the copy GitHub serves is the one signed here.
+  SENDING="publishing android-$BUILD on GitHub (it may be there as a draft)"
   gh release create "android-$BUILD" -R amiriteorg/invincible --target "$SHA" --title "Invincible for Android $BUILD" \
     --notes-file "$OUT/notes.md" --prerelease --draft "$APK"
   gh release download "android-$BUILD" -R amiriteorg/invincible -D "$OUT/check" --clobber
   [ "$(shasum -a 256 "$OUT/check/Invincible-$BUILD.apk" | cut -d' ' -f1)" = "$hash" ] ||
     { echo "GitHub's copy differs from the APK signed here: the draft android-$BUILD stays unpublished" >&2; exit 1; }
   gh release edit "android-$BUILD" -R amiriteorg/invincible --draft=false > /dev/null
+  SENDING=""
   # Published: a copy that won't go is no failure of the release.
   tidy || echo "the copy $COPY stays on the mini" >&2
   echo "published android-$BUILD ($version, code $code); its copy on GitHub matches"

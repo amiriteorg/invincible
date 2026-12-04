@@ -257,7 +257,8 @@ project's build phases, and the mini user's other processes could read the key w
 mini, or a key with a narrower role, would close that. The MacBook then signs the archive for the App Store, checks the
 result against what was archived (`fork/mobile/entitlements.mjs`: every entitlement kept, push for production, no
 debugger; and whatever the archive had, the app group, the keychain group and production push), and uploads that IPA
-(`xcrun altool`). A run that fails removes the copy it made on the mini, and keeps its logs. A build's number is the UTC minute; Android's version code is that minute counted from 2026
+(`xcrun altool`). A run that fails removes the copy it made on the mini, and keeps its logs; one stopped while
+uploading or publishing says to check TestFlight or the GitHub release before running again. A build's number is the UTC minute; Android's version code is that minute counted from 2026
 (`fork/mobile/config.ts`), as the existing app's was. `node --test fork/mobile/release.test.ts` holds the checks.
 
 The mini is part of what is trusted for a release: it builds and signs the iPhone archive and builds the APK the MacBook
