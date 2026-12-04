@@ -419,6 +419,8 @@ function ManagedInstallSection({
   const cancel = useAtomCommand(serverEnvironment.cancelProviderInstall, COMMAND_OPTIONS);
   const remove = useAtomCommand(serverEnvironment.removeProviderInstallation, COMMAND_OPTIONS);
   const command = useAgentCommand();
+  // One downloaded runtime serves every agent of this kind on the server that has no binary of its own.
+  const driverLabel = providerClients.get(row.driver)?.label ?? String(row.driver);
   const installation = query.data;
   const active =
     installation?.phase === "downloading" ||
@@ -501,7 +503,7 @@ function ManagedInstallSection({
             onPress={() =>
               Dialog.alert(
                 gt`Remove the downloaded runtime?`,
-                gt`It is removed from ${{ server }}. Sign-in and thread history are kept.`,
+                gt`It is removed from ${{ server }} for every ${{ kind: driverLabel }} agent there that uses it, not only this one. Sign-in and thread history are kept.`,
                 [
                   { text: gt`Cancel`, style: "cancel" },
                   {
