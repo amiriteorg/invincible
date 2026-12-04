@@ -468,6 +468,9 @@ function ManagedInstallSection({
   return (
     <SettingsSection title={gt`Runtime`}>
       <View className="gap-1 p-4">
+        <Text textRole="footnote" className="text-foreground-muted">
+          {gt`On ${{ server }}, one runtime serves every ${{ kind: driverLabel }} agent that uses it, so installing, updating or cancelling here does it for all of them.`}
+        </Text>
         <Text accessibilityLiveRegion="polite" className="text-sm text-foreground tabular-nums">
           {status}
         </Text>
@@ -486,8 +489,23 @@ function ManagedInstallSection({
             onPress={() => {
               const operationId = installation.operationId;
               if (!operationId) return;
-              void command.run("cancel", () =>
-                cancel({ environmentId, input: { instanceId: row.instanceId, operationId } }),
+              Dialog.alert(
+                gt`Stop the installation?`,
+                gt`It stops installing the runtime on ${{ server }} for every ${{ kind: driverLabel }} agent there that uses it, not only this one.`,
+                [
+                  { text: gt`Keep installing`, style: "cancel" },
+                  {
+                    text: gt`Stop installation`,
+                    style: "destructive",
+                    onPress: () =>
+                      void command.run("cancel", () =>
+                        cancel({
+                          environmentId,
+                          input: { instanceId: row.instanceId, operationId },
+                        }),
+                      ),
+                  },
+                ],
               );
             }}
           />
