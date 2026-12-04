@@ -16,16 +16,14 @@ import { SECRET_REDACTED } from "../settingsSecrets.ts";
 
 const decodePatch = Schema.decodeUnknownEffect(ServerSettingsPatch);
 
-const layer = () =>
+const layer = (
+  baseDir: string | { readonly prefix: string } = { prefix: "secret-provider-secrets-test-" },
+) =>
   ServerSettingsModule.layer.pipe(
     Layer.provideMerge(ServerSecretStore.layer),
     Layer.provide(ManagedPolicy.layerTest()),
     Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
-    Layer.provideMerge(
-      Layer.fresh(
-        ServerConfig.layerTest(process.cwd(), { prefix: "secret-provider-secrets-test-" }),
-      ),
-    ),
+    Layer.provideMerge(Layer.fresh(ServerConfig.layerTest(process.cwd(), baseDir))),
   );
 
 // Obviously fake: the shape of a machine account access token, none of its values.
@@ -117,6 +115,81 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("secret provider 
       );
       assert.equal(configOf(same)?.accessToken, OTHER_TOKEN);
     }).pipe(Effect.provide(layer())),
+  );
+
+  it.effect("keeps a token for another server in a slot of its own, and removes the old one", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const store = yield* ServerSecretStore.ServerSecretStore;
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const save = (patch: unknown) =>
+        decodePatch(patch).pipe(Effect.flatMap(service.updateSettings));
+      const slots = fs
+        .readDirectory(config.secretsDir)
+        .pipe(
+          Effect.map((names) =>
+            names
+              .filter((name) => name.startsWith("secret-provider-") && name.endsWith(".bin"))
+              .map((name) => name.slice(0, -".bin".length)),
+          ),
+        );
+      const valueOf = (slot: string | undefined) =>
+        store
+          .get(slot ?? "")
+          .pipe(
+            Effect.map((value) =>
+              value._tag === "Some" ? new TextDecoder().decode(value.value) : undefined,
+            ),
+          );
+
+      yield* save(bitwarden({ accessToken: TOKEN }));
+      const [usSlot, ...noMore] = yield* slots;
+      assert.deepEqual(noMore, []);
+      assert.equal(yield* valueOf(usSlot), TOKEN);
+
+      yield* save(
+        bitwarden({ accessToken: OTHER_TOKEN, serverUrl: "https://bitwarden.example.test" }),
+      );
+      const [selfHostedSlot, ...stillNoMore] = yield* slots;
+      assert.deepEqual(stillNoMore, []);
+      assert.notEqual(selfHostedSlot, usSlot);
+      assert.equal(yield* valueOf(selfHostedSlot), OTHER_TOKEN);
+      assert.isUndefined(yield* valueOf(usSlot));
+    }).pipe(Effect.provide(layer())),
+  );
+
+  it.effect("a settings file still naming the old server never gets the new server's token", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({
+        prefix: "secret-provider-secrets-test-",
+      });
+      const settingsBefore = yield* Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const config = yield* ServerConfig.ServerConfig;
+        const save = (patch: unknown) =>
+          decodePatch(patch).pipe(Effect.flatMap(service.updateSettings));
+        yield* save(bitwarden({ accessToken: TOKEN }));
+        const before = {
+          path: config.settingsPath,
+          text: yield* fs.readFileString(config.settingsPath),
+        };
+        yield* save(
+          bitwarden({ accessToken: OTHER_TOKEN, serverUrl: "https://bitwarden.example.test" }),
+        );
+        return before;
+      }).pipe(Effect.provide(layer(baseDir)));
+      // As if the server stopped after the secret store took the new token, before the file did.
+      yield* fs.writeFileString(settingsBefore.path, settingsBefore.text);
+      const restarted = yield* Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        return configOf(yield* service.getSettings);
+      }).pipe(Effect.provide(layer(baseDir)));
+      assert.isUndefined(restarted?.serverUrl);
+      assert.notEqual(restarted?.accessToken, OTHER_TOKEN);
+      assert.equal(restarted?.accessToken, "");
+    }),
   );
 
   it.effect("forgets the stored token when the provider is removed", () =>

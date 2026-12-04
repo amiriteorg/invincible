@@ -5,6 +5,8 @@ import * as Bitwarden from "@t3tools/secret-provider-bitwarden/shared/definition
 import { builtInSecretProviderDefinitions } from "@t3tools/secret-provider-definitions/registry";
 import * as Predicate from "effect/Predicate";
 import type * as Schema from "effect/Schema";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- A synchronous digest inside the pure settings mapping.
+import * as NodeCrypto from "node:crypto";
 
 type SecretProviders = ServerSettings["secretProviders"];
 type SecretSlotName = (field: string, serverHost: string | null) => string;
@@ -31,12 +33,40 @@ const secretFieldsByKind = new Map(
   }),
 );
 
+interface SecretDestination {
+  readonly secret: string;
+  readonly url: string;
+  /** Where the secret is sent while `url` is unset. */
+  readonly defaultUrl: string;
+}
+
 /** Per kind, the config field holding a secret and the one naming where it is sent. */
-const secretDestinations = new Map<string, readonly [secret: string, url: string]>([
-  [Bitwarden.definition.kind, ["accessToken", "serverUrl"]],
+const secretDestinations = new Map<string, SecretDestination>([
+  [
+    Bitwarden.definition.kind,
+    { secret: "accessToken", url: "serverUrl", defaultUrl: Bitwarden.BITWARDEN_US_SERVER_URL },
+  ],
 ]);
 
 const encode = (value: string) => Buffer.from(value, "utf8").toString("base64url");
+
+/** A URL in the form two spellings of one address share, as `withoutRedirectedSecrets` compares. */
+function normalizedUrl(url: string): string {
+  if (!URL.canParse(url)) return url;
+  const parsed = new URL(url);
+  parsed.pathname = parsed.pathname.replace(/\/+$/, "");
+  return parsed.href;
+}
+
+// The slot names the server too, so settings still naming the old one never read a token saved
+// for a new one, even if a save stops between the store and the file. Hashed: a URL can outgrow
+// a file name.
+function destinationKey(config: Readonly<Record<string, unknown>>, to: SecretDestination) {
+  const url = config[to.url];
+  return NodeCrypto.createHash("sha256")
+    .update(normalizedUrl(typeof url === "string" ? url : to.defaultUrl))
+    .digest("base64url");
+}
 
 /** `providers` with the secret fields of each config mapped; configs without any as they are. */
 export function mapSecretProviderSecrets(
@@ -47,13 +77,13 @@ export function mapSecretProviderSecrets(
     Object.entries(providers).map(([id, entry]) => {
       const fields = secretFieldsByKind.get(entry.kind);
       if (fields === undefined || !Predicate.isObject(entry.config)) return [id, entry];
-      const config = mapFields(
-        entry.config as Readonly<Record<string, unknown>>,
-        fields,
-        (field, serverHost) =>
-          `secret-provider-${encode(id)}-${encode(entry.kind)}-${encode(field)}` +
-          (serverHost === null ? "" : `-${encode(serverHost)}`),
-      );
+      const current = entry.config as Readonly<Record<string, unknown>>;
+      const to = secretDestinations.get(entry.kind);
+      const config = mapFields(current, fields, (field, serverHost) => {
+        const slot = `secret-provider-${encode(id)}-${encode(entry.kind)}-${encode(field)}`;
+        if (serverHost !== null) return `${slot}-${encode(serverHost)}`;
+        return to?.secret === field ? `${slot}-to-${destinationKey(current, to)}` : slot;
+      });
       return [id, { ...entry, config }];
     }),
   ) as SecretProviders;
@@ -77,7 +107,7 @@ export function withoutRedirectedSecretProviderSecrets(
         previous?.kind === entry.kind &&
         Predicate.isObject(entry.config) &&
         Predicate.isObject(previous.config)
-          ? { ...entry, config: rebind(entry.config, previous.config, ...fields) }
+          ? { ...entry, config: rebind(entry.config, previous.config, fields.secret, fields.url) }
           : entry,
       ];
     }),

@@ -5,6 +5,8 @@ import * as Schema from "effect/Schema";
 
 /** Bitwarden's EU cloud. With no server URL set, `bws` reads from its US cloud. */
 export const BITWARDEN_EU_SERVER_URL = "https://vault.bitwarden.eu";
+/** Bitwarden's US cloud, where a provider with no server URL set is read from. */
+export const BITWARDEN_US_SERVER_URL = "https://vault.bitwarden.com";
 
 // No spaces or control characters, which no token holds and an environment variable mangles.
 // The token reaches `bws` only through its environment, never its arguments. Any other text is
