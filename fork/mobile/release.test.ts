@@ -8,7 +8,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
-import { compare, required } from "./entitlements.mjs";
+import { compare, missingExtensions, required } from "./entitlements.mjs";
 
 const HERE = import.meta.dirname;
 const temp = () => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv2-phone-"));
@@ -89,6 +89,17 @@ NodeTest.test(
     ]);
   },
 );
+
+NodeTest.test("both of the app's extensions must be there, whatever the archive had", () => {
+  NodeAssert.deepEqual(
+    missingExtensions(["sh.invincible.bot.sharing", "sh.invincible.bot.widgets"]),
+    [],
+  );
+  // Missing from both archive and export: comparing them can't see it.
+  NodeAssert.deepEqual(missingExtensions(["sh.invincible.bot.sharing"]), [
+    "the extension sh.invincible.bot.widgets is missing",
+  ]);
+});
 
 /** release.sh in a repository of its own, with `ssh` and `git ls-remote`'s main stood in for. */
 function release(
@@ -228,26 +239,38 @@ for (const [why, args, options, said] of [
 const SIGNING_INPUT =
   "ASC_KEY_ID=ABCDE12345\nASC_ISSUER_ID=01234567-89ab-cdef-0123-456789abcdef\n" +
   "-----BEGIN PRIVATE KEY-----\nnot-a-key\n-----END PRIVATE KEY-----\n";
-// The signing lock is lockf's, the Mac's: elsewhere these tests are skipped and say so.
-const MAC = NodeFS.existsSync("/usr/bin/lockf")
-  ? {}
-  : { skip: "lockf, the signing lock, is the Mac's" };
+const LOCK = NodePath.join(HERE, "signing-lock.pl");
+/** Whether the signing lock is held, asked as a signing step asks it. */
 const held = (lock: string) =>
-  NodeChildProcess.spawnSync("lockf", ["-k", "-s", "-t", "0", lock, "true"]).status === 75;
+  NodeChildProcess.spawnSync("perl", [LOCK, lock, "true"]).status === 75;
 const until = (done: () => boolean) => {
   for (let tries = 0; tries < 100 && !done(); tries++)
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
   NodeAssert.ok(done());
 };
-/** Another signing step holding the lock, as lockf holds it for a process. */
+/** Another signing step: a shell holding the lock, and a child of it (its signing) that the lock goes to as well. */
 const holder = (lock: string) => {
-  const process = NodeChildProcess.spawn("lockf", ["-k", lock, "sleep", "30"], { stdio: "ignore" });
-  until(() => held(lock));
-  return process;
+  const file = NodePath.join(NodePath.dirname(lock), "child.pid");
+  const shell = NodeChildProcess.spawn(
+    "perl",
+    [
+      LOCK,
+      lock,
+      "bash",
+      "-c",
+      `sleep 30 & echo $! > '${file}.new' && mv '${file}.new' '${file}'; wait`,
+    ],
+    { stdio: "ignore" },
+  );
+  // The child's pid is written only once the lock is held; asking held() before then could take it from the holder.
+  until(() => NodeFS.existsSync(file));
+  const child = Number(NodeFS.readFileSync(file, "utf8"));
+  NodeAssert.ok(Number.isInteger(child) && child > 1, `no child pid in ${file}`);
+  return { shell, child };
 };
 
-NodeTest.test("a second signing step is refused while one holds the keychain", MAC, () => {
-  let other: NodeChildProcess.ChildProcess | undefined;
+NodeTest.test("a second signing step is refused while one holds the keychain", () => {
+  let other: ReturnType<typeof holder> | undefined;
   try {
     const run = miniBuild([COPY, "202612041200", "ios"], {
       keychain: true,
@@ -257,13 +280,35 @@ NodeTest.test("a second signing step is refused while one holds the keychain", M
     NodeAssert.equal(run.status, 75);
     NodeAssert.match(run.stderr, /another iPhone build is signing/);
   } finally {
-    other?.kill("SIGKILL");
+    if (other) {
+      process.kill(other.child, "SIGKILL");
+      other.shell.kill("SIGKILL");
+    }
+  }
+});
+
+NodeTest.test("the lock stays while any part of a step runs, its shell killed or not", () => {
+  let other: ReturnType<typeof holder> | undefined;
+  try {
+    const run = miniBuild([COPY, "202612041200", "ios"], {
+      keychain: true,
+      stdin: SIGNING_INPUT,
+      before: (lock) => {
+        other = holder(lock);
+        other.shell.kill("SIGKILL");
+        // The shell is gone (SIGKILL); its signing child still holds the lock.
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+        NodeAssert.ok(held(lock));
+      },
+    });
+    NodeAssert.equal(run.status, 75);
+  } finally {
+    if (other) process.kill(other.child, "SIGKILL");
   }
 });
 
 NodeTest.test(
   "the signing step needs the project made first, and frees the lock however it ends",
-  MAC,
   () => {
     const run = miniBuild([COPY, "202612041200", "ios"], { keychain: true, stdin: SIGNING_INPUT });
     NodeAssert.notEqual(run.status, 0);
@@ -272,14 +317,15 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("a step that was killed leaves no lock, and its key folders go", MAC, () => {
+NodeTest.test("a step that was killed outright leaves no lock, and its key folders go", () => {
   const run = miniBuild([COPY, "202612041200", "ios"], {
     keychain: true,
     stdin: SIGNING_INPUT,
     before: (lock) => {
       const killed = holder(lock);
       NodeFS.mkdirSync(NodePath.join(NodePath.dirname(lock), "asc.left"));
-      killed.kill("SIGKILL");
+      process.kill(killed.child, "SIGKILL");
+      killed.shell.kill("SIGKILL");
       until(() => !held(lock));
     },
   });

@@ -35,7 +35,7 @@ tidy() { ssh "$MINI" "rm -rf $W/$COPY $W/out/$COPY.xcarchive $W/out/$COPY-arm64-
 KEYDIR="" COPIED="" SENDING=""
 cleanup() {
   local code=$?
-  [ -z "$KEYDIR" ] || rm -rf "$KEYDIR"
+  [ -z "$KEYDIR" ] || rm -rf "$KEYDIR" || echo "the local key folder $KEYDIR is still there: remove it" >&2
   # Failed while sending to Apple or GitHub, whose side may have it: what to look at before a run again.
   [ "$code" = 0 ] || [ -z "$SENDING" ] || echo "stopped while $SENDING: check it there before running again" >&2
   if [ "$code" != 0 ] && [ -n "$COPIED" ]; then tidy || echo "the copy $COPY stays on the mini" >&2; fi

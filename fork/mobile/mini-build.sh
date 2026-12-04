@@ -25,11 +25,11 @@ mkdir -p "$W/tmp" "$OUT"
 
 if [ "$WHAT" = ios ]; then
   [ -f "$KC" ] && [ -f "$PASS" ] || { echo "no iOS keychain for this user (FORK.md, The phone apps)" >&2; exit 1; }
-  # One signing step at a time (another's exit would lock the keychain under this one), the lock held by the kernel for
-  # this process (lockf): it goes with the process however that ends, so a step that was killed leaves none behind.
+  # One signing step at a time (another's exit would lock the keychain under this one). The lock is held in this process
+  # and everything it starts (signing-lock.pl), so it lasts while any part of the step runs and goes with the last of it.
   if [ -z "${INVAPP_SIGNING_LOCKED:-}" ]; then
     code=0
-    INVAPP_SIGNING_LOCKED=1 lockf -k -s -t 0 "$LOCK" bash "$0" "$@" || code=$?
+    INVAPP_SIGNING_LOCKED=1 perl "$(dirname "$0")/signing-lock.pl" "$LOCK" bash "$0" "$@" || code=$?
     [ "$code" != 75 ] || echo "another iPhone build is signing ($LOCK)" >&2
     exit "$code"
   fi

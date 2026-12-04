@@ -43,6 +43,13 @@ export function required(entitlements, { app }) {
   return problems;
 }
 
+/** The extensions the production app ships with, by bundle id: one missing from both archive and export is still missing. */
+export const EXTENSIONS = ["sh.invincible.bot.sharing", "sh.invincible.bot.widgets"];
+
+export function missingExtensions(ids) {
+  return EXTENSIONS.filter((id) => !ids.includes(id)).map((id) => `the extension ${id} is missing`);
+}
+
 /** The app and its extensions, by their path inside the app. */
 function bundles(app) {
   const plugins = NodePath.join(app, "PlugIns");
@@ -80,6 +87,19 @@ if (
   const archived = bundles(archivedApp);
   const exported = bundles(exportedApp);
   let failed = NodeUtil.isDeepStrictEqual(archived, exported) ? 0 : 1;
+  const ids = exported
+    .filter((bundle) => bundle !== ".")
+    .map((bundle) =>
+      NodeChildProcess.execFileSync(
+        "plutil",
+        ["-extract", "CFBundleIdentifier", "raw", NodePath.join(exportedApp, bundle, "Info.plist")],
+        { encoding: "utf8" },
+      ).trim(),
+    );
+  for (const problem of missingExtensions(ids)) {
+    console.log(problem);
+    failed = 1;
+  }
   if (failed)
     console.log(`the extensions differ: ${archived.join(", ")} against ${exported.join(", ")}`);
   for (const bundle of archived) {
