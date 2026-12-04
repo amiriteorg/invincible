@@ -37,7 +37,11 @@ mkdir -p "$(dirname "$OUT")"
 mkdir "$OUT" || { echo "$OUT is there already: another run's" >&2; exit 1; }
 W=work/invapp-desk.noindex
 ssh() { command ssh -o BatchMode=yes -o ServerAliveInterval=30 "$@"; }
-tidy() { ssh "$MINI" "rm -rf $W/$COPY $W/out/$COPY.xcarchive $W/out/$COPY-arm64-unsigned.apk"; }
+# Not while a build of the copy still runs there (one ssh lost isn't the build stopped). "[m]ini" keeps pgrep from
+# matching the shell that asks.
+tidy() {
+  ssh "$MINI" "if pgrep -f '[m]ini-build.sh $COPY ' > /dev/null; then echo 'a build of $COPY still runs on the mini' >&2; exit 1; fi; rm -rf $W/$COPY $W/out/$COPY.xcarchive $W/out/$COPY-arm64-unsigned.apk"
+}
 # A run that fails removes the copy it made on the mini (its logs, out/<copy>-*.log, stay) and this Mac's key folder.
 KEYDIR="" COPIED="" SENDING=""
 cleanup() {

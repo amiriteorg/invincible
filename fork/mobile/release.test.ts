@@ -378,4 +378,9 @@ NodeTest.test("a release whose build fails removes the copy it made on the mini"
     calls.at(-1)!,
     /rm -rf work\/invapp-desk\.noindex\/phone-[0-9a-f]{12}-[0-9]{12} /,
   );
+  // Not while a build of it still runs there: one ssh lost isn't the build stopped.
+  NodeAssert.match(
+    calls.at(-1)!,
+    /^.* if pgrep -f '\[m\]ini-build\.sh phone-[0-9a-f]{12}-[0-9]{12} ' .* exit 1; fi; rm -rf /,
+  );
 });
