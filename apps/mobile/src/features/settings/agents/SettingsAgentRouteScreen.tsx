@@ -197,7 +197,7 @@ function AgentSections({
           ? gt`Its saved settings on ${{ server }}, including any custom binary path, go back to the defaults, and it is turned off. Thread history is kept.`
           : gt`Its saved settings on ${{ server }}, including any custom binary path, go back to the defaults. Thread history is kept.`
         : plan.uninstallAgentId
-          ? gt`It leaves ${{ server }} with its saved settings. Its downloaded files go too once no other agent uses them. Thread history is kept.`
+          ? gt`It leaves ${{ server }} with its saved settings. A program it downloaded is removed too unless another agent uses it or it was prepared moments ago; an npm or Python package it installed stays. Thread history is kept.`
           : gt`It leaves ${{ server }} with its saved settings, including any custom binary path. Thread history is kept.`,
       [
         { text: gt`Cancel`, style: "cancel" },
@@ -229,7 +229,8 @@ function AgentSections({
               .then(async (removed) => {
                 if (!removed) return;
                 const agentId = plan.uninstallAgentId;
-                // `removed: false` is the server keeping files another agent still uses: no failure.
+                // `removed: false` (files another agent uses, a binary prepared moments ago, or an npm
+                // or uv package, which uninstall never removes) is no failure: the confirmation said so.
                 if (agentId) {
                   const cleaned = await uninstall({ environmentId, input: { agentId } });
                   if (cleaned._tag === "Failure") {
