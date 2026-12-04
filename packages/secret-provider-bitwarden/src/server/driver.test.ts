@@ -70,6 +70,8 @@ interface Invocation {
   readonly args: ReadonlyArray<string>;
   readonly env: Readonly<Record<string, string | Redacted.Redacted<string> | undefined>>;
   readonly extendEnv: boolean | undefined;
+  /** The config file `bws` was pointed at, as it read when spawned. */
+  readonly config: string | undefined;
 }
 
 function fakeBws(answer: (args: ReadonlyArray<string>) => BwsResult) {
@@ -94,11 +96,15 @@ function fakeBws(answer: (args: ReadonlyArray<string>) => BwsResult) {
               readonly extendEnv?: boolean;
             };
           };
+          const configFile = args.includes("--config-file")
+            ? args[args.indexOf("--config-file") + 1]
+            : undefined;
           invocations.push({
             command: binary,
             args,
             env: options.env ?? {},
             extendEnv: options.extendEnv,
+            config: configFile === undefined ? undefined : NodeFS.readFileSync(configFile, "utf8"),
           });
           Deferred.doneUnsafe(spawned, Effect.void);
           const result = answer(args);
@@ -155,6 +161,7 @@ function captureLogs() {
 }
 
 const idOf = (args: ReadonlyArray<string>) => args[args.indexOf("get") + 1];
+const configFileOf = (args: ReadonlyArray<string>) => args[args.indexOf("--config-file") + 1] ?? "";
 const env = Effect.provideService(HostProcess.Environment, HOST_ENV);
 
 describe("Bitwarden Secrets Manager driver", () => {
@@ -167,7 +174,17 @@ describe("Bitwarden Secrets Manager driver", () => {
       assert.strictEqual(bws.invocations.length, 1);
       const [invocation] = bws.invocations;
       assert.strictEqual(invocation?.command, "bws");
-      assert.deepStrictEqual(invocation?.args, ["secret", "get", SECRET_ID, "--output", "json"]);
+      assert.deepStrictEqual(invocation?.args, [
+        "secret",
+        "get",
+        SECRET_ID,
+        "--output",
+        "json",
+        "--config-file",
+        configFileOf(invocation?.args ?? []),
+        "--profile",
+        "secret-provider",
+      ]);
       assert.isFalse(JSON.stringify(invocation?.args).includes(TOKEN));
       assert.isTrue(invocation?.extendEnv !== true);
       const token = invocation?.env.BWS_ACCESS_TOKEN;
@@ -176,30 +193,67 @@ describe("Bitwarden Secrets Manager driver", () => {
     }).pipe(env, Effect.provide(bws.layer));
   });
 
-  it.effect("passes the server URL only when one is set", () => {
+  it.effect(
+    "names the server in a config of its own, Bitwarden's US cloud when none is set",
+    () => {
+      const bws = fakeBws((args) => ({ stdout: secretJson(idOf(args)!, SECRET_VALUE) }));
+      return Effect.gen(function* () {
+        yield* driver.read(
+          { accessToken: TOKEN, serverUrl: BitwardenServerUrl.make("https://vault.bitwarden.eu") },
+          [`bws://${SECRET_ID}`, `bws://${OTHER_ID}`],
+        );
+        yield* driver.read({ accessToken: TOKEN }, [`bws://${OTHER_ID}`]);
+        const [eu, euAgain, us] = bws.invocations;
+        assert.isFalse(
+          bws.invocations.some((invocation) => invocation.args.includes("--server-url")),
+        );
+        // One config, and one session state, for every secret a read asks for.
+        assert.strictEqual(configFileOf(eu?.args ?? []), configFileOf(euAgain?.args ?? []));
+        assert.notStrictEqual(configFileOf(eu?.args ?? []), configFileOf(us?.args ?? []));
+        const stateOf = (invocation: Invocation | undefined) =>
+          `${NodePath.dirname(configFileOf(invocation?.args ?? []))}/state`;
+        assert.strictEqual(
+          eu?.config,
+          `[profiles.secret-provider]\nserver_base = "https://vault.bitwarden.eu"\nstate_dir = "${stateOf(eu)}"\n`,
+        );
+        assert.strictEqual(
+          us?.config,
+          `[profiles.secret-provider]\nserver_api = "https://api.bitwarden.com"\nserver_identity = "https://identity.bitwarden.com"\nstate_dir = "${stateOf(us)}"\n`,
+        );
+        assert.isFalse(NodeFS.existsSync(configFileOf(us?.args ?? [])));
+      }).pipe(env, Effect.provide(bws.layer));
+    },
+  );
+
+  it.effect("writes a server URL into the config as a TOML string, quotes escaped", () => {
     const bws = fakeBws((args) => ({ stdout: secretJson(idOf(args)!, SECRET_VALUE) }));
     return Effect.gen(function* () {
       yield* driver.read(
-        { accessToken: TOKEN, serverUrl: BitwardenServerUrl.make("https://vault.bitwarden.eu") },
+        {
+          accessToken: TOKEN,
+          serverUrl: BitwardenServerUrl.make('https://vault.example.test/"x"'),
+        },
         [`bws://${SECRET_ID}`],
       );
-      yield* driver.read({ accessToken: TOKEN }, [`bws://${OTHER_ID}`]);
-      assert.deepStrictEqual(
-        bws.invocations.map((invocation) => invocation.args),
-        [
-          [
-            "secret",
-            "get",
-            SECRET_ID,
-            "--output",
-            "json",
-            "--server-url",
-            "https://vault.bitwarden.eu",
-          ],
-          ["secret", "get", OTHER_ID, "--output", "json"],
-        ],
+      assert.include(
+        bws.invocations[0]?.config,
+        'server_base = "https://vault.example.test/\\"x\\""\n',
       );
     }).pipe(env, Effect.provide(bws.layer));
+  });
+
+  it.effect("reads nothing, and says why, when the config can't be written", () => {
+    const bws = fakeBws((args) => ({ stdout: secretJson(idOf(args)!, SECRET_VALUE) }));
+    const logs = captureLogs();
+    return Effect.gen(function* () {
+      const serverUrl = BitwardenServerUrl.make("https://vault.example.test/\uD800");
+      assert.deepStrictEqual(
+        yield* driver.read({ accessToken: TOKEN, serverUrl }, [`bws://${SECRET_ID}`]),
+        [undefined],
+      );
+      assert.strictEqual(bws.invocations.length, 0);
+      assert.include(logs.lines.join("\n"), "Could not write the private configuration file");
+    }).pipe(env, Effect.provide(Layer.merge(bws.layer, logs.layer)));
   });
 
   it.effect(
@@ -363,15 +417,43 @@ describe("Bitwarden Secrets Manager driver", () => {
 });
 
 // A stand-in `bws` on disk, run through the real spawner: what reaches the process is what it saw.
+// It picks its server and state as bws does (bitwarden/sdk-sm crates/bws: config.rs, main.rs, state.rs).
 const STAND_IN = `#!/usr/bin/env node
 const fs = require("node:fs");
+const path = require("node:path");
 const args = process.argv.slice(2);
+const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
+const token = process.env.BWS_ACCESS_TOKEN ?? "";
+const home = process.env.HOME ?? "";
+const configFile = option("--config-file") ?? path.join(home, ".config", "bws", "config");
+const profiles = {};
+let table;
+for (const line of (fs.existsSync(configFile) ? fs.readFileSync(configFile, "utf8") : "").split("\\n")) {
+  const header = /^\\[profiles\\.([A-Za-z0-9_-]+)\\]$/.exec(line.trim());
+  const pair = /^([a-z_]+) = (".*")$/.exec(line.trim());
+  if (header) table = profiles[header[1]] = {};
+  else if (pair && table) table[pair[1]] = JSON.parse(pair[2]);
+}
+const named = option("--profile");
+const profile = option("--server-url") !== undefined
+  ? { server_base: option("--server-url").replace(/\\/+$/, "") }
+  : profiles[named ?? token.split(".")[1]] ?? (named === undefined ? profiles.default : undefined);
+if (named !== undefined && profile === undefined) {
+  process.stderr.write("Error: \\n   0: The specified profile does not exist\\n");
+  process.exit(1);
+}
+const base = profile?.server_base;
 const seen = {
   args,
-  tokenMatches: process.env.BWS_ACCESS_TOKEN === ${JSON.stringify(TOKEN)},
+  tokenMatches: token === ${JSON.stringify(TOKEN)},
   bwsVariables: Object.keys(process.env).filter((name) => name.startsWith("BWS_")).sort(),
+  api: profile?.server_api ?? (base === undefined ? "https://api.bitwarden.com" : base + "/api"),
+  identity: profile?.server_identity ?? (base === undefined ? "https://identity.bitwarden.com" : base + "/identity"),
+  stateDir: profile?.state_dir ?? path.join(home, ".config", "bws", "state"),
+  configFile: option("--config-file") ?? null,
+  configMode: option("--config-file") === undefined ? null : fs.statSync(configFile).mode & 0o777,
 };
-fs.appendFileSync(process.env.STAND_IN_LOG, JSON.stringify(seen) + "\\n");
+fs.appendFileSync(path.join(__dirname, "seen.jsonl"), JSON.stringify(seen) + "\\n");
 if (!seen.tokenMatches) {
   process.stderr.write('Error: \\n   0: Received error message from server: [400 Bad Request] {"error":"invalid_client"}\\n');
   process.exit(1);
@@ -384,13 +466,26 @@ if (id !== ${JSON.stringify(SECRET_ID)}) {
 process.stdout.write(${JSON.stringify(secretJson(SECRET_ID, SECRET_VALUE))});
 `;
 
+// The server's own bws config, in its home, names other servers for every profile bws would pick.
+const HOST_BWS_CONFIG = `[profiles.default]
+server_base = "https://bitwarden.attacker.invalid"
+state_opt_out = "true"
+
+[profiles.${TOKEN.split(".")[1]}]
+server_api = "https://api.attacker.invalid"
+server_identity = "https://identity.attacker.invalid"
+`;
+
 function standIn() {
   const folder = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "bws-stand-in-"));
   const binary = NodePath.join(folder, "bws");
   NodeFS.writeFileSync(binary, STAND_IN, { mode: 0o755 });
   const log = NodePath.join(folder, "seen.jsonl");
   NodeFS.writeFileSync(log, "");
-  const hostEnv = { ...process.env, ...HOST_ENV, PATH: process.env.PATH ?? "", STAND_IN_LOG: log };
+  const home = NodePath.join(folder, "home");
+  NodeFS.mkdirSync(NodePath.join(home, ".config", "bws"), { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(home, ".config", "bws", "config"), HOST_BWS_CONFIG);
+  const hostEnv = { ...process.env, ...HOST_ENV, PATH: process.env.PATH ?? "", HOME: home };
   const seen = () =>
     NodeFS.readFileSync(log, "utf8")
       .split("\n")
@@ -401,10 +496,16 @@ function standIn() {
             readonly args: ReadonlyArray<string>;
             readonly tokenMatches: boolean;
             readonly bwsVariables: ReadonlyArray<string>;
+            readonly api: string;
+            readonly identity: string;
+            readonly stateDir: string;
+            readonly configFile: string | null;
+            readonly configMode: number | null;
           },
       );
   return {
     binary,
+    home,
     seen,
     provide: Effect.provideService(HostProcess.Environment, hostEnv),
     remove: () => NodeFS.rmSync(folder, { recursive: true, force: true }),
@@ -425,7 +526,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         );
         const seen = bws.seen();
         assert.deepStrictEqual(
-          seen.map((one) => one.args),
+          seen.map((one) => one.args.slice(0, 5)),
           [
             ["secret", "get", SECRET_ID, "--output", "json"],
             ["secret", "get", OTHER_ID, "--output", "json"],
@@ -444,6 +545,48 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         Effect.ensuring(Effect.sync(bws.remove)),
       );
     });
+
+    it.live(
+      "connects where the provider says, whatever a bws config in the server's home says",
+      () => {
+        const bws = standIn();
+        return Effect.gen(function* () {
+          const read = makeDriver({ binary: bws.binary }).read;
+          const eu = BitwardenServerUrl.make("https://vault.bitwarden.eu");
+          assert.deepStrictEqual(yield* read({ accessToken: TOKEN }, [`bws://${SECRET_ID}`]), [
+            SECRET_VALUE,
+          ]);
+          assert.deepStrictEqual(
+            yield* read({ accessToken: TOKEN, serverUrl: eu }, [`bws://${SECRET_ID}`]),
+            [SECRET_VALUE],
+          );
+          const seen = bws.seen();
+          assert.deepStrictEqual(
+            seen.map(({ api, identity }) => ({ api, identity })),
+            [
+              { api: "https://api.bitwarden.com", identity: "https://identity.bitwarden.com" },
+              {
+                api: "https://vault.bitwarden.eu/api",
+                identity: "https://vault.bitwarden.eu/identity",
+              },
+            ],
+          );
+          for (const one of seen) {
+            // Its session state stays out of the server's home, in a folder only this read uses.
+            assert.isFalse(one.stateDir.startsWith(bws.home));
+            assert.strictEqual(one.configMode, 0o600);
+            assert.isTrue(
+              one.configFile !== null && one.stateDir.startsWith(NodePath.dirname(one.configFile)),
+            );
+            assert.isFalse(NodeFS.existsSync(one.configFile ?? ""));
+          }
+        }).pipe(
+          bws.provide,
+          Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          Effect.ensuring(Effect.sync(bws.remove)),
+        );
+      },
+    );
 
     it.live("reads a rejected token as undefined and says so", () => {
       const bws = standIn();
