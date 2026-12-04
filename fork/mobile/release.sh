@@ -87,7 +87,10 @@ print("-----BEGIN PRIVATE KEY-----", *[body[i:i + 64] for i in range(0, len(body
   }
   echo "signing for the App Store, to check it"
   export_as export "$OUT/check"
-  rm -rf "$OUT/ipa" && mkdir "$OUT/ipa" && ditto -x -k "$OUT"/check/*.ipa "$OUT/ipa"
+  # One command a line: set -e stops at a failure only where it isn't on the left of && or ||.
+  rm -rf "$OUT/ipa"
+  mkdir "$OUT/ipa"
+  ditto -x -k "$OUT"/check/*.ipa "$OUT/ipa"
   node fork/mobile/entitlements.mjs "$APP" "$OUT/ipa/Payload/Invincible.app"
   # Nothing of T3's name, marks or images in what is uploaded (fork/mobile/check-bundle.mjs).
   node fork/mobile/check-bundle.mjs "$OUT/ipa/Payload/Invincible.app"
@@ -119,7 +122,10 @@ else
   [ -n "$code" ] || { echo "the APK isn't sh.invincible.bot" >&2; exit 1; }
   # Nothing of T3's name, marks or images in what is published (fork/mobile/check-bundle.mjs). An APK's file names can
   # differ only in case, which this Mac's disk can't keep apart: -o keeps one of each, the bundles among them.
-  rm -rf "$OUT/apk" && mkdir "$OUT/apk" && (cd "$OUT/apk" && unzip -qo "$APK") && node fork/mobile/check-bundle.mjs "$OUT/apk"
+  rm -rf "$OUT/apk"
+  mkdir "$OUT/apk"
+  (cd "$OUT/apk" && unzip -qo "$APK")
+  node fork/mobile/check-bundle.mjs "$OUT/apk"
   hash=$(shasum -a 256 "$APK" | cut -d' ' -f1)
   cat > "$OUT/notes.md" <<NOTES
 Invincible for Android, built from main \`${SHA:0:12}\`.
