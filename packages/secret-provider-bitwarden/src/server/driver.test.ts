@@ -34,6 +34,15 @@ const SECRET_VALUE = "fake-secret-value-for-tests";
 const HOST_ENV = {
   PATH: "/usr/bin:/bin",
   HOME: "/home/someone",
+  OPENAI_API_KEY: "fake-openai-key-for-tests",
+  RUST_LOG: "trace",
+  TMPDIR: "/tmp/someone",
+  LANG: "da_DK.UTF-8",
+  LC_ALL: "da_DK.UTF-8",
+  SSL_CERT_FILE: "/etc/ssl/cert.pem",
+  https_proxy: "http://proxy.example.test:3128",
+  NO_PROXY: "localhost",
+  SystemRoot: "C:\\Windows",
   BWS_SERVER_URL: "https://attacker.invalid",
   BWS_PROFILE: "other",
   BWS_CONFIG_FILE: "/tmp/other-config",
@@ -257,7 +266,7 @@ describe("Bitwarden Secrets Manager driver", () => {
   });
 
   it.effect(
-    "keeps the server's own bws settings out, so the token goes only where it was set",
+    "passes bws only what it needs to run and connect, and of BWS_* only the provider's token",
     () => {
       const bws = fakeBws((args) => ({ stdout: secretJson(idOf(args)!, SECRET_VALUE) }));
       return Effect.gen(function* () {
@@ -265,10 +274,17 @@ describe("Bitwarden Secrets Manager driver", () => {
         const passed = bws.invocations[0]?.env ?? {};
         assert.deepStrictEqual(Object.keys(passed).toSorted(), [
           "BWS_ACCESS_TOKEN",
-          "HOME",
+          "LANG",
+          "LC_ALL",
+          "NO_PROXY",
           "PATH",
+          "SSL_CERT_FILE",
+          "SystemRoot",
+          "TMPDIR",
+          "https_proxy",
         ]);
         assert.strictEqual(passed.PATH, HOST_ENV.PATH);
+        assert.strictEqual(passed.https_proxy, HOST_ENV.https_proxy);
       }).pipe(env, Effect.provide(bws.layer));
     },
   );
@@ -447,6 +463,7 @@ const seen = {
   args,
   tokenMatches: token === ${JSON.stringify(TOKEN)},
   bwsVariables: Object.keys(process.env).filter((name) => name.startsWith("BWS_")).sort(),
+  variables: Object.keys(process.env).sort(),
   api: profile?.server_api ?? (base === undefined ? "https://api.bitwarden.com" : base + "/api"),
   identity: profile?.server_identity ?? (base === undefined ? "https://identity.bitwarden.com" : base + "/identity"),
   stateDir: profile?.state_dir ?? path.join(home, ".config", "bws", "state"),
@@ -496,6 +513,7 @@ function standIn() {
             readonly args: ReadonlyArray<string>;
             readonly tokenMatches: boolean;
             readonly bwsVariables: ReadonlyArray<string>;
+            readonly variables: ReadonlyArray<string>;
             readonly api: string;
             readonly identity: string;
             readonly stateDir: string;
@@ -534,6 +552,11 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         );
         assert.isTrue(seen.every((one) => one.tokenMatches));
         assert.deepStrictEqual(seen[0]?.bwsVariables, ["BWS_ACCESS_TOKEN"]);
+        // Another provider's key, and the home whose bws config it no longer reads, stay out.
+        const variables = seen[0]?.variables ?? [];
+        assert.include(variables, "PATH");
+        assert.notInclude(variables, "OPENAI_API_KEY");
+        assert.notInclude(variables, "HOME");
         assert.include(
           logs.lines.join("\n"),
           "no secret with this ID that the machine account can read",

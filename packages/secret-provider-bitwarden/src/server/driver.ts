@@ -77,15 +77,36 @@ const decodeSecret = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ value: Schema.String })),
 );
 
-// The server's own BWS_* settings (another server URL, profile, config file or token) would decide
-// where the token goes, so the child gets none of them: only the token this provider holds.
+// What `bws` needs from the server's environment to start and reach Bitwarden: PATH, a temp folder,
+// the locale, CA certificates, proxies, and what Windows needs to start a process. Nothing else
+// does (another provider's key, or BWS_* settings that would choose where the token goes).
+const INHERITED = new Set([
+  "PATH",
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "LANG",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "HTTPS_PROXY",
+  "HTTP_PROXY",
+  "ALL_PROXY",
+  "NO_PROXY",
+  "SYSTEMROOT",
+  "WINDIR",
+  "PATHEXT",
+  "COMSPEC",
+]);
+const isInherited = (name: string) =>
+  INHERITED.has(name.toUpperCase()) || name.toUpperCase().startsWith("LC_");
+
 const bwsEnvironment = Effect.fn("BitwardenDriver.environment")(function* (
   accessToken: BitwardenAccessToken,
 ) {
   const inherited = yield* HostProcess.Environment;
-  const env: Record<string, string | Redacted.Redacted<string>> = {};
+  const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(inherited)) {
-    if (value !== undefined && !name.toUpperCase().startsWith("BWS_")) env[name] = value;
+    if (value !== undefined && isInherited(name)) env[name] = value;
   }
   return {
     inherited: { ...env } as NodeJS.ProcessEnv,
