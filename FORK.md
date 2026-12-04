@@ -242,9 +242,12 @@ however the job ended.
 
 - **iPhone**: to TestFlight, as the existing "Invincible Bot" app (`sh.invincible.bot`; its Internal group gets every build).
 - **Android**: as a pre-release of this repository, an arm64 APK signed with the existing Invincible app's release key, so
-  it installs over that app. The script refuses an APK with any other certificate, and publishes the release (a draft
-  until then) only once the copy GitHub serves is the one signed and
-  its tag (refused if it is there already) names the commit.
+  it installs over that app. The script refuses an APK with any other certificate (`fork/mobile/apk-certs.sh` reads them
+  as any build-tools print them), and publishes the release (a draft until then) only once the copy GitHub serves is the
+  one signed and its tag (refused if it is there already) names the commit.
+
+Neither is sent while what would ship still carries T3's name, marks or images (`fork/mobile/check-bundle.mjs`, on the
+exported app and on the unpacked APK).
 
 Both are built on the Mac mini (`fork/mobile/mini-build.sh`), in a copy of the commit, at nice 10 and in the gaps between
 CI's iPhone jobs. The iPhone archive is signed there, because signing at archive time is what puts the app group, push and
