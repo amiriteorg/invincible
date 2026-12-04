@@ -1,11 +1,14 @@
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { providerClients } from "@t3tools/client-runtime/provider-clients";
 import {
+  isAtomCommandOutcomeUnknown,
+  type AtomCommandResult,
+} from "@t3tools/client-runtime/state/runtime";
+import {
   ACP_REGISTRY_MAX_AGENTS,
   ACP_REGISTRY_SEARCH_QUERY_MAX_LENGTH,
   AuthProvidersManageScope,
   isManagedDriverAllowed,
-  type AcpRegistrySearchAgent,
   type EnvironmentId,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react-native";
@@ -17,6 +20,7 @@ import { ProviderIcon } from "../../../components/ProviderIcon";
 import { AppActivityIndicator } from "../../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { ControlPill } from "../../../components/ui/ControlPill";
+import * as Dialog from "../../../components/ui/Dialog";
 import { ListActionRow } from "../../../components/ui/ListActionRow";
 import { ScreenScrollView } from "../../../components/ui/ScreenScrollView";
 import { useSearchToolbarInset } from "../../../components/ui/useBarInset";
@@ -136,34 +140,10 @@ function ChooseAgent({
         })
       : null,
   );
-  const prepare = useAtomCommand(serverEnvironment.prepareAcpRegistryAgent, COMMAND_OPTIONS);
-  const command = useAgentCommand();
   const choices = search.data
     ? registryAgentChoices(search.data.agents, environment.serverConfig.settings.providerInstances)
     : null;
   const waiting = search.isPending || searched !== query.trim();
-
-  function chooseRegistryAgent(agent: AcpRegistrySearchAgent) {
-    if (!readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
-    // Preparing downloads the agent, so it can start once added.
-    void command.run(
-      `prepare:${agent.id}`,
-      () => prepare({ environmentId, input: { agentId: agent.id } }),
-      (prepared) =>
-        onChoose(
-          {
-            type: "registry",
-            agent: {
-              ...agent,
-              id: prepared.agentId,
-              version: prepared.version,
-              distribution: prepared.distribution,
-            },
-          },
-          agent.name,
-        ),
-    );
-  }
 
   return (
     <>
@@ -177,7 +157,6 @@ function ChooseAgent({
               <ListActionRow
                 leading={<ProviderIcon provider={kind.driverKind} size={20} />}
                 label={kind.label}
-                disabled={command.pending !== null}
                 onPress={() => onChoose({ type: "driver", driver: kind.driverKind }, kind.label)}
               />
             </View>
@@ -189,13 +168,13 @@ function ChooseAgent({
           title={gt`ACP Registry`}
           trailing={waiting ? <AppActivityIndicator colorClassName="accent-icon" /> : undefined}
         >
-          {search.error || command.error ? (
+          {search.error ? (
             <Text
               accessibilityRole="alert"
               selectable
               className="p-4 text-sm text-danger-foreground"
             >
-              {command.error ?? search.error}
+              {search.error}
             </Text>
           ) : null}
           {choices === null ? (
@@ -209,33 +188,23 @@ function ChooseAgent({
               <T>No agents found. Try a broader search.</T>
             </Text>
           ) : (
-            choices.map(({ agent, added }, index) => {
-              const preparing = command.pending === `prepare:${agent.id}`;
-              return (
-                <View
-                  key={agent.id}
-                  className={index > 0 ? "border-t border-border-subtle" : undefined}
-                >
-                  <ListActionRow
-                    leading={
-                      <ProviderIcon provider={ACP_REGISTRY_DRIVER} iconUrl={agent.icon} size={20} />
-                    }
-                    label={agent.name}
-                    description={
-                      preparing
-                        ? agent.distribution === "binary"
-                          ? gt`Downloading…`
-                          : gt`Preparing…`
-                        : agent.description || undefined
-                    }
-                    detail={added ? gt`Added` : agent.version}
-                    disabled={added || (command.pending !== null && !preparing)}
-                    loading={preparing}
-                    onPress={() => chooseRegistryAgent(agent)}
-                  />
-                </View>
-              );
-            })
+            choices.map(({ agent, added }, index) => (
+              <View
+                key={agent.id}
+                className={index > 0 ? "border-t border-border-subtle" : undefined}
+              >
+                <ListActionRow
+                  leading={
+                    <ProviderIcon provider={ACP_REGISTRY_DRIVER} iconUrl={agent.icon} size={20} />
+                  }
+                  label={agent.name}
+                  description={agent.description || undefined}
+                  detail={added ? gt`Added` : agent.version}
+                  disabled={added}
+                  onPress={() => onChoose({ type: "registry", agent }, agent.name)}
+                />
+              </View>
+            ))
           )}
         </SettingsSection>
       ) : null}
@@ -264,6 +233,11 @@ function NameAgent({
   const navigation = useNavigation();
   const [name, setName] = useState(initialName);
   const mutate = useAtomCommand(serverEnvironment.mutateProviderInstance, COMMAND_OPTIONS);
+  const prepare = useAtomCommand(serverEnvironment.prepareAcpRegistryAgent, COMMAND_OPTIONS);
+  const uninstall = useAtomCommand(
+    serverEnvironment.uninstallAcpRegistryManagedBinary,
+    COMMAND_OPTIONS,
+  );
   const command = useAgentCommand();
   const [invalid, setInvalid] = useState<string | null>(null);
   const plan = planAgentCreate(
@@ -286,13 +260,35 @@ function NameAgent({
       return;
     }
     setInvalid(null);
+    const environmentId = environment.environmentId;
+    const mutation = plan.mutation;
+    const create = () =>
+      mutate({ environmentId, input: { patch: {}, providerInstanceMutation: mutation } });
+    // Preparing downloads or installs a registry agent on the server, so it waits for Add.
+    const addRegistryAgent = async (
+      agentId: string,
+    ): Promise<AtomCommandResult<unknown, unknown>> => {
+      const prepared = await prepare({ environmentId, input: { agentId } });
+      if (prepared._tag === "Failure") return prepared;
+      const created = await create();
+      // A binary is the download the server can remove; an add whose reply was lost may have landed.
+      if (
+        created._tag === "Failure" &&
+        !isAtomCommandOutcomeUnknown(created) &&
+        prepared.value.distribution === "binary"
+      ) {
+        const cleaned = await uninstall({ environmentId, input: { agentId } });
+        if (cleaned._tag === "Failure" || !cleaned.value.removed) {
+          Dialog.alert(
+            gt`${{ agent: label }} was not added`,
+            gt`What was downloaded for it is still on ${{ server: environment.label }}. Adding it again uses it; to remove it, add the agent, then remove it.`,
+          );
+        }
+      }
+      return created;
+    };
     void command
-      .run("add", () =>
-        mutate({
-          environmentId: environment.environmentId,
-          input: { patch: {}, providerInstanceMutation: plan.mutation },
-        }),
-      )
+      .run("add", () => (kind.type === "registry" ? addRegistryAgent(kind.agent.id) : create()))
       .then((added) => {
         // Only from this page: Back while it ran already left it, and goBack would pop another.
         if (added && navigation.isFocused() && navigation.canGoBack()) navigation.goBack();
@@ -357,7 +353,13 @@ function NameAgent({
           <ControlPill
             variant="primary"
             label={
-              command.pending === "add" ? gt`Adding…` : gt({ context: "verb, adds an agent" })`Add`
+              command.pending !== "add"
+                ? gt({ context: "verb, adds an agent" })`Add`
+                : kind.type !== "registry"
+                  ? gt`Adding…`
+                  : kind.agent.distribution === "binary"
+                    ? gt`Downloading…`
+                    : gt`Preparing…`
             }
             disabled={command.pending !== null}
             onPress={add}
