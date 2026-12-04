@@ -86,7 +86,12 @@ function AgentPage(props: {
             <T>This agent is no longer on this server.</T>
           </Text>
         ) : (
-          <AgentSections environment={environment} row={row} canManage={canManage} />
+          <AgentSections
+            environment={environment}
+            row={row}
+            providers={providers}
+            canManage={canManage}
+          />
         )}
       </ScreenScrollView>
     </SettingsScreen>
@@ -96,10 +101,12 @@ function AgentPage(props: {
 function AgentSections({
   environment,
   row,
+  providers,
   canManage,
 }: {
   readonly environment: SettingsTarget;
   readonly row: AgentRow;
+  readonly providers: ReadonlyArray<ServerProvider>;
   readonly canManage: boolean;
 }) {
   const gt = useGT();
@@ -213,7 +220,17 @@ function AgentSections({
                     );
                   }
                 }
-                if (!reset && navigation.canGoBack()) navigation.goBack();
+                // Back to the list unless the agent is still on it without its saved settings (a reset
+                // default that stays listed): an agent that is gone leaves nothing to show here.
+                const remaining = Object.fromEntries(
+                  Object.entries(environment.serverConfig.settings.providerInstances).filter(
+                    ([instanceId]) => instanceId !== row.instanceId,
+                  ),
+                );
+                const stillListed = agentRows({ providerInstances: remaining, providers }).some(
+                  (candidate) => candidate.instanceId === row.instanceId,
+                );
+                if (!stillListed && navigation.canGoBack()) navigation.goBack();
               });
           },
         },
