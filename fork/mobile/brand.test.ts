@@ -187,11 +187,18 @@ NodeTest.test(
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-bundle-"));
     try {
       const app = NodePath.join(dir, "Invincible.app");
+      const config = NodePath.join(app, "EXConstants.bundle", "app.config");
       NodeFS.mkdirSync(NodePath.join(app, "assets"), { recursive: true });
-      NodeFS.writeFileSync(NodePath.join(app, "assets", "black-ios-1024.png"), "T3 Code");
+      NodeFS.mkdirSync(NodePath.dirname(config));
+      // An image's bytes aren't a bundle's.
+      NodeFS.writeFileSync(NodePath.join(app, "assets", "photo.png"), "T3 Code");
       NodeFS.writeFileSync(NodePath.join(app, "main.jsbundle"), `x("${PRODUCT}")`);
+      NodeFS.writeFileSync(config, JSON.stringify({ icon: `${ICON_DIR}light.png` }));
       NodeFS.symlinkSync(NodePath.join(dir, "elsewhere.js"), NodePath.join(app, "linked.js"));
-      NodeAssert.deepEqual(bundlesAt(app), [NodePath.join(app, "main.jsbundle")]);
+      NodeAssert.deepEqual(
+        bundlesAt(app).sort(),
+        [config, NodePath.join(app, "main.jsbundle")].sort(),
+      );
       const run = (...paths: Array<string>) =>
         NodeChildProcess.spawnSync(
           process.execPath,
@@ -203,6 +210,29 @@ NodeTest.test(
       const refused = run(app);
       NodeAssert.equal(refused.status, 1);
       NodeAssert.match(refused.stdout, /^name\t.*main\.jsbundle\t"T3 Code" ×1/m);
+      NodeFS.writeFileSync(NodePath.join(app, "main.jsbundle"), `x("${PRODUCT}")`);
+      // T3's launcher icon, in the config Expo puts in the app, or an image of T3's Metro copied in by its name.
+      const foreground = {
+        android: { adaptiveIcon: { foregroundImage: "./assets/android-icon-foreground.png" } },
+      };
+      NodeFS.writeFileSync(config, JSON.stringify(foreground));
+      NodeAssert.match(
+        run(app).stdout,
+        /^brand image\t.*app\.config\t"android-icon-foreground" ×1/m,
+      );
+      NodeFS.writeFileSync(config, "{}");
+      const apk = NodePath.join(dir, "apk");
+      NodeFS.mkdirSync(NodePath.join(apk, "assets"), { recursive: true });
+      NodeFS.mkdirSync(NodePath.join(apk, "res", "drawable-mdpi"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(apk, "assets", "index.android.bundle"), `x("${PRODUCT}")`);
+      NodeAssert.equal(run(apk).status, 0);
+      NodeFS.writeFileSync(
+        NodePath.join(apk, "res", "drawable-mdpi", "____assets_prod_blackios1024.png"),
+        "",
+      );
+      const named = run(apk);
+      NodeAssert.equal(named.status, 1);
+      NodeAssert.match(named.stdout, /^brand image \(a file's name\)\t.*apk\t"blackios1024" ×1/m);
       NodeFS.mkdirSync(NodePath.join(dir, "empty"));
       NodeAssert.equal(run(NodePath.join(dir, "empty")).status, 2);
     } finally {
@@ -304,6 +334,14 @@ for (const variant of ["production", "preview", "development"])
           [...upstreamImages].some((one) => one.includes(name)),
           `upstream names no ${name} any more`,
         );
+      // The bundle check knows each of them by name (the Mac's Icon Composer project aside, which is the fork's in a build).
+      for (const image of upstreamImages)
+        if (!image.endsWith("/app-icon.icon"))
+          NodeAssert.ok(
+            findings(image).some((one) => one.kind === "brand image"),
+            `check-bundle.mjs doesn't know ${image}`,
+          );
+
       const config = withForkConfig(theirs) as any;
       const images = new Set(strings(config).filter((one) => IMAGE.test(one)));
       for (const image of images)

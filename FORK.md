@@ -51,7 +51,8 @@ latest seldom meets an edit of ours.
    what they stand in for. Metro bundles the translations as JSON, past the wording: `prepare.mjs` leaves out those that
    name T3, each of an English text the wording changed, whose hash nothing asks for. `fork/mobile/check-bundle.mjs` fails
    a built bundle (Metro's or Hermes', alone, in an `.app` or an unzipped APK) that still carries T3's name, wordmark or
-   brand images. Upstream's files and its own tests of them stay as they are.
+   brand images, in its code, in the config Expo puts in the app, or as a file's name (`look-through.mjs` refuses those
+   names in an `.app` too). Upstream's files and its own tests of them stay as they are.
 5. **Off**: usage data (sent only if asked for, and a built server has no host to send to), releases and self-update
    (no npm package, GitHub repository or desktop update feed is reachable; no release lookup is offered), T3 Connect and
    the cloud relay (no Clerk key or relay address is ever set; their hosts are `unset.invalid`), store links, triage,
