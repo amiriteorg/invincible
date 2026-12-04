@@ -1,6 +1,6 @@
 import { useNavigation } from "@react-navigation/native";
 import type { ProviderInstanceId } from "@t3tools/contracts";
-import { T, useGT } from "gt-react-native";
+import { T, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
 
@@ -110,9 +110,10 @@ function AgentListRow(props: {
   readonly onOpen: () => void;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const { row } = props;
   const name = agentName(row);
-  const status = agentStatus(row);
+  const status = agentStatus(row, messages);
   const controls = agentControls(row, props.environment.serverConfig.managedPolicy);
   const description = [
     status.headline,

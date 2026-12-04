@@ -21,7 +21,7 @@ import {
   type ServerSettings,
 } from "@t3tools/contracts";
 
-import { m } from "../../../i18n/messages";
+import { m, type MessageResolver } from "../../../i18n/messages";
 
 // The agents a server runs, as the web's agent settings list them (ProviderSettingsPanel), and
 // the settings writes that add, switch and remove them.
@@ -142,23 +142,26 @@ export function agentVersion(
   return provider.installedVersion === undefined ? provider.version : provider.installedVersion;
 }
 
-/** One line on where the agent stands; `ready` lights its dot. */
-export function agentStatus(row: Pick<AgentRow, "driver" | "instance" | "provider">): {
+/** One line on where the agent stands; `ready` lights its dot. Components pass `useMessages()`. */
+export function agentStatus(
+  row: Pick<AgentRow, "driver" | "instance" | "provider">,
+  resolve: MessageResolver = m,
+): {
   readonly headline: string;
   readonly ready: boolean;
 } {
   const provider = row.provider;
   const status = (headline: string, ready = false) => ({ headline, ready });
-  if (!agentEnabled(row)) return status(m(msg("Turned off")));
-  if (!provider) return status(m(msg("Checking…")));
-  if (!provider.installed) return status(m(msg("Not installed")));
-  if (provider.auth.status === "unauthenticated") return status(m(msg("Not signed in")));
-  if (provider.status === "warning") return status(m(msg("Needs attention")));
+  if (!agentEnabled(row)) return status(resolve(msg("Turned off")));
+  if (!provider) return status(resolve(msg("Checking…")));
+  if (!provider.installed) return status(resolve(msg("Not installed")));
+  if (provider.auth.status === "unauthenticated") return status(resolve(msg("Not signed in")));
+  if (provider.status === "warning") return status(resolve(msg("Needs attention")));
   if (provider.status === "error") {
-    return status(m(msg({ context: "agent status" })`Unavailable`));
+    return status(resolve(msg({ context: "agent status" })`Unavailable`));
   }
-  if (provider.auth.status === "authenticated") return status(m(msg("Signed in")), true);
-  return status(m(msg({ context: "agent status" })`Ready`), true);
+  if (provider.auth.status === "authenticated") return status(resolve(msg("Signed in")), true);
+  return status(resolve(msg({ context: "agent status" })`Ready`), true);
 }
 
 /** A saved config's own `enabled: false` also keeps it off, so on clears it as the server's hydration does. */
@@ -264,14 +267,17 @@ export type AgentKind =
   | { readonly type: "registry"; readonly agent: AcpRegistrySearchAgent };
 
 /** A new agent, on, under a free id made from its name, as the web's Add agent makes it. */
-export function planAgentCreate(input: {
-  readonly providerInstances: ProviderInstances;
-  readonly policy: ManagedPolicySummary | undefined;
-  readonly kind: AgentKind;
-  readonly name: string;
-}): { readonly mutation: ProviderInstanceMutation } | { readonly error: string } {
+export function planAgentCreate(
+  input: {
+    readonly providerInstances: ProviderInstances;
+    readonly policy: ManagedPolicySummary | undefined;
+    readonly kind: AgentKind;
+    readonly name: string;
+  },
+  resolve: MessageResolver = m,
+): { readonly mutation: ProviderInstanceMutation } | { readonly error: string } {
   const name = input.name.trim();
-  if (name.length === 0) return { error: m(msg("Enter a name for this agent.")) };
+  if (name.length === 0) return { error: resolve(msg("Enter a name for this agent.")) };
   const driver = input.kind.type === "driver" ? input.kind.driver : ACP_REGISTRY_DRIVER;
   const driverLabel = providerClients.get(driver)?.label;
   const fallback = input.kind.type === "driver" ? driver : `${driver}_custom`;
@@ -286,7 +292,7 @@ export function planAgentCreate(input: {
     ),
   );
   if (input.policy && isManagedSettingPath(input.policy, `providerInstances.${instanceId}`)) {
-    return { error: m(msg`Managed by ${{ organization: input.policy.organization }}.`) };
+    return { error: resolve(msg`Managed by ${{ organization: input.policy.organization }}.`) };
   }
   let config: Record<string, unknown> | undefined;
   if (input.kind.type === "registry") {

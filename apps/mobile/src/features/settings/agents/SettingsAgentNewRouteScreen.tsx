@@ -8,7 +8,7 @@ import {
   type AcpRegistrySearchAgent,
   type EnvironmentId,
 } from "@t3tools/contracts";
-import { T, useGT } from "gt-react-native";
+import { T, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { TextInput, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -260,17 +260,21 @@ function NameAgent({
   readonly onBack: () => void;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const navigation = useNavigation();
   const [name, setName] = useState(initialName);
   const mutate = useAtomCommand(serverEnvironment.mutateProviderInstance, COMMAND_OPTIONS);
   const command = useAgentCommand();
   const [invalid, setInvalid] = useState<string | null>(null);
-  const plan = planAgentCreate({
-    providerInstances: environment.serverConfig.settings.providerInstances,
-    policy: environment.serverConfig.managedPolicy,
-    kind,
-    name,
-  });
+  const plan = planAgentCreate(
+    {
+      providerInstances: environment.serverConfig.settings.providerInstances,
+      policy: environment.serverConfig.managedPolicy,
+      kind,
+      name,
+    },
+    messages,
+  );
   const driver = kind.type === "driver" ? kind.driver : ACP_REGISTRY_DRIVER;
   const label =
     kind.type === "registry" ? kind.agent.name : (providerClients.get(driver)?.label ?? driver);

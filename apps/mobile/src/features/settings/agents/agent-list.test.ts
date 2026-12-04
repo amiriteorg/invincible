@@ -9,6 +9,8 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import type { MessageResolver } from "../../../i18n/messages";
+
 import {
   addableAgentKinds,
   agentControls,
@@ -160,6 +162,24 @@ describe("agentStatus", () => {
         row(undefined, provider({ instanceId: id("codex"), auth: { status: "unknown" } })),
       ),
     ).toEqual({ headline: "Ready", ready: true });
+  });
+
+  it("resolves its words with the screen's resolver, so a language switch redraws them", () => {
+    const resolve = (() => "Slukket") as unknown as MessageResolver;
+    expect(agentStatus(row({ driver: driver("codex"), enabled: false }), resolve).headline).toBe(
+      "Slukket",
+    );
+    expect(
+      planAgentCreate(
+        {
+          providerInstances: instances({}),
+          policy: undefined,
+          kind: { type: "driver", driver: driver("pi") },
+          name: " ",
+        },
+        resolve,
+      ),
+    ).toEqual({ error: "Slukket" });
   });
 });
 

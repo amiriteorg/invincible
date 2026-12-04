@@ -6,7 +6,7 @@ import {
   type ProviderInstanceId,
   type ServerProvider,
 } from "@t3tools/contracts";
-import { T, useGT } from "gt-react-native";
+import { T, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -111,12 +111,13 @@ function AgentSections({
   readonly canManage: boolean;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const navigation = useNavigation();
   const environmentId = environment.environmentId;
   const server = environment.label;
   const provider = row.provider;
   const name = agentName(row);
-  const status = agentStatus(row);
+  const status = agentStatus(row, messages);
   const version = agentVersion(provider);
   const enabled = agentEnabled(row);
   const controls = agentControls(row, environment.serverConfig.managedPolicy);
