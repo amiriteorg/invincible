@@ -101,6 +101,8 @@ NodeTest.test("both of the app's extensions must be there, whatever the archive 
   ]);
 });
 
+const MINUTE = "202612041200";
+
 /** release.sh in a repository of its own, with `ssh` and `git ls-remote`'s main stood in for. */
 function release(
   args: ReadonlyArray<string>,
@@ -134,12 +136,8 @@ function release(
   // main on "GitHub": this commit, or one past it.
   const remote = temp();
   git("clone", "-q", "--bare", repo, remote);
-  // A tag of this minute's release name there already (any minute's: the script's own minute isn't known here).
-  if (tagged)
-    for (let minute = 0; minute < 3; minute++) {
-      const name = `android-${new Date(Date.now() + minute * 60_000).toISOString().replace(/[-T:]/g, "").slice(0, 12)}`;
-      git("push", "-q", remote, `HEAD:refs/tags/${name}`);
-    }
+  // A tag of this run's release name there already: the run's minute is MINUTE (its `date` is stood in for).
+  if (tagged) git("push", "-q", remote, `HEAD:refs/tags/android-${MINUTE}`);
   if (behind) {
     NodeFS.writeFileSync(NodePath.join(repo, "later"), "x");
     git("add", ".");
@@ -149,6 +147,12 @@ function release(
   }
   if (dirty) NodeFS.writeFileSync(NodePath.join(repo, "stray"), "a file not committed\n");
   const bin = temp();
+  // The run's minute, fixed: its `date +%Y%m%d%H%M` says MINUTE, anything else is the real date's.
+  NodeFS.writeFileSync(
+    NodePath.join(bin, "date"),
+    `#!/usr/bin/env bash\n[ "$*" = "-u +%Y%m%d%H%M" ] && { echo ${MINUTE}; exit; }\nexec /bin/date "$@"\n`,
+    { mode: 0o755 },
+  );
   const log = NodePath.join(bin, "ssh.log");
   NodeFS.writeFileSync(
     NodePath.join(bin, "ssh"),

@@ -132,10 +132,13 @@ NOTES
   [ "$(shasum -a 256 "$OUT/check/Invincible-$BUILD.apk" | cut -d' ' -f1)" = "$hash" ] ||
     { echo "GitHub's copy differs from the APK signed here: the draft android-$BUILD stays unpublished" >&2; exit 1; }
   gh release edit "android-$BUILD" -R amiriteorg/invincible --draft=false > /dev/null
-  tagged=$(gh api "repos/amiriteorg/invincible/git/ref/tags/android-$BUILD" --jq .object.sha)
+  tagged=$(gh api "repos/amiriteorg/invincible/git/ref/tags/android-$BUILD" --jq .object.sha) || tagged=""
   if [ "$tagged" != "$SHA" ]; then
-    gh release edit "android-$BUILD" -R amiriteorg/invincible --draft=true > /dev/null || true
-    echo "android-$BUILD's tag is ${tagged:-missing}, not $SHA: the release is a draft again" >&2
+    if gh release edit "android-$BUILD" -R amiriteorg/invincible --draft=true > /dev/null; then
+      echo "android-$BUILD's tag is ${tagged:-unknown}, not $SHA: the release is a draft again" >&2
+    else
+      echo "android-$BUILD's tag is ${tagged:-unknown}, not $SHA, and it couldn't be made a draft again: it may be public, check it now" >&2
+    fi
     exit 1
   fi
   SENDING=""
