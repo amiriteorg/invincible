@@ -15,6 +15,7 @@ import {
   agentEnabled,
   agentRows,
   agentStatus,
+  agentVersion,
   planAgentCreate,
   planAgentRemoval,
   planAgentToggle,
@@ -159,6 +160,17 @@ describe("agentStatus", () => {
         row(undefined, provider({ instanceId: id("codex"), auth: { status: "unknown" } })),
       ),
     ).toEqual({ headline: "Ready", ready: true });
+  });
+});
+
+describe("agentVersion", () => {
+  it("shows the installed CLI's version, none when it is unknown, and a legacy report's own", () => {
+    const codex = { instanceId: id("codex"), driver: driver("codex"), version: "0.98.0" };
+    expect(agentVersion(provider({ ...codex, installedVersion: "0.97.1" }))).toBe("0.97.1");
+    expect(agentVersion(provider({ ...codex, installedVersion: null }))).toBeNull();
+    expect(agentVersion(provider(codex))).toBe("0.98.0");
+    expect(agentVersion(provider({ ...codex, installed: false }))).toBeNull();
+    expect(agentVersion(undefined)).toBeNull();
   });
 });
 

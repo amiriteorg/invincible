@@ -32,6 +32,7 @@ import {
   agentName,
   agentRows,
   agentStatus,
+  agentVersion,
   planAgentRemoval,
   planAgentToggle,
   type AgentRow,
@@ -116,6 +117,7 @@ function AgentSections({
   const provider = row.provider;
   const name = agentName(row);
   const status = agentStatus(row);
+  const version = agentVersion(provider);
   const enabled = agentEnabled(row);
   const controls = agentControls(row, environment.serverConfig.managedPolicy);
   const command = useAgentCommand();
@@ -265,9 +267,9 @@ function AgentSections({
             >
               {name}
             </Text>
-            {provider?.installed && provider.version ? (
+            {version ? (
               <Text className="font-mono text-xs text-foreground-muted" numberOfLines={1}>
-                {provider.version}
+                {version}
               </Text>
             ) : null}
           </View>

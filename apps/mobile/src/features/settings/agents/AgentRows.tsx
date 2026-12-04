@@ -18,6 +18,7 @@ import {
   agentName,
   agentRows,
   agentStatus,
+  agentVersion,
   planAgentToggle,
   type AgentRow,
 } from "./agent-list";
@@ -126,7 +127,7 @@ function AgentListRow(props: {
     <SettingsProviderRow
       icon={<ProviderIcon provider={row.driver} iconUrl={row.provider?.iconUrl} size={18} />}
       label={name}
-      detail={row.provider?.installed ? row.provider.version : null}
+      detail={agentVersion(row.provider)}
       description={description}
       ready={status.ready}
       separated={props.separated}

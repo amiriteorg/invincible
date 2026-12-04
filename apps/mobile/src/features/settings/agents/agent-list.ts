@@ -134,6 +134,14 @@ export function agentEnabled(row: Pick<AgentRow, "driver" | "instance">): boolea
   return resolveProviderInstanceEnabled(row.instance ?? { driver: row.driver });
 }
 
+/** The installed CLI's version (null: unknown); a legacy report without that key has only `version`. */
+export function agentVersion(
+  provider: Pick<ServerProvider, "installed" | "version" | "installedVersion"> | undefined,
+): string | null {
+  if (!provider?.installed) return null;
+  return provider.installedVersion === undefined ? provider.version : provider.installedVersion;
+}
+
 /** One line on where the agent stands; `ready` lights its dot. */
 export function agentStatus(row: Pick<AgentRow, "driver" | "instance" | "provider">): {
   readonly headline: string;
