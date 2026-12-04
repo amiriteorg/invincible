@@ -228,3 +228,35 @@ NodeTest.test(
     }
   },
 );
+
+NodeTest.test(
+  "the widgets' and Live Activity's mark is the I-beam, where upstream copies T3's in",
+  () => {
+    const theirs = read(NodePath.join(ROOT, "apps/mobile/plugins/withWidgetLogoAsset.cjs"));
+    const constant = (name: string) => new RegExp(`const ${name} = "([^"]+)"`).exec(theirs)![1];
+    NodeAssert.match(
+      theirs,
+      /path\.join\(cfg\.modRequest\.platformProjectRoot, TARGET_NAME, CATALOG_NAME\)/,
+    );
+    NodeAssert.match(theirs, /path\.join\(catalogDir, IMAGE_SET\)/);
+    NodeAssert.match(theirs, /copyFileSync\(source, path\.join\(imageSetDir, SVG_NAME\)\)/);
+    const ours = /const WIDGET_MARK = \[([^\]]+)\]/.exec(
+      read(NodePath.join(import.meta.dirname, "plugin.cjs")),
+    )!;
+    NodeAssert.deepEqual(
+      [...ours[1]!.matchAll(/"([^"]+)"/g)].map((found) => found[1]),
+      ["TARGET_NAME", "CATALOG_NAME", "IMAGE_SET", "SVG_NAME"].map(constant),
+    );
+    const svg = read(NodePath.join(import.meta.dirname, "icon/widget.svg"));
+    NodeAssert.deepEqual(findings(svg), []);
+    NodeAssert.match(svg, /d="M22 14H78V30H59V70H78V86H22V70H41V30H22Z"/);
+    // Both stretch it over a frame half again as wide as it is high: so is its box, around the I-beam's centre (50, 50).
+    for (const widget of ["AgentActivityWidget.tsx", "AgentActivity.tsx"])
+      NodeAssert.match(
+        read(NodePath.join(ROOT, "apps/mobile/src/widgets", widget)),
+        /frame\(\{ width: height \* 1\.5, height \}\)[\s\S]{0,200}<Image assetName="T3Mark" modifiers=\{\[resizable\(\)\]\} \/>/,
+      );
+    const [x, y, width, height] = /viewBox="([^"]+)"/.exec(svg)![1]!.split(" ").map(Number);
+    NodeAssert.deepEqual([width! / height!, x! + width! / 2, y! + height! / 2], [1.5, 50, 50]);
+  },
+);
