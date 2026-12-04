@@ -31,6 +31,15 @@ const TOKEN = BitwardenAccessToken.make(
 const SECRET_ID = "4d2b8c1e-3f5a-4b7c-9d0e-1f2a3b4c5d6e";
 const OTHER_ID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
 const SECRET_VALUE = "fake-secret-value-for-tests";
+/** A TOML basic string's value: JSON's escapes, and TOML's \UXXXXXXXX for a character past U+FFFF. */
+const tomlValue = (quoted: string): string =>
+  JSON.parse(
+    quoted.replace(/\\(\\|U([0-9A-Fa-f]{8}))/g, (escape, _pair, wide?: string) =>
+      wide === undefined
+        ? escape
+        : JSON.stringify(String.fromCodePoint(Number.parseInt(wide, 16))).slice(1, -1),
+    ),
+  ) as string;
 const HOST_ENV = {
   PATH: "/usr/bin:/bin",
   HOME: "/home/someone",
@@ -230,7 +239,7 @@ describe("Bitwarden Secrets Manager driver", () => {
             ...Object.fromEntries(
               pairs.map((line) => [
                 line.split(" = ")[0],
-                JSON.parse(line.slice(line.indexOf(" = ") + 3)),
+                tomlValue(line.slice(line.indexOf(" = ") + 3)),
               ]),
             ),
           };
@@ -251,22 +260,27 @@ describe("Bitwarden Secrets Manager driver", () => {
     },
   );
 
-  it.effect("writes a server URL into the config as a TOML string, quotes escaped", () => {
-    const bws = fakeBws((args) => ({ stdout: secretJson(idOf(args)!, SECRET_VALUE) }));
-    return Effect.gen(function* () {
-      yield* driver.read(
-        {
-          accessToken: TOKEN,
-          serverUrl: BitwardenServerUrl.make('https://vault.example.test/"x"'),
-        },
-        [`bws://${SECRET_ID}`],
-      );
-      assert.include(
-        bws.invocations[0]?.config,
-        'server_base = "https://vault.example.test/\\"x\\""\n',
-      );
-    }).pipe(env, Effect.provide(bws.layer));
-  });
+  it.effect(
+    "writes a server URL into the config as a TOML string: quotes escaped, a character past U+FFFF as \\U",
+    () => {
+      const bws = fakeBws((args) => ({ stdout: secretJson(idOf(args)!, SECRET_VALUE) }));
+      const serverUrl = 'https://vault.example.test/"x"/\u{1F511}';
+      return Effect.gen(function* () {
+        assert.deepStrictEqual(
+          yield* driver.read(
+            { accessToken: TOKEN, serverUrl: BitwardenServerUrl.make(serverUrl) },
+            [`bws://${SECRET_ID}`],
+          ),
+          [SECRET_VALUE],
+        );
+        const line = bws.invocations[0]?.config
+          ?.split("\n")
+          .find((one) => one.startsWith("server_base = "));
+        assert.strictEqual(line, 'server_base = "https://vault.example.test/\\"x\\"/\\U0001f511"');
+        assert.strictEqual(tomlValue(line!.slice("server_base = ".length)), serverUrl);
+      }).pipe(env, Effect.provide(bws.layer));
+    },
+  );
 
   it.effect("reads nothing, and says why, when the config can't be written", () => {
     const bws = fakeBws((args) => ({ stdout: secretJson(idOf(args)!, SECRET_VALUE) }));
@@ -459,13 +473,19 @@ const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : u
 const token = process.env.BWS_ACCESS_TOKEN ?? "";
 const home = process.env.HOME ?? "";
 const configFile = option("--config-file") ?? path.join(home, ".config", "bws", "config");
+const tomlValue = (quoted) =>
+  JSON.parse(
+    quoted.replace(/\\\\(\\\\|U([0-9A-Fa-f]{8}))/g, (escape, _pair, wide) =>
+      wide === undefined ? escape : JSON.stringify(String.fromCodePoint(parseInt(wide, 16))).slice(1, -1),
+    ),
+  );
 const profiles = {};
 let table;
 for (const line of (fs.existsSync(configFile) ? fs.readFileSync(configFile, "utf8") : "").split("\\n")) {
   const header = /^\\[profiles\\.([A-Za-z0-9_-]+)\\]$/.exec(line.trim());
   const pair = /^([a-z_]+) = (".*")$/.exec(line.trim());
   if (header) table = profiles[header[1]] = {};
-  else if (pair && table) table[pair[1]] = JSON.parse(pair[2]);
+  else if (pair && table) table[pair[1]] = tomlValue(pair[2]);
 }
 const named = option("--profile");
 const profile = option("--server-url") !== undefined
@@ -620,6 +640,31 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
             );
             assert.isFalse(NodeFS.existsSync(one.configFile ?? ""));
           }
+        }).pipe(
+          bws.provide,
+          Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          Effect.ensuring(Effect.sync(bws.remove)),
+        );
+      },
+    );
+
+    it.live(
+      "connects to a self-hosted address with quotes and a character past U+FFFF as written",
+      () => {
+        const bws = standIn();
+        const serverUrl = 'https://vault.example.test/"x"/\u{1F511}';
+        return Effect.gen(function* () {
+          const read = makeDriver({ binary: bws.binary }).read;
+          assert.deepStrictEqual(
+            yield* read({ accessToken: TOKEN, serverUrl: BitwardenServerUrl.make(serverUrl) }, [
+              `bws://${SECRET_ID}`,
+            ]),
+            [SECRET_VALUE],
+          );
+          assert.deepStrictEqual(
+            bws.seen().map(({ api }) => api),
+            [`${serverUrl}/api`],
+          );
         }).pipe(
           bws.provide,
           Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
