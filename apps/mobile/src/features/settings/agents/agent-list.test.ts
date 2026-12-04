@@ -18,6 +18,7 @@ import {
   agentRows,
   agentStatus,
   agentVersion,
+  isSameSavedAgent,
   planAgentCreate,
   planAgentRemoval,
   planAgentToggle,
@@ -333,6 +334,40 @@ describe("planAgentRemoval", () => {
       mutation: { operation: "remove", instanceId: "opencode" },
       uninstallAgentId: null,
     });
+  });
+});
+
+describe("isSameSavedAgent", () => {
+  const gemini: ProviderInstanceConfig = {
+    driver: driver("acpRegistry"),
+    displayName: "Gemini",
+    enabled: true,
+    config: { agentId: "gemini", distribution: "auto" },
+  };
+
+  it("holds a removal to the agent its confirmation named: driver, name and registry agent", () => {
+    // A switch or a setting changed since is still the same agent.
+    expect(
+      isSameSavedAgent(gemini, {
+        ...gemini,
+        enabled: false,
+        config: { agentId: "gemini", distribution: "npx" },
+      }),
+    ).toBe(true);
+    expect(isSameSavedAgent(gemini, undefined)).toBe(false);
+    expect(isSameSavedAgent(gemini, { ...gemini, driver: driver("opencode") })).toBe(false);
+    expect(isSameSavedAgent(gemini, { ...gemini, displayName: "Work" })).toBe(false);
+    expect(isSameSavedAgent(gemini, { ...gemini, config: { agentId: "goose" } })).toBe(false);
+    expect(
+      isSameSavedAgent(gemini, {
+        ...gemini,
+        config: { agentId: "gemini", source: "local", commandPath: "/bin/gemini" },
+      }),
+    ).toBe(false);
+    // A built-in agent's own config is not its identity.
+    const work = { driver: driver("claudeAgent"), displayName: "Work" };
+    expect(isSameSavedAgent(work, { ...work, config: { homePath: "~/.claude-work" } })).toBe(true);
+    expect(isSameSavedAgent(work, { ...work, displayName: " Work " })).toBe(true);
   });
 });
 

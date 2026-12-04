@@ -232,6 +232,23 @@ export function planAgentRemoval(row: {
   };
 }
 
+/**
+ * A removal goes by id, so it is sent only while the saved agent is the one its confirmation named:
+ * same driver and name, and for a registry agent the same source and registry agent. Gone is not.
+ */
+export function isSameSavedAgent(
+  shown: ProviderInstanceConfig,
+  saved: ProviderInstanceConfig | undefined,
+): boolean {
+  if (saved === undefined || saved.driver !== shown.driver) return false;
+  if ((saved.displayName?.trim() ?? "") !== (shown.displayName?.trim() ?? "")) return false;
+  if (shown.driver !== ACP_REGISTRY_DRIVER) return true;
+  return (
+    configString(saved.config, "agentId") === configString(shown.config, "agentId") &&
+    configString(saved.config, "source") === configString(shown.config, "source")
+  );
+}
+
 /** Built-in agents the policy allows, the featured first; the registry is searched apart. */
 export function addableAgentKinds(policy: ManagedPolicySummary | undefined) {
   const allowed = providerClients.definitions.filter(

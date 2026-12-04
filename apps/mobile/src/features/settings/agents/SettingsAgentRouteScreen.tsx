@@ -33,6 +33,7 @@ import {
   agentRows,
   agentStatus,
   agentVersion,
+  isSameSavedAgent,
   planAgentRemoval,
   planAgentToggle,
   type AgentRow,
@@ -205,6 +206,19 @@ function AgentSections({
           style: "destructive",
           onPress: () => {
             if (!readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
+            const saved =
+              readSavedAgents(environmentId) ?? environment.serverConfig.settings.providerInstances;
+            const current = Object.hasOwn(saved, row.instanceId)
+              ? saved[row.instanceId]
+              : undefined;
+            // By id only while it is the agent named here; this page redraws from those settings.
+            if (row.instance === undefined || !isSameSavedAgent(row.instance, current)) {
+              Dialog.alert(
+                gt`${{ agent: name }} has changed`,
+                gt`It was changed or removed on ${{ server }} after you opened it, so nothing was sent. This page now shows it as saved; check it and try again.`,
+              );
+              return;
+            }
             void command
               .run("remove", () =>
                 mutate({
