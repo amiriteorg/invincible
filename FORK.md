@@ -149,7 +149,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `fork/ultra/invz-unit.test.ts`                                                                                                                                                                                                                  | A zone's unit keeps its confinement                                                                    |
 | `fork/ci-changes.test.ts`                                                                                                                                                                                                                       | Upstream's CI skips the fork's own files, but not those its apps import                                |
 | `fork/mini-build.sh`, `fork/mac/` (`build.sh`, `release.sh`, the release runner's `runner-job-started.sh` and `runner-job-completed.sh`)                                                                                                        | The Mac app: built on a GitHub-hosted Mac (or the mini), signed on the release runner (or the MacBook) |
-| `fork/mobile/`                                                                                                                                                                                                                                  | The phone app's identity, its brand's stand-ins, and look-throughs of a build                          |
+| `fork/mobile/`                                                                                                                                                                                                                                  | The phone app's identity, its brand's stand-ins, look-throughs of a build, and its release             |
 | `fork/push/`                                                                                                                                                                                                                                    | A zone's Apple push sender                                                                             |
 | `fork/optimus-runner.md`                                                                                                                                                                                                                        | Design only: a walled runner on optimus                                                                |
 
@@ -234,6 +234,29 @@ then refuses every job but a `v*` tag of this repository running that workflow, 
 step. It checks main by reading main's history, without files, from GitHub. So no pull request, branch or commit that
 didn't land reaches the keychain. Its job-completed hook (`fork/mac/runner-job-completed.sh`) locks the keychain again
 however the job ended.
+
+## The phone apps
+
+`INVAPP_MINI=<user@host> fork/mobile/release.sh ios|android`, from a clean checkout of main's head on the owner's MacBook
+(which holds the keys), releases the phone app built from that commit:
+
+- **iPhone**: to TestFlight, as the existing "Invincible Bot" app (`sh.invincible.bot`; its Internal group gets every build).
+- **Android**: as a pre-release of this repository, an arm64 APK signed with the existing Invincible app's release key, so
+  it installs over that app. The script refuses an APK with any other certificate, and checks the copy GitHub serves.
+
+Both are built on the Mac mini (`fork/mobile/mini-build.sh`), in a copy of the commit, at nice 10 and in the gaps between
+CI's iPhone jobs. The iPhone archive is signed there, because signing at archive time is what puts the app group, push and
+the keychain group in the app: an archive built unsigned loses them in the export and still uploads. The mini signs with
+the Apple Development identity in its keychain `invincible-ios`, and automatic signing gets its profiles with the App Store
+Connect key, which goes over ssh's stdin into a private folder for that run alone. The MacBook then signs the archive for the
+App Store, checks the result against what was archived (`fork/mobile/entitlements.mjs`: every entitlement kept, push for
+production, no debugger), and uploads it. A build's number is the UTC minute; Android's version code is that minute counted
+from 2026 (`fork/mobile/config.ts`), as the existing app's was. `node --test fork/mobile/release.test.ts` holds the checks.
+
+The mini's one-time setup (4 Dec): CocoaPods and JDK 17 from Homebrew, the Android SDK, and the keychain `invincible-ios`,
+whose password is in `~/.invincible-ios/keychain-pass` (0600). The keychain is in the user's search list and locks after an
+idle hour. It holds an Apple Development certificate, made through App Store Connect's API from a key generated on the mini
+(the key never left it), and Apple's WWDR G3 intermediate.
 
 ## Left out of inv2, for now
 
