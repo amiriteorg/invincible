@@ -104,7 +104,13 @@ NodeTest.test("both of the app's extensions must be there, whatever the archive 
 /** release.sh in a repository of its own, with `ssh` and `git ls-remote`'s main stood in for. */
 function release(
   args: ReadonlyArray<string>,
-  { dirty = false, behind = false, mini = "galahad@mini.invalid", builds = false } = {},
+  {
+    dirty = false,
+    behind = false,
+    mini = "galahad@mini.invalid",
+    builds = false,
+    tagged = false,
+  } = {},
 ) {
   const repo = temp();
   const git = (...more: string[]) =>
@@ -128,6 +134,12 @@ function release(
   // main on "GitHub": this commit, or one past it.
   const remote = temp();
   git("clone", "-q", "--bare", repo, remote);
+  // A tag of this minute's release name there already (any minute's: the script's own minute isn't known here).
+  if (tagged)
+    for (let minute = 0; minute < 3; minute++) {
+      const name = `android-${new Date(Date.now() + minute * 60_000).toISOString().replace(/[-T:]/g, "").slice(0, 12)}`;
+      git("push", "-q", remote, `HEAD:refs/tags/${name}`);
+    }
   if (behind) {
     NodeFS.writeFileSync(NodePath.join(repo, "later"), "x");
     git("add", ".");
@@ -171,6 +183,12 @@ for (const [why, args, options, said] of [
   ["no mini is named", ["android"], { mini: "" }, /the Mac mini/],
   ["the tree isn't clean", ["android"], { dirty: true }, /isn't clean/],
   ["the commit isn't main's head", ["ios"], { behind: true }, /main's head/],
+  [
+    "the release's tag is there already",
+    ["android"],
+    { tagged: true },
+    /android-[0-9]{12} is there already/,
+  ],
 ] as const)
   NodeTest.test(`nothing is sent to the mini where ${why}`, () => {
     const { run, calls } = release(args, options);

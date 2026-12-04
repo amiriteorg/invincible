@@ -20,10 +20,17 @@ ANDROID_CERT=195ea4ab1e0e52b7a04c01c87a5f338d7c596534e4982a6be52ca1d5e64e05a6
 cd "$(dirname "$0")/../.."
 [ -z "$(git status --porcelain)" ] || { echo "the tree isn't clean" >&2; exit 1; }
 SHA=$(git rev-parse HEAD)
-MAIN=$(git ls-remote "${INVAPP_MAIN_REMOTE:-https://github.com/amiriteorg/invincible.git}" refs/heads/main | cut -f1)
+REMOTE=${INVAPP_MAIN_REMOTE:-https://github.com/amiriteorg/invincible.git}
+MAIN=$(git ls-remote "$REMOTE" refs/heads/main | cut -f1)
 [ "$SHA" = "$MAIN" ] || { echo "a release is of main's head (${MAIN:-unknown}), from a checkout of it; this is $SHA" >&2; exit 1; }
 BUILD=$(date -u +%Y%m%d%H%M)
 COPY=phone-${SHA:0:12}-$BUILD
+# The release's tag is named by the minute; one there already is another's, and gh would publish on it whatever --target
+# says. Refused before anything is built.
+if [ "$WHAT" = android ] && [ -n "$(git ls-remote --tags "$REMOTE" "refs/tags/android-$BUILD")" ]; then
+  echo "the tag android-$BUILD is there already: another release's" >&2
+  exit 1
+fi
 # This run's own folder, named as its copy on the mini is: two runs never share one.
 OUT=${INVAPP_PHONE_OUT:-$HOME/Library/Caches/invincible-phone}/$COPY
 mkdir -p "$(dirname "$OUT")"
@@ -125,6 +132,12 @@ NOTES
   [ "$(shasum -a 256 "$OUT/check/Invincible-$BUILD.apk" | cut -d' ' -f1)" = "$hash" ] ||
     { echo "GitHub's copy differs from the APK signed here: the draft android-$BUILD stays unpublished" >&2; exit 1; }
   gh release edit "android-$BUILD" -R amiriteorg/invincible --draft=false > /dev/null
+  tagged=$(gh api "repos/amiriteorg/invincible/git/ref/tags/android-$BUILD" --jq .object.sha)
+  if [ "$tagged" != "$SHA" ]; then
+    gh release edit "android-$BUILD" -R amiriteorg/invincible --draft=true > /dev/null || true
+    echo "android-$BUILD's tag is ${tagged:-missing}, not $SHA: the release is a draft again" >&2
+    exit 1
+  fi
   SENDING=""
   # Published: a copy that won't go is no failure of the release.
   tidy || echo "the copy $COPY stays on the mini" >&2
