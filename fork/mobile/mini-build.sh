@@ -43,14 +43,14 @@ if [ "$WHAT" = ios ]; then
   }
   trap release EXIT
   echo $$ > "$LOCK/pid"
-  KEYDIR=$(mktemp -d "$W/tmp/asc.XXXXXX")
-  # The key first, while ssh's stdin is still there.
+  # The key first, while ssh's stdin is still there; it stays in this process until just before signing (a wait for a gap
+  # can be long), and only then goes in a file.
   IFS= read -r one || true
   IFS= read -r two || true
   [[ $one =~ ^ASC_KEY_ID=[A-Z0-9]{10}$ && $two =~ ^ASC_ISSUER_ID=[0-9a-f-]{36}$ ]] || { echo "no App Store Connect ids on stdin" >&2; exit 1; }
   ASC_KEY_ID=${one#*=} ASC_ISSUER_ID=${two#*=}
-  cat > "$KEYDIR/AuthKey.p8"
-  grep -q 'BEGIN PRIVATE KEY' "$KEYDIR/AuthKey.p8" || { echo "no App Store Connect key on stdin" >&2; exit 1; }
+  KEY=$(cat)
+  [[ $KEY == *"BEGIN PRIVATE KEY"* ]] || { echo "no App Store Connect key on stdin" >&2; exit 1; }
 fi
 
 export PATH=$W/tools/node/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin
@@ -77,6 +77,9 @@ if [ "$WHAT" = ios ]; then
   [[ $TEAM =~ ^[A-Z0-9]{10}$ ]] || { echo "no Apple Development certificate with a team in the iOS keychain" >&2; exit 1; }
   cd apps/mobile
   gate archive
+  KEYDIR=$(mktemp -d "$W/tmp/asc.XXXXXX")
+  printf '%s\n' "$KEY" > "$KEYDIR/AuthKey.p8"
+  unset KEY
   # Unlocked only now: the wait for a gap can outlast the keychain's idle hour.
   security unlock-keychain -p "$(cat "$PASS")" "$KC"
   echo "$(date -u +%T) archive, signed"

@@ -251,7 +251,8 @@ the keychain group in the app: an archive built unsigned loses them in the expor
 project first, with no key (`ios-prepare`), then signs (`ios`), one signing step at a time (a lock whose step was killed
 is taken over), with the Apple Development identity in its keychain `invincible-ios`, unlocked just before signing and
 locked again after, or the step fails. Automatic signing gets its profiles with the App
-Store Connect key, sent over ssh's stdin into a private folder for the signing step alone. That step still runs the
+Store Connect key, sent over ssh's stdin for the signing step alone and held in memory until just before signing,
+then in a private folder. That step still runs the
 project's build phases, and the mini user's other processes could read the key while it is there: a separate user on the
 mini, or a key with a narrower role, would close that. The MacBook then signs the archive for the App Store, checks the
 result against what was archived (`fork/mobile/entitlements.mjs`: every entitlement kept, push for production, no
