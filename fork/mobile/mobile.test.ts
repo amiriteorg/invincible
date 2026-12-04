@@ -9,7 +9,7 @@ import * as NodeTest from "node:test";
 
 import { ANDROID_PACKAGE, IOS_BUNDLE_ID, IOS_SCHEME, MOBILE_VERSION, SCHEME } from "../ids.ts";
 import { buildNumber, versionCode, withFork } from "./config.ts";
-import { EDITS, prepared } from "./prepare.mjs";
+import { EDITS, prepared, preparedFiles } from "./prepare.mjs";
 
 const ROOT = NodePath.resolve(import.meta.dirname, "../..");
 const require = NodeModule.createRequire(import.meta.url);
@@ -152,6 +152,27 @@ NodeTest.test(
         NodePath.join(ROOT, "fork/mobile/stubs", STAND_INS["expo-observe"]),
         "utf8",
       ).includes("export const Observe"),
+    );
+  },
+);
+
+NodeTest.test(
+  "a copy is prepared whole or not at all: every edit is checked before a file is written",
+  () => {
+    const read = (file: string) => NodeFS.readFileSync(NodePath.join(ROOT, file), "utf8");
+    const files = preparedFiles(read);
+    NodeAssert.deepEqual(
+      [...files.keys()].sort(),
+      [...new Set(EDITS.map((edit) => edit.file))].sort(),
+    );
+    // The last edit's file without its line: nothing comes back to write, the earlier files neither.
+    const last = EDITS.at(-1)!;
+    NodeAssert.throws(
+      () =>
+        preparedFiles((file) =>
+          file === last.file ? read(file).replace(last.from, "") : read(file),
+        ),
+      /is there 0 times/,
     );
   },
 );

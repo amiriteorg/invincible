@@ -35,6 +35,17 @@ export function prepared(text, { file, from, to }) {
   return parts.join(to);
 }
 
+/**
+ * Each file the edits change, as they leave it, made from `read` before anything is written: a line that isn't there
+ * throws with no file changed, so a copy is never left half prepared (the build skips this once app.config.ts is done).
+ */
+export function preparedFiles(read) {
+  const files = new Map();
+  for (const edit of EDITS)
+    files.set(edit.file, prepared(files.get(edit.file) ?? read(edit.file), edit));
+  return files;
+}
+
 if (import.meta.main) {
   if (NodeFS.existsSync(NodePath.join(ROOT, ".git"))) {
     console.error(
@@ -42,9 +53,9 @@ if (import.meta.main) {
     );
     process.exit(1);
   }
-  for (const edit of EDITS) {
-    const at = NodePath.join(ROOT, edit.file);
-    NodeFS.writeFileSync(at, prepared(NodeFS.readFileSync(at, "utf8"), edit));
-    console.log(`${edit.file}: the fork's`);
+  const files = preparedFiles((file) => NodeFS.readFileSync(NodePath.join(ROOT, file), "utf8"));
+  for (const [file, text] of files) {
+    NodeFS.writeFileSync(NodePath.join(ROOT, file), text);
+    console.log(`${file}: the fork's`);
   }
 }
