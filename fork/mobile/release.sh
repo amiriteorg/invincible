@@ -105,8 +105,8 @@ print("-----BEGIN PRIVATE KEY-----", *[body[i:i + 64] for i in range(0, len(body
     --p8-file-path "$KEYDIR/AuthKey.p8" > "$OUT/upload.log" 2>&1 ||
     { grep -iE "error|fail" "$OUT/upload.log" | sed -E 's/\b[A-Z0-9]{10}\b/<id>/g' | head -10; exit 1; }
   SENDING=""
-  rm -rf "$KEYDIR"
-  KEYDIR=""
+  # Uploaded: a key folder that won't go is no failure of the release (the exit handler tries again, and says so).
+  if rm -rf "$KEYDIR"; then KEYDIR=""; else echo "the local key folder $KEYDIR is still there: remove it" >&2; fi
   # Uploaded: a copy that won't go is no failure of the release.
   tidy || echo "the copy $COPY stays on the mini" >&2
   echo "uploaded: sh.invincible.bot build $BUILD of ${SHA:0:12}. App Store Connect processes it (minutes), then TestFlight offers it."
