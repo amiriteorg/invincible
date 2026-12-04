@@ -118,23 +118,28 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("secret provider 
   );
 
   it.effect(
-    "keeps a token when the US cloud, the server an unset address names, is spelled out",
+    "drops a kept token when the US cloud is spelled out: bws then uses other endpoints than an unset address's",
     () =>
       Effect.gen(function* () {
         const service = yield* ServerSettingsModule.ServerSettingsService;
         const save = (patch: unknown) =>
           decodePatch(patch).pipe(Effect.flatMap(service.updateSettings));
 
+        // Unset, bws gets api.bitwarden.com and identity.bitwarden.com; spelled out, the vault host's /api and /identity.
         yield* save(bitwarden({ accessToken: TOKEN }));
         const spelled = yield* save(
           bitwarden({ accessToken: SECRET_REDACTED, serverUrl: "https://vault.bitwarden.com/" }),
         );
         assert.deepEqual(configOf(spelled), {
-          accessToken: TOKEN,
+          accessToken: "",
           serverUrl: "https://vault.bitwarden.com/",
         });
+        // A token typed for it is its own: settings back on the unset address don't read it.
+        yield* save(
+          bitwarden({ accessToken: OTHER_TOKEN, serverUrl: "https://vault.bitwarden.com/" }),
+        );
         assert.deepEqual(configOf(yield* save(bitwarden({ accessToken: SECRET_REDACTED }))), {
-          accessToken: TOKEN,
+          accessToken: "",
         });
       }).pipe(Effect.provide(layer())),
   );

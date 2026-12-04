@@ -36,16 +36,11 @@ const secretFieldsByKind = new Map(
 interface SecretDestination {
   readonly secret: string;
   readonly url: string;
-  /** Where the secret is sent while `url` is unset. */
-  readonly defaultUrl: string;
 }
 
 /** Per kind, the config field holding a secret and the one naming where it is sent. */
 const secretDestinations = new Map<string, SecretDestination>([
-  [
-    Bitwarden.definition.kind,
-    { secret: "accessToken", url: "serverUrl", defaultUrl: Bitwarden.BITWARDEN_US_SERVER_URL },
-  ],
+  [Bitwarden.definition.kind, { secret: "accessToken", url: "serverUrl" }],
 ]);
 
 const encode = (value: string) => Buffer.from(value, "utf8").toString("base64url");
@@ -60,11 +55,12 @@ function normalizedUrl(url: string): string {
 
 // The slot names the server too, so settings still naming the old one never read a token saved
 // for a new one, even if a save stops between the store and the file. Hashed: a URL can outgrow
-// a file name.
+// a file name. An unset address is a destination of its own: the driver sends it to the cloud's
+// own API and identity hosts, not to an address's /api and /identity, so "" stands for it.
 function destinationKey(config: Readonly<Record<string, unknown>>, to: SecretDestination) {
   const url = config[to.url];
   return NodeCrypto.createHash("sha256")
-    .update(normalizedUrl(typeof url === "string" ? url : to.defaultUrl))
+    .update(typeof url === "string" ? normalizedUrl(url) : "")
     .digest("base64url");
 }
 
@@ -101,25 +97,15 @@ export function withoutRedirectedSecretProviderSecrets(
       const previous = Object.hasOwn(current, id)
         ? current[id as keyof SecretProviders]
         : undefined;
-      if (
-        to === undefined ||
-        previous?.kind !== entry.kind ||
-        !Predicate.isObject(entry.config) ||
-        !Predicate.isObject(previous.config)
-      )
-        return [id, entry];
-      // Compared as sent: an unset address is the default one, spelled out or not.
-      const sent = (config: object): Record<string, unknown> => ({
-        ...config,
-        [to.url]: (config as Record<string, unknown>)[to.url] ?? to.defaultUrl,
-      });
-      const config = sent(entry.config);
-      const secret = rebind(config, sent(previous.config), to.secret, to.url)[to.secret];
+      // An unset address and one spelled out are different destinations, as destinationKey has them.
       return [
         id,
-        secret === config[to.secret]
-          ? entry
-          : { ...entry, config: { ...entry.config, [to.secret]: secret } },
+        to !== undefined &&
+        previous?.kind === entry.kind &&
+        Predicate.isObject(entry.config) &&
+        Predicate.isObject(previous.config)
+          ? { ...entry, config: rebind(entry.config, previous.config, to.secret, to.url) }
+          : entry,
       ];
     }),
   ) as SecretProviders;
