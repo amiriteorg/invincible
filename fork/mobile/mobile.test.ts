@@ -130,6 +130,32 @@ NodeTest.test("upstream's config and Metro config end where the fork's are put, 
   }
 });
 
+NodeTest.test(
+  "the Android app links no Expo observation, which stops its start with no Expo project",
+  () => {
+    // expo-image asks for ExpoObserve whenever it is linked; on Android its manager then throws for want of a project ID,
+    // before the app is registered.
+    const file = "apps/mobile/package.json";
+    const text = NodeFS.readFileSync(NodePath.join(ROOT, file), "utf8");
+    const out = EDITS.filter((edit) => edit.file === file).reduce(
+      (now, edit) => prepared(now, edit),
+      text,
+    );
+    const autolinking = JSON.parse(out).expo.autolinking;
+    NodeAssert.ok(autolinking.android?.exclude?.includes("expo-observe"));
+    NodeAssert.deepEqual(
+      { ...autolinking, android: undefined },
+      { ...JSON.parse(text).expo.autolinking, android: undefined },
+    );
+    NodeAssert.ok(
+      NodeFS.readFileSync(
+        NodePath.join(ROOT, "fork/mobile/stubs", STAND_INS["expo-observe"]),
+        "utf8",
+      ).includes("export const Observe"),
+    );
+  },
+);
+
 NodeTest.test("the phone says the fork's name and port, and no T3 host", () => {
   for (const [from, to] of [
     ['msg("Open {app}", { app: "T3" })', 'msg("Open {app}", { app: "Invincible" })'],
