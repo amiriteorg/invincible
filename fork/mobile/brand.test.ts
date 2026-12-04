@@ -13,6 +13,7 @@ import { ATTRIBUTION } from "../attribution.ts";
 import { PRODUCT } from "../ids.ts";
 import { findings, bundlesAt } from "./check-bundle.mjs";
 import { withFork as withForkConfig } from "./config.ts";
+import { TRANSLATIONS, withoutT3 } from "./prepare.mjs";
 
 const ROOT = NodePath.resolve(import.meta.dirname, "../..");
 const COMPONENTS = NodePath.join(ROOT, "apps/mobile/src/components");
@@ -204,6 +205,26 @@ NodeTest.test(
       NodeAssert.equal(run(NodePath.join(dir, "empty")).status, 2);
     } finally {
       NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test(
+  "the phone's translations leave out what names T3, and keep the rest as it is",
+  () => {
+    const folder = NodePath.join(ROOT, TRANSLATIONS);
+    const files = NodeFS.readdirSync(folder).filter((name) => name.endsWith(".json"));
+    NodeAssert.ok(files.length > 1);
+    for (const name of files) {
+      const before = JSON.parse(read(NodePath.join(folder, name)));
+      const out = withoutT3(read(NodePath.join(folder, name)));
+      const after = JSON.parse(out);
+      NodeAssert.doesNotMatch(out, /\bT3/, name);
+      NodeAssert.deepEqual(findings(out), [], name);
+      for (const [key, value] of Object.entries(before))
+        if (!/\bT3/.test(JSON.stringify(value)))
+          NodeAssert.deepEqual(after[key], value, `${name} ${key}`);
+      NodeAssert.equal(withoutT3(out), out);
     }
   },
 );
