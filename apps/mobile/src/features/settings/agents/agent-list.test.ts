@@ -12,6 +12,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   addableAgentKinds,
   agentControls,
+  agentEnabled,
   agentRows,
   agentStatus,
   planAgentCreate,
@@ -195,6 +196,36 @@ describe("planAgentToggle", () => {
       operation: "upsert",
       instanceId: "opencode",
       instance: { driver: "opencode", enabled: true },
+    });
+  });
+
+  it("turns on an agent whose saved config also says off, and leaves that flag alone otherwise", () => {
+    const antigravity = driver("antigravity");
+    const saved = (configEnabled: boolean) => ({
+      instanceId: id("antigravity"),
+      driver: antigravity,
+      instance: {
+        driver: antigravity,
+        enabled: false,
+        config: { enabled: configEnabled, binaryPath: "/opt/ag" },
+      },
+    });
+    const on = planAgentToggle(saved(false), true);
+    expect(on).toEqual({
+      operation: "upsert",
+      instanceId: "antigravity",
+      instance: {
+        driver: "antigravity",
+        enabled: true,
+        config: { enabled: true, binaryPath: "/opt/ag" },
+      },
+    });
+    expect(
+      agentEnabled({ driver: antigravity, instance: "instance" in on ? on.instance : undefined }),
+    ).toBe(true);
+    // Off needs only the top-level flag; a config's own flag is kept as saved.
+    expect(planAgentToggle(saved(true), false)).toMatchObject({
+      instance: { enabled: false, config: { enabled: true, binaryPath: "/opt/ag" } },
     });
   });
 });

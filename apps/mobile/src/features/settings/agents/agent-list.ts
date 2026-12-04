@@ -10,6 +10,7 @@ import {
   isManagedSettingPath,
   ProviderDriverKind,
   ProviderInstanceId,
+  providerInstanceConfigEnabledFlag,
   resolveOfficialAcpRegistryIconUrl,
   resolveProviderInstanceEnabled,
   type AcpRegistrySearchAgent,
@@ -152,14 +153,23 @@ export function agentStatus(row: Pick<AgentRow, "driver" | "instance" | "provide
   return status(m(msg({ context: "agent status" })`Ready`), true);
 }
 
+/** A saved config's own `enabled: false` also keeps it off, so on clears it as the server's hydration does. */
 export function planAgentToggle(
   row: Pick<AgentRow, "instanceId" | "driver" | "instance">,
   enabled: boolean,
 ): ProviderInstanceMutation {
+  const instance = row.instance ?? { driver: row.driver };
+  const config = instance.config;
   return {
     operation: "upsert",
     instanceId: row.instanceId,
-    instance: { ...(row.instance ?? { driver: row.driver }), enabled },
+    instance: {
+      ...instance,
+      enabled,
+      ...(enabled && providerInstanceConfigEnabledFlag(config) === false
+        ? { config: { ...(config as Record<string, unknown>), enabled: true } }
+        : {}),
+    },
   };
 }
 
