@@ -229,7 +229,9 @@ const SIGNING_INPUT =
   "ASC_KEY_ID=ABCDE12345\nASC_ISSUER_ID=01234567-89ab-cdef-0123-456789abcdef\n" +
   "-----BEGIN PRIVATE KEY-----\nnot-a-key\n-----END PRIVATE KEY-----\n";
 // The signing lock is lockf's, the Mac's: elsewhere these tests are skipped and say so.
-const MAC = process.platform === "darwin" ? {} : { skip: "lockf, the signing lock, is the Mac's" };
+const MAC = NodeFS.existsSync("/usr/bin/lockf")
+  ? {}
+  : { skip: "lockf, the signing lock, is the Mac's" };
 const held = (lock: string) =>
   NodeChildProcess.spawnSync("lockf", ["-k", "-s", "-t", "0", lock, "true"]).status === 75;
 const until = (done: () => boolean) => {
