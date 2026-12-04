@@ -117,6 +117,28 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("secret provider 
     }).pipe(Effect.provide(layer())),
   );
 
+  it.effect(
+    "keeps a token when the US cloud, the server an unset address names, is spelled out",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const save = (patch: unknown) =>
+          decodePatch(patch).pipe(Effect.flatMap(service.updateSettings));
+
+        yield* save(bitwarden({ accessToken: TOKEN }));
+        const spelled = yield* save(
+          bitwarden({ accessToken: SECRET_REDACTED, serverUrl: "https://vault.bitwarden.com/" }),
+        );
+        assert.deepEqual(configOf(spelled), {
+          accessToken: TOKEN,
+          serverUrl: "https://vault.bitwarden.com/",
+        });
+        assert.deepEqual(configOf(yield* save(bitwarden({ accessToken: SECRET_REDACTED }))), {
+          accessToken: TOKEN,
+        });
+      }).pipe(Effect.provide(layer())),
+  );
+
   it.effect("keeps a token for another server in a slot of its own, and removes the old one", () =>
     Effect.gen(function* () {
       const service = yield* ServerSettingsModule.ServerSettingsService;

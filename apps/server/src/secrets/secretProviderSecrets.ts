@@ -97,18 +97,29 @@ export function withoutRedirectedSecretProviderSecrets(
 ): SecretProviders {
   return Object.fromEntries(
     Object.entries(next).map(([id, entry]) => {
-      const fields = secretDestinations.get(entry.kind);
+      const to = secretDestinations.get(entry.kind);
       const previous = Object.hasOwn(current, id)
         ? current[id as keyof SecretProviders]
         : undefined;
+      if (
+        to === undefined ||
+        previous?.kind !== entry.kind ||
+        !Predicate.isObject(entry.config) ||
+        !Predicate.isObject(previous.config)
+      )
+        return [id, entry];
+      // Compared as sent: an unset address is the default one, spelled out or not.
+      const sent = (config: object): Record<string, unknown> => ({
+        ...config,
+        [to.url]: (config as Record<string, unknown>)[to.url] ?? to.defaultUrl,
+      });
+      const config = sent(entry.config);
+      const secret = rebind(config, sent(previous.config), to.secret, to.url)[to.secret];
       return [
         id,
-        fields !== undefined &&
-        previous?.kind === entry.kind &&
-        Predicate.isObject(entry.config) &&
-        Predicate.isObject(previous.config)
-          ? { ...entry, config: rebind(entry.config, previous.config, fields.secret, fields.url) }
-          : entry,
+        secret === config[to.secret]
+          ? entry
+          : { ...entry, config: { ...entry.config, [to.secret]: secret } },
       ];
     }),
   ) as SecretProviders;

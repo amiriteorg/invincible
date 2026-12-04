@@ -221,14 +221,31 @@ describe("Bitwarden Secrets Manager driver", () => {
         assert.notStrictEqual(configFileOf(eu?.args ?? []), configFileOf(us?.args ?? []));
         const stateOf = (invocation: Invocation | undefined) =>
           `${NodePath.dirname(configFileOf(invocation?.args ?? []))}/state`;
-        assert.strictEqual(
-          eu?.config,
-          `[profiles.secret-provider]\nserver_base = "https://vault.bitwarden.eu"\nstate_dir = "${stateOf(eu)}"\n`,
-        );
-        assert.strictEqual(
-          us?.config,
-          `[profiles.secret-provider]\nserver_api = "https://api.bitwarden.com"\nserver_identity = "https://identity.bitwarden.com"\nstate_dir = "${stateOf(us)}"\n`,
-        );
+        // Read back as `bws` reads it: a temporary folder's path can hold what TOML escapes.
+        const profileOf = (invocation: Invocation | undefined) => {
+          const [header, ...pairs] = (invocation?.config ?? "").split("\n");
+          assert.strictEqual(pairs.pop(), "");
+          return {
+            header,
+            ...Object.fromEntries(
+              pairs.map((line) => [
+                line.split(" = ")[0],
+                JSON.parse(line.slice(line.indexOf(" = ") + 3)),
+              ]),
+            ),
+          };
+        };
+        assert.deepStrictEqual(profileOf(eu), {
+          header: "[profiles.secret-provider]",
+          server_base: "https://vault.bitwarden.eu",
+          state_dir: stateOf(eu),
+        });
+        assert.deepStrictEqual(profileOf(us), {
+          header: "[profiles.secret-provider]",
+          server_api: "https://api.bitwarden.com",
+          server_identity: "https://identity.bitwarden.com",
+          state_dir: stateOf(us),
+        });
         assert.isFalse(NodeFS.existsSync(configFileOf(us?.args ?? [])));
       }).pipe(env, Effect.provide(bws.layer));
     },
