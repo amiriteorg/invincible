@@ -150,7 +150,10 @@ NodeTest.test("main's head, from a clean tree, goes to the mini", () => {
 });
 
 /** mini-build.sh as the mini runs it, in a home of its own. */
-function miniBuild(args: ReadonlyArray<string>, { checkout = false, stdin = "" } = {}) {
+function miniBuild(
+  args: ReadonlyArray<string>,
+  { checkout = false, stdin = "", keychain = false, locked = false } = {},
+) {
   const home = temp();
   const copy = NodePath.join(
     home,
@@ -160,18 +163,30 @@ function miniBuild(args: ReadonlyArray<string>, { checkout = false, stdin = "" }
   );
   NodeFS.mkdirSync(copy, { recursive: true });
   if (checkout) NodeFS.mkdirSync(NodePath.join(copy, ".git"));
-  return NodeChildProcess.spawnSync("bash", [NodePath.join(HERE, "mini-build.sh"), ...args], {
+  if (keychain) {
+    NodeFS.mkdirSync(NodePath.join(home, "Library", "Keychains"), { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(home, "Library", "Keychains", "invincible-ios.keychain-db"),
+      "",
+    );
+    NodeFS.mkdirSync(NodePath.join(home, ".invincible-ios"));
+    NodeFS.writeFileSync(NodePath.join(home, ".invincible-ios", "keychain-pass"), "not-a-password");
+  }
+  const lock = NodePath.join(home, "work", "invapp-desk.noindex", "tmp", "ios-signing.lock");
+  if (locked) NodeFS.mkdirSync(lock, { recursive: true });
+  const run = NodeChildProcess.spawnSync("bash", [NodePath.join(HERE, "mini-build.sh"), ...args], {
     encoding: "utf8",
     input: stdin,
     env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: home },
   });
+  return Object.assign(run, { lock });
 }
 
 const COPY = "phone-0123456789ab-202612041200";
 for (const [why, args, options, said] of [
   ["the copy's name isn't one", ["../elsewhere", "202612041200", "ios"], {}, /not a copy's name/],
   ["the build isn't a minute", [COPY, "2026", "android"], {}, /yyyymmddHHMM/],
-  ["the platform isn't one", [COPY, "202612041200", "web"], {}, /ios or android/],
+  ["the platform isn't one", [COPY, "202612041200", "web"], {}, /ios-prepare, ios or android/],
   ["there's no iOS keychain", [COPY, "202612041200", "ios"], {}, /no iOS keychain/],
   [
     "it is a git checkout",
@@ -185,3 +200,30 @@ for (const [why, args, options, said] of [
     NodeAssert.notEqual(run.status, 0);
     NodeAssert.match(run.stderr, said);
   });
+
+// What the signing step is sent: the ids, then a key (made up here).
+const SIGNING_INPUT =
+  "ASC_KEY_ID=ABCDE12345\nASC_ISSUER_ID=01234567-89ab-cdef-0123-456789abcdef\n" +
+  "-----BEGIN PRIVATE KEY-----\nnot-a-key\n-----END PRIVATE KEY-----\n";
+
+NodeTest.test("a second signing step is refused while one holds the keychain", () => {
+  const run = miniBuild([COPY, "202612041200", "ios"], {
+    keychain: true,
+    locked: true,
+    stdin: SIGNING_INPUT,
+  });
+  NodeAssert.notEqual(run.status, 0);
+  NodeAssert.match(run.stderr, /another iPhone build is signing/);
+  // The lock is the other build's: this one leaves it.
+  NodeAssert.ok(NodeFS.existsSync(run.lock));
+});
+
+NodeTest.test(
+  "the signing step needs the project made first, and frees the lock however it ends",
+  () => {
+    const run = miniBuild([COPY, "202612041200", "ios"], { keychain: true, stdin: SIGNING_INPUT });
+    NodeAssert.notEqual(run.status, 0);
+    NodeAssert.match(run.stderr, /run ios-prepare first/);
+    NodeAssert.ok(!NodeFS.existsSync(run.lock));
+  },
+);

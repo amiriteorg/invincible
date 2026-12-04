@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Releases the phone app of main's head, from a checkout of it on this Mac (the owner's MacBook, which holds the keys):
-# - ios: the iPhone app to TestFlight (App Store Connect's "Invincible Bot", sh.invincible.bot). Archived and signed on the
-#   Mac mini (fork/mobile/mini-build.sh), the App Store Connect key going over ssh's stdin for that run alone; here signed
-#   for the App Store, checked against what was archived (fork/mobile/entitlements.mjs), and uploaded.
+# - ios: the iPhone app to TestFlight (App Store Connect's "Invincible Bot", sh.invincible.bot). Made, then archived and
+#   signed on the Mac mini (fork/mobile/mini-build.sh), the App Store Connect key going over ssh's stdin for the signing step
+#   alone; here signed for the App Store, checked against what was archived (fork/mobile/entitlements.mjs), and uploaded.
 # - android: an arm64 APK built on the mini, signed here with the existing Invincible app's release key (whose certificate
-#   it must carry, so it installs over that app), checked, and published as a pre-release of amiriteorg/invincible.
+#   it must carry, so it installs over that app), checked, and published as a pre-release of amiriteorg/invincible once the
+#   copy GitHub serves matches (a draft until then).
 # Keys stay on this Mac: App Store Connect's in the login keychain (asc-api-key, asc-api-key-id, asc-api-issuer; account
 # wckdboy), Android's at ~/Library/Application Support/Invincible/android/release.p12 with its password in the keychain
 # (invincible-android-release; account invincible). Nothing secret is printed. A build is numbered by the UTC minute.
@@ -28,8 +29,8 @@ mkdir -p "$OUT"
 W=work/invapp-desk.noindex
 ssh() { command ssh -o BatchMode=yes -o ServerAliveInterval=30 "$@"; }
 echo "$WHAT $BUILD of ${SHA:0:12}: a copy to the mini"
-git archive --format=tar HEAD -- . ':!.repos' | ssh "$MINI" "set -e; mkdir $W/$COPY && tar -x -C $W/$COPY"
-build="bash $W/$COPY/fork/mobile/mini-build.sh $COPY $BUILD $WHAT"
+git archive --format=tar "$SHA" -- . ':!.repos' | ssh "$MINI" "set -e; mkdir $W/$COPY && tar -x -C $W/$COPY"
+build="bash $W/$COPY/fork/mobile/mini-build.sh $COPY $BUILD"
 tidy() { ssh "$MINI" "rm -rf $W/$COPY $W/out/$COPY.xcarchive $W/out/$COPY-arm64-unsigned.apk"; }
 
 if [ "$WHAT" = ios ]; then
@@ -43,7 +44,8 @@ if not re.fullmatch(r"[A-Za-z0-9+/=]{100,}", body): sys.exit("the keychain holds
 print("-----BEGIN PRIVATE KEY-----", *[body[i:i + 64] for i in range(0, len(body), 64)], "-----END PRIVATE KEY-----", sep="\n")
 ' > "$KEYDIR/AuthKey.p8"
   ASC_KEY_ID=$(kc asc-api-key-id) ASC_ISSUER_ID=$(kc asc-api-issuer)
-  { printf 'ASC_KEY_ID=%s\nASC_ISSUER_ID=%s\n' "$ASC_KEY_ID" "$ASC_ISSUER_ID"; cat "$KEYDIR/AuthKey.p8"; } | ssh "$MINI" "$build"
+  ssh "$MINI" "$build ios-prepare" < /dev/null
+  { printf 'ASC_KEY_ID=%s\nASC_ISSUER_ID=%s\n' "$ASC_KEY_ID" "$ASC_ISSUER_ID"; cat "$KEYDIR/AuthKey.p8"; } | ssh "$MINI" "$build ios"
   ssh "$MINI" "tar -C $W/out -cf - $COPY.xcarchive" | tar -x -C "$OUT"
   ARCHIVE=$OUT/$COPY.xcarchive APP=$OUT/$COPY.xcarchive/Products/Applications/Invincible.app
   TEAM=$(codesign -d --entitlements - --xml "$APP" 2>/dev/null | plutil -convert json -o - - |
@@ -70,7 +72,7 @@ print("-----BEGIN PRIVATE KEY-----", *[body[i:i + 64] for i in range(0, len(body
   tidy
   echo "uploaded: sh.invincible.bot build $BUILD of ${SHA:0:12}. App Store Connect processes it (minutes), then TestFlight offers it."
 else
-  ssh "$MINI" "$build" < /dev/null
+  ssh "$MINI" "$build android" < /dev/null
   scp -q -o BatchMode=yes "$MINI:$W/out/$COPY-arm64-unsigned.apk" "$OUT/unsigned.apk"
   TOOLS=$(ls -d "${ANDROID_HOME:-$HOME/Library/Android/sdk}"/build-tools/* | sort -V | tail -1)
   APK=$OUT/Invincible-$BUILD.apk KS="$HOME/Library/Application Support/Invincible/android/release.p12"
@@ -94,10 +96,13 @@ Invincible for Android, built from main \`${SHA:0:12}\`.
 
 To install: download \`Invincible-$BUILD.apk\` on the phone and open it (allow installs from your browser if Android asks).
 NOTES
+  # A draft until the copy GitHub serves is the one signed here.
   gh release create "android-$BUILD" -R amiriteorg/invincible --target "$SHA" --title "Invincible for Android $BUILD" \
-    --notes-file "$OUT/notes.md" --prerelease "$APK"
+    --notes-file "$OUT/notes.md" --prerelease --draft "$APK"
   gh release download "android-$BUILD" -R amiriteorg/invincible -D "$OUT/check" --clobber
-  [ "$(shasum -a 256 "$OUT/check/Invincible-$BUILD.apk" | cut -d' ' -f1)" = "$hash" ] || { echo "the published APK differs from the one signed here" >&2; exit 1; }
+  [ "$(shasum -a 256 "$OUT/check/Invincible-$BUILD.apk" | cut -d' ' -f1)" = "$hash" ] ||
+    { echo "GitHub's copy differs from the APK signed here: the draft android-$BUILD stays unpublished" >&2; exit 1; }
+  gh release edit "android-$BUILD" -R amiriteorg/invincible --draft=false > /dev/null
   tidy
   echo "published android-$BUILD ($version, code $code); its copy on GitHub matches"
 fi

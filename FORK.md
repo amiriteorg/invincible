@@ -242,16 +242,20 @@ however the job ended.
 
 - **iPhone**: to TestFlight, as the existing "Invincible Bot" app (`sh.invincible.bot`; its Internal group gets every build).
 - **Android**: as a pre-release of this repository, an arm64 APK signed with the existing Invincible app's release key, so
-  it installs over that app. The script refuses an APK with any other certificate, and checks the copy GitHub serves.
+  it installs over that app. The script refuses an APK with any other certificate, and publishes the release (a draft
+  until then) only once the copy GitHub serves is the one signed.
 
 Both are built on the Mac mini (`fork/mobile/mini-build.sh`), in a copy of the commit, at nice 10 and in the gaps between
 CI's iPhone jobs. The iPhone archive is signed there, because signing at archive time is what puts the app group, push and
-the keychain group in the app: an archive built unsigned loses them in the export and still uploads. The mini signs with
-the Apple Development identity in its keychain `invincible-ios`, and automatic signing gets its profiles with the App Store
-Connect key, which goes over ssh's stdin into a private folder for that run alone. The MacBook then signs the archive for the
-App Store, checks the result against what was archived (`fork/mobile/entitlements.mjs`: every entitlement kept, push for
-production, no debugger), and uploads it. A build's number is the UTC minute; Android's version code is that minute counted
-from 2026 (`fork/mobile/config.ts`), as the existing app's was. `node --test fork/mobile/release.test.ts` holds the checks.
+the keychain group in the app: an archive built unsigned loses them in the export and still uploads. The mini makes the
+project first, with no key (`ios-prepare`), then signs (`ios`), one signing step at a time, with the Apple Development
+identity in its keychain `invincible-ios`, unlocked just before signing. Automatic signing gets its profiles with the App
+Store Connect key, sent over ssh's stdin into a private folder for the signing step alone. That step still runs the
+project's build phases, and the mini user's other processes could read the key while it is there: a separate user on the
+mini, or a key with a narrower role, would close that. The MacBook then signs the archive for the App Store, checks the
+result against what was archived (`fork/mobile/entitlements.mjs`: every entitlement kept, push for production, no
+debugger), and uploads it. A build's number is the UTC minute; Android's version code is that minute counted from 2026
+(`fork/mobile/config.ts`), as the existing app's was. `node --test fork/mobile/release.test.ts` holds the checks.
 
 The mini's one-time setup (4 Dec): CocoaPods and JDK 17 from Homebrew, the Android SDK, and the keychain `invincible-ios`,
 whose password is in `~/.invincible-ios/keychain-pass` (0600). The keychain is in the user's search list and locks after an
