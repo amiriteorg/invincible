@@ -1,0 +1,292 @@
+import { msg } from "gt-react-native";
+import { providerClients } from "@t3tools/client-runtime/provider-clients";
+import {
+  deriveAvailableInstanceId,
+  deriveInstanceId,
+} from "@t3tools/client-runtime/provider-instance-ids";
+import {
+  defaultInstanceIdForDriver,
+  isManagedDriverAllowed,
+  isManagedSettingPath,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  resolveOfficialAcpRegistryIconUrl,
+  resolveProviderInstanceEnabled,
+  type AcpRegistrySearchAgent,
+  type ManagedPolicySummary,
+  type ProviderInstanceConfig,
+  type ProviderInstanceMutation,
+  type ServerProvider,
+  type ServerSettings,
+} from "@t3tools/contracts";
+
+import { m } from "../../../i18n/messages";
+
+// The agents a server runs, as the web's agent settings list them (ProviderSettingsPanel), and
+// the settings writes that add, switch and remove them.
+
+export const ACP_REGISTRY_DRIVER = ProviderDriverKind.make("acpRegistry");
+const CODEX_DRIVER = ProviderDriverKind.make("codex");
+const CLAUDE_DRIVER = ProviderDriverKind.make("claudeAgent");
+const CURSOR_DRIVER = ProviderDriverKind.make("cursor");
+/** Codex's and Claude's default slots run before anyone configures them, so their ids are never free. */
+const ALWAYS_TAKEN_IDS = [
+  defaultInstanceIdForDriver(CODEX_DRIVER),
+  defaultInstanceIdForDriver(CLAUDE_DRIVER),
+];
+
+type ProviderInstances = ServerSettings["providerInstances"];
+
+export interface AgentRow {
+  readonly instanceId: ProviderInstanceId;
+  readonly driver: ProviderDriverKind;
+  /** What settings hold for it; undefined for a default slot nobody configured. */
+  readonly instance: ProviderInstanceConfig | undefined;
+  /** The driver's own slot, whose id is the driver's: it is reset, not removed. */
+  readonly isDefault: boolean;
+  /** What the server last reported; undefined until it does. */
+  readonly provider: ServerProvider | undefined;
+}
+
+export function agentRows(input: {
+  readonly providerInstances: ProviderInstances;
+  readonly providers: ReadonlyArray<ServerProvider>;
+}): AgentRow[] {
+  const live = (instanceId: ProviderInstanceId) =>
+    input.providers.find((provider) => provider.instanceId === instanceId);
+  // Cursor's default slot exists only on servers that report it.
+  const definitions = providerClients.definitions.filter(
+    (definition) =>
+      definition.driverKind !== CURSOR_DRIVER ||
+      input.providers.some(
+        (provider) => provider.instanceId === defaultInstanceIdForDriver(CURSOR_DRIVER),
+      ),
+  );
+  const byDriver = new Map<
+    ProviderDriverKind,
+    Array<[ProviderInstanceId, ProviderInstanceConfig]>
+  >();
+  for (const [instanceId, instance] of Object.entries(input.providerInstances)) {
+    const list = byDriver.get(instance.driver) ?? [];
+    list.push([ProviderInstanceId.make(instanceId), instance]);
+    byDriver.set(instance.driver, list);
+  }
+  const defaultIds = new Set<string>(
+    definitions.map((definition) => defaultInstanceIdForDriver(definition.driverKind)),
+  );
+  const rows: AgentRow[] = [];
+  for (const definition of definitions) {
+    const driver = definition.driverKind;
+    const defaultId = defaultInstanceIdForDriver(driver);
+    const explicit = Object.hasOwn(input.providerInstances, defaultId)
+      ? input.providerInstances[defaultId]
+      : undefined;
+    const hasDefaultSlot = definition.hasDefaultInstance !== false || explicit !== undefined;
+    if (
+      hasDefaultSlot &&
+      (driver === CODEX_DRIVER ||
+        driver === CLAUDE_DRIVER ||
+        explicit !== undefined ||
+        resolveProviderInstanceEnabled({ driver }))
+    ) {
+      rows.push({
+        instanceId: defaultId,
+        driver,
+        instance: explicit,
+        isDefault: true,
+        provider: live(defaultId),
+      });
+    }
+    for (const [instanceId, instance] of byDriver.get(driver) ?? []) {
+      if (instanceId === defaultId) continue;
+      rows.push({ instanceId, driver, instance, isDefault: false, provider: live(instanceId) });
+    }
+  }
+  // Drivers this app doesn't know, such as another build's, are listed as they are.
+  const known = new Set<string>(definitions.map((definition) => definition.driverKind));
+  for (const [driver, list] of byDriver) {
+    if (known.has(driver)) continue;
+    for (const [instanceId, instance] of list) {
+      rows.push({
+        instanceId,
+        driver,
+        instance,
+        isDefault: defaultIds.has(instanceId),
+        provider: live(instanceId),
+      });
+    }
+  }
+  return rows;
+}
+
+export function agentName(row: Pick<AgentRow, "driver" | "instance" | "provider">): string {
+  return (
+    row.instance?.displayName?.trim() ||
+    row.provider?.displayName?.trim() ||
+    providerClients.get(row.driver)?.label ||
+    String(row.driver)
+  );
+}
+
+/** On as settings say, which is what the next thread gets; the server's report can lag it. */
+export function agentEnabled(row: Pick<AgentRow, "driver" | "instance">): boolean {
+  return resolveProviderInstanceEnabled(row.instance ?? { driver: row.driver });
+}
+
+/** One line on where the agent stands; `ready` lights its dot. */
+export function agentStatus(row: Pick<AgentRow, "driver" | "instance" | "provider">): {
+  readonly headline: string;
+  readonly ready: boolean;
+} {
+  const provider = row.provider;
+  const status = (headline: string, ready = false) => ({ headline, ready });
+  if (!agentEnabled(row)) return status(m(msg("Turned off")));
+  if (!provider) return status(m(msg("Checking…")));
+  if (!provider.installed) return status(m(msg("Not installed")));
+  if (provider.auth.status === "unauthenticated") return status(m(msg("Not signed in")));
+  if (provider.status === "warning") return status(m(msg("Needs attention")));
+  if (provider.status === "error") {
+    return status(m(msg({ context: "agent status" })`Unavailable`));
+  }
+  if (provider.auth.status === "authenticated") return status(m(msg("Signed in")), true);
+  return status(m(msg({ context: "agent status" })`Ready`), true);
+}
+
+export function planAgentToggle(
+  row: Pick<AgentRow, "instanceId" | "driver" | "instance">,
+  enabled: boolean,
+): ProviderInstanceMutation {
+  return {
+    operation: "upsert",
+    instanceId: row.instanceId,
+    instance: { ...(row.instance ?? { driver: row.driver }), enabled },
+  };
+}
+
+/**
+ * What a person may change on this server: nothing the policy manages, and a driver it refuses
+ * may be turned off but not on. An added agent is removed; a configured default slot is reset.
+ */
+export function agentControls(
+  row: Pick<AgentRow, "instanceId" | "driver" | "instance" | "isDefault">,
+  policy: ManagedPolicySummary | undefined,
+): {
+  readonly canToggle: boolean;
+  readonly removal: "remove" | "reset" | null;
+  readonly lockedBy?: string;
+} {
+  if (policy && isManagedSettingPath(policy, `providerInstances.${row.instanceId}`)) {
+    return { canToggle: false, removal: null, lockedBy: policy.organization };
+  }
+  return {
+    canToggle: agentEnabled(row) || isManagedDriverAllowed(policy, row.driver),
+    removal: !row.isDefault ? "remove" : row.instance !== undefined ? "reset" : null,
+  };
+}
+
+function configString(config: unknown, key: string): string | null {
+  if (config === null || typeof config !== "object") return null;
+  const value = (config as Record<string, unknown>)[key];
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+}
+
+/** A registry agent's downloaded files go once no agent uses them; the server decides that. */
+export function planAgentRemoval(row: {
+  readonly instanceId: ProviderInstanceId;
+  readonly instance: ProviderInstanceConfig | undefined;
+}): { readonly mutation: ProviderInstanceMutation; readonly uninstallAgentId: string | null } {
+  const config = row.instance?.config;
+  return {
+    mutation: { operation: "remove", instanceId: row.instanceId },
+    uninstallAgentId:
+      row.instance?.driver === ACP_REGISTRY_DRIVER && configString(config, "source") !== "local"
+        ? configString(config, "agentId")
+        : null,
+  };
+}
+
+/** Built-in agents the policy allows, the featured first; the registry is searched apart. */
+export function addableAgentKinds(policy: ManagedPolicySummary | undefined) {
+  const allowed = providerClients.definitions.filter(
+    (definition) =>
+      definition.driverKind !== ACP_REGISTRY_DRIVER &&
+      isManagedDriverAllowed(policy, definition.driverKind),
+  );
+  return [
+    ...allowed.filter((definition) => definition.featured !== false),
+    ...allowed.filter((definition) => definition.featured === false),
+  ];
+}
+
+const BUILT_IN_REGISTRY_AGENT_IDS = new Set(
+  providerClients.definitions.flatMap((definition) => definition.acpRegistryAgentIds ?? []),
+);
+
+function isAddedRegistryAgent(providerInstances: ProviderInstances, agentId: string) {
+  return Object.values(providerInstances).some(
+    (instance) =>
+      instance.driver === ACP_REGISTRY_DRIVER &&
+      configString(instance.config, "source") !== "local" &&
+      configString(instance.config, "agentId") === agentId,
+  );
+}
+
+/** Registry results less the agents built in here, each marked if this server has it already. */
+export function registryAgentChoices(
+  agents: ReadonlyArray<AcpRegistrySearchAgent>,
+  providerInstances: ProviderInstances,
+) {
+  return agents
+    .filter((agent) => !BUILT_IN_REGISTRY_AGENT_IDS.has(agent.id))
+    .map((agent) => ({ agent, added: isAddedRegistryAgent(providerInstances, agent.id) }));
+}
+
+export type AgentKind =
+  | { readonly type: "driver"; readonly driver: ProviderDriverKind }
+  | { readonly type: "registry"; readonly agent: AcpRegistrySearchAgent };
+
+/** A new agent, on, under a free id made from its name, as the web's Add agent makes it. */
+export function planAgentCreate(input: {
+  readonly providerInstances: ProviderInstances;
+  readonly policy: ManagedPolicySummary | undefined;
+  readonly kind: AgentKind;
+  readonly name: string;
+}): { readonly mutation: ProviderInstanceMutation } | { readonly error: string } {
+  const name = input.name.trim();
+  if (name.length === 0) return { error: m(msg("Enter a name for this agent.")) };
+  const driver = input.kind.type === "driver" ? input.kind.driver : ACP_REGISTRY_DRIVER;
+  const driverLabel = providerClients.get(driver)?.label;
+  const fallback = input.kind.type === "driver" ? driver : `${driver}_custom`;
+  const instanceId = ProviderInstanceId.make(
+    deriveAvailableInstanceId(
+      (label) =>
+        input.kind.type === "driver" && label === driverLabel
+          ? driver
+          : deriveInstanceId(driver, label) || fallback,
+      name,
+      new Set([...ALWAYS_TAKEN_IDS, ...Object.keys(input.providerInstances)]),
+    ),
+  );
+  if (input.policy && isManagedSettingPath(input.policy, `providerInstances.${instanceId}`)) {
+    return { error: m(msg`Managed by ${{ organization: input.policy.organization }}.`) };
+  }
+  let config: Record<string, unknown> | undefined;
+  if (input.kind.type === "registry") {
+    const iconUrl = resolveOfficialAcpRegistryIconUrl(input.kind.agent.icon);
+    config = {
+      agentId: input.kind.agent.id,
+      distribution: "auto",
+      ...(iconUrl ? { registryIconUrl: iconUrl } : {}),
+    };
+  } else if (driver === CODEX_DRIVER) {
+    // Codex signs in with what its CLI already has on the server, as the web's manual setup does.
+    config = { setupMode: "existing" };
+  }
+  return {
+    mutation: {
+      operation: "create",
+      instanceId,
+      instance: { driver, enabled: true, displayName: name, ...(config ? { config } : {}) },
+    },
+  };
+}

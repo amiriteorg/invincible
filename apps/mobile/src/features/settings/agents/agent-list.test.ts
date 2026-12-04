@@ -1,0 +1,397 @@
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type AcpRegistrySearchAgent,
+  type ManagedPolicySummary,
+  type ProviderInstanceConfig,
+  type ServerProvider,
+  type ServerSettings,
+} from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  addableAgentKinds,
+  agentControls,
+  agentRows,
+  agentStatus,
+  planAgentCreate,
+  planAgentRemoval,
+  planAgentToggle,
+  registryAgentChoices,
+} from "./agent-list";
+
+const driver = (kind: string) => ProviderDriverKind.make(kind);
+const instances = (value: Record<string, ProviderInstanceConfig>) =>
+  value as ServerSettings["providerInstances"];
+const id = (value: string) => ProviderInstanceId.make(value);
+
+function provider(overrides: Partial<ServerProvider> & Pick<ServerProvider, "instanceId">) {
+  return {
+    driver: driver(String(overrides.instanceId)),
+    enabled: true,
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-12-04T00:00:00.000Z",
+    models: [],
+    slashCommands: [],
+    skills: [],
+    ...overrides,
+  } as ServerProvider;
+}
+
+function registryAgent(agentId: string, name: string): AcpRegistrySearchAgent {
+  return {
+    id: agentId,
+    name,
+    version: "1.2.3",
+    description: `${name} agent`,
+    authors: [],
+    license: null,
+    website: null,
+    repository: null,
+    icon: null,
+    distribution: "npx",
+    integrity: null,
+  } as unknown as AcpRegistrySearchAgent;
+}
+
+const policy = (summary: Partial<ManagedPolicySummary>) =>
+  ({ organization: "Acme", lockedSettings: [], ...summary }) as ManagedPolicySummary;
+
+describe("agentRows", () => {
+  it("lists Codex and Claude always, a default slot that is on or configured, then the rest", () => {
+    const providerInstances = instances({
+      claudeAgent_work: { driver: driver("claudeAgent"), displayName: "Work" },
+      opencode: { driver: driver("opencode"), enabled: true },
+      acpRegistry_gemini: {
+        driver: driver("acpRegistry"),
+        config: { agentId: "gemini", distribution: "auto" },
+      },
+      legacy_one: { driver: driver("someFork") },
+    });
+    const rows = agentRows({ providerInstances, providers: [] });
+    expect(rows.map((row) => [row.instanceId, row.isDefault])).toEqual([
+      ["codex", true],
+      ["claudeAgent", true],
+      ["claudeAgent_work", false],
+      ["opencode", true],
+      ["acpRegistry_gemini", false],
+      ["legacy_one", false],
+    ]);
+    // A default slot nobody configured carries no saved instance.
+    expect(rows[0]?.instance).toBeUndefined();
+    expect(rows.find((row) => row.instanceId === "opencode")?.instance).toEqual({
+      driver: "opencode",
+      enabled: true,
+    });
+  });
+
+  it("places Cursor's slot in order only when the server reports it, and pairs live status", () => {
+    const cursor = provider({ instanceId: id("cursor"), driver: driver("cursor") });
+    const codex = provider({ instanceId: id("codex"), driver: driver("codex"), version: "0.98" });
+    const ids = (rows: ReturnType<typeof agentRows>) => rows.map((row) => row.instanceId);
+    const bare = agentRows({ providerInstances: {}, providers: [codex] });
+    expect(ids(bare)).toEqual(["codex", "claudeAgent"]);
+    expect(bare[0]?.provider).toBe(codex);
+    // Off by default and never configured: not listed, reported or not.
+    expect(ids(agentRows({ providerInstances: {}, providers: [codex, cursor] }))).toEqual([
+      "codex",
+      "claudeAgent",
+    ]);
+
+    const providerInstances = instances({
+      cursor: { driver: driver("cursor"), enabled: true },
+      opencode: { driver: driver("opencode") },
+    });
+    expect(ids(agentRows({ providerInstances, providers: [codex, cursor] }))).toEqual([
+      "codex",
+      "claudeAgent",
+      "cursor",
+      "opencode",
+    ]);
+    expect(ids(agentRows({ providerInstances, providers: [codex] }))).toEqual([
+      "codex",
+      "claudeAgent",
+      "opencode",
+      "cursor",
+    ]);
+  });
+});
+
+describe("agentStatus", () => {
+  const row = (instance: ProviderInstanceConfig | undefined, live?: ServerProvider) => ({
+    instanceId: id("codex"),
+    driver: driver("codex"),
+    instance,
+    isDefault: true,
+    provider: live,
+  });
+
+  it("says why an agent is not ready, in the order a person needs it", () => {
+    expect(agentStatus(row({ driver: driver("codex"), enabled: false }))).toEqual({
+      headline: "Turned off",
+      ready: false,
+    });
+    expect(agentStatus(row(undefined))).toEqual({ headline: "Checking…", ready: false });
+    expect(
+      agentStatus(row(undefined, provider({ instanceId: id("codex"), installed: false }))),
+    ).toEqual({ headline: "Not installed", ready: false });
+    expect(
+      agentStatus(
+        row(undefined, provider({ instanceId: id("codex"), auth: { status: "unauthenticated" } })),
+      ),
+    ).toEqual({ headline: "Not signed in", ready: false });
+    expect(
+      agentStatus(row(undefined, provider({ instanceId: id("codex"), status: "error" }))),
+    ).toEqual({
+      headline: "Unavailable",
+      ready: false,
+    });
+    expect(agentStatus(row(undefined, provider({ instanceId: id("codex") })))).toEqual({
+      headline: "Signed in",
+      ready: true,
+    });
+    expect(
+      agentStatus(
+        row(undefined, provider({ instanceId: id("codex"), auth: { status: "unknown" } })),
+      ),
+    ).toEqual({ headline: "Ready", ready: true });
+  });
+});
+
+describe("planAgentToggle", () => {
+  it("keeps every saved field and writes a default slot's first instance", () => {
+    expect(
+      planAgentToggle(
+        {
+          instanceId: id("claudeAgent_work"),
+          driver: driver("claudeAgent"),
+          instance: {
+            driver: driver("claudeAgent"),
+            displayName: "Work",
+            config: { homePath: "~/.claude-work" },
+          },
+        },
+        false,
+      ),
+    ).toEqual({
+      operation: "upsert",
+      instanceId: "claudeAgent_work",
+      instance: {
+        driver: "claudeAgent",
+        displayName: "Work",
+        config: { homePath: "~/.claude-work" },
+        enabled: false,
+      },
+    });
+    expect(
+      planAgentToggle(
+        { instanceId: id("opencode"), driver: driver("opencode"), instance: undefined },
+        true,
+      ),
+    ).toEqual({
+      operation: "upsert",
+      instanceId: "opencode",
+      instance: { driver: "opencode", enabled: true },
+    });
+  });
+});
+
+describe("agentControls", () => {
+  const base = {
+    instanceId: id("opencode"),
+    driver: driver("opencode"),
+    instance: { driver: driver("opencode"), enabled: false },
+    isDefault: true,
+  };
+
+  it("locks what the server's policy manages, and offers off but not on for a driver it refuses", () => {
+    expect(agentControls(base, undefined)).toEqual({ canToggle: true, removal: "reset" });
+    expect(agentControls(base, policy({ lockedSettings: ["providerInstances.opencode"] }))).toEqual(
+      { canToggle: false, removal: null, lockedBy: "Acme" },
+    );
+    const refused = policy({ limits: { providers: { allowedDrivers: [driver("codex")] } } });
+    expect(agentControls(base, refused).canToggle).toBe(false);
+    expect(
+      agentControls({ ...base, instance: { driver: driver("opencode"), enabled: true } }, refused)
+        .canToggle,
+    ).toBe(true);
+  });
+
+  it("removes an added agent, resets a configured default slot, and leaves a bare one alone", () => {
+    expect(agentControls({ ...base, isDefault: false }, undefined).removal).toBe("remove");
+    expect(agentControls({ ...base, instance: undefined }, undefined).removal).toBeNull();
+  });
+});
+
+describe("planAgentRemoval", () => {
+  it("removes the instance, and cleans up a registry agent's managed files afterwards", () => {
+    expect(
+      planAgentRemoval({
+        instanceId: id("acpRegistry_gemini"),
+        instance: { driver: driver("acpRegistry"), config: { agentId: "gemini" } },
+      }),
+    ).toEqual({
+      mutation: { operation: "remove", instanceId: "acpRegistry_gemini" },
+      uninstallAgentId: "gemini",
+    });
+    expect(
+      planAgentRemoval({
+        instanceId: id("acpRegistry_local"),
+        instance: {
+          driver: driver("acpRegistry"),
+          config: { agentId: "x", source: "local", commandPath: "/bin/x" },
+        },
+      }),
+    ).toEqual({
+      mutation: { operation: "remove", instanceId: "acpRegistry_local" },
+      uninstallAgentId: null,
+    });
+    expect(
+      planAgentRemoval({ instanceId: id("opencode"), instance: { driver: driver("opencode") } }),
+    ).toEqual({
+      mutation: { operation: "remove", instanceId: "opencode" },
+      uninstallAgentId: null,
+    });
+  });
+});
+
+describe("addableAgentKinds", () => {
+  it("offers the built-in agents the policy allows, never the registry itself", () => {
+    const kinds = addableAgentKinds(undefined).map((kind) => kind.driverKind);
+    expect(kinds).toContain("codex");
+    expect(kinds).toContain("opencode");
+    expect(kinds).not.toContain("acpRegistry");
+    expect(
+      addableAgentKinds(
+        policy({ limits: { providers: { allowedDrivers: [driver("claudeAgent")] } } }),
+      ).map((kind) => kind.driverKind),
+    ).toEqual(["claudeAgent"]);
+  });
+});
+
+describe("registryAgentChoices", () => {
+  it("leaves out agents that are built in and marks the ones already added", () => {
+    const choices = registryAgentChoices(
+      [
+        registryAgent("codex-acp", "Codex"),
+        registryAgent("gemini", "Gemini"),
+        registryAgent("goose", "Goose"),
+      ],
+      instances({
+        acpRegistry_gemini: { driver: driver("acpRegistry"), config: { agentId: "gemini" } },
+        acpRegistry_goose_local: {
+          driver: driver("acpRegistry"),
+          config: { agentId: "goose", source: "local" },
+        },
+      }),
+    );
+    expect(choices.map((choice) => [choice.agent.id, choice.added])).toEqual([
+      ["gemini", true],
+      ["goose", false],
+    ]);
+  });
+});
+
+describe("planAgentCreate", () => {
+  const providerInstances = instances({
+    opencode: { driver: driver("opencode") },
+  });
+
+  it("adds a built-in agent on with a free id, Codex with its existing sign-in", () => {
+    expect(
+      planAgentCreate({
+        providerInstances,
+        policy: undefined,
+        kind: { type: "driver", driver: driver("pi") },
+        name: "Pi",
+      }),
+    ).toEqual({
+      mutation: {
+        operation: "create",
+        instanceId: "pi",
+        instance: { driver: "pi", enabled: true, displayName: "Pi" },
+      },
+    });
+    expect(
+      planAgentCreate({
+        providerInstances,
+        policy: undefined,
+        kind: { type: "driver", driver: driver("opencode") },
+        name: "OpenCode",
+      }),
+    ).toEqual({
+      mutation: {
+        operation: "create",
+        instanceId: "opencode_2",
+        instance: { driver: "opencode", enabled: true, displayName: "OpenCode" },
+      },
+    });
+    // The default Codex and Claude slots run before anyone configures them, so their ids are taken.
+    expect(
+      planAgentCreate({
+        providerInstances: {},
+        policy: undefined,
+        kind: { type: "driver", driver: driver("codex") },
+        name: "Work",
+      }),
+    ).toEqual({
+      mutation: {
+        operation: "create",
+        instanceId: "codex_work",
+        instance: {
+          driver: "codex",
+          enabled: true,
+          displayName: "Work",
+          config: { setupMode: "existing" },
+        },
+      },
+    });
+  });
+
+  it("adds a prepared registry agent with its registry id and icon", () => {
+    const agent = {
+      ...registryAgent("gemini", "Gemini CLI"),
+      icon: "https://cdn.agentclientprotocol.com/registry/v1/latest/gemini.svg",
+    };
+    const plan = planAgentCreate({
+      providerInstances,
+      policy: undefined,
+      kind: { type: "registry", agent },
+      name: " Gemini CLI ",
+    });
+    expect(plan).toMatchObject({
+      mutation: {
+        operation: "create",
+        instanceId: "acpRegistry_gemini_cli",
+        instance: {
+          driver: "acpRegistry",
+          enabled: true,
+          displayName: "Gemini CLI",
+          config: { agentId: "gemini", distribution: "auto" },
+        },
+      },
+    });
+  });
+
+  it("refuses an empty name and an id the policy manages", () => {
+    expect(
+      planAgentCreate({
+        providerInstances,
+        policy: undefined,
+        kind: { type: "driver", driver: driver("pi") },
+        name: "  ",
+      }),
+    ).toEqual({ error: "Enter a name for this agent." });
+    expect(
+      planAgentCreate({
+        providerInstances,
+        policy: policy({ lockedSettings: ["providerInstances"] }),
+        kind: { type: "driver", driver: driver("pi") },
+        name: "Pi",
+      }),
+    ).toEqual({ error: "Managed by Acme." });
+  });
+});
