@@ -14,10 +14,16 @@ import { ATTRIBUTION } from "../attribution.ts";
 import { PRODUCT } from "../ids.ts";
 import { findings, bundlesAt } from "./check-bundle.mjs";
 import { ICON_DIR, withFork as withForkConfig } from "./config.ts";
-import { DIR, ICONS, decode, draw } from "./icons.mjs";
+import { DIR, ICONS, RECTS, decode, draw } from "./icons.mjs";
 import { TRANSLATIONS, withoutT3 } from "./prepare.mjs";
 
 const ROOT = NodePath.resolve(import.meta.dirname, "../..");
+/** The outline of the I-beam every icon is drawn from (icons.mjs), and its box, as an SVG draws them. */
+const [[LEFT, TOP, RIGHT, CAP], [STEM_LEFT, , STEM_RIGHT, FOOT], [, , , BOTTOM]] = RECTS as Array<
+  Array<number>
+>;
+const I_BEAM = `M${LEFT} ${TOP}H${RIGHT}V${CAP}H${STEM_RIGHT}V${FOOT}H${RIGHT}V${BOTTOM}H${LEFT}V${FOOT}H${STEM_LEFT}V${CAP}H${LEFT}Z`;
+const I_BEAM_BOX = `${LEFT} ${TOP} ${RIGHT! - LEFT!} ${BOTTOM! - TOP!}`;
 const COMPONENTS = NodePath.join(ROOT, "apps/mobile/src/components");
 const STUBS = NodePath.join(import.meta.dirname, "stubs");
 const require = NodeModule.createRequire(import.meta.url);
@@ -142,9 +148,12 @@ NodeTest.test("the stand-ins say the fork's name and draw its I-beam, and nothin
   NodeAssert.match(title, /<T3Wordmark /);
   NodeAssert.doesNotMatch(withoutComments(title), /"Code"|>Code</);
   NodeAssert.match(read(NodePath.join(STUBS, "BrandMark.tsx")), /\{PRODUCT\}/);
-  NodeAssert.match(
-    read(NodePath.join(STUBS, "T3Wordmark.tsx")),
-    /"M22 14H78V30H59V70H78V86H22V70H41V30H22Z"[\s\S]*viewBox="22 14 56 72"/,
+  // The wordmark draws the same I-beam as the icons, in its own box.
+  const wordmark = read(NodePath.join(STUBS, "T3Wordmark.tsx"));
+  NodeAssert.ok(wordmark.includes(`"${I_BEAM}"`), "T3Wordmark.tsx doesn't draw the icons' I-beam");
+  NodeAssert.ok(
+    wordmark.includes(`viewBox="${I_BEAM_BOX}"`),
+    "T3Wordmark.tsx's box isn't the I-beam's",
   );
   // The brand mark is the icon the phone app has (fork/mobile/config.ts).
   const icon = (withForkConfig({ ios: {} }) as any).ios.icon.light as string;
@@ -178,6 +187,11 @@ NodeTest.test(
     // The source the app is derived from is named, and the fork's own words pass.
     NodeAssert.deepEqual(findings(ATTRIBUTION), []);
     NodeAssert.deepEqual(findings(`label: "${PRODUCT}", t3code: "invapp", T3Wordmark`), []);
+    // Only the name inside that sentence passes, not another one next to it.
+    NodeAssert.deepEqual(
+      findings('"T3 Chat";"derived from the T3 Code source code"').map((one) => one.text),
+      ["T3 Chat"],
+    );
   },
 );
 
@@ -281,7 +295,7 @@ NodeTest.test(
     );
     const svg = read(NodePath.join(import.meta.dirname, "icon/widget.svg"));
     NodeAssert.deepEqual(findings(svg), []);
-    NodeAssert.match(svg, /d="M22 14H78V30H59V70H78V86H22V70H41V30H22Z"/);
+    NodeAssert.ok(svg.includes(`d="${I_BEAM}"`), "widget.svg doesn't draw the icons' I-beam");
     // Both stretch it over a frame half again as wide as it is high: so is its box, around the I-beam's centre (50, 50).
     for (const widget of ["AgentActivityWidget.tsx", "AgentActivity.tsx"])
       NodeAssert.match(

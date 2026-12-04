@@ -31,19 +31,25 @@ export function findings(bytes) {
     buffer.toString("latin1"),
     buffer.toString("utf16le"),
     buffer.subarray(1).toString("utf16le"),
-  ])
+  ]) {
+    // Where the allowed sentences are: only a match inside one passes, not one beside it.
+    const spans = ALLOWED.flatMap((allowed) =>
+      [...text.matchAll(new RegExp(allowed.source, "g"))].map((found) => [
+        found.index,
+        found.index + found[0].length,
+      ]),
+    );
     for (const [kind, pattern] of RULES)
       for (const match of text.matchAll(pattern)) {
-        const around = text.slice(
-          Math.max(0, match.index - 40),
-          match.index + match[0].length + 40,
-        );
-        if (ALLOWED.some((allowed) => allowed.test(around))) continue;
+        const end = match.index + match[0].length;
+        const around = text.slice(Math.max(0, match.index - 40), end + 40);
+        if (spans.some(([from, to]) => from <= match.index && end <= to)) continue;
         const key = `${kind}\t${match[0]}`;
         const one = seen.get(key) ?? { kind, text: match[0], times: 0, around };
         one.times++;
         seen.set(key, one);
       }
+  }
   return [...seen.values()];
 }
 
