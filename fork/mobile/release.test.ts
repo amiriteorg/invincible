@@ -448,6 +448,19 @@ NodeTest.test(
   },
 );
 
+NodeTest.test("the mini's copy stays when its processes can't be searched", () => {
+  const mini = miniCopy();
+  const bin = temp();
+  // pgrep's 1 is "none"; 2 and 3 are its own failures, which say nothing of what runs.
+  NodeFS.writeFileSync(NodePath.join(bin, "pgrep"), "#!/usr/bin/env bash\nexit 2\n", {
+    mode: 0o755,
+  });
+  const kept = miniTidy(mini.home, COPY, bin);
+  NodeAssert.equal(kept.status, 1);
+  NodeAssert.match(kept.stderr, /couldn't search the processes/);
+  NodeAssert.ok(NodeFS.existsSync(mini.inside));
+});
+
 NodeTest.test("the mini's copy stays when what works in it can't be listed", () => {
   const mini = miniCopy();
   const bin = temp();

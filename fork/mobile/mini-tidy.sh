@@ -12,9 +12,17 @@ if ! cwds=$(lsof -a -u "$(id -un)" -d cwd -Fn 2> /dev/null); then
   echo "couldn't list what works in $COPY on the mini: its copy stays" >&2
   exit 1
 fi
+# Whether a process's command line matches: pgrep's 1 is "none", and a status it gives for its own failure keeps the copy.
+running() {
+  local code=0
+  pgrep -f "$1" > /dev/null || code=$?
+  [ "$code" = 0 ] && return 0
+  [ "$code" = 1 ] && return 1
+  echo "couldn't search the processes on the mini (pgrep $code): $COPY's copy stays" >&2
+  exit 1
+}
 # "[m]" and "[/]" keep pgrep from matching the shell that asks (its own command line names the copy without a slash).
-if pgrep -f "[m]ini-build.sh $COPY " > /dev/null || pgrep -f "[/]$COPY/" > /dev/null ||
-  grep -qxE "n$W/$COPY(/.*)?" <<< "$cwds"; then
+if running "[m]ini-build.sh $COPY " || running "[/]$COPY/" || grep -qxE "n$W/$COPY(/.*)?" <<< "$cwds"; then
   echo "a build of $COPY still runs on the mini: its copy stays" >&2
   exit 1
 fi
