@@ -1,8 +1,6 @@
-// What an iPhone app signed for the App Store carries, against what its archive was signed with: every entitlement the
-// archive's app and extensions have (the app group, the keychain group, push), push for production, no debugger. An archive
-// built unsigned loses all of them in the export and still uploads, so fork/mobile/release.sh asks this before it does.
-// Problems name entitlements, never their values (those hold the team).
-// usage: node fork/mobile/entitlements.mjs <archive's Invincible.app> <exported Invincible.app>
+// An iPhone app signed for the App Store must keep every entitlement its archive was signed with, with production push and
+// no debugger: an archive built unsigned loses them in the export and still uploads. Problems name entitlements, never their
+// values (those hold the team). usage: node fork/mobile/entitlements.mjs <archive's Invincible.app> <exported Invincible.app>
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -73,7 +71,10 @@ if (
     );
     const name = bundle === "." ? NodePath.basename(archivedApp) : NodePath.basename(bundle);
     if (problems.length === 0) console.log(`${name}: as archived, for the App Store`);
-    else for (const problem of problems) (console.log(`${name}: ${problem}`), (failed = 1));
+    else {
+      for (const problem of problems) console.log(`${name}: ${problem}`);
+      failed = 1;
+    }
   }
   process.exit(failed);
 }
