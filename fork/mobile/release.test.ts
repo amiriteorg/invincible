@@ -128,7 +128,13 @@ function release(
         GIT_COMMITTER_EMAIL: "t@example.invalid",
       },
     }).trim();
-  for (const file of ["release.sh", "mini-build.sh", "entitlements.mjs"]) {
+  for (const file of [
+    "release.sh",
+    "mini-build.sh",
+    "mini-tidy.sh",
+    "apk-certs.sh",
+    "entitlements.mjs",
+  ]) {
     NodeFS.mkdirSync(NodePath.join(repo, "fork", "mobile"), { recursive: true });
     NodeFS.copyFileSync(NodePath.join(HERE, file), NodePath.join(repo, "fork", "mobile", file));
   }
@@ -374,13 +380,47 @@ NodeTest.test("a release whose build fails removes the copy it made on the mini"
   const { run, calls } = release(["android"], { builds: true });
   NodeAssert.notEqual(run.status, 0);
   NodeAssert.match(calls.at(-2)!, /mini-build\.sh phone-[0-9a-f]{12}-[0-9]{12} [0-9]{12} android$/);
-  NodeAssert.match(
-    calls.at(-1)!,
-    /rm -rf work\/invapp-desk\.noindex\/phone-[0-9a-f]{12}-[0-9]{12} /,
-  );
-  // Not while a build of it still runs there: one ssh lost isn't the build stopped.
-  NodeAssert.match(
-    calls.at(-1)!,
-    /^.* if pgrep -f '\[m\]ini-build\.sh phone-[0-9a-f]{12}-[0-9]{12} ' .* exit 1; fi; rm -rf /,
-  );
+  // mini-tidy.sh, sent on stdin: it removes the copy unless a build of it still runs there.
+  NodeAssert.match(calls.at(-1)!, / bash -s -- phone-[0-9a-f]{12}-[0-9]{12}$/);
 });
+
+/** fork/mobile/mini-tidy.sh as the mini runs it, in a home of its own. */
+const miniTidy = (home: string, copy: string) =>
+  NodeChildProcess.spawnSync("bash", [NodePath.join(HERE, "mini-tidy.sh"), copy], {
+    encoding: "utf8",
+    env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: home },
+  });
+
+NodeTest.test(
+  "the mini's copy stays while anything still works in it, and goes once nothing does",
+  async () => {
+    // lsof names a working folder by its real path.
+    const home = NodeFS.realpathSync(temp());
+    const work = NodePath.join(home, "work", "invapp-desk.noindex");
+    const inside = NodePath.join(work, COPY, "apps", "mobile");
+    NodeFS.mkdirSync(inside, { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(work, "out"));
+    NodeFS.writeFileSync(NodePath.join(work, "out", `${COPY}-arm64-unsigned.apk`), "");
+    NodeAssert.equal(miniTidy(home, "../elsewhere").status, 1);
+    // A build's child still working in the copy, its mini-build.sh gone.
+    const child = NodeChildProcess.spawn("tail", ["-f", "/dev/null"], {
+      cwd: inside,
+      stdio: "ignore",
+    });
+    const exited = NodeEvents.once(child, "exit");
+    try {
+      await NodeEvents.once(child, "spawn");
+      const kept = miniTidy(home, COPY);
+      NodeAssert.equal(kept.status, 1);
+      NodeAssert.match(kept.stderr, /still runs on the mini/);
+      NodeAssert.ok(NodeFS.existsSync(inside));
+    } finally {
+      child.kill("SIGKILL");
+      await exited;
+    }
+    const gone = miniTidy(home, COPY);
+    NodeAssert.equal(gone.status, 0, gone.stderr);
+    NodeAssert.ok(!NodeFS.existsSync(NodePath.join(work, COPY)));
+    NodeAssert.ok(!NodeFS.existsSync(NodePath.join(work, "out", `${COPY}-arm64-unsigned.apk`)));
+  },
+);
