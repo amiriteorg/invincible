@@ -57,17 +57,17 @@ git archive --format=tar "$SHA" -- . ':!.repos' | ssh "$MINI" "tar -x -C $W/$COP
 build="bash $W/$COPY/fork/mobile/mini-build.sh $COPY $BUILD"
 
 if [ "$WHAT" = ios ]; then
-  KEYDIR=$(mktemp -d)
   kc() { security find-generic-password -s "$1" -a wckdboy -w; }
-  kc asc-api-key | python3 -I -c '
+  # The key stays in this process until the export needs a file of it, and that file goes once the upload is done.
+  KEY=$(kc asc-api-key | python3 -I -c '
 import re, sys
 body = sys.stdin.read().strip()
 if not re.fullmatch(r"[A-Za-z0-9+/=]{100,}", body): sys.exit("the keychain holds no App Store Connect key")
 print("-----BEGIN PRIVATE KEY-----", *[body[i:i + 64] for i in range(0, len(body), 64)], "-----END PRIVATE KEY-----", sep="\n")
-' > "$KEYDIR/AuthKey.p8"
+')
   ASC_KEY_ID=$(kc asc-api-key-id) ASC_ISSUER_ID=$(kc asc-api-issuer)
   ssh "$MINI" "$build ios-prepare" < /dev/null
-  { printf 'ASC_KEY_ID=%s\nASC_ISSUER_ID=%s\n' "$ASC_KEY_ID" "$ASC_ISSUER_ID"; cat "$KEYDIR/AuthKey.p8"; } | ssh "$MINI" "$build ios"
+  printf 'ASC_KEY_ID=%s\nASC_ISSUER_ID=%s\n%s\n' "$ASC_KEY_ID" "$ASC_ISSUER_ID" "$KEY" | ssh "$MINI" "$build ios"
   ssh "$MINI" "tar -C $W/out -cf - $COPY.xcarchive" | tar -x -C "$OUT"
   ARCHIVE=$OUT/$COPY.xcarchive APP=$OUT/$COPY.xcarchive/Products/Applications/Invincible.app
   TEAM=$(codesign -d --entitlements - --xml "$APP" 2>/dev/null | plutil -convert json -o - - |
@@ -86,6 +86,9 @@ print("-----BEGIN PRIVATE KEY-----", *[body[i:i + 64] for i in range(0, len(body
       { grep -E "error:|EXPORT FAILED" "$2.log" | sed -E 's/\b[A-Z0-9]{10}\b/<id>/g' | head -20; return 1; }
   }
   echo "signing for the App Store, to check it"
+  KEYDIR=$(mktemp -d)
+  printf '%s\n' "$KEY" > "$KEYDIR/AuthKey.p8"
+  unset KEY
   export_as export "$OUT/check"
   # One command a line: set -e stops at a failure only where it isn't on the left of && or ||.
   rm -rf "$OUT/ipa"
@@ -101,6 +104,8 @@ print("-----BEGIN PRIVATE KEY-----", *[body[i:i + 64] for i in range(0, len(body
     --p8-file-path "$KEYDIR/AuthKey.p8" > "$OUT/upload.log" 2>&1 ||
     { grep -iE "error|fail" "$OUT/upload.log" | sed -E 's/\b[A-Z0-9]{10}\b/<id>/g' | head -10; exit 1; }
   SENDING=""
+  rm -rf "$KEYDIR"
+  KEYDIR=""
   # Uploaded: a copy that won't go is no failure of the release.
   tidy || echo "the copy $COPY stays on the mini" >&2
   echo "uploaded: sh.invincible.bot build $BUILD of ${SHA:0:12}. App Store Connect processes it (minutes), then TestFlight offers it."
