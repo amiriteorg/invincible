@@ -147,7 +147,7 @@ function BitwardenDialogForm({
         if (!next) onClose();
       }}
     >
-      <DialogPopup className="max-w-md">
+      <DialogPopup>
         <DialogHeader>
           <DialogTitle>
             {existing
