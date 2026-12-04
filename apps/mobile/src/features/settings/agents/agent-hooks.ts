@@ -9,13 +9,16 @@ import {
   AuthProvidersManageScope,
   type EnvironmentId,
   type ServerProvider,
+  type ServerSettings,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
 import { useRef, useState } from "react";
 
 import { m } from "../../../i18n/messages";
+import { appAtomRegistry } from "../../../state/atom-registry";
 import { useEnvironments } from "../../../state/environments";
 import { environmentPresentations } from "../../../state/presentation";
+import { serverEnvironment } from "../../../state/server";
 import { useEnvironmentScope } from "../../../state/session";
 import type { SettingsTarget } from "../settings-environment-filter";
 
@@ -43,6 +46,16 @@ export function useAgentServer(environmentId: EnvironmentId) {
   );
   const canManage = useEnvironmentScope(environmentId, AuthProvidersManageScope);
   return { environment, canManage, providers: useServerProviders(environmentId) };
+}
+
+/** The server's saved agents as this app holds them now, for a write made at a tap; null offline. */
+export function readSavedAgents(
+  environmentId: EnvironmentId,
+): ServerSettings["providerInstances"] | null {
+  return (
+    appAtomRegistry.get(serverEnvironment.configValueAtom(environmentId))?.settings
+      .providerInstances ?? null
+  );
 }
 
 /**

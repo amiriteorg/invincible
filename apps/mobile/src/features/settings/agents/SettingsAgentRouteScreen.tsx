@@ -37,7 +37,7 @@ import {
   planAgentToggle,
   type AgentRow,
 } from "./agent-list";
-import { useAgentCommand, useAgentServer } from "./agent-hooks";
+import { readSavedAgents, useAgentCommand, useAgentServer } from "./agent-hooks";
 
 const COMMAND_OPTIONS = { reportFailure: false, reportDefect: false } as const;
 
@@ -149,11 +149,13 @@ function AgentSections({
 
   function toggle(value: boolean) {
     setAsked(value);
+    const saved =
+      readSavedAgents(environmentId) ?? environment.serverConfig.settings.providerInstances;
     void command
       .run("toggle", () =>
         mutate({
           environmentId,
-          input: { patch: {}, providerInstanceMutation: planAgentToggle(row, value) },
+          input: { patch: {}, providerInstanceMutation: planAgentToggle(row, saved, value) },
         }),
       )
       .then(() => setAsked(null));

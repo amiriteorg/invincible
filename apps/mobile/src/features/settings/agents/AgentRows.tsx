@@ -22,7 +22,7 @@ import {
   planAgentToggle,
   type AgentRow,
 } from "./agent-list";
-import { useAgentCommand, useServerProviders } from "./agent-hooks";
+import { readSavedAgents, useAgentCommand, useServerProviders } from "./agent-hooks";
 
 /**
  * Every agent on one server, each with its switch and its own page, then Add agent. Drawn at the
@@ -48,11 +48,14 @@ export function AgentRows({ environment }: { readonly environment: SettingsTarge
   } | null>(null);
   function toggle(row: AgentRow, value: boolean) {
     setAsked({ instanceId: row.instanceId, value });
+    const saved =
+      readSavedAgents(environment.environmentId) ??
+      environment.serverConfig.settings.providerInstances;
     void command
       .run(`toggle:${row.instanceId}`, () =>
         mutate({
           environmentId: environment.environmentId,
-          input: { patch: {}, providerInstanceMutation: planAgentToggle(row, value) },
+          input: { patch: {}, providerInstanceMutation: planAgentToggle(row, saved, value) },
         }),
       )
       .then(() => setAsked(null));

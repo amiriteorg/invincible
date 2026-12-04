@@ -164,16 +164,22 @@ export function agentStatus(
   return status(resolve(msg({ context: "agent status" })`Ready`), true);
 }
 
-/** A saved config's own `enabled: false` also keeps it off, so on clears it as the server's hydration does. */
+/**
+ * The upsert rewrites the whole instance, so it starts from `providerInstances` read at the tap.
+ * A saved config's own `enabled: false` also keeps it off; on clears it as the server's hydration does.
+ */
 export function planAgentToggle(
-  row: Pick<AgentRow, "instanceId" | "driver" | "instance">,
+  agent: Pick<AgentRow, "instanceId" | "driver">,
+  providerInstances: ProviderInstances,
   enabled: boolean,
 ): ProviderInstanceMutation {
-  const instance = row.instance ?? { driver: row.driver };
+  const instance = (Object.hasOwn(providerInstances, agent.instanceId)
+    ? providerInstances[agent.instanceId]
+    : undefined) ?? { driver: agent.driver };
   const config = instance.config;
   return {
     operation: "upsert",
-    instanceId: row.instanceId,
+    instanceId: agent.instanceId,
     instance: {
       ...instance,
       enabled,

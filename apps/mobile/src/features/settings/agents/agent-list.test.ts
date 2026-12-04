@@ -195,21 +195,21 @@ describe("agentVersion", () => {
 });
 
 describe("planAgentToggle", () => {
-  it("keeps every saved field and writes a default slot's first instance", () => {
-    expect(
-      planAgentToggle(
-        {
-          instanceId: id("claudeAgent_work"),
-          driver: driver("claudeAgent"),
-          instance: {
-            driver: driver("claudeAgent"),
-            displayName: "Work",
-            config: { homePath: "~/.claude-work" },
-          },
-        },
-        false,
-      ),
-    ).toEqual({
+  it("writes the agent as the settings passed at the tap hold it, not the row the screen drew", () => {
+    // A row drawn before the name and home were saved carries neither; the write keeps both.
+    const drawn = {
+      instanceId: id("claudeAgent_work"),
+      driver: driver("claudeAgent"),
+      instance: { driver: driver("claudeAgent") },
+    };
+    const savedNow = instances({
+      claudeAgent_work: {
+        driver: driver("claudeAgent"),
+        displayName: "Work",
+        config: { homePath: "~/.claude-work" },
+      },
+    });
+    expect(planAgentToggle(drawn, savedNow, false)).toEqual({
       operation: "upsert",
       instanceId: "claudeAgent_work",
       instance: {
@@ -219,9 +219,13 @@ describe("planAgentToggle", () => {
         enabled: false,
       },
     });
+  });
+
+  it("writes a default slot's first instance, and reads only an agent's own saved entry", () => {
     expect(
       planAgentToggle(
-        { instanceId: id("opencode"), driver: driver("opencode"), instance: undefined },
+        { instanceId: id("opencode"), driver: driver("opencode") },
+        instances({}),
         true,
       ),
     ).toEqual({
@@ -229,20 +233,31 @@ describe("planAgentToggle", () => {
       instanceId: "opencode",
       instance: { driver: "opencode", enabled: true },
     });
+    expect(
+      planAgentToggle(
+        { instanceId: id("constructor"), driver: driver("someFork") },
+        instances({}),
+        true,
+      ),
+    ).toEqual({
+      operation: "upsert",
+      instanceId: "constructor",
+      instance: { driver: "someFork", enabled: true },
+    });
   });
 
   it("turns on an agent whose saved config also says off, and leaves that flag alone otherwise", () => {
     const antigravity = driver("antigravity");
-    const saved = (configEnabled: boolean) => ({
-      instanceId: id("antigravity"),
-      driver: antigravity,
-      instance: {
-        driver: antigravity,
-        enabled: false,
-        config: { enabled: configEnabled, binaryPath: "/opt/ag" },
-      },
-    });
-    const on = planAgentToggle(saved(false), true);
+    const agent = { instanceId: id("antigravity"), driver: antigravity };
+    const saved = (configEnabled: boolean) =>
+      instances({
+        antigravity: {
+          driver: antigravity,
+          enabled: false,
+          config: { enabled: configEnabled, binaryPath: "/opt/ag" },
+        },
+      });
+    const on = planAgentToggle(agent, saved(false), true);
     expect(on).toEqual({
       operation: "upsert",
       instanceId: "antigravity",
@@ -256,7 +271,7 @@ describe("planAgentToggle", () => {
       agentEnabled({ driver: antigravity, instance: "instance" in on ? on.instance : undefined }),
     ).toBe(true);
     // Off needs only the top-level flag; a config's own flag is kept as saved.
-    expect(planAgentToggle(saved(true), false)).toMatchObject({
+    expect(planAgentToggle(agent, saved(true), false)).toMatchObject({
       instance: { enabled: false, config: { enabled: true, binaryPath: "/opt/ag" } },
     });
   });
