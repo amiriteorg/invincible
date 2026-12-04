@@ -54,7 +54,7 @@ describe("Bitwarden Secrets Manager definition", () => {
     expect(isSecretSetting(BitwardenSecretsManagerConfig.fields.serverUrl)).toBe(false);
   });
 
-  it("takes an access token, and an optional server URL that is https or a loopback http", () => {
+  it("takes an access token, and an optional server URL that is https", () => {
     for (const config of [
       { accessToken: FAKE_TOKEN },
       // What clients are shown, and send back to keep the stored token.
@@ -62,9 +62,6 @@ describe("Bitwarden Secrets Manager definition", () => {
       { accessToken: FAKE_TOKEN, serverUrl: "https://vault.bitwarden.eu" },
       { accessToken: FAKE_TOKEN, serverUrl: "https://bitwarden.example.com/vault" },
       { accessToken: FAKE_TOKEN, serverUrl: "https://bitwarden.example.com:8443/" },
-      { accessToken: FAKE_TOKEN, serverUrl: "http://localhost:8080" },
-      { accessToken: FAKE_TOKEN, serverUrl: "http://127.0.0.1:8080" },
-      { accessToken: FAKE_TOKEN, serverUrl: "http://[::1]:8080" },
       { accessToken: FAKE_TOKEN, serverUrl: "https://Vault.Example.com" },
     ]) {
       expect(isConfig(config), JSON.stringify(config)).toBe(true);
@@ -82,6 +79,10 @@ describe("Bitwarden Secrets Manager definition", () => {
       { accessToken: FAKE_TOKEN, serverUrl: "vault.bitwarden.eu" },
       { accessToken: FAKE_TOKEN, serverUrl: "--help" },
       { accessToken: FAKE_TOKEN, serverUrl: "http://bitwarden.example.com" },
+      // `bws` refuses any http:// address ("URL scheme is not allowed", bws 2.1.0), on this machine too.
+      { accessToken: FAKE_TOKEN, serverUrl: "http://localhost:8080" },
+      { accessToken: FAKE_TOKEN, serverUrl: "http://127.0.0.1:8080" },
+      { accessToken: FAKE_TOKEN, serverUrl: "http://[::1]:8080" },
       { accessToken: FAKE_TOKEN, serverUrl: "ftp://bitwarden.example.com" },
       { accessToken: FAKE_TOKEN, serverUrl: "https://user:pass@bitwarden.example.com" },
       { accessToken: FAKE_TOKEN, serverUrl: "https://user@bitwarden.example.com" },

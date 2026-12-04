@@ -34,19 +34,13 @@ const ACCESS_TOKEN_FORMAT = new RegExp(
 export const isBitwardenAccessTokenFormat = (value: string): boolean =>
   ACCESS_TOKEN_FORMAT.test(value);
 
-const isLoopbackHost = (hostname: string) =>
-  hostname === "localhost" || hostname === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(hostname);
-
-// The token is sent to this address, so it is a plain https one: a loopback http one only for a
-// server on this machine, with no credentials, and nothing `bws` could read as an option. Clients
-// decode it too, and React Native's URL has no `canParse`, so the shape is matched first.
-// `bws` itself takes only a lowercase `http://` or `https://`.
-const SERVER_URL = /^(https?):\/\/[^/@]+(?:\/[^@]*)?$/;
+// The token is sent to this address, so it is a plain https one, with no credentials and nothing `bws`
+// could read as an option (`bws` refuses http://, even on this machine). Clients decode it too, and
+// React Native's URL has no `canParse`, so the shape is matched first.
+const SERVER_URL = /^https:\/\/[^/@]+(?:\/[^@]*)?$/;
 function isServerUrl(value: string): boolean {
-  const match = /[\s?#\\]/.test(value) ? null : SERVER_URL.exec(value);
-  const url = match === null ? null : parseUrl(value);
-  if (match === null || url === null || url.hostname === "") return false;
-  return match[1] === "https" || isLoopbackHost(url.hostname);
+  const url = /[\s?#\\]/.test(value) || !SERVER_URL.test(value) ? null : parseUrl(value);
+  return url !== null && url.hostname !== "";
 }
 
 /** A self-hosted server's address, or Bitwarden's EU cloud; `bws` adds `/api` and `/identity`. */
