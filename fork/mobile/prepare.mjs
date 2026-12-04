@@ -61,6 +61,17 @@ export function preparedFiles(read) {
   return files;
 }
 
+/** The file whose edit marks a copy as prepared: the build prepares a copy whose app.config.ts isn't the fork's yet. */
+export const PREPARED_MARK = "apps/mobile/app.config.ts";
+
+/** `writes` as they are written: the mark last, so a copy that carries it has every other write done. */
+export function inWriteOrder(writes) {
+  return [
+    ...writes.filter(([file]) => file !== PREPARED_MARK),
+    ...writes.filter(([file]) => file === PREPARED_MARK),
+  ];
+}
+
 if (import.meta.main) {
   if (NodeFS.existsSync(NodePath.join(ROOT, ".git"))) {
     console.error(
@@ -77,7 +88,7 @@ if (import.meta.main) {
       NodePath.join(TRANSLATIONS, name),
       withoutT3(read(NodePath.join(TRANSLATIONS, name))),
     ]);
-  for (const [file, text] of [...files, ...translations])
+  for (const [file, text] of inWriteOrder([...files, ...translations]))
     NodeFS.writeFileSync(NodePath.join(ROOT, file), text);
   for (const file of files.keys()) console.log(`${file}: the fork's`);
   console.log(`${TRANSLATIONS}: no T3`);
