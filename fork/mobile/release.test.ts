@@ -275,12 +275,12 @@ const held = (lock: string) =>
 /**
  * Another signing step: a shell holding the lock, and a child of it (its signing) that the lock goes to as well. The shell
  * prints the child's pid only once it holds the lock (signing-lock.pl takes it before running the shell), and ends when
- * the child does (`wait`): `exited` is the step gone whole.
+ * the child does (`wait`): `exited` is the step gone whole. The child runs until it is killed, however long a test takes.
  */
 const holder = async (lock: string) => {
   const shell = NodeChildProcess.spawn(
     "perl",
-    [LOCK, lock, "bash", "-c", "sleep 30 & echo $!; wait"],
+    [LOCK, lock, "bash", "-c", "tail -f /dev/null & echo $!; wait"],
     {
       stdio: ["ignore", "pipe", "ignore"],
     },
