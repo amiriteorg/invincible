@@ -1,6 +1,7 @@
 // Run: node --test fork/mobile/brand.test.ts
 // The phone's brand is the fork's: upstream's brand components resolve to the stand-ins in fork/mobile/stubs, which keep
-// upstream's exports and props; and a built bundle that still carries T3's name or marks is refused (check-bundle.mjs).
+// upstream's exports and props; every icon, splash and notification image is the I-beam (icons.mjs); and a built bundle
+// that still carries T3's name, marks or images is refused (check-bundle.mjs).
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -12,7 +13,8 @@ import * as NodeTest from "node:test";
 import { ATTRIBUTION } from "../attribution.ts";
 import { PRODUCT } from "../ids.ts";
 import { findings, bundlesAt } from "./check-bundle.mjs";
-import { withFork as withForkConfig } from "./config.ts";
+import { ICON_DIR, withFork as withForkConfig } from "./config.ts";
+import { DIR, ICONS, decode, draw } from "./icons.mjs";
 import { TRANSLATIONS, withoutT3 } from "./prepare.mjs";
 
 const ROOT = NodePath.resolve(import.meta.dirname, "../..");
@@ -258,5 +260,157 @@ NodeTest.test(
       );
     const [x, y, width, height] = /viewBox="([^"]+)"/.exec(svg)![1]!.split(" ").map(Number);
     NodeAssert.deepEqual([width! / height!, x! + width! / 2, y! + height! / 2], [1.5, 50, 50]);
+  },
+);
+
+/** Upstream's phone config as Expo reads it: app.config.ts takes its variant as it loads, so one process each. */
+function upstreamConfig(variant: string) {
+  const run = NodeChildProcess.spawnSync(
+    process.execPath,
+    [
+      "--no-warnings",
+      "--input-type=module",
+      "-e",
+      'process.stdout.write(JSON.stringify((await import("./apps/mobile/app.config.ts")).default))',
+    ],
+    { cwd: ROOT, encoding: "utf8", env: { ...process.env, APP_VARIANT: variant }, timeout: 30_000 },
+  );
+  NodeAssert.equal(run.status, 0, run.stderr);
+  return JSON.parse(run.stdout);
+}
+const strings = (value: unknown): Array<string> =>
+  typeof value === "string"
+    ? [value]
+    : value !== null && typeof value === "object"
+      ? Object.values(value).flatMap(strings)
+      : [];
+const IMAGE = /\.(?:png|jpe?g|webp|gif|svg|ico|icon)$/i;
+const optionsOf = (config: any, name: string) =>
+  config.plugins.find((one: unknown) => Array.isArray(one) && one[0] === name)?.[1];
+const icon = (name: string) => `${ICON_DIR}${name}`;
+
+for (const variant of ["production", "preview", "development"])
+  NodeTest.test(
+    `the ${variant} app's every icon, splash and notification image is the fork's`,
+    () => {
+      const theirs = upstreamConfig(variant);
+      const upstreamImages = new Set(strings(theirs).filter((one) => IMAGE.test(one)));
+      for (const name of [
+        "android-icon-foreground",
+        "android-icon-mark",
+        "android-notification-icon",
+      ])
+        NodeAssert.ok(
+          [...upstreamImages].some((one) => one.includes(name)),
+          `upstream names no ${name} any more`,
+        );
+      const config = withForkConfig(theirs) as any;
+      const images = new Set(strings(config).filter((one) => IMAGE.test(one)));
+      for (const image of images)
+        NodeAssert.ok(image.startsWith(ICON_DIR), `${image} isn't the fork's`);
+      const said = JSON.stringify(config);
+      for (const image of upstreamImages)
+        NodeAssert.ok(!said.includes(NodePath.basename(image)), `${image} is still named`);
+      // What Expo puts in the app as its config passes the bundle check.
+      NodeAssert.deepEqual(findings(said), []);
+
+      NodeAssert.equal(config.icon, icon("light.png"));
+      NodeAssert.deepEqual(config.ios.icon, {
+        light: icon("light.png"),
+        dark: icon("dark.png"),
+        tinted: icon("tinted.png"),
+      });
+      NodeAssert.equal(config.android.icon, icon("light.png"));
+      NodeAssert.deepEqual(config.android.adaptiveIcon, {
+        foregroundImage: icon("android-foreground.png"),
+        monochromeImage: icon("android-monochrome.png"),
+        backgroundColor: "#FFFFFF",
+      });
+      NodeAssert.equal(config.web.favicon, icon("light.png"));
+      const splash = optionsOf(config, "expo-splash-screen");
+      NodeAssert.deepEqual(
+        [splash.image, splash.dark.image],
+        [icon("blank.png"), icon("blank.png")],
+      );
+      NodeAssert.deepEqual(splash.android, {
+        image: icon("android-splash-light.png"),
+        imageWidth: 288,
+        dark: { image: icon("android-splash-dark.png") },
+      });
+      const notifications = optionsOf(config, "expo-notifications");
+      NodeAssert.equal(notifications.icon, icon("notification.png"));
+      NodeAssert.equal(notifications.color, undefined);
+      NodeAssert.deepEqual(optionsOf(config, "expo-quick-actions").androidIcons, {
+        shortcut_icon: {
+          foregroundImage: icon("android-foreground.png"),
+          backgroundColor: "#FFFFFF",
+        },
+      });
+      // Each is there, as large as icons.mjs draws it (a PNG says its width and height at bytes 16 and 20).
+      for (const image of images) {
+        const spec = (ICONS as Record<string, { size: number }>)[image.slice(ICON_DIR.length)];
+        NodeAssert.ok(spec, `fork/mobile/icons.mjs draws no ${image}`);
+        const bytes = NodeFS.readFileSync(NodePath.join(ROOT, "apps/mobile", image));
+        NodeAssert.deepEqual(
+          [bytes.readUInt32BE(16), bytes.readUInt32BE(20)],
+          [spec.size, spec.size],
+          image,
+        );
+      }
+    },
+  );
+
+NodeTest.test(
+  "the phone's images are the I-beam as fork/mobile/icons.mjs draws it, where each system shows them",
+  () => {
+    const open = (name: string) => decode(NodeFS.readFileSync(NodePath.join(DIR, name)));
+    for (const [name, spec] of Object.entries(ICONS))
+      NodeAssert.ok(
+        open(name).px.equals(draw(spec)),
+        `${name}: node fork/mobile/icons.mjs draws it otherwise`,
+      );
+    // iOS refuses an app icon with alpha.
+    NodeAssert.equal(open("light.png").alpha, false);
+    /** How tall the mark is, and its farthest point from the centre, as shares of the side (light.png: ink on white). */
+    const marks = (name: string) => {
+      const { width, alpha, px } = open(name);
+      let [height, reach] = [0, 0];
+      for (let y = 0; y < width; y++) {
+        let row = 0;
+        for (let x = 0; x < width; x++) {
+          const i = (y * width + x) * 4;
+          const share = alpha ? px[i + 3]! / 255 : (255 - px[i]!) / 245;
+          if (share === 0) continue;
+          row = Math.max(row, share);
+          const [dx, dy] = [
+            Math.abs(x + 0.5 - width / 2) + 0.5,
+            Math.abs(y + 0.5 - width / 2) + 0.5,
+          ];
+          reach = Math.max(reach, Math.hypot(dx, dy));
+        }
+        height += row;
+      }
+      return { height: height / width, reach: reach / width };
+    };
+    const tile = marks("light.png");
+    // A launcher shows the middle 72 dp of the adaptive icon's 108, cut to its shape, and keeps a 66 dp circle whatever it is.
+    for (const name of ["android-foreground.png", "android-monochrome.png"]) {
+      const layer = marks(name);
+      NodeAssert.ok(
+        Math.abs(layer.height / (72 / 108) - tile.height) < 0.002,
+        `${name} isn't the iPhone's`,
+      );
+      NodeAssert.ok(layer.reach <= 33 / 108, `${name} goes past the 66 dp circle`);
+    }
+    // Android 12 cuts a splash icon's 288 dp canvas to a 192 dp circle.
+    for (const name of ["android-splash-light.png", "android-splash-dark.png"])
+      NodeAssert.ok(marks(name).reach <= 96 / 288, `${name} goes past the 192 dp circle`);
+    NodeAssert.equal(marks("blank.png").reach, 0);
+    // A themed icon's layer and a notification's small icon are one colour on nothing, which the system tints.
+    for (const name of ["android-monochrome.png", "notification.png", "dark.png", "tinted.png"]) {
+      const { px } = open(name);
+      const other = px.findIndex((v, i) => i % 4 !== 3 && px[i - (i % 4) + 3]! > 0 && v !== 255);
+      NodeAssert.equal(other, -1, `${name} isn't white on nothing`);
+    }
   },
 );

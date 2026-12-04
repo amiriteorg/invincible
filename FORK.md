@@ -33,11 +33,17 @@ latest seldom meets an edit of ours.
    phone apps claim this server's links, in the copy a build runs in (`fork/ultra/build.sh`, `fork/mini-build.sh`); it
    refuses a git checkout. `fork/reword.mjs` does the same for the desktop packaging script, which runs unbundled.
 4. **The phone app's identity, when its copy is built.** `fork/mobile/prepare.mjs` makes upstream's
-   `apps/mobile/app.config.ts` end in `withFork(config)` (`fork/mobile/config.ts`: ids, name, version, icon, no Clerk,
-   relay, Expo updates or project, associated domains, app links or traces) and its Metro config take the wording and
-   stand-ins for T3's account, updates, observation and push packages (`fork/mobile/metro.cjs`, `stubs/`); its Android
+   `apps/mobile/app.config.ts` end in `withFork(config)` (`fork/mobile/config.ts`: ids, name, version, icons, splash, no
+   Clerk, relay, Expo updates or project, associated domains, app links or traces) and its Metro config take the wording
+   and stand-ins for T3's account, updates, observation and push packages (`fork/mobile/metro.cjs`, `stubs/`); its Android
    build links no Expo observation either (`expo-observe`, whose manager throws with no Expo project, before the app is
-   registered). The wording
+   registered). Every
+   image the app is given is the I-beam `fork/mobile/icons.mjs` draws into `fork/mobile/icon/`: the iPhone's icon
+   (light, dark, tinted); Android's, as legacy icon, adaptive icon (the iPhone's ink-on-white proportions inside the 66
+   dp safe zone, a white ground, a monochrome layer for themed icons) and launcher shortcuts'; Android's splash (the
+   bare I-beam in the page's ink, as the existing app's was; the iPhone's launch stays bare, as its was); and the
+   notification icon (a white silhouette, in the system's colour). `node --test fork/mobile/brand.test.ts` fails when
+   upstream's config names an image `withFork` leaves in place, or a file isn't what `icons.mjs` draws. The wording
    changes text, not drawings, so upstream's brand (`BrandMark`, `CompactBrandTitle`, `T3Wordmark` and `brandAssets` in
    `apps/mobile/src/components/`) resolves to stand-ins in `stubs/` with its exports and props, which draw the I-beam
    and say Invincible (the header, the loading screen, the work log's own tools); `fork/mobile/plugin.cjs` puts the
