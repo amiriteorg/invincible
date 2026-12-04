@@ -8,7 +8,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
-import { compare } from "./entitlements.mjs";
+import { compare, required } from "./entitlements.mjs";
 
 const HERE = import.meta.dirname;
 const temp = () => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv2-phone-"));
@@ -62,6 +62,33 @@ for (const [why, exported] of [
     NodeAssert.ok(problems.length > 0);
     for (const problem of problems) NodeAssert.doesNotMatch(problem, /TEAMID1234|group\.|CloudKit/);
   });
+
+NodeTest.test(
+  "the production app must carry its group, keychain and push, whatever the archive had",
+  () => {
+    NodeAssert.deepEqual(required(EXPORTED, { app: true }), []);
+    const extension = {
+      "com.apple.security.application-groups": ["group.sh.invincible.bot"],
+      "get-task-allow": false,
+    };
+    NodeAssert.deepEqual(required(extension, { app: false }), []);
+    // Missing from both the archive and the export: compare() can't see it, required() does.
+    const withoutPush = { ...EXPORTED } as Record<string, unknown>;
+    delete withoutPush["aps-environment"];
+    const archivedWithoutPush = { ...ARCHIVED } as Record<string, unknown>;
+    delete archivedWithoutPush["aps-environment"];
+    NodeAssert.deepEqual(compare(archivedWithoutPush, withoutPush), []);
+    NodeAssert.deepEqual(required(withoutPush, { app: true }), ["push isn't production"]);
+    NodeAssert.deepEqual(required({ "get-task-allow": false }, { app: false }), [
+      "the app group is missing",
+    ]);
+    const withoutKeychain = { ...EXPORTED } as Record<string, unknown>;
+    delete withoutKeychain["keychain-access-groups"];
+    NodeAssert.deepEqual(required(withoutKeychain, { app: true }), [
+      "the keychain group is missing",
+    ]);
+  },
+);
 
 /** release.sh in a repository of its own, with `ssh` and `git ls-remote`'s main stood in for. */
 function release(
@@ -152,17 +179,13 @@ NodeTest.test("main's head, from a clean tree, goes to the mini", () => {
 /** mini-build.sh as the mini runs it, in a home of its own. */
 function miniBuild(
   args: ReadonlyArray<string>,
-  { checkout = false, stdin = "", keychain = false, locked = false as boolean | "dead" } = {},
+  { checkout = false, stdin = "", keychain = false, before = (_lock: string) => {} } = {},
 ) {
   const home = temp();
-  const copy = NodePath.join(
-    home,
-    "work",
-    "invapp-desk.noindex",
-    "phone-0123456789ab-202612041200",
-  );
-  NodeFS.mkdirSync(copy, { recursive: true });
-  if (checkout) NodeFS.mkdirSync(NodePath.join(copy, ".git"));
+  const work = NodePath.join(home, "work", "invapp-desk.noindex");
+  NodeFS.mkdirSync(NodePath.join(work, "phone-0123456789ab-202612041200"), { recursive: true });
+  NodeFS.mkdirSync(NodePath.join(work, "tmp"));
+  if (checkout) NodeFS.mkdirSync(NodePath.join(work, "phone-0123456789ab-202612041200", ".git"));
   if (keychain) {
     NodeFS.mkdirSync(NodePath.join(home, "Library", "Keychains"), { recursive: true });
     NodeFS.writeFileSync(
@@ -172,21 +195,14 @@ function miniBuild(
     NodeFS.mkdirSync(NodePath.join(home, ".invincible-ios"));
     NodeFS.writeFileSync(NodePath.join(home, ".invincible-ios", "keychain-pass"), "not-a-password");
   }
-  const lock = NodePath.join(home, "work", "invapp-desk.noindex", "tmp", "ios-signing.lock");
-  if (locked !== false) {
-    NodeFS.mkdirSync(lock, { recursive: true });
-    NodeFS.writeFileSync(
-      NodePath.join(lock, "pid"),
-      `${locked === "dead" ? 999_999 : process.pid}\n`,
-    );
-    NodeFS.mkdirSync(NodePath.join(home, "work", "invapp-desk.noindex", "tmp", "asc.left"));
-  }
+  const lock = NodePath.join(work, "tmp", "ios-signing.lock");
+  before(lock);
   const run = NodeChildProcess.spawnSync("bash", [NodePath.join(HERE, "mini-build.sh"), ...args], {
     encoding: "utf8",
     input: stdin,
     env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: home },
   });
-  return Object.assign(run, { lock });
+  return Object.assign(run, { lock, tmp: NodePath.join(work, "tmp") });
 }
 
 const COPY = "phone-0123456789ab-202612041200";
@@ -212,38 +228,61 @@ for (const [why, args, options, said] of [
 const SIGNING_INPUT =
   "ASC_KEY_ID=ABCDE12345\nASC_ISSUER_ID=01234567-89ab-cdef-0123-456789abcdef\n" +
   "-----BEGIN PRIVATE KEY-----\nnot-a-key\n-----END PRIVATE KEY-----\n";
+// The signing lock is lockf's, the Mac's: elsewhere these tests are skipped and say so.
+const MAC = process.platform === "darwin" ? {} : { skip: "lockf, the signing lock, is the Mac's" };
+const held = (lock: string) =>
+  NodeChildProcess.spawnSync("lockf", ["-k", "-s", "-t", "0", lock, "true"]).status === 75;
+const until = (done: () => boolean) => {
+  for (let tries = 0; tries < 100 && !done(); tries++)
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  NodeAssert.ok(done());
+};
+/** Another signing step holding the lock, as lockf holds it for a process. */
+const holder = (lock: string) => {
+  const process = NodeChildProcess.spawn("lockf", ["-k", lock, "sleep", "30"], { stdio: "ignore" });
+  until(() => held(lock));
+  return process;
+};
 
-NodeTest.test("a second signing step is refused while one holds the keychain", () => {
-  const run = miniBuild([COPY, "202612041200", "ios"], {
-    keychain: true,
-    locked: true,
-    stdin: SIGNING_INPUT,
-  });
-  NodeAssert.notEqual(run.status, 0);
-  NodeAssert.match(run.stderr, /another iPhone build is signing/);
-  // The lock is the other build's: this one leaves it.
-  NodeAssert.ok(NodeFS.existsSync(run.lock));
+NodeTest.test("a second signing step is refused while one holds the keychain", MAC, () => {
+  let other: NodeChildProcess.ChildProcess | undefined;
+  try {
+    const run = miniBuild([COPY, "202612041200", "ios"], {
+      keychain: true,
+      stdin: SIGNING_INPUT,
+      before: (lock) => (other = holder(lock)),
+    });
+    NodeAssert.equal(run.status, 75);
+    NodeAssert.match(run.stderr, /another iPhone build is signing/);
+  } finally {
+    other?.kill("SIGKILL");
+  }
 });
 
 NodeTest.test(
   "the signing step needs the project made first, and frees the lock however it ends",
+  MAC,
   () => {
     const run = miniBuild([COPY, "202612041200", "ios"], { keychain: true, stdin: SIGNING_INPUT });
     NodeAssert.notEqual(run.status, 0);
     NodeAssert.match(run.stderr, /run ios-prepare first/);
-    NodeAssert.ok(!NodeFS.existsSync(run.lock));
+    NodeAssert.ok(!held(run.lock));
   },
 );
 
-NodeTest.test("a lock whose step was killed is taken over, and that step's key folders go", () => {
+NodeTest.test("a step that was killed leaves no lock, and its key folders go", MAC, () => {
   const run = miniBuild([COPY, "202612041200", "ios"], {
     keychain: true,
-    locked: "dead",
     stdin: SIGNING_INPUT,
+    before: (lock) => {
+      const killed = holder(lock);
+      NodeFS.mkdirSync(NodePath.join(NodePath.dirname(lock), "asc.left"));
+      killed.kill("SIGKILL");
+      until(() => !held(lock));
+    },
   });
   NodeAssert.match(run.stderr, /run ios-prepare first/);
-  NodeAssert.ok(!NodeFS.existsSync(run.lock));
-  NodeAssert.ok(!NodeFS.existsSync(NodePath.join(NodePath.dirname(run.lock), "asc.left")));
+  NodeAssert.ok(!NodeFS.existsSync(NodePath.join(run.tmp, "asc.left")));
 });
 
 NodeTest.test("a release whose build fails removes the copy it made on the mini", () => {

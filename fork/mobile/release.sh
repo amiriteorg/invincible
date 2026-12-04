@@ -83,7 +83,8 @@ print("-----BEGIN PRIVATE KEY-----", *[body[i:i + 64] for i in range(0, len(body
   xcrun altool --upload-app -f "$(ls "$OUT"/check/*.ipa)" -t ios --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" \
     --p8-file-path "$KEYDIR/AuthKey.p8" > "$OUT/upload.log" 2>&1 ||
     { grep -iE "error|fail" "$OUT/upload.log" | sed -E 's/\b[A-Z0-9]{10}\b/<id>/g' | head -10; exit 1; }
-  tidy
+  # Uploaded: a copy that won't go is no failure of the release.
+  tidy || echo "the copy $COPY stays on the mini" >&2
   echo "uploaded: sh.invincible.bot build $BUILD of ${SHA:0:12}. App Store Connect processes it (minutes), then TestFlight offers it."
 else
   ssh "$MINI" "$build android" < /dev/null
@@ -117,6 +118,7 @@ NOTES
   [ "$(shasum -a 256 "$OUT/check/Invincible-$BUILD.apk" | cut -d' ' -f1)" = "$hash" ] ||
     { echo "GitHub's copy differs from the APK signed here: the draft android-$BUILD stays unpublished" >&2; exit 1; }
   gh release edit "android-$BUILD" -R amiriteorg/invincible --draft=false > /dev/null
-  tidy
+  # Published: a copy that won't go is no failure of the release.
+  tidy || echo "the copy $COPY stays on the mini" >&2
   echo "published android-$BUILD ($version, code $code); its copy on GitHub matches"
 fi

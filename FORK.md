@@ -248,16 +248,21 @@ however the job ended.
 Both are built on the Mac mini (`fork/mobile/mini-build.sh`), in a copy of the commit, at nice 10 and in the gaps between
 CI's iPhone jobs. The iPhone archive is signed there, because signing at archive time is what puts the app group, push and
 the keychain group in the app: an archive built unsigned loses them in the export and still uploads. The mini makes the
-project first, with no key (`ios-prepare`), then signs (`ios`), one signing step at a time (a lock whose step was killed
-is taken over), with the Apple Development identity in its keychain `invincible-ios`, unlocked just before signing and
+project first, with no key (`ios-prepare`), then signs (`ios`), one signing step at a time (a lock the kernel holds for
+the step, `lockf`, so one that was killed leaves none behind), with the Apple Development identity in its keychain `invincible-ios`, unlocked just before signing and
 locked again after, or the step fails. Automatic signing gets its profiles with the App
 Store Connect key, sent over ssh's stdin for the signing step alone and held in memory until just before signing,
 then in a private folder. That step still runs the
 project's build phases, and the mini user's other processes could read the key while it is there: a separate user on the
 mini, or a key with a narrower role, would close that. The MacBook then signs the archive for the App Store, checks the
 result against what was archived (`fork/mobile/entitlements.mjs`: every entitlement kept, push for production, no
-debugger), and uploads that IPA (`xcrun altool`). A run that fails removes the copy it made on the mini, and keeps its logs. A build's number is the UTC minute; Android's version code is that minute counted from 2026
+debugger; and whatever the archive had, the app group, the keychain group and production push), and uploads that IPA
+(`xcrun altool`). A run that fails removes the copy it made on the mini, and keeps its logs. A build's number is the UTC minute; Android's version code is that minute counted from 2026
 (`fork/mobile/config.ts`), as the existing app's was. `node --test fork/mobile/release.test.ts` holds the checks.
+
+The mini is part of what is trusted for a release: it builds and signs the iPhone archive and builds the APK the MacBook
+then signs, as it signs the Mac app. Building the Android app on a GitHub-hosted runner, as the Mac's is built, would take
+it out of that.
 
 The mini's one-time setup (4 Dec): CocoaPods and JDK 17 from Homebrew, the Android SDK, and the keychain `invincible-ios`,
 whose password is in `~/.invincible-ios/keychain-pass` (0600). The keychain is in the user's search list and locks after an

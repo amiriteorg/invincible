@@ -25,24 +25,24 @@ mkdir -p "$W/tmp" "$OUT"
 
 if [ "$WHAT" = ios ]; then
   [ -f "$KC" ] && [ -f "$PASS" ] || { echo "no iOS keychain for this user (FORK.md, The phone apps)" >&2; exit 1; }
-  # One signing step at a time: another's exit would lock the keychain under this one. A lock whose process is gone was
-  # left by a step that was killed: its key folders go with it.
-  if ! mkdir "$LOCK" 2> /dev/null; then
-    owner=$(cat "$LOCK/pid" 2> /dev/null || true)
-    if [[ $owner =~ ^[0-9]+$ ]] && kill -0 "$owner" 2> /dev/null; then echo "another iPhone build is signing ($LOCK)" >&2; exit 1; fi
-    rm -rf "$W"/tmp/asc.* "$LOCK"
-    mkdir "$LOCK" || { echo "another iPhone build is signing ($LOCK)" >&2; exit 1; }
+  # One signing step at a time (another's exit would lock the keychain under this one), the lock held by the kernel for
+  # this process (lockf): it goes with the process however that ends, so a step that was killed leaves none behind.
+  if [ -z "${INVAPP_SIGNING_LOCKED:-}" ]; then
+    code=0
+    INVAPP_SIGNING_LOCKED=1 lockf -k -s -t 0 "$LOCK" bash "$0" "$@" || code=$?
+    [ "$code" != 75 ] || echo "another iPhone build is signing ($LOCK)" >&2
+    exit "$code"
   fi
+  # Holding the lock, no other step is signing: key folders here are a killed step's.
+  rm -rf "$W"/tmp/asc.*
   KEYDIR=""
   release() {
     local code=$?
     [ -z "$KEYDIR" ] || rm -rf "$KEYDIR"
     security lock-keychain "$KC" || { echo "the iOS keychain did not lock: this step fails" >&2; code=1; }
-    rm -rf "$LOCK"
     exit "$code"
   }
   trap release EXIT
-  echo $$ > "$LOCK/pid"
   # The key first, while ssh's stdin is still there; it stays in this process until just before signing (a wait for a gap
   # can be long), and only then goes in a file.
   IFS= read -r one || true

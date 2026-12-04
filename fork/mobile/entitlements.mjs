@@ -25,6 +25,24 @@ export function compare(archived, exported) {
   return problems;
 }
 
+/** What the production app and its extensions must carry, whatever the archive has: its group, keychain and push. */
+export function required(entitlements, { app }) {
+  const problems = [];
+  const groups = entitlements["com.apple.security.application-groups"];
+  if (!Array.isArray(groups) || !groups.includes("group.sh.invincible.bot"))
+    problems.push("the app group is missing");
+  if (app) {
+    const keychain = entitlements["keychain-access-groups"];
+    if (
+      !Array.isArray(keychain) ||
+      !keychain.some((group) => String(group).endsWith(".sh.invincible.bot"))
+    )
+      problems.push("the keychain group is missing");
+    if (entitlements["aps-environment"] !== "production") problems.push("push isn't production");
+  }
+  return problems;
+}
+
 /** The app and its extensions, by their path inside the app. */
 function bundles(app) {
   const plugins = NodePath.join(app, "PlugIns");
@@ -65,10 +83,11 @@ if (
   if (failed)
     console.log(`the extensions differ: ${archived.join(", ")} against ${exported.join(", ")}`);
   for (const bundle of archived) {
-    const problems = compare(
-      entitlements(NodePath.join(archivedApp, bundle)),
-      entitlements(NodePath.join(exportedApp, bundle)),
-    );
+    const exportedEntitlements = entitlements(NodePath.join(exportedApp, bundle));
+    const problems = [
+      ...compare(entitlements(NodePath.join(archivedApp, bundle)), exportedEntitlements),
+      ...required(exportedEntitlements, { app: bundle === "." }),
+    ];
     const name = bundle === "." ? NodePath.basename(archivedApp) : NodePath.basename(bundle);
     if (problems.length === 0) console.log(`${name}: as archived, for the App Store`);
     else {
