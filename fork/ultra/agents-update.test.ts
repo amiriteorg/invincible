@@ -190,7 +190,10 @@ NodeTest.test(
  * A home with OpenCode 2.4.5 installed the old, global way, and an npm that names 2.4.6 and installs a stand-in of it
  * (a script that answers "opencode v2.4.6") with no network. Returns what an update needs.
  */
-function homeWithOpenCode() {
+function homeWithOpenCode({
+  declares = ["opencode", "opencode2"],
+  standIn = '#!/bin/sh\necho "opencode v2.4.6"\n',
+}: { declares?: string[]; standIn?: string } = {}) {
   const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "home-"));
   const oldBin = NodePath.join(home, ".local/lib/node_modules/@opencode/cli/bin");
   NodeFS.mkdirSync(oldBin, { recursive: true });
@@ -209,8 +212,10 @@ function homeWithOpenCode() {
   const manifest = JSON.stringify({
     name: "@opencode/cli",
     version: "2.4.6",
-    bin: { opencode: "bin/opencode.exe", opencode2: "bin/opencode.exe" },
+    bin: Object.fromEntries(declares.map((name) => [name, "bin/opencode.exe"])),
   });
+  const standInFile = NodePath.join(home, "stand-in");
+  NodeFS.writeFileSync(standInFile, standIn, { mode: 0o755 });
   const npm = NodePath.join(home, "npm");
   NodeFS.writeFileSync(
     npm,
@@ -220,7 +225,7 @@ function homeWithOpenCode() {
       'case "$1" in',
       `  view) echo '{"latest":"2.4.6"}' ;;`,
       `  install) mkdir -p $P/bin && printf '%s' '${manifest}' > $P/package.json &&` +
-        ` printf '#!/bin/sh\\necho "opencode v2.4.6"\\n' > $P/bin/opencode.exe && chmod 755 $P/bin/opencode.exe ;;`,
+        ` cp '${standInFile}' $P/bin/opencode.exe ;;`,
       "  audit|rebuild) ;;",
       "  *) exit 1 ;;",
       "esac",
@@ -329,6 +334,55 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "a version that answers from its folder but not through the live link is switched back and removed",
+  () => {
+    // Answers as 2.4.6 when run from its own folder, not when run through ~/.local/bin.
+    const standIn =
+      '#!/bin/sh\ncase "$0" in */.local/bin/*) exit 1 ;; esac\necho "opencode v2.4.6"\n';
+    const { home, binDir, oldLink, npm, proc, done } = homeWithOpenCode({ standIn });
+    try {
+      NodeAssert.equal(update(opencode, { home, npm, proc }), false);
+      for (const name of ["opencode", "opencode2"])
+        NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(binDir, name)), oldLink);
+      NodeAssert.deepEqual(NodeFS.readdirSync(NodePath.join(home, ".local/lib/agents")), []);
+    } finally {
+      done();
+    }
+  },
+);
+
+NodeTest.test("a folder one of the agent's commands still runs from is never pruned", () => {
+  // A release that no longer declares opencode2: the alias stays where it was, and so does what it runs.
+  const { home, binDir, npm, proc, done } = homeWithOpenCode({ declares: ["opencode"] });
+  try {
+    const agents = NodePath.join(home, ".local/lib/agents");
+    for (const old of ["opencode-2.4.4-kept", "opencode-2.4.4-spare"]) {
+      const bin = NodePath.join(agents, old, "node_modules/@opencode/cli/bin");
+      NodeFS.mkdirSync(bin, { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "opencode.exe"),
+        '#!/bin/sh\necho "opencode v2.4.4"\n',
+        {
+          mode: 0o755,
+        },
+      );
+    }
+    const alias = "../lib/agents/opencode-2.4.4-kept/node_modules/@opencode/cli/bin/opencode.exe";
+    NodeFS.rmSync(NodePath.join(binDir, "opencode2"));
+    NodeFS.symlinkSync(alias, NodePath.join(binDir, "opencode2"));
+    NodeAssert.equal(update(opencode, { home, npm, proc }), true);
+    NodeAssert.match(NodeFS.readlinkSync(NodePath.join(binDir, "opencode")), /opencode-2\.4\.6-/);
+    NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(binDir, "opencode2")), alias);
+    NodeAssert.equal(answer(NodePath.join(binDir, "opencode2")), "opencode v2.4.4");
+    const left = NodeFS.readdirSync(agents);
+    NodeAssert.ok(left.includes("opencode-2.4.4-kept"));
+    NodeAssert.ok(!left.includes("opencode-2.4.4-spare"));
+  } finally {
+    done();
+  }
+});
+
 const service = new Map(
   read("invz-agents.service")
     .split("\n")
@@ -378,3 +432,18 @@ NodeTest.test("zone setup installs the updater as root's and starts the zone's t
   );
   NodeAssert.match(setup, /systemctl enable --now "invz-\$INVAPP_ZONE-agents\.timer"/);
 });
+
+NodeTest.test(
+  "a later zone setup leaves the agents' timer as it is: a paused one stays paused",
+  () => {
+    const setup = read("setup.sh");
+    NodeAssert.match(
+      setup,
+      /\[ ! -e "\/etc\/systemd\/system\/invz-\$INVAPP_ZONE-agents\.timer" \] \|\| fresh_timer=/,
+    );
+    NodeAssert.match(
+      setup,
+      /if \[ -n "\$fresh_timer" \]; then systemctl enable --now "invz-\$INVAPP_ZONE-agents\.timer"; else systemctl try-restart "invz-\$INVAPP_ZONE-agents\.timer"; fi/,
+    );
+  },
+);

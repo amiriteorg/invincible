@@ -255,6 +255,9 @@ export function update(agent, { home, npm, proc = "/proc" }) {
   }
   if (answers(live) !== target) {
     restoreLinks(binDir, before);
+    // Switched back: the folder goes unless a command still runs from it (each try makes a new one).
+    if (!linksInto(binDir, agent.commands, dir))
+      NodeFS.rmSync(dir, { recursive: true, force: true });
     said(
       `${target} did not answer through ${live}; back to ${answers(live) ?? "what was there (not answering)"}`,
     );
@@ -290,7 +293,7 @@ function alongside(agent, binDir, live) {
   return Object.keys(targets);
 }
 
-/** Keeps this agent's newest folder and the one its link left; older ones go. */
+/** Keeps this agent's newest folder, the one its main link left, and any a command of its runs from; older ones go. */
 function prune(agent, binDir, keep, previousLink) {
   const root = NodePath.dirname(keep);
   const previous = previousLink ? NodePath.resolve(binDir, previousLink) : "";
@@ -299,7 +302,8 @@ function prune(agent, binDir, keep, previousLink) {
     if (
       !name.startsWith(`${agent.command}-`) ||
       dir === keep ||
-      previous.startsWith(`${dir}${NodePath.sep}`)
+      previous.startsWith(`${dir}${NodePath.sep}`) ||
+      linksInto(binDir, agent.commands, dir)
     )
       continue;
     NodeFS.rmSync(dir, { recursive: true, force: true });
