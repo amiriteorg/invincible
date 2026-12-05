@@ -174,7 +174,10 @@ export function update(agent, { home, npm, proc = "/proc" }) {
     return view.code === 0 && installed !== null;
   }
   if (installed !== null && !newer(target, installed)) {
-    said(`${installed}, current (newest: ${target})`);
+    const brought = alongside(agent, binDir, live);
+    said(
+      `${installed}, current (newest: ${target})${brought.length > 0 ? `; ${brought.join(", ")} brought to it` : ""}`,
+    );
     return true;
   }
   if (ciJobRunning(proc)) {
@@ -260,6 +263,31 @@ export function update(agent, { home, npm, proc = "/proc" }) {
   said(`${installed ?? "not answering"} -> ${target}`);
   prune(agent, binDir, dir, before[agent.command]);
   return true;
+}
+
+/**
+ * Points the agent's other commands that are links of its own at the package its main command runs, as a switch would
+ * have (one left behind by a switch that couldn't be undone, say). Returns the names it moved.
+ */
+function alongside(agent, binDir, live) {
+  const marker = `${NodePath.sep}node_modules${NodePath.sep}${agent.pkg}${NodePath.sep}`;
+  if (!isLink(live)) return [];
+  const runs = NodePath.resolve(binDir, NodeFS.readlinkSync(live));
+  const at = runs.indexOf(marker);
+  if (at < 0) return [];
+  const pkgDir = runs.slice(0, at + marker.length - 1);
+  const manifest = JSON.parse(NodeFS.readFileSync(NodePath.join(pkgDir, "package.json"), "utf8"));
+  const targets = {};
+  const bins = typeof manifest.bin === "object" && manifest.bin !== null ? manifest.bin : {};
+  for (const [name, file] of Object.entries(bins)) {
+    const link = NodePath.join(binDir, name);
+    if (name === agent.command || !agent.commands.includes(name) || !isLink(link)) continue;
+    const wanted = NodePath.relative(binDir, NodePath.join(pkgDir, file));
+    if (NodeFS.readlinkSync(link) !== wanted) targets[name] = wanted;
+  }
+  if (Object.keys(targets).length > 0)
+    switchLinks(binDir, targets, (link) => link.includes(`/node_modules/${agent.pkg}/`));
+  return Object.keys(targets);
 }
 
 /** Keeps this agent's newest folder and the one its link left; older ones go. */

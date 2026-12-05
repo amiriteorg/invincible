@@ -273,6 +273,16 @@ NodeTest.test("a switch that can't be undone keeps the new folder its links poin
     NodeAssert.throws(() => update(opencode, { home, npm, proc }));
     NodeAssert.match(NodeFS.readlinkSync(NodePath.join(binDir, "opencode")), /opencode-2\.4\.6-/);
     NodeAssert.equal(answer(NodePath.join(binDir, "opencode")), "opencode v2.4.6");
+    NodeAssert.equal(answer(NodePath.join(binDir, "opencode2")), "opencode v2.4.5");
+    // Once the way is clear, the next run brings opencode2 to the version opencode runs.
+    for (const blocked of [".opencode2.new", ".opencode.old"])
+      NodeFS.rmSync(NodePath.join(binDir, blocked), { recursive: true });
+    NodeAssert.equal(update(opencode, { home, npm, proc }), true);
+    NodeAssert.equal(
+      NodeFS.readlinkSync(NodePath.join(binDir, "opencode2")),
+      NodeFS.readlinkSync(NodePath.join(binDir, "opencode")),
+    );
+    NodeAssert.equal(answer(NodePath.join(binDir, "opencode2")), "opencode v2.4.6");
   } finally {
     done();
   }
