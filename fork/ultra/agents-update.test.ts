@@ -17,6 +17,7 @@ import {
   reported,
   restoreLinks,
   switchLinks,
+  update,
 } from "./agents-update.mjs";
 
 const claude = AGENTS.find((agent) => agent.command === "claude")!;
@@ -153,6 +154,77 @@ NodeTest.test("a new version's links switch together, and back as they were", ()
     NodeFS.rmSync(bin, { recursive: true, force: true });
   }
 });
+
+NodeTest.test(
+  "a link that fails to switch puts back the ones before it; another program's link stops all",
+  () => {
+    const bin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "bin-"));
+    try {
+      const old = "../lib/node_modules/@opencode/cli/bin/opencode.exe";
+      const fresh = "../lib/agents/opencode-2.4.6-x/node_modules/@opencode/cli/bin/opencode.exe";
+      NodeFS.symlinkSync(old, NodePath.join(bin, "opencode"));
+      // opencode2's new link can't be made (a folder sits where it goes) after opencode's has switched.
+      NodeFS.mkdirSync(NodePath.join(bin, ".opencode2.new"));
+      NodeFS.writeFileSync(NodePath.join(bin, ".opencode2.new", "x"), "");
+      NodeAssert.throws(() => switchLinks(bin, { opencode: fresh, opencode2: fresh }));
+      NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(bin, "opencode")), old);
+      NodeAssert.equal(NodeFS.existsSync(NodePath.join(bin, "opencode2")), false);
+      NodeFS.rmSync(NodePath.join(bin, ".opencode2.new"), { recursive: true });
+      // A name the release declares but another program's link holds: nothing switches.
+      NodeFS.symlinkSync("/usr/bin/true", NodePath.join(bin, "opencode2"));
+      const owns = (link: string) => link.includes("/node_modules/@opencode/cli/");
+      NodeAssert.throws(
+        () => switchLinks(bin, { opencode: fresh, opencode2: fresh }, owns),
+        /another program's/,
+      );
+      NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(bin, "opencode")), old);
+      NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(bin, "opencode2")), "/usr/bin/true");
+    } finally {
+      NodeFS.rmSync(bin, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test(
+  "a failed repair of the linked version leaves the live folder and its link as they were",
+  () => {
+    const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "home-"));
+    try {
+      const liveBin = NodePath.join(
+        home,
+        ".local/lib/agents/opencode-2.4.5/node_modules/@opencode/cli/bin",
+      );
+      NodeFS.mkdirSync(liveBin, { recursive: true });
+      // The live command stops answering, so the version a repair takes is the one that's linked.
+      NodeFS.writeFileSync(NodePath.join(liveBin, "opencode.exe"), "#!/bin/sh\nexit 1\n", {
+        mode: 0o755,
+      });
+      NodeFS.mkdirSync(NodePath.join(home, ".local/bin"));
+      const link = "../lib/agents/opencode-2.4.5/node_modules/@opencode/cli/bin/opencode.exe";
+      NodeFS.symlinkSync(link, NodePath.join(home, ".local/bin/opencode"));
+      // An npm that names 2.4.5 and then can't install anything.
+      const npm = NodePath.join(home, "npm");
+      NodeFS.writeFileSync(
+        npm,
+        `#!/bin/sh\n[ "$1" = view ] && { echo '{"latest":"2.4.5"}'; exit 0; }\necho offline >&2\nexit 1\n`,
+        { mode: 0o755 },
+      );
+      const proc = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "proc-"));
+      try {
+        NodeAssert.equal(update(opencode, { home, npm, proc }), false);
+      } finally {
+        NodeFS.rmSync(proc, { recursive: true, force: true });
+      }
+      NodeAssert.ok(NodeFS.existsSync(NodePath.join(liveBin, "opencode.exe")));
+      NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(home, ".local/bin/opencode")), link);
+      NodeAssert.deepEqual(NodeFS.readdirSync(NodePath.join(home, ".local/lib/agents")), [
+        "opencode-2.4.5",
+      ]);
+    } finally {
+      NodeFS.rmSync(home, { recursive: true, force: true });
+    }
+  },
+);
 
 const service = new Map(
   read("invz-agents.service")

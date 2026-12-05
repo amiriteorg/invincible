@@ -8,11 +8,12 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
-/** The agents kept current: the command, its npm package, the tags followed, and the majors the server drives. */
+/** The agents kept current: the command, the commands it may link, its npm package, its tags, the majors driven. */
 export const AGENTS = [
   // npm's "next" is Claude Code's newest build, "latest" its release; "stable" trails them.
   {
     command: "claude",
+    commands: ["claude"],
     pkg: "@anthropic-ai/claude-code",
     tags: ["next", "latest"],
     minMajor: 2,
@@ -22,6 +23,7 @@ export const AGENTS = [
   // "beta" and "next" builds are 0.0.0-<tag>-<n>, which the server reads as OpenCode 1: they count once one is a release.
   {
     command: "opencode",
+    commands: ["opencode", "opencode2"],
     pkg: "@opencode/cli",
     tags: ["latest", "next", "beta", "dev"],
     minMajor: 2,
@@ -89,20 +91,30 @@ export function ciJobRunning(proc = "/proc") {
   return false;
 }
 
-/** Points each named link in binDir at its target, each by one rename; returns what they pointed at (null: none). */
-export function switchLinks(binDir, targets) {
+/**
+ * Points each named link in binDir at its target, each by one rename, all or none; returns what they pointed at (null:
+ * none). A link there already must point where `owns` accepts (the agent's own package), or nothing switches.
+ */
+export function switchLinks(binDir, targets, owns = () => true) {
   const before = {};
   for (const name of Object.keys(targets)) {
     const link = NodePath.join(binDir, name);
     if (isLink(link)) before[name] = NodeFS.readlinkSync(link);
     else if (NodeFS.existsSync(link)) throw new Error(`${link} is not a link: nothing switched`);
     else before[name] = null;
+    if (before[name] !== null && !owns(before[name]))
+      throw new Error(`${link} is another program's: nothing switched`);
   }
   for (const [name, target] of Object.entries(targets)) {
     const fresh = NodePath.join(binDir, `.${name}.new`);
-    NodeFS.rmSync(fresh, { force: true });
-    NodeFS.symlinkSync(target, fresh);
-    NodeFS.renameSync(fresh, NodePath.join(binDir, name));
+    try {
+      NodeFS.rmSync(fresh, { force: true });
+      NodeFS.symlinkSync(target, fresh);
+      NodeFS.renameSync(fresh, NodePath.join(binDir, name));
+    } catch (error) {
+      restoreLinks(binDir, before);
+      throw error;
+    }
   }
   return before;
 }
@@ -138,7 +150,8 @@ function answers(command) {
   return result.code === 0 ? reported(result.out) : null;
 }
 
-function update(agent, home, npm) {
+/** Takes the agent's newest drivable version when it is newer than what its command answers; false when that failed. */
+export function update(agent, { home, npm, proc = "/proc" }) {
   const said = (what) => console.log(`${agent.command}: ${what}`);
   const binDir = NodePath.join(home, ".local", "bin");
   const live = NodePath.join(binDir, agent.command);
@@ -164,15 +177,16 @@ function update(agent, home, npm) {
     said(`${installed}, current (newest: ${target})`);
     return true;
   }
-  if (ciJobRunning()) {
+  if (ciJobRunning(proc)) {
     said("a CI job started: left for the next run");
     return true;
   }
 
-  // The new version's own folder: installed with scripts off, its signatures checked on that very tree, then its scripts.
-  const dir = NodePath.join(home, ".local", "lib", "agents", `${agent.command}-${target}`);
-  NodeFS.rmSync(dir, { recursive: true, force: true });
-  NodeFS.mkdirSync(dir, { recursive: true });
+  // A new folder, never the live one (a repair can take the version that's linked): installed with scripts off, its
+  // signatures checked on that very tree, then its scripts.
+  const root = NodePath.join(home, ".local", "lib", "agents");
+  NodeFS.mkdirSync(root, { recursive: true });
+  const dir = NodeFS.mkdtempSync(NodePath.join(root, `${agent.command}-${target}-`));
   NodeFS.writeFileSync(
     NodePath.join(dir, "package.json"),
     `${JSON.stringify({ private: true })}\n`,
@@ -204,8 +218,12 @@ function update(agent, home, npm) {
   }
   const pkgDir = NodePath.join(dir, "node_modules", agent.pkg);
   const manifest = JSON.parse(NodeFS.readFileSync(NodePath.join(pkgDir, "package.json"), "utf8"));
-  const bins =
+  const declared =
     typeof manifest.bin === "string" ? { [agent.command]: manifest.bin } : (manifest.bin ?? {});
+  // The agent's own commands only: a release can't take another program's name on the zone's PATH.
+  const bins = Object.fromEntries(
+    Object.entries(declared).filter(([name]) => agent.commands.includes(name)),
+  );
   const main = bins[agent.command];
   if (
     manifest.version !== target ||
@@ -223,7 +241,13 @@ function update(agent, home, npm) {
       NodePath.relative(binDir, NodePath.join(pkgDir, file)),
     ]),
   );
-  const before = switchLinks(binDir, targets);
+  let before;
+  try {
+    before = switchLinks(binDir, targets, (link) => link.includes(`/node_modules/${agent.pkg}/`));
+  } catch (error) {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
   if (answers(live) !== target) {
     restoreLinks(binDir, before);
     said(
@@ -270,7 +294,7 @@ function main() {
   let failed = 0;
   for (const agent of AGENTS) {
     try {
-      if (!update(agent, home, npm)) failed++;
+      if (!update(agent, { home, npm })) failed++;
     } catch (error) {
       console.log(`${agent.command}: ${error instanceof Error ? error.message : String(error)}`);
       failed++;
