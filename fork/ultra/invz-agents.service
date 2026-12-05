@@ -1,6 +1,6 @@
-# Keeps zone @ZONE@'s agents on the newest builds its server can drive (fork/ultra/agents-update.mjs, root's copy in
-# /usr/local/lib/invz), as the zone's user, in its home: started by invz-@ZONE@-agents.timer. It reaches npm through the
-# zone's own egress rule, which confines the zone's user wherever it runs. Last in line for the CPU and the disk.
+# Keeps zone @ZONE@'s agents on the newest builds its server can drive (fork/ultra/agents-update.mjs; the zone's own copy,
+# root's, in /opt/invz-@ZONE@), as the zone's user, in its home: started by invz-@ZONE@-agents.timer. It reaches npm
+# through the zone's own egress rule, which confines the zone's user wherever it runs. Last in line for the CPU and disk.
 [Unit]
 Description=Zone @ZONE@'s agents, kept on their newest builds
 Wants=network-online.target
@@ -16,7 +16,7 @@ Environment=HOME=/home/invz-@ZONE@
 Environment=PATH=/opt/invz-@ZONE@/node/bin:/usr/bin:/bin
 Environment=LANG=C.UTF-8
 Environment=DO_NOT_TRACK=1
-ExecStart=/opt/invz-@ZONE@/node/bin/node /usr/local/lib/invz/agents-update.mjs
+ExecStart=/opt/invz-@ZONE@/node/bin/node /opt/invz-@ZONE@/agents-update.mjs
 # Above every agent's worst case (agents-update.mjs's steps' limits). A stop before a switch leaves the links as they were;
 # one during it can leave an agent's commands apart, which the next run lines up.
 TimeoutStartSec=90min

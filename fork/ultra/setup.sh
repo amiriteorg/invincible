@@ -56,15 +56,17 @@ if systemctl is-active --quiet "invz-$INVAPP_ZONE-egress.service"; then /usr/loc
 if systemctl is-active --quiet "$ZONE_UNIT"; then /usr/local/sbin/invz-nft-load "$ZONE_ETC/loopback.nft"; fi
 sed -e "s#@ZONE@#$INVAPP_ZONE#g" "$HERE/invz-egress.service" > "/etc/systemd/system/.invz-$INVAPP_ZONE-egress.service"
 mv "/etc/systemd/system/.invz-$INVAPP_ZONE-egress.service" "/etc/systemd/system/invz-$INVAPP_ZONE-egress.service"
-# The zone's agents kept on their newest builds: the updater is root's, one for every zone; its unit and timer are the zone's.
-install -d -m 755 /usr/local/lib/invz
-install -m 644 "$HERE/agents-update.mjs" /usr/local/lib/invz/agents-update.mjs
+systemctl daemon-reload
+systemctl enable --now "invz-$INVAPP_ZONE-egress.service"
+nft list table inet "$ZONE_TABLE" > /dev/null
+# The zone's agents kept on their newest builds, once its egress rule is in: its own copy of the updater (root's, in the
+# zone's folder, so one zone's setup changes no other zone's), its unit and its timer.
+install -m 644 "$HERE/agents-update.mjs" "$ZONE_BASE/agents-update.mjs"
 for kind in service timer; do
   sed -e "s#@ZONE@#$INVAPP_ZONE#g" "$HERE/invz-agents.$kind" > "/etc/systemd/system/.invz-$INVAPP_ZONE-agents.$kind"
   mv "/etc/systemd/system/.invz-$INVAPP_ZONE-agents.$kind" "/etc/systemd/system/invz-$INVAPP_ZONE-agents.$kind"
 done
 systemctl daemon-reload
-systemctl enable --now "invz-$INVAPP_ZONE-egress.service"
 # The agents' timer starts once, the first setup that gets that far marking it; a later setup leaves it as it is (a paused
 # one stays paused), and one after a setup that stopped before the start still starts it.
 if [ ! -e "$ZONE_ETC/agents-timer-started" ]; then
@@ -73,7 +75,6 @@ if [ ! -e "$ZONE_ETC/agents-timer-started" ]; then
 else
   systemctl try-restart "invz-$INVAPP_ZONE-agents.timer"
 fi
-nft list table inet "$ZONE_TABLE" > /dev/null
 [ -z "$PUBLIC" ] || printf '%s\n' "$PUBLIC" > "$ZONE_ETC/public-url"
 
 cat > "/usr/local/bin/.invapp-$INVAPP_ZONE" <<CMD

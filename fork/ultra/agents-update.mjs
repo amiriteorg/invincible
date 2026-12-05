@@ -178,15 +178,13 @@ export function update(agent, { home, npm, proc = "/proc" }) {
     return view.code === 0 && installed !== null;
   }
   if (installed !== null && !newer(target, installed)) {
-    const brought = alongside(agent, binDir, live, installed);
+    const { moved, declared } = alongside(agent, binDir, live, installed);
     said(
-      `${installed}, current (newest: ${target})${brought.length > 0 ? `; ${brought.join(", ")} brought to it` : ""}`,
+      `${installed}, current (newest: ${target})${moved.length > 0 ? `; ${moved.join(", ")} brought to it` : ""}`,
     );
-    // Its other commands are checked too: the main one answering says nothing of them.
-    const silent = agent.commands.filter((name) => {
-      const link = NodePath.join(binDir, name);
-      return name !== agent.command && isLink(link) && answers(link) !== installed;
-    });
+    // The other commands its package declares are checked too: the main one answering says nothing of them. One it no
+    // longer declares keeps the version it had.
+    const silent = declared.filter((name) => answers(NodePath.join(binDir, name)) !== installed);
     if (silent.length > 0) said(`${silent.join(", ")} did not answer as ${installed}`);
     return silent.length === 0;
   }
@@ -284,25 +282,28 @@ export function update(agent, { home, npm, proc = "/proc" }) {
 
 /**
  * Points the agent's other commands that are links of its own at the package its main command runs, as a switch would
- * have (one left behind by a switch that couldn't be undone, say). Returns the names it moved.
+ * have (one left behind by a switch that couldn't be undone, say). Returns the names it moved, and the other commands of
+ * the agent's that the package declares and are links here.
  */
 function alongside(agent, binDir, live, version) {
   const marker = `${NodePath.sep}node_modules${NodePath.sep}${agent.pkg}${NodePath.sep}`;
-  if (!isLink(live)) return [];
+  if (!isLink(live)) return { moved: [], declared: [] };
   const runs = NodePath.resolve(binDir, NodeFS.readlinkSync(live));
   const at = runs.indexOf(marker);
-  if (at < 0) return [];
+  if (at < 0) return { moved: [], declared: [] };
   const pkgDir = runs.slice(0, at + marker.length - 1);
   const manifest = JSON.parse(NodeFS.readFileSync(NodePath.join(pkgDir, "package.json"), "utf8"));
   const targets = {};
+  const declared = [];
   const bins = typeof manifest.bin === "object" && manifest.bin !== null ? manifest.bin : {};
   for (const [name, file] of Object.entries(bins)) {
     const link = NodePath.join(binDir, name);
     if (name === agent.command || !agent.commands.includes(name) || !isLink(link)) continue;
+    declared.push(name);
     const wanted = NodePath.relative(binDir, NodePath.join(pkgDir, file));
     if (NodeFS.readlinkSync(link) !== wanted) targets[name] = wanted;
   }
-  if (Object.keys(targets).length === 0) return [];
+  if (Object.keys(targets).length === 0) return { moved: [], declared };
   const before = switchLinks(binDir, targets, (link) =>
     link.includes(`/node_modules/${agent.pkg}/`),
   );
@@ -312,7 +313,7 @@ function alongside(agent, binDir, live, version) {
       `${Object.keys(targets).join(", ")} did not answer as ${version} there: left as they were`,
     );
   }
-  return Object.keys(targets);
+  return { moved: Object.keys(targets), declared };
 }
 
 /** Keeps this agent's newest folder, the one its main link left, and any a command of its runs from; older ones go. */

@@ -418,6 +418,9 @@ NodeTest.test("a folder one of the agent's commands still runs from is never pru
     const left = NodeFS.readdirSync(agents);
     NodeAssert.ok(left.includes("opencode-2.4.4-kept"));
     NodeAssert.ok(!left.includes("opencode-2.4.4-spare"));
+    // Later runs find the agent current: the alias its package no longer declares isn't held to its version.
+    NodeAssert.equal(update(opencode, { home, npm, proc }), true);
+    NodeAssert.equal(answer(NodePath.join(binDir, "opencode2")), "opencode v2.4.4");
   } finally {
     done();
   }
@@ -433,7 +436,7 @@ const service = new Map(
 for (const [key, value] of [
   ["User", "invz-@ZONE@"],
   ["Type", "oneshot"],
-  ["ExecStart", "/opt/invz-@ZONE@/node/bin/node /usr/local/lib/invz/agents-update.mjs"],
+  ["ExecStart", "/opt/invz-@ZONE@/node/bin/node /opt/invz-@ZONE@/agents-update.mjs"],
   ["Requires", "invz-@ZONE@-egress.service"],
   ["Nice", "19"],
   ["IOSchedulingClass", "idle"],
@@ -464,14 +467,19 @@ NodeTest.test("the agents' timer runs every six hours and catches up on a run it
   NodeAssert.ok(timer.includes("Persistent=true"));
 });
 
-NodeTest.test("zone setup installs the updater as root's and starts the zone's timer", () => {
-  const setup = read("setup.sh");
-  NodeAssert.match(
-    setup,
-    /install -m 644 "\$HERE\/agents-update\.mjs" \/usr\/local\/lib\/invz\/agents-update\.mjs/,
-  );
-  NodeAssert.match(setup, /systemctl enable --now "invz-\$INVAPP_ZONE-agents\.timer"/);
-});
+NodeTest.test(
+  "zone setup gives the zone its own updater, root's, once its egress rule is in",
+  () => {
+    const setup = read("setup.sh");
+    const install = setup.indexOf(
+      'install -m 644 "$HERE/agents-update.mjs" "$ZONE_BASE/agents-update.mjs"',
+    );
+    NodeAssert.ok(install > 0);
+    NodeAssert.ok(setup.indexOf('nft list table inet "$ZONE_TABLE" > /dev/null') < install);
+    NodeAssert.ok(!setup.includes("/usr/local/lib/invz/agents-update.mjs"));
+    NodeAssert.match(setup, /systemctl enable --now "invz-\$INVAPP_ZONE-agents\.timer"/);
+  },
+);
 
 NodeTest.test(
   "the agents' timer starts once, marked after it has: a paused one stays paused, an unstarted one starts",
