@@ -7,6 +7,7 @@ import {
 } from "@t3tools/client-runtime/secret-request";
 import { hasFeatureFlag } from "@t3tools/client-runtime/state/server";
 import {
+  isManagedSettingPath,
   ProviderInstanceEnvironmentVariableName,
   ProviderInstanceId,
   type ManagedPolicySummary,
@@ -104,21 +105,26 @@ export interface KeyLocks {
   readonly reason: string;
 }
 
-/** The variables an administrator's policy pins for this driver, as the web reads them. */
+/**
+ * The variables an administrator's policy pins for this agent, as the web reads them per driver;
+ * a lock on the agent's settings, or on every agent's, pins them all, as the agents list reads it.
+ */
 export function managedKeyLocks(
   policy: ManagedPolicySummary | undefined,
-  driver: ProviderDriverKind,
+  agent: Pick<KeyAgent, "driver" | "instanceId">,
   resolve: MessageResolver = m,
 ): KeyLocks | undefined {
-  const paths = policy?.limits?.providers?.lockedInstanceFields?.[driver];
-  if (policy === undefined || paths === undefined || paths.length === 0) return undefined;
+  if (policy === undefined) return undefined;
+  const pinned = isManagedSettingPath(policy, `providerInstances.${agent.instanceId}`);
+  const paths = policy.limits?.providers?.lockedInstanceFields?.[agent.driver] ?? [];
+  if (!pinned && paths.length === 0) return undefined;
   return {
     names: new Set(
       paths.flatMap((path) =>
         path.startsWith("environment.") ? [path.slice("environment.".length)] : [],
       ),
     ),
-    whole: paths.includes("environment"),
+    whole: pinned || paths.includes("environment"),
     reason: resolve(msg`Managed by ${{ organization: policy.organization }}.`),
   };
 }
@@ -187,8 +193,13 @@ export function keySources(
     : [];
 }
 
-/** Where a variable's value comes from: typed as a secret, plain text, or a secret provider. */
-export type KeySource = "secret" | "plain" | SecretProviderId;
+/**
+ * Where a variable's value comes from: typed as a secret, plain text, or a secret provider. The
+ * first two can't be a provider's id, whose slug starts with a letter or digit (the web's "__stored__").
+ */
+export const SECRET_SOURCE = "__secret__";
+export const PLAIN_SOURCE = "__plain__";
+export type KeySource = typeof SECRET_SOURCE | typeof PLAIN_SOURCE | SecretProviderId;
 
 export interface KeyDraft {
   readonly name: string;
@@ -204,13 +215,13 @@ export function keyDraft(
   if (row === undefined) {
     return {
       name: suggestion?.name ?? "",
-      source: suggestion?.sensitive === false ? "plain" : "secret",
+      source: suggestion?.sensitive === false ? PLAIN_SOURCE : SECRET_SOURCE,
       value: "",
     };
   }
   const value = row.value;
-  if (value.type === "secret") return { name: row.name, source: "secret", value: "" };
-  if (value.type === "plain") return { name: row.name, source: "plain", value: value.value };
+  if (value.type === "secret") return { name: row.name, source: SECRET_SOURCE, value: "" };
+  if (value.type === "plain") return { name: row.name, source: PLAIN_SOURCE, value: value.value };
   return { name: row.name, source: value.provider, value: value.reference };
 }
 
@@ -258,7 +269,7 @@ function planValue(
     previous.sensitive &&
     typeof previous.value === "string" &&
     previous.valueRedacted === true;
-  if (draft.source === "plain") {
+  if (draft.source === PLAIN_SOURCE) {
     if (stored && draft.value === "") {
       return {
         issue: resolve(msg("Enter a value. Saving it as plain text replaces the stored secret.")),
@@ -267,7 +278,7 @@ function planValue(
     return { variable: { name, value: draft.value, sensitive: false } };
   }
   const typed = draft.value.trim();
-  if (draft.source === "secret") {
+  if (draft.source === SECRET_SOURCE) {
     if (typed.length > 0) return { variable: { name, value: typed, sensitive: true } };
     // The server keeps a stored secret under its variable's name, so only the same name keeps it.
     if (stored && previous.name === name) {

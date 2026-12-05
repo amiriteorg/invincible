@@ -1,6 +1,6 @@
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import type { EnvironmentId, SecretProviderConfig, SecretProviderId } from "@t3tools/contracts";
-import { T, useGT, useMessages } from "gt-react-native";
+import { part, plural, T, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -123,11 +123,17 @@ function useProviderWrites(environment: SettingsTarget) {
     const uses = secretProviderUses(environment.serverConfig.settings, id);
     const named = [
       ...uses.variables,
-      ...(uses.others === 1
-        ? [gt`1 other setting`]
-        : uses.others > 1
-          ? [gt`${{ count: uses.others }} other settings`]
-          : []),
+      ...(uses.others > 0
+        ? [
+            gt`${plural(
+              { count: uses.others },
+              {
+                one: part`${{ count: uses.others }} other setting`,
+                other: part`${{ count: uses.others }} other settings`,
+              },
+            )}`,
+          ]
+        : []),
     ];
     Dialog.confirm({
       title: gt`Remove ${{ label }}?`,

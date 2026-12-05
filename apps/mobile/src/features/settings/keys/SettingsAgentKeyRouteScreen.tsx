@@ -36,6 +36,8 @@ import {
   managedKeyLocks,
   planKeyRemoval,
   planKeySave,
+  PLAIN_SOURCE,
+  SECRET_SOURCE,
   type KeyAgent,
   type KeyDraft,
   type KeyLocks,
@@ -72,7 +74,7 @@ export function SettingsAgentKeyRouteScreen({
     : undefined;
   const locks =
     environment && agent
-      ? managedKeyLocks(environment.serverConfig.managedPolicy, agent.driver, messages)
+      ? managedKeyLocks(environment.serverConfig.managedPolicy, agent, messages)
       : undefined;
   const variables = agent?.instance?.environment ?? [];
   const row =
@@ -123,7 +125,7 @@ export function SettingsAgentKeyRouteScreen({
 }
 
 const isProviderSource = (source: KeySource): source is SecretProviderId =>
-  source !== "secret" && source !== "plain";
+  source !== SECRET_SOURCE && source !== PLAIN_SOURCE;
 
 function KeyForm({
   environment,
@@ -182,7 +184,9 @@ function KeyForm({
 
   // A value typed for one source never carries over to another: a secret must not turn into
   // plain text, or a reference into a secret.
-  const chooseSource = (next: KeySource) => setDraft({ ...draft, source: next, value: "" });
+  const chooseSource = (next: KeySource) => {
+    if (next !== draft.source) setDraft({ ...draft, source: next, value: "" });
+  };
   const write = (label: string, environmentNext: typeof variables) =>
     command
       .run(label, () =>
@@ -239,9 +243,9 @@ function KeyForm({
       <SettingsSection
         title={gt`Value`}
         footer={
-          draft.source === "secret"
+          draft.source === SECRET_SOURCE
             ? gt`Kept in ${{ server: environment.label }}'s secret store. It is never shown again, here or on any other device.`
-            : draft.source === "plain"
+            : draft.source === PLAIN_SOURCE
               ? gt`Saved in ${{ server: environment.label }}'s settings as written, and shown to anyone who can open them.`
               : gt`${{ server: environment.label }} reads it from ${{ provider: sourceLabel ?? "" }} each time the agent starts. Only the reference is saved.`
         }
@@ -250,16 +254,16 @@ function KeyForm({
           <Chip
             label={gt`Secret`}
             size="small"
-            selected={draft.source === "secret"}
+            selected={draft.source === SECRET_SOURCE}
             disabled={busy}
-            onPress={() => chooseSource("secret")}
+            onPress={() => chooseSource(SECRET_SOURCE)}
           />
           <Chip
             label={gt`Plain text`}
             size="small"
-            selected={draft.source === "plain"}
+            selected={draft.source === PLAIN_SOURCE}
             disabled={busy}
-            onPress={() => chooseSource("plain")}
+            onPress={() => chooseSource(PLAIN_SOURCE)}
           />
           {choices.map((choice) => (
             <Chip
@@ -274,15 +278,15 @@ function KeyForm({
         </View>
         <KeysField
           label={
-            draft.source === "secret"
+            draft.source === SECRET_SOURCE
               ? gt`Secret value`
-              : draft.source === "plain"
+              : draft.source === PLAIN_SOURCE
                 ? gt`Value`
                 : gt`Reference`
           }
           error={issues.value}
         >
-          {draft.source === "secret" ? (
+          {draft.source === SECRET_SOURCE ? (
             <SecretTextInput
               key="secret"
               accessibilityLabel={gt`Secret value`}
@@ -301,18 +305,18 @@ function KeyForm({
             <AppTextInput
               key={draft.source}
               accessibilityLabel={
-                draft.source === "plain"
+                draft.source === PLAIN_SOURCE
                   ? gt`Value`
                   : gt`Reference in ${{ provider: sourceLabel ?? "" }}`
               }
               placeholder={
-                draft.source === "plain" ? gt`Value` : (source?.referencePlaceholder ?? "")
+                draft.source === PLAIN_SOURCE ? gt`Value` : (source?.referencePlaceholder ?? "")
               }
               autoCapitalize="none"
               autoCorrect={false}
               autoComplete="off"
               spellCheck={false}
-              maxLength={draft.source === "plain" ? 16_384 : 1024}
+              maxLength={draft.source === PLAIN_SOURCE ? 16_384 : 1024}
               editable={!busy}
               value={draft.value}
               onChangeText={(value) => setDraft({ ...draft, value })}

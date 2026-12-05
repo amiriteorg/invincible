@@ -80,7 +80,7 @@ function AgentVariables({
   const environmentId = environment.environmentId;
   const instanceId = agent.instanceId;
   const variables = agent.instance?.environment ?? [];
-  const locks = managedKeyLocks(environment.serverConfig.managedPolicy, agent.driver, messages);
+  const locks = managedKeyLocks(environment.serverConfig.managedPolicy, agent, messages);
   const rows = keyRows(variables, locks);
   const secretProviders = environment.serverConfig.settings.secretProviders;
   const suggestions = locks?.whole ? [] : keySuggestions(agent.driver, variables);
