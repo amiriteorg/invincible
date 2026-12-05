@@ -158,6 +158,12 @@ function answers(command) {
 export function update(agent, { home, npm, proc = "/proc", pause = "" }) {
   const said = (what) => console.log(`${agent.command}: ${what}`);
   const binDir = NodePath.join(home, ".local", "bin");
+  // A pause taken while a run goes holds from the next agent on, before anything of it moves (a stop of the unit ends the
+  // run itself).
+  if (pause && NodeFS.existsSync(pause)) {
+    said(`paused (${pause}): left as it is`);
+    return true;
+  }
   const live = NodePath.join(binDir, agent.command);
   if (!NodeFS.existsSync(live) && !isLink(live)) {
     said("not installed here, left alone");
@@ -192,12 +198,6 @@ export function update(agent, { home, npm, proc = "/proc", pause = "" }) {
     said("a CI job started: left for the next run");
     return true;
   }
-  // A pause taken while a run goes holds from the next agent on (a stop of the unit ends the run itself).
-  if (pause && NodeFS.existsSync(pause)) {
-    said(`paused (${pause}): left as it is`);
-    return true;
-  }
-
   // A new folder, never the live one (a repair can take the version that's linked): installed with scripts off, its
   // signatures checked on that very tree, then its scripts.
   const root = NodePath.join(home, ".local", "lib", "agents");

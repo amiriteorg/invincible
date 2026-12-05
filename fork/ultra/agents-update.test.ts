@@ -447,6 +447,14 @@ NodeTest.test("a pause taken while a run goes holds from the next agent on", () 
     NodeAssert.equal(update(opencode, { home, npm, proc, pause }), true);
     NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(binDir, "opencode")), oldLink);
     NodeAssert.equal(NodeFS.existsSync(NodePath.join(home, ".local/lib/agents")), false);
+    // Nor are commands lined up: opencode current, opencode2 left behind, and paused: opencode2 stays where it is.
+    NodeFS.rmSync(pause);
+    NodeAssert.equal(update(opencode, { home, npm, proc, pause }), true);
+    NodeFS.rmSync(NodePath.join(binDir, "opencode2"));
+    NodeFS.symlinkSync(oldLink, NodePath.join(binDir, "opencode2"));
+    NodeFS.writeFileSync(pause, "");
+    NodeAssert.equal(update(opencode, { home, npm, proc, pause }), true);
+    NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(binDir, "opencode2")), oldLink);
   } finally {
     done();
   }
