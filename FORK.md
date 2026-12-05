@@ -33,10 +33,25 @@ latest seldom meets an edit of ours.
    phone apps claim this server's links, in the copy a build runs in (`fork/ultra/build.sh`, `fork/mini-build.sh`); it
    refuses a git checkout. `fork/reword.mjs` does the same for the desktop packaging script, which runs unbundled.
 4. **The phone app's identity, when its copy is built.** `fork/mobile/prepare.mjs` makes upstream's
-   `apps/mobile/app.config.ts` end in `withFork(config)` (`fork/mobile/config.ts`: ids, name, version, icon, no Clerk,
-   relay, Expo updates or project, associated domains, app links or traces) and its Metro config take the wording and
-   stand-ins for T3's account, updates, observation and push packages (`fork/mobile/metro.cjs`, `stubs/`). Upstream's
-   files and its own tests of them stay as they are.
+   `apps/mobile/app.config.ts` end in `withFork(config)` (`fork/mobile/config.ts`: ids, name, version, icons, splash, no
+   Clerk, relay, Expo updates or project, associated domains, app links or traces) and its Metro config take the wording
+   and stand-ins for T3's account, updates, observation and push packages (`fork/mobile/metro.cjs`, `stubs/`); its Android
+   build links no Expo observation either (`expo-observe`, whose manager throws with no Expo project, before the app is
+   registered). Every image the app is given is the I-beam `fork/mobile/icons.mjs` draws into `fork/mobile/icon/`: the
+   iPhone's icon (light, dark, tinted); Android's, as legacy icon, adaptive icon (the iPhone's ink-on-white proportions
+   inside the 66 dp safe zone, a white ground, a monochrome layer for themed icons) and launcher shortcuts'; Android's
+   splash (the bare I-beam in the page's ink, as the existing app's was; the iPhone's launch stays bare, as its was); and
+   the notification icon (a white silhouette, in the system's colour). `node --test fork/mobile/brand.test.ts` fails when
+   upstream's config names an image `withFork` leaves in place, or a file isn't what `icons.mjs` draws. The wording
+   changes text, not drawings, so upstream's brand (`BrandMark`, `CompactBrandTitle`, `T3Wordmark` and `brandAssets` in
+   `apps/mobile/src/components/`) resolves to stand-ins in `stubs/` with its exports and props, which draw the I-beam and
+   say Invincible (the header, the loading screen, the work log's own tools); `fork/mobile/plugin.cjs` puts the I-beam in
+   the widgets' and Live Activity's mark. `node --test fork/mobile/brand.test.ts` fails when upstream changes what they
+   stand in for. Metro bundles the translations as JSON, past the wording: `prepare.mjs` leaves out those that name T3,
+   each of an English text the wording changed, whose hash nothing asks for. `fork/mobile/check-bundle.mjs` fails a built
+   bundle (Metro's or Hermes', alone, in an `.app` or an unzipped APK) that still carries T3's name, wordmark or brand
+   images, in its code, in the config Expo puts in the app, or as a file's name (`look-through.mjs` refuses those names in
+   an `.app` too). Upstream's files and its own tests of them stay as they are.
 5. **Off**: usage data (sent only if asked for, and a built server has no host to send to), releases and self-update
    (no npm package, GitHub repository or desktop update feed is reachable; no release lookup is offered), T3 Connect and
    the cloud relay (no Clerk key or relay address is ever set; their hosts are `unset.invalid`), store links, triage,
@@ -48,6 +63,10 @@ latest seldom meets an edit of ours.
 7. **Tests.** Upstream's tests run as upstream's. Where one names a default the fork's source names otherwise (the
    table), `fork/test-names.ts` puts the fork's name in its place as the test is loaded, file by file and name by name;
    `node --test fork/test-names.test.ts` fails a rule that no longer meets its file. No upstream test is skipped.
+8. **Added: Bitwarden Secrets Manager**, a secret provider beside upstream's 1Password
+   (`packages/secret-provider-bitwarden`). It reads `bws://<secret id>` with the official `bws` CLI on the server, as a
+   machine account whose access token is kept in the server's secret store, passed to `bws` only through its
+   environment, and never sent to a client. Its settings form is in English until its words join the catalogs.
 
 |                                        | T3 Code                                | Invincible (inv2)                                |
 | -------------------------------------- | -------------------------------------- | ------------------------------------------------ |
@@ -73,7 +92,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 
 ## Upstream files edited
 
-50 files, one row each; `fork/upstream-merge.sh` fails where this table and the edits differ.
+71 files, one row each; `fork/upstream-merge.sh` fails where this table and the edits differ.
 
 | File                                                                        | Why                                                                                                                                                                                                                                                                                                      |
 | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -105,6 +124,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `apps/mobile/src/features/settings/agents/agent-hooks.ts`                   | Added: the server an agent screen works on, and its one server call at a time                                                                                                                                                                                                                            |
 | `apps/mobile/src/features/settings/agents/agent-list.test.ts`               | Added: the tests of `agent-list.ts`                                                                                                                                                                                                                                                                      |
 | `apps/mobile/src/features/settings/agents/agent-list.ts`                    | Added: which agents a server lists and the settings writes that add, switch and remove them, as the web's agent settings do                                                                                                                                                                              |
+| `apps/server/package.json`                                                  | Depends on the Bitwarden secret provider                                                                                                                                                                                                                                                                 |
 | `apps/server/src/auth/ReusableDevAuth.ts`                                   | Dev cookie `invapp_dev_session_*`                                                                                                                                                                                                                                                                        |
 | `apps/server/src/auth/utils.ts`                                             | Session cookie `invapp_session*`                                                                                                                                                                                                                                                                         |
 | `apps/server/src/cli/browser.ts`                                            | Home                                                                                                                                                                                                                                                                                                     |
@@ -115,16 +135,36 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `apps/server/src/environment/ServerEnvironment.ts`                          | No triage, release lookup, hosted approval or agent feedback offered to clients                                                                                                                                                                                                                          |
 | `apps/server/src/os-jank.ts`                                                | Home                                                                                                                                                                                                                                                                                                     |
 | `apps/server/src/project/AgentSessionScanner.ts`                            | Its own worktrees are left out of imports, as T3 Code's are                                                                                                                                                                                                                                              |
+| `apps/server/src/secrets/secretProviderDefinitions.ts`                      | Runs the Bitwarden secret provider's driver after 1Password's                                                                                                                                                                                                                                            |
+| `apps/server/src/secrets/secretProviderSecrets.test.ts`                     | Added: its test                                                                                                                                                                                                                                                                                          |
+| `apps/server/src/secrets/secretProviderSecrets.ts`                          | Added: a credential in a secret provider's own config (Bitwarden's access token) is kept in the secret store, in a slot named for the server it is sent to, never in the file or a client's copy, and dropped when that server changes                                                                   |
+| `apps/server/src/settingsSecrets.ts`                                        | Secret providers' config credentials join the settings secrets: two calls into `secrets/secretProviderSecrets.ts`                                                                                                                                                                                        |
 | `apps/server/src/telemetry/AnalyticsService.ts`                             | Usage data only where asked for                                                                                                                                                                                                                                                                          |
 | `apps/server/vite.config.ts`                                                | The wording in its build                                                                                                                                                                                                                                                                                 |
+| `apps/web/package.json`                                                     | Depends on the Bitwarden secret provider                                                                                                                                                                                                                                                                 |
 | `apps/web/src/components/chat/useComposerSend.ts`                           | No prompt to star T3 Code's repository                                                                                                                                                                                                                                                                   |
+| `apps/web/src/components/settings/BitwardenSecretProvider.logic.test.ts`    | Added: its test                                                                                                                                                                                                                                                                                          |
+| `apps/web/src/components/settings/BitwardenSecretProvider.logic.ts`         | Added: the Bitwarden form's checks and the settings entry it saves                                                                                                                                                                                                                                       |
+| `apps/web/src/components/settings/BitwardenSecretProviderDialog.tsx`        | Added: the form that adds or edits a Bitwarden provider (in English until its words are translated)                                                                                                                                                                                                      |
+| `apps/web/src/components/settings/SecretSourceInput.tsx`                    | A setting's source can be a Bitwarden Secrets Manager provider too, with a key icon                                                                                                                                                                                                                      |
+| `apps/web/src/components/settings/SecretsSettings.tsx`                      | Add provider offers 1Password or Bitwarden; a Bitwarden row shows its server and edits in its own form                                                                                                                                                                                                   |
 | `apps/web/src/components/settings/SettingsPanels.tsx`                       | No store links to T3 Code's phone apps; About says the app is unofficial                                                                                                                                                                                                                                 |
 | `apps/web/tsconfig.json`                                                    | Lists the fork files it imports (a composite project)                                                                                                                                                                                                                                                    |
 | `apps/web/vite.config.ts`                                                   | The wording in its build                                                                                                                                                                                                                                                                                 |
+| `packages/secret-provider-bitwarden/package.json`                           | Added: Bitwarden Secrets Manager as a secret provider (the `bws` CLI, a machine account's access token)                                                                                                                                                                                                  |
+| `packages/secret-provider-bitwarden/src/server/driver.test.ts`              | Added: its test, with a stand-in `bws`                                                                                                                                                                                                                                                                   |
+| `packages/secret-provider-bitwarden/src/server/driver.ts`                   | Added: reads `bws://<secret id>` with `bws secret get`, the token only in its environment (beside only what `bws` needs of the server's), its server and state in a private config of its own                                                                                                            |
+| `packages/secret-provider-bitwarden/src/shared/definition.test.ts`          | Added: its test                                                                                                                                                                                                                                                                                          |
+| `packages/secret-provider-bitwarden/src/shared/definition.ts`               | Added: its kind, config (token, optional server) and reference syntax                                                                                                                                                                                                                                    |
+| `packages/secret-provider-bitwarden/tsconfig.json`                          | Added: its typecheck                                                                                                                                                                                                                                                                                     |
+| `packages/secret-provider-definitions/package.json`                         | Depends on the Bitwarden secret provider                                                                                                                                                                                                                                                                 |
+| `packages/secret-provider-definitions/src/registry.ts`                      | Registers the Bitwarden secret provider after 1Password                                                                                                                                                                                                                                                  |
 | `packages/shared/src/desktopAppControl.ts`                                  | App control socket `invapp-<uid>`, pipe `invapp-desk-*`                                                                                                                                                                                                                                                  |
 | `packages/shared/src/git.ts`                                                | New worktree branches under `inv/`                                                                                                                                                                                                                                                                       |
 | `packages/shared/src/managedPolicyFile.ts`                                  | Managed policy at `/etc/invincible-app` and the like                                                                                                                                                                                                                                                     |
+| `pnpm-lock.yaml`                                                            | The Bitwarden secret provider's workspace package and its links                                                                                                                                                                                                                                          |
 | `scripts/dev-runner.ts`                                                     | Dev ports 17480/5733; the dev runner's home and the live database it seeds from are the fork's                                                                                                                                                                                                           |
+| `scripts/release-smoke.ts`                                                  | Copies the Bitwarden secret provider's package too, as it does 1Password's                                                                                                                                                                                                                               |
 | `scripts/smoke-desktop-app.ts`                                              | CI's launch check runs the fork's built app, which reads `INVAPP_*` for its home, usage data and updates                                                                                                                                                                                                 |
 | `vite.config.ts`                                                            | The test names in the tests that run under it (packages, scripts, the server)                                                                                                                                                                                                                            |
 
@@ -147,7 +187,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `fork/ultra/invz-unit.test.ts`                                                                                                                                                                                                                  | A zone's unit keeps its confinement                                                                    |
 | `fork/ci-changes.test.ts`                                                                                                                                                                                                                       | Upstream's CI skips the fork's own files, but not those its apps import                                |
 | `fork/mini-build.sh`, `fork/mac/` (`build.sh`, `release.sh`, the release runner's `runner-job-started.sh` and `runner-job-completed.sh`)                                                                                                        | The Mac app: built on a GitHub-hosted Mac (or the mini), signed on the release runner (or the MacBook) |
-| `fork/mobile/`                                                                                                                                                                                                                                  | The phone app's identity and look-through                                                              |
+| `fork/mobile/`                                                                                                                                                                                                                                  | The phone app's identity, its brand's stand-ins, look-throughs of a build, and its release             |
 | `fork/push/`                                                                                                                                                                                                                                    | A zone's Apple push sender                                                                             |
 | `fork/optimus-runner.md`                                                                                                                                                                                                                        | Design only: a walled runner on optimus                                                                |
 
@@ -232,6 +272,45 @@ then refuses every job but a `v*` tag of this repository running that workflow, 
 step. It checks main by reading main's history, without files, from GitHub. So no pull request, branch or commit that
 didn't land reaches the keychain. Its job-completed hook (`fork/mac/runner-job-completed.sh`) locks the keychain again
 however the job ended.
+
+## The phone apps
+
+`INVAPP_MINI=<user@host> fork/mobile/release.sh ios|android`, from a clean checkout of main's head on the owner's MacBook
+(which holds the keys), releases the phone app built from that commit:
+
+- **iPhone**: to TestFlight, as the existing "Invincible Bot" app (`sh.invincible.bot`; its Internal group gets every build).
+- **Android**: as a pre-release of this repository, an arm64 APK signed with the existing Invincible app's release key, so
+  it installs over that app. The script refuses an APK with any other certificate (`fork/mobile/apk-certs.sh` reads them
+  as any build-tools print them), and publishes the release (a draft until then) only once the copy GitHub serves is the
+  one signed and its tag (refused if it is there already) names the commit.
+
+Neither is sent while what would ship still carries T3's name, marks or images (`fork/mobile/check-bundle.mjs`, on the
+exported app and on the unpacked APK).
+
+Both are built on the Mac mini (`fork/mobile/mini-build.sh`), in a copy of the commit, at nice 10 and in the gaps between
+CI's iPhone jobs. The iPhone archive is signed there, because signing at archive time is what puts the app group, push and
+the keychain group in the app: an archive built unsigned loses them in the export and still uploads. The mini makes the
+project first, with no key (`ios-prepare`), then signs (`ios`), one signing step at a time (a lock every part of the step holds,
+`fork/mobile/signing-lock.pl`, so it lasts while any part runs and goes with the last of them), with the Apple Development identity in its keychain `invincible-ios`, unlocked just before signing and
+locked again after, or the step fails. Automatic signing gets its profiles with the App
+Store Connect key, sent over ssh's stdin for the signing step alone and held in memory until just before signing,
+then in a private folder. That step still runs the
+project's build phases, and the mini user's other processes could read the key while it is there: a separate user on the
+mini, or a key with a narrower role, would close that. The MacBook then signs the archive for the App Store, checks the
+result against what was archived (`fork/mobile/entitlements.mjs`: every entitlement kept, push for production, no
+debugger; and whatever the archive had, the app group, the keychain group, production push and both extensions), and uploads that IPA
+(`xcrun altool`). A run that fails removes the copy it made on the mini, and keeps its logs; one stopped while
+uploading or publishing says to check TestFlight or the GitHub release before running again. A build's number is the UTC minute; Android's version code is that minute counted from 2026
+(`fork/mobile/config.ts`), as the existing app's was. `node --test fork/mobile/release.test.ts` holds the checks.
+
+The mini is part of what is trusted for a release: it builds and signs the iPhone archive and builds the APK the MacBook
+then signs, as it signs the Mac app. Building the Android app on a GitHub-hosted runner, as the Mac's is built, would take
+it out of that.
+
+The mini's one-time setup (4 Dec): CocoaPods and JDK 17 from Homebrew, the Android SDK, and the keychain `invincible-ios`,
+whose password is in `~/.invincible-ios/keychain-pass` (0600). The keychain is in the user's search list and locks after an
+idle hour. It holds an Apple Development certificate, made through App Store Connect's API from a key generated on the mini
+(the key never left it), and Apple's WWDR G3 intermediate.
 
 ## Left out of inv2, for now
 
