@@ -56,19 +56,23 @@ latest seldom meets an edit of ours.
    (no npm package, GitHub repository or desktop update feed is reachable; no release lookup is offered), T3 Connect and
    the cloud relay (no Clerk key or relay address is ever set; their hosts are `unset.invalid`), store links, triage,
    agent feedback, hosted approval, the star prompt, the command installed on first launch. Translations are upstream's.
-6. **Tests.** Upstream's tests run as upstream's. Where one names a default the fork's source names otherwise (the
-   table), `fork/test-names.ts` puts the fork's name in its place as the test is loaded, file by file and name by name;
-   `node --test fork/test-names.test.ts` fails a rule that no longer meets its file. No upstream test is skipped.
-7. **Added: Bitwarden Secrets Manager**, a secret provider beside upstream's 1Password
-   (`packages/secret-provider-bitwarden`). It reads `bws://<secret id>` with the official `bws` CLI on the server, as a
-   machine account whose access token is kept in the server's secret store, passed to `bws` only through its
-   environment, and never sent to a client. Its settings form is in English until its words join the catalogs.
-8. **The phone edits API keys.** Each server's section on the phone's Providers page opens its API keys and secrets
+6. **The phone manages agents.** Each server's section on the phone's Providers page lists its agents, each with a switch
+   and a page of its own (status, install or update, remove), and adds one, built in or from the ACP Registry, as the
+   web's agent settings do (`apps/mobile/src/features/settings/agents/`). Those screens are left out of upstream's
+   translation catalogs, so they read in English until the fork translates them.
+7. **The phone edits API keys.** Each server's section on the phone's Providers page opens its API keys and secrets
    (`apps/mobile/src/features/settings/keys/`): every agent's environment variables, each a secret (typed in a masked
    field, kept in the server's secret store and never shown again), plain text, or a reference to a secret provider; and
    the server's secret providers, a 1Password account or Bitwarden Secrets Manager, added, edited and removed as the
    web's Secrets settings do. Those screens are left out of upstream's translation catalogs, so they read in English
    until the fork translates them.
+8. **Tests.** Upstream's tests run as upstream's. Where one names a default the fork's source names otherwise (the
+   table), `fork/test-names.ts` puts the fork's name in its place as the test is loaded, file by file and name by name;
+   `node --test fork/test-names.test.ts` fails a rule that no longer meets its file. No upstream test is skipped.
+9. **Added: Bitwarden Secrets Manager**, a secret provider beside upstream's 1Password
+   (`packages/secret-provider-bitwarden`). It reads `bws://<secret id>` with the official `bws` CLI on the server, as a
+   machine account whose access token is kept in the server's secret store, passed to `bws` only through its
+   environment, and never sent to a client. Its settings form is in English until its words join the catalogs.
 
 |                                        | T3 Code                                | Invincible (inv2)                                |
 | -------------------------------------- | -------------------------------------- | ------------------------------------------------ |
@@ -94,7 +98,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 
 ## Upstream files edited
 
-78 files, one row each; `fork/upstream-merge.sh` fails where this table and the edits differ.
+84 files, one row each; `fork/upstream-merge.sh` fails where this table and the edits differ.
 
 | File                                                                           | Why                                                                                                                                                                                                                                                                                                      |
 | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -117,10 +121,16 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `apps/desktop/src/wsl/DesktopWslEnvironment.ts`                                | Home in WSL                                                                                                                                                                                                                                                                                              |
 | `apps/desktop/tsconfig.json`                                                   | Lists the fork files its config imports (a composite project)                                                                                                                                                                                                                                            |
 | `apps/desktop/vite.config.ts`                                                  | The wording in its build; the test names in its tests                                                                                                                                                                                                                                                    |
-| `apps/mobile/gt.config.json`                                                   | The phone's keys screens (`src/features/settings/keys/`) stay out of upstream's catalogs: English until the fork translates them                                                                                                                                                                         |
+| `apps/mobile/gt.config.json`                                                   | The phone's agent and keys screens (`src/features/settings/agents/`, `keys/`) stay out of upstream's catalogs: English until the fork translates them                                                                                                                                                    |
 | `apps/mobile/package.json`                                                     | Depends on the 1Password and Bitwarden secret providers' definitions, which the phone's provider forms check against                                                                                                                                                                                     |
-| `apps/mobile/src/Stack.tsx`                                                    | Routes for the phone's keys screens (`KEYS_SCREENS`)                                                                                                                                                                                                                                                     |
-| `apps/mobile/src/features/settings/SettingsProviderAccountsRouteScreen.tsx`    | Each server's section ends in a row to its API keys and secrets                                                                                                                                                                                                                                          |
+| `apps/mobile/src/Stack.tsx`                                                    | Routes for the phone's agent page and Add agent, and its keys screens (`KEYS_SCREENS`)                                                                                                                                                                                                                   |
+| `apps/mobile/src/features/settings/SettingsProviderAccountsRouteScreen.tsx`    | Each server's agents (switch, page, Add agent) above its sign-in rows; the section ends in a row to its API keys and secrets                                                                                                                                                                             |
+| `apps/mobile/src/features/settings/agents/AgentRows.tsx`                       | Added: a server's agents on the phone's Providers page, each with its switch and its page, and Add agent                                                                                                                                                                                                 |
+| `apps/mobile/src/features/settings/agents/SettingsAgentNewRouteScreen.tsx`     | Added: Add agent on the phone: a built-in agent, or one found in the ACP Registry and prepared, then its name                                                                                                                                                                                            |
+| `apps/mobile/src/features/settings/agents/SettingsAgentRouteScreen.tsx`        | Added: one agent on the phone: its status, on or off, install or update, remove (or reset) after a confirmation                                                                                                                                                                                          |
+| `apps/mobile/src/features/settings/agents/agent-hooks.ts`                      | Added: the server an agent screen works on, and its one server call at a time                                                                                                                                                                                                                            |
+| `apps/mobile/src/features/settings/agents/agent-list.test.ts`                  | Added: the tests of `agent-list.ts`                                                                                                                                                                                                                                                                      |
+| `apps/mobile/src/features/settings/agents/agent-list.ts`                       | Added: which agents a server lists and the settings writes that add, switch and remove them, as the web's agent settings do                                                                                                                                                                              |
 | `apps/mobile/src/features/settings/keys/KeysEntryRow.tsx`                      | Added: the row on the Providers page that opens a server's API keys and secrets                                                                                                                                                                                                                          |
 | `apps/mobile/src/features/settings/keys/SettingsAgentKeyRouteScreen.tsx`       | Added: adds, edits or removes one agent variable: a secret (masked, never shown back), plain text, or a secret provider reference, which it can check                                                                                                                                                    |
 | `apps/mobile/src/features/settings/keys/SettingsAgentKeysRouteScreen.tsx`      | Added: one agent's variables, what each holds (never a secret's value), and Add                                                                                                                                                                                                                          |
