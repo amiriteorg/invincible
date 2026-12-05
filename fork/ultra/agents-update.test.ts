@@ -352,6 +352,46 @@ NodeTest.test(
   },
 );
 
+NodeTest.test("every command a switch moves must answer, not the main one alone", () => {
+  // opencode answers as 2.4.6; opencode2, the same file by another name, doesn't.
+  const standIn = '#!/bin/sh\ncase "$0" in */opencode2) exit 1 ;; esac\necho "opencode v2.4.6"\n';
+  const { home, binDir, oldLink, npm, proc, done } = homeWithOpenCode({ standIn });
+  try {
+    NodeAssert.equal(update(opencode, { home, npm, proc }), false);
+    for (const name of ["opencode", "opencode2"])
+      NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(binDir, name)), oldLink);
+    NodeAssert.deepEqual(NodeFS.readdirSync(NodePath.join(home, ".local/lib/agents")), []);
+  } finally {
+    done();
+  }
+});
+
+NodeTest.test(
+  "a current agent's other command is brought back to its file, or reported if it won't answer",
+  () => {
+    const { home, binDir, npm, proc, done } = homeWithOpenCode();
+    try {
+      NodeAssert.equal(update(opencode, { home, npm, proc }), true);
+      const declared = NodeFS.readlinkSync(NodePath.join(binDir, "opencode"));
+      const file = NodePath.resolve(binDir, declared);
+      // opencode2 moved onto another file of the package, one that doesn't answer: brought back to the declared one.
+      NodeFS.writeFileSync(`${file}.other`, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      NodeFS.rmSync(NodePath.join(binDir, "opencode2"));
+      NodeFS.symlinkSync(`${declared}.other`, NodePath.join(binDir, "opencode2"));
+      NodeAssert.equal(update(opencode, { home, npm, proc }), true);
+      NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(binDir, "opencode2")), declared);
+      // The declared file itself stops answering by that name: the run says so and fails.
+      NodeFS.writeFileSync(
+        file,
+        '#!/bin/sh\ncase "$0" in */opencode2) exit 1 ;; esac\necho "opencode v2.4.6"\n',
+      );
+      NodeAssert.equal(update(opencode, { home, npm, proc }), false);
+    } finally {
+      done();
+    }
+  },
+);
+
 NodeTest.test("a folder one of the agent's commands still runs from is never pruned", () => {
   // A release that no longer declares opencode2: the alias stays where it was, and so does what it runs.
   const { home, binDir, npm, proc, done } = homeWithOpenCode({ declares: ["opencode"] });
@@ -434,16 +474,13 @@ NodeTest.test("zone setup installs the updater as root's and starts the zone's t
 });
 
 NodeTest.test(
-  "a later zone setup leaves the agents' timer as it is: a paused one stays paused",
+  "the agents' timer starts once, marked after it has: a paused one stays paused, an unstarted one starts",
   () => {
     const setup = read("setup.sh");
+    // Marked only after the start succeeds, so a setup that stopped before it starts it next time.
     NodeAssert.match(
       setup,
-      /\[ ! -e "\/etc\/systemd\/system\/invz-\$INVAPP_ZONE-agents\.timer" \] \|\| fresh_timer=/,
-    );
-    NodeAssert.match(
-      setup,
-      /if \[ -n "\$fresh_timer" \]; then systemctl enable --now "invz-\$INVAPP_ZONE-agents\.timer"; else systemctl try-restart "invz-\$INVAPP_ZONE-agents\.timer"; fi/,
+      /if \[ ! -e "\$ZONE_ETC\/agents-timer-started" \]; then\n  systemctl enable --now "invz-\$INVAPP_ZONE-agents\.timer"\n  : > "\$ZONE_ETC\/agents-timer-started"\nelse\n  systemctl try-restart "invz-\$INVAPP_ZONE-agents\.timer"\nfi/,
     );
   },
 );

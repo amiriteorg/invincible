@@ -40,7 +40,11 @@ export const STEP_MS = {
   version: 60_000,
 };
 export const AGENT_BUDGET_MS =
-  STEP_MS.view + STEP_MS.install + STEP_MS.audit + STEP_MS.scripts + 4 * STEP_MS.version;
+  STEP_MS.view +
+  STEP_MS.install +
+  STEP_MS.audit +
+  STEP_MS.scripts +
+  (3 + Math.max(...AGENTS.map((agent) => agent.commands.length))) * STEP_MS.version;
 
 const RELEASE = /^(\d+)\.(\d+)\.(\d+)$/;
 
@@ -174,11 +178,17 @@ export function update(agent, { home, npm, proc = "/proc" }) {
     return view.code === 0 && installed !== null;
   }
   if (installed !== null && !newer(target, installed)) {
-    const brought = alongside(agent, binDir, live);
+    const brought = alongside(agent, binDir, live, installed);
     said(
       `${installed}, current (newest: ${target})${brought.length > 0 ? `; ${brought.join(", ")} brought to it` : ""}`,
     );
-    return true;
+    // Its other commands are checked too: the main one answering says nothing of them.
+    const silent = agent.commands.filter((name) => {
+      const link = NodePath.join(binDir, name);
+      return name !== agent.command && isLink(link) && answers(link) !== installed;
+    });
+    if (silent.length > 0) said(`${silent.join(", ")} did not answer as ${installed}`);
+    return silent.length === 0;
   }
   if (ciJobRunning(proc)) {
     said("a CI job started: left for the next run");
@@ -253,13 +263,17 @@ export function update(agent, { home, npm, proc = "/proc" }) {
       NodeFS.rmSync(dir, { recursive: true, force: true });
     throw error;
   }
-  if (answers(live) !== target) {
+  // Every command switched must answer as the new version, not the main one alone.
+  const silent = Object.keys(targets).filter(
+    (name) => answers(NodePath.join(binDir, name)) !== target,
+  );
+  if (silent.length > 0) {
     restoreLinks(binDir, before);
     // Switched back: the folder goes unless a command still runs from it (each try makes a new one).
     if (!linksInto(binDir, agent.commands, dir))
       NodeFS.rmSync(dir, { recursive: true, force: true });
     said(
-      `${target} did not answer through ${live}; back to ${answers(live) ?? "what was there (not answering)"}`,
+      `${target} did not answer through ${silent.join(", ")}; back to ${answers(live) ?? "what was there (not answering)"}`,
     );
     return false;
   }
@@ -272,7 +286,7 @@ export function update(agent, { home, npm, proc = "/proc" }) {
  * Points the agent's other commands that are links of its own at the package its main command runs, as a switch would
  * have (one left behind by a switch that couldn't be undone, say). Returns the names it moved.
  */
-function alongside(agent, binDir, live) {
+function alongside(agent, binDir, live, version) {
   const marker = `${NodePath.sep}node_modules${NodePath.sep}${agent.pkg}${NodePath.sep}`;
   if (!isLink(live)) return [];
   const runs = NodePath.resolve(binDir, NodeFS.readlinkSync(live));
@@ -288,8 +302,16 @@ function alongside(agent, binDir, live) {
     const wanted = NodePath.relative(binDir, NodePath.join(pkgDir, file));
     if (NodeFS.readlinkSync(link) !== wanted) targets[name] = wanted;
   }
-  if (Object.keys(targets).length > 0)
-    switchLinks(binDir, targets, (link) => link.includes(`/node_modules/${agent.pkg}/`));
+  if (Object.keys(targets).length === 0) return [];
+  const before = switchLinks(binDir, targets, (link) =>
+    link.includes(`/node_modules/${agent.pkg}/`),
+  );
+  if (Object.keys(targets).some((name) => answers(NodePath.join(binDir, name)) !== version)) {
+    restoreLinks(binDir, before);
+    throw new Error(
+      `${Object.keys(targets).join(", ")} did not answer as ${version} there: left as they were`,
+    );
+  }
   return Object.keys(targets);
 }
 

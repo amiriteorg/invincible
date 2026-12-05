@@ -59,16 +59,20 @@ mv "/etc/systemd/system/.invz-$INVAPP_ZONE-egress.service" "/etc/systemd/system/
 # The zone's agents kept on their newest builds: the updater is root's, one for every zone; its unit and timer are the zone's.
 install -d -m 755 /usr/local/lib/invz
 install -m 644 "$HERE/agents-update.mjs" /usr/local/lib/invz/agents-update.mjs
-fresh_timer=yes
-[ ! -e "/etc/systemd/system/invz-$INVAPP_ZONE-agents.timer" ] || fresh_timer=
 for kind in service timer; do
   sed -e "s#@ZONE@#$INVAPP_ZONE#g" "$HERE/invz-agents.$kind" > "/etc/systemd/system/.invz-$INVAPP_ZONE-agents.$kind"
   mv "/etc/systemd/system/.invz-$INVAPP_ZONE-agents.$kind" "/etc/systemd/system/invz-$INVAPP_ZONE-agents.$kind"
 done
 systemctl daemon-reload
 systemctl enable --now "invz-$INVAPP_ZONE-egress.service"
-# The agents' timer starts with the zone's first setup; a later one leaves it as it is (a paused one stays paused).
-if [ -n "$fresh_timer" ]; then systemctl enable --now "invz-$INVAPP_ZONE-agents.timer"; else systemctl try-restart "invz-$INVAPP_ZONE-agents.timer"; fi
+# The agents' timer starts once, the first setup that gets that far marking it; a later setup leaves it as it is (a paused
+# one stays paused), and one after a setup that stopped before the start still starts it.
+if [ ! -e "$ZONE_ETC/agents-timer-started" ]; then
+  systemctl enable --now "invz-$INVAPP_ZONE-agents.timer"
+  : > "$ZONE_ETC/agents-timer-started"
+else
+  systemctl try-restart "invz-$INVAPP_ZONE-agents.timer"
+fi
 nft list table inet "$ZONE_TABLE" > /dev/null
 [ -z "$PUBLIC" ] || printf '%s\n' "$PUBLIC" > "$ZONE_ETC/public-url"
 
