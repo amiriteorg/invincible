@@ -2,8 +2,8 @@
 # Makes a zone on the server's machine, as root, once and again after a change (fork/ultra/zone.sh names it). Copy fork/ultra/
 # to a root-owned folder there, then: INVAPP_ZONE=<zone> INVAPP_PORT=<port> [INVAPP_PUBLIC_URL=https://<name>:<port>] bash setup.sh
 # It makes: the zone's user (invz-<zone>, no sudo, no docker, a group of its own), its folder /opt/invz-<zone> with a Node
-# checked by its sum, its egress rule and the unit that loads it, its loopback rule (loaded by the zone's own unit),
-# /etc/invz-<zone>/public-url, and the zone's command
+# checked by its sum, its egress rule and the unit that loads it, its loopback rule (loaded by the zone's own unit), the
+# timer that keeps its agents on their newest builds (agents-update.mjs), /etc/invz-<zone>/public-url, and the zone's command
 # (/usr/local/bin/invapp-<zone>, which runs as the zone's user whoever asks). The builders (invbuild, invrelease) are the
 # machine's already. Nothing of another zone, or of the old fork's live server, is touched. The server's own unit comes with
 # its first release (fork/release-ultra.sh).
@@ -56,8 +56,16 @@ if systemctl is-active --quiet "invz-$INVAPP_ZONE-egress.service"; then /usr/loc
 if systemctl is-active --quiet "$ZONE_UNIT"; then /usr/local/sbin/invz-nft-load "$ZONE_ETC/loopback.nft"; fi
 sed -e "s#@ZONE@#$INVAPP_ZONE#g" "$HERE/invz-egress.service" > "/etc/systemd/system/.invz-$INVAPP_ZONE-egress.service"
 mv "/etc/systemd/system/.invz-$INVAPP_ZONE-egress.service" "/etc/systemd/system/invz-$INVAPP_ZONE-egress.service"
+# The zone's agents kept on their newest builds: the updater is root's, one for every zone; its unit and timer are the zone's.
+install -d -m 755 /usr/local/lib/invz
+install -m 644 "$HERE/agents-update.mjs" /usr/local/lib/invz/agents-update.mjs
+for kind in service timer; do
+  sed -e "s#@ZONE@#$INVAPP_ZONE#g" "$HERE/invz-agents.$kind" > "/etc/systemd/system/.invz-$INVAPP_ZONE-agents.$kind"
+  mv "/etc/systemd/system/.invz-$INVAPP_ZONE-agents.$kind" "/etc/systemd/system/invz-$INVAPP_ZONE-agents.$kind"
+done
 systemctl daemon-reload
 systemctl enable --now "invz-$INVAPP_ZONE-egress.service"
+systemctl enable --now "invz-$INVAPP_ZONE-agents.timer"
 nft list table inet "$ZONE_TABLE" > /dev/null
 [ -z "$PUBLIC" ] || printf '%s\n' "$PUBLIC" > "$ZONE_ETC/public-url"
 
