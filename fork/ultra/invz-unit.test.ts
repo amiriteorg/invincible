@@ -41,3 +41,8 @@ for (const [key, value] of [
   NodeTest.test(`a zone's unit says ${key}=${value}`, () => {
     NodeAssert.equal(settings.get(key), value);
   });
+
+// Secret providers (1Password, Bitwarden) sit behind upstream's flag, off by default; a zone's server starts with it on.
+NodeTest.test("a zone's server starts with secret providers on", () => {
+  NodeAssert.ok(unit.split("\n").includes("Environment=T3CODE_FEATURE_FLAGS=secret_providers"));
+});
