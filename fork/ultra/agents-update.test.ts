@@ -19,6 +19,7 @@ import {
   restoreLinks,
   switchLinks,
   BY_ITS_UNIT,
+  PAUSED,
   update,
 } from "./agents-update.mjs";
 
@@ -491,18 +492,47 @@ NodeTest.test(
     NodeAssert.ok(egress >= 0, "setup checks the zone's egress table");
     NodeAssert.ok(egress < install, "and before the updater goes in");
     NodeAssert.ok(!setup.includes("/usr/local/lib/invz/agents-update.mjs"));
-    NodeAssert.match(setup, /systemctl enable --now "invz-\$INVAPP_ZONE-agents\.timer"/);
+    NodeAssert.match(setup, /systemctl enable "invz-\$INVAPP_ZONE-agents\.timer"/);
   },
 );
 
 NodeTest.test(
-  "the agents' timer starts once, marked after it has: a paused one stays paused, an unstarted one starts",
+  "setup always runs the agents' timer; a pause is the zone's own file, which every run honours",
   () => {
     const setup = read("setup.sh");
-    // Marked only after the start succeeds, so a setup that stopped before it starts it next time.
+    NodeAssert.ok(!setup.includes("agents-timer-started"));
     NodeAssert.match(
       setup,
-      /if \[ ! -e "\$ZONE_ETC\/agents-timer-started" \]; then\n  systemctl enable --now "invz-\$INVAPP_ZONE-agents\.timer"\n  : > "\$ZONE_ETC\/agents-timer-started"\nelse\n  systemctl try-restart "invz-\$INVAPP_ZONE-agents\.timer"\nfi/,
+      /systemctl enable "invz-\$INVAPP_ZONE-agents\.timer"\nsystemctl restart "invz-\$INVAPP_ZONE-agents\.timer"/,
     );
+    const unit = read("invz-agents.service").split("\n");
+    NodeAssert.ok(unit.includes(`Environment=${PAUSED}=/etc/invz-@ZONE@/agents-paused`));
+    const pause = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "pause-"));
+    try {
+      const file = NodePath.join(pause, "agents-paused");
+      NodeFS.writeFileSync(file, "");
+      const paused = NodeChildProcess.spawnSync(
+        process.execPath,
+        [NodePath.join(import.meta.dirname, "agents-update.mjs")],
+        {
+          encoding: "utf8",
+          env: { PATH: process.env.PATH ?? "", [BY_ITS_UNIT]: "1", [PAUSED]: file },
+        },
+      );
+      NodeAssert.equal(paused.status, 0);
+      NodeAssert.match(paused.stdout, /paused .*: nothing updated/);
+    } finally {
+      NodeFS.rmSync(pause, { recursive: true, force: true });
+    }
   },
 );
+
+NodeTest.test("each run checks the zone's egress table is there, as the zone's server does", () => {
+  const unit = read("invz-agents.service").split("\n");
+  NodeAssert.ok(unit.includes("ExecStartPre=+/usr/sbin/nft list table inet invz_@ZONE@"));
+  NodeAssert.ok(
+    read("invz.service")
+      .split("\n")
+      .includes("ExecStartPre=+/usr/sbin/nft list table inet invz_@ZONE@"),
+  );
+});

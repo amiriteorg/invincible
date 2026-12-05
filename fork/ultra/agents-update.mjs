@@ -354,6 +354,8 @@ function isLink(path) {
 
 /** Marks a run by invz-agents.service, the only way it runs: confined, one at a time (systemd starts a unit once). */
 export const BY_ITS_UNIT = "INVZ_AGENTS_UNIT";
+/** Names the zone's pause file (root's): while it is there, a run updates nothing, however it was started. */
+export const PAUSED = "INVZ_AGENTS_PAUSED";
 
 function main() {
   if (process.env[BY_ITS_UNIT] !== "1") {
@@ -361,6 +363,10 @@ function main() {
     // one-at-a-time start: a run beside the timer's could prune that run's folder in the making.
     console.log("runs by its unit only, by hand too: systemctl start invz-<zone>-agents.service");
     return 2;
+  }
+  if (process.env[PAUSED] && NodeFS.existsSync(process.env[PAUSED])) {
+    console.log(`paused (${process.env[PAUSED]}): nothing updated`);
+    return 0;
   }
   const home = NodeOS.homedir();
   const npm = NodePath.join(NodePath.dirname(process.execPath), "npm");

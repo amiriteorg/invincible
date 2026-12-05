@@ -67,14 +67,10 @@ for kind in service timer; do
   mv "/etc/systemd/system/.invz-$INVAPP_ZONE-agents.$kind" "/etc/systemd/system/invz-$INVAPP_ZONE-agents.$kind"
 done
 systemctl daemon-reload
-# The agents' timer starts once, the first setup that gets that far marking it; a later setup leaves it as it is (a paused
-# one stays paused), and one after a setup that stopped before the start still starts it.
-if [ ! -e "$ZONE_ETC/agents-timer-started" ]; then
-  systemctl enable --now "invz-$INVAPP_ZONE-agents.timer"
-  : > "$ZONE_ETC/agents-timer-started"
-else
-  systemctl try-restart "invz-$INVAPP_ZONE-agents.timer"
-fi
+# The agents' timer runs, with the files just written; a pause is the zone's own file ($ZONE_ETC/agents-paused), which
+# every run honours and setup leaves alone.
+systemctl enable "invz-$INVAPP_ZONE-agents.timer"
+systemctl restart "invz-$INVAPP_ZONE-agents.timer"
 [ -z "$PUBLIC" ] || printf '%s\n' "$PUBLIC" > "$ZONE_ETC/public-url"
 
 cat > "/usr/local/bin/.invapp-$INVAPP_ZONE" <<CMD
