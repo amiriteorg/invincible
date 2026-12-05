@@ -18,6 +18,7 @@ import {
   reported,
   restoreLinks,
   switchLinks,
+  lock,
   update,
 } from "./agents-update.mjs";
 
@@ -426,6 +427,31 @@ NodeTest.test("a folder one of the agent's commands still runs from is never pru
   }
 });
 
+NodeTest.test(
+  "one run at a time: a live run's lock stops another; a dead run's is taken over",
+  () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "agents-"));
+    try {
+      const release = lock(dir);
+      NodeAssert.ok(release);
+      NodeAssert.equal(lock(dir), null);
+      release();
+      const again = lock(dir);
+      NodeAssert.ok(again);
+      again();
+      // A run that died holding it: its process is gone.
+      const dead = NodeChildProcess.spawnSync(process.execPath, ["-e", ""]).pid;
+      NodeFS.writeFileSync(NodePath.join(dir, ".lock"), `${dead}\n`);
+      const taken = lock(dir);
+      NodeAssert.ok(taken);
+      taken();
+      NodeAssert.equal(NodeFS.existsSync(NodePath.join(dir, ".lock")), false);
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
 const service = new Map(
   read("invz-agents.service")
     .split("\n")
@@ -475,7 +501,9 @@ NodeTest.test(
       'install -m 644 "$HERE/agents-update.mjs" "$ZONE_BASE/agents-update.mjs"',
     );
     NodeAssert.ok(install > 0);
-    NodeAssert.ok(setup.indexOf('nft list table inet "$ZONE_TABLE" > /dev/null') < install);
+    const egress = setup.indexOf('nft list table inet "$ZONE_TABLE" > /dev/null');
+    NodeAssert.ok(egress >= 0, "setup checks the zone's egress table");
+    NodeAssert.ok(egress < install, "and before the updater goes in");
     NodeAssert.ok(!setup.includes("/usr/local/lib/invz/agents-update.mjs"));
     NodeAssert.match(setup, /systemctl enable --now "invz-\$INVAPP_ZONE-agents\.timer"/);
   },

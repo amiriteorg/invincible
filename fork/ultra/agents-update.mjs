@@ -352,6 +352,34 @@ function isLink(path) {
   }
 }
 
+/** Takes the update lock in dir (a file naming this run's process); null while a live run holds it. */
+export function lock(dir) {
+  NodeFS.mkdirSync(dir, { recursive: true });
+  const file = NodePath.join(dir, ".lock");
+  for (let tries = 0; tries < 2; tries++) {
+    try {
+      NodeFS.writeFileSync(file, `${process.pid}\n`, { flag: "wx" });
+      return () => NodeFS.rmSync(file, { force: true });
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+      const holder = Number.parseInt(NodeFS.readFileSync(file, "utf8"), 10);
+      if (Number.isInteger(holder) && holder > 0 && alive(holder)) return null;
+      // A run that died left it.
+      NodeFS.rmSync(file, { force: true });
+    }
+  }
+  return null;
+}
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+
 function main() {
   const home = NodeOS.homedir();
   const npm = NodePath.join(NodePath.dirname(process.execPath), "npm");
@@ -359,14 +387,24 @@ function main() {
     console.log("a CI job runs on this machine: nothing updated, the next run will");
     return 0;
   }
+  // One run at a time, by hand or by the timer: a run's pruning must never meet another's folder in the making.
+  const release = lock(NodePath.join(home, ".local", "lib", "agents"));
+  if (release === null) {
+    console.log("another run is updating this zone's agents: left to it");
+    return 0;
+  }
   let failed = 0;
-  for (const agent of AGENTS) {
-    try {
-      if (!update(agent, { home, npm })) failed++;
-    } catch (error) {
-      console.log(`${agent.command}: ${error instanceof Error ? error.message : String(error)}`);
-      failed++;
+  try {
+    for (const agent of AGENTS) {
+      try {
+        if (!update(agent, { home, npm })) failed++;
+      } catch (error) {
+        console.log(`${agent.command}: ${error instanceof Error ? error.message : String(error)}`);
+        failed++;
+      }
     }
+  } finally {
+    release();
   }
   return failed === 0 ? 0 : 1;
 }
