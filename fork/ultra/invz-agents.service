@@ -18,7 +18,8 @@ Environment=LANG=C.UTF-8
 Environment=DO_NOT_TRACK=1
 # agents-update.mjs runs only so: under this unit's confinement, and one run at a time.
 Environment=INVZ_AGENTS_UNIT=1
-# Paused while root's file is there: touch it to pause the zone's updates, remove it to resume.
+# Paused while root's file is there: touch it to pause the zone's updates (from the next agent on: `systemctl stop` this
+# unit ends a run that goes), remove it to resume.
 Environment=INVZ_AGENTS_PAUSED=/etc/invz-@ZONE@/agents-paused
 # The zone's egress table is there, as the zone's server checks before it starts: the service loading it can be up
 # without it.
@@ -27,9 +28,10 @@ ExecStart=/opt/invz-@ZONE@/node/bin/node /opt/invz-@ZONE@/agents-update.mjs
 # Above every agent's worst case (agents-update.mjs's steps' limits). A stop before a switch leaves the links as they were;
 # one during it can leave an agent's commands apart, which the next run lines up.
 TimeoutStartSec=90min
-# A package's install scripts run here, maybe before the zone's loopback rule is loaded (it comes with the zone's server):
-# no loopback at all but the DNS stub, so they can't reach another zone's or the host's listeners.
-IPAddressDeny=localhost
+# A package's install scripts run here, maybe before the zone's loopback rule is loaded (it comes with the zone's server),
+# and the zone's egress table can be flushed while a run goes: the unit's own filter holds the zone's limits whatever the
+# table, no loopback but the DNS stub, no private, Tailscale or link-local network.
+IPAddressDeny=127.0.0.0/8 ::1/128 169.254.0.0/16 fe80::/10 10.0.0.0/8 100.64.0.0/10 172.16.0.0/12 192.168.0.0/16 fc00::/7
 IPAddressAllow=127.0.0.53
 Nice=19
 IOSchedulingClass=idle

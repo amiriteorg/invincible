@@ -155,7 +155,7 @@ function answers(command) {
 }
 
 /** Takes the agent's newest drivable version when it is newer than what its command answers; false when that failed. */
-export function update(agent, { home, npm, proc = "/proc" }) {
+export function update(agent, { home, npm, proc = "/proc", pause = "" }) {
   const said = (what) => console.log(`${agent.command}: ${what}`);
   const binDir = NodePath.join(home, ".local", "bin");
   const live = NodePath.join(binDir, agent.command);
@@ -190,6 +190,11 @@ export function update(agent, { home, npm, proc = "/proc" }) {
   }
   if (ciJobRunning(proc)) {
     said("a CI job started: left for the next run");
+    return true;
+  }
+  // A pause taken while a run goes holds from the next agent on (a stop of the unit ends the run itself).
+  if (pause && NodeFS.existsSync(pause)) {
+    said(`paused (${pause}): left as it is`);
     return true;
   }
 
@@ -364,8 +369,9 @@ function main() {
     console.log("runs by its unit only, by hand too: systemctl start invz-<zone>-agents.service");
     return 2;
   }
-  if (process.env[PAUSED] && NodeFS.existsSync(process.env[PAUSED])) {
-    console.log(`paused (${process.env[PAUSED]}): nothing updated`);
+  const pause = process.env[PAUSED] ?? "";
+  if (pause && NodeFS.existsSync(pause)) {
+    console.log(`paused (${pause}): nothing updated`);
     return 0;
   }
   const home = NodeOS.homedir();
@@ -377,7 +383,7 @@ function main() {
   let failed = 0;
   for (const agent of AGENTS) {
     try {
-      if (!update(agent, { home, npm })) failed++;
+      if (!update(agent, { home, npm, pause })) failed++;
     } catch (error) {
       console.log(`${agent.command}: ${error instanceof Error ? error.message : String(error)}`);
       failed++;

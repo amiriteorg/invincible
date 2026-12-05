@@ -439,6 +439,19 @@ NodeTest.test("the updater runs by its unit only: alone it refuses and says how"
   NodeAssert.ok(read("invz-agents.service").split("\n").includes(`Environment=${BY_ITS_UNIT}=1`));
 });
 
+NodeTest.test("a pause taken while a run goes holds from the next agent on", () => {
+  const { home, binDir, oldLink, npm, proc, done } = homeWithOpenCode();
+  try {
+    const pause = NodePath.join(home, "agents-paused");
+    NodeFS.writeFileSync(pause, "");
+    NodeAssert.equal(update(opencode, { home, npm, proc, pause }), true);
+    NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(binDir, "opencode")), oldLink);
+    NodeAssert.equal(NodeFS.existsSync(NodePath.join(home, ".local/lib/agents")), false);
+  } finally {
+    done();
+  }
+});
+
 const service = new Map(
   read("invz-agents.service")
     .split("\n")
@@ -458,7 +471,10 @@ for (const [key, value] of [
   ["ProtectSystem", "strict"],
   ["ProtectHome", "tmpfs"],
   ["ReadWritePaths", "/home/invz-@ZONE@"],
-  ["IPAddressDeny", "localhost"],
+  [
+    "IPAddressDeny",
+    "127.0.0.0/8 ::1/128 169.254.0.0/16 fe80::/10 10.0.0.0/8 100.64.0.0/10 172.16.0.0/12 192.168.0.0/16 fc00::/7",
+  ],
   ["IPAddressAllow", "127.0.0.53"],
 ] as const)
   NodeTest.test(`the agents' unit says ${key}=${value}`, () => {
