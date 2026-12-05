@@ -17,7 +17,12 @@ Environment=PATH=/opt/invz-@ZONE@/node/bin:/usr/bin:/bin
 Environment=LANG=C.UTF-8
 Environment=DO_NOT_TRACK=1
 ExecStart=/opt/invz-@ZONE@/node/bin/node /usr/local/lib/invz/agents-update.mjs
-TimeoutStartSec=45min
+# Above every agent's worst case (agents-update.mjs's steps' limits); a stop mid-run leaves the links as they were.
+TimeoutStartSec=90min
+# A package's install scripts run here, maybe before the zone's loopback rule is loaded (it comes with the zone's server):
+# no loopback at all but the DNS stub, so they can't reach another zone's or the host's listeners.
+IPAddressDeny=localhost
+IPAddressAllow=127.0.0.53
 Nice=19
 IOSchedulingClass=idle
 CPUWeight=10

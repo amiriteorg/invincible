@@ -1,38 +1,61 @@
-// Keeps the agents installed in a zone's home (npm -g --prefix ~/.local) on the newest builds its server can drive, as the
-// zone's user (invz-agents.service). A new version's signatures are checked on a throwaway install, then its --version must
-// name it or the old one goes back. Skipped while a CI job runs: a gate's browser tests time out beside a download (5 Dec).
-// usage: node agents-update.mjs   (exit 1 when an agent failed to update)
+// Keeps the agents in a zone's ~/.local/bin on the newest builds its server can drive, as the zone's user (invz-agents.service).
+// A new version goes into a folder of its own, scripts off; its signatures are checked on that tree, then its scripts run and
+// its --version must name it. Only then do its commands' links switch, each by one rename; a failure switches them back.
+// Skipped while a CI job runs: a gate's browser tests time out beside a download (5 Dec). usage: node agents-update.mjs
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
-/** The agents kept current: the command, its npm package, the tags followed, and the lowest major the server drives. */
+/** The agents kept current: the command, its npm package, the tags followed, and the majors the server drives. */
 export const AGENTS = [
   // npm's "next" is Claude Code's newest build, "latest" its release; "stable" trails them.
-  { command: "claude", pkg: "@anthropic-ai/claude-code", tags: ["next", "latest"], minMajor: 2 },
-  // OpenCode 2 is its own package. Its "dev", "beta" and "next" builds are versioned 0.0.0-<tag>-<n>, which the server
-  // reads as OpenCode 1 (packages/provider-opencode/src/server/versionProbe.ts): they count only once one is a 2.x release.
+  {
+    command: "claude",
+    pkg: "@anthropic-ai/claude-code",
+    tags: ["next", "latest"],
+    minMajor: 2,
+    maxMajor: Infinity,
+  },
+  // OpenCode 2 is its own package, and the server speaks its protocol by major (versionProbe.ts): 2.x only. Its "dev",
+  // "beta" and "next" builds are 0.0.0-<tag>-<n>, which the server reads as OpenCode 1: they count once one is a release.
   {
     command: "opencode",
     pkg: "@opencode/cli",
     tags: ["latest", "next", "beta", "dev"],
     minMajor: 2,
+    maxMajor: 2,
   },
 ];
 
+/** Each step's limit; the unit's TimeoutStartSec holds every agent's worst case (agents-update.test.ts checks it). */
+export const STEP_MS = {
+  view: 2 * 60_000,
+  install: 15 * 60_000,
+  audit: 3 * 60_000,
+  scripts: 10 * 60_000,
+  version: 60_000,
+};
+export const AGENT_BUDGET_MS =
+  STEP_MS.view + STEP_MS.install + STEP_MS.audit + STEP_MS.scripts + 4 * STEP_MS.version;
+
 const RELEASE = /^(\d+)\.(\d+)\.(\d+)$/;
 
-/** A version the server can drive: a release, no prerelease or build part, at the agent's lowest major or above. */
+/** A version the server can drive: a release, no prerelease or build part, within the agent's majors. */
 export function drivable(agent, version) {
   const match = RELEASE.exec(typeof version === "string" ? version : "");
-  return match !== null && Number(match[1]) >= agent.minMajor;
+  return match !== null && Number(match[1]) >= agent.minMajor && Number(match[1]) <= agent.maxMajor;
 }
 
-/** Whether release a is newer than release b (both x.y.z). */
+/** Whether release a is newer than release b (both x.y.z; anything else is older than every release). */
 export function newer(a, b) {
-  const [x, y] = [a, b].map((v) => RELEASE.exec(v)?.slice(1).map(Number) ?? [-1, -1, -1]);
+  const [x, y] = [a, b].map(
+    (v) =>
+      RELEASE.exec(v ?? "")
+        ?.slice(1)
+        .map(Number) ?? [-1, -1, -1],
+  );
   for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
   return false;
 }
@@ -45,6 +68,11 @@ export function pick(agent, distTags) {
     if (drivable(agent, version) && (best === null || newer(version, best))) best = version;
   }
   return best;
+}
+
+/** The version a command's --version reports, read as the server's probe reads it (parseGenericCliVersion). */
+export function reported(output) {
+  return /\bv?(\d+\.\d+\.\d+)\b/.exec(output ?? "")?.[1] ?? null;
 }
 
 /** Whether a process named Runner.Worker (a CI runner's job) runs on this machine. */
@@ -61,19 +89,179 @@ export function ciJobRunning(proc = "/proc") {
   return false;
 }
 
-function run(command, args, options = {}) {
+/** Points each named link in binDir at its target, each by one rename; returns what they pointed at (null: none). */
+export function switchLinks(binDir, targets) {
+  const before = {};
+  for (const name of Object.keys(targets)) {
+    const link = NodePath.join(binDir, name);
+    if (isLink(link)) before[name] = NodeFS.readlinkSync(link);
+    else if (NodeFS.existsSync(link)) throw new Error(`${link} is not a link: nothing switched`);
+    else before[name] = null;
+  }
+  for (const [name, target] of Object.entries(targets)) {
+    const fresh = NodePath.join(binDir, `.${name}.new`);
+    NodeFS.rmSync(fresh, { force: true });
+    NodeFS.symlinkSync(target, fresh);
+    NodeFS.renameSync(fresh, NodePath.join(binDir, name));
+  }
+  return before;
+}
+
+/** Puts links back as switchLinks found them. */
+export function restoreLinks(binDir, before) {
+  for (const [name, target] of Object.entries(before)) {
+    const link = NodePath.join(binDir, name);
+    if (target === null) {
+      NodeFS.rmSync(link, { force: true });
+      continue;
+    }
+    const fresh = NodePath.join(binDir, `.${name}.old`);
+    NodeFS.rmSync(fresh, { force: true });
+    NodeFS.symlinkSync(target, fresh);
+    NodeFS.renameSync(fresh, link);
+  }
+}
+
+function run(command, args, timeout, options = {}) {
   const result = NodeChildProcess.spawnSync(command, args, {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
-    timeout: 15 * 60 * 1000,
+    timeout,
     ...options,
   });
   return { code: result.status ?? 1, out: `${result.stdout ?? ""}${result.stderr ?? ""}` };
 }
 
+/** The version a command answers with, or null when it doesn't run or names none. */
+function answers(command) {
+  const result = run(command, ["--version"], STEP_MS.version);
+  return result.code === 0 ? reported(result.out) : null;
+}
+
+function update(agent, home, npm) {
+  const said = (what) => console.log(`${agent.command}: ${what}`);
+  const binDir = NodePath.join(home, ".local", "bin");
+  const live = NodePath.join(binDir, agent.command);
+  if (!NodeFS.existsSync(live) && !isLink(live)) {
+    said("not installed here, left alone");
+    return true;
+  }
+  const installed = answers(live);
+  const view = run(npm, ["view", agent.pkg, "dist-tags", "--json"], STEP_MS.view);
+  let target = null;
+  try {
+    target = view.code === 0 ? pick(agent, JSON.parse(view.out)) : null;
+  } catch {
+    target = null;
+  }
+  if (target === null) {
+    said(
+      `no version its tags (${agent.tags.join(", ")}) name that the server can drive; ${installed ?? "what is there"} stays`,
+    );
+    return view.code === 0 && installed !== null;
+  }
+  if (installed !== null && !newer(target, installed)) {
+    said(`${installed}, current (newest: ${target})`);
+    return true;
+  }
+  if (ciJobRunning()) {
+    said("a CI job started: left for the next run");
+    return true;
+  }
+
+  // The new version's own folder: installed with scripts off, its signatures checked on that very tree, then its scripts.
+  const dir = NodePath.join(home, ".local", "lib", "agents", `${agent.command}-${target}`);
+  NodeFS.rmSync(dir, { recursive: true, force: true });
+  NodeFS.mkdirSync(dir, { recursive: true });
+  NodeFS.writeFileSync(
+    NodePath.join(dir, "package.json"),
+    `${JSON.stringify({ private: true })}\n`,
+  );
+  const steps = [
+    [
+      [
+        "install",
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund",
+        "--save-exact",
+        `${agent.pkg}@${target}`,
+      ],
+      STEP_MS.install,
+    ],
+    [["audit", "signatures"], STEP_MS.audit],
+    [["rebuild", agent.pkg], STEP_MS.scripts],
+  ];
+  for (const [args, limit] of steps) {
+    const result = run(npm, args, limit, { cwd: dir });
+    if (result.code !== 0) {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+      said(
+        `${target} not taken: npm ${args[0]} failed: ${result.out.trim().split("\n").slice(-3).join(" / ")}`,
+      );
+      return false;
+    }
+  }
+  const pkgDir = NodePath.join(dir, "node_modules", agent.pkg);
+  const manifest = JSON.parse(NodeFS.readFileSync(NodePath.join(pkgDir, "package.json"), "utf8"));
+  const bins =
+    typeof manifest.bin === "string" ? { [agent.command]: manifest.bin } : (manifest.bin ?? {});
+  const main = bins[agent.command];
+  if (
+    manifest.version !== target ||
+    main === undefined ||
+    answers(NodePath.join(pkgDir, main)) !== target
+  ) {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+    said(`${target} not taken: it did not answer as itself`);
+    return false;
+  }
+
+  const targets = Object.fromEntries(
+    Object.entries(bins).map(([name, file]) => [
+      name,
+      NodePath.relative(binDir, NodePath.join(pkgDir, file)),
+    ]),
+  );
+  const before = switchLinks(binDir, targets);
+  if (answers(live) !== target) {
+    restoreLinks(binDir, before);
+    said(
+      `${target} did not answer through ${live}; back to ${answers(live) ?? "what was there (not answering)"}`,
+    );
+    return false;
+  }
+  said(`${installed ?? "not answering"} -> ${target}`);
+  prune(agent, binDir, dir, before[agent.command]);
+  return true;
+}
+
+/** Keeps this agent's newest folder and the one its link left; older ones go. */
+function prune(agent, binDir, keep, previousLink) {
+  const root = NodePath.dirname(keep);
+  const previous = previousLink ? NodePath.resolve(binDir, previousLink) : "";
+  for (const name of NodeFS.readdirSync(root)) {
+    const dir = NodePath.join(root, name);
+    if (
+      !name.startsWith(`${agent.command}-`) ||
+      dir === keep ||
+      previous.startsWith(`${dir}${NodePath.sep}`)
+    )
+      continue;
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function isLink(path) {
+  try {
+    return NodeFS.lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
 function main() {
   const home = NodeOS.homedir();
-  const prefix = NodePath.join(home, ".local");
   const npm = NodePath.join(NodePath.dirname(process.execPath), "npm");
   if (ciJobRunning()) {
     console.log("a CI job runs on this machine: nothing updated, the next run will");
@@ -81,75 +269,12 @@ function main() {
   }
   let failed = 0;
   for (const agent of AGENTS) {
-    const said = (what) => console.log(`${agent.command}: ${what}`);
-    let installed;
     try {
-      const manifest = NodePath.join(prefix, "lib/node_modules", agent.pkg, "package.json");
-      installed = JSON.parse(NodeFS.readFileSync(manifest, "utf8")).version;
-    } catch {
-      said("not installed here, left alone");
-      continue;
+      if (!update(agent, home, npm)) failed++;
+    } catch (error) {
+      console.log(`${agent.command}: ${error instanceof Error ? error.message : String(error)}`);
+      failed++;
     }
-    const view = run(npm, ["view", agent.pkg, "dist-tags", "--json"]);
-    let target = null;
-    try {
-      target = view.code === 0 ? pick(agent, JSON.parse(view.out)) : null;
-    } catch {
-      target = null;
-    }
-    if (target === null) {
-      said(
-        `no version its tags (${agent.tags.join(", ")}) name that the server can drive; ${installed} stays`,
-      );
-      if (view.code !== 0) failed++;
-      continue;
-    }
-    if (!newer(target, installed)) {
-      said(`${installed}, current (newest: ${target})`);
-      continue;
-    }
-    // Its signatures, on a throwaway install in the zone's home (not a dot folder: npm refuses that name).
-    const scratch = NodeFS.mkdtempSync(NodePath.join(home, "agents-update-"));
-    try {
-      const steps = [
-        ["init", "-y"],
-        ["install", "--ignore-scripts", "--no-audit", "--no-fund", `${agent.pkg}@${target}`],
-        ["audit", "signatures"],
-      ];
-      const bad = steps
-        .map((step) => ({ step, ...run(npm, step, { cwd: scratch }) }))
-        .find((r) => r.code !== 0);
-      if (bad !== undefined) {
-        said(
-          `${target} not installed: npm ${bad.step[0]} failed: ${bad.out.trim().split("\n").slice(-3).join(" / ")}`,
-        );
-        failed++;
-        continue;
-      }
-    } finally {
-      NodeFS.rmSync(scratch, { recursive: true, force: true });
-    }
-    const global = (version) =>
-      run(npm, [
-        "install",
-        "-g",
-        "--prefix",
-        prefix,
-        "--no-audit",
-        "--no-fund",
-        `${agent.pkg}@${version}`,
-      ]);
-    const installing = global(target);
-    const answer = run(NodePath.join(prefix, "bin", agent.command), ["--version"]);
-    if (installing.code === 0 && answer.code === 0 && answer.out.includes(target)) {
-      said(`${installed} -> ${target}`);
-      continue;
-    }
-    failed++;
-    const back = global(installed);
-    said(
-      `${target} did not answer as itself (${answer.out.trim().slice(0, 120)}); ${installed} ${back.code === 0 ? "back" : "NOT back"}`,
-    );
   }
   return failed === 0 ? 0 : 1;
 }
