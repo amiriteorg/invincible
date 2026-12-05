@@ -16,6 +16,8 @@ Environment=HOME=/home/invz-@ZONE@
 Environment=PATH=/opt/invz-@ZONE@/node/bin:/usr/bin:/bin
 Environment=LANG=C.UTF-8
 Environment=DO_NOT_TRACK=1
+# agents-update.mjs runs only so: under this unit's confinement, and one run at a time.
+Environment=INVZ_AGENTS_UNIT=1
 ExecStart=/opt/invz-@ZONE@/node/bin/node /opt/invz-@ZONE@/agents-update.mjs
 # Above every agent's worst case (agents-update.mjs's steps' limits). A stop before a switch leaves the links as they were;
 # one during it can leave an agent's commands apart, which the next run lines up.

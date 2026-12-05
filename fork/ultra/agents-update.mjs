@@ -1,7 +1,7 @@
 // Keeps the agents in a zone's ~/.local/bin on the newest builds its server can drive, as the zone's user (invz-agents.service).
 // A new version goes into a folder of its own, scripts off; its signatures are checked on that tree, then its scripts run and
 // its --version must name it. Only then do its commands' links switch, each by one rename; a failure switches them back.
-// Skipped while a CI job runs: a gate's browser tests time out beside a download (5 Dec). usage: node agents-update.mjs
+// Skipped while a CI job runs (a gate's tests time out beside a download). Runs by its unit only: systemctl start <it>.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -352,59 +352,30 @@ function isLink(path) {
   }
 }
 
-/** Takes the update lock in dir (a file naming this run's process); null while a live run holds it. */
-export function lock(dir) {
-  NodeFS.mkdirSync(dir, { recursive: true });
-  const file = NodePath.join(dir, ".lock");
-  for (let tries = 0; tries < 2; tries++) {
-    try {
-      NodeFS.writeFileSync(file, `${process.pid}\n`, { flag: "wx" });
-      return () => NodeFS.rmSync(file, { force: true });
-    } catch (error) {
-      if (error?.code !== "EEXIST") throw error;
-      const holder = Number.parseInt(NodeFS.readFileSync(file, "utf8"), 10);
-      if (Number.isInteger(holder) && holder > 0 && alive(holder)) return null;
-      // A run that died left it.
-      NodeFS.rmSync(file, { force: true });
-    }
-  }
-  return null;
-}
-
-function alive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error?.code === "EPERM";
-  }
-}
+/** Marks a run by invz-agents.service, the only way it runs: confined, one at a time (systemd starts a unit once). */
+export const BY_ITS_UNIT = "INVZ_AGENTS_UNIT";
 
 function main() {
+  if (process.env[BY_ITS_UNIT] !== "1") {
+    // Run alone it would have neither the unit's confinement (no loopback, behind the zone's egress rule) nor its
+    // one-at-a-time start: a run beside the timer's could prune that run's folder in the making.
+    console.log("runs by its unit only, by hand too: systemctl start invz-<zone>-agents.service");
+    return 2;
+  }
   const home = NodeOS.homedir();
   const npm = NodePath.join(NodePath.dirname(process.execPath), "npm");
   if (ciJobRunning()) {
     console.log("a CI job runs on this machine: nothing updated, the next run will");
     return 0;
   }
-  // One run at a time, by hand or by the timer: a run's pruning must never meet another's folder in the making.
-  const release = lock(NodePath.join(home, ".local", "lib", "agents"));
-  if (release === null) {
-    console.log("another run is updating this zone's agents: left to it");
-    return 0;
-  }
   let failed = 0;
-  try {
-    for (const agent of AGENTS) {
-      try {
-        if (!update(agent, { home, npm })) failed++;
-      } catch (error) {
-        console.log(`${agent.command}: ${error instanceof Error ? error.message : String(error)}`);
-        failed++;
-      }
+  for (const agent of AGENTS) {
+    try {
+      if (!update(agent, { home, npm })) failed++;
+    } catch (error) {
+      console.log(`${agent.command}: ${error instanceof Error ? error.message : String(error)}`);
+      failed++;
     }
-  } finally {
-    release();
   }
   return failed === 0 ? 0 : 1;
 }

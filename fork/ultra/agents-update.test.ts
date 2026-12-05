@@ -18,7 +18,7 @@ import {
   reported,
   restoreLinks,
   switchLinks,
-  lock,
+  BY_ITS_UNIT,
   update,
 } from "./agents-update.mjs";
 
@@ -427,30 +427,16 @@ NodeTest.test("a folder one of the agent's commands still runs from is never pru
   }
 });
 
-NodeTest.test(
-  "one run at a time: a live run's lock stops another; a dead run's is taken over",
-  () => {
-    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "agents-"));
-    try {
-      const release = lock(dir);
-      NodeAssert.ok(release);
-      NodeAssert.equal(lock(dir), null);
-      release();
-      const again = lock(dir);
-      NodeAssert.ok(again);
-      again();
-      // A run that died holding it: its process is gone.
-      const dead = NodeChildProcess.spawnSync(process.execPath, ["-e", ""]).pid;
-      NodeFS.writeFileSync(NodePath.join(dir, ".lock"), `${dead}\n`);
-      const taken = lock(dir);
-      NodeAssert.ok(taken);
-      taken();
-      NodeAssert.equal(NodeFS.existsSync(NodePath.join(dir, ".lock")), false);
-    } finally {
-      NodeFS.rmSync(dir, { recursive: true, force: true });
-    }
-  },
-);
+NodeTest.test("the updater runs by its unit only: alone it refuses and says how", () => {
+  const alone = NodeChildProcess.spawnSync(
+    process.execPath,
+    [NodePath.join(import.meta.dirname, "agents-update.mjs")],
+    { encoding: "utf8", env: { PATH: process.env.PATH ?? "" } },
+  );
+  NodeAssert.equal(alone.status, 2);
+  NodeAssert.match(alone.stdout, /systemctl start invz-<zone>-agents\.service/);
+  NodeAssert.ok(read("invz-agents.service").split("\n").includes(`Environment=${BY_ITS_UNIT}=1`));
+});
 
 const service = new Map(
   read("invz-agents.service")
