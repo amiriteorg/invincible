@@ -2,6 +2,7 @@
 // A zone's agents follow their newest builds the server can drive (fork/ultra/agents-update.mjs), from a unit and timer
 // of the zone's that zone setup installs.
 import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -184,6 +185,98 @@ NodeTest.test(
     }
   },
 );
+
+/**
+ * A home with OpenCode 2.4.5 installed the old, global way, and an npm that names 2.4.6 and installs a stand-in of it
+ * (a script that answers "opencode v2.4.6") with no network. Returns what an update needs.
+ */
+function homeWithOpenCode() {
+  const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "home-"));
+  const oldBin = NodePath.join(home, ".local/lib/node_modules/@opencode/cli/bin");
+  NodeFS.mkdirSync(oldBin, { recursive: true });
+  NodeFS.writeFileSync(
+    NodePath.join(oldBin, "opencode.exe"),
+    '#!/bin/sh\necho "opencode v2.4.5"\n',
+    {
+      mode: 0o755,
+    },
+  );
+  const binDir = NodePath.join(home, ".local/bin");
+  NodeFS.mkdirSync(binDir);
+  const oldLink = "../lib/node_modules/@opencode/cli/bin/opencode.exe";
+  for (const name of ["opencode", "opencode2"])
+    NodeFS.symlinkSync(oldLink, NodePath.join(binDir, name));
+  const manifest = JSON.stringify({
+    name: "@opencode/cli",
+    version: "2.4.6",
+    bin: { opencode: "bin/opencode.exe", opencode2: "bin/opencode.exe" },
+  });
+  const npm = NodePath.join(home, "npm");
+  NodeFS.writeFileSync(
+    npm,
+    [
+      "#!/bin/sh",
+      "P=node_modules/@opencode/cli",
+      'case "$1" in',
+      `  view) echo '{"latest":"2.4.6"}' ;;`,
+      `  install) mkdir -p $P/bin && printf '%s' '${manifest}' > $P/package.json &&` +
+        ` printf '#!/bin/sh\\necho "opencode v2.4.6"\\n' > $P/bin/opencode.exe && chmod 755 $P/bin/opencode.exe ;;`,
+      "  audit|rebuild) ;;",
+      "  *) exit 1 ;;",
+      "esac",
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  const proc = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "proc-"));
+  const done = () => {
+    NodeFS.rmSync(home, { recursive: true, force: true });
+    NodeFS.rmSync(proc, { recursive: true, force: true });
+  };
+  return { home, binDir, oldLink, npm, proc, done };
+}
+
+const answer = (command: string) =>
+  NodeChildProcess.execFileSync(command, ["--version"], { encoding: "utf8" }).trim();
+
+NodeTest.test(
+  "an update takes the new version into its own folder and switches both commands to it",
+  () => {
+    const { home, binDir, oldLink, npm, proc, done } = homeWithOpenCode();
+    try {
+      NodeAssert.equal(update(opencode, { home, npm, proc }), true);
+      for (const name of ["opencode", "opencode2"]) {
+        NodeAssert.match(
+          NodeFS.readlinkSync(NodePath.join(binDir, name)),
+          /^\.\.\/lib\/agents\/opencode-2\.4\.6-/,
+        );
+        NodeAssert.equal(answer(NodePath.join(binDir, name)), "opencode v2.4.6");
+      }
+      // The folder the old link pointed into stays, for a switch back by hand.
+      NodeAssert.ok(NodeFS.existsSync(NodePath.resolve(binDir, oldLink)));
+      NodeAssert.equal(update(opencode, { home, npm, proc }), true);
+      NodeAssert.equal(NodeFS.readdirSync(NodePath.join(home, ".local/lib/agents")).length, 1);
+    } finally {
+      done();
+    }
+  },
+);
+
+NodeTest.test("a switch that can't be undone keeps the new folder its links point into", () => {
+  const { home, binDir, npm, proc, done } = homeWithOpenCode();
+  try {
+    // opencode2's new link can't be made, and opencode's way back is blocked too.
+    for (const blocked of [".opencode2.new", ".opencode.old"]) {
+      NodeFS.mkdirSync(NodePath.join(binDir, blocked));
+      NodeFS.writeFileSync(NodePath.join(binDir, blocked, "x"), "");
+    }
+    NodeAssert.throws(() => update(opencode, { home, npm, proc }));
+    NodeAssert.match(NodeFS.readlinkSync(NodePath.join(binDir, "opencode")), /opencode-2\.4\.6-/);
+    NodeAssert.equal(answer(NodePath.join(binDir, "opencode")), "opencode v2.4.6");
+  } finally {
+    done();
+  }
+});
 
 NodeTest.test(
   "a failed repair of the linked version leaves the live folder and its link as they were",

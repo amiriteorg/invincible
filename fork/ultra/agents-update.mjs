@@ -245,7 +245,9 @@ export function update(agent, { home, npm, proc = "/proc" }) {
   try {
     before = switchLinks(binDir, targets, (link) => link.includes(`/node_modules/${agent.pkg}/`));
   } catch (error) {
-    NodeFS.rmSync(dir, { recursive: true, force: true });
+    // A switch that couldn't be undone may have left a link in the new folder: then the folder stays.
+    if (!linksInto(binDir, Object.keys(targets), dir))
+      NodeFS.rmSync(dir, { recursive: true, force: true });
     throw error;
   }
   if (answers(live) !== target) {
@@ -274,6 +276,17 @@ function prune(agent, binDir, keep, previousLink) {
       continue;
     NodeFS.rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** Whether any of the named links in binDir points into dir. */
+function linksInto(binDir, names, dir) {
+  return names.some((name) => {
+    const link = NodePath.join(binDir, name);
+    return (
+      isLink(link) &&
+      NodePath.resolve(binDir, NodeFS.readlinkSync(link)).startsWith(`${dir}${NodePath.sep}`)
+    );
+  });
 }
 
 function isLink(path) {
