@@ -10,10 +10,12 @@
 #                                 database as <from> left it snapshotted, and <to>'s snapshot put back where <from> migrated
 #                                 it (its newest migration is past the snapshot's); the unit's failures and start limit
 #                                 cleared, restarted, answering, up 2 minutes
-#   snapshot <live-sha> [<keep>]  SQLite's online backup of the database, as the zone's user (who alone can read it), checked
+#   snapshot <live-sha>           SQLite's online backup of the database, as the zone's user (who alone can read it), checked
 #                                 whole by nobody (PRAGMA integrity_check), kept root's (0600) as
-#                                 $ZONE_BACKUPS/<sha12>-<utc>.sqlite; the 5 newest stay, and <keep>. A zone with a live
-#                                 release and no database is refused: only a zone's first release has none to keep
+#                                 $ZONE_BACKUPS/<sha12>-<utc>.sqlite. A zone with a live release and no database is refused:
+#                                 only a zone's first release has none to keep
+#   rotate [<keep>]               the 5 newest snapshots stay, and <keep>; run once current has moved, so a release that
+#                                 stops before then takes none away
 #   prune                         after a release: current, the 2 others placed most recently and the one the server runs stay
 # The zone's history ($ZONE_BASE/history) says what was placed when ("<utc> placed <sha>": current moved to it), what went
 # live ("<utc> live <sha>") and what was gone back from ("<utc> left <sha>"); a folder's time doesn't (tar sets it).
@@ -39,7 +41,7 @@ checked() {
 }
 
 snapshot() {
-  local live=$1 keep=${2:-} db=$ZONE_DATA/statev2.sqlite file said threads migration
+  local live=$1 db=$ZONE_DATA/statev2.sqlite file said threads migration
   LAST_SNAPSHOT= LAST_MIGRATION=
   if [ ! -e "$db" ]; then
     echo "${live:0:12} is live in zone $INVAPP_ZONE, but there is no database at $db: a person looks" >&2
@@ -65,9 +67,14 @@ snapshot() {
   read -r _ threads migration <<< "$said"
   LAST_SNAPSHOT=$file LAST_MIGRATION=$migration
   echo "the database under ${live:0:12} snapshotted, whole ($threads threads, migration $migration): $file"
+}
+
+# Never fails: under release.sh's errexit, a failure here would end a release between current's move and its restart.
+rotate() {
+  local keep=${1:-} old
   # shellcheck disable=SC2012
-  ls -1t "$ZONE_BACKUPS" | grep -E '^[0-9a-f]{12}-[0-9]{8}T[0-9]{6}Z\.sqlite$' | tail -n +6 |
-    while IFS= read -r old; do [ "$ZONE_BACKUPS/$old" = "$keep" ] || rm -f "$ZONE_BACKUPS/$old"; done
+  ls -1t "$ZONE_BACKUPS" 2> /dev/null | grep -E '^[0-9a-f]{12}-[0-9]{8}T[0-9]{6}Z\.sqlite$' | tail -n +6 |
+    while IFS= read -r old; do [ "$ZONE_BACKUPS/$old" = "$keep" ] || rm -f "$ZONE_BACKUPS/$old"; done || true
 }
 
 # A snapshot in the database's place, as the zone's user (whose folder it is), with the server stopped. Its WAL goes too:
@@ -322,7 +329,8 @@ go_back() {
   record_event left "$from"
   if [ -e "$ZONE_DATA/statev2.sqlite" ]; then
     # Kept as <from> left it, beside the others: nothing written under it is lost.
-    if snapshot "$from" "$kept"; then
+    if snapshot "$from"; then
+      rotate "$kept"
       now=$LAST_MIGRATION
       [ -z "$kept" ] || before=$(checked "$kept" | awk '{print $3}') || before=
       if [[ $now =~ ^[0-9]+$ && $before =~ ^[0-9]+$ ]] && [ "$now" -gt "$before" ]; then
@@ -475,6 +483,7 @@ switch_to() {
       echo "no release of $sha: current couldn't be moved to it" >&2
       return 1
     }
+    rotate
     systemctl daemon-reload
     rm -f "$ZONE_UNIT_STAGED.before"
     record_ran "$runs"
@@ -536,6 +545,7 @@ switch_to() {
     echo "no release of $sha: current couldn't be moved to it" >&2
     return 1
   }
+  rotate "$kept"
   [ "$runs" = "$sha" ] || record_ran "$runs"
   t0=${EPOCHREALTIME//[!0-9]/}
   systemctl daemon-reload

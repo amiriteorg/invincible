@@ -1007,6 +1007,12 @@ NodeTest.test(
       z.live(A);
       // B the same server: its restart is skipped, so A's process runs while current names B.
       NodeAssert.match(z.run(`switch_to ${B}`).stdout, /so it isn't restarted/);
+      // Older snapshots, named for days long gone: a rotation takes these first.
+      const older = [1, 2, 3, 4].map((day) => `${A.slice(0, 12)}-2000010${day}T000000Z.sqlite`);
+      older.forEach((name, index) => {
+        NodeFS.writeFileSync(z.at("backups", name), "");
+        NodeFS.utimesSync(z.at("backups", name), 946_684_800 + index, 946_684_800 + index);
+      });
       const catalog = z.read.snapshots();
       // While C's snapshot (of A's) is checked, systemd starts the server again, from current: B.
       NodeFS.writeFileSync(z.at("state/restart-at-run"), "");
@@ -1035,6 +1041,11 @@ NodeTest.test(
       NodeAssert.deepEqual(
         after.filter((name) => name.endsWith(".sqlite.suspect")).map((name) => name.slice(0, 12)),
         ["111111111111", "222222222222"],
+      );
+      // And none older went: a release stopped before current moves rotates none away.
+      NodeAssert.deepEqual(
+        after.filter((name) => older.includes(name)),
+        older,
       );
     } finally {
       z.done();
