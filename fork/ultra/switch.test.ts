@@ -79,10 +79,27 @@ const STUBS: Readonly<Record<string, string>> = {
   // systemd-run [options] <command...>: the command, here.
   "systemd-run":
     'echo "systemd-run $*" >> "$CALLS"; while [ $# -gt 0 ]; do case $1 in -p) shift 2 ;; -*) shift ;; *) break ;; esac; done; exec "$@"',
-  systemctl:
-    'echo "systemctl $*" >> "$CALLS"; [ "$1" != restart ] || [ ! -e "$STATE/restart-fails" ]',
-  // The zone's server answers where current's release says it does.
-  curl: '[ -e "$CURRENT/answers" ]',
+  // systemctl for the zone's unit: a stop it remembers (inactive, no main process) till the next start; a restart that
+  // fails once where told; the main process as the stand-in curl may have replaced it.
+  systemctl: [
+    'echo "systemctl $*" >> "$CALLS"',
+    'case "$1 ${3:-}" in',
+    '  "stop "*) touch "$STATE/stopped" ;;',
+    '  "restart "* | "start "*)',
+    '    rm -f "$STATE/stopped" "$STATE/asks" "$STATE/mainpid"',
+    '    if [ "$1" = restart ] && [ -e "$STATE/restart-fails" ]; then rm -f "$STATE/restart-fails"; exit 1; fi ;;',
+    '  "is-active "*) if [ -e "$STATE/stopped" ]; then [ "$2" = --quiet ] || echo inactive; exit 3; fi; [ "$2" = --quiet ] || echo active ;;',
+    '  "show MainPID") if [ -e "$STATE/stopped" ]; then echo 0; else cat "$STATE/mainpid" 2> /dev/null || echo 4242; fi ;;',
+    '  "show NRestarts") echo 0 ;;',
+    "esac",
+  ].join("\n"),
+  // The zone's server answers where current's release says it does. At the nth answer after a restart (bump-at), the
+  // process answering is another one than the restart started: systemd replaced it.
+  curl: [
+    '[ -e "$CURRENT/answers" ] || exit 1',
+    'n=$(($(cat "$STATE/asks" 2> /dev/null || echo 0) + 1)); echo "$n" > "$STATE/asks"',
+    '[ "$n" != "$(cat "$STATE/bump-at" 2> /dev/null)" ] || echo 4343 > "$STATE/mainpid"',
+  ].join("\n"),
   sleep: "true",
   // Every move of current: what the snapshots' folder held as it moved. A snapshot's keeping fails where told to.
   mv: [
@@ -108,10 +125,13 @@ function zone(options: {
   staged?: boolean;
 }) {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-switch-"));
-  // The zone's unit in place, and the one a release brings, staged beside it as deploy.sh leaves it.
+  // The zone's unit in place, whose ExecStart names its node, and the one a release brings, staged beside it as deploy.sh
+  // leaves it.
   const unit = NodePath.join(root, "invz-t1.service");
   const staged = NodePath.join(root, ".invz-t1.service.new");
-  const unitText = (note: string) => `[Service]\nExecStart=/opt/invz-t1/node/bin/node ${note}\n`;
+  NodeFS.writeFileSync(NodePath.join(root, "node"), "a node\n");
+  const unitText = (note: string) =>
+    `[Service]\nExecStart=${NodePath.join(root, "node")} /opt/invz-t1/current/apps/server/dist/bin.mjs serve\n# ${note}\n`;
   NodeFS.writeFileSync(unit, unitText("the unit in place"));
   const base = NodePath.join(root, "opt");
   const data = NodePath.join(root, "userdata");
@@ -147,7 +167,7 @@ function zone(options: {
     const script = [
       NodeFS.readFileSync(NodePath.join(ULTRA, "zone.sh"), "utf8"),
       `ZONE_BASE='${base}' ZONE_DATA='${data}' ZONE_BACKUPS='${backups}' INVZ_LIB='${ULTRA}'`,
-      `ZONE_UNIT_FILE='${unit}' ZONE_UNIT_STAGED='${staged}'`,
+      `ZONE_UNIT_FILE='${unit}' ZONE_UNIT_STAGED='${staged}' ZONE_STARTED='${NodePath.join(state, "started")}'`,
       NodeFS.readFileSync(NodePath.join(ULTRA, "switch.sh"), "utf8"),
       "set -euo pipefail",
       'switch_to "$@"',
@@ -159,6 +179,7 @@ function zone(options: {
         PATH: `${bin}:${process.env.PATH}`,
         INVAPP_ZONE: "t1",
         INVAPP_PORT: "7400",
+        INVZ_WATCH_SECONDS: "2",
         CALLS: NodePath.join(state, "calls"),
         STATE: state,
         BACKUPS: backups,
@@ -327,7 +348,7 @@ NodeTest.test("a release with no unit staged for it is refused before anything m
 });
 
 NodeTest.test(
-  "a restart that fails or doesn't answer puts the unit before back, onto the same release too, restarted no more",
+  "a restart that fails or doesn't answer puts the unit before back, onto the same release too, which starts again",
   gnu,
   () => {
     for (const how of ["fails", "doesn't answer"] as const) {
@@ -338,10 +359,43 @@ NodeTest.test(
         const ran = z.run(A);
         NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
         NodeAssert.ok(NodeFS.readFileSync(z.unit).equals(unit), how);
-        NodeAssert.equal(ran.calls.match(/^systemctl restart/gm)?.length, 1, how);
+        // Started again under the unit before, after the start limit is cleared; the release failed all the same.
+        NodeAssert.equal(ran.calls.match(/^systemctl restart/gm)?.length, 2, how);
+        NodeAssert.ok(
+          ran.calls.lastIndexOf("systemctl reset-failed") <
+            ran.calls.lastIndexOf("systemctl restart"),
+          how,
+        );
         NodeAssert.match(
           ran.stderr,
-          /was live before too: the unit before is back in place, and it isn't restarted again/,
+          how === "fails"
+            ? /^111111111111 runs again under the unit before, and answers; the release failed all the same$/m
+            : /^111111111111 doesn't answer under the unit before either: a person looks$/m,
+        );
+      } finally {
+        z.done();
+      }
+    }
+  },
+);
+
+NodeTest.test(
+  "a release whose process was replaced, before it answered or as its watch ended, isn't live",
+  gnu,
+  () => {
+    for (const at of ["1", "2"]) {
+      const z = zone({ releases: [A, B], current: A, answers: [A, B] });
+      try {
+        // The nth answer after the restart is another process's: 1, the first (readiness); 2, the watch's last.
+        NodeFS.writeFileSync(NodePath.join(z.state, "bump-at"), at);
+        const ran = z.run(B);
+        NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+        NodeAssert.match(ran.stderr, /doesn't stay up/, at);
+        NodeAssert.equal(z.read.current(), `releases/${A}`, at);
+        NodeAssert.doesNotMatch(
+          NodeFS.readFileSync(NodePath.join(z.base, "history"), "utf8"),
+          new RegExp(` live ${B}$`, "m"),
+          at,
         );
       } finally {
         z.done();
@@ -378,14 +432,34 @@ NodeTest.test(
   "the unit before stays beside the zone's till a release answers, and goes then",
   gnu,
   () => {
-    const C = sha(3);
-    const z = zone({ releases: [A, B, C], current: A, answers: [B, C] });
+    const z = zone({ releases: [A, B], current: A, answers: [B] });
     try {
-      NodeAssert.equal(z.run(B, "--no-start").status, 0);
-      NodeAssert.ok(NodeFS.existsSync(`${z.staged}.before`));
-      const ran = z.run(C);
+      // An earlier release that didn't finish left it.
+      NodeFS.writeFileSync(`${z.staged}.before`, z.unitText("the unit the zone ran under"));
+      const ran = z.run(B);
       NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
       NodeAssert.ok(!NodeFS.existsSync(`${z.staged}.before`));
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "current moves only with a restart: switch_to takes no --no-start, release.sh --candidate alone",
+  gnu,
+  () => {
+    const z = zone({ releases: [A, B], current: A, answers: [A, B] });
+    try {
+      const ran = z.run(B, "--no-start");
+      NodeAssert.equal(ran.status, 2, ran.stdout + ran.stderr);
+      NodeAssert.match(ran.stderr, /^switch_to <sha>$/m);
+      NodeAssert.equal(z.read.current(), `releases/${A}`);
+      const release = NodeFS.readFileSync(NodePath.join(ULTRA, "release.sh"), "utf8");
+      NodeAssert.match(
+        release,
+        /^case "\$\{3:-\}" in "" \| --candidate\) ;; \*\) echo "bad option/m,
+      );
     } finally {
       z.done();
     }
@@ -680,7 +754,9 @@ NodeTest.test(
       NodeAssert.equal(ran.stdout.match(/^pruned release /gm)?.length, 3);
       NodeAssert.match(
         NodeFS.readFileSync(NodePath.join(z.base, "history"), "utf8"),
-        new RegExp(`placed ${releases[4]}\n$`),
+        new RegExp(
+          `placed ${releases[4]}\n(\\S+ live ${releases[3]}\n)?\\S+ live ${releases[4]}\n$`,
+        ),
       );
     } finally {
       z.done();
@@ -732,7 +808,7 @@ NodeTest.test(
         .trimEnd()
         .split("\n");
       NodeAssert.deepEqual(
-        history.map((line) => line.split(" ")[2]),
+        history.filter((line) => line.split(" ")[1] === "placed").map((line) => line.split(" ")[2]),
         [A, C, B],
       );
     } finally {
@@ -786,7 +862,7 @@ NodeTest.test(
       NodeAssert.equal(again.status, 0, again.stdout + again.stderr);
       NodeAssert.match(
         NodeFS.readFileSync(NodePath.join(z.base, "history"), "utf8"),
-        new RegExp(`placed ${C}\n$`),
+        new RegExp(`placed ${C}\n(\\S+ live [0-9a-f]{40}\n)?\\S+ live ${C}\n$`),
       );
       NodeAssert.ok(NodeFS.existsSync(NodePath.join(z.base, "history.incomplete")));
       NodeAssert.ok(!NodeFS.existsSync(NodePath.join(z.base, "history.pending")));
@@ -863,8 +939,10 @@ NodeTest.test(
     const C = sha(3);
     const z = zone({ releases: [Z, A, B, C], current: B, placed: [A, B], answers: [A, B, C] });
     try {
-      // A placing cut short once current had moved: its mark is there, its line maybe not.
+      // A placing cut short once current had moved: its mark is there, its line maybe not. The server's start record says
+      // B runs (with none, which release runs isn't guessed, and the release is refused).
       NodeFS.writeFileSync(NodePath.join(z.base, "history.pending"), "");
+      NodeFS.writeFileSync(NodePath.join(z.state, "started"), `4242 ${B} node unit\n`);
       const ran = z.run(C);
       NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
       NodeAssert.ok(NodeFS.existsSync(NodePath.join(z.base, "history.incomplete")));
@@ -901,7 +979,7 @@ NodeTest.test(
     try {
       const ran = z.run(releases[3]!);
       NodeAssert.equal(ran.status, 1);
-      NodeAssert.match(ran.stderr, /doesn't answer/);
+      NodeAssert.match(ran.stderr, /doesn't stay up/);
       NodeAssert.match(ran.stderr, /back on /);
       NodeAssert.equal(z.read.current(), `releases/${releases[2]}`);
       NodeAssert.deepEqual(z.read.releases(), releases);
@@ -912,29 +990,10 @@ NodeTest.test(
   },
 );
 
-NodeTest.test(
-  "--no-start snapshots and moves current, and restarts and prunes nothing",
-  gnu,
-  () => {
-    const releases = [1, 2, 3, 4, 5].map(sha);
-    const z = zone({ releases, current: releases[3], answers: [releases[4]!] });
-    try {
-      const ran = z.run(releases[4]!, "--no-start");
-      NodeAssert.equal(ran.status, 0, ran.stderr);
-      NodeAssert.equal(z.read.current(), `releases/${releases[4]}`);
-      NodeAssert.equal(z.read.snapshots().length, 1);
-      NodeAssert.doesNotMatch(ran.calls, /systemctl/);
-      NodeAssert.deepEqual(z.read.releases(), releases);
-    } finally {
-      z.done();
-    }
-  },
-);
-
 NodeTest.test("release.sh puts a release live through switch.sh, after its checks", () => {
   const release = NodeFS.readFileSync(NodePath.join(ULTRA, "release.sh"), "utf8");
   NodeAssert.match(release, /^declare -F switch_to > \/dev\/null \|\| /m);
-  NodeAssert.ok(release.trimEnd().endsWith('switch_to "$SHA" "${3:-}"'));
+  NodeAssert.ok(release.trimEnd().endsWith('switch_to "$SHA"'));
   NodeAssert.doesNotMatch(release, /^point\(\)|ln -sfnT/m);
   for (const caller of ["../release-ultra.sh", "runner/deploy.sh"])
     NodeAssert.doesNotMatch(

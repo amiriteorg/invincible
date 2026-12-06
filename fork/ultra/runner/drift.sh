@@ -10,6 +10,7 @@ SHORT=$(cut -c1-12 "$TREE/.fork-tree" 2> /dev/null)
 # <root's copy> <the commit's file> [filled: a unit, its @ZONE@ and @PORT@ filled in as setup.sh does]; @ZONE@ in a copy's
 # path is the zone's.
 COPIES="/usr/local/sbin/invz-deploy fork/ultra/runner/deploy.sh
+/usr/local/sbin/invz-rollback fork/ultra/runner/rollback.sh
 /usr/local/sbin/invz-nft-load fork/ultra/nft-load.sh
 /etc/invci/job-started.sh fork/ultra/runner/job-started.sh
 /usr/local/lib/invz/zone.sh fork/ultra/zone.sh

@@ -157,6 +157,9 @@ function world() {
     runuser:
       '#!/usr/bin/env bash\necho "runuser $*" >> "$CALLS"\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n',
     flock: FLOCK,
+    // The zone's unit's main process: 4242, or what the test put in mainpid.
+    systemctl:
+      '#!/usr/bin/env bash\n[ "$1 $2 $3 $4" = "show -p MainPID --value" ] || exit 0\ncat "$(dirname "$0")/../mainpid" 2> /dev/null || echo 4242\n',
   };
   NodeFS.writeFileSync(at("zone.lock"), "");
   for (const [name, body] of Object.entries(stubs))
@@ -165,7 +168,7 @@ function world() {
     const script = [
       NodeFS.readFileSync(NodePath.join(ULTRA, "zone.sh"), "utf8"),
       `ZONE_BASE='${at("opt")}' ZONE_DATA='${at("userdata")}' ZONE_BACKUPS='${at("backups")}' INVZ_LIB='${ULTRA}'`,
-      `ZONE_LOCK='${at("zone.lock")}'`,
+      `ZONE_LOCK='${at("zone.lock")}' ZONE_STARTED='${at("started")}'`,
       NodeFS.readFileSync(NodePath.join(ULTRA, "backup.sh"), "utf8"),
     ].join("\n");
     return NodeChildProcess.spawnSync("bash", ["-s", "--", mode], {
@@ -317,6 +320,78 @@ NodeTest.test("a database that isn't whole puts nothing in the bucket", () => {
     w.done();
   }
 });
+
+NodeTest.test("no backup while the zone's history may miss an event", () => {
+  for (const mark of ["history.incomplete", "history.pending"]) {
+    const w = world();
+    try {
+      NodeFS.writeFileSync(w.at("opt", mark), "");
+      const ran = w.run("run");
+      NodeAssert.equal(ran.status, 1, mark);
+      NodeAssert.match(
+        ran.stderr,
+        new RegExp(
+          `zone t1's history may miss an event \\(.*${mark}\\): no backup till a person repairs it`,
+        ),
+      );
+      NodeAssert.deepEqual(w.objects(), []);
+    } finally {
+      w.done();
+    }
+  }
+});
+
+NodeTest.test(
+  "a start record whose process the unit no longer runs names nothing: current does",
+  () => {
+    const w = world();
+    try {
+      // systemd started the server again (another main process): the record is of a process gone.
+      NodeFS.writeFileSync(
+        w.at("started"),
+        `1111 ${"d".repeat(12)}${"0".repeat(28)} nodehash unithash\n`,
+      );
+      const ran = w.run("run");
+      NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
+      NodeAssert.match(
+        NodeFS.readFileSync(w.at("calls"), "utf8"),
+        new RegExp(` pack ${w.at("userdata")} t1 ${LIVE}$`, "m"),
+      );
+    } finally {
+      w.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a backup is named for the release the server runs, not the one current names",
+  () => {
+    const w = world();
+    try {
+      // The server runs another release than current names (its start record says so).
+      const runs = `${"d".repeat(12)}${"0".repeat(28)}`;
+      NodeFS.writeFileSync(w.at("started"), `4242 ${runs} nodehash unithash\n`);
+      const ran = w.run("run");
+      NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
+      NodeAssert.match(
+        NodeFS.readFileSync(w.at("calls"), "utf8"),
+        new RegExp(` pack ${w.at("userdata")} t1 ${runs}$`, "m"),
+      );
+      const [key] = w.objects();
+      const verified = NodeChildProcess.spawnSync(
+        "python3",
+        ["-I", NodePath.join(ULTRA, "userdata.py"), "verify"],
+        {
+          input: opened(NodeFS.readFileSync(w.object(key!))),
+          encoding: "utf8",
+        },
+      );
+      NodeAssert.match(verified.stdout, new RegExp(`, release ${runs.slice(0, 12)}: `));
+    } finally {
+      w.done();
+    }
+  },
+);
 
 NodeTest.test("the drill reads the newest backup back whole, and never deletes", () => {
   const w = world();
@@ -697,7 +772,7 @@ NodeTest.test("a release can take the zone's lock while a backup uploads", async
   const script = [
     NodeFS.readFileSync(NodePath.join(ULTRA, "zone.sh"), "utf8"),
     `ZONE_BASE='${w.at("opt")}' ZONE_DATA='${w.at("userdata")}' ZONE_BACKUPS='${w.at("backups")}' INVZ_LIB='${ULTRA}'`,
-    `ZONE_LOCK='${w.at("zone.lock")}'`,
+    `ZONE_LOCK='${w.at("zone.lock")}' ZONE_STARTED='${w.at("started")}'`,
     NodeFS.readFileSync(NodePath.join(ULTRA, "backup.sh"), "utf8"),
   ].join("\n");
   const backup = NodeChildProcess.spawn("bash", ["-s", "--", "run"], {
