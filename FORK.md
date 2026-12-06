@@ -83,7 +83,8 @@ latest seldom meets an edit of ours.
     `apps/web/index.html`, `src/branding.ts` and the title `src/appInit.tsx` rebuilds) and the PWA's (`fork/icons.mjs`); the
     name beside the I-beam in the web's sidebar and on its standalone pages, where upstream draws T3's mark and "Code" (a
     built bundle loads `fork/web/T3Wordmark.tsx` for upstream's `T3Wordmark`, which the work log's own tools draw too); the
-    phone's home screen, Android's launcher and the share sheet; and the name beside the I-beam in the phone's header and
+    phone's home screen, Android's launcher, the share sheet and the label of what Android copies; and the name beside the
+    I-beam in the phone's header and
     loading screen. It is only shown. The Mac app's file, `CFBundleName`, `CFBundleDisplayName` and program stay
     Invincible, and macOS shows a localized name over them (`fork/mac/display-name.sh`, run by electron-builder's
     afterPack before the app is signed): Electron finds its helpers by the unlocalized `CFBundleName`, and is still named
@@ -91,7 +92,10 @@ latest seldom meets an edit of ours.
     project, its scheme and `Invincible.app`, which the phone's build and release go by; the names it shows are set apart
     (`fork/mobile/config.ts`, `plugin.cjs`, `share-name.cjs`). Every id, path, scheme and command stays as it was. A
     sentence that names the app says Invincible: the wording puts the same word in names things are kept under (an old
-    profile's folder, the phone's photo album). App Store Connect's name for the iPhone app is the owner's, set there.
+    profile's folder, the phone's photo album and Android's folder for saved photos and videos). The phone's native code
+    ships its strings past the wording: `fork/mobile/prepare.mjs` rewords the known ones in a copy that is built, and stops
+    if one isn't there, or if the native code still names T3 anywhere, comments too, outside the allowlist in
+    `fork/mobile/check-native.mjs`. App Store Connect's name for the iPhone app is the owner's, set there.
 
 |                                        | T3 Code                                | Invincible (inv2)                                |
 | -------------------------------------- | -------------------------------------- | ------------------------------------------------ |
