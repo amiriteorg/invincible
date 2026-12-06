@@ -6,6 +6,8 @@ Description=Zone @ZONE@'s agents, kept on their newest builds
 Wants=network-online.target
 After=network-online.target invz-@ZONE@-egress.service
 Requires=invz-@ZONE@-egress.service
+# Tailscale's socket folder is there before this starts, so InaccessiblePaths= below hides it (a missing path is skipped).
+After=tailscaled.service
 
 [Service]
 Type=oneshot
@@ -44,6 +46,8 @@ ProtectSystem=strict
 ProtectHome=tmpfs
 BindPaths=/home/invz-@ZONE@
 ReadWritePaths=/home/invz-@ZONE@
+# Tailscale's local API socket is open to every user on the host (mode 666): not the updater's, nor a package script's.
+InaccessiblePaths=-/run/tailscale
 CapabilityBoundingSet=
 AmbientCapabilities=
 ProtectKernelTunables=yes

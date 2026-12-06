@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# zone-health.sh <zone> <port>: run as root every 5 minutes by invz-<zone>-health.timer. Exits 1, and its unit's OnFailure=
+# tells the owner, when an enabled zone isn't serving or a table of its walls is gone while it runs; a missing table also
+# stops the zone, failing closed: its agents would otherwise reach what the table kept from them. A disabled zone: exit 0.
+set -uo pipefail
+ZONE=${1:?zone} PORT=${2:?port}
+UNIT=invz-$ZONE.service
+# The release's own wait for an answer is 120 tries 0.25 s apart (fork/ultra/release.sh): this waits longer, so a slow but
+# healthy start never alerts (zone-health.test.ts holds the two together).
+TRIES=12 INTERVAL=5
+[ "$(systemctl is-enabled "$UNIT" 2>/dev/null)" = enabled ] || exit 0
+# A release in progress holds the zone's lock, for minutes while it builds, and judges the zone's serving itself: then this
+# looks at the walls alone. Holding the lock itself, no release starts between what this sees and what it does.
+exec 9> "${INVZ_LOCK:-/run/invz-$ZONE.lock}"
+release=no
+flock -n 9 || release=yes
+problems=()
+# A restart takes seconds: a zone that isn't active is looked at again before it counts.
+for wait in 0 10 20; do
+  sleep "$wait"
+  state=$(systemctl is-active "$UNIT" 2>/dev/null)
+  [ "$state" = active ] && break
+done
+gone() {
+  local missing=()
+  for table in "invz_$ZONE" "invz_${ZONE}_lo"; do
+    nft list table inet "$table" > /dev/null 2>&1 || missing+=("$table")
+  done
+  printf '%s\n' "${missing[@]}"
+}
+if [ "$state" = active ]; then
+  missing=$(gone)
+  # Seen again just before stopping: a table being reloaded is there a moment later.
+  [ -z "$missing" ] || { sleep 2; missing=$(gone); }
+  if [ -n "$missing" ]; then
+    while read -r table; do problems+=("table inet $table is gone"); done <<< "$missing"
+    systemctl stop "$UNIT" && problems+=("stopped $UNIT (fail closed)")
+  elif [ "$release" = no ]; then
+    code=000
+    for _ in $(seq 1 "$TRIES"); do
+      code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:$PORT/.well-known/t3/environment" || true)
+      [ "$code" = 200 ] && break
+      sleep "$INTERVAL"
+    done
+    [ "$code" = 200 ] || problems+=("http://127.0.0.1:$PORT/ answered $code for $((TRIES * INTERVAL)) s")
+  fi
+elif [ "$release" = no ]; then
+  problems+=("$UNIT is $state")
+fi
+[ ${#problems[@]} -eq 0 ] && exit 0
+for problem in "${problems[@]}"; do printf 'zone %s: %s\n' "$ZONE" "$problem" >&2; done
+exit 1

@@ -1,0 +1,13 @@
+# Watches zone @ZONE@ (fork/ultra/zone-health.sh, root's, in /usr/local/lib/invz): started by invz-@ZONE@-health.timer. A
+# problem fails this unit, and Ultra's sovware-alert tells the owner by mail and phone (the same alert once per 30 minutes).
+[Unit]
+Description=Zone @ZONE@'s health: serving, and behind its walls
+OnFailure=sovware-alert@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/invz/zone-health.sh @ZONE@ @PORT@
+TimeoutStartSec=3min
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes

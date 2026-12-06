@@ -71,6 +71,15 @@ systemctl daemon-reload
 # every run honours and setup leaves alone.
 systemctl enable "invz-$INVAPP_ZONE-agents.timer"
 systemctl restart "invz-$INVAPP_ZONE-agents.timer"
+# The zone's health every 5 minutes: serving, and behind its walls; a problem alerts the owner (zone-health.sh, root's).
+install -d -m 755 /usr/local/lib/invz
+install -m 755 "$HERE/zone-health.sh" /usr/local/lib/invz/zone-health.sh
+for kind in service timer; do
+  sed -e "s#@ZONE@#$INVAPP_ZONE#g" -e "s#@PORT@#$INVAPP_PORT#g" "$HERE/invz-health.$kind" > "/etc/systemd/system/.invz-$INVAPP_ZONE-health.$kind"
+  mv "/etc/systemd/system/.invz-$INVAPP_ZONE-health.$kind" "/etc/systemd/system/invz-$INVAPP_ZONE-health.$kind"
+done
+systemctl daemon-reload
+systemctl enable --now "invz-$INVAPP_ZONE-health.timer"
 [ -z "$PUBLIC" ] || printf '%s\n' "$PUBLIC" > "$ZONE_ETC/public-url"
 
 cat > "/usr/local/bin/.invapp-$INVAPP_ZONE" <<CMD

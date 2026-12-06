@@ -6,6 +6,8 @@ Description=Zone @ZONE@'s agents, kept on their newest builds every six hours
 [Timer]
 OnCalendar=*-*-* 00/6:00:00
 RandomizedDelaySec=45min
+# The same delay every time: a deploy's daemon-reload otherwise draws a new one (6 Dec: a run moved from 00:27 to 06:22).
+FixedRandomDelay=yes
 Persistent=true
 
 [Install]

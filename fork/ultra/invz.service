@@ -5,6 +5,14 @@
 Description=Invincible app server, zone @ZONE@
 Wants=network-online.target invz-@ZONE@-egress.service
 After=network-online.target invz-@ZONE@-egress.service
+# Never without its egress rule: stopping that rule's unit stops the zone (fail closed).
+Requires=invz-@ZONE@-egress.service
+# Tailscale's socket folder is there before this starts, so InaccessiblePaths= below hides it (a missing path is skipped).
+After=tailscaled.service
+# A zone that fails, or restarts more than 10 times in 5 minutes, tells the owner by mail and phone (Ultra's sovware-alert).
+StartLimitIntervalSec=300
+StartLimitBurst=10
+OnFailure=sovware-alert@%n.service
 
 [Service]
 User=invz-@ZONE@
@@ -38,6 +46,14 @@ ProtectSystem=strict
 ProtectHome=tmpfs
 BindPaths=/home/invz-@ZONE@
 ReadWritePaths=/home/invz-@ZONE@
+# A second wall beside the nft rule, systemd's own: with the table flushed or stopped, the zone still reaches no LAN,
+# tailnet or link-local address. Loopback stays the nft rule's, which can tell its ports apart.
+IPAddressDeny=10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10
+# Tailscale's local API socket is open to every user on the host (mode 666): not a zone's to dial.
+InaccessiblePaths=-/run/tailscale
+# Each start prints a 5-minute admin pairing token, its link and its QR code: kept out of the journal and syslog.
+LogFilterPatterns=~^(Token:|Pairing URL:|App link:)
+LogFilterPatterns=~^[ █▀▄]+$
 # What a zone's server and its agents never need (systemd-analyze security: 8.1 before these, 2.4 with them). No
 # capabilities; no kernel tunables, modules, logs, clock or hostname; no devices but /dev's basics and PTYs; no realtime,
 # SUID or foreign ABI. The syscall filter is systemd's service set plus @mount: bubblewrap, the sandbox Claude Code (and
