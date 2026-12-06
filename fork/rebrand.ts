@@ -2,6 +2,9 @@
 // sees, what could collide with a T3 Code on the same machine (variables, scheme, service and storage names), and every host
 // T3 runs, sent to `.invalid`, which never resolves. Where data lives is edited in the source too.
 
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- build configs load this before any Effect runtime.
+import * as NodeFS from "node:fs";
+
 import { CLI, DESKTOP_ID, DISPLAY_NAME, ENV_PREFIX, NOWHERE, PRODUCT, SCHEME } from "./ids.ts";
 
 /** Upstream's name for its product, in every spelling its sources use. */
@@ -144,6 +147,17 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bProvider retry stopped \(/g, "Stopped trying ("],
   [/"Provider error"/g, '"Something went wrong"'],
 
+  // The brand where upstream draws it, its mark and then "Code": the I-beam (STAND_INS) and the name as it is shown, which
+  // the home link it makes is called by. The mark says nothing beside the name. GT's compiler looks the link's label up by
+  // the hash of upstream's English ("T3 Code home") before the wording runs, so its words are each language's catalog's.
+  [
+    /(-- product wordmark \*\/\}\s*(?:\{"|<span\b[^>]*>))Code(?="\}|<\/span>)/g,
+    `$1${DISPLAY_NAME}`,
+  ],
+  [/(?<=role="img" aria-label=")T3 Code(?=">\s*<T3Wordmark\b)/g, DISPLAY_NAME],
+  [/<T3Wordmark aria-label="T3"/g, "<T3Wordmark aria-hidden"],
+  [new RegExp(`(?<="18600b36873c0a35": "[^"]*)${PRODUCT_NAME.source}`, "g"), DISPLAY_NAME],
+
   // The product.
   [PRODUCT_NAME, PRODUCT],
   [/<strong>T3<\/strong> Code/g, `<strong>${PRODUCT}</strong>`],
@@ -279,12 +293,28 @@ export function isRebranded(id: string): boolean {
   );
 }
 
+/** Upstream's drawings of T3's mark, and the fork's that a built bundle loads in their place, from upstream's own path. */
+const STAND_INS: ReadonlyArray<readonly [RegExp, URL]> = [
+  [
+    /[\\/]apps[\\/]web[\\/]src[\\/]components[\\/]T3Wordmark\.tsx$/,
+    new URL("./web/T3Wordmark.tsx", import.meta.url),
+  ],
+];
+
+/** The source a built bundle loads for a module: the fork's stand-in for upstream's, or null for upstream's own. */
+function standIn(id: string): string | null {
+  const file = id.split("?")[0]!;
+  const found = STAND_INS.find(([upstream]) => upstream.test(file));
+  return found === undefined ? null : NodeFS.readFileSync(found[1], "utf8");
+}
+
 export function rebrandPlugin() {
   return {
     name: "invincible:rebrand",
     enforce: "pre" as const,
     // What is built: upstream's tests and its dev server read upstream's words (FORK.md).
     apply: "build" as const,
+    load: standIn,
     transform(code: string, id: string) {
       if (!isRebranded(id)) return null;
       const out = rebrand(code, id);
