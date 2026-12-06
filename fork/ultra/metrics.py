@@ -4,12 +4,13 @@
 # as a user who can read it:
 #
 #   metrics.py <snapshot> [--days N]    the N days (7) to the newest time the snapshot holds
-#   metrics.py - [--days N]             the snapshot on stdin, copied to a private file first
+#   metrics.py - [--days N]             the snapshot on stdin, read into memory: nothing is written
 #
-# Root should never parse it. As switch.sh checks a snapshot, root opens the file and a dynamic user reads it, walled:
+# Root never parses it. As switch.sh checks a snapshot, root opens the file and a walled dynamic user reads it, from root's
+# copy of this script (installed beside userdata.py; fork/ultra/runner/drift.sh names it when it differs):
 #   systemd-run --quiet --pipe --wait --collect -p DynamicUser=yes -p PrivateNetwork=yes -p ProtectSystem=strict \
-#     -p ProtectHome=yes -p NoNewPrivileges=yes -p RuntimeMaxSec=600 -p MemoryMax=2G \
-#     python3 -I <lib>/metrics.py - < /var/backups/invz-<zone>/<sha12>-<utc>.sqlite
+#     -p ProtectHome=yes -p NoNewPrivileges=yes -p RuntimeMaxSec=600 -p MemoryMax=4G \
+#     python3 -I /usr/local/lib/invz/metrics.py - < /var/backups/invz-<zone>/<sha12>-<utc>.sqlite
 #
 # It prints aggregates (counts, sums and ratios), never an id, a title, a repository or any text. It reads the columns its
 # queries name and, of a row's payload, the JSON paths they name: SQLite's JSON functions hand back named metadata, so a
@@ -33,12 +34,9 @@
 import argparse
 import collections
 import datetime
-import os
 import pathlib
-import shutil
 import sqlite3
 import sys
-import tempfile
 
 APPROVALS = {"command", "file-read", "file-change", "permission"}
 QUESTIONS = {"user_input", "mcp-elicitation"}
@@ -348,29 +346,25 @@ def main():
     args = parser.parse_args()
     if args.days < 1:
         fail("--days is a number of days, 1 or more")
-    copy = None
-    if args.snapshot == "-":
-        fd, copy = tempfile.mkstemp(prefix="invz-metrics-", suffix=".sqlite")
-        with os.fdopen(fd, "wb") as out:
-            shutil.copyfileobj(sys.stdin.buffer, out)
-        path = pathlib.Path(copy)
-    else:
+    if args.snapshot != "-":
         path = pathlib.Path(args.snapshot)
         if not path.is_file():
             fail(f"no database at {args.snapshot}")
         if pathlib.Path(f"{path}-wal").exists():
             fail(f"{args.snapshot} has a -wal beside it: a live database, not a snapshot")
     try:
-        db = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro&immutable=1", uri=True)
+        if args.snapshot == "-":
+            db = sqlite3.connect(":memory:")
+            db.deserialize(sys.stdin.buffer.read())
+            db.execute("PRAGMA query_only = ON")
+        else:
+            db = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro&immutable=1", uri=True)
         try:
             report(db, args.days)
         finally:
             db.close()
     except sqlite3.Error as error:
         fail(f"the snapshot can't be read: {error}")
-    finally:
-        if copy is not None:
-            os.remove(copy)
 
 
 if __name__ == "__main__":
