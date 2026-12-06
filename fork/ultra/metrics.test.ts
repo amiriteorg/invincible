@@ -69,8 +69,8 @@ interface Thread {
   readonly payload?: string;
 }
 
-// A week to 12-06 12:00, its numbers worked by hand: A settles t1-t3, B finishes t1 and t10, t5 and t9 work in neither;
-// s1 is t1's subagent; t1 waits 15 of 70 minutes; a handoff repeats t1's cost; t6 is deleted, t7 a side chat, t8 not JSON.
+// A week to 12-06 12:00, its numbers worked by hand: A settles t1-t3, B finishes t1 and t10 (past a rollback and a stale
+// run), t5 and t9 work in neither; t1 waits 15 of 70 minutes; t3's run never started; a handoff repeats t1's cost.
 function snapshot(options: { readonly drop?: string; readonly noCreatedBy?: boolean } = {}) {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-metrics-"));
   const path = NodePath.join(dir, "snapshot.sqlite");
@@ -259,6 +259,15 @@ function snapshot(options: { readonly drop?: string; readonly noCreatedBy?: bool
     at("12-06", "11:30"),
   );
   run(
+    "r-t10-0",
+    "t10",
+    "rolled_back",
+    at("12-04", "12:00"),
+    at("12-04", "12:00"),
+    at("12-04", "12:30"),
+  );
+  run("r-t10-9", "t10", "waiting", at("12-04", "15:00"), at("12-04", "15:00"), null);
+  run(
     "r-t10-1",
     "t10",
     "completed",
@@ -360,22 +369,30 @@ NodeTest.test("prints the loop's numbers for the week to the snapshot's newest t
         "completed tasks, A (settled in the window): 3",
         "completed tasks, B (last run completed in the window, then an hour without one): 2",
         "task families at work in the window that neither counts: 2",
+        "stale runs (never ended, asked for over a day before the window's end): 1",
         "interventions: 6 = 3 prompts from a person + 3 waits on a person (command 1, mcp-elicitation 1, user_input 1)",
         "interventions per completed task, A: 6 / 3 = 2.00",
         "interventions per completed task, B: 6 / 2 = 3.00",
-        "agent minutes unattended: 280",
-        "minutes unattended per intervention: 280 / 6 = 46.7",
+        "agent minutes unattended: 265",
+        "minutes unattended per intervention: 265 / 6 = 44.2",
         "automatic wakes from pull request watches: 1",
         "merged tasks: 2 (1 reports a cost in USD, 1 doesn't)",
         "$ per merged task: 4.50 / 1 = 4.50 (USD, of those that report a cost)",
         "rows left out, their payload not JSON: 1",
         "cost: each agent session at its highest reported cumulative cost, once; a task's sessions added up",
-        "not counted: an agent answering a request with t3_pending_request counts as a person; a person's Stop is no" +
-          " intervention; only ACP agents report a cost",
+        "not counted: an agent answering a request with t3_pending_request counts as a person; a person's Stop or rollback" +
+          " is no intervention, and a rolled-back run's work is left out; only ACP agents report a cost",
         "",
       ].join("\n"),
     );
     NodeAssert.ok(!`${result.stdout}${result.stderr}`.includes(SECRET));
+    // Read from stdin, as a walled dynamic user reads root's snapshot, it says the same.
+    const piped = NodeChildProcess.spawnSync("python3", ["-I", SCRIPT, "-", "--days", "7"], {
+      input: NodeFS.readFileSync(fixture.path),
+      encoding: "utf8",
+    });
+    NodeAssert.equal(piped.stderr, "");
+    NodeAssert.equal(piped.stdout, result.stdout);
   } finally {
     fixture.done();
   }

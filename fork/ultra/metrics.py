@@ -4,6 +4,12 @@
 # as a user who can read it:
 #
 #   metrics.py <snapshot> [--days N]    the N days (7) to the newest time the snapshot holds
+#   metrics.py - [--days N]             the snapshot on stdin, copied to a private file first
+#
+# Root should never parse it. As switch.sh checks a snapshot, root opens the file and a dynamic user reads it, walled:
+#   systemd-run --quiet --pipe --wait --collect -p DynamicUser=yes -p PrivateNetwork=yes -p ProtectSystem=strict \
+#     -p ProtectHome=yes -p NoNewPrivileges=yes -p RuntimeMaxSec=600 -p MemoryMax=2G \
+#     python3 -I <lib>/metrics.py - < /var/backups/invz-<zone>/<sha12>-<utc>.sqlite
 #
 # It prints aggregates (counts, sums and ratios), never an id, a title, a repository or any text. It reads the columns its
 # queries name and, of a row's payload, the JSON paths they name: SQLite's JSON functions hand back named metadata, so a
@@ -18,20 +24,27 @@
 #   an intervention  a prompt a person typed (web or mobile, not a schedule's) after its thread's first, or a request that
 #                    waited on a person, as the milestones count needing input (apps/server/src/milestones/
 #                    OrchestrationMilestones.ts), made in the window; a pull request watch's wake is not one
-#   unattended       per family, the time its runs that ended worked, together, less the time they waited on a person
+#   unattended       per family, the time its runs that started and ended worked, together, less the time they waited
+#                    on a person; a rolled-back run's work is left out, as the rollback writes its own time as its end
+#   running          a run that never ended, asked for within a day of the window's end; an older one is stale
 #   $ per merged     the cost each of the family's agent sessions reported in USD, an ACP agent's cumulative usage_update.
 #                    A handoff within one native session repeats its cost on the next provider thread
 #                    (packages/provider-core/src/server/handoffBudget.ts), so each session counts once, at its highest
 import argparse
 import collections
 import datetime
+import os
 import pathlib
+import shutil
 import sqlite3
 import sys
+import tempfile
 
 APPROVALS = {"command", "file-read", "file-change", "permission"}
 QUESTIONS = {"user_input", "mcp-elicitation"}
 SETTLED = {"completed", "failed", "interrupted", "cancelled"}
+# A run that never ended, asked for longer ago than this before the window's end, was abandoned: it counts as stale.
+STALE = datetime.timedelta(hours=24)
 PERSON = {"web", "mobile"}
 
 # Every column a query reads; one a snapshot lacks is a schema this script doesn't know, and it stops.
@@ -158,8 +171,8 @@ def ratio(numerator, denominator, shown, places):
 
 FOOTER = [
     "cost: each agent session at its highest reported cumulative cost, once; a task's sessions added up",
-    "not counted: an agent answering a request with t3_pending_request counts as a person; a person's Stop is no"
-    " intervention; only ACP agents report a cost",
+    "not counted: an agent answering a request with t3_pending_request counts as a person; a person's Stop or rollback"
+    " is no intervention, and a rolled-back run's work is left out; only ACP agents report a cost",
 ]
 
 
@@ -239,19 +252,26 @@ def report(db, days):
         elif created_by == "user" and source in PERSON and not scheduled and first[thread][1] != index:
             prompts += 1
 
-    work, last, running = collections.defaultdict(list), {}, set()
+    work, last, running, stale = collections.defaultdict(list), {}, set(), 0
     for thread, status, requested_at, completed_at, work_started_at, started_at in runs:
         owner = family(thread)
         requested, ended = when(requested_at), when(completed_at)
         if owner is None or requested is None or requested > end:
             continue
+        if status == "rolled_back" and ended is not None:
+            # A rollback writes its own time as completedAt: the run ended, but when it stopped working is lost.
+            last[owner] = max(last.get(owner, (ended, status)), (ended, status))
+            continue
         if ended is None or status not in SETTLED:
-            running.add(owner)
+            if requested >= end - STALE:
+                running.add(owner)
+            else:
+                stale += 1
             continue
         last[owner] = max(last.get(owner, (ended, status)), (ended, status))
-        began = max(when(work_started_at) or when(started_at) or requested, start)
-        if began < min(ended, end):
-            work[owner].append((began, min(ended, end)))
+        began = when(work_started_at) or when(started_at)
+        if began is not None and max(began, start) < min(ended, end):
+            work[owner].append((max(began, start), min(ended, end)))
 
     waits = collections.defaultdict(list)
     kinds = collections.Counter()
@@ -303,6 +323,7 @@ def report(db, days):
         f"completed tasks, A (settled in the window): {len(settled_tasks)}",
         f"completed tasks, B (last run completed in the window, then an hour without one): {len(finished_tasks)}",
         f"task families at work in the window that neither counts: {len(neither)}",
+        f"stale runs (never ended, asked for over a day before the window's end): {stale}",
         f"interventions: {interventions} = {count(prompts, 'prompt from a person', 'prompts from a person')}"
         f" + {count(waited, 'wait on a person', 'waits on a person')}{f' ({by_kind})' if by_kind else ''}",
         f"interventions per completed task, A: {ratio(interventions, len(settled_tasks), interventions, 2)}",
@@ -327,18 +348,29 @@ def main():
     args = parser.parse_args()
     if args.days < 1:
         fail("--days is a number of days, 1 or more")
-    path = pathlib.Path(args.snapshot)
-    if not path.is_file():
-        fail(f"no database at {args.snapshot}")
-    if pathlib.Path(f"{path}-wal").exists():
-        fail(f"{args.snapshot} has a -wal beside it: a live database, not a snapshot")
-    db = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro&immutable=1", uri=True)
+    copy = None
+    if args.snapshot == "-":
+        fd, copy = tempfile.mkstemp(prefix="invz-metrics-", suffix=".sqlite")
+        with os.fdopen(fd, "wb") as out:
+            shutil.copyfileobj(sys.stdin.buffer, out)
+        path = pathlib.Path(copy)
+    else:
+        path = pathlib.Path(args.snapshot)
+        if not path.is_file():
+            fail(f"no database at {args.snapshot}")
+        if pathlib.Path(f"{path}-wal").exists():
+            fail(f"{args.snapshot} has a -wal beside it: a live database, not a snapshot")
     try:
-        report(db, args.days)
+        db = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro&immutable=1", uri=True)
+        try:
+            report(db, args.days)
+        finally:
+            db.close()
     except sqlite3.Error as error:
         fail(f"the snapshot can't be read: {error}")
     finally:
-        db.close()
+        if copy is not None:
+            os.remove(copy)
 
 
 if __name__ == "__main__":
