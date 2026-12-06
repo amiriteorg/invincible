@@ -34,6 +34,10 @@ RestrictNamespaces=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# A second wall, systemd's own, where the nft table is gone: the machine's own addresses (its resolver) and Apple's alone.
+# The table holds the ports.
+IPAddressDeny=any
+IPAddressAllow=localhost 17.0.0.0/8 2620:149::/32
 LockPersonality=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
