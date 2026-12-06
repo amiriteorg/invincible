@@ -548,18 +548,41 @@ NodeTest.test("the wait for running turns ends, and says so", gnu, async () => {
   const z = await zone({ [A]: { busy: true }, [B]: { writes: "a change" } });
   try {
     z.live(A);
-    const ran = z.run(`switch_to ${B}`, { INVZ_IDLE_WAIT_SECONDS: "3" });
+    // Room for its first ask on a busy machine: an ask runs within what is left of the wait.
+    const ran = z.run(`switch_to ${B}`, { INVZ_IDLE_WAIT_SECONDS: "10" });
     NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
     // By the clock: at its end or after it, however late the machine ran it.
     const after = Number(
       /^1 threads still run after (\d+) s: restarting anyway$/m.exec(ran.stderr)?.[1],
     );
-    NodeAssert.ok(after >= 3, ran.stderr);
+    NodeAssert.ok(after >= 10, ran.stderr);
     NodeAssert.equal(z.read.current(), `releases/${B}`);
   } finally {
     z.done();
   }
 });
+
+NodeTest.test(
+  "the wait for running turns still says they run where its last ask runs out of time",
+  gnu,
+  async () => {
+    const z = await zone({ [A]: { busy: true }, [B]: { writes: "a change" } });
+    try {
+      z.live(A);
+      // Each ask 4 s and the wait 9: the first finds a thread running, the second can't finish in what is left.
+      const ran = z.run(`switch_to ${B}`, { INVZ_IDLE_WAIT_SECONDS: "9", SLOW_ASK: "4" });
+      NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
+      NodeAssert.doesNotMatch(ran.stdout, /can't be told/);
+      const after = Number(
+        /^1 threads still run after (\d+) s: restarting anyway$/m.exec(ran.stderr)?.[1],
+      );
+      NodeAssert.ok(after >= 5, ran.stdout + ran.stderr);
+      NodeAssert.equal(z.read.current(), `releases/${B}`);
+    } finally {
+      z.done();
+    }
+  },
+);
 
 NodeTest.test(
   "a rollback never goes back to a release that failed, or one a rollback left",
