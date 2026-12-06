@@ -1,7 +1,7 @@
 // Keeps the agents in a zone's ~/.local/bin on the newest builds its server can drive, as the zone's user (invz-agents.service,
 // which skips a run while a CI job runs). A new version goes into a folder of its own, scripts off; its signatures are checked
 // on that tree, then its scripts run and its --version must name it. Then its commands' links switch, each by one rename, and
-// one short turn on its cheapest model proves it: a failure either way switches them back. npm's cache is cleaned after.
+// one short turn on its cheapest model proves it: a failure either way switches them back. npm's cache is the run's own.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -39,7 +39,6 @@ export const STEP_MS = {
   audit: 3 * 60_000,
   scripts: 10 * 60_000,
   version: 60_000,
-  cache: 2 * 60_000,
   proof: 2 * 60_000,
   reach: 15_000,
 };
@@ -48,7 +47,6 @@ export const AGENT_BUDGET_MS =
   STEP_MS.install +
   STEP_MS.audit +
   STEP_MS.scripts +
-  STEP_MS.cache +
   STEP_MS.proof +
   STEP_MS.reach +
   (3 + Math.max(...AGENTS.map((agent) => agent.commands.length))) * STEP_MS.version;
@@ -188,6 +186,19 @@ export function restoreLinks(binDir, before) {
   if (failed.length > 0) throw new Error(`couldn't be put back: ${failed.join("; ")}`);
 }
 
+/** npm's environment for a run: its cache the run's own (withNpmCache), never the zone's ~/.npm. */
+const npmEnv = (cache) => (cache ? { ...process.env, npm_config_cache: cache } : process.env);
+
+/** Runs fn with a cache of npm's own for this run, in the unit's private /tmp, removed after. */
+export function withNpmCache(fn) {
+  const cache = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "invz-agents-npm-"));
+  try {
+    return fn(cache);
+  } finally {
+    NodeFS.rmSync(cache, { recursive: true, force: true });
+  }
+}
+
 function run(command, args, timeout, options = {}) {
   const result = NodeChildProcess.spawnSync(command, args, {
     encoding: "utf8",
@@ -209,7 +220,7 @@ function answers(command) {
 }
 
 /** Takes the agent's newest drivable version when it is newer than what its command answers; false when that failed. */
-export function update(agent, { home, npm, pause = "", reach = reachable }) {
+export function update(agent, { home, npm, cache, pause = "", reach = reachable }) {
   const said = (what) => console.log(`${agent.command}: ${what}`);
   const binDir = NodePath.join(home, ".local", "bin");
   // A pause taken while a run goes holds from the next agent on, before anything of it moves (a stop of the unit ends the
@@ -248,7 +259,9 @@ export function update(agent, { home, npm, pause = "", reach = reachable }) {
     return kept;
   }
   const installed = answers(live);
-  const view = run(npm, ["view", agent.pkg, "dist-tags", "--json"], STEP_MS.view);
+  const view = run(npm, ["view", agent.pkg, "dist-tags", "--json"], STEP_MS.view, {
+    env: npmEnv(cache),
+  });
   let target = null;
   try {
     target = view.code === 0 ? pick(agent, JSON.parse(view.out)) : null;
@@ -297,7 +310,7 @@ export function update(agent, { home, npm, pause = "", reach = reachable }) {
     [["rebuild", agent.pkg], STEP_MS.scripts],
   ];
   for (const [args, limit] of steps) {
-    const result = run(npm, args, limit, { cwd: dir });
+    const result = run(npm, args, limit, { cwd: dir, env: npmEnv(cache) });
     if (result.code !== 0) {
       NodeFS.rmSync(dir, { recursive: true, force: true });
       said(
@@ -389,9 +402,6 @@ export function update(agent, { home, npm, pause = "", reach = reachable }) {
   NodeFS.rmSync(pending);
   said(`${installed ?? "not answering"} -> ${target}`);
   prune(agent, binDir, dir, before[agent.command]);
-  // npm's cache (~/.npm) holds what the switched folder holds now, and grew by a release with every switch.
-  const cleaned = run(npm, ["cache", "clean", "--force"], STEP_MS.cache);
-  if (cleaned.code !== 0) said(`npm's cache stays: ${cleaned.out.trim().split("\n").at(-1)}`);
   return true;
 }
 
@@ -486,16 +496,18 @@ function main() {
   }
   const home = NodeOS.homedir();
   const npm = NodePath.join(NodePath.dirname(process.execPath), "npm");
-  let failed = 0;
-  for (const agent of AGENTS) {
-    try {
-      if (!update(agent, { home, npm, pause })) failed++;
-    } catch (error) {
-      console.log(`${agent.command}: ${error instanceof Error ? error.message : String(error)}`);
-      failed++;
+  return withNpmCache((cache) => {
+    let failed = 0;
+    for (const agent of AGENTS) {
+      try {
+        if (!update(agent, { home, npm, cache, pause })) failed++;
+      } catch (error) {
+        console.log(`${agent.command}: ${error instanceof Error ? error.message : String(error)}`);
+        failed++;
+      }
     }
-  }
-  return failed === 0 ? 0 : 1;
+    return failed === 0 ? 0 : 1;
+  });
 }
 
 if (
