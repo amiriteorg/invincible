@@ -445,6 +445,54 @@ NodeTest.test("a run's npm cache goes with it, a run that throws too", () => {
 });
 
 NodeTest.test(
+  "a run whose npm cache can't be made runs all the same, on npm's own, and says so",
+  (t) => {
+    const log = t.mock.method(console, "log", () => {});
+    const was = process.env.TMPDIR;
+    process.env.TMPDIR = NodePath.join(NodeOS.tmpdir(), `no-such-folder-${process.pid}`);
+    try {
+      NodeAssert.equal(
+        Updater.withNpmCache((cache?: string) => `ran on ${cache ?? "npm's own"}`),
+        "ran on npm's own",
+      );
+    } finally {
+      if (was === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = was;
+    }
+    NodeAssert.match(
+      String(log.mock.calls.at(-1)?.arguments[0]),
+      /^npm's cache: none of the run's own \(.+\), so npm's own this time$/,
+    );
+  },
+);
+
+NodeTest.test("a run's result stands where its npm cache can't be removed, and it says so", (t) => {
+  const log = t.mock.method(console, "log", () => {});
+  let kept = "";
+  try {
+    NodeAssert.equal(
+      Updater.withNpmCache((cache: string) => {
+        kept = cache;
+        NodeFS.mkdirSync(NodePath.join(cache, "_cacache"));
+        NodeFS.writeFileSync(NodePath.join(cache, "_cacache/index"), "");
+        NodeFS.chmodSync(NodePath.join(cache, "_cacache"), 0o500);
+        return 0;
+      }),
+      0,
+    );
+    NodeAssert.match(
+      String(log.mock.calls.at(-1)?.arguments[0]),
+      /^npm's cache: the run's own couldn't be removed \(.+\): it goes with the unit's \/tmp$/,
+    );
+  } finally {
+    if (kept) {
+      NodeFS.chmodSync(NodePath.join(kept, "_cacache"), 0o700);
+      NodeFS.rmSync(kept, { recursive: true, force: true });
+    }
+  }
+});
+
+NodeTest.test(
   "a switch that fails partway is undone, whatever sits where a way back once went",
   () => {
     const { home, binDir, oldLink, npm, done } = homeWithOpenCode();

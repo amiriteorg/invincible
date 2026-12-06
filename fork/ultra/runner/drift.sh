@@ -17,6 +17,7 @@ COPIES="/usr/local/sbin/invz-deploy fork/ultra/runner/deploy.sh
 /usr/local/lib/invz/switch.sh fork/ultra/switch.sh
 /usr/local/lib/invz/release.sh fork/ultra/release.sh
 /usr/local/lib/invz/userdata.py fork/ultra/userdata.py
+/usr/local/lib/invz/metrics.py fork/ultra/metrics.py
 /usr/local/lib/invz/backup.sh fork/ultra/backup.sh
 /usr/local/lib/invz/gate.sh fork/ultra/gate.sh
 /usr/local/lib/invz/invz.service fork/ultra/invz.service
