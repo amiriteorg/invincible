@@ -60,10 +60,14 @@ if (user !== process.env.S3_USER || sigv4 !== "aws:amz:auto:s3" || u.origin !== 
 const key = decodeURIComponent(rest.join("/")), dir = process.env.BUCKET_DIR;
 const file = (k) => path.join(dir, encodeURIComponent(k));
 if (method === "PUT") {
-  const go = path.join(dir, ".go");
-  if (fs.existsSync(path.join(dir, ".slow"))) {
-    console.error("stand-in: the upload goes");
-    while (!fs.existsSync(go) && fs.existsSync(dir)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  // Held, where the test asks: its fifo opened first (r+ waits for no writer), then it says so, then it reads till the test
+  // writes to it.
+  const hold = path.join(dir, ".hold");
+  if (fs.existsSync(hold)) {
+    const fd = fs.openSync(hold, "r+");
+    fs.writeSync(2, "stand-in: the upload goes, as pid " + process.pid + "\\n");
+    fs.readSync(fd, Buffer.alloc(2), 0, 2, null);
+    fs.closeSync(fd);
   }
   const body = fs.readFileSync(upload);
   if (crypto.createHash("sha256").update(body).digest("hex") !== headers["x-amz-content-sha256"]) reply(400);
@@ -210,6 +214,14 @@ function world() {
     const sha256 = NodeCrypto.createHash("sha256").update(body).digest("hex");
     NodeFS.writeFileSync(`${object(key)}.meta`, JSON.stringify({ sha256 }));
   };
+  /** An object as this machine logs one it put (offsite.log: "<utc> <key> <bytes> <sha256>"). */
+  const log = (key: string, body: Buffer) => {
+    const sha256 = NodeCrypto.createHash("sha256").update(body).digest("hex");
+    NodeFS.appendFileSync(
+      at("backups/offsite.log"),
+      `20261101T000000Z ${key} ${body.length} ${sha256}\n`,
+    );
+  };
   return {
     root,
     at,
@@ -218,6 +230,7 @@ function world() {
     object,
     requests,
     put,
+    log,
     done: () => NodeFS.rmSync(root, { recursive: true, force: true }),
   };
 }
@@ -348,7 +361,9 @@ for (const [why, spoil, said] of [
       NodeFS.rmSync(w.object(key));
       NodeFS.rmSync(`${w.object(key)}.meta`);
       NodeFS.rmSync(w.at("backups/offsite.log"));
-      w.put(key, Buffer.from("PK\u0003\u0004 a zip, not age\n"));
+      const zip = Buffer.from("PK\u0003\u0004 a zip, not age\n");
+      w.put(key, zip);
+      w.log(key, zip);
     },
     /isn't an age file to an X25519 recipient/,
   ],
@@ -357,10 +372,9 @@ for (const [why, spoil, said] of [
     (w: ReturnType<typeof world>, key: string) => {
       NodeFS.rmSync(w.object(key));
       NodeFS.rmSync(`${w.object(key)}.meta`);
-      w.put(
-        "invz-t1/2026/11/01/userdata-20261101T032000Z.tar.gz.age",
-        Buffer.from("age-encryption.org/v1\n"),
-      );
+      const old = Buffer.from("age-encryption.org/v1\n");
+      w.put("invz-t1/2026/11/01/userdata-20261101T032000Z.tar.gz.age", old);
+      w.log("invz-t1/2026/11/01/userdata-20261101T032000Z.tar.gz.age", old);
     },
     /its newest backup, invz-t1\/2026\/11\/01\/userdata-20261101T032000Z\.tar\.gz\.age, is over 36 hours old \(\d+ h \d+ min\)/,
   ],
@@ -385,6 +399,34 @@ for (const [why, spoil, said] of [
       w.done();
     }
   });
+
+NodeTest.test("the drill takes no object this machine didn't put, nor any without its log", () => {
+  const w = world();
+  try {
+    NodeAssert.equal(w.run("run").status, 0);
+    // Newer than this machine's, whole as an age file and as its metadata says, and put from elsewhere.
+    const foreign = "invz-t1/2099/01/01/userdata-20990101T000000Z.tar.gz.age";
+    w.put(foreign, Buffer.from("age-encryption.org/v1\n-> X25519 x\n--- y\n"));
+    const drilled = w.run("drill");
+    NodeAssert.equal(drilled.status, 1, drilled.stdout + drilled.stderr);
+    NodeAssert.match(
+      drilled.stderr,
+      /the newest object in the bucket, invz-t1\/2099\/01\/01\/userdata-20990101T000000Z\.tar\.gz\.age, isn't one this machine put \(offsite\.log\)/,
+    );
+    NodeFS.rmSync(w.object(foreign));
+    NodeFS.rmSync(`${w.object(foreign)}.meta`);
+    NodeAssert.equal(w.run("drill").status, 0);
+    NodeFS.rmSync(w.at("backups/offsite.log"));
+    const blind = w.run("drill");
+    NodeAssert.equal(blind.status, 1, blind.stdout + blind.stderr);
+    NodeAssert.match(
+      blind.stderr,
+      /offsite\.log: what this machine put can't be told from anything else in the bucket/,
+    );
+  } finally {
+    w.done();
+  }
+});
 
 NodeTest.test(
   "each zone's units back up daily and read back after, as root with its credentials, and alert on failure",
@@ -450,7 +492,9 @@ NodeTest.test("the drill fails where the newest backup is 36 hours and a half ol
       { encoding: "utf8" },
     ).trim();
     const key = `invz-t1/${stamp.slice(0, 4)}/${stamp.slice(4, 6)}/${stamp.slice(6, 8)}/userdata-${stamp}.tar.gz.age`;
-    w.put(key, Buffer.from("age-encryption.org/v1\n-> X25519 x\n--- y\n"));
+    const body = Buffer.from("age-encryption.org/v1\n-> X25519 x\n--- y\n");
+    w.put(key, body);
+    w.log(key, body);
     const drilled = w.run("drill");
     NodeAssert.equal(drilled.status, 1, drilled.stdout + drilled.stderr);
     NodeAssert.match(drilled.stderr, /is over 36 hours old \(36 h 30 min\)/);
@@ -640,7 +684,16 @@ NodeTest.test(
 
 NodeTest.test("a release can take the zone's lock while a backup uploads", async () => {
   const w = world();
-  NodeFS.writeFileSync(w.at("bucket", ".slow"), "");
+  NodeChildProcess.execFileSync("mkfifo", [w.at("bucket", ".hold")]);
+  /** Lets the held upload go: written without waiting, which fails where nothing holds the fifo open. */
+  const letGo = () => {
+    const fd = NodeFS.openSync(
+      w.at("bucket", ".hold"),
+      NodeFS.constants.O_WRONLY | NodeFS.constants.O_NONBLOCK,
+    );
+    NodeFS.writeSync(fd, "go");
+    NodeFS.closeSync(fd);
+  };
   const script = [
     NodeFS.readFileSync(NodePath.join(ULTRA, "zone.sh"), "utf8"),
     `ZONE_BASE='${w.at("opt")}' ZONE_DATA='${w.at("userdata")}' ZONE_BACKUPS='${w.at("backups")}' INVZ_LIB='${ULTRA}'`,
@@ -667,7 +720,7 @@ NodeTest.test("a release can take the zone's lock while a backup uploads", async
   const uploading = new Promise<void>((resolve) =>
     backup.stderr.on("data", (chunk: Buffer) => {
       said += chunk.toString();
-      if (said.includes("the upload goes")) resolve();
+      if (/^stand-in: the upload goes, as pid \d+$/m.test(said)) resolve();
     }),
   );
   backup.stdin.end(script);
@@ -689,10 +742,16 @@ NodeTest.test("a release can take the zone's lock while a backup uploads", async
       { encoding: "utf8" },
     );
     NodeAssert.equal(release.status, 0, release.stderr);
-    NodeFS.writeFileSync(w.at("bucket", ".go"), "");
+    letGo();
     NodeAssert.equal(await exited, 0, said);
     NodeAssert.equal(w.objects().filter((key) => OBJECT.test(key)).length, 1);
   } finally {
+    // Where the test failed first, a stand-in still held is let go.
+    try {
+      letGo();
+    } catch {
+      // Nothing holds the fifo open: there is nothing to let go.
+    }
     backup.kill();
     w.done();
   }

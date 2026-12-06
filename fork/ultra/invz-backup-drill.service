@@ -1,6 +1,6 @@
 # Root's own: /etc/systemd/system/invz-@ZONE@-backup-drill.service (fork/ultra/setup.sh). Zone @ZONE@'s newest offsite
-# backup comes back whole (fork/ultra/backup.sh drill): at most 36 hours old, its size and sha256 as put, an age file. A
-# failure tells the owner. Opening it takes the identity, kept off this machine.
+# backup comes back whole (fork/ultra/backup.sh drill): one this machine put, at most 36 hours old, its size and sha256 as
+# put, an age file. A failure tells the owner. Opening it takes the identity, kept off this machine.
 [Unit]
 Description=Zone @ZONE@'s newest offsite backup, read back
 Wants=network-online.target

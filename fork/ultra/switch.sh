@@ -72,11 +72,17 @@ point() {
   return 0
 }
 
-# The unit the release brings (staged by deploy.sh or release-ultra.sh) goes in once its gate has passed; the one it replaces
-# is kept beside it, for a release that goes back.
+# The unit the release brings (staged under the zone's lock by deploy.sh or release-ultra.sh, in the session that releases
+# it) goes in once its gate has passed. The one it replaces is kept beside it till the release answers; one kept there
+# already stays, as a release that didn't finish left it: the zone ran under that one.
 install_unit() {
-  [ -f "$ZONE_UNIT_STAGED" ] || return 0
-  if [ -f "$ZONE_UNIT_FILE" ]; then cp -p "$ZONE_UNIT_FILE" "$ZONE_UNIT_STAGED.before" || return 1; fi
+  [ -f "$ZONE_UNIT_STAGED" ] || { echo "no unit staged for this release ($ZONE_UNIT_STAGED)" >&2; return 1; }
+  if [ -e "$ZONE_UNIT_STAGED.before" ]; then
+    echo "an earlier release didn't finish: the unit before it stays the one to go back to ($ZONE_UNIT_STAGED.before)"
+  elif [ -f "$ZONE_UNIT_FILE" ]; then
+    cp -p "$ZONE_UNIT_FILE" "$ZONE_UNIT_STAGED.before.new" &&
+      mv -f "$ZONE_UNIT_STAGED.before.new" "$ZONE_UNIT_STAGED.before" || return 1
+  fi
   mv -f "$ZONE_UNIT_STAGED" "$ZONE_UNIT_FILE"
 }
 unit_back() {
@@ -124,6 +130,7 @@ prune() {
 switch_to() {
   local sha=$1 old t0
   old=$(readlink "$ZONE_BASE/current" 2> /dev/null | sed -n 's#^releases/##p' || true)
+  [ -f "$ZONE_UNIT_STAGED" ] || { echo "no release of $sha: no unit staged for it ($ZONE_UNIT_STAGED)" >&2; return 1; }
   # The database as the live release has it, before current moves and the new release can migrate it.
   if [ -n "$old" ] && [ "$old" != "$sha" ]; then
     snapshot "$old" || {
@@ -133,7 +140,6 @@ switch_to() {
       return 1
     }
   fi
-  rm -f "$ZONE_UNIT_STAGED.before"
   install_unit || { echo "no release of $sha: its unit couldn't be put in place" >&2; return 1; }
   point "$sha" || {
     unit_back || echo "the unit before couldn't be put back" >&2
@@ -145,18 +151,22 @@ switch_to() {
   systemctl daemon-reload
   systemctl enable --quiet "$ZONE_UNIT"
   if systemctl restart "$ZONE_UNIT" && answers; then
+    rm -f "$ZONE_UNIT_STAGED.before"
     echo "$sha answers, $(((${EPOCHREALTIME//[!0-9]/} - t0) / 1000)) ms after the restart began"
     prune
   else
     echo "$sha doesn't answer" >&2
+    # The unit before goes back whatever the release: the one that doesn't answer may be the unit's doing.
+    unit_back || echo "the unit before couldn't be put back" >&2
     if [ -n "$old" ] && [ "$old" != "$sha" ]; then
       if point "$old"; then
-        unit_back || echo "the unit before couldn't be put back" >&2
         systemctl restart "$ZONE_UNIT"
         answers && echo "back on $old" >&2
       else
         echo "current couldn't go back to $old: a person looks" >&2
       fi
+    elif [ -n "$old" ]; then
+      echo "$sha was live before too: the unit before is back in place, and it isn't restarted again; a person looks" >&2
     fi
     return 1
   fi

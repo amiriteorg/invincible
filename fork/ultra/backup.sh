@@ -7,8 +7,9 @@
 #          (fork/ultra/userdata.py pack), encrypted to the recipient as they stream (age), and put in the bucket under a key of
 #          its own, invz-<zone>/YYYY/MM/DD/userdata-<utc>.tar.gz.age, with its sha256. Never a delete or an overwrite: the
 #          bucket's lock keeps every object 30 days, and its lifecycle rule ends it after 90.
-#   drill  the zone's newest object comes back whole: listed, at most 36 hours old, downloaded, its size and sha256 what was
-#          put, an age file to an X25519 recipient. Opening it takes the identity: fork/ultra/userdata.py verify, elsewhere.
+#   drill  the zone's newest object comes back whole: listed, one this machine put (its key and sha256 in offsite.log), at
+#          most 36 hours old, downloaded, its size and sha256 what was put, an age file to an X25519 recipient. Opening it
+#          takes the identity: fork/ultra/userdata.py verify, elsewhere.
 # The bucket's key never reaches an argument list or the log: curl reads it on its stdin (-K -). No request waits on the
 # bucket for more than 10 minutes (--max-time), and a backup waits for a release going in 25 at most: its unit's 60 hold both.
 set -euo pipefail
@@ -105,6 +106,12 @@ for one in root.findall("s:Contents", ns):
     grep -E "^$PREFIX/[0-9]{4}/[0-9]{2}/[0-9]{2}/userdata-[0-9]{8}T[0-9]{6}Z\.tar\.gz\.age [0-9]+$" | LC_ALL=C sort | tail -1 || true)
   [ -n "$newest" ] || fail "no backup of it in the bucket"
   key=${newest% *} listed=${newest##* }
+  # Only an object this machine put, as it logged it (its key and sha256), stands for a backup: the newest from anywhere
+  # else, or no log to tell by, is a person's to look at.
+  [ -f "$ZONE_BACKUPS/offsite.log" ] ||
+    fail "no $ZONE_BACKUPS/offsite.log: what this machine put can't be told from anything else in the bucket"
+  logged=$(awk -v key="$key" '$2 == key {print $4}' "$ZONE_BACKUPS/offsite.log" | tail -1)
+  [ -n "$logged" ] || fail "the newest object in the bucket, $key, isn't one this machine put (offsite.log)"
   stamp=${key##*/userdata-} && stamp=${stamp%.tar.gz.age}
   # Its age compared whole with 36 hours, rounded only to say it (userdata.py age).
   ago=$(python3 -I "$INVZ_LIB/userdata.py" age "$stamp" 36) || fail "its newest backup, $key, is over 36 hours old ($ago)"
@@ -115,9 +122,7 @@ for one in root.findall("s:Contents", ns):
   sum=$(sha256 "$body")
   said=$(tr -d '\r' < "$headers" | awk 'tolower($1) == "x-amz-meta-sha256:" {print $2}' | tail -1)
   [ "$sum" = "$said" ] || fail "$key came back with sha256 $sum, put with ${said:-none}"
-  logged=
-  [ ! -f "$ZONE_BACKUPS/offsite.log" ] || logged=$(awk -v key="$key" '$2 == key {print $4}' "$ZONE_BACKUPS/offsite.log" | tail -1)
-  [ -z "$logged" ] || [ "$logged" = "$sum" ] || fail "$key came back with sha256 $sum, put from here with $logged"
+  [ "$logged" = "$sum" ] || fail "$key came back with sha256 $sum, put from here with $logged"
   python3 -I -c 'import sys
 lines = open(sys.argv[1], "rb").read(65536).split(b"\n")
 stanzas = [line for line in lines[1:] if line.startswith(b"-> ")]

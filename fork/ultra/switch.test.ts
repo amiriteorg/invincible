@@ -104,16 +104,15 @@ function zone(options: {
   placed?: ReadonlyArray<string>;
   answers?: ReadonlyArray<string>;
   threads?: number | null;
+  /** false: no unit staged, before a release or after; each release otherwise finds one, as both callers stage one. */
+  staged?: boolean;
 }) {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-switch-"));
   // The zone's unit in place, and the one a release brings, staged beside it as deploy.sh leaves it.
   const unit = NodePath.join(root, "invz-t1.service");
   const staged = NodePath.join(root, ".invz-t1.service.new");
-  NodeFS.writeFileSync(unit, "[Service]\nExecStart=/opt/invz-t1/node/bin/node the unit in place\n");
-  NodeFS.writeFileSync(
-    staged,
-    "[Service]\nExecStart=/opt/invz-t1/node/bin/node the unit the release brings\n",
-  );
+  const unitText = (note: string) => `[Service]\nExecStart=/opt/invz-t1/node/bin/node ${note}\n`;
+  NodeFS.writeFileSync(unit, unitText("the unit in place"));
   const base = NodePath.join(root, "opt");
   const data = NodePath.join(root, "userdata");
   const backups = NodePath.join(root, "backups");
@@ -143,6 +142,8 @@ function zone(options: {
       mode: 0o755,
     });
   const run = (...args: string[]) => {
+    if (options.staged !== false && !NodeFS.existsSync(staged))
+      NodeFS.writeFileSync(staged, unitText("the unit the release brings"));
     const script = [
       NodeFS.readFileSync(NodePath.join(ULTRA, "zone.sh"), "utf8"),
       `ZONE_BASE='${base}' ZONE_DATA='${data}' ZONE_BACKUPS='${backups}' INVZ_LIB='${ULTRA}'`,
@@ -191,6 +192,7 @@ function zone(options: {
     state,
     unit,
     staged,
+    unitText,
     run,
     read,
     done: () => NodeFS.rmSync(root, { recursive: true, force: true }),
@@ -297,7 +299,7 @@ NodeTest.test(
       NodeAssert.match(NodeFS.readFileSync(z.unit, "utf8"), /the unit the release brings/);
       NodeAssert.ok(!NodeFS.existsSync(z.staged));
       // sha(3) brings another unit, and doesn't answer: B comes back, and so does B's unit.
-      NodeFS.writeFileSync(z.staged, "[Service]\nExecStart=/opt/invz-t1/node/bin/node a third\n");
+      NodeFS.writeFileSync(z.staged, z.unitText("a third"));
       const ran = z.run(sha(3));
       NodeAssert.equal(ran.status, 1);
       NodeAssert.equal(z.read.current(), `releases/${B}`);
@@ -305,6 +307,240 @@ NodeTest.test(
     } finally {
       z.done();
     }
+  },
+);
+
+NodeTest.test("a release with no unit staged for it is refused before anything moves", gnu, () => {
+  const z = zone({ releases: [A, B], current: A, answers: [B], staged: false });
+  try {
+    const unit = NodeFS.readFileSync(z.unit);
+    const ran = z.run(B);
+    NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+    NodeAssert.match(ran.stderr, /no release of [0-9a-f]{40}: no unit staged for it/);
+    NodeAssert.equal(z.read.current(), `releases/${A}`);
+    NodeAssert.ok(NodeFS.readFileSync(z.unit).equals(unit));
+    NodeAssert.deepEqual(z.read.snapshots(), []);
+    NodeAssert.doesNotMatch(ran.calls, /systemctl restart/);
+  } finally {
+    z.done();
+  }
+});
+
+NodeTest.test(
+  "a restart that fails or doesn't answer puts the unit before back, onto the same release too, restarted no more",
+  gnu,
+  () => {
+    for (const how of ["fails", "doesn't answer"] as const) {
+      const z = zone({ releases: [A], current: A, answers: how === "fails" ? [A] : [] });
+      try {
+        if (how === "fails") NodeFS.writeFileSync(NodePath.join(z.state, "restart-fails"), "");
+        const unit = NodeFS.readFileSync(z.unit);
+        const ran = z.run(A);
+        NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+        NodeAssert.ok(NodeFS.readFileSync(z.unit).equals(unit), how);
+        NodeAssert.equal(ran.calls.match(/^systemctl restart/gm)?.length, 1, how);
+        NodeAssert.match(
+          ran.stderr,
+          /was live before too: the unit before is back in place, and it isn't restarted again/,
+        );
+      } finally {
+        z.done();
+      }
+    }
+  },
+);
+
+NodeTest.test(
+  "a release that didn't finish leaves the unit the zone ran under to go back to, not its own",
+  gnu,
+  () => {
+    const z = zone({ releases: [A, B], current: A, answers: [A] });
+    try {
+      // Cut short once its unit had gone in: the zone's unit is its, the one the zone ran under kept beside it.
+      const ranUnder = z.unitText("the unit the zone ran under");
+      NodeFS.writeFileSync(`${z.staged}.before`, ranUnder);
+      NodeFS.writeFileSync(z.unit, z.unitText("the unit of a release cut short"));
+      const ran = z.run(B);
+      NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+      NodeAssert.match(
+        ran.stdout,
+        /an earlier release didn't finish: the unit before it stays the one to go back to/,
+      );
+      NodeAssert.equal(NodeFS.readFileSync(z.unit, "utf8"), ranUnder);
+      NodeAssert.equal(z.read.current(), `releases/${A}`);
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "the unit before stays beside the zone's till a release answers, and goes then",
+  gnu,
+  () => {
+    const C = sha(3);
+    const z = zone({ releases: [A, B, C], current: A, answers: [B, C] });
+    try {
+      NodeAssert.equal(z.run(B, "--no-start").status, 0);
+      NodeAssert.ok(NodeFS.existsSync(`${z.staged}.before`));
+      const ran = z.run(C);
+      NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
+      NodeAssert.ok(!NodeFS.existsSync(`${z.staged}.before`));
+    } finally {
+      z.done();
+    }
+  },
+);
+
+/** flock [-s] [-w seconds] <fd>, as util-linux's, on a file descriptor it inherits (a Mac has no flock). */
+const FLOCK = `#!/usr/bin/env python3
+import fcntl, sys, time
+args = sys.argv[1:]
+shared = "-s" in args
+wait = float(args[args.index("-w") + 1]) if "-w" in args else None
+fd = int(args[-1])
+deadline = time.monotonic() + (wait or 0)
+while True:
+    try:
+        fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+        sys.exit(0)
+    except OSError:
+        if wait is not None and time.monotonic() >= deadline:
+            sys.exit(1)
+        time.sleep(0.1)
+`;
+
+/**
+ * fork/release-ultra.sh, from a commit of its own, with its host stood in for: ssh runs the release's session here, where
+ * release.sh is a probe that writes down what it finds as it starts (the zone's lock, the unit staged) and ends as told.
+ */
+function manual(option: string | null, probeExit = 0) {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-manual-"));
+  const at = (...parts: string[]) => NodePath.join(root, ...parts);
+  for (const dir of ["repo/fork/ultra", "host", "bin"])
+    NodeFS.mkdirSync(at(dir), { recursive: true });
+  NodeFS.copyFileSync(
+    NodePath.join(ULTRA, "../release-ultra.sh"),
+    at("repo/fork/release-ultra.sh"),
+  );
+  for (const file of ["switch.sh", "invz.service", "gate.sh"])
+    NodeFS.copyFileSync(NodePath.join(ULTRA, file), at("repo/fork/ultra", file));
+  NodeFS.writeFileSync(
+    at("repo/fork/ultra/zone.sh"),
+    `${NodeFS.readFileSync(NodePath.join(ULTRA, "zone.sh"), "utf8")}ZONE_LOCK='${at("host/zone.lock")}' ZONE_UNIT_STAGED='${at("host/staged")}' ZONE_ETC='${at("host/etc")}'\n`,
+  );
+  NodeFS.writeFileSync(at("repo/fork/sync-ultra.sh"), `echo "sync $*" >> '${at("host/log")}'\n`, {
+    mode: 0o755,
+  });
+  NodeFS.writeFileSync(
+    at("repo/fork/ultra/release.sh"),
+    [
+      "{",
+      `  python3 -I -c 'import fcntl, sys; fcntl.flock(open(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)' "$ZONE_LOCK" 2> /dev/null && echo "lock free" || echo "lock held"`,
+      `  if [ -f "$ZONE_UNIT_STAGED" ]; then cp "$ZONE_UNIT_STAGED" '${at("host/seen")}'; echo staged; else echo "staged: none"; fi`,
+      '  echo "release $*"',
+      `} >> '${at("host/log")}'`,
+      `exit ${probeExit}`,
+      "",
+    ].join("\n"),
+  );
+  const git = (...args: string[]) =>
+    NodeChildProcess.execFileSync(
+      "git",
+      [
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        ...args,
+      ],
+      { cwd: at("repo"), encoding: "utf8" },
+    ).trim();
+  git("init", "-q");
+  git("add", "-A");
+  git("-c", "core.hooksPath=/dev/null", "commit", "-qm", "a release");
+  const stubs: Record<string, string> = {
+    // The host: the gate's verdict, the release's session run here, anything else taken in and done.
+    ssh: [
+      "#!/usr/bin/env bash",
+      'while [ "$1" = -o ]; do shift 2; done',
+      "shift",
+      `echo "ssh $*" >> '${at("host/log")}'`,
+      'case "$*" in',
+      '  *"runuser -u invbuild"*) cat > /dev/null; echo "gate passed: ${*##* } (12 suites)" ;;',
+      '  *"bash -s -- "*) eval "$*" ;;',
+      "  *) cat > /dev/null ;;",
+      "esac",
+      "",
+    ].join("\n"),
+    flock: FLOCK,
+  };
+  for (const [name, body] of Object.entries(stubs))
+    NodeFS.writeFileSync(at("bin", name), body, { mode: 0o755 });
+  const ran = NodeChildProcess.spawnSync(
+    "bash",
+    [at("repo/fork/release-ultra.sh"), ...(option === null ? [] : [option])],
+    {
+      encoding: "utf8",
+      env: {
+        PATH: `${at("bin")}:${process.env.PATH}`,
+        INVAPP_BUILD_HOST: "root@ultra",
+        INVAPP_ZONE: "t1",
+        INVAPP_PORT: "7400",
+      },
+    },
+  );
+  const log = NodeFS.existsSync(at("host/log")) ? NodeFS.readFileSync(at("host/log"), "utf8") : "";
+  const seen = NodeFS.existsSync(at("host/seen"))
+    ? NodeFS.readFileSync(at("host/seen"), "utf8")
+    : null;
+  const sha = git("rev-parse", "HEAD");
+  NodeFS.rmSync(root, { recursive: true, force: true });
+  return { ran, log, seen, sha };
+}
+
+NodeTest.test(
+  "a release by hand holds the zone's lock from staging to switching, in one session, built in a folder of its own",
+  () => {
+    const ok = manual(null);
+    NodeAssert.equal(ok.ran.status, 0, ok.ran.stdout + ok.ran.stderr);
+    const name = /^sync (rel-[0-9a-f]{12}-manual-\d{8}t\d{6}z)$/m.exec(ok.log)?.[1];
+    NodeAssert.ok(name, ok.log);
+    NodeAssert.match(ok.log, /^lock held$/m);
+    // The unit this checkout brings, as the zone's, staged by the session that releases it.
+    NodeAssert.equal(
+      ok.seen,
+      NodeFS.readFileSync(NodePath.join(ULTRA, "invz.service"), "utf8")
+        .replaceAll("@ZONE@", "t1")
+        .replaceAll("@PORT@", "7400"),
+    );
+    NodeAssert.match(ok.log, new RegExp(`^release ${name} ${ok.sha}$`, "m"));
+    const sessions = ok.log.split("\n").filter((line) => /^ssh .*bash -s -- rel-/.test(line));
+    NodeAssert.equal(sessions.length, 1, ok.log);
+    NodeAssert.doesNotMatch(ok.log, /\/etc\/systemd\/system/);
+    NodeAssert.ok(
+      ok.log.indexOf(sessions[0]!) < ok.log.indexOf(`rm -rf /home/invrelease/src/${name}`),
+      ok.log,
+    );
+    // Refused: its build stays for a look, and says where.
+    const refused = manual(null, 1);
+    NodeAssert.notEqual(refused.ran.status, 0);
+    NodeAssert.doesNotMatch(refused.log, /rm -rf \/home\/invrelease\/src\//);
+    NodeAssert.match(
+      refused.ran.stderr,
+      /its build stays in \/home\/invrelease\/src\/rel-[0-9a-f]{12}-manual-/,
+    );
+    // A candidate brings no unit: none is staged, under the lock all the same.
+    const candidate = manual("--candidate");
+    NodeAssert.equal(candidate.ran.status, 0, candidate.ran.stdout + candidate.ran.stderr);
+    NodeAssert.match(candidate.log, /^lock held$/m);
+    NodeAssert.match(candidate.log, /^staged: none$/m);
+    NodeAssert.match(
+      candidate.log,
+      /^release rel-[0-9a-f]{12}-manual-\S+ [0-9a-f]{40} --candidate$/m,
+    );
   },
 );
 
@@ -344,18 +580,6 @@ NodeTest.test(
     } finally {
       NodeFS.rmSync(dir, { recursive: true, force: true });
     }
-  },
-);
-
-NodeTest.test(
-  "both callers stage the zone's unit, and leave its going in to the release's gate",
-  () => {
-    const deploy = NodeFS.readFileSync(NodePath.join(ULTRA, "runner/deploy.sh"), "utf8");
-    NodeAssert.match(deploy, /"\$LIB\/invz\.service" > "\$ZONE_UNIT_STAGED"$/m);
-    NodeAssert.doesNotMatch(deploy, /mv .*\$ZONE_UNIT"/);
-    const byHand = NodeFS.readFileSync(NodePath.join(ULTRA, "../release-ultra.sh"), "utf8");
-    NodeAssert.match(byHand, /cat > \.\$ZONE_UNIT\.new"$/m);
-    NodeAssert.doesNotMatch(byHand, /mv \.\$ZONE_UNIT\.new/);
   },
 );
 
