@@ -669,7 +669,7 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  // What `createChangeRequest` opens, or why it won't; asked before a branch is pushed for it too.
+  // What `createChangeRequest` opens, or why it won't.
   const changeRequestTarget = Effect.fn("GitHubSourceControlProvider.changeRequestTarget")(
     function* (input: {
       readonly cwd: string;
@@ -1233,13 +1233,6 @@ export const make = Effect.gen(function* () {
       );
     }),
     createsDraftChangeRequests: true,
-    changeRequestRefusal: Effect.fn("GitHubSourceControlProvider.changeRequestRefusal")(
-      function* (input) {
-        return (yield* changeRequestTarget(input)).refusal;
-      },
-      (effect, input) =>
-        effect.pipe(Effect.mapError(providerError("changeRequestRefusal", input.cwd))),
-    ),
     createChangeRequest: Effect.fn("GitHubSourceControlProvider.createChangeRequest")(
       function* (input) {
         const { locator, refusal } = yield* changeRequestTarget(input);

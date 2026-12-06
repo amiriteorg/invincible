@@ -4315,56 +4315,6 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
       }),
   );
 
-  it.effect.each(["pull_request_create", "create_pr"] as const)(
-    "pushes nothing for a pull request the host would refuse: %s",
-    (path) =>
-      Effect.gen(function* () {
-        const repoDir = yield* makeTempDir("t3code-git-manager-");
-        yield* initRepo(repoDir);
-        const remoteDir = yield* createBareRemote();
-        yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
-        yield* runGit(repoDir, ["push", "-u", "origin", "main"]);
-        yield* runGit(repoDir, ["checkout", "-b", "feature/refused"]);
-        NodeFS.writeFileSync(NodePath.join(repoDir, "refused.txt"), "refused\n");
-        yield* runGit(repoDir, ["add", "refused.txt"]);
-        yield* runGit(repoDir, ["commit", "-m", "Refused commit"]);
-        const { service, calls } = createFakeSourceControlProvider({
-          prListSequence: [[], [], []],
-        });
-        const { manager } = yield* makeManager({
-          sourceControlProvider: {
-            ...service,
-            changeRequestRefusal: () =>
-              Effect.succeed(
-                "acme/web is not one of the repositories this checkout opens pull requests in.",
-              ),
-          },
-        });
-        const outcome = { onFailure: (error: Error) => error.message, onSuccess: () => "opened" };
-        const failure = yield* path === "pull_request_create"
-          ? manager
-              .createPullRequest({
-                cwd: repoDir,
-                projectId: ProjectId.make("project-1"),
-                title: "Feature",
-                body: "Body",
-              })
-              .pipe(Effect.match(outcome))
-          : runStackedAction(manager, { cwd: repoDir, action: "create_pr" }).pipe(
-              Effect.match(outcome),
-            );
-        const pushed = yield* runGit(repoDir, [
-          "ls-remote",
-          "origin",
-          "refs/heads/feature/refused",
-        ]);
-        expect(pushed.stdout.trim()).toBe("");
-        expect(created(calls)).toEqual([]);
-        expect(failure).toContain("acme/web is not one of the repositories");
-        expect(failure).toContain("Nothing was pushed.");
-      }),
-  );
-
   it.effect("creates a fork PR from origin into the upstream remote the provider targets", () =>
     Effect.gen(function* () {
       const repoDir = yield* makeTempDir("t3code-git-manager-");

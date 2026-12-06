@@ -185,14 +185,6 @@ export class SourceControlProvider extends Context.Service<
       readonly branch: string;
       readonly baseBranch: string;
     }) => Effect.Effect<void>;
-    /**
-     * Why `createChangeRequest` from `cwd` would refuse, asked before a branch is pushed for it so
-     * a refused change request publishes nothing; null when it wouldn't. Absent means it never does.
-     */
-    readonly changeRequestRefusal?: (input: {
-      readonly cwd: string;
-      readonly context?: SourceControlProviderContext;
-    }) => Effect.Effect<string | null, SourceControlProviderError>;
     /** True when `createChangeRequest` opens the change request as a draft when asked. */
     readonly createsDraftChangeRequests?: boolean;
     /**
