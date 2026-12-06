@@ -788,8 +788,9 @@ NodeTest.test("the five newest snapshots set aside stay too, and older ones go",
   const z = zone({ releases: [A, B], current: A, answers: [B] });
   try {
     NodeFS.mkdirSync(z.backups);
+    // The oldest a second copy by one name (numbered): it counts as any other.
     const aside = [1, 2, 3, 4, 5, 6, 7].map(
-      (day) => `${A.slice(0, 12)}-2026110${day}T000000Z.sqlite.suspect`,
+      (day) => `${A.slice(0, 12)}-2026110${day}T000000Z.sqlite${day === 1 ? ".2" : ""}.suspect`,
     );
     aside.forEach((name, index) => {
       NodeFS.writeFileSync(NodePath.join(z.backups, name), "");

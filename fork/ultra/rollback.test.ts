@@ -1331,6 +1331,46 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "two refusals in one second keep both snapshots set aside, the second under a number of its own",
+  gnu,
+  async () => {
+    const C = sha(3);
+    const second = "20000101T000001Z";
+    const z = await zone({ [A]: {}, [B]: {}, [C]: { writes: "written-under-C" } });
+    try {
+      z.live(A);
+      NodeAssert.match(z.run(`switch_to ${B}`).stdout, /so it isn't restarted/);
+      NodeFS.writeFileSync(
+        z.at("bin/date"),
+        `#!/usr/bin/env bash\n[ "$*" != "-u +%Y%m%dT%H%M%SZ" ] || exec echo ${second}\nexec '${which("date")}' "$@"\n`,
+        { mode: 0o755 },
+      );
+      // C's link under B's name is taken: each attempt sets its snapshot of A's aside, both by one name.
+      NodeFS.writeFileSync(
+        z.at("backups", `222222222222-${second}.sqlite`),
+        `taken earlier in ${second}\n`,
+      );
+      const first = z.at("backups", `111111111111-${second}.sqlite.suspect`);
+      NodeAssert.equal(z.run(`switch_to ${C}`).status, 1);
+      const was = [NodeFS.statSync(first).ino, NodeFS.readFileSync(first, "base64")];
+      const ran = z.run(`switch_to ${C}`);
+      NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+      NodeAssert.deepEqual([NodeFS.statSync(first).ino, NodeFS.readFileSync(first, "base64")], was);
+      NodeAssert.deepEqual(
+        z.read.snapshots().filter((name) => name.includes(second)),
+        [
+          `111111111111-${second}.sqlite.2.suspect`,
+          `111111111111-${second}.sqlite.suspect`,
+          `222222222222-${second}.sqlite`,
+        ],
+      );
+    } finally {
+      z.done();
+    }
+  },
+);
+
 NodeTest.test("no rollback while the zone's history may miss an event", gnu, async () => {
   const z = await zone({ [A]: {}, [B]: {} });
   try {

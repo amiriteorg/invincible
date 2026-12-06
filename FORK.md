@@ -305,8 +305,9 @@ All builds and tests run on Ultra as `invbuild` (`fork/sync-ultra.sh`), never on
   moved, so a release that stops before then takes none away); with no whole snapshot (or no database, in a zone with a
   live release) the release stops there, so a release that migrates the database always has the copy to go back to. A
   release that finds, just before `current` would move, that the release that runs may have changed during its snapshot
-  stops there too, and sets the snapshot aside as `<name>.suspect`, for a person: no rollback takes it, and the 5 newest
-  of those stay. The unit a release brings is staged under the zone's lock by the session that releases it, and goes
+  stops there too, and sets the snapshot aside as `<name>.suspect` (`<name>.<n>.suspect` beside one there already), for a
+  person: no rollback takes it, and the 5 newest of those stay. The unit a release brings is staged under the zone's lock
+  by the session that releases it, and goes
   in only once the snapshot has passed; the one before is kept beside it till the release is live, and goes back where it
   isn't. Once a release is live, `current`, the 2 other releases placed most recently and the one the server runs stay, by the zone's history of
   what was placed when (`/opt/invz-<zone>/history`), so one gone back from is still there to go forward to. The history is

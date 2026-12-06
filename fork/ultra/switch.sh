@@ -86,7 +86,7 @@ rotate() {
     while IFS= read -r old; do [ "$ZONE_BACKUPS/$old" = "$keep" ] || rm -f "$ZONE_BACKUPS/$old"; done || true
   # And of those set aside for a person, the 5 newest.
   # shellcheck disable=SC2012
-  ls -1t "$ZONE_BACKUPS" 2> /dev/null | grep -E '^[0-9a-f]{12}-[0-9]{8}T[0-9]{6}Z\.sqlite\.suspect$' | tail -n +6 |
+  ls -1t "$ZONE_BACKUPS" 2> /dev/null | grep -E '^[0-9a-f]{12}-[0-9]{8}T[0-9]{6}Z\.sqlite(\.[0-9]+)?\.suspect$' | tail -n +6 |
     while IFS= read -r old; do rm -f "$ZONE_BACKUPS/$old"; done || true
 }
 
@@ -455,10 +455,16 @@ release_running() {
 # have changed while it was taken (another one's writes may be in it): out of what a rollback or the rotation takes, and
 # kept for a person.
 set_aside() {
-  local one
+  local one to n
   for one in "$@"; do
     [ -n "$one" ] && [ -e "$one" ] || continue
-    if mv -f "$one" "$one.suspect"; then echo "set aside, for a person: $one.suspect" >&2; else rm -f "$one"; fi
+    # Never in place of one set aside before by that name (a refusal in the same second): the next free number.
+    to=$one.suspect n=1
+    while [ -e "$to" ]; do
+      n=$((n + 1))
+      to=$one.$n.suspect
+    done
+    if mv "$one" "$to"; then echo "set aside, for a person: $to" >&2; else rm -f "$one"; fi
   done
 }
 
