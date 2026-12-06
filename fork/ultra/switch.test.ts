@@ -74,6 +74,13 @@ db.close()`,
 }
 
 const STUBS: Readonly<Record<string, string>> = {
+  // date as the zone's names ask it: a second of its own each time (a snapshot's name is its second), as on a machine
+  // slower than a test. Anything else, the real date.
+  date: [
+    `[ "$*" = "-u +%Y%m%dT%H%M%SZ" ] || exec '${which("date")}' "$@"`,
+    'n=$(($(cat "$STATE/clock" 2> /dev/null || echo 0) + 1)); echo "$n" > "$STATE/clock"',
+    "printf '20261206T%06dZ\\n' \"$n\"",
+  ].join("\n"),
   // runuser -u <user> -- <command...>, as whoever runs the test.
   runuser: 'echo "runuser $*" >> "$CALLS"; while [ "$1" != -- ]; do shift; done; shift; exec "$@"',
   // systemd-run [options] <command...>: the command, here.

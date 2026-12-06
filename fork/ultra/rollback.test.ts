@@ -234,6 +234,9 @@ async function zone(releases: Readonly<Record<string, Behaviour>>) {
     "systemd-run":
       '#!/usr/bin/env bash\n[ ! -e "$STATE/start-at-run" ] || { rm -f "$STATE/start-at-run"; systemctl start invz-t1.service; }\n[ ! -e "$STATE/restart-at-run" ] || { rm -f "$STATE/restart-at-run"; systemctl restart invz-t1.service; }\nwhile [ $# -gt 0 ]; do case $1 in -p) shift 2 ;; -*) shift ;; *) break ;; esac; done; exec "$@"\n',
     ln: `#!/usr/bin/env bash\n[ "$1" != -f ] || [ ! -e "$STATE/link-fails" ] || exit 1\nexec '${GNU[0] ?? "/bin/false"}' "$@"\n`,
+    // date as the zone's names ask it: a second of its own each time (a snapshot's name is its second), as on a machine
+    // slower than a test. Anything else, the real date.
+    date: `#!/usr/bin/env bash\n[ "$*" = "-u +%Y%m%dT%H%M%SZ" ] || exec '${which("date")}' "$@"\nn=$(($(cat "$STATE/clock" 2> /dev/null || echo 0) + 1)); echo "$n" > "$STATE/clock"\nprintf '20261206T%06dZ\\n' "$n"\n`,
     mv: `#!/usr/bin/env bash\nexec '${GNU[1] ?? "/bin/false"}' "$@"\n`,
   };
   for (const [name, body] of Object.entries(stubs))
