@@ -7,14 +7,15 @@
 #                                 no restart, or the release before comes back, with the unit before (go_back)
 #   roll_back                     the release live before current comes back (invz-rollback)
 #   go_back <to> <from> [<snap>]  current -> <to> (where it can't move, nothing else changes); the server stopped; the
-#                                 database as <from> left it snapshotted, and <to>'s snapshot put back where <from> migrated
+#                                 database as <from> left it snapshotted (the next second, where its name is taken), and
+#                                 <to>'s snapshot put back where <from> migrated
 #                                 it (its newest migration is past the snapshot's); the unit's failures and start limit
 #                                 cleared, restarted, answering, up 2 minutes
 #   snapshot <live-sha>           SQLite's online backup of the database, as the zone's user (who alone can read it), checked
 #                                 whole by nobody (PRAGMA integrity_check), kept root's (0600) as
 #                                 $ZONE_BACKUPS/<sha12>-<utc>.sqlite, never in place of a file of that name (two in one
-#                                 second). A zone with a live release and no database is refused: only a zone's first
-#                                 release has none to keep
+#                                 second: LAST_TAKEN names it). A zone with a live release and no database is refused: only
+#                                 a zone's first release has none to keep
 #   rotate [<keep>]               the 5 newest snapshots stay, and <keep>, and the 5 newest set aside (.suspect); run once
 #                                 current has moved, so a release that stops before then takes none away
 #   prune                         after a release: current, the 2 others placed most recently and the one the server runs stay
@@ -49,7 +50,7 @@ taken() {
 
 snapshot() {
   local live=$1 db=$ZONE_DATA/statev2.sqlite file said threads migration
-  LAST_SNAPSHOT= LAST_MIGRATION=
+  LAST_SNAPSHOT= LAST_MIGRATION= LAST_TAKEN=
   if [ ! -e "$db" ]; then
     echo "${live:0:12} is live in zone $INVAPP_ZONE, but there is no database at $db: a person looks" >&2
     return 1
@@ -70,7 +71,7 @@ snapshot() {
     return 1
   fi
   # In an || list (switch_to's), errexit is off here: each step that can fail says so.
-  if taken "$file"; then rm -f "$file.new"; return 1; fi
+  if taken "$file"; then rm -f "$file.new"; LAST_TAKEN=$file; return 1; fi
   mv "$file.new" "$file" || { rm -f "$file.new"; echo "the snapshot couldn't be kept as $file" >&2; return 1; }
   read -r _ threads migration <<< "$said"
   LAST_SNAPSHOT=$file LAST_MIGRATION=$migration
@@ -340,8 +341,9 @@ go_back() {
   }
   record_event left "$from"
   if [ -e "$ZONE_DATA/statev2.sqlite" ]; then
-    # Kept as <from> left it, beside the others: nothing written under it is lost.
-    if snapshot "$from"; then
+    # Kept as <from> left it, beside the others: nothing written under it is lost. The server is stopped and current has
+    # moved, so a name taken already (two in one second) doesn't stop this: the next second's, once.
+    if snapshot "$from" || { [ -n "$LAST_TAKEN" ] && sleep 1 && snapshot "$from"; }; then
       rotate "$kept"
       now=$LAST_MIGRATION
       [ -z "$kept" ] || before=$(checked "$kept" | awk '{print $3}') || before=

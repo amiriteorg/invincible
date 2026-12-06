@@ -1266,6 +1266,54 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "a rollback whose snapshot finds its name taken takes it again the next second, and puts the database back",
+  gnu,
+  async () => {
+    const z = await zone({ [A]: {}, [B]: { migrates: 131 } });
+    try {
+      z.live(A);
+      NodeAssert.equal(z.run(`switch_to ${B}`).status, 0);
+      NodeAssert.equal(z.read.migration(), 131);
+      // The clock holds one second till something sleeps a whole one: the name the rollback's snapshot of B's database
+      // takes first is taken already.
+      const second = "20000101T000001Z";
+      NodeFS.writeFileSync(z.at("state/hold"), "");
+      NodeFS.renameSync(z.at("bin/date"), z.at("bin/date.clock"));
+      NodeFS.writeFileSync(
+        z.at("bin/date"),
+        `#!/usr/bin/env bash\n[ ! -e "$STATE/hold" ] || [ "$*" != "-u +%Y%m%dT%H%M%SZ" ] || exec echo ${second}\nexec "$(dirname "$0")/date.clock" "$@"\n`,
+        { mode: 0o755 },
+      );
+      NodeFS.writeFileSync(
+        z.at("bin/sleep"),
+        `#!/usr/bin/env bash\n[ "$*" != 1 ] || rm -f "$STATE/hold"\nexec '${which("sleep")}' "$@"\n`,
+        { mode: 0o755 },
+      );
+      const taken = z.at("backups", `${B.slice(0, 12)}-${second}.sqlite`);
+      NodeFS.writeFileSync(taken, `taken earlier in ${second}\n`);
+      const was = [NodeFS.statSync(taken).ino, NodeFS.readFileSync(taken, "base64")];
+      const back = z.run("roll_back --now");
+      NodeAssert.deepEqual([NodeFS.statSync(taken).ino, NodeFS.readFileSync(taken, "base64")], was);
+      NodeAssert.match(
+        back.stderr,
+        /there is a snapshot by that name already, taken in the same second/,
+      );
+      NodeAssert.match(
+        back.stderr,
+        new RegExp(
+          `${B.slice(0, 12)} migrated the database \\(130 to 131\\): ${A.slice(0, 12)}'s snapshot is back`,
+        ),
+      );
+      NodeAssert.equal(z.read.migration(), 130);
+      NodeAssert.equal(back.status, 0, back.stdout + back.stderr);
+      NodeAssert.equal(z.read.current(), `releases/${A}`);
+    } finally {
+      z.done();
+    }
+  },
+);
+
 NodeTest.test("no rollback while the zone's history may miss an event", gnu, async () => {
   const z = await zone({ [A]: {}, [B]: {} });
   try {
