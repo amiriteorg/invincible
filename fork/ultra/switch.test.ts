@@ -662,6 +662,73 @@ NodeTest.test(
   },
 );
 
+NodeTest.test("the zone's Node switches under the zone's lock, by one rename", gnu, async () => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-node-"));
+  const at = (...parts: string[]) => NodePath.join(dir, ...parts);
+  let release: NodeChildProcess.ChildProcess | undefined;
+  let switching: NodeChildProcess.ChildProcess | undefined;
+  try {
+    for (const one of ["base/node-v1", "base/node-v2", "bin"])
+      NodeFS.mkdirSync(at(one), { recursive: true });
+    NodeFS.symlinkSync("node-v1", at("base/node"));
+    NodeFS.writeFileSync(at("bin/ln"), `#!/usr/bin/env bash\nexec '${GNU[0]}' "$@"\n`, {
+      mode: 0o755,
+    });
+    NodeFS.writeFileSync(at("bin/mv"), `#!/usr/bin/env bash\nexec '${GNU[1]}' "$@"\n`, {
+      mode: 0o755,
+    });
+    // flock as util-linux's, that says when it waits.
+    NodeFS.writeFileSync(
+      at("bin/flock"),
+      "#!/usr/bin/env python3\nimport fcntl, sys, time\nsaid = False\nwhile True:\n    try:\n        fcntl.flock(int(sys.argv[-1]), fcntl.LOCK_EX | fcntl.LOCK_NB)\n        sys.exit(0)\n    except OSError:\n        if not said:\n            print('waits', flush=True)\n            said = True\n        time.sleep(0.05)\n",
+      { mode: 0o755 },
+    );
+    // A release holds the zone's lock, as deploy.sh does, till its stdin ends.
+    NodeFS.writeFileSync(at("zone.lock"), "");
+    release = NodeChildProcess.spawn(
+      "python3",
+      [
+        "-I",
+        "-c",
+        "import fcntl, sys; f = open(sys.argv[1]); fcntl.flock(f, fcntl.LOCK_EX); print('held', flush=True); sys.stdin.read()",
+        at("zone.lock"),
+      ],
+      { stdio: ["pipe", "pipe", "ignore"] },
+    );
+    await new Promise<void>((resolve) => release!.stdout!.once("data", () => resolve()));
+    switching = NodeChildProcess.spawn(
+      BASH ?? "bash",
+      [
+        "-c",
+        `. '${NodePath.join(ULTRA, "zone.sh")}'; ZONE_BASE='${at("base")}' ZONE_LOCK='${at("zone.lock")}'; use_node v2`,
+      ],
+      {
+        env: { PATH: `${at("bin")}:${process.env.PATH}`, INVAPP_ZONE: "t1", INVAPP_PORT: "7400" },
+        stdio: ["ignore", "pipe", "ignore"],
+      },
+    );
+    const switched = new Promise<number | null>((resolve) => switching!.once("exit", resolve));
+    const waits = new Promise<string>((resolve) =>
+      switching!.stdout!.once("data", () => resolve("waits")),
+    );
+    // It waits for the release's lock, and the Node stays as it was meanwhile.
+    NodeAssert.equal(await Promise.race([waits, switched.then(() => "ended")]), "waits");
+    NodeAssert.equal(NodeFS.readlinkSync(at("base/node")), "node-v1");
+    release.stdin!.end();
+    NodeAssert.equal(await switched, 0);
+    NodeAssert.equal(NodeFS.readlinkSync(at("base/node")), "node-v2");
+    NodeAssert.ok(!NodeFS.existsSync(at("base/.node")));
+    // setup.sh switches it so, and no longer by hand.
+    const setup = NodeFS.readFileSync(NodePath.join(ULTRA, "setup.sh"), "utf8");
+    NodeAssert.match(setup, /^use_node "\$NODE"$/m);
+    NodeAssert.doesNotMatch(setup, /ln -sfnT "node-/);
+  } finally {
+    switching?.kill();
+    release?.kill();
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 NodeTest.test("the five newest snapshots stay", gnu, () => {
   const z = zone({ releases: [A, B], current: A, answers: [B] });
   try {

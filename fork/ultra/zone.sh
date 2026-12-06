@@ -28,5 +28,10 @@ ZONE_LOCK="/run/invz-$INVAPP_ZONE.lock"
 # The zone's lock as file descriptor 9, root's alone (0600, an older file tightened): a lock another user could open, they
 # could hold, timing backups out and holding releases up.
 open_lock() { (umask 077 && : >> "$ZONE_LOCK") && chmod 600 "$ZONE_LOCK" && exec 9> "$ZONE_LOCK"; }
+# The zone's Node (node -> node-<version>, in $ZONE_BASE) switched by one rename, under the zone's lock, as a release
+# reads it (deploy.sh's check, release.sh's): no release runs on a Node half switched, nor sees it switch under it.
+use_node() {
+  (open_lock && flock 9 && ln -sfnT "node-$1" "$ZONE_BASE/.node" && mv -T "$ZONE_BASE/.node" "$ZONE_BASE/node")
+}
 # Root's copies of the fork's scripts that every zone of the machine shares (fork/ultra/runner/setup.sh, fork/ultra/setup.sh).
 INVZ_LIB=/usr/local/lib/invz

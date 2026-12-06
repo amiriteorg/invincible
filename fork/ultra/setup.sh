@@ -34,7 +34,7 @@ if [ ! -x "$ZONE_BASE/node-$NODE/bin/node" ]; then
   mv -T "$T/node" "$ZONE_BASE/node-$NODE"
 fi
 chown -hR root:root "$ZONE_BASE/node-$NODE"; chmod -R go-w,u+rwX,go+rX "$ZONE_BASE/node-$NODE"
-ln -sfnT "node-$NODE" "$ZONE_BASE/node"
+use_node "$NODE"
 
 umask 022
 # The mark a zone's loopback connections carry is its own (from its uid), so one zone's rule never judges another's.
