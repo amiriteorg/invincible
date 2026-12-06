@@ -74,7 +74,7 @@ NodeTest.test(
     // A folder of the home's own: no folder of the zone's, which it could make a link, on the way to it.
     NodeAssert.equal(cache, `${settings.get("ReadWritePaths")}/.npm-run`);
     const opens = lines.indexOf(
-      `ExecStartPre=-/usr/bin/find ${cache} -type d -exec /usr/bin/chmod u+rwx {} +`,
+      `ExecStartPre=-/usr/bin/find ${cache} -maxdepth 0 -type d -exec /usr/bin/chmod -R u+rwX {} +`,
     );
     const empties = lines.indexOf(`ExecStartPre=-/usr/bin/rm -rf ${cache}`);
     const makes = lines.indexOf(`ExecStartPre=-/usr/bin/mkdir -m 0700 ${cache}`);
@@ -99,37 +99,53 @@ NodeTest.test(
         NodeAssert.equal(NodeChildProcess.spawnSync(tool!, args).status, 0, lines[index]);
       }
     };
-    try {
-      // The last run left a folder it can't write in it: nothing of it is left.
-      NodeFS.mkdirSync(NodePath.join(folder, "locked"), { recursive: true });
-      NodeFS.writeFileSync(NodePath.join(folder, "locked/kept"), "");
-      NodeFS.chmodSync(NodePath.join(folder, "locked"), 0o500);
-      run();
-      NodeAssert.deepEqual(NodeFS.readdirSync(folder), [], "the last run's cache is still there");
-      NodeAssert.equal(NodeFS.lstatSync(folder).mode & 0o777, 0o700);
-      // The zone left a link in its place, to a folder it can't write: what the link names stays as it was.
-      NodeFS.rmSync(folder, { recursive: true });
-      NodeFS.mkdirSync(elsewhere);
-      NodeFS.writeFileSync(NodePath.join(elsewhere, "kept"), "");
-      NodeFS.chmodSync(elsewhere, 0o500);
-      NodeFS.symlinkSync(elsewhere, folder);
-      run();
+    const untouched = () => {
       NodeAssert.ok(
         NodeFS.existsSync(NodePath.join(elsewhere, "kept")),
-        "the link's target was emptied",
+        "a link's target was emptied",
       );
       NodeAssert.equal(
         NodeFS.statSync(elsewhere).mode & 0o777,
         0o500,
-        "the link's target was opened",
+        "a link's target was opened",
       );
+    };
+    const locked = ["locked", "sealed", "sealed/inner"].map((name) => NodePath.join(folder, name));
+    try {
+      NodeFS.mkdirSync(elsewhere);
+      NodeFS.writeFileSync(NodePath.join(elsewhere, "kept"), "");
+      NodeFS.chmodSync(elsewhere, 0o500);
+      // The last run left a folder it can't write, one it can't even read holding another it can't write, and a link out:
+      // nothing of them is left, and what the link names stays as it was.
+      for (const path of [locked[0]!, locked[2]!]) {
+        NodeFS.mkdirSync(path, { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(path, "kept"), "");
+      }
+      NodeFS.symlinkSync(elsewhere, NodePath.join(folder, "out"));
+      for (const [path, mode] of [
+        [locked[0]!, 0o500],
+        [locked[2]!, 0o500],
+        [locked[1]!, 0o000],
+      ] as const)
+        NodeFS.chmodSync(path, mode);
+      run();
+      NodeAssert.deepEqual(NodeFS.readdirSync(folder), [], "the last run's cache is still there");
+      NodeAssert.equal(NodeFS.lstatSync(folder).mode & 0o777, 0o700);
+      untouched();
+      // The zone left a link in its place, to a folder it can't write: what the link names stays as it was.
+      NodeFS.rmSync(folder, { recursive: true });
+      NodeFS.symlinkSync(elsewhere, folder);
+      run();
+      untouched();
       const made = NodeFS.lstatSync(folder);
       NodeAssert.ok(
         made.isDirectory() && (made.mode & 0o777) === 0o700,
         `mode ${(made.mode & 0o777).toString(8)}`,
       );
     } finally {
-      if (NodeFS.existsSync(elsewhere)) NodeFS.chmodSync(elsewhere, 0o700);
+      for (const path of [elsewhere, ...locked])
+        if (NodeFS.lstatSync(path, { throwIfNoEntry: false })?.isDirectory())
+          NodeFS.chmodSync(path, 0o700);
       NodeFS.rmSync(dir, { recursive: true, force: true });
     }
   },
