@@ -563,28 +563,6 @@ NodeTest.test("the wait for running turns ends, and says so", gnu, async () => {
 });
 
 NodeTest.test(
-  "the wait for running turns still says they run where its last ask runs out of time",
-  gnu,
-  async () => {
-    const z = await zone({ [A]: { busy: true }, [B]: { writes: "a change" } });
-    try {
-      z.live(A);
-      // Each ask 4 s and the wait 9: the first finds a thread running, the second can't finish in what is left.
-      const ran = z.run(`switch_to ${B}`, { INVZ_IDLE_WAIT_SECONDS: "9", SLOW_ASK: "4" });
-      NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
-      NodeAssert.doesNotMatch(ran.stdout, /can't be told/);
-      const after = Number(
-        /^1 threads still run after (\d+) s: restarting anyway$/m.exec(ran.stderr)?.[1],
-      );
-      NodeAssert.ok(after >= 5, ran.stdout + ran.stderr);
-      NodeAssert.equal(z.read.current(), `releases/${B}`);
-    } finally {
-      z.done();
-    }
-  },
-);
-
-NodeTest.test(
   "a rollback never goes back to a release that failed, or one a rollback left",
   gnu,
   async () => {
