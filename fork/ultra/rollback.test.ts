@@ -1042,6 +1042,33 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "a release current names that never passed its watch isn't taken for what runs: a person decides",
+  gnu,
+  async () => {
+    const C = sha(3);
+    const z = await zone({ [A]: {}, [B]: {}, [C]: { exitAfterMs: 2000 } });
+    try {
+      z.live(A);
+      // The switch to B ends once current has moved and B is placed, before its restart: A still runs.
+      NodeFS.writeFileSync(z.at("state/cut-at-reload"), "");
+      const cut = z.run(`switch_to ${B}`);
+      NodeAssert.equal(cut.signal, "SIGKILL", cut.stdout + cut.stderr);
+      // A ends, and systemd starts the server again, from current: B, which never passed a watch.
+      NodeAssert.equal(z.run('systemctl restart "$ZONE_UNIT"').status, 0);
+      const history = NodeFS.readFileSync(z.at("opt/history"), "utf8");
+      const ran = z.run(`switch_to ${C}`);
+      NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+      NodeAssert.match(ran.stderr, /current's release never passed its watch: a person decides/);
+      // Nothing moved, nothing went back to B, and the history says nothing more.
+      NodeAssert.equal(z.read.current(), `releases/${B}`);
+      NodeAssert.equal(NodeFS.readFileSync(z.at("opt/history"), "utf8"), history);
+    } finally {
+      z.done();
+    }
+  },
+);
+
 NodeTest.test("no rollback while the zone's history may miss an event", gnu, async () => {
   const z = await zone({ [A]: {}, [B]: {} });
   try {

@@ -414,6 +414,13 @@ release_running() {
     for one in "$ZONE_BASE/history.incomplete" "$ZONE_BASE/history.pending"; do
       [ ! -e "$one" ] || { echo "nothing says which release runs, and the history may miss an event ($one)" >&2; return 1; }
     done
+    # Not one placed that never passed its watch (no live after its placing) where the history records what went live: a
+    # switch cut short once current moved, and systemd started it since. One the history never placed goes on.
+    if grep -q '^[^ ]* live ' "$ZONE_BASE/history" 2> /dev/null && awk -v r="$1" '$3 == r && $2 == "placed" {p = NR}
+      $3 == r && $2 == "live" {l = NR} END {exit !(p && l < p)}' "$ZONE_BASE/history"; then
+      echo "current's release never passed its watch: a person decides" >&2
+      return 1
+    fi
     runs=$1
     # Recorded before current can move: a switch cut short after it moves, before its restart, leaves the next one knowing
     # that this release still runs.
