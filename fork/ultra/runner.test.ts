@@ -249,6 +249,24 @@ function drift(changes: Record<string, string | null>) {
 }
 
 NodeTest.test(
+  "each of root's copies in /usr/local/lib/invz the deploy names, a setup installs",
+  () => {
+    const read = (file: string) => NodeFS.readFileSync(NodePath.join(ULTRA_DIR, file), "utf8");
+    const listed = /^COPIES="([^"]*)"/m
+      .exec(read("runner/drift.sh"))![1]!
+      .split("\n")
+      .map((line) => line.split(" ")[0]!)
+      .filter((copy) => copy.startsWith("/usr/local/lib/invz/"));
+    const installs = `${read("setup.sh")}\n${read("runner/setup.sh")}`
+      .split("\n")
+      .filter((line) => /\binstall -m\b/.test(line))
+      .join("\n");
+    NodeAssert.ok(listed.length > 0);
+    for (const copy of listed) NodeAssert.ok(installs.includes(NodePath.basename(copy)), copy);
+  },
+);
+
+NodeTest.test(
   "the deploy names each of root's copies that isn't the commit's, and never fails for it",
   () => {
     const read = (file: string) => NodeFS.readFileSync(NodePath.join(ULTRA_DIR, file), "utf8");
