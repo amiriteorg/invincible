@@ -267,7 +267,7 @@ NodeTest.test(
       /^::warning title=Root's copy drifted::\/usr\/local\/lib\/invz\/release\.sh isn't there$/m,
     );
     NodeAssert.equal(ran.stdout.match(/^::warning /gm)?.length, 2);
-    NodeAssert.match(ran.stdout, /^root's copies: 19 of 21 as /m);
+    NodeAssert.match(ran.stdout, /^root's copies: 20 of 22 as /m);
     NodeAssert.match(
       ran.summary,
       /^- `\/usr\/local\/lib\/invz\/gate\.sh` isn't fork\/ultra\/gate\.sh as /m,
@@ -300,7 +300,7 @@ NodeTest.test(
       "/etc/systemd/system/invz-inv2a-health.service isn't there",
       "/etc/systemd/system/invz-inv2a-health.timer isn't fork/ultra/invz-health.timer",
     ]);
-    NodeAssert.match(ran.stdout, /^root's copies: 15 of 21 as /m);
+    NodeAssert.match(ran.stdout, /^root's copies: 16 of 22 as /m);
   },
 );
 
@@ -437,3 +437,80 @@ NodeTest.test("the wait for a quiet machine ends, and the tests run all the same
   NodeAssert.ok(tests.indexOf("bash fork/ultra/quiet.sh 1200") < tests.indexOf("run web apps/web"));
   NodeAssert.match(tests, /^node -v > "\$OUT\/node-version"$/m);
 });
+
+NodeTest.test(
+  "the runner's sudo rule pins each zone's deploy and rollback, and nothing else",
+  () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-sudoers-"));
+    try {
+      const zones = NodePath.join(dir, "zones");
+      const rule = (text: string) => {
+        NodeFS.writeFileSync(zones, text);
+        return NodeChildProcess.spawnSync(
+          "bash",
+          [NodePath.join(import.meta.dirname, "runner/sudoers.sh"), "invci", zones],
+          { encoding: "utf8" },
+        );
+      };
+      const one = rule("inv2a 7490\n# not a zone\nBAD 1\nsh;rm 2\n");
+      NodeAssert.equal(one.status, 0, one.stderr);
+      NodeAssert.equal(
+        one.stdout,
+        "invci ALL=(root) NOPASSWD: /usr/local/sbin/invz-deploy inv2a *, /usr/local/sbin/invz-rollback inv2a, /usr/local/sbin/invz-rollback inv2a --now\n",
+      );
+      NodeAssert.match(
+        rule("inv2a 7490\ninv3b 7491\n").stdout,
+        /invz-rollback inv2a --now, \/usr\/local\/sbin\/invz-deploy inv3b \*, /,
+      );
+      NodeAssert.equal(rule("# none\n").status, 1);
+      // A last line with no newline after it is a zone too.
+      NodeAssert.match(
+        rule("inv2a 7490").stdout,
+        /^invci ALL=\(root\) NOPASSWD: \/usr\/local\/sbin\/invz-deploy inv2a \*, /,
+      );
+      const setup = NodeFS.readFileSync(
+        NodePath.join(import.meta.dirname, "runner/setup.sh"),
+        "utf8",
+      );
+      NodeAssert.match(setup, /^visudo -cqf \/etc\/sudoers\.d\/\.invci$/m);
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test(
+  "a dispatch with rollback set runs invz-rollback alone, through the runner's sudo rule",
+  () => {
+    const setup = NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "runner/setup.sh"),
+      "utf8",
+    );
+    NodeAssert.match(
+      setup,
+      /^bash "\$HERE\/sudoers\.sh" "\$U" \/etc\/invz-deploy\.zones > \/etc\/sudoers\.d\/\.invci$/m,
+    );
+    NodeAssert.match(
+      setup,
+      /^install -m 755 "\$HERE\/rollback\.sh" \/usr\/local\/sbin\/invz-rollback$/m,
+    );
+    const workflow = NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "../../.github/workflows/ultra.yml"),
+      "utf8",
+    );
+    const job = (name: string) =>
+      workflow.slice(workflow.indexOf(`\n  ${name}:\n`) + 1).split(/\n {2}(?=[a-z]+:\n)/)[0]!;
+    NodeAssert.match(job("gate"), /if: .*&& !inputs\.rollback$/m);
+    NodeAssert.match(
+      job("rollback"),
+      /if: github\.event_name == 'workflow_dispatch' && inputs\.rollback && /,
+    );
+    // --now only where the dispatch asks for it: otherwise turns under way end first.
+    NodeAssert.match(
+      job("rollback"),
+      /run: sudo -n \/usr\/local\/sbin\/invz-rollback inv2a \$\{\{ inputs\.now && '--now' \|\| '' \}\}$/m,
+    );
+    NodeAssert.match(workflow, /^ {6}now:\n {8}description: With rollback, go back at once/m);
+    NodeAssert.match(job("rollback"), /group: zone-inv2a$/m);
+  },
+);
