@@ -9,7 +9,7 @@ import { rebrand } from "./rebrand.ts";
 
 const ROOT = NodePath.resolve(import.meta.dirname, "..");
 
-/** Besides the words, each must be in its file once, or nothing is written. */
+/** Besides the words, each must be in its file once, or nothing is written; a copy that has it already keeps it. */
 export const EDITS = [
   {
     file: "scripts/build-desktop-artifact.ts",
@@ -22,12 +22,15 @@ export const EDITS = [
 export function reworded(text, file) {
   let out = rebrand(text, NodePath.join(ROOT, file));
   for (const edit of EDITS.filter((one) => one.file === file)) {
-    const parts = out.split(edit.from);
-    if (parts.length !== 2)
+    const from = out.split(edit.from).length - 1;
+    const to = out.split(edit.to).length - 1;
+    // A build retried in the copy it reworded finds the edit made, exactly: nothing else is let through.
+    if (from === 0 && to === 1) continue;
+    if (from !== 1 || to !== 0)
       throw new Error(
-        `${file}: ${JSON.stringify(edit.from)} is there ${parts.length - 1} times, not once`,
+        `${file}: ${JSON.stringify(edit.from)} is there ${from} times and ${JSON.stringify(edit.to)} ${to}, not one of them once`,
       );
-    out = parts.join(edit.to);
+    out = out.replace(edit.from, () => edit.to);
   }
   return out;
 }

@@ -263,10 +263,23 @@ NodeTest.test(
     const built = reworded(read(edit!.file), edit!.file);
     NodeAssert.equal(built.split(edit!.to).length, 2);
     NodeAssert.ok(!built.includes(edit!.from));
-    NodeAssert.throws(
-      () => reworded(read(edit!.file).replace(edit!.from, ""), edit!.file),
-      /is there 0 times/,
-    );
+    // A build retried in the copy it reworded meets its own edit, exactly as it left it, and leaves it so.
+    NodeAssert.equal(reworded(built, edit!.file), built);
+    for (const file of [
+      "scripts/build-desktop-artifact.ts",
+      "scripts/prepare-server-compile-cache.cjs",
+    ]) {
+      const once = reworded(read(file), file);
+      NodeAssert.equal(reworded(once, file), once, file);
+    }
+    // Anything else is refused: neither there, both there, or either more than once.
+    for (const wrong of [
+      read(edit!.file).replace(edit!.from, ""),
+      read(edit!.file).replace(edit!.from, `${edit!.from}, ${edit!.to}`),
+      read(edit!.file).replace(edit!.from, `${edit!.from}, ${edit!.from}`),
+      built.replace(edit!.to, `${edit!.to}, ${edit!.to}`),
+    ])
+      NodeAssert.throws(() => reworded(wrong, edit!.file), /is there \d times/);
     // Anything else is only reworded.
     NodeAssert.equal(
       reworded('const a = "T3 Code";', "scripts/other.ts"),
