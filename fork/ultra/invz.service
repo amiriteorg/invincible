@@ -34,8 +34,12 @@ Environment=npm_config_cache=/home/invz-@ZONE@/.npm-run
 ExecStartPre=+/usr/sbin/nft list table inet invz_@ZONE@
 # Its loopback rule names this unit's cgroup, so it is loaded here, where that cgroup is (fork/ultra/invz-loopback.nft).
 ExecStartPre=+/usr/local/sbin/invz-nft-load /etc/invz-@ZONE@/loopback.nft
-# npm's cache (above), emptied and made again, the zone's alone, as the zone's user before the server starts. rm removes a
-# link there, never what it names; neither line can fail the start (-).
+# npm's cache (above), as the zone's user before the server starts: its folders opened, so none the last run left
+# unwritable keeps its contents; emptied; made again, the zone's alone. find follows no link, the one in its place
+# included (GNU chmod -R would change what a link named on its command line points to), and rm removes a link there,
+# never what it names. All in it is the zone's own, so nothing is left; should a removal fail all the same, the start
+# goes on (-) with what is left.
+ExecStartPre=-/usr/bin/find /home/invz-@ZONE@/.npm-run -type d -exec /usr/bin/chmod u+rwx {} +
 ExecStartPre=-/usr/bin/rm -rf /home/invz-@ZONE@/.npm-run
 ExecStartPre=-/usr/bin/mkdir -m 0700 /home/invz-@ZONE@/.npm-run
 ExecStart=/opt/invz-@ZONE@/node/bin/node /opt/invz-@ZONE@/current/apps/server/dist/bin.mjs serve --host 127.0.0.1 --port @PORT@ --no-browser

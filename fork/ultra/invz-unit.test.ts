@@ -73,30 +73,55 @@ NodeTest.test(
         ?.slice("Environment=npm_config_cache=".length) ?? "";
     // A folder of the home's own: no folder of the zone's, which it could make a link, on the way to it.
     NodeAssert.equal(cache, `${settings.get("ReadWritePaths")}/.npm-run`);
+    const opens = lines.indexOf(
+      `ExecStartPre=-/usr/bin/find ${cache} -type d -exec /usr/bin/chmod u+rwx {} +`,
+    );
     const empties = lines.indexOf(`ExecStartPre=-/usr/bin/rm -rf ${cache}`);
     const makes = lines.indexOf(`ExecStartPre=-/usr/bin/mkdir -m 0700 ${cache}`);
-    NodeAssert.ok(empties >= 0, "emptied by the zone's user (no +), never failing the start (-)");
-    NodeAssert.ok(makes > empties, "then made again");
+    NodeAssert.ok(
+      opens >= 0 && empties > opens && makes > empties,
+      "opened, emptied, made again: by the zone's user (no +), never failing the start (-)",
+    );
     NodeAssert.ok(makes < lines.findIndex((line) => line.startsWith("ExecStart=")));
-    // The two lines as the unit runs them, where the zone left a link in the folder's place: what it names stays.
-    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-npm-run-"));
+    // The lines as the unit runs them, in a folder whose path has a space: split first, each argument then given its path.
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv npm-run-"));
+    const folder = NodePath.join(dir, ".npm-run");
+    const elsewhere = NodePath.join(dir, "elsewhere");
+    const run = () => {
+      for (const index of [opens, empties, makes]) {
+        // The unit's own /usr/bin tools, or the same ones by name where they live elsewhere (a Mac's /bin).
+        const [tool, ...args] = lines[index]!.slice("ExecStartPre=-".length)
+          .split(" ")
+          .map((arg) => arg.replace(cache, folder))
+          .map((arg) =>
+            arg.startsWith("/usr/bin/") && !NodeFS.existsSync(arg) ? NodePath.basename(arg) : arg,
+          );
+        NodeAssert.equal(NodeChildProcess.spawnSync(tool!, args).status, 0, lines[index]);
+      }
+    };
     try {
-      const elsewhere = NodePath.join(dir, "elsewhere");
+      // The last run left a folder it can't write in it: nothing of it is left.
+      NodeFS.mkdirSync(NodePath.join(folder, "locked"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(folder, "locked/kept"), "");
+      NodeFS.chmodSync(NodePath.join(folder, "locked"), 0o500);
+      run();
+      NodeAssert.deepEqual(NodeFS.readdirSync(folder), [], "the last run's cache is still there");
+      NodeAssert.equal(NodeFS.lstatSync(folder).mode & 0o777, 0o700);
+      // The zone left a link in its place, to a folder it can't write: what the link names stays as it was.
+      NodeFS.rmSync(folder, { recursive: true });
       NodeFS.mkdirSync(elsewhere);
       NodeFS.writeFileSync(NodePath.join(elsewhere, "kept"), "");
-      const folder = NodePath.join(dir, ".npm-run");
+      NodeFS.chmodSync(elsewhere, 0o500);
       NodeFS.symlinkSync(elsewhere, folder);
-      for (const index of [empties, makes]) {
-        const [command, ...args] = lines[index]!.slice("ExecStartPre=-".length)
-          .replace(cache, folder)
-          .split(" ");
-        // The unit's own /usr/bin tool, or the same one by name where it lives elsewhere (a Mac's /bin).
-        const tool = NodeFS.existsSync(command!) ? command! : NodePath.basename(command!);
-        NodeAssert.equal(NodeChildProcess.spawnSync(tool, args).status, 0, lines[index]);
-      }
+      run();
       NodeAssert.ok(
         NodeFS.existsSync(NodePath.join(elsewhere, "kept")),
         "the link's target was emptied",
+      );
+      NodeAssert.equal(
+        NodeFS.statSync(elsewhere).mode & 0o777,
+        0o500,
+        "the link's target was opened",
       );
       const made = NodeFS.lstatSync(folder);
       NodeAssert.ok(
@@ -104,6 +129,7 @@ NodeTest.test(
         `mode ${(made.mode & 0o777).toString(8)}`,
       );
     } finally {
+      if (NodeFS.existsSync(elsewhere)) NodeFS.chmodSync(elsewhere, 0o700);
       NodeFS.rmSync(dir, { recursive: true, force: true });
     }
   },
