@@ -499,6 +499,13 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "the agents' unit starts after Tailscale, so its socket folder is there to be hidden",
+  () => {
+    NodeAssert.ok(read("invz-agents.service").split("\n").includes("After=tailscaled.service"));
+  },
+);
+
 NodeTest.test("the agents' timer runs every six hours and catches up on a run it missed", () => {
   const timer = read("invz-agents.timer").split("\n");
   NodeAssert.ok(timer.includes("OnCalendar=*-*-* 00/6:00:00"));

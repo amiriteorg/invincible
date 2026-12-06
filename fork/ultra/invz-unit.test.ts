@@ -108,6 +108,7 @@ NodeTest.test(
     const lines = unit.split("\n");
     for (const line of [
       "Requires=invz-@ZONE@-egress.service",
+      "After=tailscaled.service",
       "StartLimitIntervalSec=300",
       "StartLimitBurst=10",
       "OnFailure=sovware-alert@%n.service",

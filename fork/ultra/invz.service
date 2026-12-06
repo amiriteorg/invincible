@@ -7,6 +7,8 @@ Wants=network-online.target invz-@ZONE@-egress.service
 After=network-online.target invz-@ZONE@-egress.service
 # Never without its egress rule: stopping that rule's unit stops the zone (fail closed).
 Requires=invz-@ZONE@-egress.service
+# Tailscale's socket folder is there before this starts, so InaccessiblePaths= below hides it (a missing path is skipped).
+After=tailscaled.service
 # A zone that fails, or restarts more than 10 times in 5 minutes, tells the owner by mail and phone (Ultra's sovware-alert).
 StartLimitIntervalSec=300
 StartLimitBurst=10

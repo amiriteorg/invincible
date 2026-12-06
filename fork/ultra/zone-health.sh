@@ -5,28 +5,43 @@
 set -uo pipefail
 ZONE=${1:?zone} PORT=${2:?port}
 UNIT=invz-$ZONE.service
+# The release's own wait for an answer is 120 tries 0.25 s apart (fork/ultra/release.sh): this waits longer, so a slow but
+# healthy start never alerts (zone-health.test.ts holds the two together).
+TRIES=12 INTERVAL=5
 [ "$(systemctl is-enabled "$UNIT" 2>/dev/null)" = enabled ] || exit 0
+# A release in progress holds the zone's lock and checks the zone itself; holding it here, no release starts between what
+# this sees and what it does.
+exec 9> "${INVZ_LOCK:-/run/invz-$ZONE.lock}"
+flock -n 9 || exit 0
 problems=()
-# A restart (a deploy's) takes seconds: a zone that isn't active is looked at again before it counts.
+# A restart takes seconds: a zone that isn't active is looked at again before it counts.
 for wait in 0 10 20; do
   sleep "$wait"
   state=$(systemctl is-active "$UNIT" 2>/dev/null)
   [ "$state" = active ] && break
 done
-if [ "$state" = active ]; then
+gone() {
+  local missing=()
   for table in "invz_$ZONE" "invz_${ZONE}_lo"; do
-    nft list table inet "$table" > /dev/null 2>&1 || problems+=("table inet $table is gone")
+    nft list table inet "$table" > /dev/null 2>&1 || missing+=("$table")
   done
-  if [ ${#problems[@]} -gt 0 ]; then
+  printf '%s\n' "${missing[@]}"
+}
+if [ "$state" = active ]; then
+  missing=$(gone)
+  # Seen again just before stopping: a table being reloaded is there a moment later.
+  [ -z "$missing" ] || { sleep 2; missing=$(gone); }
+  if [ -n "$missing" ]; then
+    while read -r table; do problems+=("table inet $table is gone"); done <<< "$missing"
     systemctl stop "$UNIT" && problems+=("stopped $UNIT (fail closed)")
   else
     code=000
-    for _ in 1 2 3; do
-      code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:$PORT/" || true)
+    for _ in $(seq 1 "$TRIES"); do
+      code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:$PORT/.well-known/t3/environment" || true)
       [ "$code" = 200 ] && break
-      sleep 5
+      sleep "$INTERVAL"
     done
-    [ "$code" = 200 ] || problems+=("http://127.0.0.1:$PORT/ answered $code")
+    [ "$code" = 200 ] || problems+=("http://127.0.0.1:$PORT/ answered $code for $((TRIES * INTERVAL)) s")
   fi
 else
   problems+=("$UNIT is $state")

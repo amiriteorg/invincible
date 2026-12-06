@@ -1,6 +1,6 @@
 // Run: node --test fork/ultra/zone-health.test.ts
-// The zone's health check (fork/ultra/zone-health.sh), with systemctl, nft, curl and sleep stood in for: what it calls a
-// problem, and when it stops the zone.
+// The zone's health check (fork/ultra/zone-health.sh), with systemctl, nft, curl, sleep and flock stood in for: what it
+// calls a problem, when it stops the zone, and when it leaves the zone to a release in progress.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -10,26 +10,44 @@ import * as NodeTest from "node:test";
 
 const SCRIPT = NodePath.join(import.meta.dirname, "zone-health.sh");
 
-/** One stand-in for every command: answers from state.json, each list taken one answer per call (the last one stays). */
+/**
+ * One stand-in for every command: answers from state.json, each list taken one answer per call (the last one stays).
+ * tableRounds, when given, is what each look at the walls sees: the first table asked starts a round.
+ */
 const STAND_IN = `#!/usr/bin/env node
 const fs = require("node:fs"), path = require("node:path");
 const dir = process.env.STUB, name = path.basename(process.argv[1]), args = process.argv.slice(2);
 fs.appendFileSync(path.join(dir, "calls"), name + " " + args.join(" ") + "\\n");
 const statePath = path.join(dir, "state.json"), state = JSON.parse(fs.readFileSync(statePath, "utf8"));
-const next = (key) => { const list = state[key]; const value = list.length > 1 ? list.shift() : list[0]; fs.writeFileSync(statePath, JSON.stringify(state)); return value; };
+const save = () => fs.writeFileSync(statePath, JSON.stringify(state));
+const next = (key) => { const list = state[key]; const value = list.length > 1 ? list.shift() : list[0]; save(); return value; };
 if (name === "sleep") process.exit(0);
+if (name === "flock") process.exit(state.locked ? 1 : 0);
 if (name === "systemctl" && args[0] === "is-enabled") { console.log(state.enabled); process.exit(state.enabled === "enabled" ? 0 : 1); }
 if (name === "systemctl" && args[0] === "is-active") { const s = next("active"); console.log(s); process.exit(s === "active" ? 0 : 3); }
 if (name === "systemctl" && args[0] === "stop") process.exit(0);
-if (name === "nft") process.exit(state.tables.includes(args[3]) ? 0 : 1);
+if (name === "nft") {
+  if (state.tableRounds) {
+    if (args[3] === "invz_t1") { state.current = next("tableRounds"); save(); }
+    process.exit(state.current.includes(args[3]) ? 0 : 1);
+  }
+  process.exit(state.tables.includes(args[3]) ? 0 : 1);
+}
 if (name === "curl") { process.stdout.write(next("http")); process.exit(0); }
 process.exit(99);
 `;
 
-function check(state: { enabled?: string; active?: string[]; tables?: string[]; http?: string[] }) {
+function check(state: {
+  enabled?: string;
+  active?: string[];
+  tables?: string[];
+  tableRounds?: string[][];
+  http?: string[];
+  locked?: boolean;
+}) {
   const stub = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "zone-health-"));
   try {
-    for (const name of ["systemctl", "nft", "curl", "sleep"])
+    for (const name of ["systemctl", "nft", "curl", "sleep", "flock"])
       NodeFS.writeFileSync(NodePath.join(stub, name), STAND_IN, { mode: 0o755 });
     NodeFS.writeFileSync(
       NodePath.join(stub, "state.json"),
@@ -43,7 +61,11 @@ function check(state: { enabled?: string; active?: string[]; tables?: string[]; 
     );
     const ran = NodeChildProcess.spawnSync("bash", [SCRIPT, "t1", "7400"], {
       encoding: "utf8",
-      env: { PATH: `${stub}:${process.env.PATH ?? ""}`, STUB: stub },
+      env: {
+        PATH: `${stub}:${process.env.PATH ?? ""}`,
+        STUB: stub,
+        INVZ_LOCK: NodePath.join(stub, "lock"),
+      },
     });
     const calls = NodeFS.existsSync(NodePath.join(stub, "calls"))
       ? NodeFS.readFileSync(NodePath.join(stub, "calls"), "utf8")
@@ -52,6 +74,7 @@ function check(state: { enabled?: string; active?: string[]; tables?: string[]; 
       code: ran.status,
       said: ran.stderr,
       stopped: calls.includes("systemctl stop invz-t1.service"),
+      looked: calls.includes("systemctl is-active"),
     };
   } finally {
     NodeFS.rmSync(stub, { recursive: true, force: true });
@@ -59,7 +82,7 @@ function check(state: { enabled?: string; active?: string[]; tables?: string[]; 
 }
 
 NodeTest.test("a zone serving behind both of its tables is healthy", () => {
-  NodeAssert.deepEqual(check({}), { code: 0, said: "", stopped: false });
+  NodeAssert.deepEqual(check({}), { code: 0, said: "", stopped: false, looked: true });
 });
 
 NodeTest.test("a zone that isn't enabled isn't watched", () => {
@@ -67,8 +90,21 @@ NodeTest.test("a zone that isn't enabled isn't watched", () => {
     code: 0,
     said: "",
     stopped: false,
+    looked: false,
   });
 });
+
+NodeTest.test(
+  "while a release holds the zone's lock, nothing is looked at: the release checks the zone",
+  () => {
+    NodeAssert.deepEqual(check({ locked: true, active: ["inactive"], tables: [] }), {
+      code: 0,
+      said: "",
+      stopped: false,
+      looked: false,
+    });
+  },
+);
 
 NodeTest.test(
   "a table of its walls gone while it runs: the zone is stopped, and that's a problem",
@@ -86,18 +122,42 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "a table gone for a moment, as when it's reloaded, isn't a problem: it's looked at again",
+  () => {
+    const { code, stopped } = check({ tableRounds: [["invz_t1_lo"], ["invz_t1", "invz_t1_lo"]] });
+    NodeAssert.equal(code, 0);
+    NodeAssert.equal(stopped, false);
+  },
+);
+
 NodeTest.test("a zone that runs but doesn't answer is a problem, and isn't stopped", () => {
   const { code, said, stopped } = check({ http: ["502"] });
   NodeAssert.equal(code, 1);
   NodeAssert.equal(stopped, false);
-  NodeAssert.match(said, /answered 502/);
+  NodeAssert.match(said, /answered 502 for 60 s/);
 });
+
+NodeTest.test(
+  "it waits for an answer longer than a release does, so a slow healthy start never alerts",
+  () => {
+    const release = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "release.sh"), "utf8");
+    const waits = /answers\(\) \{ for _ in \$\(seq 1 (\d+)\); do .*?sleep ([\d.]+); done/.exec(
+      release,
+    );
+    NodeAssert.ok(waits, "release.sh's answers() as it is");
+    const own = /^TRIES=(\d+) INTERVAL=(\d+)$/m.exec(NodeFS.readFileSync(SCRIPT, "utf8"));
+    NodeAssert.ok(own);
+    NodeAssert.ok(Number(own[1]) * Number(own[2]) >= 2 * Number(waits[1]) * Number(waits[2]));
+  },
+);
 
 NodeTest.test("a zone that is restarting (a deploy) is looked at again before it counts", () => {
   NodeAssert.deepEqual(check({ active: ["activating", "active"] }), {
     code: 0,
     said: "",
     stopped: false,
+    looked: true,
   });
 });
 
