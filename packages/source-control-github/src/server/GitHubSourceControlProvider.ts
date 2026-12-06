@@ -617,8 +617,10 @@ export const make = Effect.gen(function* () {
       Effect.map(([remotes, resolved]) => ({
         remotes: remotes?.exitCode === 0 ? remotes.stdout : "",
         resolved: resolved?.exitCode === 0 ? resolved.stdout : "",
-        // `git config --get-regexp` exits 1 when no key matches; anything else is a read that failed.
-        configRead: resolved?.exitCode === 0 || resolved?.exitCode === 1,
+        // `git config --get-regexp` exits 1 when no key matches; anything else, or output cut short, is
+        // a read that failed.
+        configRead:
+          (resolved?.exitCode === 0 && !resolved.stdoutTruncated) || resolved?.exitCode === 1,
       })),
     );
 

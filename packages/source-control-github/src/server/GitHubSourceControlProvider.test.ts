@@ -164,6 +164,7 @@ function harness(input: {
   readonly localBranches?: ReadonlyArray<string>;
   readonly resolved?: string;
   readonly resolvedExitCode?: number;
+  readonly resolvedTruncated?: boolean;
   readonly gitFailure?: unknown;
   readonly originUrls?: string;
 }) {
@@ -209,10 +210,13 @@ function harness(input: {
         Effect.succeed(
           args.args[0] === "remote"
             ? processOutput(input.remotes)
-            : processOutput(
-                input.resolved ?? "",
-                input.resolvedExitCode ?? (input.resolved ? 0 : 1),
-              ),
+            : {
+                ...processOutput(
+                  input.resolved ?? "",
+                  input.resolvedExitCode ?? (input.resolved ? 0 : 1),
+                ),
+                stdoutTruncated: input.resolvedTruncated === true,
+              },
         ),
     },
   });
@@ -614,19 +618,33 @@ describe("GitHubSourceControlProvider writes", () => {
     { host: "github.com", listed: "acme", hint: null },
     { host: "github.com", listed: "acme//web", hint: null },
     { host: "ghe.example.com", listed: "acme/web", hint: null },
-    // A git config that can't be read can't say nothing is listed.
-    { host: "github.com", listed: null, hint: null },
+    // A git config that can't be read, or whose list was cut off, can't say nothing is listed.
+    { host: "github.com", listed: null, hint: null, read: "exit 128" },
+    // GH_REPO names the target without git, so the list's read is the only one.
+    {
+      host: "github.com",
+      listed: null,
+      hint: null,
+      read: "cut short",
+      gitHubRepository: "acme/web",
+    },
   ])(
-    "opens no pull request in a repository the checkout's list leaves out: $host $listed",
-    ({ host, listed, hint }) => {
+    "opens no pull request in a repository the checkout's list leaves out: $host $listed $read",
+    ({ host, listed, hint, read, gitHubRepository }) => {
       const requests: Array<string> = [];
       const { layer } = harness({
         remotes: remotesOutput(
           ["origin", `git@${host}:me/web.git`],
           ["upstream", `git@${host}:acme/web.git`],
         ),
-        resolved: listed === null ? "" : `t3code.pullrequestrepository ${listed}`,
-        ...(listed === null ? { resolvedExitCode: 128 } : {}),
+        resolved:
+          listed !== null
+            ? `t3code.pullrequestrepository ${listed}`
+            : read === "cut short"
+              ? "remote.origin.gh-resolved base"
+              : "",
+        ...(read === "exit 128" ? { resolvedExitCode: 128 } : {}),
+        ...(read === "cut short" ? { resolvedTruncated: true } : {}),
         api: {
           rest: (input) =>
             Effect.sync(() => {
@@ -664,7 +682,10 @@ describe("GitHubSourceControlProvider writes", () => {
         else assert.include(detail, hint);
       }).pipe(
         Effect.provide(Layer.merge(layer, NodeServices.layer)),
-        Effect.provideService(HostProcess.Environment, {}),
+        Effect.provideService(
+          HostProcess.Environment,
+          gitHubRepository === undefined ? {} : { GH_REPO: gitHubRepository },
+        ),
       );
     },
   );
