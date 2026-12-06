@@ -228,19 +228,24 @@ export function update(agent, { home, npm, pause = "", reach = reachable }) {
   const pending = NodePath.join(home, ".local", "lib", "agents", `${agent.command}.proof-pending`);
   if (NodeFS.existsSync(pending)) {
     const left = JSON.parse(NodeFS.readFileSync(pending, "utf8"));
-    const proved = answers(live) === left.target ? proof(agent, live) : null;
-    if (proved?.passed || proved?.skipped)
-      said(`${left.target}: the proof a run left pending passed`);
+    // As a switch is: every command it moved answers as the build, then the build's proof.
+    const answering = Object.keys(left.before).every(
+      (name) => answers(NodePath.join(binDir, name)) === left.target,
+    );
+    const proved = answering ? proof(agent, live) : null;
+    const kept = proved?.passed === true || proved?.skipped !== undefined;
+    if (kept) said(`${left.target}: the proof a run left pending passed`);
     else {
       restoreLinks(binDir, left.before);
       said(
         proved === null
-          ? `${left.target}: a switch to it ended unproved; its links are back as they were`
+          ? `${left.target}: not every command a switch to it moved answers as it; its links are back as they were`
           : `${left.target}: the proof a run left pending failed; its links are back as they were`,
       );
     }
     NodeFS.rmSync(pending);
-    if (!proved?.passed && !proved?.skipped) return false;
+    // Settled, the agent's run ends here: a newer version is the next run's.
+    return kept;
   }
   const installed = answers(live);
   const view = run(npm, ["view", agent.pkg, "dist-tags", "--json"], STEP_MS.view);

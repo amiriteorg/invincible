@@ -110,15 +110,15 @@ NodeTest.test("a CI job on this machine holds a run off, by the unit's own condi
   const condition = /^ExecCondition=\+\/bin\/sh -c '(.*)'$/m.exec(unit)?.[1];
   NodeAssert.match(unit, /^ProtectProc=invisible$/m);
   NodeAssert.match(unit, /^OnFailure=sovware-alert@%n\.service$/m);
-  // systemd skips a run on 1 to 254 and fails it on 255: pgrep finding a Runner.Worker (0) skips, finding none (1) runs,
-  // and pgrep failing (2: bad usage, 3: fatal) skips too.
+  // systemd skips a run on 1 to 254 and fails it on 255, which alerts: pgrep finding a Runner.Worker (0) skips, finding
+  // none (1) runs, and pgrep failing (2: bad usage, 3: fatal, or none there) fails.
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "pgrep-"));
   try {
     for (const [found, exit] of [
       [0, 1],
       [1, 0],
-      [2, 1],
-      [3, 1],
+      [2, 255],
+      [3, 255],
     ] as const) {
       NodeFS.writeFileSync(
         NodePath.join(dir, "pgrep"),
@@ -130,10 +130,16 @@ NodeTest.test("a CI job on this machine holds a run off, by the unit's own condi
       });
       NodeAssert.equal(ran.status, exit, `pgrep ${found}`);
     }
+    NodeFS.rmSync(NodePath.join(dir, "pgrep"));
+    const none = NodeChildProcess.spawnSync("/bin/sh", ["-c", condition!], { env: { PATH: dir } });
+    NodeAssert.equal(none.status, 255, "no pgrep");
   } finally {
     NodeFS.rmSync(dir, { recursive: true, force: true });
   }
-  NodeAssert.equal(condition, "pgrep -x Runner.Worker > /dev/null; test $? -eq 1");
+  NodeAssert.equal(
+    condition,
+    "pgrep -x Runner.Worker > /dev/null; r=$?; [ $r -eq 1 ] && exit 0; [ $r -eq 0 ] && exit 1; exit 255",
+  );
 });
 
 NodeTest.test("a new version's links switch together, and back as they were", () => {
@@ -355,6 +361,38 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "a pending proof keeps its build only where every command its switch moved answers as it, as a switch does",
+  (t) => {
+    const log = t.mock.method(console, "log", () => {});
+    const { home, binDir, oldLink, npm, done } = homeWithOpenCode({ standIn: proving("OK") });
+    const turns = () =>
+      NodeFS.readFileSync(NodePath.join(binDir, "turns.log"), "utf8").split("\n").filter(Boolean)
+        .length;
+    try {
+      NodeAssert.equal(update(opencode, { home, npm }), true);
+      // A switch cut short between its renames: opencode on 2.4.6, opencode2 still on 2.4.5, its proof pending.
+      const pending = NodePath.join(home, ".local/lib/agents/opencode.proof-pending");
+      NodeFS.writeFileSync(
+        pending,
+        JSON.stringify({ target: "2.4.6", before: { opencode: oldLink, opencode2: oldLink } }),
+      );
+      NodeFS.rmSync(NodePath.join(binDir, "opencode2"));
+      NodeFS.symlinkSync(oldLink, NodePath.join(binDir, "opencode2"));
+      const asked = turns();
+      NodeAssert.equal(update(opencode, { home, npm }), false);
+      for (const name of ["opencode", "opencode2"])
+        NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(binDir, name)), oldLink);
+      NodeAssert.equal(NodeFS.existsSync(pending), false);
+      // No turn for a build a command of its doesn't answer as.
+      NodeAssert.equal(turns(), asked);
+    } finally {
+      log.mock.restore();
+      done();
+    }
+  },
+);
+
 NodeTest.test("no OpenAI or Codex agent is given a proof turn, nor one with no proof here", () => {
   for (const [command, pkg, why] of [
     ["codex", "@openai/codex", "no OpenAI or Codex agent runs in a zone"],
@@ -467,7 +505,16 @@ NodeTest.test(
         NodeFS.chmodSync(binDir, 0o755);
         if (passes) NodeFS.writeFileSync(NodePath.join(home, ".local/passes"), "");
         // Not current unproved: the next run asks its proof again, and keeps the build only if it passes.
-        NodeAssert.equal(update(opencode, { home, npm, reach: () => true }), passes);
+        // Settled, the run ends there for the agent, though npm names a newer version now: that, and its turn, are the next
+        // run's (one proof turn an agent a run).
+        const asked = NodePath.join(home, "npm-asked");
+        NodeFS.writeFileSync(
+          asked,
+          `#!/bin/sh\necho "$*" >> '${asked}.log'\n[ "$1" = view ] && { echo '{"latest":"2.4.7"}'; exit 0; }\nexit 1\n`,
+          { mode: 0o755 },
+        );
+        NodeAssert.equal(update(opencode, { home, npm: asked, reach: () => true }), passes);
+        NodeAssert.equal(NodeFS.existsSync(`${asked}.log`), false);
         NodeAssert.equal(turns().length, 2);
         NodeAssert.equal(NodeFS.existsSync(pending), false);
         for (const name of ["opencode", "opencode2"])
