@@ -28,8 +28,9 @@ Environment=INVZ_AGENTS_PAUSED=/etc/invz-@ZONE@/agents-paused
 # The zone's egress table is there, as the zone's server checks before it starts: the service loading it can be up
 # without it.
 # No run while a CI job runs on this machine, any runner's (a gate's tests time out beside a download). As root (+), outside
-# the sandbox, which can't see other users' processes (ProtectProc=invisible): pgrep finding one skips the run (exit 1).
-ExecCondition=+/bin/sh -c '! pgrep -x Runner.Worker'
+# the sandbox, which can't see other users' processes (ProtectProc=invisible): a run goes ahead only on pgrep finding none
+# (its 1); one found, or pgrep failing (2, 3), skips it (exit 1).
+ExecCondition=+/bin/sh -c 'pgrep -x Runner.Worker > /dev/null; test $? -eq 1'
 ExecStartPre=+/usr/sbin/nft list table inet invz_@ZONE@
 ExecStart=/opt/invz-@ZONE@/node/bin/node /opt/invz-@ZONE@/agents-update.mjs
 # Above every agent's worst case (agents-update.mjs's steps' limits). A stop before a switch leaves the links as they were;

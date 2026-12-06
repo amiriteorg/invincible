@@ -3,6 +3,7 @@
 // on that tree, then its scripts run and its --version must name it. Then its commands' links switch, each by one rename, and
 // one short turn on its cheapest model proves it: a failure either way switches them back. npm's cache is cleaned after.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -162,19 +163,29 @@ export function switchLinks(binDir, targets, owns = () => true) {
   return before;
 }
 
-/** Puts links back as switchLinks found them. */
+/**
+ * Puts links back as switchLinks found them: every one is tried, each by one rename from a name of this run's own (whatever
+ * sits at another's), and then any that couldn't be are named.
+ */
 export function restoreLinks(binDir, before) {
+  const failed = [];
   for (const [name, target] of Object.entries(before)) {
     const link = NodePath.join(binDir, name);
-    if (target === null) {
-      NodeFS.rmSync(link, { force: true });
-      continue;
+    const fresh = NodePath.join(binDir, `.${name}.old-${process.pid}-${NodeCrypto.randomUUID()}`);
+    try {
+      // A name that had no link loses the one put there, never a file of another's.
+      if (target === null) {
+        if (isLink(link)) NodeFS.rmSync(link);
+      } else {
+        NodeFS.symlinkSync(target, fresh);
+        NodeFS.renameSync(fresh, link);
+      }
+    } catch (error) {
+      NodeFS.rmSync(fresh, { force: true });
+      failed.push(`${name} (${error instanceof Error ? error.message : String(error)})`);
     }
-    const fresh = NodePath.join(binDir, `.${name}.old`);
-    NodeFS.rmSync(fresh, { force: true });
-    NodeFS.symlinkSync(target, fresh);
-    NodeFS.renameSync(fresh, link);
   }
+  if (failed.length > 0) throw new Error(`couldn't be put back: ${failed.join("; ")}`);
 }
 
 function run(command, args, timeout, options = {}) {
@@ -211,6 +222,25 @@ export function update(agent, { home, npm, pause = "", reach = reachable }) {
   if (!NodeFS.existsSync(live) && !isLink(live)) {
     said("not installed here, left alone");
     return true;
+  }
+  // A switch whose proof never concluded (its run ended, or its way back failed) is settled before anything else: its
+  // build can't count as current unproved.
+  const pending = NodePath.join(home, ".local", "lib", "agents", `${agent.command}.proof-pending`);
+  if (NodeFS.existsSync(pending)) {
+    const left = JSON.parse(NodeFS.readFileSync(pending, "utf8"));
+    const proved = answers(live) === left.target ? proof(agent, live) : null;
+    if (proved?.passed || proved?.skipped)
+      said(`${left.target}: the proof a run left pending passed`);
+    else {
+      restoreLinks(binDir, left.before);
+      said(
+        proved === null
+          ? `${left.target}: a switch to it ended unproved; its links are back as they were`
+          : `${left.target}: the proof a run left pending failed; its links are back as they were`,
+      );
+    }
+    NodeFS.rmSync(pending);
+    if (!proved?.passed && !proved?.skipped) return false;
   }
   const installed = answers(live);
   const view = run(npm, ["view", agent.pkg, "dist-tags", "--json"], STEP_MS.view);
@@ -296,13 +326,24 @@ export function update(agent, { home, npm, pause = "", reach = reachable }) {
       NodePath.relative(binDir, NodePath.join(pkgDir, file)),
     ]),
   );
-  let before;
+  // Pending from before the links change till the proof passes or they are back: a run that ends between, or a way back
+  // that fails, leaves it for the next run.
+  const before = Object.fromEntries(
+    Object.keys(targets).map((name) => {
+      const link = NodePath.join(binDir, name);
+      return [name, isLink(link) ? NodeFS.readlinkSync(link) : null];
+    }),
+  );
+  NodeFS.writeFileSync(`${pending}.new`, `${JSON.stringify({ target, before })}\n`);
+  NodeFS.renameSync(`${pending}.new`, pending);
   try {
-    before = switchLinks(binDir, targets, (link) => link.includes(`/node_modules/${agent.pkg}/`));
+    switchLinks(binDir, targets, (link) => link.includes(`/node_modules/${agent.pkg}/`));
   } catch (error) {
-    // A switch that couldn't be undone may have left a link in the new folder: then the folder stays.
-    if (!linksInto(binDir, Object.keys(targets), dir))
+    // A switch that couldn't be undone may have left a link in the new folder: then the folder stays, and its proof pends.
+    if (!linksInto(binDir, Object.keys(targets), dir)) {
       NodeFS.rmSync(dir, { recursive: true, force: true });
+      NodeFS.rmSync(pending, { force: true });
+    }
     throw error;
   }
   // Every command switched must answer as the new version, not the main one alone.
@@ -311,6 +352,7 @@ export function update(agent, { home, npm, pause = "", reach = reachable }) {
   );
   if (silent.length > 0) {
     restoreLinks(binDir, before);
+    NodeFS.rmSync(pending);
     // Switched back: the folder goes unless a command still runs from it (each try makes a new one).
     if (!linksInto(binDir, agent.commands, dir))
       NodeFS.rmSync(dir, { recursive: true, force: true });
@@ -328,6 +370,7 @@ export function update(agent, { home, npm, pause = "", reach = reachable }) {
     );
     if (!proved.passed) {
       restoreLinks(binDir, before);
+      NodeFS.rmSync(pending);
       if (!linksInto(binDir, agent.commands, dir))
         NodeFS.rmSync(dir, { recursive: true, force: true });
       said(
@@ -338,6 +381,7 @@ export function update(agent, { home, npm, pause = "", reach = reachable }) {
       return false;
     }
   }
+  NodeFS.rmSync(pending);
   said(`${installed ?? "not answering"} -> ${target}`);
   prune(agent, binDir, dir, before[agent.command]);
   // npm's cache (~/.npm) holds what the switched folder holds now, and grew by a release with every switch.
