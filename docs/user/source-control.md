@@ -38,6 +38,7 @@ A turn's diff shows only that turn's own edits, commits, and conflict fixes—ex
 ## Create, review, and merge pull requests
 
 - **Create**: Commit, push, and open PRs from a thread's Git actions. Configure AI-generated commit/PR writing style in **Settings → Source control & issues → Commits & pull requests** (**Repository conventions** or **Custom instructions**).
+- **Where GitHub PRs open**: In the repository `gh repo set-default` chose for the checkout; with none, where `gh` would open them, so a fork's clone with an `upstream` remote targets the parent. To allow only some repositories, list each with `git config --add t3code.pullRequestRepository owner/repo`, or `owner/*` for all of an owner's (`--global` for every repository on the server). A PR anywhere else is refused, with the reason.
 - **Review**: Open **Pull requests** to inspect diffs, comments, checks, commits, and request reviewers. Draft line comments stay local until submitted. If new commits are pushed while you review, click **Load new commits** before merging or submitting.
 - **Saved views**: Save and update filter/sort setups under **Views → Save current view** (stored per device).
 - **Mark files viewed**: Check off files in the **Code** tab to collapse them (reopens as **Changed** on new pushes). Syncs natively with GitHub; stored on your T3 Code server for other hosts.

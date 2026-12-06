@@ -48,6 +48,7 @@ import {
   parseFetchRemotes,
   parseGitHubRepositorySelector,
   parsePullRequestReference,
+  pullRequestRepositoryRefusal,
   resolveGitHubRepository,
   type GitHubRepositoryLocator,
 } from "./gitHubRepositoryResolution.ts";
@@ -606,7 +607,11 @@ export const make = Effect.gen(function* () {
   const readRemotes = (cwd: string) =>
     Effect.all([
       gitRead(cwd, ["remote", "-v"]),
-      gitRead(cwd, ["config", "--get-regexp", "^remote\\..*\\.gh-resolved$"]),
+      gitRead(cwd, [
+        "config",
+        "--get-regexp",
+        "^(remote\\..*\\.gh-resolved|t3code\\.pullrequestrepository)$",
+      ]),
     ]).pipe(
       Effect.orElseSucceed(() => [null, null] as const),
       Effect.map(([remotes, resolved]) => ({
@@ -1193,6 +1198,13 @@ export const make = Effect.gen(function* () {
     createChangeRequest: Effect.fn("GitHubSourceControlProvider.createChangeRequest")(
       function* (input) {
         const locator = yield* resolveRepository(input);
+        const refusal = pullRequestRepositoryRefusal({
+          ...(yield* readRemotes(input.cwd)),
+          target: locator,
+          fromEnvironment:
+            parseGitHubRepositorySelector(environment.GH_REPO?.trim() ?? "", locator.host) !== null,
+        });
+        if (refusal !== null) return yield* failure(refusal);
         const body = yield* fileSystem
           .readFileString(input.bodyFile)
           .pipe(

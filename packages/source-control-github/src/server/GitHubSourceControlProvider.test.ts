@@ -603,6 +603,54 @@ describe("GitHubSourceControlProvider writes", () => {
     }).pipe(Effect.provide(Layer.merge(layer, NodeServices.layer)));
   });
 
+  it.effect.each([
+    { listed: "me/web", hint: "gh repo set-default me/web" },
+    { listed: "me/*", hint: "gh repo set-default me/web" },
+    // An owner alone does not parse, and allows nothing.
+    { listed: "acme", hint: null },
+  ])(
+    "opens no pull request in a repository the checkout's list leaves out: $listed",
+    ({ listed, hint }) => {
+      const requests: Array<string> = [];
+      const { layer } = harness({
+        remotes: remotesOutput(
+          ["origin", "git@github.com:me/web.git"],
+          ["upstream", "git@github.com:acme/web.git"],
+        ),
+        resolved: `t3code.pullrequestrepository ${listed}`,
+        api: {
+          rest: (input) =>
+            Effect.sync(() => {
+              requests.push(input.path);
+              return restResponse({ number: 1 }, 201);
+            }),
+        },
+      });
+      return Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const bodyFile = yield* fs.makeTempFileScoped({ suffix: ".md" });
+        yield* fs.writeFileString(bodyFile, "Body");
+        const gh = yield* GitHubSourceControlProvider.make;
+        const detail = yield* gh
+          .createChangeRequest({
+            cwd: "/repo",
+            baseRefName: "main",
+            headSelector: "me:feature",
+            title: "Title",
+            bodyFile,
+          })
+          .pipe(Effect.match({ onFailure: (error) => error.detail, onSuccess: () => "opened" }));
+        assert.deepStrictEqual(requests, []);
+        assert.include(detail, "acme/web");
+        if (hint === null) assert.notInclude(detail, "gh repo set-default");
+        else assert.include(detail, hint);
+      }).pipe(
+        Effect.provide(Layer.merge(layer, NodeServices.layer)),
+        Effect.provideService(HostProcess.Environment, {}),
+      );
+    },
+  );
+
   it.effect("creates a repository under an organization the viewer is not", () => {
     const requests: Array<string> = [];
     const { layer } = harness({
@@ -1013,7 +1061,21 @@ it.live.each(["git@code.example.test:team/project.git"])(
   },
 );
 
-it.effect.each([{ host: "github.com", resolved: "", envRepository: "", expected: "acme/web" }])(
+it.effect.each([
+  { host: "github.com", resolved: "", envRepository: "", expected: "acme/web" },
+  {
+    host: "github.com",
+    resolved: "t3code.pullrequestrepository Acme/Web",
+    envRepository: "",
+    expected: "acme/web",
+  },
+  {
+    host: "github.com",
+    resolved: "t3code.pullrequestrepository github.com/acme/*",
+    envRepository: "",
+    expected: "acme/web",
+  },
+])(
   "preserves repository precedence on $host: $resolved $envRepository",
   ({ host, resolved, envRepository, expected }) => {
     const targets: string[] = [];

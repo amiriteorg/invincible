@@ -110,6 +110,62 @@ export function resolveGitHubRepository(input: {
   return { host, locator: null };
 }
 
+const repositoryName = ({ host, owner, name }: GitHubRepositoryLocator) =>
+  `${host}/${owner}/${name}`.toLowerCase().replace(/^github\.com\//u, "");
+
+/**
+ * Why no pull request may open in `target`: the checkout's git config, at any level, lists the
+ * repositories its pull requests open in (`t3code.pullRequestRepository`: `owner/repo`, or
+ * `owner/*` for all of an owner's, either after a host), and `target` is not one. Null when it
+ * is, or when none is listed.
+ */
+export function pullRequestRepositoryRefusal(input: {
+  readonly target: GitHubRepositoryLocator;
+  readonly remotes: string;
+  readonly resolved: string;
+  readonly fromEnvironment: boolean;
+}): string | null {
+  const listed = input.resolved.split("\n").flatMap((line) => {
+    const match = /^t3code\.pullrequestrepository(?:\s+(.*))?$/iu.exec(line.trim());
+    return match === null ? [] : [match[1]?.trim() ?? ""];
+  });
+  if (listed.length === 0) return null;
+  // An entry that does not parse allows nothing, so a typo never opens the list to every repository.
+  const allowed = new Set(
+    listed.flatMap((entry) => {
+      const locator = parseGitHubRepositorySelector(entry, input.target.host);
+      return locator === null ? [] : [repositoryName(locator)];
+    }),
+  );
+  const allows = (locator: GitHubRepositoryLocator) =>
+    allowed.has(repositoryName(locator)) || allowed.has(repositoryName({ ...locator, name: "*" }));
+  if (allows(input.target)) return null;
+  const target = repositoryName(input.target);
+  const remotes = parseFetchRemotes(input.remotes).flatMap((remote) => {
+    const [remoteHost, owner, name, ...rest] = normalizeGitRemoteUrl(remote.url).split("/");
+    const host = gitHubApiHostForRemote(remote.url) ?? remoteHost;
+    return host && owner && name && rest.length === 0
+      ? [{ name: remote.name, locator: { host, owner, name } }]
+      : [];
+  });
+  const source = remotes.find((remote) => repositoryName(remote.locator) === target);
+  const from = input.fromEnvironment
+    ? ", from GH_REPO,"
+    : source === undefined
+      ? ""
+      : `, the ${source.name} remote's repository,`;
+  // GH_REPO outranks gh's default repository, so only the server's environment can move it.
+  const listedRemote = input.fromEnvironment
+    ? undefined
+    : remotes.find((remote) => allows(remote.locator));
+  const other = listedRemote === undefined ? undefined : repositoryName(listedRemote.locator);
+  return `${target}${from} is not one of the repositories this checkout opens pull requests in (${listed.join(", ")}, from git config t3code.pullRequestRepository), so no pull request was opened.${
+    other === undefined
+      ? ""
+      : ` To open it in ${other}, run \`gh repo set-default ${other}\` in the checkout, then try again.`
+  }`;
+}
+
 export function parseGitHubRepositorySelector(
   selector: string,
   defaultHost: string,
