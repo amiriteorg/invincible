@@ -429,9 +429,14 @@ function manual(option: string | null, probeExit = 0) {
     at("repo/fork/ultra/zone.sh"),
     `${NodeFS.readFileSync(NodePath.join(ULTRA, "zone.sh"), "utf8")}ZONE_LOCK='${at("host/zone.lock")}' ZONE_UNIT_STAGED='${at("host/staged")}' ZONE_ETC='${at("host/etc")}'\n`,
   );
-  NodeFS.writeFileSync(at("repo/fork/sync-ultra.sh"), `echo "sync $*" >> '${at("host/log")}'\n`, {
-    mode: 0o755,
-  });
+  // With its #!: a file with none, bash runs in a copy of itself, which crashed once (SIGSEGV) on a Mac here.
+  NodeFS.writeFileSync(
+    at("repo/fork/sync-ultra.sh"),
+    `#!/usr/bin/env bash\necho "sync $*" >> '${at("host/log")}'\n`,
+    {
+      mode: 0o755,
+    },
+  );
   NodeFS.writeFileSync(
     at("repo/fork/ultra/release.sh"),
     [
