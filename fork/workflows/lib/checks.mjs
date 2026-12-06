@@ -85,6 +85,17 @@ export function fixBrief({ command, exitCode, tail, attempt, attempts }) {
   ].join("\n");
 }
 
+/**
+ * What a run certifies: the commit read before its checks, clean only when the tree was clean before and
+ * after them on that same commit, so a check that rewrites a tracked file certifies nothing.
+ */
+export function checked(before, after) {
+  return {
+    head: before.head,
+    clean: before.head !== null && before.clean && after.clean && after.head === before.head,
+  };
+}
+
 /** One run's line for the loop's numbers: what ran, on which commit, and how it ended; never its output. */
 export function runLine({ at, run, name, status, attempts, exit, durationMs, head }) {
   return `${JSON.stringify({ at, run, name, status, attempts, exit, durationMs, head })}\n`;

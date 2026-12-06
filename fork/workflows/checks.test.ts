@@ -9,7 +9,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
-import { bounds, classify, fixBrief, runLine, tailOf } from "./lib/checks.mjs";
+import { bounds, checked, classify, fixBrief, runLine, tailOf } from "./lib/checks.mjs";
 import { readTree, runChecks } from "./lib/run-checks.mjs";
 
 NodeTest.test("a run that couldn't give a verdict is broken, never failed", () => {
@@ -120,6 +120,19 @@ NodeTest.test(
       NodeAssert.deepEqual(await readTree(dir), { head: git("rev-parse", "HEAD"), clean: true });
       NodeFS.writeFileSync(NodePath.join(dir, "beside.txt"), "not committed\n");
       NodeAssert.deepEqual(await readTree(dir), { head: git("rev-parse", "HEAD"), clean: false });
+      // A config that hides untracked files hides nothing from the checks.
+      git("config", "status.showUntrackedFiles", "no");
+      NodeAssert.equal((await readTree(dir)).clean, false);
+      // An inherited GIT_DIR names another repository; the checks read the checkout's own.
+      const head = git("rev-parse", "HEAD");
+      const other = NodePath.join(dir, "other");
+      NodeFS.mkdirSync(other);
+      NodeChildProcess.execFileSync("git", ["init", "-q"], { cwd: other });
+      process.env.GIT_DIR = NodePath.join(other, ".git");
+      NodeAssert.equal((await readTree(dir)).head, head);
+      const ran = await runChecks({ command: "git rev-parse HEAD", cwd: dir, timeoutMs: 10_000 });
+      NodeAssert.equal(ran.output.trim(), head);
+      delete process.env.GIT_DIR;
       // Git config the server's environment passes in goes whole or not at all: a count without its keys stops git.
       Object.assign(process.env, {
         GIT_CONFIG_COUNT: "1",
@@ -128,6 +141,7 @@ NodeTest.test(
       });
       NodeAssert.equal((await readTree(dir)).head, git("rev-parse", "HEAD"));
     } finally {
+      delete process.env.GIT_DIR;
       delete process.env.GIT_CONFIG_COUNT;
       delete process.env.GIT_CONFIG_KEY_0;
       delete process.env.GIT_CONFIG_VALUE_0;
@@ -135,6 +149,17 @@ NodeTest.test(
     }
   },
 );
+
+// A pass certifies the commit only when the tree was clean before the checks and after them on that commit: a check
+// that rewrites a tracked file (a formatter) certifies nothing.
+NodeTest.test("a run certifies its commit only on a tree its checks left alone", () => {
+  const tree = (head: string | null, clean: boolean) => ({ head, clean });
+  NodeAssert.deepEqual(checked(tree("a1", true), tree("a1", true)), tree("a1", true));
+  NodeAssert.deepEqual(checked(tree("a1", true), tree("a1", false)), tree("a1", false));
+  NodeAssert.deepEqual(checked(tree("a1", true), tree("b2", true)), tree("a1", false));
+  NodeAssert.deepEqual(checked(tree("a1", false), tree("a1", true)), tree("a1", false));
+  NodeAssert.deepEqual(checked(tree(null, false), tree(null, false)), tree(null, false));
+});
 
 // The output's pipes close only when every process holding them has gone, so a child left behind holds the test past
 // the project's timeout, and it fails.

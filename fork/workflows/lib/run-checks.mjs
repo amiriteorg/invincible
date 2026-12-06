@@ -10,10 +10,22 @@ const GRACE_MS = 3000;
 const SECRET_NAME = /key|token|secret|password|credential|auth/i;
 // Git's config from the environment goes whole: its values can carry credentials, and a count whose keys are gone stops git.
 const GIT_CONFIG = /^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/;
+// Git's location from the environment would point git at another repository than the checkout's.
+const GIT_LOCATION = new Set([
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_NAMESPACE",
+  "GIT_CEILING_DIRECTORIES",
+  "GIT_PREFIX",
+]);
 const environment = () =>
   Object.fromEntries(
     Object.entries(process.env).filter(
-      ([name]) => !SECRET_NAME.test(name) && !GIT_CONFIG.test(name),
+      ([name]) => !SECRET_NAME.test(name) && !GIT_CONFIG.test(name) && !GIT_LOCATION.has(name),
     ),
   );
 
@@ -25,12 +37,13 @@ export function readTree(cwd) {
         resolve(error ? null : stdout),
       ),
     );
-  return Promise.all([git(["rev-parse", "HEAD"]), git(["status", "--porcelain"])]).then(
-    ([head, status]) => ({
-      head: head === null ? null : head.trim(),
-      clean: head !== null && status !== null && status.trim() === "",
-    }),
-  );
+  return Promise.all([
+    git(["rev-parse", "HEAD"]),
+    git(["status", "--porcelain", "--untracked-files=all"]),
+  ]).then(([head, status]) => ({
+    head: head === null ? null : head.trim(),
+    clean: head !== null && status !== null && status.trim() === "",
+  }));
 }
 
 export function runChecks({ command, cwd, timeoutMs, signal }) {

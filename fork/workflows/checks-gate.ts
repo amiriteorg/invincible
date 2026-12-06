@@ -5,7 +5,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { bounds, classify, fixBrief, runLine, tailOf } from "./lib/checks.mjs";
+import { bounds, checked, classify, fixBrief, runLine, tailOf } from "./lib/checks.mjs";
 import { readTree, runChecks } from "./lib/run-checks.mjs";
 
 const { workflow, step, agent, ask, title, within } = T3;
@@ -69,14 +69,15 @@ export default workflow(
       head: null,
       clean: false,
     };
-    // Runs on one worktree check it one at a time, by its real path, read once so a replay keeps the same lock: a
-    // cancelled run's check runs on until it ends, and holds the lock till then.
+    // The worktree's real path, read once so a replay keeps it: the checks run there and lock it, one run at a time,
+    // so a path that changes its target between attempts can't move a run outside its lock.
     const worktree = yield* step.try(
       "worktree",
       { returns: Schema.String },
       Effect.sync(() => NodeFS.realpathSync(payload.cwd)),
     );
-    const lock = `checks:${worktree.outcome === "done" ? worktree.value : payload.cwd}`;
+    const cwd = worktree.outcome === "done" ? worktree.value : payload.cwd;
+    const lock = `checks:${cwd}`;
     // A person may send a round that failed back for another; each round has step names of its own.
     for (let round = 1; ; round += 1) {
       for (let attempt = 1; attempt <= attempts; attempt += 1) {
@@ -87,15 +88,10 @@ export default workflow(
             `checks/${round}.${attempt}`,
             { returns: Ran },
             Effect.promise(async (signal) => {
-              const tree = await readTree(payload.cwd);
-              const result = await runChecks({
-                command: payload.command,
-                cwd: payload.cwd,
-                timeoutMs,
-                signal,
-              });
+              const before = await readTree(cwd);
+              const result = await runChecks({ command: payload.command, cwd, timeoutMs, signal });
               return {
-                ...tree,
+                ...checked(before, await readTree(cwd)),
                 exitCode: result.exitCode,
                 signal: result.signal ?? null,
                 timedOut: result.timedOut,
