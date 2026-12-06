@@ -334,6 +334,25 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "no date format in fork/ cuts %N to a width: Ultra's date (uutils coreutils) drops the leading zeros",
+  () => {
+    const cut: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
+        const at = NodePath.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name !== "node_modules") walk(at);
+        } else if (entry.isFile() && /\.(sh|mjs|js|ts|service|timer|yml)$/.test(entry.name))
+          for (const [n, line] of NodeFS.readFileSync(at, "utf8").split("\n").entries())
+            if (/\+\S*%\d+N/.test(line)) cut.push(`${NodePath.relative(TREE, at)}:${n + 1}`);
+      }
+    };
+    walk(NodePath.join(TREE, "fork"));
+    NodeAssert.deepEqual(cut, []);
+  },
+);
+
 /**
  * fork/ultra/quiet.sh with the machine stood in for: its runners' jobs, ancestors, threads and load; and, where given, the awk
  * it reads the load with.
