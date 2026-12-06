@@ -107,16 +107,23 @@ if args[0] == "inspect":
         sys.exit("Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?")
     if args[-1] not in containers:
         sys.exit(f"Error: No such container: {args[-1]}")
-    print(f"{containers[args[-1]]} {ident(args[-1])}")
+    labels = json.load(open(f"{here}/labels.json")) if os.path.exists(f"{here}/labels.json") else {}
+    print(f"{containers[args[-1]]} {ident(args[-1])} {labels.get(args[-1], '')}")
 elif args[0] == "ps":
     every = any(a.startswith("-") and not a.startswith("--") and "a" in a for a in args[1:])
     print("\\n".join(name for name, status in containers.items() if every or status == "running"))
 elif args[0] == "run":
     if os.path.exists(f"{here}/run-fails"):
         sys.exit("Error response from daemon: the VM didn't start")
-    containers[args[args.index("--name") + 1]] = "running"
+    name = args[args.index("--name") + 1]
+    containers[name] = "running"
     save(containers)
-    print(ident(args[args.index("--name") + 1]))
+    labels = json.load(open(f"{here}/labels.json")) if os.path.exists(f"{here}/labels.json") else {}
+    labels[name] = next((a.split("=", 1)[1] for a in args if a.startswith("invz.config=")), "")
+    json.dump(labels, open(f"{here}/labels.json", "w"))
+    if os.path.exists(f"{here}/run-starts-and-fails"):
+        sys.exit("docker: the run timed out")
+    print(ident(name))
 elif args[0] == "rm":
     containers.pop(args[-1], None)
     save(containers)
@@ -1049,27 +1056,24 @@ NodeTest.test(
   },
 );
 
-NodeTest.test(
-  "a connection that sends nothing is closed",
-  { ...ONLY_LINUX, timeout: 20_000 },
-  async () => {
-    const t1 = zone();
-    try {
-      const broker = await t1.start("--idle", "0.3");
-      const { reply } = await talk(t1.socketPath, []);
-      NodeAssert.deepEqual(await broker.exits, [1], broker.log());
-      NodeAssert.match(reply.error ?? "", /^no request in /);
-    } finally {
-      t1.done();
-    }
-  },
-);
+NodeTest.test("a connection that sends nothing is closed", ONLY_LINUX, async () => {
+  const t1 = zone();
+  try {
+    const broker = await t1.start("--idle", "0.3");
+    const { reply } = await talk(t1.socketPath, []);
+    NodeAssert.deepEqual(await broker.exits, [1], broker.log());
+    NodeAssert.match(reply.error ?? "", /^no request in /);
+  } finally {
+    t1.done();
+  }
+});
 
 NodeTest.test(
   "the supervisor kills a pid only while it is still the process that reported it",
   ONLY_LINUX,
-  () => {
+  async () => {
     const sleeper = NodeChildProcess.spawn("sleep", ["30"], { stdio: "ignore", detached: true });
+    const exited = new Promise((resolve) => sleeper.on("exit", resolve));
     try {
       const pid = sleeper.pid!;
       const started = NodeFS.readFileSync(`/proc/${pid}/stat`, "utf8")
@@ -1088,7 +1092,8 @@ NodeTest.test(
       NodeAssert.equal(kill(String(Number(started) + 1)).status, 0);
       NodeAssert.ok(!gone(pid), "killed though it isn't the process that reported");
       NodeAssert.equal(kill(started).status, 0);
-      NodeAssert.ok(gone(pid), "not killed though it is");
+      NodeAssert.equal(await exited, null, "it ended by a signal");
+      NodeAssert.equal(sleeper.signalCode, "SIGKILL");
     } finally {
       sleeper.kill("SIGKILL");
     }
@@ -1242,7 +1247,7 @@ NodeTest.test("an exec runs in the VM that ensure checked, by its ID", ONLY_LINU
 
 NodeTest.test(
   "a client that reads nothing is cut off, its command with it",
-  { ...ONLY_LINUX, timeout: 30_000 },
+  ONLY_LINUX,
   async () => {
     const t1 = zone();
     try {
@@ -1266,7 +1271,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a client that leaves is seen, even while what it sent waits on a VM's side that reads nothing",
-  { ...ONLY_LINUX, timeout: 30_000 },
+  ONLY_LINUX,
   async () => {
     const t1 = zone();
     try {
@@ -1315,6 +1320,90 @@ NodeTest.test(
         /hello/,
       );
       NodeAssert.deepEqual(got.at(-1), ["Z", Buffer.from([0, 0, 0, 0])]);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a request's whole line has one deadline: a client sending it a byte at a time is cut off",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const broker = await t1.start("--idle", "0.5");
+      const request = line({ op: "ensure", project: `${t1.projects}/proj` });
+      const sock = NodeNet.connect(t1.socketPath);
+      let reply = "";
+      sock.on("data", (chunk: Buffer) => (reply += chunk.toString()));
+      sock.on("error", () => undefined);
+      // The client's own pace, a byte each 50 ms: the whole line would take seconds.
+      let at = 0;
+      const dribble = setInterval(
+        () => at < request.length && sock.write(request.subarray(at, ++at)),
+        50,
+      );
+      const exits = await broker.exits;
+      clearInterval(dribble);
+      sock.destroy();
+      NodeAssert.deepEqual(exits, [1], broker.log());
+      NodeAssert.match(reply, /no request in 0\.5 s/);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a run that fails though its VM runs keeps the VM and its pins",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      NodeFS.writeFileSync(NodePath.join(t1.dir, "run-starts-and-fails"), "");
+      const broker = await t1.start();
+      const { reply } = await talk(
+        t1.socketPath,
+        [line({ op: "ensure", project: `${t1.projects}/proj` })],
+        {
+          end: true,
+        },
+      );
+      NodeAssert.deepEqual(await broker.exits, [0], broker.log());
+      NodeAssert.deepEqual(reply, { ok: true, vm: "started" });
+      NodeAssert.equal(Object.keys(t1.pins()).length, 2);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a VM made with settings vm.conf has changed since is made again",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const ensure = async () => {
+        const broker = await t1.start();
+        const { reply } = await talk(
+          t1.socketPath,
+          [line({ op: "ensure", project: `${t1.projects}/proj` })],
+          {
+            end: true,
+          },
+        );
+        NodeAssert.deepEqual(await broker.exits, [0], broker.log());
+        return reply.vm;
+      };
+      NodeAssert.equal(await ensure(), "started");
+      NodeAssert.equal(await ensure(), "running");
+      NodeFS.appendFileSync(t1.conf, "cpus = 3\n");
+      NodeAssert.equal(await ensure(), "started");
+      const runs = t1.runs();
+      NodeAssert.equal(runs.length, 2);
+      NodeAssert.equal(runs[1]!.argv[runs[1]!.argv.indexOf("--cpus") + 1], "3");
     } finally {
       t1.done();
     }

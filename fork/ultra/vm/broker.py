@@ -26,6 +26,7 @@ import struct
 import subprocess
 import sys
 import threading
+import time
 
 SOCKETS = "/run/invz-vm"
 LINE_MAX = 1 << 20
@@ -134,11 +135,17 @@ def check_peer(conn, zone, uid):
 
 
 def read_line(conn):
+    """The request's line, all of it within IDLE: one deadline across the reads, so a client sending a byte at a time
+    holds no broker."""
     data = b""
-    conn.settimeout(IDLE)
+    deadline = time.monotonic() + IDLE
     while b"\n" not in data:
         if len(data) > LINE_MAX:
             raise Refused("a request is one line of at most 1 MiB")
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise Refused(f"no request in {IDLE:g} s")
+        conn.settimeout(left)
         try:
             chunk = conn.recv(65536)
         except TimeoutError:
@@ -321,6 +328,7 @@ class Project:
         self.container = f"invz-{zone}-{ident}"
         self.pins = (f"{conf['state']}/{ident}/project", f"{conf['state']}/{ident}/worktrees")
         self.id = None
+        self.made_with = None
 
     def there(self):
         """The project as a request names it, a folder of the zone's, before anything is made for it."""
@@ -342,12 +350,12 @@ class Project:
         os.close(self.lock)
 
     def status(self):
-        """The VM's state, its ID kept, or None where Docker says there is no such VM. Any other failure to tell is a
-        refusal, never taken for a VM that isn't there."""
-        format_ = "{{.State.Status}} {{.Id}}"
+        """The VM's state, its ID and the settings it was made with kept, or None where Docker says there is no such
+        VM. Any other failure to tell is a refusal, never taken for a VM that isn't there."""
+        format_ = '{{.State.Status}} {{.Id}} {{index .Config.Labels "invz.config"}}'
         ran = docker(self.conf, "inspect", "--type", "container", "-f", format_, self.container, check=False)
         if ran.returncode == 0:
-            state, _, self.id = ran.stdout.strip().partition(" ")
+            state, self.id, self.made_with = (ran.stdout.split() + ["", ""])[:3]
             return state
         if re.search(r"no such (container|object)", ran.stderr, re.IGNORECASE):
             return None
@@ -360,7 +368,9 @@ class Project:
             folders.append(owned(walk(self.name, root), self.uid, self.path))
             folders.append(worktrees(root, self.name, self.uid, self.worktrees))
             status = self.status()
-            if status == "running" and all(pinned(t, fd) for t, fd in zip(self.pins, folders)):
+            # A VM made with other settings (vm.conf changed since) is made again, so a change always holds.
+            current = status == "running" and self.made_with == self.settings()
+            if current and all(pinned(t, fd) for t, fd in zip(self.pins, folders)):
                 return "running"
             if status is not None:
                 docker(self.conf, "rm", "-f", self.container)
@@ -374,7 +384,17 @@ class Project:
                 for target, fd in zip(self.pins, folders):
                     pin(fd, target)
                 self.id = docker(self.conf, *self.run_args()).stdout.strip()
-            except Refused:
+            except Refused as error:
+                # A run that failed or timed out may have made the VM all the same: one that runs, as asked, keeps its
+                # pins; where Docker can't say, they stay for stop to take; anything else goes, the VM first.
+                try:
+                    state = self.status()
+                except Refused:
+                    raise error from None
+                if state == "running" and self.made_with == self.settings():
+                    return "started"
+                if state is not None:
+                    docker(self.conf, "rm", "-f", self.container, check=False)
                 self.unpin()
                 raise
             return "started"
@@ -382,8 +402,13 @@ class Project:
             for fd in [root, *folders]:
                 os.close(fd)
 
-    def run_args(self):
+    def settings(self):
+        """What the VM is made with, as one label's value: vm.conf's settings, the user, the pins and the image."""
+        return hashlib.sha256("\0".join(self.run_args(labelled=False)).encode()).hexdigest()[:16]
+
+    def run_args(self, labelled=True):
         conf = self.conf
+        made_with = ["--label", f"invz.config={self.settings()}"] if labelled else []
         return [
             "run", "-d", "--name", self.container,
             "--runtime", conf["runtime"], "--cpus", conf["cpus"], "--memory", conf["memory"], "--pids-limit", conf["pids"],
@@ -394,6 +419,7 @@ class Project:
             "--mount", f"type=bind,source={self.pins[0]},target={self.path}",
             "--mount", f"type=bind,source={self.pins[1]},target={self.worktrees}",
             "--mount", f"type=bind,source={conf['supervisor']},target=/invz/sv.py,readonly",
+            *made_with,
             conf["image"], "sleep", "infinity",
         ]  # fmt: skip
 
