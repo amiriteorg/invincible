@@ -617,6 +617,8 @@ export const make = Effect.gen(function* () {
       Effect.map(([remotes, resolved]) => ({
         remotes: remotes?.exitCode === 0 ? remotes.stdout : "",
         resolved: resolved?.exitCode === 0 ? resolved.stdout : "",
+        // `git config --get-regexp` exits 1 when no key matches; anything else is a read that failed.
+        configRead: resolved?.exitCode === 0 || resolved?.exitCode === 1,
       })),
     );
 
@@ -1198,8 +1200,15 @@ export const make = Effect.gen(function* () {
     createChangeRequest: Effect.fn("GitHubSourceControlProvider.createChangeRequest")(
       function* (input) {
         const locator = yield* resolveRepository(input);
+        const { remotes, resolved, configRead } = yield* readRemotes(input.cwd);
+        if (!configRead) {
+          return yield* failure(
+            `No pull request was opened in ${locator.owner}/${locator.name}: this checkout's git config, which can list the repositories its pull requests may open in, could not be read.`,
+          );
+        }
         const refusal = pullRequestRepositoryRefusal({
-          ...(yield* readRemotes(input.cwd)),
+          remotes,
+          resolved,
           target: locator,
           fromEnvironment:
             parseGitHubRepositorySelector(environment.GH_REPO?.trim() ?? "", locator.host) !== null,

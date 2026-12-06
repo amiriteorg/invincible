@@ -163,6 +163,7 @@ function harness(input: {
   >;
   readonly localBranches?: ReadonlyArray<string>;
   readonly resolved?: string;
+  readonly resolvedExitCode?: number;
   readonly gitFailure?: unknown;
   readonly originUrls?: string;
 }) {
@@ -208,7 +209,10 @@ function harness(input: {
         Effect.succeed(
           args.args[0] === "remote"
             ? processOutput(input.remotes)
-            : processOutput(input.resolved ?? "", input.resolved ? 0 : 1),
+            : processOutput(
+                input.resolved ?? "",
+                input.resolvedExitCode ?? (input.resolved ? 0 : 1),
+              ),
         ),
     },
   });
@@ -604,20 +608,25 @@ describe("GitHubSourceControlProvider writes", () => {
   });
 
   it.effect.each([
-    { listed: "me/web", hint: "gh repo set-default me/web" },
-    { listed: "me/*", hint: "gh repo set-default me/web" },
-    // An owner alone does not parse, and allows nothing.
-    { listed: "acme", hint: null },
+    { host: "github.com", listed: "me/web", hint: "gh repo set-default me/web" },
+    { host: "github.com", listed: "me/*", hint: "gh repo set-default me/web" },
+    // Entries of no other shape allow anything, and a bare one means github.com.
+    { host: "github.com", listed: "acme", hint: null },
+    { host: "github.com", listed: "acme//web", hint: null },
+    { host: "ghe.example.com", listed: "acme/web", hint: null },
+    // A git config that can't be read can't say nothing is listed.
+    { host: "github.com", listed: null, hint: null },
   ])(
-    "opens no pull request in a repository the checkout's list leaves out: $listed",
-    ({ listed, hint }) => {
+    "opens no pull request in a repository the checkout's list leaves out: $host $listed",
+    ({ host, listed, hint }) => {
       const requests: Array<string> = [];
       const { layer } = harness({
         remotes: remotesOutput(
-          ["origin", "git@github.com:me/web.git"],
-          ["upstream", "git@github.com:acme/web.git"],
+          ["origin", `git@${host}:me/web.git`],
+          ["upstream", `git@${host}:acme/web.git`],
         ),
-        resolved: `t3code.pullrequestrepository ${listed}`,
+        resolved: listed === null ? "" : `t3code.pullrequestrepository ${listed}`,
+        ...(listed === null ? { resolvedExitCode: 128 } : {}),
         api: {
           rest: (input) =>
             Effect.sync(() => {
@@ -634,6 +643,15 @@ describe("GitHubSourceControlProvider writes", () => {
         const detail = yield* gh
           .createChangeRequest({
             cwd: "/repo",
+            context: {
+              provider: {
+                kind: SourceControlProviderKind.make("github"),
+                name: "GitHub",
+                baseUrl: `https://${host}`,
+              },
+              remoteName: "origin",
+              remoteUrl: `git@${host}:me/web.git`,
+            },
             baseRefName: "main",
             headSelector: "me:feature",
             title: "Title",
@@ -1072,6 +1090,12 @@ it.effect.each([
   {
     host: "github.com",
     resolved: "t3code.pullrequestrepository github.com/acme/*",
+    envRepository: "",
+    expected: "acme/web",
+  },
+  {
+    host: "ghe.example.com",
+    resolved: "t3code.pullrequestrepository ghe.example.com/acme/*",
     envRepository: "",
     expected: "acme/web",
   },

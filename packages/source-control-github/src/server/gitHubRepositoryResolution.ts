@@ -113,11 +113,14 @@ export function resolveGitHubRepository(input: {
 const repositoryName = ({ host, owner, name }: GitHubRepositoryLocator) =>
   `${host}/${owner}/${name}`.toLowerCase().replace(/^github\.com\//u, "");
 
+// `[host/]owner/repo` or `[host/]owner/*`, every part there. A bare entry means github.com, as in gh.
+const LISTED_REPOSITORY = /^(?:([a-z0-9][a-z0-9.-]*(?::\d+)?)\/)?([\w.-]+)\/([\w.-]+|\*)$/iu;
+
 /**
  * Why no pull request may open in `target`: the checkout's git config, at any level, lists the
  * repositories its pull requests open in (`t3code.pullRequestRepository`: `owner/repo`, or
- * `owner/*` for all of an owner's, either after a host), and `target` is not one. Null when it
- * is, or when none is listed.
+ * `owner/*` for all of an owner's, either after a host off github.com), and `target` is not one.
+ * Null when it is, or when none is listed.
  */
 export function pullRequestRepositoryRefusal(input: {
   readonly target: GitHubRepositoryLocator;
@@ -130,11 +133,13 @@ export function pullRequestRepositoryRefusal(input: {
     return match === null ? [] : [match[1]?.trim() ?? ""];
   });
   if (listed.length === 0) return null;
-  // An entry that does not parse allows nothing, so a typo never opens the list to every repository.
+  // An entry of any other shape allows nothing, so a typo never opens the list wider.
   const allowed = new Set(
     listed.flatMap((entry) => {
-      const locator = parseGitHubRepositorySelector(entry, input.target.host);
-      return locator === null ? [] : [repositoryName(locator)];
+      const match = LISTED_REPOSITORY.exec(entry);
+      return match === null
+        ? []
+        : [repositoryName({ host: match[1] ?? "github.com", owner: match[2]!, name: match[3]! })];
     }),
   );
   const allows = (locator: GitHubRepositoryLocator) =>
