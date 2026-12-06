@@ -27,3 +27,6 @@ node fork/icons.mjs
 # (fork/mini-build.sh): CI's bundle job leaves them out too.
 ELECTRON_SKIP_BINARY_DOWNLOAD=1 nice -n 10 pnpm exec vp run --filter @t3tools/desktop build:bundle
 node fork/check-dist.mjs apps/server/dist apps/desktop/dist-electron
+# The Node this was built on, for deploy.sh to hold to the gate's and release.sh to the unit's; written last, so a build cut
+# short has none.
+node -v > .fork-node-version

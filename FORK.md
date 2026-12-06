@@ -351,7 +351,9 @@ All builds and tests run on Ultra as `invbuild` (`fork/sync-ultra.sh`), never on
 (`/home/invci/gates/inv2-<sha12>`: install, `fork/ultra/tests.sh --release`, build, `fork/ultra/gate.sh`), so a release never
 waits for a gate run by hand, and a commit that passed goes into zone inv2a (`sudo -n /usr/local/sbin/invz-deploy`, one of
 the runner user's two root commands: root's copy of `fork/ultra/runner/deploy.sh`, which asks main and the gate again,
-builds as `invrelease` from the commit fetched anew, and installs with root's own copies of the zone's scripts). A
+builds as `invrelease` from the commit fetched anew, and installs with root's own copies of the zone's scripts). A build
+records the Node it was built on (`.fork-node-version`, last): the deploy holds it to the gate's, and `release.sh` to the
+unit's, a release folder kept from an earlier build's too; one with no record isn't released. A
 dispatch with `rollback` set gates and deploys nothing: it puts the zone's release before the live one back
 (`sudo -n /usr/local/sbin/invz-rollback`, the other root command). The sudo rule names each command with its arguments,
 for each zone in `/etc/invz-deploy.zones` (`fork/ultra/runner/sudoers.sh`): `invz-deploy <zone> <commit>`, `invz-rollback

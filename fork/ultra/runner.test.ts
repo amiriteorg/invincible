@@ -334,6 +334,68 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "a release runs on the Node it was built on: build.sh records it, deploy.sh holds it to the gate's, release.sh to the unit's",
+  () => {
+    const build = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "build.sh"), "utf8");
+    const deploy = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "runner/deploy.sh"), "utf8");
+    const release = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "release.sh"), "utf8");
+    // Recorded last, so a build cut short has no record.
+    NodeAssert.ok(build.trimEnd().endsWith("\nnode -v > .fork-node-version"));
+    // Read as its builder, once it is built and before release.sh runs.
+    const read = deploy.indexOf(
+      'BUILT_NODE=$(as invrelease cat "/home/invrelease/src/$NAME/.fork-node-version"',
+    );
+    NodeAssert.ok(read > deploy.indexOf('fork/ultra/build.sh" "/home/invrelease/src/$NAME"'));
+    NodeAssert.ok(read < deploy.indexOf('"$LIB/release.sh" | bash -s --'));
+    NodeAssert.match(
+      deploy,
+      /\[ "\$BUILT_NODE" = "\$GATE_NODE" \] \|\|\n {2}\{ echo "no release of \$SHA: it was built on Node /,
+    );
+    // Of the folder that goes live, made now or kept from an earlier build: a record of another Node, or none, is no release.
+    const held = release.indexOf('BUILT=$(cat "$DEST/.fork-node-version"');
+    NodeAssert.ok(held > release.indexOf('[ -x "$NODE" ]'));
+    NodeAssert.ok(held > release.lastIndexOf('mv -T "$STAGE" "$DEST"'));
+    NodeAssert.ok(held < release.indexOf('[ "${3:-}" = --candidate ]'));
+    NodeAssert.match(
+      release,
+      /\[\[ \$BUILT =~ \^v\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\$ \]\] && \[ "\$BUILT" = "\$RUNS" \] \|\|\n {2}\{ echo "no release of \$SHA: it was built on Node /,
+    );
+    // Each check run as its script runs it: no record, another Node's, and the same Node's.
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "node-record-"));
+    try {
+      const node = NodePath.join(dir, "node");
+      NodeFS.writeFileSync(node, "#!/bin/sh\necho v24.11.1\n", { mode: 0o755 });
+      const lines = (text: string, from: number) =>
+        text.slice(from, text.indexOf("exit 1; }\n", from) + "exit 1; }\n".length);
+      const checks = {
+        release: `NODE='${node}' DEST='${dir}'\n${lines(release, held)}`,
+        deploy: `as() { shift; "$@"; }\nGATE_NODE=v24.11.1 NAME=n\n${lines(deploy, read).replaceAll("/home/invrelease/src/$NAME", dir)}`,
+      };
+      for (const [record, status] of [
+        [null, 1],
+        ["v24.10.0\n", 1],
+        ["v24.11.1\n", 0],
+      ] as const) {
+        NodeFS.rmSync(NodePath.join(dir, ".fork-node-version"), { force: true });
+        if (record !== null) NodeFS.writeFileSync(NodePath.join(dir, ".fork-node-version"), record);
+        for (const [script, check] of Object.entries(checks)) {
+          const ran = NodeChildProcess.spawnSync(
+            "bash",
+            ["-c", `set -euo pipefail\nSHA=${"a".repeat(40)}\n${check}`],
+            { encoding: "utf8" },
+          );
+          NodeAssert.equal(ran.status, status, `${script}, record ${record}: ${ran.stderr}`);
+          if (status === 1)
+            NodeAssert.match(ran.stderr, /^no release of a{40}: it was built on Node /);
+        }
+      }
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
 /**
  * fork/ultra/quiet.sh with the machine stood in for: its runners' jobs, ancestors, threads and load; and, where given, the awk
  * it reads the load with.
