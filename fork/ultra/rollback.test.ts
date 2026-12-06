@@ -144,6 +144,8 @@ if (how.migrates || how.writes) {
   if (how.migrates) db.exec("INSERT OR IGNORE INTO effect_sql_migrations VALUES (" + how.migrates + ", '', 'm" + how.migrates + "')");
   if (how.writes) db.exec("INSERT OR IGNORE INTO orchestration_v2_projection_threads VALUES ('" + how.writes + "')");
   db.close();
+  // Last, once the database is closed: what it wrote can be read now.
+  if (how.writes) NodeFS.writeFileSync(process.env.STATE + "/wrote-" + how.writes, "");
 }
 let asked = 0;
 NodeHttp.createServer((request, response) => {
@@ -177,6 +179,20 @@ case "$1 $2 $3" in
   *) exit 2 ;;
 esac
 `;
+
+/** Once <file> is there, as a stand-in writes it to say what it did: its folder's events, no clock. */
+function appears(file: string): Promise<void> {
+  return new Promise((resolve) => {
+    const there = () => {
+      if (!NodeFS.existsSync(file)) return false;
+      watcher.close();
+      resolve();
+      return true;
+    };
+    const watcher = NodeFS.watch(NodePath.dirname(file), there);
+    there();
+  });
+}
 
 async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -1191,7 +1207,8 @@ NodeTest.test(
       NodeAssert.match(ran.stdout, /^it is 3{12}'s too, the same server: /m);
       NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
       NodeAssert.match(ran.stderr, /current's release never passed its watch: a person decides/);
-      // B runs, and wrote meanwhile: what the snapshot may hold.
+      // B runs, and wrote meanwhile (its stand-in says so last): what the snapshot may hold.
+      await appears(z.at("state/wrote-written-under-B"));
       NodeAssert.equal(z.read.thread("written-under-B"), "written-under-B");
       // Nothing moved, the history says nothing more, and the snapshot and its link under C's name are set aside.
       NodeAssert.equal(z.read.current(), `releases/${B}`);
