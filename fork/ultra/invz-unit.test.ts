@@ -4,6 +4,7 @@
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
@@ -59,6 +60,54 @@ NodeTest.test("a zone's server starts with secret providers on", () => {
     unit.split("\n").includes(`Environment=${rebrand(flags?.[1] ?? "")}=secret_providers`),
   );
 });
+
+// The server asks npm, at each start, how current its agents are (upstream's provider-core maintenanceResolver.ts: npm
+// outdated and npm ls), and agents fetch with npx: each left its download in ~/.npm for good, a packument at a time.
+NodeTest.test(
+  "npm's cache in a zone is one run's: emptied at each start, by the zone's user, never ~/.npm",
+  () => {
+    const lines = unit.split("\n");
+    const cache =
+      lines
+        .find((line) => line.startsWith("Environment=npm_config_cache="))
+        ?.slice("Environment=npm_config_cache=".length) ?? "";
+    // A folder of the home's own: no folder of the zone's, which it could make a link, on the way to it.
+    NodeAssert.equal(cache, `${settings.get("ReadWritePaths")}/.npm-run`);
+    const empties = lines.indexOf(`ExecStartPre=-/usr/bin/rm -rf ${cache}`);
+    const makes = lines.indexOf(`ExecStartPre=-/usr/bin/mkdir -m 0700 ${cache}`);
+    NodeAssert.ok(empties >= 0, "emptied by the zone's user (no +), never failing the start (-)");
+    NodeAssert.ok(makes > empties, "then made again");
+    NodeAssert.ok(makes < lines.findIndex((line) => line.startsWith("ExecStart=")));
+    // The two lines as the unit runs them, where the zone left a link in the folder's place: what it names stays.
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-npm-run-"));
+    try {
+      const elsewhere = NodePath.join(dir, "elsewhere");
+      NodeFS.mkdirSync(elsewhere);
+      NodeFS.writeFileSync(NodePath.join(elsewhere, "kept"), "");
+      const folder = NodePath.join(dir, ".npm-run");
+      NodeFS.symlinkSync(elsewhere, folder);
+      for (const index of [empties, makes]) {
+        const [command, ...args] = lines[index]!.slice("ExecStartPre=-".length)
+          .replace(cache, folder)
+          .split(" ");
+        // The unit's own /usr/bin tool, or the same one by name where it lives elsewhere (a Mac's /bin).
+        const tool = NodeFS.existsSync(command!) ? command! : NodePath.basename(command!);
+        NodeAssert.equal(NodeChildProcess.spawnSync(tool, args).status, 0, lines[index]);
+      }
+      NodeAssert.ok(
+        NodeFS.existsSync(NodePath.join(elsewhere, "kept")),
+        "the link's target was emptied",
+      );
+      const made = NodeFS.lstatSync(folder);
+      NodeAssert.ok(
+        made.isDirectory() && (made.mode & 0o777) === 0o700,
+        `mode ${(made.mode & 0o777).toString(8)}`,
+      );
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
 
 NodeTest.test(
   "a zone's unit sets no variable by upstream's name, which the built server never reads",

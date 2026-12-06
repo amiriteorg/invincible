@@ -26,10 +26,18 @@ Environment=NODE_DISABLE_COMPILE_CACHE=1
 # Upstream keeps secret providers (1Password; the fork adds Bitwarden: FORK.md) behind a flag; a zone offers them. By
 # the name the built server reads: the build renames T3CODE_ to INVAPP_ (fork/rebrand.ts).
 Environment=INVAPP_FEATURE_FLAGS=secret_providers
+# npm's cache is one run's. The server asks npm how current its agents are at each start (npm outdated, npm ls), and agents
+# fetch with npx: in ~/.npm each kept its download for good. A folder of the home's own, so no folder the zone could make a
+# link lies on the way to it; in the home, not this unit's /tmp, which on Ultra is memory.
+Environment=npm_config_cache=/home/invz-@ZONE@/.npm-run
 # Never without the rule of what this zone may reach (fork/ultra/invz-egress.nft). As root (+), by its whole path.
 ExecStartPre=+/usr/sbin/nft list table inet invz_@ZONE@
 # Its loopback rule names this unit's cgroup, so it is loaded here, where that cgroup is (fork/ultra/invz-loopback.nft).
 ExecStartPre=+/usr/local/sbin/invz-nft-load /etc/invz-@ZONE@/loopback.nft
+# npm's cache (above), emptied and made again, the zone's alone, as the zone's user before the server starts. rm removes a
+# link there, never what it names; neither line can fail the start (-).
+ExecStartPre=-/usr/bin/rm -rf /home/invz-@ZONE@/.npm-run
+ExecStartPre=-/usr/bin/mkdir -m 0700 /home/invz-@ZONE@/.npm-run
 ExecStart=/opt/invz-@ZONE@/node/bin/node /opt/invz-@ZONE@/current/apps/server/dist/bin.mjs serve --host 127.0.0.1 --port @PORT@ --no-browser
 Restart=on-failure
 RestartSec=2
