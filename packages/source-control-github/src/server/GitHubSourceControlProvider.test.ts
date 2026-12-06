@@ -689,6 +689,14 @@ describe("GitHubSourceControlProvider writes", () => {
     { host: "github.com", listed: "me/web", hint: null, read: "marks", target: "me/web" },
     // The read that chose the target must be whole: a later whole read doesn't clear a choice made without gh's marks.
     { host: "github.com", listed: "acme/*", hint: null, read: "marks once" },
+    // A mark set by hand with spaces around it is still gh's default, as the list's entries are trimmed.
+    {
+      host: "github.com",
+      listed: "acme/*",
+      hint: "gh repo set-default acme/web",
+      read: "padded mark",
+      target: "me/web",
+    },
   ])(
     "opens no pull request in a repository the checkout's list leaves out: $host $listed $read",
     ({ host, listed, hint, read, gitHubRepository, target }) => {
@@ -702,6 +710,7 @@ describe("GitHubSourceControlProvider writes", () => {
           ...(read === "list" || read === "marks" || read === "marks once"
             ? [["remote.origin.gh-resolved", "base"] as const]
             : []),
+          ...(read === "padded mark" ? [["remote.origin.gh-resolved", " base\t"] as const] : []),
           ...(listed === null ? [] : [["t3code.pullrequestrepository", listed] as const]),
           ...(read === "list" ? [["t3code.pullrequestrepository", "acme/web"] as const] : []),
         ],

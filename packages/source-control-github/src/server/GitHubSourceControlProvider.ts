@@ -629,11 +629,13 @@ export const make = Effect.gen(function* () {
     ]).pipe(
       Effect.map(([remotes, marks]) => ({
         remotes: remotes ?? "",
-        // As gh writes its marks: one word a value, which any other is not.
+        // As gh writes its marks: one word a value, which any other is not. Spaces and tabs around it
+        // go, as around the list's entries.
         resolved: marks.records
-          .flatMap(({ key, value }) =>
-            value !== null && /^\S+$/u.test(value) ? [`${key} ${value}`] : [],
-          )
+          .flatMap(({ key, value }) => {
+            const mark = (value ?? "").replace(/^[ \t]+|[ \t]+$/gu, "");
+            return /^\S+$/u.test(mark) ? [`${key} ${mark}`] : [];
+          })
           .join("\n"),
         read: remotes !== null && marks.whole,
       })),
