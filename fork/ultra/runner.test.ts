@@ -249,6 +249,24 @@ function drift(changes: Record<string, string | null>) {
 }
 
 NodeTest.test(
+  "each of root's copies in /usr/local/lib/invz the deploy names, a setup installs",
+  () => {
+    const read = (file: string) => NodeFS.readFileSync(NodePath.join(ULTRA_DIR, file), "utf8");
+    const listed = /^COPIES="([^"]*)"/m
+      .exec(read("runner/drift.sh"))![1]!
+      .split("\n")
+      .map((line) => line.split(" ")[0]!)
+      .filter((copy) => copy.startsWith("/usr/local/lib/invz/"));
+    const installs = `${read("setup.sh")}\n${read("runner/setup.sh")}`
+      .split("\n")
+      .filter((line) => /\binstall -m\b/.test(line))
+      .join("\n");
+    NodeAssert.ok(listed.length > 0);
+    for (const copy of listed) NodeAssert.ok(installs.includes(NodePath.basename(copy)), copy);
+  },
+);
+
+NodeTest.test(
   "the deploy names each of root's copies that isn't the commit's, and never fails for it",
   () => {
     const read = (file: string) => NodeFS.readFileSync(NodePath.join(ULTRA_DIR, file), "utf8");
@@ -267,7 +285,7 @@ NodeTest.test(
       /^::warning title=Root's copy drifted::\/usr\/local\/lib\/invz\/release\.sh isn't there$/m,
     );
     NodeAssert.equal(ran.stdout.match(/^::warning /gm)?.length, 2);
-    NodeAssert.match(ran.stdout, /^root's copies: 20 of 22 as /m);
+    NodeAssert.match(ran.stdout, /^root's copies: 21 of 23 as /m);
     NodeAssert.match(
       ran.summary,
       /^- `\/usr\/local\/lib\/invz\/gate\.sh` isn't fork\/ultra\/gate\.sh as /m,
@@ -300,7 +318,7 @@ NodeTest.test(
       "/etc/systemd/system/invz-inv2a-health.service isn't there",
       "/etc/systemd/system/invz-inv2a-health.timer isn't fork/ultra/invz-health.timer",
     ]);
-    NodeAssert.match(ran.stdout, /^root's copies: 16 of 22 as /m);
+    NodeAssert.match(ran.stdout, /^root's copies: 17 of 23 as /m);
   },
 );
 

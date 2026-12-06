@@ -48,6 +48,7 @@ import {
   parseFetchRemotes,
   parseGitHubRepositorySelector,
   parsePullRequestReference,
+  pullRequestRepositoryRefusal,
   resolveGitHubRepository,
   type GitHubRepositoryLocator,
 } from "./gitHubRepositoryResolution.ts";
@@ -606,12 +607,20 @@ export const make = Effect.gen(function* () {
   const readRemotes = (cwd: string) =>
     Effect.all([
       gitRead(cwd, ["remote", "-v"]),
-      gitRead(cwd, ["config", "--get-regexp", "^remote\\..*\\.gh-resolved$"]),
+      gitRead(cwd, [
+        "config",
+        "--get-regexp",
+        "^(remote\\..*\\.gh-resolved|t3code\\.pullrequestrepository)$",
+      ]),
     ]).pipe(
       Effect.orElseSucceed(() => [null, null] as const),
       Effect.map(([remotes, resolved]) => ({
         remotes: remotes?.exitCode === 0 ? remotes.stdout : "",
         resolved: resolved?.exitCode === 0 ? resolved.stdout : "",
+        // `git config --get-regexp` exits 1 when no key matches; anything else, or output cut short, is
+        // a read that failed.
+        configRead:
+          (resolved?.exitCode === 0 && !resolved.stdoutTruncated) || resolved?.exitCode === 1,
       })),
     );
 
@@ -1193,6 +1202,20 @@ export const make = Effect.gen(function* () {
     createChangeRequest: Effect.fn("GitHubSourceControlProvider.createChangeRequest")(
       function* (input) {
         const locator = yield* resolveRepository(input);
+        const { remotes, resolved, configRead } = yield* readRemotes(input.cwd);
+        if (!configRead) {
+          return yield* failure(
+            `No pull request was opened in ${locator.owner}/${locator.name}: this checkout's git config, which can list the repositories its pull requests may open in, could not be read.`,
+          );
+        }
+        const refusal = pullRequestRepositoryRefusal({
+          remotes,
+          resolved,
+          target: locator,
+          fromEnvironment:
+            parseGitHubRepositorySelector(environment.GH_REPO?.trim() ?? "", locator.host) !== null,
+        });
+        if (refusal !== null) return yield* failure(refusal);
         const body = yield* fileSystem
           .readFileString(input.bodyFile)
           .pipe(
