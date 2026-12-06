@@ -1,0 +1,465 @@
+// Run: node --test fork/ultra/metrics.test.ts
+// The unattended loop's numbers (fork/ultra/metrics.py) from a stand-in snapshot whose answers are known: what it counts,
+// what it leaves out, that nothing a row says reaches its output, that it reads only the metadata it names, and that it
+// refuses a live database or a schema it doesn't know rather than print zeros.
+import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
+import * as NodeTest from "node:test";
+
+const SCRIPT = NodePath.join(import.meta.dirname, "metrics.py");
+/** In every id and every text of the stand-in, so the output may never hold it. */
+const SECRET = "zz-secret";
+
+const SCHEMA = `
+CREATE TABLE orchestration_v2_projection_threads (
+  thread_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, title TEXT NOT NULL, created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL, archived_at TEXT, deleted_at TEXT, payload_json TEXT NOT NULL);
+CREATE TABLE orchestration_v2_projection_messages (
+  message_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, run_id TEXT, node_id TEXT, role TEXT NOT NULL,
+  streaming INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL,
+  search_text TEXT);
+CREATE TABLE orchestration_v2_projection_runs (
+  run_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, ordinal INTEGER NOT NULL, provider TEXT NOT NULL,
+  provider_thread_id TEXT, status TEXT NOT NULL, requested_at TEXT NOT NULL, completed_at TEXT,
+  payload_json TEXT NOT NULL);
+CREATE TABLE orchestration_v2_projection_runtime_requests (
+  runtime_request_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, node_id TEXT NOT NULL, provider_turn_id TEXT,
+  kind TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, resolved_at TEXT, payload_json TEXT NOT NULL);
+CREATE TABLE orchestration_v2_projection_provider_threads (
+  provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, owner_node_id TEXT, provider TEXT NOT NULL,
+  provider_session_id TEXT, status TEXT NOT NULL, first_run_ordinal INTEGER, last_run_ordinal INTEGER,
+  updated_at TEXT NOT NULL, payload_json TEXT NOT NULL);
+CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, created_at TEXT, name TEXT);
+`;
+
+const at = (day: string, time: string) => `2026-${day}T${time}:00.000Z`;
+
+const pullRequest = (state: "open" | "merged", mergedAt: string | null) => ({
+  host: "github.com",
+  repository: `${SECRET}-org/${SECRET}-repo`,
+  number: 7,
+  url: `https://github.com/${SECRET}-org/${SECRET}-repo/pull/7`,
+  source: "agent",
+  linkedAt: at("12-01", "08:00"),
+  snapshot: {
+    state,
+    title: `${SECRET} pull request title`,
+    headBranch: `${SECRET}-branch`,
+    baseBranch: "main",
+    isDraft: false,
+    updatedAt: null,
+    syncedAt: at("12-01", "08:00"),
+    mergedAt,
+  },
+  stack: null,
+});
+
+interface Thread {
+  readonly id: string;
+  readonly root?: string;
+  readonly subagent?: boolean;
+  readonly sideChat?: boolean;
+  readonly settledAt?: string;
+  readonly deleted?: boolean;
+  readonly mergedAt?: string;
+  readonly payload?: string;
+}
+
+// A week to 12-06 12:00, its numbers worked by hand: A settles t1-t3, B finishes t1 and t10, t5 and t9 work in neither;
+// s1 is t1's subagent; t1 waits 15 of 70 minutes; a handoff repeats t1's cost; t6 is deleted, t7 a side chat, t8 not JSON.
+function snapshot(options: { readonly drop?: string; readonly noCreatedBy?: boolean } = {}) {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-metrics-"));
+  const path = NodePath.join(dir, "snapshot.sqlite");
+  const db = new NodeSqlite.DatabaseSync(path);
+  db.exec(SCHEMA);
+  const threads: ReadonlyArray<Thread> = [
+    { id: "t1", settledAt: at("12-05", "10:00"), mergedAt: at("12-05", "09:00") },
+    { id: "s1", root: "t1", subagent: true },
+    { id: "t2", settledAt: at("12-04", "10:00"), mergedAt: at("12-04", "09:30") },
+    { id: "t3", settledAt: at("12-03", "11:00") },
+    { id: "t4", settledAt: at("11-20", "10:00"), mergedAt: at("11-20", "09:00") },
+    { id: "t5" },
+    { id: "t6", settledAt: at("12-02", "11:00"), mergedAt: at("12-02", "10:45"), deleted: true },
+    { id: "t7", root: "t5", sideChat: true, settledAt: at("12-02", "12:00") },
+    { id: "t8", payload: `not json ${SECRET}` },
+    { id: "t9" },
+    { id: "t10" },
+  ];
+  const insertThread = db.prepare(
+    "INSERT INTO orchestration_v2_projection_threads VALUES (?, 'project', ?, ?, ?, NULL, ?, ?)",
+  );
+  for (const thread of threads) {
+    const id = `${SECRET}-${thread.id}`;
+    const root = `${SECRET}-${thread.root ?? thread.id}`;
+    const payload = {
+      id,
+      title: `${SECRET} thread title`,
+      lineage: {
+        parentThreadId: thread.root === undefined ? null : root,
+        relationshipToParent: thread.subagent === true ? "subagent" : null,
+        rootThreadId: root,
+        ...(thread.sideChat === true ? { sideChat: true } : {}),
+      },
+      createdBy: "user",
+      creationSource: "web",
+      settledOverride: thread.settledAt === undefined ? null : "settled",
+      settledAt: thread.settledAt ?? null,
+      pullRequests:
+        thread.mergedAt === undefined
+          ? [pullRequest("open", null)]
+          : [pullRequest("open", null), pullRequest("merged", thread.mergedAt)],
+    };
+    insertThread.run(
+      id,
+      `${SECRET} thread title`,
+      at("11-01", "08:00"),
+      at("12-06", "12:00"),
+      thread.deleted === true ? at("12-06", "09:00") : null,
+      thread.payload ?? JSON.stringify(payload),
+    );
+  }
+  const insertMessage = db.prepare(
+    "INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, NULL, NULL, ?, 0, ?, ?, ?, ?)",
+  );
+  const message = (
+    id: string,
+    thread: string,
+    createdAt: string,
+    createdBy: string,
+    creationSource: string,
+    extra: Record<string, unknown> = {},
+    role = "user",
+  ) =>
+    insertMessage.run(
+      id,
+      `${SECRET}-${thread}`,
+      role,
+      createdAt,
+      createdAt,
+      JSON.stringify({
+        id,
+        role,
+        text: `${SECRET} message text`,
+        ...(options.noCreatedBy === true ? {} : { createdBy }),
+        creationSource,
+        ...extra,
+      }),
+      `${SECRET} search text`,
+    );
+  message(`${SECRET}-m-t1-1`, "t1", at("12-05", "08:00"), "user", "web");
+  message(`${SECRET}-m-t1-a`, "t1", at("12-05", "08:05"), "agent", "provider", {}, "assistant");
+  message(`${SECRET}-m-t1-2`, "t1", at("12-05", "08:30"), "user", "mobile");
+  message(`${SECRET}-m-t1-3`, "t1", at("12-05", "08:40"), "agent", "mcp");
+  message(`${SECRET}-m-s1-1`, "s1", at("12-05", "08:49"), "agent", "provider");
+  message(`message:pr-watch:${SECRET}-1`, "t1", at("12-05", "09:30"), "agent", "server");
+  message(`${SECRET}-m-t2-1`, "t2", at("12-04", "08:00"), "agent", "mcp");
+  message(`${SECRET}-m-t2-2`, "t2", at("12-04", "08:20"), "user", "web");
+  message(`${SECRET}-m-t3-1`, "t3", at("12-03", "10:00"), "user", "web");
+  message(`${SECRET}-m-t3-2`, "t3", at("12-03", "10:30"), "user", "server", {
+    scheduledTaskId: `${SECRET}-task`,
+  });
+  message(`${SECRET}-m-t4-1`, "t4", at("11-10", "09:00"), "user", "web");
+  message(`${SECRET}-m-t4-2`, "t4", at("11-10", "10:00"), "user", "web");
+  message(`${SECRET}-m-t5-1`, "t5", at("11-28", "09:00"), "user", "web");
+  message(`${SECRET}-m-t5-2`, "t5", at("12-06", "12:00"), "user", "web");
+  message(`${SECRET}-m-t6-1`, "t6", at("12-02", "09:00"), "user", "web");
+  message(`${SECRET}-m-t6-2`, "t6", at("12-02", "09:30"), "user", "web");
+  message(`${SECRET}-m-t9-1`, "t9", at("12-06", "11:00"), "user", "web");
+  message(`${SECRET}-m-t10-1`, "t10", at("12-04", "13:00"), "agent", "mcp");
+  const insertRun = db.prepare(
+    "INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, 1, 'acp', NULL, ?, ?, ?, ?)",
+  );
+  const run = (
+    id: string,
+    thread: string,
+    status: string,
+    requestedAt: string,
+    startedAt: string | null,
+    completedAt: string | null,
+    workStartedAt?: string,
+  ) =>
+    insertRun.run(
+      `${SECRET}-${id}`,
+      `${SECRET}-${thread}`,
+      status,
+      requestedAt,
+      completedAt,
+      JSON.stringify({
+        id,
+        status,
+        requestedAt,
+        startedAt,
+        completedAt,
+        ...(workStartedAt === undefined ? {} : { workStartedAt }),
+        output: `${SECRET} output`,
+      }),
+    );
+  run(
+    "r-t1-1",
+    "t1",
+    "completed",
+    at("12-05", "08:00"),
+    at("12-05", "08:00"),
+    at("12-05", "08:41"),
+    at("12-05", "08:01"),
+  );
+  run(
+    "r-t1-2",
+    "t1",
+    "completed",
+    at("12-05", "08:41"),
+    at("12-05", "08:42"),
+    at("12-05", "09:12"),
+  );
+  run(
+    "r-s1-1",
+    "s1",
+    "completed",
+    at("12-05", "08:49"),
+    at("12-05", "08:50"),
+    at("12-05", "09:10"),
+  );
+  run("r-t2-1", "t2", "failed", at("12-04", "08:00"), at("12-04", "08:00"), at("12-04", "09:00"));
+  run("r-t3-1", "t3", "interrupted", at("12-03", "10:00"), null, at("12-03", "10:15"));
+  run(
+    "r-t4-1",
+    "t4",
+    "completed",
+    at("11-20", "08:00"),
+    at("11-20", "08:00"),
+    at("11-20", "09:00"),
+  );
+  run(
+    "r-t5-1",
+    "t5",
+    "completed",
+    at("11-29", "11:00"),
+    at("11-29", "11:00"),
+    at("11-29", "13:00"),
+  );
+  run("r-t5-2", "t5", "running", at("12-06", "11:50"), at("12-06", "11:50"), null);
+  run(
+    "r-t6-1",
+    "t6",
+    "completed",
+    at("12-02", "10:00"),
+    at("12-02", "10:00"),
+    at("12-02", "10:30"),
+  );
+  run(
+    "r-t9-1",
+    "t9",
+    "completed",
+    at("12-06", "11:00"),
+    at("12-06", "11:00"),
+    at("12-06", "11:30"),
+  );
+  run(
+    "r-t10-1",
+    "t10",
+    "completed",
+    at("12-04", "13:00"),
+    at("12-04", "13:00"),
+    at("12-04", "14:00"),
+  );
+  const insertRequest = db.prepare(
+    "INSERT INTO orchestration_v2_projection_runtime_requests VALUES (?, ?, 'node', NULL, ?, ?, ?, ?, ?)",
+  );
+  const request = (
+    id: string,
+    thread: string,
+    kind: string,
+    status: string,
+    createdAt: string,
+    resolvedAt: string | null,
+  ) =>
+    insertRequest.run(
+      `${SECRET}-${id}`,
+      `${SECRET}-${thread}`,
+      kind,
+      status,
+      createdAt,
+      resolvedAt,
+      JSON.stringify({
+        id,
+        kind,
+        status,
+        answers: { question: `${SECRET} answer` },
+        feedback: `${SECRET} feedback`,
+      }),
+    );
+  request("q-t1-1", "t1", "command", "resolved", at("12-05", "08:45"), at("12-05", "08:50"));
+  request("q-s1-1", "s1", "user_input", "resolved", at("12-05", "08:55"), at("12-05", "09:05"));
+  request(
+    "q-t2-1",
+    "t2",
+    "dynamic_tool_call",
+    "resolved",
+    at("12-04", "08:30"),
+    at("12-04", "08:31"),
+  );
+  request("q-t3-1", "t3", "auth_refresh", "resolved", at("12-03", "10:05"), at("12-03", "10:06"));
+  request("q-t4-1", "t4", "permission", "resolved", at("11-15", "08:00"), at("11-15", "08:10"));
+  request("q-t5-1", "t5", "mcp-elicitation", "expired", at("12-06", "11:00"), at("12-06", "11:30"));
+  request("q-t6-1", "t6", "command", "resolved", at("12-02", "10:05"), at("12-02", "10:10"));
+  const insertProviderThread = db.prepare(
+    "INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, NULL, 'acp', NULL, 'idle', 1, 1, ?, ?)",
+  );
+  const providerThread = (
+    id: string,
+    thread: string,
+    session: string | null,
+    cost: { readonly amount: number; readonly currency: string } | null,
+  ) =>
+    insertProviderThread.run(
+      `${SECRET}-${id}`,
+      `${SECRET}-${thread}`,
+      at("12-05", "10:00"),
+      JSON.stringify({
+        id,
+        nativeThreadRef:
+          session === null
+            ? null
+            : { driver: "acp", nativeId: `${SECRET}-${session}`, strength: "strong" },
+        contextUsage: cost === null ? null : { usedTokens: 10, cost },
+        nativeMetadata: { title: `${SECRET} native title` },
+      }),
+    );
+  providerThread("p1", "t1", "session-1", { amount: 2, currency: "USD" });
+  providerThread("p2", "t1", "session-1", { amount: 3, currency: "USD" });
+  providerThread("p3", "s1", "session-2", { amount: 1.5, currency: "USD" });
+  providerThread("p4", "t2", "session-3", null);
+  providerThread("p5", "t2", "session-4", { amount: 9, currency: "EUR" });
+  providerThread("p6", "t4", "session-5", { amount: 50, currency: "USD" });
+  providerThread("p7", "t6", "session-6", { amount: 100, currency: "USD" });
+  const insertMigration = db.prepare("INSERT INTO effect_sql_migrations VALUES (?, ?, ?)");
+  for (const id of [1, 2, 129]) insertMigration.run(id, at("11-01", "08:00"), `migration ${id}`);
+  if (options.drop !== undefined) db.exec(options.drop);
+  db.close();
+  return { dir, path, done: () => NodeFS.rmSync(dir, { recursive: true, force: true }) };
+}
+
+const metrics = (path: string, ...args: ReadonlyArray<string>) =>
+  NodeChildProcess.spawnSync("python3", ["-I", SCRIPT, path, ...args], { encoding: "utf8" });
+
+NodeTest.test("prints the loop's numbers for the week to the snapshot's newest time", () => {
+  const fixture = snapshot();
+  try {
+    const result = metrics(fixture.path, "--days", "7");
+    NodeAssert.equal(result.stderr, "");
+    NodeAssert.equal(result.status, 0);
+    NodeAssert.equal(
+      result.stdout,
+      [
+        "schema: migration 129",
+        "window: 7 days to 2026-12-06T12:00:00Z",
+        "completed tasks, A (settled in the window): 3",
+        "completed tasks, B (last run completed in the window, then an hour without one): 2",
+        "task families at work in the window that neither counts: 2",
+        "interventions: 6 = 3 prompts from a person + 3 waits on a person (command 1, mcp-elicitation 1, user_input 1)",
+        "interventions per completed task, A: 6 / 3 = 2.00",
+        "interventions per completed task, B: 6 / 2 = 3.00",
+        "agent minutes unattended: 280",
+        "minutes unattended per intervention: 280 / 6 = 46.7",
+        "automatic wakes from pull request watches: 1",
+        "merged tasks: 2 (1 reports a cost in USD, 1 doesn't)",
+        "$ per merged task: 4.50 / 1 = 4.50 (USD, of those that report a cost)",
+        "rows left out, their payload not JSON: 1",
+        "cost: each agent session at its highest reported cumulative cost, once; a task's sessions added up",
+        "not counted: an agent answering a request with t3_pending_request counts as a person; a person's Stop is no" +
+          " intervention; only ACP agents report a cost",
+        "",
+      ].join("\n"),
+    );
+    NodeAssert.ok(!`${result.stdout}${result.stderr}`.includes(SECRET));
+  } finally {
+    fixture.done();
+  }
+});
+
+NodeTest.test("reads only the columns and JSON paths it names, never a payload whole", () => {
+  const source = NodeFS.readFileSync(SCRIPT, "utf8");
+  const sql = [...source.matchAll(/"""([\s\S]*?)"""/g)]
+    .map((match) => match[1]!)
+    .filter((text) => /\bSELECT\b/i.test(text))
+    .join("\n");
+  NodeAssert.ok(sql.includes("FROM orchestration_v2_projection_messages"), "the queries are found");
+  const paths = new Set([...sql.matchAll(/'(\$[^']*)'/g)].map((match) => match[1]));
+  NodeAssert.deepEqual([...paths].sort(), [
+    "$.contextUsage.cost.amount",
+    "$.contextUsage.cost.currency",
+    "$.createdBy",
+    "$.creationSource",
+    "$.lineage",
+    "$.lineage.parentThreadId",
+    "$.lineage.relationshipToParent",
+    "$.lineage.sideChat",
+    "$.lineage.workflowStep",
+    "$.nativeThreadRef.driver",
+    "$.nativeThreadRef.nativeId",
+    "$.pullRequests",
+    "$.scheduledTaskId",
+    "$.settledAt",
+    "$.snapshot.mergedAt",
+    "$.snapshot.state",
+    "$.startedAt",
+    "$.workStartedAt",
+  ]);
+  // A payload is only ever an argument of SQLite's JSON functions, and json_each's rows only of json_extract.
+  for (const match of sql.matchAll(/payload_json/g)) {
+    NodeAssert.match(
+      sql.slice(Math.max(0, match.index - 20), match.index),
+      /(?:json_extract|json_type|json_valid|json_each)\($/,
+      `payload_json at ${match.index}`,
+    );
+  }
+  for (const match of sql.matchAll(/\bp\.value\b/g)) {
+    NodeAssert.match(sql.slice(Math.max(0, match.index - 20), match.index), /json_extract\($/);
+  }
+  for (const word of ["search_text", "title", "answers", "feedback", "$.text", "SELECT *", ".*"]) {
+    NodeAssert.ok(!sql.includes(word), word);
+  }
+});
+
+NodeTest.test(
+  "refuses a live database and a schema it doesn't know, rather than print zeros",
+  () => {
+    const live = snapshot();
+    try {
+      NodeFS.writeFileSync(`${live.path}-wal`, "");
+      const result = metrics(live.path);
+      NodeAssert.equal(result.status, 1);
+      NodeAssert.match(result.stderr, /-wal beside it/);
+      NodeAssert.equal(result.stdout, "");
+    } finally {
+      live.done();
+    }
+    const dropped = snapshot({
+      drop: "ALTER TABLE orchestration_v2_projection_runtime_requests DROP COLUMN resolved_at",
+    });
+    try {
+      const result = metrics(dropped.path);
+      NodeAssert.equal(result.status, 1);
+      NodeAssert.match(
+        result.stderr,
+        /orchestration_v2_projection_runtime_requests has no resolved_at/,
+      );
+      NodeAssert.equal(result.stdout, "");
+    } finally {
+      dropped.done();
+    }
+    const unnamed = snapshot({ noCreatedBy: true });
+    try {
+      const result = metrics(unnamed.path);
+      NodeAssert.equal(result.status, 1);
+      NodeAssert.match(result.stderr, /no message says who created it/);
+      NodeAssert.equal(result.stdout, "");
+    } finally {
+      unnamed.done();
+    }
+  },
+);
