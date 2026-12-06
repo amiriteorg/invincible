@@ -65,9 +65,13 @@ run() {
   for mark in "$ZONE_BASE/history.incomplete" "$ZONE_BASE/history.pending"; do
     [ ! -e "$mark" ] || fail "zone $INVAPP_ZONE's history may miss an event ($mark): no backup till a person repairs it"
   done
-  # Named for the release the server runs, which wrote the database (switch.sh's start record); where there is none, current,
-  # which names it: since #33 every release restarted the server, and nothing moves current without a restart.
-  live=$(awk 'NR == 1 && length($2) == 40 && $2 ~ /^[0-9a-f]+$/ {print $2}' "$ZONE_STARTED" 2> /dev/null || true)
+  # Named for the release the server runs, which wrote the database: switch.sh's start record, while its process is the
+  # unit's main one still. Otherwise current names it: systemd started the server again from current, and current moves
+  # only with a restart, or onto the same server (a start record says so).
+  local pid
+  read -r pid live _ 2> /dev/null < "$ZONE_STARTED" || pid= live=
+  [ -n "$pid" ] && [ "$pid" = "$(systemctl show -p MainPID --value "$ZONE_UNIT" 2> /dev/null)" ] &&
+    [ ${#live} = 40 ] && [ -z "${live//[0-9a-f]/}" ] || live=
   [ -n "$live" ] ||
     live=$(readlink "$ZONE_BASE/current" 2> /dev/null | sed -n 's#^releases/\([0-9a-f]\{40\}\)$#\1#p' || true)
   [ -n "$live" ] || fail "no live release in $ZONE_BASE"

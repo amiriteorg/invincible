@@ -186,6 +186,13 @@ node_path() { sed -n 's#^ExecStart=\([^ ]*\) .*#\1#p' "${1:-$ZONE_UNIT_FILE}"; }
 record_start() {
   printf '%s %s %s %s\n' "$2" "$1" "$(sha256_of "$(node_path)")" "$(sha256_of "$ZONE_UNIT_FILE")" > "$ZONE_STARTED"
 }
+# <release>: what the server up now runs, though this didn't start it (so no node or unit); nothing where it is down.
+record_running() {
+  local pid
+  systemctl is-active --quiet "$ZONE_UNIT" || return 0
+  pid=$(systemctl show -p MainPID --value "$ZONE_UNIT") && [ "${pid:-0}" != 0 ] || return 0
+  printf '%s %s - -\n' "$pid" "$1" > "$ZONE_STARTED"
+}
 # A release found the same as what runs, put in place with no restart: the start record names it too, so the snapshot taken
 # before the next restart is its as well.
 record_same() {
@@ -402,10 +409,28 @@ switch_to() {
   old=$(readlink "$ZONE_BASE/current" 2> /dev/null | sed -n 's#^releases/##p' || true)
   [ -f "$ZONE_UNIT_STAGED" ] || { echo "no release of $sha: no unit staged for it ($ZONE_UNIT_STAGED)" >&2; return 1; }
   [ $# = 1 ] || { echo "switch_to <sha>" >&2; return 2; }
-  # The release the server runs: the one this last started, or current's where nothing says. Current names it then: since
-  # #33 every release restarted the server, and nothing moves current without a restart (there is no --no-start).
+  # The release the server runs: the one this last started, while its process runs; else current's. Since #33 current moves
+  # only with a restart (there is no --no-start), or with none onto the same server, and systemd starts the server again
+  # from current. Unless a placing was cut short (its mark is still there): what runs isn't known then, and a person decides.
   runs=$(running_release)
-  [ -n "$runs" ] || runs=$old
+  if [ -z "$runs" ] && [ -n "$old" ]; then
+    for one in "$ZONE_BASE/history.incomplete" "$ZONE_BASE/history.pending"; do
+      [ ! -e "$one" ] || {
+        rm -f "$ZONE_UNIT_STAGED"
+        echo "no release of $sha: nothing says which release runs, and the history may miss an event ($one)" >&2
+        echo "a person decides" >&2
+        return 1
+      }
+    done
+    runs=$old
+    # Recorded before current can move: a switch cut short after it moves, before its restart, leaves the next one knowing
+    # that this release still runs.
+    record_running "$runs" || {
+      rm -f "$ZONE_UNIT_STAGED"
+      echo "no release of $sha: which release runs couldn't be recorded first ($ZONE_STARTED)" >&2
+      return 1
+    }
+  fi
   if [ -n "$old" ] && unchanged "$sha"; then
     # Current moves only over a snapshot of the database, as on a restart, unless the release is the one that runs. The
     # snapshot is the skipped release's too, the same server: a rollback to it finds one.
@@ -415,8 +440,13 @@ switch_to() {
         echo "no release of $sha: no snapshot of the database to go back to" >&2
         return 1
       }
-      ln -f "$LAST_SNAPSHOT" "$ZONE_BACKUPS/${sha:0:12}-${LAST_SNAPSHOT##*/*-}" &&
+      if ln -f "$LAST_SNAPSHOT" "$ZONE_BACKUPS/${sha:0:12}-${LAST_SNAPSHOT##*/*-}"; then
         echo "it is ${sha:0:12}'s too, the same server: $ZONE_BACKUPS/${sha:0:12}-${LAST_SNAPSHOT##*/*-}"
+      else
+        rm -f "$ZONE_UNIT_STAGED"
+        echo "no release of $sha: the snapshot couldn't be kept under its name too, for a rollback to it" >&2
+        return 1
+      fi
     else
       echo "${sha:0:12} is the release the server runs: no snapshot is needed"
     fi
@@ -450,8 +480,13 @@ switch_to() {
     kept=$LAST_SNAPSHOT
     # Current names a release put in place the same as this one, its restart skipped: the snapshot is its too.
     if [ -n "$same" ] && [ "$same" = "$old" ] && [ "$old" != "$runs" ]; then
-      ln -f "$kept" "$ZONE_BACKUPS/${old:0:12}-${kept##*/*-}" &&
+      if ln -f "$kept" "$ZONE_BACKUPS/${old:0:12}-${kept##*/*-}"; then
         echo "it is ${old:0:12}'s too, the same server: $ZONE_BACKUPS/${old:0:12}-${kept##*/*-}"
+      else
+        rm -f "$ZONE_UNIT_STAGED"
+        echo "no release of $sha: the snapshot couldn't be kept under ${old:0:12}'s name too, for a rollback to it" >&2
+        return 1
+      fi
     fi
   fi
   install_unit || { echo "no release of $sha: its unit couldn't be put in place" >&2; return 1; }

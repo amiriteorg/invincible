@@ -5,7 +5,8 @@
 set -euo pipefail
 user=${1:?user} zones=${2:?zones file}
 commands=()
-while read -r zone port _; do
+# A last line with no newline after it is a zone too.
+while read -r zone port _ || [ -n "${zone:-}" ]; do
   [[ ${zone:-} =~ ^[a-z0-9]{2,12}$ && ${port:-} =~ ^[0-9]+$ ]] || continue
   commands+=("/usr/local/sbin/invz-deploy $zone *" "/usr/local/sbin/invz-rollback $zone" "/usr/local/sbin/invz-rollback $zone --now")
 done < "$zones"

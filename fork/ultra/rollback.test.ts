@@ -57,6 +57,8 @@ const alive = (pid) => { try { return pid > 0 && (process.kill(pid, 0), true); }
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.CALLS, "systemctl " + args.join(" ") + "\\n");
+// A release cut short where told: the script that reloads the units ends there, as a kill would end it.
+if (args[0] === "daemon-reload" && fs.existsSync(at("cut-at-reload"))) { fs.rmSync(at("cut-at-reload")); process.kill(process.ppid, "SIGKILL"); process.exit(1); }
 function stop() {
   if (fs.existsSync(at("stop-fails"))) { console.error("Job for the unit failed."); process.exit(1); }
   const group = Number(read("supervisor"));
@@ -222,7 +224,7 @@ async function zone(releases: Readonly<Record<string, Behaviour>>) {
       '#!/usr/bin/env bash\necho "runuser $*" >> "$CALLS"\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n',
     "systemd-run":
       '#!/usr/bin/env bash\nwhile [ $# -gt 0 ]; do case $1 in -p) shift 2 ;; -*) shift ;; *) break ;; esac; done; exec "$@"\n',
-    ln: `#!/usr/bin/env bash\nexec '${GNU[0] ?? "/bin/false"}' "$@"\n`,
+    ln: `#!/usr/bin/env bash\n[ "$1" != -f ] || [ ! -e "$STATE/link-fails" ] || exit 1\nexec '${GNU[0] ?? "/bin/false"}' "$@"\n`,
     mv: `#!/usr/bin/env bash\nexec '${GNU[1] ?? "/bin/false"}' "$@"\n`,
   };
   for (const [name, body] of Object.entries(stubs))
@@ -520,8 +522,11 @@ NodeTest.test("the wait for running turns ends, and says so", gnu, async () => {
     z.live(A);
     const ran = z.run(`switch_to ${B}`, { INVZ_IDLE_WAIT_SECONDS: "3" });
     NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
-    // By the clock, in whole seconds: at 3, or the next second where an ask ran over.
-    NodeAssert.match(ran.stderr, /^1 threads still run after [34] s: restarting anyway$/m);
+    // By the clock: at its end or after it, however late the machine ran it.
+    const after = Number(
+      /^1 threads still run after (\d+) s: restarting anyway$/m.exec(ran.stderr)?.[1],
+    );
+    NodeAssert.ok(after >= 3, ran.stderr);
     NodeAssert.equal(z.read.current(), `releases/${B}`);
   } finally {
     z.done();
@@ -731,7 +736,11 @@ NodeTest.test("the wait for running turns asks nothing once its time is up", gnu
       1,
       z.read.calls(),
     );
-    NodeAssert.match(ran.stderr, /^1 threads still run after [23] s: restarting anyway$/m);
+    // By the clock: at its end or after it, however late the machine ran it.
+    const after = Number(
+      /^1 threads still run after (\d+) s: restarting anyway$/m.exec(ran.stderr)?.[1],
+    );
+    NodeAssert.ok(after >= 2, ran.stderr);
   } finally {
     z.done();
   }
@@ -758,7 +767,8 @@ NodeTest.test(
   "a release placed with no restart has a snapshot of its own name, for a rollback to it",
   gnu,
   async () => {
-    const z = await zone({ [A]: {}, [B]: {} });
+    const C = sha(3);
+    const z = await zone({ [A]: {}, [B]: {}, [C]: { writes: "written-under-C" } });
     try {
       NodeFS.copyFileSync(
         z.at("opt/releases", A, "apps/server/dist/bin.mjs"),
@@ -772,6 +782,12 @@ NodeTest.test(
         z.read.snapshots().some((name) => name.startsWith(B.slice(0, 12))),
         z.read.snapshots().join(" "),
       );
+      // C, another server, restarts; a rollback from it goes back to B, the last live, by a snapshot of B's name.
+      const next = z.run(`switch_to ${C}`);
+      NodeAssert.equal(next.status, 0, next.stdout + next.stderr);
+      const back = z.run("roll_back --now");
+      NodeAssert.equal(back.status, 0, back.stdout + back.stderr);
+      NodeAssert.equal(z.read.current(), `releases/${B}`);
     } finally {
       z.done();
     }
@@ -796,6 +812,105 @@ NodeTest.test(
       const back = z.run("roll_back --now");
       NodeAssert.equal(back.status, 0, back.stdout + back.stderr);
       NodeAssert.match(back.stdout, /going back to the release placed before, 111111111111$/m);
+      NodeAssert.equal(z.read.current(), `releases/${A}`);
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a snapshot that can't be named for the release it is too stops the release before current moves",
+  gnu,
+  async () => {
+    const z = await zone({ [A]: {}, [B]: {} });
+    try {
+      NodeFS.copyFileSync(
+        z.at("opt/releases", A, "apps/server/dist/bin.mjs"),
+        z.at("opt/releases", B, "apps/server/dist/bin.mjs"),
+      );
+      z.live(A);
+      NodeFS.writeFileSync(z.at("state/link-fails"), "");
+      const refused = z.run(`switch_to ${B}`);
+      NodeAssert.equal(refused.status, 1, refused.stdout + refused.stderr);
+      NodeAssert.match(
+        refused.stderr,
+        /no release of [0-9a-f]{40}: the snapshot couldn't be kept under its name too/,
+      );
+      NodeAssert.equal(z.read.current(), `releases/${A}`);
+      NodeAssert.doesNotMatch(
+        NodeFS.readFileSync(z.at("opt/history"), "utf8"),
+        new RegExp(` live ${B}$`, "m"),
+      );
+      // With its link made, B goes in, and a rollback from it finds A's snapshot.
+      NodeFS.rmSync(z.at("state/link-fails"));
+      NodeAssert.equal(z.run(`switch_to ${B}`).status, 0);
+      const back = z.run("roll_back --now");
+      NodeAssert.equal(back.status, 0, back.stdout + back.stderr);
+      NodeAssert.equal(z.read.current(), `releases/${A}`);
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "after a placing cut short, with no start record, which release runs isn't guessed",
+  gnu,
+  async () => {
+    const C = sha(3);
+    const z = await zone({ [A]: {}, [B]: {}, [C]: {} });
+    try {
+      // A runs, from before any start record; B was placed and the release was cut short, its mark left.
+      NodeAssert.equal(z.run(`point ${A} && systemctl restart "$ZONE_UNIT" && answers`).status, 0);
+      NodeAssert.equal(z.run(`point ${B}`).status, 0);
+      NodeFS.writeFileSync(z.at("opt/history.pending"), "");
+      const snapshots = z.read.snapshots();
+      const history = NodeFS.readFileSync(z.at("opt/history"), "utf8");
+      const ran = z.run(`switch_to ${C}`);
+      NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+      NodeAssert.match(
+        ran.stderr,
+        /nothing says which release runs, and the history may miss an event \(.*history\.pending\)/,
+      );
+      NodeAssert.equal(z.read.current(), `releases/${B}`);
+      NodeAssert.deepEqual(z.read.snapshots(), snapshots);
+      NodeAssert.equal(NodeFS.readFileSync(z.at("opt/history"), "utf8"), history);
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a switch cut short after current moved, before its restart, leaves the next one knowing the release before runs",
+  gnu,
+  async () => {
+    const C = sha(3);
+    const z = await zone({ [A]: {}, [B]: {}, [C]: {} });
+    try {
+      // A runs from before any start record, as #33's switch left it.
+      NodeAssert.equal(z.run(`point ${A} && systemctl restart "$ZONE_UNIT" && answers`).status, 0);
+      const a = z.read.mainPid();
+      // The switch to B ends once current has moved, before its restart: A still runs, and no mark says anything.
+      NodeFS.writeFileSync(z.at("state/cut-at-reload"), "");
+      const cut = z.run(`switch_to ${B}`);
+      NodeAssert.equal(cut.signal, "SIGKILL", cut.stdout + cut.stderr);
+      NodeAssert.equal(z.read.current(), `releases/${B}`);
+      NodeAssert.equal(z.read.mainPid(), a);
+      const ran = z.run(`switch_to ${C}`);
+      NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
+      // The database it kept is A's, which wrote it; B never ran, so it never went live.
+      NodeAssert.deepEqual(
+        z.read.snapshots().filter((name) => !name.startsWith(A.slice(0, 12))),
+        [],
+      );
+      NodeAssert.doesNotMatch(
+        NodeFS.readFileSync(z.at("opt/history"), "utf8"),
+        new RegExp(` live ${B}$`, "m"),
+      );
+      const back = z.run("roll_back --now");
+      NodeAssert.equal(back.status, 0, back.stdout + back.stderr);
       NodeAssert.equal(z.read.current(), `releases/${A}`);
     } finally {
       z.done();

@@ -463,6 +463,11 @@ NodeTest.test(
         /invz-rollback inv2a --now, \/usr\/local\/sbin\/invz-deploy inv3b \*, /,
       );
       NodeAssert.equal(rule("# none\n").status, 1);
+      // A last line with no newline after it is a zone too.
+      NodeAssert.match(
+        rule("inv2a 7490").stdout,
+        /^invci ALL=\(root\) NOPASSWD: \/usr\/local\/sbin\/invz-deploy inv2a \*, /,
+      );
       const setup = NodeFS.readFileSync(
         NodePath.join(import.meta.dirname, "runner/setup.sh"),
         "utf8",

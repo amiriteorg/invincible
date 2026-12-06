@@ -335,8 +335,9 @@ All builds and tests run on Ultra as `invbuild` (`fork/sync-ultra.sh`), never on
   live before the current one back, after the turns under way end unless `--now`. A zone whose history says nothing went
   live yet (one that ran #33's switch) goes back to the release placed before that was live when another went in after it
   (a snapshot was taken under it), never one it says was gone back from. It refuses while the history may miss an event
-  (`history.pending`, `history.incomplete`). Nothing moves `current` without a restart (there is no `--no-start`), so
-  `current` names the release the server runs once a switch is done. Either way the server stops, and nothing more happens unless it did (inactive, with no main
+  (`history.pending`, `history.incomplete`). A switch leaves `current` naming the release it put live: with a restart
+  (there is no `--no-start`), or with none where that release's server is the running one byte for byte, and the start
+  record (`/run/invz-<zone>.started`) then names both. Either way the server stops, and nothing more happens unless it did (inactive, with no main
   process); the database as it is gets a snapshot of its own, the unit's failures and spent start limit are cleared (a
   release that crash-looped spends it), and the earlier release's snapshot goes back in its place only where the database
   was migrated since, that is where the newest migration it records (`MAX(migration_id)` of `effect_sql_migrations`) is

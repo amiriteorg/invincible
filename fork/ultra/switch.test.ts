@@ -939,8 +939,10 @@ NodeTest.test(
     const C = sha(3);
     const z = zone({ releases: [Z, A, B, C], current: B, placed: [A, B], answers: [A, B, C] });
     try {
-      // A placing cut short once current had moved: its mark is there, its line maybe not.
+      // A placing cut short once current had moved: its mark is there, its line maybe not. The server's start record says
+      // B runs (with none, which release runs isn't guessed, and the release is refused).
       NodeFS.writeFileSync(NodePath.join(z.base, "history.pending"), "");
+      NodeFS.writeFileSync(NodePath.join(z.state, "started"), `4242 ${B} node unit\n`);
       const ran = z.run(C);
       NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
       NodeAssert.ok(NodeFS.existsSync(NodePath.join(z.base, "history.incomplete")));

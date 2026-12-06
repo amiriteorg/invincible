@@ -157,6 +157,9 @@ function world() {
     runuser:
       '#!/usr/bin/env bash\necho "runuser $*" >> "$CALLS"\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n',
     flock: FLOCK,
+    // The zone's unit's main process: 4242, or what the test put in mainpid.
+    systemctl:
+      '#!/usr/bin/env bash\n[ "$1 $2 $3 $4" = "show -p MainPID --value" ] || exit 0\ncat "$(dirname "$0")/../mainpid" 2> /dev/null || echo 4242\n',
   };
   NodeFS.writeFileSync(at("zone.lock"), "");
   for (const [name, body] of Object.entries(stubs))
@@ -337,6 +340,28 @@ NodeTest.test("no backup while the zone's history may miss an event", () => {
     }
   }
 });
+
+NodeTest.test(
+  "a start record whose process the unit no longer runs names nothing: current does",
+  () => {
+    const w = world();
+    try {
+      // systemd started the server again (another main process): the record is of a process gone.
+      NodeFS.writeFileSync(
+        w.at("started"),
+        `1111 ${"d".repeat(12)}${"0".repeat(28)} nodehash unithash\n`,
+      );
+      const ran = w.run("run");
+      NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
+      NodeAssert.match(
+        NodeFS.readFileSync(w.at("calls"), "utf8"),
+        new RegExp(` pack ${w.at("userdata")} t1 ${LIVE}$`, "m"),
+      );
+    } finally {
+      w.done();
+    }
+  },
+);
 
 NodeTest.test(
   "a backup is named for the release the server runs, not the one current names",
