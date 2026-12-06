@@ -79,8 +79,14 @@ const STUBS: Readonly<Record<string, string>> = {
   // systemd-run [options] <command...>: the command, here.
   "systemd-run":
     'echo "systemd-run $*" >> "$CALLS"; while [ $# -gt 0 ]; do case $1 in -p) shift 2 ;; -*) shift ;; *) break ;; esac; done; exec "$@"',
-  systemctl:
-    'echo "systemctl $*" >> "$CALLS"; [ "$1" != restart ] || [ ! -e "$STATE/restart-fails" ]',
+  systemctl: [
+    'echo "systemctl $*" >> "$CALLS"',
+    'case "$1 ${3:-}" in',
+    '  "restart "*) [ ! -e "$STATE/restart-fails" ] ;;',
+    '  "show MainPID") echo 4242 ;;',
+    '  "show NRestarts") echo 0 ;;',
+    "esac",
+  ].join("\n"),
   // The zone's server answers where current's release says it does.
   curl: '[ -e "$CURRENT/answers" ]',
   sleep: "true",
@@ -108,10 +114,13 @@ function zone(options: {
   staged?: boolean;
 }) {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-switch-"));
-  // The zone's unit in place, and the one a release brings, staged beside it as deploy.sh leaves it.
+  // The zone's unit in place, whose ExecStart names its node, and the one a release brings, staged beside it as deploy.sh
+  // leaves it.
   const unit = NodePath.join(root, "invz-t1.service");
   const staged = NodePath.join(root, ".invz-t1.service.new");
-  const unitText = (note: string) => `[Service]\nExecStart=/opt/invz-t1/node/bin/node ${note}\n`;
+  NodeFS.writeFileSync(NodePath.join(root, "node"), "a node\n");
+  const unitText = (note: string) =>
+    `[Service]\nExecStart=${NodePath.join(root, "node")} /opt/invz-t1/current/apps/server/dist/bin.mjs serve\n# ${note}\n`;
   NodeFS.writeFileSync(unit, unitText("the unit in place"));
   const base = NodePath.join(root, "opt");
   const data = NodePath.join(root, "userdata");
@@ -147,7 +156,7 @@ function zone(options: {
     const script = [
       NodeFS.readFileSync(NodePath.join(ULTRA, "zone.sh"), "utf8"),
       `ZONE_BASE='${base}' ZONE_DATA='${data}' ZONE_BACKUPS='${backups}' INVZ_LIB='${ULTRA}'`,
-      `ZONE_UNIT_FILE='${unit}' ZONE_UNIT_STAGED='${staged}'`,
+      `ZONE_UNIT_FILE='${unit}' ZONE_UNIT_STAGED='${staged}' ZONE_STARTED='${NodePath.join(state, "started")}'`,
       NodeFS.readFileSync(NodePath.join(ULTRA, "switch.sh"), "utf8"),
       "set -euo pipefail",
       'switch_to "$@"',
@@ -159,6 +168,7 @@ function zone(options: {
         PATH: `${bin}:${process.env.PATH}`,
         INVAPP_ZONE: "t1",
         INVAPP_PORT: "7400",
+        INVZ_WATCH_SECONDS: "2",
         CALLS: NodePath.join(state, "calls"),
         STATE: state,
         BACKUPS: backups,
@@ -680,7 +690,7 @@ NodeTest.test(
       NodeAssert.equal(ran.stdout.match(/^pruned release /gm)?.length, 3);
       NodeAssert.match(
         NodeFS.readFileSync(NodePath.join(z.base, "history"), "utf8"),
-        new RegExp(`placed ${releases[4]}\n$`),
+        new RegExp(`placed ${releases[4]}\n\\S+ live ${releases[4]}\n$`),
       );
     } finally {
       z.done();
@@ -732,7 +742,7 @@ NodeTest.test(
         .trimEnd()
         .split("\n");
       NodeAssert.deepEqual(
-        history.map((line) => line.split(" ")[2]),
+        history.filter((line) => line.split(" ")[1] === "placed").map((line) => line.split(" ")[2]),
         [A, C, B],
       );
     } finally {
@@ -786,7 +796,7 @@ NodeTest.test(
       NodeAssert.equal(again.status, 0, again.stdout + again.stderr);
       NodeAssert.match(
         NodeFS.readFileSync(NodePath.join(z.base, "history"), "utf8"),
-        new RegExp(`placed ${C}\n$`),
+        new RegExp(`placed ${C}\n\\S+ live ${C}\n$`),
       );
       NodeAssert.ok(NodeFS.existsSync(NodePath.join(z.base, "history.incomplete")));
       NodeAssert.ok(!NodeFS.existsSync(NodePath.join(z.base, "history.pending")));
@@ -901,7 +911,7 @@ NodeTest.test(
     try {
       const ran = z.run(releases[3]!);
       NodeAssert.equal(ran.status, 1);
-      NodeAssert.match(ran.stderr, /doesn't answer/);
+      NodeAssert.match(ran.stderr, /doesn't stay up/);
       NodeAssert.match(ran.stderr, /back on /);
       NodeAssert.equal(z.read.current(), `releases/${releases[2]}`);
       NodeAssert.deepEqual(z.read.releases(), releases);

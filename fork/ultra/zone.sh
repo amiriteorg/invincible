@@ -16,6 +16,8 @@ ZONE_UNIT="invz-$INVAPP_ZONE.service"
 ZONE_UNIT_FILE="/etc/systemd/system/$ZONE_UNIT"
 # A release's unit waits here till the release's gate (the database's snapshot) has passed: fork/ultra/switch.sh puts it in.
 ZONE_UNIT_STAGED="/etc/systemd/system/.$ZONE_UNIT.new"
+# What the zone's server runs, as a release last started it (fork/ultra/switch.sh): gone with a reboot, as the server is.
+ZONE_STARTED="/run/invz-$INVAPP_ZONE.started"
 ZONE_ETC="/etc/invz-$INVAPP_ZONE"
 ZONE_TABLE="invz_$INVAPP_ZONE"
 # Its server's data (the database, secrets/, settings.json), and root's snapshots of the database (fork/ultra/switch.sh).

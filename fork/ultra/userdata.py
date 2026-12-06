@@ -8,6 +8,7 @@
 #   verify                       a pack on stdin (decrypted): every part there, the database whole and as the manifest says
 #   age <utc> <hours> [<now>]    whether a time (YYYYmmddTHHMMSSZ) is at most that many hours before now, compared whole;
 #                                says how long ago, rounded down to the minute
+#   running <command> <port>     as root: how many threads run a turn now, by the zone's own API (see running below)
 import datetime
 import hashlib
 import io
@@ -15,9 +16,11 @@ import json
 import os
 import pathlib
 import sqlite3
+import subprocess
 import sys
 import tarfile
 import tempfile
+import urllib.request
 
 THREADS = "orchestration_v2_projection_threads"
 MIGRATIONS = "effect_sql_migrations"
@@ -207,6 +210,43 @@ def age(stamp, hours, now=None):
     sys.exit(0 if ago <= datetime.timedelta(hours=float(hours)) else 1)
 
 
+# A thread runs a turn while its run is queued, starting, running or waiting on its user (the shell's own live statuses).
+LIVE = {"queued", "preparing", "starting", "running", "waiting"}
+
+
+def running(command, port):
+    """How many of the zone's threads run a turn now, by its own API: the shell snapshot every client loads
+    (GET /api/orchestration/shell), read with a session the zone's command issues for orchestration:read alone, five
+    minutes long, and revokes after. Prints the count; fails where it can't be told."""
+    issue = [command, "auth", "session", "issue", "--scope", "orchestration:read", "--ttl", "5m"]
+    issued = subprocess.run(
+        [*issue, "--label", "release: does a thread run", "--json"], capture_output=True, text=True, timeout=120
+    )
+    if issued.returncode != 0:
+        fail(f"{command} auth session issue exited {issued.returncode}")
+    session = json.loads(issued.stdout)
+    try:
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/orchestration/shell",
+            headers={"authorization": f"Bearer {session['token']}", "x-t3-orchestration-protocol": "2"},
+        )
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=60) as response:
+            shell = json.load(response)
+    except OSError as error:
+        fail(f"the shell couldn't be read: {error}")
+    finally:
+        subprocess.run([command, "auth", "session", "revoke", session["sessionId"]], capture_output=True, timeout=120)
+    threads = [one for key in ("threads", "archivedThreads") for one in shell.get(key) or [] if isinstance(one, dict)]
+    if "threads" not in shell:
+        fail("the shell holds no threads")
+    busy = [
+        one
+        for one in threads
+        if one.get("deletedAt") is None and (one.get("status") in LIVE or one.get("activityRunStatus") is not None)
+    ]
+    print(len(busy))
+
+
 def main(args):
     if args[:1] == ["snapshot"] and len(args) == 2:
         sys.stdout.buffer.write(snapshot(args[1]))
@@ -218,8 +258,10 @@ def main(args):
         verify()
     elif args[:1] == ["age"] and len(args) in (3, 4):
         age(*args[1:])
+    elif args[:1] == ["running"] and len(args) == 3:
+        running(*args[1:])
     else:
-        fail("usage: userdata.py snapshot <db> | check | pack <userdata> <zone> <sha> | verify | age <utc> <hours> [<now>]")
+        fail("usage: userdata.py snapshot <db> | check | pack <userdata> <zone> <sha> | verify | age <utc> <hours> [<now>] | running <command> <port>")
 
 
 if __name__ == "__main__":

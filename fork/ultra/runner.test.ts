@@ -267,7 +267,7 @@ NodeTest.test(
       /^::warning title=Root's copy drifted::\/usr\/local\/lib\/invz\/release\.sh isn't there$/m,
     );
     NodeAssert.equal(ran.stdout.match(/^::warning /gm)?.length, 2);
-    NodeAssert.match(ran.stdout, /^root's copies: 19 of 21 as /m);
+    NodeAssert.match(ran.stdout, /^root's copies: 20 of 22 as /m);
     NodeAssert.match(
       ran.summary,
       /^- `\/usr\/local\/lib\/invz\/gate\.sh` isn't fork\/ultra\/gate\.sh as /m,
@@ -300,7 +300,7 @@ NodeTest.test(
       "/etc/systemd/system/invz-inv2a-health.service isn't there",
       "/etc/systemd/system/invz-inv2a-health.timer isn't fork/ultra/invz-health.timer",
     ]);
-    NodeAssert.match(ran.stdout, /^root's copies: 15 of 21 as /m);
+    NodeAssert.match(ran.stdout, /^root's copies: 16 of 22 as /m);
   },
 );
 
@@ -437,3 +437,34 @@ NodeTest.test("the wait for a quiet machine ends, and the tests run all the same
   NodeAssert.ok(tests.indexOf("bash fork/ultra/quiet.sh 1200") < tests.indexOf("run web apps/web"));
   NodeAssert.match(tests, /^node -v > "\$OUT\/node-version"$/m);
 });
+
+NodeTest.test(
+  "a dispatch with rollback set runs invz-rollback alone, through the runner's sudo rule",
+  () => {
+    const setup = NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "runner/setup.sh"),
+      "utf8",
+    );
+    NodeAssert.match(
+      setup,
+      /^printf '%s ALL=\(root\) NOPASSWD: \/usr\/local\/sbin\/invz-deploy, \/usr\/local\/sbin\/invz-rollback\\n' "\$U"/m,
+    );
+    NodeAssert.match(
+      setup,
+      /^install -m 755 "\$HERE\/rollback\.sh" \/usr\/local\/sbin\/invz-rollback$/m,
+    );
+    const workflow = NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "../../.github/workflows/ultra.yml"),
+      "utf8",
+    );
+    const job = (name: string) =>
+      workflow.slice(workflow.indexOf(`\n  ${name}:\n`) + 1).split(/\n {2}(?=[a-z]+:\n)/)[0]!;
+    NodeAssert.match(job("gate"), /if: .*&& !inputs\.rollback$/m);
+    NodeAssert.match(
+      job("rollback"),
+      /if: github\.event_name == 'workflow_dispatch' && inputs\.rollback && /,
+    );
+    NodeAssert.match(job("rollback"), /run: sudo -n \/usr\/local\/sbin\/invz-rollback inv2a$/m);
+    NodeAssert.match(job("rollback"), /group: zone-inv2a$/m);
+  },
+);
