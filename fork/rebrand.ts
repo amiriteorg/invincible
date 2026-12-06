@@ -21,17 +21,25 @@ const DISPLAYED = /[\\/]apps[\\/]web[\\/](?:index\.html|src[\\/]branding\.ts)$/;
 const COMMANDS =
   "app|auth|browser|command|connect|doctor|environment|feedback|install|launcher|pair|policy|project|release|service|serve|start|status|theme|thread|trace|triage|uninstall|up|update|workflow";
 
-/** In order: hosts and ids first (they contain the shorter names), then names, then what is left of "T3". */
-export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
-  // Hosts. `t3.chat`/`t3.codes`/`t3.tools` in any form, and upstream's repository as a live address.
-  [/\b(?:[a-z0-9-]+\.)*t3\.(?:codes|chat|tools)\b/g, NOWHERE],
-  [/\bt3tools\.com\b/g, NOWHERE],
+/**
+ * Upstream's repository as a live address. Also rewritten in a package.json of our own, which code can import whole (the
+ * server reads its version from it), where every other word stays.
+ */
+const ADDRESSES: ReadonlyArray<readonly [RegExp, string]> = [
   [/raw\.githubusercontent\.com\/pingdotgg\/t3code/g, NOWHERE],
   [/(?<!api\.)github\.com\/pingdotgg\/t3code/g, NOWHERE],
   [/api\.github\.com\/repos\/pingdotgg\/t3code/g, NOWHERE],
   // The bare name, which code puts behind `https://github.com/`: an account's name has no dot, so nobody can ever own this
   // one. (`invincible` is somebody's.)
   [/pingdotgg\/t3code/g, `${NOWHERE}/app`],
+];
+
+/** In order: hosts and ids first (they contain the shorter names), then names, then what is left of "T3". */
+export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  // Hosts. `t3.chat`/`t3.codes`/`t3.tools` in any form, and upstream's repository as a live address.
+  [/\b(?:[a-z0-9-]+\.)*t3\.(?:codes|chat|tools)\b/g, NOWHERE],
+  [/\bt3tools\.com\b/g, NOWHERE],
+  ...ADDRESSES,
   [/phc_[A-Za-z0-9]{20,}/g, "off"],
   // Upstream's server package on npm, where its updates are looked up and installed from: there is none of this one.
   [/registry\.npmjs\.org\/t3\//g, `${NOWHERE}/`],
@@ -301,6 +309,19 @@ export function isRebranded(id: string): boolean {
   );
 }
 
+/**
+ * A package.json of our own (not a dependency's, nor the fork's), as code imports it whole: only upstream's addresses change
+ * in it. Its names, versions, paths and dependencies stay, since tools resolve by them.
+ */
+export function isOwnPackage(id: string): boolean {
+  const file = id.split("?")[0]!;
+  return (
+    /[\\/](?:apps|packages)[\\/](?:.*[\\/])?package\.json$/.test(file) &&
+    !file.includes("node_modules") &&
+    !/[\\/]fork[\\/]/.test(file)
+  );
+}
+
 /** Upstream's drawings of T3's mark, and the fork's that a built bundle loads in their place, from upstream's own path. */
 const STAND_INS: ReadonlyArray<readonly [RegExp, URL]> = [
   [
@@ -333,6 +354,10 @@ export function rebrandPlugin() {
     apply: "build" as const,
     load: standIn,
     transform(code: string, id: string) {
+      if (isOwnPackage(id)) {
+        const out = ADDRESSES.reduce((text, [pattern, to]) => text.replace(pattern, to), code);
+        return out === code ? null : { code: out, map: null };
+      }
       if (!isRebranded(id)) return null;
       const out = rebrand(code, id);
       return out === code ? null : { code: out, map: null };
