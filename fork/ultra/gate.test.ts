@@ -136,6 +136,67 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "a suite whose known failure fails more times than it is known fails the gate",
+  () => {
+    const dir = temp();
+    const known = "pkg-packages-p3\tpackages/p3/a.test.ts\tneeds libsecret\n";
+    gate(dir, SHA, { exits: { "pkg-packages-p3": "1" }, known, failures: `${known}${known}` });
+    const asked = askGate(dir);
+    NodeAssert.notEqual(asked.status, 0);
+    NodeAssert.match(
+      asked.stdout,
+      /^no gate: pkg-packages-p3 exited 1, its failures not upstream's own alone/m,
+    );
+  },
+);
+
+// A test name can fail twice in one file (two tests named alike, one of them new): the list's line stands for one.
+NodeTest.test("a known failure that fails twice fails the gate: its line allows one", () => {
+  const dir = temp();
+  const list = NodePath.join(dir, "known-failing.txt");
+  const known = "web\tapps/web/src/a.browser.test.tsx\tmeasures a row\n";
+  NodeFS.writeFileSync(list, `${known.trimEnd()}\twhy it fails on upstream's commit too\n`);
+  gate(dir, SHA, { exits: { web: "1" }, known, failures: known });
+  const out = NodePath.join(dir, "gate-out", SHA);
+  NodeFS.writeFileSync(
+    NodePath.join(out, "web.json"),
+    JSON.stringify({
+      testResults: [
+        {
+          name: "/home/invci/gates/x/apps/web/src/a.browser.test.tsx",
+          status: "failed",
+          assertionResults: [
+            { fullName: "measures a row", status: "failed" },
+            { fullName: "measures a row", status: "failed" },
+          ],
+        },
+      ],
+    }),
+  );
+  NodeFS.writeFileSync(
+    NodePath.join(out, "web.log"),
+    " FAIL  a.browser.test.tsx > measures a row\n",
+  );
+  const failures = NodeChildProcess.execFileSync(
+    process.execPath,
+    [NodePath.join(FORK, "ultra", "failures.mjs"), out],
+    { encoding: "utf8" },
+  );
+  NodeAssert.equal(failures, `${known}${known}`);
+  NodeFS.writeFileSync(NodePath.join(out, "failures.txt"), failures);
+  const verdict = NodeChildProcess.spawnSync(
+    process.execPath,
+    [NodePath.join(FORK, "ultra", "verdict.mjs"), out, list],
+    { encoding: "utf8" },
+  );
+  NodeFS.writeFileSync(NodePath.join(out, "verdict.exit"), `${verdict.status}\n`);
+  const asked = askGate(dir);
+  NodeAssert.notEqual(asked.status, 0, asked.stdout);
+  NodeAssert.match(asked.stdout, /^no gate: /m);
+  NodeAssert.doesNotMatch(asked.stdout, /gate passed/);
+});
+
 // What tests.sh does after the suites: failures.mjs reads each suite's report and log, verdict.mjs holds them to the list
 // of upstream's own failures. Vitest's JSON report leaves an unhandled error out; its log says it.
 NodeTest.test("a known failure beside an unhandled error fails the gate", () => {

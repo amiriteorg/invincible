@@ -1,5 +1,6 @@
 // Exits 1 where a run of fork/ultra/tests.sh failed a test that fork/ultra/known-failing.txt (upstream's own failures on
-// this machine, from fork/sync-ultra.sh --baseline) doesn't list. Writes <out>/verdict.txt and <out>/known.txt.
+// this machine, from fork/sync-ultra.sh --baseline) doesn't list, or failed it more often than the list has it. Writes
+// <out>/verdict.txt and <out>/known.txt.
 // usage: node fork/ultra/verdict.mjs <out> <known-failing.txt>
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -15,16 +16,22 @@ const lines = (file) =>
         .filter((line) => line.trim() !== "" && !line.startsWith("#"))
     : [];
 const failed = lines(NodePath.join(out, "failures.txt")).map(key);
-const known = new Set(lines(knownFile).map(key));
-const unexpected = failed.filter((line) => !known.has(line));
-const passedNow = [...known].filter((line) => !failed.includes(line));
-NodeFS.writeFileSync(
-  NodePath.join(out, "known.txt"),
-  failed
-    .filter((line) => known.has(line))
-    .map((line) => `${line}\n`)
-    .join(""),
-);
+// A line of the list allows as many failures as it is listed, once as a rule: a test named alike failing again is not
+// upstream's.
+const allowed = new Map();
+for (const line of lines(knownFile).map(key)) allowed.set(line, (allowed.get(line) ?? 0) + 1);
+const left = new Map(allowed);
+const knownNow = [];
+const unexpected = [];
+for (const line of failed) {
+  const n = left.get(line) ?? 0;
+  if (n > 0) {
+    left.set(line, n - 1);
+    knownNow.push(line);
+  } else unexpected.push(line);
+}
+const passedNow = [...allowed.keys()].filter((line) => !failed.includes(line));
+NodeFS.writeFileSync(NodePath.join(out, "known.txt"), knownNow.map((line) => `${line}\n`).join(""));
 NodeFS.writeFileSync(
   NodePath.join(out, "verdict.txt"),
   [
