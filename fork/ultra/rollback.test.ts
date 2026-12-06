@@ -521,15 +521,31 @@ NodeTest.test(
     const z = await zone({ [A]: { busy: 2 }, [B]: { writes: "a change" } });
     try {
       z.live(A);
+      // Each sleep is written down beside the calls: the waits between its asks are IDLE_POLL each (1 s here), whatever
+      // else the machine runs.
+      NodeFS.writeFileSync(
+        z.at("bin/sleep"),
+        `#!/usr/bin/env bash\necho "sleep $*" >> "$CALLS"\nexec '${which("sleep")}' "$@"\n`,
+        { mode: 0o755 },
+      );
       const ran = z.run(`switch_to ${B}`);
       NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
       NodeAssert.match(
         ran.stdout,
         /^1 threads run: waiting for their turns to end \(\d+ s of 1200 at most\)$/m,
       );
-      // By the clock, asks included.
-      NodeAssert.match(ran.stdout, /^no thread runs now, after [2-4] s$/m);
+      // It says how long it waited; the waits are two of IDLE_POLL between its three asks, and none else before the restart.
+      NodeAssert.match(ran.stdout, /^no thread runs now, after \d+ s$/m);
       const calls = z.read.calls();
+      NodeAssert.deepEqual(
+        calls
+          .slice(
+            calls.indexOf("invapp-t1 auth session issue"),
+            calls.lastIndexOf("systemctl restart"),
+          )
+          .match(/^sleep .*$/gm),
+        ["sleep 1", "sleep 1"],
+      );
       NodeAssert.equal(
         calls.match(/^invapp-t1 auth session issue --scope orchestration:read --ttl 5m /gm)?.length,
         3,
