@@ -1,0 +1,574 @@
+#!/usr/bin/env python3
+# A zone's microVM broker, as root: one process for each connection to /run/invz-vm/<zone>.sock (invz-<zone>-vm.socket,
+# Accept=yes, which only the zone's user can open; the connection is its stdin), run with python3 -I. The zone never gets
+# Docker's socket: it asks this, in one JSON line, and gets one line back, {"ok": true} or {"ok": false, "error": "..."}:
+#   {"op": "ensure", "project": P}   the project's VM (Kata+CLH, made by Docker), started if it doesn't run
+#   {"op": "stop", "project": P}     the project's VM stopped and removed, its folders unpinned
+#   {"op": "exec", "project": P, "cwd": C, "argv": [...], "tty": false}
+#                                    a command in the project's VM, as the zone's user, through its supervisor (sv.py),
+#                                    which takes the connection after the reply: frames both ways (see sv.py)
+# P is <projects>/<name>: a folder of the zone's user, with no symlink on the way to it, whose worktrees are
+# <projects>/.worktrees/<name>. Each is pinned by the descriptor that was checked, bind-mounted onto a folder of root's, so
+# the VM mounts what was checked whatever the zone does to the names after. The docker CLI runs with an environment of
+# its own, never one the zone chose; a command's environment goes to its supervisor in a frame, in memory.
+# Usage: broker.py <zone> [<vm.conf>] (default /etc/invz-<zone>/vm.conf; vm.conf.example says what it holds).
+import ctypes
+import fcntl
+import hashlib
+import json
+import os
+import pwd
+import re
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import threading
+
+SOCKETS = "/run/invz-vm"
+LINE_MAX = 1 << 20
+FRAME_MAX = 1 << 16
+ARGV_MAX = 4096
+# How long a command gets to end once its supervisor is told to kill it, before docker exec is killed too.
+GRACE = 5.0
+ZONE = re.compile(r"[a-z0-9]{2,12}")
+NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}")
+CLIENT_FRAMES = frozenset(b"EICRK")
+VM_FRAMES = frozenset(b"POXZF")
+SETTINGS = {"image", "runtime", "cpus", "memory", "network", "projects", "user", "docker", "state", "supervisor"}
+FOLDER = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC if hasattr(os, "O_PATH") else 0
+
+
+class Refused(Exception):
+    pass
+
+
+def log(zone, message):
+    print(f"invz-vm[{zone}]: {message}", file=sys.stderr, flush=True)
+
+
+def plain_path(value):
+    parts = value.split("/")
+    return (
+        value.startswith("/")
+        and all(parts[1:])
+        and not any(part in (".", "..") for part in parts)
+        and re.fullmatch(r"[A-Za-z0-9/._-]+", value) is not None
+    )
+
+
+def config(zone, path):
+    conf = {
+        "runtime": "kata-clh",
+        "cpus": "2",
+        "memory": "4g",
+        "network": "none",
+        "projects": f"/home/invz-{zone}/projects",
+        "user": f"invz-{zone}",
+        "docker": "/usr/bin/docker",
+        "state": f"{SOCKETS}/{zone}",
+        "supervisor": "/usr/local/lib/invz/vm/sv.py",
+    }
+    try:
+        lines = open(path, encoding="utf-8").read().splitlines()
+    except OSError as error:
+        raise Refused(f"no configuration: {path}: {error.strerror}") from None
+    for number, line in enumerate(lines, 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, sep, value = (part.strip() for part in line.partition("="))
+        if not sep or key not in SETTINGS or not value:
+            raise Refused(f"{path}:{number}: not a setting")
+        conf[key] = value
+    checks = {
+        "image": r"[A-Za-z0-9][A-Za-z0-9._/:@-]*",
+        "runtime": r"[A-Za-z0-9][A-Za-z0-9._-]*",
+        "cpus": r"[0-9]+(\.[0-9]+)?",
+        "memory": r"[0-9]+[kmg]?",
+        "network": r"[A-Za-z0-9][A-Za-z0-9._-]*",
+        "user": r"[a-z_][a-z0-9_-]*",
+    }
+    if "image" not in conf:
+        raise Refused(f"{path}: no image")
+    for key, pattern in checks.items():
+        if re.fullmatch(pattern, conf[key]) is None:
+            raise Refused(f"{path}: {key} is not one")
+    for key in ("projects", "docker", "state", "supervisor"):
+        if not plain_path(conf[key]):
+            raise Refused(f"{path}: {key} is not a plain absolute path")
+    return conf
+
+
+def check_peer(conn, zone, uid):
+    """The connection came through this zone's socket, from the zone's user."""
+    name = conn.getsockname()
+    if isinstance(name, bytes):
+        name = name.decode("utf-8", "replace")
+    if name != f"{SOCKETS}/{zone}.sock":
+        raise Refused(f"not zone {zone}'s socket: {name}")
+    _pid, peer, _gid = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    if peer != uid:
+        raise Refused(f"uid {peer} isn't the zone's user")
+
+
+def read_line(conn):
+    data = b""
+    while b"\n" not in data:
+        if len(data) > LINE_MAX:
+            raise Refused("a request is one line of at most 1 MiB")
+        chunk = conn.recv(65536)
+        if not chunk:
+            raise Refused("the request ended before its line did")
+        data += chunk
+    line, _, rest = data.partition(b"\n")
+    if len(line) > LINE_MAX:
+        raise Refused("a request is one line of at most 1 MiB")
+    return line, rest
+
+
+def text(value):
+    if not isinstance(value, str) or "\0" in value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+KEYS = {"ensure": {"op", "project"}, "stop": {"op", "project"}, "exec": {"op", "project", "cwd", "argv", "tty"}}
+
+
+def request(line):
+    try:
+        req = json.loads(line)
+    except (ValueError, UnicodeDecodeError):
+        raise Refused("not a JSON request") from None
+    if not isinstance(req, dict) or req.get("op") not in KEYS or set(req) != KEYS[req["op"]]:
+        raise Refused("not a request: op is ensure, exec or stop, with its own keys only")
+    if not text(req["project"]):
+        raise Refused("project is a path")
+    if req["op"] == "exec":
+        argv = req["argv"]
+        if not isinstance(argv, list) or not 1 <= len(argv) <= ARGV_MAX or not all(text(arg) for arg in argv):
+            raise Refused(f"argv is 1 to {ARGV_MAX} strings, with no NUL")
+        if not text(req["cwd"]):
+            raise Refused("cwd is a path")
+        if type(req["tty"]) is not bool:
+            raise Refused("tty is true or false")
+    return req
+
+
+def project_name(conf, project):
+    root = conf["projects"]
+    name = project[len(root) + 1 :] if project.startswith(root + "/") else ""
+    if NAME.fullmatch(name) is None:
+        raise Refused(f"not a project: {project} (a folder of {root}, named with letters, digits, . _ -)")
+    return name
+
+
+def walk(path, at=None):
+    """The folder at path, absolute or under the folder at, with no symlink anywhere on the way: a descriptor of it."""
+    fd = os.open("/", FOLDER) if at is None else os.dup(at)
+    try:
+        for part in path.split("/"):
+            if not part:
+                continue
+            if part in (".", ".."):
+                raise Refused(f"{path}: no . or .. in a path")
+            following = os.open(part, FOLDER, dir_fd=fd)
+            os.close(fd)
+            fd = following
+    except OSError as error:
+        os.close(fd)
+        raise Refused(f"{path}: not a folder with no symlink on the way ({error.strerror})") from None
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def owned(fd, uid, path):
+    if os.fstat(fd).st_uid != uid:
+        os.close(fd)
+        raise Refused(f"{path} isn't the zone's user's")
+    return fd
+
+
+def worktrees(root, name, uid, gid, path):
+    """The project's worktree folder, <projects>/.worktrees/<name>: made, the zone's user's, where it isn't there."""
+    for parent, part in ((None, ".worktrees"), (".worktrees", name)):
+        at = walk(parent, root) if parent else os.dup(root)
+        try:
+            os.mkdir(part, 0o750, dir_fd=at)
+            os.chown(part, uid, gid, dir_fd=at, follow_symlinks=False)
+        except FileExistsError:
+            pass
+        finally:
+            os.close(at)
+    return owned(walk(f".worktrees/{name}", root), uid, path)
+
+
+def libc():
+    return ctypes.CDLL(None, use_errno=True)
+
+
+def bind(source, target):
+    if libc().mount(source.encode(), target.encode(), None, 4096, None) != 0:  # MS_BIND
+        raise Refused(f"couldn't pin {target}: {os.strerror(ctypes.get_errno())}")
+
+
+def unbind(target):
+    if libc().umount2(target.encode(), 2) != 0:  # MNT_DETACH
+        raise Refused(f"couldn't unpin {target}: {os.strerror(ctypes.get_errno())}")
+
+
+def mounted(target):
+    with open("/proc/self/mountinfo", encoding="utf-8") as info:
+        return any(line.split()[4] == target for line in info)
+
+
+def pinned(target, fd):
+    if not mounted(target):
+        return False
+    here, there = os.stat(target), os.fstat(fd)
+    return (here.st_dev, here.st_ino) == (there.st_dev, there.st_ino)
+
+
+def pin(fd, target):
+    os.makedirs(target, mode=0o700, exist_ok=True)
+    if mounted(target):
+        unbind(target)
+    bind(f"/proc/self/fd/{fd}", target)
+
+
+def private_folder(path):
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    st = os.lstat(path)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) & 0o077:
+        raise Refused(f"{path} isn't a private folder of the broker's")
+
+
+def docker_env(conf):
+    """The docker CLI's whole environment: none of it the zone's, and a config folder of its own, kept empty."""
+    folder = f"{conf['state']}/docker"
+    private_folder(folder)
+    if os.listdir(folder):
+        raise Refused(f"{folder} isn't empty")
+    return {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/nonexistent", "DOCKER_CONFIG": folder, "LANG": "C.UTF-8"}
+
+
+def docker(conf, *args, check=True):
+    ran = subprocess.run(
+        [conf["docker"], *args],
+        env=docker_env(conf),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    if check and ran.returncode != 0:
+        raise Refused(f"docker {args[0]}: {ran.stderr.strip()[-400:] or f'exit {ran.returncode}'}")
+    return ran
+
+
+class Project:
+    def __init__(self, conf, zone, project, uid, gid):
+        self.conf, self.zone, self.path, self.uid, self.gid = conf, zone, project, uid, gid
+        self.name = project_name(conf, project)
+        self.worktrees = f"{conf['projects']}/.worktrees/{self.name}"
+        ident = hashlib.sha256(project.encode()).hexdigest()[:12]
+        self.container = f"invz-{zone}-{ident}"
+        self.lock_path = f"{conf['state']}/{ident}.lock"
+        self.pins = (f"{conf['state']}/{ident}/project", f"{conf['state']}/{ident}/worktrees")
+
+    def __enter__(self):
+        private_folder(self.conf["state"])
+        self.lock = os.open(self.lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        fcntl.flock(self.lock, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *_):
+        os.close(self.lock)
+
+    def status(self):
+        ran = docker(self.conf, "inspect", "--type", "container", "-f", "{{.State.Status}}", self.container, check=False)
+        return ran.stdout.strip() if ran.returncode == 0 else None
+
+    def ensure(self):
+        root = owned(walk(self.conf["projects"]), self.uid, self.conf["projects"])
+        folders = []
+        try:
+            folders.append(owned(walk(self.name, root), self.uid, self.path))
+            folders.append(worktrees(root, self.name, self.uid, self.gid, self.worktrees))
+            status = self.status()
+            if status == "running" and all(pinned(t, fd) for t, fd in zip(self.pins, folders)):
+                return "running"
+            if status is not None:
+                docker(self.conf, "rm", "-f", self.container)
+            for target, fd in zip(self.pins, folders):
+                pin(fd, target)
+            docker(self.conf, *self.run_args())
+            return "started"
+        finally:
+            for fd in [root, *folders]:
+                os.close(fd)
+
+    def run_args(self):
+        conf = self.conf
+        return [
+            "run", "-d", "--name", self.container,
+            "--runtime", conf["runtime"], "--cpus", conf["cpus"], "--memory", conf["memory"], "--network", conf["network"],
+            "--user", f"{self.uid}:{self.gid}", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+            "--init", "--restart", "no",
+            "--label", f"invz.zone={self.zone}", "--label", f"invz.project={self.path}",
+            "--mount", f"type=bind,source={self.pins[0]},target={self.path}",
+            "--mount", f"type=bind,source={self.pins[1]},target={self.worktrees}",
+            "--mount", f"type=bind,source={conf['supervisor']},target=/invz/sv.py,readonly",
+            conf["image"], "sleep", "infinity",
+        ]  # fmt: skip
+
+    def stop(self):
+        if self.status() is not None:
+            docker(self.conf, "rm", "-f", self.container)
+        for target in self.pins:
+            if os.path.isdir(target) and mounted(target):
+                unbind(target)
+            if os.path.isdir(target):
+                os.rmdir(target)
+        folder = os.path.dirname(self.pins[0])
+        if os.path.isdir(folder):
+            os.rmdir(folder)
+
+
+def inside(path, folder):
+    return path == folder or path.startswith(folder + "/")
+
+
+def clean(path):
+    """Absolute, with no empty, . or .. part: as the VM will take it, which resolves it in the VM, never on the host."""
+    return path.startswith("/") and not path.startswith("//") and os.path.normpath(path) == path
+
+
+class Reader:
+    """Frames of [type][length: 4, big-endian][payload] from a byte source, after bytes already read."""
+
+    def __init__(self, read, data=b""):
+        self.read, self.data = read, data
+
+    def exact(self, n):
+        while len(self.data) < n:
+            chunk = self.read(65536)
+            if not chunk:
+                return None
+            self.data += chunk
+        out, self.data = self.data[:n], self.data[n:]
+        return out
+
+    def frame(self, kinds):
+        head = self.exact(5)
+        if head is None:
+            return None
+        kind, size = head[0], struct.unpack(">I", head[1:])[0]
+        if kind not in kinds or size > FRAME_MAX:
+            raise ValueError(f"a frame of type {kind} and {size} bytes")
+        body = self.exact(size)
+        if body is None:
+            raise ValueError("a frame cut short")
+        return bytes([kind]), body
+
+
+def frame(kind, body=b""):
+    return kind + struct.pack(">I", len(body)) + body
+
+
+class Relay:
+    """An exec's stream: the client's frames to its supervisor in the VM, and the supervisor's back."""
+
+    def __init__(self, conn, proc, project, rest):
+        self.conn, self.proc, self.project = conn, proc, project
+        self.client = Reader(conn.recv, rest)
+        self.pid = None
+        self.exited = False
+        self.finished = False
+        self.ending = threading.Lock()
+        self.ended = False
+        self.writing = threading.Lock()
+        self.sending = threading.Lock()
+        self.errors = b""
+
+    def send(self, kind, body=b""):
+        with self.sending:
+            self.conn.sendall(frame(kind, body))
+
+    def up(self):
+        try:
+            while True:
+                got = self.client.frame(CLIENT_FRAMES)
+                if got is None:
+                    return self.end("the client left")
+                with self.writing:
+                    self.proc.stdin.write(frame(*got))
+                    self.proc.stdin.flush()
+        except ValueError as error:
+            self.end(f"the client broke its stream: {error}")
+        except OSError:
+            self.end("the stream ended")
+
+    def down(self):
+        vm = Reader(self.proc.stdout.read1)
+        try:
+            while True:
+                got = vm.frame(VM_FRAMES)
+                if got is None:
+                    return
+                kind, body = got
+                if kind == b"P" and body.isdigit():
+                    self.pid = int(body)
+                self.exited = self.exited or kind == b"Z"
+                self.send(kind, body)
+        except ValueError as error:
+            self.end(f"the VM's side broke its stream: {error}")
+        except OSError:
+            self.end("the client left")
+
+    def stderr(self):
+        for chunk in iter(lambda: self.proc.stderr.read1(4096), b""):
+            self.errors = (self.errors + chunk)[-2048:]
+
+    def end(self, why):
+        """Its command killed, by its supervisor or else by its pid, and docker exec gone: never a process left behind."""
+        with self.ending:
+            if self.ended or self.finished:
+                return
+            self.ended = True
+        log(self.project.zone, f"{self.project.container}: {why}")
+        with self.writing:
+            try:
+                self.proc.stdin.write(frame(b"K"))
+                self.proc.stdin.close()
+            except OSError:
+                pass
+        try:
+            self.proc.wait(GRACE)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
+            self.kill_by_pid()
+        try:
+            self.conn.shutdown(2)  # SHUT_RDWR
+        except OSError:
+            pass
+
+    def kill_by_pid(self):
+        """The command's session killed in the VM by its pid, where its supervisor may not have: docker exec is gone."""
+        if self.pid is not None and not self.exited:
+            log(self.project.zone, f"{self.project.container}: killing the session of pid {self.pid}")
+            user = f"{self.project.uid}:{self.project.gid}"
+            args = ("exec", "--user", user, self.project.container, "python3", "/invz/sv.py", "--kill", str(self.pid))
+            docker(self.project.conf, *args, check=False)
+
+    def run(self):
+        threads = [threading.Thread(target=f, daemon=True) for f in (self.up, self.down, self.stderr)]
+        for thread in threads:
+            thread.start()
+        code = self.proc.wait()
+        # Its pipes are docker exec's alone, but a stream left open by anything else holds no broker up.
+        threads[1].join(GRACE)
+        threads[2].join(GRACE)
+        if not self.exited and not self.ended:
+            self.kill_by_pid()
+            why = self.errors.decode("utf-8", "replace").strip() or f"docker exec ended: exit {code}"
+            try:
+                self.send(b"F", why.encode()[-2048:])
+            except OSError:
+                pass
+        with self.ending:
+            self.finished = True
+        try:
+            self.conn.shutdown(2)
+        except OSError:
+            pass
+        threads[0].join(GRACE + 1)
+        return 0 if self.exited and not self.ended else 1
+
+
+def execute(conn, project, req, rest):
+    cwd = req["cwd"]
+    if not clean(cwd) or not (inside(cwd, project.path) or inside(cwd, project.worktrees)):
+        raise Refused(f"cwd isn't in the project or its worktrees: {cwd}")
+    with project:
+        project.ensure()
+    command = [project.conf["docker"], "exec", "-i", "--user", f"{project.uid}:{project.gid}", "--workdir", cwd]
+    command += [project.container, "python3", "/invz/sv.py", *(["--tty"] if req["tty"] else []), "--", *req["argv"]]
+    proc = subprocess.Popen(
+        command,
+        env=docker_env(project.conf),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    conn.sendall(b'{"ok":true}\n')
+    log(project.zone, f"exec in {project.container}: {os.path.basename(req['argv'][0])}")
+    return Relay(conn, proc, project, rest).run()
+
+
+def serve(conn, zone, conf_path):
+    conf = config(zone, conf_path)
+    try:
+        user = pwd.getpwnam(conf["user"])
+    except KeyError:
+        raise Refused(f"no user {conf['user']}") from None
+    if user.pw_uid == 0:
+        raise Refused("the zone's user is never root")
+    check_peer(conn, zone, user.pw_uid)
+    line, rest = read_line(conn)
+    req = request(line)
+    project = Project(conf, zone, req["project"], user.pw_uid, user.pw_gid)
+    if req["op"] == "exec":
+        return execute(conn, project, req, rest)
+    with project:
+        if req["op"] == "ensure":
+            said = project.ensure()
+        else:
+            project.stop()
+            said = "stopped"
+    log(zone, f"{req['op']} {project.path}: {said}")
+    conn.sendall(json.dumps({"ok": True, "vm": said}).encode() + b"\n")
+    return 0
+
+
+def linger(conn):
+    """The refusal read before the connection closes, whatever the client is still sending: at most 16 MiB, or 1 s."""
+    conn.shutdown(socket.SHUT_WR)
+    conn.settimeout(1)
+    for _ in range(256):
+        if not conn.recv(65536):
+            break
+
+
+def main(argv):
+    if len(argv) not in (2, 3) or ZONE.fullmatch(argv[1]) is None:
+        print("usage: broker.py <zone> [<vm.conf>], with the connection as stdin", file=sys.stderr)
+        return 2
+    zone = argv[1]
+    conn = socket.socket(fileno=0)
+    try:
+        return serve(conn, zone, argv[2] if len(argv) == 3 else f"/etc/invz-{zone}/vm.conf")
+    except Refused as error:
+        log(zone, f"refused: {error}")
+        try:
+            conn.sendall(json.dumps({"ok": False, "error": str(error)}).encode() + b"\n")
+            linger(conn)
+        except OSError:
+            pass
+        return 1
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -1,0 +1,766 @@
+// Run: node --test fork/ultra/vm/broker.test.ts. The microVM broker (broker.py) and its VMs' supervisor (sv.py), hostile
+// inputs first: the broker runs as the zone's user, behind a driver that accepts as systemd does and records each bind mount
+// (root's) as the folder its descriptor names; a stand-in docker records each call with its whole environment, and its exec
+// runs sv.py here, as a VM would. Kata itself is tried on Ultra.
+import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeNet from "node:net";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeTest from "node:test";
+
+const HERE = import.meta.dirname;
+const PYTHON = NodeChildProcess.spawnSync("sh", ["-c", "command -v python3"], {
+  encoding: "utf8",
+}).stdout.trim();
+// Each test skips on its own, so a skip is counted where the broker can't run: it is Linux's.
+const ONLY_LINUX =
+  NodeChildProcess.spawnSync(PYTHON || "python3", [
+    "-I",
+    "-c",
+    "import os, socket; os.O_PATH; socket.SO_PEERCRED",
+  ]).status === 0
+    ? {}
+    : { skip: "no Python 3 with Linux's O_PATH and SO_PEERCRED here: the broker is Linux's" };
+
+const DRIVER = `import importlib.util, json, os, socket, sys
+broker_path, zone, conf, sockets, pins_path, *opts = sys.argv[1:]
+spec = importlib.util.spec_from_file_location("broker", broker_path)
+broker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(broker)
+broker.SOCKETS = opts[opts.index("--expect") + 1] if "--expect" in opts else sockets
+if "--grace" in opts:
+    broker.GRACE = float(opts[opts.index("--grace") + 1])
+swap = [opts[opts.index("--swap") + 1]] if "--swap" in opts else []
+def load():
+    try:
+        return json.load(open(pins_path))
+    except FileNotFoundError:
+        return {}
+def save(pins):
+    json.dump(pins, open(pins_path + ".new", "w"))
+    os.replace(pins_path + ".new", pins_path)
+def bind(source, target):
+    if swap:
+        folder = swap.pop()
+        os.rename(folder, folder + ".old")
+        os.symlink("/etc", folder)
+    pins = load()
+    pins[target] = os.readlink(source)
+    save(pins)
+def unbind(target):
+    pins = load()
+    pins.pop(target, None)
+    save(pins)
+broker.bind, broker.unbind = bind, unbind
+broker.mounted = lambda target: target in load()
+broker.pinned = lambda target, fd: load().get(target) == os.readlink(f"/proc/self/fd/{fd}")
+listener = socket.socket(socket.AF_UNIX)
+if os.path.exists(f"{sockets}/{zone}.sock"):
+    os.unlink(f"{sockets}/{zone}.sock")
+listener.bind(f"{sockets}/{zone}.sock")
+listener.listen(16)
+print("ready", flush=True)
+children = []
+for _ in range(int(opts[opts.index("--accept") + 1]) if "--accept" in opts else 1):
+    conn, _ = listener.accept()
+    pid = os.fork()
+    if pid == 0:
+        listener.close()
+        os.dup2(conn.fileno(), 0)
+        conn.close()
+        os._exit(broker.main(["broker.py", zone, conf]))
+    conn.close()
+    children.append(pid)
+print("exits", *[os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) for pid in children], flush=True)
+`;
+
+const STAND_IN = (python: string, sv: string) => `#!${python}
+import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+with open(f"{here}/docker.log", "a") as log:
+    log.write(json.dumps({"argv": sys.argv[1:], "env": dict(os.environ)}) + "\\n")
+def load():
+    try:
+        return json.load(open(f"{here}/containers.json"))
+    except FileNotFoundError:
+        return {}
+def save(containers):
+    json.dump(containers, open(f"{here}/containers.json", "w"))
+args = sys.argv[1:]
+containers = load()
+if args[0] == "inspect":
+    if args[-1] not in containers:
+        sys.exit(f"Error: No such container: {args[-1]}")
+    print(containers[args[-1]])
+elif args[0] == "run":
+    containers[args[args.index("--name") + 1]] = "running"
+    save(containers)
+elif args[0] == "rm":
+    containers.pop(args[-1], None)
+    save(containers)
+elif args[0] == "exec":
+    i, workdir = 1, None
+    while args[i].startswith("-"):
+        if args[i] == "--workdir":
+            workdir = args[i + 1]
+        i += 1 if args[i] == "-i" else 2
+    name, command = args[i], args[i + 1 :]
+    if os.path.exists(f"{here}/stuck") and "--kill" not in command:
+        pid = str(os.getpid()).encode()
+        sys.stdout.buffer.write(b"P" + len(pid).to_bytes(4, "big") + pid)
+        sys.stdout.buffer.flush()
+        __import__("time").sleep(60)
+        sys.exit(0)
+    if os.path.exists(f"{here}/dies") and "--kill" not in command:
+        subprocess = __import__("subprocess")
+        sleeper = subprocess.Popen(["sleep", "300"], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        pid = str(sleeper.pid).encode()
+        sys.stdout.buffer.write(b"P" + len(pid).to_bytes(4, "big") + pid)
+        sys.stdout.buffer.flush()
+        sys.exit(1)
+    if containers.get(name) != "running":
+        sys.exit("Error response from daemon: container is not running")
+    if command[:2] != ["python3", "/invz/sv.py"]:
+        sys.exit(f"stand-in docker: not the supervisor: {command}")
+    if workdir and os.path.isdir(workdir):
+        os.chdir(workdir)
+    os.execv(sys.executable, [sys.executable, "-I", ${JSON.stringify(sv)}, *command[2:]])
+else:
+    sys.exit(f"stand-in docker: no {args[0]}")
+`;
+
+type Call = { argv: string[]; env: Record<string, string> };
+type Frame = [string, Buffer];
+
+const frame = (kind: string, body: Buffer | string = "") => {
+  const payload = Buffer.from(body);
+  const head = Buffer.alloc(5);
+  head.write(kind, 0, "latin1");
+  head.writeUInt32BE(payload.length, 1);
+  return Buffer.concat([head, payload]);
+};
+
+function frames(data: Buffer): Frame[] {
+  const out: Frame[] = [];
+  let at = 0;
+  while (at + 5 <= data.length) {
+    const size = data.readUInt32BE(at + 1);
+    if (at + 5 + size > data.length) break;
+    out.push([String.fromCharCode(data[at]!), data.subarray(at + 5, at + 5 + size)]);
+    at += 5 + size;
+  }
+  return out;
+}
+
+function zone(options: { user?: string } = {}) {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-vm-"));
+  const home = NodePath.join(dir, "home");
+  const projects = NodePath.join(home, "projects");
+  for (const folder of [NodePath.join(projects, "proj"), NodePath.join(home, ".invincible-app")]) {
+    NodeFS.mkdirSync(folder, { recursive: true });
+  }
+  NodeFS.writeFileSync(NodePath.join(projects, "proj/marker"), "A\n");
+  NodeFS.mkdirSync(NodePath.join(dir, "sockets"));
+  NodeFS.writeFileSync(NodePath.join(dir, "driver.py"), DRIVER);
+  NodeFS.writeFileSync(
+    NodePath.join(dir, "docker"),
+    STAND_IN(PYTHON, NodePath.join(HERE, "sv.py")),
+    {
+      mode: 0o755,
+    },
+  );
+  const conf = NodePath.join(dir, "vm.conf");
+  NodeFS.writeFileSync(
+    conf,
+    [
+      "image = test/image@sha256:0123",
+      `projects = ${projects}`,
+      `user = ${options.user ?? NodeOS.userInfo().username}`,
+      `docker = ${NodePath.join(dir, "docker")}`,
+      `state = ${NodePath.join(dir, "state")}`,
+      `supervisor = ${NodePath.join(HERE, "sv.py")}`,
+      "",
+    ].join("\n"),
+  );
+  const calls = (): Call[] =>
+    NodeFS.existsSync(NodePath.join(dir, "docker.log"))
+      ? NodeFS.readFileSync(NodePath.join(dir, "docker.log"), "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as Call)
+      : [];
+  const pins = (): Record<string, string> =>
+    NodeFS.existsSync(NodePath.join(dir, "pins.json"))
+      ? (JSON.parse(NodeFS.readFileSync(NodePath.join(dir, "pins.json"), "utf8")) as Record<
+          string,
+          string
+        >)
+      : {};
+  const runs = () => calls().filter((call) => call.argv[0] === "run");
+  // Starts the driver: one broker for each of the next `accept` connections; `exits` resolves with their exit codes.
+  async function start(...opts: string[]) {
+    const driver = NodeChildProcess.spawn(
+      PYTHON,
+      [
+        "-I",
+        NodePath.join(dir, "driver.py"),
+        NodePath.join(HERE, "broker.py"),
+        "t1",
+        conf,
+        NodePath.join(dir, "sockets"),
+        NodePath.join(dir, "pins.json"),
+        ...opts,
+      ],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let out = "";
+    let err = "";
+    driver.stderr.on("data", (chunk: Buffer) => (err += chunk.toString()));
+    const exits = new Promise<number[]>((resolve) => {
+      driver.on("close", () => {
+        const said = /^exits (.*)$/m.exec(out);
+        resolve(said ? said[1]!.split(" ").map(Number) : [-1]);
+      });
+    });
+    await new Promise<void>((resolve, reject) => {
+      driver.stdout.on("data", (chunk: Buffer) => {
+        out += chunk.toString();
+        if (out.startsWith("ready\n")) resolve();
+      });
+      driver.on("close", () => reject(new Error(`the driver ended: ${err}`)));
+    });
+    return { exits, log: () => err };
+  }
+  const socketPath = NodePath.join(dir, "sockets/t1.sock");
+  return {
+    dir,
+    home,
+    projects,
+    conf,
+    calls,
+    runs,
+    pins,
+    start,
+    socketPath,
+    done: () => NodeFS.rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+// One request; the reply's line, and whatever frames follow until the broker closes the connection.
+function talk(
+  path: string,
+  sent: Buffer[],
+  options: { leaveWhen?: (got: Frame[]) => boolean; end?: boolean } = {},
+) {
+  return new Promise<{ reply: { ok: boolean; error?: string; vm?: string }; frames: Frame[] }>(
+    (resolve) => {
+      const sock = NodeNet.connect(path);
+      let data = Buffer.alloc(0);
+      let reply: { ok: boolean; error?: string; vm?: string } | undefined;
+      let left = false;
+      const finish = () => {
+        const got = reply === undefined ? [] : frames(data);
+        resolve({
+          reply: reply ?? { ok: false, error: `no reply: ${data.toString()}` },
+          frames: got,
+        });
+      };
+      sock.on("connect", () => {
+        for (const part of sent) sock.write(part);
+        if (options.end) sock.end();
+      });
+      sock.on("data", (chunk: Buffer) => {
+        data = Buffer.concat([data, chunk]);
+        if (reply === undefined) {
+          const end = data.indexOf(10);
+          if (end < 0) return;
+          reply = JSON.parse(data.subarray(0, end).toString()) as { ok: boolean; error?: string };
+          data = data.subarray(end + 1);
+        }
+        if (!left && options.leaveWhen?.(frames(data))) {
+          left = true;
+          sock.destroy();
+          finish();
+        }
+      });
+      // A refusal can close the connection while a request is still being written: its reply is read all the same.
+      sock.on("error", () => undefined);
+      sock.on("close", () => {
+        if (!left) finish();
+      });
+    },
+  );
+}
+
+const line = (request: unknown) => Buffer.from(`${JSON.stringify(request)}\n`);
+const env = (vars: Record<string, string>) => frame("E", JSON.stringify(vars));
+// Gone, or a zombie no one has reaped yet: either way it runs nothing.
+const gone = (pid: number) => {
+  try {
+    const stat = NodeFS.readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat[stat.lastIndexOf(")") + 2] === "Z";
+  } catch {
+    return true;
+  }
+};
+
+async function refused(t1: ReturnType<typeof zone>, request: unknown | Buffer, why: RegExp) {
+  const started = t1.runs().length;
+  const broker = await t1.start();
+  const { reply } = await talk(
+    t1.socketPath,
+    [Buffer.isBuffer(request) ? request : line(request)],
+    { end: true },
+  );
+  NodeAssert.deepEqual(await broker.exits, [1], broker.log());
+  NodeAssert.equal(reply.ok, false);
+  NodeAssert.match(reply.error ?? "", why);
+  NodeAssert.equal(t1.runs().length, started, "no VM was started");
+}
+
+NodeTest.test(
+  "a project is a folder of the projects folder by its name, or nothing",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      for (const project of [
+        `${t1.projects}/../.invincible-app`,
+        `${t1.projects}/proj/../proj`,
+        `${t1.projects}/proj/sub`,
+        "/etc",
+        t1.home,
+        `${t1.home}/.invincible-app`,
+        t1.projects,
+        `${t1.projects}/`,
+        `${t1.projects}/.worktrees`,
+        `${t1.projects}/.hidden`,
+        `${t1.projects}/-x`,
+        `${t1.projects}/a b`,
+        `${t1.projects}/a;b`,
+        `${t1.projects}/a\nb`,
+        "projects/proj",
+      ]) {
+        await refused(t1, { op: "ensure", project }, /^not a project: /);
+      }
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "no symlink anywhere on the way to a project or its worktrees is followed",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      NodeFS.symlinkSync("/etc", NodePath.join(t1.projects, "outside"));
+      await refused(
+        t1,
+        { op: "ensure", project: `${t1.projects}/outside` },
+        /not a folder with no symlink/,
+      );
+      NodeFS.mkdirSync(NodePath.join(t1.projects, ".worktrees"));
+      NodeFS.symlinkSync("/etc", NodePath.join(t1.projects, ".worktrees/proj"));
+      await refused(
+        t1,
+        { op: "ensure", project: `${t1.projects}/proj` },
+        /not a folder with no symlink/,
+      );
+      NodeFS.rmSync(NodePath.join(t1.projects, ".worktrees/proj"));
+      // The projects folder itself a symlink, as the zone's user can make it: the walk from / stops there.
+      NodeFS.renameSync(t1.projects, `${t1.projects}.real`);
+      NodeFS.symlinkSync(`${t1.projects}.real`, t1.projects);
+      await refused(
+        t1,
+        { op: "ensure", project: `${t1.projects}/proj` },
+        /not a folder with no symlink/,
+      );
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a project swapped for a symlink after its check is never what is pinned",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      const broker = await t1.start("--swap", project);
+      const { reply } = await talk(t1.socketPath, [line({ op: "ensure", project })]);
+      NodeAssert.deepEqual(await broker.exits, [0], broker.log());
+      NodeAssert.deepEqual(reply, { ok: true, vm: "started" });
+      NodeAssert.equal(NodeFS.readlinkSync(project), "/etc", "the name was swapped");
+      const pinned = Object.entries(t1.pins());
+      NodeAssert.deepEqual(
+        pinned.map(([target, folder]) => [NodePath.basename(target), folder]),
+        [
+          ["project", `${project}.old`],
+          ["worktrees", `${t1.projects}/.worktrees/proj`],
+        ],
+      );
+      const run = t1.runs()[0]!.argv;
+      NodeAssert.ok(
+        run.includes(`type=bind,source=${pinned[0]![0]},target=${project}`),
+        run.join(" "),
+      );
+      // And once it is a symlink, it is no project.
+      await refused(t1, { op: "ensure", project }, /not a folder with no symlink/);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a request is one line of JSON, an op with its own keys, of the right types",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    const project = `${t1.projects}/proj`;
+    const exec = { op: "exec", project, cwd: project, argv: ["true"], tty: false };
+    try {
+      for (const [request, why] of [
+        [Buffer.from("not json\n"), /^not a JSON request$/],
+        [Buffer.from('{"op": "ensure", "project": "x"'), /^the request ended before its line did$/],
+        [
+          Buffer.from(`{"op": "ensure", "project": "${"x".repeat(1 << 20)}"}\n`),
+          /^a request is one line of at most 1 MiB$/,
+        ],
+        [{ op: "run", project }, /^not a request: /],
+        [{ op: "ensure", project, extra: 1 }, /^not a request: /],
+        [{ op: "ensure", project: 7 }, /^project is a path$/],
+        [{ ...exec, argv: [] }, /^argv is 1 to 4096 strings/],
+        [{ ...exec, argv: ["a\u0000b"] }, /^argv is 1 to 4096 strings/],
+        [{ ...exec, argv: Array.from({ length: 4097 }, () => "x") }, /^argv is 1 to 4096 strings/],
+        [{ ...exec, argv: "true" }, /^argv is 1 to 4096 strings/],
+        [{ ...exec, tty: "no" }, /^tty is true or false$/],
+        [{ ...exec, cwd: "/etc" }, /^cwd isn't in the project or its worktrees/],
+        [{ ...exec, cwd: `${project}/../..` }, /^cwd isn't in the project or its worktrees/],
+        [{ ...exec, cwd: `${project}/./x` }, /^cwd isn't in the project or its worktrees/],
+      ] as const) {
+        await refused(t1, request, why);
+      }
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "only the zone's user, through the zone's socket, and never root",
+  ONLY_LINUX,
+  async () => {
+    const asNobody = zone({ user: "nobody" });
+    const asRoot = zone({ user: "root" });
+    const elsewhere = zone();
+    try {
+      const ensure = (t1: ReturnType<typeof zone>) => ({
+        op: "ensure",
+        project: `${t1.projects}/proj`,
+      });
+      await refused(asNobody, ensure(asNobody), /^uid \d+ isn't the zone's user$/);
+      await refused(asRoot, ensure(asRoot), /^the zone's user is never root$/);
+      const broker = await elsewhere.start("--expect", "/run/invz-vm");
+      const { reply } = await talk(elsewhere.socketPath, [line(ensure(elsewhere))]);
+      NodeAssert.deepEqual(await broker.exits, [1]);
+      NodeAssert.match(reply.error ?? "", /^not zone t1's socket: /);
+    } finally {
+      for (const t1 of [asNobody, asRoot, elsewhere]) t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a VM is started once for two asks at once, held to its pins, and stopped",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      const broker = await t1.start("--accept", "2");
+      const both = await Promise.all(
+        [1, 2].map(() => talk(t1.socketPath, [line({ op: "ensure", project })])),
+      );
+      NodeAssert.deepEqual(await broker.exits, [0, 0], broker.log());
+      NodeAssert.deepEqual(both.map(({ reply }) => reply.vm).sort(), ["running", "started"]);
+      NodeAssert.equal(t1.runs().length, 1);
+      const run = t1.runs()[0]!.argv;
+      const id = run[run.indexOf("--name") + 1]!.replace(/^invz-t1-/, "");
+      const value = (flag: string) => run[run.indexOf(flag) + 1];
+      NodeAssert.equal(value("--user"), `${NodeOS.userInfo().uid}:${NodeOS.userInfo().gid}`);
+      NodeAssert.equal(value("--network"), "none");
+      NodeAssert.equal(value("--security-opt"), "no-new-privileges");
+      NodeAssert.equal(value("--cap-drop"), "ALL");
+      NodeAssert.ok(
+        !run.some((arg) => /privileged|--device|--pid|--ipc|host/.test(arg)),
+        run.join(" "),
+      );
+      NodeAssert.deepEqual(
+        run
+          .filter((_, i) => run[i - 1] === "--mount")
+          .map((mount) => mount.replaceAll(t1.dir, "<dir>").replaceAll(HERE, "<here>")),
+        [
+          `type=bind,source=<dir>/state/${id}/project,target=<dir>/home/projects/proj`,
+          `type=bind,source=<dir>/state/${id}/worktrees,target=<dir>/home/projects/.worktrees/proj`,
+          "type=bind,source=<here>/sv.py,target=/invz/sv.py,readonly",
+        ],
+      );
+      NodeAssert.equal(
+        NodeFS.statSync(`${t1.projects}/.worktrees/proj`).uid,
+        NodeOS.userInfo().uid,
+      );
+      const stopping = await t1.start();
+      const stopped = await talk(t1.socketPath, [line({ op: "stop", project })]);
+      NodeAssert.deepEqual(await stopping.exits, [0], stopping.log());
+      NodeAssert.deepEqual(stopped.reply, { ok: true, vm: "stopped" });
+      NodeAssert.deepEqual(t1.calls().at(-1)!.argv.slice(0, 2), ["rm", "-f"]);
+      NodeAssert.deepEqual(t1.pins(), {});
+      NodeAssert.deepEqual(
+        NodeFS.readdirSync(NodePath.join(t1.dir, "state"))
+          .filter((name) => !name.endsWith(".lock"))
+          .sort(),
+        ["docker"],
+      );
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "the docker CLI's environment is the broker's own; the command's goes to it alone",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      const hostile = {
+        LD_PRELOAD: "/tmp/x.so",
+        DOCKER_HOST: "tcp://203.0.113.1:2375",
+        HOME: "/root",
+        NEWLINE: "a\nb=c",
+      };
+      const broker = await t1.start();
+      const said =
+        "import json, os; print(json.dumps({k: os.environ.get(k) for k in ['LD_PRELOAD', 'DOCKER_HOST', 'HOME', 'NEWLINE']}))";
+      const { reply, frames: got } = await talk(t1.socketPath, [
+        line({ op: "exec", project, cwd: project, argv: [PYTHON, "-I", "-c", said], tty: false }),
+        env(hostile),
+      ]);
+      NodeAssert.deepEqual(await broker.exits, [0], broker.log());
+      NodeAssert.equal(reply.ok, true);
+      const out = Buffer.concat(
+        got.filter(([kind]) => kind === "O").map(([, body]) => body),
+      ).toString();
+      NodeAssert.deepEqual(JSON.parse(out), hostile);
+      NodeAssert.deepEqual(got.at(-1), ["Z", Buffer.from([0, 0, 0, 0])]);
+      for (const call of t1.calls()) {
+        NodeAssert.deepEqual(call.env, {
+          PATH: "/usr/sbin:/usr/bin:/sbin:/bin",
+          HOME: "/nonexistent",
+          DOCKER_CONFIG: NodePath.join(t1.dir, "state/docker"),
+          LANG: "C.UTF-8",
+        });
+      }
+      const exec = t1.calls().find((call) => call.argv[0] === "exec")!.argv;
+      NodeAssert.deepEqual(
+        exec.slice(exec.indexOf("--") + 1),
+        [PYTHON, "-I", "-c", said],
+        "argv as given, never a shell",
+      );
+      NodeAssert.deepEqual(NodeFS.readdirSync(NodePath.join(t1.dir, "state/docker")), []);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a command's stdin ends when the client says so, and nothing waits on the bytes sent before",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      const broker = await t1.start();
+      const { frames: got } = await talk(t1.socketPath, [
+        line({ op: "exec", project, cwd: project, argv: ["cat"], tty: false }),
+        env({ PATH: "/usr/bin:/bin" }),
+        frame("I", "hello\n"),
+        frame("I", "x".repeat(65536)),
+        frame("C"),
+      ]);
+      NodeAssert.deepEqual(await broker.exits, [0], broker.log());
+      NodeAssert.deepEqual(
+        got.map(([kind]) => kind).filter((kind) => kind !== "O"),
+        ["P", "Z"],
+      );
+      const out = Buffer.concat(
+        got.filter(([kind]) => kind === "O").map(([, body]) => body),
+      ).toString();
+      NodeAssert.equal(out, `hello\n${"x".repeat(65536)}`);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a client that leaves takes its command's whole session with it",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      const broker = await t1.start();
+      const { frames: got } = await talk(
+        t1.socketPath,
+        [
+          line({
+            op: "exec",
+            project,
+            cwd: project,
+            argv: ["sh", "-c", "sleep 300 & echo $!; wait"],
+            tty: false,
+          }),
+          env({ PATH: "/usr/bin:/bin" }),
+        ],
+        { leaveWhen: (seen) => seen.some(([kind]) => kind === "O") },
+      );
+      NodeAssert.deepEqual(await broker.exits, [1], broker.log());
+      const shell = Number(got.find(([kind]) => kind === "P")![1].toString());
+      const sleep = Number(
+        got
+          .find(([kind]) => kind === "O")![1]
+          .toString()
+          .trim(),
+      );
+      NodeAssert.ok(gone(shell), `the command ${shell} still runs`);
+      NodeAssert.ok(gone(sleep), `its background sleep ${sleep} still runs`);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a broken stream from the client ends the command, and says why",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      for (const bad of [
+        Buffer.concat([Buffer.from("I"), Buffer.from([0, 1, 0, 1])]),
+        frame("Q", "x"),
+      ]) {
+        const broker = await t1.start();
+        const { reply, frames: got } = await talk(t1.socketPath, [
+          line({ op: "exec", project, cwd: project, argv: ["sleep", "300"], tty: false }),
+          env({ PATH: "/usr/bin:/bin" }),
+          bad,
+        ]);
+        NodeAssert.deepEqual(await broker.exits, [1], broker.log());
+        NodeAssert.equal(reply.ok, true);
+        const pid = Number(got.find(([kind]) => kind === "P")?.[1].toString());
+        NodeAssert.ok(Number.isInteger(pid) && gone(pid), `the command ${pid} still runs`);
+        NodeAssert.match(
+          broker.log(),
+          /the client broke its stream: a frame of type \d+ and \d+ bytes/,
+        );
+      }
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a VM's side that never answers is cut off after the grace, and its command killed by pid",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      NodeFS.writeFileSync(NodePath.join(t1.dir, "stuck"), "");
+      const broker = await t1.start("--grace", "0.2");
+      const { frames: got } = await talk(
+        t1.socketPath,
+        [line({ op: "exec", project, cwd: project, argv: ["true"], tty: false }), env({})],
+        { leaveWhen: (seen) => seen.some(([kind]) => kind === "P") },
+      );
+      NodeAssert.deepEqual(await broker.exits, [1], broker.log());
+      const stuck = got.find(([kind]) => kind === "P")![1].toString();
+      NodeAssert.ok(gone(Number(stuck)), `docker exec ${stuck} still runs`);
+      const kill = t1.calls().at(-1)!.argv;
+      NodeAssert.deepEqual(kill.slice(kill.indexOf("python3")), [
+        "python3",
+        "/invz/sv.py",
+        "--kill",
+        stuck,
+      ]);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a docker exec that dies on its own leaves no command behind: the broker kills it by its pid",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      NodeFS.writeFileSync(NodePath.join(t1.dir, "dies"), "");
+      const broker = await t1.start();
+      const { frames: got } = await talk(t1.socketPath, [
+        line({ op: "exec", project, cwd: project, argv: ["true"], tty: false }),
+        env({}),
+      ]);
+      NodeAssert.deepEqual(await broker.exits, [1], broker.log());
+      const pid = got.find(([kind]) => kind === "P")![1].toString();
+      NodeAssert.deepEqual(got.at(-1)?.[0], "F");
+      NodeAssert.ok(gone(Number(pid)), `the command ${pid} still runs`);
+      const kill = t1.calls().at(-1)!.argv;
+      NodeAssert.deepEqual(kill.slice(kill.indexOf("python3")), [
+        "python3",
+        "/invz/sv.py",
+        "--kill",
+        pid,
+      ]);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test("its first frame is the environment, or it runs nothing", ONLY_LINUX, () => {
+  for (const [input, why] of [
+    [frame("I", "x"), /the first frame is the environment/],
+    [frame("E", "[1]"), /the environment is an object/],
+    [frame("E", JSON.stringify({ "A=B": "x" })), /the environment is an object/],
+    [frame("E", JSON.stringify({ A: "\u0000" })), /the environment is an object/],
+  ] as const) {
+    const ran = NodeChildProcess.spawnSync(
+      PYTHON,
+      ["-I", NodePath.join(HERE, "sv.py"), "--", "true"],
+      {
+        input,
+        cwd: NodeOS.tmpdir(),
+      },
+    );
+    const got = frames(ran.stdout);
+    NodeAssert.equal(ran.status, 2);
+    NodeAssert.equal(got.length, 1);
+    NodeAssert.equal(got[0]![0], "F");
+    NodeAssert.match(got[0]![1].toString(), why);
+  }
+});
