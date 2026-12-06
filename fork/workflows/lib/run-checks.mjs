@@ -1,10 +1,11 @@
-// The one place the checks gate runs a command (fork/workflows/checks-gate.ts): on this machine, in the checkout, at
-// nice 10, in a process group of its own that the timeout or an abort (the run cancelled) stops whole. Running it in the
-// project's microVM instead is a change to this file alone. It never throws: a command that can't start comes back with
-// its error.
+// The one place the checks gate runs a command: here, in the checkout, at nice 10, in its own process group, which the
+// timeout or an abort kills whole. The verdict is the shell's exit; what it leaves running gets a short grace, then goes.
+// The engine doesn't interrupt a step in flight, so a cancelled run's check runs on until it ends or times out. A
+// microVM replaces this file alone. It never throws: a command that can't start comes back with its error.
 import * as NodeChildProcess from "node:child_process";
 
 const KEEP_BYTES = 64 * 1024;
+const GRACE_MS = 3000;
 // The server's secrets stay out of the checks, and so out of their output, which goes to the agent.
 const SECRET_NAME = /key|token|secret|password|credential|auth/i;
 
@@ -14,6 +15,8 @@ export function runChecks({ command, cwd, timeoutMs, signal }) {
     let output = Buffer.alloc(0);
     let timedOut = false;
     let done = false;
+    let exited;
+    let grace;
     const child = NodeChildProcess.spawn("nice", ["-n", "10", "sh", "-c", command], {
       cwd,
       env: Object.fromEntries(
@@ -36,6 +39,7 @@ export function runChecks({ command, cwd, timeoutMs, signal }) {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      clearTimeout(grace);
       signal?.removeEventListener("abort", stop);
       resolve({ ...result, output: output.toString("utf8"), durationMs: Date.now() - started });
     };
@@ -48,9 +52,22 @@ export function runChecks({ command, cwd, timeoutMs, signal }) {
     child.on("error", (error) =>
       finish({ exitCode: null, signal: null, timedOut, error: error.code ?? error.message }),
     );
-    child.on("close", (exitCode, killedBy) =>
-      finish({ exitCode, signal: timedOut ? null : killedBy, timedOut, error: null }),
-    );
+    child.on("exit", (exitCode, killedBy) => {
+      clearTimeout(timer);
+      exited = { exitCode, signal: timedOut ? null : killedBy, timedOut, error: null };
+      grace = setTimeout(() => {
+        stop();
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish(exited);
+      }, GRACE_MS);
+    });
+    // Every pipe closed. What the shell left behind with its output redirected still goes before the verdict.
+    child.on("close", () => {
+      if (exited === undefined) return;
+      stop();
+      finish(exited);
+    });
     if (signal?.aborted) stop();
   });
 }

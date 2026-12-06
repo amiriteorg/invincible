@@ -24,14 +24,22 @@ export function classify(ran) {
   return { status: "broken", reason: "the command gave no exit status" };
 }
 
-/** Attempts 1 to 5 (3), a timeout of 1 to 120 minutes (30), and a short name for the run's line. */
+/**
+ * Attempts 1 to 5 (3), a timeout of 1 to 120 minutes (30), and a short name for the run's line: the
+ * command's first word that sets no variable, by its base name, or `checks` when that is no plain word.
+ */
 export function bounds(payload) {
   const whole = (value, fallback, low, high) =>
     Math.min(high, Math.max(low, Math.floor(Number.isFinite(value) ? value : fallback)));
+  const plain = (word) => (/^[\w.@+-]{1,40}$/u.test(word ?? "") ? word : "checks");
+  const program = payload.command
+    .trim()
+    .split(/\s+/)
+    .find((word) => !word.includes("="));
   return {
     attempts: whole(payload.attempts, 3, 1, 5),
     timeoutMs: whole(payload.timeoutMinutes, 30, 1, 120) * 60_000,
-    name: payload.name ?? payload.command.trim().split(/\s+/)[0],
+    name: plain(payload.name ?? program?.split("/").at(-1)),
   };
 }
 

@@ -40,6 +40,10 @@ NodeTest.test("attempts and the timeout stay within their bounds", () => {
   );
   NodeAssert.equal(bounds({ command: "x", attempts: 0 }).attempts, 1);
   NodeAssert.equal(bounds({ command: "x", attempts: 2.7 }).attempts, 2);
+  // The name goes into the run's line, so a variable's value never does.
+  NodeAssert.equal(bounds({ command: "TOKEN=zz-planted make check" }).name, "make");
+  NodeAssert.equal(bounds({ command: "/usr/local/bin/vp run check:changed" }).name, "vp");
+  NodeAssert.equal(bounds({ command: "x", name: "TOKEN=zz-planted" }).name, "checks");
 });
 
 NodeTest.test("the agent's brief carries the output's tail as fenced data", () => {
@@ -113,6 +117,17 @@ NodeTest.test(
   },
 );
 
+// A suite that leaves something running (a dev server, a watcher) ends with its shell, and with the shell's exit.
+NodeTest.test("a check that leaves a process behind ends when its shell does", async () => {
+  const passed = await runChecks({ command: "sleep 600 & exit 0", cwd: "/", timeoutMs: 60_000 });
+  NodeAssert.equal(passed.timedOut, false);
+  NodeAssert.equal(classify(passed).status, "passed");
+  const failed = await runChecks({ command: "sleep 600 & exit 3", cwd: "/", timeoutMs: 60_000 });
+  NodeAssert.equal(failed.timedOut, false);
+  NodeAssert.equal(failed.exitCode, 3);
+  NodeAssert.equal(classify(failed).status, "failed");
+});
+
 NodeTest.test("the checks never see the server's secrets", async () => {
   process.env.ZZ_GATE_TOKEN = "zz-planted";
   try {
@@ -125,7 +140,7 @@ NodeTest.test("the checks never see the server's secrets", async () => {
   }
 });
 
-NodeTest.test("a cancelled run stops its command, children too", async () => {
+NodeTest.test("an aborted run stops its command, children too", async () => {
   const controller = new AbortController();
   const running = runChecks({
     command: "sleep 600 & wait",
