@@ -784,6 +784,29 @@ NodeTest.test("the five newest snapshots stay", gnu, () => {
   }
 });
 
+NodeTest.test("a snapshot that can't be set aside goes, and says so", gnu, () => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-set-aside-"));
+  try {
+    const snapshot = NodePath.join(dir, `${A.slice(0, 12)}-20261206T120000Z.sqlite`);
+    NodeFS.writeFileSync(snapshot, "a snapshot\n");
+    // Its rename refused (a stand-in mv that fails), as on a folder that takes no new name.
+    NodeFS.mkdirSync(NodePath.join(dir, "bin"));
+    NodeFS.writeFileSync(NodePath.join(dir, "bin", "mv"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const ran = NodeChildProcess.spawnSync(
+      BASH ?? "bash",
+      ["-c", `. '${NodePath.join(ULTRA, "switch.sh")}'; set_aside '${snapshot}'`],
+      {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${NodePath.join(dir, "bin")}:${process.env.PATH}` },
+      },
+    );
+    NodeAssert.ok(!NodeFS.existsSync(snapshot));
+    NodeAssert.match(ran.stderr, new RegExp(`^couldn't set ${snapshot} aside; removed it$`, "m"));
+  } finally {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 NodeTest.test("the five newest snapshots set aside stay too, and older ones go", gnu, () => {
   const z = zone({ releases: [A, B], current: A, answers: [B] });
   try {

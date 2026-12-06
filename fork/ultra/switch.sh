@@ -464,7 +464,13 @@ set_aside() {
       n=$((n + 1))
       to=$one.$n.suspect
     done
-    if mv "$one" "$to"; then echo "set aside, for a person: $to" >&2; else rm -f "$one"; fi
+    if mv "$one" "$to"; then
+      echo "set aside, for a person: $to" >&2
+    elif rm -f "$one"; then
+      echo "couldn't set $one aside; removed it" >&2
+    else
+      echo "couldn't set $one aside, nor remove it: a person removes it before any rollback" >&2
+    fi
   done
 }
 
