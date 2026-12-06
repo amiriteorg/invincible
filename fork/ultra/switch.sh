@@ -404,33 +404,34 @@ roll_back() {
   go_back "$previous" "$current" "${kept:+$ZONE_BACKUPS/$kept}"
 }
 
+# <current's release>: the release the server runs. The one this last started, while its process runs; else current's. Since
+# #33 current moves only with a restart (there is no --no-start), or with none onto the same server, and systemd starts the
+# server again from current. Unless a placing was cut short (its mark is still there): what runs isn't known then.
+release_running() {
+  local runs one
+  runs=$(running_release)
+  if [ -z "$runs" ] && [ -n "$1" ]; then
+    for one in "$ZONE_BASE/history.incomplete" "$ZONE_BASE/history.pending"; do
+      [ ! -e "$one" ] || { echo "nothing says which release runs, and the history may miss an event ($one)" >&2; return 1; }
+    done
+    runs=$1
+    # Recorded before current can move: a switch cut short after it moves, before its restart, leaves the next one knowing
+    # that this release still runs.
+    record_running "$runs" || { echo "which release runs couldn't be recorded first ($ZONE_STARTED)" >&2; return 1; }
+  fi
+  printf '%s\n' "$runs"
+}
+
 switch_to() {
   local sha=$1 old runs kept= t0
   old=$(readlink "$ZONE_BASE/current" 2> /dev/null | sed -n 's#^releases/##p' || true)
   [ -f "$ZONE_UNIT_STAGED" ] || { echo "no release of $sha: no unit staged for it ($ZONE_UNIT_STAGED)" >&2; return 1; }
   [ $# = 1 ] || { echo "switch_to <sha>" >&2; return 2; }
-  # The release the server runs: the one this last started, while its process runs; else current's. Since #33 current moves
-  # only with a restart (there is no --no-start), or with none onto the same server, and systemd starts the server again
-  # from current. Unless a placing was cut short (its mark is still there): what runs isn't known then, and a person decides.
-  runs=$(running_release)
-  if [ -z "$runs" ] && [ -n "$old" ]; then
-    for one in "$ZONE_BASE/history.incomplete" "$ZONE_BASE/history.pending"; do
-      [ ! -e "$one" ] || {
-        rm -f "$ZONE_UNIT_STAGED"
-        echo "no release of $sha: nothing says which release runs, and the history may miss an event ($one)" >&2
-        echo "a person decides" >&2
-        return 1
-      }
-    done
-    runs=$old
-    # Recorded before current can move: a switch cut short after it moves, before its restart, leaves the next one knowing
-    # that this release still runs.
-    record_running "$runs" || {
-      rm -f "$ZONE_UNIT_STAGED"
-      echo "no release of $sha: which release runs couldn't be recorded first ($ZONE_STARTED)" >&2
-      return 1
-    }
-  fi
+  runs=$(release_running "$old") || {
+    rm -f "$ZONE_UNIT_STAGED"
+    echo "no release of $sha: a person decides" >&2
+    return 1
+  }
   if [ -n "$old" ] && unchanged "$sha"; then
     # Current moves only over a snapshot of the database, as on a restart, unless the release is the one that runs. The
     # snapshot is the skipped release's too, the same server: a rollback to it finds one.
@@ -465,8 +466,13 @@ switch_to() {
     prune
     return 0
   fi
-  # A restart ends every thread's turn: those under way end first.
+  # A restart ends every thread's turn: those under way end first. A server systemd started again meanwhile runs current's.
   wait_idle
+  runs=$(release_running "$old") || {
+    rm -f "$ZONE_UNIT_STAGED"
+    echo "no release of $sha: a person decides" >&2
+    return 1
+  }
   # The database as the release the server runs has it, before the new one can migrate it.
   local same=
   [ ! -f "$ZONE_STARTED" ] || read -r _ _ _ _ same 2> /dev/null < "$ZONE_STARTED" || same=
@@ -489,6 +495,12 @@ switch_to() {
       fi
     fi
   fi
+  # And asked again just before current moves: a server systemd started meanwhile, from current, gets its record now.
+  runs=$(release_running "$old") || {
+    rm -f "$ZONE_UNIT_STAGED"
+    echo "no release of $sha: a person decides" >&2
+    return 1
+  }
   install_unit || { echo "no release of $sha: its unit couldn't be put in place" >&2; return 1; }
   point "$sha" || {
     unit_back || echo "the unit before couldn't be put back" >&2

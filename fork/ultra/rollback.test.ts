@@ -129,10 +129,13 @@ interface Behaviour {
   readonly writes?: string;
   /** How many asks of the shell find a thread running; forever where true. */
   readonly busy?: number | true;
+  /** Exits 1 once it has answered an ask of the shell while the state's replace-once is there, which goes. */
+  readonly replaced?: boolean;
 }
 
 /** The zone's server, as far as a release looks at it: it answers, and its shell says which threads run. */
-const server = (port: number, db: string, how: Behaviour) => `import * as NodeHttp from "node:http";
+const server = (port: number, db: string, how: Behaviour) => `import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
 import { DatabaseSync } from "node:sqlite";
 const how = ${JSON.stringify(how)};
 if (how.crashes) process.exit(1);
@@ -152,6 +155,11 @@ NodeHttp.createServer((request, response) => {
     }
     asked += 1;
     const runs = how.busy === true || asked <= (how.busy ?? 0);
+    const once = process.env.STATE + "/replace-once";
+    if (how.replaced && NodeFS.existsSync(once)) {
+      NodeFS.rmSync(once);
+      response.on("finish", () => process.exit(1));
+    }
     return response.end(JSON.stringify({ threads: [{ id: "t-1", status: runs ? "running" : "completed", activityRunStatus: runs ? "running" : null, deletedAt: null }] }));
   }
   response.statusCode = 404;
@@ -222,8 +230,9 @@ async function zone(releases: Readonly<Record<string, Behaviour>>) {
     "invapp-t1": ZONE_COMMAND,
     runuser:
       '#!/usr/bin/env bash\necho "runuser $*" >> "$CALLS"\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n',
+    // systemd-run [options] <command...>: the command, here; where told, systemd starts the zone's server again first.
     "systemd-run":
-      '#!/usr/bin/env bash\nwhile [ $# -gt 0 ]; do case $1 in -p) shift 2 ;; -*) shift ;; *) break ;; esac; done; exec "$@"\n',
+      '#!/usr/bin/env bash\n[ ! -e "$STATE/start-at-run" ] || { rm -f "$STATE/start-at-run"; systemctl start invz-t1.service; }\nwhile [ $# -gt 0 ]; do case $1 in -p) shift 2 ;; -*) shift ;; *) break ;; esac; done; exec "$@"\n',
     ln: `#!/usr/bin/env bash\n[ "$1" != -f ] || [ ! -e "$STATE/link-fails" ] || exit 1\nexec '${GNU[0] ?? "/bin/false"}' "$@"\n`,
     mv: `#!/usr/bin/env bash\nexec '${GNU[1] ?? "/bin/false"}' "$@"\n`,
   };
@@ -905,6 +914,76 @@ NodeTest.test(
         z.read.snapshots().filter((name) => !name.startsWith(A.slice(0, 12))),
         [],
       );
+      NodeAssert.doesNotMatch(
+        NodeFS.readFileSync(z.at("opt/history"), "utf8"),
+        new RegExp(` live ${B}$`, "m"),
+      );
+      const back = z.run("roll_back --now");
+      NodeAssert.equal(back.status, 0, back.stdout + back.stderr);
+      NodeAssert.equal(z.read.current(), `releases/${A}`);
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a server systemd starts again while a release waits for turns runs current's release: the release snapshots it and goes back to it",
+  gnu,
+  async () => {
+    const C = sha(3);
+    // A and B the same server, a turn running at the first ask; C another, which answers and exits within its watch.
+    const z = await zone({
+      [A]: { busy: 1, replaced: true },
+      [B]: { busy: 1, replaced: true },
+      [C]: { exitAfterMs: 2000 },
+    });
+    try {
+      z.live(A);
+      NodeAssert.match(z.run(`switch_to ${B}`).stdout, /so it isn't restarted/);
+      const a = z.read.mainPid();
+      // The process that answers the wait's first ask exits: systemd starts the server again, from current (B).
+      NodeFS.writeFileSync(z.at("state/replace-once"), "");
+      const ran = z.run(`switch_to ${C}`);
+      NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+      NodeAssert.ok(!NodeFS.existsSync(z.at("state/replace-once")));
+      NodeAssert.match(ran.stdout, /^the database under 222222222222 snapshotted/m);
+      NodeAssert.doesNotMatch(ran.stdout, /^the database under 111111111111 snapshotted/m);
+      // C failed, and the zone went back to the release its server ran, B, which answers.
+      NodeAssert.equal(z.read.current(), `releases/${B}`);
+      NodeAssert.notEqual(z.read.mainPid(), a);
+      NodeAssert.equal(z.read.started(), B);
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a server down as a switch begins, started again before current moves, is recorded before current moves",
+  gnu,
+  async () => {
+    const C = sha(3);
+    const z = await zone({ [A]: {}, [B]: {}, [C]: {} });
+    try {
+      z.live(A);
+      // A is down as the switch to B begins; systemd starts it again (from current, A) while its snapshot is checked, and the
+      // switch ends once current has moved, before its restart.
+      NodeAssert.equal(z.run('systemctl stop "$ZONE_UNIT"').status, 0);
+      NodeFS.writeFileSync(z.at("state/start-at-run"), "");
+      NodeFS.writeFileSync(z.at("state/cut-at-reload"), "");
+      const cut = z.run(`switch_to ${B}`);
+      NodeAssert.equal(cut.signal, "SIGKILL", cut.stdout + cut.stderr);
+      NodeAssert.equal(z.read.current(), `releases/${B}`);
+      NodeAssert.equal(z.read.started(), A);
+      NodeAssert.equal(
+        NodeFS.readFileSync(z.at("state/started"), "utf8").split(" ")[0],
+        z.read.mainPid(),
+      );
+      // The next switch knows A runs: its snapshot is A's, B never goes live, and a rollback from C goes to A.
+      const ran = z.run(`switch_to ${C}`);
+      NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
+      NodeAssert.match(ran.stdout, /^the database under 111111111111 snapshotted/m);
       NodeAssert.doesNotMatch(
         NodeFS.readFileSync(z.at("opt/history"), "utf8"),
         new RegExp(` live ${B}$`, "m"),
