@@ -450,6 +450,34 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "a title rebuilt for a server on another stage keeps the shown name, not the one Electron is named by",
+  async () => {
+    const file = "apps/web/src/appInit.tsx";
+    const at = NodePath.join(import.meta.dirname, "..", file);
+    const built = rebrand(NodeFS.readFileSync(at, "utf8"), at);
+    // The desktop app's branding.baseName stays PRODUCT: Electron is named from it, and its Keychain item.
+    const bases = [
+      ...built.matchAll(/resolveServerBackedAppDisplayName\(\{\s*baseName: ([^,\n]+),/g),
+    ];
+    NodeAssert.deepEqual(
+      bases.map((found) => found[1]),
+      [JSON.stringify(DISPLAY_NAME)],
+    );
+    const { resolveServerBackedAppDisplayName } = await import("../apps/web/src/branding.logic.ts");
+    // A Beta desktop app whose primary server is a nightly, with no thread open.
+    NodeAssert.equal(
+      resolveServerBackedAppDisplayName({
+        baseName: JSON.parse(bases[0]![1]!),
+        fallbackDisplayName: `${DISPLAY_NAME} (Beta)`,
+        fallbackStageLabel: "Beta",
+        primaryServerVersion: "0.2.0-nightly.20261206.1",
+      }),
+      `${DISPLAY_NAME} (Nightly)`,
+    );
+  },
+);
+
 NodeTest.test("the web app installs under the name it shows (fork/icons.mjs, in a copy)", () => {
   const fork = NodePath.join(import.meta.dirname);
   const copy = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-icons-"));

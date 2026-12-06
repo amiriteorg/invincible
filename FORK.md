@@ -79,7 +79,8 @@ latest seldom meets an edit of ours.
    offer secret providers; `bws` is the machine's, root's copy in `/usr/local/bin`.
 10. **Its name, where it is shown, is Invincible Wrangler** (`DISPLAY_NAME` in `fork/ids.ts`; the owner's, 5 Dec 2026):
     the Mac app's in Finder, the Dock, the menu bar and ⌘-Tab, and its windows, menus and About; the web page's title and
-    splash (`fork/rebrand.ts`, in `apps/web/index.html` and `src/branding.ts` alone) and the PWA's (`fork/icons.mjs`); the
+    splash, and the title of its tabs and windows, also for a server on another stage (`fork/rebrand.ts`, in
+    `apps/web/index.html`, `src/branding.ts` and the title `src/appInit.tsx` rebuilds) and the PWA's (`fork/icons.mjs`); the
     phone's home screen, Android's launcher and the share sheet; and the name beside the I-beam in the phone's header and
     loading screen. It is only shown. The Mac app's file, `CFBundleName`, `CFBundleDisplayName` and program stay
     Invincible, and macOS shows a localized name over them (`fork/mac/display-name.sh`, run by electron-builder's

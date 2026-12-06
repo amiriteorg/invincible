@@ -151,6 +151,12 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bT3\s+Chat\b/g, "Rose"],
   [/\bT3 Tools, Inc\.?/g, PRODUCT],
   [/(?:\b|(?<=\\n))T3(?=(?:'s|’s|\s+[A-Za-z]|[.,:;)](?:\s|["'`])|-launched\b))/g, PRODUCT],
+  // The title a tab or window gets for a server on another stage: from the name shown, not the desktop app's baseName,
+  // which Electron and its Keychain item are named by.
+  [
+    /(?<=resolveServerBackedAppDisplayName\(\{\s*baseName: )APP_BASE_NAME\b/g,
+    JSON.stringify(DISPLAY_NAME),
+  ],
 ];
 
 /** What a person reads: the text of a `gt`/`msg` call, of a `<T>`, or of a command's help. What a search also finds stays. */
