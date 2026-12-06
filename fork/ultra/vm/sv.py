@@ -5,8 +5,9 @@
 #   sv.py --kill <pid> <start>   kills that supervisor and every process under it, if it is still the process that
 #                                started then (/proc/<pid>/stat's 22nd field): the broker's way when docker exec is gone
 # Frames on stdin and stdout: [type: 1 byte][length: 4 bytes, big-endian][payload, at most 64 KiB].
-#   in:  E the environment (a JSON object of strings), first and once; I stdin's bytes; C stdin's end;
-#        R a terminal's rows and columns (2 bytes each); K kill
+#   in:  E the environment (a JSON object of strings), first and once; I stdin's bytes; C stdin's end (a pipe's EOF;
+#        on a terminal, --tty, a typed Ctrl-D, which a program reads as EOF at a line's start only); R a terminal's
+#        rows and columns (2 bytes each); K kill
 #   out: S its own pid and start; P the command's pid; O its stdout; X its stderr; Z its exit status (4 bytes, signed:
 #        -N for signal N);
 #        F why not
@@ -108,12 +109,15 @@ def descendants(root):
 
 
 def kill_tree(root, grace=TERM_GRACE, reap=lambda: None):
-    """Every process under root, SIGTERM and after the grace SIGKILL, till none is left: at most 10 s of rounds."""
+    """Every process under root, SIGTERM and after the grace SIGKILL, till two scans running apart find none (one can
+    miss a child whose parent ended as it was read; the next finds it come up to the subreaper): at most 10 s."""
     until = time.monotonic() + grace
     sig = signal.SIGTERM if grace > 0 else signal.SIGKILL
+    empty = 0
     for _ in range(400):
         pids = descendants(root)
-        if not pids:
+        empty = 0 if pids else empty + 1
+        if empty == 2:
             return
         for pid in pids:
             try:
@@ -184,19 +188,21 @@ class Session:
 
     def reader(self):
         """The stream's frames, read as they come: data waits here for the command, never in the pipe behind."""
+        failure = None
         try:
             while True:
                 got = read_frame()
                 if got is None:
                     break
                 kind, body = got
-                if kind == b"I":
+                if kind == b"I" and body:
                     with self.cond:
-                        if self.size + len(body) > PENDING_MAX:
-                            self.say(b"F", b"the command's stdin has 16 MiB waiting: killed")
+                        # Each entry counts its own weight too, so no number of small frames grows it without bound.
+                        if self.size + len(body) + 64 > PENDING_MAX:
+                            failure = b"the command's stdin has 16 MiB waiting: killed"
                             break
                         self.pending.append(body)
-                        self.size += len(body)
+                        self.size += len(body) + 64
                         self.cond.notify()
                 elif kind == b"C":
                     with self.cond:
@@ -207,15 +213,18 @@ class Session:
                     fcntl.ioctl(self.stdin_fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
                 elif kind == b"K":
                     break
-                elif kind != b"R":
-                    self.say(b"F", f"no frame of type {kind!r} after the first".encode())
+                elif kind not in (b"R", b"I"):
+                    failure = f"no frame of type {kind!r} after the first".encode()
                     break
         except (OSError, ValueError) as error:
-            self.say(b"F", f"the stream broke: {error}".encode())
+            failure = f"the stream broke: {error}".encode()
+        # The kill first, its deadline with it: a diagnostic can wait on an output nobody reads.
         threading.Thread(target=self.kill, daemon=True).start()
         with self.cond:
             self.closing = True
             self.cond.notify()
+        if failure is not None:
+            self.say(b"F", failure)
         # The rest of the stream is read and dropped: bytes left unread behind a close hold every exec of the VM.
         try:
             while os.read(0, 65536):
@@ -231,7 +240,7 @@ class Session:
                 if not self.pending:
                     break
                 body = self.pending.popleft()
-                self.size -= len(body)
+                self.size -= len(body) + 64
             try:
                 view = memoryview(body)
                 while view:

@@ -19,6 +19,7 @@ import json
 import os
 import pwd
 import re
+import select
 import socket
 import stat
 import struct
@@ -32,8 +33,9 @@ FRAME_MAX = 1 << 16
 ARGV_MAX = 4096
 # How long a command gets to end once its supervisor is told to kill it, before docker exec is killed too.
 GRACE = 5.0
-# How long a connection has to send its request.
+# How long a connection has to send its request, and how long a send to a client that reads nothing may take.
 IDLE = 10.0
+SEND_LIMIT = 60
 ZONE = re.compile(r"[a-z0-9]{2,12}")
 NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}")
 CLIENT_FRAMES = frozenset(b"EICRK")
@@ -241,7 +243,9 @@ def bind(source, target):
         raise Refused(f"couldn't pin {target}: {os.strerror(ctypes.get_errno())}")
     # Private: a mount made later in the project, or under the pin, never travels between the two.
     if libc().mount(None, target.encode(), None, 1 << 18, None) != 0:  # MS_PRIVATE
-        raise Refused(f"couldn't make {target} private: {os.strerror(ctypes.get_errno())}")
+        error = os.strerror(ctypes.get_errno())
+        unbind(target)
+        raise Refused(f"couldn't make {target} private: {error}")
 
 
 def unbind(target):
@@ -316,6 +320,7 @@ class Project:
         ident = hashlib.sha256(project.encode()).hexdigest()[:12]
         self.container = f"invz-{zone}-{ident}"
         self.pins = (f"{conf['state']}/{ident}/project", f"{conf['state']}/{ident}/worktrees")
+        self.id = None
 
     def there(self):
         """The project as a request names it, a folder of the zone's, before anything is made for it."""
@@ -337,8 +342,16 @@ class Project:
         os.close(self.lock)
 
     def status(self):
-        ran = docker(self.conf, "inspect", "--type", "container", "-f", "{{.State.Status}}", self.container, check=False)
-        return ran.stdout.strip() if ran.returncode == 0 else None
+        """The VM's state, its ID kept, or None where Docker says there is no such VM. Any other failure to tell is a
+        refusal, never taken for a VM that isn't there."""
+        format_ = "{{.State.Status}} {{.Id}}"
+        ran = docker(self.conf, "inspect", "--type", "container", "-f", format_, self.container, check=False)
+        if ran.returncode == 0:
+            state, _, self.id = ran.stdout.strip().partition(" ")
+            return state
+        if re.search(r"no such (container|object)", ran.stderr, re.IGNORECASE):
+            return None
+        raise Refused(f"docker inspect: {ran.stderr.strip()[-200:] or f'exit {ran.returncode}'}")
 
     def ensure(self):
         root = owned(walk(self.conf["projects"]), self.uid, self.conf["projects"])
@@ -356,10 +369,11 @@ class Project:
             if len(held) >= int(self.conf["vms"]):
                 vms = f"{len(held)} VM{'' if len(held) == 1 else 's'}"
                 raise Refused(f"the zone has {vms} already (vms = {self.conf['vms']}): stop one first")
-            for target, fd in zip(self.pins, folders):
-                pin(fd, target)
+            # A start that fails leaves no pin, however far it got.
             try:
-                docker(self.conf, *self.run_args())
+                for target, fd in zip(self.pins, folders):
+                    pin(fd, target)
+                self.id = docker(self.conf, *self.run_args()).stdout.strip()
             except Refused:
                 self.unpin()
                 raise
@@ -393,14 +407,21 @@ class Project:
         self.unpin()
 
     def unpin(self):
+        """Every pin of the project's and its folders gone; each tried, the first failure said after."""
+        failed = None
         for target in self.pins:
-            if os.path.isdir(target) and mounted(target):
-                unbind(target)
-            if os.path.isdir(target):
-                os.rmdir(target)
+            try:
+                if os.path.isdir(target) and mounted(target):
+                    unbind(target)
+                if os.path.isdir(target):
+                    os.rmdir(target)
+            except (Refused, OSError) as error:
+                failed = failed or error
         folder = os.path.dirname(self.pins[0])
-        if os.path.isdir(folder):
+        if failed is None and os.path.isdir(folder):
             os.rmdir(folder)
+        if failed is not None:
+            raise Refused(f"couldn't unpin it: {failed}")
 
 
 def inside(path, folder):
@@ -456,9 +477,14 @@ class Relay:
         self.finished = False
         self.ending = threading.Lock()
         self.ended = False
+        self.cutting = None
+        self.killed = False
         self.writing = threading.Lock()
         self.sending = threading.Lock()
         self.errors = b""
+        # A send to a client that reads nothing fails in the end, so no send holds the broker.
+        seconds = int(SEND_LIMIT)
+        conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, struct.pack("ll", seconds, int((SEND_LIMIT - seconds) * 1e6)))
 
     def send(self, kind, body=b""):
         with self.sending:
@@ -477,6 +503,13 @@ class Relay:
             self.end(f"the client broke its stream: {error}")
         except OSError:
             self.end("the stream ended")
+
+    def watch(self):
+        """The client's leaving, seen even while up() is held on a write that the VM's side doesn't read."""
+        watcher = select.poll()
+        watcher.register(self.conn.fileno(), select.POLLRDHUP | select.POLLHUP | select.POLLERR)
+        if watcher.poll():
+            self.end("the client left")
 
     def down(self):
         """The supervisor's frames to the client, and its output read to the end even once there is no client: a
@@ -499,9 +532,9 @@ class Relay:
                         self.send(kind, body)
                     except OSError:
                         client = False
-                        threading.Thread(target=self.end, args=("the client left",), daemon=True).start()
+                        self.end("the client left")
         except ValueError as error:
-            threading.Thread(target=self.end, args=(f"the VM's side broke its stream: {error}",), daemon=True).start()
+            self.end(f"the VM's side broke its stream: {error}")
             for _ in iter(lambda: self.proc.stdout.read1(65536), b""):
                 pass
 
@@ -510,65 +543,76 @@ class Relay:
             self.errors = (self.errors + chunk)[-2048:]
 
     def end(self, why):
-        """Its command killed, by its supervisor or else by its pid, and docker exec gone: never a process left behind."""
+        """The exec cut off: its supervisor told to kill (a write that may wait on the VM's side, so on a thread of its
+        own), and docker exec killed if it hasn't ended after the grace. Never waits itself."""
         with self.ending:
             if self.ended or self.finished:
                 return
             self.ended = True
+            self.cutting = threading.Thread(target=self.cut_off, daemon=True)
         log(self.project.zone, f"{self.project.container}: {why}")
+        threading.Thread(target=self.tell_kill, daemon=True).start()
+        self.cutting.start()
+
+    def tell_kill(self):
         with self.writing:
             try:
                 self.proc.stdin.write(frame(b"K"))
                 self.proc.stdin.close()
             except OSError:
                 pass
+
+    def cut_off(self):
         try:
             self.proc.wait(GRACE)
         except subprocess.TimeoutExpired:
             self.proc.kill()
-            self.proc.wait()
-            self.kill_by_pid()
         try:
-            self.conn.shutdown(2)  # SHUT_RDWR
+            self.conn.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
 
     def kill_by_pid(self):
         """The supervisor killed in the VM, with every process under it, where it may not have ended them itself:
-        docker exec is gone. By the pid and start time it reported, so never another process that took its pid; with
-        none reported, stop is the one kill left, as it always is the one that never depends on the VM's side."""
-        if self.exited:
+        docker exec ended with no exit for its command. By the pid and start time it reported, so never another
+        process that took its pid; with none reported, stop is the one kill left, as it always is the one that never
+        depends on the VM's side. Once."""
+        if self.exited or self.killed:
             return
+        self.killed = True
         if self.sv is None:
             log(self.project.zone, f"{self.project.container}: no supervisor's pid to kill; stop kills the VM")
             return
         log(self.project.zone, f"{self.project.container}: killing pid {self.sv[0]} and everything under it")
         user = f"{self.project.uid}:{self.project.gid}"
-        args = ("exec", "--user", user, self.project.container, "python3", "/invz/sv.py", "--kill", *self.sv)
+        args = ("exec", "--user", user, self.project.id, "python3", "/invz/sv.py", "--kill", *self.sv)
         try:
             docker(self.project.conf, *args, check=False)
         except Refused as error:
             log(self.project.zone, f"{self.project.container}: {error}")
 
     def run(self):
-        threads = [threading.Thread(target=f, daemon=True) for f in (self.up, self.down, self.stderr)]
+        threads = [threading.Thread(target=f, daemon=True) for f in (self.up, self.down, self.stderr, self.watch)]
         for thread in threads:
             thread.start()
         code = self.proc.wait()
         # Its pipes are docker exec's alone, but a stream left open by anything else holds no broker up.
         threads[1].join(GRACE)
         threads[2].join(GRACE)
+        with self.ending:
+            self.finished = True
+        if self.cutting is not None:
+            self.cutting.join(GRACE + 1)
+        # The one place that kills by pid: here, once docker exec has ended, however it ended.
+        self.kill_by_pid()
         if not self.exited and not self.ended:
-            self.kill_by_pid()
             why = self.errors.decode("utf-8", "replace").strip() or f"docker exec ended: exit {code}"
             try:
                 self.send(b"F", why.encode()[-2048:])
             except OSError:
                 pass
-        with self.ending:
-            self.finished = True
         try:
-            self.conn.shutdown(2)
+            self.conn.shutdown(socket.SHUT_RDWR)
         except OSError:
             pass
         threads[0].join(GRACE + 1)
@@ -582,8 +626,13 @@ def execute(conn, project, req, rest):
     project.there()
     with project:
         project.ensure()
+        if not project.id:
+            project.status()
+        if not project.id:
+            raise Refused("the VM has no ID to run in")
+    # By the ID of the VM ensure checked: one made again under the same name since is never this exec's.
     command = [project.conf["docker"], "exec", "-i", "--user", f"{project.uid}:{project.gid}", "--workdir", cwd]
-    command += [project.container, "python3", "/invz/sv.py", *(["--tty"] if req["tty"] else []), "--", *req["argv"]]
+    command += [project.id, "python3", "/invz/sv.py", *(["--tty"] if req["tty"] else []), "--", *req["argv"]]
     proc = subprocess.Popen(
         command,
         env=docker_env(project.conf),

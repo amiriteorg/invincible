@@ -35,6 +35,9 @@ if "--grace" in opts:
     broker.GRACE = float(opts[opts.index("--grace") + 1])
 if "--idle" in opts:
     broker.IDLE = float(opts[opts.index("--idle") + 1])
+if "--send-limit" in opts:
+    broker.SEND_LIMIT = float(opts[opts.index("--send-limit") + 1])
+binds = [int(opts[opts.index("--bind-fails") + 1])] if "--bind-fails" in opts else []
 broker.make_private = lambda path: None
 swap = [opts[opts.index("--swap") + 1]] if "--swap" in opts else []
 def load():
@@ -46,6 +49,10 @@ def save(pins):
     json.dump(pins, open(pins_path + ".new", "w"))
     os.replace(pins_path + ".new", pins_path)
 def bind(source, target):
+    if binds:
+        binds[0] -= 1
+        if binds[0] == 0:
+            raise broker.Refused(f"couldn't pin {target}: refused here")
     if swap:
         folder = swap.pop()
         os.rename(folder, folder + ".old")
@@ -94,10 +101,13 @@ def save(containers):
     json.dump(containers, open(f"{here}/containers.json", "w"))
 args = sys.argv[1:]
 containers = load()
+ident = lambda name: __import__("hashlib").sha256(name.encode()).hexdigest()
 if args[0] == "inspect":
+    if os.path.exists(f"{here}/inspect-fails"):
+        sys.exit("Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?")
     if args[-1] not in containers:
         sys.exit(f"Error: No such container: {args[-1]}")
-    print(containers[args[-1]])
+    print(f"{containers[args[-1]]} {ident(args[-1])}")
 elif args[0] == "ps":
     every = any(a.startswith("-") and not a.startswith("--") and "a" in a for a in args[1:])
     print("\\n".join(name for name, status in containers.items() if every or status == "running"))
@@ -106,6 +116,7 @@ elif args[0] == "run":
         sys.exit("Error response from daemon: the VM didn't start")
     containers[args[args.index("--name") + 1]] = "running"
     save(containers)
+    print(ident(args[args.index("--name") + 1]))
 elif args[0] == "rm":
     containers.pop(args[-1], None)
     save(containers)
@@ -116,21 +127,29 @@ elif args[0] == "exec":
             workdir = args[i + 1]
         i += 1 if args[i] == "-i" else 2
     name, command = args[i], args[i + 1 :]
+    name = next((known for known in containers if ident(known) == name), name)
     def started(pid):
         return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[19]
     def report(pid):
         sv = f"{pid} {started(pid)}".encode()
         sys.stdout.buffer.write(b"S" + len(sv).to_bytes(4, "big") + sv)
         sys.stdout.buffer.write(b"P" + len(str(pid)).to_bytes(4, "big") + str(pid).encode())
+    def child():
+        subprocess = __import__("subprocess")
+        quiet = subprocess.DEVNULL
+        return subprocess.Popen(["sleep", "300"], start_new_session=True, stdin=quiet, stdout=quiet, stderr=quiet).pid
     if os.path.exists(f"{here}/stuck") and "--kill" not in command:
-        report(os.getpid())
+        report(child())
         sys.stdout.buffer.flush()
         __import__("time").sleep(60)
         sys.exit(0)
+    if os.path.exists(f"{here}/quits") and "--kill" not in command:
+        report(child())
+        sys.stdout.buffer.flush()
+        sys.stdin.buffer.read()
+        sys.exit(1)
     if os.path.exists(f"{here}/dies") and "--kill" not in command:
-        subprocess = __import__("subprocess")
-        sleeper = subprocess.Popen(["sleep", "300"], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        report(sleeper.pid)
+        report(child())
         sys.stdout.buffer.flush()
         sys.exit(1)
     if containers.get(name) != "running":
@@ -272,7 +291,11 @@ function zone(options: { user?: string; settings?: string[] } = {}) {
 function talk(
   path: string,
   sent: Buffer[],
-  options: { leaveWhen?: (got: Frame[]) => boolean; end?: boolean } = {},
+  options: {
+    leaveWhen?: (got: Frame[]) => boolean;
+    sendWhen?: (got: Frame[]) => Buffer | undefined;
+    end?: boolean;
+  } = {},
 ) {
   return new Promise<{ reply: { ok: boolean; error?: string; vm?: string }; frames: Frame[] }>(
     (resolve) => {
@@ -298,6 +321,14 @@ function talk(
           if (end < 0) return;
           reply = JSON.parse(data.subarray(0, end).toString()) as { ok: boolean; error?: string };
           data = data.subarray(end + 1);
+        }
+        const more =
+          reply === undefined || options.sendWhen === undefined
+            ? undefined
+            : options.sendWhen(frames(data));
+        if (more !== undefined) {
+          sock.write(more);
+          options.sendWhen = undefined;
         }
         if (!left && options.leaveWhen?.(frames(data))) {
           left = true;
@@ -696,11 +727,14 @@ NodeTest.test(
         frame("Q", "x"),
       ]) {
         const broker = await t1.start();
-        const { reply, frames: got } = await talk(t1.socketPath, [
-          line({ op: "exec", project, cwd: project, argv: ["sleep", "300"], tty: false }),
-          env({ PATH: "/usr/bin:/bin" }),
-          bad,
-        ]);
+        const { reply, frames: got } = await talk(
+          t1.socketPath,
+          [
+            line({ op: "exec", project, cwd: project, argv: ["sleep", "300"], tty: false }),
+            env({ PATH: "/usr/bin:/bin" }),
+          ],
+          { sendWhen: (seen) => (seen.some(([kind]) => kind === "P") ? bad : undefined) },
+        );
         NodeAssert.deepEqual(await broker.exits, [1], broker.log());
         NodeAssert.equal(reply.ok, true);
         const pid = Number(got.find(([kind]) => kind === "P")?.[1].toString());
@@ -735,7 +769,10 @@ NodeTest.test(
         .find(([kind]) => kind === "S")![1]
         .toString()
         .split(" ");
-      NodeAssert.ok(gone(Number(stuck)), `docker exec ${stuck} still runs`);
+      NodeAssert.ok(
+        gone(Number(stuck)),
+        `its command ${stuck}, apart from docker exec, still runs`,
+      );
       const kill = t1.calls().at(-1)!.argv;
       NodeAssert.deepEqual(kill.slice(kill.indexOf("python3")), [
         "python3",
@@ -799,11 +836,12 @@ NodeTest.test(
         "setsid -f sh -c 'echo $$; exec sleep 302'",
         "wait",
       ].join("\n");
+      // Whole lines only: a pid cut across two frames is no pid yet.
       const said = (seen: Frame[]) =>
         Buffer.concat(seen.filter(([kind]) => kind === "O").map(([, body]) => body))
           .toString()
           .split("\n")
-          .filter(Boolean)
+          .slice(0, -1)
           .map(Number);
       const { reply, frames: got } = await talk(
         t1.socketPath,
@@ -1099,6 +1137,187 @@ NodeTest.test(
     const slice = unit("invz-vm.slice");
     NodeAssert.match(slice.get("MemoryMax") ?? "", /^[0-9]+[KMG]$/);
     NodeAssert.match(slice.get("TasksMax") ?? "", /^[0-9]+$/);
+  },
+);
+
+NodeTest.test(
+  "a docker exec that ends during the cut-off with no exit still has its command killed",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      NodeFS.writeFileSync(NodePath.join(t1.dir, "quits"), "");
+      const broker = await t1.start();
+      const { frames: got } = await talk(
+        t1.socketPath,
+        [line({ op: "exec", project, cwd: project, argv: ["true"], tty: false }), env({})],
+        { leaveWhen: (seen) => seen.some(([kind]) => kind === "P") },
+      );
+      NodeAssert.deepEqual(await broker.exits, [1], broker.log());
+      const [pid, started] = got
+        .find(([kind]) => kind === "S")![1]
+        .toString()
+        .split(" ");
+      NodeAssert.ok(gone(Number(pid)), `its command ${pid} still runs`);
+      const kill = t1.calls().at(-1)!.argv;
+      NodeAssert.deepEqual(kill.slice(kill.indexOf("python3")), [
+        "python3",
+        "/invz/sv.py",
+        "--kill",
+        pid,
+        started,
+      ]);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a stop that Docker can't answer is refused, and keeps the pins",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      const starting = await t1.start();
+      NodeAssert.equal(
+        (await talk(t1.socketPath, [line({ op: "ensure", project })], { end: true })).reply.ok,
+        true,
+      );
+      await starting.exits;
+      NodeFS.writeFileSync(NodePath.join(t1.dir, "inspect-fails"), "");
+      await refused(
+        t1,
+        { op: "stop", project },
+        /^docker inspect: Cannot connect to the Docker daemon/,
+      );
+      NodeAssert.equal(Object.keys(t1.pins()).length, 2);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test("a start whose second pin fails leaves no pin", ONLY_LINUX, async () => {
+  const t1 = zone();
+  try {
+    const broker = await t1.start("--bind-fails", "2");
+    const { reply } = await talk(
+      t1.socketPath,
+      [line({ op: "ensure", project: `${t1.projects}/proj` })],
+      {
+        end: true,
+      },
+    );
+    NodeAssert.deepEqual(await broker.exits, [1], broker.log());
+    NodeAssert.match(reply.error ?? "", /couldn't pin .*worktrees: refused here/);
+    NodeAssert.deepEqual(t1.pins(), {});
+  } finally {
+    t1.done();
+  }
+});
+
+NodeTest.test("an exec runs in the VM that ensure checked, by its ID", ONLY_LINUX, async () => {
+  const t1 = zone();
+  try {
+    const project = `${t1.projects}/proj`;
+    const broker = await t1.start();
+    await talk(t1.socketPath, [
+      line({ op: "exec", project, cwd: project, argv: ["true"], tty: false }),
+      env({ PATH: "/usr/bin:/bin" }),
+    ]);
+    NodeAssert.deepEqual(await broker.exits, [0], broker.log());
+    const name = t1.runs()[0]!.argv[t1.runs()[0]!.argv.indexOf("--name") + 1]!;
+    const exec = t1.calls().find((call) => call.argv[0] === "exec")!.argv;
+    NodeAssert.equal(
+      exec[exec.indexOf("python3") - 1],
+      NodeCrypto.createHash("sha256").update(name).digest("hex"),
+    );
+  } finally {
+    t1.done();
+  }
+});
+
+NodeTest.test(
+  "a client that reads nothing is cut off, its command with it",
+  { ...ONLY_LINUX, timeout: 30_000 },
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      const broker = await t1.start("--send-limit", "0.5");
+      const sock = NodeNet.connect(t1.socketPath);
+      sock.on("error", () => undefined);
+      sock.on("connect", () => {
+        sock.pause();
+        sock.write(line({ op: "exec", project, cwd: project, argv: ["yes"], tty: false }));
+        sock.write(env({ PATH: "/usr/bin:/bin" }));
+      });
+      NodeAssert.deepEqual(await broker.exits, [1], broker.log());
+      sock.destroy();
+      NodeAssert.match(broker.log(), /the client left/);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a client that leaves is seen, even while what it sent waits on a VM's side that reads nothing",
+  { ...ONLY_LINUX, timeout: 30_000 },
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      NodeFS.writeFileSync(NodePath.join(t1.dir, "stuck"), "");
+      const broker = await t1.start("--grace", "0.2");
+      const flood = Array.from({ length: 64 }, () => frame("I", Buffer.alloc(65536, "y")));
+      const { frames: got } = await talk(
+        t1.socketPath,
+        [
+          line({ op: "exec", project, cwd: project, argv: ["true"], tty: false }),
+          env({}),
+          ...flood,
+        ],
+        { leaveWhen: (seen) => seen.some(([kind]) => kind === "P") },
+      );
+      NodeAssert.deepEqual(await broker.exits, [1], broker.log());
+      const pid = got
+        .find(([kind]) => kind === "S")![1]
+        .toString()
+        .split(" ")[0]!;
+      NodeAssert.ok(gone(Number(pid)), `its command ${pid} still runs`);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "on a terminal, stdin's end is a typed Ctrl-D: at a line's start, the command's EOF",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      const broker = await t1.start();
+      const { frames: got } = await talk(t1.socketPath, [
+        line({ op: "exec", project, cwd: project, argv: ["cat"], tty: true }),
+        env({ PATH: "/usr/bin:/bin" }),
+        frame("I", "hello\n"),
+        frame("C"),
+      ]);
+      NodeAssert.deepEqual(await broker.exits, [0], broker.log());
+      NodeAssert.match(
+        Buffer.concat(got.filter(([kind]) => kind === "O").map(([, body]) => body)).toString(),
+        /hello/,
+      );
+      NodeAssert.deepEqual(got.at(-1), ["Z", Buffer.from([0, 0, 0, 0])]);
+    } finally {
+      t1.done();
+    }
   },
 );
 
