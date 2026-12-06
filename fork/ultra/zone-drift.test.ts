@@ -196,6 +196,21 @@ NodeTest.test("reads the git list as the server does: included files, and each v
   }
 });
 
+NodeTest.test("reads the unit's flags as the server does, split on commas only", () => {
+  // Two names a space apart are one name the server doesn't know, which leaves secret providers off.
+  const fixture = zone({}, 'INVAPP_FEATURE_FLAGS="secret_providers secret_providers"', {
+    unit: { INVAPP_FEATURE_FLAGS: ["secret_providers"] },
+  });
+  try {
+    NodeAssert.match(
+      drift(fixture).stdout,
+      /^drift  unit INVAPP_FEATURE_FLAGS = \+1 of another shape; the policy says secret_providers$/m,
+    );
+  } finally {
+    fixture.done();
+  }
+});
+
 NodeTest.test("reads a zone's own settings only as the zone's user", () => {
   const fixture = zone({});
   try {
