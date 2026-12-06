@@ -483,8 +483,25 @@ it.effect(
             : Effect.die(new Error("database temporarily unavailable"));
         }),
       );
+      // While holding, a reload stops at its look at the folder until it is let go. It keeps the
+      // reload lock meanwhile, and only a reload replaces the engine, so the engine stays as it is.
+      let holding = false;
+      const parked = yield* Deferred.make<void>();
+      const letGo = yield* Deferred.make<void>();
       const { fileSystem, at, runtime } = yield* setup(
-        (fileSystem) => ({ ...fileSystem, watch: () => Stream.fromQueue(changed) }),
+        (fileSystem) => ({
+          ...fileSystem,
+          watch: () => Stream.fromQueue(changed),
+          readDirectory: (path, options) =>
+            Effect.suspend(() =>
+              holding
+                ? Deferred.succeed(parked, undefined).pipe(
+                    Effect.andThen(Deferred.await(letGo)),
+                    Effect.andThen(fileSystem.readDirectory(path, options)),
+                  )
+                : fileSystem.readDirectory(path, options),
+            ),
+        }),
         undefined,
         undefined,
         store,
@@ -505,10 +522,15 @@ it.effect(
           (yield* definitions.read).files.map((file) => file.workflows),
           [["greet@1"]],
         );
-        // The version that came back takes a run before the failure clears.
+        // The version that came back takes a run before the failure clears. A retry replaces the
+        // engine, which cuts short a start on it, so the next one is held until the run waits.
+        holding = true;
+        yield* Deferred.await(parked);
         const held = yield* workflows.start("hold", {}, { idempotencyKey: "h" });
         yield* workflows.waitFor(held.runId, (run) => run.status === "waiting");
         failing = false;
+        holding = false;
+        yield* Deferred.succeed(letGo, undefined);
         yield* problem((text) => text?.includes("hold@1 is no longer defined") === true);
         yield* workflows.signal({ runId: held.runId, wait: "go" }, "go on", { id: "s1" });
         yield* workflows.waitFor(held.runId, (run) => run.status === "completed");
