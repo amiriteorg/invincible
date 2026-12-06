@@ -51,7 +51,8 @@ export function CompactBrandTitle(
       style={[
         { marginLeft: titleOffset },
         Platform.OS === "android" && { gap: 5.25 * scale },
-        props.fit && { flexShrink: 0 },
+        // Measured whole while the badge shows; without it, a name that still doesn't fit shrinks within the row.
+        props.fit && (showStage ? { flexShrink: 0 } : { flexShrink: 1, minWidth: 0 }),
       ]}
     >
       <T3Wordmark colorClassName="accent-icon" height={Math.round(15 * scale)} />
@@ -59,8 +60,9 @@ export function CompactBrandTitle(
       <Text
         allowFontScaling={props.allowFontScaling}
         maxFontSizeMultiplier={BRAND_MAX_FONT_SCALE}
+        numberOfLines={1}
         className="font-t3-medium text-foreground-muted"
-        style={{ fontSize: 21 * scale, letterSpacing: -0.5 * scale }}
+        style={{ fontSize: 21 * scale, letterSpacing: -0.5 * scale, flexShrink: 1 }}
       >
         {DISPLAY_NAME}
       </Text>

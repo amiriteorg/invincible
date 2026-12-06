@@ -11,6 +11,7 @@ import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
 import { ATTRIBUTION } from "../attribution.ts";
+import * as Ids from "../ids.ts";
 import { DISPLAY_NAME, PRODUCT } from "../ids.ts";
 import { findings, bundlesAt } from "./check-bundle.mjs";
 import { ICON_DIR, withFork as withForkConfig } from "./config.ts";
@@ -468,5 +469,130 @@ NodeTest.test(
       const other = px.findIndex((v, i) => i % 4 !== 3 && px[i - (i % 4) + 3]! > 0 && v !== 255);
       NodeAssert.equal(other, -1, `${name} isn't white on nothing`);
     }
+  },
+);
+
+/** Babel as the phone's build has it (babel-preset-expo's), where it is installed: it turns a stand-in into code to render. */
+const babel = (() => {
+  try {
+    const mobile = NodePath.join(ROOT, "apps/mobile");
+    const from = [
+      NodePath.dirname(require.resolve("babel-preset-expo", { paths: [mobile] })),
+      mobile,
+    ];
+    const at = (name: string) => require.resolve(name, { paths: from });
+    return {
+      core: require(at("@babel/core")),
+      plugins: [
+        [at("@babel/plugin-transform-typescript"), { isTSX: true }],
+        [at("@babel/plugin-transform-react-jsx"), { runtime: "automatic" }],
+        at("@babel/plugin-transform-modules-commonjs"),
+      ],
+    };
+  } catch {
+    return undefined;
+  }
+})();
+
+type Element = { readonly type: unknown; readonly props: Record<string, any> };
+/**
+ * One render of a stand-in's component, as its element tree: React's state is what `state` gives each useState in turn,
+ * React Native's parts are names, and the stand-in's other imports are `modules`.
+ */
+function rendered(
+  stand: string,
+  name: string,
+  props: object,
+  state: ReadonlyArray<unknown>,
+  modules: Record<string, unknown>,
+): Element {
+  const { code } = babel!.core.transformSync(read(NodePath.join(STUBS, stand)), {
+    filename: stand,
+    babelrc: false,
+    configFile: false,
+    plugins: babel!.plugins,
+  });
+  const queue = [...state];
+  const element = (type: unknown, elementProps: Record<string, any>) => ({
+    type,
+    props: elementProps,
+  });
+  const known: Record<string, unknown> = {
+    ...modules,
+    react: { useState: () => [queue.shift(), () => {}] },
+    "react/jsx-runtime": { jsx: element, jsxs: element },
+  };
+  const exports: Record<string, any> = {};
+  new Function("require", "module", "exports", code)(
+    (spec: string) => {
+      if (!(spec in known))
+        throw new Error(`${stand} imports ${spec}, which this render has no part for`);
+      return known[spec];
+    },
+    { exports },
+    exports,
+  );
+  return exports[name](props);
+}
+const flat = (style: unknown): Record<string, unknown> =>
+  Object.assign({}, ...[style].flat(Infinity).filter(Boolean));
+
+NodeTest.test(
+  "on a narrow phone the header's title keeps to its row: the badge goes first, then the name shrinks to one line",
+  { skip: babel === undefined ? "Babel isn't installed" : false },
+  () => {
+    const title = (fit: boolean, available: number | null, whole: number | null) =>
+      rendered("CompactBrandTitle.tsx", "CompactBrandTitle", { fit }, [available, whole], {
+        "react-native": { Platform: { OS: "ios", isPad: false }, View: "View" },
+        "expo-constants": { __esModule: true, default: { expoConfig: { extra: {} } } },
+        "gt-react-native": {
+          useGT:
+            () =>
+            (strings: ReadonlyArray<string>, ...values: Array<object>) =>
+              strings.reduce(
+                (out, text, i) => out + text + (Object.values(values[i] ?? {})[0] ?? ""),
+                "",
+              ),
+        },
+        "../../../apps/mobile/src/native/NativeWorkspaceColumns": {
+          NATIVE_WORKSPACE_COLUMNS_SUPPORTED: false,
+        },
+        "../../../apps/mobile/src/components/ui/AppText": { AppText: "Text" },
+        "./T3Wordmark": { T3Wordmark: "Mark" },
+        "../../../apps/mobile/src/lib/layoutMetrics": { IPAD_HOME_TITLE_OFFSET: 0 },
+        "../../../apps/mobile/src/lib/mobileBranding": { resolveMobileStageLabel: () => "Beta" },
+        "../../../apps/mobile/src/components/ui/useAndroidControlSizing": {
+          useAndroidControlSizing: () => ({ scale: 1 }),
+        },
+        "../../ids.ts": Ids,
+      });
+    // The row the title fills is the header's to give: it grows into what is left beside the actions, and no further.
+    const row = title(true, 160, 230);
+    NodeAssert.match(row.props.className, /(?=.*\bflex-1\b)(?=.*\bmin-w-0\b)/);
+    // Not measured yet, or it fits: the badge shows, and the title keeps its whole width, which is what is measured.
+    for (const [available, whole] of [
+      [null, null],
+      [300, 230],
+    ] as const) {
+      const shown = title(true, available, whole).props.children as Element;
+      NodeAssert.equal(flat(shown.props.style).flexShrink, 0);
+      NodeAssert.notEqual(shown.props.children[2], null);
+    }
+    // Too narrow for all of it: no badge; the title shrinks within the row, and the name keeps to one line, cut short.
+    const narrow = row.props.children as Element;
+    NodeAssert.deepEqual(
+      [flat(narrow.props.style).flexShrink, flat(narrow.props.style).minWidth],
+      [1, 0],
+    );
+    const [mark, name, badge] = narrow.props.children as [Element, Element, Element | null];
+    NodeAssert.equal(mark.type, "Mark");
+    NodeAssert.equal(badge, null);
+    NodeAssert.deepEqual(
+      [name.props.children, name.props.numberOfLines, flat(name.props.style).flexShrink],
+      [DISPLAY_NAME, 1, 1],
+    );
+    // In a native header (no `fit`), the name keeps to one line too.
+    const header = title(false, null, null);
+    NodeAssert.equal((header.props.children as Array<Element>)[1]!.props.numberOfLines, 1);
   },
 );
