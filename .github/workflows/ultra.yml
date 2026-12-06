@@ -27,6 +27,9 @@ jobs:
     if: github.event_name != 'pull_request' && github.repository == 'amiriteorg/invincible'
     runs-on: [self-hosted, invincible-ultra]
     timeout-minutes: 150
+    # Built and tested on the Node zone inv2a's server runs (fork/ultra/build.sh); the deploy checks it is still that one.
+    env:
+      INVAPP_ZONE: inv2a
     steps:
       # With git, and no token at all (the repository is public); a gate is of a commit, in a folder made new for it.
       - name: This commit, in a gate folder of its own
@@ -72,5 +75,13 @@ jobs:
       group: zone-inv2a
       cancel-in-progress: false
     steps:
+      # Root runs its own copies of the fork's scripts, which change only by a reviewed install: each that isn't this
+      # commit's is a warning here and in the run's summary (fork/ultra/runner/drift.sh); it doesn't stop the deploy.
+      - name: Root's copies against this commit's
+        run: |
+          tree=$HOME/gates/inv2-${GITHUB_SHA:0:12}
+          if [ -f "$tree/fork/ultra/runner/drift.sh" ]; then bash "$tree/fork/ultra/runner/drift.sh" "$tree" inv2a
+          else echo "::warning title=Root's copies not compared::no gate folder of this commit ($tree)"; fi
+
       - name: Deploy this commit, if its gate passed
         run: sudo -n /usr/local/sbin/invz-deploy inv2a "$GITHUB_SHA"

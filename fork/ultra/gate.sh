@@ -6,7 +6,8 @@
 #   gate-out/<sha>/expected lists the suites that were to run, written before any ran
 #   gate-out/<sha>/complete lists the suites that ran, once all had: the same suites as expected. A suite that died before
 #                           writing its exit (a shard killed, say) is missing from it; a list cut short misses some that ran
-#   every listed suite      has an .exit of 0, but where its failures are all upstream's own (verdict below)
+#   every listed suite      has an .exit of 0, but where its failures are upstream's own, exactly: each line of
+#                           failures.txt for it a line of known.txt, and at least one
 #   the list holds          what a release needs: ready, each workspace's tests, web, the server's shards, types, fork
 #   gate-out/<sha>/verdict.exit is 0: no test failed that fork/ultra/known-failing.txt doesn't list as failing on upstream's
 #                           own commit, on this machine
@@ -32,7 +33,11 @@ for need in ready web server1 types fork verdict "pkg-*"; do has "$need" || no "
 for suite in "${suites[@]}"; do
   code=$(cat "$OUT/$suite.exit" 2>/dev/null) || no "$suite has no exit"
   [ "$code" = 0 ] && continue
-  # A suite that failed passes the gate only where every failure in it is upstream's own, listed.
-  grep -q "^$suite	" "$OUT/known.txt" 2>/dev/null || no "$suite exited $code"
+  # A suite that failed passes the gate only where its failures are upstream's own, exactly: every one a line of known.txt
+  # (fork/ultra/known-failing.txt's, as verdict.mjs found them), and at least one. Anything beyond (a test not listed, an
+  # unhandled error, a crash) fails it, a known failure beside it or not.
+  failed=$(grep "^$suite	" "$OUT/failures.txt" 2> /dev/null | sort -u)
+  known=$(grep "^$suite	" "$OUT/known.txt" 2> /dev/null | sort -u)
+  [ -n "$failed" ] && [ "$failed" = "$known" ] || no "$suite exited $code, its failures not upstream's own alone (see $OUT/failures.txt)"
 done
 echo "gate passed: $SHA (${#suites[@]} suites)"

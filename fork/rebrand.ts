@@ -2,6 +2,10 @@
 // sees, what could collide with a T3 Code on the same machine (variables, scheme, service and storage names), and every host
 // T3 runs, sent to `.invalid`, which never resolves. Where data lives is edited in the source too.
 
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- build configs load this before any Effect runtime.
+import * as NodeFS from "node:fs";
+import * as NodeURL from "node:url";
+
 import { CLI, DESKTOP_ID, DISPLAY_NAME, ENV_PREFIX, NOWHERE, PRODUCT, SCHEME } from "./ids.ts";
 
 /** Upstream's name for its product, in every spelling its sources use. */
@@ -144,6 +148,24 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bProvider retry stopped \(/g, "Stopped trying ("],
   [/"Provider error"/g, '"Something went wrong"'],
 
+  // The brand where upstream draws it, its mark and then "Code": the I-beam (STAND_INS) and the name as it is shown, which
+  // the home link it makes is called by. The mark says nothing beside the name. GT's compiler turns the link's label into a
+  // lookup by the hash of upstream's English ("T3 Code home") before the wording runs: its words are each language's
+  // catalog's, and English's the text GT compiles into the call, both after that hash.
+  [
+    /(-- product wordmark \*\/\}\s*(?:\{"|<span\b[^>]*>))Code(?="\}|<\/span>)/g,
+    `$1${DISPLAY_NAME}`,
+  ],
+  [/(?<=role="img" aria-label=")T3 Code(?=">\s*<T3Wordmark\b)/g, DISPLAY_NAME],
+  [/<T3Wordmark aria-label="T3"/g, "<T3Wordmark aria-hidden"],
+  [
+    new RegExp(
+      `(?<=18600b36873c0a35["'\`](?::|,\\s*\\$_tree:)\\s*["'\`][^"'\`]*)${PRODUCT_NAME.source}`,
+      "g",
+    ),
+    DISPLAY_NAME,
+  ],
+
   // The product.
   [PRODUCT_NAME, PRODUCT],
   [/<strong>T3<\/strong> Code/g, `<strong>${PRODUCT}</strong>`],
@@ -279,12 +301,37 @@ export function isRebranded(id: string): boolean {
   );
 }
 
+/** Upstream's drawings of T3's mark, and the fork's that a built bundle loads in their place, from upstream's own path. */
+const STAND_INS: ReadonlyArray<readonly [RegExp, URL]> = [
+  [
+    /[\\/]apps[\\/]web[\\/]src[\\/]components[\\/]T3Wordmark\.tsx$/,
+    new URL("./web/T3Wordmark.tsx", import.meta.url),
+  ],
+];
+
+/**
+ * The source a built bundle loads for a module: the fork's stand-in for upstream's, or null for upstream's own. The stand-in
+ * is watched as the module's file, so a build that watches (`dev --share --built`) rebuilds when it changes.
+ */
+function standIn(
+  this: { addWatchFile?: (file: string) => void } | void,
+  id: string,
+): string | null {
+  const file = id.split("?")[0]!;
+  const found = STAND_INS.find(([upstream]) => upstream.test(file));
+  if (found === undefined) return null;
+  const path = NodeURL.fileURLToPath(found[1]);
+  this?.addWatchFile?.(path);
+  return NodeFS.readFileSync(path, "utf8");
+}
+
 export function rebrandPlugin() {
   return {
     name: "invincible:rebrand",
     enforce: "pre" as const,
     // What is built: upstream's tests and its dev server read upstream's words (FORK.md).
     apply: "build" as const,
+    load: standIn,
     transform(code: string, id: string) {
       if (!isRebranded(id)) return null;
       const out = rebrand(code, id);

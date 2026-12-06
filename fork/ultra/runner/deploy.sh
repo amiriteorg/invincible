@@ -6,7 +6,7 @@
 #   1. the commit is on main (main's history from GitHub, its commits alone), and isn't older than the zone's live one: a
 #      re-run of an older run never moves a zone back (fork/release-ultra.sh, by hand, can); all under the zone's release
 #      lock, which release.sh takes too;
-#   2. its gate passed (/home/invci/gates/inv2-<sha12>, fork/ultra/gate.sh);
+#   2. its gate passed (/home/invci/gates/inv2-<sha12>, fork/ultra/gate.sh), on the Node the zone's unit runs;
 #   3. the release builder builds it from the commit fetched anew (fork/ultra/build.sh, as invrelease);
 #   4. root's copies of the zone's unit and release script put it in place (fork/ultra/release.sh: it goes back to the
 #      release before if the new one doesn't answer).
@@ -68,12 +68,18 @@ VERDICT=$(as invci bash "$LIB/gate.sh" "$GATE" "$SHA" || true)
 printf '%s\n' "$VERDICT"
 printf '%s\n' "$VERDICT" | tail -1 | grep -Eqx "gate passed: $SHA \([0-9]+ suites\)" ||
   { echo "no release of $SHA: it has no whole gate here" >&2; exit 1; }
+# The gate vouches for its Node alone (fork/ultra/tests.sh writes `node -v`): the zone's unit must run the same one.
+GATE_NODE=$(as invci cat "$GATE/gate-out/$SHA/node-version" 2> /dev/null || true)
+UNIT_NODE=$(sed -n 's#^ExecStart=\([^ ]*\) .*#\1#p' "$LIB/invz.service" | sed "s#@ZONE@#$ZONE#g")
+UNIT_NODE=$("$UNIT_NODE" -v 2> /dev/null || true)
+[[ $GATE_NODE =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ "$GATE_NODE" = "$UNIT_NODE" ] ||
+  { echo "no release of $SHA: its gate ran on Node ${GATE_NODE:-unknown}, and zone $ZONE's unit runs ${UNIT_NODE:-unknown}" >&2; exit 1; }
 
 as invrelease bash -c 'set -e; d=/home/invrelease/src/$1; rm -rf "$d"; mkdir -p "$d"; t=$(mktemp -d); trap "rm -rf \"$t\"" EXIT
   git -C "$t" init -q && git -C "$t" fetch -q --no-tags --depth 1 "$2" "$3"
   [ "$(git -C "$t" rev-parse FETCH_HEAD)" = "$3" ]
   git -C "$t" archive FETCH_HEAD -- . ":!.repos" | tar -x -C "$d"' _ "$NAME" "$REPO" "$SHA"
-as invrelease bash "/home/invrelease/src/$NAME/fork/ultra/build.sh" "/home/invrelease/src/$NAME" < /dev/null 2>&1 | tail -15
+as invrelease env INVAPP_ZONE="$ZONE" bash "/home/invrelease/src/$NAME/fork/ultra/build.sh" "/home/invrelease/src/$NAME" < /dev/null 2>&1 | tail -15
 
 export INVAPP_ZONE=$ZONE INVAPP_PORT=$PORT
 # shellcheck source=fork/ultra/zone.sh
