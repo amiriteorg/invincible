@@ -251,7 +251,7 @@ unchanged() {
 # the shell its clients load, read with a session its command issues for orchestration:read and revokes (userdata.py
 # running). At most $IDLE_WAIT seconds, said each minute; where it can't be told (the server down, say), no wait.
 wait_idle() {
-  local start=$SECONDS waited=0 said=-60 out busy= left
+  local start=$SECONDS waited=0 said=-60 out busy= left rc
   while :; do
     # Each ask within what is left of the wait (one cut short tells nothing, and isn't waited for), timed by the clock;
     # none once its time is up.
@@ -260,9 +260,15 @@ wait_idle() {
       echo "$busy threads still run after $waited s: restarting anyway" >&2
       return 0
     fi
-    if ! out=$(timeout "$((left > 1 ? left : 1))" python3 -I "$INVZ_LIB/userdata.py" running "invapp-$INVAPP_ZONE" \
-      "$INVAPP_PORT" 2>&1); then
-      echo "whether a thread runs can't be told (${out##*$'\n'}): no wait"
+    out=$(timeout "$((left > 1 ? left : 1))" python3 -I "$INVZ_LIB/userdata.py" running "invapp-$INVAPP_ZONE" \
+      "$INVAPP_PORT" 2>&1) && rc=0 || rc=$?
+    if [ "$rc" != 0 ]; then
+      # An ask the wait's end cut short (timeout's 124), after one that found threads running: they run still, as known.
+      if [ "$rc" = 124 ] && [ -n "$busy" ]; then
+        echo "$busy threads still run after $((SECONDS - start)) s: restarting anyway" >&2
+      else
+        echo "whether a thread runs can't be told (${out##*$'\n'}): no wait"
+      fi
       return 0
     fi
     busy=${out##*$'\n'} waited=$((SECONDS - start))
