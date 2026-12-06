@@ -17,7 +17,8 @@ NODE_HOME=$(readlink -f "${INVAPP_NODE:-/opt/invz-$ZONE/node}") && [ -x "$NODE_H
   { echo "no Node at ${INVAPP_NODE:-/opt/invz-$ZONE/node}" >&2; exit 1; }
 # No update feed: upstream's web build takes GITHUB_REPOSITORY, which every Actions job sets, as where updates come from.
 unset GITHUB_REPOSITORY INVAPP_DESKTOP_UPDATE_REPOSITORY T3CODE_DESKTOP_UPDATE_REPOSITORY
-export PATH="$HOME/.local/bin:$NODE_HOME/bin:/usr/local/bin:/usr/bin:/bin" CI=1 DO_NOT_TRACK=1 VP_REMOTE_CACHE=off
+# The pinned node first: one of the user's own beside pnpm (~/.local/bin) never runs the build.
+export PATH="$NODE_HOME/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" CI=1 DO_NOT_TRACK=1 VP_REMOTE_CACHE=off
 cd "$1"
 # The record below is a whole build's alone: an earlier build's goes before anything is installed or built.
 rm -f .fork-node-version

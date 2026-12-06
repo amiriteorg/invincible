@@ -368,7 +368,8 @@ NodeTest.test(
       release,
       /\[\[ \$BUILT =~ \^v\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\$ \]\] && \[ "\$BUILT" = "\$RUNS" \] \|\|\n {2}\{ echo "no release of \$SHA: it was built on Node /,
     );
-    // Pinned once: the zone's node link switched while it builds changes nothing of what it records.
+    // Pinned once, and first on the PATH: the zone's node link switched while it builds changes nothing of what runs or
+    // what it records, and a node of the user's own (~/.local/bin, beside pnpm) runs nothing.
     const nodes = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "node-pin-"));
     try {
       for (const version of ["v24.11.1", "v24.12.0"]) {
@@ -382,22 +383,41 @@ NodeTest.test(
         );
       }
       NodeFS.symlinkSync("node-v24.11.1", NodePath.join(nodes, "node"));
+      NodeFS.mkdirSync(NodePath.join(nodes, "home/.local/bin"), { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(nodes, "home/.local/bin/node"),
+        "#!/bin/sh\necho decoy\n",
+        {
+          mode: 0o755,
+        },
+      );
       const pin = build.slice(
         build.indexOf("NODE_HOME=$(readlink -f"),
         build.indexOf("exit 1; }\n", build.indexOf("NODE_HOME=$(readlink -f")) +
           "exit 1; }\n".length,
       );
+      const path = build.split("\n").find((line) => line.startsWith('export PATH="')) ?? "";
       const ran = NodeChildProcess.spawnSync(
         "bash",
         [
           "-c",
           `set -euo pipefail\nZONE=t1\n${pin.replaceAll("/opt/invz-$ZONE/node", NodePath.join(nodes, "node"))}` +
+            `${path}\necho "runs $(node -v)"\n` +
             `ln -sfn node-v24.12.0 '${NodePath.join(nodes, "node")}'\ncd '${nodes}'\n` +
-            `${build.trimEnd().split("\n").at(-1)}\ncat .fork-node-version`,
+            `${build.trimEnd().split("\n").at(-1)}\necho "records $(cat .fork-node-version)"`,
         ],
-        { encoding: "utf8" },
+        {
+          encoding: "utf8",
+          // Whatever INVAPP_ the run has (a Node beside the zone's, say) is no part of this one.
+          env: {
+            ...Object.fromEntries(
+              Object.entries(process.env).filter(([name]) => !name.startsWith("INVAPP_")),
+            ),
+            HOME: NodePath.join(nodes, "home"),
+          },
+        },
       );
-      NodeAssert.equal(ran.stdout, "v24.11.1\n", ran.stderr);
+      NodeAssert.equal(ran.stdout, "runs v24.11.1\nrecords v24.11.1\n", ran.stderr);
     } finally {
       NodeFS.rmSync(nodes, { recursive: true, force: true });
     }
