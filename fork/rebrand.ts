@@ -4,6 +4,7 @@
 
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- build configs load this before any Effect runtime.
 import * as NodeFS from "node:fs";
+import * as NodeURL from "node:url";
 
 import { CLI, DESKTOP_ID, DISPLAY_NAME, ENV_PREFIX, NOWHERE, PRODUCT, SCHEME } from "./ids.ts";
 
@@ -308,11 +309,20 @@ const STAND_INS: ReadonlyArray<readonly [RegExp, URL]> = [
   ],
 ];
 
-/** The source a built bundle loads for a module: the fork's stand-in for upstream's, or null for upstream's own. */
-function standIn(id: string): string | null {
+/**
+ * The source a built bundle loads for a module: the fork's stand-in for upstream's, or null for upstream's own. The stand-in
+ * is watched as the module's file, so a build that watches (`dev --share --built`) rebuilds when it changes.
+ */
+function standIn(
+  this: { addWatchFile?: (file: string) => void } | void,
+  id: string,
+): string | null {
   const file = id.split("?")[0]!;
   const found = STAND_INS.find(([upstream]) => upstream.test(file));
-  return found === undefined ? null : NodeFS.readFileSync(found[1], "utf8");
+  if (found === undefined) return null;
+  const path = NodeURL.fileURLToPath(found[1]);
+  this?.addWatchFile?.(path);
+  return NodeFS.readFileSync(path, "utf8");
 }
 
 export function rebrandPlugin() {

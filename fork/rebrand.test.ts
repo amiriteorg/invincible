@@ -490,6 +490,10 @@ NodeTest.test(
       NodeFS.readFileSync(NodePath.join(import.meta.dirname, "web/T3Wordmark.tsx"), "utf8"),
     );
     NodeAssert.equal(rebrandPlugin().load(NodePath.join(root, "apps/web/src/main.tsx")), null);
+    // A build that watches (dev --share --built) is told the stand-in is the module's file, so an edit to it rebuilds.
+    const watched: Array<string> = [];
+    rebrandPlugin().load.call({ addWatchFile: (file: string) => watched.push(file) }, upstream);
+    NodeAssert.deepEqual(watched, [NodePath.join(import.meta.dirname, "web/T3Wordmark.tsx")]);
     // The phone's mark, with upstream's export and props, so every caller of upstream's draws the fork's.
     const phone = NodeFS.readFileSync(
       NodePath.join(import.meta.dirname, "mobile/stubs/T3Wordmark.tsx"),
@@ -528,7 +532,7 @@ NodeTest.test(
       "T3 Code home",
     );
     for (const file of NodeFS.readdirSync(NodePath.join(root, catalogs)))
-      NodeAssert.ok(label(built(`${catalogs}/${file}`))!.includes(DISPLAY_NAME), file);
+      NodeAssert.ok(label(built(`${catalogs}/${file}`))?.includes(DISPLAY_NAME) === true, file);
     // English is the text GT compiles into the call, before the wording runs, as a web build does it.
     const sidebar = "apps/web/src/components/sidebar/SidebarChrome.tsx";
     const at = NodePath.join(root, sidebar);
