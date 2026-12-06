@@ -658,8 +658,9 @@ describe("GitHubSourceControlProvider writes", () => {
     { host: "github.com", listed: "acme/web/", hint: null },
     { host: "github.com", listed: "acme/web.git", hint: null },
     { host: "ghe.example.com", listed: "acme/web", hint: null },
-    // A value is one entry, a newline in it too: its second line lists nothing.
+    // A value is one entry, a newline in it too: its second line lists nothing, nor does a leading one.
     { host: "github.com", listed: "me/web\nt3code.pullrequestrepository acme/web", hint: null },
+    { host: "github.com", listed: "\nacme/web", hint: null },
     // GH_REPO names the target without git; a read that fails, or is cut short, can't say nothing is listed.
     {
       host: "github.com",

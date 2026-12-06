@@ -148,7 +148,8 @@ export function pullRequestRepositoryRefusal(input: {
   readonly listed: ReadonlyArray<string>;
   readonly fromEnvironment: boolean;
 }): string | null {
-  const listed = input.listed.map((entry) => entry.trim());
+  // A line break anywhere, even where trimming would drop it, leaves an entry of another shape.
+  const listed = input.listed.map((entry) => (/[\r\n]/u.test(entry) ? entry : entry.trim()));
   if (listed.length === 0) return null;
   // An entry of any other shape allows nothing, so a typo never opens the list wider.
   const allowed = new Set(
