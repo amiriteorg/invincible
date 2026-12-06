@@ -31,8 +31,9 @@ ssh "$HOST" "test -x /usr/local/sbin/invz-nft-load && test -f $ZONE_ETC/loopback
 INVAPP_BUILD_USER=invrelease fork/sync-ultra.sh "$NAME"
 ZONE="INVAPP_ZONE=$INVAPP_ZONE INVAPP_PORT=$INVAPP_PORT"
 [ "${1:-}" = --candidate ] && { cat fork/ultra/zone.sh fork/ultra/switch.sh fork/ultra/release.sh | ssh "$HOST" "$ZONE bash -s -- $NAME $SHA --candidate"; exit; }
-# The unit comes from this checkout, never from the build's folder: what it says, root does.
+# The unit comes from this checkout, never from the build's folder: what it says, root does. Staged: switch.sh puts it in
+# place once the release's gate (the database's snapshot) has passed.
 sed -e "s#@ZONE@#$INVAPP_ZONE#g" -e "s#@PORT@#$INVAPP_PORT#g" fork/ultra/invz.service |
-  ssh "$HOST" "cd /etc/systemd/system && umask 022 && cat > .$ZONE_UNIT.new && mv .$ZONE_UNIT.new $ZONE_UNIT"
+  ssh "$HOST" "cd /etc/systemd/system && umask 022 && cat > .$ZONE_UNIT.new"
 # The database is snapshotted with root's fork/ultra/userdata.py there (fork/ultra/setup.sh installs it).
 cat fork/ultra/zone.sh fork/ultra/switch.sh fork/ultra/release.sh | ssh "$HOST" "$ZONE bash -s -- $NAME $SHA"

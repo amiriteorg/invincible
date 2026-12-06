@@ -207,3 +207,23 @@ NodeTest.test(
     NodeAssert.ok(timer.includes("OnBootSec=5min"));
   },
 );
+
+NodeTest.test("the zone's lock is root's alone, an older one tightened", () => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "zone-health-lock-"));
+  try {
+    const script = NodeFS.readFileSync(SCRIPT, "utf8");
+    const lines = script.split("\n");
+    const made = lines.findIndex((line) =>
+      line.startsWith('(umask 077 && : >> "$LOCK") && chmod 600 "$LOCK"'),
+    );
+    const opened = lines.findIndex((line) => line === 'exec 9> "$LOCK"');
+    NodeAssert.ok(made !== -1 && made < opened, "made root's alone before it is opened");
+    const older = NodePath.join(dir, "older.lock");
+    NodeFS.writeFileSync(older, "");
+    NodeFS.chmodSync(older, 0o644);
+    NodeChildProcess.execFileSync("bash", ["-c", `LOCK='${older}'; ${lines[made]}`]);
+    NodeAssert.equal(NodeFS.statSync(older).mode & 0o777, 0o600);
+  } finally {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+});

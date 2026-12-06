@@ -88,6 +88,7 @@ const STUBS: Readonly<Record<string, string>> = {
   mv: [
     'if [ "${*: -1}" = "$CURRENT" ]; then n=$(ls "$STATE" | grep -c "^at-move" || true); ls "$BACKUPS" > "$STATE/at-move-$n" 2> /dev/null || true; fi',
     'case "$1" in *.sqlite.new) [ ! -e "$STATE/keeping-fails" ] || exit 1 ;; esac',
+    'case "${*: -1}" in */history.incomplete) [ ! -e "$STATE/marking-fails" ] || exit 1 ;; esac',
     'exec "$GNU_MV" "$@"',
   ].join("\n"),
   ln: 'exec "$GNU_LN" "$@"',
@@ -105,6 +106,14 @@ function zone(options: {
   threads?: number | null;
 }) {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-switch-"));
+  // The zone's unit in place, and the one a release brings, staged beside it as deploy.sh leaves it.
+  const unit = NodePath.join(root, "invz-t1.service");
+  const staged = NodePath.join(root, ".invz-t1.service.new");
+  NodeFS.writeFileSync(unit, "[Service]\nExecStart=/opt/invz-t1/node/bin/node the unit in place\n");
+  NodeFS.writeFileSync(
+    staged,
+    "[Service]\nExecStart=/opt/invz-t1/node/bin/node the unit the release brings\n",
+  );
   const base = NodePath.join(root, "opt");
   const data = NodePath.join(root, "userdata");
   const backups = NodePath.join(root, "backups");
@@ -137,6 +146,7 @@ function zone(options: {
     const script = [
       NodeFS.readFileSync(NodePath.join(ULTRA, "zone.sh"), "utf8"),
       `ZONE_BASE='${base}' ZONE_DATA='${data}' ZONE_BACKUPS='${backups}' INVZ_LIB='${ULTRA}'`,
+      `ZONE_UNIT_FILE='${unit}' ZONE_UNIT_STAGED='${staged}'`,
       NodeFS.readFileSync(NodePath.join(ULTRA, "switch.sh"), "utf8"),
       "set -euo pipefail",
       'switch_to "$@"',
@@ -179,6 +189,8 @@ function zone(options: {
     data,
     backups,
     state,
+    unit,
+    staged,
     run,
     read,
     done: () => NodeFS.rmSync(root, { recursive: true, force: true }),
@@ -256,6 +268,96 @@ for (const [why, setUp] of [
       z.done();
     }
   });
+
+NodeTest.test(
+  "a refused release leaves the zone's unit as it was, byte for byte, and drops the one it brought",
+  gnu,
+  () => {
+    const z = zone({ releases: [A, B], current: A, answers: [B], threads: null });
+    try {
+      database(NodePath.join(z.data, "statev2.sqlite"), 3, true);
+      const before = NodeFS.readFileSync(z.unit);
+      const ran = z.run(B);
+      NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+      NodeAssert.ok(NodeFS.readFileSync(z.unit).equals(before));
+      NodeAssert.ok(!NodeFS.existsSync(z.staged));
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a release past its gate puts its unit in place; one that doesn't answer puts the one before back",
+  gnu,
+  () => {
+    const z = zone({ releases: [A, B, sha(3)], current: A, answers: [A, B] });
+    try {
+      NodeAssert.equal(z.run(B).status, 0);
+      NodeAssert.match(NodeFS.readFileSync(z.unit, "utf8"), /the unit the release brings/);
+      NodeAssert.ok(!NodeFS.existsSync(z.staged));
+      // sha(3) brings another unit, and doesn't answer: B comes back, and so does B's unit.
+      NodeFS.writeFileSync(z.staged, "[Service]\nExecStart=/opt/invz-t1/node/bin/node a third\n");
+      const ran = z.run(sha(3));
+      NodeAssert.equal(ran.status, 1);
+      NodeAssert.equal(z.read.current(), `releases/${B}`);
+      NodeAssert.match(NodeFS.readFileSync(z.unit, "utf8"), /the unit the release brings/);
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "the zone's lock is root's alone, an older one tightened, wherever it is opened",
+  () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-lock-"));
+    try {
+      const open = (lock: string) =>
+        NodeChildProcess.spawnSync(
+          "bash",
+          [
+            "-c",
+            `. '${NodePath.join(ULTRA, "zone.sh")}'; ZONE_LOCK='${lock}'; open_lock && flock -n 9 2> /dev/null; ls -l '${lock}' > /dev/null`,
+          ],
+          {
+            encoding: "utf8",
+            env: { PATH: process.env.PATH, INVAPP_ZONE: "t1", INVAPP_PORT: "7400" },
+          },
+        );
+      const made = NodePath.join(dir, "made.lock");
+      const older = NodePath.join(dir, "older.lock");
+      NodeFS.writeFileSync(older, "", { mode: 0o644 });
+      NodeFS.chmodSync(older, 0o644);
+      for (const lock of [made, older]) {
+        NodeAssert.equal(open(lock).status, 0);
+        NodeAssert.equal(NodeFS.statSync(lock).mode & 0o777, 0o600, lock);
+      }
+      for (const [file, line] of [
+        ["release.sh", /^\{ true >&9; \} 2> \/dev\/null \|\| open_lock$/m],
+        ["runner/deploy.sh", /^open_lock$/m],
+      ] as const) {
+        const text = NodeFS.readFileSync(NodePath.join(ULTRA, file), "utf8");
+        NodeAssert.match(text, line, file);
+        NodeAssert.doesNotMatch(text, /exec 9> "\/run\//, file);
+      }
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test(
+  "both callers stage the zone's unit, and leave its going in to the release's gate",
+  () => {
+    const deploy = NodeFS.readFileSync(NodePath.join(ULTRA, "runner/deploy.sh"), "utf8");
+    NodeAssert.match(deploy, /"\$LIB\/invz\.service" > "\$ZONE_UNIT_STAGED"$/m);
+    NodeAssert.doesNotMatch(deploy, /mv .*\$ZONE_UNIT"/);
+    const byHand = NodeFS.readFileSync(NodePath.join(ULTRA, "../release-ultra.sh"), "utf8");
+    NodeAssert.match(byHand, /cat > \.\$ZONE_UNIT\.new"$/m);
+    NodeAssert.doesNotMatch(byHand, /mv \.\$ZONE_UNIT\.new/);
+  },
+);
 
 NodeTest.test("the five newest snapshots stay", gnu, () => {
   const z = zone({ releases: [A, B], current: A, answers: [B] });
@@ -439,6 +541,7 @@ NodeTest.test(
         /nothing pruned: zone t1's history missed a placing .*history\.incomplete/,
       );
       NodeAssert.ok(NodeFS.existsSync(NodePath.join(z.base, "history.incomplete")));
+      NodeAssert.ok(!NodeFS.existsSync(NodePath.join(z.base, "history.pending")));
       NodeFS.mkdirSync(NodePath.join(z.base, "releases", D, "apps/server/dist"), {
         recursive: true,
       });
@@ -447,6 +550,101 @@ NodeTest.test(
       NodeAssert.equal(next.status, 0, next.stdout + next.stderr);
       NodeAssert.match(next.stderr, /nothing pruned: zone t1's history missed a placing/);
       NodeAssert.deepEqual(z.read.releases(), [Z, A, B, C, D].sort());
+      // The history written again: the mark stays till a person removes it.
+      NodeFS.rmSync(NodePath.join(z.base, "history"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(z.base, "history"), `20261201T000000Z placed ${D}\n`);
+      const again = z.run(C);
+      NodeAssert.equal(again.status, 0, again.stdout + again.stderr);
+      NodeAssert.match(
+        NodeFS.readFileSync(NodePath.join(z.base, "history"), "utf8"),
+        new RegExp(`placed ${C}\n$`),
+      );
+      NodeAssert.ok(NodeFS.existsSync(NodePath.join(z.base, "history.incomplete")));
+      NodeAssert.ok(!NodeFS.existsSync(NodePath.join(z.base, "history.pending")));
+      NodeAssert.deepEqual(z.read.releases(), [Z, A, B, C, D].sort());
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a history that can't be marked before current moves refuses the move, and the zone stays as it was",
+  gnu,
+  () => {
+    const z = zone({ releases: [A, B], current: A, placed: [A], answers: [A, B] });
+    try {
+      // The mark can't be made: a link into a folder that isn't there, as a full disk would refuse it.
+      NodeFS.symlinkSync(
+        NodePath.join(z.root, "gone", "pending"),
+        NodePath.join(z.base, "history.pending"),
+      );
+      const unit = NodeFS.readFileSync(z.unit);
+      const history = NodeFS.readFileSync(NodePath.join(z.base, "history"), "utf8");
+      const ran = z.run(B);
+      NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+      NodeAssert.match(ran.stderr, /current not moved: zone t1's history can't be marked first/);
+      NodeAssert.match(ran.stderr, /no release of [0-9a-f]{40}: current couldn't be moved to it/);
+      NodeAssert.equal(z.read.current(), `releases/${A}`);
+      NodeAssert.ok(NodeFS.readFileSync(z.unit).equals(unit));
+      NodeAssert.equal(NodeFS.readFileSync(NodePath.join(z.base, "history"), "utf8"), history);
+      NodeAssert.doesNotMatch(ran.calls, /systemctl restart/);
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a placing whose line and mark both can't be written after current moved still stops pruning",
+  gnu,
+  () => {
+    const Z = sha(9);
+    const C = sha(3);
+    const z = zone({ releases: [Z, A, B, C], current: B, placed: [A, B], answers: [A, B, C] });
+    try {
+      // A full disk once current has moved: no line goes into the history (a folder in its place), and no mark is
+      // written or renamed to history.incomplete (a link into a folder that isn't there; mv refused).
+      NodeFS.rmSync(NodePath.join(z.base, "history"));
+      NodeFS.mkdirSync(NodePath.join(z.base, "history"));
+      NodeFS.symlinkSync(
+        NodePath.join(z.root, "gone", "incomplete"),
+        NodePath.join(z.base, "history.incomplete"),
+      );
+      NodeFS.writeFileSync(NodePath.join(z.state, "marking-fails"), "");
+      const ran = z.run(C);
+      NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
+      NodeAssert.equal(z.read.current(), `releases/${C}`);
+      NodeAssert.match(
+        ran.stderr,
+        /nothing pruned: zone t1's history missed a placing .*history\.pending/,
+      );
+      NodeAssert.deepEqual(z.read.releases(), [Z, A, B, C].sort());
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a mark a placing cut short left behind becomes history.incomplete, and nothing is pruned",
+  gnu,
+  () => {
+    const Z = sha(9);
+    const C = sha(3);
+    const z = zone({ releases: [Z, A, B, C], current: B, placed: [A, B], answers: [A, B, C] });
+    try {
+      // A placing cut short once current had moved: its mark is there, its line maybe not.
+      NodeFS.writeFileSync(NodePath.join(z.base, "history.pending"), "");
+      const ran = z.run(C);
+      NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
+      NodeAssert.ok(NodeFS.existsSync(NodePath.join(z.base, "history.incomplete")));
+      NodeAssert.ok(!NodeFS.existsSync(NodePath.join(z.base, "history.pending")));
+      NodeAssert.match(
+        ran.stderr,
+        /nothing pruned: zone t1's history missed a placing .*history\.incomplete/,
+      );
+      NodeAssert.deepEqual(z.read.releases(), [Z, A, B, C].sort());
     } finally {
       z.done();
     }

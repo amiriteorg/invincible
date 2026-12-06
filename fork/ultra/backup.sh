@@ -71,6 +71,8 @@ run() {
   (cd / && runuser -u "$ZONE_USER" -- env -i PATH=/usr/bin:/bin LANG=C.UTF-8 \
     python3 -I "$INVZ_LIB/userdata.py" pack "$ZONE_DATA" "$INVAPP_ZONE" "$live") | age -R "$recipient" > "$OUT" ||
     fail "its data couldn't be packed and encrypted"
+  # Packed and encrypted to a file of its own: the hashing and the upload, minutes on a slow bucket, need no lock.
+  exec 9<&-
   sum=$(sha256 "$OUT")
   size=$(wc -c < "$OUT" | tr -d ' ')
   # The bucket checks the body against its sha256 (x-amz-content-sha256, which the signature covers); the drill reads

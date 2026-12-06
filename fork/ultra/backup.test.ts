@@ -60,6 +60,11 @@ if (user !== process.env.S3_USER || sigv4 !== "aws:amz:auto:s3" || u.origin !== 
 const key = decodeURIComponent(rest.join("/")), dir = process.env.BUCKET_DIR;
 const file = (k) => path.join(dir, encodeURIComponent(k));
 if (method === "PUT") {
+  const go = path.join(dir, ".go");
+  if (fs.existsSync(path.join(dir, ".slow"))) {
+    console.error("stand-in: the upload goes");
+    while (!fs.existsSync(go) && fs.existsSync(dir)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
   const body = fs.readFileSync(upload);
   if (crypto.createHash("sha256").update(body).digest("hex") !== headers["x-amz-content-sha256"]) reply(400);
   if (fs.existsSync(file(key))) reply(409);
@@ -616,6 +621,10 @@ NodeTest.test(
         ["-I", NodePath.join(ULTRA, "userdata.py"), "age", "20261206T000000Z", "36", now],
         { encoding: "utf8" },
       );
+    // The old check, int() of the seconds, passed 36 h and half a second.
+    const half = age("20261207T120000.5Z");
+    NodeAssert.equal(half.status, 1, half.stdout);
+    NodeAssert.equal(half.stdout, "36 h 0 min\n", half.stderr);
     const exactly = age("20261207T120000Z");
     NodeAssert.equal(exactly.status, 0, exactly.stderr);
     NodeAssert.equal(exactly.stdout, "36 h 0 min\n");
@@ -626,5 +635,94 @@ NodeTest.test(
       NodeFS.readFileSync(NodePath.join(ULTRA, "backup.sh"), "utf8"),
       /userdata\.py" age "\$stamp" 36\)/,
     );
+  },
+);
+
+NodeTest.test("a release can take the zone's lock while a backup uploads", async () => {
+  const w = world();
+  NodeFS.writeFileSync(w.at("bucket", ".slow"), "");
+  const script = [
+    NodeFS.readFileSync(NodePath.join(ULTRA, "zone.sh"), "utf8"),
+    `ZONE_BASE='${w.at("opt")}' ZONE_DATA='${w.at("userdata")}' ZONE_BACKUPS='${w.at("backups")}' INVZ_LIB='${ULTRA}'`,
+    `ZONE_LOCK='${w.at("zone.lock")}'`,
+    NodeFS.readFileSync(NodePath.join(ULTRA, "backup.sh"), "utf8"),
+  ].join("\n");
+  const backup = NodeChildProcess.spawn("bash", ["-s", "--", "run"], {
+    env: {
+      PATH: `${w.at("bin")}:${process.env.PATH}`,
+      INVAPP_ZONE: "t1",
+      INVAPP_PORT: "7400",
+      CREDENTIALS_DIRECTORY: w.at("creds"),
+      CALLS: w.at("calls"),
+      S3_LOG: w.at("requests"),
+      S3_USER: `${KEY_ID}:${SECRET}`,
+      S3_ENDPOINT: ENDPOINT,
+      S3_BUCKET: BUCKET,
+      BUCKET_DIR: w.at("bucket"),
+    },
+    stdio: ["pipe", "ignore", "pipe"],
+  });
+  const exited = new Promise<number | null>((resolve) => backup.once("exit", resolve));
+  let said = "";
+  const uploading = new Promise<void>((resolve) =>
+    backup.stderr.on("data", (chunk: Buffer) => {
+      said += chunk.toString();
+      if (said.includes("the upload goes")) resolve();
+    }),
+  );
+  backup.stdin.end(script);
+  try {
+    // The upload has begun (or the backup ended first, which fails here): a release, exclusive, gets the lock at once.
+    NodeAssert.equal(
+      await Promise.race([uploading.then(() => "uploading"), exited.then(() => "ended")]),
+      "uploading",
+      said,
+    );
+    const release = NodeChildProcess.spawnSync(
+      "python3",
+      [
+        "-I",
+        "-c",
+        "import fcntl, sys; fcntl.flock(open(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)",
+        w.at("zone.lock"),
+      ],
+      { encoding: "utf8" },
+    );
+    NodeAssert.equal(release.status, 0, release.stderr);
+    NodeFS.writeFileSync(w.at("bucket", ".go"), "");
+    NodeAssert.equal(await exited, 0, said);
+    NodeAssert.equal(w.objects().filter((key) => OBJECT.test(key)).length, 1);
+  } finally {
+    backup.kill();
+    w.done();
+  }
+});
+
+NodeTest.test(
+  "the backup's unit makes the zone's lock root's alone, an older one tightened",
+  () => {
+    const unit = NodeFS.readFileSync(NodePath.join(ULTRA, "invz-backup.service"), "utf8");
+    const command = /^ExecStartPre=\+\/bin\/sh -c '(.*)'$/m.exec(unit)?.[1];
+    NodeAssert.ok(command, "ExecStartPre=+/bin/sh -c '...'");
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-backup-lock-"));
+    try {
+      for (const [name, older] of [
+        ["made", false],
+        ["older", true],
+      ] as const) {
+        const lock = NodePath.join(dir, `${name}.lock`);
+        if (older) {
+          NodeFS.writeFileSync(lock, "");
+          NodeFS.chmodSync(lock, 0o644);
+        }
+        NodeChildProcess.execFileSync("sh", [
+          "-c",
+          command.replaceAll("/run/invz-@ZONE@.lock", lock),
+        ]);
+        NodeAssert.equal(NodeFS.statSync(lock).mode & 0o777, 0o600, name);
+      }
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
   },
 );

@@ -7,8 +7,10 @@
 #                                 database is refused: only a zone's first release has none to keep
 #   prune                         after a release answers: current and the 2 others placed most recently stay, the rest go
 # Each placing of a release (current moved to it) is a line of the zone's history ($ZONE_BASE/history: "<utc> placed <sha>"),
-# which says what was placed when; a folder's time doesn't (tar sets it). fork/ultra/userdata.py, root's copy in $INVZ_LIB,
-# does the database's part.
+# which says what was placed when; a folder's time doesn't (tar sets it). Written ahead: history.pending goes down before
+# current moves and comes off once the line is in; a placing whose line may be missing leaves history.incomplete, which
+# stays till a person repairs the history and removes it. fork/ultra/userdata.py, root's copy in $INVZ_LIB, does the
+# database's part.
 
 snapshot() {
   local live=$1 db=$ZONE_DATA/statev2.sqlite file said threads migration
@@ -41,18 +43,45 @@ snapshot() {
     while IFS= read -r old; do rm -f "$ZONE_BACKUPS/$old"; done
 }
 
+# The history may miss a placing: its history.pending becomes history.incomplete, unless that is there already (it stays).
+history_gap() {
+  [ -e "$ZONE_BASE/history.incomplete" ] || mv -f "$ZONE_BASE/history.pending" "$ZONE_BASE/history.incomplete"
+}
+
 point() {
   local history=$ZONE_BASE/history
-  ln -sfnT "releases/$1" "$ZONE_BASE/.current" && mv -T "$ZONE_BASE/.current" "$ZONE_BASE/current" || return 1
-  # Each release's last placing alone, then the last 100: releases placed back and forth never push an older one out.
-  { printf '%s placed %s\n' "$(date -u +%Y%m%dT%H%M%SZ)" "$1" >> "$history" &&
-    awk '{line[NR] = $0; sha[NR] = $3; last[$3] = NR} END {for (i = 1; i <= NR; i++) if (last[sha[i]] == i) print line[i]}' \
-      "$history" | tail -n 100 > "$history.new" && mv "$history.new" "$history"; } || {
-    # A history missing a placing would let prune take a release placed since for an old one: none is pruned till a person
-    # repairs it and removes the mark.
-    : > "$history.incomplete"
-    echo "zone $INVAPP_ZONE's history couldn't be written ($history): nothing is pruned till it's repaired" >&2
+  # A history missing a placing would let prune take a release placed since for an old one: the mark goes down before current
+  # moves, or current stays, and a mark a placing cut short left behind (its line maybe never written) is kept as a gap.
+  [ ! -e "$history.pending" ] || history_gap || {
+    echo "current not moved: zone $INVAPP_ZONE's history.pending, from a placing cut short, can't be kept" >&2
+    return 1
   }
+  : > "$history.pending" || { echo "current not moved: zone $INVAPP_ZONE's history can't be marked first" >&2; return 1; }
+  ln -sfnT "releases/$1" "$ZONE_BASE/.current" && mv -T "$ZONE_BASE/.current" "$ZONE_BASE/current" ||
+    { rm -f "$history.pending"; return 1; }
+  # Each release's last placing alone, then the last 100: releases placed back and forth never push an older one out.
+  if printf '%s placed %s\n' "$(date -u +%Y%m%dT%H%M%SZ)" "$1" >> "$history" &&
+    awk '{line[NR] = $0; sha[NR] = $3; last[$3] = NR} END {for (i = 1; i <= NR; i++) if (last[sha[i]] == i) print line[i]}' \
+      "$history" | tail -n 100 > "$history.new" && mv "$history.new" "$history"; then
+    rm -f "$history.pending"
+  else
+    history_gap || true
+    echo "zone $INVAPP_ZONE's history couldn't be written ($history): nothing is pruned till it's repaired" >&2
+  fi
+  # Current has moved, whatever became of its line: a mark left standing stops prune.
+  return 0
+}
+
+# The unit the release brings (staged by deploy.sh or release-ultra.sh) goes in once its gate has passed; the one it replaces
+# is kept beside it, for a release that goes back.
+install_unit() {
+  [ -f "$ZONE_UNIT_STAGED" ] || return 0
+  if [ -f "$ZONE_UNIT_FILE" ]; then cp -p "$ZONE_UNIT_FILE" "$ZONE_UNIT_STAGED.before" || return 1; fi
+  mv -f "$ZONE_UNIT_STAGED" "$ZONE_UNIT_FILE"
+}
+unit_back() {
+  [ -f "$ZONE_UNIT_STAGED.before" ] || return 0
+  mv -f "$ZONE_UNIT_STAGED.before" "$ZONE_UNIT_FILE" && systemctl daemon-reload
 }
 
 answers() { for _ in $(seq 1 120); do curl -fs -m 2 -o /dev/null "http://127.0.0.1:$INVAPP_PORT/.well-known/t3/environment" && return 0; sleep 0.25; done; return 1; }
@@ -74,11 +103,13 @@ prune() {
   local current keep one
   current=$(readlink "$ZONE_BASE/current" 2> /dev/null | sed -n 's#^releases/\([0-9a-f]\{40\}\)$#\1#p' || true)
   [ -n "$current" ] || { echo "current isn't a release this reads: nothing pruned" >&2; return 0; }
-  if [ -e "$ZONE_BASE/history.incomplete" ]; then
-    echo "nothing pruned: zone $INVAPP_ZONE's history missed a placing ($ZONE_BASE/history.incomplete); a person repairs" \
-      "$ZONE_BASE/history and removes the mark" >&2
-    return 0
-  fi
+  for one in "$ZONE_BASE/history.incomplete" "$ZONE_BASE/history.pending"; do
+    [ ! -e "$one" ] || {
+      echo "nothing pruned: zone $INVAPP_ZONE's history missed a placing ($one); a person repairs $ZONE_BASE/history" \
+        "and removes the mark" >&2
+      return 0
+    }
+  done
   # awk reads to the end where head would stop early: under pipefail its SIGPIPE would end the release.
   keep=" $current $(placed "$current" | awk 'NR <= 2' | tr '\n' ' ') "
   # shellcheck disable=SC2012
@@ -95,9 +126,20 @@ switch_to() {
   old=$(readlink "$ZONE_BASE/current" 2> /dev/null | sed -n 's#^releases/##p' || true)
   # The database as the live release has it, before current moves and the new release can migrate it.
   if [ -n "$old" ] && [ "$old" != "$sha" ]; then
-    snapshot "$old" || { echo "no release of $sha: no snapshot of the database to go back to" >&2; return 1; }
+    snapshot "$old" || {
+      # Refused: the unit it brought never goes in, and the live one runs on as it was.
+      rm -f "$ZONE_UNIT_STAGED"
+      echo "no release of $sha: no snapshot of the database to go back to" >&2
+      return 1
+    }
   fi
-  point "$sha"
+  rm -f "$ZONE_UNIT_STAGED.before"
+  install_unit || { echo "no release of $sha: its unit couldn't be put in place" >&2; return 1; }
+  point "$sha" || {
+    unit_back || echo "the unit before couldn't be put back" >&2
+    echo "no release of $sha: current couldn't be moved to it" >&2
+    return 1
+  }
   [ "${2:-}" != --no-start ] || { echo "$sha in place, not started"; return 0; }
   t0=${EPOCHREALTIME//[!0-9]/}
   systemctl daemon-reload
@@ -108,9 +150,13 @@ switch_to() {
   else
     echo "$sha doesn't answer" >&2
     if [ -n "$old" ] && [ "$old" != "$sha" ]; then
-      point "$old"
-      systemctl restart "$ZONE_UNIT"
-      answers && echo "back on $old" >&2
+      if point "$old"; then
+        unit_back || echo "the unit before couldn't be put back" >&2
+        systemctl restart "$ZONE_UNIT"
+        answers && echo "back on $old" >&2
+      else
+        echo "current couldn't go back to $old: a person looks" >&2
+      fi
     fi
     return 1
   fi

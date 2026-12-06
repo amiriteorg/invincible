@@ -12,7 +12,10 @@ TRIES=12 INTERVAL=5
 # A release in progress holds the zone's lock exclusively, for minutes while it builds, and judges the zone's serving
 # itself: then this looks at the walls alone. A backup holds it shared, as this does, and changes nothing a look sees: this
 # judges all. Holding the lock itself, no release starts between what this sees and what it does.
-exec 9> "${INVZ_LOCK:-/run/invz-$ZONE.lock}"
+LOCK=${INVZ_LOCK:-/run/invz-$ZONE.lock}
+# Root's alone (0600, an older file tightened): a lock another user could open, they could hold.
+(umask 077 && : >> "$LOCK") && chmod 600 "$LOCK"
+exec 9> "$LOCK"
 release=no
 flock -s -n 9 || release=yes
 problems=()

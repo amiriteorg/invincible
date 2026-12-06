@@ -15,7 +15,7 @@ declare -F switch_to > /dev/null || { echo "fork/ultra/switch.sh first" >&2; exi
   { echo "zone $INVAPP_ZONE was set up before its loopback rule: run fork/ultra/setup.sh for it first" >&2; exit 1; }
 # One release into a zone at a time, by hand or by Ultra's runner (fork/ultra/runner/deploy.sh holds this lock and passes it
 # on as fd 9).
-{ true >&9; } 2> /dev/null || exec 9> "/run/invz-$INVAPP_ZONE.lock"
+{ true >&9; } 2> /dev/null || open_lock
 flock 9
 NAME=${1:?build name} SHA=${2:?commit} BASE=$ZONE_BASE
 case "$NAME" in *[!a-z0-9-]*) echo "bad name" >&2; exit 1;; esac
@@ -54,7 +54,10 @@ fi
 [ -z "$(find "$DEST" \( ! -user root -o -perm /6000 -o \( ! -type l -perm /022 \) \) -print -quit)" ] || { echo "$DEST isn't root's alone" >&2; exit 1; }
 # The node the unit runs sends a response whole however it is written: Node 26.9 to 26.13.1 stop one written in pieces of text
 # that isn't ASCII (fork/ultra/node-writes.mjs). Run by nobody, with no network but its own loopback, in a few seconds at most.
-NODE=$(sed -n 's#^ExecStart=\([^ ]*\) .*#\1#p' "/etc/systemd/system/$ZONE_UNIT")
+# The node of the unit this release brings (staged by the caller), or of the one in place.
+UNIT=$ZONE_UNIT_FILE
+[ ! -f "$ZONE_UNIT_STAGED" ] || UNIT=$ZONE_UNIT_STAGED
+NODE=$(sed -n 's#^ExecStart=\([^ ]*\) .*#\1#p' "$UNIT")
 [ -x "$NODE" ] || { echo "no node in the unit: $NODE" >&2; exit 1; }
 systemd-run --quiet --pipe --wait --collect -p DynamicUser=yes -p PrivateNetwork=yes -p ProtectSystem=strict -p ProtectHome=yes \
   -p NoNewPrivileges=yes -p RuntimeMaxSec=60 "$NODE" "$DEST/fork/ultra/node-writes.mjs" > /dev/null ||

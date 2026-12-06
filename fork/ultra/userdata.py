@@ -197,7 +197,10 @@ def verify():
 
 
 def age(stamp, hours, now=None):
-    parse = lambda text: datetime.datetime.strptime(text, "%Y%m%dT%H%M%SZ").replace(tzinfo=datetime.timezone.utc)
+    def parse(text):
+        form = "%Y%m%dT%H%M%S.%fZ" if "." in text else "%Y%m%dT%H%M%SZ"
+        return datetime.datetime.strptime(text, form).replace(tzinfo=datetime.timezone.utc)
+
     ago = (parse(now) if now else datetime.datetime.now(datetime.timezone.utc)) - parse(stamp)
     whole = int(ago.total_seconds())
     print(f"{whole // 3600} h {whole % 3600 // 60} min")
