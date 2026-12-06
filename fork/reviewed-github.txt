@@ -2,7 +2,7 @@
 # rights, and the composite actions and scripts they run do what they say. fork/upstream-merge.sh --check (the Fork check, on
 # every pull request and on the daily sync's merge) fails on a file that isn't here as it is, naming it, so a new or changed
 # one never lands by itself, upstream's least of all. Read it, then put its line here: `git hash-object -- <path>` gives a
-# file's id as it is now (`git ls-tree HEAD` gives the id it had when last committed). Listed as main had them, 6 Dec 2026.
+# file's id as it is now (`git ls-tree HEAD -- <path>` gives the id it had when last committed). Listed as main had them, 6 Dec 2026.
 38a764eab6d7cd5a0a173e1e29a6dcd4eac729b1  .github/ISSUE_TEMPLATE/bug_report.yml
 4f4940ba6655dc008db1986fb879d2c7180e9c9f  .github/ISSUE_TEMPLATE/config.yml
 b339d59e2ba318840061bac701175bb8eac0e123  .github/ISSUE_TEMPLATE/via-triage.yml
