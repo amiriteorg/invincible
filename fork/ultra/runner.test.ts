@@ -439,6 +439,42 @@ NodeTest.test("the wait for a quiet machine ends, and the tests run all the same
 });
 
 NodeTest.test(
+  "the runner's sudo rule pins each zone's deploy and rollback, and nothing else",
+  () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-sudoers-"));
+    try {
+      const zones = NodePath.join(dir, "zones");
+      const rule = (text: string) => {
+        NodeFS.writeFileSync(zones, text);
+        return NodeChildProcess.spawnSync(
+          "bash",
+          [NodePath.join(import.meta.dirname, "runner/sudoers.sh"), "invci", zones],
+          { encoding: "utf8" },
+        );
+      };
+      const one = rule("inv2a 7490\n# not a zone\nBAD 1\nsh;rm 2\n");
+      NodeAssert.equal(one.status, 0, one.stderr);
+      NodeAssert.equal(
+        one.stdout,
+        "invci ALL=(root) NOPASSWD: /usr/local/sbin/invz-deploy inv2a *, /usr/local/sbin/invz-rollback inv2a, /usr/local/sbin/invz-rollback inv2a --now\n",
+      );
+      NodeAssert.match(
+        rule("inv2a 7490\ninv3b 7491\n").stdout,
+        /invz-rollback inv2a --now, \/usr\/local\/sbin\/invz-deploy inv3b \*, /,
+      );
+      NodeAssert.equal(rule("# none\n").status, 1);
+      const setup = NodeFS.readFileSync(
+        NodePath.join(import.meta.dirname, "runner/setup.sh"),
+        "utf8",
+      );
+      NodeAssert.match(setup, /^visudo -cqf \/etc\/sudoers\.d\/\.invci$/m);
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test(
   "a dispatch with rollback set runs invz-rollback alone, through the runner's sudo rule",
   () => {
     const setup = NodeFS.readFileSync(
@@ -447,7 +483,7 @@ NodeTest.test(
     );
     NodeAssert.match(
       setup,
-      /^printf '%s ALL=\(root\) NOPASSWD: \/usr\/local\/sbin\/invz-deploy, \/usr\/local\/sbin\/invz-rollback\\n' "\$U"/m,
+      /^bash "\$HERE\/sudoers\.sh" "\$U" \/etc\/invz-deploy\.zones > \/etc\/sudoers\.d\/\.invci$/m,
     );
     NodeAssert.match(
       setup,

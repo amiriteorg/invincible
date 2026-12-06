@@ -1,6 +1,6 @@
 # switch.sh: sourced after zone.sh by release.sh and invz-rollback (as root, on the zone's machine): what puts a release of a
 # zone live, and back. fork/ultra/userdata.py, root's copy in $INVZ_LIB, does the database's part.
-#   switch_to <sha> [--no-start]  where what the server runs is the same byte for byte (apps/server/dist, node, unit), current
+#   switch_to <sha>               where what the server runs is the same byte for byte (apps/server/dist, node, unit), current
 #                                 moves and nothing restarts; otherwise turns under way end first (20 minutes at most), the
 #                                 database is snapshotted, the unit the release brings goes in (staged beside the zone's by
 #                                 the caller), current moves, and the server restarts: it must answer and run 2 minutes with
@@ -224,10 +224,15 @@ unchanged() {
 # the shell its clients load, read with a session its command issues for orchestration:read and revokes (userdata.py
 # running). At most $IDLE_WAIT seconds, said each minute; where it can't be told (the server down, say), no wait.
 wait_idle() {
-  local start=$SECONDS waited=0 said=-60 out busy left
+  local start=$SECONDS waited=0 said=-60 out busy= left
   while :; do
-    # Each ask within what is left of the wait (one cut short tells nothing, and isn't waited for), timed by the clock.
-    left=$((IDLE_WAIT - (SECONDS - start)))
+    # Each ask within what is left of the wait (one cut short tells nothing, and isn't waited for), timed by the clock;
+    # none once its time is up.
+    waited=$((SECONDS - start)) left=$((IDLE_WAIT - waited))
+    if [ -n "$busy" ] && [ "$left" -le 0 ]; then
+      echo "$busy threads still run after $waited s: restarting anyway" >&2
+      return 0
+    fi
     if ! out=$(timeout "$((left > 1 ? left : 1))" python3 -I "$INVZ_LIB/userdata.py" running "invapp-$INVAPP_ZONE" \
       "$INVAPP_PORT" 2>&1); then
       echo "whether a thread runs can't be told (${out##*$'\n'}): no wait"
@@ -368,8 +373,9 @@ roll_back() {
   previous=$(history_of live "$current" | awk 'NR == 1')
   if [ -z "$previous" ] && ! grep -q '^[^ ]* live ' "$ZONE_BASE/history" 2> /dev/null; then
     # Of those, one that was live when another went in after it: a snapshot was taken under it then. One that failed, or a
-    # candidate staged and never placed, has none.
+    # candidate staged and never placed, has none; one the history says was gone back from is never taken.
     previous=$(history_of placed "$current" | while IFS= read -r one; do
+      ! grep -q " left $one$" "$ZONE_BASE/history" 2> /dev/null || continue
       # shellcheck disable=SC2012
       if ls -1 "$ZONE_BACKUPS" 2> /dev/null | grep -qE "^${one:0:12}-[0-9]{8}T[0-9]{6}Z\.sqlite$"; then echo "$one"; fi
     done | awk 'NR == 1')
@@ -395,18 +401,22 @@ switch_to() {
   local sha=$1 old runs kept= t0
   old=$(readlink "$ZONE_BASE/current" 2> /dev/null | sed -n 's#^releases/##p' || true)
   [ -f "$ZONE_UNIT_STAGED" ] || { echo "no release of $sha: no unit staged for it ($ZONE_UNIT_STAGED)" >&2; return 1; }
-  # The release the server runs: the one this last started (a --no-start moves current and leaves it running, writing), or
-  # current's where nothing else says.
+  [ $# = 1 ] || { echo "switch_to <sha>" >&2; return 2; }
+  # The release the server runs: the one this last started, or current's where nothing says. Current names it then: since
+  # #33 every release restarted the server, and nothing moves current without a restart (there is no --no-start).
   runs=$(running_release)
   [ -n "$runs" ] || runs=$old
-  if [ "${2:-}" != --no-start ] && [ -n "$old" ] && unchanged "$sha"; then
-    # Current moves only over a snapshot of the database, as on a restart, unless the release is the one that runs.
+  if [ -n "$old" ] && unchanged "$sha"; then
+    # Current moves only over a snapshot of the database, as on a restart, unless the release is the one that runs. The
+    # snapshot is the skipped release's too, the same server: a rollback to it finds one.
     if [ "$runs" != "$sha" ]; then
       snapshot "$runs" || {
         rm -f "$ZONE_UNIT_STAGED"
         echo "no release of $sha: no snapshot of the database to go back to" >&2
         return 1
       }
+      ln -f "$LAST_SNAPSHOT" "$ZONE_BACKUPS/${sha:0:12}-${LAST_SNAPSHOT##*/*-}" &&
+        echo "it is ${sha:0:12}'s too, the same server: $ZONE_BACKUPS/${sha:0:12}-${LAST_SNAPSHOT##*/*-}"
     else
       echo "${sha:0:12} is the release the server runs: no snapshot is needed"
     fi
@@ -426,7 +436,7 @@ switch_to() {
     return 0
   fi
   # A restart ends every thread's turn: those under way end first.
-  [ "${2:-}" = --no-start ] || wait_idle
+  wait_idle
   # The database as the release the server runs has it, before the new one can migrate it.
   local same=
   [ ! -f "$ZONE_STARTED" ] || read -r _ _ _ _ same 2> /dev/null < "$ZONE_STARTED" || same=
@@ -450,7 +460,6 @@ switch_to() {
     echo "no release of $sha: current couldn't be moved to it" >&2
     return 1
   }
-  [ "${2:-}" != --no-start ] || { echo "$sha in place, not started"; return 0; }
   [ "$runs" = "$sha" ] || record_ran "$runs"
   t0=${EPOCHREALTIME//[!0-9]/}
   systemctl daemon-reload

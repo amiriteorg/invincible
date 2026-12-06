@@ -716,6 +716,27 @@ NodeTest.test(
   },
 );
 
+NodeTest.test("the wait for running turns asks nothing once its time is up", gnu, async () => {
+  const z = await zone({ [A]: { busy: true }, [B]: { writes: "a change" } });
+  try {
+    z.live(A);
+    // A 2 s wait, asked every 5 s: one ask, then the sleep is cut to what is left, and no ask after it.
+    const ran = z.run(`switch_to ${B}`, {
+      INVZ_IDLE_WAIT_SECONDS: "2",
+      INVZ_IDLE_POLL_SECONDS: "5",
+    });
+    NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
+    NodeAssert.equal(
+      z.read.calls().match(/^invapp-t1 auth session issue /gm)?.length,
+      1,
+      z.read.calls(),
+    );
+    NodeAssert.match(ran.stderr, /^1 threads still run after [23] s: restarting anyway$/m);
+  } finally {
+    z.done();
+  }
+});
+
 NodeTest.test("the wait for running turns counts the time its asks take", gnu, async () => {
   const z = await zone({ [A]: { busy: true }, [B]: { writes: "a change" } });
   try {
@@ -732,6 +753,55 @@ NodeTest.test("the wait for running turns counts the time its asks take", gnu, a
     z.done();
   }
 });
+
+NodeTest.test(
+  "a release placed with no restart has a snapshot of its own name, for a rollback to it",
+  gnu,
+  async () => {
+    const z = await zone({ [A]: {}, [B]: {} });
+    try {
+      NodeFS.copyFileSync(
+        z.at("opt/releases", A, "apps/server/dist/bin.mjs"),
+        z.at("opt/releases", B, "apps/server/dist/bin.mjs"),
+      );
+      z.live(A);
+      const same = z.run(`switch_to ${B}`);
+      NodeAssert.match(same.stdout, /so it isn't restarted/);
+      NodeAssert.match(same.stdout, /it is 222222222222's too, the same server/);
+      NodeAssert.ok(
+        z.read.snapshots().some((name) => name.startsWith(B.slice(0, 12))),
+        z.read.snapshots().join(" "),
+      );
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a zone whose history says nothing went live never goes back to a release it says was gone back from",
+  gnu,
+  async () => {
+    const C = sha(3);
+    const z = await zone({ [A]: {}, [B]: {}, [C]: {} });
+    try {
+      // A and B each snapshotted when the next went in; B gone back from, its restart after failing too: no live line.
+      NodeAssert.equal(
+        z.run(
+          `point ${A} && snapshot ${A} && point ${B} && snapshot ${B} && record_event left ${B}`,
+        ).status,
+        0,
+      );
+      NodeAssert.equal(z.run(`point ${C} && systemctl restart "$ZONE_UNIT" && answers`).status, 0);
+      const back = z.run("roll_back --now");
+      NodeAssert.equal(back.status, 0, back.stdout + back.stderr);
+      NodeAssert.match(back.stdout, /going back to the release placed before, 111111111111$/m);
+      NodeAssert.equal(z.read.current(), `releases/${A}`);
+    } finally {
+      z.done();
+    }
+  },
+);
 
 NodeTest.test("no rollback while the zone's history may miss an event", gnu, async () => {
   const z = await zone({ [A]: {}, [B]: {} });
@@ -828,45 +898,6 @@ NodeTest.test(
       const back = z.run("roll_back --now");
       NodeAssert.equal(back.status, 0, back.stdout + back.stderr);
       NodeAssert.equal(z.read.current(), `releases/${B}`);
-    } finally {
-      z.done();
-    }
-  },
-);
-
-NodeTest.test(
-  "a release placed with --no-start, started later, is snapshotted from what the server wrote meanwhile",
-  gnu,
-  async () => {
-    const z = await zone({ [A]: {} });
-    try {
-      z.live(A);
-      z.stage(B, { writes: "under B" });
-      NodeAssert.equal(z.run(`switch_to ${B} --no-start`).status, 0);
-      NodeAssert.equal(z.read.current(), `releases/${B}`);
-      // A runs on and writes: current says B, the server is still A.
-      const db = new NodeSqlite.DatabaseSync(z.at("userdata/statev2.sqlite"));
-      db.exec("INSERT INTO orchestration_v2_projection_threads VALUES ('after --no-start')");
-      db.close();
-      const started = z.run(`switch_to ${B}`);
-      NodeAssert.equal(started.status, 0, started.stdout + started.stderr);
-      NodeAssert.match(
-        started.stdout,
-        /the database under 111111111111 snapshotted, whole \(4 threads, migration 130\)/,
-      );
-      const newest = z.read
-        .snapshots()
-        .filter((name) => name.startsWith(A.slice(0, 12)))
-        .at(-1)!;
-      const checked = NodeChildProcess.spawnSync(
-        "python3",
-        ["-I", NodePath.join(ULTRA, "userdata.py"), "check"],
-        {
-          input: NodeFS.readFileSync(z.at("backups", newest)),
-          encoding: "utf8",
-        },
-      );
-      NodeAssert.equal(checked.stdout.trim(), "ok 4 130");
     } finally {
       z.done();
     }

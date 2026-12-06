@@ -227,7 +227,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `fork/upstream-merge.sh`, `fork/upstream-merge.test.ts`, `fork/reviewed-github.txt`                                                                                                                                                             | Taking upstream's changes; the files under `.github/` a person has read                                                      |
 | `fork/sync-ultra.sh`, `fork/ultra/build.sh`, `fork/ultra/tests.sh`, `fork/ultra/quiet.sh`, `fork/ultra/failures.mjs`, `fork/ultra/verdict.mjs`, `fork/ultra/known-failing.txt`, `fork/ultra/left.sh`                                            | Building and testing on Ultra                                                                                                |
 | `fork/release-ultra.sh`, `fork/ultra/gate.sh`, `fork/ultra/gate.test.ts`, `fork/ultra/zone.sh`, `fork/ultra/release.sh`, `fork/ultra/setup.sh`, `fork/ultra/invz.service`, `fork/ultra/invz-egress.{nft,service}`, `fork/ultra/node-writes.mjs` | Releasing a gated commit to a zone                                                                                           |
-| `fork/ultra/runner/` (`setup.sh`, `egress.nft`, `job-started.sh`, `walls.sh`, `deploy.sh`, `drift.sh`, `rollback.sh`), `fork/ultra/runner.test.ts`                                                                                              | Ultra's CI runner: gates main, deploys to a zone, rolls one back                                                             |
+| `fork/ultra/runner/` (`setup.sh`, `egress.nft`, `job-started.sh`, `walls.sh`, `deploy.sh`, `drift.sh`, `rollback.sh`, `sudoers.sh`), `fork/ultra/runner.test.ts`                                                                                | Ultra's CI runner: gates main, deploys to a zone, rolls one back                                                             |
 | `fork/ultra/nft-load.sh`, `fork/ultra/nft-load.test.ts`                                                                                                                                                                                         | nft rules load only if none can wall root                                                                                    |
 | `fork/ultra/invz-loopback.nft`                                                                                                                                                                                                                  | A zone reaches only its own loopback listeners                                                                               |
 | `fork/ultra/agent-proof.sh`                                                                                                                                                                                                                     | Shows a real agent session works in a zone                                                                                   |
@@ -311,7 +311,8 @@ All builds and tests run on Ultra as `invbuild` (`fork/sync-ultra.sh`), never on
   (`rel-<sha12>-manual-<utc>`) and removes that. Every day the zone's data (the
   database, `secrets/`, `settings.json`, a file that is a link packed as what it points at and named in the manifest) goes to
   Cloudflare R2 (`fork/ultra/backup.sh`, `invz-<zone>-backup.timer`; `age` installed first, which `fork/ultra/setup.sh`
-  checks), never while a release goes in (the zone's lock: a release holds it alone, a backup and the health check hold it
+  checks), named for the release the server runs (its start record), never while a release goes in, and never while the
+  history may miss an event (the zone's lock: a release holds it alone, a backup and the health check hold it
   shared, so the health check still judges a zone being backed up): packed by the zone's user, encrypted with age to a recipient whose
   identity is kept off Ultra, put at a key of its own in a
   bucket that keeps every object 30 days and ends it after 90 (nothing on Ultra deletes or overwrites one); a drill reads the
@@ -333,8 +334,9 @@ All builds and tests run on Ultra as `invbuild` (`fork/sync-ultra.sh`), never on
   meanwhile; ultra.yml's dispatch with `rollback` set runs it, `now` adding `--now`) puts the release the history records
   live before the current one back, after the turns under way end unless `--now`. A zone whose history says nothing went
   live yet (one that ran #33's switch) goes back to the release placed before that was live when another went in after it
-  (a snapshot was taken under it). It refuses while the history may miss an event (`history.pending`,
-  `history.incomplete`). Either way the server stops, and nothing more happens unless it did (inactive, with no main
+  (a snapshot was taken under it), never one it says was gone back from. It refuses while the history may miss an event
+  (`history.pending`, `history.incomplete`). Nothing moves `current` without a restart (there is no `--no-start`), so
+  `current` names the release the server runs once a switch is done. Either way the server stops, and nothing more happens unless it did (inactive, with no main
   process); the database as it is gets a snapshot of its own, the unit's failures and spent start limit are cleared (a
   release that crash-looped spends it), and the earlier release's snapshot goes back in its place only where the database
   was migrated since, that is where the newest migration it records (`MAX(migration_id)` of `effect_sql_migrations`) is
@@ -350,7 +352,9 @@ waits for a gate run by hand, and a commit that passed goes into zone inv2a (`su
 the runner user's two root commands: root's copy of `fork/ultra/runner/deploy.sh`, which asks main and the gate again,
 builds as `invrelease` from the commit fetched anew, and installs with root's own copies of the zone's scripts). A
 dispatch with `rollback` set gates and deploys nothing: it puts the zone's release before the live one back
-(`sudo -n /usr/local/sbin/invz-rollback`, the other root command). Never from a pull
+(`sudo -n /usr/local/sbin/invz-rollback`, the other root command). The sudo rule names each command with its arguments,
+for each zone in `/etc/invz-deploy.zones` (`fork/ultra/runner/sudoers.sh`): `invz-deploy <zone> <commit>`, `invz-rollback
+<zone>`, `invz-rollback <zone> --now`, and nothing else. Never from a pull
 request: the group serves `.github/workflows/ultra.yml` from main alone, every job says
 `if: github.event_name != 'pull_request'`, and the runner's job-started hook
 (`fork/ultra/runner/job-started.sh`, root's, `node --test fork/ultra/runner.test.ts`) refuses all but main's own commits.

@@ -61,7 +61,15 @@ run() {
   exec 9< "$ZONE_LOCK" || fail "no release lock at $ZONE_LOCK (its unit makes one)"
   flock -s -w "${INVZ_LOCK_WAIT_SECONDS:-1500}" 9 ||
     fail "a release held the zone's lock for ${INVZ_LOCK_WAIT_SECONDS:-1500} s: no backup this time"
-  live=$(readlink "$ZONE_BASE/current" 2> /dev/null | sed -n 's#^releases/\([0-9a-f]\{40\}\)$#\1#p' || true)
+  # A history that may miss an event (a rollback cut short, say) may name a release the database isn't.
+  for mark in "$ZONE_BASE/history.incomplete" "$ZONE_BASE/history.pending"; do
+    [ ! -e "$mark" ] || fail "zone $INVAPP_ZONE's history may miss an event ($mark): no backup till a person repairs it"
+  done
+  # Named for the release the server runs, which wrote the database (switch.sh's start record); where there is none, current,
+  # which names it: since #33 every release restarted the server, and nothing moves current without a restart.
+  live=$(awk 'NR == 1 && length($2) == 40 && $2 ~ /^[0-9a-f]+$/ {print $2}' "$ZONE_STARTED" 2> /dev/null || true)
+  [ -n "$live" ] ||
+    live=$(readlink "$ZONE_BASE/current" 2> /dev/null | sed -n 's#^releases/\([0-9a-f]\{40\}\)$#\1#p' || true)
   [ -n "$live" ] || fail "no live release in $ZONE_BASE"
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
   key="$PREFIX/${stamp:0:4}/${stamp:4:2}/${stamp:6:2}/userdata-$stamp.tar.gz.age"

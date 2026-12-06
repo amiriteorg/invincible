@@ -37,7 +37,8 @@ for f in zone.sh switch.sh release.sh userdata.py gate.sh invz.service; do insta
 install -m 755 "$HERE/deploy.sh" /usr/local/sbin/invz-deploy
 install -m 755 "$HERE/rollback.sh" /usr/local/sbin/invz-rollback
 [ -e /etc/invz-deploy.zones ] || printf 'inv2a 7490\n' > /etc/invz-deploy.zones
-printf '%s ALL=(root) NOPASSWD: /usr/local/sbin/invz-deploy, /usr/local/sbin/invz-rollback\n' "$U" > /etc/sudoers.d/.invci
+# Each zone's deploy and rollback, its arguments pinned (fork/ultra/runner/sudoers.sh): no other zone, no other command.
+bash "$HERE/sudoers.sh" "$U" /etc/invz-deploy.zones > /etc/sudoers.d/.invci
 chmod 440 /etc/sudoers.d/.invci
 visudo -cqf /etc/sudoers.d/.invci
 mv /etc/sudoers.d/.invci /etc/sudoers.d/invci

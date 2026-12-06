@@ -432,14 +432,34 @@ NodeTest.test(
   "the unit before stays beside the zone's till a release answers, and goes then",
   gnu,
   () => {
-    const C = sha(3);
-    const z = zone({ releases: [A, B, C], current: A, answers: [B, C] });
+    const z = zone({ releases: [A, B], current: A, answers: [B] });
     try {
-      NodeAssert.equal(z.run(B, "--no-start").status, 0);
-      NodeAssert.ok(NodeFS.existsSync(`${z.staged}.before`));
-      const ran = z.run(C);
+      // An earlier release that didn't finish left it.
+      NodeFS.writeFileSync(`${z.staged}.before`, z.unitText("the unit the zone ran under"));
+      const ran = z.run(B);
       NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
       NodeAssert.ok(!NodeFS.existsSync(`${z.staged}.before`));
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "current moves only with a restart: switch_to takes no --no-start, release.sh --candidate alone",
+  gnu,
+  () => {
+    const z = zone({ releases: [A, B], current: A, answers: [A, B] });
+    try {
+      const ran = z.run(B, "--no-start");
+      NodeAssert.equal(ran.status, 2, ran.stdout + ran.stderr);
+      NodeAssert.match(ran.stderr, /^switch_to <sha>$/m);
+      NodeAssert.equal(z.read.current(), `releases/${A}`);
+      const release = NodeFS.readFileSync(NodePath.join(ULTRA, "release.sh"), "utf8");
+      NodeAssert.match(
+        release,
+        /^case "\$\{3:-\}" in "" \| --candidate\) ;; \*\) echo "bad option/m,
+      );
     } finally {
       z.done();
     }
@@ -968,29 +988,10 @@ NodeTest.test(
   },
 );
 
-NodeTest.test(
-  "--no-start snapshots and moves current, and restarts and prunes nothing",
-  gnu,
-  () => {
-    const releases = [1, 2, 3, 4, 5].map(sha);
-    const z = zone({ releases, current: releases[3], answers: [releases[4]!] });
-    try {
-      const ran = z.run(releases[4]!, "--no-start");
-      NodeAssert.equal(ran.status, 0, ran.stderr);
-      NodeAssert.equal(z.read.current(), `releases/${releases[4]}`);
-      NodeAssert.equal(z.read.snapshots().length, 1);
-      NodeAssert.doesNotMatch(ran.calls, /systemctl/);
-      NodeAssert.deepEqual(z.read.releases(), releases);
-    } finally {
-      z.done();
-    }
-  },
-);
-
 NodeTest.test("release.sh puts a release live through switch.sh, after its checks", () => {
   const release = NodeFS.readFileSync(NodePath.join(ULTRA, "release.sh"), "utf8");
   NodeAssert.match(release, /^declare -F switch_to > \/dev\/null \|\| /m);
-  NodeAssert.ok(release.trimEnd().endsWith('switch_to "$SHA" "${3:-}"'));
+  NodeAssert.ok(release.trimEnd().endsWith('switch_to "$SHA"'));
   NodeAssert.doesNotMatch(release, /^point\(\)|ln -sfnT/m);
   for (const caller of ["../release-ultra.sh", "runner/deploy.sh"])
     NodeAssert.doesNotMatch(
