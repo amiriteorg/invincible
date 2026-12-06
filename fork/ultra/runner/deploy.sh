@@ -51,8 +51,9 @@ fi
 # Live only if its server started after current last moved, or runs the same server byte for byte (a release that changed
 # nothing it runs moves current without a restart: switch.sh's unchanged), and runs and answers: a release cut short after
 # current moved (the release before still running) is put in place again. When unsure, it is: that restarts the same release.
-# In microseconds: release.sh restarts the server within a second of moving current.
-started=$(date -d "$(systemctl show -p ExecMainStartTimestamp --value --timestamp=us+utc "invz-$ZONE.service")" +%s.%6N 2> /dev/null || echo 0)
+# Below the second: release.sh restarts the server within a second of moving current. %N whole: Ultra's date (uutils
+# coreutils) drops a shortened one's leading zeros.
+started=$(date -d "$(systemctl show -p ExecMainStartTimestamp --value --timestamp=us+utc "invz-$ZONE.service")" +%s.%N 2> /dev/null || echo 0)
 moved=$(stat -c %.6Y "/opt/invz-$ZONE/current" 2> /dev/null || echo 0)
 same() { (. "$LIB/switch.sh" && unchanged "$SHA"); }
 if [ "$LIVE" = "$SHA" ] && { awk -v a="$started" -v b="$moved" 'BEGIN { exit !(a > b) }' || same; } &&
