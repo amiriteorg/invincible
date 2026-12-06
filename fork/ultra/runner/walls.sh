@@ -30,5 +30,8 @@ shut "a LAN address, 192.168.1.1:80" 192.168.1.1 80
 shut "a private address, 10.0.0.1:80" 10.0.0.1 80
 shut "Docker's bridge, 172.17.0.1:80" 172.17.0.1 80
 open "DNS, github.com" getent hosts github.com
-open "the internet, https://api.github.com" curl -fsS -m 10 -o /dev/null https://api.github.com/zen
+# Reachability, not the API's answer: any HTTP status over verified TLS means GitHub answered; a rate limit's 403 (the
+# 60 unauthenticated calls an hour this address shares) is still the internet open. 000 is no answer at all.
+answers() { code=$(curl -sS -m 10 -o /dev/null -w '%{http_code}' "$1") && [ "${code:-000}" != 000 ]; }
+open "the internet, https://api.github.com" answers https://api.github.com/zen
 exit $fail
