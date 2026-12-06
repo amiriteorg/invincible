@@ -2,6 +2,11 @@
 // The checks gate's own logic (fork/workflows/lib/checks.mjs) and its one seam for running a command (run-checks.mjs):
 // what counts as passed, failed or broken, the bounds, the output fenced as data, and the line each run leaves.
 import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeEvents from "node:events";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
 import { bounds, classify, fixBrief, runLine, tailOf } from "./lib/checks.mjs";
@@ -44,6 +49,9 @@ NodeTest.test("attempts and the timeout stay within their bounds", () => {
   NodeAssert.equal(bounds({ command: "TOKEN=zz-planted make check" }).name, "make");
   NodeAssert.equal(bounds({ command: "/usr/local/bin/vp run check:changed" }).name, "vp");
   NodeAssert.equal(bounds({ command: "x", name: "TOKEN=zz-planted" }).name, "checks");
+  // A quoted value is one word, so none of its words passes for the program; an unbalanced quote gives no name.
+  NodeAssert.equal(bounds({ command: 'TOKEN="zz planted value" make check' }).name, "make");
+  NodeAssert.equal(bounds({ command: 'TOKEN="zz planted make check' }).name, "checks");
 });
 
 NodeTest.test("the agent's brief carries the output's tail as fenced data", () => {
@@ -118,15 +126,36 @@ NodeTest.test(
 );
 
 // A suite that leaves something running (a dev server, a watcher) ends with its shell, and with the shell's exit.
-NodeTest.test("a check that leaves a process behind ends when its shell does", async () => {
-  const passed = await runChecks({ command: "sleep 600 & exit 0", cwd: "/", timeoutMs: 60_000 });
-  NodeAssert.equal(passed.timedOut, false);
-  NodeAssert.equal(classify(passed).status, "passed");
-  const failed = await runChecks({ command: "sleep 600 & exit 3", cwd: "/", timeoutMs: 60_000 });
-  NodeAssert.equal(failed.timedOut, false);
-  NodeAssert.equal(failed.exitCode, 3);
-  NodeAssert.equal(classify(failed).status, "failed");
-});
+// The leftover's witness is apart from the output pipes: it holds the write end of a FIFO the shell opened, whose
+// reader closes only once the leftover has gone, whether it kept the pipes or redirected its output.
+NodeTest.test(
+  "a check that leaves a process behind ends when its shell does, and the process goes",
+  async () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-gate-"));
+    try {
+      for (const [redirect, exit, status] of [
+        ["", 0, "passed"],
+        ["> /dev/null 2>&1", 3, "failed"],
+      ] as const) {
+        const fifo = NodePath.join(dir, `witness-${exit}`);
+        NodeChildProcess.execFileSync("mkfifo", [fifo]);
+        const witness = NodeFS.createReadStream(fifo).resume();
+        const gone = NodeEvents.once(witness, "close");
+        const ran = await runChecks({
+          command: `exec 3> '${fifo}'; sleep 600 ${redirect} & exit ${exit}`,
+          cwd: "/",
+          timeoutMs: 60_000,
+        });
+        NodeAssert.equal(ran.timedOut, false);
+        NodeAssert.equal(ran.exitCode, exit);
+        NodeAssert.equal(classify(ran).status, status);
+        await gone;
+      }
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
 
 NodeTest.test("the checks never see the server's secrets", async () => {
   process.env.ZZ_GATE_TOKEN = "zz-planted";

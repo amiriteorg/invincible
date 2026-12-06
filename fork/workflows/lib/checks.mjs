@@ -2,6 +2,9 @@
 // (fork/workflows/checks.test.ts). The workflow loader skips folders, so nothing here loads as a workflow.
 
 const TAIL_BYTES = 8192;
+// A shell word with its quotes kept whole, and a word that sets a variable.
+const SHELL_WORD = /(?:[^\s'"\\]+|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+/gu;
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/u;
 
 /**
  * What a run of the checks says: passed (exit 0), failed (another exit), or broken, when it couldn't give a verdict
@@ -32,10 +35,11 @@ export function bounds(payload) {
   const whole = (value, fallback, low, high) =>
     Math.min(high, Math.max(low, Math.floor(Number.isFinite(value) ? value : fallback)));
   const plain = (word) => (/^[\w.@+-]{1,40}$/u.test(word ?? "") ? word : "checks");
-  const program = payload.command
-    .trim()
-    .split(/\s+/)
-    .find((word) => !word.includes("="));
+  // Only a command read whole into words names its program: an unbalanced quote leaves none.
+  const parsed = payload.command.replace(SHELL_WORD, "").trim() === "";
+  const program = parsed
+    ? (payload.command.match(SHELL_WORD) ?? []).find((word) => !ASSIGNMENT.test(word))
+    : undefined;
   return {
     attempts: whole(payload.attempts, 3, 1, 5),
     timeoutMs: whole(payload.timeoutMinutes, 30, 1, 120) * 60_000,
