@@ -333,17 +333,17 @@ describe("GitHubSourceControlProvider repository resolution", () => {
       }),
   );
 
-  // Only opening a pull request reads the list, so a lookup never fails with its read.
-  it.effect.each([false, "list"] as const)(
-    "reads the repository gh would pick from the remotes, the list's read timing out: %s",
-    (listTimesOut) => {
+  // Only opening a pull request reads the list, and gh's marks failing leaves the remotes, so a lookup still resolves.
+  it.effect.each([false, "list", "marks"] as const)(
+    "reads the repository gh would pick from the remotes, a config read timing out: %s",
+    (timesOut) => {
       const paths: string[] = [];
       const { layer } = harness({
         remotes: remotesOutput(
           ["origin", "git@github.com:me/web.git"],
           ["upstream", "https://github.com/acme/web.git"],
         ),
-        resolvedTimesOut: listTimesOut,
+        resolvedTimesOut: timesOut,
         api: {
           rest: (input) =>
             Effect.sync(() => {

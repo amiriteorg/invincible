@@ -615,22 +615,28 @@ export const make = Effect.gen(function* () {
       })),
     );
 
+  // Each read falls back on its own: a lookup keeps the remotes when gh's marks can't be read, and
+  // `read` tells the pull request guard, which refuses unless both are whole.
   const readRemotes = (cwd: string) =>
     Effect.all([
-      gitRead(cwd, ["remote", "-v"]),
-      readConfig(cwd, "^remote\\..*\\.gh-resolved$"),
+      gitRead(cwd, ["remote", "-v"]).pipe(
+        Effect.map((result) => (result.exitCode === 0 ? result.stdout : null)),
+        Effect.orElseSucceed(() => null),
+      ),
+      readConfig(cwd, "^remote\\..*\\.gh-resolved$").pipe(
+        Effect.orElseSucceed(() => ({ records: [], whole: false })),
+      ),
     ]).pipe(
       Effect.map(([remotes, marks]) => ({
-        remotes: remotes.exitCode === 0 ? remotes.stdout : "",
+        remotes: remotes ?? "",
         // As gh writes its marks: one word a value, which any other is not.
         resolved: marks.records
           .flatMap(({ key, value }) =>
             value !== null && /^\S+$/u.test(value) ? [`${key} ${value}`] : [],
           )
           .join("\n"),
-        read: remotes.exitCode === 0 && marks.whole,
+        read: remotes !== null && marks.whole,
       })),
-      Effect.orElseSucceed(() => ({ remotes: "", resolved: "", read: false })),
     );
 
   // Read only to open a pull request, so a lookup never waits on it or fails with it. Null when
