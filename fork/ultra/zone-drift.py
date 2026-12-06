@@ -9,6 +9,10 @@
 # exit is 0 whatever drifts, unless --strict, which exits 1 on any drift. A settings key the file leaves out is drift too,
 # with the server's default in force, since pinning a value is what the policy is for. --policy, --settings, --gitconfig
 # and --unit-environment stand in for the real ones, as the test does (fork/ultra/zone-drift.test.ts).
+#
+# A key or variable whose name says secret (SECRET_NAME) is only ever "set" or "unset", in the policy and in what this
+# prints: the policy may hold nothing else for it, and its value is never printed. Of the unit's environment it prints the
+# listed variables' values alone, never the rest.
 import argparse
 import json
 import os
@@ -20,6 +24,8 @@ import subprocess
 import sys
 
 MISSING = object()
+SECRET_NAME = re.compile(r"key|token|secret|password|credential|auth", re.IGNORECASE)
+PRESENCE = ("set", "unset")
 
 
 def fail(message):
@@ -81,6 +87,10 @@ def main():
         fail(f"the policy can't be read: {error}")
     except KeyError:
         fail(f"no zone {args.zone} in {args.policy}")
+    for section in ("settings", "unit", "git"):
+        for name, wanted in policy.get(section, {}).items():
+            if SECRET_NAME.search(name) and wanted not in PRESENCE:
+                fail(f'the policy\'s {section} {name} names a secret: write "set" or "unset", never a value')
 
     home = pwd.getpwuid(os.getuid()).pw_dir
     settings_path = pathlib.Path(args.settings or f"{home}/.invincible-app/userdata/settings.json")
@@ -109,9 +119,20 @@ def main():
         drifted += not ok
         lines.append(f"{'ok   ' if ok else 'drift'}  {text}")
 
+    def presence(section, name, present, wanted):
+        have = "set" if present else "unset"
+        if have == wanted:
+            report(True, f"{section} {name} is {have}")
+        else:
+            report(False, f"{section} {name} is {have}; the policy says {wanted}")
+
     for key, wanted in policy.get("settings", {}).items():
         value = setting(settings, key)
-        if settings_error is not None:
+        if settings_error is not None and SECRET_NAME.search(key):
+            report(False, f"settings {key}: {settings_error}; the policy says {wanted}")
+        elif SECRET_NAME.search(key):
+            presence("settings", key, value not in (MISSING, None, ""), wanted)
+        elif settings_error is not None:
             report(False, f"settings {key}: {settings_error}; the policy says {json.dumps(wanted)}")
         elif value is MISSING:
             report(False, f"settings {key} is unset (the server's default); the policy says {json.dumps(wanted)}")
@@ -121,6 +142,12 @@ def main():
             report(False, f"settings {key} = {json.dumps(value)}; the policy says {json.dumps(wanted)}")
 
     for name, wanted in policy.get("unit", {}).items():
+        if SECRET_NAME.search(name):
+            if environment is None:
+                report(False, f"unit {name}: the unit's environment can't be read; the policy says {wanted}")
+            else:
+                presence("unit", name, bool(environment.get(name)), wanted)
+            continue
         wanted_set = sorted(set(wanted))
         if environment is None:
             report(False, f"unit {name}: the unit's environment can't be read; the policy says {', '.join(wanted_set)}")
@@ -134,8 +161,14 @@ def main():
                 report(False, f"unit {name} = {', '.join(have) or '(empty)'}; the policy says {', '.join(wanted_set)}")
 
     for key, wanted in policy.get("git", {}).items():
-        wanted_set = sorted(set(wanted))
         have = git_values(key, args.gitconfig, home)
+        if SECRET_NAME.search(key):
+            if have is None:
+                report(False, f"git {key}: the git config can't be read; the policy says {wanted}")
+            else:
+                presence("git", key, bool(have), wanted)
+            continue
+        wanted_set = sorted(set(wanted))
         if have is None:
             report(False, f"git {key}: the git config can't be read; the policy says {', '.join(wanted_set)}")
         elif sorted(set(have)) == wanted_set:
