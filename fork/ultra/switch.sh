@@ -495,10 +495,17 @@ switch_to() {
       fi
     fi
   fi
-  # And asked again just before current moves: a server systemd started meanwhile, from current, gets its record now.
-  runs=$(release_running "$old") || {
+  # And asked again just before current moves: a server systemd started meanwhile, from current, gets its record now. One
+  # of another release than the snapshot's stops this, before anything moves: the way back is the snapshot's release.
+  local now
+  now=$(release_running "$old") || {
     rm -f "$ZONE_UNIT_STAGED"
     echo "no release of $sha: a person decides" >&2
+    return 1
+  }
+  [ "$now" = "$runs" ] || {
+    rm -f "$ZONE_UNIT_STAGED"
+    echo "no release of $sha: the release that runs changed during the snapshot (${runs:0:12} to ${now:0:12}); nothing moved, and the next release tries again" >&2
     return 1
   }
   install_unit || { echo "no release of $sha: its unit couldn't be put in place" >&2; return 1; }

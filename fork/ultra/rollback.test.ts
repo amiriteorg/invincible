@@ -230,9 +230,9 @@ async function zone(releases: Readonly<Record<string, Behaviour>>) {
     "invapp-t1": ZONE_COMMAND,
     runuser:
       '#!/usr/bin/env bash\necho "runuser $*" >> "$CALLS"\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n',
-    // systemd-run [options] <command...>: the command, here; where told, systemd starts the zone's server again first.
+    // systemd-run [options] <command...>: the command, here; where told, systemd starts (or restarts) the zone's server first.
     "systemd-run":
-      '#!/usr/bin/env bash\n[ ! -e "$STATE/start-at-run" ] || { rm -f "$STATE/start-at-run"; systemctl start invz-t1.service; }\nwhile [ $# -gt 0 ]; do case $1 in -p) shift 2 ;; -*) shift ;; *) break ;; esac; done; exec "$@"\n',
+      '#!/usr/bin/env bash\n[ ! -e "$STATE/start-at-run" ] || { rm -f "$STATE/start-at-run"; systemctl start invz-t1.service; }\n[ ! -e "$STATE/restart-at-run" ] || { rm -f "$STATE/restart-at-run"; systemctl restart invz-t1.service; }\nwhile [ $# -gt 0 ]; do case $1 in -p) shift 2 ;; -*) shift ;; *) break ;; esac; done; exec "$@"\n',
     ln: `#!/usr/bin/env bash\n[ "$1" != -f ] || [ ! -e "$STATE/link-fails" ] || exit 1\nexec '${GNU[0] ?? "/bin/false"}' "$@"\n`,
     mv: `#!/usr/bin/env bash\nexec '${GNU[1] ?? "/bin/false"}' "$@"\n`,
   };
@@ -991,6 +991,39 @@ NodeTest.test(
       const back = z.run("roll_back --now");
       NodeAssert.equal(back.status, 0, back.stdout + back.stderr);
       NodeAssert.equal(z.read.current(), `releases/${A}`);
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a server systemd starts again from current while the snapshot is taken stops the release, nothing moved",
+  gnu,
+  async () => {
+    const C = sha(3);
+    const z = await zone({ [A]: {}, [B]: {}, [C]: { writes: "written-under-C" } });
+    try {
+      z.live(A);
+      // B the same server: its restart is skipped, so A's process runs while current names B.
+      NodeAssert.match(z.run(`switch_to ${B}`).stdout, /so it isn't restarted/);
+      // While C's snapshot (of A's) is checked, systemd starts the server again, from current: B.
+      NodeFS.writeFileSync(z.at("state/restart-at-run"), "");
+      const ran = z.run(`switch_to ${C}`);
+      NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+      NodeAssert.match(
+        ran.stderr,
+        /^no release of 3{12}0{28}: the release that runs changed during the snapshot \(1{12} to 2{12}\)/m,
+      );
+      // Nothing moved: current, and the unit (none put in place, so none kept before), and the start record names what runs.
+      NodeAssert.equal(z.read.current(), `releases/${B}`);
+      NodeAssert.ok(!NodeFS.existsSync(z.at(".invz-t1.service.new")));
+      NodeAssert.ok(!NodeFS.existsSync(z.at(".invz-t1.service.new.before")));
+      NodeAssert.equal(z.read.started(), B);
+      NodeAssert.equal(
+        NodeFS.readFileSync(z.at("state/started"), "utf8").split(" ")[0],
+        z.read.mainPid(),
+      );
     } finally {
       z.done();
     }
