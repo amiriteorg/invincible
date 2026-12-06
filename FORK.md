@@ -20,7 +20,8 @@ latest seldom meets an edit of ours.
    `INVAPP_*`, `t3code` → `invapp`, `t3-code`/`t3_*` tools → `invincible`/`inv_*`, the command `t3` → `invapp`, `t3.json` →
    `invincible.json`, `com.t3tools.t3code` → `sh.invincible.desk`, `refs/t3/` → `refs/invapp/`), what upstream calls an
    environment is a server and a provider an agent where a person reads it, and every T3 host, upstream's GitHub
-   repository and its npm package go to `unset.invalid`, a name that never resolves. `fork/check-dist.mjs` fails a build
+   repository and its npm package go to `unset.invalid`, a name that never resolves (in a package.json of our own that code
+   imports whole, only that address changes). `fork/check-dist.mjs` fails a build
    that still carries a T3 host, id, name, key or home. Run from source, the words are upstream's; the defaults below
    still hold.
 2. **Defaults that decide what it touches**, edited in the source, a line or two each (table below), so that even a run
