@@ -15,8 +15,8 @@
 #                                 $ZONE_BACKUPS/<sha12>-<utc>.sqlite, never in place of a file of that name (two in one
 #                                 second). A zone with a live release and no database is refused: only a zone's first
 #                                 release has none to keep
-#   rotate [<keep>]               the 5 newest snapshots stay, and <keep>; run once current has moved, so a release that
-#                                 stops before then takes none away
+#   rotate [<keep>]               the 5 newest snapshots stay, and <keep>, and the 5 newest set aside (.suspect); run once
+#                                 current has moved, so a release that stops before then takes none away
 #   prune                         after a release: current, the 2 others placed most recently and the one the server runs stay
 # The zone's history ($ZONE_BASE/history) says what was placed when ("<utc> placed <sha>": current moved to it), what went
 # live ("<utc> live <sha>") and what was gone back from ("<utc> left <sha>"); a folder's time doesn't (tar sets it).
@@ -83,6 +83,10 @@ rotate() {
   # shellcheck disable=SC2012
   ls -1t "$ZONE_BACKUPS" 2> /dev/null | grep -E '^[0-9a-f]{12}-[0-9]{8}T[0-9]{6}Z\.sqlite$' | tail -n +6 |
     while IFS= read -r old; do [ "$ZONE_BACKUPS/$old" = "$keep" ] || rm -f "$ZONE_BACKUPS/$old"; done || true
+  # And of those set aside for a person, the 5 newest.
+  # shellcheck disable=SC2012
+  ls -1t "$ZONE_BACKUPS" 2> /dev/null | grep -E '^[0-9a-f]{12}-[0-9]{8}T[0-9]{6}Z\.sqlite\.suspect$' | tail -n +6 |
+    while IFS= read -r old; do rm -f "$ZONE_BACKUPS/$old"; done || true
 }
 
 # A snapshot in the database's place, as the zone's user (whose folder it is), with the server stopped. Its WAL goes too:

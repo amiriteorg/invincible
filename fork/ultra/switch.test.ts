@@ -784,6 +784,31 @@ NodeTest.test("the five newest snapshots stay", gnu, () => {
   }
 });
 
+NodeTest.test("the five newest snapshots set aside stay too, and older ones go", gnu, () => {
+  const z = zone({ releases: [A, B], current: A, answers: [B] });
+  try {
+    NodeFS.mkdirSync(z.backups);
+    const aside = [1, 2, 3, 4, 5, 6, 7].map(
+      (day) => `${A.slice(0, 12)}-2026110${day}T000000Z.sqlite.suspect`,
+    );
+    aside.forEach((name, index) => {
+      NodeFS.writeFileSync(NodePath.join(z.backups, name), "");
+      NodeFS.utimesSync(
+        NodePath.join(z.backups, name),
+        1_700_000_000 + index,
+        1_700_000_000 + index,
+      );
+    });
+    NodeAssert.equal(z.run(B).status, 0);
+    NodeAssert.deepEqual(
+      z.read.snapshots().filter((name) => name.endsWith(".suspect")),
+      aside.slice(2),
+    );
+  } finally {
+    z.done();
+  }
+});
+
 NodeTest.test(
   "a zone's first release, with no live release and no database yet, needs no snapshot",
   gnu,
