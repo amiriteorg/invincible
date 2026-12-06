@@ -168,7 +168,7 @@ function harness(input: {
   readonly configEntries?: ReadonlyArray<readonly [string, string]>;
   readonly resolvedExitCode?: number;
   readonly resolvedTruncated?: boolean | "marks" | "list";
-  readonly resolvedTimesOut?: boolean;
+  readonly resolvedTimesOut?: boolean | "marks" | "list";
   readonly gitFailure?: unknown;
   readonly originUrls?: string;
 }) {
@@ -212,7 +212,14 @@ function harness(input: {
     process: {
       run: (args) => {
         if (args.args[0] === "remote") return Effect.succeed(processOutput(input.remotes));
-        if (input.resolvedTimesOut === true) {
+        const pattern = args.args.at(-1) ?? "";
+        const kinds = [
+          ...(pattern.includes("gh-resolved") ? ["marks"] : []),
+          ...(pattern.includes("pullrequestrepository") ? ["list"] : []),
+        ];
+        const failing = (option: boolean | string | undefined) =>
+          option === true || (typeof option === "string" && kinds.includes(option));
+        if (failing(input.resolvedTimesOut)) {
           return Effect.fail(
             new VcsProcessTimeoutError({
               operation: args.operation,
@@ -223,7 +230,6 @@ function harness(input: {
           );
         }
         // As git answers `config [-z] --get-regexp <pattern>`: the entries the pattern matches, exit 1 for none.
-        const pattern = args.args.at(-1) ?? "";
         const entries = (
           input.configEntries ??
           (input.resolved ?? "")
@@ -234,10 +240,6 @@ function harness(input: {
                 [line.slice(0, line.indexOf(" ")), line.slice(line.indexOf(" ") + 1)] as const,
             )
         ).filter(([key]) => new RegExp(pattern).test(key));
-        const kinds = [
-          ...(pattern.includes("gh-resolved") ? ["marks"] : []),
-          ...(pattern.includes("pullrequestrepository") ? ["list"] : []),
-        ];
         return Effect.succeed({
           ...processOutput(
             args.args.includes("-z")
@@ -245,10 +247,7 @@ function harness(input: {
               : entries.map(([key, value]) => `${key} ${value}`).join("\n"),
             input.resolvedExitCode ?? (entries.length > 0 ? 0 : 1),
           ),
-          stdoutTruncated:
-            input.resolvedTruncated === true ||
-            (typeof input.resolvedTruncated === "string" &&
-              kinds.includes(input.resolvedTruncated)),
+          stdoutTruncated: failing(input.resolvedTruncated),
         });
       },
     },
@@ -334,32 +333,37 @@ describe("GitHubSourceControlProvider repository resolution", () => {
       }),
   );
 
-  it.effect("reads the repository gh would pick from the remotes", () => {
-    const paths: string[] = [];
-    const { layer } = harness({
-      remotes: remotesOutput(
-        ["origin", "git@github.com:me/web.git"],
-        ["upstream", "https://github.com/acme/web.git"],
-      ),
-      api: {
-        rest: (input) =>
-          Effect.sync(() => {
-            paths.push(`${input.host} ${input.path}`);
-            return restResponse({
-              full_name: "acme/web",
-              html_url: "https://github.com/acme/web",
-              ssh_url: "git@github.com:acme/web.git",
-              default_branch: "trunk\u00a0",
-            });
-          }),
-      },
-    });
-    return Effect.gen(function* () {
-      const gh = yield* GitHubSourceControlProvider.make;
-      assert.strictEqual(yield* gh.getDefaultBranch({ cwd: "/repo" }), "trunk\u00a0");
-      assert.deepStrictEqual(paths, ["github.com repos/acme/web"]);
-    }).pipe(Effect.provide(layer));
-  });
+  // Only opening a pull request reads the list, so a lookup never fails with its read.
+  it.effect.each([false, "list"] as const)(
+    "reads the repository gh would pick from the remotes, the list's read timing out: %s",
+    (listTimesOut) => {
+      const paths: string[] = [];
+      const { layer } = harness({
+        remotes: remotesOutput(
+          ["origin", "git@github.com:me/web.git"],
+          ["upstream", "https://github.com/acme/web.git"],
+        ),
+        resolvedTimesOut: listTimesOut,
+        api: {
+          rest: (input) =>
+            Effect.sync(() => {
+              paths.push(`${input.host} ${input.path}`);
+              return restResponse({
+                full_name: "acme/web",
+                html_url: "https://github.com/acme/web",
+                ssh_url: "git@github.com:acme/web.git",
+                default_branch: "trunk\u00a0",
+              });
+            }),
+        },
+      });
+      return Effect.gen(function* () {
+        const gh = yield* GitHubSourceControlProvider.make;
+        assert.strictEqual(yield* gh.getDefaultBranch({ cwd: "/repo" }), "trunk\u00a0");
+        assert.deepStrictEqual(paths, ["github.com repos/acme/web"]);
+      }).pipe(Effect.provide(layer));
+    },
+  );
 
   it.effect.each([["github.com-scale", "git@github.com-scale:acme/web.git"]] as const)(
     "reads an SSH alias on %s through github.com (%s)",
@@ -665,6 +669,13 @@ describe("GitHubSourceControlProvider writes", () => {
       gitHubRepository: "acme/web",
     },
     { host: "github.com", listed: null, hint: null, read: "timeout", gitHubRepository: "acme/web" },
+    {
+      host: "github.com",
+      listed: null,
+      hint: null,
+      read: "list timeout",
+      gitHubRepository: "acme/web",
+    },
     { host: "github.com", listed: null, hint: null, read: "list", gitHubRepository: "acme/web" },
     // gh's marks are read apart from the list, and theirs cut short refuses too.
     { host: "github.com", listed: "me/web", hint: null, read: "marks", target: "me/web" },
@@ -686,6 +697,7 @@ describe("GitHubSourceControlProvider writes", () => {
         ],
         ...(read === "exit 128" ? { resolvedExitCode: 128 } : {}),
         ...(read === "timeout" ? { resolvedTimesOut: true } : {}),
+        ...(read === "list timeout" ? { resolvedTimesOut: "list" as const } : {}),
         ...(read === "list" || read === "marks" ? { resolvedTruncated: read } : {}),
         api: {
           rest: (input) =>

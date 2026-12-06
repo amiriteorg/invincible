@@ -619,9 +619,8 @@ export const make = Effect.gen(function* () {
     Effect.all([
       gitRead(cwd, ["remote", "-v"]),
       readConfig(cwd, "^remote\\..*\\.gh-resolved$"),
-      readConfig(cwd, "^t3code\\.pullrequestrepository$"),
     ]).pipe(
-      Effect.map(([remotes, marks, list]) => ({
+      Effect.map(([remotes, marks]) => ({
         remotes: remotes.exitCode === 0 ? remotes.stdout : "",
         // As gh writes its marks: one word a value, which any other is not.
         resolved: marks.records
@@ -629,11 +628,17 @@ export const make = Effect.gen(function* () {
             value !== null && /^\S+$/u.test(value) ? [`${key} ${value}`] : [],
           )
           .join("\n"),
-        listed: list.records.map(({ value }) => value ?? ""),
-        // A guard that can't see the remotes, gh's marks or the list whole refuses.
-        read: remotes.exitCode === 0 && marks.whole && list.whole,
+        read: remotes.exitCode === 0 && marks.whole,
       })),
-      Effect.orElseSucceed(() => ({ remotes: "", resolved: "", listed: [], read: false })),
+      Effect.orElseSucceed(() => ({ remotes: "", resolved: "", read: false })),
+    );
+
+  // Read only to open a pull request, so a lookup never waits on it or fails with it. Null when
+  // it can't be read whole.
+  const readListed = (cwd: string) =>
+    readConfig(cwd, "^t3code\\.pullrequestrepository$").pipe(
+      Effect.map((list) => (list.whole ? list.records.map(({ value }) => value ?? "") : null)),
+      Effect.orElseSucceed(() => null),
     );
 
   const resolveRepository = Effect.fn("GitHubSourceControlProvider.resolveRepository")(
@@ -676,17 +681,20 @@ export const make = Effect.gen(function* () {
       readonly context?: SourceControlProvider.SourceControlProviderContext | undefined;
     }) {
       const locator = yield* resolveRepository(input);
-      const { remotes, listed, read } = yield* readRemotes(input.cwd);
-      const refusal = read
-        ? pullRequestRepositoryRefusal({
-            remotes,
-            listed,
-            target: locator,
-            fromEnvironment:
-              parseGitHubRepositorySelector(environment.GH_REPO?.trim() ?? "", locator.host) !==
-              null,
-          })
-        : `No pull request was opened in ${locator.owner}/${locator.name}: this checkout's git config, which can list the repositories its pull requests may open in, could not be read.`;
+      const { remotes, read } = yield* readRemotes(input.cwd);
+      const listed = yield* readListed(input.cwd);
+      // A guard that can't see the remotes, gh's marks or the list whole refuses.
+      const refusal =
+        read && listed !== null
+          ? pullRequestRepositoryRefusal({
+              remotes,
+              listed,
+              target: locator,
+              fromEnvironment:
+                parseGitHubRepositorySelector(environment.GH_REPO?.trim() ?? "", locator.host) !==
+                null,
+            })
+          : `No pull request was opened in ${locator.owner}/${locator.name}: this checkout's git config, which can list the repositories its pull requests may open in, could not be read.`;
       return { locator, refusal };
     },
   );
