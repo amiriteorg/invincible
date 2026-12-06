@@ -9,23 +9,35 @@ const NATIVE = /^apps\/mobile\/modules\/.+\.(?:swift|kts?|java|mm?|h|hpp|cpp|c)$
 const TESTS = /\/(?:tests?|androidTest)\//;
 /** T3's names, as check-bundle.mjs and check-dist.mjs know them. */
 const NAME = /\bT3(?: |%20)(?:Code|Connect|Chat)\b/;
-/** A string literal on one line: the code's own words are never in one. */
-const STRING = /"(?:[^"\\\n]|\\.)*"/g;
+/**
+ * A comment, a string or a character, whichever starts first: comments are read past, Swift's and Kotlin's multi-line
+ * strings ("""…""") whole, and a character (Kotlin's, Java's or C's '"') is no string.
+ */
+const TOKENS =
+  /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)+'/g;
 
 /** The repository paths, of `files`, of the native sources the phone ships. */
 export function shipped(files) {
   return files.filter((file) => NATIVE.test(file) && !TESTS.test(file));
 }
 
+/** The string literals of a native source, where each starts and on which line: what the app's binary carries. */
+export function stringsOf(text) {
+  const out = [];
+  let line = 1;
+  let at = 0;
+  for (const match of text.matchAll(TOKENS)) {
+    for (; at < match.index; at++) if (text.charCodeAt(at) === 10) line++;
+    if (match[0].startsWith('"')) out.push({ index: match.index, line, string: match[0] });
+  }
+  return out;
+}
+
 /** Each string of `text` that names T3, with its line. */
 export function namesOfT3(text) {
-  return text
-    .split("\n")
-    .flatMap((line, index) =>
-      [...line.matchAll(STRING)]
-        .filter(([string]) => NAME.test(string))
-        .map(([string]) => ({ line: index + 1, string })),
-    );
+  return stringsOf(text)
+    .filter(({ string }) => NAME.test(string))
+    .map(({ line, string }) => ({ line, string }));
 }
 
 /** `root`'s files under apps/mobile/modules, as repository paths: a copy that is built has no git to list them. */

@@ -26,6 +26,7 @@ import {
   PREPARED_MARK,
   inWriteOrder,
   nativeFiles,
+  nativeWords,
   prepared,
   preparedFiles,
 } from "./prepare.mjs";
@@ -326,15 +327,33 @@ NodeTest.test(
       "apps/mobile/modules/t3-composer-editor/android/src/main/java/expo/modules/t3composereditor/T3ComposerEditorModule.kt",
     );
     NodeAssert.equal(composer.split(`"${DISPLAY_NAME}"`).length - 1, 3);
+    // A comment stays as it is; a multi-line string says the product's word; a clipboard's label the shown name.
+    NodeAssert.equal(
+      nativeWords(
+        '// "T3 Code"\nlet m = """\nAllow T3 Code.\n"""\nClipData.newPlainText("T3 Code", text)',
+      ),
+      `// "T3 Code"\nlet m = """\nAllow ${PRODUCT}.\n"""\nClipData.newPlainText("${DISPLAY_NAME}", text)`,
+    );
   },
 );
 
 NodeTest.test(
   "check-native.mjs refuses a native string that names T3, in what ships, as upstream's sources have them",
   () => {
-    // Strings only: a module's identifiers and its comments are no words the app shows.
-    NodeAssert.deepEqual(namesOfT3('let a = "Open T3 Code"\n// T3 Code\nT3CodeModule()'), [
+    // Strings only, whole across lines: a module's identifiers, its comments (quotes and all) and a character that is a
+    // quote are no words the app shows.
+    const source = [
+      'let a = "Open T3 Code"',
+      '// Example: "T3 Connect"',
+      '/* "T3 Chat" */ T3CodeModule()',
+      "val quote = '\"'",
+      'let message = """',
+      "Allow T3 Code to add photos.",
+      '"""',
+    ].join("\n");
+    NodeAssert.deepEqual(namesOfT3(source), [
       { line: 1, string: '"Open T3 Code"' },
+      { line: 5, string: '"""\nAllow T3 Code to add photos.\n"""' },
     ]);
     NodeAssert.deepEqual(
       shipped([

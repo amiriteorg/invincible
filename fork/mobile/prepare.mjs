@@ -6,7 +6,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { DISPLAY_NAME, PRODUCT } from "../ids.ts";
-import { modulesAt, namesOfT3, shipped } from "./check-native.mjs";
+import { modulesAt, namesOfT3, shipped, stringsOf } from "./check-native.mjs";
 
 const ROOT = NodePath.resolve(import.meta.dirname, "../..");
 
@@ -44,15 +44,27 @@ export function withoutT3(text) {
   return `${JSON.stringify(Object.fromEntries(kept), null, 2)}\n`;
 }
 
+/** A string that is the label a ClipData gives what Android copies: the first argument after this. */
+const CLIP_LABEL = /ClipData\.new(?:Plain|Html)Text\(\s*$/;
+
 /**
- * The fork's words in the strings the phone's native code ships, past the wording (FORK.md 10): a clipboard entry's label
- * is the app's name as it is shown; any other string that names T3, a sentence or a folder things are kept in, says the
- * product's word.
+ * The fork's words in the strings the phone's native code ships, past the wording (FORK.md 10), its comments left as they
+ * are: a clipboard entry's label is the app's name as it is shown; any other string that names T3, a sentence or a folder
+ * things are kept in, says the product's word.
  */
-export const NATIVE_WORDS = [
-  [/(?<=ClipData\.new(?:Plain|Html)Text\(\s*")T3 Code(?=")/g, DISPLAY_NAME],
-  [/(?<="(?:[^"\\\n]|\\.)*)\bT3 Code\b(?=(?:[^"\\\n]|\\.)*")/g, PRODUCT],
-];
+export function nativeWords(text) {
+  let out = "";
+  let at = 0;
+  for (const { index, string } of stringsOf(text)) {
+    if (!/\bT3 Code\b/.test(string)) continue;
+    const words = CLIP_LABEL.test(text.slice(Math.max(0, index - 80), index))
+      ? DISPLAY_NAME
+      : PRODUCT;
+    out += text.slice(at, index) + string.replaceAll(/\bT3 Code\b/g, words);
+    at = index + string.length;
+  }
+  return out + text.slice(at);
+}
 
 /** The native sources of `files` that the fork's words change, as they leave them, and each string still naming T3. */
 export function nativeFiles(read, files) {
@@ -60,7 +72,7 @@ export function nativeFiles(read, files) {
   const left = [];
   for (const file of shipped(files)) {
     const text = read(file);
-    const out = NATIVE_WORDS.reduce((now, [pattern, words]) => now.replace(pattern, words), text);
+    const out = nativeWords(text);
     if (out !== text) changed.set(file, out);
     for (const { line, string } of namesOfT3(out)) left.push(`${file}:${line} ${string}`);
   }
