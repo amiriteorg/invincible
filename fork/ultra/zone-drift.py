@@ -107,10 +107,11 @@ def unit_environment(text):
 
 
 def git_values(key, gitconfig, home):
-    """Every value of a git config key, or None when the config can't be read."""
+    """Every value of a git config key, each whole and those of included files too, as the server reads them; None when
+    the config can't be read."""
     scope = ["--file", gitconfig] if gitconfig else ["--global"]
     result = subprocess.run(
-        ["git", "config", *scope, "--get-all", key],
+        ["git", "config", "-z", "--includes", *scope, "--get-all", key],
         capture_output=True,
         text=True,
         env={"HOME": home, "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GIT_CONFIG_NOSYSTEM": "1"},
@@ -120,7 +121,7 @@ def git_values(key, gitconfig, home):
         return []
     if result.returncode != 0:
         return None
-    return [line for line in result.stdout.splitlines() if line]
+    return [value for value in result.stdout.split("\0") if value]
 
 
 def main():

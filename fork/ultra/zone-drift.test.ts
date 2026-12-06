@@ -159,6 +159,43 @@ NodeTest.test("reads settings.json as the server does, and never takes 1 for tru
   }
 });
 
+NodeTest.test("reads the git list as the server does: included files, and each value whole", () => {
+  const only = (list: ReadonlyArray<string>) => ({
+    git: { "invapp.pullRequestRepository": list },
+  });
+  // An entry kept in a file the global config includes is the server's too.
+  const included = zone(
+    {},
+    undefined,
+    only(["acme/*", "amiriteorg/*", "wckdboy/*"]),
+    "[include]\n\tpath = included.gitconfig\n",
+  );
+  // A value with a newline is one entry, as the server reads it with -z, not two that match the policy.
+  const split = zone(
+    {},
+    undefined,
+    only(["acme/a", "acme/b", "amiriteorg/*", "wckdboy/*"]),
+    '\tpullRequestRepository = "acme/a\\nacme/b"\n',
+  );
+  try {
+    NodeFS.writeFileSync(
+      NodePath.join(NodePath.dirname(included.gitconfig), "included.gitconfig"),
+      "[invapp]\n\tpullRequestRepository = acme/*\n",
+    );
+    NodeAssert.match(
+      drift(included).stdout,
+      /^ok     git invapp\.pullRequestRepository = acme\/\*, amiriteorg\/\*, wckdboy\/\*$/m,
+    );
+    NodeAssert.match(
+      drift(split).stdout,
+      /^drift  git invapp\.pullRequestRepository = amiriteorg\/\*, wckdboy\/\*, \+1 of another shape; the policy says acme\/a, acme\/b, amiriteorg\/\*, wckdboy\/\*$/m,
+    );
+  } finally {
+    included.done();
+    split.done();
+  }
+});
+
 NodeTest.test("reads a zone's own settings only as the zone's user", () => {
   const fixture = zone({});
   try {
