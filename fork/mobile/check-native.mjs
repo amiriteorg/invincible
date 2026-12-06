@@ -1,5 +1,5 @@
-// Fails a copy of the phone's sources whose native code still names T3 in a string: Swift, Kotlin, Java, Objective-C and
-// C++ in apps/mobile/modules, whose strings ship in the app's binary, past the wording (prepare.mjs puts the fork's words
+// Fails a copy of the phone's sources whose native code names T3 outside a comment: what Swift, Kotlin, Java, Objective-C
+// and C++ in apps/mobile/modules have there ships in the app's binary, past the wording (prepare.mjs puts the fork's words
 // there first, and refuses to leave a copy that still has one). Their tests don't ship and stay out.
 // usage: node fork/mobile/check-native.mjs [root]
 import * as NodeFS from "node:fs";
@@ -7,37 +7,51 @@ import * as NodePath from "node:path";
 
 const NATIVE = /^apps\/mobile\/modules\/.+\.(?:swift|kts?|java|mm?|h|hpp|cpp|c)$/;
 const TESTS = /\/(?:tests?|androidTest)\//;
-/** T3's names, as check-bundle.mjs and check-dist.mjs know them. */
+/** T3's names, as check-bundle.mjs and check-dist.mjs know them. Each has a space: in code, only a string can hold one. */
 const NAME = /\bT3(?: |%20)(?:Code|Connect|Chat)\b/;
-/**
- * A comment, a string or a character, whichever starts first: comments are read past, Swift's and Kotlin's multi-line
- * strings ("""…""") whole, and a character (Kotlin's, Java's or C's '"') is no string.
- */
-const TOKENS =
-  /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)+'/g;
+// Swift and Kotlin nest block comments; C, C++, Objective-C and Java end one at its first */.
+const NESTED = /\.(?:swift|kts?)$/;
+// A comment, or a string or character no comment starts in, whichever comes first. A character is one letter or one
+// escape, so C++'s 1'000 has none.
+const TOKENS = /\/\/[^\n]*|\/\*|"""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\(?:\w+|.))'/g;
 
 /** The repository paths, of `files`, of the native sources the phone ships. */
 export function shipped(files) {
   return files.filter((file) => NATIVE.test(file) && !TESTS.test(file));
 }
 
-/** The string literals of a native source, where each starts and on which line: what the app's binary carries. */
-export function stringsOf(text) {
-  const out = [];
-  let line = 1;
-  let at = 0;
-  for (const match of text.matchAll(TOKENS)) {
-    for (; at < match.index; at++) if (text.charCodeAt(at) === 10) line++;
-    if (match[0].startsWith('"')) out.push({ index: match.index, line, string: match[0] });
+function blockEnd(text, from, nested) {
+  const marks = nested ? /\/\*|\*\//g : /\*\//g;
+  marks.lastIndex = from;
+  for (let depth = 1; ;) {
+    const mark = marks.exec(text);
+    if (mark === null) return text.length;
+    if (mark[0] === "/*") depth++;
+    else if (--depth === 0) return marks.lastIndex;
   }
-  return out;
 }
 
-/** Each string of `text` that names T3, with its line. */
-export function namesOfT3(text) {
-  return stringsOf(text)
-    .filter(({ string }) => NAME.test(string))
-    .map(({ line, string }) => ({ line, string }));
+/** `file`'s text with its comments blanked and its lines kept: what is left ships. */
+function withoutComments(text, file) {
+  const tokens = new RegExp(TOKENS);
+  let out = "";
+  let at = 0;
+  for (let token = tokens.exec(text); token !== null; token = tokens.exec(text)) {
+    if (token[0] === "/*") tokens.lastIndex = blockEnd(text, tokens.lastIndex, NESTED.test(file));
+    else if (!token[0].startsWith("//")) continue;
+    const comment = text.slice(token.index, tokens.lastIndex);
+    out += text.slice(at, token.index) + comment.replaceAll(/[^\n]/g, " ");
+    at = tokens.lastIndex;
+  }
+  return out + text.slice(at);
+}
+
+/** Each line of `file`'s text that names T3 outside a comment, as the source has it. */
+export function namesOfT3(text, file) {
+  const lines = text.split("\n");
+  return withoutComments(text, file)
+    .split("\n")
+    .flatMap((code, at) => (NAME.test(code) ? [{ line: at + 1, text: lines[at].trim() }] : []));
 }
 
 /** `root`'s files under apps/mobile/modules, as repository paths: a copy that is built has no git to list them. */
@@ -59,11 +73,12 @@ if (import.meta.main) {
   const root = NodePath.resolve(process.argv[2] ?? NodePath.join(import.meta.dirname, "../.."));
   let found = 0;
   for (const file of shipped(modulesAt(root)))
-    for (const { line, string } of namesOfT3(
+    for (const { line, text } of namesOfT3(
       NodeFS.readFileSync(NodePath.join(root, file), "utf8"),
+      file,
     )) {
       found++;
-      console.log(`${file}:${line}\t${string}`);
+      console.log(`${file}:${line}\t${text}`);
     }
   console.log(found === 0 ? "no native string names T3" : `${found} left`);
   process.exit(found === 0 ? 0 : 1);

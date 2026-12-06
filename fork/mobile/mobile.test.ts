@@ -327,34 +327,56 @@ NodeTest.test(
       "apps/mobile/modules/t3-composer-editor/android/src/main/java/expo/modules/t3composereditor/T3ComposerEditorModule.kt",
     );
     NodeAssert.equal(composer.split(`"${DISPLAY_NAME}"`).length - 1, 3);
-    // A comment stays as it is; a multi-line string says the product's word; a clipboard's label the shown name.
+    // Only a ClipData's first argument is its label.
     NodeAssert.equal(
-      nativeWords(
-        '// "T3 Code"\nlet m = """\nAllow T3 Code.\n"""\nClipData.newPlainText("T3 Code", text)',
-      ),
-      `// "T3 Code"\nlet m = """\nAllow ${PRODUCT}.\n"""\nClipData.newPlainText("${DISPLAY_NAME}", text)`,
+      nativeWords('ClipData.newPlainText("T3 Code", "Open T3 Code")'),
+      `ClipData.newPlainText("${DISPLAY_NAME}", "Open ${PRODUCT}")`,
     );
   },
 );
 
 NodeTest.test(
-  "check-native.mjs refuses a native string that names T3, in what ships, as upstream's sources have them",
+  "check-native.mjs refuses native code that names T3 outside a comment, in what ships, as upstream's sources have it",
   () => {
-    // Strings only, whole across lines: a module's identifiers, its comments (quotes and all) and a character that is a
-    // quote are no words the app shows.
-    const source = [
-      'let a = "Open T3 Code"',
-      '// Example: "T3 Connect"',
-      '/* "T3 Chat" */ T3CodeModule()',
-      "val quote = '\"'",
-      'let message = """',
-      "Allow T3 Code to add photos.",
-      '"""',
-    ].join("\n");
-    NodeAssert.deepEqual(namesOfT3(source), [
-      { line: 1, string: '"Open T3 Code"' },
-      { line: 5, string: '"""\nAllow T3 Code to add photos.\n"""' },
+    const lines = (file: string, ...source: string[]) =>
+      namesOfT3(source.join("\n"), file).map(({ line }) => line);
+    // What isn't a comment ships: a string, whole across lines, and one in another's interpolation. Not a comment, nor a
+    // character that is a quote, nor a module's identifier.
+    NodeAssert.deepEqual(
+      lines(
+        "A.swift",
+        'let a = "Open T3 Code"',
+        '// Example: "T3 Connect"',
+        '/* "T3 Chat" */ T3CodeModule()',
+        'let message = """',
+        "Allow T3 Code to add photos.",
+        '"""',
+        'let title = "Comment on \\(label ?? "T3 Code")"',
+      ),
+      [1, 5, 7],
+    );
+    NodeAssert.deepEqual(namesOfT3('x = "T3 Code"', "A.swift"), [
+      { line: 1, text: 'x = "T3 Code"' },
     ]);
+    // Kotlin's block comments nest, as Swift's do; C++'s don't, and its digit separators are no characters.
+    NodeAssert.deepEqual(
+      lines(
+        "A.kt",
+        'val quote = \'"\' // "T3 Connect"',
+        '/* outer /* inner */ "T3 Connect" */',
+        'val title = "Comment on ${label.ifEmpty { "T3 Code" }}"',
+      ),
+      [3],
+    );
+    NodeAssert.deepEqual(
+      lines(
+        "a.cpp",
+        '/* outer /* inner */ "T3 Connect" */',
+        "const auto min = 1'000; const char* title = \"T3 Code\"; const auto max = 2'000;",
+        "const auto n = 1'000; const char* s = \"can't // T3 Code\";",
+      ),
+      [1, 2, 3],
+    );
     NodeAssert.deepEqual(
       shipped([
         "apps/mobile/modules/a/ios/A.swift",
@@ -370,7 +392,7 @@ NodeTest.test(
       { encoding: "utf8" },
     );
     NodeAssert.equal(run.status, 1, run.stdout);
-    NodeAssert.match(run.stdout, /T3NativeImageViewer\.swift:\d+\t"Allow T3 Code to add photos/);
+    NodeAssert.match(run.stdout, /T3NativeImageViewer\.swift:\d+\t.*"Allow T3 Code to add photos/);
   },
 );
 

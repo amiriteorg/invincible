@@ -6,7 +6,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { DISPLAY_NAME, PRODUCT } from "../ids.ts";
-import { modulesAt, namesOfT3, shipped, stringsOf } from "./check-native.mjs";
+import { modulesAt, namesOfT3, shipped } from "./check-native.mjs";
 
 const ROOT = NodePath.resolve(import.meta.dirname, "../..");
 
@@ -44,29 +44,21 @@ export function withoutT3(text) {
   return `${JSON.stringify(Object.fromEntries(kept), null, 2)}\n`;
 }
 
-/** A string that is the label a ClipData gives what Android copies: the first argument after this. */
-const CLIP_LABEL = /ClipData\.new(?:Plain|Html)Text\(\s*$/;
+/** Inside the label a ClipData gives what Android copies: its first argument, a string. */
+const CLIP_LABEL = /ClipData\.new(?:Plain|Html)Text\(\s*"[^"\n]*$/;
 
 /**
- * The fork's words in the strings the phone's native code ships, past the wording (FORK.md 10), its comments left as they
- * are: a clipboard entry's label is the app's name as it is shown; any other string that names T3, a sentence or a folder
- * things are kept in, says the product's word.
+ * The fork's words in the phone's native code, whose strings ship past the wording (FORK.md 10): a clipboard entry's
+ * label is the app's name as it is shown; anywhere else, a sentence or a folder things are kept in, T3 Code is the
+ * product's word.
  */
 export function nativeWords(text) {
-  let out = "";
-  let at = 0;
-  for (const { index, string } of stringsOf(text)) {
-    if (!/\bT3 Code\b/.test(string)) continue;
-    const words = CLIP_LABEL.test(text.slice(Math.max(0, index - 80), index))
-      ? DISPLAY_NAME
-      : PRODUCT;
-    out += text.slice(at, index) + string.replaceAll(/\bT3 Code\b/g, words);
-    at = index + string.length;
-  }
-  return out + text.slice(at);
+  return text.replaceAll(/\bT3 Code\b/g, (_, index) =>
+    CLIP_LABEL.test(text.slice(Math.max(0, index - 80), index)) ? DISPLAY_NAME : PRODUCT,
+  );
 }
 
-/** The native sources of `files` that the fork's words change, as they leave them, and each string still naming T3. */
+/** The native sources of `files` that the fork's words change, as they leave them, and each line still naming T3. */
 export function nativeFiles(read, files) {
   const changed = new Map();
   const left = [];
@@ -74,7 +66,7 @@ export function nativeFiles(read, files) {
     const text = read(file);
     const out = nativeWords(text);
     if (out !== text) changed.set(file, out);
-    for (const { line, string } of namesOfT3(out)) left.push(`${file}:${line} ${string}`);
+    for (const name of namesOfT3(out, file)) left.push(`${file}:${name.line} ${name.text}`);
   }
   return { changed, left };
 }
