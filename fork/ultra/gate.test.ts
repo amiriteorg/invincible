@@ -37,6 +37,8 @@ function gate(
     readonly exits?: Readonly<Record<string, string>>;
     readonly without?: string;
     readonly known?: string;
+    /** failures.txt, as fork/ultra/failures.mjs wrote it: the known lines alone, unless changed. */
+    readonly failures?: string;
     readonly complete?: boolean;
     /** What tests.sh listed as to run before it ran anything: every suite, unless changed; null for no list. */
     readonly expected?: ReadonlyArray<string> | null;
@@ -49,6 +51,7 @@ function gate(
   for (const suite of suites)
     NodeFS.writeFileSync(NodePath.join(out, `${suite}.exit`), `${change.exits?.[suite] ?? "0"}\n`);
   NodeFS.writeFileSync(NodePath.join(out, "known.txt"), change.known ?? "");
+  NodeFS.writeFileSync(NodePath.join(out, "failures.txt"), change.failures ?? change.known ?? "");
   if (change.expected !== null)
     NodeFS.writeFileSync(
       NodePath.join(out, "expected"),
@@ -113,6 +116,75 @@ NodeTest.test(
     NodeAssert.equal(askGate(dir).status, 0);
   },
 );
+
+NodeTest.test(
+  "a suite whose failures go beyond its known lines fails the gate, the verdict notwithstanding",
+  () => {
+    const dir = temp();
+    const known = "pkg-packages-p3\tpackages/p3/a.test.ts\tneeds libsecret\n";
+    gate(dir, SHA, {
+      exits: { "pkg-packages-p3": "1" },
+      known,
+      failures: `${known}pkg-packages-p3\t-\t1 unhandled errors\n`,
+    });
+    const asked = askGate(dir);
+    NodeAssert.notEqual(asked.status, 0);
+    NodeAssert.match(
+      asked.stdout,
+      /^no gate: pkg-packages-p3 exited 1, its failures not upstream's own alone/m,
+    );
+  },
+);
+
+// What tests.sh does after the suites: failures.mjs reads each suite's report and log, verdict.mjs holds them to the list
+// of upstream's own failures. Vitest's JSON report leaves an unhandled error out; its log says it.
+NodeTest.test("a known failure beside an unhandled error fails the gate", () => {
+  const dir = temp();
+  const list = NodePath.join(dir, "known-failing.txt");
+  const known = "web\tapps/web/src/a.browser.test.tsx\tmeasures a row\n";
+  NodeFS.writeFileSync(list, `${known.trimEnd()}\twhy it fails on upstream's commit too\n`);
+  gate(dir, SHA, { exits: { web: "1" }, known, failures: known });
+  const out = NodePath.join(dir, "gate-out", SHA);
+  NodeFS.writeFileSync(
+    NodePath.join(out, "web.json"),
+    JSON.stringify({
+      testResults: [
+        {
+          name: "/home/invci/gates/x/apps/web/src/a.browser.test.tsx",
+          status: "failed",
+          assertionResults: [{ fullName: "measures a row", status: "failed" }],
+        },
+      ],
+    }),
+  );
+  NodeFS.writeFileSync(
+    NodePath.join(out, "web.log"),
+    " FAIL  a.browser.test.tsx > measures a row\n\n Vitest caught 1 unhandled error during the test run.\n" +
+      "This might cause false positive tests.\n",
+  );
+  const failures = NodeChildProcess.execFileSync(
+    process.execPath,
+    [NodePath.join(FORK, "ultra", "failures.mjs"), out],
+    { encoding: "utf8" },
+  );
+  NodeAssert.equal(failures, `${known}web\t-\t1 unhandled errors\n`);
+  NodeFS.writeFileSync(NodePath.join(out, "failures.txt"), failures);
+  const verdict = NodeChildProcess.spawnSync(
+    process.execPath,
+    [NodePath.join(FORK, "ultra", "verdict.mjs"), out, list],
+    { encoding: "utf8" },
+  );
+  NodeFS.writeFileSync(NodePath.join(out, "verdict.exit"), `${verdict.status}\n`);
+  const asked = askGate(dir);
+  NodeAssert.notEqual(asked.status, 0);
+  NodeAssert.match(asked.stdout, /^no gate: /m);
+  NodeAssert.doesNotMatch(asked.stdout, /gate passed/);
+});
+
+NodeTest.test("the desktop's libsecret helper is no known failure: Ultra builds it now", () => {
+  const list = NodeFS.readFileSync(NodePath.join(FORK, "ultra", "known-failing.txt"), "utf8");
+  NodeAssert.doesNotMatch(list, /browser-secret-native/);
+});
 
 /** fork/release-ultra.sh in a clean repository of its own, with `ssh` standing in for the build machine. */
 function release(gateFor: string | null, env: Readonly<Record<string, string>> = {}) {

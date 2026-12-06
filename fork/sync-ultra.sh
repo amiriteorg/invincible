@@ -32,10 +32,12 @@ case "$NAME" in "" | *[!a-z0-9-]*) echo "bad name" >&2; exit 1;; esac
 case "$MODE" in "" | --install | --tests | --gate | --baseline) ;; *) echo "bad option: $MODE" >&2; exit 1;; esac
 case "$BUILDER" in invbuild|invrelease) ;; *) echo "bad user" >&2; exit 1;; esac
 [ "$BUILDER" = invbuild ] || [ -z "$MODE" ] || { echo "$BUILDER builds, and runs nothing else" >&2; exit 1; }
-case "${INVAPP_NODE:-}" in "" | /opt/invincible-app/node-v[0-9]*) ;; *) echo "INVAPP_NODE is a Node beside the one in use: /opt/invincible-app/node-v<version>" >&2; exit 1;; esac
+# The builds and tests run on a zone's Node (fork/ultra/build.sh): INVAPP_ZONE's, or the first zone the machine deploys to.
+case "${INVAPP_ZONE:-}" in *[!a-z0-9]*) echo "bad INVAPP_ZONE" >&2; exit 1;; esac
+case "${INVAPP_NODE:-}" in "" | /opt/invz-[a-z0-9]*/node-v[0-9]*) ;; *) echo "INVAPP_NODE is a Node beside a zone's: /opt/invz-<zone>/node-v<version>" >&2; exit 1;; esac
 case "${INVAPP_NODE:-}" in *[!a-z0-9./-]* | *..*) echo "bad INVAPP_NODE" >&2; exit 1;; esac
 DEST="/home/$BUILDER/src/$NAME"
-AS="cd / && runuser -u $BUILDER -- env -i HOME=/home/$BUILDER USER=$BUILDER LOGNAME=$BUILDER SHELL=/bin/bash LANG=C.UTF-8 PATH=/usr/bin:/bin${INVAPP_NODE:+ INVAPP_NODE=$INVAPP_NODE}"
+AS="cd / && runuser -u $BUILDER -- env -i HOME=/home/$BUILDER USER=$BUILDER LOGNAME=$BUILDER SHELL=/bin/bash LANG=C.UTF-8 PATH=/usr/bin:/bin${INVAPP_ZONE:+ INVAPP_ZONE=$INVAPP_ZONE}${INVAPP_NODE:+ INVAPP_NODE=$INVAPP_NODE}"
 ssh() { command ssh -o BatchMode=yes -o ServerAliveInterval=30 "$@"; }
 
 TREE=changed

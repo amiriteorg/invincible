@@ -184,3 +184,236 @@ NodeTest.test("the runner's egress rule loads through the guard alone", () => {
   NodeAssert.match(setup, /invz-nft-load --validate "\/etc\/\$U\/egress\.nft"/);
   NodeAssert.doesNotMatch(setup, /nft (-f|--file)/);
 });
+
+NodeTest.test(
+  "the runner's unit runs at systemd's default CPU and IO weight and nice, as the machine's others",
+  () => {
+    const setup = NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "runner/setup.sh"),
+      "utf8",
+    );
+    const dropIn = setup.slice(setup.indexOf("<< CONF"), setup.indexOf("\nCONF\n"));
+    for (const key of ["Nice=", "CPUWeight=", "IOWeight="])
+      NodeAssert.ok(!dropIn.includes(key), key);
+  },
+);
+
+const ULTRA_DIR = import.meta.dirname;
+const TREE = NodePath.join(ULTRA_DIR, "../..");
+/** Root's copies as setup.sh installs them from this tree, then changed as asked (null: gone). */
+function drift(changes: Record<string, string | null>) {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-drift-"));
+  NodeFS.mkdirSync(NodePath.join(root, "etc"), { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(root, "etc/invz-deploy.zones"), "inv2a 7490\n");
+  const script = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "runner/drift.sh"), "utf8");
+  const listed = /^COPIES="([^"]*)"/m
+    .exec(script)![1]!
+    .split("\n")
+    .map((line) => line.split(" "));
+  const copies: Record<string, string | null> = {};
+  for (const [copy, file, filled] of listed) {
+    const text = NodeFS.readFileSync(NodePath.join(TREE, file!), "utf8");
+    copies[copy!.replaceAll("@ZONE@", "inv2a")] =
+      filled === undefined ? text : text.replaceAll("@ZONE@", "inv2a").replaceAll("@PORT@", "7490");
+  }
+  for (const [copy, text] of Object.entries({ ...copies, ...changes })) {
+    if (text === null) continue;
+    NodeFS.mkdirSync(NodePath.dirname(NodePath.join(root, copy)), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(root, copy), text);
+  }
+  const summary = NodePath.join(root, "summary.md");
+  const ran = NodeChildProcess.spawnSync(
+    "bash",
+    [NodePath.join(ULTRA_DIR, "runner/drift.sh"), TREE, "inv2a"],
+    {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, DRIFT_ROOT: root, GITHUB_STEP_SUMMARY: summary },
+    },
+  );
+  const said = NodeFS.existsSync(summary) ? NodeFS.readFileSync(summary, "utf8") : "";
+  NodeFS.rmSync(root, { recursive: true, force: true });
+  return { ...ran, summary: said };
+}
+
+NodeTest.test(
+  "the deploy names each of root's copies that isn't the commit's, and never fails for it",
+  () => {
+    const read = (file: string) => NodeFS.readFileSync(NodePath.join(ULTRA_DIR, file), "utf8");
+    // Every copy as this tree has it, the units with the zone's names filled in, but gate.sh changed and release.sh gone.
+    const ran = drift({
+      "/usr/local/lib/invz/gate.sh": `${read("gate.sh")}# changed by hand\n`,
+      "/usr/local/lib/invz/release.sh": null,
+    });
+    NodeAssert.equal(ran.status, 0, ran.stderr);
+    NodeAssert.match(
+      ran.stdout,
+      /^::warning title=Root's copy drifted::\/usr\/local\/lib\/invz\/gate\.sh isn't fork\/ultra\/gate\.sh as /m,
+    );
+    NodeAssert.match(
+      ran.stdout,
+      /^::warning title=Root's copy drifted::\/usr\/local\/lib\/invz\/release\.sh isn't there$/m,
+    );
+    NodeAssert.equal(ran.stdout.match(/^::warning /gm)?.length, 2);
+    NodeAssert.match(ran.stdout, /^root's copies: 12 of 14 as /m);
+    NodeAssert.match(
+      ran.summary,
+      /^- `\/usr\/local\/lib\/invz\/gate\.sh` isn't fork\/ultra\/gate\.sh as /m,
+    );
+  },
+);
+
+NodeTest.test("the deploy names a zone's units that are missing or differ", () => {
+  const read = (file: string) => NodeFS.readFileSync(NodePath.join(ULTRA_DIR, file), "utf8");
+  const ran = drift({
+    "/etc/systemd/system/invz-inv2a-health.service": null,
+    "/etc/systemd/system/invz-inv2a-agents.timer": null,
+    "/etc/systemd/system/invz-inv2a-agents.service": read("invz-agents.service"),
+    "/etc/systemd/system/invz-inv2a-health.timer":
+      `${read("invz-health.timer")}# by hand\n`.replaceAll("@ZONE@", "inv2a"),
+  });
+  NodeAssert.equal(ran.status, 0, ran.stderr);
+  const named = [...ran.stdout.matchAll(/^::warning title=Root's copy drifted::(\S+) (.*)$/gm)].map(
+    ([, copy, why]) => `${copy} ${why!.replace(/ as .*/, "")}`,
+  );
+  NodeAssert.deepEqual(named.sort(), [
+    "/etc/systemd/system/invz-inv2a-agents.service isn't fork/ultra/invz-agents.service",
+    "/etc/systemd/system/invz-inv2a-agents.timer isn't there",
+    "/etc/systemd/system/invz-inv2a-health.service isn't there",
+    "/etc/systemd/system/invz-inv2a-health.timer isn't fork/ultra/invz-health.timer",
+  ]);
+  NodeAssert.match(ran.stdout, /^root's copies: 10 of 14 as /m);
+});
+
+NodeTest.test(
+  "the gate builds and tests on the zone's Node, and the deploy compares root's copies first",
+  () => {
+    const workflow = NodeFS.readFileSync(
+      NodePath.join(TREE, ".github/workflows/ultra.yml"),
+      "utf8",
+    );
+    NodeAssert.match(workflow, /\n {4}env:\n {6}INVAPP_ZONE: inv2a\n {4}steps:/);
+    NodeAssert.ok(
+      workflow.indexOf("runner/drift.sh") <
+        workflow.indexOf("run: sudo -n /usr/local/sbin/invz-deploy"),
+    );
+    for (const script of ["build.sh", "tests.sh"]) {
+      const text = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, script), "utf8");
+      NodeAssert.ok(text.includes("NODE_HOME=${INVAPP_NODE:-/opt/invz-$ZONE/node}"), script);
+      NodeAssert.doesNotMatch(text, /\/opt\/invincible-app\/node/, script);
+    }
+    const deploy = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "runner/deploy.sh"), "utf8");
+    NodeAssert.match(deploy, /GATE_NODE=\$\(as invci cat "\$GATE\/gate-out\/\$SHA\/node-version"/);
+    NodeAssert.match(
+      deploy,
+      /\[ "\$GATE_NODE" = "\$UNIT_NODE" \] \|\|\n {2}\{ echo "no release of \$SHA: its gate ran on Node/,
+    );
+    NodeAssert.ok(
+      deploy.indexOf("GATE_NODE=") < deploy.indexOf('as invrelease env INVAPP_ZONE="$ZONE" bash'),
+    );
+    NodeAssert.match(deploy, /as invrelease env INVAPP_ZONE="\$ZONE" bash .*build\.sh/);
+  },
+);
+
+/**
+ * fork/ultra/quiet.sh with the machine stood in for: its runners' jobs, ancestors, threads and load; and, where given, the awk
+ * it reads the load with.
+ */
+function quiet(
+  machine: { others?: number[]; busyFor?: number; mine?: boolean; load?: string },
+  most = "60",
+  awk?: string,
+) {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-quiet-"));
+  if (awk !== undefined) NodeFS.symlinkSync(awk, NodePath.join(dir, "awk"));
+  const at = (name: string) => NodePath.join(dir, name);
+  NodeFS.writeFileSync(at("loadavg"), `${machine.load ?? "1.50"} 2.00 2.00 1/100 1\n`);
+  // Another runner's job runs for the first busyFor asks, then ends; this job's own worker (pid 4242) always runs.
+  const stubs: Record<string, string> = {
+    nproc: "echo 32",
+    sleep: "true",
+    pgrep: [
+      'n=$(cat "$DIR/asked" 2> /dev/null || echo 0); echo $((n + 1)) > "$DIR/asked"',
+      `[ "${machine.mine ? 1 : 0}" = 0 ] || echo 4242`,
+      `[ "$n" -ge "${machine.busyFor ?? 0}" ] || printf '%s\\n' ${(machine.others ?? [777]).join(" ")}`,
+    ].join("\n"),
+    // The script's parent is this job's Runner.Worker, where there is one.
+    ps: [
+      'case "$*" in',
+      `  "-o comm= -p 4242") echo Runner.Worker ;;`,
+      `  "-o ppid= -p "*) [ "${machine.mine ? 1 : 0}" = 1 ] && echo 4242 || echo 1 ;;`,
+      "  *) echo bash ;;",
+      "esac",
+    ].join("\n"),
+  };
+  for (const [name, body] of Object.entries(stubs))
+    NodeFS.writeFileSync(at(name), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
+  const ran = NodeChildProcess.spawnSync("bash", [NodePath.join(ULTRA_DIR, "quiet.sh"), most], {
+    encoding: "utf8",
+    env: { PATH: `${dir}:${process.env.PATH}`, DIR: dir, QUIET_LOADAVG: at("loadavg") },
+  });
+  NodeFS.rmSync(dir, { recursive: true, force: true });
+  return ran;
+}
+
+NodeTest.test("the browser tests wait for a quiet machine, and say what they waited for", () => {
+  const now = quiet({ busyFor: 0 });
+  NodeAssert.equal(now.status, 0);
+  NodeAssert.equal(now.stdout, "quiet: no other runner's job, load 1.50 (under 8)\n");
+  const later = quiet({ busyFor: 3 });
+  NodeAssert.equal(later.status, 0);
+  NodeAssert.match(
+    later.stdout,
+    /^busy: 1 other runners' jobs, load 1\.50 \(under 8 wanted\); waiting \(0 s of 60 at most\)$/m,
+  );
+  NodeAssert.match(later.stdout, /^quiet after 45 s: no other runner's job/m);
+  // This job's own worker isn't another runner's job.
+  NodeAssert.match(quiet({ busyFor: 0, mine: true }).stdout, /^quiet: /);
+  // A load at or over a quarter of the threads is busy too.
+  NodeAssert.match(
+    quiet({ busyFor: 0, load: "8.00" }, "30").stdout,
+    /^busy still after 30 s \(0 other runners' jobs, load 8\.00/m,
+  );
+});
+
+/** Each awk here, by its whole path: Ultra's is gawk, which reserves names (load) that mawk and a Mac's awk don't. */
+const AWKS = [
+  ...new Set(
+    ["awk", "gawk", "mawk"]
+      .map((name) =>
+        NodeChildProcess.spawnSync("sh", ["-c", `command -v ${name}`], {
+          encoding: "utf8",
+        }).stdout.trim(),
+      )
+      .filter((path) => path.startsWith("/"))
+      .map((path) => NodeFS.realpathSync(path)),
+  ),
+];
+
+NodeTest.test("the load is read alike with every awk here, numbers compared as numbers", () => {
+  NodeAssert.ok(AWKS.length > 0);
+  for (const awk of AWKS) {
+    NodeAssert.equal(
+      quiet({ busyFor: 0 }, "60", awk).stdout,
+      "quiet: no other runner's job, load 1.50 (under 8)\n",
+      awk,
+    );
+    // As text, "10.00" sorts before "8".
+    NodeAssert.match(
+      quiet({ busyFor: 0, load: "10.00" }, "30", awk).stdout,
+      /^busy still after 30 s \(0 other runners' jobs, load 10\.00, under 8 wanted\)/m,
+      awk,
+    );
+  }
+});
+
+NodeTest.test("the wait for a quiet machine ends, and the tests run all the same", () => {
+  const ran = quiet({ busyFor: 1000 });
+  NodeAssert.equal(ran.status, 0);
+  NodeAssert.match(
+    ran.stdout,
+    /^busy still after 60 s \(1 other runners' jobs, load 1\.50, under 8 wanted\): the tests run all the same$/m,
+  );
+  const tests = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "tests.sh"), "utf8");
+  NodeAssert.ok(tests.indexOf("bash fork/ultra/quiet.sh 1200") < tests.indexOf("run web apps/web"));
+  NodeAssert.match(tests, /^node -v > "\$OUT\/node-version"$/m);
+});
