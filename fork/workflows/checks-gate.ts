@@ -1,6 +1,6 @@
 // The checks gate: the repository's own checks, run before an agent's work counts as done, with a bounded fix loop.
-// Install this file and lib/ in a server's workflows folder, <T3 home>/workflows, with Workflows on. The PR loop runs it
-// and opens a pull request only when it passed. A person starts it with a full-access session:
+// Install it and lib/ in a server's <T3 home>/workflows, with Workflows on. The PR loop runs it and opens a PR only on a
+// pass. A person starts one with a full-access session and a new key; a key used before gives back that run:
 //   invapp workflow start checks-gate --key <key> --input '{"thread":{"threadId":"…"},"cwd":"…","command":"vp run check:changed"}'
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
