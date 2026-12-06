@@ -262,6 +262,28 @@ NodeTest.test(
   },
 );
 
+NodeTest.test("the deploy names a zone's units that are missing or differ", () => {
+  const read = (file: string) => NodeFS.readFileSync(NodePath.join(ULTRA_DIR, file), "utf8");
+  const ran = drift({
+    "/etc/systemd/system/invz-inv2a-health.service": null,
+    "/etc/systemd/system/invz-inv2a-agents.timer": null,
+    "/etc/systemd/system/invz-inv2a-agents.service": read("invz-agents.service"),
+    "/etc/systemd/system/invz-inv2a-health.timer":
+      `${read("invz-health.timer")}# by hand\n`.replaceAll("@ZONE@", "inv2a"),
+  });
+  NodeAssert.equal(ran.status, 0, ran.stderr);
+  const named = [...ran.stdout.matchAll(/^::warning title=Root's copy drifted::(\S+) (.*)$/gm)].map(
+    ([, copy, why]) => `${copy} ${why!.replace(/ as .*/, "")}`,
+  );
+  NodeAssert.deepEqual(named.sort(), [
+    "/etc/systemd/system/invz-inv2a-agents.service isn't fork/ultra/invz-agents.service",
+    "/etc/systemd/system/invz-inv2a-agents.timer isn't there",
+    "/etc/systemd/system/invz-inv2a-health.service isn't there",
+    "/etc/systemd/system/invz-inv2a-health.timer isn't fork/ultra/invz-health.timer",
+  ]);
+  NodeAssert.match(ran.stdout, /^root's copies: 10 of 14 as /m);
+});
+
 NodeTest.test(
   "the gate builds and tests on the zone's Node, and the deploy compares root's copies first",
   () => {
