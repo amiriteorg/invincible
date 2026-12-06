@@ -8,7 +8,11 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { poolSources, resolveThreadDetailsLimits } from "./ThreadDetailsUsage.logic";
+import {
+  formatReportedCost,
+  poolSources,
+  resolveThreadDetailsLimits,
+} from "./ThreadDetailsUsage.logic";
 
 const now = Date.parse("2026-10-30T12:00:00.000Z");
 const checkedAt = "2026-10-30T11:59:00.000Z";
@@ -123,5 +127,19 @@ describe("resolveThreadDetailsLimits", () => {
       kind: "pool",
       rows: [{ label: "Session", left: 70, accounts: 1, from: { hubs: ["Hub"], signedIn: false } }],
     });
+  });
+});
+
+describe("formatReportedCost", () => {
+  it("shows a fraction of a cent, money by its code, and another unit by its name", () => {
+    const cost = (amount: number, currency = "USD") =>
+      formatReportedCost({ amount, currency }, "en-US");
+    expect(cost(0.0042)).toBe("$0.0042");
+    expect(cost(0.00004)).toBe("$0.00004");
+    expect(cost(0.0123)).toBe("$0.012");
+    expect(cost(0.5)).toBe("$0.50");
+    expect(cost(1.234)).toBe("$1.23");
+    expect(cost(0)).toBe("$0.00");
+    expect(cost(12, "credits")).toBe("12.00 credits");
   });
 });

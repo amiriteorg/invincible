@@ -118,3 +118,30 @@ export function poolSources(window: LimitPoolWindow) {
   const signedIn = window.members.some(({ account }) => account.environments.length > 0);
   return { hubs: [...new Set(hubs)], signedIn };
 }
+
+/**
+ * The cost an agent reports for its session (ACP's `usage_update`). A cheap model's thread costs a
+ * fraction of a cent, which two decimals would show as nothing: below 1, two significant digits. A
+ * currency code reads as money; any other unit ("credits") follows the number.
+ */
+export function formatReportedCost(
+  cost: { readonly amount: number; readonly currency: string },
+  locale?: string,
+): string {
+  const size = Math.abs(cost.amount);
+  const maximumFractionDigits =
+    size > 0 && size < 1 ? Math.min(20, Math.max(2, 1 - Math.floor(Math.log10(size)))) : 2;
+  const digits = { minimumFractionDigits: 2, maximumFractionDigits };
+  if (/^[A-Z]{3}$/.test(cost.currency)) {
+    try {
+      return new Intl.NumberFormat(locale, {
+        style: "currency",
+        currency: cost.currency,
+        ...digits,
+      }).format(cost.amount);
+    } catch {
+      // A code this runtime can't format reads as a unit.
+    }
+  }
+  return `${new Intl.NumberFormat(locale, digits).format(cost.amount)} ${cost.currency}`;
+}
