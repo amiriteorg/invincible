@@ -1119,6 +1119,58 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "a snapshot, or its link, whose name is taken already in the same second stops the release and leaves every file as it was",
+  gnu,
+  async () => {
+    const [C, D] = [sha(3), sha(4)];
+    // B and D the same server as A (their restarts are skipped), C a change (a restart).
+    const z = await zone({ [A]: {}, [B]: {}, [C]: { writes: "written-under-C" }, [D]: {} });
+    try {
+      z.live(A);
+      NodeAssert.match(z.run(`switch_to ${B}`).stdout, /so it isn't restarted/);
+      // From here the clock gives one second, the one in state/second: each attempt takes its names from it.
+      NodeFS.writeFileSync(
+        z.at("bin/date"),
+        `#!/usr/bin/env bash\n[ "$*" != "-u +%Y%m%dT%H%M%SZ" ] || exec cat "$STATE/second"\nexec '${which("date")}' "$@"\n`,
+        { mode: 0o755 },
+      );
+      const files = () =>
+        new Map(
+          z.read.snapshots().map((name) => {
+            const file = z.at("backups", name);
+            return [
+              name,
+              [NodeFS.statSync(file).ino, NodeFS.readFileSync(file, "base64")],
+            ] as const;
+          }),
+        );
+      const attempt = (release: string, second: string, taken: string) => {
+        NodeFS.writeFileSync(z.at("state/second"), `${second}\n`);
+        NodeFS.writeFileSync(z.at("backups", taken), `taken earlier in ${second}\n`);
+        const before = files();
+        const ran = z.run(`switch_to ${release}`);
+        const after = files();
+        for (const [name, was] of before) NodeAssert.deepEqual(after.get(name), was, name);
+        NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+        NodeAssert.match(
+          ran.stderr,
+          /there is a snapshot by that name already, taken in the same second/,
+        );
+        NodeAssert.equal(z.read.current(), `releases/${B}`);
+      };
+      // C's snapshot of A's, its own name taken.
+      attempt(C, "20000101T000001Z", `111111111111-20000101T000001Z.sqlite`);
+      // C's snapshot under B's name too (B's restart was skipped), that name taken.
+      attempt(C, "20000101T000002Z", `222222222222-20000101T000002Z.sqlite`);
+      // D's restart skipped: its snapshot under D's name too, that name taken.
+      attempt(D, "20000101T000003Z", `444444444444-20000101T000003Z.sqlite`);
+    } finally {
+      z.done();
+    }
+  },
+);
+
 NodeTest.test("no rollback while the zone's history may miss an event", gnu, async () => {
   const z = await zone({ [A]: {}, [B]: {} });
   try {

@@ -12,8 +12,9 @@
 #                                 cleared, restarted, answering, up 2 minutes
 #   snapshot <live-sha>           SQLite's online backup of the database, as the zone's user (who alone can read it), checked
 #                                 whole by nobody (PRAGMA integrity_check), kept root's (0600) as
-#                                 $ZONE_BACKUPS/<sha12>-<utc>.sqlite. A zone with a live release and no database is refused:
-#                                 only a zone's first release has none to keep
+#                                 $ZONE_BACKUPS/<sha12>-<utc>.sqlite, never in place of a file of that name (two in one
+#                                 second). A zone with a live release and no database is refused: only a zone's first
+#                                 release has none to keep
 #   rotate [<keep>]               the 5 newest snapshots stay, and <keep>; run once current has moved, so a release that
 #                                 stops before then takes none away
 #   prune                         after a release: current, the 2 others placed most recently and the one the server runs stay
@@ -40,6 +41,12 @@ checked() {
     -p ProtectHome=yes -p NoNewPrivileges=yes -p RuntimeMaxSec=600 python3 -I "$INVZ_LIB/userdata.py" check < "$1"
 }
 
+# A snapshot's name is the second it was taken in: one taken earlier in that second, or a link to one, keeps it as it was.
+taken() {
+  [ -e "$1" ] || return 1
+  echo "there is a snapshot by that name already, taken in the same second ($1): it stays as it was" >&2
+}
+
 snapshot() {
   local live=$1 db=$ZONE_DATA/statev2.sqlite file said threads migration
   LAST_SNAPSHOT= LAST_MIGRATION=
@@ -63,6 +70,7 @@ snapshot() {
     return 1
   fi
   # In an || list (switch_to's), errexit is off here: each step that can fail says so.
+  if taken "$file"; then rm -f "$file.new"; return 1; fi
   mv "$file.new" "$file" || { rm -f "$file.new"; echo "the snapshot couldn't be kept as $file" >&2; return 1; }
   read -r _ threads migration <<< "$said"
   LAST_SNAPSHOT=$file LAST_MIGRATION=$migration
@@ -467,8 +475,9 @@ switch_to() {
         echo "no release of $sha: no snapshot of the database to go back to" >&2
         return 1
       }
-      if ln -f "$LAST_SNAPSHOT" "$ZONE_BACKUPS/${sha:0:12}-${LAST_SNAPSHOT##*/*-}"; then
-        echo "it is ${sha:0:12}'s too, the same server: $ZONE_BACKUPS/${sha:0:12}-${LAST_SNAPSHOT##*/*-}"
+      local link=$ZONE_BACKUPS/${sha:0:12}-${LAST_SNAPSHOT##*/*-}
+      if ! taken "$link" && ln -f "$LAST_SNAPSHOT" "$link"; then
+        echo "it is ${sha:0:12}'s too, the same server: $link"
       else
         rm -f "$ZONE_UNIT_STAGED"
         echo "no release of $sha: the snapshot couldn't be kept under its name too, for a rollback to it" >&2
@@ -514,7 +523,7 @@ switch_to() {
     # Current names a release put in place the same as this one, its restart skipped: the snapshot is its too.
     if [ -n "$same" ] && [ "$same" = "$old" ] && [ "$old" != "$runs" ]; then
       alias=$ZONE_BACKUPS/${old:0:12}-${kept##*/*-}
-      if ln -f "$kept" "$alias"; then
+      if ! taken "$alias" && ln -f "$kept" "$alias"; then
         echo "it is ${old:0:12}'s too, the same server: $alias"
       else
         rm -f "$ZONE_UNIT_STAGED"
