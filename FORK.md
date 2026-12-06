@@ -198,7 +198,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `fork/check-dist.mjs`                                                                                                                                                                                                                           | Fails a build that still names T3                                                                      |
 | `fork/test-names.ts`, `fork/test-names.test.ts`                                                                                                                                                                                                 | The fork's names in upstream's tests, as they are loaded                                               |
 | `fork/icons.mjs`, `fork/reword.mjs`, `fork/mac/app-icon.icon/`                                                                                                                                                                                  | A built copy's icons and packaging words                                                               |
-| `fork/upstream-merge.sh`                                                                                                                                                                                                                        | Taking upstream's changes                                                                              |
+| `fork/upstream-merge.sh`, `fork/upstream-merge.test.ts`, `fork/reviewed-workflows.txt`                                                                                                                                                          | Taking upstream's changes; the workflows a person has read                                             |
 | `fork/sync-ultra.sh`, `fork/ultra/build.sh`, `fork/ultra/tests.sh`, `fork/ultra/failures.mjs`, `fork/ultra/verdict.mjs`, `fork/ultra/known-failing.txt`, `fork/ultra/left.sh`                                                                   | Building and testing on Ultra                                                                          |
 | `fork/release-ultra.sh`, `fork/ultra/gate.sh`, `fork/ultra/gate.test.ts`, `fork/ultra/zone.sh`, `fork/ultra/release.sh`, `fork/ultra/setup.sh`, `fork/ultra/invz.service`, `fork/ultra/invz-egress.{nft,service}`, `fork/ultra/node-writes.mjs` | Releasing a gated commit to a zone                                                                     |
 | `fork/ultra/runner/` (`setup.sh`, `egress.nft`, `job-started.sh`, `walls.sh`, `deploy.sh`), `fork/ultra/runner.test.ts`                                                                                                                         | Ultra's CI runner: gates main, deploys to a zone                                                       |
@@ -217,8 +217,11 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 
 `fork/upstream-merge.sh` fetches upstream and merges `upstream/main` into the branch it is on: `main`, the daily sync's
 `upstream-sync/*` branch, or a local `inv2`. Run again after a merge, it checks that merge. A conflict is listed with what this file
-says the fork changed there: take upstream's side and put the fork's line back. Then it checks the upstream files the
-fork edits against the table above, runs the fork's own tests (the wording's rules against upstream's new source, the
+says the fork changed there: take upstream's side and put the fork's line back. A merge that stops with no conflict (a
+fetch of upstream's files that failed, in a partial clone) is undone and says so, so the next run finds the tree as it was. Then
+it checks the upstream files the fork edits against the table above, every workflow against the list of those a person
+has read as they are (`fork/reviewed-workflows.txt`: a new or changed one fails the check, by name, so its sync never lands
+by itself; read it, then put its line there), runs the fork's own tests (the wording's rules against upstream's new source, the
 source defaults, the test renames, the gate, signing, the phone config), and, with `INVAPP_BUILD_HOST`, builds on that
 machine and looks through the build with `fork/check-dist.mjs`. Then `fork/sync-ultra.sh --gate`. On GitHub, `.github/workflows/upstream-sync.yml` does the merge once a day and opens it as
 a pull request: a clean one whose required checks pass lands by itself; a conflict, or a merge whose fork checks failed,
