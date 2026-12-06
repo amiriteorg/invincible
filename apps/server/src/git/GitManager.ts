@@ -3382,12 +3382,32 @@ export const make = Effect.gen(function* () {
         Effect.mapError((cause) => new GitPullRequestNotOpenedError({ ...attributes, cause })),
       );
 
+  // A host that would refuse the pull request says so before its branch is pushed, so a refused
+  // one publishes nothing.
+  const requireChangeRequestTarget = Effect.fn("GitManager.requireChangeRequestTarget")(function* (
+    cwd: string,
+  ) {
+    const provider = yield* sourceControlProvider(cwd);
+    const refusal =
+      provider.changeRequestRefusal === undefined
+        ? null
+        : yield* provider.changeRequestRefusal({ cwd });
+    if (refusal !== null) {
+      return yield* new GitManagerError({
+        operation: "createPullRequest",
+        cwd,
+        detail: `${refusal} Nothing was pushed.`,
+      });
+    }
+  });
+
   const pushAndOpenPullRequest = Effect.fn("GitManager.pushAndOpenPullRequest")(function* (
     input: Parameters<GitManager["Service"]["createPullRequest"]>[0],
   ) {
     const status = yield* gitCore.statusDetails(input.cwd);
     yield* requireHeadBranch(input, status.branch);
     const needsPush = yield* createPrNeedsPush(input.cwd, status);
+    if (needsPush) yield* requireChangeRequestTarget(input.cwd);
     if (needsPush && status.branch) {
       yield* ensurePrHeadIsNotBase(
         input.cwd,
@@ -4795,6 +4815,7 @@ export const make = Effect.gen(function* () {
           : { status: "skipped_not_requested" as const };
         const { indexSyncFailed, ...commit } = { indexSyncFailed: false, ...commitStep };
 
+        if (wantsPush && wantsPr) yield* requireChangeRequestTarget(input.cwd);
         const push = wantsPush
           ? yield* progress
               .emit({

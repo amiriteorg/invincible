@@ -231,6 +231,15 @@ function bindProviderContext(
               context: input.context ?? context,
             }),
         }),
+    ...(provider.changeRequestRefusal === undefined
+      ? {}
+      : {
+          changeRequestRefusal: (input) =>
+            provider.changeRequestRefusal!({
+              ...input,
+              context: input.context ?? context,
+            }),
+        }),
     getRepositoryCloneUrls: Effect.fnUntraced(function* (input) {
       return yield* provider.getRepositoryCloneUrls({
         ...input,

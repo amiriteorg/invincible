@@ -113,25 +113,42 @@ export function resolveGitHubRepository(input: {
 const repositoryName = ({ host, owner, name }: GitHubRepositoryLocator) =>
   `${host}/${owner}/${name}`.toLowerCase().replace(/^github\.com\//u, "");
 
-// `[host/]owner/repo` or `[host/]owner/*`, every part there. A bare entry means github.com, as in gh.
-const LISTED_REPOSITORY = /^(?:([a-z0-9][a-z0-9.-]*(?::\d+)?)\/)?([\w.-]+)\/([\w.-]+|\*)$/iu;
+// `[host/]owner/repo` or `[host/]owner/*`, every part there and no `.git`. A bare entry means
+// github.com, as in gh.
+const LISTED_REPOSITORY =
+  /^(?:([a-z0-9][a-z0-9.-]*(?::\d+)?)\/)?([\w.-]+)\/(\*|(?![\w.-]*\.git$)[\w.-]+)$/iu;
+
+/**
+ * The entries `git config -z --get-regexp` prints: each a key, a newline, then its value up to a
+ * NUL, so a value keeps any newline in it. A key with no value has none.
+ */
+export function parseConfigRecords(
+  output: string,
+): ReadonlyArray<{ readonly key: string; readonly value: string | null }> {
+  return output
+    .split("\0")
+    .filter((record) => record !== "")
+    .map((record) => {
+      const newline = record.indexOf("\n");
+      return newline === -1
+        ? { key: record, value: null }
+        : { key: record.slice(0, newline), value: record.slice(newline + 1) };
+    });
+}
 
 /**
  * Why no pull request may open in `target`: the checkout's git config, at any level, lists the
  * repositories its pull requests open in (`t3code.pullRequestRepository`: `owner/repo`, or
  * `owner/*` for all of an owner's, either after a host off github.com), and `target` is not one.
- * Null when it is, or when none is listed.
+ * Null when it is, or when none is listed. `listed` holds the entries' values, as git keeps them.
  */
 export function pullRequestRepositoryRefusal(input: {
   readonly target: GitHubRepositoryLocator;
   readonly remotes: string;
-  readonly resolved: string;
+  readonly listed: ReadonlyArray<string>;
   readonly fromEnvironment: boolean;
 }): string | null {
-  const listed = input.resolved.split("\n").flatMap((line) => {
-    const match = /^t3code\.pullrequestrepository(?:\s+(.*))?$/iu.exec(line.trim());
-    return match === null ? [] : [match[1]?.trim() ?? ""];
-  });
+  const listed = input.listed.map((entry) => entry.trim());
   if (listed.length === 0) return null;
   // An entry of any other shape allows nothing, so a typo never opens the list wider.
   const allowed = new Set(
@@ -164,7 +181,10 @@ export function pullRequestRepositoryRefusal(input: {
     ? undefined
     : remotes.find((remote) => allows(remote.locator));
   const other = listedRemote === undefined ? undefined : repositoryName(listedRemote.locator);
-  return `${target}${from} is not one of the repositories this checkout opens pull requests in (${listed.join(", ")}, from git config t3code.pullRequestRepository), so no pull request was opened.${
+  const shown = listed.map((entry) =>
+    LISTED_REPOSITORY.test(entry) ? entry : JSON.stringify(entry),
+  );
+  return `${target}${from} is not one of the repositories this checkout opens pull requests in (${shown.join(", ")}, from git config t3code.pullRequestRepository), so no pull request was opened.${
     other === undefined
       ? ""
       : ` To open it in ${other}, run \`gh repo set-default ${other}\` in the checkout, then try again.`

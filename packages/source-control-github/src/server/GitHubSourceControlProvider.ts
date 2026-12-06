@@ -47,6 +47,7 @@ import {
   gitHubApiHostForRemote,
   parseFetchRemotes,
   parseGitHubRepositorySelector,
+  parseConfigRecords,
   parsePullRequestReference,
   pullRequestRepositoryRefusal,
   resolveGitHubRepository,
@@ -604,24 +605,35 @@ export const make = Effect.gen(function* () {
       timeoutMs: 5_000,
     });
 
+  // `-z` keeps a value whole, a newline in it too. `--get-regexp` exits 1 when no key matches;
+  // anything else, or output cut short, is a read that failed.
+  const readConfig = (cwd: string, pattern: string) =>
+    gitRead(cwd, ["config", "-z", "--get-regexp", pattern]).pipe(
+      Effect.map((result) => ({
+        records: result.exitCode === 0 ? parseConfigRecords(result.stdout) : [],
+        whole: (result.exitCode === 0 && !result.stdoutTruncated) || result.exitCode === 1,
+      })),
+    );
+
   const readRemotes = (cwd: string) =>
     Effect.all([
       gitRead(cwd, ["remote", "-v"]),
-      gitRead(cwd, [
-        "config",
-        "--get-regexp",
-        "^(remote\\..*\\.gh-resolved|t3code\\.pullrequestrepository)$",
-      ]),
+      readConfig(cwd, "^remote\\..*\\.gh-resolved$"),
+      readConfig(cwd, "^t3code\\.pullrequestrepository$"),
     ]).pipe(
-      Effect.orElseSucceed(() => [null, null] as const),
-      Effect.map(([remotes, resolved]) => ({
-        remotes: remotes?.exitCode === 0 ? remotes.stdout : "",
-        resolved: resolved?.exitCode === 0 ? resolved.stdout : "",
-        // `git config --get-regexp` exits 1 when no key matches; anything else, or output cut short, is
-        // a read that failed.
-        configRead:
-          (resolved?.exitCode === 0 && !resolved.stdoutTruncated) || resolved?.exitCode === 1,
+      Effect.map(([remotes, marks, list]) => ({
+        remotes: remotes.exitCode === 0 ? remotes.stdout : "",
+        // As gh writes its marks: one word a value, which any other is not.
+        resolved: marks.records
+          .flatMap(({ key, value }) =>
+            value !== null && /^\S+$/u.test(value) ? [`${key} ${value}`] : [],
+          )
+          .join("\n"),
+        listed: list.records.map(({ value }) => value ?? ""),
+        // A guard that can't see the remotes, gh's marks or the list whole refuses.
+        read: remotes.exitCode === 0 && marks.whole && list.whole,
       })),
+      Effect.orElseSucceed(() => ({ remotes: "", resolved: "", listed: [], read: false })),
     );
 
   const resolveRepository = Effect.fn("GitHubSourceControlProvider.resolveRepository")(
@@ -654,6 +666,28 @@ export const make = Effect.gen(function* () {
       return yield* failure(
         `No GitHub repository on ${host} was found among this checkout's git remotes.`,
       );
+    },
+  );
+
+  // What `createChangeRequest` opens, or why it won't; asked before a branch is pushed for it too.
+  const changeRequestTarget = Effect.fn("GitHubSourceControlProvider.changeRequestTarget")(
+    function* (input: {
+      readonly cwd: string;
+      readonly context?: SourceControlProvider.SourceControlProviderContext | undefined;
+    }) {
+      const locator = yield* resolveRepository(input);
+      const { remotes, listed, read } = yield* readRemotes(input.cwd);
+      const refusal = read
+        ? pullRequestRepositoryRefusal({
+            remotes,
+            listed,
+            target: locator,
+            fromEnvironment:
+              parseGitHubRepositorySelector(environment.GH_REPO?.trim() ?? "", locator.host) !==
+              null,
+          })
+        : `No pull request was opened in ${locator.owner}/${locator.name}: this checkout's git config, which can list the repositories its pull requests may open in, could not be read.`;
+      return { locator, refusal };
     },
   );
 
@@ -1199,22 +1233,16 @@ export const make = Effect.gen(function* () {
       );
     }),
     createsDraftChangeRequests: true,
+    changeRequestRefusal: Effect.fn("GitHubSourceControlProvider.changeRequestRefusal")(
+      function* (input) {
+        return (yield* changeRequestTarget(input)).refusal;
+      },
+      (effect, input) =>
+        effect.pipe(Effect.mapError(providerError("changeRequestRefusal", input.cwd))),
+    ),
     createChangeRequest: Effect.fn("GitHubSourceControlProvider.createChangeRequest")(
       function* (input) {
-        const locator = yield* resolveRepository(input);
-        const { remotes, resolved, configRead } = yield* readRemotes(input.cwd);
-        if (!configRead) {
-          return yield* failure(
-            `No pull request was opened in ${locator.owner}/${locator.name}: this checkout's git config, which can list the repositories its pull requests may open in, could not be read.`,
-          );
-        }
-        const refusal = pullRequestRepositoryRefusal({
-          remotes,
-          resolved,
-          target: locator,
-          fromEnvironment:
-            parseGitHubRepositorySelector(environment.GH_REPO?.trim() ?? "", locator.host) !== null,
-        });
+        const { locator, refusal } = yield* changeRequestTarget(input);
         if (refusal !== null) return yield* failure(refusal);
         const body = yield* fileSystem
           .readFileString(input.bodyFile)
