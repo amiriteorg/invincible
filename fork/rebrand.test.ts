@@ -4,6 +4,7 @@ import * as NodeTest from "node:test";
 
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
@@ -477,6 +478,105 @@ NodeTest.test(
     );
   },
 );
+
+NodeTest.test(
+  "a built web draws the I-beam where upstream draws T3's mark, and its brand says the name as it is shown",
+  () => {
+    const root = NodePath.join(import.meta.dirname, "..");
+    const upstream = NodePath.join(root, "apps/web/src/components/T3Wordmark.tsx");
+    const loaded = rebrandPlugin().load(`${upstream}?v=1`);
+    NodeAssert.equal(
+      loaded,
+      NodeFS.readFileSync(NodePath.join(import.meta.dirname, "web/T3Wordmark.tsx"), "utf8"),
+    );
+    NodeAssert.equal(rebrandPlugin().load(NodePath.join(root, "apps/web/src/main.tsx")), null);
+    // A build that watches (dev --share --built) is told the stand-in is the module's file, so an edit to it rebuilds.
+    const watched: Array<string> = [];
+    rebrandPlugin().load.call({ addWatchFile: (file: string) => watched.push(file) }, upstream);
+    NodeAssert.deepEqual(watched, [NodePath.join(import.meta.dirname, "web/T3Wordmark.tsx")]);
+    // The phone's mark, with upstream's export and props, so every caller of upstream's draws the fork's.
+    const phone = NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "mobile/stubs/T3Wordmark.tsx"),
+      "utf8",
+    );
+    const mark = (source: string) => /const I_BEAM = "([^"]+)";/.exec(source)?.[1];
+    NodeAssert.equal(mark(loaded!), mark(phone));
+    const signature = (source: string) => /^export function T3Wordmark\([^)]*\)/m.exec(source)?.[0];
+    NodeAssert.equal(signature(loaded!), signature(NodeFS.readFileSync(upstream, "utf8")));
+
+    const built = (file: string) =>
+      rebrand(NodeFS.readFileSync(NodePath.join(root, file), "utf8"), NodePath.join(root, file));
+    const sidebar = built("apps/web/src/components/sidebar/SidebarChrome.tsx");
+    for (const shown of [`{"${DISPLAY_NAME}"}`, "<T3Wordmark aria-hidden"])
+      NodeAssert.ok(sidebar.includes(shown), shown);
+    const page = built("apps/web/src/components/ui/standalone-page.tsx");
+    for (const shown of [`role="img" aria-label="${DISPLAY_NAME}"`, `>${DISPLAY_NAME}</span>`])
+      NodeAssert.ok(page.includes(shown), shown);
+    for (const source of [sidebar, page])
+      NodeAssert.doesNotMatch(source, /\{"Code"\}|>Code<\/span>|aria-label="T3"/);
+  },
+);
+
+NodeTest.test(
+  "the home link the brand makes is called by the name as it is shown, in English and in every catalog",
+  async () => {
+    const root = NodePath.join(import.meta.dirname, "..");
+    const built = (file: string, text = NodeFS.readFileSync(NodePath.join(root, file), "utf8")) =>
+      rebrand(text, NodePath.join(root, file));
+    // GT looks the label up by the hash of upstream's English, in each language's catalog.
+    const HOME = "18600b36873c0a35";
+    const catalogs = "apps/web/src/i18n/translations";
+    const label = (text: string) => (JSON.parse(text) as Record<string, string>)[HOME];
+    NodeAssert.equal(
+      label(NodeFS.readFileSync(NodePath.join(root, catalogs, "en.json"), "utf8")),
+      "T3 Code home",
+    );
+    for (const file of NodeFS.readdirSync(NodePath.join(root, catalogs)))
+      NodeAssert.ok(label(built(`${catalogs}/${file}`))?.includes(DISPLAY_NAME) === true, file);
+    // English is the text GT compiles into the call, before the wording runs, as a web build does it.
+    const sidebar = "apps/web/src/components/sidebar/SidebarChrome.tsx";
+    const at = NodePath.join(root, sidebar);
+    const { vite } = (await import(
+      NodeModule.createRequire(NodePath.join(root, "apps/web/package.json")).resolve(
+        "@generaltranslation/compiler",
+      )
+    )) as { vite: () => { transform: { handler: (code: string, id: string) => unknown } } };
+    const compiled = (await vite().transform.handler.call(
+      { warn() {}, error: (cause: unknown) => NodeAssert.fail(String(cause)) },
+      NodeFS.readFileSync(at, "utf8"),
+      at,
+    )) as { code: string } | string;
+    const code = typeof compiled === "string" ? compiled : compiled.code;
+    NodeAssert.ok(code.includes(`$_hash: "${HOME}", $_tree: "T3 Code home"`), "GT's call");
+    NodeAssert.ok(built(sidebar, code).includes(`$_tree: "${DISPLAY_NAME} home"`));
+  },
+);
+
+NodeTest.test("a bundle that still draws T3's mark fails the dist check; the I-beam passes", () => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "check-dist-"));
+  const check = (path: string) => {
+    NodeFS.writeFileSync(NodePath.join(dir, "index.js"), `jsx("path",{d:"${path}"})`);
+    return NodeChildProcess.spawnSync(
+      process.execPath,
+      [NodePath.join(import.meta.dirname, "check-dist.mjs"), dir],
+      { encoding: "utf8" },
+    );
+  };
+  try {
+    const drawn = (file: string) =>
+      /<path\s+d="([^"]+)"/.exec(NodeFS.readFileSync(file, "utf8"))?.[1] ??
+      /const I_BEAM = "([^"]+)";/.exec(NodeFS.readFileSync(file, "utf8"))![1]!;
+    const t3 = check(
+      drawn(NodePath.join(import.meta.dirname, "../apps/web/src/components/T3Wordmark.tsx")),
+    );
+    NodeAssert.equal(t3.status, 1, t3.stdout);
+    NodeAssert.match(t3.stdout, /^mark\t/m);
+    const ours = check(drawn(NodePath.join(import.meta.dirname, "web/T3Wordmark.tsx")));
+    NodeAssert.equal(ours.status, 0, ours.stdout);
+  } finally {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 NodeTest.test("the web app installs under the name it shows (fork/icons.mjs, in a copy)", () => {
   const fork = NodePath.join(import.meta.dirname);
