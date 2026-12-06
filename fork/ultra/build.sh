@@ -11,11 +11,17 @@ ZONE=${INVAPP_ZONE:-$(awk 'NF && $1 !~ /^#/ {print $1; exit}' /etc/invz-deploy.z
 case "$ZONE" in "" | *[!a-z0-9]*) echo "no zone's Node to use: set INVAPP_ZONE, or list the zone in /etc/invz-deploy.zones" >&2; exit 1;; esac
 case "${INVAPP_NODE:-}" in "" | "/opt/invz-$ZONE/node-v"[0-9]*) ;; *) echo "INVAPP_NODE is a Node beside the zone's: /opt/invz-$ZONE/node-v<version>" >&2; exit 1;; esac
 case "${INVAPP_NODE:-}" in *[!a-z0-9./-]* | *..*) echo "bad INVAPP_NODE" >&2; exit 1;; esac
-NODE_HOME=${INVAPP_NODE:-/opt/invz-$ZONE/node}
+# Pinned once, to the folder the link names now: the zone's node switched while this builds (setup.sh) changes nothing of
+# the build, nor of its record.
+NODE_HOME=$(readlink -f "${INVAPP_NODE:-/opt/invz-$ZONE/node}") && [ -x "$NODE_HOME/bin/node" ] ||
+  { echo "no Node at ${INVAPP_NODE:-/opt/invz-$ZONE/node}" >&2; exit 1; }
 # No update feed: upstream's web build takes GITHUB_REPOSITORY, which every Actions job sets, as where updates come from.
 unset GITHUB_REPOSITORY INVAPP_DESKTOP_UPDATE_REPOSITORY T3CODE_DESKTOP_UPDATE_REPOSITORY
-export PATH="$HOME/.local/bin:$NODE_HOME/bin:/usr/local/bin:/usr/bin:/bin" CI=1 DO_NOT_TRACK=1 VP_REMOTE_CACHE=off
+# The pinned node first: one of the user's own beside pnpm (~/.local/bin) never runs the build.
+export PATH="$NODE_HOME/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin" CI=1 DO_NOT_TRACK=1 VP_REMOTE_CACHE=off
 cd "$1"
+# The record below is a whole build's alone: an earlier build's goes before anything is installed or built.
+rm -f .fork-node-version
 PNPM=$(node -p 'require("./package.json").packageManager.split("@")[1].split("+")[0]')
 [ "$(pnpm --version 2>/dev/null)" = "$PNPM" ] || npm install --global --prefix "$HOME/.local" --ignore-scripts "pnpm@$PNPM"
 echo "node $(node -v), pnpm $(pnpm --version)"
@@ -27,3 +33,6 @@ node fork/icons.mjs
 # (fork/mini-build.sh): CI's bundle job leaves them out too.
 ELECTRON_SKIP_BINARY_DOWNLOAD=1 nice -n 10 pnpm exec vp run --filter @t3tools/desktop build:bundle
 node fork/check-dist.mjs apps/server/dist apps/desktop/dist-electron
+# The Node this was built on, the one pinned above, for deploy.sh to hold to the gate's and release.sh to the unit's;
+# written last, so a build cut short has none.
+"$NODE_HOME/bin/node" -v > .fork-node-version

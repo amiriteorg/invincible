@@ -7,7 +7,8 @@
 #      re-run of an older run never moves a zone back (fork/release-ultra.sh, by hand, can); all under the zone's release
 #      lock, which release.sh takes too;
 #   2. its gate passed (/home/invci/gates/inv2-<sha12>, fork/ultra/gate.sh), on the Node the zone's unit runs;
-#   3. the release builder builds it from the commit fetched anew (fork/ultra/build.sh, as invrelease);
+#   3. the release builder builds it from the commit fetched anew (fork/ultra/build.sh, as invrelease), on the Node its gate
+#      ran on, by the build's own record;
 #   4. root's copies of the zone's unit and release script put it in place (fork/ultra/release.sh and switch.sh: the
 #      database snapshotted first, and back to the release before if the new one doesn't answer); then its build's folder,
 #      a whole install that is the release's now, goes.
@@ -95,6 +96,10 @@ as invrelease bash -c 'set -e; d=/home/invrelease/src/$1; rm -rf "$d"; mkdir -p 
   [ "$(git -C "$t" rev-parse FETCH_HEAD)" = "$3" ]
   git -C "$t" archive FETCH_HEAD -- . ":!.repos" | tar -x -C "$d"' _ "$NAME" "$REPO" "$SHA"
 as invrelease env INVAPP_ZONE="$ZONE" bash "/home/invrelease/src/$NAME/fork/ultra/build.sh" "/home/invrelease/src/$NAME" < /dev/null 2>&1 | tail -15
+# Built on the Node its gate ran on (build.sh's record, read as its user).
+BUILT_NODE=$(as invrelease cat "/home/invrelease/src/$NAME/.fork-node-version" 2> /dev/null || true)
+[ "$BUILT_NODE" = "$GATE_NODE" ] ||
+  { echo "no release of $SHA: it was built on Node ${BUILT_NODE:-unknown}, and its gate ran on $GATE_NODE" >&2; exit 1; }
 
 cat "$LIB/zone.sh" "$LIB/switch.sh" "$LIB/release.sh" | bash -s -- "$NAME" "$SHA"
 as invrelease rm -rf "/home/invrelease/src/$NAME"

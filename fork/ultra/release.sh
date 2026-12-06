@@ -60,6 +60,11 @@ UNIT=$ZONE_UNIT_FILE
 [ ! -f "$ZONE_UNIT_STAGED" ] || UNIT=$ZONE_UNIT_STAGED
 NODE=$(sed -n 's#^ExecStart=\([^ ]*\) .*#\1#p' "$UNIT")
 [ -x "$NODE" ] || { echo "no node in the unit: $NODE" >&2; exit 1; }
+# Built on that node (build.sh's record): a folder kept from an earlier build is held to it too, and one with no record goes
+# nowhere.
+BUILT=$(cat "$DEST/.fork-node-version" 2> /dev/null || true) RUNS=$("$NODE" -v 2> /dev/null || true)
+[[ $BUILT =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ "$BUILT" = "$RUNS" ] ||
+  { echo "no release of $SHA: it was built on Node ${BUILT:-unknown (no record in $DEST)}, and the unit runs ${RUNS:-unknown}" >&2; exit 1; }
 systemd-run --quiet --pipe --wait --collect -p DynamicUser=yes -p PrivateNetwork=yes -p ProtectSystem=strict -p ProtectHome=yes \
   -p NoNewPrivileges=yes -p RuntimeMaxSec=60 "$NODE" "$DEST/fork/ultra/node-writes.mjs" > /dev/null ||
   { echo "$NODE doesn't send every response whole (fork/ultra/node-writes.mjs): no release on it" >&2; exit 1; }
