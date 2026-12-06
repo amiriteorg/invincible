@@ -144,6 +144,8 @@ if (how.migrates || how.writes) {
   if (how.migrates) db.exec("INSERT OR IGNORE INTO effect_sql_migrations VALUES (" + how.migrates + ", '', 'm" + how.migrates + "')");
   if (how.writes) db.exec("INSERT OR IGNORE INTO orchestration_v2_projection_threads VALUES ('" + how.writes + "')");
   db.close();
+  // Last, once the database is closed: what it wrote can be read now.
+  if (how.writes) NodeFS.writeFileSync(process.env.STATE + "/wrote-" + how.writes, "");
 }
 let asked = 0;
 NodeHttp.createServer((request, response) => {
@@ -177,6 +179,20 @@ case "$1 $2 $3" in
   *) exit 2 ;;
 esac
 `;
+
+/** Once <file> is there, as a stand-in writes it to say what it did: its folder's events, no clock. */
+function appears(file: string): Promise<void> {
+  return new Promise((resolve) => {
+    const there = () => {
+      if (!NodeFS.existsSync(file)) return false;
+      watcher.close();
+      resolve();
+      return true;
+    };
+    const watcher = NodeFS.watch(NodePath.dirname(file), there);
+    there();
+  });
+}
 
 async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -1165,6 +1181,190 @@ NodeTest.test(
       attempt(C, "20000101T000002Z", `222222222222-20000101T000002Z.sqlite`);
       // D's restart skipped: its snapshot under D's name too, that name taken.
       attempt(D, "20000101T000003Z", `444444444444-20000101T000003Z.sqlite`);
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a release whose restart is skipped stops before current moves when systemd starts current's unverified release during its snapshot",
+  gnu,
+  async () => {
+    const C = sha(3);
+    // C is A again byte for byte (a revert of B): its restart is skipped.
+    const z = await zone({ [A]: {}, [B]: { writes: "written-under-B" }, [C]: {} });
+    try {
+      z.live(A);
+      // The switch to B ends once current has moved and B is placed, before its restart: A still runs.
+      NodeFS.writeFileSync(z.at("state/cut-at-reload"), "");
+      NodeAssert.equal(z.run(`switch_to ${B}`).signal, "SIGKILL");
+      const catalog = z.read.snapshots();
+      const history = NodeFS.readFileSync(z.at("opt/history"), "utf8");
+      // While C's snapshot (of A's) is checked, A ends and systemd starts the server again from current: B, never confirmed.
+      NodeFS.writeFileSync(z.at("state/restart-at-run"), "");
+      const ran = z.run(`switch_to ${C}`);
+      NodeAssert.match(ran.stdout, /^it is 3{12}'s too, the same server: /m);
+      NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+      NodeAssert.match(ran.stderr, /current's release never passed its watch: a person decides/);
+      // B runs, and wrote meanwhile (its stand-in says so last): what the snapshot may hold.
+      await appears(z.at("state/wrote-written-under-B"));
+      NodeAssert.equal(z.read.thread("written-under-B"), "written-under-B");
+      // Nothing moved, the history says nothing more, and the snapshot and its link under C's name are set aside.
+      NodeAssert.equal(z.read.current(), `releases/${B}`);
+      NodeAssert.equal(NodeFS.readFileSync(z.at("opt/history"), "utf8"), history);
+      const after = z.read.snapshots();
+      NodeAssert.ok(
+        after.filter((name) => name.endsWith(".sqlite")).every((name) => catalog.includes(name)),
+        `${after.join(" ")} against ${catalog.join(" ")}`,
+      );
+      NodeAssert.deepEqual(
+        after.filter((name) => name.endsWith(".sqlite.suspect")).map((name) => name.slice(0, 12)),
+        ["111111111111", "333333333333"],
+      );
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a snapshot whose link finds its name taken is set aside, and the file of that name stays as it was, on either path",
+  gnu,
+  async () => {
+    const [C, D] = [sha(3), sha(4)];
+    const second = "20000101T000001Z";
+    // A live, then B, the same server, in with its restart skipped (current names B, A's process runs); then one second.
+    const ready = async (third: Readonly<Record<string, Behaviour>>) => {
+      const z = await zone({ [A]: {}, [B]: {}, ...third });
+      z.live(A);
+      NodeAssert.match(z.run(`switch_to ${B}`).stdout, /so it isn't restarted/);
+      NodeFS.writeFileSync(
+        z.at("bin/date"),
+        `#!/usr/bin/env bash\n[ "$*" != "-u +%Y%m%dT%H%M%SZ" ] || exec echo ${second}\nexec '${which("date")}' "$@"\n`,
+        { mode: 0o755 },
+      );
+      return z;
+    };
+    const attempt = (z: Awaited<ReturnType<typeof zone>>, release: string, link: string) => {
+      const file = z.at("backups", link);
+      NodeFS.writeFileSync(file, `taken earlier in ${second}\n`);
+      const was = [NodeFS.statSync(file).ino, NodeFS.readFileSync(file, "base64")];
+      // While the snapshot is checked, A ends and systemd starts the server again from current: B.
+      NodeFS.writeFileSync(z.at("state/restart-at-run"), "");
+      const ran = z.run(`switch_to ${release}`);
+      NodeAssert.deepEqual([NodeFS.statSync(file).ino, NodeFS.readFileSync(file, "base64")], was);
+      NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+      NodeAssert.match(
+        ran.stderr,
+        /there is a snapshot by that name already, taken in the same second/,
+      );
+      NodeAssert.equal(z.read.current(), `releases/${B}`);
+      // The snapshot it took, of A's, which B may have written into: set aside.
+      NodeAssert.deepEqual(
+        z.read.snapshots().filter((name) => name.includes(second)),
+        [`111111111111-${second}.sqlite.suspect`, link].sort(),
+      );
+    };
+    // The restart path: C's snapshot of A's, linked under B's name, where B's restart was skipped.
+    const z = await ready({ [C]: { writes: "written-under-C" } });
+    try {
+      attempt(z, C, `222222222222-${second}.sqlite`);
+    } finally {
+      z.done();
+    }
+    // The skip path: D, A again byte for byte, its snapshot of A's linked under D's name.
+    const y = await ready({ [D]: {} });
+    try {
+      attempt(y, D, `444444444444-${second}.sqlite`);
+    } finally {
+      y.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a rollback whose snapshot finds its name taken takes it again the next second, and puts the database back",
+  gnu,
+  async () => {
+    const z = await zone({ [A]: {}, [B]: { migrates: 131 } });
+    try {
+      z.live(A);
+      NodeAssert.equal(z.run(`switch_to ${B}`).status, 0);
+      NodeAssert.equal(z.read.migration(), 131);
+      // The clock holds one second till something sleeps a whole one: the name the rollback's snapshot of B's database
+      // takes first is taken already.
+      const second = "20000101T000001Z";
+      NodeFS.writeFileSync(z.at("state/hold"), "");
+      NodeFS.renameSync(z.at("bin/date"), z.at("bin/date.clock"));
+      NodeFS.writeFileSync(
+        z.at("bin/date"),
+        `#!/usr/bin/env bash\n[ ! -e "$STATE/hold" ] || [ "$*" != "-u +%Y%m%dT%H%M%SZ" ] || exec echo ${second}\nexec "$(dirname "$0")/date.clock" "$@"\n`,
+        { mode: 0o755 },
+      );
+      NodeFS.writeFileSync(
+        z.at("bin/sleep"),
+        `#!/usr/bin/env bash\n[ "$*" != 1 ] || rm -f "$STATE/hold"\nexec '${which("sleep")}' "$@"\n`,
+        { mode: 0o755 },
+      );
+      const taken = z.at("backups", `${B.slice(0, 12)}-${second}.sqlite`);
+      NodeFS.writeFileSync(taken, `taken earlier in ${second}\n`);
+      const was = [NodeFS.statSync(taken).ino, NodeFS.readFileSync(taken, "base64")];
+      const back = z.run("roll_back --now");
+      NodeAssert.deepEqual([NodeFS.statSync(taken).ino, NodeFS.readFileSync(taken, "base64")], was);
+      NodeAssert.match(
+        back.stderr,
+        /there is a snapshot by that name already, taken in the same second/,
+      );
+      NodeAssert.match(
+        back.stderr,
+        new RegExp(
+          `${B.slice(0, 12)} migrated the database \\(130 to 131\\): ${A.slice(0, 12)}'s snapshot is back`,
+        ),
+      );
+      NodeAssert.equal(z.read.migration(), 130);
+      NodeAssert.equal(back.status, 0, back.stdout + back.stderr);
+      NodeAssert.equal(z.read.current(), `releases/${A}`);
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "two refusals in one second keep both snapshots set aside, the second under a number of its own",
+  gnu,
+  async () => {
+    const C = sha(3);
+    const second = "20000101T000001Z";
+    const z = await zone({ [A]: {}, [B]: {}, [C]: { writes: "written-under-C" } });
+    try {
+      z.live(A);
+      NodeAssert.match(z.run(`switch_to ${B}`).stdout, /so it isn't restarted/);
+      NodeFS.writeFileSync(
+        z.at("bin/date"),
+        `#!/usr/bin/env bash\n[ "$*" != "-u +%Y%m%dT%H%M%SZ" ] || exec echo ${second}\nexec '${which("date")}' "$@"\n`,
+        { mode: 0o755 },
+      );
+      // C's link under B's name is taken: each attempt sets its snapshot of A's aside, both by one name.
+      NodeFS.writeFileSync(
+        z.at("backups", `222222222222-${second}.sqlite`),
+        `taken earlier in ${second}\n`,
+      );
+      const first = z.at("backups", `111111111111-${second}.sqlite.suspect`);
+      NodeAssert.equal(z.run(`switch_to ${C}`).status, 1);
+      const was = [NodeFS.statSync(first).ino, NodeFS.readFileSync(first, "base64")];
+      const ran = z.run(`switch_to ${C}`);
+      NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+      NodeAssert.deepEqual([NodeFS.statSync(first).ino, NodeFS.readFileSync(first, "base64")], was);
+      NodeAssert.deepEqual(
+        z.read.snapshots().filter((name) => name.includes(second)),
+        [
+          `111111111111-${second}.sqlite.2.suspect`,
+          `111111111111-${second}.sqlite.suspect`,
+          `222222222222-${second}.sqlite`,
+        ],
+      );
     } finally {
       z.done();
     }
