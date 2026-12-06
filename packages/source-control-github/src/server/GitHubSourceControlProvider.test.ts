@@ -346,8 +346,8 @@ describe("GitHubSourceControlProvider repository resolution", () => {
       }),
   );
 
-  // Only opening a pull request reads the list, and gh's marks failing leaves the remotes, so a lookup still resolves.
-  it.effect.each([false, "list", "marks"] as const)(
+  // Only opening a pull request reads the list, so a lookup never fails with its read.
+  it.effect.each([false, "list"] as const)(
     "reads the repository gh would pick from the remotes, a config read timing out: %s",
     (timesOut) => {
       const paths: string[] = [];
@@ -377,6 +377,37 @@ describe("GitHubSourceControlProvider repository resolution", () => {
       }).pipe(Effect.provide(layer));
     },
   );
+
+  // Without gh's marks read whole, the remotes would only be a guess at gh's default: a lookup refuses to make one.
+  it.effect("refuses to guess the repository when gh's marks can't be read", () => {
+    const paths: string[] = [];
+    const { layer } = harness({
+      remotes: remotesOutput(
+        ["origin", "git@github.com:me/web.git"],
+        ["upstream", "https://github.com/acme/web.git"],
+      ),
+      configEntries: [["remote.origin.gh-resolved", "base"]],
+      resolvedTimesOut: "marks",
+      api: {
+        rest: (input) =>
+          Effect.sync(() => {
+            paths.push(`${input.host} ${input.path}`);
+            return restResponse({
+              full_name: "acme/web",
+              html_url: "https://github.com/acme/web",
+              ssh_url: "git@github.com:acme/web.git",
+              default_branch: "trunk",
+            });
+          }),
+      },
+    });
+    return Effect.gen(function* () {
+      const gh = yield* GitHubSourceControlProvider.make;
+      const error = yield* gh.getDefaultBranch({ cwd: "/repo" }).pipe(Effect.flip);
+      assert.include(error.message, "No GitHub repository");
+      assert.deepStrictEqual(paths, []);
+    }).pipe(Effect.provide(layer));
+  });
 
   it.effect.each([["github.com-scale", "git@github.com-scale:acme/web.git"]] as const)(
     "reads an SSH alias on %s through github.com (%s)",
@@ -695,7 +726,7 @@ describe("GitHubSourceControlProvider writes", () => {
     // gh's marks are read apart from the list, and theirs cut short refuses too.
     { host: "github.com", listed: "me/web", hint: null, read: "marks", target: "me/web" },
     // The read that chose the target must be whole: a later whole read doesn't clear a choice made without gh's marks.
-    { host: "github.com", listed: "acme/*", hint: null, read: "marks once" },
+    { host: "github.com", listed: "acme/*", hint: null, read: "marks once", target: "me/web" },
     // The remotes cut short could have dropped the one gh's mark names, so they refuse as the marks and list do.
     { host: "github.com", listed: "acme/*", hint: null, read: "remotes" },
     // A mark set by hand with spaces around it is still gh's default, as the list's entries are trimmed.

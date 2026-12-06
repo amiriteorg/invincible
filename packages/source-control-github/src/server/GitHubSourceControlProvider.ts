@@ -615,8 +615,8 @@ export const make = Effect.gen(function* () {
       })),
     );
 
-  // Each read falls back on its own: a lookup keeps the remotes when gh's marks can't be read, and
-  // `read` tells the pull request guard, which refuses unless both are whole.
+  // Without gh's marks read whole, the remotes are only a guess at gh's default, so none are used: a
+  // lookup falls back as when no remote answers. `read` tells the pull request guard whether both are whole.
   const readRemotes = (cwd: string) =>
     Effect.all([
       gitRead(cwd, ["remote", "-v"]).pipe(
@@ -630,7 +630,7 @@ export const make = Effect.gen(function* () {
       ),
     ]).pipe(
       Effect.map(([remotes, marks]) => ({
-        remotes: remotes?.stdout ?? "",
+        remotes: marks.whole ? (remotes?.stdout ?? "") : "",
         // As gh writes its marks: one word a value, which any other is not. Spaces and tabs around it
         // go, as around the list's entries.
         resolved: marks.records
