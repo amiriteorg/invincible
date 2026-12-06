@@ -570,6 +570,8 @@ NodeTest.test(
     const row = title(true, 160, 230);
     NodeAssert.match(row.props.className, /(?=.*\bflex-1\b)(?=.*\bmin-w-0\b)/);
     // Not measured yet, or it fits: the badge shows, and the title keeps its whole width, which is what is measured.
+    // Nothing in it may shrink then either: a name that could would make a title too wide look as if it fit, and keep the
+    // badge (as an iPhone SE showed at the largest text size).
     for (const [available, whole] of [
       [null, null],
       [300, 230],
@@ -577,6 +579,11 @@ NodeTest.test(
       const shown = title(true, available, whole).props.children as Element;
       NodeAssert.equal(flat(shown.props.style).flexShrink, 0);
       NodeAssert.notEqual(shown.props.children[2], null);
+      const measured = (shown.props.children as Array<Element>)[1]!;
+      NodeAssert.deepEqual(
+        [measured.props.numberOfLines, flat(measured.props.style).flexShrink ?? 0],
+        [undefined, 0],
+      );
     }
     // Too narrow for all of it: no badge; the title shrinks within the row, and the name keeps to one line, cut short.
     const narrow = row.props.children as Element;

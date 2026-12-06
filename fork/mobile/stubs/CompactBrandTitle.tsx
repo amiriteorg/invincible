@@ -37,6 +37,8 @@ export function CompactBrandTitle(
   const [fullWidth, setFullWidth] = useState<number | null>(null);
   const showStage =
     !props.fit || availableWidth === null || fullWidth === null || fullWidth <= availableWidth;
+  // While it is measured, nothing in the title may shrink: a name that could would make it fit, and keep the badge.
+  const shrinks = !props.fit || !showStage;
 
   const title = (
     <View
@@ -60,9 +62,12 @@ export function CompactBrandTitle(
       <Text
         allowFontScaling={props.allowFontScaling}
         maxFontSizeMultiplier={BRAND_MAX_FONT_SCALE}
-        numberOfLines={1}
+        numberOfLines={shrinks ? 1 : undefined}
         className="font-t3-medium text-foreground-muted"
-        style={{ fontSize: 21 * scale, letterSpacing: -0.5 * scale, flexShrink: 1 }}
+        style={[
+          { fontSize: 21 * scale, letterSpacing: -0.5 * scale },
+          shrinks && { flexShrink: 1 },
+        ]}
       >
         {DISPLAY_NAME}
       </Text>
