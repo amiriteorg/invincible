@@ -34,10 +34,11 @@ for suite in "${suites[@]}"; do
   code=$(cat "$OUT/$suite.exit" 2>/dev/null) || no "$suite has no exit"
   [ "$code" = 0 ] && continue
   # A suite that failed passes the gate only where its failures are upstream's own, exactly: every one a line of known.txt
-  # (fork/ultra/known-failing.txt's, as verdict.mjs found them), and at least one. Anything beyond (a test not listed, an
-  # unhandled error, a crash) fails it, a known failure beside it or not.
-  failed=$(grep "^$suite	" "$OUT/failures.txt" 2> /dev/null | sort -u)
-  known=$(grep "^$suite	" "$OUT/known.txt" 2> /dev/null | sort -u)
+  # (fork/ultra/known-failing.txt's, as verdict.mjs found them, no more often than the list has it), and at least one.
+  # Anything beyond (a test not listed, one failing again, an unhandled error, a crash) fails it, a known failure beside it
+  # or not.
+  failed=$(grep "^$suite	" "$OUT/failures.txt" 2> /dev/null | sort)
+  known=$(grep "^$suite	" "$OUT/known.txt" 2> /dev/null | sort)
   [ -n "$failed" ] && [ "$failed" = "$known" ] || no "$suite exited $code, its failures not upstream's own alone (see $OUT/failures.txt)"
 done
 echo "gate passed: $SHA (${#suites[@]} suites)"

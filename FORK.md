@@ -275,7 +275,8 @@ All builds and tests run on Ultra as `invbuild` (`fork/sync-ultra.sh`), never on
 - The suites whose loopback ports the build user's egress rule refuses (the web's browser tests, the SSH launcher's and
   the server's) run in a network namespace of their own (`bwrap`, no privilege); the rest on the machine's network, as
   upstream's CI runs all. `--baseline` runs the same on upstream's own commit: what fails there on that machine may be
-  listed in `fork/ultra/known-failing.txt`, with why; nothing else may. The web's browser tests, which time themselves,
+  listed in `fork/ultra/known-failing.txt`, with why, once for each failure it allows; nothing else may. The web's browser
+  tests, which time themselves,
   wait first for a quiet machine (`fork/ultra/quiet.sh`: no other runner's job, a load under a quarter of its threads; 20
   minutes at most, then they run anyway, and `quiet.log` says so); nothing is run again. They run four test files at a time
   (`TESTS_WEB_WORKERS`), as upstream's CI does on its 4-vCPU runners: Vitest's default for Ultra's 32 threads slowed their
