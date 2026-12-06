@@ -12,7 +12,10 @@
 #
 # A key or variable whose name says secret (SECRET_NAME) is only ever "set" or "unset", in the policy and in what this
 # prints: the policy may hold nothing else for it, and its value is never printed. Of the unit's environment it prints the
-# listed variables' values alone, never the rest.
+# listed variables' values alone, never the rest. A value off the policy is printed only when short and plain (PLAIN), a
+# list entry only in the list's own shape; anything else is told by its kind and length. It reads settings.json as the
+# server does (fromLenientJson: a BOM, comments, trailing commas), compares JSON values by their JSON type (true is never
+# 1), and reads the zone's own settings and git config only as the zone's user, invz-<zone>.
 import argparse
 import json
 import os
@@ -26,6 +29,56 @@ import sys
 MISSING = object()
 SECRET_NAME = re.compile(r"key|token|secret|password|credential|auth", re.IGNORECASE)
 PRESENCE = ("set", "unset")
+PLAIN = re.compile(r"[\w.:/@*+-]{1,60}")
+# As fork/ultra's pull request list allows them (packages/source-control-github/src/server/gitHubRepositoryResolution.ts).
+LISTED = re.compile(r"(?:[a-z0-9][a-z0-9.-]*(?::\d+)?/)?[\w.-]+/(?:\*|(?![\w.-]*\.git$)[\w.-]+)", re.IGNORECASE)
+STRING = r'("(?:[^"\\]|\\.)*")'
+
+
+def lenient_json(text):
+    """JSON as the server's fromLenientJson reads it (packages/shared/src/schemaJson.ts)."""
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    text = re.sub(STRING + r"|//[^\r\n]*|/\*[\s\S]*?\*/", lambda m: m.group(1) or " ", text)
+    text = re.sub(
+        STRING + r"|([\[{]\s*,)|,(\s*[}\]])",
+        lambda m: m.group(0) if m.group(1) or m.group(2) else (m.group(3) or ""),
+        text,
+    )
+
+    def constant(name):
+        raise ValueError(f"{name} is not JSON")
+
+    return json.loads(text, parse_constant=constant)
+
+
+def same(a, b):
+    """Equal as JSON values: a boolean only to a boolean, a number to a number of the same value."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a == b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return a == b
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(same(a[k], b[k]) for k in a)
+    return type(a) is type(b) and a == b
+
+
+def shown(value):
+    """A value this report may print: a JSON scalar or a short, plain string; else its kind."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return json.dumps(value)
+    if isinstance(value, str):
+        return json.dumps(value) if PLAIN.fullmatch(value) else f"a string of {len(value)} characters"
+    return f"a list of {len(value)}" if isinstance(value, list) else "an object"
+
+
+def shown_entries(values, shape):
+    """Entries in their own shape, by name, and a count of the rest."""
+    named = sorted(value for value in set(values) if shape.fullmatch(value))
+    others = len(set(values)) - len(named)
+    return ", ".join(named + ([f"+{others} of another shape"] if others else []))
 
 
 def fail(message):
@@ -92,10 +145,14 @@ def main():
             if SECRET_NAME.search(name) and wanted not in PRESENCE:
                 fail(f'the policy\'s {section} {name} names a secret: write "set" or "unset", never a value')
 
-    home = pwd.getpwuid(os.getuid()).pw_dir
+    account = pwd.getpwuid(os.getuid())
+    home = account.pw_dir
+    # The zone names the policy and the unit; the account names whose settings and git config are read.
+    if (args.settings is None or args.gitconfig is None) and account.pw_name != f"invz-{args.zone}":
+        fail(f"run as invz-{args.zone}, whose settings and git config these are, not {account.pw_name}")
     settings_path = pathlib.Path(args.settings or f"{home}/.invincible-app/userdata/settings.json")
     try:
-        settings = json.loads(settings_path.read_text())
+        settings = lenient_json(settings_path.read_text())
         settings_error = None
     except FileNotFoundError:
         settings, settings_error = {}, None
@@ -104,13 +161,13 @@ def main():
     if args.unit_environment is not None:
         environment = unit_environment(args.unit_environment)
     else:
-        shown = subprocess.run(
+        unit = subprocess.run(
             ["systemctl", "show", f"invz-{args.zone}.service", "--property=Environment", "--value"],
             capture_output=True,
             text=True,
             check=False,
         )
-        environment = unit_environment(shown.stdout) if shown.returncode == 0 else None
+        environment = unit_environment(unit.stdout) if unit.returncode == 0 else None
 
     lines, drifted = [], 0
 
@@ -136,10 +193,10 @@ def main():
             report(False, f"settings {key}: {settings_error}; the policy says {json.dumps(wanted)}")
         elif value is MISSING:
             report(False, f"settings {key} is unset (the server's default); the policy says {json.dumps(wanted)}")
-        elif value == wanted:
+        elif same(value, wanted):
             report(True, f"settings {key} = {json.dumps(value)}")
         else:
-            report(False, f"settings {key} = {json.dumps(value)}; the policy says {json.dumps(wanted)}")
+            report(False, f"settings {key} = {shown(value)}; the policy says {json.dumps(wanted)}")
 
     for name, wanted in policy.get("unit", {}).items():
         if SECRET_NAME.search(name):
@@ -158,7 +215,7 @@ def main():
             if have == wanted_set:
                 report(True, f"unit {name} = {', '.join(have)}")
             else:
-                report(False, f"unit {name} = {', '.join(have) or '(empty)'}; the policy says {', '.join(wanted_set)}")
+                report(False, f"unit {name} = {shown_entries(have, PLAIN) or '(empty)'}; the policy says {', '.join(wanted_set)}")
 
     for key, wanted in policy.get("git", {}).items():
         have = git_values(key, args.gitconfig, home)
@@ -174,8 +231,7 @@ def main():
         elif sorted(set(have)) == wanted_set:
             report(True, f"git {key} = {', '.join(wanted_set)}")
         else:
-            shown = ", ".join(sorted(set(have))) or "unset"
-            report(False, f"git {key} = {shown}; the policy says {', '.join(wanted_set)}")
+            report(False, f"git {key} = {shown_entries(have, LISTED) or 'unset'}; the policy says {', '.join(wanted_set)}")
 
     lines.append(f"zone {args.zone}: {drifted} of {len(lines)} drift from the policy")
     print("\n".join(lines))

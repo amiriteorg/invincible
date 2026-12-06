@@ -20,6 +20,7 @@ const POLICY_ZZ = {
     guestSharingEnabled: false,
     "storageCleanup.logsAfterDays": 14,
     "providerInstances.claude.apiKey": "set",
+    branchNamePrefix: "inv/",
   },
   unit: { INVAPP_FEATURE_FLAGS: ["secret_providers"], INVAPP_RELAY_TOKEN: "unset" },
   git: { "invapp.pullRequestRepository": ["amiriteorg/*", "wckdboy/*"] },
@@ -29,6 +30,7 @@ function zone(
   settings: unknown,
   unit = `PATH=/usr/bin LANG=C.UTF-8 INVAPP_FEATURE_FLAGS=secret_providers INVAPP_RELAY_TOKEN=${SECRET}`,
   policy: unknown = POLICY_ZZ,
+  gitExtra = "",
 ) {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-drift-"));
   const file = (name: string, text: string) => {
@@ -37,10 +39,13 @@ function zone(
   };
   return {
     policy: file("policy.json", JSON.stringify({ zz: policy })),
-    settings: file("settings.json", JSON.stringify(settings)),
+    settings: file(
+      "settings.json",
+      typeof settings === "string" ? settings : JSON.stringify(settings),
+    ),
     gitconfig: file(
       "gitconfig",
-      `[invapp]\n\tpullRequestRepository = wckdboy/*\n\tpullRequestRepository = amiriteorg/*\n[user]\n\temail = ${SECRET}@example.com\n`,
+      `[invapp]\n\tpullRequestRepository = wckdboy/*\n\tpullRequestRepository = amiriteorg/*\n${gitExtra}[user]\n\temail = ${SECRET}@example.com\n`,
     ),
     unit,
     done: () => NodeFS.rmSync(dir, { recursive: true, force: true }),
@@ -71,15 +76,21 @@ const drift = (
   );
 
 NodeTest.test("says, key by key, where the zone drifts from its policy, and nothing else", () => {
-  const fixture = zone({
-    defaultRuntimeMode: "full-access",
-    workflowsEnabled: false,
-    storageCleanup: { logsAfterDays: 14 },
-    providerInstances: {
-      claude: { apiKey: `${SECRET}-token`, environment: [{ name: "TOKEN", value: SECRET }] },
+  const fixture = zone(
+    {
+      defaultRuntimeMode: "full-access",
+      workflowsEnabled: false,
+      storageCleanup: { logsAfterDays: 14 },
+      providerInstances: {
+        claude: { apiKey: `${SECRET}-token`, environment: [{ name: "TOKEN", value: SECRET }] },
+      },
+      threadTitleInstructions: SECRET,
+      branchNamePrefix: `${SECRET} prefix with spaces`,
     },
-    threadTitleInstructions: SECRET,
-  });
+    undefined,
+    undefined,
+    `\tpullRequestRepository = ${SECRET} not a repository\n`,
+  );
   try {
     const result = drift(fixture);
     NodeAssert.equal(result.stderr, "");
@@ -92,10 +103,11 @@ NodeTest.test("says, key by key, where the zone drifts from its policy, and noth
         "drift  settings guestSharingEnabled is unset (the server's default); the policy says false",
         "ok     settings storageCleanup.logsAfterDays = 14",
         "ok     settings providerInstances.claude.apiKey is set",
+        'drift  settings branchNamePrefix = a string of 28 characters; the policy says "inv/"',
         "ok     unit INVAPP_FEATURE_FLAGS = secret_providers",
         "drift  unit INVAPP_RELAY_TOKEN is set; the policy says unset",
-        "ok     git invapp.pullRequestRepository = amiriteorg/*, wckdboy/*",
-        "zone zz: 3 of 8 drift from the policy",
+        "drift  git invapp.pullRequestRepository = amiriteorg/*, wckdboy/*, +1 of another shape; the policy says amiriteorg/*, wckdboy/*",
+        "zone zz: 5 of 9 drift from the policy",
         "",
       ].join("\n"),
     );
@@ -114,13 +126,50 @@ NodeTest.test("under --strict, a zone that matches its policy passes", () => {
       guestSharingEnabled: false,
       storageCleanup: { logsAfterDays: 14 },
       providerInstances: { claude: { apiKey: `${SECRET}-token` } },
+      branchNamePrefix: "inv/",
     },
     "INVAPP_FEATURE_FLAGS=secret_providers",
   );
   try {
     const result = drift(fixture, "--strict");
     NodeAssert.equal(result.status, 0);
-    NodeAssert.match(result.stdout, /^zone zz: 0 of 8 drift from the policy$/m);
+    NodeAssert.match(result.stdout, /^zone zz: 0 of 9 drift from the policy$/m);
+  } finally {
+    fixture.done();
+  }
+});
+
+NodeTest.test("reads settings.json as the server does, and never takes 1 for true", () => {
+  // A BOM, comments and trailing commas, which the server's fromLenientJson takes.
+  const fixture = zone(
+    `\uFEFF{\n  // the zone's own\n  "defaultRuntimeMode": "full-access", /* pinned */\n  "workflowsEnabled": 1,\n  "guestSharingEnabled": false,\n  "storageCleanup": { "logsAfterDays": 14, },\n  "providerInstances": { "claude": { "apiKey": "${SECRET}-token" } },\n  "branchNamePrefix": "inv/",\n}\n`,
+    "INVAPP_FEATURE_FLAGS=secret_providers",
+  );
+  try {
+    const result = drift(fixture);
+    NodeAssert.equal(result.status, 0);
+    NodeAssert.match(result.stdout, /^ok     settings defaultRuntimeMode = "full-access"$/m);
+    NodeAssert.match(
+      result.stdout,
+      /^drift  settings workflowsEnabled = 1; the policy says true$/m,
+    );
+    NodeAssert.match(result.stdout, /^zone zz: 1 of 9 drift from the policy$/m);
+  } finally {
+    fixture.done();
+  }
+});
+
+NodeTest.test("reads a zone's own settings only as the zone's user", () => {
+  const fixture = zone({});
+  try {
+    const result = NodeChildProcess.spawnSync(
+      "python3",
+      ["-I", SCRIPT, "zz", "--policy", fixture.policy, "--unit-environment", fixture.unit],
+      { encoding: "utf8" },
+    );
+    NodeAssert.equal(result.status, 2);
+    NodeAssert.match(result.stderr, /run as invz-zz/);
+    NodeAssert.equal(result.stdout, "");
   } finally {
     fixture.done();
   }
