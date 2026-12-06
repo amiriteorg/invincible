@@ -8,8 +8,9 @@
 #      lock, which release.sh takes too;
 #   2. its gate passed (/home/invci/gates/inv2-<sha12>, fork/ultra/gate.sh), on the Node the zone's unit runs;
 #   3. the release builder builds it from the commit fetched anew (fork/ultra/build.sh, as invrelease);
-#   4. root's copies of the zone's unit and release script put it in place (fork/ultra/release.sh: it goes back to the
-#      release before if the new one doesn't answer).
+#   4. root's copies of the zone's unit and release script put it in place (fork/ultra/release.sh and switch.sh: the
+#      database snapshotted first, and back to the release before if the new one doesn't answer); then its build's folder,
+#      a whole install that is the release's now, goes.
 set -euo pipefail
 umask 022
 [ "$(id -u)" = 0 ] || { echo "as root" >&2; exit 1; }
@@ -26,9 +27,12 @@ as() {
   (cd / && runuser -u "$user" -- env -i HOME="/home/$user" USER="$user" LOGNAME="$user" SHELL=/bin/bash LANG=C.UTF-8 PATH=/usr/bin:/bin "$@" 9>&-)
 }
 
+export INVAPP_ZONE=$ZONE INVAPP_PORT=$PORT
+# shellcheck source=fork/ultra/zone.sh
+. "$LIB/zone.sh"
 # One release into a zone at a time: this lock is release.sh's too (passed on as fd 9), so a release by hand waits for it,
-# and what's live can't change between the check below and the release.
-exec 9> "/run/invz-$ZONE.lock"
+# and what's live can't change between the check below and the release. Root's alone (open_lock, zone.sh).
+open_lock
 flock 9
 CURRENT=$(readlink "/opt/invz-$ZONE/current" 2> /dev/null || true) LIVE=
 if [ -n "$CURRENT" ]; then
@@ -81,13 +85,12 @@ as invrelease bash -c 'set -e; d=/home/invrelease/src/$1; rm -rf "$d"; mkdir -p 
   git -C "$t" archive FETCH_HEAD -- . ":!.repos" | tar -x -C "$d"' _ "$NAME" "$REPO" "$SHA"
 as invrelease env INVAPP_ZONE="$ZONE" bash "/home/invrelease/src/$NAME/fork/ultra/build.sh" "/home/invrelease/src/$NAME" < /dev/null 2>&1 | tail -15
 
-export INVAPP_ZONE=$ZONE INVAPP_PORT=$PORT
-# shellcheck source=fork/ultra/zone.sh
-. "$LIB/zone.sh"
 # The unit below loads the zone's loopback rule through the guard: a zone set up before either has neither, and its server
 # wouldn't start. Refused before the unit is written.
 [ -x /usr/local/sbin/invz-nft-load ] && [ -f "$ZONE_ETC/loopback.nft" ] ||
   { echo "no release into zone $ZONE: it was set up before its loopback rule; run fork/ultra/setup.sh for it first" >&2; exit 1; }
-sed -e "s#@ZONE@#$INVAPP_ZONE#g" -e "s#@PORT@#$INVAPP_PORT#g" "$LIB/invz.service" > "/etc/systemd/system/.$ZONE_UNIT.new"
-mv "/etc/systemd/system/.$ZONE_UNIT.new" "/etc/systemd/system/$ZONE_UNIT"
-cat "$LIB/zone.sh" "$LIB/release.sh" | bash -s -- "$NAME" "$SHA"
+# Staged: switch.sh puts the unit in place once the release's gate (the database's snapshot) has passed, so a release refused
+# leaves the unit the live one runs under as it was.
+sed -e "s#@ZONE@#$INVAPP_ZONE#g" -e "s#@PORT@#$INVAPP_PORT#g" "$LIB/invz.service" > "$ZONE_UNIT_STAGED"
+cat "$LIB/zone.sh" "$LIB/switch.sh" "$LIB/release.sh" | bash -s -- "$NAME" "$SHA"
+as invrelease rm -rf "/home/invrelease/src/$NAME"

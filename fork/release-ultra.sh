@@ -14,7 +14,8 @@ case "${1:-}" in "" | --candidate) ;; *) echo "bad option: $1" >&2; exit 1;; esa
 # shellcheck source=fork/ultra/zone.sh
 . fork/ultra/zone.sh
 SHA=$(git rev-parse HEAD) SHORT=$(git rev-parse --short=12 HEAD)
-NAME="rel-$SHORT" GATE="/home/invbuild/src/inv2-$SHORT"
+# A build folder of this attempt's own, which it alone removes: the runner's deploy builds in rel-<sha12> and removes that.
+NAME="rel-$SHORT-manual-$(date -u +%Y%m%dt%H%M%Sz)" GATE="/home/invbuild/src/inv2-$SHORT"
 ssh() { command ssh -o BatchMode=yes -o ServerAliveInterval=30 "$@"; }
 
 # Read as invbuild, whose files they are: root opens nothing in its folder.
@@ -29,9 +30,24 @@ ssh "$HOST" "test -x /usr/local/sbin/invz-nft-load && test -f $ZONE_ETC/loopback
   { echo "no release into zone $INVAPP_ZONE: it was set up before its loopback rule; run fork/ultra/setup.sh for it first" >&2; exit 1; }
 
 INVAPP_BUILD_USER=invrelease fork/sync-ultra.sh "$NAME"
-ZONE="INVAPP_ZONE=$INVAPP_ZONE INVAPP_PORT=$INVAPP_PORT"
-[ "${1:-}" = --candidate ] && { cat fork/ultra/zone.sh fork/ultra/release.sh | ssh "$HOST" "$ZONE bash -s -- $NAME $SHA --candidate"; exit; }
-# The unit comes from this checkout, never from the build's folder: what it says, root does.
-sed -e "s#@ZONE@#$INVAPP_ZONE#g" -e "s#@PORT@#$INVAPP_PORT#g" fork/ultra/invz.service |
-  ssh "$HOST" "cd /etc/systemd/system && umask 022 && cat > .$ZONE_UNIT.new && mv .$ZONE_UNIT.new $ZONE_UNIT"
-cat fork/ultra/zone.sh fork/ultra/release.sh | ssh "$HOST" "$ZONE bash -s -- $NAME $SHA"
+# One session, holding the zone's lock from first to last, as the runner's deploy does: the unit this checkout brings is
+# staged under it, and release.sh (on fd 9, the same lock) tests it and switch.sh puts it in, with no other release between.
+# The unit comes from this checkout, never from the build's folder: what it says, root does. A candidate brings none. The
+# database is snapshotted with root's fork/ultra/userdata.py there (fork/ultra/setup.sh installs it).
+{
+  cat fork/ultra/zone.sh fork/ultra/switch.sh
+  echo 'open_lock && flock 9 || { echo "the zone'"'"'s lock couldn'"'"'t be taken" >&2; exit 1; }'
+  if [ "${1:-}" = --candidate ]; then
+    echo 'rm -f "$ZONE_UNIT_STAGED"'
+  else
+    echo '(umask 022 && cat > "$ZONE_UNIT_STAGED") << '"'"'INVZ_UNIT'"'"' || exit 1'
+    sed -e "s#@ZONE@#$INVAPP_ZONE#g" -e "s#@PORT@#$INVAPP_PORT#g" fork/ultra/invz.service
+    echo INVZ_UNIT
+  fi
+  cat fork/ultra/release.sh
+} | ssh "$HOST" "INVAPP_ZONE=$INVAPP_ZONE INVAPP_PORT=$INVAPP_PORT bash -s -- $NAME $SHA ${1:-}" || {
+  echo "no release of $SHA into zone $INVAPP_ZONE: its build stays in /home/invrelease/src/$NAME on $HOST for a look" >&2
+  exit 1
+}
+# The release has its own copy now: the attempt's build goes.
+ssh "$HOST" "cd / && runuser -u invrelease -- rm -rf /home/invrelease/src/$NAME"

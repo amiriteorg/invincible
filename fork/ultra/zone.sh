@@ -13,5 +13,18 @@ esac
 ZONE_USER="invz-$INVAPP_ZONE"
 ZONE_BASE="/opt/invz-$INVAPP_ZONE"
 ZONE_UNIT="invz-$INVAPP_ZONE.service"
+ZONE_UNIT_FILE="/etc/systemd/system/$ZONE_UNIT"
+# A release's unit waits here till the release's gate (the database's snapshot) has passed: fork/ultra/switch.sh puts it in.
+ZONE_UNIT_STAGED="/etc/systemd/system/.$ZONE_UNIT.new"
 ZONE_ETC="/etc/invz-$INVAPP_ZONE"
 ZONE_TABLE="invz_$INVAPP_ZONE"
+# Its server's data (the database, secrets/, settings.json), and root's snapshots of the database (fork/ultra/switch.sh).
+ZONE_DATA="/home/$ZONE_USER/.invincible-app/userdata"
+ZONE_BACKUPS="/var/backups/invz-$INVAPP_ZONE"
+# One release into the zone at a time, and nothing that reads its live release while one goes in (release.sh, backup.sh).
+ZONE_LOCK="/run/invz-$INVAPP_ZONE.lock"
+# The zone's lock as file descriptor 9, root's alone (0600, an older file tightened): a lock another user could open, they
+# could hold, timing backups out and holding releases up.
+open_lock() { (umask 077 && : >> "$ZONE_LOCK") && chmod 600 "$ZONE_LOCK" && exec 9> "$ZONE_LOCK"; }
+# Root's copies of the fork's scripts that every zone of the machine shares (fork/ultra/runner/setup.sh, fork/ultra/setup.sh).
+INVZ_LIB=/usr/local/lib/invz

@@ -22,7 +22,8 @@ const statePath = path.join(dir, "state.json"), state = JSON.parse(fs.readFileSy
 const save = () => fs.writeFileSync(statePath, JSON.stringify(state));
 const next = (key) => { const list = state[key]; const value = list.length > 1 ? list.shift() : list[0]; save(); return value; };
 if (name === "sleep") process.exit(0);
-if (name === "flock") process.exit(state.locked ? 1 : 0);
+// The zone's lock, as held: a release holds it exclusively, a backup shared; a shared ask fails only beside an exclusive hold.
+if (name === "flock") process.exit(state.held === "release" || (state.held === "backup" && !args.includes("-s")) ? 1 : 0);
 if (name === "systemctl" && args[0] === "is-enabled") { console.log(state.enabled); process.exit(state.enabled === "enabled" ? 0 : 1); }
 if (name === "systemctl" && args[0] === "is-active") { const s = next("active"); console.log(s); process.exit(s === "active" ? 0 : 3); }
 if (name === "systemctl" && args[0] === "stop") process.exit(0);
@@ -43,7 +44,7 @@ function check(state: {
   tables?: string[];
   tableRounds?: string[][];
   http?: string[];
-  locked?: boolean;
+  held?: "release" | "backup";
 }) {
   const stub = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "zone-health-"));
   try {
@@ -97,7 +98,7 @@ NodeTest.test("a zone that isn't enabled isn't watched", () => {
 NodeTest.test("while a release holds the zone's lock, serving is the release's to judge", () => {
   for (const state of [{ active: ["inactive"] }, { http: ["502"] }]) {
     NodeAssert.deepEqual(
-      { ...check({ locked: true, ...state }), looked: true },
+      { ...check({ held: "release", ...state }), looked: true },
       { code: 0, said: "", stopped: false, looked: true },
       JSON.stringify(state),
     );
@@ -105,9 +106,20 @@ NodeTest.test("while a release holds the zone's lock, serving is the release's t
 });
 
 NodeTest.test(
+  "while a backup holds the zone's lock (shared), serving is still judged, and alerts",
+  () => {
+    const { code, said, stopped } = check({ held: "backup", http: ["502"] });
+    NodeAssert.equal(code, 1);
+    NodeAssert.equal(stopped, false);
+    NodeAssert.match(said, /answered 502/);
+    NodeAssert.match(NodeFS.readFileSync(SCRIPT, "utf8"), /^flock -s -n 9 \|\| release=yes$/m);
+  },
+);
+
+NodeTest.test(
   "while a release holds the zone's lock, the walls are still looked at, and a gone one stops the zone",
   () => {
-    const { code, said, stopped } = check({ locked: true, tables: ["invz_t1_lo"] });
+    const { code, said, stopped } = check({ held: "release", tables: ["invz_t1_lo"] });
     NodeAssert.equal(code, 1);
     NodeAssert.ok(stopped);
     NodeAssert.match(said, /table inet invz_t1 is gone/);
@@ -149,11 +161,12 @@ NodeTest.test("a zone that runs but doesn't answer is a problem, and isn't stopp
 NodeTest.test(
   "it waits for an answer longer than a release does, so a slow healthy start never alerts",
   () => {
-    const release = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "release.sh"), "utf8");
+    // A release waits for its answer in switch.sh (release.sh's).
+    const release = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "switch.sh"), "utf8");
     const waits = /answers\(\) \{ for _ in \$\(seq 1 (\d+)\); do .*?sleep ([\d.]+); done/.exec(
       release,
     );
-    NodeAssert.ok(waits, "release.sh's answers() as it is");
+    NodeAssert.ok(waits, "switch.sh's answers() as it is");
     const own = /^TRIES=(\d+) INTERVAL=(\d+)$/m.exec(NodeFS.readFileSync(SCRIPT, "utf8"));
     NodeAssert.ok(own);
     NodeAssert.ok(Number(own[1]) * Number(own[2]) >= 2 * Number(waits[1]) * Number(waits[2]));
@@ -194,3 +207,23 @@ NodeTest.test(
     NodeAssert.ok(timer.includes("OnBootSec=5min"));
   },
 );
+
+NodeTest.test("the zone's lock is root's alone, an older one tightened", () => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "zone-health-lock-"));
+  try {
+    const script = NodeFS.readFileSync(SCRIPT, "utf8");
+    const lines = script.split("\n");
+    const made = lines.findIndex((line) =>
+      line.startsWith('(umask 077 && : >> "$LOCK") && chmod 600 "$LOCK"'),
+    );
+    const opened = lines.findIndex((line) => line === 'exec 9> "$LOCK"');
+    NodeAssert.ok(made !== -1 && made < opened, "made root's alone before it is opened");
+    const older = NodePath.join(dir, "older.lock");
+    NodeFS.writeFileSync(older, "");
+    NodeFS.chmodSync(older, 0o644);
+    NodeChildProcess.execFileSync("bash", ["-c", `LOCK='${older}'; ${lines[made]}`]);
+    NodeAssert.equal(NodeFS.statSync(older).mode & 0o777, 0o600);
+  } finally {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+});

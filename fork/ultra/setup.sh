@@ -3,7 +3,8 @@
 # to a root-owned folder there, then: INVAPP_ZONE=<zone> INVAPP_PORT=<port> [INVAPP_PUBLIC_URL=https://<name>:<port>] bash setup.sh
 # It makes: the zone's user (invz-<zone>, no sudo, no docker, a group of its own), its folder /opt/invz-<zone> with a Node
 # checked by its sum, its egress rule and the unit that loads it, its loopback rule (loaded by the zone's own unit), the
-# timer that keeps its agents on their newest builds (agents-update.mjs), /etc/invz-<zone>/public-url, and the zone's command
+# timer that keeps its agents on their newest builds (agents-update.mjs), the timers that back its data up offsite and read
+# the newest copy back (backup.sh, which needs age installed first), /etc/invz-<zone>/public-url, and the zone's command
 # (/usr/local/bin/invapp-<zone>, which runs as the zone's user whoever asks). The builders (invbuild, invrelease) are the
 # machine's already. Nothing of another zone, or of the old fork's live server, is touched. The server's own unit comes with
 # its first release (fork/release-ultra.sh).
@@ -16,6 +17,8 @@ PUBLIC=${INVAPP_PUBLIC_URL:-}
 case "$PUBLIC" in "" | https://* | http://*) ;; *) echo "not an address: $PUBLIC" >&2; exit 1;; esac
 NODE=v26.14.0 SUM=9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1
 for u in invbuild invrelease; do id "$u" > /dev/null 2>&1 || { echo "no $u: the machine's builders first" >&2; exit 1; }; done
+# The zone's offsite backups encrypt with age (backup.sh): installed first (apt-get install age), or nothing is made.
+command -v age > /dev/null || { echo "no age here: apt-get install age first (the zone's backups encrypt with it)" >&2; exit 1; }
 
 id "$ZONE_USER" > /dev/null 2>&1 || useradd --create-home --shell /bin/bash --user-group --comment "Invincible zone $INVAPP_ZONE" "$ZONE_USER"
 [ "$(id -Gn "$ZONE_USER")" = "$ZONE_USER" ] || { echo "$ZONE_USER is in another group: $(id -Gn "$ZONE_USER")" >&2; exit 1; }
@@ -80,6 +83,18 @@ for kind in service timer; do
 done
 systemctl daemon-reload
 systemctl enable --now "invz-$INVAPP_ZONE-health.timer"
+# The zone's data offsite, daily and encrypted, and its newest copy read back after (backup.sh, root's, with zone.sh and
+# userdata.py beside it); either failing tells the owner. The bucket's key and the age recipient are root's, in
+# /root/invincible-backups/r2/; without them the backup fails, and says so.
+install -d -m 700 "$ZONE_BACKUPS"
+install -m 644 "$HERE/zone.sh" "$HERE/userdata.py" /usr/local/lib/invz/
+install -m 755 "$HERE/backup.sh" /usr/local/lib/invz/backup.sh
+for unit in backup.service backup.timer backup-drill.service backup-drill.timer; do
+  sed -e "s#@ZONE@#$INVAPP_ZONE#g" -e "s#@PORT@#$INVAPP_PORT#g" "$HERE/invz-$unit" > "/etc/systemd/system/.invz-$INVAPP_ZONE-$unit"
+  mv "/etc/systemd/system/.invz-$INVAPP_ZONE-$unit" "/etc/systemd/system/invz-$INVAPP_ZONE-$unit"
+done
+systemctl daemon-reload
+systemctl enable --now "invz-$INVAPP_ZONE-backup.timer" "invz-$INVAPP_ZONE-backup-drill.timer"
 [ -z "$PUBLIC" ] || printf '%s\n' "$PUBLIC" > "$ZONE_ETC/public-url"
 
 cat > "/usr/local/bin/.invapp-$INVAPP_ZONE" <<CMD

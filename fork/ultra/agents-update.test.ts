@@ -229,6 +229,7 @@ function homeWithOpenCode({
       `  install) mkdir -p $P/bin && printf '%s' '${manifest}' > $P/package.json &&` +
         ` cp '${standInFile}' $P/bin/opencode.exe ;;`,
       "  audit|rebuild) ;;",
+      '  cache) echo "$*" >> "$(dirname "$0")/cache.log" ;;',
       "  *) exit 1 ;;",
       "esac",
       "",
@@ -268,6 +269,23 @@ NodeTest.test(
     }
   },
 );
+
+NodeTest.test("npm's cache is cleaned after a switch, and only then", () => {
+  const { home, npm, proc, done } = homeWithOpenCode();
+  const cleaned = () => {
+    const log = NodePath.join(home, "cache.log");
+    return NodeFS.existsSync(log) ? NodeFS.readFileSync(log, "utf8") : "";
+  };
+  try {
+    NodeAssert.equal(update(opencode, { home, npm, proc }), true);
+    NodeAssert.equal(cleaned(), "cache clean --force\n");
+    // Current: nothing switches, nothing is cleaned.
+    NodeAssert.equal(update(opencode, { home, npm, proc }), true);
+    NodeAssert.equal(cleaned(), "cache clean --force\n");
+  } finally {
+    done();
+  }
+});
 
 NodeTest.test("a switch that can't be undone keeps the new folder its links point into", () => {
   const { home, binDir, npm, proc, done } = homeWithOpenCode();

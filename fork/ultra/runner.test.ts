@@ -185,6 +185,19 @@ NodeTest.test("the runner's egress rule loads through the guard alone", () => {
   NodeAssert.doesNotMatch(setup, /nft (-f|--file)/);
 });
 
+// A release's build folder is a whole install (5 GB on 6 Dec), and every deploy left its own behind.
+NodeTest.test("the deploy removes its build's folder, as its user, once the release is in", () => {
+  const deploy = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "runner/deploy.sh"), "utf8")
+    .trimEnd()
+    .split("\n");
+  NodeAssert.equal(
+    deploy.at(-2),
+    'cat "$LIB/zone.sh" "$LIB/switch.sh" "$LIB/release.sh" | bash -s -- "$NAME" "$SHA"',
+  );
+  NodeAssert.equal(deploy.at(-1), 'as invrelease rm -rf "/home/invrelease/src/$NAME"');
+  NodeAssert.match(deploy.join("\n"), /^set -euo pipefail$/m);
+});
+
 NodeTest.test(
   "the runner's unit runs at systemd's default CPU and IO weight and nice, as the machine's others",
   () => {
@@ -254,7 +267,7 @@ NodeTest.test(
       /^::warning title=Root's copy drifted::\/usr\/local\/lib\/invz\/release\.sh isn't there$/m,
     );
     NodeAssert.equal(ran.stdout.match(/^::warning /gm)?.length, 2);
-    NodeAssert.match(ran.stdout, /^root's copies: 12 of 14 as /m);
+    NodeAssert.match(ran.stdout, /^root's copies: 19 of 21 as /m);
     NodeAssert.match(
       ran.summary,
       /^- `\/usr\/local\/lib\/invz\/gate\.sh` isn't fork\/ultra\/gate\.sh as /m,
@@ -262,27 +275,34 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("the deploy names a zone's units that are missing or differ", () => {
-  const read = (file: string) => NodeFS.readFileSync(NodePath.join(ULTRA_DIR, file), "utf8");
-  const ran = drift({
-    "/etc/systemd/system/invz-inv2a-health.service": null,
-    "/etc/systemd/system/invz-inv2a-agents.timer": null,
-    "/etc/systemd/system/invz-inv2a-agents.service": read("invz-agents.service"),
-    "/etc/systemd/system/invz-inv2a-health.timer":
-      `${read("invz-health.timer")}# by hand\n`.replaceAll("@ZONE@", "inv2a"),
-  });
-  NodeAssert.equal(ran.status, 0, ran.stderr);
-  const named = [...ran.stdout.matchAll(/^::warning title=Root's copy drifted::(\S+) (.*)$/gm)].map(
-    ([, copy, why]) => `${copy} ${why!.replace(/ as .*/, "")}`,
-  );
-  NodeAssert.deepEqual(named.sort(), [
-    "/etc/systemd/system/invz-inv2a-agents.service isn't fork/ultra/invz-agents.service",
-    "/etc/systemd/system/invz-inv2a-agents.timer isn't there",
-    "/etc/systemd/system/invz-inv2a-health.service isn't there",
-    "/etc/systemd/system/invz-inv2a-health.timer isn't fork/ultra/invz-health.timer",
-  ]);
-  NodeAssert.match(ran.stdout, /^root's copies: 10 of 14 as /m);
-});
+NodeTest.test(
+  "the deploy names a zone's units that are missing or differ, its backups' too",
+  () => {
+    const read = (file: string) => NodeFS.readFileSync(NodePath.join(ULTRA_DIR, file), "utf8");
+    const ran = drift({
+      "/etc/systemd/system/invz-inv2a-health.service": null,
+      "/etc/systemd/system/invz-inv2a-agents.timer": null,
+      "/etc/systemd/system/invz-inv2a-agents.service": read("invz-agents.service"),
+      "/etc/systemd/system/invz-inv2a-backup-drill.timer": null,
+      "/etc/systemd/system/invz-inv2a-backup.service": `${read("invz-backup.service")}# by hand\n`,
+      "/etc/systemd/system/invz-inv2a-health.timer":
+        `${read("invz-health.timer")}# by hand\n`.replaceAll("@ZONE@", "inv2a"),
+    });
+    NodeAssert.equal(ran.status, 0, ran.stderr);
+    const named = [
+      ...ran.stdout.matchAll(/^::warning title=Root's copy drifted::(\S+) (.*)$/gm),
+    ].map(([, copy, why]) => `${copy} ${why!.replace(/ as .*/, "")}`);
+    NodeAssert.deepEqual(named.sort(), [
+      "/etc/systemd/system/invz-inv2a-agents.service isn't fork/ultra/invz-agents.service",
+      "/etc/systemd/system/invz-inv2a-agents.timer isn't there",
+      "/etc/systemd/system/invz-inv2a-backup-drill.timer isn't there",
+      "/etc/systemd/system/invz-inv2a-backup.service isn't fork/ultra/invz-backup.service",
+      "/etc/systemd/system/invz-inv2a-health.service isn't there",
+      "/etc/systemd/system/invz-inv2a-health.timer isn't fork/ultra/invz-health.timer",
+    ]);
+    NodeAssert.match(ran.stdout, /^root's copies: 15 of 21 as /m);
+  },
+);
 
 NodeTest.test(
   "the gate builds and tests on the zone's Node, and the deploy compares root's copies first",

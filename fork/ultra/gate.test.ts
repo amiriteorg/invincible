@@ -194,6 +194,7 @@ function release(gateFor: string | null, env: Readonly<Record<string, string>> =
     "sync-ultra.sh",
     "ultra/zone.sh",
     "ultra/gate.sh",
+    "ultra/switch.sh",
     "ultra/release.sh",
     "ultra/invz.service",
   ]) {
@@ -279,7 +280,7 @@ NodeTest.test("a gate of another commit is no gate of this one", () => {
 
 NodeTest.test("with a whole gate of the commit, it goes on to build as invrelease", () => {
   const { run, calls } = release("self");
-  // The stand-in stops at the first thing after the gate: the release build's folder.
+  // The stand-in stops at the first thing after the gate: the release build's folder, this attempt's own.
   NodeAssert.notEqual(run.status, 0);
   NodeAssert.match(run.stdout, /^gate passed: /m);
   NodeAssert.equal(
@@ -288,7 +289,7 @@ NodeTest.test("with a whole gate of the commit, it goes on to build as invreleas
   );
   NodeAssert.match(
     calls[2]!,
-    /runuser -u invrelease .* test -e \/home\/invrelease\/src\/rel-[0-9a-f]{12}$/,
+    /runuser -u invrelease .* test -e \/home\/invrelease\/src\/rel-[0-9a-f]{12}-manual-\d{8}t\d{6}z$/,
   );
   for (const call of calls.slice(2)) NodeAssert.match(call, /runuser -u invrelease /);
 });

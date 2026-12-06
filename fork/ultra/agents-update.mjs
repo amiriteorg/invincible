@@ -1,7 +1,7 @@
 // Keeps the agents in a zone's ~/.local/bin on the newest builds its server can drive, as the zone's user (invz-agents.service).
 // A new version goes into a folder of its own, scripts off; its signatures are checked on that tree, then its scripts run and
-// its --version must name it. Only then do its commands' links switch, each by one rename; a failure switches them back.
-// Skipped while a CI job runs (a gate's tests time out beside a download). Runs by its unit only: systemctl start <it>.
+// its --version must name it. Only then do its commands' links switch, each by one rename (a failure switches them back),
+// and npm's cache is cleaned. Skipped while a CI job runs (a gate's tests time out beside a download). By its unit only.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -38,12 +38,14 @@ export const STEP_MS = {
   audit: 3 * 60_000,
   scripts: 10 * 60_000,
   version: 60_000,
+  cache: 2 * 60_000,
 };
 export const AGENT_BUDGET_MS =
   STEP_MS.view +
   STEP_MS.install +
   STEP_MS.audit +
   STEP_MS.scripts +
+  STEP_MS.cache +
   (3 + Math.max(...AGENTS.map((agent) => agent.commands.length))) * STEP_MS.version;
 
 const RELEASE = /^(\d+)\.(\d+)\.(\d+)$/;
@@ -282,6 +284,9 @@ export function update(agent, { home, npm, proc = "/proc", pause = "" }) {
   }
   said(`${installed ?? "not answering"} -> ${target}`);
   prune(agent, binDir, dir, before[agent.command]);
+  // npm's cache (~/.npm) holds what the switched folder holds now, and grew by a release with every switch.
+  const cleaned = run(npm, ["cache", "clean", "--force"], STEP_MS.cache);
+  if (cleaned.code !== 0) said(`npm's cache stays: ${cleaned.out.trim().split("\n").at(-1)}`);
   return true;
 }
 

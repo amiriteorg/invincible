@@ -1,0 +1,12 @@
+# Zone @ZONE@'s newest offsite backup read back once a day, two hours after the backup (invz-@ZONE@-backup-drill.service).
+[Unit]
+Description=Zone @ZONE@'s offsite backup read back, daily
+
+[Timer]
+OnCalendar=*-*-* 05:20:00 UTC
+RandomizedDelaySec=20min
+FixedRandomDelay=yes
+Persistent=true
+
+[Install]
+WantedBy=timers.target
