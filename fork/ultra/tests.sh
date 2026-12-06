@@ -34,7 +34,7 @@ else
   rm -rf "$OUT"
 fi
 mkdir -p "$OUT"
-NICE=${TESTS_NICE:-10} SHARDS=${TESTS_SHARDS:-12}
+NICE=${TESTS_NICE:-10} SHARDS=${TESTS_SHARDS:-12} WEB_WORKERS=${TESTS_WEB_WORKERS:-4}
 echo "node $(node -v), pnpm $(pnpm --version), $(nproc) cores, out $OUT"
 # The Node it ran on: a release of it runs only on that one (fork/ultra/runner/deploy.sh).
 node -v > "$OUT/node-version"
@@ -97,8 +97,10 @@ wrote=$?
 # The web's browser tests first, alone, as before: beside the workspaces' tests one timed out (VoiceSettingsPanel's benchmark
 # tier, 23 s against a 15 s limit, where alone it takes 4), and beside the server's shards it took 11.5 s (4 Dec). And on a
 # quiet machine: no other runner's job and a low load, waited for (20 minutes at most, said in quiet.log), never retried.
+# Four test files at a time, as upstream's CI runs them (its Test Web shards, on 4-vCPU runners): Vitest's default for 32
+# threads made a click take 4 s, and a confirm that disarms after 3 s failed 3 of 17 gates (5-6 Dec).
 bash fork/ultra/quiet.sh 1200 | tee "$OUT/quiet.log"
-run web apps/web pnpm run --silent test
+run web apps/web pnpm run --silent test --maxWorkers="$WEB_WORKERS"
 # Then the workspaces' tests and the server's shards side by side: one after the other they took 7.5 minutes on Ultra's 32
 # threads, the server's 4 shards 6 of them, while most of the machine sat idle (gate of 88f7494d4b, 3 Dec).
 printf '%s\n' "${workspaces[@]}" | xargs -P 4 -I{} bash -c 'run "pkg-$(echo {} | tr / -)" {} pnpm run --silent test' | sort &

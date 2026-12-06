@@ -277,7 +277,9 @@ All builds and tests run on Ultra as `invbuild` (`fork/sync-ultra.sh`), never on
   upstream's CI runs all. `--baseline` runs the same on upstream's own commit: what fails there on that machine may be
   listed in `fork/ultra/known-failing.txt`, with why; nothing else may. The web's browser tests, which time themselves,
   wait first for a quiet machine (`fork/ultra/quiet.sh`: no other runner's job, a load under a quarter of its threads; 20
-  minutes at most, then they run anyway, and `quiet.log` says so); nothing is run again.
+  minutes at most, then they run anyway, and `quiet.log` says so); nothing is run again. They run four test files at a time
+  (`TESTS_WEB_WORKERS`), as upstream's CI does on its 4-vCPU runners: Vitest's default for Ultra's 32 threads slowed their
+  clicks past the timing a test holds them to.
 - **The gate**: `fork/sync-ultra.sh --gate` runs it all for a clean commit, in a folder made new for it, and records
   `gate-out/<sha>/` there. `fork/release-ultra.sh` asks `fork/ultra/gate.sh` first and builds nothing for a commit without a
   whole gate (every suite on the list `tests.sh` wrote before it ran anything finished; none failed but where its failures

@@ -263,6 +263,79 @@ function release(gateFor: string | null, env: Readonly<Record<string, string>> =
   return { run, calls, sha };
 }
 
+/** fork/sync-ultra.sh <name> --tests from a clean repository of its own, with `ssh` standing in for the build machine. */
+function sync(env: Readonly<Record<string, string>>) {
+  const repo = temp();
+  NodeFS.mkdirSync(NodePath.join(repo, "fork"));
+  NodeFS.copyFileSync(
+    NodePath.join(FORK, "sync-ultra.sh"),
+    NodePath.join(repo, "fork", "sync-ultra.sh"),
+  );
+  const git = (...args: string[]) =>
+    NodeChildProcess.execFileSync("git", ["-C", repo, ...args], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "t",
+        GIT_AUTHOR_EMAIL: "t@example.invalid",
+        GIT_COMMITTER_NAME: "t",
+        GIT_COMMITTER_EMAIL: "t@example.invalid",
+      },
+    });
+  git("init", "-q");
+  git("add", ".");
+  git("commit", "-q", "-m", "x");
+  const bin = temp();
+  const log = NodePath.join(bin, "ssh.log");
+  // The build machine: no folder of that name yet, and every other command taken in and done.
+  NodeFS.writeFileSync(
+    NodePath.join(bin, "ssh"),
+    `#!/usr/bin/env bash\nprintf '%s\\n' "\${*: -1}" >> '${log}'\n[[ \${*: -1} != *" test -e "* ]] || exit 1\ncat > /dev/null\n`,
+    { mode: 0o755 },
+  );
+  const run = NodeChildProcess.spawnSync(
+    "bash",
+    [NodePath.join(repo, "fork", "sync-ultra.sh"), "t1", "--tests"],
+    {
+      encoding: "utf8",
+      env: {
+        PATH: `${bin}:${process.env.PATH}`,
+        HOME: process.env.HOME ?? "/",
+        INVAPP_BUILD_HOST: "root@build.invalid",
+        ...env,
+      },
+    },
+  );
+  const calls = NodeFS.existsSync(log) ? NodeFS.readFileSync(log, "utf8").trim().split("\n") : [];
+  return { run, calls };
+}
+
+NodeTest.test(
+  "the tests' own settings reach tests.sh on the build machine, each checked first",
+  () => {
+    const set = sync({ TESTS_NICE: "5", TESTS_SHARDS: "8", TESTS_WEB_WORKERS: "2" });
+    NodeAssert.equal(set.run.status, 0, set.run.stderr);
+    // ssh carries no environment, and the builder's starts empty (env -i): each goes in that list, or nowhere.
+    NodeAssert.match(
+      set.calls.find((call) => call.includes("fork/ultra/tests.sh")) ?? "",
+      / env -i .* TESTS_NICE=5 TESTS_SHARDS=8 TESTS_WEB_WORKERS=2 bash -c 'bash \/home\/invbuild\/src\/t1\/fork\/ultra\/tests\.sh /,
+    );
+    const unset = sync({});
+    NodeAssert.equal(unset.run.status, 0, unset.run.stderr);
+    NodeAssert.doesNotMatch(unset.calls.join("\n"), /TESTS_/);
+    for (const [name, value] of [
+      ["TESTS_WEB_WORKERS", "0"],
+      ["TESTS_SHARDS", "4 x=y"],
+      ["TESTS_NICE", "20"],
+    ] as const) {
+      const bad = sync({ [name]: value });
+      NodeAssert.equal(bad.run.status, 1, `${name}=${value}`);
+      NodeAssert.match(bad.run.stderr, new RegExp(`^${name} is `, "m"));
+      NodeAssert.deepEqual(bad.calls, []);
+    }
+  },
+);
+
 NodeTest.test("a commit with no gate is refused, and nothing is built or put in place", () => {
   const { run, calls } = release(null);
   NodeAssert.notEqual(run.status, 0);
