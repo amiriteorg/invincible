@@ -94,15 +94,23 @@ NodeTest.test("a zone that isn't enabled isn't watched", () => {
   });
 });
 
+NodeTest.test("while a release holds the zone's lock, serving is the release's to judge", () => {
+  for (const state of [{ active: ["inactive"] }, { http: ["502"] }]) {
+    NodeAssert.deepEqual(
+      { ...check({ locked: true, ...state }), looked: true },
+      { code: 0, said: "", stopped: false, looked: true },
+      JSON.stringify(state),
+    );
+  }
+});
+
 NodeTest.test(
-  "while a release holds the zone's lock, nothing is looked at: the release checks the zone",
+  "while a release holds the zone's lock, the walls are still looked at, and a gone one stops the zone",
   () => {
-    NodeAssert.deepEqual(check({ locked: true, active: ["inactive"], tables: [] }), {
-      code: 0,
-      said: "",
-      stopped: false,
-      looked: false,
-    });
+    const { code, said, stopped } = check({ locked: true, tables: ["invz_t1_lo"] });
+    NodeAssert.equal(code, 1);
+    NodeAssert.ok(stopped);
+    NodeAssert.match(said, /table inet invz_t1 is gone/);
   },
 );
 

@@ -9,10 +9,11 @@ UNIT=invz-$ZONE.service
 # healthy start never alerts (zone-health.test.ts holds the two together).
 TRIES=12 INTERVAL=5
 [ "$(systemctl is-enabled "$UNIT" 2>/dev/null)" = enabled ] || exit 0
-# A release in progress holds the zone's lock and checks the zone itself; holding it here, no release starts between what
-# this sees and what it does.
+# A release in progress holds the zone's lock, for minutes while it builds, and judges the zone's serving itself: then this
+# looks at the walls alone. Holding the lock itself, no release starts between what this sees and what it does.
 exec 9> "${INVZ_LOCK:-/run/invz-$ZONE.lock}"
-flock -n 9 || exit 0
+release=no
+flock -n 9 || release=yes
 problems=()
 # A restart takes seconds: a zone that isn't active is looked at again before it counts.
 for wait in 0 10 20; do
@@ -34,7 +35,7 @@ if [ "$state" = active ]; then
   if [ -n "$missing" ]; then
     while read -r table; do problems+=("table inet $table is gone"); done <<< "$missing"
     systemctl stop "$UNIT" && problems+=("stopped $UNIT (fail closed)")
-  else
+  elif [ "$release" = no ]; then
     code=000
     for _ in $(seq 1 "$TRIES"); do
       code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:$PORT/.well-known/t3/environment" || true)
@@ -43,7 +44,7 @@ if [ "$state" = active ]; then
     done
     [ "$code" = 200 ] || problems+=("http://127.0.0.1:$PORT/ answered $code for $((TRIES * INTERVAL)) s")
   fi
-else
+elif [ "$release" = no ]; then
   problems+=("$UNIT is $state")
 fi
 [ ${#problems[@]} -eq 0 ] && exit 0
