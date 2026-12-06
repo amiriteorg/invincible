@@ -33,6 +33,9 @@ spec.loader.exec_module(broker)
 broker.SOCKETS = opts[opts.index("--expect") + 1] if "--expect" in opts else sockets
 if "--grace" in opts:
     broker.GRACE = float(opts[opts.index("--grace") + 1])
+if "--idle" in opts:
+    broker.IDLE = float(opts[opts.index("--idle") + 1])
+broker.make_private = lambda path: None
 swap = [opts[opts.index("--swap") + 1]] if "--swap" in opts else []
 def load():
     try:
@@ -96,7 +99,8 @@ if args[0] == "inspect":
         sys.exit(f"Error: No such container: {args[-1]}")
     print(containers[args[-1]])
 elif args[0] == "ps":
-    print("\\n".join(name for name, status in containers.items() if status == "running"))
+    every = any(a.startswith("-") and not a.startswith("--") and "a" in a for a in args[1:])
+    print("\\n".join(name for name, status in containers.items() if every or status == "running"))
 elif args[0] == "run":
     if os.path.exists(f"{here}/run-fails"):
         sys.exit("Error response from daemon: the VM didn't start")
@@ -112,17 +116,21 @@ elif args[0] == "exec":
             workdir = args[i + 1]
         i += 1 if args[i] == "-i" else 2
     name, command = args[i], args[i + 1 :]
+    def started(pid):
+        return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[19]
+    def report(pid):
+        sv = f"{pid} {started(pid)}".encode()
+        sys.stdout.buffer.write(b"S" + len(sv).to_bytes(4, "big") + sv)
+        sys.stdout.buffer.write(b"P" + len(str(pid)).to_bytes(4, "big") + str(pid).encode())
     if os.path.exists(f"{here}/stuck") and "--kill" not in command:
-        pid = str(os.getpid()).encode()
-        sys.stdout.buffer.write(b"P" + len(pid).to_bytes(4, "big") + pid)
+        report(os.getpid())
         sys.stdout.buffer.flush()
         __import__("time").sleep(60)
         sys.exit(0)
     if os.path.exists(f"{here}/dies") and "--kill" not in command:
         subprocess = __import__("subprocess")
         sleeper = subprocess.Popen(["sleep", "300"], start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        pid = str(sleeper.pid).encode()
-        sys.stdout.buffer.write(b"P" + len(pid).to_bytes(4, "big") + pid)
+        report(sleeper.pid)
         sys.stdout.buffer.flush()
         sys.exit(1)
     if containers.get(name) != "running":
@@ -166,6 +174,8 @@ function zone(options: { user?: string; settings?: string[] } = {}) {
   for (const folder of [
     NodePath.join(projects, "proj"),
     NodePath.join(projects, "proj2"),
+    NodePath.join(projects, ".worktrees/proj"),
+    NodePath.join(projects, ".worktrees/proj2"),
     NodePath.join(home, ".invincible-app"),
   ]) {
     NodeFS.mkdirSync(folder, { recursive: true });
@@ -184,7 +194,7 @@ function zone(options: { user?: string; settings?: string[] } = {}) {
   NodeFS.writeFileSync(
     conf,
     [
-      "image = test/image@sha256:0123",
+      `image = test/image@sha256:${"0".repeat(64)}`,
       `projects = ${projects}`,
       `user = ${options.user ?? NodeOS.userInfo().username}`,
       `docker = ${NodePath.join(dir, "docker")}`,
@@ -373,7 +383,7 @@ NodeTest.test(
         { op: "ensure", project: `${t1.projects}/outside` },
         /not a folder with no symlink/,
       );
-      NodeFS.mkdirSync(NodePath.join(t1.projects, ".worktrees"));
+      NodeFS.rmdirSync(NodePath.join(t1.projects, ".worktrees/proj"));
       NodeFS.symlinkSync("/etc", NodePath.join(t1.projects, ".worktrees/proj"));
       await refused(
         t1,
@@ -721,7 +731,10 @@ NodeTest.test(
         { leaveWhen: (seen) => seen.some(([kind]) => kind === "P") },
       );
       NodeAssert.deepEqual(await broker.exits, [1], broker.log());
-      const stuck = got.find(([kind]) => kind === "P")![1].toString();
+      const [stuck, started] = got
+        .find(([kind]) => kind === "S")![1]
+        .toString()
+        .split(" ");
       NodeAssert.ok(gone(Number(stuck)), `docker exec ${stuck} still runs`);
       const kill = t1.calls().at(-1)!.argv;
       NodeAssert.deepEqual(kill.slice(kill.indexOf("python3")), [
@@ -729,6 +742,7 @@ NodeTest.test(
         "/invz/sv.py",
         "--kill",
         stuck,
+        started,
       ]);
     } finally {
       t1.done();
@@ -750,7 +764,10 @@ NodeTest.test(
         env({}),
       ]);
       NodeAssert.deepEqual(await broker.exits, [1], broker.log());
-      const pid = got.find(([kind]) => kind === "P")![1].toString();
+      const [pid, started] = got
+        .find(([kind]) => kind === "S")![1]
+        .toString()
+        .split(" ");
       NodeAssert.deepEqual(got.at(-1)?.[0], "F");
       NodeAssert.ok(gone(Number(pid)), `the command ${pid} still runs`);
       const kill = t1.calls().at(-1)!.argv;
@@ -759,6 +776,7 @@ NodeTest.test(
         "/invz/sv.py",
         "--kill",
         pid,
+        started,
       ]);
     } finally {
       t1.done();
@@ -836,7 +854,7 @@ NodeTest.test("a zone runs no more VMs at once than vm.conf allows", ONLY_LINUX,
     NodeAssert.deepEqual(await ask("ensure", `${t1.projects}/proj`), { ok: true, vm: "started" });
     NodeAssert.match(
       (await ask("ensure", `${t1.projects}/proj2`)).error ?? "",
-      /^the zone runs 1 VM already/,
+      /^the zone has 1 VM already/,
     );
     NodeAssert.deepEqual(await ask("stop", `${t1.projects}/proj`), { ok: true, vm: "stopped" });
     NodeAssert.deepEqual(await ask("ensure", `${t1.projects}/proj2`), { ok: true, vm: "started" });
@@ -889,6 +907,198 @@ NodeTest.test(
     } finally {
       t1.done();
     }
+  },
+);
+
+NodeTest.test(
+  "the broker's state holds the zone's lock and its VMs' pins: nothing for each name it is sent",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      for (const [op, name] of [
+        ["ensure", "proj"],
+        ["ensure", "proj2"],
+        ["stop", "proj"],
+        ["stop", "proj2"],
+      ] as const) {
+        const broker = await t1.start();
+        const { reply } = await talk(
+          t1.socketPath,
+          [line({ op, project: `${t1.projects}/${name}` })],
+          {
+            end: true,
+          },
+        );
+        NodeAssert.deepEqual(await broker.exits, [0], broker.log());
+        NodeAssert.equal(reply.ok, true);
+      }
+      NodeAssert.deepEqual(NodeFS.readdirSync(NodePath.join(t1.dir, "state")).sort(), [
+        "docker",
+        "zone.lock",
+      ]);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "what a client sends reaches the journal as 200 characters at most, never as it was sent",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const broker = await t1.start();
+      await talk(
+        t1.socketPath,
+        [line({ op: "ensure", project: `${t1.projects}/${"x".repeat(100_000)}` })],
+        {
+          end: true,
+        },
+      );
+      NodeAssert.deepEqual(await broker.exits, [1]);
+      const said = broker
+        .log()
+        .split("\n")
+        .filter((one) => one.startsWith("invz-vm[t1]:"));
+      NodeAssert.ok(said.length > 0);
+      for (const one of said)
+        NodeAssert.ok(one.length <= "invz-vm[t1]: ".length + 200, `${one.length}`);
+      NodeAssert.doesNotMatch(broker.log(), /x{300}/);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test("a zone's VMs count against vms whether they run or not", ONLY_LINUX, async () => {
+  const t1 = zone({ settings: ["vms = 1"] });
+  try {
+    const ask = async (project: string) => {
+      const broker = await t1.start();
+      const { reply } = await talk(t1.socketPath, [line({ op: "ensure", project })], { end: true });
+      await broker.exits;
+      return reply;
+    };
+    NodeAssert.deepEqual(await ask(`${t1.projects}/proj`), { ok: true, vm: "started" });
+    // The zone killed its VM's sleep: the VM is there, stopped, and its pins with it.
+    const containers = NodePath.join(t1.dir, "containers.json");
+    const stopped = Object.fromEntries(
+      Object.keys(
+        JSON.parse(NodeFS.readFileSync(containers, "utf8")) as Record<string, string>,
+      ).map((name) => [name, "exited"]),
+    );
+    NodeFS.writeFileSync(containers, JSON.stringify(stopped));
+    NodeAssert.match((await ask(`${t1.projects}/proj2`)).error ?? "", /^the zone has 1 VM already/);
+  } finally {
+    t1.done();
+  }
+});
+
+NodeTest.test(
+  "a project's worktree folder is the zone's to make: without it nothing starts, and root makes nothing",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      NodeFS.rmdirSync(NodePath.join(t1.projects, ".worktrees/proj"));
+      await refused(t1, { op: "ensure", project: `${t1.projects}/proj` }, /worktrees/);
+      NodeAssert.ok(!NodeFS.existsSync(NodePath.join(t1.projects, ".worktrees/proj")));
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a connection that sends nothing is closed",
+  { ...ONLY_LINUX, timeout: 20_000 },
+  async () => {
+    const t1 = zone();
+    try {
+      const broker = await t1.start("--idle", "0.3");
+      const { reply } = await talk(t1.socketPath, []);
+      NodeAssert.deepEqual(await broker.exits, [1], broker.log());
+      NodeAssert.match(reply.error ?? "", /^no request in /);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "the supervisor kills a pid only while it is still the process that reported it",
+  ONLY_LINUX,
+  () => {
+    const sleeper = NodeChildProcess.spawn("sleep", ["30"], { stdio: "ignore", detached: true });
+    try {
+      const pid = sleeper.pid!;
+      const started = NodeFS.readFileSync(`/proc/${pid}/stat`, "utf8")
+        .split(")")
+        .at(-1)!
+        .trim()
+        .split(" ")[19]!;
+      const kill = (start: string) =>
+        NodeChildProcess.spawnSync(PYTHON, [
+          "-I",
+          NodePath.join(HERE, "sv.py"),
+          "--kill",
+          String(pid),
+          start,
+        ]);
+      NodeAssert.equal(kill(String(Number(started) + 1)).status, 0);
+      NodeAssert.ok(!gone(pid), "killed though it isn't the process that reported");
+      NodeAssert.equal(kill(started).status, 0);
+      NodeAssert.ok(gone(pid), "not killed though it is");
+    } finally {
+      sleeper.kill("SIGKILL");
+    }
+  },
+);
+
+NodeTest.test(
+  "vm.conf is root's alone, and names a pinned image and sizes that aren't zero",
+  ONLY_LINUX,
+  async () => {
+    for (const [settings, mode, why] of [
+      [["image = test/image:latest"], 0o644, /image/],
+      [["memory = 0"], 0o644, /memory/],
+      [["cpus = 0"], 0o644, /cpus/],
+      [["cpus = 0.0"], 0o644, /cpus/],
+      [[], 0o664, /vm\.conf/],
+      [[], 0o646, /vm\.conf/],
+    ] as const) {
+      const t1 = zone({ settings: [...settings] });
+      try {
+        NodeFS.chmodSync(t1.conf, mode);
+        await refused(t1, { op: "ensure", project: `${t1.projects}/proj` }, why);
+      } finally {
+        t1.done();
+      }
+    }
+  },
+);
+
+NodeTest.test(
+  "the socket is root's, for the zone's group alone, and a zone's brokers share one slice with limits",
+  () => {
+    const unit = (name: string) =>
+      new Map(
+        NodeFS.readFileSync(NodePath.join(HERE, name), "utf8")
+          .split("\n")
+          .filter((one) => /^[A-Z][A-Za-z]+=/.test(one))
+          .map((one) => [one.slice(0, one.indexOf("=")), one.slice(one.indexOf("=") + 1)] as const),
+      );
+    const socket = unit("invz-vm.socket");
+    NodeAssert.deepEqual(
+      ["SocketUser", "SocketGroup", "SocketMode"].map((key) => socket.get(key)),
+      ["root", "invz-@ZONE@", "0660"],
+    );
+    NodeAssert.equal(unit("invz-vm@.service").get("Slice"), "invz-@ZONE@-vm.slice");
+    const slice = unit("invz-vm.slice");
+    NodeAssert.match(slice.get("MemoryMax") ?? "", /^[0-9]+[KMG]$/);
+    NodeAssert.match(slice.get("TasksMax") ?? "", /^[0-9]+$/);
   },
 );
 

@@ -2,12 +2,13 @@
 # The supervisor of one command in a project's VM: fork/ultra/vm/broker.py starts it by docker exec, as the zone's user,
 # from root's read-only copy mounted at /invz/sv.py, run by the image's python3.
 #   sv.py [--tty] -- <argv...>   runs argv with the environment of the stream's first frame, as its subreaper
-#   sv.py --kill <pid>           kills that supervisor (or command) and every process under it: the broker's way when
-#                                docker exec is gone
+#   sv.py --kill <pid> <start>   kills that supervisor and every process under it, if it is still the process that
+#                                started then (/proc/<pid>/stat's 22nd field): the broker's way when docker exec is gone
 # Frames on stdin and stdout: [type: 1 byte][length: 4 bytes, big-endian][payload, at most 64 KiB].
 #   in:  E the environment (a JSON object of strings), first and once; I stdin's bytes; C stdin's end;
 #        R a terminal's rows and columns (2 bytes each); K kill
-#   out: S its own pid; P the command's; O its stdout; X its stderr; Z its exit status (4 bytes, signed: -N for signal N);
+#   out: S its own pid and start; P the command's pid; O its stdout; X its stderr; Z its exit status (4 bytes, signed:
+#        -N for signal N);
 #        F why not
 # Its own stdin is always read to the end, whatever the command does with its own, because Kata's shim holds every other
 # exec of the VM while a closed stdin still has bytes in flight (CloseIO). An end that comes in frames (C) is the
@@ -84,6 +85,15 @@ def processes():
         else:
             parents[int(entry)] = int(fields[1])
     return parents, zombies
+
+
+def started(pid):
+    """A process's start, in clock ticks since boot (/proc/<pid>/stat's 22nd field): with its pid, which process it is."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as stat:
+            return stat.read().rsplit(b")", 1)[1].split()[19].decode()
+    except (OSError, IndexError):
+        return None
 
 
 def descendants(root):
@@ -283,8 +293,12 @@ def environment(body):
 
 
 def main(argv):
-    if argv[1:2] == ["--kill"] and len(argv) == 3 and argv[2].isdigit():
+    if argv[1:2] == ["--kill"]:
+        if len(argv) != 4 or not (argv[2].isdigit() and argv[3].isdigit()):
+            return 2
         target = int(argv[2])
+        if started(target) != argv[3]:
+            return 0  # gone, or its pid is another process's now
         # Everything under it first, while it still holds its orphans; then itself.
         kill_tree(target, grace=0)
         try:
@@ -293,7 +307,7 @@ def main(argv):
             pass
         return 0
     try:
-        send(b"S", str(os.getpid()).encode())
+        send(b"S", f"{os.getpid()} {started(os.getpid())}".encode())
     except OSError:
         return 2
     tty = argv[1:2] == ["--tty"]

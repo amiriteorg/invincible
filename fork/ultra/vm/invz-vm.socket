@@ -1,13 +1,14 @@
-# Zone @ZONE@'s microVM broker (fork/ultra/vm/broker.py): only the zone's user can connect, and each connection gets a
-# broker of its own, as root (invz-@ZONE@-vm@.service). fork/ultra/setup.sh installs it; the owner enables it.
+# Zone @ZONE@'s microVM broker (fork/ultra/vm/broker.py): only the zone's group can connect (the zone's user alone, and the
+# broker checks its uid), and each connection gets a broker of its own, as root (invz-@ZONE@-vm@.service). The socket is
+# root's, so the zone can't open it wider. fork/ultra/setup.sh installs it; the owner enables it.
 [Unit]
 Description=Zone @ZONE@'s microVM broker
 
 [Socket]
 ListenStream=/run/invz-vm/@ZONE@.sock
-SocketUser=invz-@ZONE@
+SocketUser=root
 SocketGroup=invz-@ZONE@
-SocketMode=0600
+SocketMode=0660
 DirectoryMode=0755
 Accept=yes
 # Each running command holds a connection, and a broker process (about 10 MB) with it.

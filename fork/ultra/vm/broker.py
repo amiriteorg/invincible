@@ -32,22 +32,29 @@ FRAME_MAX = 1 << 16
 ARGV_MAX = 4096
 # How long a command gets to end once its supervisor is told to kill it, before docker exec is killed too.
 GRACE = 5.0
+# How long a connection has to send its request.
+IDLE = 10.0
 ZONE = re.compile(r"[a-z0-9]{2,12}")
 NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}")
 CLIENT_FRAMES = frozenset(b"EICRK")
 VM_FRAMES = frozenset(b"SPOXZF")
 SETTINGS = {"image", "runtime", "cpus", "memory", "pids", "vms", "network", "projects", "user", "docker", "state", "supervisor"}
-FOLDER = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC if hasattr(os, "O_PATH") else 0
+FOLDER = (os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC) if hasattr(os, "O_PATH") else None
 
 
 class Refused(Exception):
     pass
 
 
+def shown(text, size=60):
+    """Text a client sent, as a message may carry it: escaped, so no newline of its can start a line, and cut."""
+    safe = "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
+    return safe if len(safe) <= size else safe[: size - 1] + "…"
+
+
 def log(zone, message):
-    """One line of the journal's, whatever a client put in the message: no newline of its can start another."""
-    safe = "".join(c if c.isprintable() else repr(c)[1:-1] for c in message)
-    print(f"invz-vm[{zone}]: {safe}", file=sys.stderr, flush=True)
+    """One line of the journal's, 200 characters at most."""
+    print(f"invz-vm[{zone}]: {shown(message, 200)}", file=sys.stderr, flush=True)
 
 
 def plain_path(value):
@@ -75,9 +82,14 @@ def config(zone, path):
         "supervisor": "/usr/local/lib/invz/vm/sv.py",
     }
     try:
-        lines = open(path, encoding="utf-8").read().splitlines()
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     except OSError as error:
         raise Refused(f"no configuration: {path}: {error.strerror}") from None
+    with os.fdopen(fd, encoding="utf-8") as file:
+        st = os.fstat(file.fileno())
+        if st.st_uid != os.getuid() or st.st_mode & 0o022:
+            raise Refused(f"{path} isn't root's alone: owned by root, and written by no one else")
+        lines = file.read().splitlines()
     for number, line in enumerate(lines, 1):
         line = line.strip()
         if not line or line.startswith("#"):
@@ -87,10 +99,10 @@ def config(zone, path):
             raise Refused(f"{path}:{number}: not a setting")
         conf[key] = value
     checks = {
-        "image": r"[A-Za-z0-9][A-Za-z0-9._/:@-]*",
+        "image": r"[A-Za-z0-9][A-Za-z0-9._/:-]*@sha256:[0-9a-f]{64}",
         "runtime": r"[A-Za-z0-9][A-Za-z0-9._-]*",
-        "cpus": r"[0-9]+(\.[0-9]+)?",
-        "memory": r"[0-9]+[kmg]?",
+        "cpus": r"[1-9][0-9]*(\.[0-9]+)?|0\.[0-9]*[1-9][0-9]*",
+        "memory": r"[1-9][0-9]*[kmg]?",
         "pids": r"[1-9][0-9]*",
         "vms": r"[1-9][0-9]*",
         "network": r"[A-Za-z0-9][A-Za-z0-9._-]*",
@@ -100,7 +112,7 @@ def config(zone, path):
         raise Refused(f"{path}: no image")
     for key, pattern in checks.items():
         if re.fullmatch(pattern, conf[key]) is None:
-            raise Refused(f"{path}: {key} is not one")
+            raise Refused(f"{path}: {key} is not one" + (", pinned by its digest" if key == "image" else ""))
     for key in ("projects", "docker", "state", "supervisor"):
         if not plain_path(conf[key]):
             raise Refused(f"{path}: {key} is not a plain absolute path")
@@ -121,13 +133,18 @@ def check_peer(conn, zone, uid):
 
 def read_line(conn):
     data = b""
+    conn.settimeout(IDLE)
     while b"\n" not in data:
         if len(data) > LINE_MAX:
             raise Refused("a request is one line of at most 1 MiB")
-        chunk = conn.recv(65536)
+        try:
+            chunk = conn.recv(65536)
+        except TimeoutError:
+            raise Refused(f"no request in {IDLE:g} s") from None
         if not chunk:
             raise Refused("the request ended before its line did")
         data += chunk
+    conn.settimeout(None)
     line, _, rest = data.partition(b"\n")
     if len(line) > LINE_MAX:
         raise Refused("a request is one line of at most 1 MiB")
@@ -172,25 +189,27 @@ def project_name(conf, project):
     root = conf["projects"]
     name = project[len(root) + 1 :] if project.startswith(root + "/") else ""
     if NAME.fullmatch(name) is None:
-        raise Refused(f"not a project: {project} (a folder of {root}, named with letters, digits, . _ -)")
+        raise Refused(f"not a project: {shown(project)} (a folder of {root}, named with letters, digits, . _ -)")
     return name
 
 
 def walk(path, at=None):
     """The folder at path, absolute or under the folder at, with no symlink anywhere on the way: a descriptor of it."""
+    if FOLDER is None:
+        raise Refused("no O_PATH here: the broker is Linux's")
     fd = os.open("/", FOLDER) if at is None else os.dup(at)
     try:
         for part in path.split("/"):
             if not part:
                 continue
             if part in (".", ".."):
-                raise Refused(f"{path}: no . or .. in a path")
+                raise Refused(f"{shown(path)}: no . or .. in a path")
             following = os.open(part, FOLDER, dir_fd=fd)
             os.close(fd)
             fd = following
     except OSError as error:
         os.close(fd)
-        raise Refused(f"{path}: not a folder with no symlink on the way ({error.strerror})") from None
+        raise Refused(f"{shown(path)}: not a folder with no symlink on the way ({error.strerror})") from None
     except BaseException:
         os.close(fd)
         raise
@@ -200,31 +219,17 @@ def walk(path, at=None):
 def owned(fd, uid, path):
     if os.fstat(fd).st_uid != uid:
         os.close(fd)
-        raise Refused(f"{path} isn't the zone's user's")
+        raise Refused(f"{shown(path)} isn't the zone's user's")
     return fd
 
 
-def worktrees(root, name, uid, gid, path):
-    """The project's worktree folder, <projects>/.worktrees/<name>: made, the zone's user's, where it isn't there."""
-    for parent, part in ((None, ".worktrees"), (".worktrees", name)):
-        at = walk(parent, root) if parent else os.dup(root)
-        try:
-            os.mkdir(part, 0o750, dir_fd=at)
-            # Given to the zone's user by its descriptor, and only if it is still the folder made here: the zone can
-            # swap the name in between, and root never changes the owner of what it swapped in.
-            made = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=at)
-            try:
-                if os.fstat(made).st_uid == os.getuid():
-                    os.fchown(made, uid, gid)
-            finally:
-                os.close(made)
-        except FileExistsError:
-            pass
-        except OSError as error:
-            raise Refused(f"{path}: couldn't make it ({error.strerror})") from None
-        finally:
-            os.close(at)
-    return owned(walk(f".worktrees/{name}", root), uid, path)
+def worktrees(root, name, uid, path):
+    """The project's worktree folder, <projects>/.worktrees/<name>: the zone's to make, as root never writes in the
+    zone's home (setup.sh makes .worktrees, as the zone's user)."""
+    try:
+        return owned(walk(f".worktrees/{name}", root), uid, path)
+    except Refused as error:
+        raise Refused(f"no worktrees folder to pin: {error}") from None
 
 
 def libc():
@@ -247,6 +252,13 @@ def unbind(target):
 def mounted(target):
     with open("/proc/self/mountinfo", encoding="utf-8") as info:
         return any(line.split()[4] == target for line in info)
+
+
+def make_private(path):
+    """The state folder a private mount of its own before any pin goes under it: then no pin is ever seen in another
+    mount namespace, not even between its bind and its own MS_PRIVATE."""
+    if not mounted(path):
+        bind(path, path)
 
 
 def pinned(target, fd):
@@ -303,7 +315,6 @@ class Project:
         self.worktrees = f"{conf['projects']}/.worktrees/{self.name}"
         ident = hashlib.sha256(project.encode()).hexdigest()[:12]
         self.container = f"invz-{zone}-{ident}"
-        self.lock_path = f"{conf['state']}/{ident}.lock"
         self.pins = (f"{conf['state']}/{ident}/project", f"{conf['state']}/{ident}/worktrees")
 
     def there(self):
@@ -315,9 +326,11 @@ class Project:
             os.close(root)
 
     def __enter__(self):
+        """The zone's one lock, around ensure and stop: a file for the zone, never one for each name a client sends."""
         private_folder(self.conf["state"])
-        self.lock = os.open(self.lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        self.lock = os.open(f"{self.conf['state']}/zone.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
         fcntl.flock(self.lock, fcntl.LOCK_EX)
+        make_private(self.conf["state"])
         return self
 
     def __exit__(self, *_):
@@ -332,24 +345,24 @@ class Project:
         folders = []
         try:
             folders.append(owned(walk(self.name, root), self.uid, self.path))
-            folders.append(worktrees(root, self.name, self.uid, self.gid, self.worktrees))
+            folders.append(worktrees(root, self.name, self.uid, self.worktrees))
             status = self.status()
             if status == "running" and all(pinned(t, fd) for t, fd in zip(self.pins, folders)):
                 return "running"
             if status is not None:
                 docker(self.conf, "rm", "-f", self.container)
-            with zone_lock(self.conf):
-                running = docker(self.conf, "ps", "-q", "--filter", f"label=invz.zone={self.zone}").stdout.split()
-                if len(running) >= int(self.conf["vms"]):
-                    vms = f"{len(running)} VM{'' if len(running) == 1 else 's'}"
-                    raise Refused(f"the zone runs {vms} already (vms = {self.conf['vms']})")
-                for target, fd in zip(self.pins, folders):
-                    pin(fd, target)
-                try:
-                    docker(self.conf, *self.run_args())
-                except Refused:
-                    self.unpin()
-                    raise
+            # Every VM of the zone's counts, run or stopped: one whose sleep the zone killed still holds its pins.
+            held = docker(self.conf, "ps", "-aq", "--filter", f"label=invz.zone={self.zone}").stdout.split()
+            if len(held) >= int(self.conf["vms"]):
+                vms = f"{len(held)} VM{'' if len(held) == 1 else 's'}"
+                raise Refused(f"the zone has {vms} already (vms = {self.conf['vms']}): stop one first")
+            for target, fd in zip(self.pins, folders):
+                pin(fd, target)
+            try:
+                docker(self.conf, *self.run_args())
+            except Refused:
+                self.unpin()
+                raise
             return "started"
         finally:
             for fd in [root, *folders]:
@@ -388,20 +401,6 @@ class Project:
         folder = os.path.dirname(self.pins[0])
         if os.path.isdir(folder):
             os.rmdir(folder)
-
-
-class zone_lock:
-    """One VM started at a time in the zone, so that two starts never both find room under vms."""
-
-    def __init__(self, conf):
-        self.path = f"{conf['state']}/zone.lock"
-
-    def __enter__(self):
-        self.fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-        fcntl.flock(self.fd, fcntl.LOCK_EX)
-
-    def __exit__(self, *_):
-        os.close(self.fd)
 
 
 def inside(path, folder):
@@ -452,7 +451,7 @@ class Relay:
         self.conn, self.proc, self.project = conn, proc, project
         self.client = Reader(conn.recv, rest)
         self.pid = None
-        self.svpid = None
+        self.sv = None
         self.exited = False
         self.finished = False
         self.ending = threading.Lock()
@@ -490,8 +489,10 @@ class Relay:
                 if got is None:
                     return
                 kind, body = got
-                if kind in (b"S", b"P") and body.isdigit():
-                    setattr(self, "svpid" if kind == b"S" else "pid", int(body))
+                if kind == b"S" and re.fullmatch(rb"[0-9]+ [0-9]+", body):
+                    self.sv = tuple(body.decode().split())
+                elif kind == b"P" and body.isdigit():
+                    self.pid = int(body)
                 self.exited = self.exited or kind == b"Z"
                 if client:
                     try:
@@ -533,17 +534,21 @@ class Relay:
             pass
 
     def kill_by_pid(self):
-        """The command killed in the VM by its supervisor's pid (or its own), with every process under it, where the
-        supervisor may not have: docker exec is gone."""
-        target = self.svpid if self.svpid is not None else self.pid
-        if target is not None and not self.exited:
-            log(self.project.zone, f"{self.project.container}: killing pid {target} and everything under it")
-            user = f"{self.project.uid}:{self.project.gid}"
-            args = ("exec", "--user", user, self.project.container, "python3", "/invz/sv.py", "--kill", str(target))
-            try:
-                docker(self.project.conf, *args, check=False)
-            except Refused as error:
-                log(self.project.zone, f"{self.project.container}: {error}")
+        """The supervisor killed in the VM, with every process under it, where it may not have ended them itself:
+        docker exec is gone. By the pid and start time it reported, so never another process that took its pid; with
+        none reported, stop is the one kill left, as it always is the one that never depends on the VM's side."""
+        if self.exited:
+            return
+        if self.sv is None:
+            log(self.project.zone, f"{self.project.container}: no supervisor's pid to kill; stop kills the VM")
+            return
+        log(self.project.zone, f"{self.project.container}: killing pid {self.sv[0]} and everything under it")
+        user = f"{self.project.uid}:{self.project.gid}"
+        args = ("exec", "--user", user, self.project.container, "python3", "/invz/sv.py", "--kill", *self.sv)
+        try:
+            docker(self.project.conf, *args, check=False)
+        except Refused as error:
+            log(self.project.zone, f"{self.project.container}: {error}")
 
     def run(self):
         threads = [threading.Thread(target=f, daemon=True) for f in (self.up, self.down, self.stderr)]
@@ -573,7 +578,7 @@ class Relay:
 def execute(conn, project, req, rest):
     cwd = req["cwd"]
     if not clean(cwd) or not (inside(cwd, project.path) or inside(cwd, project.worktrees)):
-        raise Refused(f"cwd isn't in the project or its worktrees: {cwd}")
+        raise Refused(f"cwd isn't in the project or its worktrees: {shown(cwd)}")
     project.there()
     with project:
         project.ensure()
@@ -588,7 +593,7 @@ def execute(conn, project, req, rest):
         start_new_session=True,
     )
     conn.sendall(b'{"ok":true}\n')
-    log(project.zone, f"exec in {project.container}: {os.path.basename(req['argv'][0])}")
+    log(project.zone, f"exec in {project.container}: {shown(os.path.basename(req['argv'][0]), 40)}")
     return Relay(conn, proc, project, rest).run()
 
 

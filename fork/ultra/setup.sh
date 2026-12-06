@@ -106,7 +106,7 @@ runuser -u "$ZONE_USER" -- mkdir -p -m 750 "/home/$ZONE_USER/projects"
 runuser -u "$ZONE_USER" -- mkdir -p -m 750 "/home/$ZONE_USER/projects/.worktrees"
 install -d -m 755 /usr/local/lib/invz/vm
 install -m 644 "$HERE/vm/broker.py" "$HERE/vm/sv.py" /usr/local/lib/invz/vm/
-for unit in vm.socket vm@.service; do
+for unit in vm.socket vm@.service vm.slice; do
   sed -e "s#@ZONE@#$INVAPP_ZONE#g" "$HERE/vm/invz-$unit" > "/etc/systemd/system/.invz-$INVAPP_ZONE-$unit"
   mv "/etc/systemd/system/.invz-$INVAPP_ZONE-$unit" "/etc/systemd/system/invz-$INVAPP_ZONE-$unit"
 done

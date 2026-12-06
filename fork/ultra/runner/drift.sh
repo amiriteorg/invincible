@@ -35,7 +35,8 @@ COPIES="/usr/local/sbin/invz-deploy fork/ultra/runner/deploy.sh
 /etc/systemd/system/invz-@ZONE@-backup-drill.service fork/ultra/invz-backup-drill.service filled
 /etc/systemd/system/invz-@ZONE@-backup-drill.timer fork/ultra/invz-backup-drill.timer filled
 /etc/systemd/system/invz-@ZONE@-vm.socket fork/ultra/vm/invz-vm.socket filled
-/etc/systemd/system/invz-@ZONE@-vm@.service fork/ultra/vm/invz-vm@.service filled"
+/etc/systemd/system/invz-@ZONE@-vm@.service fork/ultra/vm/invz-vm@.service filled
+/etc/systemd/system/invz-@ZONE@-vm.slice fork/ultra/vm/invz-vm.slice filled"
 fill() { sed -e "s#@ZONE@#$ZONE#g" -e "s#@PORT@#$PORT#g"; }
 said=0 total=0
 while read -r copy file filled; do

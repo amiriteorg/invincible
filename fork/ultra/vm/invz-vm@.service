@@ -12,9 +12,11 @@ StandardInput=socket
 StandardOutput=journal
 StandardError=journal
 UMask=0077
-# A broker is one Python process and a docker CLI; a runaway one takes no more than this.
+# A broker is one Python process and a docker CLI; a runaway one takes no more than this, and the zone's brokers together
+# no more than their slice's.
 MemoryMax=256M
 TasksMax=64
+Slice=invz-@ZONE@-vm.slice
 NoNewPrivileges=yes
 # Mounts (CAP_SYS_ADMIN); the zone's own folders, 0700 and 0750, walked and its worktree folder made there.
 CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_CHOWN
