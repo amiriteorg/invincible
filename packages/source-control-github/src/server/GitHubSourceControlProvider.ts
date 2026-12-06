@@ -620,7 +620,9 @@ export const make = Effect.gen(function* () {
   const readRemotes = (cwd: string) =>
     Effect.all([
       gitRead(cwd, ["remote", "-v"]).pipe(
-        Effect.map((result) => (result.exitCode === 0 ? result.stdout : null)),
+        Effect.map((result) =>
+          result.exitCode === 0 ? { stdout: result.stdout, whole: !result.stdoutTruncated } : null,
+        ),
         Effect.orElseSucceed(() => null),
       ),
       readConfig(cwd, "^remote\\..*\\.gh-resolved$").pipe(
@@ -628,7 +630,7 @@ export const make = Effect.gen(function* () {
       ),
     ]).pipe(
       Effect.map(([remotes, marks]) => ({
-        remotes: remotes ?? "",
+        remotes: remotes?.stdout ?? "",
         // As gh writes its marks: one word a value, which any other is not. Spaces and tabs around it
         // go, as around the list's entries.
         resolved: marks.records
@@ -637,7 +639,7 @@ export const make = Effect.gen(function* () {
             return /^\S+$/u.test(mark) ? [`${key} ${mark}`] : [];
           })
           .join("\n"),
-        read: remotes !== null && marks.whole,
+        read: remotes !== null && remotes.whole && marks.whole,
       })),
     );
 

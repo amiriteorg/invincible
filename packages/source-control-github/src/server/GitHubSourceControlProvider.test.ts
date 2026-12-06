@@ -168,6 +168,8 @@ function harness(input: {
   readonly configEntries?: ReadonlyArray<readonly [string, string]>;
   readonly resolvedExitCode?: number;
   readonly resolvedTruncated?: boolean | "marks" | "list";
+  /** `git remote -v` exits 0 with its output cut short. */
+  readonly remotesTruncated?: boolean;
   /** `marks once`: only the first read of gh's marks times out. */
   readonly resolvedTimesOut?: boolean | "marks" | "list" | "marks once";
   readonly gitFailure?: unknown;
@@ -213,7 +215,12 @@ function harness(input: {
     git: hostGit,
     process: {
       run: (args) => {
-        if (args.args[0] === "remote") return Effect.succeed(processOutput(input.remotes));
+        if (args.args[0] === "remote") {
+          return Effect.succeed({
+            ...processOutput(input.remotes),
+            stdoutTruncated: input.remotesTruncated === true,
+          });
+        }
         const pattern = args.args.at(-1) ?? "";
         const kinds = [
           ...(pattern.includes("gh-resolved") ? ["marks"] : []),
@@ -689,6 +696,8 @@ describe("GitHubSourceControlProvider writes", () => {
     { host: "github.com", listed: "me/web", hint: null, read: "marks", target: "me/web" },
     // The read that chose the target must be whole: a later whole read doesn't clear a choice made without gh's marks.
     { host: "github.com", listed: "acme/*", hint: null, read: "marks once" },
+    // The remotes cut short could have dropped the one gh's mark names, so they refuse as the marks and list do.
+    { host: "github.com", listed: "acme/*", hint: null, read: "remotes" },
     // A mark set by hand with spaces around it is still gh's default, as the list's entries are trimmed.
     {
       host: "github.com",
@@ -716,6 +725,7 @@ describe("GitHubSourceControlProvider writes", () => {
         ],
         ...(read === "exit 128" ? { resolvedExitCode: 128 } : {}),
         ...(read === "timeout" ? { resolvedTimesOut: true } : {}),
+        ...(read === "remotes" ? { remotesTruncated: true } : {}),
         ...(read === "marks once" ? { resolvedTimesOut: "marks once" as const } : {}),
         ...(read === "list timeout" ? { resolvedTimesOut: "list" as const } : {}),
         ...(read === "list" || read === "marks" ? { resolvedTruncated: read } : {}),
