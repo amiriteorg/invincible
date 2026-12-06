@@ -3,15 +3,18 @@
 #                                 restarted and answering; one that doesn't answer goes back to the release before
 #   snapshot <live-sha>           SQLite's online backup of the database, as the zone's user (who alone can read it), checked
 #                                 whole by nobody (PRAGMA integrity_check), kept root's (0600) as
-#                                 $ZONE_BACKUPS/<sha12>-<utc>.sqlite; the 5 newest stay
-#   prune                         after a release answers: current and the 2 put in place before it stay, the rest go
-# fork/ultra/userdata.py, root's copy in $INVZ_LIB, does the database's part.
+#                                 $ZONE_BACKUPS/<sha12>-<utc>.sqlite; the 5 newest stay. A zone with a live release and no
+#                                 database is refused: only a zone's first release has none to keep
+#   prune                         after a release answers: current and the 2 others placed most recently stay, the rest go
+# Each placing of a release (current moved to it) is a line of the zone's history ($ZONE_BASE/history: "<utc> placed <sha>"),
+# which says what was placed when; a folder's time doesn't (tar sets it). fork/ultra/userdata.py, root's copy in $INVZ_LIB,
+# does the database's part.
 
 snapshot() {
   local live=$1 db=$ZONE_DATA/statev2.sqlite file said threads migration
   if [ ! -e "$db" ]; then
-    echo "no database in $ZONE_DATA yet: nothing to snapshot"
-    return 0
+    echo "${live:0:12} is live in zone $INVAPP_ZONE, but there is no database at $db: a person looks" >&2
+    return 1
   fi
   [ -f "$INVZ_LIB/userdata.py" ] || { echo "no $INVZ_LIB/userdata.py: fork/ultra/setup.sh installs it" >&2; return 1; }
   mkdir -p "$ZONE_BACKUPS" && chmod 700 "$ZONE_BACKUPS"
@@ -29,7 +32,8 @@ snapshot() {
     echo "the snapshot of the database under ${live:0:12} isn't whole: ${said:-no answer}" >&2
     return 1
   fi
-  mv "$file.new" "$file"
+  # In an || list (switch_to's), errexit is off here: each step that can fail says so.
+  mv "$file.new" "$file" || { rm -f "$file.new"; echo "the snapshot couldn't be kept as $file" >&2; return 1; }
   read -r _ threads migration <<< "$said"
   echo "the database under ${live:0:12} snapshotted, whole ($threads threads, migration $migration): $file"
   # shellcheck disable=SC2012
@@ -37,28 +41,39 @@ snapshot() {
     while IFS= read -r old; do rm -f "$ZONE_BACKUPS/$old"; done
 }
 
-point() { ln -sfnT "releases/$1" "$ZONE_BASE/.current" && mv -T "$ZONE_BASE/.current" "$ZONE_BASE/current"; }
+point() {
+  local history=$ZONE_BASE/history
+  ln -sfnT "releases/$1" "$ZONE_BASE/.current" && mv -T "$ZONE_BASE/.current" "$ZONE_BASE/current" || return 1
+  { printf '%s placed %s\n' "$(date -u +%Y%m%dT%H%M%SZ)" "$1" >> "$history" &&
+    tail -n 100 "$history" > "$history.new" && mv "$history.new" "$history"; } ||
+    echo "zone $INVAPP_ZONE's history couldn't be written ($history): pruning keeps by folder time" >&2
+}
 
 answers() { for _ in $(seq 1 120); do curl -fs -m 2 -o /dev/null "http://127.0.0.1:$INVAPP_PORT/.well-known/t3/environment" && return 0; sleep 0.25; done; return 1; }
 
-# Releases by when each was put in place (its folder's time: release.sh never touches one after), newest first.
-releases_by_age() {
-  # shellcheck disable=SC2012
-  ls -1t "$ZONE_BASE/releases" | grep -E '^[0-9a-f]{40}$' || true
+# The releases placed before, most recently placed first, each once, current and folders gone left out (the history); then
+# any the history doesn't name (placed before it began), newest folder first.
+placed() {
+  local current=$1 history=$ZONE_BASE/history one
+  {
+    [ ! -f "$history" ] || awk '$2 == "placed" {line[++n] = $3} END {for (i = n; i > 0; i--) print line[i]}' "$history"
+    # shellcheck disable=SC2012
+    ls -1t "$ZONE_BASE/releases" | grep -E '^[0-9a-f]{40}$' || true
+  } | awk -v current="$current" 'NF && $0 != current && !seen[$0]++' | while IFS= read -r one; do
+    if [ -d "$ZONE_BASE/releases/$one" ]; then echo "$one"; fi
+  done
 }
 
 prune() {
-  local current one seen= kept=0
+  local current keep one
   current=$(readlink "$ZONE_BASE/current" 2> /dev/null | sed -n 's#^releases/\([0-9a-f]\{40\}\)$#\1#p' || true)
   [ -n "$current" ] || { echo "current isn't a release this reads: nothing pruned" >&2; return 0; }
-  for one in $(releases_by_age); do
-    if [ "$one" = "$current" ]; then
-      seen=1
-    elif [ -n "$seen" ] && [ "$kept" -lt 2 ]; then
-      kept=$((kept + 1))
-    else
-      rm -rf "${ZONE_BASE:?}/releases/$one" && echo "pruned release ${one:0:12}"
-    fi
+  # awk reads to the end where head would stop early: under pipefail its SIGPIPE would end the release.
+  keep=" $current $(placed "$current" | awk 'NR <= 2' | tr '\n' ' ') "
+  # shellcheck disable=SC2012
+  for one in $(ls -1 "$ZONE_BASE/releases" | grep -E '^[0-9a-f]{40}$'); do
+    case "$keep" in *" $one "*) continue ;; esac
+    rm -rf "${ZONE_BASE:?}/releases/$one" && echo "pruned release ${one:0:12}"
   done
   # A staging folder a release cut short left (release.sh holds the zone's lock, so none is in use now).
   find "$ZONE_BASE/releases" -mindepth 1 -maxdepth 1 -name '.new-*' -exec rm -rf {} + 2> /dev/null || true

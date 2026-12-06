@@ -1,7 +1,7 @@
 // Run: node --test fork/ultra/switch.test.ts
 // A zone's release goes live (fork/ultra/switch.sh, as release.sh runs it) in folders here: the database's snapshot is in
-// place before current moves, one that isn't whole stops the release, five stay; once a release answers, current and the
-// two before it stay. Root's commands are stood in for; GNU's ln and mv move current (gln and gmv on a Mac).
+// place before current moves, one that isn't whole (or kept) stops the release, five stay; current and the two others placed
+// most recently stay. Root's commands are stood in for; GNU's ln and mv (gln, gmv on a Mac) and Bash 5 do the moving.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -10,15 +10,35 @@ import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
 const ULTRA = import.meta.dirname;
-const has = (command: string, args: ReadonlyArray<string>) =>
-  NodeChildProcess.spawnSync(command, args, { encoding: "utf8" }).stdout?.includes("GNU") ?? false;
-/** GNU's ln and mv, which switch.sh's moves need (-T); null where there are none. */
-const GNU = (["ln", "mv"] as const).map((tool) =>
-  has(tool, ["--version"]) ? tool : has(`g${tool}`, ["--version"]) ? `g${tool}` : null,
+/** A command's whole path, found before the stand-ins are on PATH: a stand-in named ln must never run itself. */
+const which = (command: string) =>
+  NodeChildProcess.spawnSync("sh", ["-c", `command -v ${command}`], {
+    encoding: "utf8",
+  }).stdout.trim();
+const gnuTool = (tool: string) =>
+  [tool, `g${tool}`]
+    .map(which)
+    .find(
+      (path) =>
+        path.startsWith("/") &&
+        NodeChildProcess.spawnSync(path, ["--version"], { encoding: "utf8" }).stdout?.includes(
+          "GNU",
+        ),
+    ) ?? null;
+/** GNU's ln and mv, which switch.sh's moves need (-T), by their whole paths; null where there are none. */
+const GNU = (["ln", "mv"] as const).map(gnuTool);
+/** A Bash of 5 or more (switch.sh reads EPOCHREALTIME), as Ultra has; a Mac's own is 3.2. */
+const BASH = ["bash", "/opt/homebrew/bin/bash", "/usr/local/bin/bash", "/bin/bash"].find(
+  (bash) =>
+    Number(
+      NodeChildProcess.spawnSync(bash, ["-c", "echo ${BASH_VERSINFO[0]}"], { encoding: "utf8" })
+        .stdout,
+    ) >= 5,
 );
-const gnu = GNU.every((tool) => tool !== null)
-  ? {}
-  : { skip: "no GNU ln and mv here (on a Mac: brew install coreutils)" };
+const gnu =
+  GNU.every((tool) => tool !== null) && BASH !== undefined
+    ? {}
+    : { skip: "no GNU ln and mv, or no Bash 5, here (on a Mac: brew install coreutils bash)" };
 
 const sha = (n: number) => `${String(n).repeat(12).slice(0, 12)}${"0".repeat(28)}`;
 const A = sha(1);
@@ -64,15 +84,23 @@ const STUBS: Readonly<Record<string, string>> = {
   // The zone's server answers where current's release says it does.
   curl: '[ -e "$CURRENT/answers" ]',
   sleep: "true",
-  // Every move of current: what the snapshots' folder held as it moved.
-  mv: 'if [ "${*: -1}" = "$CURRENT" ]; then n=$(ls "$STATE" | grep -c "^at-move" || true); ls "$BACKUPS" > "$STATE/at-move-$n" 2> /dev/null || true; fi; exec "$GNU_MV" "$@"',
+  // Every move of current: what the snapshots' folder held as it moved. A snapshot's keeping fails where told to.
+  mv: [
+    'if [ "${*: -1}" = "$CURRENT" ]; then n=$(ls "$STATE" | grep -c "^at-move" || true); ls "$BACKUPS" > "$STATE/at-move-$n" 2> /dev/null || true; fi',
+    'case "$1" in *.sqlite.new) [ ! -e "$STATE/keeping-fails" ] || exit 1 ;; esac',
+    'exec "$GNU_MV" "$@"',
+  ].join("\n"),
   ln: 'exec "$GNU_LN" "$@"',
 };
 
-/** A zone in folders of its own: its releases (oldest first, each put in place a minute after the one before), current. */
+/**
+ * A zone in folders of its own: its releases (each folder a minute newer than the one before, as tar may leave them), what
+ * the history says was placed (oldest first), and current.
+ */
 function zone(options: {
   releases: ReadonlyArray<string>;
   current?: string;
+  placed?: ReadonlyArray<string>;
   answers?: ReadonlyArray<string>;
   threads?: number | null;
 }) {
@@ -92,6 +120,13 @@ function zone(options: {
   });
   if (options.current !== undefined)
     NodeFS.symlinkSync(`releases/${options.current}`, NodePath.join(base, "current"));
+  if (options.placed !== undefined)
+    NodeFS.writeFileSync(
+      NodePath.join(base, "history"),
+      options.placed
+        .map((release, index) => `2026120${index + 1}T000000Z placed ${release}\n`)
+        .join(""),
+    );
   if (options.threads !== null)
     database(NodePath.join(data, "statev2.sqlite"), options.threads ?? 3);
   for (const [name, body] of Object.entries(STUBS))
@@ -106,7 +141,7 @@ function zone(options: {
       "set -euo pipefail",
       'switch_to "$@"',
     ].join("\n");
-    const ran = NodeChildProcess.spawnSync("bash", ["-s", "--", ...args], {
+    const ran = NodeChildProcess.spawnSync(BASH ?? "bash", ["-s", "--", ...args], {
       input: script,
       encoding: "utf8",
       env: {
@@ -247,36 +282,113 @@ NodeTest.test("the five newest snapshots stay", gnu, () => {
   }
 });
 
-NodeTest.test("a zone's first release, with no database yet, needs no snapshot", gnu, () => {
+NodeTest.test(
+  "a zone's first release, with no live release and no database yet, needs no snapshot",
+  gnu,
+  () => {
+    const z = zone({ releases: [A, B], answers: [B], threads: null });
+    try {
+      const ran = z.run(B);
+      NodeAssert.equal(ran.status, 0, ran.stderr);
+      NodeAssert.equal(z.read.current(), `releases/${B}`);
+      NodeAssert.deepEqual(z.read.snapshots(), []);
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test("a zone with a live release and no database refuses the release", gnu, () => {
   const z = zone({ releases: [A, B], current: A, answers: [B], threads: null });
   try {
     const ran = z.run(B);
-    NodeAssert.equal(ran.status, 0, ran.stderr);
-    NodeAssert.match(ran.stdout, /no database in .* yet: nothing to snapshot/);
-    NodeAssert.equal(z.read.current(), `releases/${B}`);
+    NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+    NodeAssert.match(
+      ran.stderr,
+      /111111111111 is live in zone t1, but there is no database at .*: a person looks/,
+    );
+    NodeAssert.equal(z.read.current(), `releases/${A}`);
+    NodeAssert.doesNotMatch(ran.calls, /systemctl restart/);
+  } finally {
+    z.done();
+  }
+});
+
+NodeTest.test("a snapshot that can't be kept stops the release before current moves", gnu, () => {
+  const z = zone({ releases: [A, B], current: A, answers: [B] });
+  try {
+    NodeFS.writeFileSync(NodePath.join(z.state, "keeping-fails"), "");
+    const ran = z.run(B);
+    NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+    NodeAssert.match(ran.stderr, /the snapshot couldn't be kept as /);
+    NodeAssert.equal(z.read.current(), `releases/${A}`);
+    NodeAssert.deepEqual(z.read.snapshots(), []);
+    NodeAssert.doesNotMatch(ran.calls, /systemctl restart/);
   } finally {
     z.done();
   }
 });
 
 NodeTest.test(
-  "once a release answers, current and the two put in place before it stay",
+  "once a release answers, current and the two others placed most recently stay, whatever their folders' times",
   gnu,
   () => {
     const releases = [1, 2, 3, 4, 5, 6].map(sha);
-    // 6 was put in place last but isn't the one going live (a candidate): it goes too.
-    const z = zone({ releases, current: releases[3], answers: [releases[4]!] });
+    // Placed 1, 3, 2, 4, the folders' times saying otherwise; 6 was staged and never placed (a candidate).
+    const z = zone({
+      releases,
+      current: releases[3],
+      placed: [releases[0]!, releases[2]!, releases[1]!, releases[3]!],
+      answers: [releases[4]!],
+    });
     try {
       NodeFS.mkdirSync(NodePath.join(z.base, "releases", ".new-cut-short"));
       const ran = z.run(releases[4]!);
       NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
-      NodeAssert.deepEqual(z.read.releases(), [releases[2], releases[3], releases[4]]);
+      NodeAssert.deepEqual(z.read.releases(), [releases[1], releases[3], releases[4]]);
       NodeAssert.equal(ran.stdout.match(/^pruned release /gm)?.length, 3);
+      NodeAssert.match(
+        NodeFS.readFileSync(NodePath.join(z.base, "history"), "utf8"),
+        new RegExp(`placed ${releases[4]}\n$`),
+      );
     } finally {
       z.done();
     }
   },
 );
+
+NodeTest.test("a release gone back from stays, to go forward to again", gnu, () => {
+  const C = sha(3);
+  const D = sha(4);
+  const z = zone({ releases: [A, B, C], current: C, placed: [A, B, C], answers: [A, B, C] });
+  try {
+    // Back to B, by hand: C, placed after it, stays to go forward to.
+    NodeAssert.equal(z.run(B).status, 0);
+    NodeAssert.deepEqual(z.read.releases(), [A, B, C]);
+    NodeAssert.equal(z.run(C).status, 0);
+    NodeAssert.equal(z.read.current(), `releases/${C}`);
+    // D, staged now and placed: B and C, placed last before it, stay; A goes.
+    NodeFS.mkdirSync(NodePath.join(z.base, "releases", D, "apps/server/dist"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(z.base, "releases", D, "answers"), "");
+    const ran = z.run(D);
+    NodeAssert.equal(ran.status, 0, ran.stderr);
+    NodeAssert.deepEqual(z.read.releases(), [B, C, D]);
+  } finally {
+    z.done();
+  }
+});
+
+NodeTest.test("with no history yet, the newest folders stay beside current", gnu, () => {
+  const releases = [1, 2, 3, 4, 5, 6].map(sha);
+  const z = zone({ releases, current: releases[3], answers: [releases[4]!] });
+  try {
+    const ran = z.run(releases[4]!);
+    NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
+    NodeAssert.deepEqual(z.read.releases(), [releases[3], releases[4], releases[5]]);
+  } finally {
+    z.done();
+  }
+});
 
 NodeTest.test(
   "a release that doesn't answer goes back to the one before, and nothing is pruned",

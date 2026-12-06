@@ -18,5 +18,7 @@ ZONE_TABLE="invz_$INVAPP_ZONE"
 # Its server's data (the database, secrets/, settings.json), and root's snapshots of the database (fork/ultra/switch.sh).
 ZONE_DATA="/home/$ZONE_USER/.invincible-app/userdata"
 ZONE_BACKUPS="/var/backups/invz-$INVAPP_ZONE"
+# One release into the zone at a time, and nothing that reads its live release while one goes in (release.sh, backup.sh).
+ZONE_LOCK="/run/invz-$INVAPP_ZONE.lock"
 # Root's copies of the fork's scripts that every zone of the machine shares (fork/ultra/runner/setup.sh, fork/ultra/setup.sh).
 INVZ_LIB=/usr/local/lib/invz

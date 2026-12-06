@@ -10,6 +10,8 @@ OnFailure=sovware-alert@%n.service
 [Service]
 Type=oneshot
 Environment=INVAPP_ZONE=@ZONE@ INVAPP_PORT=@PORT@
+# The zone's release lock, which a backup waits on (backup.sh): made if no release made it yet. As root (+).
+ExecStartPre=+/usr/bin/touch /run/invz-@ZONE@.lock
 ExecStart=/usr/local/lib/invz/backup.sh run
 # The bucket's key and settings, and the age recipient (root's, 0600): this unit alone reads them, as its credentials.
 LoadCredential=r2:/root/invincible-backups/r2/credentials.env

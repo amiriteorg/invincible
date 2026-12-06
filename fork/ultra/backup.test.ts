@@ -22,12 +22,14 @@ const OBJECT = /^invz-t1\/\d{4}\/\d{2}\/\d{2}\/userdata-\d{8}T\d{6}Z\.tar\.gz\.a
 const CURL = `#!/usr/bin/env node
 const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
 const args = process.argv.slice(2);
-let method = "GET", out = null, upload = null, dump = null, write = null, config = false, sigv4 = null, url = null;
+let method = "GET", out = null, upload = null, dump = null, write = null, config = false, sigv4 = null, url = null, most = null;
 const headers = {};
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
   if (a === "-K") config = args[++i] === "-";
   else if (a === "-sS") {}
+  else if (a === "--connect-timeout") ++i;
+  else if (a === "--max-time") most = Number(args[++i]);
   else if (a === "--aws-sigv4") sigv4 = args[++i];
   else if (a === "-X") method = args[++i];
   else if (a === "-o") out = args[++i];
@@ -39,13 +41,19 @@ for (let i = 0; i < args.length; i++) {
   else { console.error("curl stand-in: no such option " + a); process.exit(2); }
 }
 const user = config ? (/^user = "([^"]*)"$/m.exec(fs.readFileSync(0, "utf8")) ?? [])[1] : undefined;
-fs.appendFileSync(process.env.S3_LOG, JSON.stringify({ args, method, url, user }) + "\\n");
+fs.appendFileSync(process.env.S3_LOG, JSON.stringify({ args, method, url, user, most }) + "\\n");
 const reply = (status, body = Buffer.alloc(0), extra = {}) => {
   if (out) fs.writeFileSync(out, body);
   if (dump) fs.writeFileSync(dump, "HTTP/1.1 " + status + "\\r\\n" + Object.entries(extra).map(([k, v]) => k + ": " + v + "\\r\\n").join("") + "\\r\\n");
   if (write === "%{http_code}") process.stdout.write(String(status));
   process.exit(0);
 };
+// A bucket that never answers: curl gives up at its --max-time (exit 28, status 000), or waits forever with none.
+if (fs.existsSync(path.join(process.env.BUCKET_DIR, ".silent"))) {
+  if (most === null) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+  if (write === "%{http_code}") process.stdout.write("000");
+  process.exit(28);
+}
 const u = new URL(url);
 const [, bucket, ...rest] = u.pathname.split("/");
 if (user !== process.env.S3_USER || sigv4 !== "aws:amz:auto:s3" || u.origin !== process.env.S3_ENDPOINT || bucket !== process.env.S3_BUCKET) reply(403);
@@ -100,6 +108,23 @@ db.commit(); db.close()`,
   NodeAssert.equal(made.status, 0, made.stderr);
 }
 
+/** flock [-w seconds] <fd>, as util-linux's, on a file descriptor it inherits (a Mac has no flock). */
+const FLOCK = `#!/usr/bin/env python3
+import fcntl, sys, time
+args = sys.argv[1:]
+wait = float(args[1]) if args[:1] == ["-w"] else None
+fd = int(args[-1])
+deadline = time.monotonic() + (wait or 0)
+while True:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        sys.exit(0)
+    except OSError:
+        if wait is not None and time.monotonic() >= deadline:
+            sys.exit(1)
+        time.sleep(0.1)
+`;
+
 function world() {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-backup-"));
   const at = (...parts: string[]) => NodePath.join(root, ...parts);
@@ -121,13 +146,16 @@ function world() {
     id: '#!/usr/bin/env bash\n[ "$1" = -u ] && echo 0 || exec /usr/bin/id "$@"\n',
     runuser:
       '#!/usr/bin/env bash\necho "runuser $*" >> "$CALLS"\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n',
+    flock: FLOCK,
   };
+  NodeFS.writeFileSync(at("zone.lock"), "");
   for (const [name, body] of Object.entries(stubs))
     NodeFS.writeFileSync(at("bin", name), body, { mode: 0o755 });
-  const run = (mode: string) => {
+  const run = (mode: string, env: Readonly<Record<string, string>> = {}) => {
     const script = [
       NodeFS.readFileSync(NodePath.join(ULTRA, "zone.sh"), "utf8"),
       `ZONE_BASE='${at("opt")}' ZONE_DATA='${at("userdata")}' ZONE_BACKUPS='${at("backups")}' INVZ_LIB='${ULTRA}'`,
+      `ZONE_LOCK='${at("zone.lock")}'`,
       NodeFS.readFileSync(NodePath.join(ULTRA, "backup.sh"), "utf8"),
     ].join("\n");
     return NodeChildProcess.spawnSync("bash", ["-s", "--", mode], {
@@ -144,7 +172,9 @@ function world() {
         S3_ENDPOINT: ENDPOINT,
         S3_BUCKET: BUCKET,
         BUCKET_DIR: at("bucket"),
+        ...env,
       },
+      timeout: 60_000,
     });
   };
   const objects = () =>
@@ -158,7 +188,15 @@ function world() {
       ? NodeFS.readFileSync(at("requests"), "utf8")
           .split("\n")
           .filter(Boolean)
-          .map((line) => JSON.parse(line) as { args: string[]; method: string; url: string })
+          .map(
+            (line) =>
+              JSON.parse(line) as {
+                args: string[];
+                method: string;
+                url: string;
+                most: number | null;
+              },
+          )
       : [];
   /** An object put by hand, as the bucket would hold it. */
   const put = (key: string, body: Buffer) => {
@@ -318,7 +356,7 @@ for (const [why, spoil, said] of [
         Buffer.from("age-encryption.org/v1\n"),
       );
     },
-    /its newest backup, invz-t1\/2026\/11\/01\/userdata-20261101T032000Z\.tar\.gz\.age, is \d+ hours old/,
+    /its newest backup, invz-t1\/2026\/11\/01\/userdata-20261101T032000Z\.tar\.gz\.age, is over 36 hours old \(\d+ h \d+ min\)/,
   ],
   [
     "isn't there",
@@ -376,3 +414,131 @@ NodeTest.test(
     NodeAssert.ok(setup.includes('install -m 755 "$HERE/backup.sh" /usr/local/lib/invz/backup.sh'));
   },
 );
+
+NodeTest.test("a credential whose last line has no newline is read whole", () => {
+  const w = world();
+  try {
+    const r2 = NodeFS.readFileSync(w.at("creds/r2"), "utf8").trimEnd();
+    // R2_BUCKET last, and no newline after it.
+    NodeFS.writeFileSync(w.at("creds/r2"), r2);
+    NodeAssert.ok(r2.endsWith(`R2_BUCKET=${BUCKET}`));
+    const ran = w.run("run");
+    NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
+    NodeAssert.equal(w.objects().length, 1);
+  } finally {
+    w.done();
+  }
+});
+
+NodeTest.test("the drill fails where the newest backup is 36 hours and a half old", () => {
+  const w = world();
+  try {
+    // Its time from python here, as the drill reads it: 36 h 30 min ago.
+    const stamp = NodeChildProcess.execFileSync(
+      "python3",
+      [
+        "-I",
+        "-c",
+        "import datetime; print((datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=36, minutes=30)).strftime('%Y%m%dT%H%M%SZ'))",
+      ],
+      { encoding: "utf8" },
+    ).trim();
+    const key = `invz-t1/${stamp.slice(0, 4)}/${stamp.slice(4, 6)}/${stamp.slice(6, 8)}/userdata-${stamp}.tar.gz.age`;
+    w.put(key, Buffer.from("age-encryption.org/v1\n-> X25519 x\n--- y\n"));
+    const drilled = w.run("drill");
+    NodeAssert.equal(drilled.status, 1, drilled.stdout + drilled.stderr);
+    NodeAssert.match(drilled.stderr, /is over 36 hours old \(36 h 30 min\)/);
+  } finally {
+    w.done();
+  }
+});
+
+NodeTest.test("no request waits on a bucket that never answers", () => {
+  const w = world();
+  try {
+    NodeFS.writeFileSync(w.at("bucket", ".silent"), "");
+    for (const mode of ["run", "drill"]) {
+      const ran = w.run(mode);
+      NodeAssert.equal(ran.status, 1, `${mode}: ${ran.stdout}${ran.stderr}`);
+      NodeAssert.match(ran.stderr, /the bucket answered 000 to /);
+    }
+    for (const one of w.requests())
+      NodeAssert.ok((one.most ?? 0) > 0, `${one.method} ${one.url} has no --max-time`);
+  } finally {
+    w.done();
+  }
+});
+
+NodeTest.test(
+  "a backup waits for a release going in, and fails where it doesn't end in time",
+  async () => {
+    const w = world();
+    // A release holds the zone's lock, as release.sh does.
+    const holder = NodeChildProcess.spawn(
+      "python3",
+      [
+        "-I",
+        "-c",
+        "import fcntl, sys, time; f = open(sys.argv[1]); fcntl.flock(f, fcntl.LOCK_EX); print('held', flush=True); time.sleep(120)",
+        w.at("zone.lock"),
+      ],
+      { stdio: ["ignore", "pipe", "inherit"] },
+    );
+    try {
+      await new Promise<void>((resolve) => holder.stdout.once("data", () => resolve()));
+      const ran = w.run("run", { INVZ_LOCK_WAIT_SECONDS: "1" });
+      NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+      NodeAssert.match(ran.stderr, /a release held the zone's lock for 1 s: no backup this time/);
+      NodeAssert.deepEqual(w.objects(), []);
+    } finally {
+      holder.kill();
+      w.done();
+    }
+  },
+);
+
+NodeTest.test("a settings.json that is a link is packed as what it points at, and named", () => {
+  const w = world();
+  try {
+    NodeFS.mkdirSync(w.at("dotfiles"));
+    NodeFS.renameSync(w.at("userdata/settings.json"), w.at("dotfiles/settings.json"));
+    NodeFS.symlinkSync(w.at("dotfiles/settings.json"), w.at("userdata/settings.json"));
+    const ran = w.run("run");
+    NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
+    NodeAssert.match(ran.stderr, /packed as what they point at: settings\.json/);
+    const verified = NodeChildProcess.spawnSync(
+      "python3",
+      ["-I", NodePath.join(ULTRA, "userdata.py"), "verify"],
+      { input: opened(NodeFS.readFileSync(w.object(w.objects()[0]!))), encoding: "utf8" },
+    );
+    NodeAssert.equal(verified.status, 0, verified.stderr);
+    NodeAssert.match(
+      verified.stdout,
+      new RegExp(`; settings\\.json was a link to ${w.at("dotfiles/settings.json")}$`, "m"),
+    );
+  } finally {
+    w.done();
+  }
+});
+
+NodeTest.test("a pipe among the secrets fails the backup, by name", () => {
+  const w = world();
+  try {
+    NodeChildProcess.execFileSync("mkfifo", [w.at("userdata/secrets/a-pipe")]);
+    const ran = w.run("run");
+    NodeAssert.equal(ran.status, 1);
+    NodeAssert.match(ran.stderr, /secrets\/a-pipe is no file: not packed/);
+    NodeAssert.deepEqual(w.objects(), []);
+  } finally {
+    w.done();
+  }
+});
+
+NodeTest.test("zone setup wants age before it makes anything", () => {
+  const setup = NodeFS.readFileSync(NodePath.join(ULTRA, "setup.sh"), "utf8");
+  const check = setup.indexOf("command -v age > /dev/null ||");
+  NodeAssert.ok(
+    check > 0 && check < setup.indexOf("useradd"),
+    "age is checked before the zone's user is made",
+  );
+});

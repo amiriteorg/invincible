@@ -92,10 +92,10 @@ def check():
     print(f"ok {'-' if threads is None else threads} {'-' if migration is None else migration}")
 
 
-def member(tar, name, data):
+def member(tar, name, data, mode=0o600):
     info = tarfile.TarInfo(name)
     info.size = len(data)
-    info.mode = 0o600
+    info.mode = mode
     info.mtime = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
     tar.addfile(info, io.BytesIO(data))
 
@@ -107,20 +107,39 @@ def pack(userdata, zone, live):
     if verdict != "ok":
         fail(f"integrity_check: {verdict}")
     files = ["statev2.sqlite"]
+    # A file that is a link (a settings.json kept with dotfiles, which the server supports) is packed as what it points at,
+    # read as the zone's user, and named here; nothing is left out unsaid. A device, a pipe or a linked folder fails.
+    links = {}
 
-    def plain(info):
-        # Files and folders as they are; a link or a device is no data of the server's.
-        if not (info.isfile() or info.isdir()):
-            return None
-        files.append(info.name)
-        return info
+    def regular(tar, path, name):
+        if path.is_symlink():
+            links[name] = os.readlink(path)
+        if not path.is_file():
+            fail(f"{name} is no file: not packed")
+        member(tar, name, path.read_bytes(), mode=path.stat().st_mode & 0o777)
+        files.append(name)
 
     made = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     with tarfile.open(fileobj=sys.stdout.buffer, mode="w|gz") as tar:
         member(tar, "statev2.sqlite", data)
-        for name in ("settings.json", "secrets"):
-            if (base / name).exists():
-                tar.add(base / name, arcname=name, recursive=True, filter=plain)
+        if (base / "settings.json").exists() or (base / "settings.json").is_symlink():
+            regular(tar, base / "settings.json", "settings.json")
+        secrets = base / "secrets"
+        if secrets.exists() or secrets.is_symlink():
+            if secrets.is_symlink() or not secrets.is_dir():
+                fail("secrets is no folder of its own: not packed")
+            for folder, folders, names in os.walk(secrets):
+                here = pathlib.Path(folder)
+                name = here.relative_to(base).as_posix()
+                info = tarfile.TarInfo(name)
+                info.type, info.mode = tarfile.DIRTYPE, here.stat().st_mode & 0o777
+                tar.addfile(info)
+                files.append(name)
+                for one in sorted(folders):
+                    if (here / one).is_symlink():
+                        fail(f"{(here / one).relative_to(base).as_posix()} is a linked folder: not packed")
+                for one in sorted(names):
+                    regular(tar, here / one, (here / one).relative_to(base).as_posix())
         manifest = {
             "zone": zone,
             "release": live,
@@ -134,9 +153,11 @@ def pack(userdata, zone, live):
                 "migration": migration,
             },
             "files": files,
+            "links": links,
         }
         member(tar, "manifest.json", json.dumps(manifest, indent=2).encode())
-    print(f"{zone}: {threads} threads, migration {migration}, integrity ok, {len(data)} bytes, {len(files)} files", file=sys.stderr)
+    said = f"{zone}: {threads} threads, migration {migration}, integrity ok, {len(data)} bytes, {len(files)} files"
+    print(said + (f", packed as what they point at: {', '.join(sorted(links))}" if links else ""), file=sys.stderr)
 
 
 def verify():
@@ -162,9 +183,11 @@ def verify():
     missing = [name for name in manifest["files"] if name not in files]
     if missing:
         fail(f"missing from the pack: {', '.join(missing)}")
+    linked = manifest.get("links") or {}
     print(
         f"ok: zone {manifest['zone']} of {manifest['made']}, release {manifest['release'][:12]}: {threads} threads, "
         f"as made; migration {migration}; integrity ok; {len(manifest['files'])} files"
+        + "".join(f"; {name} was a link to {to}" for name, to in sorted(linked.items()))
     )
 
 
