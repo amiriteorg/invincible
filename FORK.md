@@ -445,12 +445,13 @@ idle hour. It holds an Apple Development certificate, made through App Store Con
 an agent there reaches that project and nothing else of the zone: not its database, its secrets or its other projects.
 
 - **The broker.** One per zone, as root: `invz-<zone>-vm.socket` gives each connection a process of its own, and only the
-  zone's user can connect. It starts a project's VM and runs commands in it. The zone never gets Docker's socket, and the
-  docker CLI never runs with an environment the zone chose.
+  zone's user can connect. It starts a project's VM, at most `vms` of them at once, and runs commands in it. The zone
+  never gets Docker's socket, and the docker CLI never runs with an environment the zone chose.
 - **The project.** A folder of `/home/invz-<zone>/projects/`, walked with no symlink on the way and pinned by its
   descriptor, so a swap after the check is never what the VM mounts. Its worktrees are `projects/.worktrees/<name>`.
 - **A command.** Its supervisor in the VM (`sv.py`) takes its environment in a frame, never through Docker, gives it the
-  only stdin EOF it gets (Kata passes none on), and kills its session when the client goes.
+  only stdin EOF it gets (Kata passes none on), and, as its subreaper, kills every process under it when the client goes,
+  in whatever group or session.
 - **Not in use yet.** The socket is installed, not enabled, and no agent is routed there before the setting that does it.
 
 ## Left out of inv2, for now

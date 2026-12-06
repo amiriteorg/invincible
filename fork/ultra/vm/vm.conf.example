@@ -3,9 +3,11 @@
 image = docker.io/library/python@sha256:<digest>
 # Docker's name for Kata with Cloud Hypervisor (/etc/docker/daemon.json's runtimes; /etc/invz/kata-clh.toml).
 runtime = kata-clh
-# Each project's VM.
+# Each project's VM, and how many of the zone's run at once.
 cpus = 2
 memory = 4g
+pids = 4096
+vms = 4
 # None until the zone's VM network is in (step 2's egress change).
 network = none
 # Written out here, their defaults: the zone's projects folder and its user.

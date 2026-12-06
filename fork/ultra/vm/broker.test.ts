@@ -4,6 +4,7 @@
 // runs sv.py here, as a VM would. Kata itself is tried on Ultra.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
@@ -94,7 +95,11 @@ if args[0] == "inspect":
     if args[-1] not in containers:
         sys.exit(f"Error: No such container: {args[-1]}")
     print(containers[args[-1]])
+elif args[0] == "ps":
+    print("\\n".join(name for name, status in containers.items() if status == "running"))
 elif args[0] == "run":
+    if os.path.exists(f"{here}/run-fails"):
+        sys.exit("Error response from daemon: the VM didn't start")
     containers[args[args.index("--name") + 1]] = "running"
     save(containers)
 elif args[0] == "rm":
@@ -154,11 +159,15 @@ function frames(data: Buffer): Frame[] {
   return out;
 }
 
-function zone(options: { user?: string } = {}) {
+function zone(options: { user?: string; settings?: string[] } = {}) {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-vm-"));
   const home = NodePath.join(dir, "home");
   const projects = NodePath.join(home, "projects");
-  for (const folder of [NodePath.join(projects, "proj"), NodePath.join(home, ".invincible-app")]) {
+  for (const folder of [
+    NodePath.join(projects, "proj"),
+    NodePath.join(projects, "proj2"),
+    NodePath.join(home, ".invincible-app"),
+  ]) {
     NodeFS.mkdirSync(folder, { recursive: true });
   }
   NodeFS.writeFileSync(NodePath.join(projects, "proj/marker"), "A\n");
@@ -181,6 +190,7 @@ function zone(options: { user?: string } = {}) {
       `docker = ${NodePath.join(dir, "docker")}`,
       `state = ${NodePath.join(dir, "state")}`,
       `supervisor = ${NodePath.join(HERE, "sv.py")}`,
+      ...(options.settings ?? []),
       "",
     ].join("\n"),
   );
@@ -434,6 +444,8 @@ NodeTest.test(
           /^a request is one line of at most 1 MiB$/,
         ],
         [{ op: "run", project }, /^not a request: /],
+        [{ op: [], project }, /^not a request: /],
+        [{ op: { ensure: 1 }, project }, /^not a request: /],
         [{ op: "ensure", project, extra: 1 }, /^not a request: /],
         [{ op: "ensure", project: 7 }, /^project is a path$/],
         [{ ...exec, argv: [] }, /^argv is 1 to 4096 strings/],
@@ -498,8 +510,20 @@ NodeTest.test(
       NodeAssert.equal(value("--network"), "none");
       NodeAssert.equal(value("--security-opt"), "no-new-privileges");
       NodeAssert.equal(value("--cap-drop"), "ALL");
+      NodeAssert.equal(value("--pids-limit"), "4096");
       NodeAssert.ok(
-        !run.some((arg) => /privileged|--device|--pid|--ipc|host/.test(arg)),
+        !run.some((arg) =>
+          [
+            "--privileged",
+            "--device",
+            "--pid",
+            "--ipc",
+            "--uts",
+            "--userns",
+            "--cap-add",
+            "host",
+          ].includes(arg),
+        ),
         run.join(" "),
       );
       NodeAssert.deepEqual(
@@ -600,7 +624,7 @@ NodeTest.test(
       NodeAssert.deepEqual(await broker.exits, [0], broker.log());
       NodeAssert.deepEqual(
         got.map(([kind]) => kind).filter((kind) => kind !== "O"),
-        ["P", "Z"],
+        ["S", "P", "Z"],
       );
       const out = Buffer.concat(
         got.filter(([kind]) => kind === "O").map(([, body]) => body),
@@ -742,6 +766,132 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "a client that leaves takes every process of its command with it, in groups and sessions of their own too",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      const broker = await t1.start();
+      // A session of its own, a group of its own, and a daemon whose parent is gone: each prints its pid.
+      const script = [
+        "setsid sleep 300 & echo $!",
+        "python3 -c 'import os, time; os.setpgid(0, 0); print(os.getpid(), flush=True); time.sleep(301)' &",
+        "setsid -f sh -c 'echo $$; exec sleep 302'",
+        "wait",
+      ].join("\n");
+      const said = (seen: Frame[]) =>
+        Buffer.concat(seen.filter(([kind]) => kind === "O").map(([, body]) => body))
+          .toString()
+          .split("\n")
+          .filter(Boolean)
+          .map(Number);
+      const { reply, frames: got } = await talk(
+        t1.socketPath,
+        [
+          line({ op: "exec", project, cwd: project, argv: ["sh", "-c", script], tty: false }),
+          env({ PATH: "/usr/bin:/bin" }),
+        ],
+        { leaveWhen: (seen) => said(seen).length >= 3 },
+      );
+      NodeAssert.deepEqual(await broker.exits, [1], broker.log());
+      NodeAssert.equal(reply.ok, true);
+      NodeAssert.equal(
+        said(got).length,
+        3,
+        JSON.stringify(got.map(([kind, body]) => [kind, body.toString()])),
+      );
+      for (const pid of said(got)) NodeAssert.ok(gone(pid), `${pid} still runs`);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test("a VM that doesn't start leaves no folder pinned", ONLY_LINUX, async () => {
+  const t1 = zone();
+  try {
+    NodeFS.writeFileSync(NodePath.join(t1.dir, "run-fails"), "");
+    const broker = await t1.start();
+    const project = `${t1.projects}/proj`;
+    const { reply } = await talk(t1.socketPath, [line({ op: "ensure", project })], { end: true });
+    NodeAssert.deepEqual(await broker.exits, [1], broker.log());
+    NodeAssert.match(reply.error ?? "", /^docker run: .*didn't start/);
+    NodeAssert.deepEqual(t1.pins(), {});
+  } finally {
+    t1.done();
+  }
+});
+
+NodeTest.test("a zone runs no more VMs at once than vm.conf allows", ONLY_LINUX, async () => {
+  const t1 = zone({ settings: ["vms = 1"] });
+  try {
+    const ask = async (op: string, project: string) => {
+      const broker = await t1.start();
+      const { reply } = await talk(t1.socketPath, [line({ op, project })], { end: true });
+      await broker.exits;
+      return reply;
+    };
+    NodeAssert.deepEqual(await ask("ensure", `${t1.projects}/proj`), { ok: true, vm: "started" });
+    NodeAssert.match(
+      (await ask("ensure", `${t1.projects}/proj2`)).error ?? "",
+      /^the zone runs 1 VM already/,
+    );
+    NodeAssert.deepEqual(await ask("stop", `${t1.projects}/proj`), { ok: true, vm: "stopped" });
+    NodeAssert.deepEqual(await ask("ensure", `${t1.projects}/proj2`), { ok: true, vm: "started" });
+  } finally {
+    t1.done();
+  }
+});
+
+NodeTest.test("nothing is made for a project that isn't there", ONLY_LINUX, async () => {
+  const t1 = zone();
+  try {
+    const project = `${t1.projects}/nope`;
+    await refused(
+      t1,
+      { op: "ensure", project },
+      /not a folder with no symlink on the way \(No such file/,
+    );
+    const broker = await t1.start();
+    const { reply } = await talk(t1.socketPath, [line({ op: "stop", project })], { end: true });
+    NodeAssert.deepEqual(await broker.exits, [0], broker.log());
+    NodeAssert.deepEqual(reply, { ok: true, vm: "stopped" });
+    const id = NodeCrypto.createHash("sha256").update(project).digest("hex").slice(0, 12);
+    for (const made of [`${id}.lock`, id]) {
+      NodeAssert.ok(
+        !NodeFS.existsSync(NodePath.join(t1.dir, "state", made)),
+        `the broker made ${made} for it`,
+      );
+    }
+  } finally {
+    t1.done();
+  }
+});
+
+NodeTest.test(
+  "what a client sends never makes a line of the broker's log",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const broker = await t1.start();
+      await talk(t1.socketPath, [line({ op: "ensure", project: "x\ninvz-vm[t1]: forged\r" })], {
+        end: true,
+      });
+      NodeAssert.deepEqual(await broker.exits, [1]);
+      NodeAssert.doesNotMatch(broker.log(), /^invz-vm\[t1\]: forged/m);
+      NodeAssert.match(
+        broker.log(),
+        /^invz-vm\[t1\]: refused: not a project: x\\ninvz-vm\[t1\]: forged\\r /m,
+      );
+    } finally {
+      t1.done();
+    }
+  },
+);
+
 NodeTest.test("its first frame is the environment, or it runs nothing", ONLY_LINUX, () => {
   for (const [input, why] of [
     [frame("I", "x"), /the first frame is the environment/],
@@ -757,7 +907,7 @@ NodeTest.test("its first frame is the environment, or it runs nothing", ONLY_LIN
         cwd: NodeOS.tmpdir(),
       },
     );
-    const got = frames(ran.stdout);
+    const got = frames(ran.stdout).filter(([kind]) => kind !== "S");
     NodeAssert.equal(ran.status, 2);
     NodeAssert.equal(got.length, 1);
     NodeAssert.equal(got[0]![0], "F");

@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 # The supervisor of one command in a project's VM: fork/ultra/vm/broker.py starts it by docker exec, as the zone's user,
 # from root's read-only copy mounted at /invz/sv.py, run by the image's python3.
-#   sv.py [--tty] -- <argv...>   runs argv in a session of its own, with the environment of the stream's first frame
-#   sv.py --kill <pid>           kills that command's session: the broker's way when docker exec is gone
+#   sv.py [--tty] -- <argv...>   runs argv with the environment of the stream's first frame, as its subreaper
+#   sv.py --kill <pid>           kills that supervisor (or command) and every process under it: the broker's way when
+#                                docker exec is gone
 # Frames on stdin and stdout: [type: 1 byte][length: 4 bytes, big-endian][payload, at most 64 KiB].
 #   in:  E the environment (a JSON object of strings), first and once; I stdin's bytes; C stdin's end;
 #        R a terminal's rows and columns (2 bytes each); K kill
-#   out: P the command's pid; O its stdout; X its stderr; Z its exit status (4 bytes, signed: -N for signal N); F why not
+#   out: S its own pid; P the command's; O its stdout; X its stderr; Z its exit status (4 bytes, signed: -N for signal N);
+#        F why not
 # Its own stdin is always read to the end, whatever the command does with its own, because Kata's shim holds every other
 # exec of the VM while a closed stdin still has bytes in flight (CloseIO). An end that comes in frames (C) is the
-# command's only stdin EOF: Kata doesn't pass one on. K, or the end of its own stdin (the broker gone), kills the session.
+# command's only stdin EOF: Kata doesn't pass one on. K, or the end of its own stdin (the broker gone), kills every
+# process under it, whatever group or session it made for itself: orphans come to it, as their subreaper.
 import collections
+import ctypes
 import fcntl
 import json
 import os
@@ -20,11 +24,15 @@ import subprocess
 import sys
 import termios
 import threading
+import time
 
 FRAME_MAX = 1 << 16
 PENDING_MAX = 16 << 20
-# How long the session gets after SIGTERM before SIGKILL.
+# How long the command's processes get after SIGTERM before SIGKILL.
 TERM_GRACE = 2.0
+# Once it kills, the supervisor exits within this whatever it is held on (an output nobody reads, say).
+EXIT_DEADLINE = 10.0
+PR_SET_CHILD_SUBREAPER = 36
 
 out_lock = threading.Lock()
 
@@ -58,6 +66,54 @@ def read_frame():
     if body is None:
         raise ValueError("a frame cut short")
     return head[:1], body
+
+
+def processes():
+    """Each live process's parent, and the zombies, from /proc."""
+    parents, zombies = {}, []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/stat", "rb") as stat:
+                fields = stat.read().rsplit(b")", 1)[1].split()
+        except (OSError, IndexError):
+            continue
+        if fields[0] == b"Z":
+            zombies.append((int(entry), int(fields[1])))
+        else:
+            parents[int(entry)] = int(fields[1])
+    return parents, zombies
+
+
+def descendants(root):
+    children = collections.defaultdict(list)
+    for pid, parent in processes()[0].items():
+        children[parent].append(pid)
+    found, frontier = [], [root]
+    while frontier:
+        frontier = [child for parent in frontier for child in children[parent]]
+        found += frontier
+    return found
+
+
+def kill_tree(root, grace=TERM_GRACE, reap=lambda: None):
+    """Every process under root, SIGTERM and after the grace SIGKILL, till none is left: at most 10 s of rounds."""
+    until = time.monotonic() + grace
+    sig = signal.SIGTERM if grace > 0 else signal.SIGKILL
+    for _ in range(400):
+        pids = descendants(root)
+        if not pids:
+            return
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+        reap()
+        if time.monotonic() >= until:
+            sig = signal.SIGKILL
+        time.sleep(0.025)
 
 
 class Session:
@@ -96,21 +152,25 @@ class Session:
             threading.Thread(target=self.kill, daemon=True).start()
             return False
 
+    def reap(self):
+        """The orphans that came to this, as their subreaper, reaped once they end: never the command, whose exit is
+        Popen's to read."""
+        me = os.getpid()
+        for pid, parent in processes()[1]:
+            if parent == me and pid != self.proc.pid:
+                try:
+                    os.waitpid(pid, os.WNOHANG)
+                except ChildProcessError:
+                    pass
+
     def kill(self):
         if self.killed.is_set():
             return
         self.killed.set()
-        for sig, after in ((signal.SIGTERM, TERM_GRACE), (signal.SIGKILL, None)):
-            try:
-                os.killpg(self.proc.pid, sig)
-            except ProcessLookupError:
-                return
-            if after is not None:
-                try:
-                    self.proc.wait(after)
-                    return
-                except subprocess.TimeoutExpired:
-                    pass
+        deadline = threading.Timer(EXIT_DEADLINE, os._exit, args=(1,))
+        deadline.daemon = True
+        deadline.start()
+        kill_tree(os.getpid(), reap=self.reap)
 
     def reader(self):
         """The stream's frames, read as they come: data waits here for the command, never in the pipe behind."""
@@ -146,6 +206,12 @@ class Session:
         with self.cond:
             self.closing = True
             self.cond.notify()
+        # The rest of the stream is read and dropped: bytes left unread behind a close hold every exec of the VM.
+        try:
+            while os.read(0, 65536):
+                pass
+        except OSError:
+            pass
 
     def writer(self):
         while True:
@@ -191,12 +257,14 @@ class Session:
         pumps = [threading.Thread(target=self.pump, args=output, daemon=True) for output in self.outputs]
         for pump in pumps:
             pump.start()
-        code = self.proc.wait()
-        # What the command left running in its session goes with it.
-        try:
-            os.killpg(self.proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        while True:
+            try:
+                code = self.proc.wait(1)
+                break
+            except subprocess.TimeoutExpired:
+                self.reap()
+        # What the command left running, in its own groups and sessions too, goes with it.
+        kill_tree(os.getpid(), reap=self.reap)
         for pump in pumps:
             pump.join(TERM_GRACE)
         self.say(b"Z", struct.pack(">i", code))
@@ -216,17 +284,26 @@ def environment(body):
 
 def main(argv):
     if argv[1:2] == ["--kill"] and len(argv) == 3 and argv[2].isdigit():
+        target = int(argv[2])
+        # Everything under it first, while it still holds its orphans; then itself.
+        kill_tree(target, grace=0)
         try:
-            os.killpg(int(argv[2]), signal.SIGKILL)
+            os.kill(target, signal.SIGKILL)
         except ProcessLookupError:
             pass
         return 0
+    try:
+        send(b"S", str(os.getpid()).encode())
+    except OSError:
+        return 2
     tty = argv[1:2] == ["--tty"]
     rest = argv[2:] if tty else argv[1:]
     if rest[:1] != ["--"] or len(rest) < 2:
         send(b"F", b"usage: sv.py [--tty] -- <argv...>")
         return 2
     try:
+        if ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
+            raise OSError(ctypes.get_errno(), "no subreaper")
         first = read_frame()
         if first is None or first[0] != b"E":
             raise ValueError("the first frame is the environment (E)")

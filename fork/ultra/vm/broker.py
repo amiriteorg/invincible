@@ -35,8 +35,8 @@ GRACE = 5.0
 ZONE = re.compile(r"[a-z0-9]{2,12}")
 NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}")
 CLIENT_FRAMES = frozenset(b"EICRK")
-VM_FRAMES = frozenset(b"POXZF")
-SETTINGS = {"image", "runtime", "cpus", "memory", "network", "projects", "user", "docker", "state", "supervisor"}
+VM_FRAMES = frozenset(b"SPOXZF")
+SETTINGS = {"image", "runtime", "cpus", "memory", "pids", "vms", "network", "projects", "user", "docker", "state", "supervisor"}
 FOLDER = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC if hasattr(os, "O_PATH") else 0
 
 
@@ -45,7 +45,9 @@ class Refused(Exception):
 
 
 def log(zone, message):
-    print(f"invz-vm[{zone}]: {message}", file=sys.stderr, flush=True)
+    """One line of the journal's, whatever a client put in the message: no newline of its can start another."""
+    safe = "".join(c if c.isprintable() else repr(c)[1:-1] for c in message)
+    print(f"invz-vm[{zone}]: {safe}", file=sys.stderr, flush=True)
 
 
 def plain_path(value):
@@ -63,6 +65,8 @@ def config(zone, path):
         "runtime": "kata-clh",
         "cpus": "2",
         "memory": "4g",
+        "pids": "4096",
+        "vms": "4",
         "network": "none",
         "projects": f"/home/invz-{zone}/projects",
         "user": f"invz-{zone}",
@@ -87,6 +91,8 @@ def config(zone, path):
         "runtime": r"[A-Za-z0-9][A-Za-z0-9._-]*",
         "cpus": r"[0-9]+(\.[0-9]+)?",
         "memory": r"[0-9]+[kmg]?",
+        "pids": r"[1-9][0-9]*",
+        "vms": r"[1-9][0-9]*",
         "network": r"[A-Za-z0-9][A-Za-z0-9._-]*",
         "user": r"[a-z_][a-z0-9_-]*",
     }
@@ -146,7 +152,8 @@ def request(line):
         req = json.loads(line)
     except (ValueError, UnicodeDecodeError):
         raise Refused("not a JSON request") from None
-    if not isinstance(req, dict) or req.get("op") not in KEYS or set(req) != KEYS[req["op"]]:
+    op = req.get("op") if isinstance(req, dict) else None
+    if not isinstance(op, str) or op not in KEYS or set(req) != KEYS[op]:
         raise Refused("not a request: op is ensure, exec or stop, with its own keys only")
     if not text(req["project"]):
         raise Refused("project is a path")
@@ -203,9 +210,18 @@ def worktrees(root, name, uid, gid, path):
         at = walk(parent, root) if parent else os.dup(root)
         try:
             os.mkdir(part, 0o750, dir_fd=at)
-            os.chown(part, uid, gid, dir_fd=at, follow_symlinks=False)
+            # Given to the zone's user by its descriptor, and only if it is still the folder made here: the zone can
+            # swap the name in between, and root never changes the owner of what it swapped in.
+            made = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=at)
+            try:
+                if os.fstat(made).st_uid == os.getuid():
+                    os.fchown(made, uid, gid)
+            finally:
+                os.close(made)
         except FileExistsError:
             pass
+        except OSError as error:
+            raise Refused(f"{path}: couldn't make it ({error.strerror})") from None
         finally:
             os.close(at)
     return owned(walk(f".worktrees/{name}", root), uid, path)
@@ -218,6 +234,9 @@ def libc():
 def bind(source, target):
     if libc().mount(source.encode(), target.encode(), None, 4096, None) != 0:  # MS_BIND
         raise Refused(f"couldn't pin {target}: {os.strerror(ctypes.get_errno())}")
+    # Private: a mount made later in the project, or under the pin, never travels between the two.
+    if libc().mount(None, target.encode(), None, 1 << 18, None) != 0:  # MS_PRIVATE
+        raise Refused(f"couldn't make {target} private: {os.strerror(ctypes.get_errno())}")
 
 
 def unbind(target):
@@ -261,14 +280,17 @@ def docker_env(conf):
 
 
 def docker(conf, *args, check=True):
-    ran = subprocess.run(
-        [conf["docker"], *args],
-        env=docker_env(conf),
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=300,
-    )
+    try:
+        ran = subprocess.run(
+            [conf["docker"], *args],
+            env=docker_env(conf),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+    except subprocess.TimeoutExpired:
+        raise Refused(f"docker {args[0]}: no answer in 300 s") from None
     if check and ran.returncode != 0:
         raise Refused(f"docker {args[0]}: {ran.stderr.strip()[-400:] or f'exit {ran.returncode}'}")
     return ran
@@ -283,6 +305,14 @@ class Project:
         self.container = f"invz-{zone}-{ident}"
         self.lock_path = f"{conf['state']}/{ident}.lock"
         self.pins = (f"{conf['state']}/{ident}/project", f"{conf['state']}/{ident}/worktrees")
+
+    def there(self):
+        """The project as a request names it, a folder of the zone's, before anything is made for it."""
+        root = owned(walk(self.conf["projects"]), self.uid, self.conf["projects"])
+        try:
+            os.close(owned(walk(self.name, root), self.uid, self.path))
+        finally:
+            os.close(root)
 
     def __enter__(self):
         private_folder(self.conf["state"])
@@ -308,9 +338,18 @@ class Project:
                 return "running"
             if status is not None:
                 docker(self.conf, "rm", "-f", self.container)
-            for target, fd in zip(self.pins, folders):
-                pin(fd, target)
-            docker(self.conf, *self.run_args())
+            with zone_lock(self.conf):
+                running = docker(self.conf, "ps", "-q", "--filter", f"label=invz.zone={self.zone}").stdout.split()
+                if len(running) >= int(self.conf["vms"]):
+                    vms = f"{len(running)} VM{'' if len(running) == 1 else 's'}"
+                    raise Refused(f"the zone runs {vms} already (vms = {self.conf['vms']})")
+                for target, fd in zip(self.pins, folders):
+                    pin(fd, target)
+                try:
+                    docker(self.conf, *self.run_args())
+                except Refused:
+                    self.unpin()
+                    raise
             return "started"
         finally:
             for fd in [root, *folders]:
@@ -320,7 +359,8 @@ class Project:
         conf = self.conf
         return [
             "run", "-d", "--name", self.container,
-            "--runtime", conf["runtime"], "--cpus", conf["cpus"], "--memory", conf["memory"], "--network", conf["network"],
+            "--runtime", conf["runtime"], "--cpus", conf["cpus"], "--memory", conf["memory"], "--pids-limit", conf["pids"],
+            "--network", conf["network"],
             "--user", f"{self.uid}:{self.gid}", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--init", "--restart", "no",
             "--label", f"invz.zone={self.zone}", "--label", f"invz.project={self.path}",
@@ -330,9 +370,16 @@ class Project:
             conf["image"], "sleep", "infinity",
         ]  # fmt: skip
 
+    def known(self):
+        """Whether the broker has anything of the project's: a VM, or its pins."""
+        return os.path.isdir(os.path.dirname(self.pins[0])) or self.status() is not None
+
     def stop(self):
         if self.status() is not None:
             docker(self.conf, "rm", "-f", self.container)
+        self.unpin()
+
+    def unpin(self):
         for target in self.pins:
             if os.path.isdir(target) and mounted(target):
                 unbind(target)
@@ -341,6 +388,20 @@ class Project:
         folder = os.path.dirname(self.pins[0])
         if os.path.isdir(folder):
             os.rmdir(folder)
+
+
+class zone_lock:
+    """One VM started at a time in the zone, so that two starts never both find room under vms."""
+
+    def __init__(self, conf):
+        self.path = f"{conf['state']}/zone.lock"
+
+    def __enter__(self):
+        self.fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        fcntl.flock(self.fd, fcntl.LOCK_EX)
+
+    def __exit__(self, *_):
+        os.close(self.fd)
 
 
 def inside(path, folder):
@@ -391,6 +452,7 @@ class Relay:
         self.conn, self.proc, self.project = conn, proc, project
         self.client = Reader(conn.recv, rest)
         self.pid = None
+        self.svpid = None
         self.exited = False
         self.finished = False
         self.ending = threading.Lock()
@@ -418,21 +480,29 @@ class Relay:
             self.end("the stream ended")
 
     def down(self):
+        """The supervisor's frames to the client, and its output read to the end even once there is no client: a
+        supervisor whose output nobody reads can't finish killing, nor exit."""
         vm = Reader(self.proc.stdout.read1)
+        client = True
         try:
             while True:
                 got = vm.frame(VM_FRAMES)
                 if got is None:
                     return
                 kind, body = got
-                if kind == b"P" and body.isdigit():
-                    self.pid = int(body)
+                if kind in (b"S", b"P") and body.isdigit():
+                    setattr(self, "svpid" if kind == b"S" else "pid", int(body))
                 self.exited = self.exited or kind == b"Z"
-                self.send(kind, body)
+                if client:
+                    try:
+                        self.send(kind, body)
+                    except OSError:
+                        client = False
+                        threading.Thread(target=self.end, args=("the client left",), daemon=True).start()
         except ValueError as error:
-            self.end(f"the VM's side broke its stream: {error}")
-        except OSError:
-            self.end("the client left")
+            threading.Thread(target=self.end, args=(f"the VM's side broke its stream: {error}",), daemon=True).start()
+            for _ in iter(lambda: self.proc.stdout.read1(65536), b""):
+                pass
 
     def stderr(self):
         for chunk in iter(lambda: self.proc.stderr.read1(4096), b""):
@@ -463,12 +533,17 @@ class Relay:
             pass
 
     def kill_by_pid(self):
-        """The command's session killed in the VM by its pid, where its supervisor may not have: docker exec is gone."""
-        if self.pid is not None and not self.exited:
-            log(self.project.zone, f"{self.project.container}: killing the session of pid {self.pid}")
+        """The command killed in the VM by its supervisor's pid (or its own), with every process under it, where the
+        supervisor may not have: docker exec is gone."""
+        target = self.svpid if self.svpid is not None else self.pid
+        if target is not None and not self.exited:
+            log(self.project.zone, f"{self.project.container}: killing pid {target} and everything under it")
             user = f"{self.project.uid}:{self.project.gid}"
-            args = ("exec", "--user", user, self.project.container, "python3", "/invz/sv.py", "--kill", str(self.pid))
-            docker(self.project.conf, *args, check=False)
+            args = ("exec", "--user", user, self.project.container, "python3", "/invz/sv.py", "--kill", str(target))
+            try:
+                docker(self.project.conf, *args, check=False)
+            except Refused as error:
+                log(self.project.zone, f"{self.project.container}: {error}")
 
     def run(self):
         threads = [threading.Thread(target=f, daemon=True) for f in (self.up, self.down, self.stderr)]
@@ -499,6 +574,7 @@ def execute(conn, project, req, rest):
     cwd = req["cwd"]
     if not clean(cwd) or not (inside(cwd, project.path) or inside(cwd, project.worktrees)):
         raise Refused(f"cwd isn't in the project or its worktrees: {cwd}")
+    project.there()
     with project:
         project.ensure()
     command = [project.conf["docker"], "exec", "-i", "--user", f"{project.uid}:{project.gid}", "--workdir", cwd]
@@ -530,12 +606,15 @@ def serve(conn, zone, conf_path):
     project = Project(conf, zone, req["project"], user.pw_uid, user.pw_gid)
     if req["op"] == "exec":
         return execute(conn, project, req, rest)
-    with project:
-        if req["op"] == "ensure":
+    if req["op"] == "ensure":
+        project.there()
+        with project:
             said = project.ensure()
-        else:
-            project.stop()
-            said = "stopped"
+    else:
+        said = "stopped"
+        if project.known():
+            with project:
+                project.stop()
     log(zone, f"{req['op']} {project.path}: {said}")
     conn.sendall(json.dumps({"ok": True, "vm": said}).encode() + b"\n")
     return 0
@@ -558,10 +637,11 @@ def main(argv):
     conn = socket.socket(fileno=0)
     try:
         return serve(conn, zone, argv[2] if len(argv) == 3 else f"/etc/invz-{zone}/vm.conf")
-    except Refused as error:
-        log(zone, f"refused: {error}")
+    except Exception as error:  # a refusal, or a bug: either way the request fails closed, and says so
+        said = str(error) if isinstance(error, Refused) else f"the broker failed ({type(error).__name__})"
+        log(zone, f"refused: {said}" if isinstance(error, Refused) else f"{said}: {error}")
         try:
-            conn.sendall(json.dumps({"ok": False, "error": str(error)}).encode() + b"\n")
+            conn.sendall(json.dumps({"ok": False, "error": said}).encode() + b"\n")
             linger(conn)
         except OSError:
             pass
