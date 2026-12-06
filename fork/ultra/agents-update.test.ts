@@ -22,6 +22,7 @@ import {
   PAUSED,
   update,
 } from "./agents-update.mjs";
+import * as Updater from "./agents-update.mjs";
 
 const claude = AGENTS.find((agent) => agent.command === "claude")!;
 const opencode = AGENTS.find((agent) => agent.command === "opencode")!;
@@ -242,13 +243,14 @@ function homeWithOpenCode({
     npm,
     [
       "#!/bin/sh",
+      // Each call notes the cache it was given: npm's own (the home's .npm) unless the run named one.
+      'c=${npm_config_cache:-$(dirname "$0")/.npm}; mkdir -p "$c"; echo "$1" >> "$c/used"',
       "P=node_modules/@opencode/cli",
       'case "$1" in',
       `  view) echo '{"latest":"2.4.6"}' ;;`,
       `  install) mkdir -p $P/bin && printf '%s' '${manifest}' > $P/package.json &&` +
         ` cp '${standInFile}' $P/bin/opencode.exe ;;`,
       "  audit|rebuild) ;;",
-      '  cache) echo "$*" >> "$(dirname "$0")/cache.log" ;;',
       "  *) exit 1 ;;",
       "esac",
       "",
@@ -403,20 +405,42 @@ NodeTest.test("no OpenAI or Codex agent is given a proof turn, nor one with no p
     });
 });
 
-NodeTest.test("npm's cache is cleaned after a switch, and only then", () => {
+NodeTest.test("npm runs on the run's own cache: nothing goes into the zone's ~/.npm", () => {
   const { home, npm, done } = homeWithOpenCode();
-  const cleaned = () => {
-    const log = NodePath.join(home, "cache.log");
-    return NodeFS.existsSync(log) ? NodeFS.readFileSync(log, "utf8") : "";
-  };
+  const cache = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "run-cache-"));
   try {
-    NodeAssert.equal(update(opencode, { home, npm }), true);
-    NodeAssert.equal(cleaned(), "cache clean --force\n");
-    // Current: nothing switches, nothing is cleaned.
-    NodeAssert.equal(update(opencode, { home, npm }), true);
-    NodeAssert.equal(cleaned(), "cache clean --force\n");
+    NodeAssert.equal(update(opencode, { home, npm, cache }), true);
+    NodeAssert.ok(
+      !NodeFS.existsSync(NodePath.join(home, ".npm")),
+      "npm wrote into the zone's ~/.npm",
+    );
+    NodeAssert.match(NodeFS.readFileSync(NodePath.join(cache, "used"), "utf8"), /^view\ninstall\n/);
   } finally {
+    NodeFS.rmSync(cache, { recursive: true, force: true });
     done();
+  }
+});
+
+NodeTest.test("a run's npm cache goes with it, a run that throws too", () => {
+  const seen: string[] = [];
+  NodeAssert.equal(
+    Updater.withNpmCache((cache: string) => {
+      seen.push(cache);
+      NodeAssert.ok(NodeFS.statSync(cache).isDirectory());
+      return 7;
+    }),
+    7,
+  );
+  NodeAssert.throws(() =>
+    Updater.withNpmCache((cache: string) => {
+      seen.push(cache);
+      throw new Error("a run that failed");
+    }),
+  );
+  NodeAssert.equal(seen.length, 2);
+  for (const cache of seen) {
+    NodeAssert.ok(cache.startsWith(NodeOS.tmpdir()), cache);
+    NodeAssert.ok(!NodeFS.existsSync(cache), `${cache} is still there`);
   }
 });
 
