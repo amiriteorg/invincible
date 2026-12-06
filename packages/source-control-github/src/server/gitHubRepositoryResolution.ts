@@ -29,13 +29,19 @@ export function selectGitHubBaseRepository(input: {
 }): { readonly owner: string; readonly name: string } | null {
   const host = input.host.toLowerCase();
   const repositories = new Map<string, { readonly owner: string; readonly name: string }>();
+  let elsewhere = false;
   for (const remote of parseFetchRemotes(input.remotes)) {
     const [normalizedHost, owner, name, ...rest] = normalizeGitRemoteUrl(remote.url).split("/");
     const remoteHost =
       normalizedHost && isSshRemoteUrl(remote.url)
         ? (apiHostForSshAlias(normalizedHost) ?? normalizedHost)
         : normalizedHost;
-    if (remoteHost !== host || !owner || !name || rest.length > 0) return null;
+    // Like gh, a remote on another host hides no mark; it still leaves the ranking ambiguous.
+    if (remoteHost !== host) {
+      elsewhere = true;
+      continue;
+    }
+    if (!owner || !name || rest.length > 0) return null;
     repositories.set(remote.name, { owner, name });
   }
   const marks = input.resolved
@@ -49,6 +55,7 @@ export function selectGitHubBaseRepository(input: {
     const [owner, name, ...rest] = mark[2]!.toLowerCase().split("/");
     return owner && name && rest.length === 0 ? { owner, name } : null;
   }
+  if (elsewhere) return null;
   // gh ranks these names case-insensitively; a top-ranked tie has no defined winner.
   const score = (remoteName: string) =>
     ["origin", "github", "upstream"].indexOf(remoteName.toLowerCase()) + 1;
