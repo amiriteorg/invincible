@@ -4,6 +4,7 @@ import * as NodeTest from "node:test";
 
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
@@ -504,26 +505,46 @@ NodeTest.test(
     const sidebar = built("apps/web/src/components/sidebar/SidebarChrome.tsx");
     for (const shown of [`{"${DISPLAY_NAME}"}`, "<T3Wordmark aria-hidden"])
       NodeAssert.ok(sidebar.includes(shown), shown);
-    // The home link's label, by the hash GT looks it up by: upstream's English, and the shown name in every language.
-    const HOME = "18600b36873c0a35";
-    const catalogs = "apps/web/src/i18n/translations";
-    const label = (file: string, text = NodeFS.readFileSync(NodePath.join(root, file), "utf8")) =>
-      (JSON.parse(text) as Record<string, string>)[HOME];
-    NodeAssert.equal(label(`${catalogs}/en.json`), "T3 Code home");
-    NodeAssert.equal(
-      label(`${catalogs}/en.json`, built(`${catalogs}/en.json`)),
-      `${DISPLAY_NAME} home`,
-    );
-    for (const file of NodeFS.readdirSync(NodePath.join(root, catalogs)))
-      NodeAssert.ok(
-        label(`${catalogs}/${file}`, built(`${catalogs}/${file}`))!.includes(DISPLAY_NAME),
-        file,
-      );
     const page = built("apps/web/src/components/ui/standalone-page.tsx");
     for (const shown of [`role="img" aria-label="${DISPLAY_NAME}"`, `>${DISPLAY_NAME}</span>`])
       NodeAssert.ok(page.includes(shown), shown);
     for (const source of [sidebar, page])
       NodeAssert.doesNotMatch(source, /\{"Code"\}|>Code<\/span>|aria-label="T3"/);
+  },
+);
+
+NodeTest.test(
+  "the home link the brand makes is called by the name as it is shown, in English and in every catalog",
+  async () => {
+    const root = NodePath.join(import.meta.dirname, "..");
+    const built = (file: string, text = NodeFS.readFileSync(NodePath.join(root, file), "utf8")) =>
+      rebrand(text, NodePath.join(root, file));
+    // GT looks the label up by the hash of upstream's English, in each language's catalog.
+    const HOME = "18600b36873c0a35";
+    const catalogs = "apps/web/src/i18n/translations";
+    const label = (text: string) => (JSON.parse(text) as Record<string, string>)[HOME];
+    NodeAssert.equal(
+      label(NodeFS.readFileSync(NodePath.join(root, catalogs, "en.json"), "utf8")),
+      "T3 Code home",
+    );
+    for (const file of NodeFS.readdirSync(NodePath.join(root, catalogs)))
+      NodeAssert.ok(label(built(`${catalogs}/${file}`))!.includes(DISPLAY_NAME), file);
+    // English is the text GT compiles into the call, before the wording runs, as a web build does it.
+    const sidebar = "apps/web/src/components/sidebar/SidebarChrome.tsx";
+    const at = NodePath.join(root, sidebar);
+    const { vite } = (await import(
+      NodeModule.createRequire(NodePath.join(root, "apps/web/package.json")).resolve(
+        "@generaltranslation/compiler",
+      )
+    )) as { vite: () => { transform: { handler: (code: string, id: string) => unknown } } };
+    const compiled = (await vite().transform.handler.call(
+      { warn() {}, error: (cause: unknown) => NodeAssert.fail(String(cause)) },
+      NodeFS.readFileSync(at, "utf8"),
+      at,
+    )) as { code: string } | string;
+    const code = typeof compiled === "string" ? compiled : compiled.code;
+    NodeAssert.ok(code.includes(`$_hash: "${HOME}", $_tree: "T3 Code home"`), "GT's call");
+    NodeAssert.ok(built(sidebar, code).includes(`$_tree: "${DISPLAY_NAME} home"`));
   },
 );
 

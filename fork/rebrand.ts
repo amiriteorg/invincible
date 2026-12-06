@@ -148,15 +148,22 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/"Provider error"/g, '"Something went wrong"'],
 
   // The brand where upstream draws it, its mark and then "Code": the I-beam (STAND_INS) and the name as it is shown, which
-  // the home link it makes is called by. The mark says nothing beside the name. GT's compiler looks the link's label up by
-  // the hash of upstream's English ("T3 Code home") before the wording runs, so its words are each language's catalog's.
+  // the home link it makes is called by. The mark says nothing beside the name. GT's compiler turns the link's label into a
+  // lookup by the hash of upstream's English ("T3 Code home") before the wording runs: its words are each language's
+  // catalog's, and English's the text GT compiles into the call, both after that hash.
   [
     /(-- product wordmark \*\/\}\s*(?:\{"|<span\b[^>]*>))Code(?="\}|<\/span>)/g,
     `$1${DISPLAY_NAME}`,
   ],
   [/(?<=role="img" aria-label=")T3 Code(?=">\s*<T3Wordmark\b)/g, DISPLAY_NAME],
   [/<T3Wordmark aria-label="T3"/g, "<T3Wordmark aria-hidden"],
-  [new RegExp(`(?<="18600b36873c0a35": "[^"]*)${PRODUCT_NAME.source}`, "g"), DISPLAY_NAME],
+  [
+    new RegExp(
+      `(?<=18600b36873c0a35["'\`](?::|,\\s*\\$_tree:)\\s*["'\`][^"'\`]*)${PRODUCT_NAME.source}`,
+      "g",
+    ),
+    DISPLAY_NAME,
+  ],
 
   // The product.
   [PRODUCT_NAME, PRODUCT],
