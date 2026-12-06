@@ -1171,6 +1171,46 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "a release whose restart is skipped stops before current moves when systemd starts current's unverified release during its snapshot",
+  gnu,
+  async () => {
+    const C = sha(3);
+    // C is A again byte for byte (a revert of B): its restart is skipped.
+    const z = await zone({ [A]: {}, [B]: { writes: "written-under-B" }, [C]: {} });
+    try {
+      z.live(A);
+      // The switch to B ends once current has moved and B is placed, before its restart: A still runs.
+      NodeFS.writeFileSync(z.at("state/cut-at-reload"), "");
+      NodeAssert.equal(z.run(`switch_to ${B}`).signal, "SIGKILL");
+      const catalog = z.read.snapshots();
+      const history = NodeFS.readFileSync(z.at("opt/history"), "utf8");
+      // While C's snapshot (of A's) is checked, A ends and systemd starts the server again from current: B, never confirmed.
+      NodeFS.writeFileSync(z.at("state/restart-at-run"), "");
+      const ran = z.run(`switch_to ${C}`);
+      NodeAssert.match(ran.stdout, /^it is 3{12}'s too, the same server: /m);
+      NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+      NodeAssert.match(ran.stderr, /current's release never passed its watch: a person decides/);
+      // B runs, and wrote meanwhile: what the snapshot may hold.
+      NodeAssert.equal(z.read.thread("written-under-B"), "written-under-B");
+      // Nothing moved, the history says nothing more, and the snapshot and its link under C's name are set aside.
+      NodeAssert.equal(z.read.current(), `releases/${B}`);
+      NodeAssert.equal(NodeFS.readFileSync(z.at("opt/history"), "utf8"), history);
+      const after = z.read.snapshots();
+      NodeAssert.ok(
+        after.filter((name) => name.endsWith(".sqlite")).every((name) => catalog.includes(name)),
+        `${after.join(" ")} against ${catalog.join(" ")}`,
+      );
+      NodeAssert.deepEqual(
+        after.filter((name) => name.endsWith(".sqlite.suspect")).map((name) => name.slice(0, 12)),
+        ["111111111111", "333333333333"],
+      );
+    } finally {
+      z.done();
+    }
+  },
+);
+
 NodeTest.test("no rollback while the zone's history may miss an event", gnu, async () => {
   const z = await zone({ [A]: {}, [B]: {} });
   try {

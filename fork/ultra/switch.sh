@@ -460,8 +460,30 @@ set_aside() {
   done
 }
 
+# still_runs <sha> <current's release> <runs> [<snapshot> <alias>]: asked again after the snapshot, just before current
+# moves. A server systemd started meanwhile, from current, gets its record now. One of another release than the
+# snapshot's (<runs>), or one this can't name, stops the release before anything moves, its snapshot set aside: the way
+# back is always the snapshot's release.
+still_runs() {
+  local sha=$1 old=$2 runs=$3 now
+  shift 3
+  now=$(release_running "$old") || {
+    rm -f "$ZONE_UNIT_STAGED"
+    echo "no release of $sha: a person decides" >&2
+    set_aside "$@"
+    return 1
+  }
+  [ "$now" = "$runs" ] || {
+    rm -f "$ZONE_UNIT_STAGED"
+    echo "no release of $sha: the release that runs changed during the snapshot (${runs:0:12} to ${now:0:12}); nothing" \
+      "moved, and the next release tries again" >&2
+    set_aside "$@"
+    return 1
+  }
+}
+
 switch_to() {
-  local sha=$1 old runs kept= t0
+  local sha=$1 old runs kept= alias= t0
   old=$(readlink "$ZONE_BASE/current" 2> /dev/null | sed -n 's#^releases/##p' || true)
   [ -f "$ZONE_UNIT_STAGED" ] || { echo "no release of $sha: no unit staged for it ($ZONE_UNIT_STAGED)" >&2; return 1; }
   [ $# = 1 ] || { echo "switch_to <sha>" >&2; return 2; }
@@ -479,9 +501,9 @@ switch_to() {
         echo "no release of $sha: no snapshot of the database to go back to" >&2
         return 1
       }
-      local link=$ZONE_BACKUPS/${sha:0:12}-${LAST_SNAPSHOT##*/*-}
-      if ! taken "$link" && ln -f "$LAST_SNAPSHOT" "$link"; then
-        echo "it is ${sha:0:12}'s too, the same server: $link"
+      kept=$LAST_SNAPSHOT alias=$ZONE_BACKUPS/${sha:0:12}-${LAST_SNAPSHOT##*/*-}
+      if ! taken "$alias" && ln -f "$kept" "$alias"; then
+        echo "it is ${sha:0:12}'s too, the same server: $alias"
       else
         rm -f "$ZONE_UNIT_STAGED"
         echo "no release of $sha: the snapshot couldn't be kept under its name too, for a rollback to it" >&2
@@ -490,6 +512,8 @@ switch_to() {
     else
       echo "${sha:0:12} is the release the server runs: no snapshot is needed"
     fi
+    # One systemd started during the snapshot, from current, may not be the same server: asked again, as on a restart.
+    still_runs "$sha" "$old" "$runs" "$kept" "$alias" || return 1
     install_unit || { echo "no release of $sha: its unit couldn't be put in place" >&2; return 1; }
     point "$sha" || {
       unit_back || echo "the unit before couldn't be put back" >&2
@@ -514,7 +538,7 @@ switch_to() {
     return 1
   }
   # The database as the release the server runs has it, before the new one can migrate it.
-  local same= alias=
+  local same=
   [ ! -f "$ZONE_STARTED" ] || read -r _ _ _ _ same 2> /dev/null < "$ZONE_STARTED" || same=
   if [ -n "$runs" ] && [ "$runs" != "$sha" ]; then
     snapshot "$runs" || {
@@ -536,22 +560,7 @@ switch_to() {
       fi
     fi
   fi
-  # And asked again just before current moves: a server systemd started meanwhile, from current, gets its record now. One
-  # of another release than the snapshot's stops this, before anything moves: the way back is the snapshot's release.
-  local now
-  now=$(release_running "$old") || {
-    rm -f "$ZONE_UNIT_STAGED"
-    echo "no release of $sha: a person decides" >&2
-    set_aside "$kept" "$alias"
-    return 1
-  }
-  [ "$now" = "$runs" ] || {
-    rm -f "$ZONE_UNIT_STAGED"
-    echo "no release of $sha: the release that runs changed during the snapshot (${runs:0:12} to ${now:0:12}); nothing" \
-      "moved, and the next release tries again" >&2
-    set_aside "$kept" "$alias"
-    return 1
-  }
+  still_runs "$sha" "$old" "$runs" "$kept" "$alias" || return 1
   install_unit || { echo "no release of $sha: its unit couldn't be put in place" >&2; return 1; }
   point "$sha" || {
     unit_back || echo "the unit before couldn't be put back" >&2
