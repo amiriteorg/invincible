@@ -321,18 +321,25 @@ All builds and tests run on Ultra as `invbuild` (`fork/sync-ultra.sh`), never on
   integrity, its threads and migration as made), and reads all of it to do so; a second
   `age -d -i <identity> <object> | tar -xzf -` then gives `statev2.sqlite`, `secrets/` and `settings.json`.
 - **Going live, and back** (`fork/ultra/switch.sh`). A release whose server is what runs already, byte for byte
-  (`apps/server/dist`, the node and the unit file the server started with), moves `current` and restarts nothing. Any
-  other restart waits first, 20 minutes at most and saying so each minute, until no thread runs a turn: the zone's own API
-  says so (`GET /api/orchestration/shell`, the snapshot every client loads, read with a 5-minute `orchestration:read`
-  session that the zone's command, `invapp-<zone> auth session issue`, issues and then revokes). A restarted release must
-  answer and run 2 minutes with no restart (systemd's `NRestarts` and the main process), or the release before comes back by
-  itself. `invz-rollback <zone>` (root's, beside `invz-deploy`, under the same lock, which keeps the zone's health check to
-  its walls meanwhile; ultra.yml's dispatch with `rollback` set runs it) puts the release live before the current one back.
-  Either way the server stops, the database as it is gets a snapshot of its own, the unit's failures and spent start limit
-  are cleared (a release that crash-looped spends it), and the earlier release's snapshot goes back in its place only
-  where the database was migrated since, that is where the newest migration it records (`MAX(migration_id)` of
-  `effect_sql_migrations`) is past the snapshot's; otherwise it stays, with what was written since. The history records
-  what went live and what was gone back from too: a release that failed, or one gone back from, is never gone back to.
+  (`apps/server/dist`, its lockfile, the node and the unit file the server started with), moves `current` and restarts
+  nothing; `current` still moves only over a snapshot of the database, unless the release is the one running. Any other
+  restart waits first, 20 minutes at most by the clock and saying so each minute, until no thread runs a turn: the zone's
+  own API says so (`GET /api/orchestration/shell`, the snapshot every client loads, read with a 5-minute
+  `orchestration:read` session that the zone's command, `invapp-<zone> auth session issue`, issues and then revokes). A
+  restarted release must answer as the process the restart started and run 2 minutes as that process (systemd's
+  `NRestarts` and the main process, read before it is first asked), or the release before comes back by itself, with the
+  unit before; a failed release that was the one running already starts again under the unit before. `invz-rollback
+  <zone> [--now]` (root's, beside `invz-deploy`, under the same lock, which keeps the zone's health check to its walls
+  meanwhile; ultra.yml's dispatch with `rollback` set runs it, `now` adding `--now`) puts the release the history records
+  live before the current one back, after the turns under way end unless `--now`. A zone whose history says nothing went
+  live yet (one that ran #33's switch) goes back to the release placed before that was live when another went in after it
+  (a snapshot was taken under it). It refuses while the history may miss an event (`history.pending`,
+  `history.incomplete`). Either way the server stops, and nothing more happens unless it did (inactive, with no main
+  process); the database as it is gets a snapshot of its own, the unit's failures and spent start limit are cleared (a
+  release that crash-looped spends it), and the earlier release's snapshot goes back in its place only where the database
+  was migrated since, that is where the newest migration it records (`MAX(migration_id)` of `effect_sql_migrations`) is
+  past the snapshot's; otherwise it stays, with what was written since. The history records what went live and what was
+  gone back from too: a release that failed, or one gone back from, is never gone back to.
 
 ## Ultra's CI runner
 

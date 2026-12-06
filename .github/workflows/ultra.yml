@@ -20,6 +20,10 @@ on:
         description: Put zone inv2a's release before the live one back, instead of gating and deploying this commit
         type: boolean
         default: false
+      now:
+        description: With rollback, go back at once, ending any turn under way (otherwise turns end first, 20 minutes at most)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -103,4 +107,4 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Put the release before the live one back
-        run: sudo -n /usr/local/sbin/invz-rollback inv2a
+        run: sudo -n /usr/local/sbin/invz-rollback inv2a ${{ inputs.now && '--now' || '' }}

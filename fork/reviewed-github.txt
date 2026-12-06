@@ -69,7 +69,7 @@ a662bf094eea3f6067ff52bc81f5b1418bedb8c7  .github/workflows/release-mac.yml
 7caf4aeb2882eddeb4391621066bf693177ae86c  .github/workflows/release.yml
 d885c244316e96b475f7ec57e1ef67e36b4a1a0e  .github/workflows/stale-needs-more-info.yml
 69056d56354034f50fe330b1ee6f9996718f9599  .github/workflows/thread-transfer-report.yml
-43edf7fcc57986853cb8cdb6d29417c662b23dac  .github/workflows/ultra.yml
+508176caedaea854d832522369df85a75bad5f4b  .github/workflows/ultra.yml
 23987f01b7e2054cbbaef3cfca22cfcbe29d5b68  .github/workflows/upstream-sync.yml
 e475c69efa2f89ec35a906480f89cb4dab126b1a  .github/workflows/web-preview.yml
 9a8e69d69cc29e50fc0f52a2fd5035bd45f4949a  .github/workflows/windows-tests.yml

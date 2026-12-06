@@ -95,12 +95,20 @@ history_append() {
 # already, as it stays. A history missing an event would let prune take a release placed since for an old one, and a
 # rollback go back to one it shouldn't.
 history_gap() {
-  [ ! -e "$ZONE_BASE/history.incomplete" ] || return 0
+  [ ! -e "$ZONE_BASE/history.incomplete" ] || { rm -f "$ZONE_BASE/history.pending"; return 0; }
   if [ -e "$ZONE_BASE/history.pending" ]; then
     mv -f "$ZONE_BASE/history.pending" "$ZONE_BASE/history.incomplete"
   else
     : > "$ZONE_BASE/history.incomplete"
   fi
+}
+
+# The release the server runs, live where the history doesn't say so yet (it ran before the history began, or before the
+# history said what went live): recorded once current has moved on, so a rollback has it to go back to.
+record_ran() {
+  [ -n "$1" ] && ! grep -q " live $1$" "$ZONE_BASE/history" 2> /dev/null && systemctl is-active --quiet "$ZONE_UNIT" &&
+    answers && record_event live "$1"
+  return 0
 }
 
 # live and left: written once they are so, with nothing to hold back where the history can't say it.
@@ -153,26 +161,37 @@ unit_back() {
 answers() { for _ in $(seq 1 120); do curl -fs -m 2 -o /dev/null "http://127.0.0.1:$INVAPP_PORT/.well-known/t3/environment" && return 0; sleep 0.25; done; return 1; }
 
 # Runs $WATCH seconds with no restart (active, the same main process, systemd's count of restarts the same), and answers.
+# The server as a restart left it, read before anything waits on it: "<main pid> <restarts>" (systemd's NRestarts).
+server_now() {
+  echo "$(systemctl show -p MainPID --value "$ZONE_UNIT") $(systemctl show -p NRestarts --value "$ZONE_UNIT")"
+}
+# Whether the server is still the one a restart left (<pid> <restarts>): active, the same main process, no restart since.
+same_server() { systemctl is-active --quiet "$ZONE_UNIT" && [ "$(server_now)" = "$1 $2" ]; }
+
+# The server a restart left (<pid> <restarts>, read right after it) runs $WATCH seconds as that process, answers, and is
+# still that process: one that crashed and was replaced, before it answered or at the end, isn't the one that passed.
 stays_up() {
-  local pid restarts at
-  pid=$(systemctl show -p MainPID --value "$ZONE_UNIT")
-  restarts=$(systemctl show -p NRestarts --value "$ZONE_UNIT")
+  local pid=$1 restarts=$2 at
   for ((at = 2; at <= WATCH; at += 2)); do
     sleep 2
-    if ! systemctl is-active --quiet "$ZONE_UNIT" || [ "$(systemctl show -p MainPID --value "$ZONE_UNIT")" != "$pid" ] ||
-      [ "$(systemctl show -p NRestarts --value "$ZONE_UNIT")" != "$restarts" ]; then
-      echo "it restarted or stopped within $at s" >&2
-      return 1
-    fi
+    same_server "$pid" "$restarts" || { echo "it restarted or stopped within $at s" >&2; return 1; }
   done
   answers || { echo "it no longer answers" >&2; return 1; }
+  same_server "$pid" "$restarts" || { echo "it restarted as its watch ended" >&2; return 1; }
 }
 
 # What the server runs, as this last started it: "<main pid> <release> <node's sha256> <unit file's sha256>".
 node_path() { sed -n 's#^ExecStart=\([^ ]*\) .*#\1#p' "${1:-$ZONE_UNIT_FILE}"; }
+# <release> <pid>: the process that passed the watch, not one read again after it.
 record_start() {
-  printf '%s %s %s %s\n' "$(systemctl show -p MainPID --value "$ZONE_UNIT")" "$1" "$(sha256_of "$(node_path)")" \
-    "$(sha256_of "$ZONE_UNIT_FILE")" > "$ZONE_STARTED"
+  printf '%s %s %s %s\n' "$2" "$1" "$(sha256_of "$(node_path)")" "$(sha256_of "$ZONE_UNIT_FILE")" > "$ZONE_STARTED"
+}
+# A release found the same as what runs, put in place with no restart: the start record names it too, so the snapshot taken
+# before the next restart is its as well.
+record_same() {
+  local pid release node unit
+  read -r pid release node unit _ < "$ZONE_STARTED" &&
+    printf '%s %s %s %s %s\n' "$pid" "$release" "$node" "$unit" "$1" > "$ZONE_STARTED"
 }
 
 # The release the server runs, where this started it and it hasn't restarted since; nothing otherwise.
@@ -190,23 +209,31 @@ running_release() {
 unchanged() {
   local sha=$1 pid release node unit file=$ZONE_UNIT_FILE
   [ ! -f "$ZONE_UNIT_STAGED" ] || file=$ZONE_UNIT_STAGED
-  read -r pid release node unit 2> /dev/null < "$ZONE_STARTED" || return 1
+  read -r pid release node unit _ 2> /dev/null < "$ZONE_STARTED" || return 1
   [ -n "$unit" ] && [ "$(running_release)" = "$release" ] || return 1
   [ "$(sha256_of "$(node_path "$file")")" = "$node" ] && [ "$(sha256_of "$file")" = "$unit" ] || return 1
-  diff -rq "$ZONE_BASE/releases/$release/apps/server/dist" "$ZONE_BASE/releases/$sha/apps/server/dist" > /dev/null 2>&1
+  diff -rq "$ZONE_BASE/releases/$release/apps/server/dist" "$ZONE_BASE/releases/$sha/apps/server/dist" > /dev/null 2>&1 ||
+    return 1
+  # And what it loads from outside dist, a native module among them (@ff-labs/fff-node): the lockfile names each version
+  # and its patch. Two releases that have none are alike in it.
+  local a=$ZONE_BASE/releases/$release/pnpm-lock.yaml b=$ZONE_BASE/releases/$sha/pnpm-lock.yaml
+  if [ -e "$a" ] || [ -e "$b" ]; then cmp -s "$a" "$b"; fi
 }
 
 # Until none of the zone's threads runs a turn (queued, starting, running, or waiting on its user), by the zone's own API:
 # the shell its clients load, read with a session its command issues for orchestration:read and revokes (userdata.py
 # running). At most $IDLE_WAIT seconds, said each minute; where it can't be told (the server down, say), no wait.
 wait_idle() {
-  local waited=0 said=-60 out busy
+  local start=$SECONDS waited=0 said=-60 out busy left
   while :; do
-    if ! out=$(python3 -I "$INVZ_LIB/userdata.py" running "invapp-$INVAPP_ZONE" "$INVAPP_PORT" 2>&1); then
+    # Each ask within what is left of the wait (one cut short tells nothing, and isn't waited for), timed by the clock.
+    left=$((IDLE_WAIT - (SECONDS - start)))
+    if ! out=$(timeout "$((left > 1 ? left : 1))" python3 -I "$INVZ_LIB/userdata.py" running "invapp-$INVAPP_ZONE" \
+      "$INVAPP_PORT" 2>&1); then
       echo "whether a thread runs can't be told (${out##*$'\n'}): no wait"
       return 0
     fi
-    busy=${out##*$'\n'}
+    busy=${out##*$'\n'} waited=$((SECONDS - start))
     if [ "$busy" = 0 ]; then
       [ "$waited" = 0 ] || echo "no thread runs now, after $waited s"
       return 0
@@ -219,26 +246,22 @@ wait_idle() {
       echo "$busy threads run: waiting for their turns to end ($waited s of $IDLE_WAIT at most)"
       said=$waited
     fi
-    sleep "$IDLE_POLL"
-    waited=$((waited + IDLE_POLL))
+    left=$((IDLE_WAIT - waited))
+    sleep "$((IDLE_POLL < left ? IDLE_POLL : left))"
   done
 }
 
 # Releases other than <current> still in place, each once, most recent first: for "placed", by the history's placings, then
-# any it doesn't name; for "live", those that went live and weren't gone back from since; for "unnamed", those the history
-# doesn't name at all (placed before it began). Those the history doesn't order go newest folder first.
+# any it doesn't name, newest folder first; for "live", those the history says went live and weren't gone back from since.
 history_of() {
   local event=$1 current=$2 file=$ZONE_BASE/history one
   {
-    [ ! -f "$file" ] || [ "$event" = unnamed ] || awk -v event="$event" '
+    [ ! -f "$file" ] || awk -v event="$event" '
       {if ($2 == "live") state[$3] = "live"; if ($2 == "left") state[$3] = "left"}
       $2 == event {line[++n] = $3}
       END {for (i = n; i > 0; i--) if (event != "live" || state[line[i]] == "live") print line[i]}' "$file"
     # shellcheck disable=SC2012
-    [ "$event" = live ] || ls -1t "$ZONE_BASE/releases" | grep -E '^[0-9a-f]{40}$' |
-      while IFS= read -r one; do
-        if [ "$event" = placed ] || ! grep -q " $one$" "$file" 2> /dev/null; then echo "$one"; fi
-      done
+    [ "$event" != placed ] || ls -1t "$ZONE_BASE/releases" | grep -E '^[0-9a-f]{40}$' || true
   } | awk -v current="$current" 'NF && $0 != current && !seen[$0]++' | while IFS= read -r one; do
     if [ -d "$ZONE_BASE/releases/$one" ]; then echo "$one"; fi
   done
@@ -270,9 +293,20 @@ prune() {
 go_back() {
   local to=$1 from=$2 kept=${3:-} before= now= whole=1
   echo "${to:0:12} goes back in place of ${from:0:12}" >&2
-  # Current first: where it can't move back, nothing else changes.
-  point "$to" || { echo "current couldn't move back to ${to:0:12}: ${from:0:12} stays; a person looks" >&2; return 1; }
   systemctl stop "$ZONE_UNIT" || true
+  # Nothing moves under a server that may still write: stopped is inactive (or failed), with no main process.
+  case "$(systemctl is-active "$ZONE_UNIT" 2> /dev/null || true)" in
+    inactive | failed) [ "$(systemctl show -p MainPID --value "$ZONE_UNIT")" = 0 ] ;;
+    *) false ;;
+  esac || {
+    echo "the server didn't stop: nothing goes back, the database and current are as they were; a person looks" >&2
+    return 1
+  }
+  point "$to" || {
+    echo "current couldn't move back to ${to:0:12}: ${from:0:12} starts again; a person looks" >&2
+    systemctl start "$ZONE_UNIT" || true
+    return 1
+  }
   record_event left "$from"
   if [ -e "$ZONE_DATA/statev2.sqlite" ]; then
     # Kept as <from> left it, beside the others: nothing written under it is lost.
@@ -302,8 +336,9 @@ go_back() {
   fi
   # A release that crash-looped may have spent the unit's start limit (StartLimitBurst), which refuses every start after.
   systemctl reset-failed "$ZONE_UNIT" || true
-  if systemctl restart "$ZONE_UNIT" && answers && stays_up; then
-    record_start "$to"
+  local started=
+  if systemctl restart "$ZONE_UNIT" && started=$(server_now) && answers && same_server $started && stays_up $started; then
+    record_start "$to" "${started%% *}"
     record_event live "$to"
     echo "back on ${to:0:12}: it answers, and ran $WATCH s with no restart" >&2
     [ -n "$whole" ]
@@ -314,21 +349,45 @@ go_back() {
 }
 
 roll_back() {
-  local current previous kept
+  local now=${1:-} current previous kept
+  case "$now" in "" | --now) ;; *) echo "roll_back [--now]" >&2; return 2 ;; esac
   current=$(readlink "$ZONE_BASE/current" 2> /dev/null | sed -n 's#^releases/\([0-9a-f]\{40\}\)$#\1#p' || true)
   [ -n "$current" ] || { echo "current isn't a release this reads: nothing goes back" >&2; return 1; }
   # A rollback brings no unit: one a release cut short left staged goes.
   rm -f "$ZONE_UNIT_STAGED"
-  # The release live before this one; where the history names none, the newest from before the history.
+  # A history that may miss an event (a left line among them) could send it back to a release it shouldn't.
+  for one in "$ZONE_BASE/history.incomplete" "$ZONE_BASE/history.pending"; do
+    [ ! -e "$one" ] || {
+      echo "nothing goes back: zone $INVAPP_ZONE's history may miss an event ($one); a person repairs it first" >&2
+      return 1
+    }
+  done
+  # Only the release the history says was live before this one: never one placed or staged alone, nor one that failed or
+  # was gone back from. A history that says nothing went live yet began before it said so (a zone that ran #33's switch,
+  # or none): the release placed before this one, by its placings, then by folder time, that was live.
   previous=$(history_of live "$current" | awk 'NR == 1')
-  [ -n "$previous" ] || previous=$(history_of unnamed "$current" | awk 'NR == 1')
-  [ -n "$previous" ] || { echo "no release was live before ${current:0:12}: nothing to go back to" >&2; return 1; }
+  if [ -z "$previous" ] && ! grep -q '^[^ ]* live ' "$ZONE_BASE/history" 2> /dev/null; then
+    # Of those, one that was live when another went in after it: a snapshot was taken under it then. One that failed, or a
+    # candidate staged and never placed, has none.
+    previous=$(history_of placed "$current" | while IFS= read -r one; do
+      # shellcheck disable=SC2012
+      if ls -1 "$ZONE_BACKUPS" 2> /dev/null | grep -qE "^${one:0:12}-[0-9]{8}T[0-9]{6}Z\.sqlite$"; then echo "$one"; fi
+    done | awk 'NR == 1')
+    [ -z "$previous" ] ||
+      echo "the zone's history says nothing went live yet: going back to the release placed before, ${previous:0:12}"
+  fi
+  [ -n "$previous" ] || {
+    echo "no release was live before ${current:0:12}, by the zone's history: nothing goes back; a person decides" >&2
+    return 1
+  }
   # shellcheck disable=SC2012
   kept=$(ls -1t "$ZONE_BACKUPS" 2> /dev/null | grep -E "^${previous:0:12}-[0-9]{8}T[0-9]{6}Z\.sqlite$" | awk 'NR == 1' || true)
   if [ -z "$kept" ] && [ -e "$ZONE_DATA/statev2.sqlite" ]; then
     echo "no snapshot of the database under ${previous:0:12} to put back or compare: nothing goes back; a person decides" >&2
     return 1
   fi
+  # Going back ends every thread's turn: those under way end first (bounded, as a release waits), unless it is --now.
+  if [ "$now" = --now ]; then echo "--now: going back at once, with any turn under way"; else wait_idle; fi
   go_back "$previous" "$current" "${kept:+$ZONE_BACKUPS/$kept}"
 }
 
@@ -336,7 +395,21 @@ switch_to() {
   local sha=$1 old runs kept= t0
   old=$(readlink "$ZONE_BASE/current" 2> /dev/null | sed -n 's#^releases/##p' || true)
   [ -f "$ZONE_UNIT_STAGED" ] || { echo "no release of $sha: no unit staged for it ($ZONE_UNIT_STAGED)" >&2; return 1; }
+  # The release the server runs: the one this last started (a --no-start moves current and leaves it running, writing), or
+  # current's where nothing else says.
+  runs=$(running_release)
+  [ -n "$runs" ] || runs=$old
   if [ "${2:-}" != --no-start ] && [ -n "$old" ] && unchanged "$sha"; then
+    # Current moves only over a snapshot of the database, as on a restart, unless the release is the one that runs.
+    if [ "$runs" != "$sha" ]; then
+      snapshot "$runs" || {
+        rm -f "$ZONE_UNIT_STAGED"
+        echo "no release of $sha: no snapshot of the database to go back to" >&2
+        return 1
+      }
+    else
+      echo "${sha:0:12} is the release the server runs: no snapshot is needed"
+    fi
     install_unit || { echo "no release of $sha: its unit couldn't be put in place" >&2; return 1; }
     point "$sha" || {
       unit_back || echo "the unit before couldn't be put back" >&2
@@ -345,6 +418,8 @@ switch_to() {
     }
     systemctl daemon-reload
     rm -f "$ZONE_UNIT_STAGED.before"
+    record_ran "$runs"
+    record_same "$sha"
     record_event live "$sha"
     echo "$sha in place: what the server runs is the same byte for byte (apps/server/dist, its node, its unit), so it isn't restarted"
     prune
@@ -352,10 +427,9 @@ switch_to() {
   fi
   # A restart ends every thread's turn: those under way end first.
   [ "${2:-}" = --no-start ] || wait_idle
-  # The database as the release the server runs has it, before the new one can migrate it: that is the one this last started
-  # (a --no-start moves current and leaves it running, writing), or current's where nothing else says.
-  runs=$(running_release)
-  [ -n "$runs" ] || runs=$old
+  # The database as the release the server runs has it, before the new one can migrate it.
+  local same=
+  [ ! -f "$ZONE_STARTED" ] || read -r _ _ _ _ same 2> /dev/null < "$ZONE_STARTED" || same=
   if [ -n "$runs" ] && [ "$runs" != "$sha" ]; then
     snapshot "$runs" || {
       # Refused: the unit it brought never goes in, and the live one runs on as it was.
@@ -364,6 +438,11 @@ switch_to() {
       return 1
     }
     kept=$LAST_SNAPSHOT
+    # Current names a release put in place the same as this one, its restart skipped: the snapshot is its too.
+    if [ -n "$same" ] && [ "$same" = "$old" ] && [ "$old" != "$runs" ]; then
+      ln -f "$kept" "$ZONE_BACKUPS/${old:0:12}-${kept##*/*-}" &&
+        echo "it is ${old:0:12}'s too, the same server: $ZONE_BACKUPS/${old:0:12}-${kept##*/*-}"
+    fi
   fi
   install_unit || { echo "no release of $sha: its unit couldn't be put in place" >&2; return 1; }
   point "$sha" || {
@@ -372,14 +451,16 @@ switch_to() {
     return 1
   }
   [ "${2:-}" != --no-start ] || { echo "$sha in place, not started"; return 0; }
+  [ "$runs" = "$sha" ] || record_ran "$runs"
   t0=${EPOCHREALTIME//[!0-9]/}
   systemctl daemon-reload
   systemctl enable --quiet "$ZONE_UNIT"
-  if systemctl restart "$ZONE_UNIT" && answers; then
+  local started=
+  if systemctl restart "$ZONE_UNIT" && started=$(server_now) && answers && same_server $started; then
     echo "$sha answers, $(((${EPOCHREALTIME//[!0-9]/} - t0) / 1000)) ms after the restart began; watching it $WATCH s"
-    if stays_up; then
+    if stays_up $started; then
       rm -f "$ZONE_UNIT_STAGED.before"
-      record_start "$sha"
+      record_start "$sha" "${started%% *}"
       record_event live "$sha"
       echo "$sha ran $WATCH s with no restart"
       prune
@@ -392,7 +473,13 @@ switch_to() {
   if [ -n "$runs" ] && [ "$runs" != "$sha" ]; then
     go_back "$runs" "$sha" "$kept" || true
   elif [ -n "$runs" ]; then
-    echo "$sha was live before too: the unit before is back in place, and it isn't restarted again; a person looks" >&2
+    # The release that ran before: it starts again under the unit before, and must answer. This release failed all the same.
+    systemctl reset-failed "$ZONE_UNIT" || true
+    if systemctl restart "$ZONE_UNIT" && answers; then
+      echo "${sha:0:12} runs again under the unit before, and answers; the release failed all the same" >&2
+    else
+      echo "${sha:0:12} doesn't answer under the unit before either: a person looks" >&2
+    fi
   fi
   return 1
 }

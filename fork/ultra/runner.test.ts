@@ -464,7 +464,12 @@ NodeTest.test(
       job("rollback"),
       /if: github\.event_name == 'workflow_dispatch' && inputs\.rollback && /,
     );
-    NodeAssert.match(job("rollback"), /run: sudo -n \/usr\/local\/sbin\/invz-rollback inv2a$/m);
+    // --now only where the dispatch asks for it: otherwise turns under way end first.
+    NodeAssert.match(
+      job("rollback"),
+      /run: sudo -n \/usr\/local\/sbin\/invz-rollback inv2a \$\{\{ inputs\.now && '--now' \|\| '' \}\}$/m,
+    );
+    NodeAssert.match(workflow, /^ {6}now:\n {8}description: With rollback, go back at once/m);
     NodeAssert.match(job("rollback"), /group: zone-inv2a$/m);
   },
 );
