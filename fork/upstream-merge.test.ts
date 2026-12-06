@@ -1,7 +1,7 @@
 // Run: node --test fork/upstream-merge.test.ts
 // fork/upstream-merge.sh on repositories of its own (the fork's a partial clone, as the daily sync's is): a merge stopped by a
-// failed fetch of upstream's files is undone, not left half merged to stop every later run; and a workflow that isn't in
-// fork/reviewed-workflows.txt as it is fails the check, by name.
+// failed fetch of upstream's files is undone, not left half merged to stop every later run; and a file under .github/ that
+// isn't in fork/reviewed-github.txt as it is (a workflow, a composite action, a script) fails the check, by name.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -38,7 +38,7 @@ function write(dir: string, files: Readonly<Record<string, string>>): void {
   }
 }
 
-const blob = (text: string) =>
+const blob = (text: string | Buffer) =>
   NodeChildProcess.execFileSync("git", ["hash-object", "--stdin"], {
     input: text,
     encoding: "utf8",
@@ -72,7 +72,7 @@ function world(options: {
   readonly upstream: Readonly<Record<string, string>>;
   readonly fork?: Readonly<Record<string, string>>;
   readonly edited?: ReadonlyArray<string>;
-  /** Workflows listed as read: path and the content read. */
+  /** Files under .github/ listed as read: path and the content read. */
   readonly reviewed: Readonly<Record<string, string>>;
 }) {
   const dir = NodeFS.mkdtempSync(NodePath.join(home, "world-"));
@@ -93,7 +93,7 @@ function world(options: {
     ...options.fork,
     "FORK.md": forkMd(options.edited ?? []),
     "fork/ok.test.ts": 'import * as NodeTest from "node:test";\nNodeTest.test("ok", () => {});\n',
-    "fork/reviewed-workflows.txt": Object.entries(options.reviewed)
+    "fork/reviewed-github.txt": Object.entries(options.reviewed)
       .map(([path, text]) => `${blob(text)}  ${path}\n`)
       .join(""),
   });
@@ -176,15 +176,22 @@ const EDITS = {
   edited: ["a.txt"],
 };
 
-NodeTest.test("every workflow read as it is passes the check", () => {
+// A workflow, the composite action it runs, and a script.
+const GITHUB = {
+  ".github/workflows/ci.yml": CI,
+  ".github/actions/setup/action.yml": "name: Setup\nruns:\n  using: composite\n  steps: []\n",
+  ".github/scripts/changes.cjs": "module.exports = {};\n",
+};
+
+NodeTest.test("every file under .github/ read as it is passes the check", () => {
   const { fork } = world({
     ...EDITS,
-    upstream: { ...EDITS.upstream, ".github/workflows/ci.yml": CI },
-    reviewed: { ".github/workflows/ci.yml": CI },
+    upstream: { ...EDITS.upstream, ...GITHUB },
+    reviewed: GITHUB,
   });
   const checked = merge(fork, "--check");
   NodeAssert.equal(checked.status, 0, checked.stdout + checked.stderr);
-  NodeAssert.match(checked.stdout, /^workflows: 1, 0 of them unread$/m);
+  NodeAssert.match(checked.stdout, /^\.github\/: 3 files, 0 of them unread$/m);
 });
 
 for (const [why, files, named] of [
@@ -198,18 +205,27 @@ for (const [why, files, named] of [
     { ".github/workflows/ci.yml": "name: CI\non: push\njobs: {}\n" },
     ".github/workflows/ci.yml",
   ],
+  [
+    "changes a composite action",
+    {
+      ".github/actions/setup/action.yml":
+        "name: Setup\nruns:\n  using: composite\n  steps: [{ run: id, shell: bash }]\n",
+    },
+    ".github/actions/setup/action.yml",
+  ],
+  ["adds a script", { ".github/scripts/new.mjs": "console.log(1);\n" }, ".github/scripts/new.mjs"],
 ] as const)
   NodeTest.test(`a merge that ${why} no person has read fails the check, naming it`, () => {
     const { up, fork } = world({
       ...EDITS,
-      upstream: { ...EDITS.upstream, ".github/workflows/ci.yml": CI },
-      reviewed: { ".github/workflows/ci.yml": CI },
+      upstream: { ...EDITS.upstream, ...GITHUB },
+      reviewed: GITHUB,
     });
     const next = upstreamCommits(up, files);
     const merged = merge(fork);
     NodeAssert.equal(merged.status, 1, merged.stdout + merged.stderr);
     NodeAssert.equal(git(fork, "rev-parse", "HEAD^2"), next, "the merge itself is made");
-    NodeAssert.match(merged.stdout, /^workflows no person has read as they are/m);
+    NodeAssert.match(merged.stdout, /^files under \.github\/ no person has read as they are/m);
     NodeAssert.match(
       merged.stdout,
       new RegExp(`^  [0-9a-f]{40}  ${named.replaceAll(".", "\\.")}$`, "m"),
@@ -218,7 +234,7 @@ for (const [why, files, named] of [
 
     // Read, and listed: the check passes.
     NodeFS.appendFileSync(
-      NodePath.join(fork, "fork", "reviewed-workflows.txt"),
+      NodePath.join(fork, "fork", "reviewed-github.txt"),
       `${git(fork, "rev-parse", `HEAD:${named}`)}  ${named}\n`,
     );
     git(fork, "commit", "-qam", "read");
@@ -226,19 +242,25 @@ for (const [why, files, named] of [
     NodeAssert.equal(checked.status, 0, checked.stdout + checked.stderr);
   });
 
-NodeTest.test("the fork's list holds every workflow of this tree as it is", () => {
+NodeTest.test("the fork's list holds every file under .github/ of this tree as it is", () => {
   const listed = new Set(
-    NodeFS.readFileSync(NodePath.join(import.meta.dirname, "reviewed-workflows.txt"), "utf8")
+    NodeFS.readFileSync(NodePath.join(import.meta.dirname, "reviewed-github.txt"), "utf8")
       .split("\n")
       .filter((line) => line.trim() !== "" && !line.startsWith("#")),
   );
-  const dir = NodePath.join(import.meta.dirname, "..", ".github", "workflows");
+  const root = NodePath.join(import.meta.dirname, "..");
   // The files themselves, not git: a gate runs in an exported tree with no .git (.github/workflows/ultra.yml).
-  for (const name of NodeFS.readdirSync(dir).sort())
+  const files = NodeFS.readdirSync(NodePath.join(root, ".github"), {
+    recursive: true,
+    encoding: "utf8",
+  })
+    .map((name) => `.github/${name.split(NodePath.sep).join("/")}`)
+    .filter((name) => NodeFS.lstatSync(NodePath.join(root, name)).isFile())
+    .sort();
+  NodeAssert.ok(files.length > 50, files.join(", "));
+  for (const name of files)
     NodeAssert.ok(
-      listed.has(
-        `${blob(NodeFS.readFileSync(NodePath.join(dir, name), "utf8"))}  .github/workflows/${name}`,
-      ),
-      `.github/workflows/${name} isn't in fork/reviewed-workflows.txt as it is`,
+      listed.has(`${blob(NodeFS.readFileSync(NodePath.join(root, name)))}  ${name}`),
+      `${name} isn't in fork/reviewed-github.txt as it is`,
     );
 });

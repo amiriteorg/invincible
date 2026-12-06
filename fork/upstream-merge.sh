@@ -4,9 +4,9 @@
 #   2. on a conflict, lists the conflicting files and what FORK.md says the fork changed in each, and stops; a merge that
 #      stops with no conflict (a fetch of upstream's files that failed) is undone, and says so;
 #   3. checks what the fork holds to: the fork's own tests (the wording's rules against upstream's new source, the source
-#      defaults, the release gate, the Mac's signing), the upstream files the fork edits against FORK.md's table, every
-#      workflow against the list of those read (fork/reviewed-workflows.txt), and, with INVAPP_BUILD_HOST, a build on that
-#      machine with fork/check-dist.mjs over what was built (fork/sync-ultra.sh).
+#      defaults, the release gate, the Mac's signing), the upstream files the fork edits against FORK.md's table, every file
+#      under .github/ against the list of those read (fork/reviewed-github.txt), and, with INVAPP_BUILD_HOST, a build on
+#      that machine with fork/check-dist.mjs over what was built (fork/sync-ultra.sh).
 # The gate of the merged commit (fork/sync-ultra.sh --gate) is the next step before any release.
 # usage: fork/upstream-merge.sh            fetch, merge, check
 #        fork/upstream-merge.sh --check    check only (after resolving conflicts and committing the merge)
@@ -77,21 +77,22 @@ said=$(edited_table | sed -n 's/^\([0-9][0-9]*\) files, one row each.*/\1/p')
 rows=$(printf '%s\n' "$listed" | grep -c .)
 [ "$said" = "$rows" ] || { echo "FORK.md says ${said:-no number of} files above a table of $rows"; fail=1; }
 
-# Every workflow is one a person has read as it is: its content (git's blob id) and path are a line of
-# fork/reviewed-workflows.txt. One a merge adds or changes fails here, by name, so its pull request never lands by itself: on
-# main a workflow runs with main's rights, and a job of main's gets past the self-hosted runners' hooks.
-reviewed=$(sed -e 's/#.*//' fork/reviewed-workflows.txt 2> /dev/null |
+# Every file under .github/ is one a person has read as it is: its content (git's blob id) and path are a line of
+# fork/reviewed-github.txt. Workflows choose their runners and rights, and run the composite actions and scripts beside them;
+# a file a merge adds or changes fails here, by name, so its pull request never lands by itself: on main it runs with main's
+# rights, and a job of main's gets past the self-hosted runners' hooks.
+reviewed=$(sed -e 's/#.*//' fork/reviewed-github.txt 2> /dev/null |
   awk 'NF >= 2 {blob = $1; sub(/^[^ \t]+[ \t]+/, ""); print blob "\t" $0}' | LC_ALL=C sort -u)
-present=$(git ls-tree -r HEAD -- .github/workflows | awk -F '\t' '{split($1, m, " "); print m[3] "\t" $2}' | LC_ALL=C sort -u)
+present=$(git ls-tree -r HEAD -- .github | awk -F '\t' '{split($1, m, " "); print m[3] "\t" $2}' | LC_ALL=C sort -u)
 unread=$(LC_ALL=C comm -23 <(printf '%s\n' "$present") <(printf '%s\n' "$reviewed") | grep . || true)
 if [ -n "$unread" ]; then
-  echo "workflows no person has read as they are (read each, then put its line in fork/reviewed-workflows.txt):"
+  echo "files under .github/ no person has read as they are (read each, then put its line in fork/reviewed-github.txt):"
   printf '%s\n' "$unread" | awk -F '\t' '{print "  " $1 "  " $2}'
   fail=1
 fi
 gone=$(LC_ALL=C comm -13 <(printf '%s\n' "$present") <(printf '%s\n' "$reviewed") | grep . || true)
-[ -z "$gone" ] || { echo "lines of fork/reviewed-workflows.txt that no workflow is now (they may go):"; printf '%s\n' "$gone" | awk -F '\t' '{print "  " $1 "  " $2}'; }
-echo "workflows: $(printf '%s\n' "$present" | grep -c .), $(printf '%s\n' "$unread" | grep -c .) of them unread"
+[ -z "$gone" ] || { echo "lines of fork/reviewed-github.txt that no file is now (they may go):"; printf '%s\n' "$gone" | awk -F '\t' '{print "  " $1 "  " $2}'; }
+echo ".github/: $(printf '%s\n' "$present" | grep -c .) files, $(printf '%s\n' "$unread" | grep -c .) of them unread"
 
 # The fork's own tests: what needs nothing installed runs here.
 tests=(); while IFS= read -r one; do tests+=("$one"); done < <(find fork -name '*.test.ts' -not -path '*/node_modules/*' | sort)
