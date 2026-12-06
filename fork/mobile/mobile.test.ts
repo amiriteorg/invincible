@@ -2,6 +2,7 @@
 // The phone app's identity, as fork/mobile/prepare.mjs puts it on upstream's config in a copy that is built. The app itself
 // is built on a Mac (Xcode); this holds what can be held without one.
 import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
@@ -19,7 +20,15 @@ import {
   SCHEME,
 } from "../ids.ts";
 import { buildNumber, SHARE_NAME, versionCode, withFork } from "./config.ts";
-import { EDITS, PREPARED_MARK, inWriteOrder, prepared, preparedFiles } from "./prepare.mjs";
+import { modulesAt, namesOfT3, shipped } from "./check-native.mjs";
+import {
+  EDITS,
+  PREPARED_MARK,
+  inWriteOrder,
+  nativeFiles,
+  prepared,
+  preparedFiles,
+} from "./prepare.mjs";
 
 const ROOT = NodePath.resolve(import.meta.dirname, "../..");
 const require = NodeModule.createRequire(import.meta.url);
@@ -290,6 +299,59 @@ NodeTest.test(
         ),
       /is there 0 times/,
     );
+  },
+);
+
+NodeTest.test(
+  "the strings the phone's native code ships say the fork's words, and none of them names T3 once prepared",
+  () => {
+    const read = (file: string) => NodeFS.readFileSync(NodePath.join(ROOT, file), "utf8");
+    const { changed, left } = nativeFiles(read, modulesAt(ROOT));
+    NodeAssert.deepEqual(left, []);
+    const at = (file: string) => changed.get(file) ?? read(file);
+    const controls = "apps/mobile/modules/t3-native-controls";
+    // A sentence, and the folder saved photos and videos are kept in, say the product's word.
+    for (const file of ["T3NativeControlsModule.swift", "T3NativeImageViewer.swift"])
+      NodeAssert.ok(
+        at(`${controls}/ios/${file}`).includes(`"Allow ${PRODUCT} to add photos in Settings."`),
+        file,
+      );
+    NodeAssert.ok(
+      at(
+        `${controls}/android/src/main/java/expo/modules/t3nativecontrols/T3NativeControlsModule.kt`,
+      ).includes(`DIRECTORY_PICTURES}/${PRODUCT}"`),
+    );
+    // A clipboard entry's label is the app's name as it is shown.
+    const composer = at(
+      "apps/mobile/modules/t3-composer-editor/android/src/main/java/expo/modules/t3composereditor/T3ComposerEditorModule.kt",
+    );
+    NodeAssert.equal(composer.split(`"${DISPLAY_NAME}"`).length - 1, 3);
+  },
+);
+
+NodeTest.test(
+  "check-native.mjs refuses a native string that names T3, in what ships, as upstream's sources have them",
+  () => {
+    // Strings only: a module's identifiers and its comments are no words the app shows.
+    NodeAssert.deepEqual(namesOfT3('let a = "Open T3 Code"\n// T3 Code\nT3CodeModule()'), [
+      { line: 1, string: '"Open T3 Code"' },
+    ]);
+    NodeAssert.deepEqual(
+      shipped([
+        "apps/mobile/modules/a/ios/A.swift",
+        "apps/mobile/modules/a/tests/ios/ATests.swift",
+        "apps/mobile/modules/a/android/src/test/java/A.kt",
+        "apps/mobile/src/a.ts",
+      ]),
+      ["apps/mobile/modules/a/ios/A.swift"],
+    );
+    const run = NodeChildProcess.spawnSync(
+      process.execPath,
+      [NodePath.join(import.meta.dirname, "check-native.mjs"), ROOT],
+      { encoding: "utf8" },
+    );
+    NodeAssert.equal(run.status, 1, run.stdout);
+    NodeAssert.match(run.stdout, /T3NativeImageViewer\.swift:\d+\t"Allow T3 Code to add photos/);
   },
 );
 
