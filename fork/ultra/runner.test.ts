@@ -567,6 +567,52 @@ NodeTest.test("the load is read alike with every awk here, numbers compared as n
   }
 });
 
+NodeTest.test(
+  "left.sh names what its user left running, not what runs it; finding none is no failure",
+  { skip: NodeFS.existsSync("/proc/self/status") ? false : "it reads /proc" },
+  () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "left-"));
+    // A process left running there, whose folder can be read; and this test, an ancestor of left.sh's, running it.
+    const left = NodeChildProcess.spawn("sleep", ["60"], { cwd: dir, stdio: "ignore" });
+    try {
+      const user = NodeOS.userInfo().username;
+      // ps as procps answers, every process of the user a day old; or none, its exit 1, where told.
+      NodeFS.writeFileSync(
+        NodePath.join(dir, "ps"),
+        `#!/bin/sh\necho "$*" >> '${dir}/ps.log'\n[ ! -e '${dir}/none' ] || exit 1\n` +
+          `echo "${left.pid} 86400 sleep"\necho "${process.pid} 86400 node"\n`,
+        { mode: 0o755 },
+      );
+      const run = (...args: string[]) =>
+        NodeChildProcess.spawnSync("bash", [NodePath.join(ULTRA_DIR, "left.sh"), ...args], {
+          encoding: "utf8",
+          env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
+        });
+      const listed = run();
+      NodeAssert.equal(listed.status, 0, listed.stderr);
+      NodeAssert.equal(
+        listed.stdout,
+        `left running by ${user}: ${left.pid} sleep, 24 h, in ${NodeFS.realpathSync(dir)}\n`,
+      );
+      // Its own user's, the one running it, by default: in a gate, the runner's user.
+      NodeAssert.match(
+        NodeFS.readFileSync(NodePath.join(dir, "ps.log"), "utf8"),
+        new RegExp(`^-u ${user} -o pid=,etimes=,comm=$`, "m"),
+      );
+      NodeFS.writeFileSync(NodePath.join(dir, "none"), "");
+      const none = run();
+      NodeAssert.equal(none.status, 0, none.stderr);
+      NodeAssert.equal(none.stdout, "");
+      const nobody = run("6", "no-such-user-here");
+      NodeAssert.equal(nobody.status, 1);
+      NodeAssert.match(nobody.stderr, /^no user no-such-user-here$/m);
+    } finally {
+      left.kill();
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
 NodeTest.test("the wait for a quiet machine ends, and the tests run all the same", () => {
   const ran = quiet({ busyFor: 1000 });
   NodeAssert.equal(ran.status, 0);
