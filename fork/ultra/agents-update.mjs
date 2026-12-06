@@ -1,7 +1,7 @@
-// Keeps the agents in a zone's ~/.local/bin on the newest builds its server can drive, as the zone's user (invz-agents.service).
-// A new version goes into a folder of its own, scripts off; its signatures are checked on that tree, then its scripts run and
-// its --version must name it. Only then do its commands' links switch, each by one rename (a failure switches them back),
-// and npm's cache is cleaned. Skipped while a CI job runs (a gate's tests time out beside a download). By its unit only.
+// Keeps the agents in a zone's ~/.local/bin on the newest builds its server can drive, as the zone's user (invz-agents.service,
+// which skips a run while a CI job runs). A new version goes into a folder of its own, scripts off; its signatures are checked
+// on that tree, then its scripts run and its --version must name it. Then its commands' links switch, each by one rename, and
+// one short turn on its cheapest model proves it: a failure either way switches them back. npm's cache is cleaned after.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -39,6 +39,8 @@ export const STEP_MS = {
   scripts: 10 * 60_000,
   version: 60_000,
   cache: 2 * 60_000,
+  proof: 2 * 60_000,
+  reach: 15_000,
 };
 export const AGENT_BUDGET_MS =
   STEP_MS.view +
@@ -46,7 +48,56 @@ export const AGENT_BUDGET_MS =
   STEP_MS.audit +
   STEP_MS.scripts +
   STEP_MS.cache +
+  STEP_MS.proof +
+  STEP_MS.reach +
   (3 + Math.max(...AGENTS.map((agent) => agent.commands.length))) * STEP_MS.version;
+
+/**
+ * The turn that proves an agent a switch changed: its cheapest model, asked for OK, within STEP_MS.proof; and its provider,
+ * asked anything, when it fails. No OpenAI or Codex agent runs in a zone.
+ */
+const PROOFS = {
+  claude: {
+    model: "haiku",
+    args: (prompt, model) => ["-p", prompt, "--model", model, "--output-format", "text"],
+    provider: "https://api.anthropic.com",
+  },
+  opencode: {
+    model: "opencode/deepseek-v4.1-flash-free",
+    args: (prompt, model) => ["run", prompt, "--model", model],
+    provider: "https://opencode.ai",
+  },
+};
+const PROOF_PROMPT = "Reply with OK and nothing else.";
+
+/** Whether a provider answers at all (any HTTP status): an outage isn't a build's fault. */
+function reachable(url) {
+  return (
+    run(
+      "curl",
+      ["-sS", "-o", "/dev/null", "-m", String(STEP_MS.reach / 1000), "-I", url],
+      STEP_MS.reach + 5_000,
+    ).code === 0
+  );
+}
+
+/** One turn of the agent at <command>: whether it passed, on which model, how long, and the reply's length (never the reply). */
+export function proof(agent, command) {
+  if (/codex|openai/i.test(`${agent.command} ${agent.pkg}`))
+    return { skipped: "no OpenAI or Codex agent runs in a zone" };
+  const way = PROOFS[agent.command];
+  if (way === undefined) return { skipped: "it has no proof here" };
+  const started = performance.now();
+  const result = run(command, way.args(PROOF_PROMPT, way.model), STEP_MS.proof);
+  const reply = result.stdout.trim();
+  return {
+    passed: result.code === 0 && /\bOK\b/.test(reply),
+    model: way.model,
+    provider: way.provider,
+    seconds: Math.round((performance.now() - started) / 100) / 10,
+    bytes: reply.length,
+  };
+}
 
 const RELEASE = /^(\d+)\.(\d+)\.(\d+)$/;
 
@@ -81,20 +132,6 @@ export function pick(agent, distTags) {
 /** The version a command's --version reports, read as the server's probe reads it (parseGenericCliVersion). */
 export function reported(output) {
   return /\bv?(\d+\.\d+\.\d+)\b/.exec(output ?? "")?.[1] ?? null;
-}
-
-/** Whether a process named Runner.Worker (a CI runner's job) runs on this machine. */
-export function ciJobRunning(proc = "/proc") {
-  for (const pid of NodeFS.readdirSync(proc)) {
-    if (!/^\d+$/.test(pid)) continue;
-    try {
-      if (NodeFS.readFileSync(NodePath.join(proc, pid, "comm"), "utf8").trim() === "Runner.Worker")
-        return true;
-    } catch {
-      // gone, or not ours to read
-    }
-  }
-  return false;
 }
 
 /**
@@ -147,7 +184,11 @@ function run(command, args, timeout, options = {}) {
     timeout,
     ...options,
   });
-  return { code: result.status ?? 1, out: `${result.stdout ?? ""}${result.stderr ?? ""}` };
+  return {
+    code: result.status ?? 1,
+    out: `${result.stdout ?? ""}${result.stderr ?? ""}`,
+    stdout: result.stdout ?? "",
+  };
 }
 
 /** The version a command answers with, or null when it doesn't run or names none. */
@@ -157,7 +198,7 @@ function answers(command) {
 }
 
 /** Takes the agent's newest drivable version when it is newer than what its command answers; false when that failed. */
-export function update(agent, { home, npm, proc = "/proc", pause = "" }) {
+export function update(agent, { home, npm, pause = "", reach = reachable }) {
   const said = (what) => console.log(`${agent.command}: ${what}`);
   const binDir = NodePath.join(home, ".local", "bin");
   // A pause taken while a run goes holds from the next agent on, before anything of it moves (a stop of the unit ends the
@@ -195,10 +236,6 @@ export function update(agent, { home, npm, proc = "/proc", pause = "" }) {
     const silent = declared.filter((name) => answers(NodePath.join(binDir, name)) !== installed);
     if (silent.length > 0) said(`${silent.join(", ")} did not answer as ${installed}`);
     return silent.length === 0;
-  }
-  if (ciJobRunning(proc)) {
-    said("a CI job started: left for the next run");
-    return true;
   }
   // A new folder, never the live one (a repair can take the version that's linked): installed with scripts off, its
   // signatures checked on that very tree, then its scripts.
@@ -281,6 +318,25 @@ export function update(agent, { home, npm, proc = "/proc", pause = "" }) {
       `${target} did not answer through ${silent.join(", ")}; back to ${answers(live) ?? "what was there (not answering)"}`,
     );
     return false;
+  }
+  // One short turn proves it, before anything of the build before goes: a failed one switches back.
+  const proved = proof(agent, live);
+  if (proved.skipped) said(`${target}: no proof (${proved.skipped})`);
+  else {
+    said(
+      `${target}: proof ${proved.passed ? "passed" : "failed"} (${proved.model}, ${proved.seconds} s, a reply of ${proved.bytes} bytes)`,
+    );
+    if (!proved.passed) {
+      restoreLinks(binDir, before);
+      if (!linksInto(binDir, agent.commands, dir))
+        NodeFS.rmSync(dir, { recursive: true, force: true });
+      said(
+        reach(proved.provider)
+          ? `back to ${installed ?? "what was there"}: ${proved.provider} answers, so ${target} failed its proof`
+          : `back to ${installed ?? "what was there"}: ${proved.provider} doesn't answer, an outage rather than ${target}'s fault`,
+      );
+      return false;
+    }
   }
   said(`${installed ?? "not answering"} -> ${target}`);
   prune(agent, binDir, dir, before[agent.command]);
@@ -381,10 +437,6 @@ function main() {
   }
   const home = NodeOS.homedir();
   const npm = NodePath.join(NodePath.dirname(process.execPath), "npm");
-  if (ciJobRunning()) {
-    console.log("a CI job runs on this machine: nothing updated, the next run will");
-    return 0;
-  }
   let failed = 0;
   for (const agent of AGENTS) {
     try {
