@@ -22,7 +22,7 @@ import {
   TOPIC,
   type Request,
 } from "./sender.ts";
-import { IOS_BUNDLE_ID } from "../ids.ts";
+import { DISPLAY_NAME, IOS_BUNDLE_ID } from "../ids.ts";
 
 const HERE = import.meta.dirname;
 const TOKEN = "ab".repeat(32);
@@ -197,7 +197,7 @@ NodeTest.test("the words are its own; the title is the thread's, or there is non
   NodeAssert.deepEqual(
     bodies,
     ["needs your approval", "asks you something", "finished", "failed"].map((what) => ({
-      title: "Invincible",
+      title: DISPLAY_NAME,
       body: `An agent ${what}`,
     })),
   );
@@ -212,6 +212,8 @@ NodeTest.test("the words are its own; the title is the thread's, or there is non
         "content-state"
       ].props,
     );
+  // A name shown as a title, the app's as it is shown (FORK.md 10), on the lock screen as on an alert.
+  NodeAssert.equal(state(ACTIVITY).title, DISPLAY_NAME);
   NodeAssert.deepEqual(state(ACTIVITY).activities, [
     {
       environmentId: "env",
