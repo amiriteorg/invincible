@@ -474,7 +474,7 @@ switch_to() {
     return 1
   }
   # The database as the release the server runs has it, before the new one can migrate it.
-  local same=
+  local same= alias=
   [ ! -f "$ZONE_STARTED" ] || read -r _ _ _ _ same 2> /dev/null < "$ZONE_STARTED" || same=
   if [ -n "$runs" ] && [ "$runs" != "$sha" ]; then
     snapshot "$runs" || {
@@ -486,8 +486,9 @@ switch_to() {
     kept=$LAST_SNAPSHOT
     # Current names a release put in place the same as this one, its restart skipped: the snapshot is its too.
     if [ -n "$same" ] && [ "$same" = "$old" ] && [ "$old" != "$runs" ]; then
-      if ln -f "$kept" "$ZONE_BACKUPS/${old:0:12}-${kept##*/*-}"; then
-        echo "it is ${old:0:12}'s too, the same server: $ZONE_BACKUPS/${old:0:12}-${kept##*/*-}"
+      alias=$ZONE_BACKUPS/${old:0:12}-${kept##*/*-}
+      if ln -f "$kept" "$alias"; then
+        echo "it is ${old:0:12}'s too, the same server: $alias"
       else
         rm -f "$ZONE_UNIT_STAGED"
         echo "no release of $sha: the snapshot couldn't be kept under ${old:0:12}'s name too, for a rollback to it" >&2
@@ -505,7 +506,9 @@ switch_to() {
   }
   [ "$now" = "$runs" ] || {
     rm -f "$ZONE_UNIT_STAGED"
-    echo "no release of $sha: the release that runs changed during the snapshot (${runs:0:12} to ${now:0:12}); nothing moved, and the next release tries again" >&2
+    # Its snapshot may hold what the other release wrote meanwhile: out of what a rollback takes, kept for a person.
+    for one in ${kept:+"$kept"} ${alias:+"$alias"}; do mv -f "$one" "$one.suspect" || rm -f "$one"; done
+    echo "no release of $sha: the release that runs changed during the snapshot (${runs:0:12} to ${now:0:12}); nothing moved, its snapshot is set aside (.suspect), and the next release tries again" >&2
     return 1
   }
   install_unit || { echo "no release of $sha: its unit couldn't be put in place" >&2; return 1; }

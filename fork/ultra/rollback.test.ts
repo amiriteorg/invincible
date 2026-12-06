@@ -1007,6 +1007,7 @@ NodeTest.test(
       z.live(A);
       // B the same server: its restart is skipped, so A's process runs while current names B.
       NodeAssert.match(z.run(`switch_to ${B}`).stdout, /so it isn't restarted/);
+      const catalog = z.read.snapshots();
       // While C's snapshot (of A's) is checked, systemd starts the server again, from current: B.
       NodeFS.writeFileSync(z.at("state/restart-at-run"), "");
       const ran = z.run(`switch_to ${C}`);
@@ -1023,6 +1024,17 @@ NodeTest.test(
       NodeAssert.equal(
         NodeFS.readFileSync(z.at("state/started"), "utf8").split(" ")[0],
         z.read.mainPid(),
+      );
+      // Its snapshot, of A's, and the same one under B's name, are set aside: no rollback takes them, a person can look.
+      const after = z.read.snapshots();
+      const kept = after.filter((name) => name.endsWith(".sqlite"));
+      NodeAssert.ok(
+        kept.every((name) => catalog.includes(name)),
+        `${kept.join(" ")} against ${catalog.join(" ")}`,
+      );
+      NodeAssert.deepEqual(
+        after.filter((name) => name.endsWith(".sqlite.suspect")).map((name) => name.slice(0, 12)),
+        ["111111111111", "222222222222"],
       );
     } finally {
       z.done();
