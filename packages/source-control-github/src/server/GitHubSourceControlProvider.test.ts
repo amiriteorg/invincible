@@ -1,4 +1,4 @@
-import { SourceControlProviderKind } from "@t3tools/contracts";
+import { SourceControlProviderKind, VcsProcessTimeoutError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -162,13 +162,21 @@ function harness(input: {
     GitHubCredentials.GitHubCredentialUnavailableError
   >;
   readonly localBranches?: ReadonlyArray<string>;
+  /** Git config entries, one `key value` a line. */
   readonly resolved?: string;
+  /** Git config entries as pairs, for a value that holds a newline. */
+  readonly configEntries?: ReadonlyArray<readonly [string, string]>;
   readonly resolvedExitCode?: number;
-  readonly resolvedTruncated?: boolean;
+  readonly resolvedTruncated?: boolean | "marks" | "list";
+  /** `git remote -v` exits 0 with its output cut short. */
+  readonly remotesTruncated?: boolean;
+  /** `marks once`: only the first read of gh's marks times out. */
+  readonly resolvedTimesOut?: boolean | "marks" | "list" | "marks once";
   readonly gitFailure?: unknown;
   readonly originUrls?: string;
 }) {
   const git: Array<readonly [string, unknown]> = [];
+  let marksReads = 0;
   const graphqlCalls: Array<GraphQlCall> = [];
   const record =
     <A>(name: string, value: A) =>
@@ -206,18 +214,55 @@ function harness(input: {
   const host = TestSourceControlHost.layer({
     git: hostGit,
     process: {
-      run: (args) =>
-        Effect.succeed(
-          args.args[0] === "remote"
-            ? processOutput(input.remotes)
-            : {
-                ...processOutput(
-                  input.resolved ?? "",
-                  input.resolvedExitCode ?? (input.resolved ? 0 : 1),
-                ),
-                stdoutTruncated: input.resolvedTruncated === true,
-              },
-        ),
+      run: (args) => {
+        if (args.args[0] === "remote") {
+          return Effect.succeed({
+            ...processOutput(input.remotes),
+            stdoutTruncated: input.remotesTruncated === true,
+          });
+        }
+        const pattern = args.args.at(-1) ?? "";
+        const kinds = [
+          ...(pattern.includes("gh-resolved") ? ["marks"] : []),
+          ...(pattern.includes("pullrequestrepository") ? ["list"] : []),
+        ];
+        const failing = (option: boolean | string | undefined) =>
+          option === true || (typeof option === "string" && kinds.includes(option));
+        if (kinds.includes("marks")) marksReads += 1;
+        if (
+          failing(input.resolvedTimesOut) ||
+          (input.resolvedTimesOut === "marks once" && kinds.includes("marks") && marksReads === 1)
+        ) {
+          return Effect.fail(
+            new VcsProcessTimeoutError({
+              operation: args.operation,
+              command: args.command,
+              cwd: args.cwd,
+              timeoutMs: 5_000,
+            }),
+          );
+        }
+        // As git answers `config [-z] --get-regexp <pattern>`: the entries the pattern matches, exit 1 for none.
+        const entries = (
+          input.configEntries ??
+          (input.resolved ?? "")
+            .split("\n")
+            .filter((line) => line !== "")
+            .map(
+              (line) =>
+                [line.slice(0, line.indexOf(" ")), line.slice(line.indexOf(" ") + 1)] as const,
+            )
+        ).filter(([key]) => new RegExp(pattern).test(key));
+        return Effect.succeed({
+          ...processOutput(
+            args.args.includes("-z")
+              ? entries.map(([key, value]) => `${key}\n${value}\0`).join("")
+              : entries.map(([key, value]) => `${key} ${value}`).join("\n"),
+            input.resolvedExitCode ?? (entries.length > 0 ? 0 : 1),
+          ),
+          stdoutTruncated: failing(input.resolvedTruncated),
+        });
+      },
     },
   });
   const graphql =
@@ -301,13 +346,48 @@ describe("GitHubSourceControlProvider repository resolution", () => {
       }),
   );
 
-  it.effect("reads the repository gh would pick from the remotes", () => {
+  // Only opening a pull request reads the list, so a lookup never fails with its read.
+  it.effect.each([false, "list"] as const)(
+    "reads the repository gh would pick from the remotes, a config read timing out: %s",
+    (timesOut) => {
+      const paths: string[] = [];
+      const { layer } = harness({
+        remotes: remotesOutput(
+          ["origin", "git@github.com:me/web.git"],
+          ["upstream", "https://github.com/acme/web.git"],
+        ),
+        resolvedTimesOut: timesOut,
+        api: {
+          rest: (input) =>
+            Effect.sync(() => {
+              paths.push(`${input.host} ${input.path}`);
+              return restResponse({
+                full_name: "acme/web",
+                html_url: "https://github.com/acme/web",
+                ssh_url: "git@github.com:acme/web.git",
+                default_branch: "trunk\u00a0",
+              });
+            }),
+        },
+      });
+      return Effect.gen(function* () {
+        const gh = yield* GitHubSourceControlProvider.make;
+        assert.strictEqual(yield* gh.getDefaultBranch({ cwd: "/repo" }), "trunk\u00a0");
+        assert.deepStrictEqual(paths, ["github.com repos/acme/web"]);
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  // Without gh's marks read whole, the remotes would only be a guess at gh's default: a lookup refuses to make one.
+  it.effect("refuses to guess the repository when gh's marks can't be read", () => {
     const paths: string[] = [];
     const { layer } = harness({
       remotes: remotesOutput(
         ["origin", "git@github.com:me/web.git"],
         ["upstream", "https://github.com/acme/web.git"],
       ),
+      configEntries: [["remote.origin.gh-resolved", "base"]],
+      resolvedTimesOut: "marks",
       api: {
         rest: (input) =>
           Effect.sync(() => {
@@ -316,15 +396,16 @@ describe("GitHubSourceControlProvider repository resolution", () => {
               full_name: "acme/web",
               html_url: "https://github.com/acme/web",
               ssh_url: "git@github.com:acme/web.git",
-              default_branch: "trunk\u00a0",
+              default_branch: "trunk",
             });
           }),
       },
     });
     return Effect.gen(function* () {
       const gh = yield* GitHubSourceControlProvider.make;
-      assert.strictEqual(yield* gh.getDefaultBranch({ cwd: "/repo" }), "trunk\u00a0");
-      assert.deepStrictEqual(paths, ["github.com repos/acme/web"]);
+      const error = yield* gh.getDefaultBranch({ cwd: "/repo" }).pipe(Effect.flip);
+      assert.include(error.message, "No GitHub repository");
+      assert.deepStrictEqual(paths, []);
     }).pipe(Effect.provide(layer));
   });
 
@@ -617,34 +698,68 @@ describe("GitHubSourceControlProvider writes", () => {
     // Entries of no other shape allow anything, and a bare one means github.com.
     { host: "github.com", listed: "acme", hint: null },
     { host: "github.com", listed: "acme//web", hint: null },
+    { host: "github.com", listed: "/acme/web", hint: null },
+    { host: "github.com", listed: "acme/web/", hint: null },
+    { host: "github.com", listed: "acme/web.git", hint: null },
     { host: "ghe.example.com", listed: "acme/web", hint: null },
-    // A git config that can't be read, or whose list was cut off, can't say nothing is listed.
-    { host: "github.com", listed: null, hint: null, read: "exit 128" },
-    // GH_REPO names the target without git, so the list's read is the only one.
+    // A value is one entry, a newline in it too: its second line lists nothing, nor does one at either end.
+    { host: "github.com", listed: "me/web\nt3code.pullrequestrepository acme/web", hint: null },
+    { host: "github.com", listed: "\nacme/web", hint: null },
+    { host: "github.com", listed: "acme/web\n", hint: null },
+    // GH_REPO names the target without git; a read that fails, or is cut short, can't say nothing is listed.
     {
       host: "github.com",
       listed: null,
       hint: null,
-      read: "cut short",
+      read: "exit 128",
       gitHubRepository: "acme/web",
+    },
+    { host: "github.com", listed: null, hint: null, read: "timeout", gitHubRepository: "acme/web" },
+    {
+      host: "github.com",
+      listed: null,
+      hint: null,
+      read: "list timeout",
+      gitHubRepository: "acme/web",
+    },
+    { host: "github.com", listed: null, hint: null, read: "list", gitHubRepository: "acme/web" },
+    // gh's marks are read apart from the list, and theirs cut short refuses too.
+    { host: "github.com", listed: "me/web", hint: null, read: "marks", target: "me/web" },
+    // The read that chose the target must be whole: a later whole read doesn't clear a choice made without gh's marks.
+    { host: "github.com", listed: "acme/*", hint: null, read: "marks once", target: "me/web" },
+    // The remotes cut short could have dropped the one gh's mark names, so they refuse as the marks and list do.
+    { host: "github.com", listed: "acme/*", hint: null, read: "remotes" },
+    // A mark set by hand with spaces around it is still gh's default, as the list's entries are trimmed.
+    {
+      host: "github.com",
+      listed: "acme/*",
+      hint: "gh repo set-default acme/web",
+      read: "padded mark",
+      target: "me/web",
     },
   ])(
     "opens no pull request in a repository the checkout's list leaves out: $host $listed $read",
-    ({ host, listed, hint, read, gitHubRepository }) => {
+    ({ host, listed, hint, read, gitHubRepository, target }) => {
       const requests: Array<string> = [];
       const { layer } = harness({
         remotes: remotesOutput(
           ["origin", `git@${host}:me/web.git`],
           ["upstream", `git@${host}:acme/web.git`],
         ),
-        resolved:
-          listed !== null
-            ? `t3code.pullrequestrepository ${listed}`
-            : read === "cut short"
-              ? "remote.origin.gh-resolved base"
-              : "",
+        configEntries: [
+          ...(read === "list" || read === "marks" || read === "marks once"
+            ? [["remote.origin.gh-resolved", "base"] as const]
+            : []),
+          ...(read === "padded mark" ? [["remote.origin.gh-resolved", " base\t"] as const] : []),
+          ...(listed === null ? [] : [["t3code.pullrequestrepository", listed] as const]),
+          ...(read === "list" ? [["t3code.pullrequestrepository", "acme/web"] as const] : []),
+        ],
         ...(read === "exit 128" ? { resolvedExitCode: 128 } : {}),
-        ...(read === "cut short" ? { resolvedTruncated: true } : {}),
+        ...(read === "timeout" ? { resolvedTimesOut: true } : {}),
+        ...(read === "remotes" ? { remotesTruncated: true } : {}),
+        ...(read === "marks once" ? { resolvedTimesOut: "marks once" as const } : {}),
+        ...(read === "list timeout" ? { resolvedTimesOut: "list" as const } : {}),
+        ...(read === "list" || read === "marks" ? { resolvedTruncated: read } : {}),
         api: {
           rest: (input) =>
             Effect.sync(() => {
@@ -677,7 +792,7 @@ describe("GitHubSourceControlProvider writes", () => {
           })
           .pipe(Effect.match({ onFailure: (error) => error.detail, onSuccess: () => "opened" }));
         assert.deepStrictEqual(requests, []);
-        assert.include(detail, "acme/web");
+        assert.include(detail, target ?? "acme/web");
         if (hint === null) assert.notInclude(detail, "gh repo set-default");
         else assert.include(detail, hint);
       }).pipe(

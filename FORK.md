@@ -20,7 +20,8 @@ latest seldom meets an edit of ours.
    `INVAPP_*`, `t3code` → `invapp`, `t3-code`/`t3_*` tools → `invincible`/`inv_*`, the command `t3` → `invapp`, `t3.json` →
    `invincible.json`, `com.t3tools.t3code` → `sh.invincible.desk`, `refs/t3/` → `refs/invapp/`), what upstream calls an
    environment is a server and a provider an agent where a person reads it, and every T3 host, upstream's GitHub
-   repository and its npm package go to `unset.invalid`, a name that never resolves. `fork/check-dist.mjs` fails a build
+   repository and its npm package go to `unset.invalid`, a name that never resolves (in a package.json of our own that code
+   imports whole, only that address changes). `fork/check-dist.mjs` fails a build
    that still carries a T3 host, id, name, key or home. Run from source, the words are upstream's; the defaults below
    still hold.
 2. **Defaults that decide what it touches**, edited in the source, a line or two each (table below), so that even a run
@@ -122,7 +123,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 
 ## Upstream files edited
 
-94 files, one row each; `fork/upstream-merge.sh` fails where this table and the edits differ.
+95 files, one row each; `fork/upstream-merge.sh` fails where this table and the edits differ.
 
 | File                                                                            | Why                                                                                                                                                                                                                                                                                                      |
 | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -185,6 +186,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `apps/server/src/secrets/secretProviderSecrets.ts`                              | Added: a credential in a secret provider's own config (Bitwarden's access token) is kept in the secret store, in a slot named for the server it is sent to, never in the file or a client's copy, and dropped when that server changes                                                                   |
 | `apps/server/src/settingsSecrets.ts`                                            | Secret providers' config credentials join the settings secrets: two calls into `secrets/secretProviderSecrets.ts`                                                                                                                                                                                        |
 | `apps/server/src/telemetry/AnalyticsService.ts`                                 | Usage data only where asked for                                                                                                                                                                                                                                                                          |
+| `apps/server/src/workflows/WorkflowRuntime.test.ts`                             | Upstream's retry test holds the next retry at its look at the folder while its run starts: a retry replaces the engine and cut that start short, failing about 1 run in 30                                                                                                                               |
 | `apps/server/vite.config.ts`                                                    | The wording in its build                                                                                                                                                                                                                                                                                 |
 | `apps/web/package.json`                                                         | Depends on the Bitwarden secret provider                                                                                                                                                                                                                                                                 |
 | `apps/web/src/components/chat/ThreadDetailsUsage.logic.test.ts`                 | Its test of the cost's format                                                                                                                                                                                                                                                                            |

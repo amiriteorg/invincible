@@ -212,7 +212,8 @@ def main():
         elif name not in environment:
             report(False, f"unit {name} is unset; the policy says {', '.join(wanted_set)}")
         else:
-            have = sorted(set(part for part in re.split(r"[,\s]+", environment[name]) if part))
+            # As the server reads them (packages/shared/src/FeatureFlags.ts): split on commas only, each name trimmed.
+            have = sorted(set(part.strip() for part in environment[name].split(",") if part.strip()))
             if have == wanted_set:
                 report(True, f"unit {name} = {', '.join(have)}")
             else:

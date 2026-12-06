@@ -38,7 +38,7 @@ A turn's diff shows only that turn's own edits, commits, and conflict fixes—ex
 ## Create, review, and merge pull requests
 
 - **Create**: Commit, push, and open PRs from a thread's Git actions. Configure AI-generated commit/PR writing style in **Settings → Source control & issues → Commits & pull requests** (**Repository conventions** or **Custom instructions**).
-- **Where GitHub PRs open**: In the repository `gh repo set-default` chose for the checkout; with none, where `gh` would open them, so a fork's clone with an `upstream` remote targets the parent. To allow only some repositories, list each with `git config --add t3code.pullRequestRepository owner/repo`, or `owner/*` for all of an owner's (`host/owner/repo` off github.com; `--global` for every repository on the server). T3 Code then refuses, with the reason, a PR it would open anywhere else, from Git actions or an agent's PR tools. The list guards against mistakes, not against an agent set on getting around it: a `gh pr create` the agent runs itself, or a `git config` it changes, isn't stopped.
+- **Where GitHub PRs open**: In the repository `gh repo set-default` chose for the checkout; with none, where `gh` would open them, so a fork's clone with an `upstream` remote targets the parent. To allow only some repositories, list each with `git config --add t3code.pullRequestRepository owner/repo`, or `owner/*` for all of an owner's (`host/owner/repo` off github.com; `--global` for every repository on the server). T3 Code then refuses, with the reason, to open a PR anywhere else, from Git actions or an agent's PR tools. The list governs where PRs open, not where branches are pushed. A `gh pr create` an agent runs in a shell is governed by `gh` (its default repository), not by this list: the list guards against mistakes, not against an agent set on getting around it, which could also change the `git config`.
 - **Review**: Open **Pull requests** to inspect diffs, comments, checks, commits, and request reviewers. Draft line comments stay local until submitted. If new commits are pushed while you review, click **Load new commits** before merging or submitting.
 - **Saved views**: Save and update filter/sort setups under **Views → Save current view** (stored per device).
 - **Mark files viewed**: Check off files in the **Code** tab to collapse them (reopens as **Changed** on new pushes). Syncs natively with GitHub; stored on your T3 Code server for other hosts.
@@ -64,6 +64,8 @@ Disabled by default. In **Settings → Environments → Pull request sharing** (
 ## Linked pull requests and watching
 
 Threads can link multiple PRs (even across repos on the same host). Creating a PR via Git actions, `gh pr create`, `glab mr create`, or an agent's `link_pull_request` links it automatically; manage links from **Linked items** or the command palette.
+For a custom review URL, give the agent the full URL, repository path, and numeric review ID.
+Without a supported hosting integration, the link is saved but its status cannot be tracked.
 
 - **Agent PR tools**: Agents can read, open, update, comment on, and merge PRs in the thread's repo using your configured sign-in (refusing merges if the head moved since last read).
 - **Watch / babysit a PR**: Ask an agent to watch or babysit a PR (or toggle it in **Linked items** / click the eye icon in thread details). The server polls every 2 minutes and wakes the agent on failed checks, passed required checks, new comments/reviews from others, conflicts, merge-queue drops, or merge/close.

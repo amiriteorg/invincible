@@ -177,8 +177,12 @@ NodeTest.test(
     NodeAssert.deepEqual(kinds(read(upstreamFile("T3Wordmark"))), ["wordmark"]);
     NodeAssert.deepEqual(
       findings(read(upstreamFile("brandAssets"))).map((one) => one.text),
-      ["blueprint-ios-1024", "nightly-ios-1024", "black-ios-1024"],
+      ["blueprint-web-apple-touch-180", "nightly-web-apple-touch-180", "black-web-apple-touch-180"],
     );
+    // The 1024 icons brandAssets.ts named before the touch icons are still T3's.
+    NodeAssert.deepEqual(kinds('require("../../../../assets/prod/black-ios-1024.png")'), [
+      "brand image",
+    ]);
     NodeAssert.deepEqual(kinds(read(NodePath.join(ROOT, "apps/mobile/assets/widget/T3Mark.svg"))), [
       "wordmark",
     ]);

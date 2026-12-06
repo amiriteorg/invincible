@@ -8,7 +8,15 @@ import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { DESKTOP_ID, DISPLAY_NAME, HOME_DIRECTORY, PRODUCT, SCHEME, SERVER_PORT } from "./ids.ts";
+import {
+  DESKTOP_ID,
+  DISPLAY_NAME,
+  HOME_DIRECTORY,
+  NOWHERE,
+  PRODUCT,
+  SCHEME,
+  SERVER_PORT,
+} from "./ids.ts";
 import { isRebranded, rebrand, rebrandPlugin, renamed } from "./rebrand.ts";
 
 /** The repository's own sources under apps/ and packages/: git's list, or, in a copy with no git (a build folder), a walk. */
@@ -285,6 +293,53 @@ NodeTest.test("touches our own sources only", () => {
   NodeAssert.equal(isRebranded("/r/apps/server/package.json"), false);
   NodeAssert.equal(isRebranded("/r/apps/web/third-party-licenses.json"), false);
 });
+
+NodeTest.test(
+  "a package.json of our own that code imports keeps its names and loses upstream's address",
+  () => {
+    // The server imports its whole package.json for its version (binMain.ts), so the bundle carries its repository field.
+    const plugin = rebrandPlugin();
+    const json = JSON.stringify(
+      {
+        name: "t3",
+        version: "0.1.14",
+        repository: {
+          type: "git",
+          url: "https://github.com/pingdotgg/t3code",
+          directory: "apps/server",
+        },
+        bin: { t3: "./dist/bin.mjs" },
+      },
+      null,
+      2,
+    );
+    const out = plugin.transform(json, "/r/apps/server/package.json");
+    NodeAssert.ok(out, "upstream's address is rewritten in our own package.json");
+    const parsed = JSON.parse(out.code);
+    NodeAssert.equal(parsed.repository.url, `https://${NOWHERE}`);
+    NodeAssert.deepEqual(
+      {
+        name: parsed.name,
+        version: parsed.version,
+        bin: parsed.bin,
+        directory: parsed.repository.directory,
+      },
+      { name: "t3", version: "0.1.14", bin: { t3: "./dist/bin.mjs" }, directory: "apps/server" },
+      "names, versions and paths stay: tools resolve by them",
+    );
+    NodeAssert.doesNotMatch(out.code, /pingdotgg/);
+    NodeAssert.equal(
+      plugin.transform(json, "/r/node_modules/.pnpm/t3/package.json"),
+      null,
+      "a dependency's stays",
+    );
+    NodeAssert.equal(
+      plugin.transform(json, "/r/fork/x/package.json"),
+      null,
+      "the fork's own stays",
+    );
+  },
+);
 
 const HOLDS: ReadonlyArray<readonly [string, string]> = [
   ["apps/server/src/os-jank.ts", `"${HOME_DIRECTORY}"`],
