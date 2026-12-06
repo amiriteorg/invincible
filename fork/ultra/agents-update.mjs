@@ -189,13 +189,30 @@ export function restoreLinks(binDir, before) {
 /** npm's environment for a run: its cache the run's own (withNpmCache), never the zone's ~/.npm. */
 const npmEnv = (cache) => (cache ? { ...process.env, npm_config_cache: cache } : process.env);
 
-/** Runs fn with a cache of npm's own for this run, in the unit's private /tmp, removed after. */
+/**
+ * Runs fn with a cache of npm's own for this run, in the unit's private /tmp, removed after. Neither end changes the run:
+ * one that can't be made leaves npm its own (a pending proof is settled all the same), and one that can't be removed goes
+ * with the unit's /tmp.
+ */
 export function withNpmCache(fn) {
-  const cache = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "invz-agents-npm-"));
+  const why = (error) => (error instanceof Error ? error.message : String(error));
+  let cache;
+  try {
+    cache = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "invz-agents-npm-"));
+  } catch (error) {
+    console.log(`npm's cache: none of the run's own (${why(error)}), so npm's own this time`);
+    return fn(undefined);
+  }
   try {
     return fn(cache);
   } finally {
-    NodeFS.rmSync(cache, { recursive: true, force: true });
+    try {
+      NodeFS.rmSync(cache, { recursive: true, force: true });
+    } catch (error) {
+      console.log(
+        `npm's cache: the run's own couldn't be removed (${why(error)}): it goes with the unit's /tmp`,
+      );
+    }
   }
 }
 
