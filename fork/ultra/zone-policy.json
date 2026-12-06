@@ -1,0 +1,18 @@
+{
+  "inv2a": {
+    "settings": {
+      "defaultRuntimeMode": "full-access",
+      "workflowsEnabled": true,
+      "guestSharingEnabled": false,
+      "linkedEnvironmentsEnabled": false,
+      "promptSuggestionsEnabled": false,
+      "mcpGatewayEnabled": false
+    },
+    "unit": {
+      "INVAPP_FEATURE_FLAGS": ["secret_providers"]
+    },
+    "git": {
+      "invapp.pullRequestRepository": ["amiriteorg/*", "wckdboy/*", "WCKDai/*"]
+    }
+  }
+}

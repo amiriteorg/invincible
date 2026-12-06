@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+# A zone's settings against the versioned policy (fork/ultra/zone-policy.json): each key the policy lists, ok or drift,
+# with the value the zone has. Run with python3 -I as the zone's own user, so root opens nothing in a folder the zone owns:
+#
+#   runuser -u invz-<zone> -- python3 -I fork/ultra/zone-drift.py <zone> [--strict]
+#
+# It reads, of the zone, the listed keys alone: of its settings.json (~/.invincible-app/userdata), of its unit's environment
+# (systemctl show invz-<zone>), and of its user's global git config. It prints nothing else of them. It only reports: the
+# exit is 0 whatever drifts, unless --strict, which exits 1 on any drift. A settings key the file leaves out is drift too,
+# with the server's default in force, since pinning a value is what the policy is for. --policy, --settings, --gitconfig
+# and --unit-environment stand in for the real ones, as the test does (fork/ultra/zone-drift.test.ts).
+import argparse
+import json
+import os
+import pathlib
+import pwd
+import re
+import shlex
+import subprocess
+import sys
+
+MISSING = object()
+
+
+def fail(message):
+    print(f"zone-drift: {message}", file=sys.stderr)
+    sys.exit(2)
+
+
+def setting(settings, key):
+    """A dot path's value in the settings, or MISSING."""
+    value = settings
+    for part in key.split("."):
+        if not isinstance(value, dict) or part not in value:
+            return MISSING
+        value = value[part]
+    return value
+
+
+def unit_environment(text):
+    """The unit's Environment= assignments, as systemctl show prints them."""
+    pairs = {}
+    for word in shlex.split(text):
+        name, sep, value = word.partition("=")
+        if sep:
+            pairs[name] = value
+    return pairs
+
+
+def git_values(key, gitconfig, home):
+    """Every value of a git config key, or None when the config can't be read."""
+    scope = ["--file", gitconfig] if gitconfig else ["--global"]
+    result = subprocess.run(
+        ["git", "config", *scope, "--get-all", key],
+        capture_output=True,
+        text=True,
+        env={"HOME": home, "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GIT_CONFIG_NOSYSTEM": "1"},
+        check=False,
+    )
+    if result.returncode == 1:
+        return []
+    if result.returncode != 0:
+        return None
+    return [line for line in result.stdout.splitlines() if line]
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="zone-drift.py", description="A zone's settings against its policy.")
+    parser.add_argument("zone")
+    parser.add_argument("--policy", default=str(pathlib.Path(__file__).with_name("zone-policy.json")))
+    parser.add_argument("--settings")
+    parser.add_argument("--gitconfig")
+    parser.add_argument("--unit-environment")
+    parser.add_argument("--strict", action="store_true")
+    args = parser.parse_args()
+    if not re.fullmatch(r"[a-z0-9]+", args.zone):
+        fail(f"bad zone name: {args.zone!r}")
+    try:
+        policy = json.loads(pathlib.Path(args.policy).read_text())[args.zone]
+    except (OSError, ValueError) as error:
+        fail(f"the policy can't be read: {error}")
+    except KeyError:
+        fail(f"no zone {args.zone} in {args.policy}")
+
+    home = pwd.getpwuid(os.getuid()).pw_dir
+    settings_path = pathlib.Path(args.settings or f"{home}/.invincible-app/userdata/settings.json")
+    try:
+        settings = json.loads(settings_path.read_text())
+        settings_error = None
+    except FileNotFoundError:
+        settings, settings_error = {}, None
+    except (OSError, ValueError):
+        settings, settings_error = {}, "settings.json can't be read"
+    if args.unit_environment is not None:
+        environment = unit_environment(args.unit_environment)
+    else:
+        shown = subprocess.run(
+            ["systemctl", "show", f"invz-{args.zone}.service", "--property=Environment", "--value"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        environment = unit_environment(shown.stdout) if shown.returncode == 0 else None
+
+    lines, drifted = [], 0
+
+    def report(ok, text):
+        nonlocal drifted
+        drifted += not ok
+        lines.append(f"{'ok   ' if ok else 'drift'}  {text}")
+
+    for key, wanted in policy.get("settings", {}).items():
+        value = setting(settings, key)
+        if settings_error is not None:
+            report(False, f"settings {key}: {settings_error}; the policy says {json.dumps(wanted)}")
+        elif value is MISSING:
+            report(False, f"settings {key} is unset (the server's default); the policy says {json.dumps(wanted)}")
+        elif value == wanted:
+            report(True, f"settings {key} = {json.dumps(value)}")
+        else:
+            report(False, f"settings {key} = {json.dumps(value)}; the policy says {json.dumps(wanted)}")
+
+    for name, wanted in policy.get("unit", {}).items():
+        wanted_set = sorted(set(wanted))
+        if environment is None:
+            report(False, f"unit {name}: the unit's environment can't be read; the policy says {', '.join(wanted_set)}")
+        elif name not in environment:
+            report(False, f"unit {name} is unset; the policy says {', '.join(wanted_set)}")
+        else:
+            have = sorted(set(part for part in re.split(r"[,\s]+", environment[name]) if part))
+            if have == wanted_set:
+                report(True, f"unit {name} = {', '.join(have)}")
+            else:
+                report(False, f"unit {name} = {', '.join(have) or '(empty)'}; the policy says {', '.join(wanted_set)}")
+
+    for key, wanted in policy.get("git", {}).items():
+        wanted_set = sorted(set(wanted))
+        have = git_values(key, args.gitconfig, home)
+        if have is None:
+            report(False, f"git {key}: the git config can't be read; the policy says {', '.join(wanted_set)}")
+        elif sorted(set(have)) == wanted_set:
+            report(True, f"git {key} = {', '.join(wanted_set)}")
+        else:
+            shown = ", ".join(sorted(set(have))) or "unset"
+            report(False, f"git {key} = {shown}; the policy says {', '.join(wanted_set)}")
+
+    lines.append(f"zone {args.zone}: {drifted} of {len(lines)} drift from the policy")
+    print("\n".join(lines))
+    sys.exit(1 if args.strict and drifted else 0)
+
+
+if __name__ == "__main__":
+    main()
