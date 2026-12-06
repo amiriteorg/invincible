@@ -5,7 +5,7 @@ import type {
 } from "@react-navigation/native-stack";
 import { useGT } from "gt-react-native";
 import { isValidElement, useEffect, useRef } from "react";
-import { StyleSheet } from "react-native";
+import { StyleSheet, useWindowDimensions } from "react-native";
 import { KeyboardController, useKeyboardState } from "react-native-keyboard-controller";
 import { isDuoDevice } from "../lib/device-type";
 import { useMobileNavigationTheme } from "../lib/useMobileNavigationTheme";
@@ -150,6 +150,37 @@ function convertItems(items: NativeStackHeaderItem[], prefix: string): HeaderIte
   });
 }
 
+/**
+ * Width a header's own buttons and margins take beside a custom title, which RN sizes itself. UIKit keeps 12pt before
+ * the trailing buttons and puts two or more in one glass capsule: 8pt of insets, 16pt between them, each as wide as its
+ * symbol, which grows with the text size up to extra-extra-large (font scale 1, 1.118, 1.235; measured on iOS 27).
+ */
+export function headerItemsWidth(header: {
+  readonly backButton: boolean;
+  readonly searchButton: boolean;
+  readonly leading: ReadonlyArray<HeaderItem>;
+  readonly trailing: ReadonlyArray<HeaderItem>;
+  readonly fontScale: number;
+}) {
+  // The keyboard dismiss rides the vertical bar, not beside the title.
+  const buttons = (items: ReadonlyArray<HeaderItem>) =>
+    items.filter((item) => item.type !== "spacer" && item.id !== "dismiss-keyboard").length;
+  const trailing = buttons(header.trailing) + (header.searchButton ? 1 : 0);
+  const grouped = header.fontScale < 1.1 ? 40 : header.fontScale < 1.2 ? 43.5 : 46.5;
+  return (
+    BAR_MARGINS +
+    (header.backButton ? BAR_BUTTON_WIDTH : 0) +
+    buttons(header.leading) * BAR_BUTTON_WIDTH +
+    (trailing === 0
+      ? 0
+      : 12 + (trailing === 1 ? BAR_BUTTON_WIDTH : 8 + trailing * grouped + 16 * (trailing - 1))) +
+    [...header.leading, ...header.trailing].reduce(
+      (width, item) => width + (item.type === "spacer" && item.sizing === "fixed" ? item.width : 0),
+      0,
+    )
+  );
+}
+
 export function V5StackHeader(props: {
   readonly options: Options;
   readonly canGoBack: boolean;
@@ -166,6 +197,7 @@ export function V5StackHeader(props: {
   const nativeMetrics = useNativeLayoutMetrics();
   const deviceType = useDeviceType();
   const keyboardVisible = useKeyboardState((state) => state.isVisible);
+  const { fontScale } = useWindowDimensions();
   const searchRef = useRef<SearchBarCommands>(null);
   const itemProps = { tintColor: options.headerTintColor, canGoBack: props.canGoBack };
   const leading = convertItems(options.unstable_headerLeftItems?.(itemProps) ?? [], "leading");
@@ -299,24 +331,13 @@ export function V5StackHeader(props: {
     const frame = requestAnimationFrame(() => autofocusRef.current?.focus());
     return () => cancelAnimationFrame(frame);
   }, [searchOptions?.autoFocus, autofocusRef]);
-  const searchButton = !bottomSearch && searchOptions?.placement === "integratedButton";
-  const itemsWidth =
-    BAR_MARGINS +
-    (props.canGoBack && options.headerBackVisible !== false ? BAR_BUTTON_WIDTH : 0) +
-    (searchButton ? BAR_BUTTON_WIDTH : 0) +
-    [...leading, ...trailing].reduce(
-      (width, item) =>
-        width +
-        (item.type === "spacer"
-          ? item.sizing === "fixed"
-            ? item.width
-            : 0
-          : // The keyboard dismiss rides the vertical bar, not beside the title.
-            item.id === "dismiss-keyboard"
-            ? 0
-            : BAR_BUTTON_WIDTH),
-      0,
-    );
+  const itemsWidth = headerItemsWidth({
+    backButton: props.canGoBack && options.headerBackVisible !== false,
+    searchButton: !bottomSearch && searchOptions?.placement === "integratedButton",
+    leading,
+    trailing,
+    fontScale,
+  });
   const titleStyle = StyleSheet.flatten(options.headerTitleStyle);
   const headerStyle = StyleSheet.flatten(options.headerStyle);
   const appearance = {

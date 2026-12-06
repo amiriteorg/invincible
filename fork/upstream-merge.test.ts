@@ -1,0 +1,323 @@
+// Run: node --test fork/upstream-merge.test.ts
+// fork/upstream-merge.sh on repositories of its own (the fork's a partial clone, as the daily sync's is): a merge stopped by a
+// failed fetch of upstream's files is undone, not left half merged to stop every later run; and a file under .github/ that
+// isn't in fork/reviewed-github.txt as it is (a workflow, a composite action, a script) fails the check, by name.
+import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeTest from "node:test";
+
+const SCRIPT = NodePath.join(import.meta.dirname, "upstream-merge.sh");
+const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-upstream-merge-"));
+NodeTest.after(() => NodeFS.rmSync(home, { recursive: true, force: true }));
+NodeFS.writeFileSync(NodePath.join(home, "gitconfig"), "");
+const env = {
+  PATH: process.env.PATH ?? "/usr/bin:/bin",
+  HOME: home,
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: NodePath.join(home, "gitconfig"),
+  GIT_AUTHOR_NAME: "test",
+  GIT_AUTHOR_EMAIL: "test@example.invalid",
+  GIT_COMMITTER_NAME: "test",
+  GIT_COMMITTER_EMAIL: "test@example.invalid",
+};
+
+function git(dir: string, ...args: string[]): string {
+  return NodeChildProcess.execFileSync("git", ["-C", dir, ...args], {
+    encoding: "utf8",
+    env,
+  }).trim();
+}
+
+function write(dir: string, files: Readonly<Record<string, string>>): void {
+  for (const [name, text] of Object.entries(files)) {
+    NodeFS.mkdirSync(NodePath.dirname(NodePath.join(dir, name)), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(dir, name), text);
+  }
+}
+
+const blob = (text: string | Buffer) =>
+  NodeChildProcess.execFileSync("git", ["hash-object", "--stdin"], {
+    input: text,
+    encoding: "utf8",
+    env,
+  }).trim();
+
+const lines = (from: number, to: number, change: Readonly<Record<number, string>> = {}) =>
+  Array.from({ length: to - from + 1 }, (_, index) => change[from + index] ?? String(from + index))
+    .map((line) => `${line}\n`)
+    .join("");
+
+/** FORK.md as the script reads it: the table of upstream files the fork edits, and its count. */
+const forkMd = (edited: ReadonlyArray<string>) =>
+  [
+    "# The fork",
+    "",
+    "## Upstream files edited",
+    "",
+    `${edited.length} files, one row each.`,
+    "",
+    "| File | Why |",
+    "| ---- | --- |",
+    ...edited.map((file) => `| \`${file}\` | the fork's |`),
+    "",
+    "## The fork's own files",
+    "",
+  ].join("\n");
+
+/** Upstream's repository (its first commit) and the fork's clone of it, with the fork's commit on main. */
+function world(options: {
+  readonly upstream: Readonly<Record<string, string>>;
+  readonly fork?: Readonly<Record<string, string>>;
+  readonly edited?: ReadonlyArray<string>;
+  /** Files under .github/ listed as read: path and the content read. */
+  readonly reviewed: Readonly<Record<string, string>>;
+}) {
+  const dir = NodeFS.mkdtempSync(NodePath.join(home, "world-"));
+  const up = NodePath.join(dir, "up");
+  const fork = NodePath.join(dir, "fork");
+  NodeFS.mkdirSync(up);
+  git(up, "init", "-q", "-b", "main");
+  git(up, "config", "uploadpack.allowFilter", "true");
+  git(up, "config", "uploadpack.allowAnySHA1InWant", "true");
+  write(up, options.upstream);
+  git(up, "add", "-A");
+  git(up, "commit", "-qm", "upstream's first");
+  git(dir, "clone", "-q", `file://${up}`, fork);
+  git(fork, "remote", "rename", "origin", "upstream");
+  git(fork, "config", "remote.upstream.promisor", "true");
+  git(fork, "config", "remote.upstream.partialclonefilter", "blob:none");
+  write(fork, {
+    ...options.fork,
+    "FORK.md": forkMd(options.edited ?? []),
+    "fork/ok.test.ts": 'import * as NodeTest from "node:test";\nNodeTest.test("ok", () => {});\n',
+    "fork/reviewed-github.txt": Object.entries(options.reviewed)
+      .map(([path, text]) => `${blob(text)}  ${path}\n`)
+      .join(""),
+  });
+  NodeFS.copyFileSync(SCRIPT, NodePath.join(fork, "fork", "upstream-merge.sh"));
+  NodeFS.chmodSync(NodePath.join(fork, "fork", "upstream-merge.sh"), 0o755);
+  git(fork, "add", "-A");
+  git(fork, "commit", "-qm", "the fork's");
+  return { up, fork };
+}
+
+function upstreamCommits(up: string, files: Readonly<Record<string, string>>, moves = {}) {
+  for (const [from, to] of Object.entries(moves)) git(up, "mv", from, to as string);
+  write(up, files);
+  git(up, "add", "-A");
+  git(up, "commit", "-qm", "upstream's next");
+  return git(up, "rev-parse", "HEAD");
+}
+
+function merge(fork: string, ...args: string[]) {
+  return NodeChildProcess.spawnSync(
+    "bash",
+    [NodePath.join(fork, "fork", "upstream-merge.sh"), ...args],
+    {
+      encoding: "utf8",
+      env,
+    },
+  );
+}
+
+const CI = "name: CI\non: push\n";
+
+NodeTest.test(
+  "a merge that stops at a fetch of upstream's files is undone, and the next run merges",
+  () => {
+    const { up, fork } = world({
+      upstream: { "big.txt": lines(1, 200), "a.txt": "one\n", ".github/workflows/ci.yml": CI },
+      // The fork's line in upstream's file, which upstream then moves: the merge reads both sides' files, as git does.
+      fork: { "big.txt": lines(1, 200, { 5: "five, the fork's" }) },
+      edited: ["moved.txt"],
+      reviewed: { ".github/workflows/ci.yml": CI },
+    });
+    const head = git(fork, "rev-parse", "HEAD");
+    const next = upstreamCommits(
+      up,
+      { "moved.txt": lines(1, 200, { 150: "150, upstream's" }), "a.txt": "two\n" },
+      { "big.txt": "moved.txt" },
+    );
+    // Upstream's new a.txt is gone from where its files are fetched: the fetch fails once the merge has begun on the tree.
+    const missing = git(up, "rev-parse", `${next}:a.txt`);
+    const object = NodePath.join(up, ".git", "objects", missing.slice(0, 2), missing.slice(2));
+    const kept = NodeFS.readFileSync(object);
+    NodeFS.rmSync(object, { force: true });
+
+    const stopped = merge(fork);
+    NodeAssert.equal(stopped.status, 1, stopped.stdout + stopped.stderr);
+    NodeAssert.match(
+      stopped.stderr,
+      /the merge stopped with no conflict: a fetch of upstream's files failed/,
+    );
+    NodeAssert.doesNotMatch(stopped.stdout, /^conflicts:/m);
+    NodeAssert.equal(git(fork, "status", "--porcelain"), "", "the tree is as it was");
+    NodeAssert.equal(git(fork, "rev-parse", "HEAD"), head);
+    NodeAssert.throws(() => git(fork, "rev-parse", "-q", "--verify", "MERGE_HEAD"));
+
+    NodeFS.mkdirSync(NodePath.dirname(object), { recursive: true });
+    NodeFS.writeFileSync(object, kept);
+    const again = merge(fork);
+    NodeAssert.equal(again.status, 0, again.stdout + again.stderr);
+    NodeAssert.match(again.stdout, /merge checks passed/);
+    NodeAssert.equal(git(fork, "rev-parse", "HEAD^2"), next);
+    NodeAssert.equal(git(fork, "show", "HEAD:a.txt"), "two");
+  },
+);
+
+// The fork edits one file of upstream's, as FORK.md's table says.
+const EDITS = {
+  upstream: { "a.txt": "one\n" },
+  fork: { "a.txt": "the fork's\n" },
+  edited: ["a.txt"],
+};
+
+// A workflow, the composite action it runs, and a script.
+const GITHUB = {
+  ".github/workflows/ci.yml": CI,
+  ".github/actions/setup/action.yml": "name: Setup\nruns:\n  using: composite\n  steps: []\n",
+  ".github/scripts/changes.cjs": "module.exports = {};\n",
+};
+
+NodeTest.test("every file under .github/ read as it is passes the check", () => {
+  const { fork } = world({
+    ...EDITS,
+    upstream: { ...EDITS.upstream, ...GITHUB },
+    reviewed: GITHUB,
+  });
+  const checked = merge(fork, "--check");
+  NodeAssert.equal(checked.status, 0, checked.stdout + checked.stderr);
+  NodeAssert.match(checked.stdout, /^\.github\/: 3 files, 0 of them unread$/m);
+});
+
+for (const [why, files, named] of [
+  [
+    "adds a workflow",
+    { ".github/workflows/new.yml": "name: New\non: push\n" },
+    ".github/workflows/new.yml",
+  ],
+  [
+    "changes a workflow",
+    { ".github/workflows/ci.yml": "name: CI\non: push\njobs: {}\n" },
+    ".github/workflows/ci.yml",
+  ],
+  [
+    "changes a composite action",
+    {
+      ".github/actions/setup/action.yml":
+        "name: Setup\nruns:\n  using: composite\n  steps: [{ run: id, shell: bash }]\n",
+    },
+    ".github/actions/setup/action.yml",
+  ],
+  ["adds a script", { ".github/scripts/new.mjs": "console.log(1);\n" }, ".github/scripts/new.mjs"],
+] as const)
+  NodeTest.test(`a merge that ${why} no person has read fails the check, naming it`, () => {
+    const { up, fork } = world({
+      ...EDITS,
+      upstream: { ...EDITS.upstream, ...GITHUB },
+      reviewed: GITHUB,
+    });
+    const next = upstreamCommits(up, files);
+    const merged = merge(fork);
+    NodeAssert.equal(merged.status, 1, merged.stdout + merged.stderr);
+    NodeAssert.equal(git(fork, "rev-parse", "HEAD^2"), next, "the merge itself is made");
+    NodeAssert.match(merged.stdout, /^files under \.github\/ no person has read as they are/m);
+    NodeAssert.match(
+      merged.stdout,
+      new RegExp(`^  [0-9a-f]{40}  ${named.replaceAll(".", "\\.")}$`, "m"),
+    );
+    NodeAssert.match(merged.stdout, /merge checks failed/);
+
+    // Read, and listed: the check passes.
+    NodeFS.appendFileSync(
+      NodePath.join(fork, "fork", "reviewed-github.txt"),
+      `${git(fork, "rev-parse", `HEAD:${named}`)}  ${named}\n`,
+    );
+    git(fork, "commit", "-qam", "read");
+    const checked = merge(fork, "--check");
+    NodeAssert.equal(checked.status, 0, checked.stdout + checked.stderr);
+  });
+
+// fork/sync-ultra.sh --baseline runs these tests on upstream's own tree with fork/ alone: there is no FORK.md, and .github/
+// is upstream's, which no list of the fork's holds. Only there is FORK.md missing.
+const ROOT = NodePath.join(import.meta.dirname, "..");
+const BASELINE = NodeFS.existsSync(NodePath.join(ROOT, "FORK.md"))
+  ? {}
+  : {
+      skip: "upstream's own tree (fork/sync-ultra.sh --baseline, no FORK.md): no list of the fork's holds its .github/",
+    };
+const LIST_TEST = "the fork's list holds every file under .github/ of this tree as it is";
+
+NodeTest.test(LIST_TEST, BASELINE, () => {
+  const listed = new Set(
+    NodeFS.readFileSync(NodePath.join(import.meta.dirname, "reviewed-github.txt"), "utf8")
+      .split("\n")
+      .filter((line) => line.trim() !== "" && !line.startsWith("#")),
+  );
+  // The files themselves, not git: a gate runs in an exported tree with no .git (.github/workflows/ultra.yml).
+  const files = NodeFS.readdirSync(NodePath.join(ROOT, ".github"), {
+    recursive: true,
+    encoding: "utf8",
+  })
+    .map((name) => `.github/${name.split(NodePath.sep).join("/")}`)
+    .filter((name) => NodeFS.lstatSync(NodePath.join(ROOT, name)).isFile())
+    .sort();
+  NodeAssert.ok(files.length > 0, "no files under .github/");
+  for (const name of files)
+    NodeAssert.ok(
+      listed.has(`${blob(NodeFS.readFileSync(NodePath.join(ROOT, name)))}  ${name}`),
+      `${name} isn't in fork/reviewed-github.txt as it is`,
+    );
+});
+
+NodeTest.test(
+  "the list's test runs on the fork's tree, and is skipped, saying so, on upstream's own",
+  BASELINE,
+  () => {
+    const read = (tree: string) => {
+      const ran = NodeChildProcess.spawnSync(
+        process.execPath,
+        [
+          "--test",
+          `--test-name-pattern=${LIST_TEST}`,
+          NodePath.join(tree, "fork", "upstream-merge.test.ts"),
+        ],
+        { encoding: "utf8", env: { PATH: env.PATH, HOME: home } },
+      );
+      const count = (what: string) =>
+        Number(new RegExp(`^ℹ ${what} (\\d+)$`, "m").exec(ran.stdout)?.[1]);
+      return {
+        status: ran.status,
+        pass: count("pass"),
+        skipped: count("skipped"),
+        out: ran.stdout,
+      };
+    };
+    const tree = NodeFS.mkdtempSync(NodePath.join(home, "tree-"));
+    write(tree, { ".github/workflows/ci.yml": CI });
+    NodeFS.mkdirSync(NodePath.join(tree, "fork"));
+    NodeFS.copyFileSync(
+      NodePath.join(import.meta.dirname, "upstream-merge.test.ts"),
+      NodePath.join(tree, "fork", "upstream-merge.test.ts"),
+    );
+    NodeFS.writeFileSync(
+      NodePath.join(tree, "fork", "reviewed-github.txt"),
+      `${blob(CI)}  .github/workflows/ci.yml\n`,
+    );
+    // Upstream's own tree, as --baseline makes it: fork/ beside upstream's files, and no FORK.md.
+    const upstream = read(tree);
+    NodeAssert.equal(upstream.status, 0, upstream.out);
+    NodeAssert.deepEqual([upstream.pass, upstream.skipped], [0, 1], upstream.out);
+    NodeAssert.match(
+      upstream.out,
+      /# upstream's own tree \(fork\/sync-ultra\.sh --baseline, no FORK\.md\)/,
+    );
+    // The fork's tree: it runs, and holds.
+    write(tree, { "FORK.md": forkMd([]) });
+    const fork = read(tree);
+    NodeAssert.deepEqual([fork.status, fork.pass, fork.skipped], [0, 1, 0], fork.out);
+  },
+);

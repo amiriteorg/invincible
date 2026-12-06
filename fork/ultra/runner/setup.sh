@@ -4,7 +4,8 @@
 # - the runner, actions/runner checked by its sum, in /home/invci/runner, registered to amiriteorg's runner group "invincible"
 #   (amiriteorg/invincible alone) with the label invincible-ultra;
 # - its unit, root's own (svc.sh's, never run as root: the runner's folder is its user's), with a drop-in: the egress rule
-#   (egress.nft) loaded before every start with the unit's cgroup, the job-started hook (job-started.sh), and nice;
+#   (egress.nft) loaded before every start with the unit's cgroup and the job-started hook (job-started.sh), at systemd's
+#   default CPU and IO weight and nice, as the machine's other runners' CPU;
 # - the deploy: root's copies of fork/ultra's zone.sh, switch.sh, release.sh, userdata.py, gate.sh and invz.service in
 #   /usr/local/lib/invz, and the zones it may deploy to (/etc/invz-deploy.zones: inv2a 7490).
 # Nothing of another runner, zone or the old fork's live server is touched. The registration token is read from stdin and is
@@ -83,9 +84,6 @@ cat > "/etc/systemd/system/$UNIT.d/invincible.conf" << CONF
 [Service]
 ExecStartPre=+/usr/local/sbin/invz-nft-load /etc/$U/egress.nft
 Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/etc/$U/job-started.sh
-Nice=10
-CPUWeight=50
-IOWeight=50
 CONF
 systemctl daemon-reload
 systemctl enable --quiet "$UNIT"

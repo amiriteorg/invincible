@@ -1,5 +1,6 @@
 // Lists what failed in a run of fork/ultra/tests.sh, one line each: <suite>\t<file>\t<test>. A suite that ended badly with no
-// failing test in its report (a crash, a time out, a typecheck) is a line of its own: <suite>\t-\texit <code>.
+// failing test in its report (a crash, a time out, a typecheck) is a line of its own: <suite>\t-\texit <code>; so are the
+// unhandled errors Vitest caught, which its JSON report leaves out: <suite>\t-\t<n> unhandled errors.
 // usage: node fork/ultra/failures.mjs <out>
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -29,6 +30,12 @@ for (const name of NodeFS.readdirSync(out).sort()) {
       found += failed.length === 0 && file.status === "failed" ? 1 : failed.length;
     }
   }
-  if (code !== "0" && found === 0) lines.push(`${suite}\t-\texit ${code}`);
+  const log = NodePath.join(out, `${suite}.log`);
+  const said = NodeFS.existsSync(log) ? NodeFS.readFileSync(log, "utf8") : "";
+  const caught = /Vitest caught (\d+) unhandled errors? during the test run/.exec(said);
+  if (caught) lines.push(`${suite}\t-\t${caught[1]} unhandled errors`);
+  else if (said.includes("There were unhandled errors during test collection"))
+    lines.push(`${suite}\t-\tunhandled errors during test collection`);
+  else if (code !== "0" && found === 0) lines.push(`${suite}\t-\texit ${code}`);
 }
 for (const line of lines) console.log(line);

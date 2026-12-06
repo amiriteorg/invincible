@@ -19,6 +19,8 @@ const RULES = [
   ["scheme", /(?<![\w-])t3code(?:-dev)?:\/\//g],
   ["home", /["'`/]\.t3["'`/]|\$HOME\/\.t3\b/g],
   ["key", /\bpk_(?:live|test)_[A-Za-z0-9]{10,}/g],
+  // T3's wordmark, drawn as upstream's T3Wordmark draws it; a build draws the I-beam in its place (fork/web/).
+  ["mark", /M33\.4509 93V47\.56H15\.5309/g],
 ];
 // Names a bundled dependency prints about itself, and files that must name their authors.
 const SKIP = /third-party-licenses\.json$|\.map$/;

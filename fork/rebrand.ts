@@ -2,7 +2,21 @@
 // sees, what could collide with a T3 Code on the same machine (variables, scheme, service and storage names), and every host
 // T3 runs, sent to `.invalid`, which never resolves. Where data lives is edited in the source too.
 
-import { CLI, DESKTOP_ID, ENV_PREFIX, NOWHERE, PRODUCT, SCHEME } from "./ids.ts";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- build configs load this before any Effect runtime.
+import * as NodeFS from "node:fs";
+import * as NodeURL from "node:url";
+
+import { CLI, DESKTOP_ID, DISPLAY_NAME, ENV_PREFIX, NOWHERE, PRODUCT, SCHEME } from "./ids.ts";
+
+/** Upstream's name for its product, in every spelling its sources use. */
+const PRODUCT_NAME = /\bT3(?:\s+|%20|[-_]?)Code\b(?![A-Za-z_(])/g;
+
+/**
+ * The web app's page and the name it titles itself with, where upstream's name is the app's as it is shown (fork/ids.ts):
+ * the page's title and splash, and the name of its tabs and windows. Elsewhere it is PRODUCT, a word in a sentence or a name
+ * something is kept under.
+ */
+const DISPLAYED = /[\\/]apps[\\/]web[\\/](?:index\.html|src[\\/]branding\.ts)$/;
 
 const COMMANDS =
   "app|auth|browser|command|connect|doctor|environment|feedback|install|launcher|pair|policy|project|release|service|serve|start|status|theme|thread|trace|triage|uninstall|up|update|workflow";
@@ -134,13 +148,37 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bProvider retry stopped \(/g, "Stopped trying ("],
   [/"Provider error"/g, '"Something went wrong"'],
 
+  // The brand where upstream draws it, its mark and then "Code": the I-beam (STAND_INS) and the name as it is shown, which
+  // the home link it makes is called by. The mark says nothing beside the name. GT's compiler turns the link's label into a
+  // lookup by the hash of upstream's English ("T3 Code home") before the wording runs: its words are each language's
+  // catalog's, and English's the text GT compiles into the call, both after that hash.
+  [
+    /(-- product wordmark \*\/\}\s*(?:\{"|<span\b[^>]*>))Code(?="\}|<\/span>)/g,
+    `$1${DISPLAY_NAME}`,
+  ],
+  [/(?<=role="img" aria-label=")T3 Code(?=">\s*<T3Wordmark\b)/g, DISPLAY_NAME],
+  [/<T3Wordmark aria-label="T3"/g, "<T3Wordmark aria-hidden"],
+  [
+    new RegExp(
+      `(?<=18600b36873c0a35["'\`](?::|,\\s*\\$_tree:)\\s*["'\`][^"'\`]*)${PRODUCT_NAME.source}`,
+      "g",
+    ),
+    DISPLAY_NAME,
+  ],
+
   // The product.
-  [/\bT3(?:\s+|%20|[-_]?)Code\b(?![A-Za-z_(])/g, PRODUCT],
+  [PRODUCT_NAME, PRODUCT],
   [/<strong>T3<\/strong> Code/g, `<strong>${PRODUCT}</strong>`],
   [/\bT3\s+Connect\b/g, "cloud connect"],
   [/\bT3\s+Chat\b/g, "Rose"],
   [/\bT3 Tools, Inc\.?/g, PRODUCT],
   [/(?:\b|(?<=\\n))T3(?=(?:'s|’s|\s+[A-Za-z]|[.,:;)](?:\s|["'`])|-launched\b))/g, PRODUCT],
+  // The title a tab or window gets for a server on another stage: from the name shown, not the desktop app's baseName,
+  // which Electron and its Keychain item are named by.
+  [
+    /(?<=resolveServerBackedAppDisplayName\(\{\s*baseName: )APP_BASE_NAME\b/g,
+    JSON.stringify(DISPLAY_NAME),
+  ],
 ];
 
 /** What a person reads: the text of a `gt`/`msg` call, of a `<T>`, or of a command's help. What a search also finds stays. */
@@ -228,9 +266,18 @@ function wordsOf(
   };
 }
 
-export function rebrand(text: string, id?: string): string {
-  let out = text;
+/** The names alone (RULES, and the app's as it is shown where DISPLAYED): what `rebrand` does before it puts words. */
+export function renamed(text: string, id?: string): string {
+  let out =
+    id !== undefined && DISPLAYED.test(id.split("?")[0]!)
+      ? text.replace(PRODUCT_NAME, DISPLAY_NAME)
+      : text;
   for (const [pattern, replacement] of RULES) out = out.replace(pattern, replacement);
+  return out;
+}
+
+export function rebrand(text: string, id?: string): string {
+  const out = renamed(text, id);
   const words = wordsOf(id);
   return out.replace(PROSE, (found: string, at: number) =>
     words(found, [
@@ -254,19 +301,47 @@ export function isRebranded(id: string): boolean {
   );
 }
 
+/** Upstream's drawings of T3's mark, and the fork's that a built bundle loads in their place, from upstream's own path. */
+const STAND_INS: ReadonlyArray<readonly [RegExp, URL]> = [
+  [
+    /[\\/]apps[\\/]web[\\/]src[\\/]components[\\/]T3Wordmark\.tsx$/,
+    new URL("./web/T3Wordmark.tsx", import.meta.url),
+  ],
+];
+
+/**
+ * The source a built bundle loads for a module: the fork's stand-in for upstream's, or null for upstream's own. The stand-in
+ * is watched as the module's file, so a build that watches (`dev --share --built`) rebuilds when it changes.
+ */
+function standIn(
+  this: { addWatchFile?: (file: string) => void } | void,
+  id: string,
+): string | null {
+  const file = id.split("?")[0]!;
+  const found = STAND_INS.find(([upstream]) => upstream.test(file));
+  if (found === undefined) return null;
+  const path = NodeURL.fileURLToPath(found[1]);
+  this?.addWatchFile?.(path);
+  return NodeFS.readFileSync(path, "utf8");
+}
+
 export function rebrandPlugin() {
   return {
     name: "invincible:rebrand",
     enforce: "pre" as const,
     // What is built: upstream's tests and its dev server read upstream's words (FORK.md).
     apply: "build" as const,
+    load: standIn,
     transform(code: string, id: string) {
       if (!isRebranded(id)) return null;
       const out = rebrand(code, id);
       return out === code ? null : { code: out, map: null };
     },
-    // The page's last word: after the plugins that write its title.
-    transformIndexHtml: { order: "post" as const, handler: (html: string) => rebrand(html) },
+    // The page's last word: after the plugins that write its title, which names the app as it is shown.
+    transformIndexHtml: {
+      order: "post" as const,
+      handler: (html: string) => rebrand(html.replace(PRODUCT_NAME, DISPLAY_NAME)),
+    },
   };
 }
 

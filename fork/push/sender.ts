@@ -17,6 +17,8 @@ import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 
 export const TOPIC = "sh.invincible.bot";
+/** The app's name as it is shown (fork/ids.ts's DISPLAY_NAME, written out: this file imports nothing but Node). */
+const SHOWN_NAME = "Invincible Wrangler";
 export const APPLE = {
   production: "https://api.push.apple.com",
   sandbox: "https://api.sandbox.push.apple.com",
@@ -213,7 +215,7 @@ export function payload(request: Request, now: number): object {
       aps: {
         alert:
           request.title === undefined
-            ? { title: "Invincible", body: unnamed }
+            ? { title: SHOWN_NAME, body: unnamed }
             : { title: request.title, body: named },
         sound: "default",
         "thread-id": `${request.environment}/${request.thread}`,
@@ -233,7 +235,7 @@ export function payload(request: Request, now: number): object {
     return { aps: { timestamp, event: "end", "dismissal-date": timestamp + 15 } };
   const updatedAt = new Date(now).toISOString();
   const props = {
-    title: "Invincible",
+    title: SHOWN_NAME,
     subtitle: active
       ? "Agent work in progress"
       : request.rows[0]?.phase === "failed"

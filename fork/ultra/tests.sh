@@ -13,11 +13,15 @@
 # TESTS_SHARDS (12) and TESTS_NICE (10) for a busy machine.
 set -uo pipefail
 case "$(id -un)" in invbuild|invci) ;; *) echo "as invbuild or invci, not $(id -un)" >&2; exit 1;; esac
-# INVAPP_NODE=/opt/invincible-app/node-v<version>: a candidate tried on a Node in place beside the one the server runs.
-case "${INVAPP_NODE:-}" in "" | /opt/invincible-app/node-v[0-9]*) ;; *) echo "INVAPP_NODE is a Node beside the one in use: /opt/invincible-app/node-v<version>" >&2; exit 1;; esac
+# The Node a zone's server runs (/opt/invz-<zone>/node, fork/ultra/setup.sh): INVAPP_ZONE's, or that of the first zone this
+# machine deploys to (/etc/invz-deploy.zones). INVAPP_NODE=/opt/invz-<zone>/node-v<version>: a Node in place beside it.
+ZONE=${INVAPP_ZONE:-$(awk 'NF && $1 !~ /^#/ {print $1; exit}' /etc/invz-deploy.zones 2> /dev/null)}
+case "$ZONE" in "" | *[!a-z0-9]*) echo "no zone's Node to use: set INVAPP_ZONE, or list the zone in /etc/invz-deploy.zones" >&2; exit 1;; esac
+case "${INVAPP_NODE:-}" in "" | "/opt/invz-$ZONE/node-v"[0-9]*) ;; *) echo "INVAPP_NODE is a Node beside the zone's: /opt/invz-$ZONE/node-v<version>" >&2; exit 1;; esac
 case "${INVAPP_NODE:-}" in *[!a-z0-9./-]* | *..*) echo "bad INVAPP_NODE" >&2; exit 1;; esac
+NODE_HOME=${INVAPP_NODE:-/opt/invz-$ZONE/node}
 # As upstream's CI runs them: CI is set, DO_NOT_TRACK isn't (its telemetry tests read the process's own).
-export PATH="$HOME/.local/bin:${INVAPP_NODE:-/opt/invincible-app/node}/bin:/usr/bin:/bin" CI=1 VP_REMOTE_CACHE=off NO_COLOR=1
+export PATH="$HOME/.local/bin:$NODE_HOME/bin:/usr/bin:/bin" CI=1 VP_REMOTE_CACHE=off NO_COLOR=1
 cd "$1" && [ -f fork/ultra/tests.sh ] || { echo "not a checkout: $1" >&2; exit 1; }
 CHECKOUT=$(pwd)
 if [ "${2:-}" = --release ]; then
@@ -32,6 +36,8 @@ fi
 mkdir -p "$OUT"
 NICE=${TESTS_NICE:-10} SHARDS=${TESTS_SHARDS:-12}
 echo "node $(node -v), pnpm $(pnpm --version), $(nproc) cores, out $OUT"
+# The Node it ran on: a release of it runs only on that one (fork/ultra/runner/deploy.sh).
+node -v > "$OUT/node-version"
 
 # What the tests run with, as CI readies it: Electron's runtime, and the headless Chromium of the browser tests.
 nice -n "$NICE" pnpm exec vp run --filter @t3tools/desktop ensure:electron > "$OUT/ready.log" 2>&1 &&
@@ -89,7 +95,9 @@ export -f run; export OUT NICE NET NET_SUITES TMPDIR
 wrote=$?
 [ "$wrote" = 0 ] && mv "$OUT/expected.new" "$OUT/expected" || { echo "couldn't write $OUT/expected" >&2; exit 1; }
 # The web's browser tests first, alone, as before: beside the workspaces' tests one timed out (VoiceSettingsPanel's benchmark
-# tier, 23 s against a 15 s limit, where alone it takes 4), and beside the server's shards it took 11.5 s (4 Dec).
+# tier, 23 s against a 15 s limit, where alone it takes 4), and beside the server's shards it took 11.5 s (4 Dec). And on a
+# quiet machine: no other runner's job and a low load, waited for (20 minutes at most, said in quiet.log), never retried.
+bash fork/ultra/quiet.sh 1200 | tee "$OUT/quiet.log"
 run web apps/web pnpm run --silent test
 # Then the workspaces' tests and the server's shards side by side: one after the other they took 7.5 minutes on Ultra's 32
 # threads, the server's 4 shards 6 of them, while most of the machine sat idle (gate of 88f7494d4b, 3 Dec).

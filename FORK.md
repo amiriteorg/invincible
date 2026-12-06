@@ -15,7 +15,8 @@ latest seldom meets an edit of ours.
 ## How it differs
 
 1. **Wording, when a bundle is built.** `fork/rebrand.ts` is a Vite plugin in the web's, the server's and the desktop app's
-   builds (never in a test or the dev server): T3's names become the fork's (`T3 Code` → Invincible, `T3CODE_*` →
+   builds (never in a test or the dev server): T3's names become the fork's (`T3 Code` → Invincible, or Invincible
+   Wrangler where it is the app's name as shown (10.), `T3CODE_*` →
    `INVAPP_*`, `t3code` → `invapp`, `t3-code`/`t3_*` tools → `invincible`/`inv_*`, the command `t3` → `invapp`, `t3.json` →
    `invincible.json`, `com.t3tools.t3code` → `sh.invincible.desk`, `refs/t3/` → `refs/invapp/`), what upstream calls an
    environment is a server and a provider an agent where a person reads it, and every T3 host, upstream's GitHub
@@ -31,7 +32,8 @@ latest seldom meets an edit of ours.
 3. **Icons and public files, when a copy is built.** `fork/icons.mjs` draws the owner's I-beam over upstream's icons,
    writes the Mac's Icon Composer project, the web manifest's name, and removes the `.well-known` files that let T3's
    phone apps claim this server's links, in the copy a build runs in (`fork/ultra/build.sh`, `fork/mini-build.sh`); it
-   refuses a git checkout. `fork/reword.mjs` does the same for the desktop packaging script, which runs unbundled.
+   refuses a git checkout. `fork/reword.mjs` does the same for the desktop packaging script, which runs unbundled, and
+   points its afterPack at the fork's (`fork/mac/after-pack.cjs`: upstream's, then the Mac app's name, 10.).
 4. **The phone app's identity, when its copy is built.** `fork/mobile/prepare.mjs` makes upstream's
    `apps/mobile/app.config.ts` end in `withFork(config)` (`fork/mobile/config.ts`: ids, name, version, icons, splash, no
    Clerk, relay, Expo updates or project, associated domains, app links or traces) and its Metro config take the wording
@@ -45,7 +47,7 @@ latest seldom meets an edit of ours.
    upstream's config names an image `withFork` leaves in place, or a file isn't what `icons.mjs` draws. The wording
    changes text, not drawings, so upstream's brand (`BrandMark`, `CompactBrandTitle`, `T3Wordmark` and `brandAssets` in
    `apps/mobile/src/components/`) resolves to stand-ins in `stubs/` with its exports and props, which draw the I-beam and
-   say Invincible (the header, the loading screen, the work log's own tools); `fork/mobile/plugin.cjs` puts the I-beam in
+   say Invincible Wrangler (the header, the loading screen, the work log's own tools); `fork/mobile/plugin.cjs` puts the I-beam in
    the widgets' and Live Activity's mark. `node --test fork/mobile/brand.test.ts` fails when upstream changes what they
    stand in for. Metro bundles the translations as JSON, past the wording: `prepare.mjs` leaves out those that name T3,
    each of an English text the wording changed, whose hash nothing asks for. `fork/mobile/check-bundle.mjs` fails a built
@@ -75,9 +77,25 @@ latest seldom meets an edit of ours.
    environment, and never sent to a client. Its settings form is in English until its words join the catalogs. A zone's
    server starts with upstream's `secret_providers` flag on (`fork/ultra/invz.service`), so its web and phone clients
    offer secret providers; `bws` is the machine's, root's copy in `/usr/local/bin`.
+10. **Its name, where it is shown, is Invincible Wrangler** (`DISPLAY_NAME` in `fork/ids.ts`; the owner's, 5 Dec 2026):
+    the Mac app's in Finder, the Dock, the menu bar and ⌘-Tab, and its windows, menus and About; the web page's title and
+    splash, and the title of its tabs and windows, also for a server on another stage (`fork/rebrand.ts`, in
+    `apps/web/index.html`, `src/branding.ts` and the title `src/appInit.tsx` rebuilds) and the PWA's (`fork/icons.mjs`); the
+    name beside the I-beam in the web's sidebar and on its standalone pages, where upstream draws T3's mark and "Code" (a
+    built bundle loads `fork/web/T3Wordmark.tsx` for upstream's `T3Wordmark`, which the work log's own tools draw too); the
+    phone's home screen, Android's launcher and the share sheet; and the name beside the I-beam in the phone's header and
+    loading screen. It is only shown. The Mac app's file, `CFBundleName`, `CFBundleDisplayName` and program stay
+    Invincible, and macOS shows a localized name over them (`fork/mac/display-name.sh`, run by electron-builder's
+    afterPack before the app is signed): Electron finds its helpers by the unlocalized `CFBundleName`, and is still named
+    `Invincible Beta`, which names its Keychain item. The phone's Expo `name` stays Invincible, as it names the Xcode
+    project, its scheme and `Invincible.app`, which the phone's build and release go by; the names it shows are set apart
+    (`fork/mobile/config.ts`, `plugin.cjs`, `share-name.cjs`). Every id, path, scheme and command stays as it was. A
+    sentence that names the app says Invincible: the wording puts the same word in names things are kept under (an old
+    profile's folder, the phone's photo album). App Store Connect's name for the iPhone app is the owner's, set there.
 
 |                                        | T3 Code                                | Invincible (inv2)                                |
 | -------------------------------------- | -------------------------------------- | ------------------------------------------------ |
+| Name shown                             | T3 Code                                | Invincible Wrangler (Invincible in a sentence)   |
 | Home                                   | `~/.t3`                                | `~/.invincible-app` (also on an SSH or WSL host) |
 | Server port                            | 3773                                   | 7480                                             |
 | Dev server ports                       | 13773, 5733                            | 17480, 5733                                      |
@@ -100,7 +118,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 
 ## Upstream files edited
 
-84 files, one row each; `fork/upstream-merge.sh` fails where this table and the edits differ.
+86 files, one row each; `fork/upstream-merge.sh` fails where this table and the edits differ.
 
 | File                                                                           | Why                                                                                                                                                                                                                                                                                                      |
 | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -116,7 +134,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `apps/desktop/src/app/DesktopApp.ts`                                           | Port 7480; the command is not installed on first launch (Settings installs it)                                                                                                                                                                                                                           |
 | `apps/desktop/src/app/DesktopCliCommand.ts`                                    | The command is `invapp`                                                                                                                                                                                                                                                                                  |
 | `apps/desktop/src/app/DesktopCliShim.ts`                                       | The command's launcher is `invapp`                                                                                                                                                                                                                                                                       |
-| `apps/desktop/src/app/DesktopEnvironment.ts`                                   | Name `Invincible` (and so the Keychain item); app id `sh.invincible.desk`                                                                                                                                                                                                                                |
+| `apps/desktop/src/app/DesktopEnvironment.ts`                                   | Name `Invincible` (and so the Keychain item), shown as `Invincible Wrangler`; app id `sh.invincible.desk`                                                                                                                                                                                                |
 | `apps/desktop/src/app/DesktopStatePaths.ts`                                    | Home `~/.invincible-app`                                                                                                                                                                                                                                                                                 |
 | `apps/desktop/src/app/DesktopUserData.ts`                                      | Chromium profile `invincible-app` (`-dev`); old profiles' names are the fork's in a build                                                                                                                                                                                                                |
 | `apps/desktop/src/preview/BrowserSession.ts`                                   | Browser partitions `persist:invapp-preview-`                                                                                                                                                                                                                                                             |
@@ -145,6 +163,8 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `apps/mobile/src/features/settings/keys/routes.ts`                             | Added: the keys screens' routes, spread into the root stack's                                                                                                                                                                                                                                            |
 | `apps/mobile/src/features/settings/keys/secret-providers.test.ts`              | Added: the tests of `secret-providers.ts`                                                                                                                                                                                                                                                                |
 | `apps/mobile/src/features/settings/keys/secret-providers.ts`                   | Added: the 1Password and Bitwarden forms' checks and the settings entries they save, as the web's do                                                                                                                                                                                                     |
+| `apps/mobile/src/native/V5StackHeader.ios.test.tsx`                            | The room the header leaves a custom title, held to what UIKit leaves it on a 375pt iPhone with one button and two, at three text sizes; its mock gives the text size                                                                                                                                     |
+| `apps/mobile/src/native/V5StackHeader.ios.tsx`                                 | A custom title's room is what UIKit leaves it: 12pt before the trailing buttons, and two or more in one glass capsule that grows with the text size. Counted at 44pt a button, the phone's header ran Invincible Wrangler under Recent searches                                                          |
 | `apps/server/package.json`                                                     | Depends on the Bitwarden secret provider                                                                                                                                                                                                                                                                 |
 | `apps/server/src/auth/ReusableDevAuth.ts`                                      | Dev cookie `invapp_dev_session_*`                                                                                                                                                                                                                                                                        |
 | `apps/server/src/auth/utils.ts`                                                | Session cookie `invapp_session*`                                                                                                                                                                                                                                                                         |
@@ -196,12 +216,14 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `fork/ids.ts`, `fork/attribution.ts`                                                                                                                                                                                                            | Names and ids; the sentence About shows                                                                |
 | `fork/rebrand.ts`, `fork/rebrand.test.ts`                                                                                                                                                                                                       | The wording of a build, and its test                                                                   |
 | `fork/check-dist.mjs`                                                                                                                                                                                                                           | Fails a build that still names T3                                                                      |
+| `fork/web/T3Wordmark.tsx`                                                                                                                                                                                                                       | The web's mark where upstream draws T3's, which a built bundle loads in its place                      |
 | `fork/test-names.ts`, `fork/test-names.test.ts`                                                                                                                                                                                                 | The fork's names in upstream's tests, as they are loaded                                               |
 | `fork/icons.mjs`, `fork/reword.mjs`, `fork/mac/app-icon.icon/`                                                                                                                                                                                  | A built copy's icons and packaging words                                                               |
-| `fork/upstream-merge.sh`                                                                                                                                                                                                                        | Taking upstream's changes                                                                              |
-| `fork/sync-ultra.sh`, `fork/ultra/build.sh`, `fork/ultra/tests.sh`, `fork/ultra/failures.mjs`, `fork/ultra/verdict.mjs`, `fork/ultra/known-failing.txt`, `fork/ultra/left.sh`                                                                   | Building and testing on Ultra                                                                          |
+| `fork/mac/after-pack.cjs`, `fork/mac/display-name.sh`                                                                                                                                                                                           | The name macOS shows the Mac app by, put in as it is packed                                            |
+| `fork/upstream-merge.sh`, `fork/upstream-merge.test.ts`, `fork/reviewed-github.txt`                                                                                                                                                             | Taking upstream's changes; the files under `.github/` a person has read                                |
+| `fork/sync-ultra.sh`, `fork/ultra/build.sh`, `fork/ultra/tests.sh`, `fork/ultra/quiet.sh`, `fork/ultra/failures.mjs`, `fork/ultra/verdict.mjs`, `fork/ultra/known-failing.txt`, `fork/ultra/left.sh`                                            | Building and testing on Ultra                                                                          |
 | `fork/release-ultra.sh`, `fork/ultra/gate.sh`, `fork/ultra/gate.test.ts`, `fork/ultra/zone.sh`, `fork/ultra/release.sh`, `fork/ultra/setup.sh`, `fork/ultra/invz.service`, `fork/ultra/invz-egress.{nft,service}`, `fork/ultra/node-writes.mjs` | Releasing a gated commit to a zone                                                                     |
-| `fork/ultra/runner/` (`setup.sh`, `egress.nft`, `job-started.sh`, `walls.sh`, `deploy.sh`), `fork/ultra/runner.test.ts`                                                                                                                         | Ultra's CI runner: gates main, deploys to a zone                                                       |
+| `fork/ultra/runner/` (`setup.sh`, `egress.nft`, `job-started.sh`, `walls.sh`, `deploy.sh`, `drift.sh`), `fork/ultra/runner.test.ts`                                                                                                             | Ultra's CI runner: gates main, deploys to a zone                                                       |
 | `fork/ultra/nft-load.sh`, `fork/ultra/nft-load.test.ts`                                                                                                                                                                                         | nft rules load only if none can wall root                                                              |
 | `fork/ultra/invz-loopback.nft`                                                                                                                                                                                                                  | A zone reaches only its own loopback listeners                                                         |
 | `fork/ultra/agent-proof.sh`                                                                                                                                                                                                                     | Shows a real agent session works in a zone                                                             |
@@ -220,8 +242,12 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 
 `fork/upstream-merge.sh` fetches upstream and merges `upstream/main` into the branch it is on: `main`, the daily sync's
 `upstream-sync/*` branch, or a local `inv2`. Run again after a merge, it checks that merge. A conflict is listed with what this file
-says the fork changed there: take upstream's side and put the fork's line back. Then it checks the upstream files the
-fork edits against the table above, runs the fork's own tests (the wording's rules against upstream's new source, the
+says the fork changed there: take upstream's side and put the fork's line back. A merge that stops with no conflict (a
+fetch of upstream's files that failed, in a partial clone) is undone and says so, so the next run finds the tree as it was. Then
+it checks the upstream files the fork edits against the table above, every file under `.github/` (workflows, the composite
+actions and scripts they run, the rest) against the list of those a person has read as they are
+(`fork/reviewed-github.txt`: a new or changed one fails the check, by name, so its sync never lands by itself; read it,
+then put its line there), runs the fork's own tests (the wording's rules against upstream's new source, the
 source defaults, the test renames, the gate, signing, the phone config), and, with `INVAPP_BUILD_HOST`, builds on that
 machine and looks through the build with `fork/check-dist.mjs`. Then `fork/sync-ultra.sh --gate`. On GitHub, `.github/workflows/upstream-sync.yml` does the merge once a day and opens it as
 a pull request: a clean one whose required checks pass lands by itself; a conflict, or a merge whose fork checks failed,
@@ -239,15 +265,20 @@ All builds and tests run on Ultra as `invbuild` (`fork/sync-ultra.sh`), never on
 
 - `INVAPP_BUILD_HOST=root@<host> fork/sync-ultra.sh <name> [--install | --tests]` copies the tree to
   `/home/invbuild/src/<name>` and builds there (server, web, the desktop bundle, then `fork/check-dist.mjs`); `--tests`
-  first runs upstream's whole suite and typecheck as its CI does (`fork/ultra/tests.sh`), and the fork's own tests.
+  first runs upstream's whole suite and typecheck as its CI does (`fork/ultra/tests.sh`), and the fork's own tests. Both
+  run on the Node a zone's server runs, `/opt/invz-<zone>/node` (`INVAPP_ZONE`'s zone, or the first in
+  `/etc/invz-deploy.zones`), or with `INVAPP_NODE=/opt/invz-<zone>/node-v<version>` on one in place beside it.
 - The suites whose loopback ports the build user's egress rule refuses (the web's browser tests, the SSH launcher's and
   the server's) run in a network namespace of their own (`bwrap`, no privilege); the rest on the machine's network, as
   upstream's CI runs all. `--baseline` runs the same on upstream's own commit: what fails there on that machine may be
-  listed in `fork/ultra/known-failing.txt`, with why; nothing else may.
+  listed in `fork/ultra/known-failing.txt`, with why; nothing else may. The web's browser tests, which time themselves,
+  wait first for a quiet machine (`fork/ultra/quiet.sh`: no other runner's job, a load under a quarter of its threads; 20
+  minutes at most, then they run anyway, and `quiet.log` says so); nothing is run again.
 - **The gate**: `fork/sync-ultra.sh --gate` runs it all for a clean commit, in a folder made new for it, and records
   `gate-out/<sha>/` there. `fork/release-ultra.sh` asks `fork/ultra/gate.sh` first and builds nothing for a commit without a
-  whole gate (every suite on the list `tests.sh` wrote before it ran anything finished; none failed but for upstream's own
-  listed failures; the typecheck and the fork's tests passed): a build that only compiled is never shipped.
+  whole gate (every suite on the list `tests.sh` wrote before it ran anything finished; none failed but where its failures
+  are exactly upstream's own listed ones, an unhandled error or anything else beside them failing it; the typecheck and
+  the fork's tests passed; `node-version` names the Node it ran on): a build that only compiled is never shipped.
   `node --test fork/ultra/gate.test.ts` holds the refusal. Putting an older commit back is this, by hand, from a checkout of
   that commit: it gates the commit with its own `tests.sh` and asks its own `gate.sh`, so whichever `gate.sh` root has for
   `invz-deploy` (which never moves a zone back) doesn't matter. A gate of that commit already there
@@ -300,7 +331,10 @@ request: the group serves `.github/workflows/ultra.yml` from main alone, every j
 Its user `invci` reaches the internet and DNS, and on loopback only listeners of its own unit (`fork/ultra/runner/egress.nft`:
 a connection it opens is marked, and the listener's cgroup must be the runner's); not the tailnet, private ranges, Docker's
 bridge, this machine's other ports or the old fork's live server, whichever port they hold. `fork/ultra/runner/walls.sh`
-shows it from inside each gate job. `fork/ultra/runner/setup.sh` makes it all, as root, with a registration token on stdin.
+shows it from inside each gate job. The deploy refuses a commit whose gate ran on another Node than the zone's unit runs,
+and names, as warnings in its log and the run's summary, each of root's copies of the fork's scripts that isn't the
+commit's file (`fork/ultra/runner/drift.sh`). `fork/ultra/runner/setup.sh` makes it all, as root, with a registration token
+on stdin; the runner's unit runs at systemd's default CPU and IO weight and nice.
 
 ## The Mac release
 
