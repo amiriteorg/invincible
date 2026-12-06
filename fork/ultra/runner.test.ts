@@ -318,7 +318,7 @@ NodeTest.test(
     );
     for (const [script, node] of [
       ["build.sh", 'NODE_HOME=$(readlink -f "${INVAPP_NODE:-/opt/invz-$ZONE/node}")'],
-      ["tests.sh", "NODE_HOME=${INVAPP_NODE:-/opt/invz-$ZONE/node}"],
+      ["tests.sh", 'NODE_HOME=$(readlink -f "${INVAPP_NODE:-/opt/invz-$ZONE/node}")'],
     ]) {
       const text = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, script), "utf8");
       NodeAssert.ok(text.includes(node), script);
@@ -585,31 +585,62 @@ NodeTest.test("the wait for a quiet machine ends, and the tests run all the same
   NodeAssert.match(tests, /\bWEB_WORKERS=\$\{TESTS_WEB_WORKERS:-4\}/);
 });
 
-// The zone's Node first on the PATH: a node of the user's own (~/.local/bin, beside pnpm) runs none of the gate's tests.
-NodeTest.test("the gate's tests run on the zone's Node, not a node of the user's own", () => {
-  const tests = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "tests.sh"), "utf8");
-  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-tests-node-"));
-  try {
-    for (const [at, says] of [
-      ["node/bin", "v24.11.1"],
-      ["home/.local/bin", "decoy"],
-    ] as const) {
-      NodeFS.mkdirSync(NodePath.join(dir, at), { recursive: true });
-      NodeFS.writeFileSync(NodePath.join(dir, at, "node"), `#!/bin/sh\necho ${says}\n`, {
-        mode: 0o755,
-      });
+// The zone's Node, pinned at the start and first on the PATH: its link switched while the gate runs (setup.sh) changes
+// neither what the tests run on nor the Node the gate records, a link to no Node runs nothing, and a node of the user's own
+// (~/.local/bin, beside pnpm) runs none of the gate's tests.
+NodeTest.test(
+  "the gate's tests run on the zone's Node as it was at their start, not a node of the user's own",
+  () => {
+    const tests = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "tests.sh"), "utf8");
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-tests-node-"));
+    try {
+      for (const [at, says] of [
+        ["node-v24.11.1/bin", "v24.11.1"],
+        ["node-v24.12.0/bin", "v24.12.0"],
+        ["home/.local/bin", "decoy"],
+      ] as const) {
+        NodeFS.mkdirSync(NodePath.join(dir, at), { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(dir, at, "node"), `#!/bin/sh\necho ${says}\n`, {
+          mode: 0o755,
+        });
+      }
+      const link = NodePath.join(dir, "node");
+      NodeFS.symlinkSync("node-v24.11.1", link);
+      // tests.sh from its Node to its PATH, on the link here, then its record of the Node it runs on.
+      const pin = tests
+        .slice(
+          tests.indexOf("\nNODE_HOME=") + 1,
+          tests.indexOf("\n", tests.indexOf('\nexport PATH="') + 1) + 1,
+        )
+        .replaceAll("/opt/invz-$ZONE/node", link);
+      const record =
+        tests.split("\n").find((line) => line.endsWith(' > "$OUT/node-version"')) ?? "";
+      const run = (then: string) =>
+        NodeChildProcess.spawnSync(
+          "bash",
+          ["-c", `set -uo pipefail\nZONE=t1 OUT='${dir}'\n${pin}${then}`],
+          {
+            encoding: "utf8",
+            env: { PATH: process.env.PATH, HOME: NodePath.join(dir, "home") },
+          },
+        );
+      const switched = run(
+        `${record}\nln -sfn node-v24.12.0 '${link}'\n` +
+          `echo "records $(cat "$OUT/node-version")"\necho "runs $(node -v)"\n`,
+      );
+      NodeFS.rmSync(link);
+      NodeFS.symlinkSync("node-v24.13.0", link);
+      const none = run("echo ran\n");
+      NodeAssert.deepEqual(
+        [switched.stdout, none.status, none.stdout, none.stderr],
+        ["records v24.11.1\nruns v24.11.1\n", 1, "", `no Node at ${link}\n`],
+        switched.stderr,
+      );
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
     }
-    const path = tests.split("\n").find((line) => line.startsWith('export PATH="')) ?? "";
-    const ran = NodeChildProcess.spawnSync(
-      "bash",
-      ["-c", `NODE_HOME='${NodePath.join(dir, "node")}'\n${path}\nnode -v`],
-      { encoding: "utf8", env: { PATH: process.env.PATH, HOME: NodePath.join(dir, "home") } },
-    );
-    NodeAssert.equal(ran.stdout, "v24.11.1\n", ran.stderr);
-  } finally {
-    NodeFS.rmSync(dir, { recursive: true, force: true });
-  }
-});
+  },
+);
 
 NodeTest.test(
   "the runner's sudo rule pins each zone's deploy and rollback, and nothing else",
