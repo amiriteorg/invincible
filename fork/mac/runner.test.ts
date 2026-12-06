@@ -150,3 +150,15 @@ NodeTest.test(
     NodeAssert.equal(completed(home).status, 0);
   },
 );
+
+// macos-latest moves to each new image, and its macos-26 pool left 16 of this repository's macOS jobs unacquired on 3 Dec.
+NodeTest.test("the unsigned build runs on a pinned arm64 image, never a moving label", () => {
+  const workflow = NodeFS.readFileSync(
+    NodePath.join(import.meta.dirname, "../../.github/workflows/release-mac.yml"),
+    "utf8",
+  ).split("\n");
+  const build = workflow.indexOf("  build:");
+  const runsOn = workflow.slice(build).find((line) => /^ {4}runs-on:/.test(line));
+  NodeAssert.ok(build !== -1 && runsOn !== undefined);
+  NodeAssert.equal(runsOn.trim(), "runs-on: macos-15");
+});

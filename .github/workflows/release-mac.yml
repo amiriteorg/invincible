@@ -30,7 +30,10 @@ concurrency:
 jobs:
   build:
     name: Build the Mac app
-    runs-on: macos-latest
+    # Pinned: macos-latest is macos-26-arm64 now, whose pool left 16 macOS jobs of this repository unacquired on 3 Dec (each
+    # cancelled after 15 minutes with no runner). macos-15 is the arm64 image before it: the app is built for arm64
+    # (fork/mac/build.sh), and its icon is made with sips and iconutil, which need no Xcode 26.
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       # Credentials stay as upstream's jobs keep them: actions/checkout's removing them runs `git submodule foreach`, which

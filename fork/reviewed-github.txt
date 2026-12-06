@@ -65,7 +65,7 @@ dc88f0150945bac3b3617827955b6e8b6cdc884a  .github/workflows/publish-aur.yml
 936d19cadad5687e206ada130b0ba74cf35f9a40  .github/workflows/relay-preview-cleanup.yml
 1204a527347ed876503f06edc9dc2275d2b6fe6f  .github/workflows/relay-preview.yml
 faa8ab47e24831bdc0e2e815c22d62295ed80227  .github/workflows/release-desktop.yml
-a662bf094eea3f6067ff52bc81f5b1418bedb8c7  .github/workflows/release-mac.yml
+901ea20755c10cad24062a2cd6773972929afdaf  .github/workflows/release-mac.yml
 7caf4aeb2882eddeb4391621066bf693177ae86c  .github/workflows/release.yml
 d885c244316e96b475f7ec57e1ef67e36b4a1a0e  .github/workflows/stale-needs-more-info.yml
 69056d56354034f50fe330b1ee6f9996718f9599  .github/workflows/thread-transfer-report.yml
