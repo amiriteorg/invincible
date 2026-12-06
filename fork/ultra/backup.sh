@@ -10,7 +10,7 @@
 #   drill  the zone's newest object comes back whole: listed, at most 36 hours old, downloaded, its size and sha256 what was
 #          put, an age file to an X25519 recipient. Opening it takes the identity: fork/ultra/userdata.py verify, elsewhere.
 # The bucket's key never reaches an argument list or the log: curl reads it on its stdin (-K -). No request waits on the
-# bucket for more than a few minutes (--max-time), and a backup waits for a release going in (the zone's lock) 25 at most.
+# bucket for more than 10 minutes (--max-time), and a backup waits for a release going in 25 at most: its unit's 60 hold both.
 set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "as root" >&2; exit 1; }
 # shellcheck source=fork/ultra/zone.sh
@@ -55,9 +55,10 @@ print(h.hexdigest())' < "$1"
 run() {
   local recipient=$CREDS/recipient live stamp key sum size status
   grep -Eqx 'age1[0-9a-z]{58}' "$recipient" || fail "the recipient credential isn't one age public key"
-  # Never while a release goes in: the live release and its database are read under the zone's lock, as release.sh holds it.
+  # Never while a release goes in: the live release and its database are read under the zone's lock, shared, which a release
+  # (release.sh, exclusive) waits for and waits out, and a health check (zone-health.sh, shared too) doesn't.
   exec 9< "$ZONE_LOCK" || fail "no release lock at $ZONE_LOCK (its unit makes one)"
-  flock -w "${INVZ_LOCK_WAIT_SECONDS:-1500}" 9 ||
+  flock -s -w "${INVZ_LOCK_WAIT_SECONDS:-1500}" 9 ||
     fail "a release held the zone's lock for ${INVZ_LOCK_WAIT_SECONDS:-1500} s: no backup this time"
   live=$(readlink "$ZONE_BASE/current" 2> /dev/null | sed -n 's#^releases/\([0-9a-f]\{40\}\)$#\1#p' || true)
   [ -n "$live" ] || fail "no live release in $ZONE_BASE"
@@ -82,7 +83,7 @@ run() {
 }
 
 drill() {
-  local xml body headers status list newest key listed stamp seconds hours size sum said logged
+  local xml body headers status list newest key listed stamp ago size sum said logged
   # In a folder of its own, a global for the trap that removes it when the script ends.
   TEMP=$(mktemp -d)
   trap 'rm -rf "$TEMP"' EXIT
@@ -103,11 +104,8 @@ for one in root.findall("s:Contents", ns):
   [ -n "$newest" ] || fail "no backup of it in the bucket"
   key=${newest% *} listed=${newest##* }
   stamp=${key##*/userdata-} && stamp=${stamp%.tar.gz.age}
-  seconds=$(python3 -I -c 'import datetime, sys
-made = datetime.datetime.strptime(sys.argv[1], "%Y%m%dT%H%M%SZ").replace(tzinfo=datetime.timezone.utc)
-print(int((datetime.datetime.now(datetime.timezone.utc) - made).total_seconds()))' "$stamp")
-  hours=$((seconds / 3600))
-  [ "$seconds" -le $((36 * 3600)) ] || fail "its newest backup, $key, is over 36 hours old ($hours h $((seconds % 3600 / 60)) min)"
+  # Its age compared whole with 36 hours, rounded only to say it (userdata.py age).
+  ago=$(python3 -I "$INVZ_LIB/userdata.py" age "$stamp" 36) || fail "its newest backup, $key, is over 36 hours old ($ago)"
   status=$(S3_BODY=$body s3 GET "$key" -D "$headers") || true
   [ "$status" = 200 ] || fail "the bucket answered ${status:-nothing} to getting $key"
   size=$(wc -c < "$body" | tr -d ' ')
@@ -124,7 +122,7 @@ stanzas = [line for line in lines[1:] if line.startswith(b"-> ")]
 whole = lines[0] == b"age-encryption.org/v1" and any(line.startswith(b"--- ") for line in lines[1:])
 sys.exit(0 if whole and any(line.startswith(b"-> X25519 ") for line in stanzas) else 1)' "$body" ||
     fail "$key isn't an age file to an X25519 recipient"
-  echo "drill: $key, $hours h old, $size bytes, sha256 as put ($sum), an age file to an X25519 recipient;" \
+  echo "drill: $key, ${ago%% *} h old, $size bytes, sha256 as put ($sum), an age file to an X25519 recipient;" \
     "opening it takes the identity, kept off this machine"
 }
 

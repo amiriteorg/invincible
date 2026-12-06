@@ -378,6 +378,81 @@ NodeTest.test("a release gone back from stays, to go forward to again", gnu, () 
   }
 });
 
+NodeTest.test(
+  "releases placed back and forth never push an older one out of the history",
+  gnu,
+  () => {
+    const C = sha(3);
+    const D = sha(4);
+    // A placed once, then B and C 120 times over; D staged since, its folder the newest, and never placed.
+    const flips = Array.from({ length: 120 }, (_, index) => (index % 2 === 0 ? B : C));
+    const z = zone({
+      releases: [A, B, C, D],
+      current: C,
+      placed: [A, ...flips],
+      answers: [A, B, C, D],
+    });
+    try {
+      const ran = z.run(B);
+      NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
+      // Current B and the two others placed most recently, C and A, stay: D goes, never A.
+      NodeAssert.deepEqual(z.read.releases(), [A, B, C]);
+      const history = NodeFS.readFileSync(NodePath.join(z.base, "history"), "utf8")
+        .trimEnd()
+        .split("\n");
+      NodeAssert.deepEqual(
+        history.map((line) => line.split(" ")[2]),
+        [A, C, B],
+      );
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a history that can't be written stops pruning, release after release, and says so",
+  gnu,
+  () => {
+    const Z = sha(9);
+    const C = sha(3);
+    const D = sha(4);
+    // Z, the oldest folder, from before the history; A, B and C placed, C live.
+    const z = zone({
+      releases: [Z, A, B, C],
+      current: C,
+      placed: [A, B, C],
+      answers: [A, B, C, D],
+    });
+    try {
+      // The history can't be appended to (a folder in its place).
+      NodeFS.rmSync(NodePath.join(z.base, "history"));
+      NodeFS.mkdirSync(NodePath.join(z.base, "history"));
+      const back = z.run(A);
+      NodeAssert.equal(back.status, 0, back.stdout + back.stderr);
+      NodeAssert.match(
+        back.stderr,
+        /history couldn't be written .*: nothing is pruned till it's repaired/,
+      );
+      NodeAssert.match(
+        back.stderr,
+        /nothing pruned: zone t1's history missed a placing .*history\.incomplete/,
+      );
+      NodeAssert.ok(NodeFS.existsSync(NodePath.join(z.base, "history.incomplete")));
+      NodeFS.mkdirSync(NodePath.join(z.base, "releases", D, "apps/server/dist"), {
+        recursive: true,
+      });
+      NodeFS.writeFileSync(NodePath.join(z.base, "releases", D, "answers"), "");
+      const next = z.run(D);
+      NodeAssert.equal(next.status, 0, next.stdout + next.stderr);
+      NodeAssert.match(next.stderr, /nothing pruned: zone t1's history missed a placing/);
+      NodeAssert.deepEqual(z.read.releases(), [Z, A, B, C, D].sort());
+    } finally {
+      z.done();
+    }
+  },
+);
+
 NodeTest.test("with no history yet, the newest folders stay beside current", gnu, () => {
   const releases = [1, 2, 3, 4, 5, 6].map(sha);
   const z = zone({ releases, current: releases[3], answers: [releases[4]!] });

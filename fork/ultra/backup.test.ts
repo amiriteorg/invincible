@@ -108,16 +108,17 @@ db.commit(); db.close()`,
   NodeAssert.equal(made.status, 0, made.stderr);
 }
 
-/** flock [-w seconds] <fd>, as util-linux's, on a file descriptor it inherits (a Mac has no flock). */
+/** flock [-s] [-w seconds] <fd>, as util-linux's, on a file descriptor it inherits (a Mac has no flock). */
 const FLOCK = `#!/usr/bin/env python3
 import fcntl, sys, time
 args = sys.argv[1:]
-wait = float(args[1]) if args[:1] == ["-w"] else None
+shared = "-s" in args
+wait = float(args[args.index("-w") + 1]) if "-w" in args else None
 fd = int(args[-1])
 deadline = time.monotonic() + (wait or 0)
 while True:
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
         sys.exit(0)
     except OSError:
         if wait is not None and time.monotonic() >= deadline:
@@ -542,3 +543,88 @@ NodeTest.test("zone setup wants age before it makes anything", () => {
     "age is checked before the zone's user is made",
   );
 });
+
+NodeTest.test(
+  "a folder of secrets that can't be read fails the backup, by name",
+  { skip: NodeOS.userInfo().uid === 0 ? "root reads every folder" : false },
+  () => {
+    const w = world();
+    try {
+      NodeFS.mkdirSync(w.at("userdata/secrets/sealed"));
+      NodeFS.writeFileSync(w.at("userdata/secrets/sealed/key"), "a secret\n");
+      NodeFS.chmodSync(w.at("userdata/secrets/sealed"), 0o000);
+      const ran = w.run("run");
+      NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+      NodeAssert.match(ran.stderr, /secrets\/sealed can't be read/);
+      NodeAssert.deepEqual(w.objects(), []);
+    } finally {
+      NodeFS.chmodSync(w.at("userdata/secrets/sealed"), 0o755);
+      w.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "the backup's unit gives it time for the lock's wait, the upload and a margin",
+  () => {
+    const unit = NodeFS.readFileSync(NodePath.join(ULTRA, "invz-backup.service"), "utf8");
+    const script = NodeFS.readFileSync(NodePath.join(ULTRA, "backup.sh"), "utf8");
+    const timeout = Number(/^TimeoutStartSec=(\d+)min$/m.exec(unit)?.[1]) * 60;
+    const wait = Number(/INVZ_LOCK_WAIT_SECONDS:-(\d+)/.exec(script)?.[1]);
+    const upload = Number(/S3_TIME=(\d+) s3 PUT/.exec(script)?.[1]);
+    NodeAssert.ok(wait > 0 && upload > 0, `wait ${wait}, upload ${upload}`);
+    // Five minutes for packing, encrypting and the rest.
+    NodeAssert.ok(
+      timeout >= wait + upload + 300,
+      `TimeoutStartSec ${timeout} s < ${wait} + ${upload} + 300`,
+    );
+  },
+);
+
+NodeTest.test(
+  "a backup goes on beside a health check, which holds the zone's lock shared too",
+  async () => {
+    const w = world();
+    const holder = NodeChildProcess.spawn(
+      "python3",
+      [
+        "-I",
+        "-c",
+        "import fcntl, sys, time; f = open(sys.argv[1]); fcntl.flock(f, fcntl.LOCK_SH); print('held', flush=True); time.sleep(120)",
+        w.at("zone.lock"),
+      ],
+      { stdio: ["ignore", "pipe", "inherit"] },
+    );
+    try {
+      await new Promise<void>((resolve) => holder.stdout.once("data", () => resolve()));
+      const ran = w.run("run", { INVZ_LOCK_WAIT_SECONDS: "1" });
+      NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
+      NodeAssert.equal(w.objects().length, 1);
+    } finally {
+      holder.kill();
+      w.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "the drill's 36 hours are compared whole: exactly 36 h passes, a second more fails",
+  () => {
+    const age = (now: string) =>
+      NodeChildProcess.spawnSync(
+        "python3",
+        ["-I", NodePath.join(ULTRA, "userdata.py"), "age", "20261206T000000Z", "36", now],
+        { encoding: "utf8" },
+      );
+    const exactly = age("20261207T120000Z");
+    NodeAssert.equal(exactly.status, 0, exactly.stderr);
+    NodeAssert.equal(exactly.stdout, "36 h 0 min\n");
+    const over = age("20261207T120001Z");
+    NodeAssert.equal(over.status, 1);
+    NodeAssert.equal(over.stdout, "36 h 0 min\n");
+    NodeAssert.match(
+      NodeFS.readFileSync(NodePath.join(ULTRA, "backup.sh"), "utf8"),
+      /userdata\.py" age "\$stamp" 36\)/,
+    );
+  },
+);

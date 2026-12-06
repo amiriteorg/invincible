@@ -6,6 +6,8 @@
 #   pack <userdata> <zone> <sha> as the zone's user: a tar.gz of the database (a snapshot, checked), settings.json, secrets/
 #                                and manifest.json, which says what a restore compares: its threads, migration and sha256
 #   verify                       a pack on stdin (decrypted): every part there, the database whole and as the manifest says
+#   age <utc> <hours> [<now>]    whether a time (YYYYmmddTHHMMSSZ) is at most that many hours before now, compared whole;
+#                                says how long ago, rounded down to the minute
 import datetime
 import hashlib
 import io
@@ -128,7 +130,10 @@ def pack(userdata, zone, live):
         if secrets.exists() or secrets.is_symlink():
             if secrets.is_symlink() or not secrets.is_dir():
                 fail("secrets is no folder of its own: not packed")
-            for folder, folders, names in os.walk(secrets):
+            def unread(error):
+                fail(f"{pathlib.Path(error.filename).relative_to(base).as_posix()} can't be read: {error.strerror}")
+
+            for folder, folders, names in os.walk(secrets, onerror=unread):
                 here = pathlib.Path(folder)
                 name = here.relative_to(base).as_posix()
                 info = tarfile.TarInfo(name)
@@ -191,6 +196,14 @@ def verify():
     )
 
 
+def age(stamp, hours, now=None):
+    parse = lambda text: datetime.datetime.strptime(text, "%Y%m%dT%H%M%SZ").replace(tzinfo=datetime.timezone.utc)
+    ago = (parse(now) if now else datetime.datetime.now(datetime.timezone.utc)) - parse(stamp)
+    whole = int(ago.total_seconds())
+    print(f"{whole // 3600} h {whole % 3600 // 60} min")
+    sys.exit(0 if ago <= datetime.timedelta(hours=float(hours)) else 1)
+
+
 def main(args):
     if args[:1] == ["snapshot"] and len(args) == 2:
         sys.stdout.buffer.write(snapshot(args[1]))
@@ -200,8 +213,10 @@ def main(args):
         pack(*args[1:])
     elif args == ["verify"]:
         verify()
+    elif args[:1] == ["age"] and len(args) in (3, 4):
+        age(*args[1:])
     else:
-        fail("usage: userdata.py snapshot <db> | check | pack <userdata> <zone> <sha> | verify")
+        fail("usage: userdata.py snapshot <db> | check | pack <userdata> <zone> <sha> | verify | age <utc> <hours> [<now>]")
 
 
 if __name__ == "__main__":

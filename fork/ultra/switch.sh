@@ -44,9 +44,15 @@ snapshot() {
 point() {
   local history=$ZONE_BASE/history
   ln -sfnT "releases/$1" "$ZONE_BASE/.current" && mv -T "$ZONE_BASE/.current" "$ZONE_BASE/current" || return 1
+  # Each release's last placing alone, then the last 100: releases placed back and forth never push an older one out.
   { printf '%s placed %s\n' "$(date -u +%Y%m%dT%H%M%SZ)" "$1" >> "$history" &&
-    tail -n 100 "$history" > "$history.new" && mv "$history.new" "$history"; } ||
-    echo "zone $INVAPP_ZONE's history couldn't be written ($history): pruning keeps by folder time" >&2
+    awk '{line[NR] = $0; sha[NR] = $3; last[$3] = NR} END {for (i = 1; i <= NR; i++) if (last[sha[i]] == i) print line[i]}' \
+      "$history" | tail -n 100 > "$history.new" && mv "$history.new" "$history"; } || {
+    # A history missing a placing would let prune take a release placed since for an old one: none is pruned till a person
+    # repairs it and removes the mark.
+    : > "$history.incomplete"
+    echo "zone $INVAPP_ZONE's history couldn't be written ($history): nothing is pruned till it's repaired" >&2
+  }
 }
 
 answers() { for _ in $(seq 1 120); do curl -fs -m 2 -o /dev/null "http://127.0.0.1:$INVAPP_PORT/.well-known/t3/environment" && return 0; sleep 0.25; done; return 1; }
@@ -68,6 +74,11 @@ prune() {
   local current keep one
   current=$(readlink "$ZONE_BASE/current" 2> /dev/null | sed -n 's#^releases/\([0-9a-f]\{40\}\)$#\1#p' || true)
   [ -n "$current" ] || { echo "current isn't a release this reads: nothing pruned" >&2; return 0; }
+  if [ -e "$ZONE_BASE/history.incomplete" ]; then
+    echo "nothing pruned: zone $INVAPP_ZONE's history missed a placing ($ZONE_BASE/history.incomplete); a person repairs" \
+      "$ZONE_BASE/history and removes the mark" >&2
+    return 0
+  fi
   # awk reads to the end where head would stop early: under pipefail its SIGPIPE would end the release.
   keep=" $current $(placed "$current" | awk 'NR <= 2' | tr '\n' ' ') "
   # shellcheck disable=SC2012

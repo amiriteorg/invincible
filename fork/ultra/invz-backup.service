@@ -16,7 +16,8 @@ ExecStart=/usr/local/lib/invz/backup.sh run
 # The bucket's key and settings, and the age recipient (root's, 0600): this unit alone reads them, as its credentials.
 LoadCredential=r2:/root/invincible-backups/r2/credentials.env
 LoadCredential=recipient:/root/invincible-backups/r2/recipient.txt
-TimeoutStartSec=30min
+# Above the lock's wait (25 min), the upload's limit (10 min) and the packing (backup.sh; backup.test.ts holds them).
+TimeoutStartSec=60min
 Nice=10
 IOSchedulingClass=idle
 UMask=0077

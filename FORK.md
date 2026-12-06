@@ -267,11 +267,13 @@ All builds and tests run on Ultra as `invbuild` (`fork/sync-ultra.sh`), never on
   `/var/backups/invz-<zone>/<live-sha12>-<utc>.sqlite` (root's, 0600; the 5 newest stay); with no whole snapshot (or no
   database, in a zone with a live release) the release stops there, so a release that migrates the database always has the
   copy to go back to. Once a release answers, `current` and the 2 other releases placed most recently stay, by the zone's
-  history of what was placed when (`/opt/invz-<zone>/history`), so one gone back from is still there to go forward to; the
-  deploy removes its build's folder. Every day the zone's data (the
+  history of what was placed when (`/opt/invz-<zone>/history`), so one gone back from is still there to go forward to; a
+  history that couldn't be written is marked (`history.incomplete`), and nothing is pruned, and each release says why, till
+  a person repairs it and removes the mark. The deploy removes its build's folder. Every day the zone's data (the
   database, `secrets/`, `settings.json`, a file that is a link packed as what it points at and named in the manifest) goes to
   Cloudflare R2 (`fork/ultra/backup.sh`, `invz-<zone>-backup.timer`; `age` installed first, which `fork/ultra/setup.sh`
-  checks), never while a release goes in (the zone's lock): packed by the zone's user, encrypted with age to a recipient whose
+  checks), never while a release goes in (the zone's lock: a release holds it alone, a backup and the health check hold it
+  shared, so the health check still judges a zone being backed up): packed by the zone's user, encrypted with age to a recipient whose
   identity is kept off Ultra, put at a key of its own in a
   bucket that keeps every object 30 days and ends it after 90 (nothing on Ultra deletes or overwrites one); a drill reads the
   newest back after it (its age, size, sha256 and age header). Either failing alerts the owner. A copy opens where the
