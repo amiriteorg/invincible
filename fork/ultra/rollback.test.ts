@@ -1069,6 +1069,42 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "a release current names that never passed its watch, started while the snapshot is taken, stops the release and sets the snapshot aside",
+  gnu,
+  async () => {
+    const C = sha(3);
+    const z = await zone({ [A]: {}, [B]: {}, [C]: { writes: "written-under-C" } });
+    try {
+      z.live(A);
+      // The switch to B ends once current has moved and B is placed, before its restart: A still runs.
+      NodeFS.writeFileSync(z.at("state/cut-at-reload"), "");
+      NodeAssert.equal(z.run(`switch_to ${B}`).signal, "SIGKILL");
+      const catalog = z.read.snapshots();
+      const history = NodeFS.readFileSync(z.at("opt/history"), "utf8");
+      // While C's snapshot (of A's) is checked, A ends and systemd starts the server again from current: B, never confirmed.
+      NodeFS.writeFileSync(z.at("state/restart-at-run"), "");
+      const ran = z.run(`switch_to ${C}`);
+      NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+      NodeAssert.match(ran.stderr, /current's release never passed its watch: a person decides/);
+      // Nothing moved, the history says nothing more, and the snapshot it took is set aside.
+      NodeAssert.equal(z.read.current(), `releases/${B}`);
+      NodeAssert.equal(NodeFS.readFileSync(z.at("opt/history"), "utf8"), history);
+      const after = z.read.snapshots();
+      NodeAssert.ok(
+        after.filter((name) => name.endsWith(".sqlite")).every((name) => catalog.includes(name)),
+        `${after.join(" ")} against ${catalog.join(" ")}`,
+      );
+      NodeAssert.deepEqual(
+        after.filter((name) => name.endsWith(".sqlite.suspect")).map((name) => name.slice(0, 12)),
+        ["111111111111"],
+      );
+    } finally {
+      z.done();
+    }
+  },
+);
+
 NodeTest.test("no rollback while the zone's history may miss an event", gnu, async () => {
   const z = await zone({ [A]: {}, [B]: {} });
   try {

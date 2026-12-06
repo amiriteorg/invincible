@@ -429,6 +429,17 @@ release_running() {
   printf '%s\n' "$runs"
 }
 
+# The snapshot a release took and its alias, where the release stopped before current moved and the release that runs may
+# have changed while it was taken (another one's writes may be in it): out of what a rollback or the rotation takes, and
+# kept for a person.
+set_aside() {
+  local one
+  for one in "$@"; do
+    [ -n "$one" ] && [ -e "$one" ] || continue
+    if mv -f "$one" "$one.suspect"; then echo "set aside, for a person: $one.suspect" >&2; else rm -f "$one"; fi
+  done
+}
+
 switch_to() {
   local sha=$1 old runs kept= t0
   old=$(readlink "$ZONE_BASE/current" 2> /dev/null | sed -n 's#^releases/##p' || true)
@@ -509,13 +520,14 @@ switch_to() {
   now=$(release_running "$old") || {
     rm -f "$ZONE_UNIT_STAGED"
     echo "no release of $sha: a person decides" >&2
+    set_aside "$kept" "$alias"
     return 1
   }
   [ "$now" = "$runs" ] || {
     rm -f "$ZONE_UNIT_STAGED"
-    # Its snapshot may hold what the other release wrote meanwhile: out of what a rollback takes, kept for a person.
-    for one in ${kept:+"$kept"} ${alias:+"$alias"}; do mv -f "$one" "$one.suspect" || rm -f "$one"; done
-    echo "no release of $sha: the release that runs changed during the snapshot (${runs:0:12} to ${now:0:12}); nothing moved, its snapshot is set aside (.suspect), and the next release tries again" >&2
+    echo "no release of $sha: the release that runs changed during the snapshot (${runs:0:12} to ${now:0:12}); nothing" \
+      "moved, and the next release tries again" >&2
+    set_aside "$kept" "$alias"
     return 1
   }
   install_unit || { echo "no release of $sha: its unit couldn't be put in place" >&2; return 1; }
