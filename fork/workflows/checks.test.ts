@@ -10,7 +10,7 @@ import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
 import { bounds, classify, fixBrief, runLine, tailOf } from "./lib/checks.mjs";
-import { runChecks } from "./lib/run-checks.mjs";
+import { readTree, runChecks } from "./lib/run-checks.mjs";
 
 NodeTest.test("a run that couldn't give a verdict is broken, never failed", () => {
   NodeAssert.equal(classify({ exitCode: 0 }).status, "passed");
@@ -52,6 +52,7 @@ NodeTest.test("attempts and the timeout stay within their bounds", () => {
   // A quoted value is one word, so none of its words passes for the program; an unbalanced quote gives no name.
   NodeAssert.equal(bounds({ command: 'TOKEN="zz planted value" make check' }).name, "make");
   NodeAssert.equal(bounds({ command: 'TOKEN="zz planted make check' }).name, "checks");
+  NodeAssert.equal(bounds({ command: "TOKEN=$(echo zz planted) make check" }).name, "checks");
 });
 
 NodeTest.test("the agent's brief carries the output's tail as fenced data", () => {
@@ -83,6 +84,7 @@ NodeTest.test("each run leaves one line: what it was, never its output", () => {
     attempts: 3,
     exit: 1,
     durationMs: 1234,
+    head: "0cc0abe7bdcd361ad734e33393454b6b509da582",
   });
   NodeAssert.ok(line.endsWith("\n"));
   NodeAssert.deepEqual(JSON.parse(line), {
@@ -93,8 +95,46 @@ NodeTest.test("each run leaves one line: what it was, never its output", () => {
     attempts: 3,
     exit: 1,
     durationMs: 1234,
+    head: "0cc0abe7bdcd361ad734e33393454b6b509da582",
   });
 });
+
+// A pass counts only for the commit it checked, on a tree that held nothing beside it.
+NodeTest.test(
+  "the checks know the commit they ran on, and whether the tree was clean",
+  async () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-gate-"));
+    try {
+      const git = (...args: ReadonlyArray<string>) =>
+        NodeChildProcess.execFileSync(
+          "git",
+          ["-c", "user.name=zz", "-c", "user.email=zz@localhost", ...args],
+          {
+            cwd: dir,
+            encoding: "utf8",
+          },
+        ).trim();
+      NodeAssert.deepEqual(await readTree(dir), { head: null, clean: false });
+      git("init", "-q");
+      git("commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "zz");
+      NodeAssert.deepEqual(await readTree(dir), { head: git("rev-parse", "HEAD"), clean: true });
+      NodeFS.writeFileSync(NodePath.join(dir, "beside.txt"), "not committed\n");
+      NodeAssert.deepEqual(await readTree(dir), { head: git("rev-parse", "HEAD"), clean: false });
+      // Git config the server's environment passes in goes whole or not at all: a count without its keys stops git.
+      Object.assign(process.env, {
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "core.zz",
+        GIT_CONFIG_VALUE_0: "zz",
+      });
+      NodeAssert.equal((await readTree(dir)).head, git("rev-parse", "HEAD"));
+    } finally {
+      delete process.env.GIT_CONFIG_COUNT;
+      delete process.env.GIT_CONFIG_KEY_0;
+      delete process.env.GIT_CONFIG_VALUE_0;
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
 
 // The output's pipes close only when every process holding them has gone, so a child left behind holds the test past
 // the project's timeout, and it fails.
@@ -159,13 +199,23 @@ NodeTest.test(
 
 NodeTest.test("the checks never see the server's secrets", async () => {
   process.env.ZZ_GATE_TOKEN = "zz-planted";
+  // Git's own config from the environment can carry a credential too.
+  Object.assign(process.env, {
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "http.extraheader",
+    GIT_CONFIG_VALUE_0: "AUTHORIZATION: zz-planted-header",
+  });
   try {
     const ran = await runChecks({ command: "env", cwd: "/", timeoutMs: 10_000 });
     NodeAssert.equal(ran.exitCode, 0);
     NodeAssert.match(ran.output, /^PATH=/m);
     NodeAssert.ok(!ran.output.includes("zz-planted"));
+    NodeAssert.ok(!ran.output.includes("GIT_CONFIG_"));
   } finally {
     delete process.env.ZZ_GATE_TOKEN;
+    delete process.env.GIT_CONFIG_COUNT;
+    delete process.env.GIT_CONFIG_KEY_0;
+    delete process.env.GIT_CONFIG_VALUE_0;
   }
 });
 

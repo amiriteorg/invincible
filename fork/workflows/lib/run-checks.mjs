@@ -8,6 +8,30 @@ const KEEP_BYTES = 64 * 1024;
 const GRACE_MS = 3000;
 // The server's secrets stay out of the checks, and so out of their output, which goes to the agent.
 const SECRET_NAME = /key|token|secret|password|credential|auth/i;
+// Git's config from the environment goes whole: its values can carry credentials, and a count whose keys are gone stops git.
+const GIT_CONFIG = /^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)$/;
+const environment = () =>
+  Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([name]) => !SECRET_NAME.test(name) && !GIT_CONFIG.test(name),
+    ),
+  );
+
+/** What is checked: the commit, and whether the tree holds nothing beside it. A tree git can't read is no commit, unclean. */
+export function readTree(cwd) {
+  const git = (args) =>
+    new Promise((resolve) =>
+      NodeChildProcess.execFile("git", args, { cwd, env: environment() }, (error, stdout) =>
+        resolve(error ? null : stdout),
+      ),
+    );
+  return Promise.all([git(["rev-parse", "HEAD"]), git(["status", "--porcelain"])]).then(
+    ([head, status]) => ({
+      head: head === null ? null : head.trim(),
+      clean: head !== null && status !== null && status.trim() === "",
+    }),
+  );
+}
 
 export function runChecks({ command, cwd, timeoutMs, signal }) {
   return new Promise((resolve) => {
@@ -19,9 +43,7 @@ export function runChecks({ command, cwd, timeoutMs, signal }) {
     let grace;
     const child = NodeChildProcess.spawn("nice", ["-n", "10", "sh", "-c", command], {
       cwd,
-      env: Object.fromEntries(
-        Object.entries(process.env).filter(([name]) => !SECRET_NAME.test(name)),
-      ),
+      env: environment(),
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
     });

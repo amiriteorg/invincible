@@ -5,6 +5,8 @@ const TAIL_BYTES = 8192;
 // A shell word with its quotes kept whole, and a word that sets a variable.
 const SHELL_WORD = /(?:[^\s'"\\]+|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+/gu;
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/u;
+// A value the shell expands (`$(…)`, `$VAR`, backticks) could hold any words, so no name comes after it.
+const EXPANDED = /[$`]/u;
 
 /**
  * What a run of the checks says: passed (exit 0), failed (another exit), or broken, when it couldn't give a verdict
@@ -37,9 +39,14 @@ export function bounds(payload) {
   const plain = (word) => (/^[\w.@+-]{1,40}$/u.test(word ?? "") ? word : "checks");
   // Only a command read whole into words names its program: an unbalanced quote leaves none.
   const parsed = payload.command.replace(SHELL_WORD, "").trim() === "";
-  const program = parsed
-    ? (payload.command.match(SHELL_WORD) ?? []).find((word) => !ASSIGNMENT.test(word))
-    : undefined;
+  let program;
+  for (const word of parsed ? (payload.command.match(SHELL_WORD) ?? []) : []) {
+    if (!ASSIGNMENT.test(word)) {
+      program = word;
+      break;
+    }
+    if (EXPANDED.test(word)) break;
+  }
   return {
     attempts: whole(payload.attempts, 3, 1, 5),
     timeoutMs: whole(payload.timeoutMinutes, 30, 1, 120) * 60_000,
@@ -78,7 +85,7 @@ export function fixBrief({ command, exitCode, tail, attempt, attempts }) {
   ].join("\n");
 }
 
-/** One run's line for the loop's numbers: what ran and how it ended, never its output. */
-export function runLine({ at, run, name, status, attempts, exit, durationMs }) {
-  return `${JSON.stringify({ at, run, name, status, attempts, exit, durationMs })}\n`;
+/** One run's line for the loop's numbers: what ran, on which commit, and how it ended; never its output. */
+export function runLine({ at, run, name, status, attempts, exit, durationMs, head }) {
+  return `${JSON.stringify({ at, run, name, status, attempts, exit, durationMs, head })}\n`;
 }
