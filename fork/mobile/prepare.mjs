@@ -1,14 +1,20 @@
 // In a copy that is built, never a checkout: upstream's phone config ends in the fork's (fork/mobile/config.ts), its
 // Metro config takes the fork's wording and stand-ins (metro.cjs), Android links no Expo observation, and translations
-// and native strings leave T3 out. A line it looks for that isn't there once, or a native string naming T3, stops it.
+// and native strings leave T3 out. A line it looks for that isn't there once, or native code still naming T3, stops it.
 // usage: node fork/mobile/prepare.mjs
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { DISPLAY_NAME, PRODUCT } from "../ids.ts";
-import { modulesAt, namesOfT3, shipped } from "./check-native.mjs";
+import { leftIn, readInside } from "./check-native.mjs";
 
 const ROOT = NodePath.resolve(import.meta.dirname, "../..");
+const COMPOSER =
+  "apps/mobile/modules/t3-composer-editor/android/src/main/java/expo/modules/t3composereditor/T3ComposerEditorModule.kt";
+const CONTROLS = "apps/mobile/modules/t3-native-controls";
+
+/** An edit of native code, whose strings ship past the wording (FORK.md 10): `from`, with T3 Code said as `name`. */
+const naming = (file, from, name) => ({ file, from, to: from.replace("T3 Code", name) });
 
 export const EDITS = [
   {
@@ -28,6 +34,34 @@ export const EDITS = [
     from: '    "autolinking": {\n',
     to: '    "autolinking": {\n      "android": { "exclude": ["expo-observe"] },\n',
   },
+  // A clipboard entry's label is the app's name as it is shown; a sentence, or the folder saved photos and videos are
+  // kept in, says the product's word.
+  naming(COMPOSER, 'ClipData.newPlainText("T3 Code", text)', DISPLAY_NAME),
+  naming(
+    COMPOSER,
+    '"T3 Code",\n        text,\n        htmlWithFragment(null, text, encoded)',
+    DISPLAY_NAME,
+  ),
+  naming(
+    COMPOSER,
+    '"T3 Code",\n        text,\n        htmlWithFragment(item.htmlText, text, encoded)',
+    DISPLAY_NAME,
+  ),
+  naming(
+    `${CONTROLS}/android/src/main/java/expo/modules/t3nativecontrols/T3NativeControlsModule.kt`,
+    'DIRECTORY_PICTURES}/T3 Code"',
+    PRODUCT,
+  ),
+  naming(
+    `${CONTROLS}/ios/T3NativeControlsModule.swift`,
+    '"Allow T3 Code to add photos in Settings."',
+    PRODUCT,
+  ),
+  naming(
+    `${CONTROLS}/ios/T3NativeImageViewer.swift`,
+    '"Allow T3 Code to add photos in Settings."',
+    PRODUCT,
+  ),
 ];
 
 /** The phone's translations, which Metro bundles as JSON, past the wording's Babel step (fork/mobile/transformer.cjs). */
@@ -42,33 +76,6 @@ export function withoutT3(text) {
     ([, value]) => !/\bT3/.test(JSON.stringify(value)),
   );
   return `${JSON.stringify(Object.fromEntries(kept), null, 2)}\n`;
-}
-
-/** Inside the label a ClipData gives what Android copies: its first argument, a string. */
-const CLIP_LABEL = /ClipData\.new(?:Plain|Html)Text\(\s*"[^"\n]*$/;
-
-/**
- * The fork's words in the phone's native code, whose strings ship past the wording (FORK.md 10): a clipboard entry's
- * label is the app's name as it is shown; anywhere else, a sentence or a folder things are kept in, T3 Code is the
- * product's word.
- */
-export function nativeWords(text) {
-  return text.replaceAll(/\bT3 Code\b/g, (_, index) =>
-    CLIP_LABEL.test(text.slice(Math.max(0, index - 80), index)) ? DISPLAY_NAME : PRODUCT,
-  );
-}
-
-/** The native sources of `files` that the fork's words change, as they leave them, and each line still naming T3. */
-export function nativeFiles(read, files) {
-  const changed = new Map();
-  const left = [];
-  for (const file of shipped(files)) {
-    const text = read(file);
-    const out = nativeWords(text);
-    if (out !== text) changed.set(file, out);
-    for (const name of namesOfT3(out, file)) left.push(`${file}:${name.line} ${name.text}`);
-  }
-  return { changed, left };
 }
 
 export function prepared(text, { file, from, to }) {
@@ -102,6 +109,30 @@ export function inWriteOrder(writes) {
   ];
 }
 
+/**
+ * Writes `writes` into `root`, or none of them if one isn't a regular file at its own path there: never through a link,
+ * which could lead out of the copy.
+ */
+export function writeInside(root, writes) {
+  const real = NodeFS.realpathSync(root);
+  const linked = writes
+    .map(([file]) => file)
+    .filter((file) => {
+      const path = NodePath.join(root, file);
+      try {
+        return (
+          NodeFS.realpathSync(path) !== NodePath.join(real, file) ||
+          !NodeFS.lstatSync(path).isFile()
+        );
+      } catch {
+        return true;
+      }
+    });
+  if (linked.length > 0)
+    throw new Error(`not regular files in the copy, so nothing is written: ${linked.join(", ")}`);
+  for (const [file, text] of writes) NodeFS.writeFileSync(NodePath.join(root, file), text);
+}
+
 if (import.meta.main) {
   if (NodeFS.existsSync(NodePath.join(ROOT, ".git"))) {
     console.error(
@@ -109,25 +140,27 @@ if (import.meta.main) {
     );
     process.exit(1);
   }
-  const read = (file) => NodeFS.readFileSync(NodePath.join(ROOT, file), "utf8");
+  const read = (file) => {
+    const text = readInside(ROOT, file);
+    if (text === undefined) throw new Error(`${file}: no file inside the copy, so it isn't read`);
+    return text;
+  };
   const files = preparedFiles(read);
-  // The translations and the native sources are made before anything is written too.
+  // The translations are made before anything is written too, and the native code is checked as it will be built.
   const translations = NodeFS.readdirSync(NodePath.join(ROOT, TRANSLATIONS))
     .filter((name) => name.endsWith(".json"))
     .map((name) => [
       NodePath.join(TRANSLATIONS, name),
       withoutT3(read(NodePath.join(TRANSLATIONS, name))),
     ]);
-  const native = nativeFiles(read, modulesAt(ROOT));
-  if (native.left.length > 0) {
+  const left = leftIn(ROOT, files);
+  if (left.length > 0) {
     console.error(
-      `native strings that still name T3, which no word of the fork's covers:\n${native.left.join("\n")}`,
+      `native code that still names T3, and check-native.mjs doesn't allow:\n${left.join("\n")}`,
     );
     process.exit(1);
   }
-  for (const [file, text] of inWriteOrder([...files, ...translations, ...native.changed]))
-    NodeFS.writeFileSync(NodePath.join(ROOT, file), text);
+  writeInside(ROOT, inWriteOrder([...files, ...translations]));
   for (const file of files.keys()) console.log(`${file}: the fork's`);
   console.log(`${TRANSLATIONS}: no T3`);
-  for (const file of native.changed.keys()) console.log(`${file}: the fork's words`);
 }

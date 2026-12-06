@@ -20,15 +20,14 @@ import {
   SCHEME,
 } from "../ids.ts";
 import { buildNumber, SHARE_NAME, versionCode, withFork } from "./config.ts";
-import { modulesAt, namesOfT3, shipped } from "./check-native.mjs";
+import { leftIn, namesOfT3, shipped } from "./check-native.mjs";
 import {
   EDITS,
   PREPARED_MARK,
   inWriteOrder,
-  nativeFiles,
-  nativeWords,
   prepared,
   preparedFiles,
+  writeInside,
 } from "./prepare.mjs";
 
 const ROOT = NodePath.resolve(import.meta.dirname, "../..");
@@ -307,9 +306,9 @@ NodeTest.test(
   "the strings the phone's native code ships say the fork's words, and none of them names T3 once prepared",
   () => {
     const read = (file: string) => NodeFS.readFileSync(NodePath.join(ROOT, file), "utf8");
-    const { changed, left } = nativeFiles(read, modulesAt(ROOT));
-    NodeAssert.deepEqual(left, []);
-    const at = (file: string) => changed.get(file) ?? read(file);
+    const files = preparedFiles(read);
+    NodeAssert.deepEqual(leftIn(ROOT, files), []);
+    const at = (file: string) => files.get(file) ?? read(file);
     const controls = "apps/mobile/modules/t3-native-controls";
     // A sentence, and the folder saved photos and videos are kept in, say the product's word.
     for (const file of ["T3NativeControlsModule.swift", "T3NativeImageViewer.swift"])
@@ -327,55 +326,41 @@ NodeTest.test(
       "apps/mobile/modules/t3-composer-editor/android/src/main/java/expo/modules/t3composereditor/T3ComposerEditorModule.kt",
     );
     NodeAssert.equal(composer.split(`"${DISPLAY_NAME}"`).length - 1, 3);
-    // Only a ClipData's first argument is its label.
-    NodeAssert.equal(
-      nativeWords('ClipData.newPlainText("T3 Code", "Open T3 Code")'),
-      `ClipData.newPlainText("${DISPLAY_NAME}", "Open ${PRODUCT}")`,
-    );
   },
 );
 
 NodeTest.test(
-  "check-native.mjs refuses native code that names T3 outside a comment, in what ships, as upstream's sources have it",
+  "check-native.mjs refuses shipped native code that names T3 anywhere, unless the line is allowed with a reason",
   () => {
-    const lines = (file: string, ...source: string[]) =>
-      namesOfT3(source.join("\n"), file).map(({ line }) => line);
-    // What isn't a comment ships: a string, whole across lines, and one in another's interpolation. Not a comment, nor a
-    // character that is a quote, nor a module's identifier.
+    const file = "apps/mobile/modules/a/ios/A.swift";
+    type Allowed = { file: string; line: string; reason: string }[];
+    const lines = (source: string[], allowed?: Allowed) =>
+      namesOfT3(source.join("\n"), file, allowed).map(({ line }) => line);
+    // The raw text, no language parsed: a string, a comment, a multi-line string and an escaped space each count. An
+    // identifier, which has no space, doesn't.
     NodeAssert.deepEqual(
-      lines(
-        "A.swift",
+      lines([
         'let a = "Open T3 Code"',
         '// Example: "T3 Connect"',
-        '/* "T3 Chat" */ T3CodeModule()',
         'let message = """',
         "Allow T3 Code to add photos.",
         '"""',
-        'let title = "Comment on \\(label ?? "T3 Code")"',
-      ),
-      [1, 5, 7],
+        'let b = "T3\\u{20}Chat", c = "T3\\u0020Code"',
+        'const char *d = "T3\\x20Code", *e = "T3\\040Code";',
+        'let f = URL(string: "https://t3.example/?app=T3%20Code")',
+        "T3CodeModule()",
+      ]),
+      [1, 2, 4, 6, 7, 8],
     );
-    NodeAssert.deepEqual(namesOfT3('x = "T3 Code"', "A.swift"), [
-      { line: 1, text: 'x = "T3 Code"' },
-    ]);
-    // Kotlin's block comments nest, as Swift's do; C++'s don't, and its digit separators are no characters.
+    // An allowed line passes only as it is written, and in its own file.
+    const allowed = [{ file, line: "// Matches T3 Code's web composer.", reason: "a test's" }];
     NodeAssert.deepEqual(
-      lines(
-        "A.kt",
-        'val quote = \'"\' // "T3 Connect"',
-        '/* outer /* inner */ "T3 Connect" */',
-        'val title = "Comment on ${label.ifEmpty { "T3 Code" }}"',
-      ),
-      [3],
+      lines(["// Matches T3 Code's web composer.", "// Matches T3 Code's composer."], allowed),
+      [2],
     );
     NodeAssert.deepEqual(
-      lines(
-        "a.cpp",
-        '/* outer /* inner */ "T3 Connect" */',
-        "const auto min = 1'000; const char* title = \"T3 Code\"; const auto max = 2'000;",
-        "const auto n = 1'000; const char* s = \"can't // T3 Code\";",
-      ),
-      [1, 2, 3],
+      namesOfT3("// Matches T3 Code's web composer.", "apps/mobile/modules/b/ios/B.swift", allowed),
+      [{ line: 1, text: "// Matches T3 Code's web composer." }],
     );
     NodeAssert.deepEqual(
       shipped([
@@ -395,6 +380,51 @@ NodeTest.test(
     NodeAssert.match(run.stdout, /T3NativeImageViewer\.swift:\d+\t.*"Allow T3 Code to add photos/);
   },
 );
+
+NodeTest.test("a link out of the copy is neither read nor written", () => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-links-"));
+  try {
+    const copy = NodePath.join(dir, "copy");
+    const ios = "apps/mobile/modules/m/ios";
+    NodeFS.mkdirSync(NodePath.join(copy, ios), { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(copy, "native"));
+    NodeFS.writeFileSync(NodePath.join(dir, "Outside.swift"), 'let a = "T3 Code"\n');
+    NodeFS.writeFileSync(NodePath.join(copy, "native/Inside.swift"), 'let b = "T3 Code"\n');
+    NodeFS.writeFileSync(NodePath.join(copy, ios, "Own.swift"), "let c = 1\n");
+    NodeFS.symlinkSync(NodePath.join(dir, "Outside.swift"), NodePath.join(copy, ios, "Out.swift"));
+    NodeFS.symlinkSync("../../../../../native/Inside.swift", NodePath.join(copy, ios, "In.swift"));
+    // A link's file is read only inside the copy; one out of it fails the check unread.
+    NodeAssert.deepEqual(leftIn(copy).sort(), [
+      `${ios}/In.swift:1\tlet b = "T3 Code"`,
+      `${ios}/Out.swift\tnot read: no file inside the copy, but a link out of it or to nothing`,
+    ]);
+    // Nothing is written through a link, nor anything written with it.
+    const writes = [`${ios}/Own.swift`, `${ios}/Out.swift`, `${ios}/In.swift`].map((file) => [
+      file,
+      "x",
+    ]);
+    NodeAssert.throws(() => writeInside(copy, writes), /Out\.swift, .*In\.swift$/);
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(dir, "Outside.swift"), "utf8"),
+      'let a = "T3 Code"\n',
+    );
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(copy, "native/Inside.swift"), "utf8"),
+      'let b = "T3 Code"\n',
+    );
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(copy, ios, "Own.swift"), "utf8"),
+      "let c = 1\n",
+    );
+    writeInside(copy, [[`${ios}/Own.swift`, "let c = 2\n"]]);
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(copy, ios, "Own.swift"), "utf8"),
+      "let c = 2\n",
+    );
+  } finally {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 NodeTest.test("the file that marks a copy prepared is written last, after every other edit", () => {
   NodeAssert.equal(EDITS[0]!.file, PREPARED_MARK);

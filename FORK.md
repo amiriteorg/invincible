@@ -93,8 +93,9 @@ latest seldom meets an edit of ours.
     (`fork/mobile/config.ts`, `plugin.cjs`, `share-name.cjs`). Every id, path, scheme and command stays as it was. A
     sentence that names the app says Invincible: the wording puts the same word in names things are kept under (an old
     profile's folder, the phone's photo album and Android's folder for saved photos and videos). The phone's native code
-    ships its strings past the wording: `fork/mobile/prepare.mjs` words them in a copy that is built, and stops on one that
-    still names T3 (`fork/mobile/check-native.mjs`). App Store Connect's name for the iPhone app is the owner's, set there.
+    ships its strings past the wording: `fork/mobile/prepare.mjs` rewords the known ones in a copy that is built, and stops
+    if one isn't there, or if the native code still names T3 anywhere, comments too, outside the allowlist in
+    `fork/mobile/check-native.mjs`. App Store Connect's name for the iPhone app is the owner's, set there.
 
 |                                        | T3 Code                                | Invincible (inv2)                                |
 | -------------------------------------- | -------------------------------------- | ------------------------------------------------ |
