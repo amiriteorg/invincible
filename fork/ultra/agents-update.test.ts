@@ -479,6 +479,7 @@ for (const [key, value] of [
   ["ProtectSystem", "strict"],
   ["ProtectHome", "tmpfs"],
   ["ReadWritePaths", "/home/invz-@ZONE@"],
+  ["InaccessiblePaths", "-/run/tailscale"],
   [
     "IPAddressDeny",
     "127.0.0.0/8 ::1/128 169.254.0.0/16 fe80::/10 10.0.0.0/8 100.64.0.0/10 172.16.0.0/12 192.168.0.0/16 fc00::/7",
@@ -502,6 +503,8 @@ NodeTest.test("the agents' timer runs every six hours and catches up on a run it
   const timer = read("invz-agents.timer").split("\n");
   NodeAssert.ok(timer.includes("OnCalendar=*-*-* 00/6:00:00"));
   NodeAssert.ok(timer.includes("Persistent=true"));
+  // A deploy's daemon-reload must not draw a new delay (6 Dec: a run moved from 00:27 to 06:22).
+  NodeAssert.ok(timer.includes("FixedRandomDelay=yes"));
 });
 
 NodeTest.test(

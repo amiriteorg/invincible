@@ -44,6 +44,8 @@ ProtectSystem=strict
 ProtectHome=tmpfs
 BindPaths=/home/invz-@ZONE@
 ReadWritePaths=/home/invz-@ZONE@
+# Tailscale's local API socket is open to every user on the host (mode 666): not the updater's, nor a package script's.
+InaccessiblePaths=-/run/tailscale
 CapabilityBoundingSet=
 AmbientCapabilities=
 ProtectKernelTunables=yes

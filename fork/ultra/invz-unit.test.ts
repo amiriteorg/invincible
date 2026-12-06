@@ -101,3 +101,75 @@ NodeTest.test(
     NodeAssert.ok(settings.get("SuccessExitStatus")?.split(" ").includes(String(code)));
   },
 );
+
+NodeTest.test(
+  "a zone never runs without its egress rule, and one that keeps failing tells the owner",
+  () => {
+    const lines = unit.split("\n");
+    for (const line of [
+      "Requires=invz-@ZONE@-egress.service",
+      "StartLimitIntervalSec=300",
+      "StartLimitBurst=10",
+      "OnFailure=sovware-alert@%n.service",
+    ])
+      NodeAssert.ok(lines.includes(line), line);
+  },
+);
+
+// Every range the egress rule refuses, loopback aside (only nft can tell a zone's own ports apart), systemd refuses too.
+NodeTest.test(
+  "a second wall: systemd refuses each range the egress rule does, and the tailnet's local socket",
+  () => {
+    const egress = NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "invz-egress.nft"),
+      "utf8",
+    );
+    const refused = [...egress.matchAll(/ip6? daddr \{([^}]+)\} reject/g)].flatMap(([, list]) =>
+      list!.split(",").map((range) => range.trim()),
+    );
+    const denied = (settings.get("IPAddressDeny") ?? "").split(" ");
+    NodeAssert.ok(refused.length >= 8);
+    for (const range of refused.filter((range) => range !== "127.0.0.0/8" && range !== "::1"))
+      NodeAssert.ok(denied.includes(range), range);
+    NodeAssert.ok(
+      !denied.some((range) => ["127.0.0.0/8", "::1", "localhost", "any"].includes(range)),
+    );
+    NodeAssert.ok(unit.split("\n").includes("InaccessiblePaths=-/run/tailscale"));
+  },
+);
+
+NodeTest.test("the admin pairing token each start prints never reaches the journal", () => {
+  // Upstream's start output, as it is today: a change to it fails this test, to be looked at again.
+  const source = NodeFS.readFileSync(
+    NodePath.join(import.meta.dirname, "../../apps/server/src/startupAccess.ts"),
+    "utf8",
+  );
+  for (const label of ["`Token: ${", "`Pairing URL: ${", "`App link: ${"])
+    NodeAssert.ok(source.includes(label), label);
+  NodeAssert.ok(
+    source.includes('row += topDark ? (bottomDark ? "█" : "▀") : bottomDark ? "▄" : " ";'),
+  );
+  const patterns = unit
+    .split("\n")
+    .filter((line) => line.startsWith("LogFilterPatterns=~"))
+    .map((line) => new RegExp(line.slice("LogFilterPatterns=~".length), "u"));
+  NodeAssert.equal(patterns.length, 2);
+  const token = "ABCDEF123456";
+  const start = [
+    "Invincible server is ready.",
+    "Connection string: http://127.0.0.1:7490",
+    `Token: ${token}`,
+    `Pairing URL: http://127.0.0.1:7490/pair#token=${token}`,
+    `App link: invapp://pair?pairingUrl=http%3A%2F%2F127.0.0.1%3A7490%2Fpair%23token%3D${token}`,
+    "",
+    "  █▀▀▀▀▀█ ▀ ▀  ▀▄█ ██▀ ▀▀▀█ █▀▀▀▀▀█",
+    "  ▀▀▀▀▀▀▀ ▀ █ ▀▄█ ▀ ▀ █▄▀ █ ▀▀▀▀▀▀▀",
+    "                                     ",
+  ];
+  const kept = start.filter((line) => !patterns.some((pattern) => pattern.test(line)));
+  NodeAssert.deepEqual(kept, [
+    "Invincible server is ready.",
+    "Connection string: http://127.0.0.1:7490",
+    "",
+  ]);
+});
