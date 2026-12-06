@@ -336,7 +336,9 @@ NodeTest.test(
   { timeout: 10_000 },
   async () => {
     const { hosts, connections } = await apple((n) => (n === 1 ? null : { status: 200 }));
-    const { sender } = sending({ hosts, answerMs: 50 });
+    // The limit times each message whole, a new connection's opening included, and the first is never answered whatever
+    // it is: 50 ms timed out answered ones too on a loaded machine (2 of ~16 full runs, 5 Dec).
+    const { sender } = sending({ hosts, answerMs: 2_000 });
     NodeAssert.deepEqual(await sender.send(DONE), { ok: false, gone: false, why: "timed out" });
     NodeAssert.deepEqual(await sender.send(DONE), { ok: true });
     NodeAssert.deepEqual(await sender.send(DONE), { ok: true });
