@@ -127,7 +127,6 @@ const CI = "name: CI\non: push\n";
 
 NodeTest.test(
   "a merge that stops at a fetch of upstream's files is undone, and the next run merges",
-  { timeout: 120_000 },
   () => {
     const { up, fork } = world({
       upstream: { "big.txt": lines(1, 200), "a.txt": "one\n", ".github/workflows/ci.yml": CI },
@@ -242,25 +241,83 @@ for (const [why, files, named] of [
     NodeAssert.equal(checked.status, 0, checked.stdout + checked.stderr);
   });
 
-NodeTest.test("the fork's list holds every file under .github/ of this tree as it is", () => {
+// fork/sync-ultra.sh --baseline runs these tests on upstream's own tree with fork/ alone: there is no FORK.md, and .github/
+// is upstream's, which no list of the fork's holds. Only there is FORK.md missing.
+const ROOT = NodePath.join(import.meta.dirname, "..");
+const BASELINE = NodeFS.existsSync(NodePath.join(ROOT, "FORK.md"))
+  ? {}
+  : {
+      skip: "upstream's own tree (fork/sync-ultra.sh --baseline, no FORK.md): no list of the fork's holds its .github/",
+    };
+const LIST_TEST = "the fork's list holds every file under .github/ of this tree as it is";
+
+NodeTest.test(LIST_TEST, BASELINE, () => {
   const listed = new Set(
     NodeFS.readFileSync(NodePath.join(import.meta.dirname, "reviewed-github.txt"), "utf8")
       .split("\n")
       .filter((line) => line.trim() !== "" && !line.startsWith("#")),
   );
-  const root = NodePath.join(import.meta.dirname, "..");
   // The files themselves, not git: a gate runs in an exported tree with no .git (.github/workflows/ultra.yml).
-  const files = NodeFS.readdirSync(NodePath.join(root, ".github"), {
+  const files = NodeFS.readdirSync(NodePath.join(ROOT, ".github"), {
     recursive: true,
     encoding: "utf8",
   })
     .map((name) => `.github/${name.split(NodePath.sep).join("/")}`)
-    .filter((name) => NodeFS.lstatSync(NodePath.join(root, name)).isFile())
+    .filter((name) => NodeFS.lstatSync(NodePath.join(ROOT, name)).isFile())
     .sort();
-  NodeAssert.ok(files.length > 50, files.join(", "));
+  NodeAssert.ok(files.length > 0, "no files under .github/");
   for (const name of files)
     NodeAssert.ok(
-      listed.has(`${blob(NodeFS.readFileSync(NodePath.join(root, name)))}  ${name}`),
+      listed.has(`${blob(NodeFS.readFileSync(NodePath.join(ROOT, name)))}  ${name}`),
       `${name} isn't in fork/reviewed-github.txt as it is`,
     );
 });
+
+NodeTest.test(
+  "the list's test runs on the fork's tree, and is skipped, saying so, on upstream's own",
+  BASELINE,
+  () => {
+    const read = (tree: string) => {
+      const ran = NodeChildProcess.spawnSync(
+        process.execPath,
+        [
+          "--test",
+          `--test-name-pattern=${LIST_TEST}`,
+          NodePath.join(tree, "fork", "upstream-merge.test.ts"),
+        ],
+        { encoding: "utf8", env: { PATH: env.PATH, HOME: home } },
+      );
+      const count = (what: string) =>
+        Number(new RegExp(`^ℹ ${what} (\\d+)$`, "m").exec(ran.stdout)?.[1]);
+      return {
+        status: ran.status,
+        pass: count("pass"),
+        skipped: count("skipped"),
+        out: ran.stdout,
+      };
+    };
+    const tree = NodeFS.mkdtempSync(NodePath.join(home, "tree-"));
+    write(tree, { ".github/workflows/ci.yml": CI });
+    NodeFS.mkdirSync(NodePath.join(tree, "fork"));
+    NodeFS.copyFileSync(
+      NodePath.join(import.meta.dirname, "upstream-merge.test.ts"),
+      NodePath.join(tree, "fork", "upstream-merge.test.ts"),
+    );
+    NodeFS.writeFileSync(
+      NodePath.join(tree, "fork", "reviewed-github.txt"),
+      `${blob(CI)}  .github/workflows/ci.yml\n`,
+    );
+    // Upstream's own tree, as --baseline makes it: fork/ beside upstream's files, and no FORK.md.
+    const upstream = read(tree);
+    NodeAssert.equal(upstream.status, 0, upstream.out);
+    NodeAssert.deepEqual([upstream.pass, upstream.skipped], [0, 1], upstream.out);
+    NodeAssert.match(
+      upstream.out,
+      /# upstream's own tree \(fork\/sync-ultra\.sh --baseline, no FORK\.md\)/,
+    );
+    // The fork's tree: it runs, and holds.
+    write(tree, { "FORK.md": forkMd([]) });
+    const fork = read(tree);
+    NodeAssert.deepEqual([fork.status, fork.pass, fork.skipped], [0, 1, 0], fork.out);
+  },
+);

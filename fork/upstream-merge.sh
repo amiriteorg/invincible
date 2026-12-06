@@ -97,7 +97,8 @@ echo ".github/: $(printf '%s\n' "$present" | grep -c .) files, $(printf '%s\n' "
 # The fork's own tests: what needs nothing installed runs here.
 tests=(); while IFS= read -r one; do tests+=("$one"); done < <(find fork -name '*.test.ts' -not -path '*/node_modules/*' | sort)
 said=$(mktemp)
-node --test "${tests[@]}" > "$said" 2>&1 || { tail -40 "$said"; fail=1; }
+# One ceiling for every test, not one of each's own (docs/internals/15_testing.md).
+node --test --test-timeout=120000 "${tests[@]}" > "$said" 2>&1 || { tail -40 "$said"; fail=1; }
 grep -E '^ℹ (tests|pass|fail|skipped)' "$said" || true
 rm -f "$said"
 
