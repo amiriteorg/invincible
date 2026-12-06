@@ -585,6 +585,32 @@ NodeTest.test("the wait for a quiet machine ends, and the tests run all the same
   NodeAssert.match(tests, /\bWEB_WORKERS=\$\{TESTS_WEB_WORKERS:-4\}/);
 });
 
+// The zone's Node first on the PATH: a node of the user's own (~/.local/bin, beside pnpm) runs none of the gate's tests.
+NodeTest.test("the gate's tests run on the zone's Node, not a node of the user's own", () => {
+  const tests = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "tests.sh"), "utf8");
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-tests-node-"));
+  try {
+    for (const [at, says] of [
+      ["node/bin", "v24.11.1"],
+      ["home/.local/bin", "decoy"],
+    ] as const) {
+      NodeFS.mkdirSync(NodePath.join(dir, at), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(dir, at, "node"), `#!/bin/sh\necho ${says}\n`, {
+        mode: 0o755,
+      });
+    }
+    const path = tests.split("\n").find((line) => line.startsWith('export PATH="')) ?? "";
+    const ran = NodeChildProcess.spawnSync(
+      "bash",
+      ["-c", `NODE_HOME='${NodePath.join(dir, "node")}'\n${path}\nnode -v`],
+      { encoding: "utf8", env: { PATH: process.env.PATH, HOME: NodePath.join(dir, "home") } },
+    );
+    NodeAssert.equal(ran.stdout, "v24.11.1\n", ran.stderr);
+  } finally {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 NodeTest.test(
   "the runner's sudo rule pins each zone's deploy and rollback, and nothing else",
   () => {

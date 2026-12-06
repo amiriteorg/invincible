@@ -20,8 +20,9 @@ case "$ZONE" in "" | *[!a-z0-9]*) echo "no zone's Node to use: set INVAPP_ZONE, 
 case "${INVAPP_NODE:-}" in "" | "/opt/invz-$ZONE/node-v"[0-9]*) ;; *) echo "INVAPP_NODE is a Node beside the zone's: /opt/invz-$ZONE/node-v<version>" >&2; exit 1;; esac
 case "${INVAPP_NODE:-}" in *[!a-z0-9./-]* | *..*) echo "bad INVAPP_NODE" >&2; exit 1;; esac
 NODE_HOME=${INVAPP_NODE:-/opt/invz-$ZONE/node}
-# As upstream's CI runs them: CI is set, DO_NOT_TRACK isn't (its telemetry tests read the process's own).
-export PATH="$HOME/.local/bin:$NODE_HOME/bin:/usr/bin:/bin" CI=1 VP_REMOTE_CACHE=off NO_COLOR=1
+# As upstream's CI runs them: CI is set, DO_NOT_TRACK isn't (its telemetry tests read the process's own). The zone's Node
+# comes first: a node of the user's own (~/.local/bin, beside pnpm) runs nothing.
+export PATH="$NODE_HOME/bin:$HOME/.local/bin:/usr/bin:/bin" CI=1 VP_REMOTE_CACHE=off NO_COLOR=1
 cd "$1" && [ -f fork/ultra/tests.sh ] || { echo "not a checkout: $1" >&2; exit 1; }
 CHECKOUT=$(pwd)
 if [ "${2:-}" = --release ]; then
