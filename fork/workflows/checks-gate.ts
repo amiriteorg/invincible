@@ -1,11 +1,20 @@
 // The checks gate: the repository's own checks, run before an agent's work counts as done, with a bounded fix loop.
-// Install it and lib/ in a server's <T3 home>/workflows, with Workflows on. The PR loop opens a PR only for the head it
-// passed, clean. A person starts one with a full-access session and a new key; a key used before gives back that run:
+// Install it and lib/ in <T3 home>/workflows, Workflows on. A pass certifies its head on a clean tree; nothing else passes.
+// A person starts one with a full-access session and a new key (a key used before gives back that run):
 //   invapp workflow start checks-gate --key <key> --input '{"thread":{"threadId":"…"},"cwd":"…","command":"vp run check:changed"}'
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { bounds, checked, classify, fixBrief, runLine, tailOf } from "./lib/checks.mjs";
+import {
+  bounds,
+  certify,
+  checked,
+  classify,
+  cleanBrief,
+  fixBrief,
+  runLine,
+  tailOf,
+} from "./lib/checks.mjs";
 import { readTree, runChecks } from "./lib/run-checks.mjs";
 
 const { workflow, step, agent, ask, title, within } = T3;
@@ -69,18 +78,28 @@ export default workflow(
       head: null,
       clean: false,
     };
-    // The worktree's real path, read once so a replay keeps it: the checks run there and lock it, one run at a time,
-    // so a path that changes its target between attempts can't move a run outside its lock.
-    const worktree = yield* step.try(
-      "worktree",
-      { returns: Schema.String },
-      Effect.sync(() => NodeFS.realpathSync(payload.cwd)),
-    );
-    const cwd = worktree.outcome === "done" ? worktree.value : payload.cwd;
-    const lock = `checks:${cwd}`;
     // A person may send a round that failed back for another; each round has step names of its own.
     for (let round = 1; ; round += 1) {
-      for (let attempt = 1; attempt <= attempts; attempt += 1) {
+      // The worktree's real path, read once a round so a replay keeps it: the round's checks run there and lock it, so a
+      // path that changes its target can't move a run outside its lock. A path that won't resolve runs no checks.
+      const worktree = yield* step.try(
+        `worktree/${round}`,
+        { returns: Schema.String },
+        Effect.sync(() => NodeFS.realpathSync(payload.cwd)),
+      );
+      if (worktree.outcome === "failed") {
+        verdict = {
+          status: "broken",
+          attempts: tried,
+          exit: null,
+          reason: `the worktree's path can't be resolved: ${worktree.reason}`,
+          head: null,
+          clean: false,
+        };
+      }
+      const cwd = worktree.outcome === "done" ? worktree.value : "";
+      const lock = `checks:${cwd}`;
+      for (let attempt = 1; worktree.outcome === "done" && attempt <= attempts; attempt += 1) {
         const ran = yield* within(
           lock,
           { limit: 1 },
@@ -115,7 +134,7 @@ export default workflow(
           break;
         }
         spent += ran.value.durationMs;
-        const classified = classify(ran.value);
+        const classified = certify(classify(ran.value), ran.value);
         verdict = {
           status: classified.status,
           attempts: tried,
@@ -127,13 +146,16 @@ export default workflow(
         if (classified.status !== "failed" || attempt === attempts) break;
         const fixed = yield* agent.try(`fix/${round}.${attempt}`, {
           thread: payload.thread,
-          brief: fixBrief({
-            command: payload.command,
-            exitCode: ran.value.exitCode,
-            tail: ran.value.tail,
-            attempt,
-            attempts,
-          }),
+          brief:
+            ran.value.exitCode === 0
+              ? cleanBrief({ attempt, attempts })
+              : fixBrief({
+                  command: payload.command,
+                  exitCode: ran.value.exitCode,
+                  tail: ran.value.tail,
+                  attempt,
+                  attempts,
+                }),
           timeout: "2 hours",
         });
         if (fixed.outcome === "failed") {

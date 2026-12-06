@@ -96,6 +96,25 @@ export function checked(before, after) {
   };
 }
 
+/** Why passing checks didn't pass: the tree they ran on can't be certified. */
+export const UNCLEAN = "the checks passed, but the tree held changes (or the commit moved)";
+
+/** A pass means publishable: passing checks on a tree that wasn't clean, or whose commit moved, fail. */
+export function certify(verdict, tree) {
+  return verdict.status === "passed" && !tree.clean
+    ? { status: "failed", reason: UNCLEAN }
+    : verdict;
+}
+
+/** The brief for checks that passed on a tree that can't be certified. */
+export function cleanBrief({ attempt, attempts }) {
+  return [
+    `The repository's checks passed (attempt ${attempt} of ${attempts}), but the tree held changes before or after them, or the commit moved.`,
+    "Commit or revert the changes so the commit can be certified. Don't weaken, skip or delete a test.",
+    "End your turn when the tree is clean: the checks run again then.",
+  ].join("\n");
+}
+
 /** One run's line for the loop's numbers: what ran, on which commit, and how it ended; never its output. */
 export function runLine({ at, run, name, status, attempts, exit, durationMs, head }) {
   return `${JSON.stringify({ at, run, name, status, attempts, exit, durationMs, head })}\n`;

@@ -9,7 +9,17 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
-import { bounds, checked, classify, fixBrief, runLine, tailOf } from "./lib/checks.mjs";
+import {
+  bounds,
+  certify,
+  checked,
+  classify,
+  cleanBrief,
+  fixBrief,
+  runLine,
+  tailOf,
+  UNCLEAN,
+} from "./lib/checks.mjs";
 import { readTree, runChecks } from "./lib/run-checks.mjs";
 
 NodeTest.test("a run that couldn't give a verdict is broken, never failed", () => {
@@ -149,6 +159,24 @@ NodeTest.test(
     }
   },
 );
+
+// A pass means publishable: passing checks on a tree that wasn't clean, or whose commit moved, fail, and the agent
+// is asked to commit or revert the changes rather than fix a test.
+NodeTest.test("passing checks on a tree that can't be certified don't pass", () => {
+  const passed = { status: "passed", reason: "" };
+  const failed = { status: "failed", reason: "exit 1" };
+  const broken = { status: "broken", reason: "the command couldn't start (ENOENT)" };
+  NodeAssert.deepEqual(certify(passed, { head: "a1", clean: true }), passed);
+  NodeAssert.deepEqual(certify(passed, { head: "a1", clean: false }), {
+    status: "failed",
+    reason: UNCLEAN,
+  });
+  NodeAssert.deepEqual(certify(failed, { head: "a1", clean: false }), failed);
+  NodeAssert.deepEqual(certify(broken, { head: null, clean: false }), broken);
+  const brief = cleanBrief({ attempt: 1, attempts: 3 });
+  NodeAssert.match(brief, /attempt 1 of 3/);
+  NodeAssert.match(brief, /Commit or revert the changes so the commit can be certified/);
+});
 
 // A pass certifies the commit only when the tree was clean before the checks and after them on that commit: a check
 // that rewrites a tracked file (a formatter) certifies nothing.
