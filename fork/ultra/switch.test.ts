@@ -74,6 +74,13 @@ db.close()`,
 }
 
 const STUBS: Readonly<Record<string, string>> = {
+  // date as the zone's names ask it: a second of its own each time (a snapshot's name is its second), as on a machine
+  // slower than a test. Anything else, the real date.
+  date: [
+    `[ "$*" = "-u +%Y%m%dT%H%M%SZ" ] || exec '${which("date")}' "$@"`,
+    'n=$(($(cat "$STATE/clock" 2> /dev/null || echo 0) + 1)); echo "$n" > "$STATE/clock"',
+    "printf '20261206T%06dZ\\n' \"$n\"",
+  ].join("\n"),
   // runuser -u <user> -- <command...>, as whoever runs the test.
   runuser: 'echo "runuser $*" >> "$CALLS"; while [ "$1" != -- ]; do shift; done; shift; exec "$@"',
   // systemd-run [options] <command...>: the command, here.
@@ -771,6 +778,31 @@ NodeTest.test("the five newest snapshots stay", gnu, () => {
     NodeAssert.deepEqual(
       kept.filter((name) => old.includes(name)),
       old.slice(2),
+    );
+  } finally {
+    z.done();
+  }
+});
+
+NodeTest.test("the five newest snapshots set aside stay too, and older ones go", gnu, () => {
+  const z = zone({ releases: [A, B], current: A, answers: [B] });
+  try {
+    NodeFS.mkdirSync(z.backups);
+    const aside = [1, 2, 3, 4, 5, 6, 7].map(
+      (day) => `${A.slice(0, 12)}-2026110${day}T000000Z.sqlite.suspect`,
+    );
+    aside.forEach((name, index) => {
+      NodeFS.writeFileSync(NodePath.join(z.backups, name), "");
+      NodeFS.utimesSync(
+        NodePath.join(z.backups, name),
+        1_700_000_000 + index,
+        1_700_000_000 + index,
+      );
+    });
+    NodeAssert.equal(z.run(B).status, 0);
+    NodeAssert.deepEqual(
+      z.read.snapshots().filter((name) => name.endsWith(".suspect")),
+      aside.slice(2),
     );
   } finally {
     z.done();

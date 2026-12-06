@@ -10,10 +10,13 @@
 #                                 database as <from> left it snapshotted, and <to>'s snapshot put back where <from> migrated
 #                                 it (its newest migration is past the snapshot's); the unit's failures and start limit
 #                                 cleared, restarted, answering, up 2 minutes
-#   snapshot <live-sha> [<keep>]  SQLite's online backup of the database, as the zone's user (who alone can read it), checked
+#   snapshot <live-sha>           SQLite's online backup of the database, as the zone's user (who alone can read it), checked
 #                                 whole by nobody (PRAGMA integrity_check), kept root's (0600) as
-#                                 $ZONE_BACKUPS/<sha12>-<utc>.sqlite; the 5 newest stay, and <keep>. A zone with a live
-#                                 release and no database is refused: only a zone's first release has none to keep
+#                                 $ZONE_BACKUPS/<sha12>-<utc>.sqlite, never in place of a file of that name (two in one
+#                                 second). A zone with a live release and no database is refused: only a zone's first
+#                                 release has none to keep
+#   rotate [<keep>]               the 5 newest snapshots stay, and <keep>, and the 5 newest set aside (.suspect); run once
+#                                 current has moved, so a release that stops before then takes none away
 #   prune                         after a release: current, the 2 others placed most recently and the one the server runs stay
 # The zone's history ($ZONE_BASE/history) says what was placed when ("<utc> placed <sha>": current moved to it), what went
 # live ("<utc> live <sha>") and what was gone back from ("<utc> left <sha>"); a folder's time doesn't (tar sets it).
@@ -38,8 +41,14 @@ checked() {
     -p ProtectHome=yes -p NoNewPrivileges=yes -p RuntimeMaxSec=600 python3 -I "$INVZ_LIB/userdata.py" check < "$1"
 }
 
+# A snapshot's name is the second it was taken in: one taken earlier in that second, or a link to one, keeps it as it was.
+taken() {
+  [ -e "$1" ] || return 1
+  echo "there is a snapshot by that name already, taken in the same second ($1): it stays as it was" >&2
+}
+
 snapshot() {
-  local live=$1 keep=${2:-} db=$ZONE_DATA/statev2.sqlite file said threads migration
+  local live=$1 db=$ZONE_DATA/statev2.sqlite file said threads migration
   LAST_SNAPSHOT= LAST_MIGRATION=
   if [ ! -e "$db" ]; then
     echo "${live:0:12} is live in zone $INVAPP_ZONE, but there is no database at $db: a person looks" >&2
@@ -61,13 +70,23 @@ snapshot() {
     return 1
   fi
   # In an || list (switch_to's), errexit is off here: each step that can fail says so.
+  if taken "$file"; then rm -f "$file.new"; return 1; fi
   mv "$file.new" "$file" || { rm -f "$file.new"; echo "the snapshot couldn't be kept as $file" >&2; return 1; }
   read -r _ threads migration <<< "$said"
   LAST_SNAPSHOT=$file LAST_MIGRATION=$migration
   echo "the database under ${live:0:12} snapshotted, whole ($threads threads, migration $migration): $file"
+}
+
+# Never fails: under release.sh's errexit, a failure here would end a release between current's move and its restart.
+rotate() {
+  local keep=${1:-} old
   # shellcheck disable=SC2012
-  ls -1t "$ZONE_BACKUPS" | grep -E '^[0-9a-f]{12}-[0-9]{8}T[0-9]{6}Z\.sqlite$' | tail -n +6 |
-    while IFS= read -r old; do [ "$ZONE_BACKUPS/$old" = "$keep" ] || rm -f "$ZONE_BACKUPS/$old"; done
+  ls -1t "$ZONE_BACKUPS" 2> /dev/null | grep -E '^[0-9a-f]{12}-[0-9]{8}T[0-9]{6}Z\.sqlite$' | tail -n +6 |
+    while IFS= read -r old; do [ "$ZONE_BACKUPS/$old" = "$keep" ] || rm -f "$ZONE_BACKUPS/$old"; done || true
+  # And of those set aside for a person, the 5 newest.
+  # shellcheck disable=SC2012
+  ls -1t "$ZONE_BACKUPS" 2> /dev/null | grep -E '^[0-9a-f]{12}-[0-9]{8}T[0-9]{6}Z\.sqlite\.suspect$' | tail -n +6 |
+    while IFS= read -r old; do rm -f "$ZONE_BACKUPS/$old"; done || true
 }
 
 # A snapshot in the database's place, as the zone's user (whose folder it is), with the server stopped. Its WAL goes too:
@@ -322,7 +341,8 @@ go_back() {
   record_event left "$from"
   if [ -e "$ZONE_DATA/statev2.sqlite" ]; then
     # Kept as <from> left it, beside the others: nothing written under it is lost.
-    if snapshot "$from" "$kept"; then
+    if snapshot "$from"; then
+      rotate "$kept"
       now=$LAST_MIGRATION
       [ -z "$kept" ] || before=$(checked "$kept" | awk '{print $3}') || before=
       if [[ $now =~ ^[0-9]+$ && $before =~ ^[0-9]+$ ]] && [ "$now" -gt "$before" ]; then
@@ -404,33 +424,52 @@ roll_back() {
   go_back "$previous" "$current" "${kept:+$ZONE_BACKUPS/$kept}"
 }
 
+# <current's release>: the release the server runs. The one this last started, while its process runs; else current's. Since
+# #33 current moves only with a restart (there is no --no-start), or with none onto the same server, and systemd starts the
+# server again from current. Unless a placing was cut short (its mark is still there): what runs isn't known then.
+release_running() {
+  local runs one
+  runs=$(running_release)
+  if [ -z "$runs" ] && [ -n "$1" ]; then
+    for one in "$ZONE_BASE/history.incomplete" "$ZONE_BASE/history.pending"; do
+      [ ! -e "$one" ] || { echo "nothing says which release runs, and the history may miss an event ($one)" >&2; return 1; }
+    done
+    # Not one placed that never passed its watch (no live after its placing) where the history records what went live: a
+    # switch cut short once current moved, and systemd started it since. One the history never placed goes on.
+    if grep -q '^[^ ]* live ' "$ZONE_BASE/history" 2> /dev/null && awk -v r="$1" '$3 == r && $2 == "placed" {p = NR}
+      $3 == r && $2 == "live" {l = NR} END {exit !(p && l < p)}' "$ZONE_BASE/history"; then
+      echo "current's release never passed its watch: a person decides" >&2
+      return 1
+    fi
+    runs=$1
+    # Recorded before current can move: a switch cut short after it moves, before its restart, leaves the next one knowing
+    # that this release still runs.
+    record_running "$runs" || { echo "which release runs couldn't be recorded first ($ZONE_STARTED)" >&2; return 1; }
+  fi
+  printf '%s\n' "$runs"
+}
+
+# The snapshot a release took and its alias, where the release stopped before current moved and the release that runs may
+# have changed while it was taken (another one's writes may be in it): out of what a rollback or the rotation takes, and
+# kept for a person.
+set_aside() {
+  local one
+  for one in "$@"; do
+    [ -n "$one" ] && [ -e "$one" ] || continue
+    if mv -f "$one" "$one.suspect"; then echo "set aside, for a person: $one.suspect" >&2; else rm -f "$one"; fi
+  done
+}
+
 switch_to() {
   local sha=$1 old runs kept= t0
   old=$(readlink "$ZONE_BASE/current" 2> /dev/null | sed -n 's#^releases/##p' || true)
   [ -f "$ZONE_UNIT_STAGED" ] || { echo "no release of $sha: no unit staged for it ($ZONE_UNIT_STAGED)" >&2; return 1; }
   [ $# = 1 ] || { echo "switch_to <sha>" >&2; return 2; }
-  # The release the server runs: the one this last started, while its process runs; else current's. Since #33 current moves
-  # only with a restart (there is no --no-start), or with none onto the same server, and systemd starts the server again
-  # from current. Unless a placing was cut short (its mark is still there): what runs isn't known then, and a person decides.
-  runs=$(running_release)
-  if [ -z "$runs" ] && [ -n "$old" ]; then
-    for one in "$ZONE_BASE/history.incomplete" "$ZONE_BASE/history.pending"; do
-      [ ! -e "$one" ] || {
-        rm -f "$ZONE_UNIT_STAGED"
-        echo "no release of $sha: nothing says which release runs, and the history may miss an event ($one)" >&2
-        echo "a person decides" >&2
-        return 1
-      }
-    done
-    runs=$old
-    # Recorded before current can move: a switch cut short after it moves, before its restart, leaves the next one knowing
-    # that this release still runs.
-    record_running "$runs" || {
-      rm -f "$ZONE_UNIT_STAGED"
-      echo "no release of $sha: which release runs couldn't be recorded first ($ZONE_STARTED)" >&2
-      return 1
-    }
-  fi
+  runs=$(release_running "$old") || {
+    rm -f "$ZONE_UNIT_STAGED"
+    echo "no release of $sha: a person decides" >&2
+    return 1
+  }
   if [ -n "$old" ] && unchanged "$sha"; then
     # Current moves only over a snapshot of the database, as on a restart, unless the release is the one that runs. The
     # snapshot is the skipped release's too, the same server: a rollback to it finds one.
@@ -440,8 +479,9 @@ switch_to() {
         echo "no release of $sha: no snapshot of the database to go back to" >&2
         return 1
       }
-      if ln -f "$LAST_SNAPSHOT" "$ZONE_BACKUPS/${sha:0:12}-${LAST_SNAPSHOT##*/*-}"; then
-        echo "it is ${sha:0:12}'s too, the same server: $ZONE_BACKUPS/${sha:0:12}-${LAST_SNAPSHOT##*/*-}"
+      local link=$ZONE_BACKUPS/${sha:0:12}-${LAST_SNAPSHOT##*/*-}
+      if ! taken "$link" && ln -f "$LAST_SNAPSHOT" "$link"; then
+        echo "it is ${sha:0:12}'s too, the same server: $link"
       else
         rm -f "$ZONE_UNIT_STAGED"
         echo "no release of $sha: the snapshot couldn't be kept under its name too, for a rollback to it" >&2
@@ -456,6 +496,7 @@ switch_to() {
       echo "no release of $sha: current couldn't be moved to it" >&2
       return 1
     }
+    rotate
     systemctl daemon-reload
     rm -f "$ZONE_UNIT_STAGED.before"
     record_ran "$runs"
@@ -465,10 +506,15 @@ switch_to() {
     prune
     return 0
   fi
-  # A restart ends every thread's turn: those under way end first.
+  # A restart ends every thread's turn: those under way end first. A server systemd started again meanwhile runs current's.
   wait_idle
+  runs=$(release_running "$old") || {
+    rm -f "$ZONE_UNIT_STAGED"
+    echo "no release of $sha: a person decides" >&2
+    return 1
+  }
   # The database as the release the server runs has it, before the new one can migrate it.
-  local same=
+  local same= alias=
   [ ! -f "$ZONE_STARTED" ] || read -r _ _ _ _ same 2> /dev/null < "$ZONE_STARTED" || same=
   if [ -n "$runs" ] && [ "$runs" != "$sha" ]; then
     snapshot "$runs" || {
@@ -480,8 +526,9 @@ switch_to() {
     kept=$LAST_SNAPSHOT
     # Current names a release put in place the same as this one, its restart skipped: the snapshot is its too.
     if [ -n "$same" ] && [ "$same" = "$old" ] && [ "$old" != "$runs" ]; then
-      if ln -f "$kept" "$ZONE_BACKUPS/${old:0:12}-${kept##*/*-}"; then
-        echo "it is ${old:0:12}'s too, the same server: $ZONE_BACKUPS/${old:0:12}-${kept##*/*-}"
+      alias=$ZONE_BACKUPS/${old:0:12}-${kept##*/*-}
+      if ! taken "$alias" && ln -f "$kept" "$alias"; then
+        echo "it is ${old:0:12}'s too, the same server: $alias"
       else
         rm -f "$ZONE_UNIT_STAGED"
         echo "no release of $sha: the snapshot couldn't be kept under ${old:0:12}'s name too, for a rollback to it" >&2
@@ -489,12 +536,29 @@ switch_to() {
       fi
     fi
   fi
+  # And asked again just before current moves: a server systemd started meanwhile, from current, gets its record now. One
+  # of another release than the snapshot's stops this, before anything moves: the way back is the snapshot's release.
+  local now
+  now=$(release_running "$old") || {
+    rm -f "$ZONE_UNIT_STAGED"
+    echo "no release of $sha: a person decides" >&2
+    set_aside "$kept" "$alias"
+    return 1
+  }
+  [ "$now" = "$runs" ] || {
+    rm -f "$ZONE_UNIT_STAGED"
+    echo "no release of $sha: the release that runs changed during the snapshot (${runs:0:12} to ${now:0:12}); nothing" \
+      "moved, and the next release tries again" >&2
+    set_aside "$kept" "$alias"
+    return 1
+  }
   install_unit || { echo "no release of $sha: its unit couldn't be put in place" >&2; return 1; }
   point "$sha" || {
     unit_back || echo "the unit before couldn't be put back" >&2
     echo "no release of $sha: current couldn't be moved to it" >&2
     return 1
   }
+  rotate "$kept"
   [ "$runs" = "$sha" ] || record_ran "$runs"
   t0=${EPOCHREALTIME//[!0-9]/}
   systemctl daemon-reload

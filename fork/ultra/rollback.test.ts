@@ -129,10 +129,13 @@ interface Behaviour {
   readonly writes?: string;
   /** How many asks of the shell find a thread running; forever where true. */
   readonly busy?: number | true;
+  /** Exits 1 once it has answered an ask of the shell while the state's replace-once is there, which goes. */
+  readonly replaced?: boolean;
 }
 
 /** The zone's server, as far as a release looks at it: it answers, and its shell says which threads run. */
-const server = (port: number, db: string, how: Behaviour) => `import * as NodeHttp from "node:http";
+const server = (port: number, db: string, how: Behaviour) => `import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
 import { DatabaseSync } from "node:sqlite";
 const how = ${JSON.stringify(how)};
 if (how.crashes) process.exit(1);
@@ -152,6 +155,11 @@ NodeHttp.createServer((request, response) => {
     }
     asked += 1;
     const runs = how.busy === true || asked <= (how.busy ?? 0);
+    const once = process.env.STATE + "/replace-once";
+    if (how.replaced && NodeFS.existsSync(once)) {
+      NodeFS.rmSync(once);
+      response.on("finish", () => process.exit(1));
+    }
     return response.end(JSON.stringify({ threads: [{ id: "t-1", status: runs ? "running" : "completed", activityRunStatus: runs ? "running" : null, deletedAt: null }] }));
   }
   response.statusCode = 404;
@@ -222,9 +230,13 @@ async function zone(releases: Readonly<Record<string, Behaviour>>) {
     "invapp-t1": ZONE_COMMAND,
     runuser:
       '#!/usr/bin/env bash\necho "runuser $*" >> "$CALLS"\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n',
+    // systemd-run [options] <command...>: the command, here; where told, systemd starts (or restarts) the zone's server first.
     "systemd-run":
-      '#!/usr/bin/env bash\nwhile [ $# -gt 0 ]; do case $1 in -p) shift 2 ;; -*) shift ;; *) break ;; esac; done; exec "$@"\n',
+      '#!/usr/bin/env bash\n[ ! -e "$STATE/start-at-run" ] || { rm -f "$STATE/start-at-run"; systemctl start invz-t1.service; }\n[ ! -e "$STATE/restart-at-run" ] || { rm -f "$STATE/restart-at-run"; systemctl restart invz-t1.service; }\nwhile [ $# -gt 0 ]; do case $1 in -p) shift 2 ;; -*) shift ;; *) break ;; esac; done; exec "$@"\n',
     ln: `#!/usr/bin/env bash\n[ "$1" != -f ] || [ ! -e "$STATE/link-fails" ] || exit 1\nexec '${GNU[0] ?? "/bin/false"}' "$@"\n`,
+    // date as the zone's names ask it: a second of its own each time (a snapshot's name is its second), as on a machine
+    // slower than a test. Anything else, the real date.
+    date: `#!/usr/bin/env bash\n[ "$*" = "-u +%Y%m%dT%H%M%SZ" ] || exec '${which("date")}' "$@"\nn=$(($(cat "$STATE/clock" 2> /dev/null || echo 0) + 1)); echo "$n" > "$STATE/clock"\nprintf '20261206T%06dZ\\n' "$n"\n`,
     mv: `#!/usr/bin/env bash\nexec '${GNU[1] ?? "/bin/false"}' "$@"\n`,
   };
   for (const [name, body] of Object.entries(stubs))
@@ -912,6 +924,247 @@ NodeTest.test(
       const back = z.run("roll_back --now");
       NodeAssert.equal(back.status, 0, back.stdout + back.stderr);
       NodeAssert.equal(z.read.current(), `releases/${A}`);
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a server systemd starts again while a release waits for turns runs current's release: the release snapshots it and goes back to it",
+  gnu,
+  async () => {
+    const C = sha(3);
+    // A and B the same server, a turn running at the first ask; C another, which answers and exits within its watch.
+    const z = await zone({
+      [A]: { busy: 1, replaced: true },
+      [B]: { busy: 1, replaced: true },
+      [C]: { exitAfterMs: 2000 },
+    });
+    try {
+      z.live(A);
+      NodeAssert.match(z.run(`switch_to ${B}`).stdout, /so it isn't restarted/);
+      const a = z.read.mainPid();
+      // The process that answers the wait's first ask exits: systemd starts the server again, from current (B).
+      NodeFS.writeFileSync(z.at("state/replace-once"), "");
+      const ran = z.run(`switch_to ${C}`);
+      NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+      NodeAssert.ok(!NodeFS.existsSync(z.at("state/replace-once")));
+      NodeAssert.match(ran.stdout, /^the database under 222222222222 snapshotted/m);
+      NodeAssert.doesNotMatch(ran.stdout, /^the database under 111111111111 snapshotted/m);
+      // C failed, and the zone went back to the release its server ran, B, which answers.
+      NodeAssert.equal(z.read.current(), `releases/${B}`);
+      NodeAssert.notEqual(z.read.mainPid(), a);
+      NodeAssert.equal(z.read.started(), B);
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a server down as a switch begins, started again before current moves, is recorded before current moves",
+  gnu,
+  async () => {
+    const C = sha(3);
+    const z = await zone({ [A]: {}, [B]: {}, [C]: {} });
+    try {
+      z.live(A);
+      // A is down as the switch to B begins; systemd starts it again (from current, A) while its snapshot is checked, and the
+      // switch ends once current has moved, before its restart.
+      NodeAssert.equal(z.run('systemctl stop "$ZONE_UNIT"').status, 0);
+      NodeFS.writeFileSync(z.at("state/start-at-run"), "");
+      NodeFS.writeFileSync(z.at("state/cut-at-reload"), "");
+      const cut = z.run(`switch_to ${B}`);
+      NodeAssert.equal(cut.signal, "SIGKILL", cut.stdout + cut.stderr);
+      NodeAssert.equal(z.read.current(), `releases/${B}`);
+      NodeAssert.equal(z.read.started(), A);
+      NodeAssert.equal(
+        NodeFS.readFileSync(z.at("state/started"), "utf8").split(" ")[0],
+        z.read.mainPid(),
+      );
+      // The next switch knows A runs: its snapshot is A's, B never goes live, and a rollback from C goes to A.
+      const ran = z.run(`switch_to ${C}`);
+      NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
+      NodeAssert.match(ran.stdout, /^the database under 111111111111 snapshotted/m);
+      NodeAssert.doesNotMatch(
+        NodeFS.readFileSync(z.at("opt/history"), "utf8"),
+        new RegExp(` live ${B}$`, "m"),
+      );
+      const back = z.run("roll_back --now");
+      NodeAssert.equal(back.status, 0, back.stdout + back.stderr);
+      NodeAssert.equal(z.read.current(), `releases/${A}`);
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a server systemd starts again from current while the snapshot is taken stops the release, nothing moved",
+  gnu,
+  async () => {
+    const C = sha(3);
+    const z = await zone({ [A]: {}, [B]: {}, [C]: { writes: "written-under-C" } });
+    try {
+      z.live(A);
+      // B the same server: its restart is skipped, so A's process runs while current names B.
+      NodeAssert.match(z.run(`switch_to ${B}`).stdout, /so it isn't restarted/);
+      // Older snapshots, named for days long gone: a rotation takes these first.
+      const older = [1, 2, 3, 4].map((day) => `${A.slice(0, 12)}-2000010${day}T000000Z.sqlite`);
+      older.forEach((name, index) => {
+        NodeFS.writeFileSync(z.at("backups", name), "");
+        NodeFS.utimesSync(z.at("backups", name), 946_684_800 + index, 946_684_800 + index);
+      });
+      const catalog = z.read.snapshots();
+      // While C's snapshot (of A's) is checked, systemd starts the server again, from current: B.
+      NodeFS.writeFileSync(z.at("state/restart-at-run"), "");
+      const ran = z.run(`switch_to ${C}`);
+      NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+      NodeAssert.match(
+        ran.stderr,
+        /^no release of 3{12}0{28}: the release that runs changed during the snapshot \(1{12} to 2{12}\)/m,
+      );
+      // Nothing moved: current, and the unit (none put in place, so none kept before), and the start record names what runs.
+      NodeAssert.equal(z.read.current(), `releases/${B}`);
+      NodeAssert.ok(!NodeFS.existsSync(z.at(".invz-t1.service.new")));
+      NodeAssert.ok(!NodeFS.existsSync(z.at(".invz-t1.service.new.before")));
+      NodeAssert.equal(z.read.started(), B);
+      NodeAssert.equal(
+        NodeFS.readFileSync(z.at("state/started"), "utf8").split(" ")[0],
+        z.read.mainPid(),
+      );
+      // Its snapshot, of A's, and the same one under B's name, are set aside: no rollback takes them, a person can look.
+      const after = z.read.snapshots();
+      const kept = after.filter((name) => name.endsWith(".sqlite"));
+      NodeAssert.ok(
+        kept.every((name) => catalog.includes(name)),
+        `${kept.join(" ")} against ${catalog.join(" ")}`,
+      );
+      NodeAssert.deepEqual(
+        after.filter((name) => name.endsWith(".sqlite.suspect")).map((name) => name.slice(0, 12)),
+        ["111111111111", "222222222222"],
+      );
+      // And none older went: a release stopped before current moves rotates none away.
+      NodeAssert.deepEqual(
+        after.filter((name) => older.includes(name)),
+        older,
+      );
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a release current names that never passed its watch isn't taken for what runs: a person decides",
+  gnu,
+  async () => {
+    const C = sha(3);
+    const z = await zone({ [A]: {}, [B]: {}, [C]: { exitAfterMs: 2000 } });
+    try {
+      z.live(A);
+      // The switch to B ends once current has moved and B is placed, before its restart: A still runs.
+      NodeFS.writeFileSync(z.at("state/cut-at-reload"), "");
+      const cut = z.run(`switch_to ${B}`);
+      NodeAssert.equal(cut.signal, "SIGKILL", cut.stdout + cut.stderr);
+      // A ends, and systemd starts the server again, from current: B, which never passed a watch.
+      NodeAssert.equal(z.run('systemctl restart "$ZONE_UNIT"').status, 0);
+      const history = NodeFS.readFileSync(z.at("opt/history"), "utf8");
+      const ran = z.run(`switch_to ${C}`);
+      NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+      NodeAssert.match(ran.stderr, /current's release never passed its watch: a person decides/);
+      // Nothing moved, nothing went back to B, and the history says nothing more.
+      NodeAssert.equal(z.read.current(), `releases/${B}`);
+      NodeAssert.equal(NodeFS.readFileSync(z.at("opt/history"), "utf8"), history);
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a release current names that never passed its watch, started while the snapshot is taken, stops the release and sets the snapshot aside",
+  gnu,
+  async () => {
+    const C = sha(3);
+    const z = await zone({ [A]: {}, [B]: {}, [C]: { writes: "written-under-C" } });
+    try {
+      z.live(A);
+      // The switch to B ends once current has moved and B is placed, before its restart: A still runs.
+      NodeFS.writeFileSync(z.at("state/cut-at-reload"), "");
+      NodeAssert.equal(z.run(`switch_to ${B}`).signal, "SIGKILL");
+      const catalog = z.read.snapshots();
+      const history = NodeFS.readFileSync(z.at("opt/history"), "utf8");
+      // While C's snapshot (of A's) is checked, A ends and systemd starts the server again from current: B, never confirmed.
+      NodeFS.writeFileSync(z.at("state/restart-at-run"), "");
+      const ran = z.run(`switch_to ${C}`);
+      NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+      NodeAssert.match(ran.stderr, /current's release never passed its watch: a person decides/);
+      // Nothing moved, the history says nothing more, and the snapshot it took is set aside.
+      NodeAssert.equal(z.read.current(), `releases/${B}`);
+      NodeAssert.equal(NodeFS.readFileSync(z.at("opt/history"), "utf8"), history);
+      const after = z.read.snapshots();
+      NodeAssert.ok(
+        after.filter((name) => name.endsWith(".sqlite")).every((name) => catalog.includes(name)),
+        `${after.join(" ")} against ${catalog.join(" ")}`,
+      );
+      NodeAssert.deepEqual(
+        after.filter((name) => name.endsWith(".sqlite.suspect")).map((name) => name.slice(0, 12)),
+        ["111111111111"],
+      );
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a snapshot, or its link, whose name is taken already in the same second stops the release and leaves every file as it was",
+  gnu,
+  async () => {
+    const [C, D] = [sha(3), sha(4)];
+    // B and D the same server as A (their restarts are skipped), C a change (a restart).
+    const z = await zone({ [A]: {}, [B]: {}, [C]: { writes: "written-under-C" }, [D]: {} });
+    try {
+      z.live(A);
+      NodeAssert.match(z.run(`switch_to ${B}`).stdout, /so it isn't restarted/);
+      // From here the clock gives one second, the one in state/second: each attempt takes its names from it.
+      NodeFS.writeFileSync(
+        z.at("bin/date"),
+        `#!/usr/bin/env bash\n[ "$*" != "-u +%Y%m%dT%H%M%SZ" ] || exec cat "$STATE/second"\nexec '${which("date")}' "$@"\n`,
+        { mode: 0o755 },
+      );
+      const files = () =>
+        new Map(
+          z.read.snapshots().map((name) => {
+            const file = z.at("backups", name);
+            return [
+              name,
+              [NodeFS.statSync(file).ino, NodeFS.readFileSync(file, "base64")],
+            ] as const;
+          }),
+        );
+      const attempt = (release: string, second: string, taken: string) => {
+        NodeFS.writeFileSync(z.at("state/second"), `${second}\n`);
+        NodeFS.writeFileSync(z.at("backups", taken), `taken earlier in ${second}\n`);
+        const before = files();
+        const ran = z.run(`switch_to ${release}`);
+        const after = files();
+        for (const [name, was] of before) NodeAssert.deepEqual(after.get(name), was, name);
+        NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+        NodeAssert.match(
+          ran.stderr,
+          /there is a snapshot by that name already, taken in the same second/,
+        );
+        NodeAssert.equal(z.read.current(), `releases/${B}`);
+      };
+      // C's snapshot of A's, its own name taken.
+      attempt(C, "20000101T000001Z", `111111111111-20000101T000001Z.sqlite`);
+      // C's snapshot under B's name too (B's restart was skipped), that name taken.
+      attempt(C, "20000101T000002Z", `222222222222-20000101T000002Z.sqlite`);
+      // D's restart skipped: its snapshot under D's name too, that name taken.
+      attempt(D, "20000101T000003Z", `444444444444-20000101T000003Z.sqlite`);
     } finally {
       z.done();
     }
