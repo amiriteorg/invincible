@@ -1211,6 +1211,61 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "a snapshot whose link finds its name taken is set aside, and the file of that name stays as it was, on either path",
+  gnu,
+  async () => {
+    const [C, D] = [sha(3), sha(4)];
+    const second = "20000101T000001Z";
+    // A live, then B, the same server, in with its restart skipped (current names B, A's process runs); then one second.
+    const ready = async (third: Readonly<Record<string, Behaviour>>) => {
+      const z = await zone({ [A]: {}, [B]: {}, ...third });
+      z.live(A);
+      NodeAssert.match(z.run(`switch_to ${B}`).stdout, /so it isn't restarted/);
+      NodeFS.writeFileSync(
+        z.at("bin/date"),
+        `#!/usr/bin/env bash\n[ "$*" != "-u +%Y%m%dT%H%M%SZ" ] || exec echo ${second}\nexec '${which("date")}' "$@"\n`,
+        { mode: 0o755 },
+      );
+      return z;
+    };
+    const attempt = (z: Awaited<ReturnType<typeof zone>>, release: string, link: string) => {
+      const file = z.at("backups", link);
+      NodeFS.writeFileSync(file, `taken earlier in ${second}\n`);
+      const was = [NodeFS.statSync(file).ino, NodeFS.readFileSync(file, "base64")];
+      // While the snapshot is checked, A ends and systemd starts the server again from current: B.
+      NodeFS.writeFileSync(z.at("state/restart-at-run"), "");
+      const ran = z.run(`switch_to ${release}`);
+      NodeAssert.deepEqual([NodeFS.statSync(file).ino, NodeFS.readFileSync(file, "base64")], was);
+      NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+      NodeAssert.match(
+        ran.stderr,
+        /there is a snapshot by that name already, taken in the same second/,
+      );
+      NodeAssert.equal(z.read.current(), `releases/${B}`);
+      // The snapshot it took, of A's, which B may have written into: set aside.
+      NodeAssert.deepEqual(
+        z.read.snapshots().filter((name) => name.includes(second)),
+        [`111111111111-${second}.sqlite.suspect`, link].sort(),
+      );
+    };
+    // The restart path: C's snapshot of A's, linked under B's name, where B's restart was skipped.
+    const z = await ready({ [C]: { writes: "written-under-C" } });
+    try {
+      attempt(z, C, `222222222222-${second}.sqlite`);
+    } finally {
+      z.done();
+    }
+    // The skip path: D, A again byte for byte, its snapshot of A's linked under D's name.
+    const y = await ready({ [D]: {} });
+    try {
+      attempt(y, D, `444444444444-${second}.sqlite`);
+    } finally {
+      y.done();
+    }
+  },
+);
+
 NodeTest.test("no rollback while the zone's history may miss an event", gnu, async () => {
   const z = await zone({ [A]: {}, [B]: {} });
   try {

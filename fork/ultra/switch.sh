@@ -507,6 +507,8 @@ switch_to() {
       else
         rm -f "$ZONE_UNIT_STAGED"
         echo "no release of $sha: the snapshot couldn't be kept under its name too, for a rollback to it" >&2
+        # Stopped before still_runs could vouch for it: another release's writes may be in it.
+        set_aside "$kept"
         return 1
       fi
     else
@@ -556,6 +558,8 @@ switch_to() {
       else
         rm -f "$ZONE_UNIT_STAGED"
         echo "no release of $sha: the snapshot couldn't be kept under ${old:0:12}'s name too, for a rollback to it" >&2
+        # Stopped before still_runs could vouch for it: another release's writes may be in it.
+        set_aside "$kept"
         return 1
       fi
     fi
