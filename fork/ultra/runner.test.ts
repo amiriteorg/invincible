@@ -314,12 +314,17 @@ NodeTest.test(
   },
 );
 
-/** fork/ultra/quiet.sh with the machine stood in for: its runners' jobs, ancestors, threads and load. */
+/**
+ * fork/ultra/quiet.sh with the machine stood in for: its runners' jobs, ancestors, threads and load; and, where given, the awk
+ * it reads the load with.
+ */
 function quiet(
   machine: { others?: number[]; busyFor?: number; mine?: boolean; load?: string },
   most = "60",
+  awk?: string,
 ) {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-quiet-"));
+  if (awk !== undefined) NodeFS.symlinkSync(awk, NodePath.join(dir, "awk"));
   const at = (name: string) => NodePath.join(dir, name);
   NodeFS.writeFileSync(at("loadavg"), `${machine.load ?? "1.50"} 2.00 2.00 1/100 1\n`);
   // Another runner's job runs for the first busyFor asks, then ends; this job's own worker (pid 4242) always runs.
@@ -368,6 +373,37 @@ NodeTest.test("the browser tests wait for a quiet machine, and say what they wai
     quiet({ busyFor: 0, load: "8.00" }, "30").stdout,
     /^busy still after 30 s \(0 other runners' jobs, load 8\.00/m,
   );
+});
+
+/** Each awk here, by its whole path: Ultra's is gawk, which reserves names (load) that mawk and a Mac's awk don't. */
+const AWKS = [
+  ...new Set(
+    ["awk", "gawk", "mawk"]
+      .map((name) =>
+        NodeChildProcess.spawnSync("sh", ["-c", `command -v ${name}`], {
+          encoding: "utf8",
+        }).stdout.trim(),
+      )
+      .filter((path) => path.startsWith("/"))
+      .map((path) => NodeFS.realpathSync(path)),
+  ),
+];
+
+NodeTest.test("the load is read alike with every awk here, numbers compared as numbers", () => {
+  NodeAssert.ok(AWKS.length > 0);
+  for (const awk of AWKS) {
+    NodeAssert.equal(
+      quiet({ busyFor: 0 }, "60", awk).stdout,
+      "quiet: no other runner's job, load 1.50 (under 8)\n",
+      awk,
+    );
+    // As text, "10.00" sorts before "8".
+    NodeAssert.match(
+      quiet({ busyFor: 0, load: "10.00" }, "30", awk).stdout,
+      /^busy still after 30 s \(0 other runners' jobs, load 10\.00, under 8 wanted\)/m,
+      awk,
+    );
+  }
 });
 
 NodeTest.test("the wait for a quiet machine ends, and the tests run all the same", () => {

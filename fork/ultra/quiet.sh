@@ -17,7 +17,8 @@ waited=0 said=-60
 while :; do
   jobs=$(pgrep -x Runner.Worker | grep -vx "$mine" | grep -c . || true)
   load=$(cut -d' ' -f1 "${QUIET_LOADAVG:-/proc/loadavg}")
-  if [ "$jobs" = 0 ] && awk -v load="$load" -v under="$under" 'BEGIN { exit !(load < under) }'; then
+  # As numbers (+ 0), and in a name gawk doesn't keep for itself (it refuses `load`, exiting 2: never quiet).
+  if [ "$jobs" = 0 ] && awk -v now="$load" -v under="$under" 'BEGIN { exit !(now + 0 < under + 0) }'; then
     if [ "$waited" = 0 ]; then when=quiet; else when="quiet after $waited s"; fi
     echo "$when: no other runner's job, load $load (under $under)"
     exit 0
