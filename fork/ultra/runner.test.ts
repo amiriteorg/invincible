@@ -316,9 +316,12 @@ NodeTest.test(
       workflow.indexOf("runner/drift.sh") <
         workflow.indexOf("run: sudo -n /usr/local/sbin/invz-deploy"),
     );
-    for (const script of ["build.sh", "tests.sh"]) {
+    for (const [script, node] of [
+      ["build.sh", 'NODE_HOME=$(readlink -f "${INVAPP_NODE:-/opt/invz-$ZONE/node}")'],
+      ["tests.sh", "NODE_HOME=${INVAPP_NODE:-/opt/invz-$ZONE/node}"],
+    ]) {
       const text = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, script), "utf8");
-      NodeAssert.ok(text.includes("NODE_HOME=${INVAPP_NODE:-/opt/invz-$ZONE/node}"), script);
+      NodeAssert.ok(text.includes(node), script);
       NodeAssert.doesNotMatch(text, /\/opt\/invincible-app\/node/, script);
     }
     const deploy = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "runner/deploy.sh"), "utf8");
@@ -340,8 +343,12 @@ NodeTest.test(
     const build = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "build.sh"), "utf8");
     const deploy = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "runner/deploy.sh"), "utf8");
     const release = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "release.sh"), "utf8");
-    // Recorded last, so a build cut short has no record.
-    NodeAssert.ok(build.trimEnd().endsWith("\nnode -v > .fork-node-version"));
+    // Recorded last, of the Node pinned at the start; an earlier build's record goes before anything is installed or built,
+    // so a build cut short has none.
+    NodeAssert.ok(build.trimEnd().endsWith('\n"$NODE_HOME/bin/node" -v > .fork-node-version'));
+    const cleared = build.indexOf("\nrm -f .fork-node-version\n");
+    NodeAssert.ok(cleared > build.indexOf('\ncd "$1"\n'));
+    NodeAssert.ok(cleared < build.indexOf("pnpm install --frozen-lockfile"));
     // Read as its builder, once it is built and before release.sh runs.
     const read = deploy.indexOf(
       'BUILT_NODE=$(as invrelease cat "/home/invrelease/src/$NAME/.fork-node-version"',
@@ -361,6 +368,39 @@ NodeTest.test(
       release,
       /\[\[ \$BUILT =~ \^v\[0-9\]\+\\\.\[0-9\]\+\\\.\[0-9\]\+\$ \]\] && \[ "\$BUILT" = "\$RUNS" \] \|\|\n {2}\{ echo "no release of \$SHA: it was built on Node /,
     );
+    // Pinned once: the zone's node link switched while it builds changes nothing of what it records.
+    const nodes = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "node-pin-"));
+    try {
+      for (const version of ["v24.11.1", "v24.12.0"]) {
+        NodeFS.mkdirSync(NodePath.join(nodes, `node-${version}/bin`), { recursive: true });
+        NodeFS.writeFileSync(
+          NodePath.join(nodes, `node-${version}/bin/node`),
+          `#!/bin/sh\necho ${version}\n`,
+          {
+            mode: 0o755,
+          },
+        );
+      }
+      NodeFS.symlinkSync("node-v24.11.1", NodePath.join(nodes, "node"));
+      const pin = build.slice(
+        build.indexOf("NODE_HOME=$(readlink -f"),
+        build.indexOf("exit 1; }\n", build.indexOf("NODE_HOME=$(readlink -f")) +
+          "exit 1; }\n".length,
+      );
+      const ran = NodeChildProcess.spawnSync(
+        "bash",
+        [
+          "-c",
+          `set -euo pipefail\nZONE=t1\n${pin.replaceAll("/opt/invz-$ZONE/node", NodePath.join(nodes, "node"))}` +
+            `ln -sfn node-v24.12.0 '${NodePath.join(nodes, "node")}'\ncd '${nodes}'\n` +
+            `${build.trimEnd().split("\n").at(-1)}\ncat .fork-node-version`,
+        ],
+        { encoding: "utf8" },
+      );
+      NodeAssert.equal(ran.stdout, "v24.11.1\n", ran.stderr);
+    } finally {
+      NodeFS.rmSync(nodes, { recursive: true, force: true });
+    }
     // Each check run as its script runs it: no record, another Node's, and the same Node's.
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "node-record-"));
     try {
