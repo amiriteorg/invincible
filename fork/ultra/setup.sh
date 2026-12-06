@@ -34,7 +34,7 @@ if [ ! -x "$ZONE_BASE/node-$NODE/bin/node" ]; then
   mv -T "$T/node" "$ZONE_BASE/node-$NODE"
 fi
 chown -hR root:root "$ZONE_BASE/node-$NODE"; chmod -R go-w,u+rwX,go+rX "$ZONE_BASE/node-$NODE"
-ln -sfnT "node-$NODE" "$ZONE_BASE/node"
+use_node "$NODE"
 
 umask 022
 # The mark a zone's loopback connections carry is its own (from its uid), so one zone's rule never judges another's.
@@ -88,6 +88,8 @@ systemctl enable --now "invz-$INVAPP_ZONE-health.timer"
 # /root/invincible-backups/r2/; without them the backup fails, and says so.
 install -d -m 700 "$ZONE_BACKUPS"
 install -m 644 "$HERE/zone.sh" "$HERE/userdata.py" /usr/local/lib/invz/
+# The loop's numbers from a snapshot (metrics.py), read by a walled dynamic user from root's copy beside userdata.py.
+install -m 644 "$HERE/metrics.py" /usr/local/lib/invz/
 install -m 755 "$HERE/backup.sh" /usr/local/lib/invz/backup.sh
 for unit in backup.service backup.timer backup-drill.service backup-drill.timer; do
   sed -e "s#@ZONE@#$INVAPP_ZONE#g" -e "s#@PORT@#$INVAPP_PORT#g" "$HERE/invz-$unit" > "/etc/systemd/system/.invz-$INVAPP_ZONE-$unit"

@@ -1,6 +1,7 @@
 // Run: node --test fork/push/push.test.ts
 // The program with the owner's Apple key: what it takes, what it makes of it, what it refuses, and what its user may do.
 import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeHttp2 from "node:http2";
@@ -631,6 +632,7 @@ NodeTest.test("the unit: its own user, nothing it can write, and never without i
     "PrivateDevices=yes",
     "ProtectProc=invisible",
     "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+    "IPAddressDeny=any",
     "Restart=no",
     "ExecStartPre=+/usr/sbin/nft list table inet invz_@ZONE@_push",
     "ExecStart=/opt/invz-@ZONE@/node/bin/node /opt/invz-@ZONE@/push/sender.ts",
@@ -650,6 +652,59 @@ NodeTest.test("the unit: its own user, nothing it can write, and never without i
   ])
     says(socket, line);
 });
+NodeTest.test(
+  "its rule loads through the guard, which takes it for a user of its own alone",
+  () => {
+    const egress = read("invz-push-egress.service");
+    NodeAssert.doesNotMatch(egress, /nft (-f|--file)/);
+    says(egress, "ExecStart=/usr/local/sbin/invz-nft-load /etc/invz-@ZONE@-push/egress.nft");
+    const setup = read("setup.sh");
+    const checked = setup.indexOf('/usr/local/sbin/invz-nft-load --validate "$ETC/.egress.nft"');
+    NodeAssert.ok(
+      checked >= 0 && setup.indexOf('mv "$ETC/.egress.nft" "$ETC/egress.nft"') > checked,
+    );
+    NodeAssert.doesNotMatch(setup, /useradd [^\n]*--system/);
+    // The guard itself, on the rule as setup.sh fills it in: a user of uid 1000 and up is taken, a system account refused.
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-push-guard-"));
+    try {
+      NodeFS.writeFileSync(
+        NodePath.join(dir, "egress.nft"),
+        read("invz-push-egress.nft").replaceAll("@ZONE@", "t1"),
+      );
+      const guard = (uid: number) => {
+        NodeFS.writeFileSync(
+          NodePath.join(dir, "id"),
+          `#!/bin/sh\n[ "$1 $2 $3" = "-u -- invz-t1-push" ] && echo ${uid} || exit 1\n`,
+          { mode: 0o755 },
+        );
+        return NodeChildProcess.spawnSync(
+          "bash",
+          [
+            NodePath.join(HERE, "../ultra/nft-load.sh"),
+            "--validate",
+            NodePath.join(dir, "egress.nft"),
+          ],
+          { encoding: "utf8", env: { PATH: `${dir}:/usr/bin:/bin` } },
+        );
+      };
+      NodeAssert.equal(guard(1011).status, 0);
+      const system = guard(998);
+      NodeAssert.equal(system.status, 1);
+      NodeAssert.match(system.stderr, /skuid invz-t1-push is id 998: root or a system account/);
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test("where the rule's table is gone, systemd's own wall holds its addresses", () => {
+  const allowed = /^IPAddressAllow=(.*)$/m.exec(read("invz-push.service"))?.[1]?.split(" ");
+  const rule = [
+    ...read("invz-push-egress.nft").matchAll(/^\s*ip6? daddr (\S+) tcp dport 443 accept$/gm),
+  ].map(([, range]) => range);
+  NodeAssert.deepEqual(allowed, ["localhost", ...rule]);
+});
+
 NodeTest.test(
   "the rule: Apple's addresses on 443 and the machine's own resolver, by its user, and nothing else",
   () => {
@@ -683,8 +738,10 @@ NodeTest.test(
     const setup = read("setup.sh");
     NodeAssert.match(
       setup,
-      /useradd --system --no-create-home --home-dir \/nonexistent --shell \/usr\/sbin\/nologin .*"\$PUSH"/,
+      /useradd --no-create-home --home-dir \/nonexistent --shell \/usr\/sbin\/nologin .*"\$PUSH"/,
     );
+    // A user of uid 1000 and up, as the guard its rule loads through holds (no system account: that is root's kind).
+    NodeAssert.match(setup, /\[ "\$\(id -u "\$PUSH"\)" -ge 1000 \] \|\|/);
     NodeAssert.match(setup, /install -d -o root -g "\$PUSH" -m 750 "\$ETC"/);
     NodeAssert.match(setup, /^\. \.\.\/ultra\/zone\.sh$/m);
     NodeAssert.doesNotMatch(setup, /\/opt\/invincible-app|invincible-push|\binvapp\b/);

@@ -163,6 +163,8 @@ function harness(input: {
   >;
   readonly localBranches?: ReadonlyArray<string>;
   readonly resolved?: string;
+  readonly resolvedExitCode?: number;
+  readonly resolvedTruncated?: boolean;
   readonly gitFailure?: unknown;
   readonly originUrls?: string;
 }) {
@@ -208,7 +210,13 @@ function harness(input: {
         Effect.succeed(
           args.args[0] === "remote"
             ? processOutput(input.remotes)
-            : processOutput(input.resolved ?? "", input.resolved ? 0 : 1),
+            : {
+                ...processOutput(
+                  input.resolved ?? "",
+                  input.resolvedExitCode ?? (input.resolved ? 0 : 1),
+                ),
+                stdoutTruncated: input.resolvedTruncated === true,
+              },
         ),
     },
   });
@@ -602,6 +610,85 @@ describe("GitHubSourceControlProvider writes", () => {
       assert.strictEqual((requests[1]!.body as { draft?: unknown }).draft, true);
     }).pipe(Effect.provide(Layer.merge(layer, NodeServices.layer)));
   });
+
+  it.effect.each([
+    { host: "github.com", listed: "me/web", hint: "gh repo set-default me/web" },
+    { host: "github.com", listed: "me/*", hint: "gh repo set-default me/web" },
+    // Entries of no other shape allow anything, and a bare one means github.com.
+    { host: "github.com", listed: "acme", hint: null },
+    { host: "github.com", listed: "acme//web", hint: null },
+    { host: "ghe.example.com", listed: "acme/web", hint: null },
+    // A git config that can't be read, or whose list was cut off, can't say nothing is listed.
+    { host: "github.com", listed: null, hint: null, read: "exit 128" },
+    // GH_REPO names the target without git, so the list's read is the only one.
+    {
+      host: "github.com",
+      listed: null,
+      hint: null,
+      read: "cut short",
+      gitHubRepository: "acme/web",
+    },
+  ])(
+    "opens no pull request in a repository the checkout's list leaves out: $host $listed $read",
+    ({ host, listed, hint, read, gitHubRepository }) => {
+      const requests: Array<string> = [];
+      const { layer } = harness({
+        remotes: remotesOutput(
+          ["origin", `git@${host}:me/web.git`],
+          ["upstream", `git@${host}:acme/web.git`],
+        ),
+        resolved:
+          listed !== null
+            ? `t3code.pullrequestrepository ${listed}`
+            : read === "cut short"
+              ? "remote.origin.gh-resolved base"
+              : "",
+        ...(read === "exit 128" ? { resolvedExitCode: 128 } : {}),
+        ...(read === "cut short" ? { resolvedTruncated: true } : {}),
+        api: {
+          rest: (input) =>
+            Effect.sync(() => {
+              requests.push(input.path);
+              return restResponse({ number: 1 }, 201);
+            }),
+        },
+      });
+      return Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const bodyFile = yield* fs.makeTempFileScoped({ suffix: ".md" });
+        yield* fs.writeFileString(bodyFile, "Body");
+        const gh = yield* GitHubSourceControlProvider.make;
+        const detail = yield* gh
+          .createChangeRequest({
+            cwd: "/repo",
+            context: {
+              provider: {
+                kind: SourceControlProviderKind.make("github"),
+                name: "GitHub",
+                baseUrl: `https://${host}`,
+              },
+              remoteName: "origin",
+              remoteUrl: `git@${host}:me/web.git`,
+            },
+            baseRefName: "main",
+            headSelector: "me:feature",
+            title: "Title",
+            bodyFile,
+          })
+          .pipe(Effect.match({ onFailure: (error) => error.detail, onSuccess: () => "opened" }));
+        assert.deepStrictEqual(requests, []);
+        assert.include(detail, "acme/web");
+        if (hint === null) assert.notInclude(detail, "gh repo set-default");
+        else assert.include(detail, hint);
+      }).pipe(
+        Effect.provide(Layer.merge(layer, NodeServices.layer)),
+        Effect.provideService(
+          HostProcess.Environment,
+          gitHubRepository === undefined ? {} : { GH_REPO: gitHubRepository },
+        ),
+      );
+    },
+  );
 
   it.effect("creates a repository under an organization the viewer is not", () => {
     const requests: Array<string> = [];
@@ -1013,7 +1100,27 @@ it.live.each(["git@code.example.test:team/project.git"])(
   },
 );
 
-it.effect.each([{ host: "github.com", resolved: "", envRepository: "", expected: "acme/web" }])(
+it.effect.each([
+  { host: "github.com", resolved: "", envRepository: "", expected: "acme/web" },
+  {
+    host: "github.com",
+    resolved: "t3code.pullrequestrepository Acme/Web",
+    envRepository: "",
+    expected: "acme/web",
+  },
+  {
+    host: "github.com",
+    resolved: "t3code.pullrequestrepository github.com/acme/*",
+    envRepository: "",
+    expected: "acme/web",
+  },
+  {
+    host: "ghe.example.com",
+    resolved: "t3code.pullrequestrepository ghe.example.com/acme/*",
+    envRepository: "",
+    expected: "acme/web",
+  },
+])(
   "preserves repository precedence on $host: $resolved $envRepository",
   ({ host, resolved, envRepository, expected }) => {
     const targets: string[] = [];

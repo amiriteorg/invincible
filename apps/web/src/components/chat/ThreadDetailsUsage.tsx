@@ -32,6 +32,7 @@ import { UsageAccessDialog } from "../usage/UsageAccessDialog";
 import { formatContextWindowCompactionMessage } from "./compaction.logic";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import {
+  formatReportedCost,
   nextPoolReset,
   poolSources,
   resolveThreadDetailsLimits,
@@ -195,6 +196,9 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
   const m = useMessages();
   const locale = useLocale();
   const usedTokens = formatContextWindowTokens(usage.usedTokens);
+  // What the agent says the session has cost so far (ACP's usage_update), when it says.
+  const cost = usage.cost ? formatReportedCost(usage.cost, locale) : null;
+  const costLabel = gt`Cost`;
   return (
     <ThreadDetailsSection
       headingId="thread-details-context-heading"
@@ -235,6 +239,20 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
             </>
           }
         />
+        {cost !== null ? (
+          <UsageRow
+            label={costLabel}
+            fill={null}
+            tone={null}
+            muted
+            value={cost}
+            tooltip={
+              <span className="text-foreground">
+                {gt`${{ label: costLabel }}: ${{ value: cost }}`}
+              </span>
+            }
+          />
+        ) : null}
       </div>
     </ThreadDetailsSection>
   );

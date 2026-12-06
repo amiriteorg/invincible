@@ -7,7 +7,8 @@
 #      re-run of an older run never moves a zone back (fork/release-ultra.sh, by hand, can); all under the zone's release
 #      lock, which release.sh takes too;
 #   2. its gate passed (/home/invci/gates/inv2-<sha12>, fork/ultra/gate.sh), on the Node the zone's unit runs;
-#   3. the release builder builds it from the commit fetched anew (fork/ultra/build.sh, as invrelease);
+#   3. the release builder builds it from the commit fetched anew (fork/ultra/build.sh, as invrelease), on the Node its gate
+#      ran on, by the build's own record;
 #   4. root's copies of the zone's unit and release script put it in place (fork/ultra/release.sh and switch.sh: the
 #      database snapshotted first, and back to the release before if the new one doesn't answer); then its build's folder,
 #      a whole install that is the release's now, goes.
@@ -34,17 +35,28 @@ export INVAPP_ZONE=$ZONE INVAPP_PORT=$PORT
 # and what's live can't change between the check below and the release. Root's alone (open_lock, zone.sh).
 open_lock
 flock 9
+# The unit below loads the zone's loopback rule through the guard: a zone set up before either has neither, and its server
+# wouldn't start. Refused before the unit is written.
+[ -x /usr/local/sbin/invz-nft-load ] && [ -f "$ZONE_ETC/loopback.nft" ] ||
+  { echo "no release into zone $ZONE: it was set up before its loopback rule; run fork/ultra/setup.sh for it first" >&2; exit 1; }
+# Staged first, and staged anew by each deploy: switch.sh puts the unit in place once the release's gate (the database's
+# snapshot) has passed, so a release refused leaves the unit the live one runs under as it was; and whether the server runs
+# what this would put in place (same, below) is asked of this unit.
+sed -e "s#@ZONE@#$INVAPP_ZONE#g" -e "s#@PORT@#$INVAPP_PORT#g" "$LIB/invz.service" > "$ZONE_UNIT_STAGED"
 CURRENT=$(readlink "/opt/invz-$ZONE/current" 2> /dev/null || true) LIVE=
 if [ -n "$CURRENT" ]; then
   LIVE=$(printf '%s\n' "$CURRENT" | sed -n 's#^releases/\([0-9a-f]\{40\}\)$#\1#p')
   [ -n "$LIVE" ] || { echo "$ZONE's current release isn't one this can read ($CURRENT): a person looks first" >&2; exit 1; }
 fi
-# Live only if its server started after current last moved, runs and answers: a release cut short after current moved (the
-# release before still running) is put in place again. When unsure, it is: that restarts the same release.
-# In microseconds: release.sh restarts the server within a second of moving current.
-started=$(date -d "$(systemctl show -p ExecMainStartTimestamp --value --timestamp=us+utc "invz-$ZONE.service")" +%s.%6N 2> /dev/null || echo 0)
+# Live only if its server started after current last moved, or runs the same server byte for byte (a release that changed
+# nothing it runs moves current without a restart: switch.sh's unchanged), and runs and answers: a release cut short after
+# current moved (the release before still running) is put in place again. When unsure, it is: that restarts the same release.
+# Below the second: release.sh restarts the server within a second of moving current. %N whole: Ultra's date (uutils
+# coreutils) drops a shortened one's leading zeros.
+started=$(date -d "$(systemctl show -p ExecMainStartTimestamp --value --timestamp=us+utc "invz-$ZONE.service")" +%s.%N 2> /dev/null || echo 0)
 moved=$(stat -c %.6Y "/opt/invz-$ZONE/current" 2> /dev/null || echo 0)
-if [ "$LIVE" = "$SHA" ] && awk -v a="$started" -v b="$moved" 'BEGIN { exit !(a > b) }' &&
+same() { (. "$LIB/switch.sh" && unchanged "$SHA"); }
+if [ "$LIVE" = "$SHA" ] && { awk -v a="$started" -v b="$moved" 'BEGIN { exit !(a > b) }' || same; } &&
   systemctl is-active --quiet "invz-$ZONE.service" &&
   curl -fs -m 5 -o /dev/null "http://127.0.0.1:$PORT/.well-known/t3/environment"; then
   echo "$SHORT is live in $ZONE already, and answers"
@@ -84,13 +96,10 @@ as invrelease bash -c 'set -e; d=/home/invrelease/src/$1; rm -rf "$d"; mkdir -p 
   [ "$(git -C "$t" rev-parse FETCH_HEAD)" = "$3" ]
   git -C "$t" archive FETCH_HEAD -- . ":!.repos" | tar -x -C "$d"' _ "$NAME" "$REPO" "$SHA"
 as invrelease env INVAPP_ZONE="$ZONE" bash "/home/invrelease/src/$NAME/fork/ultra/build.sh" "/home/invrelease/src/$NAME" < /dev/null 2>&1 | tail -15
+# Built on the Node its gate ran on (build.sh's record, read as its user).
+BUILT_NODE=$(as invrelease cat "/home/invrelease/src/$NAME/.fork-node-version" 2> /dev/null || true)
+[ "$BUILT_NODE" = "$GATE_NODE" ] ||
+  { echo "no release of $SHA: it was built on Node ${BUILT_NODE:-unknown}, and its gate ran on $GATE_NODE" >&2; exit 1; }
 
-# The unit below loads the zone's loopback rule through the guard: a zone set up before either has neither, and its server
-# wouldn't start. Refused before the unit is written.
-[ -x /usr/local/sbin/invz-nft-load ] && [ -f "$ZONE_ETC/loopback.nft" ] ||
-  { echo "no release into zone $ZONE: it was set up before its loopback rule; run fork/ultra/setup.sh for it first" >&2; exit 1; }
-# Staged: switch.sh puts the unit in place once the release's gate (the database's snapshot) has passed, so a release refused
-# leaves the unit the live one runs under as it was.
-sed -e "s#@ZONE@#$INVAPP_ZONE#g" -e "s#@PORT@#$INVAPP_PORT#g" "$LIB/invz.service" > "$ZONE_UNIT_STAGED"
 cat "$LIB/zone.sh" "$LIB/switch.sh" "$LIB/release.sh" | bash -s -- "$NAME" "$SHA"
 as invrelease rm -rf "/home/invrelease/src/$NAME"

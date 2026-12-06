@@ -150,3 +150,5 @@ NodeTest.test(
     NodeAssert.equal(completed(home).status, 0);
   },
 );
+
+// macos-latest moves to each new image, and its macos-26 pool left 16 of this repository's macOS jobs unacquired on 3 Dec.

@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Makes Ultra's GitHub Actions runner for amiriteorg/invincible, as root, once (and again after a change):
-# - its user invci: no docker, a group of its own, and one sudo command, the zone deploy (/usr/local/sbin/invz-deploy);
+# - its user invci: no docker, a group of its own, and two sudo commands, the zone's deploy and its rollback
+#   (/usr/local/sbin/invz-deploy, invz-rollback);
 # - the runner, actions/runner checked by its sum, in /home/invci/runner, registered to amiriteorg's runner group "invincible"
 #   (amiriteorg/invincible alone) with the label invincible-ultra;
 # - its unit, root's own (svc.sh's, never run as root: the runner's folder is its user's), with a drop-in: the egress rule
 #   (egress.nft) loaded before every start with the unit's cgroup and the job-started hook (job-started.sh), at systemd's
 #   default CPU and IO weight and nice, as the machine's other runners' CPU;
 # - the deploy: root's copies of fork/ultra's zone.sh, switch.sh, release.sh, userdata.py, gate.sh and invz.service in
-#   /usr/local/lib/invz, and the zones it may deploy to (/etc/invz-deploy.zones: inv2a 7490).
+#   /usr/local/lib/invz (and metrics.py, beside userdata.py), and the zones it may deploy to (/etc/invz-deploy.zones: inv2a 7490).
 # Nothing of another runner, zone or the old fork's live server is touched. The registration token is read from stdin and is
 # given to the runner's configuration in its environment, never as an argument; it is never printed or written down.
 # usage: gh api -X POST orgs/amiriteorg/actions/runners/registration-token --jq .token | ssh root@<host> bash <copy>/setup.sh
@@ -32,10 +33,12 @@ mv "/etc/$U/.egress.nft" "/etc/$U/egress.nft"
 # Its rules load through the guard alone (fork/ultra/nft-load.sh): none may match root, a system account, nothing or a slice.
 install -m 755 "$ULTRA/nft-load.sh" /usr/local/sbin/invz-nft-load
 /usr/local/sbin/invz-nft-load --validate "/etc/$U/egress.nft"
-for f in zone.sh switch.sh release.sh userdata.py gate.sh invz.service; do install -m 644 "$ULTRA/$f" "/usr/local/lib/invz/$f"; done
+for f in zone.sh switch.sh release.sh userdata.py metrics.py gate.sh invz.service; do install -m 644 "$ULTRA/$f" "/usr/local/lib/invz/$f"; done
 install -m 755 "$HERE/deploy.sh" /usr/local/sbin/invz-deploy
+install -m 755 "$HERE/rollback.sh" /usr/local/sbin/invz-rollback
 [ -e /etc/invz-deploy.zones ] || printf 'inv2a 7490\n' > /etc/invz-deploy.zones
-printf '%s ALL=(root) NOPASSWD: /usr/local/sbin/invz-deploy\n' "$U" > /etc/sudoers.d/.invci
+# Each zone's deploy and rollback, its arguments pinned (fork/ultra/runner/sudoers.sh): no other zone, no other command.
+bash "$HERE/sudoers.sh" "$U" /etc/invz-deploy.zones > /etc/sudoers.d/.invci
 chmod 440 /etc/sudoers.d/.invci
 visudo -cqf /etc/sudoers.d/.invci
 mv /etc/sudoers.d/.invci /etc/sudoers.d/invci

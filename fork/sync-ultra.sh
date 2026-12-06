@@ -36,8 +36,13 @@ case "$BUILDER" in invbuild|invrelease) ;; *) echo "bad user" >&2; exit 1;; esac
 case "${INVAPP_ZONE:-}" in *[!a-z0-9]*) echo "bad INVAPP_ZONE" >&2; exit 1;; esac
 case "${INVAPP_NODE:-}" in "" | /opt/invz-[a-z0-9]*/node-v[0-9]*) ;; *) echo "INVAPP_NODE is a Node beside a zone's: /opt/invz-<zone>/node-v<version>" >&2; exit 1;; esac
 case "${INVAPP_NODE:-}" in *[!a-z0-9./-]* | *..*) echo "bad INVAPP_NODE" >&2; exit 1;; esac
+# The tests' own settings (fork/ultra/tests.sh), passed on where set: ssh carries no environment, and env -i below none.
+case "${TESTS_NICE:-}" in "" | [0-9] | 1[0-9]) ;; *) echo "TESTS_NICE is a nice level, 0 to 19" >&2; exit 1;; esac
+case "${TESTS_SHARDS:-}" in "" | [1-9] | [1-9][0-9]) ;; *) echo "TESTS_SHARDS is a number, 1 to 99" >&2; exit 1;; esac
+case "${TESTS_WEB_WORKERS:-}" in "" | [1-9] | [1-9][0-9]) ;; *) echo "TESTS_WEB_WORKERS is a number, 1 to 99" >&2; exit 1;; esac
 DEST="/home/$BUILDER/src/$NAME"
 AS="cd / && runuser -u $BUILDER -- env -i HOME=/home/$BUILDER USER=$BUILDER LOGNAME=$BUILDER SHELL=/bin/bash LANG=C.UTF-8 PATH=/usr/bin:/bin${INVAPP_ZONE:+ INVAPP_ZONE=$INVAPP_ZONE}${INVAPP_NODE:+ INVAPP_NODE=$INVAPP_NODE}"
+AS+="${TESTS_NICE:+ TESTS_NICE=$TESTS_NICE}${TESTS_SHARDS:+ TESTS_SHARDS=$TESTS_SHARDS}${TESTS_WEB_WORKERS:+ TESTS_WEB_WORKERS=$TESTS_WEB_WORKERS}"
 ssh() { command ssh -o BatchMode=yes -o ServerAliveInterval=30 "$@"; }
 
 TREE=changed

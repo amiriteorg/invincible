@@ -11,10 +11,10 @@ import * as NodeTest from "node:test";
 import {
   AGENT_BUDGET_MS,
   AGENTS,
-  ciJobRunning,
   drivable,
   newer,
   pick,
+  proof,
   reported,
   restoreLinks,
   switchLinks,
@@ -22,6 +22,7 @@ import {
   PAUSED,
   update,
 } from "./agents-update.mjs";
+import * as Updater from "./agents-update.mjs";
 
 const claude = AGENTS.find((agent) => agent.command === "claude")!;
 const opencode = AGENTS.find((agent) => agent.command === "opencode")!;
@@ -102,26 +103,45 @@ NodeTest.test("versions compare by number, part by part", () => {
   NodeAssert.equal(newer("2.4.5", "2.4.5"), false);
 });
 
-NodeTest.test(
-  "a job on one of the machine's CI runners is a Runner.Worker process, found by its name alone",
-  () => {
-    const proc = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "proc-"));
-    try {
-      const add = (pid: string, comm: string) => {
-        NodeFS.mkdirSync(NodePath.join(proc, pid));
-        NodeFS.writeFileSync(NodePath.join(proc, pid, "comm"), `${comm}\n`);
-      };
-      add("1", "systemd");
-      add("42", "Runner.Listener");
-      NodeFS.mkdirSync(NodePath.join(proc, "self"));
-      NodeAssert.equal(ciJobRunning(proc), false);
-      add("4242", "Runner.Worker");
-      NodeAssert.equal(ciJobRunning(proc), true);
-    } finally {
-      NodeFS.rmSync(proc, { recursive: true, force: true });
+NodeTest.test("a CI job on this machine holds a run off, by the unit's own condition", () => {
+  const unit = NodeFS.readFileSync(
+    NodePath.join(import.meta.dirname, "invz-agents.service"),
+    "utf8",
+  );
+  const condition = /^ExecCondition=\+\/bin\/sh -c '(.*)'$/m.exec(unit)?.[1];
+  NodeAssert.match(unit, /^ProtectProc=invisible$/m);
+  NodeAssert.match(unit, /^OnFailure=sovware-alert@%n\.service$/m);
+  // systemd skips a run on 1 to 254 and fails it on 255, which alerts: pgrep finding a Runner.Worker (0) skips, finding
+  // none (1) runs, and pgrep failing (2: bad usage, 3: fatal, or none there) fails.
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "pgrep-"));
+  try {
+    for (const [found, exit] of [
+      [0, 1],
+      [1, 0],
+      [2, 255],
+      [3, 255],
+    ] as const) {
+      NodeFS.writeFileSync(
+        NodePath.join(dir, "pgrep"),
+        `#!/bin/sh\n[ "$*" = "-x Runner.Worker" ] || exit 2\nexit ${found}\n`,
+        { mode: 0o755 },
+      );
+      const ran = NodeChildProcess.spawnSync("/bin/sh", ["-c", condition!], {
+        env: { PATH: `${dir}:/usr/bin:/bin` },
+      });
+      NodeAssert.equal(ran.status, exit, `pgrep ${found}`);
     }
-  },
-);
+    NodeFS.rmSync(NodePath.join(dir, "pgrep"));
+    const none = NodeChildProcess.spawnSync("/bin/sh", ["-c", condition!], { env: { PATH: dir } });
+    NodeAssert.equal(none.status, 255, "no pgrep");
+  } finally {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+  NodeAssert.equal(
+    condition,
+    "pgrep -x Runner.Worker > /dev/null; r=$?; [ $r -eq 1 ] && exit 0; [ $r -eq 0 ] && exit 1; exit 255",
+  );
+});
 
 NodeTest.test("a new version's links switch together, and back as they were", () => {
   const bin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "bin-"));
@@ -194,14 +214,14 @@ NodeTest.test(
  */
 function homeWithOpenCode({
   declares = ["opencode", "opencode2"],
-  standIn = '#!/bin/sh\necho "opencode v2.4.6"\n',
+  standIn = '#!/bin/sh\n[ "$1" = run ] && { echo OK; exit 0; }\necho "opencode v2.4.6"\n',
 }: { declares?: string[]; standIn?: string } = {}) {
   const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "home-"));
   const oldBin = NodePath.join(home, ".local/lib/node_modules/@opencode/cli/bin");
   NodeFS.mkdirSync(oldBin, { recursive: true });
   NodeFS.writeFileSync(
     NodePath.join(oldBin, "opencode.exe"),
-    '#!/bin/sh\necho "opencode v2.4.5"\n',
+    '#!/bin/sh\n[ "$1" = run ] && { echo OK; exit 0; }\necho "opencode v2.4.5"\n',
     {
       mode: 0o755,
     },
@@ -223,25 +243,22 @@ function homeWithOpenCode({
     npm,
     [
       "#!/bin/sh",
+      // Each call notes the cache it was given: npm's own (the home's .npm) unless the run named one.
+      'c=${npm_config_cache:-$(dirname "$0")/.npm}; mkdir -p "$c"; echo "$1" >> "$c/used"',
       "P=node_modules/@opencode/cli",
       'case "$1" in',
       `  view) echo '{"latest":"2.4.6"}' ;;`,
       `  install) mkdir -p $P/bin && printf '%s' '${manifest}' > $P/package.json &&` +
         ` cp '${standInFile}' $P/bin/opencode.exe ;;`,
       "  audit|rebuild) ;;",
-      '  cache) echo "$*" >> "$(dirname "$0")/cache.log" ;;',
       "  *) exit 1 ;;",
       "esac",
       "",
     ].join("\n"),
     { mode: 0o755 },
   );
-  const proc = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "proc-"));
-  const done = () => {
-    NodeFS.rmSync(home, { recursive: true, force: true });
-    NodeFS.rmSync(proc, { recursive: true, force: true });
-  };
-  return { home, binDir, oldLink, npm, proc, done };
+  const done = () => NodeFS.rmSync(home, { recursive: true, force: true });
+  return { home, binDir, oldLink, npm, done };
 }
 
 const answer = (command: string) =>
@@ -250,9 +267,9 @@ const answer = (command: string) =>
 NodeTest.test(
   "an update takes the new version into its own folder and switches both commands to it",
   () => {
-    const { home, binDir, oldLink, npm, proc, done } = homeWithOpenCode();
+    const { home, binDir, oldLink, npm, done } = homeWithOpenCode();
     try {
-      NodeAssert.equal(update(opencode, { home, npm, proc }), true);
+      NodeAssert.equal(update(opencode, { home, npm }), true);
       for (const name of ["opencode", "opencode2"]) {
         NodeAssert.match(
           NodeFS.readlinkSync(NodePath.join(binDir, name)),
@@ -262,7 +279,7 @@ NodeTest.test(
       }
       // The folder the old link pointed into stays, for a switch back by hand.
       NodeAssert.ok(NodeFS.existsSync(NodePath.resolve(binDir, oldLink)));
-      NodeAssert.equal(update(opencode, { home, npm, proc }), true);
+      NodeAssert.equal(update(opencode, { home, npm }), true);
       NodeAssert.equal(NodeFS.readdirSync(NodePath.join(home, ".local/lib/agents")).length, 1);
     } finally {
       done();
@@ -270,48 +287,319 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("npm's cache is cleaned after a switch, and only then", () => {
-  const { home, npm, proc, done } = homeWithOpenCode();
-  const cleaned = () => {
-    const log = NodePath.join(home, "cache.log");
-    return NodeFS.existsSync(log) ? NodeFS.readFileSync(log, "utf8") : "";
-  };
+/** A build that answers a proof turn as told (OK, or something else), and writes down each turn it is asked. */
+const proving = (reply: string, code = 0) =>
+  `#!/bin/sh\n[ "$1" = run ] && { echo "$*" >> "$(dirname "$0")/turns.log"; echo '${reply}'; exit ${code}; }\necho "opencode v2.4.6"\n`;
+
+NodeTest.test(
+  "a switched agent proves itself with one short turn: its model and time said, never its reply",
+  (t) => {
+    const log = t.mock.method(console, "log", () => {});
+    const { home, binDir, npm, done } = homeWithOpenCode({ standIn: proving("OK") });
+    try {
+      NodeAssert.equal(update(opencode, { home, npm }), true);
+      const said = log.mock.calls.map((call) => String(call.arguments[0]));
+      NodeAssert.ok(
+        said.some((line) =>
+          /^opencode: 2\.4\.6: proof passed \(opencode\/\S+, [\d.]+ s, a reply of 2 bytes\)$/.test(
+            line,
+          ),
+        ),
+        said.join("\n"),
+      );
+      // Asked once, on its cheapest model, for OK; current again, it isn't asked again.
+      // Run by its command's link: the log is beside it.
+      const turns = () => NodeFS.readFileSync(NodePath.join(binDir, "turns.log"), "utf8");
+      NodeAssert.equal(
+        turns(),
+        "run Reply with OK and nothing else. --model opencode/deepseek-v4.1-flash-free\n",
+      );
+      NodeAssert.equal(update(opencode, { home, npm }), true);
+      NodeAssert.equal(turns().split("\n").filter(Boolean).length, 1);
+    } finally {
+      done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a proof that fails switches back, and says whether its provider answers at all",
+  (t) => {
+    for (const [answers, why] of [
+      [
+        true,
+        /^opencode: back to 2\.4\.5: https:\/\/opencode\.ai answers, so 2\.4\.6 failed its proof$/,
+      ],
+      [
+        false,
+        /^opencode: back to 2\.4\.5: https:\/\/opencode\.ai doesn't answer, an outage rather than 2\.4\.6's fault$/,
+      ],
+    ] as const) {
+      const log = t.mock.method(console, "log", () => {});
+      const { home, binDir, oldLink, npm, done } = homeWithOpenCode({
+        standIn: proving("no, not today", 1),
+      });
+      try {
+        NodeAssert.equal(update(opencode, { home, npm, reach: () => answers }), false);
+        for (const name of ["opencode", "opencode2"])
+          NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(binDir, name)), oldLink);
+        NodeAssert.deepEqual(NodeFS.readdirSync(NodePath.join(home, ".local/lib/agents")), []);
+        const said = log.mock.calls.map((call) => String(call.arguments[0]));
+        NodeAssert.ok(
+          said.some((line) => /^opencode: 2\.4\.6: proof failed \(/.test(line)),
+          said.join("\n"),
+        );
+        NodeAssert.ok(
+          said.some((line) => why.test(line)),
+          said.join("\n"),
+        );
+        // Never the reply itself.
+        NodeAssert.ok(!said.some((line) => line.includes("not today")));
+      } finally {
+        log.mock.restore();
+        done();
+      }
+    }
+  },
+);
+
+NodeTest.test(
+  "a pending proof keeps its build only where every command its switch moved answers as it, as a switch does",
+  (t) => {
+    const log = t.mock.method(console, "log", () => {});
+    const { home, binDir, oldLink, npm, done } = homeWithOpenCode({ standIn: proving("OK") });
+    const turns = () =>
+      NodeFS.readFileSync(NodePath.join(binDir, "turns.log"), "utf8").split("\n").filter(Boolean)
+        .length;
+    try {
+      NodeAssert.equal(update(opencode, { home, npm }), true);
+      // A switch cut short between its renames: opencode on 2.4.6, opencode2 still on 2.4.5, its proof pending.
+      const pending = NodePath.join(home, ".local/lib/agents/opencode.proof-pending");
+      NodeFS.writeFileSync(
+        pending,
+        JSON.stringify({ target: "2.4.6", before: { opencode: oldLink, opencode2: oldLink } }),
+      );
+      NodeFS.rmSync(NodePath.join(binDir, "opencode2"));
+      NodeFS.symlinkSync(oldLink, NodePath.join(binDir, "opencode2"));
+      const asked = turns();
+      NodeAssert.equal(update(opencode, { home, npm }), false);
+      for (const name of ["opencode", "opencode2"])
+        NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(binDir, name)), oldLink);
+      NodeAssert.equal(NodeFS.existsSync(pending), false);
+      // No turn for a build a command of its doesn't answer as.
+      NodeAssert.equal(turns(), asked);
+    } finally {
+      log.mock.restore();
+      done();
+    }
+  },
+);
+
+NodeTest.test("no OpenAI or Codex agent is given a proof turn, nor one with no proof here", () => {
+  for (const [command, pkg, why] of [
+    ["codex", "@openai/codex", "no OpenAI or Codex agent runs in a zone"],
+    ["other", "@example/other", "it has no proof here"],
+  ] as const)
+    NodeAssert.deepEqual(proof({ ...opencode, command, pkg, commands: [command] }, "/bin/false"), {
+      skipped: why,
+    });
+});
+
+NodeTest.test("npm runs on the run's own cache: nothing goes into the zone's ~/.npm", () => {
+  const { home, npm, done } = homeWithOpenCode();
+  const cache = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "run-cache-"));
   try {
-    NodeAssert.equal(update(opencode, { home, npm, proc }), true);
-    NodeAssert.equal(cleaned(), "cache clean --force\n");
-    // Current: nothing switches, nothing is cleaned.
-    NodeAssert.equal(update(opencode, { home, npm, proc }), true);
-    NodeAssert.equal(cleaned(), "cache clean --force\n");
+    NodeAssert.equal(update(opencode, { home, npm, cache }), true);
+    NodeAssert.ok(
+      !NodeFS.existsSync(NodePath.join(home, ".npm")),
+      "npm wrote into the zone's ~/.npm",
+    );
+    NodeAssert.match(NodeFS.readFileSync(NodePath.join(cache, "used"), "utf8"), /^view\ninstall\n/);
   } finally {
+    NodeFS.rmSync(cache, { recursive: true, force: true });
     done();
   }
 });
 
-NodeTest.test("a switch that can't be undone keeps the new folder its links point into", () => {
-  const { home, binDir, npm, proc, done } = homeWithOpenCode();
-  try {
-    // opencode2's new link can't be made, and opencode's way back is blocked too.
-    for (const blocked of [".opencode2.new", ".opencode.old"]) {
-      NodeFS.mkdirSync(NodePath.join(binDir, blocked));
-      NodeFS.writeFileSync(NodePath.join(binDir, blocked, "x"), "");
-    }
-    NodeAssert.throws(() => update(opencode, { home, npm, proc }));
-    NodeAssert.match(NodeFS.readlinkSync(NodePath.join(binDir, "opencode")), /opencode-2\.4\.6-/);
-    NodeAssert.equal(answer(NodePath.join(binDir, "opencode")), "opencode v2.4.6");
-    NodeAssert.equal(answer(NodePath.join(binDir, "opencode2")), "opencode v2.4.5");
-    // Once the way is clear, the next run brings opencode2 to the version opencode runs.
-    for (const blocked of [".opencode2.new", ".opencode.old"])
-      NodeFS.rmSync(NodePath.join(binDir, blocked), { recursive: true });
-    NodeAssert.equal(update(opencode, { home, npm, proc }), true);
-    NodeAssert.equal(
-      NodeFS.readlinkSync(NodePath.join(binDir, "opencode2")),
-      NodeFS.readlinkSync(NodePath.join(binDir, "opencode")),
-    );
-    NodeAssert.equal(answer(NodePath.join(binDir, "opencode2")), "opencode v2.4.6");
-  } finally {
-    done();
+NodeTest.test("a run's npm cache goes with it, a run that throws too", () => {
+  const seen: string[] = [];
+  NodeAssert.equal(
+    Updater.withNpmCache((cache: string) => {
+      seen.push(cache);
+      NodeAssert.ok(NodeFS.statSync(cache).isDirectory());
+      return 7;
+    }),
+    7,
+  );
+  NodeAssert.throws(() =>
+    Updater.withNpmCache((cache: string) => {
+      seen.push(cache);
+      throw new Error("a run that failed");
+    }),
+  );
+  NodeAssert.equal(seen.length, 2);
+  for (const cache of seen) {
+    NodeAssert.ok(cache.startsWith(NodeOS.tmpdir()), cache);
+    NodeAssert.ok(!NodeFS.existsSync(cache), `${cache} is still there`);
   }
 });
+
+NodeTest.test(
+  "a run whose npm cache can't be made runs all the same, on npm's own, and says so",
+  (t) => {
+    const log = t.mock.method(console, "log", () => {});
+    const was = process.env.TMPDIR;
+    process.env.TMPDIR = NodePath.join(NodeOS.tmpdir(), `no-such-folder-${process.pid}`);
+    try {
+      NodeAssert.equal(
+        Updater.withNpmCache((cache?: string) => `ran on ${cache ?? "npm's own"}`),
+        "ran on npm's own",
+      );
+    } finally {
+      if (was === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = was;
+    }
+    NodeAssert.match(
+      String(log.mock.calls.at(-1)?.arguments[0]),
+      /^npm's cache: none of the run's own \(.+\), so npm's own this time$/,
+    );
+  },
+);
+
+NodeTest.test("a run's result stands where its npm cache can't be removed, and it says so", (t) => {
+  const log = t.mock.method(console, "log", () => {});
+  let kept = "";
+  try {
+    NodeAssert.equal(
+      Updater.withNpmCache((cache: string) => {
+        kept = cache;
+        NodeFS.mkdirSync(NodePath.join(cache, "_cacache"));
+        NodeFS.writeFileSync(NodePath.join(cache, "_cacache/index"), "");
+        NodeFS.chmodSync(NodePath.join(cache, "_cacache"), 0o500);
+        return 0;
+      }),
+      0,
+    );
+    NodeAssert.match(
+      String(log.mock.calls.at(-1)?.arguments[0]),
+      /^npm's cache: the run's own couldn't be removed \(.+\): it goes with the unit's \/tmp$/,
+    );
+  } finally {
+    if (kept) {
+      NodeFS.chmodSync(NodePath.join(kept, "_cacache"), 0o700);
+      NodeFS.rmSync(kept, { recursive: true, force: true });
+    }
+  }
+});
+
+NodeTest.test(
+  "a switch that fails partway is undone, whatever sits where a way back once went",
+  () => {
+    const { home, binDir, oldLink, npm, done } = homeWithOpenCode();
+    try {
+      // opencode2's new link can't be made, and a folder sits at the name opencode's way back used to take.
+      for (const blocked of [".opencode2.new", ".opencode.old"]) {
+        NodeFS.mkdirSync(NodePath.join(binDir, blocked));
+        NodeFS.writeFileSync(NodePath.join(binDir, blocked, "x"), "");
+      }
+      NodeAssert.throws(() => update(opencode, { home, npm }));
+      for (const name of ["opencode", "opencode2"])
+        NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(binDir, name)), oldLink);
+      NodeAssert.deepEqual(NodeFS.readdirSync(NodePath.join(home, ".local/lib/agents")), []);
+      // Once the way is clear, the next run takes the new version for both.
+      NodeFS.rmSync(NodePath.join(binDir, ".opencode2.new"), { recursive: true });
+      NodeAssert.equal(update(opencode, { home, npm }), true);
+      for (const name of ["opencode", "opencode2"])
+        NodeAssert.equal(answer(NodePath.join(binDir, name)), "opencode v2.4.6");
+    } finally {
+      done();
+    }
+  },
+);
+
+NodeTest.test("a way back tries every link, and names the ones it couldn't put back", () => {
+  const bin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "bin-"));
+  try {
+    const old = "../lib/node_modules/@opencode/cli/bin/opencode.exe";
+    const fresh = "../lib/agents/opencode-2.4.6-x/node_modules/@opencode/cli/bin/opencode.exe";
+    // A folder holds opencode's own name (no link can go there), and another the name a way back once took.
+    for (const folder of ["opencode", ".opencode.old"]) {
+      NodeFS.mkdirSync(NodePath.join(bin, folder));
+      NodeFS.writeFileSync(NodePath.join(bin, folder, "x"), "");
+    }
+    NodeFS.symlinkSync(fresh, NodePath.join(bin, "opencode2"));
+    let failed: unknown;
+    try {
+      restoreLinks(bin, { opencode: old, opencode2: old });
+    } catch (error) {
+      failed = error;
+    }
+    // opencode2 goes back though opencode can't; then opencode is named.
+    NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(bin, "opencode2")), old);
+    NodeAssert.match(String(failed), /^Error: couldn't be put back: opencode \(/);
+    NodeAssert.deepEqual(NodeFS.readdirSync(bin).sort(), [
+      ".opencode.old",
+      "opencode",
+      "opencode2",
+    ]);
+  } finally {
+    NodeFS.rmSync(bin, { recursive: true, force: true });
+  }
+});
+
+NodeTest.test(
+  "a proof that fails when its way back fails too stays pending: the next run settles it before the build counts as current",
+  (t) => {
+    for (const passes of [false, true]) {
+      const log = t.mock.method(console, "log", () => {});
+      // Its first turn fails and leaves the links' folder read-only (the way back fails); the next passes where told.
+      const { home, binDir, oldLink, npm, done } = homeWithOpenCode({
+        standIn: [
+          "#!/bin/sh",
+          'd=$(dirname "$0")',
+          'if [ "$1" = run ]; then',
+          '  echo "$*" >> "$d/turns.log"',
+          '  if [ -e "$d/../blocks" ]; then rm -f "$d/../blocks"; chmod a-w "$d"; echo no; exit 1; fi',
+          '  if [ -e "$d/../passes" ]; then echo OK; exit 0; fi',
+          "  echo no; exit 1",
+          "fi",
+          'echo "opencode v2.4.6"',
+          "",
+        ].join("\n"),
+      });
+      const pending = NodePath.join(home, ".local/lib/agents/opencode.proof-pending");
+      const turns = () =>
+        NodeFS.readFileSync(NodePath.join(binDir, "turns.log"), "utf8").split("\n").filter(Boolean);
+      try {
+        NodeFS.writeFileSync(NodePath.join(home, ".local/blocks"), "");
+        NodeAssert.throws(() => update(opencode, { home, npm, reach: () => true }));
+        NodeAssert.equal(answer(NodePath.join(binDir, "opencode")), "opencode v2.4.6");
+        NodeFS.chmodSync(binDir, 0o755);
+        if (passes) NodeFS.writeFileSync(NodePath.join(home, ".local/passes"), "");
+        // Not current unproved: the next run asks its proof again, and keeps the build only if it passes.
+        // Settled, the run ends there for the agent, though npm names a newer version now: that, and its turn, are the next
+        // run's (one proof turn an agent a run).
+        const asked = NodePath.join(home, "npm-asked");
+        NodeFS.writeFileSync(
+          asked,
+          `#!/bin/sh\necho "$*" >> '${asked}.log'\n[ "$1" = view ] && { echo '{"latest":"2.4.7"}'; exit 0; }\nexit 1\n`,
+          { mode: 0o755 },
+        );
+        NodeAssert.equal(update(opencode, { home, npm: asked, reach: () => true }), passes);
+        NodeAssert.equal(NodeFS.existsSync(`${asked}.log`), false);
+        NodeAssert.equal(turns().length, 2);
+        NodeAssert.equal(NodeFS.existsSync(pending), false);
+        for (const name of ["opencode", "opencode2"])
+          if (passes) NodeAssert.equal(answer(NodePath.join(binDir, name)), "opencode v2.4.6");
+          else NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(binDir, name)), oldLink);
+      } finally {
+        NodeFS.chmodSync(binDir, 0o755);
+        log.mock.restore();
+        done();
+      }
+    }
+  },
+);
 
 NodeTest.test(
   "a failed repair of the linked version leaves the live folder and its link as they were",
@@ -337,12 +625,7 @@ NodeTest.test(
         `#!/bin/sh\n[ "$1" = view ] && { echo '{"latest":"2.4.5"}'; exit 0; }\necho offline >&2\nexit 1\n`,
         { mode: 0o755 },
       );
-      const proc = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "proc-"));
-      try {
-        NodeAssert.equal(update(opencode, { home, npm, proc }), false);
-      } finally {
-        NodeFS.rmSync(proc, { recursive: true, force: true });
-      }
+      NodeAssert.equal(update(opencode, { home, npm }), false);
       NodeAssert.ok(NodeFS.existsSync(NodePath.join(liveBin, "opencode.exe")));
       NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(home, ".local/bin/opencode")), link);
       NodeAssert.deepEqual(NodeFS.readdirSync(NodePath.join(home, ".local/lib/agents")), [
@@ -360,9 +643,9 @@ NodeTest.test(
     // Answers as 2.4.6 when run from its own folder, not when run through ~/.local/bin.
     const standIn =
       '#!/bin/sh\ncase "$0" in */.local/bin/*) exit 1 ;; esac\necho "opencode v2.4.6"\n';
-    const { home, binDir, oldLink, npm, proc, done } = homeWithOpenCode({ standIn });
+    const { home, binDir, oldLink, npm, done } = homeWithOpenCode({ standIn });
     try {
-      NodeAssert.equal(update(opencode, { home, npm, proc }), false);
+      NodeAssert.equal(update(opencode, { home, npm }), false);
       for (const name of ["opencode", "opencode2"])
         NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(binDir, name)), oldLink);
       NodeAssert.deepEqual(NodeFS.readdirSync(NodePath.join(home, ".local/lib/agents")), []);
@@ -375,9 +658,9 @@ NodeTest.test(
 NodeTest.test("every command a switch moves must answer, not the main one alone", () => {
   // opencode answers as 2.4.6; opencode2, the same file by another name, doesn't.
   const standIn = '#!/bin/sh\ncase "$0" in */opencode2) exit 1 ;; esac\necho "opencode v2.4.6"\n';
-  const { home, binDir, oldLink, npm, proc, done } = homeWithOpenCode({ standIn });
+  const { home, binDir, oldLink, npm, done } = homeWithOpenCode({ standIn });
   try {
-    NodeAssert.equal(update(opencode, { home, npm, proc }), false);
+    NodeAssert.equal(update(opencode, { home, npm }), false);
     for (const name of ["opencode", "opencode2"])
       NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(binDir, name)), oldLink);
     NodeAssert.deepEqual(NodeFS.readdirSync(NodePath.join(home, ".local/lib/agents")), []);
@@ -389,23 +672,23 @@ NodeTest.test("every command a switch moves must answer, not the main one alone"
 NodeTest.test(
   "a current agent's other command is brought back to its file, or reported if it won't answer",
   () => {
-    const { home, binDir, npm, proc, done } = homeWithOpenCode();
+    const { home, binDir, npm, done } = homeWithOpenCode();
     try {
-      NodeAssert.equal(update(opencode, { home, npm, proc }), true);
+      NodeAssert.equal(update(opencode, { home, npm }), true);
       const declared = NodeFS.readlinkSync(NodePath.join(binDir, "opencode"));
       const file = NodePath.resolve(binDir, declared);
       // opencode2 moved onto another file of the package, one that doesn't answer: brought back to the declared one.
       NodeFS.writeFileSync(`${file}.other`, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
       NodeFS.rmSync(NodePath.join(binDir, "opencode2"));
       NodeFS.symlinkSync(`${declared}.other`, NodePath.join(binDir, "opencode2"));
-      NodeAssert.equal(update(opencode, { home, npm, proc }), true);
+      NodeAssert.equal(update(opencode, { home, npm }), true);
       NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(binDir, "opencode2")), declared);
       // The declared file itself stops answering by that name: the run says so and fails.
       NodeFS.writeFileSync(
         file,
         '#!/bin/sh\ncase "$0" in */opencode2) exit 1 ;; esac\necho "opencode v2.4.6"\n',
       );
-      NodeAssert.equal(update(opencode, { home, npm, proc }), false);
+      NodeAssert.equal(update(opencode, { home, npm }), false);
     } finally {
       done();
     }
@@ -414,7 +697,7 @@ NodeTest.test(
 
 NodeTest.test("a folder one of the agent's commands still runs from is never pruned", () => {
   // A release that no longer declares opencode2: the alias stays where it was, and so does what it runs.
-  const { home, binDir, npm, proc, done } = homeWithOpenCode({ declares: ["opencode"] });
+  const { home, binDir, npm, done } = homeWithOpenCode({ declares: ["opencode"] });
   try {
     const agents = NodePath.join(home, ".local/lib/agents");
     for (const old of ["opencode-2.4.4-kept", "opencode-2.4.4-spare"]) {
@@ -431,7 +714,7 @@ NodeTest.test("a folder one of the agent's commands still runs from is never pru
     const alias = "../lib/agents/opencode-2.4.4-kept/node_modules/@opencode/cli/bin/opencode.exe";
     NodeFS.rmSync(NodePath.join(binDir, "opencode2"));
     NodeFS.symlinkSync(alias, NodePath.join(binDir, "opencode2"));
-    NodeAssert.equal(update(opencode, { home, npm, proc }), true);
+    NodeAssert.equal(update(opencode, { home, npm }), true);
     NodeAssert.match(NodeFS.readlinkSync(NodePath.join(binDir, "opencode")), /opencode-2\.4\.6-/);
     NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(binDir, "opencode2")), alias);
     NodeAssert.equal(answer(NodePath.join(binDir, "opencode2")), "opencode v2.4.4");
@@ -439,7 +722,7 @@ NodeTest.test("a folder one of the agent's commands still runs from is never pru
     NodeAssert.ok(left.includes("opencode-2.4.4-kept"));
     NodeAssert.ok(!left.includes("opencode-2.4.4-spare"));
     // Later runs find the agent current: the alias its package no longer declares isn't held to its version.
-    NodeAssert.equal(update(opencode, { home, npm, proc }), true);
+    NodeAssert.equal(update(opencode, { home, npm }), true);
     NodeAssert.equal(answer(NodePath.join(binDir, "opencode2")), "opencode v2.4.4");
   } finally {
     done();
@@ -458,20 +741,20 @@ NodeTest.test("the updater runs by its unit only: alone it refuses and says how"
 });
 
 NodeTest.test("a pause taken while a run goes holds from the next agent on", () => {
-  const { home, binDir, oldLink, npm, proc, done } = homeWithOpenCode();
+  const { home, binDir, oldLink, npm, done } = homeWithOpenCode();
   try {
     const pause = NodePath.join(home, "agents-paused");
     NodeFS.writeFileSync(pause, "");
-    NodeAssert.equal(update(opencode, { home, npm, proc, pause }), true);
+    NodeAssert.equal(update(opencode, { home, npm, pause }), true);
     NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(binDir, "opencode")), oldLink);
     NodeAssert.equal(NodeFS.existsSync(NodePath.join(home, ".local/lib/agents")), false);
     // Nor are commands lined up: opencode current, opencode2 left behind, and paused: opencode2 stays where it is.
     NodeFS.rmSync(pause);
-    NodeAssert.equal(update(opencode, { home, npm, proc, pause }), true);
+    NodeAssert.equal(update(opencode, { home, npm, pause }), true);
     NodeFS.rmSync(NodePath.join(binDir, "opencode2"));
     NodeFS.symlinkSync(oldLink, NodePath.join(binDir, "opencode2"));
     NodeFS.writeFileSync(pause, "");
-    NodeAssert.equal(update(opencode, { home, npm, proc, pause }), true);
+    NodeAssert.equal(update(opencode, { home, npm, pause }), true);
     NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(binDir, "opencode2")), oldLink);
   } finally {
     done();

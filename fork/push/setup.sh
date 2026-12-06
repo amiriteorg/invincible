@@ -12,7 +12,11 @@ cd "$(dirname "$0")"
 . ../ultra/zone.sh
 PUSH="$ZONE_USER-push" ETC="/etc/$ZONE_USER-push"
 getent group "$ZONE_USER" >/dev/null || { echo "no group $ZONE_USER: fork/ultra/setup.sh first" >&2; exit 1; }
-id "$PUSH" >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --user-group --comment "Invincible push sender, zone $INVAPP_ZONE" "$PUSH"
+# No system account: the nft guard (fork/ultra/nft-load.sh) matches a user of uid 1000 and up alone, never root's kind.
+id "$PUSH" >/dev/null 2>&1 || useradd --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin --user-group --comment "Invincible push sender, zone $INVAPP_ZONE" "$PUSH"
+[ "$(id -u "$PUSH")" -ge 1000 ] ||
+  { echo "$PUSH is a system account: the guard won't load its rule; remove the user, then run this again" >&2; exit 1; }
+[ -x /usr/local/sbin/invz-nft-load ] || { echo "no /usr/local/sbin/invz-nft-load: fork/ultra/setup.sh first" >&2; exit 1; }
 [ "$(id -Gn "$PUSH")" = "$PUSH" ] || { echo "$PUSH is in another group: $(id -Gn "$PUSH")" >&2; exit 1; }
 [ "$(getent group "$PUSH" | cut -d: -f4)" = "" ] || { echo "somebody else is in the group $PUSH" >&2; exit 1; }
 # Whoever else is in the zone's group could write to the socket.
@@ -22,8 +26,11 @@ zone() { sed -e "s#@ZONE@#$INVAPP_ZONE#g" "$1"; }
 install -d -o root -g "$PUSH" -m 750 "$ETC"
 install -d -o root -g root -m 755 "$ZONE_BASE/push"
 install -o root -g root -m 644 sender.ts check.ts "$ZONE_BASE/push/"
-zone invz-push-egress.nft > "$ETC/.egress.nft" && chmod 644 "$ETC/.egress.nft" && mv "$ETC/.egress.nft" "$ETC/egress.nft"
-nft -c -f "$ETC/egress.nft"
+# Checked by the guard and by nft before it takes the place of the one the unit loads.
+zone invz-push-egress.nft > "$ETC/.egress.nft" && chmod 644 "$ETC/.egress.nft"
+/usr/local/sbin/invz-nft-load --validate "$ETC/.egress.nft"
+nft -c -f "$ETC/.egress.nft"
+mv "$ETC/.egress.nft" "$ETC/egress.nft"
 for unit in invz-push.service:push.service invz-push.socket:push.socket invz-push-egress.service:push-egress.service; do
   zone "${unit%%:*}" > "/etc/systemd/system/.$ZONE_USER-${unit#*:}" && mv "/etc/systemd/system/.$ZONE_USER-${unit#*:}" "/etc/systemd/system/$ZONE_USER-${unit#*:}"
 done

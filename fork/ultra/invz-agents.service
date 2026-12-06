@@ -8,6 +8,8 @@ After=network-online.target invz-@ZONE@-egress.service
 Requires=invz-@ZONE@-egress.service
 # Tailscale's socket folder is there before this starts, so InaccessiblePaths= below hides it (a missing path is skipped).
 After=tailscaled.service
+# A run that fails (an update, or a proof turn that switched an agent back) tells the owner.
+OnFailure=sovware-alert@%n.service
 
 [Service]
 Type=oneshot
@@ -25,6 +27,10 @@ Environment=INVZ_AGENTS_UNIT=1
 Environment=INVZ_AGENTS_PAUSED=/etc/invz-@ZONE@/agents-paused
 # The zone's egress table is there, as the zone's server checks before it starts: the service loading it can be up
 # without it.
+# No run while a CI job runs on this machine, any runner's (a gate's tests time out beside a download). As root (+), outside
+# the sandbox, which can't see other users' processes (ProtectProc=invisible): pgrep finding one (0) skips the run (exit 1),
+# finding none (1) runs it, and pgrep failing (2, 3, or not there) fails it (exit 255), which alerts.
+ExecCondition=+/bin/sh -c 'pgrep -x Runner.Worker > /dev/null; r=$?; [ $r -eq 1 ] && exit 0; [ $r -eq 0 ] && exit 1; exit 255'
 ExecStartPre=+/usr/sbin/nft list table inet invz_@ZONE@
 ExecStart=/opt/invz-@ZONE@/node/bin/node /opt/invz-@ZONE@/agents-update.mjs
 # Above every agent's worst case (agents-update.mjs's steps' limits). A stop before a switch leaves the links as they were;
@@ -40,6 +46,7 @@ IOSchedulingClass=idle
 CPUWeight=10
 UMask=0027
 NoNewPrivileges=yes
+ProtectProc=invisible
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=strict

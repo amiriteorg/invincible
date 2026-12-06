@@ -16,6 +16,8 @@ ZONE_UNIT="invz-$INVAPP_ZONE.service"
 ZONE_UNIT_FILE="/etc/systemd/system/$ZONE_UNIT"
 # A release's unit waits here till the release's gate (the database's snapshot) has passed: fork/ultra/switch.sh puts it in.
 ZONE_UNIT_STAGED="/etc/systemd/system/.$ZONE_UNIT.new"
+# What the zone's server runs, as a release last started it (fork/ultra/switch.sh): gone with a reboot, as the server is.
+ZONE_STARTED="/run/invz-$INVAPP_ZONE.started"
 ZONE_ETC="/etc/invz-$INVAPP_ZONE"
 ZONE_TABLE="invz_$INVAPP_ZONE"
 # Its server's data (the database, secrets/, settings.json), and root's snapshots of the database (fork/ultra/switch.sh).
@@ -26,5 +28,13 @@ ZONE_LOCK="/run/invz-$INVAPP_ZONE.lock"
 # The zone's lock as file descriptor 9, root's alone (0600, an older file tightened): a lock another user could open, they
 # could hold, timing backups out and holding releases up.
 open_lock() { (umask 077 && : >> "$ZONE_LOCK") && chmod 600 "$ZONE_LOCK" && exec 9> "$ZONE_LOCK"; }
+# The zone's Node (node -> node-<version>, in $ZONE_BASE) switched by one rename, under the zone's lock, as a release
+# reads it (deploy.sh's check, release.sh's): no release runs on a Node half switched, nor sees it switch under it. One
+# that is that Node already waits for nothing (setup.sh run again for its rules isn't held behind a release).
+use_node() {
+  [ "$(readlink "$ZONE_BASE/node" 2> /dev/null)" != "node-$1" ] || return 0
+  (open_lock && flock 9 && { [ "$(readlink "$ZONE_BASE/node" 2> /dev/null)" = "node-$1" ] ||
+    { ln -sfnT "node-$1" "$ZONE_BASE/.node" && mv -T "$ZONE_BASE/.node" "$ZONE_BASE/node"; }; })
+}
 # Root's copies of the fork's scripts that every zone of the machine shares (fork/ultra/runner/setup.sh, fork/ultra/setup.sh).
 INVZ_LIB=/usr/local/lib/invz

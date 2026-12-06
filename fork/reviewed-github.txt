@@ -65,11 +65,11 @@ dc88f0150945bac3b3617827955b6e8b6cdc884a  .github/workflows/publish-aur.yml
 936d19cadad5687e206ada130b0ba74cf35f9a40  .github/workflows/relay-preview-cleanup.yml
 1204a527347ed876503f06edc9dc2275d2b6fe6f  .github/workflows/relay-preview.yml
 faa8ab47e24831bdc0e2e815c22d62295ed80227  .github/workflows/release-desktop.yml
-a662bf094eea3f6067ff52bc81f5b1418bedb8c7  .github/workflows/release-mac.yml
+c77deb083b8abb3e84dbf9cd3449d3d8e0930737  .github/workflows/release-mac.yml
 7caf4aeb2882eddeb4391621066bf693177ae86c  .github/workflows/release.yml
 d885c244316e96b475f7ec57e1ef67e36b4a1a0e  .github/workflows/stale-needs-more-info.yml
 69056d56354034f50fe330b1ee6f9996718f9599  .github/workflows/thread-transfer-report.yml
-ed7b523ea8518899c414812a784206ff43dced40  .github/workflows/ultra.yml
+508176caedaea854d832522369df85a75bad5f4b  .github/workflows/ultra.yml
 23987f01b7e2054cbbaef3cfca22cfcbe29d5b68  .github/workflows/upstream-sync.yml
 e475c69efa2f89ec35a906480f89cb4dab126b1a  .github/workflows/web-preview.yml
 9a8e69d69cc29e50fc0f52a2fd5035bd45f4949a  .github/workflows/windows-tests.yml

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run as root on the server's machine, by fork/release-ultra.sh, after fork/ultra/zone.sh (with INVAPP_ZONE and INVAPP_PORT)
 # and fork/ultra/switch.sh:
-#   cat fork/ultra/zone.sh fork/ultra/switch.sh fork/ultra/release.sh | ssh root@<host> "INVAPP_ZONE=… INVAPP_PORT=… bash -s -- <build-name> <sha> [--candidate | --no-start]"
+#   cat fork/ultra/zone.sh fork/ultra/switch.sh fork/ultra/release.sh | ssh root@<host> "INVAPP_ZONE=… INVAPP_PORT=… bash -s -- <build-name> <sha> [--candidate]"
 # What invrelease built becomes $ZONE_BASE/releases/<sha>, root's and read-only; the database is snapshotted, `current`
 # points at it, and the zone's server restarts, going back to the release before if the new one doesn't answer
 # (switch.sh). --candidate stops before `current` moves; the same call without it, later, finishes. Nothing of another
@@ -18,6 +18,7 @@ declare -F switch_to > /dev/null || { echo "fork/ultra/switch.sh first" >&2; exi
 { true >&9; } 2> /dev/null || open_lock
 flock 9
 NAME=${1:?build name} SHA=${2:?commit} BASE=$ZONE_BASE
+case "${3:-}" in "" | --candidate) ;; *) echo "bad option: $3 (only --candidate)" >&2; exit 1 ;; esac
 case "$NAME" in *[!a-z0-9-]*) echo "bad name" >&2; exit 1;; esac
 case "$SHA" in *[!0-9a-f]*) echo "bad sha" >&2; exit 1;; esac
 [ ${#SHA} = 40 ] || { echo "a full sha" >&2; exit 1; }
@@ -59,9 +60,14 @@ UNIT=$ZONE_UNIT_FILE
 [ ! -f "$ZONE_UNIT_STAGED" ] || UNIT=$ZONE_UNIT_STAGED
 NODE=$(sed -n 's#^ExecStart=\([^ ]*\) .*#\1#p' "$UNIT")
 [ -x "$NODE" ] || { echo "no node in the unit: $NODE" >&2; exit 1; }
+# Built on that node (build.sh's record): a folder kept from an earlier build is held to it too, and one with no record goes
+# nowhere.
+BUILT=$(cat "$DEST/.fork-node-version" 2> /dev/null || true) RUNS=$("$NODE" -v 2> /dev/null || true)
+[[ $BUILT =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ "$BUILT" = "$RUNS" ] ||
+  { echo "no release of $SHA: it was built on Node ${BUILT:-unknown (no record in $DEST)}, and the unit runs ${RUNS:-unknown}" >&2; exit 1; }
 systemd-run --quiet --pipe --wait --collect -p DynamicUser=yes -p PrivateNetwork=yes -p ProtectSystem=strict -p ProtectHome=yes \
   -p NoNewPrivileges=yes -p RuntimeMaxSec=60 "$NODE" "$DEST/fork/ultra/node-writes.mjs" > /dev/null ||
   { echo "$NODE doesn't send every response whole (fork/ultra/node-writes.mjs): no release on it" >&2; exit 1; }
 
 [ "${3:-}" = --candidate ] && { echo "$SHA in place, not current"; exit 0; }
-switch_to "$SHA" "${3:-}"
+switch_to "$SHA"

@@ -6,13 +6,24 @@ name: Ultra
 # (fork/ultra/tests.sh --release, recorded in gate-out/<sha>), its build, and fork/ultra/gate.sh's verdict. A commit that
 # passed goes into zone inv2a (sudo -n /usr/local/sbin/invz-deploy: root's copy of fork/ultra/runner/deploy.sh, which asks the
 # gate again and installs nothing else). Never from a pull request: every job says so, and the runner's job-started hook
-# refuses anything but main's own commits; pull requests run on GitHub's runners (ci.yml).
+# refuses anything but main's own commits; pull requests run on GitHub's runners (ci.yml). A dispatch with rollback set
+# gates and deploys nothing: it puts the zone's release before the live one back (sudo -n /usr/local/sbin/invz-rollback,
+# root's copy of fork/ultra/runner/rollback.sh), under the same lock and in the same queue as a deploy.
 
 on:
   push:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      rollback:
+        description: Put zone inv2a's release before the live one back, instead of gating and deploying this commit
+        type: boolean
+        default: false
+      now:
+        description: With rollback, go back at once, ending any turn under way (otherwise turns end first, 20 minutes at most)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,7 +35,7 @@ concurrency:
 jobs:
   gate:
     name: Gate on Ultra
-    if: github.event_name != 'pull_request' && github.repository == 'amiriteorg/invincible'
+    if: github.event_name != 'pull_request' && github.repository == 'amiriteorg/invincible' && !inputs.rollback
     runs-on: [self-hosted, invincible-ultra]
     timeout-minutes: 150
     # Built and tested on the Node zone inv2a's server runs (fork/ultra/build.sh); the deploy checks it is still that one.
@@ -85,3 +96,15 @@ jobs:
 
       - name: Deploy this commit, if its gate passed
         run: sudo -n /usr/local/sbin/invz-deploy inv2a "$GITHUB_SHA"
+
+  rollback:
+    name: Roll zone inv2a back
+    if: github.event_name == 'workflow_dispatch' && inputs.rollback && github.repository == 'amiriteorg/invincible'
+    runs-on: [self-hosted, invincible-ultra]
+    timeout-minutes: 30
+    concurrency:
+      group: zone-inv2a
+      cancel-in-progress: false
+    steps:
+      - name: Put the release before the live one back
+        run: sudo -n /usr/local/sbin/invz-rollback inv2a ${{ inputs.now && '--now' || '' }}

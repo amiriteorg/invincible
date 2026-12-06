@@ -38,6 +38,12 @@ describe("selectGitHubBaseRepository", () => {
       select({ remotes: partialClone, resolved: "remote.origin.gh-resolved base" }),
       { owner: "me", name: "web" },
     );
+    // gh reads its mark among the host's remotes, whatever else the checkout fetches from.
+    const withMirror = `${fork}\n${remotes(["mirror", "git@gitlab.com:me/web.git"])}`;
+    assert.deepStrictEqual(
+      select({ remotes: withMirror, resolved: "remote.origin.gh-resolved base" }),
+      { owner: "me", name: "web" },
+    );
     assert.deepStrictEqual(
       select({
         remotes: remotes(
