@@ -251,26 +251,74 @@ const BASELINE = NodeFS.existsSync(NodePath.join(ROOT, "FORK.md"))
     };
 const LIST_TEST = "the fork's list holds every file under .github/ of this tree as it is";
 
-NodeTest.test(LIST_TEST, BASELINE, () => {
+/**
+ * The files under <root>/.github/ that the list doesn't name as they are, read as fork/upstream-merge.sh reads both: the list
+ * from a "#" on is a comment, then a blob id, white space and a path; a file is its content's blob, a link its target's
+ * text's, as git holds it. Anything else there git can't hold as read, and throws.
+ */
+function unread(root: string, list: string): string[] {
   const listed = new Set(
-    NodeFS.readFileSync(NodePath.join(import.meta.dirname, "reviewed-github.txt"), "utf8")
+    list
       .split("\n")
-      .filter((line) => line.trim() !== "" && !line.startsWith("#")),
+      .map((line) => /^([^ \t]+)[ \t]+(.+)$/.exec(line.replace(/#.*/, "")))
+      .filter((match) => match !== null)
+      .map(([, id, path]) => `${id}\t${path}`),
   );
-  // The files themselves, not git: a gate runs in an exported tree with no .git (.github/workflows/ultra.yml).
-  const files = NodeFS.readdirSync(NodePath.join(ROOT, ".github"), {
-    recursive: true,
-    encoding: "utf8",
-  })
+  return NodeFS.readdirSync(NodePath.join(root, ".github"), { recursive: true, encoding: "utf8" })
     .map((name) => `.github/${name.split(NodePath.sep).join("/")}`)
-    .filter((name) => NodeFS.lstatSync(NodePath.join(ROOT, name)).isFile())
-    .sort();
-  NodeAssert.ok(files.length > 0, "no files under .github/");
-  for (const name of files)
-    NodeAssert.ok(
-      listed.has(`${blob(NodeFS.readFileSync(NodePath.join(ROOT, name)))}  ${name}`),
-      `${name} isn't in fork/reviewed-github.txt as it is`,
+    .sort()
+    .filter((name) => {
+      const at = NodePath.join(root, name);
+      const kind = NodeFS.lstatSync(at);
+      if (kind.isDirectory()) return false;
+      if (!kind.isFile() && !kind.isSymbolicLink())
+        throw new Error(`${name} is neither a file nor a link`);
+      const content = kind.isSymbolicLink() ? NodeFS.readlinkSync(at) : NodeFS.readFileSync(at);
+      return !listed.has(`${blob(content)}\t${name}`);
+    });
+}
+
+NodeTest.test(LIST_TEST, BASELINE, () => {
+  // The files themselves, not git: a gate runs in an exported tree with no .git (.github/workflows/ultra.yml).
+  NodeAssert.ok(
+    NodeFS.readdirSync(NodePath.join(ROOT, ".github")).length > 0,
+    "no files under .github/",
+  );
+  const list = NodeFS.readFileSync(
+    NodePath.join(import.meta.dirname, "reviewed-github.txt"),
+    "utf8",
+  );
+  NodeAssert.deepEqual(
+    unread(ROOT, list),
+    [],
+    "files under .github/ not in fork/reviewed-github.txt as they are",
+  );
+});
+
+NodeTest.test("the list is read as the script reads it, and a link as git holds it", () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-reviewed-"));
+  try {
+    NodeFS.mkdirSync(NodePath.join(root, ".github/workflows"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(root, ".github/workflows/a.yml"), "name: a\n");
+    NodeFS.symlinkSync("a.yml", NodePath.join(root, ".github/workflows/b.yml"));
+    const a = blob("name: a\n");
+    // A tab between, and a comment from its "#" on: as the script reads them (white space before a "#" would stay in the path).
+    const listed = `# read\n${a}\t.github/workflows/a.yml#read by a person\n`;
+    NodeAssert.deepEqual(unread(root, listed), [".github/workflows/b.yml"]);
+    // The link is its target's text to git ("a.yml"), never what it points at.
+    NodeAssert.deepEqual(unread(root, `${listed}${a}  .github/workflows/b.yml\n`), [
+      ".github/workflows/b.yml",
+    ]);
+    NodeAssert.deepEqual(unread(root, `${listed}${blob("a.yml")}  .github/workflows/b.yml\n`), []);
+    // Anything else there fails.
+    NodeChildProcess.execFileSync("mkfifo", [NodePath.join(root, ".github/workflows/pipe")]);
+    NodeAssert.throws(
+      () => unread(root, listed),
+      /\.github\/workflows\/pipe is neither a file nor a link/,
     );
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 NodeTest.test(
