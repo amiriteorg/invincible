@@ -652,6 +652,8 @@ export const make = Effect.gen(function* () {
       readonly cwd: string;
       readonly host?: string | undefined;
       readonly context?: SourceControlProvider.SourceControlProviderContext | undefined;
+      /** The read to resolve from, when a guard checks that same read. */
+      readonly read?: { readonly remotes: string; readonly resolved: string } | undefined;
     }) {
       const envRepository = environment.GH_REPO?.trim();
       const hostHint = input.host ?? contextHost(input.context);
@@ -660,8 +662,10 @@ export const make = Effect.gen(function* () {
         const locator = parseGitHubRepositorySelector(envRepository, defaultHost);
         if (locator !== null) return locator;
       }
+      const { remotes, resolved } = input.read ?? (yield* readRemotes(input.cwd));
       const { host, locator } = resolveGitHubRepository({
-        ...(yield* readRemotes(input.cwd)),
+        remotes,
+        resolved,
         hostHint,
         defaultHost,
       });
@@ -686,8 +690,9 @@ export const make = Effect.gen(function* () {
       readonly cwd: string;
       readonly context?: SourceControlProvider.SourceControlProviderContext | undefined;
     }) {
-      const locator = yield* resolveRepository(input);
-      const { remotes, read } = yield* readRemotes(input.cwd);
+      // One read chooses the target and clears the guard, so a later whole read can't pass a choice made without it.
+      const { remotes, resolved, read } = yield* readRemotes(input.cwd);
+      const locator = yield* resolveRepository({ ...input, read: { remotes, resolved } });
       const listed = yield* readListed(input.cwd);
       // A guard that can't see the remotes, gh's marks or the list whole refuses.
       const refusal =

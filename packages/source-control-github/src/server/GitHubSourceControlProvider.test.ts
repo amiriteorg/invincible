@@ -168,11 +168,13 @@ function harness(input: {
   readonly configEntries?: ReadonlyArray<readonly [string, string]>;
   readonly resolvedExitCode?: number;
   readonly resolvedTruncated?: boolean | "marks" | "list";
-  readonly resolvedTimesOut?: boolean | "marks" | "list";
+  /** `marks once`: only the first read of gh's marks times out. */
+  readonly resolvedTimesOut?: boolean | "marks" | "list" | "marks once";
   readonly gitFailure?: unknown;
   readonly originUrls?: string;
 }) {
   const git: Array<readonly [string, unknown]> = [];
+  let marksReads = 0;
   const graphqlCalls: Array<GraphQlCall> = [];
   const record =
     <A>(name: string, value: A) =>
@@ -219,7 +221,11 @@ function harness(input: {
         ];
         const failing = (option: boolean | string | undefined) =>
           option === true || (typeof option === "string" && kinds.includes(option));
-        if (failing(input.resolvedTimesOut)) {
+        if (kinds.includes("marks")) marksReads += 1;
+        if (
+          failing(input.resolvedTimesOut) ||
+          (input.resolvedTimesOut === "marks once" && kinds.includes("marks") && marksReads === 1)
+        ) {
           return Effect.fail(
             new VcsProcessTimeoutError({
               operation: args.operation,
@@ -681,6 +687,8 @@ describe("GitHubSourceControlProvider writes", () => {
     { host: "github.com", listed: null, hint: null, read: "list", gitHubRepository: "acme/web" },
     // gh's marks are read apart from the list, and theirs cut short refuses too.
     { host: "github.com", listed: "me/web", hint: null, read: "marks", target: "me/web" },
+    // The read that chose the target must be whole: a later whole read doesn't clear a choice made without gh's marks.
+    { host: "github.com", listed: "acme/*", hint: null, read: "marks once" },
   ])(
     "opens no pull request in a repository the checkout's list leaves out: $host $listed $read",
     ({ host, listed, hint, read, gitHubRepository, target }) => {
@@ -691,7 +699,7 @@ describe("GitHubSourceControlProvider writes", () => {
           ["upstream", `git@${host}:acme/web.git`],
         ),
         configEntries: [
-          ...(read === "list" || read === "marks"
+          ...(read === "list" || read === "marks" || read === "marks once"
             ? [["remote.origin.gh-resolved", "base"] as const]
             : []),
           ...(listed === null ? [] : [["t3code.pullrequestrepository", listed] as const]),
@@ -699,6 +707,7 @@ describe("GitHubSourceControlProvider writes", () => {
         ],
         ...(read === "exit 128" ? { resolvedExitCode: 128 } : {}),
         ...(read === "timeout" ? { resolvedTimesOut: true } : {}),
+        ...(read === "marks once" ? { resolvedTimesOut: "marks once" as const } : {}),
         ...(read === "list timeout" ? { resolvedTimesOut: "list" as const } : {}),
         ...(read === "list" || read === "marks" ? { resolvedTruncated: read } : {}),
         api: {
