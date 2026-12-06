@@ -667,6 +667,7 @@ NodeTest.test("the zone's Node switches under the zone's lock, by one rename", g
   const at = (...parts: string[]) => NodePath.join(dir, ...parts);
   let release: NodeChildProcess.ChildProcess | undefined;
   let switching: NodeChildProcess.ChildProcess | undefined;
+  let same: NodeChildProcess.ChildProcess | undefined;
   try {
     for (const one of ["base/node-v1", "base/node-v2", "bin"])
       NodeFS.mkdirSync(at(one), { recursive: true });
@@ -696,6 +697,27 @@ NodeTest.test("the zone's Node switches under the zone's lock, by one rename", g
       { stdio: ["pipe", "pipe", "ignore"] },
     );
     await new Promise<void>((resolve) => release!.stdout!.once("data", () => resolve()));
+    // Already the Node asked for (setup.sh run again for its rules, say): nothing waits for the release, nothing moves.
+    same = NodeChildProcess.spawn(
+      BASH ?? "bash",
+      [
+        "-c",
+        `. '${NodePath.join(ULTRA, "zone.sh")}'; ZONE_BASE='${at("base")}' ZONE_LOCK='${at("zone.lock")}'; use_node v1`,
+      ],
+      {
+        env: { PATH: `${at("bin")}:${process.env.PATH}`, INVAPP_ZONE: "t1", INVAPP_PORT: "7400" },
+        stdio: ["ignore", "pipe", "ignore"],
+      },
+    );
+    const sameEnded = new Promise<string>((resolve) =>
+      same!.once("exit", (code) => resolve(`ended ${code}`)),
+    );
+    const sameWaits = new Promise<string>((resolve) =>
+      same!.stdout!.once("data", () => resolve("waits")),
+    );
+    NodeAssert.equal(await Promise.race([sameWaits, sameEnded]), "ended 0");
+    NodeAssert.equal(NodeFS.readlinkSync(at("base/node")), "node-v1");
+    // Another Node waits for it.
     switching = NodeChildProcess.spawn(
       BASH ?? "bash",
       [
@@ -723,6 +745,7 @@ NodeTest.test("the zone's Node switches under the zone's lock, by one rename", g
     NodeAssert.match(setup, /^use_node "\$NODE"$/m);
     NodeAssert.doesNotMatch(setup, /ln -sfnT "node-/);
   } finally {
+    same?.kill();
     switching?.kill();
     release?.kill();
     NodeFS.rmSync(dir, { recursive: true, force: true });
