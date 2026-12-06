@@ -1,0 +1,22 @@
+# Root's own: /etc/systemd/system/invz-@ZONE@-backup-drill.service (fork/ultra/setup.sh). Zone @ZONE@'s newest offsite
+# backup comes back whole (fork/ultra/backup.sh drill): at most 36 hours old, its size and sha256 as put, an age file. A
+# failure tells the owner. Opening it takes the identity, kept off this machine.
+[Unit]
+Description=Zone @ZONE@'s newest offsite backup, read back
+Wants=network-online.target
+After=network-online.target
+OnFailure=sovware-alert@%n.service
+
+[Service]
+Type=oneshot
+Environment=INVAPP_ZONE=@ZONE@ INVAPP_PORT=@PORT@
+ExecStart=/usr/local/lib/invz/backup.sh drill
+LoadCredential=r2:/root/invincible-backups/r2/credentials.env
+TimeoutStartSec=15min
+Nice=10
+IOSchedulingClass=idle
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes

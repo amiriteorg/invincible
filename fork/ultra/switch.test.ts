@@ -1,0 +1,331 @@
+// Run: node --test fork/ultra/switch.test.ts
+// A zone's release goes live (fork/ultra/switch.sh, as release.sh runs it) in folders here: the database's snapshot is in
+// place before current moves, one that isn't whole stops the release, five stay; once a release answers, current and the
+// two before it stay. Root's commands are stood in for; GNU's ln and mv move current (gln and gmv on a Mac).
+import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeTest from "node:test";
+
+const ULTRA = import.meta.dirname;
+const has = (command: string, args: ReadonlyArray<string>) =>
+  NodeChildProcess.spawnSync(command, args, { encoding: "utf8" }).stdout?.includes("GNU") ?? false;
+/** GNU's ln and mv, which switch.sh's moves need (-T); null where there are none. */
+const GNU = (["ln", "mv"] as const).map((tool) =>
+  has(tool, ["--version"]) ? tool : has(`g${tool}`, ["--version"]) ? `g${tool}` : null,
+);
+const gnu = GNU.every((tool) => tool !== null)
+  ? {}
+  : { skip: "no GNU ln and mv here (on a Mac: brew install coreutils)" };
+
+const sha = (n: number) => `${String(n).repeat(12).slice(0, 12)}${"0".repeat(28)}`;
+const A = sha(1);
+const B = sha(2);
+
+/** A database as the zone's server keeps it (WAL), with its threads and migrations; `broken` makes one index disagree. */
+function database(path: string, threads: number, broken = false) {
+  const made = NodeChildProcess.spawnSync(
+    "python3",
+    [
+      "-I",
+      "-c",
+      `import sqlite3, sys
+db = sqlite3.connect(sys.argv[1]); db.execute("PRAGMA journal_mode=WAL")
+db.execute("CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY)")
+db.executemany("INSERT INTO orchestration_v2_projection_threads VALUES (?)", [(f"t{i}",) for i in range(int(sys.argv[2]))])
+db.execute("CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, created_at TEXT, name TEXT)")
+db.executemany("INSERT INTO effect_sql_migrations VALUES (?, '', ?)", [(i, f"m{i}") for i in range(1, 131)])
+db.execute("CREATE INDEX by_name ON effect_sql_migrations (name)")
+db.commit()
+if sys.argv[3] == "1":
+    db.execute("PRAGMA writable_schema=ON")
+    db.execute("UPDATE sqlite_schema SET sql = 'CREATE INDEX by_name ON effect_sql_migrations (created_at)' WHERE name = 'by_name'")
+    db.commit()
+db.close()`,
+      path,
+      String(threads),
+      broken ? "1" : "0",
+    ],
+    { encoding: "utf8" },
+  );
+  NodeAssert.equal(made.status, 0, made.stderr);
+}
+
+const STUBS: Readonly<Record<string, string>> = {
+  // runuser -u <user> -- <command...>, as whoever runs the test.
+  runuser: 'echo "runuser $*" >> "$CALLS"; while [ "$1" != -- ]; do shift; done; shift; exec "$@"',
+  // systemd-run [options] <command...>: the command, here.
+  "systemd-run":
+    'echo "systemd-run $*" >> "$CALLS"; while [ $# -gt 0 ]; do case $1 in -p) shift 2 ;; -*) shift ;; *) break ;; esac; done; exec "$@"',
+  systemctl:
+    'echo "systemctl $*" >> "$CALLS"; [ "$1" != restart ] || [ ! -e "$STATE/restart-fails" ]',
+  // The zone's server answers where current's release says it does.
+  curl: '[ -e "$CURRENT/answers" ]',
+  sleep: "true",
+  // Every move of current: what the snapshots' folder held as it moved.
+  mv: 'if [ "${*: -1}" = "$CURRENT" ]; then n=$(ls "$STATE" | grep -c "^at-move" || true); ls "$BACKUPS" > "$STATE/at-move-$n" 2> /dev/null || true; fi; exec "$GNU_MV" "$@"',
+  ln: 'exec "$GNU_LN" "$@"',
+};
+
+/** A zone in folders of its own: its releases (oldest first, each put in place a minute after the one before), current. */
+function zone(options: {
+  releases: ReadonlyArray<string>;
+  current?: string;
+  answers?: ReadonlyArray<string>;
+  threads?: number | null;
+}) {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-switch-"));
+  const base = NodePath.join(root, "opt");
+  const data = NodePath.join(root, "userdata");
+  const backups = NodePath.join(root, "backups");
+  const state = NodePath.join(root, "state");
+  const bin = NodePath.join(root, "bin");
+  for (const dir of [data, state, bin]) NodeFS.mkdirSync(dir, { recursive: true });
+  const t0 = 1_700_000_000;
+  options.releases.forEach((release, index) => {
+    const dir = NodePath.join(base, "releases", release);
+    NodeFS.mkdirSync(NodePath.join(dir, "apps/server/dist"), { recursive: true });
+    if (options.answers?.includes(release)) NodeFS.writeFileSync(NodePath.join(dir, "answers"), "");
+    NodeFS.utimesSync(dir, t0 + index * 60, t0 + index * 60);
+  });
+  if (options.current !== undefined)
+    NodeFS.symlinkSync(`releases/${options.current}`, NodePath.join(base, "current"));
+  if (options.threads !== null)
+    database(NodePath.join(data, "statev2.sqlite"), options.threads ?? 3);
+  for (const [name, body] of Object.entries(STUBS))
+    NodeFS.writeFileSync(NodePath.join(bin, name), `#!/usr/bin/env bash\n${body}\n`, {
+      mode: 0o755,
+    });
+  const run = (...args: string[]) => {
+    const script = [
+      NodeFS.readFileSync(NodePath.join(ULTRA, "zone.sh"), "utf8"),
+      `ZONE_BASE='${base}' ZONE_DATA='${data}' ZONE_BACKUPS='${backups}' INVZ_LIB='${ULTRA}'`,
+      NodeFS.readFileSync(NodePath.join(ULTRA, "switch.sh"), "utf8"),
+      "set -euo pipefail",
+      'switch_to "$@"',
+    ].join("\n");
+    const ran = NodeChildProcess.spawnSync("bash", ["-s", "--", ...args], {
+      input: script,
+      encoding: "utf8",
+      env: {
+        PATH: `${bin}:${process.env.PATH}`,
+        INVAPP_ZONE: "t1",
+        INVAPP_PORT: "7400",
+        CALLS: NodePath.join(state, "calls"),
+        STATE: state,
+        BACKUPS: backups,
+        CURRENT: NodePath.join(base, "current"),
+        GNU_LN: GNU[0] ?? "ln",
+        GNU_MV: GNU[1] ?? "mv",
+      },
+    });
+    const calls = NodeFS.existsSync(NodePath.join(state, "calls"))
+      ? NodeFS.readFileSync(NodePath.join(state, "calls"), "utf8")
+      : "";
+    return { ...ran, calls };
+  };
+  const read = {
+    current: () => NodeFS.readlinkSync(NodePath.join(base, "current")),
+    releases: () => NodeFS.readdirSync(NodePath.join(base, "releases")).sort(),
+    snapshots: () => (NodeFS.existsSync(backups) ? NodeFS.readdirSync(backups).sort() : []),
+    atMove: () =>
+      NodeFS.readdirSync(state)
+        .filter((name) => name.startsWith("at-move-"))
+        .sort()
+        .map((name) =>
+          NodeFS.readFileSync(NodePath.join(state, name), "utf8").split("\n").filter(Boolean),
+        ),
+  };
+  return {
+    root,
+    base,
+    data,
+    backups,
+    state,
+    run,
+    read,
+    done: () => NodeFS.rmSync(root, { recursive: true, force: true }),
+  };
+}
+
+const SNAPSHOT_OF_A = new RegExp(`^${A.slice(0, 12)}-\\d{8}T\\d{6}Z\\.sqlite$`);
+
+NodeTest.test(
+  "the database's snapshot is in place, whole and root's alone, before current moves",
+  gnu,
+  () => {
+    const z = zone({ releases: [A, B], current: A, answers: [B] });
+    try {
+      const ran = z.run(B);
+      NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
+      NodeAssert.equal(z.read.current(), `releases/${B}`);
+      const [first] = z.read.atMove();
+      NodeAssert.equal(first?.length, 1, `at the move: ${first}`);
+      NodeAssert.match(first![0]!, SNAPSHOT_OF_A);
+      const file = NodePath.join(z.backups, first![0]!);
+      NodeAssert.equal(NodeFS.statSync(file).mode & 0o777, 0o600);
+      NodeAssert.equal(NodeFS.statSync(z.backups).mode & 0o777, 0o700);
+      // Read by the zone's user, checked by nobody (systemd-run), both stood in for here.
+      NodeAssert.match(
+        ran.calls,
+        new RegExp(`^runuser -u invz-t1 -- .* snapshot ${z.data}/statev2\\.sqlite$`, "m"),
+      );
+      NodeAssert.match(
+        ran.calls,
+        /^systemd-run .*-p DynamicUser=yes .*-p PrivateNetwork=yes .*userdata\.py check$/m,
+      );
+      const checked = NodeChildProcess.spawnSync(
+        "python3",
+        ["-I", NodePath.join(ULTRA, "userdata.py"), "check"],
+        {
+          input: NodeFS.readFileSync(file),
+          encoding: "utf8",
+        },
+      );
+      NodeAssert.equal(checked.stdout.trim(), "ok 3 130");
+      NodeAssert.match(ran.stdout, /snapshotted, whole \(3 threads, migration 130\)/);
+      NodeAssert.ok(ran.calls.indexOf("snapshot") < ran.calls.indexOf("systemctl restart"));
+    } finally {
+      z.done();
+    }
+  },
+);
+
+for (const [why, setUp] of [
+  [
+    "isn't whole (an index that disagrees with its table)",
+    (z: ReturnType<typeof zone>) => database(NodePath.join(z.data, "statev2.sqlite"), 3, true),
+  ],
+  [
+    "isn't a database",
+    (z: ReturnType<typeof zone>) =>
+      NodeFS.writeFileSync(NodePath.join(z.data, "statev2.sqlite"), "not a database\n"),
+  ],
+] as const)
+  NodeTest.test(`a database that ${why} stops the release before current moves`, gnu, () => {
+    const z = zone({ releases: [A, B], current: A, answers: [B], threads: null });
+    try {
+      setUp(z);
+      const ran = z.run(B);
+      NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+      NodeAssert.match(
+        ran.stderr,
+        /no release of [0-9a-f]{40}: no snapshot of the database to go back to/,
+      );
+      NodeAssert.equal(z.read.current(), `releases/${A}`);
+      NodeAssert.deepEqual(z.read.snapshots(), []);
+      NodeAssert.doesNotMatch(ran.calls, /systemctl restart/);
+    } finally {
+      z.done();
+    }
+  });
+
+NodeTest.test("the five newest snapshots stay", gnu, () => {
+  const z = zone({ releases: [A, B], current: A, answers: [B] });
+  try {
+    NodeFS.mkdirSync(z.backups);
+    const old = [1, 2, 3, 4, 5, 6].map((day) => `${A.slice(0, 12)}-2026110${day}T000000Z.sqlite`);
+    old.forEach((name, index) => {
+      NodeFS.writeFileSync(NodePath.join(z.backups, name), "");
+      NodeFS.utimesSync(
+        NodePath.join(z.backups, name),
+        1_700_000_000 + index,
+        1_700_000_000 + index,
+      );
+    });
+    NodeAssert.equal(z.run(B).status, 0);
+    const kept = z.read.snapshots();
+    NodeAssert.equal(kept.length, 5, kept.join(" "));
+    NodeAssert.deepEqual(
+      kept.filter((name) => old.includes(name)),
+      old.slice(2),
+    );
+  } finally {
+    z.done();
+  }
+});
+
+NodeTest.test("a zone's first release, with no database yet, needs no snapshot", gnu, () => {
+  const z = zone({ releases: [A, B], current: A, answers: [B], threads: null });
+  try {
+    const ran = z.run(B);
+    NodeAssert.equal(ran.status, 0, ran.stderr);
+    NodeAssert.match(ran.stdout, /no database in .* yet: nothing to snapshot/);
+    NodeAssert.equal(z.read.current(), `releases/${B}`);
+  } finally {
+    z.done();
+  }
+});
+
+NodeTest.test(
+  "once a release answers, current and the two put in place before it stay",
+  gnu,
+  () => {
+    const releases = [1, 2, 3, 4, 5, 6].map(sha);
+    // 6 was put in place last but isn't the one going live (a candidate): it goes too.
+    const z = zone({ releases, current: releases[3], answers: [releases[4]!] });
+    try {
+      NodeFS.mkdirSync(NodePath.join(z.base, "releases", ".new-cut-short"));
+      const ran = z.run(releases[4]!);
+      NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
+      NodeAssert.deepEqual(z.read.releases(), [releases[2], releases[3], releases[4]]);
+      NodeAssert.equal(ran.stdout.match(/^pruned release /gm)?.length, 3);
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a release that doesn't answer goes back to the one before, and nothing is pruned",
+  gnu,
+  () => {
+    const releases = [1, 2, 3, 4].map(sha);
+    const z = zone({ releases, current: releases[2], answers: [releases[2]!] });
+    try {
+      const ran = z.run(releases[3]!);
+      NodeAssert.equal(ran.status, 1);
+      NodeAssert.match(ran.stderr, /doesn't answer/);
+      NodeAssert.match(ran.stderr, /back on /);
+      NodeAssert.equal(z.read.current(), `releases/${releases[2]}`);
+      NodeAssert.deepEqual(z.read.releases(), releases);
+      NodeAssert.equal(ran.calls.match(/^systemctl restart/gm)?.length, 2);
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "--no-start snapshots and moves current, and restarts and prunes nothing",
+  gnu,
+  () => {
+    const releases = [1, 2, 3, 4, 5].map(sha);
+    const z = zone({ releases, current: releases[3], answers: [releases[4]!] });
+    try {
+      const ran = z.run(releases[4]!, "--no-start");
+      NodeAssert.equal(ran.status, 0, ran.stderr);
+      NodeAssert.equal(z.read.current(), `releases/${releases[4]}`);
+      NodeAssert.equal(z.read.snapshots().length, 1);
+      NodeAssert.doesNotMatch(ran.calls, /systemctl/);
+      NodeAssert.deepEqual(z.read.releases(), releases);
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test("release.sh puts a release live through switch.sh, after its checks", () => {
+  const release = NodeFS.readFileSync(NodePath.join(ULTRA, "release.sh"), "utf8");
+  NodeAssert.match(release, /^declare -F switch_to > \/dev\/null \|\| /m);
+  NodeAssert.ok(release.trimEnd().endsWith('switch_to "$SHA" "${3:-}"'));
+  NodeAssert.doesNotMatch(release, /^point\(\)|ln -sfnT/m);
+  for (const caller of ["../release-ultra.sh", "runner/deploy.sh"])
+    NodeAssert.doesNotMatch(
+      NodeFS.readFileSync(NodePath.join(ULTRA, caller), "utf8"),
+      /zone\.sh"? "?\S*release\.sh/,
+      `${caller} sends switch.sh between zone.sh and release.sh`,
+    );
+});

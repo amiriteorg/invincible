@@ -122,6 +122,7 @@ function release(gateFor: string | null, env: Readonly<Record<string, string>> =
     "sync-ultra.sh",
     "ultra/zone.sh",
     "ultra/gate.sh",
+    "ultra/switch.sh",
     "ultra/release.sh",
     "ultra/invz.service",
   ]) {

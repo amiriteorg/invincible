@@ -184,3 +184,16 @@ NodeTest.test("the runner's egress rule loads through the guard alone", () => {
   NodeAssert.match(setup, /invz-nft-load --validate "\/etc\/\$U\/egress\.nft"/);
   NodeAssert.doesNotMatch(setup, /nft (-f|--file)/);
 });
+
+// A release's build folder is a whole install (5 GB on 6 Dec), and every deploy left its own behind.
+NodeTest.test("the deploy removes its build's folder, as its user, once the release is in", () => {
+  const deploy = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "runner/deploy.sh"), "utf8")
+    .trimEnd()
+    .split("\n");
+  NodeAssert.equal(
+    deploy.at(-2),
+    'cat "$LIB/zone.sh" "$LIB/switch.sh" "$LIB/release.sh" | bash -s -- "$NAME" "$SHA"',
+  );
+  NodeAssert.equal(deploy.at(-1), 'as invrelease rm -rf "/home/invrelease/src/$NAME"');
+  NodeAssert.match(deploy.join("\n"), /^set -euo pipefail$/m);
+});

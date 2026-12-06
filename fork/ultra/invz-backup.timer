@@ -1,0 +1,12 @@
+# Zone @ZONE@'s data offsite once a day (invz-@ZONE@-backup.service); a day the machine slept through is caught up.
+[Unit]
+Description=Zone @ZONE@'s data offsite, daily
+
+[Timer]
+OnCalendar=*-*-* 03:20:00 UTC
+RandomizedDelaySec=20min
+FixedRandomDelay=yes
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,25 @@
+# Root's own: /etc/systemd/system/invz-@ZONE@-backup.service (fork/ultra/setup.sh). Zone @ZONE@'s data, encrypted, to
+# Cloudflare R2 (fork/ultra/backup.sh run, root's copy in /usr/local/lib/invz), daily by its timer; a failure tells the owner
+# by mail and phone (Ultra's sovware-alert).
+[Unit]
+Description=Zone @ZONE@'s data, encrypted, to Cloudflare R2
+Wants=network-online.target
+After=network-online.target
+OnFailure=sovware-alert@%n.service
+
+[Service]
+Type=oneshot
+Environment=INVAPP_ZONE=@ZONE@ INVAPP_PORT=@PORT@
+ExecStart=/usr/local/lib/invz/backup.sh run
+# The bucket's key and settings, and the age recipient (root's, 0600): this unit alone reads them, as its credentials.
+LoadCredential=r2:/root/invincible-backups/r2/credentials.env
+LoadCredential=recipient:/root/invincible-backups/r2/recipient.txt
+TimeoutStartSec=30min
+Nice=10
+IOSchedulingClass=idle
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+# Its own folder; and the zone's data, where SQLite keeps a reader's shared memory (the zone's user reads it).
+ReadWritePaths=/var/backups/invz-@ZONE@ /home/invz-@ZONE@/.invincible-app/userdata

@@ -149,11 +149,12 @@ NodeTest.test("a zone that runs but doesn't answer is a problem, and isn't stopp
 NodeTest.test(
   "it waits for an answer longer than a release does, so a slow healthy start never alerts",
   () => {
-    const release = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "release.sh"), "utf8");
+    // A release waits for its answer in switch.sh (release.sh's).
+    const release = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "switch.sh"), "utf8");
     const waits = /answers\(\) \{ for _ in \$\(seq 1 (\d+)\); do .*?sleep ([\d.]+); done/.exec(
       release,
     );
-    NodeAssert.ok(waits, "release.sh's answers() as it is");
+    NodeAssert.ok(waits, "switch.sh's answers() as it is");
     const own = /^TRIES=(\d+) INTERVAL=(\d+)$/m.exec(NodeFS.readFileSync(SCRIPT, "utf8"));
     NodeAssert.ok(own);
     NodeAssert.ok(Number(own[1]) * Number(own[2]) >= 2 * Number(waits[1]) * Number(waits[2]));

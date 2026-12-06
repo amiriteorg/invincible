@@ -8,8 +8,9 @@
 #      lock, which release.sh takes too;
 #   2. its gate passed (/home/invci/gates/inv2-<sha12>, fork/ultra/gate.sh);
 #   3. the release builder builds it from the commit fetched anew (fork/ultra/build.sh, as invrelease);
-#   4. root's copies of the zone's unit and release script put it in place (fork/ultra/release.sh: it goes back to the
-#      release before if the new one doesn't answer).
+#   4. root's copies of the zone's unit and release script put it in place (fork/ultra/release.sh and switch.sh: the
+#      database snapshotted first, and back to the release before if the new one doesn't answer); then its build's folder,
+#      a whole install that is the release's now, goes.
 set -euo pipefail
 umask 022
 [ "$(id -u)" = 0 ] || { echo "as root" >&2; exit 1; }
@@ -84,4 +85,5 @@ export INVAPP_ZONE=$ZONE INVAPP_PORT=$PORT
   { echo "no release into zone $ZONE: it was set up before its loopback rule; run fork/ultra/setup.sh for it first" >&2; exit 1; }
 sed -e "s#@ZONE@#$INVAPP_ZONE#g" -e "s#@PORT@#$INVAPP_PORT#g" "$LIB/invz.service" > "/etc/systemd/system/.$ZONE_UNIT.new"
 mv "/etc/systemd/system/.$ZONE_UNIT.new" "/etc/systemd/system/$ZONE_UNIT"
-cat "$LIB/zone.sh" "$LIB/release.sh" | bash -s -- "$NAME" "$SHA"
+cat "$LIB/zone.sh" "$LIB/switch.sh" "$LIB/release.sh" | bash -s -- "$NAME" "$SHA"
+as invrelease rm -rf "/home/invrelease/src/$NAME"

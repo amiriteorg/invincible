@@ -1,0 +1,378 @@
+// Run: node --test fork/ultra/backup.test.ts
+// A zone's data offsite (fork/ultra/backup.sh): packed by the zone's user, encrypted, put at a key of its own with its sha256,
+// never overwritten or deleted; the drill reads the newest back. A folder stands in for the bucket (curl here refuses an
+// overwrite, as its lock does), age's stand-in writes its header, and the pack opens with fork/ultra/userdata.py verify.
+import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeTest from "node:test";
+
+const ULTRA = import.meta.dirname;
+const LIVE = `${"c".repeat(12)}${"0".repeat(28)}`;
+const KEY_ID = "AKIDTEST0123456789";
+const SECRET = "s3cretTEST9876543210abcdef";
+const ENDPOINT = "https://account.r2.example.invalid";
+const BUCKET = "invincible-backups";
+const OBJECT = /^invz-t1\/\d{4}\/\d{2}\/\d{2}\/userdata-\d{8}T\d{6}Z\.tar\.gz\.age$/;
+
+/** curl as backup.sh asks it, against a folder that stands for the bucket. */
+const CURL = `#!/usr/bin/env node
+const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
+const args = process.argv.slice(2);
+let method = "GET", out = null, upload = null, dump = null, write = null, config = false, sigv4 = null, url = null;
+const headers = {};
+for (let i = 0; i < args.length; i++) {
+  const a = args[i];
+  if (a === "-K") config = args[++i] === "-";
+  else if (a === "-sS") {}
+  else if (a === "--aws-sigv4") sigv4 = args[++i];
+  else if (a === "-X") method = args[++i];
+  else if (a === "-o") out = args[++i];
+  else if (a === "-w") write = args[++i];
+  else if (a === "-T") upload = args[++i];
+  else if (a === "-D") dump = args[++i];
+  else if (a === "-H") { const h = args[++i], at = h.indexOf(":"); headers[h.slice(0, at).trim().toLowerCase()] = h.slice(at + 1).trim(); }
+  else if (!a.startsWith("-")) url = a;
+  else { console.error("curl stand-in: no such option " + a); process.exit(2); }
+}
+const user = config ? (/^user = "([^"]*)"$/m.exec(fs.readFileSync(0, "utf8")) ?? [])[1] : undefined;
+fs.appendFileSync(process.env.S3_LOG, JSON.stringify({ args, method, url, user }) + "\\n");
+const reply = (status, body = Buffer.alloc(0), extra = {}) => {
+  if (out) fs.writeFileSync(out, body);
+  if (dump) fs.writeFileSync(dump, "HTTP/1.1 " + status + "\\r\\n" + Object.entries(extra).map(([k, v]) => k + ": " + v + "\\r\\n").join("") + "\\r\\n");
+  if (write === "%{http_code}") process.stdout.write(String(status));
+  process.exit(0);
+};
+const u = new URL(url);
+const [, bucket, ...rest] = u.pathname.split("/");
+if (user !== process.env.S3_USER || sigv4 !== "aws:amz:auto:s3" || u.origin !== process.env.S3_ENDPOINT || bucket !== process.env.S3_BUCKET) reply(403);
+const key = decodeURIComponent(rest.join("/")), dir = process.env.BUCKET_DIR;
+const file = (k) => path.join(dir, encodeURIComponent(k));
+if (method === "PUT") {
+  const body = fs.readFileSync(upload);
+  if (crypto.createHash("sha256").update(body).digest("hex") !== headers["x-amz-content-sha256"]) reply(400);
+  if (fs.existsSync(file(key))) reply(409);
+  fs.writeFileSync(file(key), body);
+  fs.writeFileSync(file(key) + ".meta", JSON.stringify({ sha256: headers["x-amz-meta-sha256"] }));
+  reply(200);
+}
+if (method === "GET" && key === "" && u.searchParams.get("list-type") === "2") {
+  const prefix = u.searchParams.get("prefix") ?? "";
+  const keys = fs.readdirSync(dir).filter((n) => !n.endsWith(".meta")).map(decodeURIComponent).filter((k) => k.startsWith(prefix)).sort();
+  reply(200, Buffer.from('<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><IsTruncated>false</IsTruncated>' +
+    keys.map((k) => "<Contents><Key>" + k + "</Key><Size>" + fs.statSync(file(k)).size + "</Size></Contents>").join("") + "</ListBucketResult>"));
+}
+if (method === "GET") {
+  if (!fs.existsSync(file(key))) reply(404);
+  reply(200, fs.readFileSync(file(key)), { "x-amz-meta-sha256": JSON.parse(fs.readFileSync(file(key) + ".meta", "utf8")).sha256 });
+}
+reply(405);
+`;
+
+/** age -R <recipients>: the header age writes (to one X25519 recipient), then what it was given, as it is. */
+const AGE = `#!/usr/bin/env bash
+[ "$1" = -R ] && grep -q '^age1' "$2" || exit 1
+printf 'age-encryption.org/v1\\n-> X25519 c3RhbmQtaW4\\nc3RhbmQtaW4gYm9keQ\\n--- c3RhbmQtaW4gbWFj\\n'
+cat
+`;
+
+function database(path: string, threads: number) {
+  const made = NodeChildProcess.spawnSync(
+    "python3",
+    [
+      "-I",
+      "-c",
+      `import sqlite3, sys
+db = sqlite3.connect(sys.argv[1]); db.execute("PRAGMA journal_mode=WAL")
+db.execute("CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY)")
+db.executemany("INSERT INTO orchestration_v2_projection_threads VALUES (?)", [(f"t{i}",) for i in range(int(sys.argv[2]))])
+db.execute("CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, created_at TEXT, name TEXT)")
+db.executemany("INSERT INTO effect_sql_migrations VALUES (?, '', ?)", [(i, f"m{i}") for i in range(1, 131)])
+db.commit(); db.close()`,
+      path,
+      String(threads),
+    ],
+    { encoding: "utf8" },
+  );
+  NodeAssert.equal(made.status, 0, made.stderr);
+}
+
+function world() {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-backup-"));
+  const at = (...parts: string[]) => NodePath.join(root, ...parts);
+  for (const dir of ["opt/releases", "userdata/secrets", "backups", "bucket", "creds", "bin"])
+    NodeFS.mkdirSync(at(dir), { recursive: true });
+  NodeFS.mkdirSync(at("opt/releases", LIVE));
+  NodeFS.symlinkSync(`releases/${LIVE}`, at("opt/current"));
+  database(at("userdata/statev2.sqlite"), 3);
+  NodeFS.writeFileSync(at("userdata/settings.json"), '{"providers":{}}\n');
+  NodeFS.writeFileSync(at("userdata/secrets/server-signing-key"), "a secret of the server's\n");
+  NodeFS.writeFileSync(
+    at("creds/r2"),
+    `AWS_ACCESS_KEY_ID=${KEY_ID}\nAWS_SECRET_ACCESS_KEY="${SECRET}"\nR2_ENDPOINT=${ENDPOINT}/\nR2_BUCKET=${BUCKET}\n`,
+  );
+  NodeFS.writeFileSync(at("creds/recipient"), `age1${"q".repeat(58)}\n`);
+  const stubs: Record<string, string> = {
+    curl: CURL,
+    age: AGE,
+    id: '#!/usr/bin/env bash\n[ "$1" = -u ] && echo 0 || exec /usr/bin/id "$@"\n',
+    runuser:
+      '#!/usr/bin/env bash\necho "runuser $*" >> "$CALLS"\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n',
+  };
+  for (const [name, body] of Object.entries(stubs))
+    NodeFS.writeFileSync(at("bin", name), body, { mode: 0o755 });
+  const run = (mode: string) => {
+    const script = [
+      NodeFS.readFileSync(NodePath.join(ULTRA, "zone.sh"), "utf8"),
+      `ZONE_BASE='${at("opt")}' ZONE_DATA='${at("userdata")}' ZONE_BACKUPS='${at("backups")}' INVZ_LIB='${ULTRA}'`,
+      NodeFS.readFileSync(NodePath.join(ULTRA, "backup.sh"), "utf8"),
+    ].join("\n");
+    return NodeChildProcess.spawnSync("bash", ["-s", "--", mode], {
+      input: script,
+      encoding: "utf8",
+      env: {
+        PATH: `${at("bin")}:${process.env.PATH}`,
+        INVAPP_ZONE: "t1",
+        INVAPP_PORT: "7400",
+        CREDENTIALS_DIRECTORY: at("creds"),
+        CALLS: at("calls"),
+        S3_LOG: at("requests"),
+        S3_USER: `${KEY_ID}:${SECRET}`,
+        S3_ENDPOINT: ENDPOINT,
+        S3_BUCKET: BUCKET,
+        BUCKET_DIR: at("bucket"),
+      },
+    });
+  };
+  const objects = () =>
+    NodeFS.readdirSync(at("bucket"))
+      .filter((name) => !name.endsWith(".meta"))
+      .map(decodeURIComponent)
+      .sort();
+  const object = (key: string) => NodePath.join(at("bucket"), encodeURIComponent(key));
+  const requests = () =>
+    NodeFS.existsSync(at("requests"))
+      ? NodeFS.readFileSync(at("requests"), "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as { args: string[]; method: string; url: string })
+      : [];
+  /** An object put by hand, as the bucket would hold it. */
+  const put = (key: string, body: Buffer) => {
+    NodeFS.writeFileSync(object(key), body);
+    const sha256 = NodeCrypto.createHash("sha256").update(body).digest("hex");
+    NodeFS.writeFileSync(`${object(key)}.meta`, JSON.stringify({ sha256 }));
+  };
+  return {
+    root,
+    at,
+    run,
+    objects,
+    object,
+    requests,
+    put,
+    done: () => NodeFS.rmSync(root, { recursive: true, force: true }),
+  };
+}
+
+/** What the recipient's identity would open: the pack under age's header. */
+function opened(body: Buffer): Buffer {
+  const end = body.indexOf("\n--- ");
+  return body.subarray(body.indexOf("\n", end + 1) + 1);
+}
+
+NodeTest.test(
+  "the zone's data goes to the bucket packed by its user, encrypted, at a key of its own",
+  () => {
+    const w = world();
+    try {
+      const ran = w.run("run");
+      NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
+      const [key, ...others] = w.objects();
+      NodeAssert.match(key ?? "", OBJECT);
+      NodeAssert.deepEqual(others, []);
+      const body = NodeFS.readFileSync(w.object(key!));
+      const sha256 = NodeCrypto.createHash("sha256").update(body).digest("hex");
+      NodeAssert.equal(
+        JSON.parse(NodeFS.readFileSync(`${w.object(key!)}.meta`, "utf8")).sha256,
+        sha256,
+      );
+      NodeAssert.match(
+        ran.stdout,
+        new RegExp(`^put ${key}: ${body.length} bytes, sha256 ${sha256}$`, "m"),
+      );
+      NodeAssert.equal(
+        NodeFS.readFileSync(w.at("backups/offsite.log"), "utf8")
+          .trim()
+          .split(" ")
+          .slice(1)
+          .join(" "),
+        `${key} ${body.length} ${sha256}`,
+      );
+      NodeAssert.ok(body.subarray(0, 22).equals(Buffer.from("age-encryption.org/v1\n")));
+      NodeAssert.match(
+        NodeFS.readFileSync(w.at("calls"), "utf8"),
+        new RegExp(`^runuser -u invz-t1 -- env -i .* pack ${w.at("userdata")} t1 ${LIVE}$`, "m"),
+      );
+      const verified = NodeChildProcess.spawnSync(
+        "python3",
+        ["-I", NodePath.join(ULTRA, "userdata.py"), "verify"],
+        {
+          input: opened(body),
+          encoding: "utf8",
+        },
+      );
+      NodeAssert.equal(verified.status, 0, verified.stderr);
+      NodeAssert.match(
+        verified.stdout.trim(),
+        new RegExp(
+          `^ok: zone t1 of .*, release ${LIVE.slice(0, 12)}: 3 threads, as made; migration 130; integrity ok; 4 files$`,
+        ),
+      );
+      // Put, and nothing else; the bucket's key never in an argument.
+      NodeAssert.deepEqual(
+        w.requests().map((one) => one.method),
+        ["PUT"],
+      );
+      for (const one of w.requests())
+        NodeAssert.ok(
+          !JSON.stringify(one.args).includes(SECRET) && !JSON.stringify(one.args).includes(KEY_ID),
+        );
+    } finally {
+      w.done();
+    }
+  },
+);
+
+NodeTest.test("a database that isn't whole puts nothing in the bucket", () => {
+  const w = world();
+  try {
+    NodeFS.writeFileSync(w.at("userdata/statev2.sqlite"), "not a database\n");
+    const ran = w.run("run");
+    NodeAssert.equal(ran.status, 1);
+    NodeAssert.match(ran.stderr, /backup of zone t1: its data couldn't be packed and encrypted/);
+    NodeAssert.deepEqual(w.objects(), []);
+    NodeAssert.deepEqual(NodeFS.readdirSync(w.at("backups")), []);
+  } finally {
+    w.done();
+  }
+});
+
+NodeTest.test("the drill reads the newest backup back whole, and never deletes", () => {
+  const w = world();
+  try {
+    NodeAssert.equal(w.run("run").status, 0);
+    // An older one beside it: the drill takes the newest.
+    w.put(
+      "invz-t1/2026/11/01/userdata-20261101T032000Z.tar.gz.age",
+      Buffer.from("age-encryption.org/v1\nold\n"),
+    );
+    const drilled = w.run("drill");
+    NodeAssert.equal(drilled.status, 0, drilled.stdout + drilled.stderr);
+    const [, newest] = w.objects();
+    NodeAssert.match(
+      drilled.stdout,
+      new RegExp(
+        `^drill: ${newest}, 0 h old, \\d+ bytes, sha256 as put \\([0-9a-f]{64}\\), an age file to an X25519 recipient;`,
+      ),
+    );
+    NodeAssert.deepEqual(
+      w.requests().map((one) => one.method),
+      ["PUT", "GET", "GET"],
+    );
+  } finally {
+    w.done();
+  }
+});
+
+for (const [why, spoil, said] of [
+  [
+    "came back changed",
+    (w: ReturnType<typeof world>, key: string) => {
+      const body = NodeFS.readFileSync(w.object(key));
+      body[body.length - 1] ^= 1;
+      NodeFS.writeFileSync(w.object(key), body);
+    },
+    /came back with sha256 [0-9a-f]{64}, put with [0-9a-f]{64}/,
+  ],
+  [
+    "isn't an age file",
+    (w: ReturnType<typeof world>, key: string) => {
+      NodeFS.rmSync(w.object(key));
+      NodeFS.rmSync(`${w.object(key)}.meta`);
+      NodeFS.rmSync(w.at("backups/offsite.log"));
+      w.put(key, Buffer.from("PK\u0003\u0004 a zip, not age\n"));
+    },
+    /isn't an age file to an X25519 recipient/,
+  ],
+  [
+    "is over 36 hours old",
+    (w: ReturnType<typeof world>, key: string) => {
+      NodeFS.rmSync(w.object(key));
+      NodeFS.rmSync(`${w.object(key)}.meta`);
+      w.put(
+        "invz-t1/2026/11/01/userdata-20261101T032000Z.tar.gz.age",
+        Buffer.from("age-encryption.org/v1\n"),
+      );
+    },
+    /its newest backup, invz-t1\/2026\/11\/01\/userdata-20261101T032000Z\.tar\.gz\.age, is \d+ hours old/,
+  ],
+  [
+    "isn't there",
+    (w: ReturnType<typeof world>, key: string) => {
+      NodeFS.rmSync(w.object(key));
+      NodeFS.rmSync(`${w.object(key)}.meta`);
+    },
+    /no backup of it in the bucket/,
+  ],
+] as const)
+  NodeTest.test(`the drill fails where the newest backup ${why}`, () => {
+    const w = world();
+    try {
+      NodeAssert.equal(w.run("run").status, 0);
+      spoil(w, w.objects()[0]!);
+      const drilled = w.run("drill");
+      NodeAssert.equal(drilled.status, 1, drilled.stdout + drilled.stderr);
+      NodeAssert.match(drilled.stderr, said);
+    } finally {
+      w.done();
+    }
+  });
+
+NodeTest.test(
+  "each zone's units back up daily and read back after, as root with its credentials, and alert on failure",
+  () => {
+    const unit = (name: string) =>
+      NodeFS.readFileSync(NodePath.join(ULTRA, name), "utf8").split("\n");
+    for (const [service, mode] of [
+      ["invz-backup.service", "run"],
+      ["invz-backup-drill.service", "drill"],
+    ] as const) {
+      const lines = unit(service);
+      for (const line of [
+        "OnFailure=sovware-alert@%n.service",
+        `ExecStart=/usr/local/lib/invz/backup.sh ${mode}`,
+        "Environment=INVAPP_ZONE=@ZONE@ INVAPP_PORT=@PORT@",
+        "LoadCredential=r2:/root/invincible-backups/r2/credentials.env",
+      ])
+        NodeAssert.ok(lines.includes(line), `${service}: ${line}`);
+    }
+    NodeAssert.ok(
+      unit("invz-backup.service").includes(
+        "LoadCredential=recipient:/root/invincible-backups/r2/recipient.txt",
+      ),
+    );
+    for (const timer of ["invz-backup.timer", "invz-backup-drill.timer"])
+      NodeAssert.ok(unit(timer).includes("Persistent=true"), timer);
+    const setup = NodeFS.readFileSync(NodePath.join(ULTRA, "setup.sh"), "utf8");
+    NodeAssert.ok(
+      setup.includes(
+        'systemctl enable --now "invz-$INVAPP_ZONE-backup.timer" "invz-$INVAPP_ZONE-backup-drill.timer"',
+      ),
+    );
+    NodeAssert.ok(setup.includes('install -m 755 "$HERE/backup.sh" /usr/local/lib/invz/backup.sh'));
+  },
+);

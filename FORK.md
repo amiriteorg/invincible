@@ -207,6 +207,8 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `fork/ultra/agent-proof.sh`                                                                                                                                                                                                                     | Shows a real agent session works in a zone                                                             |
 | `fork/ultra/agents-update.mjs`, `fork/ultra/agents-update.test.ts`, `fork/ultra/invz-agents.{service,timer}`                                                                                                                                    | Keeps a zone's agents on the newest builds its server can drive                                        |
 | `fork/ultra/zone-health.sh`, `fork/ultra/zone-health.test.ts`, `fork/ultra/invz-health.{service,timer}`                                                                                                                                         | Watches a zone every 5 minutes: serving, behind its walls; a problem alerts the owner                  |
+| `fork/ultra/switch.sh`, `fork/ultra/switch.test.ts`, `fork/ultra/userdata.py`                                                                                                                                                                   | A release goes live: the database snapshotted before `current` moves, older releases pruned            |
+| `fork/ultra/backup.sh`, `fork/ultra/backup.test.ts`, `fork/ultra/invz-backup{,-drill}.{service,timer}`                                                                                                                                          | A zone's data offsite, encrypted, every day, and read back                                             |
 | `fork/ultra/invz-unit.test.ts`                                                                                                                                                                                                                  | A zone's unit keeps its confinement                                                                    |
 | `fork/ci-changes.test.ts`                                                                                                                                                                                                                       | Upstream's CI skips the fork's own files, but not those its apps import                                |
 | `fork/mini-build.sh`, `fork/mac/` (`build.sh`, `release.sh`, the release runner's `runner-job-started.sh` and `runner-job-completed.sh`)                                                                                                        | The Mac app: built on a GitHub-hosted Mac (or the mini), signed on the release runner (or the MacBook) |
@@ -260,6 +262,17 @@ All builds and tests run on Ultra as `invbuild` (`fork/sync-ultra.sh`), never on
   `fork/ultra/nft-load.sh`, which refuses one that could match root, a system account, nothing or a whole slice. The zone's
   unit holds no capabilities and keeps the kernel, devices and all but systemd's service syscalls (and the mount family
   bubblewrap needs) out of reach (`systemd-analyze security` 2.4); `fork/ultra/agent-proof.sh` shows an agent still works there.
+- **A zone's data.** Before `current` moves, `fork/ultra/switch.sh` (release.sh's) snapshots the zone's database with
+  SQLite's online backup API, as the zone's user, checked whole by nobody (`PRAGMA integrity_check`), into
+  `/var/backups/invz-<zone>/<live-sha12>-<utc>.sqlite` (root's, 0600; the 5 newest stay); with no whole snapshot the release
+  stops there, so a release that migrates the database always has the copy to go back to. Once a release answers, `current`
+  and the 2 releases put in place before it stay, and the deploy removes its build's folder. Every day the zone's data (the
+  database, `secrets/`, `settings.json`) goes to Cloudflare R2 (`fork/ultra/backup.sh`, `invz-<zone>-backup.timer`):
+  packed by the zone's user, encrypted with age to a recipient whose identity is kept off Ultra, put at a key of its own in a
+  bucket that keeps every object 30 days and ends it after 90 (nothing on Ultra deletes or overwrites one); a drill reads the
+  newest back after it (its age, size, sha256 and age header). Either failing alerts the owner. A copy opens where the
+  identity is: `age -d -i <identity> <object> | python3 -I fork/ultra/userdata.py verify` checks it whole (the database's
+  integrity, its threads and migration as made); `tar -xzf` then gives `statev2.sqlite`, `secrets/` and `settings.json`.
 
 ## Ultra's CI runner
 

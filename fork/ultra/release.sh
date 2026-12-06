@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Run as root on the server's machine, by fork/release-ultra.sh, after fork/ultra/zone.sh (with INVAPP_ZONE and INVAPP_PORT):
-#   cat fork/ultra/zone.sh fork/ultra/release.sh | ssh root@<host> "INVAPP_ZONE=… INVAPP_PORT=… bash -s -- <build-name> <sha> [--candidate | --no-start]"
-# What invrelease built becomes $ZONE_BASE/releases/<sha>, root's and read-only; `current` points at it; the zone's server
-# restarts, and goes back to the release before if the new one doesn't answer. --candidate stops before `current` moves;
-# the same call without it, later, finishes. Nothing of another zone, or of the old fork's live server, is touched.
+# Run as root on the server's machine, by fork/release-ultra.sh, after fork/ultra/zone.sh (with INVAPP_ZONE and INVAPP_PORT)
+# and fork/ultra/switch.sh:
+#   cat fork/ultra/zone.sh fork/ultra/switch.sh fork/ultra/release.sh | ssh root@<host> "INVAPP_ZONE=… INVAPP_PORT=… bash -s -- <build-name> <sha> [--candidate | --no-start]"
+# What invrelease built becomes $ZONE_BASE/releases/<sha>, root's and read-only; the database is snapshotted, `current`
+# points at it, and the zone's server restarts, going back to the release before if the new one doesn't answer
+# (switch.sh). --candidate stops before `current` moves; the same call without it, later, finishes. Nothing of another
+# zone, or of the old fork's live server, is touched.
 set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "as root" >&2; exit 1; }
 [ -n "${ZONE_BASE:-}" ] || { echo "fork/ultra/zone.sh first" >&2; exit 1; }
+declare -F switch_to > /dev/null || { echo "fork/ultra/switch.sh first" >&2; exit 1; }
 # The zone's unit loads its loopback rule through the guard: a zone set up before either would not start.
 [ -x /usr/local/sbin/invz-nft-load ] && [ -f "$ZONE_ETC/loopback.nft" ] ||
   { echo "zone $INVAPP_ZONE was set up before its loopback rule: run fork/ultra/setup.sh for it first" >&2; exit 1; }
@@ -57,19 +60,5 @@ systemd-run --quiet --pipe --wait --collect -p DynamicUser=yes -p PrivateNetwork
   -p NoNewPrivileges=yes -p RuntimeMaxSec=60 "$NODE" "$DEST/fork/ultra/node-writes.mjs" > /dev/null ||
   { echo "$NODE doesn't send every response whole (fork/ultra/node-writes.mjs): no release on it" >&2; exit 1; }
 
-point() { ln -sfnT "releases/$1" "$BASE/.current" && mv -T "$BASE/.current" "$BASE/current"; }
-answers() { for _ in $(seq 1 120); do curl -fs -m 2 -o /dev/null "http://127.0.0.1:$INVAPP_PORT/.well-known/t3/environment" && return 0; sleep 0.25; done; return 1; }
 [ "${3:-}" = --candidate ] && { echo "$SHA in place, not current"; exit 0; }
-OLD=$(readlink "$BASE/current" 2>/dev/null | sed 's#^releases/##' || true)
-point "$SHA"
-[ "${3:-}" = --no-start ] && { echo "$SHA in place, not started"; exit 0; }
-T0=$(date +%s%N)
-systemctl daemon-reload
-systemctl enable --quiet "$ZONE_UNIT"
-if systemctl restart "$ZONE_UNIT" && answers; then
-  echo "$SHA answers, $(( ($(date +%s%N) - T0) / 1000000 )) ms after the restart began"
-else
-  echo "$SHA doesn't answer" >&2
-  if [ -n "$OLD" ] && [ "$OLD" != "$SHA" ]; then point "$OLD"; systemctl restart "$ZONE_UNIT"; answers && echo "back on $OLD" >&2; fi
-  exit 1
-fi
+switch_to "$SHA" "${3:-}"
