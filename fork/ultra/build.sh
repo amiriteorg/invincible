@@ -5,12 +5,16 @@
 # stops after the install.
 set -euo pipefail
 case "$(id -un)" in invbuild|invrelease|invci) ;; *) echo "as invbuild, invrelease or invci, not $(id -un)" >&2; exit 1;; esac
-# INVAPP_NODE=/opt/invincible-app/node-v<version>: built with a Node in place beside the one the server runs.
-case "${INVAPP_NODE:-}" in "" | /opt/invincible-app/node-v[0-9]*) ;; *) echo "INVAPP_NODE is a Node beside the one in use: /opt/invincible-app/node-v<version>" >&2; exit 1;; esac
+# The Node a zone's server runs (/opt/invz-<zone>/node, fork/ultra/setup.sh): INVAPP_ZONE's, or that of the first zone this
+# machine deploys to (/etc/invz-deploy.zones). INVAPP_NODE=/opt/invz-<zone>/node-v<version>: a Node in place beside it.
+ZONE=${INVAPP_ZONE:-$(awk 'NF && $1 !~ /^#/ {print $1; exit}' /etc/invz-deploy.zones 2> /dev/null)}
+case "$ZONE" in "" | *[!a-z0-9]*) echo "no zone's Node to use: set INVAPP_ZONE, or list the zone in /etc/invz-deploy.zones" >&2; exit 1;; esac
+case "${INVAPP_NODE:-}" in "" | "/opt/invz-$ZONE/node-v"[0-9]*) ;; *) echo "INVAPP_NODE is a Node beside the zone's: /opt/invz-$ZONE/node-v<version>" >&2; exit 1;; esac
 case "${INVAPP_NODE:-}" in *[!a-z0-9./-]* | *..*) echo "bad INVAPP_NODE" >&2; exit 1;; esac
+NODE_HOME=${INVAPP_NODE:-/opt/invz-$ZONE/node}
 # No update feed: upstream's web build takes GITHUB_REPOSITORY, which every Actions job sets, as where updates come from.
 unset GITHUB_REPOSITORY INVAPP_DESKTOP_UPDATE_REPOSITORY T3CODE_DESKTOP_UPDATE_REPOSITORY
-export PATH="$HOME/.local/bin:${INVAPP_NODE:-/opt/invincible-app/node}/bin:/usr/local/bin:/usr/bin:/bin" CI=1 DO_NOT_TRACK=1 VP_REMOTE_CACHE=off
+export PATH="$HOME/.local/bin:$NODE_HOME/bin:/usr/local/bin:/usr/bin:/bin" CI=1 DO_NOT_TRACK=1 VP_REMOTE_CACHE=off
 cd "$1"
 PNPM=$(node -p 'require("./package.json").packageManager.split("@")[1].split("+")[0]')
 [ "$(pnpm --version 2>/dev/null)" = "$PNPM" ] || npm install --global --prefix "$HOME/.local" --ignore-scripts "pnpm@$PNPM"

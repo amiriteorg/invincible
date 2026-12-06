@@ -218,9 +218,9 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `fork/icons.mjs`, `fork/reword.mjs`, `fork/mac/app-icon.icon/`                                                                                                                                                                                  | A built copy's icons and packaging words                                                               |
 | `fork/mac/after-pack.cjs`, `fork/mac/display-name.sh`                                                                                                                                                                                           | The name macOS shows the Mac app by, put in as it is packed                                            |
 | `fork/upstream-merge.sh`, `fork/upstream-merge.test.ts`, `fork/reviewed-github.txt`                                                                                                                                                             | Taking upstream's changes; the files under `.github/` a person has read                                |
-| `fork/sync-ultra.sh`, `fork/ultra/build.sh`, `fork/ultra/tests.sh`, `fork/ultra/failures.mjs`, `fork/ultra/verdict.mjs`, `fork/ultra/known-failing.txt`, `fork/ultra/left.sh`                                                                   | Building and testing on Ultra                                                                          |
+| `fork/sync-ultra.sh`, `fork/ultra/build.sh`, `fork/ultra/tests.sh`, `fork/ultra/quiet.sh`, `fork/ultra/failures.mjs`, `fork/ultra/verdict.mjs`, `fork/ultra/known-failing.txt`, `fork/ultra/left.sh`                                            | Building and testing on Ultra                                                                          |
 | `fork/release-ultra.sh`, `fork/ultra/gate.sh`, `fork/ultra/gate.test.ts`, `fork/ultra/zone.sh`, `fork/ultra/release.sh`, `fork/ultra/setup.sh`, `fork/ultra/invz.service`, `fork/ultra/invz-egress.{nft,service}`, `fork/ultra/node-writes.mjs` | Releasing a gated commit to a zone                                                                     |
-| `fork/ultra/runner/` (`setup.sh`, `egress.nft`, `job-started.sh`, `walls.sh`, `deploy.sh`), `fork/ultra/runner.test.ts`                                                                                                                         | Ultra's CI runner: gates main, deploys to a zone                                                       |
+| `fork/ultra/runner/` (`setup.sh`, `egress.nft`, `job-started.sh`, `walls.sh`, `deploy.sh`, `drift.sh`), `fork/ultra/runner.test.ts`                                                                                                             | Ultra's CI runner: gates main, deploys to a zone                                                       |
 | `fork/ultra/nft-load.sh`, `fork/ultra/nft-load.test.ts`                                                                                                                                                                                         | nft rules load only if none can wall root                                                              |
 | `fork/ultra/invz-loopback.nft`                                                                                                                                                                                                                  | A zone reaches only its own loopback listeners                                                         |
 | `fork/ultra/agent-proof.sh`                                                                                                                                                                                                                     | Shows a real agent session works in a zone                                                             |
@@ -260,15 +260,20 @@ All builds and tests run on Ultra as `invbuild` (`fork/sync-ultra.sh`), never on
 
 - `INVAPP_BUILD_HOST=root@<host> fork/sync-ultra.sh <name> [--install | --tests]` copies the tree to
   `/home/invbuild/src/<name>` and builds there (server, web, the desktop bundle, then `fork/check-dist.mjs`); `--tests`
-  first runs upstream's whole suite and typecheck as its CI does (`fork/ultra/tests.sh`), and the fork's own tests.
+  first runs upstream's whole suite and typecheck as its CI does (`fork/ultra/tests.sh`), and the fork's own tests. Both
+  run on the Node a zone's server runs, `/opt/invz-<zone>/node` (`INVAPP_ZONE`'s zone, or the first in
+  `/etc/invz-deploy.zones`), or with `INVAPP_NODE=/opt/invz-<zone>/node-v<version>` on one in place beside it.
 - The suites whose loopback ports the build user's egress rule refuses (the web's browser tests, the SSH launcher's and
   the server's) run in a network namespace of their own (`bwrap`, no privilege); the rest on the machine's network, as
   upstream's CI runs all. `--baseline` runs the same on upstream's own commit: what fails there on that machine may be
-  listed in `fork/ultra/known-failing.txt`, with why; nothing else may.
+  listed in `fork/ultra/known-failing.txt`, with why; nothing else may. The web's browser tests, which time themselves,
+  wait first for a quiet machine (`fork/ultra/quiet.sh`: no other runner's job, a load under a quarter of its threads; 20
+  minutes at most, then they run anyway, and `quiet.log` says so); nothing is run again.
 - **The gate**: `fork/sync-ultra.sh --gate` runs it all for a clean commit, in a folder made new for it, and records
   `gate-out/<sha>/` there. `fork/release-ultra.sh` asks `fork/ultra/gate.sh` first and builds nothing for a commit without a
-  whole gate (every suite on the list `tests.sh` wrote before it ran anything finished; none failed but for upstream's own
-  listed failures; the typecheck and the fork's tests passed): a build that only compiled is never shipped.
+  whole gate (every suite on the list `tests.sh` wrote before it ran anything finished; none failed but where its failures
+  are exactly upstream's own listed ones, an unhandled error or anything else beside them failing it; the typecheck and
+  the fork's tests passed; `node-version` names the Node it ran on): a build that only compiled is never shipped.
   `node --test fork/ultra/gate.test.ts` holds the refusal. Putting an older commit back is this, by hand, from a checkout of
   that commit: it gates the commit with its own `tests.sh` and asks its own `gate.sh`, so whichever `gate.sh` root has for
   `invz-deploy` (which never moves a zone back) doesn't matter. A gate of that commit already there
@@ -298,7 +303,10 @@ request: the group serves `.github/workflows/ultra.yml` from main alone, every j
 Its user `invci` reaches the internet and DNS, and on loopback only listeners of its own unit (`fork/ultra/runner/egress.nft`:
 a connection it opens is marked, and the listener's cgroup must be the runner's); not the tailnet, private ranges, Docker's
 bridge, this machine's other ports or the old fork's live server, whichever port they hold. `fork/ultra/runner/walls.sh`
-shows it from inside each gate job. `fork/ultra/runner/setup.sh` makes it all, as root, with a registration token on stdin.
+shows it from inside each gate job. The deploy refuses a commit whose gate ran on another Node than the zone's unit runs,
+and names, as warnings in its log and the run's summary, each of root's copies of the fork's scripts that isn't the
+commit's file (`fork/ultra/runner/drift.sh`). `fork/ultra/runner/setup.sh` makes it all, as root, with a registration token
+on stdin; the runner's unit runs at systemd's default CPU and IO weight and nice.
 
 ## The Mac release
 
