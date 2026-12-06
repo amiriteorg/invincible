@@ -6,7 +6,7 @@
 38a764eab6d7cd5a0a173e1e29a6dcd4eac729b1  .github/ISSUE_TEMPLATE/bug_report.yml
 4f4940ba6655dc008db1986fb879d2c7180e9c9f  .github/ISSUE_TEMPLATE/config.yml
 b339d59e2ba318840061bac701175bb8eac0e123  .github/ISSUE_TEMPLATE/via-triage.yml
-b01d3e664a7a2cb6b7b18d8ee88bcfa6b936be70  .github/README.md
+5378a7852e83d19b7ba554415548a625731eda25  .github/README.md
 56e3f03525e0135bbcd15806f21de6598c63db30  .github/SECURITY.md
 484b9f76ecce1cc9ceba9a4dc11abf7e247a5744  .github/TRIAGE_EXEMPTIONS.td
 36ef8fc5fb09fd9992b6cbd15053b371066cf318  .github/VOUCHED.td

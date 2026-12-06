@@ -11,7 +11,7 @@ import { T3Wordmark } from "./T3Wordmark";
 import { IPAD_HOME_TITLE_OFFSET } from "../../../apps/mobile/src/lib/layoutMetrics";
 import { resolveMobileStageLabel } from "../../../apps/mobile/src/lib/mobileBranding";
 import { useAndroidControlSizing } from "../../../apps/mobile/src/components/ui/useAndroidControlSizing";
-import { PRODUCT } from "../../ids.ts";
+import { DISPLAY_NAME } from "../../ids.ts";
 
 const BRAND_MAX_FONT_SCALE = 1.4;
 
@@ -37,6 +37,8 @@ export function CompactBrandTitle(
   const [fullWidth, setFullWidth] = useState<number | null>(null);
   const showStage =
     !props.fit || availableWidth === null || fullWidth === null || fullWidth <= availableWidth;
+  // While it is measured, nothing in the title may shrink: a name that could would make it fit, and keep the badge.
+  const shrinks = !props.fit || !showStage;
 
   const title = (
     <View
@@ -44,14 +46,15 @@ export function CompactBrandTitle(
         props.fit && showStage ? (event) => setFullWidth(event.nativeEvent.layout.width) : undefined
       }
       aria-level={1}
-      accessibilityLabel={props.accessibilityLabel ?? gt`${{ product: PRODUCT }}, Threads`}
+      accessibilityLabel={props.accessibilityLabel ?? gt`${{ product: DISPLAY_NAME }}, Threads`}
       accessible
       role="heading"
       className="flex-row items-center gap-1.5"
       style={[
         { marginLeft: titleOffset },
         Platform.OS === "android" && { gap: 5.25 * scale },
-        props.fit && { flexShrink: 0 },
+        // Measured whole while the badge shows; without it, a name that still doesn't fit shrinks within the row.
+        props.fit && (showStage ? { flexShrink: 0 } : { flexShrink: 1, minWidth: 0 }),
       ]}
     >
       <T3Wordmark colorClassName="accent-icon" height={Math.round(15 * scale)} />
@@ -59,10 +62,14 @@ export function CompactBrandTitle(
       <Text
         allowFontScaling={props.allowFontScaling}
         maxFontSizeMultiplier={BRAND_MAX_FONT_SCALE}
+        numberOfLines={shrinks ? 1 : undefined}
         className="font-t3-medium text-foreground-muted"
-        style={{ fontSize: 21 * scale, letterSpacing: -0.5 * scale }}
+        style={[
+          { fontSize: 21 * scale, letterSpacing: -0.5 * scale },
+          shrinks && { flexShrink: 1 },
+        ]}
       >
-        {PRODUCT}
+        {DISPLAY_NAME}
       </Text>
       {showStage ? (
         <View

@@ -6,7 +6,10 @@ import { expect, it, vi } from "vite-plus/test";
 
 const bridge = vi.hoisted(() => ({ ios: undefined as StackHeaderConfigProps["ios"] }));
 
-vi.mock("react-native", () => ({ StyleSheet: { flatten: (style: unknown) => style } }));
+vi.mock("react-native", () => ({
+  StyleSheet: { flatten: (style: unknown) => style },
+  useWindowDimensions: () => ({ fontScale: 1 }),
+}));
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardController: { dismiss: vi.fn() },
   useKeyboardState: () => false,
@@ -27,7 +30,7 @@ vi.mock("react-native-screens", () => ({
   },
 }));
 
-import { V5StackHeader } from "./V5StackHeader.ios";
+import { headerItemsWidth, V5StackHeader } from "./V5StackHeader.ios";
 
 it.each(["leadingItems", "trailingItems", "toolbarItems"] as const)(
   "updates native enabled state after permissions change in %s",
@@ -72,5 +75,31 @@ it.each(["leadingItems", "trailingItems", "toolbarItems"] as const)(
       act(() => root.unmount());
       vi.unstubAllGlobals();
     }
+  },
+);
+
+// The room UIKit leaves the workspace's title on a 375pt iPhone (iOS 27), measured from the accessibility tree, beside
+// the search button alone and with Recent searches beside it, at the default, extra-large and largest text sizes.
+it.each([
+  { buttons: 1, fontScale: 1, room: 287 },
+  { buttons: 1, fontScale: 1.118, room: 287 },
+  { buttons: 1, fontScale: 3.571, room: 287 },
+  { buttons: 2, fontScale: 1, room: 227 },
+  { buttons: 2, fontScale: 1.118, room: 221 },
+  { buttons: 2, fontScale: 3.571, room: 214.5 },
+])(
+  "leaves a custom title the room UIKit does: $buttons buttons at text scale $fontScale",
+  ({ buttons, fontScale, room }) => {
+    const left =
+      375 -
+      headerItemsWidth({
+        backButton: false,
+        searchButton: true,
+        leading: [],
+        trailing: buttons === 2 ? [{ type: "item", id: "recent-searches" }] : [],
+        fontScale,
+      });
+    expect(left).toBeLessThanOrEqual(room);
+    expect(left).toBeGreaterThanOrEqual(room - 2);
   },
 );
