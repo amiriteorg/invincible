@@ -11,8 +11,10 @@ import * as NodePath from "node:path";
 import {
   REPOS,
   balanceOf,
+  HARNESS_TITLES,
   branchOf,
   brief,
+  comparison,
   cost,
   differences,
   leakProblems,
@@ -21,6 +23,8 @@ import {
   overspent,
   parseResults,
   patchFlags,
+  readClaude,
+  readOpenCode,
   summarize,
   validationLists,
   verdictOf,
@@ -482,23 +486,28 @@ export function treeHash(dir, { as, node = process.execPath, timeout = 300_000 }
 }
 
 /** Why the zone isn't what walls checked last, or null: no record, another release, or the agent's files changed. */
-export function wallsDrift({
-  wallsOk = WALLS_OK,
-  current = `/opt/invz-${ZONE}/current`,
-  as,
-  node,
-}) {
-  let recorded;
+/** What walls recorded as checked, line by line ("release …", "folder …", "agent …"), or null where there's no record. */
+function wallsRecord(wallsOk = WALLS_OK) {
   try {
-    recorded = Object.fromEntries(
+    return Object.fromEntries(
       lines(NodeFS.readFileSync(wallsOk)).map((line) => [
         line.slice(0, line.indexOf(" ")),
         line.slice(line.indexOf(" ") + 1),
       ]),
     );
   } catch {
-    return "walls has no record of its last check: zone.sh walls";
+    return null;
   }
+}
+
+export function wallsDrift({
+  wallsOk = WALLS_OK,
+  current = `/opt/invz-${ZONE}/current`,
+  as,
+  node,
+}) {
+  const recorded = wallsRecord(wallsOk);
+  if (recorded === null) return "walls has no record of its last check: zone.sh walls";
   let release = null;
   try {
     release = NodeFS.realpathSync(current);
@@ -850,12 +859,362 @@ async function wrangler(task, project, log) {
   };
 }
 
+/**
+ * The harnesses a batch runs: Wrangler through the zone's API, or a CLI headless in the zone, as the TB2 rig runs it
+ * (invincible-agent's bench/): bare Invincible-Agent (the agent walls checked, with Wrangler's model, budget and timeout),
+ * Claude Code on DeepSeek's Anthropic endpoint, OpenCode on its own DeepSeek provider.
+ */
+export const HARNESSES = ["wrangler", "invincible-agent", "claude-code", "opencode"];
+
+/** The CLIs the rig pins (bench/versions.env), each installed by zone.sh harnesses into a folder of its own. */
+export const PINS = {
+  "claude-code": { pkg: "@anthropic-ai/claude-code", version: "2.1.337", command: "claude" },
+  opencode: { pkg: "@opencode/cli", version: "2.4.5", command: "opencode" },
+};
+
+/** A pinned CLI's folder in the zone. */
+export function harnessFolder(name) {
+  return `${HOME}/.local/lib/agents/${name}-${PINS[name].version}-baseline`;
+}
+
+/** OpenCode's settings, as the rig's headless runs have them: nothing it does waits on an answer, and no update. */
+export const OPENCODE_SETTINGS = {
+  autoupdate: false,
+  websearch: false,
+  permissions: [
+    { action: "*", resource: "*", effect: "allow" },
+    { action: "question", resource: "*", effect: "deny" },
+  ],
+};
+
+/** Where the zone's unit hands its key over: read in the zone, by its user, into the CLI's environment alone. */
+const CREDENTIAL = `/run/credentials/invz-${ZONE}.service/deepseek`;
+
+/**
+ * A headless harness's command in the zone: its program and arguments, its environment (no key: `key` names the variable
+ * the launch fills from the credential), and the task's own state folder for its settings and sessions. The bare agent's
+ * flags are agent.sh's, so it differs from Wrangler's only in being driven headless.
+ */
+export function harnessCommand(name, { agent, state, transcript }) {
+  if (name === "invincible-agent") {
+    return {
+      argv: [
+        "node",
+        `${agent}/node_modules/invincible-agent/dist/cli.js`,
+        "-p",
+        "-",
+        "--provider",
+        "openai",
+        "--base-url",
+        "https://api.deepseek.com",
+        "--model",
+        MODEL,
+        "--api-key-env",
+        "DEEPSEEK_API_KEY",
+        "--max-budget-usd",
+        "1",
+        "--timeout",
+        "2700",
+        "--transcript",
+        transcript,
+      ],
+      env: { INVINCIBLE_AGENT_SESSIONS: SESSIONS },
+      key: "DEEPSEEK_API_KEY",
+    };
+  }
+  if (name === "claude-code") {
+    // Every tier's alias is the model too, so no "small fast" call goes to another one (bench/README.md).
+    const aliases = Object.fromEntries(
+      ["OPUS", "SONNET", "HAIKU", "FABLE"].map((tier) => [
+        `ANTHROPIC_DEFAULT_${tier}_MODEL`,
+        MODEL,
+      ]),
+    );
+    return {
+      argv: [
+        `${harnessFolder(name)}/node_modules/.bin/claude`,
+        "--verbose",
+        "--output-format=stream-json",
+        "--permission-mode=bypassPermissions",
+        "--print",
+      ],
+      env: {
+        ANTHROPIC_BASE_URL: "https://api.deepseek.com/anthropic",
+        ANTHROPIC_API_KEY: "",
+        ANTHROPIC_MODEL: MODEL,
+        ...aliases,
+        CLAUDE_CODE_SUBAGENT_MODEL: MODEL,
+        CLAUDE_CONFIG_DIR: `${state}/claude`,
+        CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS: "1",
+        DISABLE_AUTOUPDATER: "1",
+      },
+      key: "ANTHROPIC_AUTH_TOKEN",
+    };
+  }
+  if (name === "opencode") {
+    return {
+      argv: [
+        `${harnessFolder(name)}/node_modules/.bin/opencode`,
+        "run",
+        "--standalone",
+        `--model=deepseek/${MODEL}`,
+        "--format=json",
+        "--thinking",
+        "--auto",
+      ],
+      env: {
+        OPENCODE_FAKE_VCS: "git",
+        XDG_CONFIG_HOME: `${state}/xdg-config`,
+        XDG_DATA_HOME: `${state}/xdg-data`,
+        XDG_STATE_HOME: `${state}/xdg-state`,
+      },
+      key: "DEEPSEEK_API_KEY",
+    };
+  }
+  throw new Error(`no such harness: ${name}`);
+}
+
+/** The launch, in the zone as its user: in the task's project, the key from the credential into its variable, then the CLI. */
+export const LAUNCH =
+  'cd "$1" && shift && key=$(cat "$BASELINE_CREDENTIAL") && export "$BASELINE_KEY_VAR=$key" && ' +
+  'unset key BASELINE_CREDENTIAL BASELINE_KEY_VAR && exec "$@"';
+
+/**
+ * A command run to its end, its stdin given, its stdout kept to `max` bytes: past the cap, or past `max`, its process
+ * group (the PID captured at spawn) is stopped, TERM then KILL. Its output is done `grace` after it exits.
+ */
+export function bounded(command, { input, cap, max, grace = 10_000 }) {
+  return new Promise((resolve) => {
+    const child = NodeChildProcess.spawn(command[0], command.slice(1), {
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: true,
+    });
+    const chunks = [];
+    let size = 0;
+    let capped = false;
+    let over = false;
+    let stderr = "";
+    const stop = () => {
+      for (const [signal, after] of [
+        ["SIGTERM", 0],
+        ["SIGKILL", 10_000],
+      ]) {
+        setTimeout(() => {
+          try {
+            process.kill(-child.pid, signal);
+          } catch {
+            // Gone already.
+          }
+        }, after).unref();
+      }
+    };
+    const timer = setTimeout(() => {
+      capped = true;
+      stop();
+    }, cap);
+    child.stdout.on("data", (chunk) => {
+      if (over) return;
+      if (size + chunk.length > max) {
+        over = true;
+        stop();
+        return;
+      }
+      chunks.push(chunk);
+      size += chunk.length;
+    });
+    child.stderr.on("data", (chunk) => {
+      stderr = (stderr + chunk).slice(-8192);
+    });
+    child.stdin.on("error", () => {});
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      resolve({
+        pid: child.pid,
+        code: -1,
+        stdout: "",
+        stderr: String(error.message),
+        capped,
+        over,
+      });
+    });
+    let settled = false;
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({
+        pid: child.pid,
+        code: code ?? -1,
+        stdout: Buffer.concat(chunks).toString("utf8"),
+        stderr,
+        capped,
+        over,
+      });
+    };
+    child.on("close", finish);
+    // Something the CLI started may hold its output open past its end: 10 s after the CLI exits, its output is done.
+    child.on("exit", (code) => {
+      setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish(code);
+      }, grace);
+    });
+    child.stdin.end(input);
+  });
+}
+
+/**
+ * The zone's user's processes left in the runner's own cgroup once a headless run ended (a tool's background shell, a
+ * daemon): each killed by its PID, read from the cgroup, never matched by name. Null once none is left, else why not.
+ */
+async function sweep() {
+  const group = /^0::(\/.+)$/mu.exec(NodeFS.readFileSync("/proc/self/cgroup", "utf8"))?.[1];
+  const uid = Number(String(exec("id", ["-u", USER], { timeout: 30_000 }).stdout).trim());
+  if (group === undefined || !Number.isInteger(uid))
+    return "the runner's cgroup or the zone's user can't be read";
+  const left = () =>
+    lines(NodeFS.readFileSync(`/sys/fs/cgroup${group}/cgroup.procs`))
+      .map(Number)
+      .filter((pid) => {
+        try {
+          return NodeFS.statSync(`/proc/${pid}`).uid === uid;
+        } catch {
+          return false;
+        }
+      });
+  for (let tries = 0; tries < 50; tries += 1) {
+    const pids = left();
+    if (pids.length === 0) return null;
+    for (const pid of pids) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // Gone already.
+      }
+    }
+    await sleep(200);
+  }
+  return `processes of ${USER} outlived the task: ${left().join(", ")}`;
+}
+
+/**
+ * A headless harness's run of a task: its CLI in the zone's mount namespace as its user (the walls and egress Wrangler's
+ * agent has), the brief on stdin, a state folder of the task's own, the same cap. Nobody can answer it: its interventions
+ * are 0 and its runtime mode "headless". Its tool calls and requests come from its own output (Claude Code, OpenCode) or
+ * its transcript, as Wrangler's (the bare agent).
+ */
+async function headless(name, task, project, log, { out, peak: atPeak, node }) {
+  const agent = wallsRecord()?.folder;
+  if (name === "invincible-agent" && !agent)
+    throw new BatchStop("walls has no agent on record: zone.sh walls");
+  const state = `${HOME}/baseline/harness/${task.id}`;
+  must(
+    exec("sh", ["-c", 'rm -rf -- "$1" && mkdir -p -- "$1"', "state", state], { as: USER }),
+    "the task's state",
+  );
+  if (name === "opencode") {
+    must(
+      exec(
+        "sh",
+        [
+          "-c",
+          'mkdir -p -- "$1" && cat > "$1/opencode.json"',
+          "settings",
+          `${state}/xdg-config/opencode`,
+        ],
+        {
+          as: USER,
+          input: `${JSON.stringify(OPENCODE_SETTINGS, null, 2)}\n`,
+        },
+      ),
+      "OpenCode's settings",
+    );
+  }
+  const transcript = `${TRANSCRIPTS}/${process.pid}-${Date.now()}000000.jsonl`;
+  const { argv, env, key } = harnessCommand(name, { agent, state, transcript });
+  const command = [
+    ...zoneEnter(),
+    "env",
+    "-i",
+    `HOME=${HOME}`,
+    `USER=${USER}`,
+    "LANG=C.UTF-8",
+    `PATH=${node}:/usr/bin:/bin`,
+    ...Object.entries(env).map(([variable, value]) => `${variable}=${value}`),
+    `BASELINE_CREDENTIAL=${CREDENTIAL}`,
+    `BASELINE_KEY_VAR=${key}`,
+    "sh",
+    "-c",
+    LAUNCH,
+    "harness",
+    project,
+    ...argv,
+  ];
+  log(`${task.id}: ${name}, headless`);
+  const started = Date.now();
+  const ran = await bounded(command, { input: brief(task), cap: CAP_MS, max: TRANSCRIPT_MAX });
+  const ended = Date.now();
+  const left = await sweep();
+  if (left !== null) throw new BatchStop(left);
+  // Root's alone, beside the record and never in it: what the CLI said, as it said it.
+  write(NodePath.join(out, "tasks", `${task.id}.stderr`), ran.stderr);
+  const reader = name === "claude-code" ? readClaude : name === "opencode" ? readOpenCode : null;
+  if (reader !== null) write(NodePath.join(out, "tasks", `${task.id}.stream.jsonl`), ran.stdout);
+  const read = reader === null || ran.over ? null : reader(ran.stdout, { peak: atPeak });
+  const failed = ran.code !== 0 ? `exit ${ran.code}` : (read?.error ?? null);
+  return {
+    outcome: ran.capped ? "over the cap" : "finished",
+    runStatus: failed === null ? "completed" : "failed",
+    runtimeMode: "headless",
+    interventions: 0,
+    wallMinutes: (ended - started) / 60_000,
+    agentMinutes: (ended - started) / 60_000,
+    ...(failed === null ? {} : { runError: failed }),
+    // Wrangler's way for the bare agent (its transcript, its sessions by folder); unread past the output's bound.
+    entries: reader === null ? undefined : read === null ? null : read.entries,
+  };
+}
+
+/**
+ * A pinned CLI's files as the batch began with them (harness.json in its folder), recorded at its first start: a
+ * resume goes on only with the same CLI. Null for Wrangler and the bare agent, whose files walls checks.
+ */
+function harnessPin(out, name, node) {
+  if (!(name in PINS)) return null;
+  const folder = harnessFolder(name);
+  const hash = treeHash(folder, { as: USER, node });
+  if (hash === null) throw new Error(`${name} isn't installed in ${folder}: zone.sh harnesses`);
+  const file = NodePath.join(out, "harness.json");
+  if (!NodeFS.existsSync(file)) {
+    const pin = { name, version: PINS[name].version, folder, hash };
+    write(file, pin);
+    return pin;
+  }
+  const began = JSON.parse(NodeFS.readFileSync(file, "utf8"));
+  if (began.name !== name || began.version !== PINS[name].version) {
+    throw new Error(
+      `${out} began with ${began.name} ${began.version}: a new run's folder for ${name}`,
+    );
+  }
+  return began;
+}
+
+/** Why a pinned CLI isn't the one the batch began with, or null. */
+function harnessDrift(pin, node) {
+  if (pin === null) return null;
+  return treeHash(pin.folder, { as: USER, node }) === pin.hash
+    ? null
+    : `${pin.name}'s files aren't the ones the batch began with`;
+}
+
 function parseOptions(argv) {
   const options = {
     tasks: null,
     node: `/opt/invz-${ZONE}/node/bin`,
     write: false,
     manifest: NodePath.join(HERE, "manifest.json"),
+    harness: "wrangler",
   };
   const rest = [];
   for (let index = 0; index < argv.length; index += 1) {
@@ -863,6 +1222,7 @@ function parseOptions(argv) {
     else if (argv[index] === "--node") options.node = argv[++index];
     else if (argv[index] === "--write") options.write = true;
     else if (argv[index] === "--manifest") options.manifest = argv[++index];
+    else if (argv[index] === "--harness") options.harness = argv[++index];
     else rest.push(argv[index]);
   }
   return { options, rest };
@@ -950,6 +1310,7 @@ async function run(out, options) {
   }
   NodeFS.rmSync(stopped, { force: true });
   const nodeBin = NodePath.join(options.node, "node");
+  const pin = harnessPin(out, options.harness, nodeBin);
   for (const task of tasks) {
     const recordFile = NodePath.join(out, "tasks", `${task.id}.json`);
     const dispatched = NodePath.join(out, "tasks", `${task.id}.dispatched`);
@@ -992,7 +1353,8 @@ async function run(out, options) {
     record.peak = peak(new Date());
     // A zone that isn't idle or isn't what walls checked, or a balance that can't be read, stops the batch before this
     // task starts: no record, so a resume runs it.
-    const busy = zoneBusy() ?? wallsDrift({ as: USER, node: nodeBin });
+    const busy =
+      zoneBusy() ?? wallsDrift({ as: USER, node: nodeBin }) ?? harnessDrift(pin, nodeBin);
     const before = busy === null ? await readBalance() : null;
     if (busy !== null || before === null) {
       const stop = `before ${task.id}: ${busy ?? "the account's balance can't be read"}`;
@@ -1025,19 +1387,30 @@ async function run(out, options) {
       if (!openWindow(TRANSCRIPTS, task.id, USER))
         throw new Error("the task's window couldn't be marked");
       write(dispatched, { startedAt: record.startedAt, before });
-      Object.assign(record, await wrangler(task, copies.project, log));
+      const { entries: given, ...ran } =
+        options.harness === "wrangler"
+          ? await wrangler(task, copies.project, log)
+          : await headless(options.harness, task, copies.project, log, {
+              out,
+              peak: record.peak,
+              node: options.node,
+            });
+      Object.assign(record, ran);
       // The account's own word on what the task spent: the agent's ceiling is its own, and the zone can read the key.
       const after = await readBalance();
       record.balance = { before, after, spent: spentOf(before, after) };
       const over = overspent(before, after);
       if (over !== null) stop = `${BALANCE_STOP}${over}`;
-      const entries = taskTranscript({
-        transcripts: TRANSCRIPTS,
-        sessions: SESSIONS,
-        name: task.id,
-        cwd: copies.project,
-        as: USER,
-      });
+      const entries =
+        given !== undefined
+          ? given
+          : taskTranscript({
+              transcripts: TRANSCRIPTS,
+              sessions: SESSIONS,
+              name: task.id,
+              cwd: copies.project,
+              as: USER,
+            });
       if (entries === null) {
         // Its cost and its looks unknown: in neither the clean numbers nor any cost, and listed as unread.
         Object.assign(record, {
@@ -1238,9 +1611,9 @@ function report(out) {
     ].join(" | "),
   );
   const text = [
-    `# Baseline: Wrangler (Invincible-Agent through the zone's API), ${meta.date ?? new Date().toISOString()}`,
+    `# Baseline: ${HARNESS_TITLES[meta.harness ?? "wrangler"]}, ${meta.date ?? new Date().toISOString()}`,
     "",
-    `- Zone ${ZONE}; agent ${meta.agent ?? "(see meta.json)"}; model ${MODEL} on instance ${INSTANCE}; runtime mode as each thread ran (below)`,
+    `- Zone ${ZONE}; agent ${meta.agent ?? "(see meta.json)"}; model ${MODEL}${(meta.harness ?? "wrangler") === "wrangler" ? ` on instance ${INSTANCE}` : ""}; runtime mode as each task ran (below)`,
     `- Per task: a ${WAIT_MS / 60_000}-minute wait on a person stops it ("needed a person"); ${CAP_MS / 60_000} minutes in all stop it ("over the cap")`,
     `- Runtime modes seen: ${[...new Set(records.map((record) => record.runtimeMode).filter(Boolean))].join(", ") || "none"}`,
     `- Egress: ${meta.egress ?? "not recorded"}`,
@@ -1291,10 +1664,32 @@ async function main() {
     else console.log(hash);
     return;
   }
+  // Runs of the same tasks, one a harness, side by side: run.mjs compare <run folder>...
+  if (command === "compare" && rest.length > 0) {
+    console.log(
+      comparison(
+        rest.map((folder) =>
+          JSON.parse(NodeFS.readFileSync(NodePath.join(folder, "report.json"), "utf8")),
+        ),
+      ),
+    );
+    return;
+  }
+  // The pinned CLIs, one a line, for zone.sh harnesses: name, package, version, command.
+  if (command === "pins") {
+    for (const [name, pin] of Object.entries(PINS)) {
+      console.log(`${name} ${pin.pkg} ${pin.version} ${pin.command}`);
+    }
+    return;
+  }
   const out = rest[0];
-  if (!["validate", "run", "report"].includes(command) || out === undefined) {
+  if (
+    !["validate", "run", "report"].includes(command) ||
+    out === undefined ||
+    !HARNESSES.includes(options.harness)
+  ) {
     console.error(
-      "usage: run.mjs validate|run|report <out> [--tasks a,b] [--node <bin>] [--write]",
+      `usage: run.mjs validate|run|report <out> [--tasks a,b] [--node <bin>] [--write] [--harness ${HARNESSES.join("|")}]`,
     );
     process.exitCode = 2;
     return;

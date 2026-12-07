@@ -7,11 +7,13 @@
 #   agent <commit>     Invincible-Agent at that commit, built and installed as the zone's user, as fork/ultra/agents-update.mjs
 #                      installs an agent (a folder of its own, scripts off, signatures checked, --version); no link on the
 #                      zone's PATH, and its build folder (the whole source, every later fix) leaves the zone
+#   harnesses          the CLIs a comparison runs headless (run.mjs pins: the TB2 rig's), each installed as agent does
 #   key <file>         the DeepSeek key, from a root-only file, where only the zone's unit reads it (a credential)
 #   walls              the zone's instance and full access, its credential, and the host's newer copies of the fork hidden
 #                      from it; checked from inside the zone's own mount namespace; its reach to GitHub noted
-#   run [--out <dir>] [--tasks a,b]  the runner as the transient unit invz-baseline (journalctl -u invz-baseline -f);
-#                      --out goes on in a run's folder (after the calibration, say), its recorded tasks skipped
+#   run [--out <dir>] [--tasks a,b] [--harness <name>]  the runner as the transient unit invz-baseline (journalctl -u
+#                      invz-baseline -f); --out goes on in a run's folder, its recorded tasks skipped; --harness wrangler
+#                      (the default), invincible-agent, claude-code or opencode
 #   teardown           the zone stopped and its units, drop-in, key and tables gone; the results kept
 #   purge              after teardown: the zone's user, home and folders, and root's caches; the results kept
 set -euo pipefail
@@ -199,6 +201,33 @@ agent() {
   echo "installed $dir"
 }
 
+# The CLIs a comparison runs headless, one a line from run.mjs pins (name, package, version, command), each installed as
+# the zone's user as agents-update.mjs installs an agent: a folder of its own, scripts off, its signatures checked, then
+# its scripts, and its --version must name it. No link on the zone's PATH: the runner takes each by its folder.
+harnesses() {
+  quiet
+  local name pkg version command
+  while read -r name pkg version command; do
+    as_zone sh -euc '
+      name=$1 pkg=$2 version=$3 command=$4
+      dir="$HOME/.local/lib/agents/$name-$version-baseline"
+      cache="$HOME/.cache/baseline-npm-$name"
+      trap '"'"'said=$?; rm -rf "$cache"; [ "$said" = 0 ] || rm -rf "$dir"'"'"' EXIT
+      rm -rf "$dir" "$cache"
+      mkdir -p "$dir"
+      cd "$dir"
+      export npm_config_cache="$cache"
+      printf "{\"private\":true}\n" > package.json
+      npm install --ignore-scripts --no-audit --no-fund --save-exact "$pkg@$version"
+      npm audit signatures
+      npm rebuild "$pkg"
+      answer=$("$dir/node_modules/.bin/$command" --version)
+      case "$answer" in *"$version"*) ;; *) echo "$command --version said $answer, not $version" >&2; exit 1 ;; esac
+      echo "installed $dir"
+    ' harness "$name" "$pkg" "$version" "$command" < /dev/null
+  done < <("$ZONE_BASE/node/bin/node" "$HERE/run.mjs" pins)
+}
+
 key() {
   local from=${1:-}
   [ -f "$from" ] || { echo "key <file>: a file of root's alone holding the key" >&2; exit 1; }
@@ -282,7 +311,17 @@ PY
 
 run() {
   quiet
-  local out agent commit
+  local out agent commit harness=wrangler version="" arg next=""
+  # The harness the runner gets, seen here too: the run's folder names it, and goes on only with it.
+  for arg in "$@"; do
+    [ "$next" != harness ] || harness=$arg
+    next=$([ "$arg" = --harness ] && echo harness || true)
+  done
+  case "$harness" in
+    wrangler | invincible-agent) ;;
+    claude-code | opencode) version=$("$ZONE_BASE/node/bin/node" "$HERE/run.mjs" pins | awk -v h="$harness" '$1 == h {print $3}') ;;
+    *) echo "--harness: wrangler, invincible-agent, claude-code or opencode" >&2; exit 1 ;;
+  esac
   rm -f "$TEARDOWN_OK"
   read -r agent commit <<< "$(agent_dir)" || { echo "zone.sh agent <commit> first" >&2; exit 1; }
   # Only on what walls checked last, and passed: its drop-in, launcher, release and agent, as they are now.
@@ -311,14 +350,24 @@ run() {
   if [ -f "$out/meta.json" ]; then
     [ "$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("commit", ""))' "$out/meta.json")" = "$commit" ] \
       || { echo "$out began with another agent than $commit: a new run's folder for this one" >&2; exit 1; }
+    [ "$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("harness", "wrangler"))' "$out/meta.json")" = "$harness" ] \
+      || { echo "$out began with another harness than $harness: a new run's folder for this one" >&2; exit 1; }
   fi
-  [ -f "$out/meta.json" ] || python3 -I - "$out/meta.json" "$commit" "$(cat "$WORK/egress-github" 2> /dev/null || echo unknown)" << 'PY'
+  [ -f "$out/meta.json" ] || python3 -I - "$out/meta.json" "$commit" "$(cat "$WORK/egress-github" 2> /dev/null || echo unknown)" \
+    "$harness" "$version" << 'PY'
 import datetime, json, sys
-out, commit, egress = sys.argv[1], sys.argv[2], sys.argv[3]
+out, commit, egress, harness, version = sys.argv[1:6]
+agents = {
+    "wrangler": f"invincible-agent at {commit} (0.1.0), ACP, its default mode, --max-budget-usd 1 --timeout 2700",
+    "invincible-agent": f"invincible-agent at {commit} (0.1.0), headless (-p -), --max-budget-usd 1 --timeout 2700",
+    "claude-code": f"Claude Code {version}, headless (--print), on DeepSeek's Anthropic endpoint",
+    "opencode": f"OpenCode {version}, headless (run --auto), its own DeepSeek provider",
+}
 meta = {
     "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "commit": commit,
-    "agent": f"invincible-agent at {commit} (0.1.0), ACP, its default mode, --max-budget-usd 1 --timeout 2700",
+    "harness": harness,
+    "agent": agents[harness],
     "egress": f"GitHub answered the zone's user with HTTP {egress}: a fetch from github.com/amiriteorg would have gone through"
     if egress == "200" else f"GitHub answered the zone's user with {egress}",
 }
@@ -389,11 +438,11 @@ main() {
   case "$step" in
     # teardown stops the runner, which holds the lock, before it takes the lock itself.
     teardown) teardown ;;
-    setup | agent | key | walls | run | purge)
+    setup | agent | harnesses | key | walls | run | purge)
       lock
       "$step" "$@"
       ;;
-    *) sed -n '2,16p' "$0" >&2; exit 2 ;;
+    *) sed -n '2,18p' "$0" >&2; exit 2 ;;
   esac
 }
 

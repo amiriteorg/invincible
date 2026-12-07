@@ -12,9 +12,14 @@ import * as NodeTest from "node:test";
 
 import {
   agentPatch,
+  bounded,
   checkTree,
   fixObjects,
   handOver,
+  harnessCommand,
+  HARNESSES,
+  LAUNCH,
+  OPENCODE_SETTINGS,
   leaksIn,
   runCheck,
   stage,
@@ -503,5 +508,137 @@ NodeTest.test(
     NodeAssert.match(refused.stderr, /^a balance stop stands /u);
     NodeAssert.equal(NodeFS.readFileSync(NodePath.join(out, "stopped.txt"), "utf8"), stopped);
     NodeAssert.deepEqual(NodeFS.readdirSync(tasks), []);
+  },
+);
+
+NodeTest.test(
+  "the bare agent is Wrangler's own, with its flags, driven headless; every harness runs its model, and no key is on a command line",
+  () => {
+    const launcher = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "agent.sh"), "utf8");
+    const wranglers = / acp \\\n([\s\S]*?) --transcript /u
+      .exec(launcher)[1]
+      .replaceAll("\\\n", " ")
+      .trim()
+      .split(/\s+/u);
+    const bare = harnessCommand("invincible-agent", {
+      agent: "/a",
+      state: "/s",
+      transcript: "/t/1-2.jsonl",
+    });
+    NodeAssert.deepEqual(bare.argv.slice(0, 4), [
+      "node",
+      "/a/node_modules/invincible-agent/dist/cli.js",
+      "-p",
+      "-",
+    ]);
+    NodeAssert.deepEqual(
+      bare.argv.slice(4, -2),
+      wranglers,
+      "agent.sh's model, provider, budget and timeout",
+    );
+    NodeAssert.deepEqual(bare.argv.slice(-2), ["--transcript", "/t/1-2.jsonl"]);
+    const claude = harnessCommand("claude-code", { state: "/s" });
+    NodeAssert.equal(claude.env.ANTHROPIC_BASE_URL, "https://api.deepseek.com/anthropic");
+    for (const variable of [
+      "ANTHROPIC_MODEL",
+      "ANTHROPIC_DEFAULT_OPUS_MODEL",
+      "ANTHROPIC_DEFAULT_SONNET_MODEL",
+      "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+      "ANTHROPIC_DEFAULT_FABLE_MODEL",
+      "CLAUDE_CODE_SUBAGENT_MODEL",
+    ]) {
+      NodeAssert.equal(claude.env[variable], "deepseek-flash", variable);
+    }
+    NodeAssert.equal(claude.env.CLAUDE_CONFIG_DIR, "/s/claude", "a state folder of the task's own");
+    const opencode = harnessCommand("opencode", { state: "/s" });
+    NodeAssert.ok(opencode.argv.includes("--model=deepseek/deepseek-flash"));
+    NodeAssert.equal(opencode.env.XDG_CONFIG_HOME, "/s/xdg-config");
+    NodeAssert.deepEqual(OPENCODE_SETTINGS.permissions.at(-1), {
+      action: "question",
+      resource: "*",
+      effect: "deny",
+    });
+    NodeAssert.equal(OPENCODE_SETTINGS.autoupdate, false);
+    // The key's variable is named, never given: the launch fills it in the zone, from the credential.
+    for (const name of HARNESSES.filter((harness) => harness !== "wrangler")) {
+      const command = harnessCommand(name, {
+        agent: "/a",
+        state: "/s",
+        transcript: "/t/1-2.jsonl",
+      });
+      NodeAssert.equal(command.env[command.key], undefined, name);
+      NodeAssert.ok(
+        command.key === "DEEPSEEK_API_KEY" || command.key === "ANTHROPIC_AUTH_TOKEN",
+        name,
+      );
+    }
+    NodeAssert.throws(() => harnessCommand("codex", { state: "/s" }), /no such harness: codex/u);
+  },
+);
+
+NodeTest.test(
+  "the launch puts the key in the CLI's variable alone, in the task's folder, and runs nothing without it",
+  (t) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const credential = NodePath.join(root, "credential");
+    NodeFS.writeFileSync(credential, "the-key-value\n");
+    const launch = (from) =>
+      NodeChildProcess.spawnSync(
+        "sh",
+        [
+          "-c",
+          LAUNCH,
+          "harness",
+          root,
+          "sh",
+          "-c",
+          'pwd; printf "%s\\n" "$THE_KEY"; env | grep -c "^BASELINE_" || true; printf "%s\\n" "${key-gone}"',
+        ],
+        {
+          encoding: "utf8",
+          env: { PATH: process.env.PATH, BASELINE_CREDENTIAL: from, BASELINE_KEY_VAR: "THE_KEY" },
+        },
+      );
+    NodeAssert.deepEqual(
+      { status: launch(credential).status, out: launch(credential).stdout },
+      { status: 0, out: `${root}\nthe-key-value\n0\ngone\n` },
+    );
+    const missing = launch(NodePath.join(root, "none"));
+    NodeAssert.notEqual(missing.status, 0);
+    NodeAssert.equal(missing.stdout, "", "the CLI never ran");
+  },
+);
+
+NodeTest.test(
+  "a headless run gets its brief on stdin and ends at its cap, at its output's bound, or after it exits, whatever it left",
+  async (t) => {
+    const run = (script, options) =>
+      bounded(["sh", "-c", script], { input: "", cap: 60_000, max: 1 << 20, ...options });
+    NodeAssert.deepEqual(
+      await run("cat", { input: "the brief" }).then(({ code, stdout, capped, over }) => ({
+        code,
+        stdout,
+        capped,
+        over,
+      })),
+      { code: 0, stdout: "the brief", capped: false, over: false },
+    );
+    const capped = await run("sleep 30", { cap: 100 });
+    NodeAssert.equal(capped.capped, true);
+    NodeAssert.notEqual(capped.code, 0);
+    const flooded = await run("yes", { max: 64 });
+    NodeAssert.equal(flooded.over, true);
+    NodeAssert.ok(flooded.stdout.length <= 64, `${flooded.stdout.length} bytes kept`);
+    // A process it left behind holds its output open: the run is done once it has exited.
+    const left = await run("sleep 30 & echo done", { grace: 50 });
+    t.after(() => {
+      try {
+        process.kill(-left.pid, "SIGKILL");
+      } catch {
+        // Gone already.
+      }
+    });
+    NodeAssert.deepEqual({ code: left.code, stdout: left.stdout }, { code: 0, stdout: "done\n" });
   },
 );
