@@ -585,6 +585,16 @@ describe("own push", () => {
         assert.deepEqual(keptPhones(t.secrets), []);
         yield* push.tell([question()]);
         assert.deepEqual(t.sent, []);
+        // The app installed again under the same session, opting out under its new id: the old id stops too.
+        assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+        const reinstalled = registration({ deviceId: "phone-1b", preferences: off });
+        assert.equal(yield* push.register(PHONE, reinstalled, false), "ok");
+        assert.deepEqual(keptPhones(t.secrets), []);
+        // A reader opting out under an id of its own, with the phone's token, changes nothing of another session's.
+        assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+        const readers = registration({ deviceId: "phone-9", preferences: off });
+        assert.equal(yield* push.register(READER, readers, false), "ok");
+        assert.deepEqual(keptPhones(t.secrets), ["session-phone:phone-1"]);
       }).pipe(Effect.provide(t.layer));
     },
   );

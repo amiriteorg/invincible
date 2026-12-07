@@ -240,21 +240,35 @@ export const make = Effect.fn("OwnPush.make")(function* (
         if (!(yield* load)) return "unavailable" as const;
         const registration = lowered(asked);
         const held = devices.get(registration.deviceId);
-        // A phone with no token, or with notifications off, takes no place: this session's own is let go, and so is the
-        // same phone (its token) held by another session, where an owner's session says so.
+        // A phone with no token, or with notifications off, takes no place. This session lets go of its own entry for
+        // the id and of every entry holding the phone's token (an app installed again has a new id); an owner's session,
+        // of another session's too.
         if (
           registration.pushToken === undefined ||
           !registration.preferences.notificationsEnabled
         ) {
-          if (held === undefined) return "ok" as const;
-          if (held.sessionId !== sessionId) {
-            if (held.registration.pushToken !== registration.pushToken) return "ok" as const;
+          const phone = (id: string, device: Device) =>
+            id === registration.deviceId ||
+            (registration.pushToken !== undefined &&
+              device.registration.pushToken === registration.pushToken);
+          const own = [...devices].filter(
+            ([id, device]) => device.sessionId === sessionId && phone(id, device),
+          );
+          const others = [...devices].filter(
+            ([, device]) =>
+              device.sessionId !== sessionId &&
+              registration.pushToken !== undefined &&
+              device.registration.pushToken === registration.pushToken,
+          );
+          const gone = own.map(([id]) => id);
+          if (others.length > 0) {
             const sessions = yield* activeSessions;
             if (sessions === null) return "unavailable" as const;
-            if (!sessions.owners.has(sessionId)) return "ok" as const;
+            if (sessions.owners.has(sessionId)) gone.push(...others.map(([id]) => id));
           }
+          if (gone.length === 0) return "ok" as const;
           const before = new Map(devices);
-          devices.delete(registration.deviceId);
+          for (const id of gone) devices.delete(id);
           return yield* keep(before);
         }
         // One Apple token is one phone: an app installed again has a new id and may have the same token.
