@@ -1,0 +1,16 @@
+# Zone <zone>'s microVM broker (fork/ultra/vm/broker.py): /etc/invz-<zone>/vm.conf, root's alone (0644 at most). One
+# "key = value" a line.
+# The image each project's VM boots, pinned by its digest: python3 for the supervisor, and the agents' own tools.
+image = docker.io/library/python@sha256:<the 64 hex digits>
+# Docker's name for Kata with Cloud Hypervisor (/etc/docker/daemon.json's runtimes; /etc/invz/kata-clh.toml).
+runtime = kata-clh
+# Each project's VM, and how many of the zone's run at once.
+cpus = 2
+memory = 4g
+pids = 4096
+vms = 4
+# None until the zone's VM network is in (step 2's egress change).
+network = none
+# Written out here, their defaults: the zone's projects folder and its user.
+# projects = /home/invz-<zone>/projects
+# user = invz-<zone>

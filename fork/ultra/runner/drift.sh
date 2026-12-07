@@ -23,6 +23,8 @@ COPIES="/usr/local/sbin/invz-deploy fork/ultra/runner/deploy.sh
 /usr/local/lib/invz/invz.service fork/ultra/invz.service
 /usr/local/lib/invz/zone-health.sh fork/ultra/zone-health.sh
 /opt/invz-@ZONE@/agents-update.mjs fork/ultra/agents-update.mjs
+/usr/local/lib/invz/vm/broker.py fork/ultra/vm/broker.py
+/usr/local/lib/invz/vm/sv.py fork/ultra/vm/sv.py
 /etc/systemd/system/invz-@ZONE@-egress.service fork/ultra/invz-egress.service filled
 /etc/systemd/system/invz-@ZONE@-agents.service fork/ultra/invz-agents.service filled
 /etc/systemd/system/invz-@ZONE@-agents.timer fork/ultra/invz-agents.timer filled
@@ -31,7 +33,10 @@ COPIES="/usr/local/sbin/invz-deploy fork/ultra/runner/deploy.sh
 /etc/systemd/system/invz-@ZONE@-backup.service fork/ultra/invz-backup.service filled
 /etc/systemd/system/invz-@ZONE@-backup.timer fork/ultra/invz-backup.timer filled
 /etc/systemd/system/invz-@ZONE@-backup-drill.service fork/ultra/invz-backup-drill.service filled
-/etc/systemd/system/invz-@ZONE@-backup-drill.timer fork/ultra/invz-backup-drill.timer filled"
+/etc/systemd/system/invz-@ZONE@-backup-drill.timer fork/ultra/invz-backup-drill.timer filled
+/etc/systemd/system/invz-@ZONE@-vm.socket fork/ultra/vm/invz-vm.socket filled
+/etc/systemd/system/invz-@ZONE@-vm@.service fork/ultra/vm/invz-vm@.service filled
+/etc/systemd/system/invz-@ZONE@-vm.slice fork/ultra/vm/invz-vm.slice filled"
 fill() { sed -e "s#@ZONE@#$ZONE#g" -e "s#@PORT@#$PORT#g"; }
 said=0 total=0
 while read -r copy file filled; do
