@@ -1,0 +1,500 @@
+// @effect-diagnostics nodeBuiltinImport:off globalDate:off
+import * as NodeFS from "node:fs";
+import * as NodeNet from "node:net";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import { assert, describe, it } from "@effect/vitest";
+import {
+  type AuthClientSession,
+  AuthOrchestrationReadScope,
+  AuthSessionId,
+  EnvironmentId,
+  type WorkflowQuestion,
+  type WorkflowRunsUpdate,
+} from "@t3tools/contracts";
+import type { RelayDeviceRegistrationRequest } from "@t3tools/contracts/relay";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import { HttpRouter } from "effect/http";
+
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as Workflows from "../workflows/Workflows.ts";
+import * as OwnPush from "./OwnPush.ts";
+import { type PushOutcome, type PushQuestion, type PushTakes, pushSocket } from "./sender.ts";
+
+const NOW = Date.parse("2026-12-07T12:00:00.000Z");
+const DAY = 24 * 60 * 60_000;
+const A_MONTH_AND_A_DAY_ON = new Date(NOW + 32 * DAY).toISOString();
+const PHONE = AuthSessionId.make("session-phone");
+const OTHER = AuthSessionId.make("session-other");
+const TOKEN = "ab".repeat(32);
+const RUN = "2421476cbdeb84a8c0a2562e1be9f643";
+
+const registration = (
+  over: Partial<RelayDeviceRegistrationRequest> = {},
+): RelayDeviceRegistrationRequest => ({
+  deviceId: "phone-1",
+  label: "Phone",
+  platform: "ios",
+  iosMajorVersion: 27,
+  bundleId: "sh.invincible.bot",
+  apsEnvironment: "production",
+  pushToken: TOKEN,
+  preferences: {
+    liveActivitiesEnabled: true,
+    notificationsEnabled: true,
+    notifyOnApproval: true,
+    notifyOnInput: true,
+    notifyOnCompletion: true,
+    notifyOnFailure: true,
+  },
+  ...over,
+});
+const question = (over: Partial<WorkflowQuestion> = {}): WorkflowQuestion => ({
+  runId: RUN,
+  name: "ready",
+  kind: "merge",
+  request: {
+    title: "Ready for you to merge: https://github.com/acme/web/pull/7",
+    choices: ["leave it to you"],
+  },
+  askedAt: new Date(NOW).toISOString(),
+  thread: null,
+  ...over,
+});
+const CHECKS = question({
+  name: "gate/1/after/1",
+  kind: "checks",
+  request: { title: "The checks still fail after 3 attempts (vp: exit 1)" },
+});
+
+function setup(
+  options: {
+    readonly here?: boolean;
+    readonly answer?: (message: PushQuestion) => PushOutcome;
+  } = {},
+) {
+  const sent: Array<PushQuestion> = [];
+  const secrets = new Map<string, Uint8Array>();
+  let sessions: ReadonlyArray<AuthSessionId> = [PHONE, OTHER];
+  let takes: PushTakes = "question";
+  const sender = {
+    isHere: () => options.here ?? true,
+    send: async (message: PushQuestion): Promise<PushOutcome> => {
+      sent.push(message);
+      return options.answer?.(message) ?? { ok: true };
+    },
+    takes: async () => takes,
+  };
+  const layer = Layer.mergeAll(
+    Layer.mock(ServerSecretStore.ServerSecretStore)({
+      get: (name) => Effect.succeed(Option.fromNullishOr(secrets.get(name))),
+      set: (name, value) => Effect.sync(() => void secrets.set(name, value)),
+    }),
+    Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+      listSessions: () =>
+        Effect.succeed(sessions.map((sessionId) => ({ sessionId }) as AuthClientSession)),
+    }),
+  );
+  const service = Effect.andThen(
+    TestClock.setTime(NOW),
+    OwnPush.make(sender, Effect.succeed("env")),
+  );
+  return {
+    sent,
+    secrets,
+    layer,
+    service,
+    sessionsAre: (next: ReadonlyArray<AuthSessionId>) => (sessions = next),
+    takesAre: (next: PushTakes) => (takes = next),
+  };
+}
+
+describe("own push", () => {
+  it.effect("is off where nothing sends", () => {
+    const t = setup({ here: false });
+    return Effect.gen(function* () {
+      const push = yield* t.service;
+      assert.isFalse(yield* push.configured);
+      assert.equal(yield* push.register(PHONE, registration(), false), "refused");
+      yield* push.tell([question()]);
+      assert.deepEqual(t.sent, []);
+    }).pipe(Effect.provide(t.layer));
+  });
+
+  it.effect("tells each phone of a loop's question once, and of no other kind", () => {
+    const t = setup();
+    return Effect.gen(function* () {
+      const push = yield* t.service;
+      assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+      const result = yield* push.tell([
+        CHECKS,
+        question(),
+        question({ name: "approve", kind: "approval" }),
+        question({ name: "plain", kind: undefined }),
+      ]);
+      assert.deepEqual(result, { sent: 2, failed: 0 });
+      const [checks, merge] = t.sent;
+      const { collapse, ...rest } = merge!;
+      assert.deepEqual(rest, {
+        kind: "question",
+        token: TOKEN,
+        host: "production",
+        environment: "env",
+        run: RUN,
+      });
+      // One notification a run: its questions share one collapse id.
+      assert.equal(collapse, checks!.collapse);
+      assert.match(collapse ?? "", /^[\w-]{22}$/);
+      yield* push.tell([CHECKS, question()]);
+      assert.equal(t.sent.length, 2);
+    }).pipe(Effect.provide(t.layer));
+  });
+
+  it.effect("names the question to Apple only where the phone's owner said yes", () => {
+    const t = setup();
+    return Effect.gen(function* () {
+      const push = yield* t.service;
+      assert.equal(yield* push.register(PHONE, registration(), true), "ok");
+      yield* push.tell([question()]);
+      assert.equal(t.sent[0]?.title, "Ready for you to merge: https://github.com/acme/web/pull/7");
+    }).pipe(Effect.provide(t.layer));
+  });
+
+  it("makes a title the program takes, or gives none", () => {
+    const titled = (title: unknown) => OwnPush.titleOf(question({ request: { title } as never }));
+    assert.deepEqual(titled("  Ready\nfor \u202e you\u0000 "), { title: "Ready for you" });
+    const long = titled(`${"x".repeat(200)}`).title ?? "";
+    assert.equal(long.length, 120);
+    assert.isTrue(long.endsWith("…"));
+    assert.isTrue(titled(`${"x".repeat(118)}😀😀`).title?.isWellFormed());
+    assert.deepEqual(titled(" \n "), {});
+    assert.deepEqual(titled(7), {});
+    assert.deepEqual(OwnPush.titleOf(question({ request: ["Ready"] })), {});
+  });
+
+  it.effect("a restart tells nobody twice, and goes on with the new", () => {
+    const t = setup();
+    return Effect.gen(function* () {
+      const first = yield* t.service;
+      assert.equal(yield* first.register(PHONE, registration(), false), "ok");
+      yield* first.tell([question()]);
+      const again = yield* t.service;
+      yield* again.tell([question()]);
+      assert.equal(t.sent.length, 1);
+      yield* again.tell([CHECKS]);
+      assert.equal(t.sent.length, 2);
+    }).pipe(Effect.provide(t.layer));
+  });
+
+  it.effect("tells a phone nothing once its session is gone, and forgets it", () => {
+    const t = setup();
+    return Effect.gen(function* () {
+      const push = yield* t.service;
+      assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+      t.sessionsAre([OTHER]);
+      yield* push.tell([question()]);
+      t.sessionsAre([PHONE, OTHER]);
+      yield* push.tell([CHECKS]);
+      assert.deepEqual(t.sent, []);
+    }).pipe(Effect.provide(t.layer));
+  });
+
+  it.effect("takes a phone's word from its own session alone", () => {
+    const t = setup();
+    return Effect.gen(function* () {
+      const push = yield* t.service;
+      assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+      yield* push.unregister(OTHER, "phone-1");
+      yield* push.tell([question()]);
+      assert.equal(t.sent.length, 1);
+      yield* push.unregister(PHONE, "phone-1");
+      yield* push.tell([CHECKS]);
+      assert.equal(t.sent.length, 1);
+    }).pipe(Effect.provide(t.layer));
+  });
+
+  it.effect("refuses another app's phone and what is no token, and keeps one phone a token", () => {
+    const t = setup();
+    return Effect.gen(function* () {
+      const push = yield* t.service;
+      for (const refused of [
+        registration({ bundleId: "com.example.other" }),
+        registration({ pushToken: "../x" }),
+        {
+          ...registration(),
+          platform: "android",
+          androidApiLevel: 34,
+          iosMajorVersion: undefined,
+        } as RelayDeviceRegistrationRequest,
+      ])
+        assert.equal(yield* push.register(PHONE, refused, false), "refused");
+      for (let n = 0; n < 32; n++)
+        assert.equal(
+          yield* push.register(
+            PHONE,
+            registration({ deviceId: `phone-${n}`, pushToken: n.toString(16).padStart(64, "0") }),
+            false,
+          ),
+          "ok",
+        );
+      assert.equal(
+        yield* push.register(PHONE, registration({ deviceId: "one-more" }), false),
+        "refused",
+      );
+      // The app installed again: a new id with a token one of them has takes that phone's place.
+      assert.equal(
+        yield* push.register(
+          PHONE,
+          registration({ deviceId: "phone-0-again", pushToken: "0".repeat(64) }),
+          false,
+        ),
+        "ok",
+      );
+      yield* push.tell([question()]);
+      assert.equal(t.sent.length, 32);
+    }).pipe(Effect.provide(t.layer));
+  });
+
+  it.effect("keeps its switches: notifications or questions turned off aren't told", () => {
+    const t = setup();
+    return Effect.gen(function* () {
+      const push = yield* t.service;
+      const off = registration().preferences;
+      assert.equal(
+        yield* push.register(
+          PHONE,
+          registration({ preferences: { ...off, notificationsEnabled: false } }),
+          false,
+        ),
+        "ok",
+      );
+      assert.equal(
+        yield* push.register(
+          PHONE,
+          registration({
+            deviceId: "phone-2",
+            pushToken: "cd".repeat(32),
+            preferences: { ...off, notifyOnInput: false },
+          }),
+          false,
+        ),
+        "ok",
+      );
+      yield* push.tell([question()]);
+      assert.deepEqual(t.sent, []);
+    }).pipe(Effect.provide(t.layer));
+  });
+
+  it.effect("a program from before questions is sent none, and asked again", () => {
+    const t = setup();
+    return Effect.gen(function* () {
+      const push = yield* t.service;
+      assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+      t.takesAre("no question");
+      assert.deepEqual(yield* push.tell([question()]), { sent: 0, failed: 0 });
+      t.takesAre("question");
+      yield* push.tell([CHECKS]);
+      assert.deepEqual(
+        t.sent.map((sent) => sent.kind),
+        ["question"],
+      );
+    }).pipe(Effect.provide(t.layer));
+  });
+
+  it.effect("forgets a token Apple no longer knows, and keeps the phone", () => {
+    const t = setup({ answer: () => ({ ok: false, gone: true, why: "410 Unregistered" }) });
+    return Effect.gen(function* () {
+      const push = yield* t.service;
+      assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+      assert.deepEqual(yield* push.tell([question()]), { sent: 0, failed: 1 });
+      yield* push.tell([CHECKS]);
+      assert.equal(t.sent.length, 1);
+      assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+    }).pipe(Effect.provide(t.layer));
+  });
+
+  it.effect("reads the zone's socket from its variable, and nothing else", () =>
+    Effect.gen(function* () {
+      const read = (env: NodeJS.ProcessEnv) =>
+        pushSocket.pipe(Effect.provideService(HostProcess.Environment, env));
+      assert.equal(yield* read({}), null);
+      assert.equal(yield* read({ T3CODE_PUSH_SOCKET: "  " }), null);
+      assert.equal(
+        yield* read({ T3CODE_PUSH_SOCKET: " /run/invz-inv2a-push.sock " }),
+        "/run/invz-inv2a-push.sock",
+      );
+    }),
+  );
+
+  it.effect("forgets what it told a month and a day after it was asked", () => {
+    const t = setup();
+    return Effect.gen(function* () {
+      const push = yield* t.service;
+      yield* push.tell([question()]);
+      yield* TestClock.adjust(32 * DAY);
+      yield* push.tell([{ ...CHECKS, askedAt: A_MONTH_AND_A_DAY_ON }]);
+      const kept = JSON.parse(new TextDecoder().decode(t.secrets.get("own-push"))) as {
+        told: Record<string, string>;
+      };
+      assert.deepEqual(Object.keys(kept.told), [`${RUN}/gate/1/after/1`]);
+    }).pipe(Effect.provide(t.layer));
+  });
+});
+
+const UPDATES: ReadonlyArray<WorkflowRunsUpdate> = [
+  { workflows: [], runs: [], questions: [CHECKS] },
+  { _tag: "changed", runs: [], removed: [], questions: [question()], closed: [] },
+];
+
+describe("own push, as the server runs it", () => {
+  it.live("follows the questions as they are asked, to the zone's push socket", () =>
+    Effect.gen(function* () {
+      const folder = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "own-push-"));
+      const socket = NodePath.join(folder, "push.sock");
+      const lines: Array<Record<string, unknown>> = [];
+      const { promise: two, resolve } = Promise.withResolvers<void>();
+      const program = NodeNet.createServer((connection) => {
+        connection.setEncoding("utf8");
+        connection.on("error", () => {});
+        connection.once("data", (line: string) => {
+          const asked = JSON.parse(line) as Record<string, unknown>;
+          if (asked.kind === "takes")
+            return connection.end('{"ok":true,"takes":{"question":true}}\n');
+          lines.push(asked);
+          if (lines.length === 2) resolve();
+          connection.end('{"ok":true}\n');
+        });
+      }).listen(socket);
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          program.close();
+          NodeFS.rmSync(folder, { recursive: true });
+        }),
+      );
+      const kept = {
+        devices: [{ sessionId: PHONE, registration: registration(), titles: false }],
+        told: {},
+      };
+      const secrets = new Map<string, Uint8Array>([
+        ["own-push", new TextEncoder().encode(JSON.stringify(kept))],
+      ]);
+      const layer = OwnPush.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(ServerSecretStore.ServerSecretStore)({
+              get: (name) => Effect.succeed(Option.fromNullishOr(secrets.get(name))),
+              set: (name, value) => Effect.sync(() => void secrets.set(name, value)),
+            }),
+            Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+              listSessions: () => Effect.succeed([{ sessionId: PHONE } as AuthClientSession]),
+            }),
+            Layer.mock(ServerEnvironment.ServerEnvironment)({
+              getEnvironmentId: Effect.succeed(EnvironmentId.make("env")),
+            }),
+            Layer.mock(Workflows.Workflows)({
+              watch: Stream.concat(Stream.fromIterable(UPDATES), Stream.never),
+            }),
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        yield* OwnPush.OwnPush;
+        yield* Effect.promise(() => two);
+      }).pipe(
+        Effect.provide(layer),
+        Effect.provideService(HostProcess.Environment, { T3CODE_PUSH_SOCKET: socket }),
+      );
+      assert.deepEqual(
+        lines.map(({ kind, run, environment, title }) => ({ kind, run, environment, title })),
+        [
+          { kind: "question", run: RUN, environment: "env", title: undefined },
+          { kind: "question", run: RUN, environment: "env", title: undefined },
+        ],
+      );
+    }).pipe(Effect.scoped),
+  );
+});
+
+describe("own push's routes", () => {
+  it("lets a paired session that reads threads register its phone, and nobody else", async () => {
+    const calls: Array<ReadonlyArray<unknown>> = [];
+    let configured = true;
+    let said: "ok" | "refused" = "ok";
+    const push = OwnPush.OwnPush.of({
+      configured: Effect.sync(() => configured),
+      register: (sessionId, device, titles) =>
+        Effect.sync(() => {
+          calls.push(["register", sessionId, device.deviceId, titles]);
+          return said;
+        }),
+      unregister: (sessionId, deviceId) =>
+        Effect.sync(() => void calls.push(["unregister", sessionId, deviceId])),
+      tell: () => Effect.succeed({ sent: 0, failed: 0 }),
+    });
+    const session = (sessionId: AuthSessionId, scopes: ReadonlyArray<string>) =>
+      Effect.succeed({ sessionId, scopes } as unknown as EnvironmentAuth.AuthenticatedSession);
+    const layerApp = OwnPush.routeLayer.pipe(
+      Layer.provide(Layer.succeed(OwnPush.OwnPush, push)),
+      Layer.provide(
+        Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+          authenticateHttpRequest: (request) =>
+            request.headers.authorization === "Bearer phone"
+              ? session(PHONE, [AuthOrchestrationReadScope])
+              : request.headers.authorization === "Bearer guest"
+                ? session(OTHER, [])
+                : Effect.fail(new EnvironmentAuth.ServerAuthMissingCredentialError()),
+        }),
+      ),
+    );
+    const { handler, dispose } = HttpRouter.toWebHandler(layerApp, { disableLogger: true });
+    const ask = async (method: string, path: string, who: string, body?: unknown) =>
+      (
+        await handler(
+          new Request(`https://server.example${path}`, {
+            method,
+            headers: { authorization: `Bearer ${who}`, "content-type": "application/json" },
+            ...(body === undefined
+              ? {}
+              : { body: typeof body === "string" ? body : JSON.stringify(body) }),
+          }),
+        )
+      ).status;
+    try {
+      assert.equal(await ask("POST", "/api/push/devices", "nobody", registration()), 401);
+      assert.equal(await ask("POST", "/api/push/devices", "guest", registration()), 403);
+      assert.equal(await ask("POST", "/api/push/devices", "phone", "nonsense"), 400);
+      assert.equal(await ask("POST", "/api/push/devices", "phone", registration()), 200);
+      assert.equal(
+        await ask("POST", "/api/push/devices", "phone", { ...registration(), titles: true }),
+        200,
+      );
+      // Apple sees a title, so only a plain yes is one.
+      for (const titles of ["yes", 1, false])
+        await ask("POST", "/api/push/devices", "phone", { ...registration(), titles });
+      said = "refused";
+      assert.equal(await ask("POST", "/api/push/devices", "phone", registration()), 409);
+      assert.equal(await ask("DELETE", "/api/push/devices/phone-1", "phone"), 200);
+      configured = false;
+      assert.equal(await ask("POST", "/api/push/devices", "phone", registration()), 404);
+      assert.deepEqual(calls, [
+        ["register", PHONE, "phone-1", false],
+        ["register", PHONE, "phone-1", true],
+        ["register", PHONE, "phone-1", false],
+        ["register", PHONE, "phone-1", false],
+        ["register", PHONE, "phone-1", false],
+        ["register", PHONE, "phone-1", false],
+        ["unregister", PHONE, "phone-1"],
+      ]);
+    } finally {
+      await dispose();
+    }
+  });
+});
