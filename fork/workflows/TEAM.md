@@ -206,8 +206,9 @@ All of it is journaled, each with its `Schema`:
   - A turn already running isn't stopped by the budget: its timeout bounds it, and so does the provider's own limit,
     where it has one (IA's budget a session, as the baseline set it).
   - Spend is read from the threads' usage, which the engine doesn't give a workflow today. One read is added,
-    `threads.usage(thread)` in a step, from the usage the server already keeps for each thread: tokens, and the cost
-    where the provider reports one.
+    `threads.usage(thread)` in a step. It sums the tokens the server already keeps for each of the thread's turns, and
+    prices them, by the model each turn reports, with the rate table the server's usage page uses. No provider records a
+    cost in the thread itself, so a model the table doesn't list leaves its turns unpriced.
 
 ## Crash-safety and isolation
 
@@ -247,8 +248,8 @@ All of it is journaled, each with its `Schema`:
 - **After the pull request opens,** CI and review fixes are the integrator's, in the integration worktree, as the PR
   loop's agent makes them; they aren't routed to the parts.
 - **N agents, a planner and an integrator cost more than one agent.** The measurement decides where that pays.
-- **Spend binds between turns, not inside one, and only where a provider reports cost.** A part whose provider reports
-  only tokens is bounded by its time.
+- **Spend binds between turns, not inside one, and only where turns can be priced.** A part whose model the rate table
+  doesn't list, or whose provider reports no tokens, is bounded by its time.
 - **Codex is kept out by its instance's id**, since the workflow can't see an instance's driver, and by zones that don't
   enable it.
 - **One repository and one base.** All the agents run on the zone, so its machine bounds N.
