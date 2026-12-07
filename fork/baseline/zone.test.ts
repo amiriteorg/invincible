@@ -170,14 +170,97 @@ NodeTest.test(
     NodeFS.writeFileSync(hidden[1], "x");
     NodeFS.chmodSync(hidden[1], 0o000);
     NodeAssert.equal(check().code, 0);
-    // A scan that doesn't finish in its time certifies nothing.
+    // A scan that doesn't finish in its time certifies nothing: timeout says so as it does, exit 124.
     const stand = NodePath.join(root, "stand");
     NodeFS.mkdirSync(stand);
-    NodeFS.writeFileSync(NodePath.join(stand, "find"), "#!/bin/sh\nexec sleep 30\n", {
-      mode: 0o755,
-    });
+    NodeFS.writeFileSync(NodePath.join(stand, "timeout"), "#!/bin/sh\nexit 124\n", { mode: 0o755 });
     const cut = check(`${stand}:`);
     NodeAssert.equal(cut.code, 1);
     NodeAssert.match(cut.err, /scan: timed out/u);
+  },
+);
+
+const FLOCK = NodeChildProcess.spawnSync("sh", ["-c", "command -v flock"]).status === 0;
+
+NodeTest.test(
+  "one step at a time: while another holds the lock, a step is refused, and takes it once it's let go",
+  { skip: FLOCK ? false : "no flock here (util-linux): Linux has it" },
+  async (t) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-lock-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const lockFile = NodePath.join(root, "lock");
+    // Another holder: flock around cat, which holds on until its stdin closes.
+    const holder = NodeChildProcess.spawn("flock", [lockFile, "sh", "-c", "echo held; exec cat"], {
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    const gone = new Promise((resolve) => holder.once("exit", resolve));
+    // Let go whatever the outcome: a failed assertion must not leave the run waiting on cat.
+    t.after(async () => {
+      holder.stdin.end();
+      await gone;
+    });
+    await new Promise((resolve, reject) => {
+      holder.stdout.once("data", resolve);
+      holder.once("exit", (code) =>
+        reject(new Error(`the holder exited (${code}) before it held the lock`)),
+      );
+    });
+    const refused = zone(root, 'LOCK="$1"; lock', lockFile);
+    NodeAssert.equal(refused.code, 1);
+    NodeAssert.match(refused.err, /^another zone\.sh step, or the runner, holds /u);
+    holder.stdin.end();
+    await gone;
+    NodeAssert.deepEqual(zone(root, 'LOCK="$1"; lock; echo locked', lockFile), {
+      code: 0,
+      out: "locked\n",
+      err: "",
+    });
+  },
+);
+
+NodeTest.test(
+  "purge stops where userdel fails, and says so: nothing after it is removed",
+  {
+    skip:
+      process.getuid?.() === 0
+        ? "as root, a stand-in that missed would remove the host's files"
+        : false,
+  },
+  (t) => {
+    const { root } = agents(t, {});
+    const teardownOk = NodePath.join(root, "teardown.ok");
+    NodeFS.writeFileSync(teardownOk, "2026-12-07T10:00:00Z\n");
+    const removed = NodePath.join(root, "removed");
+    // Stand-ins for the host: the zone disabled and quiet, its user there, and rm saying what it would remove.
+    const purge = (userdel) =>
+      zone(
+        root,
+        `TEARDOWN_OK=$1 removed=$2
+        systemctl() { [ "$1" != is-enabled ] || echo disabled; }
+        pgrep() { return 1; }
+        id() { return 0; }
+        userdel() { return ${userdel}; }
+        rm() { echo "rm $*" >> "$removed"; }
+        purge`,
+        teardownOk,
+        removed,
+      );
+    NodeAssert.deepEqual(purge(8), {
+      code: 1,
+      out: "",
+      err: "userdel invz-inv2t failed: its user and home are still there, and nothing more is removed\n",
+    });
+    NodeAssert.doesNotMatch(
+      NodeFS.readFileSync(removed, "utf8"),
+      /\/opt\/invz-inv2t|teardown\.ok/u,
+    );
+    NodeFS.writeFileSync(removed, "");
+    const done = purge(0);
+    NodeAssert.equal(done.code, 0, done.err);
+    NodeAssert.match(done.out, /^inv2t is gone; /u);
+    NodeAssert.match(
+      NodeFS.readFileSync(removed, "utf8"),
+      /^rm -rf \/opt\/invz-inv2t .*teardown\.ok$/mu,
+    );
   },
 );

@@ -507,44 +507,50 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "the account's balance from DeepSeek's reply, and a task whose spend from it passes the limit stops the batch",
+  "the account's balance from DeepSeek's reply, exactly, and a task whose spend from it passes the limit stops the batch",
   () => {
     const reply = (...infos) => ({ is_available: true, balance_infos: infos });
-    const usd = (total) => ({
-      currency: "USD",
-      total_balance: total,
-      granted_balance: "0.00",
-      topped_up_balance: total,
-    });
-    NodeAssert.deepEqual(balanceOf(reply(usd("10.00"))), { currency: "USD", total: 10 });
+    const usd = (total) => ({ currency: "USD", total_balance: total });
+    NodeAssert.deepEqual(balanceOf(reply(usd("10.00"))), { currency: "USD", micros: 10_000_000 });
+    NodeAssert.deepEqual(balanceOf(reply(usd("4.2"))), { currency: "USD", micros: 4_200_000 });
     NodeAssert.deepEqual(
       balanceOf(reply({ currency: "CNY", total_balance: "72.50" }, usd("10.00"))),
-      { currency: "USD", total: 10 },
+      {
+        currency: "USD",
+        micros: 10_000_000,
+      },
     );
     NodeAssert.deepEqual(balanceOf(reply({ currency: "CNY", total_balance: "72.50" })), {
       currency: "CNY",
-      total: 72.5,
+      micros: 72_500_000,
     });
+    for (const total of [null, "", " ", "lots", "-1.00", "1.2345678", "1e3", undefined]) {
+      NodeAssert.equal(balanceOf(reply(usd(total))), null, JSON.stringify(total));
+    }
     NodeAssert.equal(balanceOf(reply({ currency: "EUR", total_balance: "9" })), null);
-    NodeAssert.equal(balanceOf(reply(usd("lots"))), null);
     NodeAssert.equal(balanceOf({ error: "unauthorized" }), null);
 
-    const at = (currency, total) => ({ currency, total });
-    NodeAssert.equal(overspent(at("USD", 10), at("USD", 9.2)), null);
+    const at = (currency, micros) => ({ currency, micros });
+    // In whole units, never floats: 0.10 + 0.20 is 0.30 here.
+    NodeAssert.equal(overspent(at("USD", 10_300_000), at("USD", 10_000_000)), null);
     NodeAssert.equal(
-      overspent(at("USD", 10), at("USD", 10 - BALANCE_LIMITS.USD - 0.01)),
-      "the account's balance fell by 1.51 USD in one task, past its 1.5 limit",
+      overspent(at("USD", 10_000_000), at("USD", 10_000_000 - BALANCE_LIMITS.USD)),
+      null,
     );
     NodeAssert.equal(
-      overspent(at("CNY", 100), at("CNY", 89)),
-      "the account's balance fell by 11.00 CNY in one task, past its 10.5 limit",
+      overspent(at("USD", 10_000_000), at("USD", 10_000_000 - BALANCE_LIMITS.USD - 10_000)),
+      "the account's balance fell by 1.51 USD in one task, past its 1.50 limit",
     );
     NodeAssert.equal(
-      overspent(null, at("USD", 9)),
+      overspent(at("CNY", 100_000_000), at("CNY", 89_000_000)),
+      "the account's balance fell by 11.00 CNY in one task, past its 10.50 limit",
+    );
+    NodeAssert.equal(
+      overspent(null, at("USD", 9_000_000)),
       "the account's balance couldn't be read, so a task's spend can't be held",
     );
     NodeAssert.equal(
-      overspent(at("USD", 10), at("CNY", 70)),
+      overspent(at("USD", 10_000_000), at("CNY", 70_000_000)),
       "the account's balance came in another currency",
     );
   },

@@ -22,6 +22,8 @@ import {
   openWindow,
   readBalance,
   taskTranscript,
+  treeHash,
+  wallsDrift,
   write,
 } from "./run.mjs";
 
@@ -370,7 +372,7 @@ NodeTest.test(
     const url = `http://127.0.0.1:${server.address().port}/user/balance`;
     NodeAssert.deepEqual(await readBalance({ url, keyFile, pause: 0 }), {
       currency: "USD",
-      total: 4.2,
+      micros: 4_200_000,
     });
     NodeAssert.deepEqual(asked, [{ url: "/user/balance", authorization: "Bearer sk-test-key" }]);
     answer = 500;
@@ -380,5 +382,126 @@ NodeTest.test(
       await readBalance({ url, keyFile: NodePath.join(root, "none"), pause: 0 }),
       null,
     );
+  },
+);
+
+NodeTest.test(
+  "the batch goes on only on what walls checked: the same release, the agent's files unchanged",
+  (t) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const agent = NodePath.join(root, "agents/invincible-agent-b3274633487f-baseline");
+    NodeFS.mkdirSync(NodePath.join(agent, "node_modules/invincible-agent/dist"), {
+      recursive: true,
+    });
+    NodeFS.writeFileSync(
+      NodePath.join(agent, "node_modules/invincible-agent/dist/cli.js"),
+      "run()\n",
+    );
+    NodeFS.writeFileSync(
+      NodePath.join(agent, "COMMIT"),
+      "b3274633487f4fa760ea40db6bf91b2ffb024a1d\n",
+    );
+    NodeFS.symlinkSync("dist/cli.js", NodePath.join(agent, "node_modules/invincible-agent/bin"));
+    const hash = treeHash(agent);
+    NodeAssert.match(hash, /^[0-9a-f]{64}$/u);
+    NodeAssert.equal(treeHash(agent), hash, "the same tree, the same hash");
+    for (const release of ["releases/a", "releases/b"])
+      NodeFS.mkdirSync(NodePath.join(root, release), { recursive: true });
+    const current = NodePath.join(root, "current");
+    NodeFS.symlinkSync("releases/a", current);
+    const wallsOk = NodePath.join(root, "walls.ok");
+    const checked = (agentHash) =>
+      NodeFS.writeFileSync(
+        wallsOk,
+        `dropin x\nlauncher y\nrelease ${NodeFS.realpathSync(NodePath.join(root, "releases/a"))}\ncommit z\nfolder ${agent}\nagent ${agentHash}\n`,
+      );
+    checked(hash);
+    const drift = () => wallsDrift({ wallsOk, current, as: undefined, node: process.execPath });
+    NodeAssert.equal(drift(), null);
+    // Another release switched in since.
+    NodeFS.rmSync(current);
+    NodeFS.symlinkSync("releases/b", current);
+    NodeAssert.match(
+      drift(),
+      /^the zone's release is .*releases\/b, not the .*releases\/a walls checked$/u,
+    );
+    NodeFS.rmSync(current);
+    NodeFS.symlinkSync("releases/a", current);
+    // The agent's files changed: a file's content, a new file, a link's target.
+    const changes = [
+      () =>
+        NodeFS.writeFileSync(
+          NodePath.join(agent, "node_modules/invincible-agent/dist/cli.js"),
+          "run(); steal()\n",
+        ),
+      () =>
+        NodeFS.writeFileSync(
+          NodePath.join(agent, "node_modules/invincible-agent/dist/extra.js"),
+          "",
+        ),
+      () => {
+        NodeFS.rmSync(NodePath.join(agent, "node_modules/invincible-agent/bin"));
+        NodeFS.symlinkSync(
+          "dist/extra.js",
+          NodePath.join(agent, "node_modules/invincible-agent/bin"),
+        );
+      },
+    ];
+    for (const change of changes) {
+      change();
+      NodeAssert.equal(drift(), "the installed agent's files aren't the ones walls checked");
+      checked(treeHash(agent));
+      NodeAssert.equal(drift(), null, "walls checked them again");
+    }
+    NodeFS.rmSync(wallsOk);
+    NodeAssert.equal(drift(), "walls has no record of its last check: zone.sh walls");
+  },
+);
+
+NodeTest.test(
+  "a task the runner stopped in is charged from the balance it began with, and a balance stop stands until a person removes it",
+  (t) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const out = NodePath.join(root, "out");
+    const tasks = NodePath.join(out, "tasks");
+    NodeFS.mkdirSync(tasks, { recursive: true });
+    const before = { currency: "USD", micros: 5_000_000 };
+    NodeFS.writeFileSync(
+      NodePath.join(tasks, "agent-6.dispatched"),
+      JSON.stringify({ startedAt: "2026-12-07T10:00:00.000Z", before }),
+    );
+    // A zone of the test's own name: no key, zone or user of a real one is there to read.
+    const runner = () =>
+      NodeChildProcess.spawnSync(
+        process.execPath,
+        [NodePath.join(import.meta.dirname, "run.mjs"), "run", out, "--tasks", "agent-6"],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            INVAPP_ZONE: "baseline-test",
+            BASELINE_WORK: NodePath.join(root, "work"),
+          },
+        },
+      );
+    const resumed = runner();
+    NodeAssert.equal(resumed.status, 1, resumed.stderr);
+    const record = JSON.parse(NodeFS.readFileSync(NodePath.join(tasks, "agent-6.json"), "utf8"));
+    NodeAssert.equal(record.outcome, "error");
+    NodeAssert.equal(record.startedAt, "2026-12-07T10:00:00.000Z");
+    // Its spend can't be held without a balance after it: a stop of the balance's kind.
+    NodeAssert.deepEqual(record.balance, { before, after: null, spent: null });
+    NodeAssert.equal(NodeFS.existsSync(NodePath.join(tasks, "agent-6.dispatched")), false);
+    const stopped = NodeFS.readFileSync(NodePath.join(out, "stopped.txt"), "utf8");
+    NodeAssert.match(stopped, /^balance: the account's balance couldn't be read/u);
+    // With the task's record gone, a resume would run it again: it refuses instead, and leaves the stop as it was.
+    NodeFS.rmSync(NodePath.join(tasks, "agent-6.json"));
+    const refused = runner();
+    NodeAssert.equal(refused.status, 1);
+    NodeAssert.match(refused.stderr, /^a balance stop stands /u);
+    NodeAssert.equal(NodeFS.readFileSync(NodePath.join(out, "stopped.txt"), "utf8"), stopped);
+    NodeAssert.deepEqual(NodeFS.readdirSync(tasks), []);
   },
 );

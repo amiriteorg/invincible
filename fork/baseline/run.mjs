@@ -450,6 +450,69 @@ export function packagesFor(work, source, task, node) {
   return dir;
 }
 
+/** What zone.sh walls checked last and passed, root's: its release, the agent's folder and the hash of its files. */
+const WALLS_OK = `/etc/invz-${ZONE}/baseline/walls.ok`;
+
+/** The agent's files, hashed by a node of the zone's own as its user: each entry's kind, path and content or target. */
+const WALKER = `
+const fs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
+const hash = crypto.createHash("sha256");
+const walk = (dir, at) => {
+  for (const name of fs.readdirSync(dir).sort()) {
+    const full = path.join(dir, name);
+    const rel = at === "" ? name : at + "/" + name;
+    const entry = fs.lstatSync(full);
+    if (entry.isSymbolicLink()) hash.update("l " + rel + " " + fs.readlinkSync(full) + "\\n");
+    else if (entry.isDirectory()) { hash.update("d " + rel + "\\n"); walk(full, rel); }
+    else if (entry.isFile()) hash.update("f " + rel + " " + crypto.createHash("sha256").update(fs.readFileSync(full)).digest("hex") + "\\n");
+    else hash.update("o " + rel + "\\n");
+  }
+};
+walk(process.argv[1], "");
+process.stdout.write(hash.digest("hex"));
+`;
+
+/** The hash of a folder's tree, read as `as`: what walls checked is what runs. Null where it can't be read. */
+export function treeHash(dir, { as, node = process.execPath, timeout = 300_000 } = {}) {
+  const said = exec(node, ["-e", WALKER, dir], { as, timeout });
+  const hex = String(said.stdout).trim();
+  return said.code === 0 && /^[0-9a-f]{64}$/u.test(hex) ? hex : null;
+}
+
+/** Why the zone isn't what walls checked last, or null: no record, another release, or the agent's files changed. */
+export function wallsDrift({
+  wallsOk = WALLS_OK,
+  current = `/opt/invz-${ZONE}/current`,
+  as,
+  node,
+}) {
+  let recorded;
+  try {
+    recorded = Object.fromEntries(
+      lines(NodeFS.readFileSync(wallsOk)).map((line) => [
+        line.slice(0, line.indexOf(" ")),
+        line.slice(line.indexOf(" ") + 1),
+      ]),
+    );
+  } catch {
+    return "walls has no record of its last check: zone.sh walls";
+  }
+  let release = null;
+  try {
+    release = NodeFS.realpathSync(current);
+  } catch {
+    release = null;
+  }
+  if (release !== recorded.release)
+    return `the zone's release is ${release}, not the ${recorded.release} walls checked`;
+  if (!recorded.folder || treeHash(recorded.folder, { as, node }) !== recorded.agent) {
+    return "the installed agent's files aren't the ones walls checked";
+  }
+  return null;
+}
+
 /** Root's copy of the zone's key (fork/baseline/zone.sh key), and where DeepSeek gives the account's balance. */
 const KEY = `/etc/invz-${ZONE}/baseline/deepseek.key`;
 const BALANCE = "https://api.deepseek.com/user/balance";
@@ -479,6 +542,16 @@ export async function readBalance({ url = BALANCE, keyFile = KEY, pause = 5_000 
     if (tries < 2) await sleep(pause);
   }
   return null;
+}
+
+/** How stopped.txt begins for a stop over the balance: one a resume doesn't pass without a person. */
+const BALANCE_STOP = "balance: ";
+
+/** What a task took from the account, in millionths, or null where its two balances can't be set side by side. */
+function spentOf(before, after) {
+  return before === null || after === null || before.currency !== after.currency
+    ? null
+    : before.micros - after.micros;
 }
 
 /** CI work on this host, as the bench's gate sees it (invincible-agent's bench/invbench/ci_gate.py); null for none. */
@@ -865,27 +938,47 @@ async function run(out, options) {
     NodeFS.appendFileSync(NodePath.join(out, "run.log"), `${stamped}\n`);
   };
   NodeFS.mkdirSync(NodePath.join(out, "tasks"), { recursive: true, mode: 0o700 });
-  // A resume goes on from an earlier stop: run.log keeps why it stopped.
-  NodeFS.rmSync(NodePath.join(out, "stopped.txt"), { force: true });
+  // A resume goes on from an earlier stop (run.log keeps why), but not from a balance stop: a person looks at the account
+  // and removes stopped.txt first.
+  const stopped = NodePath.join(out, "stopped.txt");
+  if (NodeFS.existsSync(stopped) && NodeFS.readFileSync(stopped, "utf8").startsWith(BALANCE_STOP)) {
+    console.error(
+      `a balance stop stands (${stopped}): look at the account, then remove the file to go on`,
+    );
+    process.exitCode = 1;
+    return;
+  }
+  NodeFS.rmSync(stopped, { force: true });
+  const nodeBin = NodePath.join(options.node, "node");
   for (const task of tasks) {
     const recordFile = NodePath.join(out, "tasks", `${task.id}.json`);
     const dispatched = NodePath.join(out, "tasks", `${task.id}.dispatched`);
     if (NodeFS.existsSync(recordFile)) continue;
     if (NodeFS.existsSync(dispatched)) {
-      // The runner stopped while this task's thread ran: its outcome is unknown. Its record removed, it runs afresh.
-      const since = NodeFS.readFileSync(dispatched, "utf8").trim();
+      // The runner stopped while this task's thread ran: its outcome is unknown, its spend charged from the balance it
+      // began with. Its record removed, it runs afresh.
+      const marked = JSON.parse(NodeFS.readFileSync(dispatched, "utf8"));
+      const now = await readBalance();
+      const over = overspent(marked.before, now);
       write(recordFile, {
         id: task.id,
         repo: task.repo,
         pr: task.pr,
         calibration: task.calibration,
-        startedAt: since,
+        startedAt: marked.startedAt,
         outcome: "error",
         pass: null,
-        reason: `the runner stopped while this task ran (from ${since}): its outcome is unknown`,
+        balance: { before: marked.before, after: now, spent: spentOf(marked.before, now) },
+        reason: `the runner stopped while this task ran (from ${marked.startedAt}): its outcome is unknown`,
       });
       NodeFS.rmSync(dispatched, { force: true });
       log(`${task.id}: dispatched before the runner stopped, recorded as an error`);
+      if (over !== null) {
+        log(`the batch stops: ${over}`);
+        write(stopped, `${BALANCE_STOP}${over}\n`);
+        process.exitCode = 1;
+        break;
+      }
       continue;
     }
     await held(out, task);
@@ -897,14 +990,14 @@ async function run(out, options) {
       startedAt: new Date().toISOString(),
     };
     record.peak = peak(new Date());
-    // A zone that isn't idle, or a balance that can't be read, stops the batch before this task starts: no record, so a
-    // resume runs it.
-    const busy = zoneBusy();
+    // A zone that isn't idle or isn't what walls checked, or a balance that can't be read, stops the batch before this
+    // task starts: no record, so a resume runs it.
+    const busy = zoneBusy() ?? wallsDrift({ as: USER, node: nodeBin });
     const before = busy === null ? await readBalance() : null;
     if (busy !== null || before === null) {
-      const stop = `before ${task.id}, ${busy === null ? "the account's balance can't be read" : `the zone isn't idle: ${busy}`}`;
+      const stop = `before ${task.id}: ${busy ?? "the account's balance can't be read"}`;
       log(`the batch stops: ${stop}`);
-      write(NodePath.join(out, "stopped.txt"), `${stop}\n`);
+      write(stopped, `${stop}\n`);
       process.exitCode = 1;
       break;
     }
@@ -931,12 +1024,13 @@ async function run(out, options) {
       record.leakCheck = "the zone's mirror and project hold nothing past the parent";
       if (!openWindow(TRANSCRIPTS, task.id, USER))
         throw new Error("the task's window couldn't be marked");
-      write(dispatched, `${record.startedAt}\n`);
+      write(dispatched, { startedAt: record.startedAt, before });
       Object.assign(record, await wrangler(task, copies.project, log));
       // The account's own word on what the task spent: the agent's ceiling is its own, and the zone can read the key.
       const after = await readBalance();
-      record.balance = { before, after, spent: after === null ? null : before.total - after.total };
-      stop = overspent(before, after);
+      record.balance = { before, after, spent: spentOf(before, after) };
+      const over = overspent(before, after);
+      if (over !== null) stop = `${BALANCE_STOP}${over}`;
       const entries = taskTranscript({
         transcripts: TRANSCRIPTS,
         sessions: SESSIONS,
@@ -1016,15 +1110,13 @@ async function run(out, options) {
       }
     } catch (error) {
       if (error instanceof BatchStop) stop = error.message;
-      else if (stop === null && record.balance === undefined && NodeFS.existsSync(dispatched)) {
-        // Thrown before the balance was read again: read it now, so a task that errs is held to the limit too.
+      if (record.balance === undefined && NodeFS.existsSync(dispatched)) {
+        // Thrown before the balance was read again, a batch stop among them: read it now, so every task that ran is held
+        // to the limit, and a stop over it stands whatever else stopped the batch.
         const after = await readBalance();
-        record.balance = {
-          before,
-          after,
-          spent: after === null ? null : before.total - after.total,
-        };
-        stop = overspent(before, after);
+        record.balance = { before, after, spent: spentOf(before, after) };
+        const over = overspent(before, after);
+        if (over !== null) stop = `${BALANCE_STOP}${over}${stop === null ? "" : `; and ${stop}`}`;
       }
       // How the thread ended, if it ran, stays beside the error: the runner, not the agent, failed the task.
       Object.assign(record, {
@@ -1042,7 +1134,7 @@ async function run(out, options) {
     );
     if (stop !== null) {
       log(`the batch stops: ${stop}`);
-      write(NodePath.join(out, "stopped.txt"), `${stop}\n`);
+      write(stopped, `${stop}\n`);
       process.exitCode = 1;
       break;
     }
@@ -1192,6 +1284,13 @@ function report(out) {
 async function main() {
   const [command, ...argv] = process.argv.slice(2);
   const { options, rest } = parseOptions(argv);
+  // The agent's installed files' hash, as zone.sh walls records it and the runner checks it.
+  if (command === "tree-hash" && rest[0] !== undefined) {
+    const hash = treeHash(rest[0], { as: USER, node: NodePath.join(options.node, "node") });
+    if (hash === null) process.exitCode = 1;
+    else console.log(hash);
+    return;
+  }
   const out = rest[0];
   if (!["validate", "run", "report"].includes(command) || out === undefined) {
     console.error(

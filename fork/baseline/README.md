@@ -32,10 +32,11 @@ committed, the first the calibration.
   processes writes a transcript of its own, and it keeps each session with its working folder: the task's entries are
   those of its sessions (the ones in the task's folder) in the transcripts written while it ran, read whole as the zone's
   user. A task with none, or a transcript that can't be read, leaves its cost and its looks unknown: it is "unread".
-- **The account's balance**: root reads DeepSeek's balance with root's copy of the key before and after each task. A task
-  whose spend from it passes $1.50 (¥10.50 for an account in CNY), or a balance that can't be read, stops the batch. The
-  agent's $1 ceiling is its own, and the zone's tools can read the key, so that ceiling is no spending boundary: this is
-  the one that doesn't take the agent's word.
+- **The account's balance**: root reads DeepSeek's balance with root's copy of the key before and after each task, in
+  whole millionths (a missing, blank or odd amount is unread). A task whose spend from it passes $1.50 (¥10.50 for an
+  account in CNY), or a balance that can't be read, stops the batch. A stop over a task's spend, or over one that can't be
+  known (no balance after the task), stands until a person removes `stopped.txt`. The agent's $1 ceiling is its own, and the zone's tools can read the key, so that ceiling is no
+  spending boundary: this is the one that doesn't take the agent's word.
 - **Overall**: interventions per completed task, the success rate and $ per success, two ways: the clean tasks alone, and
   every task with a verdict (tainted and unread ones too). A task the runner or the checker failed is an error, in neither.
   Then `metrics.py` on the zone's snapshot, walled as `switch.sh` runs it, and where its numbers part from the runner's.
@@ -70,12 +71,18 @@ committed, the first the calibration.
 record, patch and transcript, the snapshot, `metrics.py`'s text and `report.md` stay in
 `/var/lib/invz-baseline/runs/<utc>/`.
 
+- Every step takes one lock, `/run/invz-baseline.lock`, and is refused while it's held; the runner's unit holds it for as
+  long as it runs, so nothing changes the zone under a batch. `teardown` stops the runner first, then takes it.
 - `run` starts only on what `walls` checked last and passed: the drop-in, launcher, release and agent as they are now.
-  After a new release or agent, or any change to the walls, `walls` again.
+  After a new release or agent, or any change to the walls, `walls` again. Before each task the runner checks again that
+  the release and the agent's files (their hash, read as the zone's user) are the ones `walls` checked; else the batch
+  stops.
 - A run's folder goes on (`run --out`) only with the agent its tasks began with. A task whose thread was running when the
-  runner stopped is recorded as an error then; remove its record to run it afresh.
+  runner stopped is recorded as an error then, its spend charged from the balance it began with; remove its record to run
+  it afresh.
 - `teardown` stops the runner first and waits for it, then the zone; it lifts the zone's egress rules only once nothing of
-  the zone's user runs, and removes nothing until then. `purge` needs a teardown that finished.
+  the zone's user runs, and removes nothing until then. `purge` needs a teardown that finished, and stops, saying so, if
+  the zone's user can't be removed.
 
 `run.mjs` is what `zone.sh run` starts:
 

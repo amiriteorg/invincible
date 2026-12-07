@@ -382,21 +382,35 @@ export function differences(summary, metricsText) {
 }
 
 /**
- * What one task may take from the account, by DeepSeek's own balance: past it, the batch stops. The agent's $1 ceiling is
- * its own, and the zone's tools can read the key, so the balance is the check that doesn't take the agent's word.
+ * What one task may take from the account, by DeepSeek's own balance, in millionths of its currency: past it, the batch
+ * stops. The agent's $1 ceiling is its own, and the zone's tools can read the key, so the balance is the check that
+ * doesn't take the agent's word.
  */
-export const BALANCE_LIMITS = { USD: 1.5, CNY: 10.5 };
+export const BALANCE_LIMITS = { USD: 1_500_000, CNY: 10_500_000 };
+const AMOUNT = /^([0-9]+)(?:\.([0-9]{1,6}))?$/u;
 
-/** The account's balance from DeepSeek's /user/balance reply: its USD entry, else its CNY one; null where neither is. */
+/**
+ * The account's balance from DeepSeek's /user/balance reply, its USD entry else its CNY one, in whole millionths (never a
+ * float); null where neither is, or its amount is missing, blank or not a plain decimal.
+ */
 export function balanceOf(reply) {
   const infos = Array.isArray(reply?.balance_infos) ? reply.balance_infos : [];
   for (const currency of Object.keys(BALANCE_LIMITS)) {
     const info = infos.find((one) => one?.currency === currency);
-    const total = Number(info?.total_balance);
-    if (info !== undefined && Number.isFinite(total)) return { currency, total };
+    if (info === undefined) continue;
+    const amount =
+      typeof info.total_balance === "number" ? String(info.total_balance) : info.total_balance;
+    const parts = typeof amount === "string" ? AMOUNT.exec(amount) : null;
+    if (parts === null) return null;
+    return {
+      currency,
+      micros: Number(parts[1]) * 1_000_000 + Number((parts[2] ?? "").padEnd(6, "0")),
+    };
   }
   return null;
 }
+
+const units = (micros) => (micros / 1_000_000).toFixed(2);
 
 /** Why one task's spend from the balance stops the batch, or null: unread on either side, another currency, past the limit. */
 export function overspent(before, after) {
@@ -404,9 +418,9 @@ export function overspent(before, after) {
     return "the account's balance couldn't be read, so a task's spend can't be held";
   }
   if (before.currency !== after.currency) return "the account's balance came in another currency";
-  const spent = before.total - after.total;
+  const spent = before.micros - after.micros;
   const limit = BALANCE_LIMITS[before.currency];
   return spent > limit
-    ? `the account's balance fell by ${spent.toFixed(2)} ${before.currency} in one task, past its ${limit} limit`
+    ? `the account's balance fell by ${units(spent)} ${before.currency} in one task, past its ${units(limit)} limit`
     : null;
 }

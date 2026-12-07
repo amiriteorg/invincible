@@ -30,6 +30,8 @@ LAUNCHER=$ZONE_ETC/baseline-agent.sh
 WALLS_OK=$ZONE_ETC/baseline/walls.ok
 # Written last by a teardown that stopped everything; purge removes nothing without it.
 TEARDOWN_OK=$WORK/teardown.ok
+# One step at a time, the runner's whole run among them: its unit holds this lock for as long as it runs.
+LOCK=/run/invz-baseline.lock
 # What walls runs in the zone's mount namespace, as its user: sh -c "$PROBE" probe <root> <opt> <seconds> <key> <path>...
 # Each path readable, hidden (there, unreadable) or missing; /opt's names; each task file found by name elsewhere (a
 # hidden file keeps its name in its folder: the paths given aren't "found"); a scan cut short; and the key in reach.
@@ -54,7 +56,7 @@ exit 0
 quiet() { if pgrep -x Runner.Worker > /dev/null; then echo "a CI job runs: again in a quiet window" >&2; exit 1; fi; }
 as_zone() {
   (cd / && runuser -u "$ZONE_USER" -- env -i HOME="/home/$ZONE_USER" USER="$ZONE_USER" LANG=C.UTF-8 \
-    PATH="$ZONE_BASE/node/bin:/usr/bin:/bin" "$@")
+    PATH="$ZONE_BASE/node/bin:/usr/bin:/bin" "$@") 8>&-
 }
 # The one installed baseline agent, as "<folder> <commit>": exactly one folder invincible-agent-<12 hex>-baseline, its COMMIT
 # a full commit beginning with those 12, listed and read as the zone's user (root never follows the zone's paths). Anything
@@ -84,6 +86,20 @@ render_launcher() {
   printf '%s\n' "$template"
 }
 
+# The lock, or exit: lock [<seconds to wait>]. A step, or the runner, that holds it is waited for that long, else refused.
+# It is held on fd 8, which nothing started as the zone's user gets (8>&-): a process of theirs that outlived the step
+# would hold it still.
+lock() {
+  exec 8>> "$LOCK"
+  chmod 600 "$LOCK"
+  flock -w "${1:-0}" 8 || { echo "another zone.sh step, or the runner, holds $LOCK" >&2; exit 1; }
+}
+
+# The installed agent's files' hash, read as the zone's user by the runner's own code, so walls and the runner agree.
+agent_hash() {
+  "$ZONE_BASE/node/bin/node" "$HERE/run.mjs" tree-hash "$1" --node "$ZONE_BASE/node/bin" 8>&-
+}
+
 # Whether what the probe saw is the walls as meant: each path hidden, the server readable, the zone's own folder alone in
 # /opt, nothing found elsewhere, the scan whole, the key in reach. The differences go to stderr.
 walls_verdict() {
@@ -94,10 +110,11 @@ walls_verdict() {
   diff <(printf '%s\n' "${expected[@]}" | sort) <(sort <<< "$seen") >&2
 }
 
-# What walls checked: the drop-in and launcher as they are, the release it hid (walls_state <commit> <release>), the agent.
+# What walls checked: the drop-in and launcher as they are, the release it hid, the agent's commit, folder and files'
+# hash. walls_state <commit> <release> <folder> <hash>; the runner reads release, folder and agent before each task.
 walls_state() {
-  printf 'dropin %s\nlauncher %s\nrelease %s\ncommit %s\n' "$(sha256sum < "$DROPIN_DIR/baseline.conf" | cut -d' ' -f1)" \
-    "$(sha256sum < "$LAUNCHER" | cut -d' ' -f1)" "$2" "$1"
+  printf 'dropin %s\nlauncher %s\nrelease %s\ncommit %s\nfolder %s\nagent %s\n' \
+    "$(sha256sum < "$DROPIN_DIR/baseline.conf" | cut -d' ' -f1)" "$(sha256sum < "$LAUNCHER" | cut -d' ' -f1)" "$2" "$1" "$3" "$4"
 }
 
 # Nothing of the zone's user runs; anything that does is listed, never killed.
@@ -140,7 +157,7 @@ setup() {
   # The agents' runs honour a pause from their first; the other timers are off before they first fire.
   install -d -m 755 "$ZONE_ETC"
   touch "$ZONE_ETC/agents-paused"
-  bash "$FORK/ultra/setup.sh"
+  bash "$FORK/ultra/setup.sh" 8>&-
   systemctl disable --now "invz-$INVAPP_ZONE-backup.timer" "invz-$INVAPP_ZONE-backup-drill.timer" \
     "invz-$INVAPP_ZONE-agents.timer" "invz-$INVAPP_ZONE-health.timer"
   systemctl stop "invz-$INVAPP_ZONE-agents.service" "invz-$INVAPP_ZONE-health.service"
@@ -248,7 +265,7 @@ PY
   pid=$(systemctl show -p MainPID --value "$ZONE_UNIT")
   [ "$pid" -gt 0 ] || { echo "the zone has no main process" >&2; exit 1; }
   seen=$(nsenter -t "$pid" -m -S "$(id -u "$ZONE_USER")" -G "$(id -g "$ZONE_USER")" -- sh -c "$PROBE" probe / /opt 600 \
-    "/run/credentials/$ZONE_UNIT/deepseek" "${hide[@]}" "$release/apps/server/dist/bin.mjs")
+    "/run/credentials/$ZONE_UNIT/deepseek" "${hide[@]}" "$release/apps/server/dist/bin.mjs" 8>&-)
   echo "$seen"
   walls_verdict "$seen" "$release/apps/server/dist/bin.mjs" "${hide[@]}" \
     || { echo "the walls aren't as meant: the differences are above" >&2; exit 1; }
@@ -256,7 +273,9 @@ PY
   code=$(as_zone curl -s -o /dev/null -w '%{http_code}' --max-time 20 https://github.com/amiriteorg/invincible-agent || true)
   printf '%s\n' "$code" > "$WORK/egress-github"
   # The release hidden is the one read at the start: one switched in since would be another, and unchecked.
-  walls_state "$commit" "$release" > "$WALLS_OK.new"
+  local hash
+  hash=$(agent_hash "$agent") || { echo "the agent's files can't be hashed" >&2; exit 1; }
+  walls_state "$commit" "$release" "$agent" "$hash" > "$WALLS_OK.new"
   mv "$WALLS_OK.new" "$WALLS_OK"
   echo "walls in place for $commit; GitHub answered the zone's user with $code"
 }
@@ -268,7 +287,7 @@ run() {
   read -r agent commit <<< "$(agent_dir)" || { echo "zone.sh agent <commit> first" >&2; exit 1; }
   # Only on what walls checked last, and passed: its drop-in, launcher, release and agent, as they are now.
   [ -f "$DROPIN_DIR/baseline.conf" ] && [ -f "$LAUNCHER" ] && [ -d "$LIB" ] && [ -f "$WALLS_OK" ] \
-    && [ "$(walls_state "$commit" "$(readlink -f "$ZONE_BASE/current")")" = "$(cat "$WALLS_OK")" ] \
+    && [ "$(walls_state "$commit" "$(readlink -f "$ZONE_BASE/current")" "$agent" "$(agent_hash "$agent")")" = "$(cat "$WALLS_OK")" ] \
     || { echo "the walls weren't checked as they are now (another drop-in, launcher, release or agent): zone.sh walls" >&2; exit 1; }
   # Into $LIB, never in its place: the zone's unit hides the folder it saw at its start, and a new one would be in reach.
   rm -rf "$LIB/fork.new"
@@ -305,8 +324,10 @@ meta = {
 }
 json.dump(meta, open(out, "w"), indent=2)
 PY
+  # The runner's unit takes the lock as this step lets it go, and holds it while it runs: no step changes the zone under a
+  # batch. flock holds it alone (-o): nothing the runner starts keeps it past the unit.
   systemd-run --unit=invz-baseline --collect --quiet -E HOME=/root -E BASELINE_WORK="$WORK" \
-    "$ZONE_BASE/node/bin/node" "$LIB/fork/baseline/run.mjs" run "$out" "$@"
+    flock -o -w 60 "$LOCK" "$ZONE_BASE/node/bin/node" "$LIB/fork/baseline/run.mjs" run "$out" "$@"
   echo "started: journalctl -u invz-baseline -f; the results in $out"
 }
 
@@ -318,6 +339,8 @@ teardown() {
   if [ "$(systemctl is-active invz-baseline.service 2> /dev/null || true)" != inactive ]; then
     systemctl stop invz-baseline.service
   fi
+  # The runner held the lock; with it stopped, this step takes it, waiting for one still running.
+  lock 60
   systemctl disable --now "$ZONE_UNIT"
   for unit in invz-baseline.service "$ZONE_UNIT"; do
     state=$(systemctl is-active "$unit" 2> /dev/null || true)
@@ -351,7 +374,9 @@ purge() {
     rm -f "/etc/systemd/system/$unit"
   done
   systemctl daemon-reload
-  userdel -r "$ZONE_USER" 2> /dev/null || true
+  if id "$ZONE_USER" > /dev/null 2>&1; then
+    userdel -r "$ZONE_USER" || { echo "userdel $ZONE_USER failed: its user and home are still there, and nothing more is removed" >&2; exit 1; }
+  fi
   rm -rf "$ZONE_BASE" "$ZONE_ETC" "$ZONE_BACKUPS" "/usr/local/bin/invapp-$INVAPP_ZONE" "/run/invz-$INVAPP_ZONE.lock" \
     "/run/invz-$INVAPP_ZONE.started" "$WORK/source" "$WORK/stage" "$WORK/packages" "$WORK/egress-github" "$TEARDOWN_OK"
   echo "inv2t is gone; the results stay in $WORK/runs"
@@ -362,7 +387,12 @@ main() {
   local step=${1:-}
   shift || true
   case "$step" in
-    setup | agent | key | walls | run | teardown | purge) "$step" "$@" ;;
+    # teardown stops the runner, which holds the lock, before it takes the lock itself.
+    teardown) teardown ;;
+    setup | agent | key | walls | run | purge)
+      lock
+      "$step" "$@"
+      ;;
     *) sed -n '2,16p' "$0" >&2; exit 2 ;;
   esac
 }
