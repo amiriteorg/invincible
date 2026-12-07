@@ -240,12 +240,19 @@ export const make = Effect.fn("OwnPush.make")(function* (
         if (!(yield* load)) return "unavailable" as const;
         const registration = lowered(asked);
         const held = devices.get(registration.deviceId);
-        // A phone with no token, or with notifications off, takes no place: this session's own is let go.
+        // A phone with no token, or with notifications off, takes no place: this session's own is let go, and so is the
+        // same phone (its token) held by another session, where an owner's session says so.
         if (
           registration.pushToken === undefined ||
           !registration.preferences.notificationsEnabled
         ) {
-          if (held?.sessionId !== sessionId) return "ok" as const;
+          if (held === undefined) return "ok" as const;
+          if (held.sessionId !== sessionId) {
+            if (held.registration.pushToken !== registration.pushToken) return "ok" as const;
+            const sessions = yield* activeSessions;
+            if (sessions === null) return "unavailable" as const;
+            if (!sessions.owners.has(sessionId)) return "ok" as const;
+          }
           const before = new Map(devices);
           devices.delete(registration.deviceId);
           return yield* keep(before);
@@ -256,7 +263,8 @@ export const make = Effect.fn("OwnPush.make")(function* (
             id !== registration.deviceId &&
             device.registration.pushToken === registration.pushToken,
         );
-        // Moving a phone from a session still signed in takes an owner's session, and for its own id, its token.
+        // Moving a phone from a session still signed in takes an owner's session. It outranks a reader's whatever the
+        // token; from another owner's, it takes the phone's own id only with the phone's own token.
         if (
           (held !== undefined && held.sessionId !== sessionId) ||
           sameToken.some(([, device]) => device.sessionId !== sessionId)
@@ -266,9 +274,11 @@ export const make = Effect.fn("OwnPush.make")(function* (
           const owner = sessions.owners.has(sessionId);
           const signedIn = (device: Device) =>
             device.sessionId !== sessionId && sessions.active.has(device.sessionId);
+          const outranks = (device: Device) => owner && !sessions.owners.has(device.sessionId);
           if (
             held !== undefined &&
             signedIn(held) &&
+            !outranks(held) &&
             !(owner && held.registration.pushToken === registration.pushToken)
           )
             return "refused" as const;

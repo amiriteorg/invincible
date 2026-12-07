@@ -552,6 +552,12 @@ describe("own push", () => {
         "unavailable",
       );
       assert.deepEqual(keptPhones(t.secrets), ["session-other:phone-1b"]);
+      // A reader that took a free id first holds no phone's place against its owner, whatever the token.
+      t.failing.sessions = false;
+      const squatted = registration({ deviceId: "phone-3", pushToken: "ef".repeat(32) });
+      assert.equal(yield* push.register(READER, squatted, false), "ok");
+      assert.equal(yield* push.register(PHONE, registration({ deviceId: "phone-3" }), false), "ok");
+      assert.deepEqual(keptPhones(t.secrets), ["session-phone:phone-3"]);
     }).pipe(Effect.provide(t.layer));
   });
 
@@ -566,11 +572,19 @@ describe("own push", () => {
         assert.deepEqual(keptPhones(t.secrets), []);
         assert.equal(yield* push.register(PHONE, registration(), false), "ok");
         const off = { ...registration().preferences, notificationsEnabled: false };
-        // Another session's word changes nothing of this session's phone.
-        assert.equal(yield* push.register(OTHER, registration({ preferences: off }), false), "ok");
+        // A reader's word, or another phone's, changes nothing of this session's phone.
+        assert.equal(yield* push.register(READER, registration({ preferences: off }), false), "ok");
+        const another = registration({ pushToken: "cd".repeat(32), preferences: off });
+        assert.equal(yield* push.register(OTHER, another, false), "ok");
         assert.deepEqual(keptPhones(t.secrets), ["session-phone:phone-1"]);
         assert.equal(yield* push.register(PHONE, registration({ preferences: off }), false), "ok");
         assert.deepEqual(keptPhones(t.secrets), []);
+        // The same phone paired again under a full session, whose old session still holds it: off is off.
+        assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+        assert.equal(yield* push.register(OTHER, registration({ preferences: off }), false), "ok");
+        assert.deepEqual(keptPhones(t.secrets), []);
+        yield* push.tell([question()]);
+        assert.deepEqual(t.sent, []);
       }).pipe(Effect.provide(t.layer));
     },
   );
