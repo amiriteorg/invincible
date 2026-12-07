@@ -4,7 +4,8 @@
 # It makes: the zone's user (invz-<zone>, no sudo, no docker, a group of its own), its folder /opt/invz-<zone> with a Node
 # checked by its sum, its egress rule and the unit that loads it, its loopback rule (loaded by the zone's own unit), the
 # timer that keeps its agents on their newest builds (agents-update.mjs), the timers that back its data up offsite and read
-# the newest copy back (backup.sh, which needs age installed first), /etc/invz-<zone>/public-url, and the zone's command
+# the newest copy back (backup.sh, which needs age installed first), /etc/invz-<zone>/public-url, its projects folder and
+# microVM broker (fork/ultra/vm/broker.py, not enabled), and the zone's command
 # (/usr/local/bin/invapp-<zone>, which runs as the zone's user whoever asks). The builders (invbuild, invrelease) are the
 # machine's already. Nothing of another zone, or of the old fork's live server, is touched. The server's own unit comes with
 # its first release (fork/release-ultra.sh).
@@ -98,6 +99,18 @@ done
 systemctl daemon-reload
 systemctl enable --now "invz-$INVAPP_ZONE-backup.timer" "invz-$INVAPP_ZONE-backup-drill.timer"
 [ -z "$PUBLIC" ] || printf '%s\n' "$PUBLIC" > "$ZONE_ETC/public-url"
+# The zone's microVM broker (fork/ultra/vm/broker.py, root's, beside the supervisor its VMs mount) and its socket and
+# service, installed and not enabled: the owner enables invz-<zone>-vm.socket once a project's agents can run in a VM. The
+# projects folder it serves is the zone's user's own, made as that user, so root never writes into the zone's home.
+runuser -u "$ZONE_USER" -- mkdir -p -m 750 "/home/$ZONE_USER/projects"
+runuser -u "$ZONE_USER" -- mkdir -p -m 750 "/home/$ZONE_USER/projects/.worktrees"
+install -d -m 755 /usr/local/lib/invz/vm
+install -m 644 "$HERE/vm/broker.py" "$HERE/vm/sv.py" /usr/local/lib/invz/vm/
+for unit in vm.socket vm@.service vm.slice; do
+  sed -e "s#@ZONE@#$INVAPP_ZONE#g" "$HERE/vm/invz-$unit" > "/etc/systemd/system/.invz-$INVAPP_ZONE-$unit"
+  mv "/etc/systemd/system/.invz-$INVAPP_ZONE-$unit" "/etc/systemd/system/invz-$INVAPP_ZONE-$unit"
+done
+systemctl daemon-reload
 
 cat > "/usr/local/bin/.invapp-$INVAPP_ZONE" <<CMD
 #!/bin/sh

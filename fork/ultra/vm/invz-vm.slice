@@ -1,0 +1,8 @@
+# All of zone @ZONE@'s microVM brokers at once (invz-@ZONE@-vm@.service): each connection's limits are its own, these the
+# whole zone's, however many connections it holds open. fork/ultra/setup.sh installs it.
+[Unit]
+Description=Zone @ZONE@'s microVM brokers
+
+[Slice]
+MemoryMax=4G
+TasksMax=2048
