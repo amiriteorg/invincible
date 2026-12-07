@@ -15,15 +15,20 @@ const HERE = import.meta.dirname;
 const PYTHON = NodeChildProcess.spawnSync("sh", ["-c", "command -v python3"], {
   encoding: "utf8",
 }).stdout.trim();
-// Each test skips on its own, so a skip is counted where the broker can't run: it is Linux's.
+// Each test skips on its own, so a skip is counted where the broker can't run: it is Linux's, and its zone's user is
+// never root, while the fixture's is whoever runs the tests.
 const ONLY_LINUX =
   NodeChildProcess.spawnSync(PYTHON || "python3", [
     "-I",
     "-c",
     "import os, socket; os.O_PATH; socket.SO_PEERCRED",
-  ]).status === 0
-    ? {}
-    : { skip: "no Python 3 with Linux's O_PATH and SO_PEERCRED here: the broker is Linux's" };
+  ]).status !== 0
+    ? { skip: "no Python 3 with Linux's O_PATH and SO_PEERCRED here: the broker is Linux's" }
+    : process.getuid?.() === 0
+      ? {
+          skip: "run as root: the broker refuses root as a zone's user, so its tests run as any other user",
+        }
+      : {};
 
 const DRIVER = `import importlib.util, json, os, socket, sys
 broker_path, zone, conf, sockets, pins_path, *opts = sys.argv[1:]
@@ -392,6 +397,13 @@ function talk(
 
 const line = (request: unknown) => Buffer.from(`${JSON.stringify(request)}\n`);
 const env = (vars: Record<string, string>) => frame("E", JSON.stringify(vars));
+// The pids a command printed, one a line, whole lines only: a pid cut across two frames is no pid yet.
+const pids = (seen: Frame[]) =>
+  Buffer.concat(seen.filter(([kind]) => kind === "O").map(([, body]) => body))
+    .toString()
+    .split("\n")
+    .slice(0, -1)
+    .map(Number);
 // Gone, or a zombie no one has reaped yet: either way it runs nothing.
 const gone = (pid: number) => {
   try {
@@ -742,18 +754,17 @@ NodeTest.test(
           }),
           env({ PATH: "/usr/bin:/bin" }),
         ],
-        { leaveWhen: (seen) => seen.some(([kind]) => kind === "O") },
+        { leaveWhen: (seen) => pids(seen).length >= 1 },
       );
       NodeAssert.deepEqual(await broker.exits, [1], broker.log());
       const shell = Number(got.find(([kind]) => kind === "P")![1].toString());
-      const sleep = Number(
-        got
-          .find(([kind]) => kind === "O")![1]
-          .toString()
-          .trim(),
+      const [sleep] = pids(got);
+      NodeAssert.ok(
+        Number.isInteger(sleep) && sleep! > 0,
+        `no pid printed: ${pids(got).join(" ")}`,
       );
       NodeAssert.ok(gone(shell), `the command ${shell} still runs`);
-      NodeAssert.ok(gone(sleep), `its background sleep ${sleep} still runs`);
+      NodeAssert.ok(gone(sleep!), `its background sleep ${sleep} still runs`);
     } finally {
       t1.done();
     }
@@ -881,29 +892,22 @@ NodeTest.test(
         "setsid -f sh -c 'echo $$; exec sleep 302'",
         "wait",
       ].join("\n");
-      // Whole lines only: a pid cut across two frames is no pid yet.
-      const said = (seen: Frame[]) =>
-        Buffer.concat(seen.filter(([kind]) => kind === "O").map(([, body]) => body))
-          .toString()
-          .split("\n")
-          .slice(0, -1)
-          .map(Number);
       const { reply, frames: got } = await talk(
         t1.socketPath,
         [
           line({ op: "exec", project, cwd: project, argv: ["sh", "-c", script], tty: false }),
           env({ PATH: "/usr/bin:/bin" }),
         ],
-        { leaveWhen: (seen) => said(seen).length >= 3 },
+        { leaveWhen: (seen) => pids(seen).length >= 3 },
       );
       NodeAssert.deepEqual(await broker.exits, [1], broker.log());
       NodeAssert.equal(reply.ok, true);
       NodeAssert.equal(
-        said(got).length,
+        pids(got).length,
         3,
         JSON.stringify(got.map(([kind, body]) => [kind, body.toString()])),
       );
-      for (const pid of said(got)) NodeAssert.ok(gone(pid), `${pid} still runs`);
+      for (const pid of pids(got)) NodeAssert.ok(gone(pid), `${pid} still runs`);
     } finally {
       t1.done();
     }
@@ -1659,13 +1663,6 @@ NodeTest.test(
         "print(os.getpid(), flush=True)",
         "time.sleep(300)",
       ].join("\n");
-      // Whole lines only: a pid cut across two frames is no pid yet.
-      const said = (seen: Frame[]) =>
-        Buffer.concat(seen.filter(([kind]) => kind === "O").map(([, body]) => body))
-          .toString()
-          .split("\n")
-          .slice(0, -1)
-          .map(Number);
       const { reply, frames: got } = await talk(
         t1.socketPath,
         [
@@ -1678,12 +1675,105 @@ NodeTest.test(
           }),
           env({ PATH: "/usr/bin:/bin" }),
         ],
-        { leaveWhen: (seen) => said(seen).length >= 1 },
+        { leaveWhen: (seen) => pids(seen).length >= 1 },
       );
       NodeAssert.deepEqual(await broker.exits, [1], broker.log());
       NodeAssert.equal(reply.ok, true);
-      const [pid] = said(got);
+      const [pid] = pids(got);
       NodeAssert.ok(pid !== undefined && gone(pid), `${pid} still runs`);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a refused client that keeps sending is let go within the second",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const broker = await t1.start();
+      // Its own side kept open once the broker's refusal has closed the other.
+      const sock = NodeNet.connect({ path: t1.socketPath, allowHalfOpen: true });
+      let reply = "";
+      sock.on("data", (chunk: Buffer) => (reply += chunk.toString()));
+      sock.on("error", () => undefined);
+      sock.on("connect", () => sock.write(line({ op: "nope" })));
+      // The client's own pace after its request: a byte each 50 ms, 100 of them, 5 s in all.
+      let sent = 0;
+      const dribble = setInterval(() => {
+        if (sent < 100) {
+          sent += 1;
+          sock.write("x");
+        }
+      }, 50);
+      const exits = await broker.exits;
+      clearInterval(dribble);
+      sock.destroy();
+      NodeAssert.deepEqual(exits, [1], broker.log());
+      NodeAssert.match(reply, /"ok": ?false/);
+      NodeAssert.ok(sent < 100, `the broker read on through all ${sent} of the client's bytes`);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "the exit comes after all of the command's output, however slow the client",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      // A send buffer this small fills at once, so the supervisor's output waits on the client after the command ends.
+      const broker = await t1.start("--send-buffer", "4096");
+      // The client's own pace: one read of 4 KiB, nothing more for 3 s, past the supervisor's 2 s, then all of it.
+      let stalled = true;
+      let data = Buffer.alloc(0);
+      const sock = NodeNet.connect({
+        path: t1.socketPath,
+        onread: {
+          buffer: Buffer.alloc(4096),
+          callback: (size, buffer) => {
+            data = Buffer.concat([data, buffer.subarray(0, size)]);
+            return !stalled;
+          },
+        },
+      });
+      sock.on("error", () => undefined);
+      const closed = new Promise((resolve) => sock.on("close", resolve));
+      sock.on("connect", () => {
+        sock.write(
+          line({
+            op: "exec",
+            project,
+            cwd: project,
+            argv: ["head", "-c", "260000", "/dev/zero"],
+            tty: false,
+          }),
+        );
+        sock.write(env({ PATH: "/usr/bin:/bin" }));
+        setTimeout(() => {
+          stalled = false;
+          sock.resume();
+        }, 3000);
+      });
+      await closed;
+      const got = frames(data.subarray(data.indexOf(10) + 1));
+      NodeAssert.equal(
+        Buffer.concat(got.filter(([kind]) => kind === "O").map(([, body]) => body)).length,
+        260000,
+        "output was lost",
+      );
+      NodeAssert.equal(
+        got.findIndex(([kind]) => kind === "Z"),
+        got.length - 1,
+        "output came after the exit",
+      );
+      NodeAssert.deepEqual(got.at(-1), ["Z", Buffer.from([0, 0, 0, 0])]);
+      NodeAssert.deepEqual(await broker.exits, [0], broker.log());
     } finally {
       t1.done();
     }

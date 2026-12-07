@@ -288,8 +288,10 @@ class Session:
                 self.reap()
         # What the command left running, in its own groups and sessions too, goes with it.
         kill_tree(os.getpid(), reap=self.reap)
+        # Z last, after every byte of output, however slowly the stream takes it: each pump ends at its output's end,
+        # which comes once nothing the command started holds it. One that outran the kill holds it till the client goes.
         for pump in pumps:
-            pump.join(TERM_GRACE)
+            pump.join()
         self.say(b"Z", struct.pack(">i", code))
         return 0
 
