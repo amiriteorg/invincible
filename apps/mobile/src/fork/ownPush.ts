@@ -13,6 +13,7 @@ import {
 } from "../features/agent-awareness/remoteRegistration";
 import { resolveCloudPublicConfig } from "../features/cloud/publicConfig";
 import { runtime } from "../lib/runtime";
+import { clearAgentAwarenessRegistrationRecord } from "../persistence/imperative";
 import { appAtomRegistry } from "../state/atom-registry";
 import { mobilePreferencesAtom } from "../state/preferences";
 import { environmentSession } from "../state/session";
@@ -55,10 +56,20 @@ export function installOwnPush(): () => void {
   if (!ownPushHere()) return () => {};
   setOwnServers(connected, () => titles() === true);
   let current = "";
+  // The session each server was last seen with, kept here only: a new one (the phone paired again) doesn't hold this
+  // phone yet, so the servers are asked again.
+  const sessions = new Map<string, string>();
   const update = (retry: boolean) => {
     const titled = titles();
     if (titled === null) return;
     const servers = connected();
+    let paired = false;
+    for (const { environmentId, authorization } of servers) {
+      const session =
+        authorization._tag === "Bearer" ? authorization.token : authorization.accessToken;
+      paired ||= sessions.has(environmentId) && sessions.get(environmentId) !== session;
+      sessions.set(environmentId, session);
+    }
     const day = new Date(Date.now()).toISOString().slice(0, 10);
     const identity =
       servers.length === 0
@@ -68,8 +79,15 @@ export function installOwnPush(): () => void {
             .sort()
             .join(" ")}`;
     if (identity === current) {
+      if (identity === "") return;
+      // Upstream would match its record of the last registration and send nothing, so that goes first.
+      if (paired)
+        void clearAgentAwarenessRegistrationRecord().then(
+          () => runtime.runPromise(refreshAgentAwarenessRegistration()),
+          () => undefined,
+        );
       // A server that hasn't taken the settings yet (titles turned off, say) is asked again.
-      if (retry && identity !== "" && ownServersBehind().behind > 0)
+      else if (retry && ownServersBehind().behind > 0)
         void runtime.runPromise(refreshAgentAwarenessRegistration());
       return;
     }

@@ -5,6 +5,9 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vite-plus
 const told = vi.hoisted(() => ({
   os: "ios",
   extra: undefined as unknown,
+  token: "one-token",
+  cleared: 0,
+  clearing: undefined as Promise<void> | undefined,
   preferences: undefined as unknown,
   identities: [] as Array<string | undefined>,
   titles: undefined as undefined | (() => boolean),
@@ -22,7 +25,7 @@ vi.mock("../state/atom-registry", () => ({
           ? { one: { environmentId: "one", relayManaged: false } }
           : Option.some({
               httpBaseUrl: "https://one.example.test",
-              httpAuthorization: { _tag: "Bearer", token: "one-token" },
+              httpAuthorization: { _tag: "Bearer", token: told.token },
             }),
     subscribe: (atom: string, follow: () => void, options?: { immediate?: boolean }) => {
       told.follow.set(atom, follow);
@@ -58,6 +61,13 @@ vi.mock("expo-constants", () => ({
     },
   },
 }));
+vi.mock("../persistence/imperative", () => ({
+  clearAgentAwarenessRegistrationRecord: () => {
+    told.cleared++;
+    told.clearing = Promise.resolve();
+    return told.clearing;
+  },
+}));
 vi.mock("../features/agent-awareness/remoteRegistration", () => ({
   setAgentAwarenessRelayTokenProvider: (_provider: unknown, identity?: string) =>
     told.identities.push(identity),
@@ -87,6 +97,9 @@ const set = (preferences: object | null) => {
 beforeEach(() => {
   told.os = "ios";
   told.extra = undefined;
+  told.token = "one-token";
+  told.cleared = 0;
+  told.clearing = undefined;
   told.identities.length = 0;
   told.titles = undefined;
   told.behind = { behind: 0, servers: 1 };
@@ -136,6 +149,23 @@ it("registers again on the first time the app opens on a new day", () => {
   told.foreground?.("active");
   expect(told.identities).toHaveLength(2);
   expect(told.identities[1]).toContain("2026-12-08");
+});
+
+it("asks a server again, past upstream's record, when its session there is new", async () => {
+  onTestFinished(installOwnPush());
+  set({});
+  expect(told.identities).toHaveLength(1);
+  // The same server paired again the same day: its new session doesn't hold this phone yet.
+  told.token = "one-token-again";
+  told.follow.get("connections")?.();
+  await told.clearing;
+  expect(told.cleared).toBe(1);
+  expect(told.refreshed).toBe(1);
+  // The identity stays, and holds no session's credential.
+  expect(told.identities).toHaveLength(1);
+  expect(told.identities.join(" ")).not.toContain("one-token");
+  told.follow.get("connections")?.();
+  expect(told.cleared).toBe(1);
 });
 
 it("asks again, while a server hasn't taken the settings, each time they are looked at", () => {
