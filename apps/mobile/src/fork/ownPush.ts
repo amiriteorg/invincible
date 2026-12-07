@@ -78,8 +78,10 @@ export function installOwnPush(): () => void {
             .map((server) => server.environmentId)
             .sort()
             .join(" ")}`;
+    // A phone that has lost its servers for now keeps what it registered, and its identity: back with a new session
+    // (paired again meanwhile), a server is asked again below, where upstream would see an identity it already has.
+    if (identity === "") return;
     if (identity === current) {
-      if (identity === "") return;
       // Upstream would match its record of the last registration and send nothing, so that goes first.
       if (paired)
         void clearAgentAwarenessRegistrationRecord().then(
@@ -92,8 +94,7 @@ export function installOwnPush(): () => void {
       return;
     }
     current = identity;
-    // A phone that has lost its servers for now keeps what it registered; it says so again when they are back.
-    if (identity !== "") setAgentAwarenessRelayTokenProvider(async () => "own", identity);
+    setAgentAwarenessRelayTokenProvider(async () => "own", identity);
   };
   const follow = () => update(true);
   // The identity carries the day, so the first time the app opens on a new day it registers again. Upstream asks the

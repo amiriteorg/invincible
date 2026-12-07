@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vite-plus
 const told = vi.hoisted(() => ({
   os: "ios",
   extra: undefined as unknown,
-  token: "one-token",
+  token: "one-token" as string | null,
   cleared: 0,
   clearing: undefined as Promise<void> | undefined,
   preferences: undefined as unknown,
@@ -23,10 +23,12 @@ vi.mock("../state/atom-registry", () => ({
         ? told.preferences
         : atom === "connections"
           ? { one: { environmentId: "one", relayManaged: false } }
-          : Option.some({
-              httpBaseUrl: "https://one.example.test",
-              httpAuthorization: { _tag: "Bearer", token: told.token },
-            }),
+          : told.token === null
+            ? Option.none()
+            : Option.some({
+                httpBaseUrl: "https://one.example.test",
+                httpAuthorization: { _tag: "Bearer", token: told.token },
+              }),
     subscribe: (atom: string, follow: () => void, options?: { immediate?: boolean }) => {
       told.follow.set(atom, follow);
       if (options?.immediate) follow();
@@ -166,6 +168,21 @@ it("asks a server again, past upstream's record, when its session there is new",
   expect(told.identities.join(" ")).not.toContain("one-token");
   told.follow.get("connections")?.();
   expect(told.cleared).toBe(1);
+  // The only server gone for a while: nothing is asked when it's back with the same session...
+  told.token = null;
+  told.follow.get("connections")?.();
+  told.token = "one-token-again";
+  told.follow.get("connections")?.();
+  expect(told.cleared).toBe(1);
+  // ...but back with a new one, paired again the same day, it is.
+  told.token = null;
+  told.follow.get("connections")?.();
+  told.token = "one-token-third";
+  told.follow.get("connections")?.();
+  await told.clearing;
+  expect(told.cleared).toBe(2);
+  expect(told.refreshed).toBe(2);
+  expect(told.identities).toHaveLength(1);
 });
 
 it("asks again, while a server hasn't taken the settings, each time they are looked at", () => {
