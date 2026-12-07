@@ -1,6 +1,7 @@
 // Run: node --test fork/workflows/loop.test.ts
-// The PR loop's own logic (fork/workflows/lib/loop.mjs): the branch it names, the pull request it takes as its own,
-// the checks it calls failed, what it tells the agent (with the host's and reviewers' text as data), and its line.
+// The PR loop's own logic (fork/workflows/lib/loop.mjs): the branch it names, the repository origin names, the pull
+// request it takes as its own, the checks it calls failed, what it tells the agent (the host's and reviewers' text as
+// data), and its line.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeTest from "node:test";
 
@@ -11,6 +12,7 @@ import {
   loopLine,
   loopTitle,
   prRefusal,
+  repositoryOf,
   reviewBrief,
   workBrief,
 } from "./lib/loop.mjs";
@@ -45,11 +47,67 @@ NodeTest.test("the run's title is the task's first line, cut short", () => {
 });
 
 NodeTest.test(
-  "a pull request is the loop's own only on its branch, at the commit the checks passed, open",
+  "origin's address gives its host and repository, never its credentials; a folder gives none",
   () => {
-    const detail = { headBranch: "inv/2421476cbdeb", headSha: "a1", state: "open" };
-    const own = { branch: "inv/2421476cbdeb", head: "a1" };
+    const acme = { host: "github.com", repository: "acme/web" };
+    for (const address of [
+      "https://github.com/acme/web.git",
+      "https://github.com/Acme/Web",
+      "https://x-access-token:not-a-real-token@github.com/acme/web.git",
+      "ssh://git@github.com:22/acme/web.git",
+      "git@github.com:acme/web.git",
+      "GitHub.com:acme/web.git/",
+      "git://github.com/acme/web.git\n",
+    ]) {
+      NodeAssert.deepEqual(repositoryOf(address), acme, address);
+    }
+    NodeAssert.deepEqual(repositoryOf("git@gitlab.com:group/sub/web.git"), {
+      host: "gitlab.com",
+      repository: "group/sub/web",
+    });
+    for (const address of [
+      "/srv/git/acme/web.git",
+      "../web",
+      "file:///srv/git/acme/web.git",
+      "https://github.com/web",
+      "ftp://github.com/acme/web",
+      "",
+    ]) {
+      NodeAssert.equal(repositoryOf(address), null, address);
+    }
+  },
+);
+
+NodeTest.test(
+  "a pull request is the loop's own only in origin's repository, on its branch, at the commit the checks passed, open",
+  () => {
+    const detail = {
+      url: "https://github.com/acme/web/pull/7",
+      repository: "acme/web",
+      headBranch: "inv/2421476cbdeb",
+      headSha: "a1",
+      state: "open",
+    };
+    const origin = { host: "github.com", repository: "acme/web" };
+    const own = { branch: "inv/2421476cbdeb", head: "a1", origin };
     NodeAssert.equal(prRefusal(detail, own), null);
+    const shouted = {
+      ...detail,
+      url: "https://GitHub.com/Acme/Web/pull/7",
+      repository: "Acme/Web",
+    };
+    NodeAssert.equal(prRefusal(shouted, own), null);
+    const parent = {
+      ...detail,
+      url: "https://github.com/upstream/web/pull/7",
+      repository: "upstream/web",
+    };
+    NodeAssert.match(
+      prRefusal(parent, own) ?? "",
+      /is in github\.com\/upstream\/web, not origin's github\.com\/acme\/web/,
+    );
+    const elsewhere = { ...detail, url: "https://ghe.example.com/acme/web/pull/7" };
+    NodeAssert.match(prRefusal(elsewhere, own) ?? "", /is in ghe\.example\.com\/acme\/web/);
     NodeAssert.match(prRefusal({ ...detail, headBranch: "main" }, own) ?? "", /branch is main/);
     NodeAssert.match(prRefusal({ ...detail, headSha: "b2" }, own) ?? "", /head is b2, not a1/);
     NodeAssert.match(prRefusal({ ...detail, state: "closed" }, own) ?? "", /is closed/);

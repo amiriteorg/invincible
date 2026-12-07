@@ -15,10 +15,11 @@ import {
   openBrief,
   prRefusal,
   pushBrief,
+  repositoryOf,
   reviewBrief,
   workBrief,
 } from "./lib/loop.mjs";
-import { addWorktree, removeWorktree } from "./lib/worktree.mjs";
+import { addWorktree, originOf, removeWorktree } from "./lib/worktree.mjs";
 
 const { workflow, step, agent, ask, title, subject, sleep, pullRequests } = T3;
 
@@ -55,6 +56,8 @@ const WebAddress = Schema.String.check(
     },
   ),
 );
+
+const Repository = Schema.Struct({ host: Schema.String, repository: Schema.String });
 
 const ROUNDS = 3;
 // The T3 home holds the loop's worktrees and its line a run, beside the workflows folder: a change in it reloads them.
@@ -120,14 +123,6 @@ export default workflow(
           return gated.verdict;
         },
       );
-    const own = (name: string, head: string) =>
-      step.try(
-        name,
-        { returns: Schema.NullOr(Schema.String) },
-        Effect.map(pullRequests.read({ project, url: pr! }), (detail) =>
-          prRefusal(detail, { branch, head }),
-        ),
-      );
 
     const made = yield* step.try(
       "worktree",
@@ -137,6 +132,27 @@ export default workflow(
     if (made.outcome === "failed") {
       return yield* finish("broken", `the worktree couldn't be made: ${made.reason}`);
     }
+    // The repository origin names, read before any agent runs: a pull request anywhere else isn't the loop's.
+    const origin = yield* step.try(
+      "origin",
+      { returns: Repository },
+      Effect.promise(async () => {
+        const named = repositoryOf(await originOf(path));
+        if (named === null) throw new Error("its address names no repository on a host");
+        return named;
+      }),
+    );
+    if (origin.outcome === "failed") {
+      return yield* finish("broken", `origin can't be read: ${origin.reason}`);
+    }
+    const own = (name: string, head: string) =>
+      step.try(
+        name,
+        { returns: Schema.NullOr(Schema.String) },
+        Effect.map(pullRequests.read({ project, url: pr! }), (detail) =>
+          prRefusal(detail, { branch, head, origin: origin.value }),
+        ),
+      );
     const work = yield* agent.try("work", {
       project,
       workspace: { type: "existing_worktree", worktreePath: path, branch },

@@ -22,7 +22,7 @@ export const GIT_LOCATION = new Set([
   "GIT_CEILING_DIRECTORIES",
   "GIT_PREFIX",
 ]);
-const environment = () =>
+export const environment = () =>
   Object.fromEntries(
     Object.entries(process.env).filter(
       ([name]) => !SECRET_NAME.test(name) && !GIT_CONFIG.test(name) && !GIT_LOCATION.has(name),

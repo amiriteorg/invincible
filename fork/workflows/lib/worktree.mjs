@@ -4,23 +4,17 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 
-import { GIT_LOCATION } from "./run-checks.mjs";
+import { GIT_LOCATION, environment } from "./run-checks.mjs";
 
-const git = (cwd, args) =>
+const own = () =>
+  Object.fromEntries(Object.entries(process.env).filter(([name]) => !GIT_LOCATION.has(name)));
+
+const git = (cwd, args, env = own()) =>
   new Promise((resolve, reject) =>
-    NodeChildProcess.execFile(
-      "git",
-      args,
-      {
-        cwd,
-        env: Object.fromEntries(
-          Object.entries(process.env).filter(([name]) => !GIT_LOCATION.has(name)),
-        ),
-      },
-      (error, stdout, stderr) =>
-        error
-          ? reject(new Error(`git ${args[0]}: ${(stderr || error.message).trim()}`))
-          : resolve(stdout.trim()),
+    NodeChildProcess.execFile("git", args, { cwd, env }, (error, stdout, stderr) =>
+      error
+        ? reject(new Error(`git ${args[0]}: ${(stderr || error.message).trim()}`))
+        : resolve(stdout.trim()),
     ),
   );
 
@@ -34,4 +28,9 @@ export async function addWorktree({ project, path, branch, base }) {
 export async function removeWorktree({ project, path }) {
   if (!NodeFS.existsSync(path)) return;
   await git(project, ["worktree", "remove", "--force", path]);
+}
+
+/** The address the worktree's `origin` names, read as the checks gate reads git: none of the server's secrets. */
+export function originOf(path) {
+  return git(path, ["remote", "get-url", "origin"], environment());
 }

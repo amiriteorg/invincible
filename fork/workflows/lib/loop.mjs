@@ -5,6 +5,9 @@ import { fenced } from "./checks.mjs";
 // Branch path segments git takes: no leading dot, no `..`, no `.lock` at an end.
 const SEGMENT = /^[A-Za-z0-9_-][A-Za-z0-9._-]*$/u;
 const FAILED = new Set(["failure", "cancelled", "action-required"]);
+// An address git reads as scp-like, `[user@]host:path`: a colon before any slash.
+const SCP_LIKE = /^(?:[^@/]+@)?([^:/]+):(.+)$/u;
+const REMOTE = new Set(["https:", "http:", "ssh:", "git:", "git+ssh:", "ssh+git:"]);
 
 /** The loop's branch: its prefix and the run's short id, never anything of the task's. A prefix git can't use gives `inv/`. */
 export function branchName(prefix, runId) {
@@ -30,8 +33,41 @@ export function failingChecks(detail) {
     .map((check) => check.name);
 }
 
-/** Why the loop won't take this pull request as its own: another branch, or a head the checks didn't pass. Null if it is. */
-export function prRefusal(detail, { branch, head }) {
+/**
+ * The host and repository (`owner/name`) a remote's address names, lowercase, without its credentials. Null for a
+ * folder, a file URL, or an address that doesn't name both.
+ */
+export function repositoryOf(address) {
+  const trimmed = address.trim();
+  let host;
+  let path;
+  if (trimmed.includes("://")) {
+    if (!URL.canParse(trimmed)) return null;
+    const url = new URL(trimmed);
+    if (!REMOTE.has(url.protocol)) return null;
+    [host, path] = [url.hostname, url.pathname];
+  } else {
+    const scpLike = SCP_LIKE.exec(trimmed);
+    if (scpLike === null) return null;
+    [, host, path] = scpLike;
+  }
+  const segments = path
+    .replace(/^\/+|\/+$/gu, "")
+    .replace(/\.git$/u, "")
+    .split("/");
+  if (host === "" || segments.length < 2 || segments.includes("")) return null;
+  return { host: host.toLowerCase(), repository: segments.join("/").toLowerCase() };
+}
+
+/**
+ * Why the loop won't take this pull request as its own: another repository than the one origin names, another branch,
+ * or a head the checks didn't pass. Null if it is.
+ */
+export function prRefusal(detail, { branch, head, origin }) {
+  const host = URL.canParse(detail.url) ? new URL(detail.url).hostname : "";
+  const place = `${host}/${String(detail.repository ?? "").replace(/\.git$/u, "")}`.toLowerCase();
+  const own = `${origin.host}/${origin.repository}`.toLowerCase();
+  if (place !== own) return `the pull request is in ${place}, not origin's ${own}`;
   if (detail.headBranch !== branch) {
     return `the pull request's branch is ${detail.headBranch}, not the loop's ${branch}`;
   }
