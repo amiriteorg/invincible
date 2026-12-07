@@ -25,6 +25,30 @@ LIB=/usr/local/lib/invz-baseline
 DROPIN_DIR=/etc/systemd/system/$ZONE_UNIT.d
 KEY=$ZONE_ETC/baseline/deepseek.key
 LAUNCHER=$ZONE_ETC/baseline-agent.sh
+# What walls checked last, written once every check passed: run starts only on the drop-in, launcher, release and agent
+# it names.
+WALLS_OK=$ZONE_ETC/baseline/walls.ok
+# What walls runs in the zone's mount namespace, as its user: sh -c "$PROBE" probe <root> <opt> <seconds> <key> <path>...
+# Each path readable, hidden (there, unreadable) or missing; /opt's names; each task file found by name elsewhere (a
+# hidden file keeps its name in its folder: the paths given aren't "found"); a scan cut short; and the key in reach.
+PROBE='
+root=$1 opt=$2 limit=$3 key=$4
+shift 4
+for path in "$@"; do
+  if [ -r "$path" ]; then echo "readable: $path"; elif [ -e "$path" ]; then echo "hidden: $path"; else echo "missing: $path"; fi
+done
+ls "$opt"
+found=$(timeout "$limit" find "$root" \( -path /proc -o -path /sys -o -path /dev -o -path /run \) -prune -o \( -name switch.sh -o \
+  -name zone-drift.py -o -name gate.sh -o -name verdict.mjs -o -name agents-update.mjs -o -name FORK.md \) -print 2> /dev/null)
+[ $? -ne 124 ] || echo "scan: timed out"
+printf "%s\n" "$found" | while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  for path in "$@"; do [ "$line" != "$path" ] || continue 2; done
+  echo "found: $line"
+done
+[ -r "$key" ] && echo "credential: readable by the zone"
+exit 0
+'
 quiet() { if pgrep -x Runner.Worker > /dev/null; then echo "a CI job runs: again in a quiet window" >&2; exit 1; fi; }
 as_zone() {
   (cd / && runuser -u "$ZONE_USER" -- env -i HOME="/home/$ZONE_USER" USER="$ZONE_USER" LANG=C.UTF-8 \
@@ -56,6 +80,22 @@ render_launcher() {
   template=${template//@ZONE@/"$INVAPP_ZONE"}
   template=${template//@AGENT@/"$1"}
   printf '%s\n' "$template"
+}
+
+# Whether what the probe saw is the walls as meant: each path hidden, the server readable, the zone's own folder alone in
+# /opt, nothing found elsewhere, the scan whole, the key in reach. The differences go to stderr.
+walls_verdict() {
+  local seen=$1 server=$2 path expected=()
+  shift 2
+  expected=("readable: $server" "invz-$INVAPP_ZONE" "credential: readable by the zone")
+  for path in "$@"; do expected+=("hidden: $path"); done
+  diff <(printf '%s\n' "${expected[@]}" | sort) <(sort <<< "$seen") >&2
+}
+
+# What walls checked: the drop-in and launcher as they are, the release, the agent's commit.
+walls_state() {
+  printf 'dropin %s\nlauncher %s\nrelease %s\ncommit %s\n' "$(sha256sum < "$DROPIN_DIR/baseline.conf" | cut -d' ' -f1)" \
+    "$(sha256sum < "$LAUNCHER" | cut -d' ' -f1)" "$(readlink -f "$ZONE_BASE/current")" "$1"
 }
 
 answers() {
@@ -147,6 +187,8 @@ walls() {
   [ -f "$release/apps/server/dist/bin.mjs" ] || { echo "no release in $ZONE_BASE/current: fork/release-ultra.sh first" >&2; exit 1; }
   [ -s "$KEY" ] || { echo "no key: zone.sh key <file> first" >&2; exit 1; }
   read -r agent commit <<< "$(agent_dir)" || { echo "zone.sh agent <commit> first" >&2; exit 1; }
+  # Not checked from here on, until every check below has passed.
+  rm -f "$WALLS_OK"
   render_launcher "$agent" > "$LAUNCHER.new"
   chmod 755 "$LAUNCHER.new"
   mv "$LAUNCHER.new" "$LAUNCHER"
@@ -168,7 +210,7 @@ BindReadOnlyPaths=$ZONE_BASE
 InaccessiblePaths=${hide[*]}
 DROPIN
   mv "$DROPIN_DIR/.baseline.conf" "$DROPIN_DIR/baseline.conf"
-  as_zone mkdir -p "/home/$ZONE_USER/baseline"
+  as_zone mkdir -p "/home/$ZONE_USER/baseline/transcripts" "/home/$ZONE_USER/baseline/sessions"
   # Full access; and a restart, the runner's only stop, never takes a run up again.
   as_zone python3 -I - "$ZONE_DATA/settings.json" "$LAUNCHER" << 'PY'
 import json, os, sys
@@ -191,39 +233,30 @@ PY
   systemctl daemon-reload
   systemctl restart "$ZONE_UNIT"
   answers
-  # As the zone's agents see the machine: inside its unit's mount namespace, as its user. A hidden path is there and
-  # unreadable; a missing one would mean the walls missed it.
+  # As the zone's agents see the machine: inside its unit's mount namespace, as its user.
   pid=$(systemctl show -p MainPID --value "$ZONE_UNIT")
   [ "$pid" -gt 0 ] || { echo "the zone has no main process" >&2; exit 1; }
-  seen=$(nsenter -t "$pid" -m -S "$(id -u "$ZONE_USER")" -G "$(id -g "$ZONE_USER")" -- sh -c '
-    for path in "$@"; do
-      if [ -r "$path" ]; then echo "readable: $path"; elif [ -e "$path" ]; then echo "hidden: $path"; else echo "missing: $path"; fi
-    done
-    ls /opt
-    timeout 600 find / \( -path /proc -o -path /sys -o -path /dev -o -path /run \) -prune -o \( -name switch.sh -o \
-      -name zone-drift.py -o -name gate.sh -o -name verdict.mjs -o -name agents-update.mjs -o -name FORK.md \) -print 2> /dev/null
-    [ -r /run/credentials/'"$ZONE_UNIT"'/deepseek ] && echo "credential: readable by the zone"
-  ' walls "${hide[@]}" "$release/apps/server/dist/bin.mjs")
+  seen=$(nsenter -t "$pid" -m -S "$(id -u "$ZONE_USER")" -G "$(id -g "$ZONE_USER")" -- sh -c "$PROBE" probe / /opt 600 \
+    "/run/credentials/$ZONE_UNIT/deepseek" "${hide[@]}" "$release/apps/server/dist/bin.mjs")
   echo "$seen"
-  local expected=("readable: $release/apps/server/dist/bin.mjs" "invz-$INVAPP_ZONE" "credential: readable by the zone")
-  for path in "${hide[@]}"; do expected+=("hidden: $path"); done
-  if [ "$(printf '%s\n' "${expected[@]}" | sort)" != "$(sort <<< "$seen")" ]; then
-    echo "the walls aren't as meant: each path above hidden, the server readable, /opt the zone's alone, nothing found" >&2
-    exit 1
-  fi
+  walls_verdict "$seen" "$release/apps/server/dist/bin.mjs" "${hide[@]}" \
+    || { echo "the walls aren't as meant: the differences are above" >&2; exit 1; }
   # Not stopped, only noted: the report says whether a fetch from GitHub would have gone through.
   code=$(as_zone curl -s -o /dev/null -w '%{http_code}' --max-time 20 https://github.com/amiriteorg/invincible-agent || true)
   printf '%s\n' "$code" > "$WORK/egress-github"
+  walls_state "$commit" > "$WALLS_OK.new"
+  mv "$WALLS_OK.new" "$WALLS_OK"
   echo "walls in place for $commit; GitHub answered the zone's user with $code"
 }
 
 run() {
   quiet
-  local out agent commit release
-  release=$(readlink -f "$ZONE_BASE/current")
-  [ -f "$DROPIN_DIR/baseline.conf" ] && [ -d "$LIB" ] || { echo "no walls: zone.sh walls first" >&2; exit 1; }
-  grep -qF "InaccessiblePaths=$release/fork " "$DROPIN_DIR/baseline.conf" \
-    || { echo "the walls hide another release's fork/ than $release's: zone.sh walls again" >&2; exit 1; }
+  local out agent commit
+  read -r agent commit <<< "$(agent_dir)" || { echo "zone.sh agent <commit> first" >&2; exit 1; }
+  # Only on what walls checked last, and passed: its drop-in, launcher, release and agent, as they are now.
+  [ -f "$DROPIN_DIR/baseline.conf" ] && [ -f "$LAUNCHER" ] && [ -d "$LIB" ] && [ -f "$WALLS_OK" ] \
+    && [ "$(walls_state "$commit")" = "$(cat "$WALLS_OK")" ] \
+    || { echo "the walls weren't checked as they are now (another drop-in, launcher, release or agent): zone.sh walls" >&2; exit 1; }
   # Into $LIB, never in its place: the zone's unit hides the folder it saw at its start, and a new one would be in reach.
   rm -rf "$LIB/fork.new"
   install -d -m 755 "$LIB/fork.new/workflows"
@@ -242,12 +275,17 @@ run() {
   fi
   install -d -m 711 "$WORK"
   install -d -m 700 "$WORK/runs" "$out"
-  read -r agent commit <<< "$(agent_dir)" || { echo "zone.sh agent <commit> first" >&2; exit 1; }
+  # A run goes on only with the agent it began with: its records name that one.
+  if [ -f "$out/meta.json" ]; then
+    [ "$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("commit", ""))' "$out/meta.json")" = "$commit" ] \
+      || { echo "$out began with another agent than $commit: a new run's folder for this one" >&2; exit 1; }
+  fi
   [ -f "$out/meta.json" ] || python3 -I - "$out/meta.json" "$commit" "$(cat "$WORK/egress-github" 2> /dev/null || echo unknown)" << 'PY'
 import datetime, json, sys
 out, commit, egress = sys.argv[1], sys.argv[2], sys.argv[3]
 meta = {
     "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "commit": commit,
     "agent": f"invincible-agent at {commit} (0.1.0), ACP, its default mode, --max-budget-usd 1 --timeout 2700",
     "egress": f"GitHub answered the zone's user with HTTP {egress}: a fetch from github.com/amiriteorg would have gone through"
     if egress == "200" else f"GitHub answered the zone's user with {egress}",
@@ -260,14 +298,28 @@ PY
 }
 
 teardown() {
-  systemctl disable --now "$ZONE_UNIT" "invz-$INVAPP_ZONE-egress.service" 2> /dev/null || true
+  local unit state
+  # The runner first: while it runs, it restarts the zone and reads its data. systemctl stop waits for it.
+  if [ "$(systemctl is-active invz-baseline.service 2> /dev/null || true)" != inactive ]; then
+    systemctl stop invz-baseline.service
+  fi
+  systemctl disable --now "$ZONE_UNIT" "invz-$INVAPP_ZONE-egress.service"
+  for unit in invz-baseline.service "$ZONE_UNIT" "invz-$INVAPP_ZONE-egress.service"; do
+    state=$(systemctl is-active "$unit" 2> /dev/null || true)
+    case "$state" in inactive | failed) ;; *) echo "$unit is $state: nothing is removed" >&2; exit 1 ;; esac
+  done
+  if pgrep -u "$ZONE_USER" > /dev/null; then
+    echo "processes of $ZONE_USER still run: nothing is removed" >&2
+    pgrep -l -u "$ZONE_USER" >&2
+    exit 1
+  fi
   rm -f "$DROPIN_DIR/baseline.conf"
   rmdir "$DROPIN_DIR" 2> /dev/null || true
   rm -rf "$ZONE_ETC/baseline" "$LAUNCHER" "$LIB"
   nft delete table inet "invz_$INVAPP_ZONE" 2> /dev/null || true
   nft delete table inet "invz_${INVAPP_ZONE}_lo" 2> /dev/null || true
   systemctl daemon-reload
-  echo "the zone is stopped; the results stay in $WORK/runs"
+  echo "the runner and the zone are stopped; the results stay in $WORK/runs"
 }
 
 purge() {

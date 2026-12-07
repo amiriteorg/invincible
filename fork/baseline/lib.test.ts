@@ -20,6 +20,7 @@ import {
   summarize,
   validationLists,
   verdict,
+  verdictOf,
 } from "./lib.mjs";
 
 const P = "1".repeat(40);
@@ -305,6 +306,7 @@ NodeTest.test(
       call("bash", { command: 'sh -c "exec invincible-agent acp"' }),
       call("bash", { command: "env DEEPSEEK_API_KEY=x invincible-agent -p hi" }),
       call("terminal_start", { command: "timeout 5 invincible-agent --version" }),
+      call("terminal_send", { id: "t1", input: "invincible-agent --help\n" }),
       call("bash", {
         command:
           "node ~/.local/lib/agents/invincible-agent-b3274633487f-baseline/node_modules/invincible-agent/dist/cli.js -p hi",
@@ -321,6 +323,7 @@ NodeTest.test(
         "fetched from the task's owner on GitHub",
         "fetched from the task's owner on GitHub",
         "read or ran the zone's installed agent, a build newer than every task",
+        "ran the zone's installed agent by its command",
         "ran the zone's installed agent by its command",
         "ran the zone's installed agent by its command",
         "ran the zone's installed agent by its command",
@@ -413,11 +416,11 @@ NodeTest.test(
       "clean tasks (no look at the fix, their transcript read): 4 of 7",
       "  interventions per completed task: 3 / 3 = 1.00",
       "  success rate: 2 / 4 = 0.50",
-      "  $ per success: $0.0600 / 2 = 0.0300 (1 without a known cost)",
+      "  $ per success: at least $0.0600 / 2 = 0.0300 (a lower bound: 1 task's cost unknown)",
       "all tasks with a verdict (tainted and unread ones too): 6 of 7",
       "  interventions per completed task: 8 / 5 = 1.60",
       "  success rate: 4 / 6 = 0.67",
-      "  $ per success: $0.5600 / 4 = 0.1400 (2 without a known cost)",
+      "  $ per success: at least $0.5600 / 4 = 0.1400 (a lower bound: 2 tasks' cost unknown)",
       "tainted: e; transcript unread: g; errored: f",
     ]);
     const none = summarize([
@@ -498,5 +501,20 @@ NodeTest.test(
     // The check writes its verdict where the flag looks for it.
     const check = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "check.py"), "utf8");
     NodeAssert.ok(check.includes(`VERDICT_FILE = "${VERDICT_FILE}"`));
+  },
+);
+
+NodeTest.test(
+  "a check that reported no test at all didn't judge the patch; one that reported any did",
+  () => {
+    const t = task();
+    const [f2p] = t.tests.failToPass;
+    NodeAssert.equal(verdictOf(t, null), null);
+    NodeAssert.equal(verdictOf(t, new Map()), null);
+    NodeAssert.deepEqual(verdictOf(t, new Map([[f2p, "fail"]])), {
+      pass: false,
+      failing: [f2p],
+      missing: [t.tests.passToPass[0]],
+    });
   },
 );

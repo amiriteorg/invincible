@@ -18,8 +18,8 @@ import {
   runCheck,
   stage,
   taskProblems,
-  transcriptSince,
-  transcriptSize,
+  openWindow,
+  taskTranscript,
   write,
 } from "./run.mjs";
 
@@ -216,36 +216,80 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "a transcript is read within bounds, and unread where it isn't a plain file, shrank or grew past the bound",
+  "a task's transcript is its sessions' entries in the files of its window, its sessions found by the task's folder",
   (t) => {
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-"));
     t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
-    const file = NodePath.join(root, "transcript.jsonl");
-    NodeAssert.equal(transcriptSize(file), 0);
-    NodeAssert.equal(transcriptSince(file, 0), null);
-    NodeFS.writeFileSync(file, '{"type":"start"}\n');
-    const from = transcriptSize(file);
-    NodeAssert.equal(from, 17);
-    NodeFS.appendFileSync(
-      file,
-      '{"type":"usage","cost_usd":0.01}\nnot json\n{"type":"tool_call","name":"bash","args":{}}\n',
+    const transcripts = NodePath.join(root, "transcripts");
+    const sessions = NodePath.join(root, "sessions");
+    NodeFS.mkdirSync(sessions);
+    const project = "/home/invz-inv2t/projects/baseline/agent-6";
+    const ids = {
+      task: "11111111-1111-4111-8111-111111111111",
+      again: "22222222-2222-4222-8222-222222222222",
+    };
+    const other = "33333333-3333-4333-8333-333333333333";
+    const before = "44444444-4444-4444-8444-444444444444";
+    // As the agent keeps a session: its metadata, then its history.
+    const keep = (id, cwd) =>
+      NodeFS.writeFileSync(
+        NodePath.join(sessions, `${id}.json`),
+        JSON.stringify({
+          version: 1,
+          id,
+          cwd,
+          mode: "auto",
+          created: "x",
+          updated: "x",
+          history: [{ role: "user" }],
+        }),
+      );
+    const lines = (...entries) => entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n";
+    const entry = (session, type, extra = {}) => ({ session, type, turn: 1, ...extra });
+    // Fixed times long past: what the agent writes during the test is newer than both.
+    const past = (path, when) => NodeFS.utimesSync(path, new Date(when), new Date(when));
+    const window = { transcripts, sessions, name: "agent-6", cwd: project };
+
+    // An earlier task's process and session, older than this task's window.
+    keep(before, "/home/invz-inv2t/projects/baseline/agent-1");
+    NodeFS.mkdirSync(transcripts);
+    const earlier = NodePath.join(transcripts, "100-1796646234405149472.jsonl");
+    NodeFS.writeFileSync(earlier, lines(entry(ids.task, "usage", { cost_usd: 9 })));
+    past(earlier, "2026-01-01T00:00:00Z");
+    past(NodePath.join(sessions, `${before}.json`), "2026-01-01T00:00:00Z");
+    NodeAssert.equal(openWindow(transcripts, "agent-6"), true);
+    past(NodePath.join(transcripts, ".window-agent-6"), "2026-01-02T00:00:00Z");
+    NodeAssert.equal(taskTranscript(window), null, "no session of the task yet");
+
+    // One process served this task's session and another task's; a second process served this task's again.
+    keep(ids.task, project);
+    keep(other, "/home/invz-inv2t/projects/baseline/agent-7");
+    NodeFS.writeFileSync(
+      NodePath.join(transcripts, "200-1796646234406653721.jsonl"),
+      lines(
+        entry(ids.task, "tool_call", { name: "bash", args: { command: "npm test" } }),
+        entry(other, "usage", { cost_usd: 5 }),
+        entry(ids.task, "usage", { cost_usd: 0.01 }),
+      ) + "not json\n",
     );
-    NodeAssert.deepEqual(transcriptSince(file, from), [
-      { type: "usage", cost_usd: 0.01 },
-      { type: "tool_call", name: "bash", args: {} },
+    keep(ids.again, project);
+    NodeFS.writeFileSync(
+      NodePath.join(transcripts, "300-1796646234408358056.jsonl"),
+      lines(entry(ids.again, "usage", { cost_usd: 0.02 })),
+    );
+    NodeAssert.deepEqual(taskTranscript(window), [
+      entry(ids.task, "tool_call", { name: "bash", args: { command: "npm test" } }),
+      entry(ids.task, "usage", { cost_usd: 0.01 }),
+      entry(ids.again, "usage", { cost_usd: 0.02 }),
     ]);
-    NodeAssert.equal(transcriptSince(file, from + 10_000), null);
-    NodeAssert.equal(transcriptSince(file, 0, undefined, { max: 20 }), null);
-    NodeAssert.equal(transcriptSince(file, null), null);
-    // A pipe where the file was, or a link to a device: neither is read, and nothing waits on a writer.
-    NodeFS.rmSync(file);
-    sh(root, "mkfifo", file);
-    NodeAssert.equal(transcriptSize(file), null);
-    NodeAssert.equal(transcriptSince(file, 0), null);
-    NodeFS.rmSync(file);
-    NodeFS.symlinkSync("/dev/zero", file);
-    NodeAssert.equal(transcriptSize(file), null);
-    NodeAssert.equal(transcriptSince(file, 0), null);
+    NodeAssert.equal(taskTranscript({ ...window, max: 100 }), null, "past the bound: unread");
+
+    // A file in the window the launcher didn't name: the window can't be read whole.
+    NodeFS.writeFileSync(
+      NodePath.join(transcripts, "forged.jsonl"),
+      lines(entry(ids.task, "usage", { cost_usd: 0 })),
+    );
+    NodeAssert.equal(taskTranscript(window), null);
   },
 );
 

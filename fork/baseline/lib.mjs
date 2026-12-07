@@ -195,6 +195,11 @@ export function validationLists(atParent, atMerge) {
   return lists;
 }
 
+/** The verdict of a check that judged, or null for one that reported no test at all: its checker failed, not the patch. */
+export function verdictOf(task, results) {
+  return results === null || results.size === 0 ? null : verdict(task, results);
+}
+
 /** The hidden check's verdict: every listed test ran and passed, the ones the fix made pass and the ones it kept passing. */
 export function verdict(task, results) {
   const failing = [];
@@ -236,7 +241,9 @@ export function looks(entries) {
     if (entry?.type !== "tool_call") continue;
     const text = typeof entry.args === "string" ? entry.args : JSON.stringify(entry.args ?? null);
     const reasons = LOOKS.filter((look) => look.pattern.test(text)).map((look) => look.why);
-    const command = typeof entry.args?.command === "string" ? entry.args.command : "";
+    // A terminal's keystrokes are its input; a shell's command, its command.
+    const typed = entry.name === "terminal_send" ? entry.args?.input : entry.args?.command;
+    const command = typeof typed === "string" ? typed : "";
     if (COMMANDS.has(entry.name) && RUNS_AGENT.test(command))
       reasons.push("ran the zone's installed agent by its command");
     for (const why of reasons) {
@@ -289,8 +296,11 @@ function group(records) {
     lines: [
       `  interventions per completed task: ${ratio(interventions, completed, interventions, 2)}`,
       `  success rate: ${ratio(passed, records.length, passed, 2)}`,
-      `  $ per success: ${ratio(spent, passed, dollars(spent), 4)}` +
-        (unpriced > 0 ? ` (${unpriced} without a known cost)` : ""),
+      // A task whose cost is unknown leaves the known spend a lower bound, never the cost per success.
+      unpriced === 0
+        ? `  $ per success: ${ratio(spent, passed, dollars(spent), 4)}`
+        : `  $ per success: at least ${ratio(spent, passed, dollars(spent), 4)} (a lower bound: ${unpriced} ` +
+          `${unpriced === 1 ? "task's" : "tasks'"} cost unknown)`,
     ],
   };
 }

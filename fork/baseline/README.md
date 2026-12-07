@@ -17,15 +17,21 @@ committed, the first the calibration.
 
 - **An intervention**, as `fork/ultra/metrics.py` counts one: a prompt a person typed after the thread's first (the runner
   sends none), or a request that waited on a person (an approval or a question, pending). Threads run in full access, the
-  owner's default, so T3 answers the agent's permission requests itself; the report names each thread's mode.
+  owner's default, so T3 answers the agent's permission requests itself; the report names each thread's mode. The runner
+  looks every 15 s and counts the most requests a thread had pending at once, its peak, not each request apart. With
+  nobody answering, a question holds its turn until the task is stopped, so one task's waits can't come one after another,
+  and its peak is what `metrics.py` counts from the snapshot; where the two part, the report says so. The peak isn't a
+  count of distinct requests to set beside another harness's.
 - **Stopped**: a wait on a person of 10 minutes ("needed a person"), or 50 minutes in all ("over the cap"; the agent's own
   limit, 45 minutes, comes first). T3's CLI has no stop, and its MCP endpoint takes no CLI-made token for a full-access
   thread, so a stop is the zone's restart by systemd, its agents with it. The zone never takes a run up again after a
   restart (`continueThreadsAfterServerUpdate` off). After a stop the thread must be settled and the zone's API must show
   nothing running, as before every task; where that can't be confirmed, the batch stops.
 - **Completed**: the run ended completed by itself. **A success**: the hidden check passed, every listed test run.
-- **$**: the agent's own cost of each model request (its transcript; ACP's `usage_update` adds up the same). A transcript
-  that can't be read (or holds nothing of the task) leaves its cost and its looks unknown: that task is "unread".
+- **$**: the agent's own cost of each model request (its transcript; ACP's `usage_update` adds up the same). Each of its
+  processes writes a transcript of its own, and it keeps each session with its working folder: the task's entries are
+  those of its sessions (the ones in the task's folder) in the transcripts written while it ran, read whole as the zone's
+  user. A task with none, or a transcript that can't be read, leaves its cost and its looks unknown: it is "unread".
 - **Overall**: interventions per completed task, the success rate and $ per success, two ways: the clean tasks alone, and
   every task with a verdict (tainted and unread ones too). A task the runner or the checker failed is an error, in neither.
   Then `metrics.py` on the zone's snapshot, walled as `switch.sh` runs it, and where its numbers part from the runner's.
@@ -56,6 +62,12 @@ committed, the first the calibration.
 `agent <commit>`, `key <file>`, `walls`, `run`; then `teardown`, and `purge` when the results are read. Each task's
 record, patch and transcript, the snapshot, `metrics.py`'s text and `report.md` stay in
 `/var/lib/invz-baseline/runs/<utc>/`.
+
+- `run` starts only on what `walls` checked last and passed: the drop-in, launcher, release and agent as they are now.
+  After a new release or agent, or any change to the walls, `walls` again.
+- A run's folder goes on (`run --out`) only with the agent its tasks began with.
+- `teardown` stops the runner first and waits for it, then the zone, and removes nothing while anything of the zone's
+  user still runs.
 
 `run.mjs` is what `zone.sh run` starts:
 

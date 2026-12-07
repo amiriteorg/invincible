@@ -21,7 +21,7 @@ import {
   patchFlags,
   summarize,
   validationLists,
-  verdict,
+  verdictOf,
 } from "./lib.mjs";
 
 const HERE = import.meta.dirname;
@@ -35,8 +35,12 @@ const WORK = process.env.BASELINE_WORK ?? "/var/lib/invz-baseline";
 /** The zone's provider instance (fork/baseline/zone.sh writes it) and the model, the TB2 comparison's. */
 export const INSTANCE = "invincible-baseline";
 export const MODEL = "deepseek-flash";
-/** The agent's own transcript, every session's, tagged with its session (fork/baseline/agent.sh passes --transcript). */
-const TRANSCRIPT = `${HOME}/baseline/transcript.jsonl`;
+/**
+ * The agent's transcripts, one for each of its processes (fork/baseline/agent.sh names them <pid>-<ns>.jsonl, as one
+ * opens its file anew), and the sessions it keeps, each with its working folder (INVINCIBLE_AGENT_SESSIONS there).
+ */
+const TRANSCRIPTS = `${HOME}/baseline/transcripts`;
+const SESSIONS = `${HOME}/baseline/sessions`;
 /** A wait on a person this long stops the task; a task this long is stopped whatever it does. The agent's own limit
  * (agent.sh's --timeout, 45 minutes) ends its turn first; this is the backstop. */
 const WAIT_MS = 10 * 60_000;
@@ -511,56 +515,106 @@ async function stopTask(threadId) {
 /** The bound on what root takes of a transcript: past it, the task's transcript counts as unread. */
 const TRANSCRIPT_MAX = 256 << 20;
 
-/**
- * The transcript's size as `as` sees it: 0 before the agent writes one, null where it isn't a plain file or can't be
- * told. Root never opens a path in the zone's home itself: the zone's user could make it a link or a pipe.
- */
-export function transcriptSize(file, as, timeout = 30_000) {
-  const said = exec(
-    "sh",
-    [
-      "-c",
-      '[ -e "$1" ] || [ -L "$1" ] || { echo 0; exit 0; }; [ -f "$1" ] && exec wc -c < "$1"; exit 1',
-      "size",
-      file,
-    ],
-    { as, timeout },
-  );
-  return sizeOf(said);
+/** A task's window opens: a mark, made as `as`, that the files its sessions write are newer than. */
+export function openWindow(dir, name, as) {
+  const made = exec("sh", ["-c", 'mkdir -p "$1" && : > "$1/.window-$2"', "window", dir, name], {
+    as,
+    timeout: 30_000,
+  });
+  return made.code === 0;
 }
 
-function sizeOf(said) {
-  const size = Number(String(said.stdout).trim());
-  return said.code === 0 && Number.isSafeInteger(size) && size >= 0 ? size : null;
-}
+const SESSION = /^\.\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.json$/u;
+const PROCESS = /^\.\/([0-9]+-[0-9]+\.jsonl)$/u;
 
 /**
- * The transcript's entries past `from` bytes, the ones a task's sessions wrote, read as `as` within a time and a size
- * bound. Null, unread, where that can't be done: the size before unknown, not a plain file, shorter than before.
+ * A task's entries, read as `as` (root never opens a path the zone could swap for a link or a pipe) from the files written
+ * in its window: its sessions are those the agent keeps with the task's folder as their working folder, its entries
+ * theirs in each process's transcript, read from its start. Null, unread, where that can't be done whole: no session of
+ * the task, a transcript the launcher didn't name, one that isn't a plain file, or more than the bound.
  */
-export function transcriptSince(file, from, as, { timeout = 120_000, max = TRANSCRIPT_MAX } = {}) {
-  if (from === null) return null;
-  const said = exec(
-    "sh",
-    [
-      "-c",
-      '[ -f "$1" ] && [ "$(wc -c < "$1")" -ge "$2" ] && exec tail -c +"$(($2 + 1))" "$1"; exit 1',
-      "since",
-      file,
-      String(from),
-    ],
-    { as, timeout, max },
+export function taskTranscript({
+  transcripts,
+  sessions,
+  name,
+  cwd,
+  as,
+  timeout = 120_000,
+  max = TRANSCRIPT_MAX,
+}) {
+  const marker = `${transcripts}/.window-${name}`;
+  const newer = (dir, pattern) =>
+    exec(
+      "sh",
+      [
+        "-c",
+        'cd "$1" && exec find . -maxdepth 1 -type f -name "$2" -newer "$3"',
+        "newer",
+        dir,
+        pattern,
+        marker,
+      ],
+      { as, timeout },
+    );
+  const kept = newer(sessions, "*.json");
+  if (kept.code !== 0) return null;
+  const ids = new Set();
+  for (const line of lines(kept.stdout)) {
+    const id = SESSION.exec(line)?.[1];
+    if (id === undefined) continue;
+    // What the agent keeps before a session's history, as it reads it back itself (invincible-agent's src/sessions.ts).
+    const head = exec("head", ["-c", "65536", `${sessions}/${id}.json`], { as, timeout });
+    const text = String(head.stdout);
+    const end = text.indexOf(',"history":');
+    let meta = null;
+    try {
+      meta = head.code === 0 && end > 0 ? JSON.parse(`${text.slice(0, end)}}`) : null;
+    } catch {
+      meta = null;
+    }
+    if (meta === null || meta.id !== id) return null;
+    if (meta.cwd === cwd) ids.add(id);
+  }
+  if (ids.size === 0) return null;
+  const written = newer(transcripts, "*.jsonl");
+  if (written.code !== 0) return null;
+  // In the order the processes started, which their names carry (<pid>-<ns>): a listing's order is its filesystem's.
+  const files = [];
+  for (const line of lines(written.stdout)) {
+    const file = PROCESS.exec(line)?.[1];
+    if (file === undefined) return null;
+    files.push(file);
+  }
+  const started = (file) => BigInt(file.slice(file.indexOf("-") + 1, -".jsonl".length));
+  files.sort((a, b) =>
+    started(a) < started(b) ? -1 : started(a) > started(b) ? 1 : a.localeCompare(b),
   );
-  if (said.code !== 0) return null;
-  return String(said.stdout)
-    .split("\n")
-    .flatMap((line) => {
+  const entries = [];
+  let left = max;
+  for (const file of files) {
+    if (left <= 0) return null;
+    const read = exec(
+      "sh",
+      [
+        "-c",
+        '[ -f "$1" ] && [ ! -L "$1" ] && exec cat -- "$1"; exit 1',
+        "read",
+        `${transcripts}/${file}`,
+      ],
+      { as, timeout, max: left },
+    );
+    if (read.code !== 0) return null;
+    left -= read.stdout.length;
+    for (const text of String(read.stdout).split("\n")) {
       try {
-        return [JSON.parse(line)];
+        const entry = JSON.parse(text);
+        if (ids.has(entry?.session)) entries.push(entry);
       } catch {
-        return [];
+        // A line cut short, or not one of its entries: not the task's.
       }
-    });
+    }
+  }
+  return entries.length > 0 ? entries : null;
 }
 
 /**
@@ -743,6 +797,8 @@ async function run(out, options) {
     NodeFS.appendFileSync(NodePath.join(out, "run.log"), `${stamped}\n`);
   };
   NodeFS.mkdirSync(NodePath.join(out, "tasks"), { recursive: true, mode: 0o700 });
+  // A resume goes on from an earlier stop: run.log keeps why it stopped.
+  NodeFS.rmSync(NodePath.join(out, "stopped.txt"), { force: true });
   for (const task of tasks) {
     const recordFile = NodePath.join(out, "tasks", `${task.id}.json`);
     if (NodeFS.existsSync(recordFile)) continue;
@@ -755,10 +811,17 @@ async function run(out, options) {
       startedAt: new Date().toISOString(),
     };
     record.peak = peak(new Date());
+    // A zone that isn't idle stops the batch before this task starts: no record, so a resume runs it.
+    const busy = zoneBusy();
+    if (busy !== null) {
+      const stop = `before ${task.id}, the zone isn't idle: ${busy}`;
+      log(`the batch stops: ${stop}`);
+      write(NodePath.join(out, "stopped.txt"), `${stop}\n`);
+      process.exitCode = 1;
+      break;
+    }
     let stop = null;
     try {
-      const busy = zoneBusy();
-      if (busy !== null) throw new BatchStop(`before ${task.id}, the zone isn't idle: ${busy}`);
       const source = sourceOf(WORK, task.repo);
       const problems = taskProblems(source, task);
       if (problems.length > 0) throw new Error(problems.join("; "));
@@ -778,13 +841,20 @@ async function run(out, options) {
         if (leaks.length > 0) throw new Error(`the zone's ${copy}: ${leaks.join("; ")}`);
       }
       record.leakCheck = "the zone's mirror and project hold nothing past the parent";
-      const from = transcriptSize(TRANSCRIPT, USER);
+      if (!openWindow(TRANSCRIPTS, task.id, USER))
+        throw new Error("the task's window couldn't be marked");
       Object.assign(record, await wrangler(task, copies.project, log));
-      const entries = transcriptSince(TRANSCRIPT, from, USER);
-      if (entries === null || entries.length === 0) {
+      const entries = taskTranscript({
+        transcripts: TRANSCRIPTS,
+        sessions: SESSIONS,
+        name: task.id,
+        cwd: copies.project,
+        as: USER,
+      });
+      if (entries === null) {
         // Its cost and its looks unknown: in neither the clean numbers nor any cost, and listed as unread.
         Object.assign(record, {
-          transcript: entries === null ? "unread" : "empty",
+          transcript: "unread",
           taint: "unread",
           looks: [],
           usd: null,
@@ -801,6 +871,11 @@ async function run(out, options) {
         Object.assign(record, cost(entries));
       }
       const patch = agentPatch(copies.project, task, USER);
+      // Not captured at all (past its bound, or not started): the runner's failure, not the agent's.
+      if (patch.code === -1)
+        throw new Error(
+          `the agent's change couldn't be taken: ${patch.stderr.trim().slice(0, 300)}`,
+        );
       if (patch.code !== 0) {
         Object.assign(record, {
           pass: false,
@@ -818,12 +893,12 @@ async function run(out, options) {
         );
         const checked = runCheck(source, task, tree, { node: options.node, packages, wall: WALL });
         record.checkMinutes = checked.minutes;
-        // A check that said nothing failed itself, not the agent: the task errs, apart from every count.
-        if (checked.results === null)
+        // A check that reported no test failed itself, not the agent: the task errs, apart from every count.
+        const judged = verdictOf(task, checked.results);
+        if (judged === null)
           throw new Error(
             `the check couldn't judge the patch (exit ${checked.code}): ${checked.said}`,
           );
-        const judged = verdict(task, checked.results);
         Object.assign(record, judged, {
           reason: judged.pass
             ? null

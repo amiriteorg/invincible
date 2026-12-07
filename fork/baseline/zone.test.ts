@@ -102,3 +102,82 @@ NodeTest.test(
     NodeAssert.equal(said.stderr, "as root\n");
   },
 );
+
+NodeTest.test(
+  "the walls hold where each hidden path is there but unreadable, and fail on a copy found elsewhere, a missing path or a scan cut short",
+  { skip: process.getuid?.() === 0 ? "as root, nothing is unreadable" : false },
+  (t) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-walls-"));
+    // A zone's view: its own folder alone in /opt, its release's fork/ and FORK.md and root's scripts hidden.
+    const opt = NodePath.join(root, "opt");
+    const release = NodePath.join(opt, "invz-inv2t/releases/abc");
+    const lib = NodePath.join(root, "usr/local/lib/invz");
+    for (const dir of [
+      NodePath.join(release, "fork/ultra"),
+      NodePath.join(release, "apps/server/dist"),
+      lib,
+    ]) {
+      NodeFS.mkdirSync(dir, { recursive: true });
+    }
+    for (const file of [
+      NodePath.join(release, "fork/ultra/switch.sh"),
+      NodePath.join(release, "FORK.md"),
+      NodePath.join(release, "apps/server/dist/bin.mjs"),
+      NodePath.join(lib, "switch.sh"),
+      NodePath.join(opt, "invz-inv2t/agents-update.mjs"),
+      NodePath.join(root, "key"),
+    ]) {
+      NodeFS.writeFileSync(file, "x");
+    }
+    const hidden = [
+      NodePath.join(release, "fork"),
+      NodePath.join(release, "FORK.md"),
+      NodePath.join(opt, "invz-inv2t/agents-update.mjs"),
+      lib,
+    ];
+    const server = NodePath.join(release, "apps/server/dist/bin.mjs");
+    for (const path of hidden) NodeFS.chmodSync(path, 0o000);
+    t.after(() => {
+      for (const path of hidden) if (NodeFS.existsSync(path)) NodeFS.chmodSync(path, 0o755);
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    });
+    const check = (stand = "") =>
+      zone(
+        root,
+        `root=$1 opt=$2 key=$3 server=$4; shift 4
+        seen=$(PATH="${stand}$PATH" sh -c "$PROBE" probe "$root" "$opt" 2 "$key" "$@" "$server")
+        walls_verdict "$seen" "$server" "$@"`,
+        root,
+        opt,
+        NodePath.join(root, "key"),
+        server,
+        ...hidden,
+      );
+    NodeAssert.deepEqual(check(), { code: 0, out: "", err: "" });
+    // A readable copy of a task's file anywhere else.
+    NodeFS.mkdirSync(NodePath.join(root, "srv"));
+    NodeFS.writeFileSync(NodePath.join(root, "srv/gate.sh"), "x");
+    const copy = check();
+    NodeAssert.equal(copy.code, 1);
+    NodeAssert.match(copy.err, /found: .*\/srv\/gate\.sh/u);
+    NodeFS.rmSync(NodePath.join(root, "srv"), { recursive: true });
+    // A hidden path that isn't there: the walls would miss it.
+    NodeFS.chmodSync(hidden[1], 0o644);
+    NodeFS.rmSync(hidden[1]);
+    const missing = check();
+    NodeAssert.equal(missing.code, 1);
+    NodeAssert.match(missing.err, /missing: .*FORK\.md/u);
+    NodeFS.writeFileSync(hidden[1], "x");
+    NodeFS.chmodSync(hidden[1], 0o000);
+    NodeAssert.equal(check().code, 0);
+    // A scan that doesn't finish in its time certifies nothing.
+    const stand = NodePath.join(root, "stand");
+    NodeFS.mkdirSync(stand);
+    NodeFS.writeFileSync(NodePath.join(stand, "find"), "#!/bin/sh\nexec sleep 30\n", {
+      mode: 0o755,
+    });
+    const cut = check(`${stand}:`);
+    NodeAssert.equal(cut.code, 1);
+    NodeAssert.match(cut.err, /scan: timed out/u);
+  },
+);
