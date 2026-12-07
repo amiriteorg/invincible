@@ -24,6 +24,19 @@ const next = (key) => { const list = state[key]; const value = list.length > 1 ?
 if (name === "sleep") process.exit(0);
 // The zone's lock, as held: a release holds it exclusively, a backup shared; a shared ask fails only beside an exclusive hold.
 if (name === "flock") process.exit(state.held === "release" || (state.held === "backup" && !args.includes("-s")) ? 1 : 0);
+// The zone's microVM broker: its socket unit (no answer: not installed), and Docker's VMs by the zone's label.
+if (name === "systemctl" && (args[1] ?? "").endsWith("-vm.socket")) {
+  const s = args[0] === "is-enabled" ? state.vmSocket : (state.vmActive ?? "inactive");
+  if (s) console.log(s);
+  process.exit(s === "enabled" || s === "active" ? 0 : 1);
+}
+if (name === "timeout") process.exit(require("node:child_process").spawnSync(args[1], args.slice(2), { stdio: "inherit" }).status ?? 1);
+if (name === "docker") {
+  if (state.vms === "fails") process.exit(1);
+  const ids = args.includes("-aq") ? state.vms.all : state.vms.running;
+  if (ids.length) console.log(ids.join("\\n"));
+  process.exit(0);
+}
 if (name === "systemctl" && args[0] === "is-enabled") { console.log(state.enabled); process.exit(state.enabled === "enabled" ? 0 : 1); }
 if (name === "systemctl" && args[0] === "is-active") { const s = next("active"); console.log(s); process.exit(s === "active" ? 0 : 3); }
 if (name === "systemctl" && args[0] === "stop") process.exit(0);
@@ -45,10 +58,15 @@ function check(state: {
   tableRounds?: string[][];
   http?: string[];
   held?: "release" | "backup";
+  vmSocket?: string;
+  vmActive?: string;
+  vms?: { running: string[]; all: string[] } | "fails";
+  vmConf?: string;
+  mounts?: string[];
 }) {
   const stub = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "zone-health-"));
   try {
-    for (const name of ["systemctl", "nft", "curl", "sleep", "flock"])
+    for (const name of ["systemctl", "nft", "curl", "sleep", "flock", "timeout", "docker"])
       NodeFS.writeFileSync(NodePath.join(stub, name), STAND_IN, { mode: 0o755 });
     NodeFS.writeFileSync(
       NodePath.join(stub, "state.json"),
@@ -57,15 +75,27 @@ function check(state: {
         active: ["active"],
         tables: ["invz_t1", "invz_t1_lo"],
         http: ["200"],
+        vms: { running: [], all: [] },
         ...state,
       }),
     );
+    // The host's mount table as /proc/1/mountinfo has it: the mount point is the fifth field.
+    NodeFS.writeFileSync(
+      NodePath.join(stub, "mountinfo"),
+      (state.mounts ?? [])
+        .map((at, n) => `${40 + n} 25 0:31 / ${at} rw - tmpfs tmpfs rw\n`)
+        .join(""),
+    );
+    if (state.vmConf !== undefined)
+      NodeFS.writeFileSync(NodePath.join(stub, "vm.conf"), state.vmConf);
     const ran = NodeChildProcess.spawnSync("bash", [SCRIPT, "t1", "7400"], {
       encoding: "utf8",
       env: {
         PATH: `${stub}:${process.env.PATH ?? ""}`,
         STUB: stub,
         INVZ_LOCK: NodePath.join(stub, "lock"),
+        INVZ_MOUNTINFO: NodePath.join(stub, "mountinfo"),
+        INVZ_VM_CONF: NodePath.join(stub, "vm.conf"),
       },
     });
     const calls = NodeFS.existsSync(NodePath.join(stub, "calls"))
@@ -74,6 +104,8 @@ function check(state: {
     return {
       code: ran.status,
       said: ran.stderr,
+      out: ran.stdout,
+      calls,
       stopped: calls.includes("systemctl stop invz-t1.service"),
       looked: calls.includes("systemctl is-active"),
     };
@@ -82,12 +114,20 @@ function check(state: {
   }
 }
 
+// What the checks below judge: the exit, the problems said, and what was done about them.
+const judged = ({ code, said, stopped, looked }: ReturnType<typeof check>) => ({
+  code,
+  said,
+  stopped,
+  looked,
+});
+
 NodeTest.test("a zone serving behind both of its tables is healthy", () => {
-  NodeAssert.deepEqual(check({}), { code: 0, said: "", stopped: false, looked: true });
+  NodeAssert.deepEqual(judged(check({})), { code: 0, said: "", stopped: false, looked: true });
 });
 
 NodeTest.test("a zone that isn't enabled isn't watched", () => {
-  NodeAssert.deepEqual(check({ enabled: "disabled", active: ["inactive"] }), {
+  NodeAssert.deepEqual(judged(check({ enabled: "disabled", active: ["inactive"] })), {
     code: 0,
     said: "",
     stopped: false,
@@ -98,7 +138,7 @@ NodeTest.test("a zone that isn't enabled isn't watched", () => {
 NodeTest.test("while a release holds the zone's lock, serving is the release's to judge", () => {
   for (const state of [{ active: ["inactive"] }, { http: ["502"] }]) {
     NodeAssert.deepEqual(
-      { ...check({ held: "release", ...state }), looked: true },
+      { ...judged(check({ held: "release", ...state })), looked: true },
       { code: 0, said: "", stopped: false, looked: true },
       JSON.stringify(state),
     );
@@ -174,7 +214,7 @@ NodeTest.test(
 );
 
 NodeTest.test("a zone that is restarting (a deploy) is looked at again before it counts", () => {
-  NodeAssert.deepEqual(check({ active: ["activating", "active"] }), {
+  NodeAssert.deepEqual(judged(check({ active: ["activating", "active"] })), {
     code: 0,
     said: "",
     stopped: false,
@@ -227,3 +267,63 @@ NodeTest.test("the zone's lock is root's alone, an older one tightened", () => {
     NodeFS.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+NodeTest.test(
+  "each look reports the zone's microVM broker: its socket, its VMs and their pins, and none of it fails the check",
+  () => {
+    // Nothing of the broker installed yet: no socket unit, no VM, no pin.
+    const none = check({});
+    NodeAssert.equal(none.code, 0);
+    NodeAssert.equal(
+      none.out,
+      "zone t1: VMs: socket not installed (inactive); 0 running, 0 in all; 0 pins\n",
+    );
+    // In use: the pins under the broker's state folder are counted, not the folder's own mount, nor another zone's.
+    const used = check({
+      vmSocket: "enabled",
+      vmActive: "active",
+      vms: { running: ["a1", "b2"], all: ["a1", "b2", "c3"] },
+      mounts: [
+        "/run/invz-vm/t1",
+        "/run/invz-vm/t1/0123456789ab/project",
+        "/run/invz-vm/t1/0123456789ab/worktrees",
+        "/run/invz-vm/t1/abcdef012345/project",
+        "/run/invz-vm/t1/abcdef012345/worktrees",
+        "/run/invz-vm/t10/0123456789ab/project",
+        "/home",
+      ],
+    });
+    NodeAssert.equal(used.code, 0);
+    // Docker only ever within its 10 s: a daemon that hangs must not hold the unit into its timeout, an alert.
+    const docker = used.calls.split("\n").filter((call) => call.includes("docker ps"));
+    NodeAssert.deepEqual(docker, [
+      "timeout 10 docker ps -q --filter label=invz.zone=t1",
+      "docker ps -q --filter label=invz.zone=t1",
+      "timeout 10 docker ps -aq --filter label=invz.zone=t1",
+      "docker ps -aq --filter label=invz.zone=t1",
+    ]);
+    NodeAssert.equal(
+      used.out,
+      "zone t1: VMs: socket enabled (active); 2 running, 3 in all; 4 pins\n",
+    );
+    // vm.conf's state folder, where it names one, read as the broker reads it: the value stripped, CRLF or trailing spaces
+    // and all, and the last setting the one that counts.
+    for (const vmConf of [
+      "state = /var/lib/invz-vm/t1\n",
+      "state = /var/lib/invz-vm/t1   \n",
+      "state = /var/lib/invz-vm/t1\r\n",
+      "state = /run/elsewhere\n  state =   /var/lib/invz-vm/t1 \t\n",
+    ]) {
+      const moved = check({ vmConf, mounts: ["/var/lib/invz-vm/t1/0123456789ab/project"] });
+      NodeAssert.match(moved.out, /; 1 pins\n$/, JSON.stringify(vmConf));
+    }
+    // Docker that doesn't answer is reported, and alerts no one; a zone's own problem still does, the report beside it.
+    const blind = check({ vms: "fails" });
+    NodeAssert.equal(blind.code, 0);
+    NodeAssert.match(blind.out, /; \? running, \? in all;/);
+    const down = check({ vms: "fails", http: ["502"] });
+    NodeAssert.equal(down.code, 1);
+    NodeAssert.match(down.said, /answered 502/);
+    NodeAssert.match(down.out, /^zone t1: VMs: /);
+  },
+);
