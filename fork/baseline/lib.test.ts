@@ -533,7 +533,18 @@ NodeTest.test(
         undefined,
       ),
       "not json",
-      JSON.stringify({ type: "result", subtype: "success", is_error: false, total_cost_usd: 9 }),
+      JSON.stringify({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        total_cost_usd: 9,
+        usage: {
+          input_tokens: 1400,
+          cache_creation_input_tokens: 100,
+          cache_read_input_tokens: 2000,
+          output_tokens: 150,
+        },
+      }),
     ].join("\n");
     const read = readClaude(stream, { peak: false });
     NodeAssert.equal(read.error, null);
@@ -574,6 +585,61 @@ NodeTest.test(
         peak: false,
       }).error,
       "its result was error_max_turns, an error",
+    );
+  },
+);
+
+NodeTest.test(
+  "a Claude Code run costs its result's usage, output and all: its stream's messages carry none of their output",
+  () => {
+    // Claude Code 2.1.337 on agent-6, in the comparison batch 20261207T214918Z, its numbers as it wrote them: each message's
+    // usage repeated in every event of it, its output 0; the run's own, output and thinking in it, in its result.
+    const message = (id, input, read, events) =>
+      Array.from({ length: events }, () =>
+        JSON.stringify({
+          type: "assistant",
+          session_id: "s",
+          message: {
+            id,
+            content: [{ type: "thinking" }],
+            usage: {
+              input_tokens: input,
+              cache_creation_input_tokens: 0,
+              cache_read_input_tokens: read,
+              output_tokens: 0,
+              service_tier: "standard",
+            },
+          },
+        }),
+      );
+    const usage = {
+      input_tokens: 79707,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: 2574592,
+      output_tokens: 22483,
+    };
+    const stream = [
+      ...message("4c6e61e8", 12230, 0, 3),
+      ...message("76b126b6", 2044, 12160, 5),
+      ...message("43a6e41d", 14739, 14336, 3),
+      JSON.stringify({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        total_cost_usd: 2.247906,
+        usage,
+        modelUsage: { "deepseek-flash": { outputTokens: 22483, thinkingTokens: 13326 } },
+      }),
+    ].join("\n");
+    const spent = cost(readClaude(stream, { peak: false }).entries);
+    // $0.0332, as the account saw the whole batch: Σ over its 15 tasks $0.39 against $0.35 of balance (the messages alone:
+    // $0.20); thinking added again would make it $0.52.
+    near(spent.usd, tokenCost({ hit: 2574592, miss: 79707, output: 22483 }, false));
+    NodeAssert.equal(spent.requests, 3, "a request a message, however many events carry it");
+    NodeAssert.equal(
+      cost(readClaude(stream.split("\n").slice(0, -1).join("\n"), { peak: false }).entries).usd,
+      null,
+      "without its result, its output is unknown, and so its cost",
     );
   },
 );

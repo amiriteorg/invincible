@@ -380,9 +380,8 @@ const jsonLines = (text) =>
 
 /**
  * A Claude Code run from its stream-json output (`claude --print --output-format=stream-json --verbose`): its tool calls and
- * model requests as the scan and the cost read Invincible-Agent's, and why it didn't end in success, or null. Each message's
- * usage counts once, however many events carry it; a request is priced from its tokens, as Claude Code can't price
- * DeepSeek's.
+ * model requests as the scan and the cost read Invincible-Agent's, and why it didn't end in success, or null. A request a
+ * message, however many events carry it; priced from tokens, as Claude Code can't price DeepSeek's.
  */
 export function readClaude(text, { peak }) {
   const entries = [];
@@ -403,8 +402,8 @@ export function readClaude(text, { peak }) {
       usage.set(event.message.id, { session, used: event.message.usage });
     }
   }
-  for (const { session, used } of usage.values()) {
-    const cost = tokenCost(
+  const priced = (used) =>
+    tokenCost(
       {
         hit: used.cache_read_input_tokens,
         miss: tokens(used.input_tokens) + tokens(used.cache_creation_input_tokens),
@@ -412,8 +411,20 @@ export function readClaude(text, { peak }) {
       },
       peak,
     );
-    entries.push({ type: "usage", session, cost_usd: cost });
+  const requests = [...usage.values()].map(({ session, used }) => ({
+    type: "usage",
+    session,
+    cost_usd: priced(used),
+  }));
+  // A message's usage is as it began, its output 0; the run's own, its output with its thinking in it, comes in its result.
+  // The run costs that, what its messages don't hold going to the last; without a result, its cost is unknown.
+  const last = requests.at(-1);
+  if (last !== undefined && (end?.usage === null || typeof end?.usage !== "object"))
+    last.cost_usd = null;
+  else if (last !== undefined) {
+    last.cost_usd += priced(end.usage) - requests.reduce((sum, entry) => sum + entry.cost_usd, 0);
   }
+  entries.push(...requests);
   const error =
     end === null
       ? "it ended without a result"
