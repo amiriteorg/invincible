@@ -43,6 +43,10 @@ import { runSpeech } from "../voice-input/voiceDestination";
 import { readAloudController } from "../read-aloud/playback";
 import { useReadAloudSettings } from "../read-aloud/useReadAloudSettings";
 
+/** An environment's own models (and Word timing, which runs on the same library) download it from upstream's audio.cpp
+ * releases, which this fork's build sends nowhere (FORK.md): only the hosted providers and system voices are offered. */
+const FORK_LOCAL_READ_ALOUD: boolean = false;
+
 export function ReadAloudSection() {
   const gt = useGT();
   const speedFormat = new Intl.NumberFormat(useFormattingLocale());
@@ -365,7 +369,7 @@ export function ReadAloudSection() {
           )}
         </ListSection>
       )}
-      {wordTiming && prepared && settings.provider !== "off" && (
+      {FORK_LOCAL_READ_ALOUD && wordTiming && prepared && settings.provider !== "off" && (
         <ListSection
           title={gt`Word timing`}
           footer={gt`Follows each spoken word exactly and starts reading right at the word you pick. Without it, the highlight is estimated. The model is for non-commercial use only.`}
@@ -522,7 +526,7 @@ export function ReadAloudSection() {
                     />
                   ))}
                 </ListSection>
-                {environments.length > 0 && (
+                {FORK_LOCAL_READ_ALOUD && environments.length > 0 && (
                   <ListSection title={gt`On an environment`}>
                     {environments.map((environment) => (
                       <ListChoiceRow

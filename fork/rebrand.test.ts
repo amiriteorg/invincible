@@ -727,6 +727,60 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "read aloud offers no on-device model and no word timing: both run on audio.cpp, whose downloads go nowhere",
+  () => {
+    const read = (file: string) =>
+      NodeFS.readFileSync(NodePath.join(import.meta.dirname, "..", file), "utf8");
+    /** `offer` is drawn only between `guard` and the `end` that follows it. */
+    const guarded = (file: string, guard: string, end: string, offer: string) => {
+      const source = read(file);
+      const from = source.indexOf(guard);
+      NodeAssert.ok(from >= 0, `${file}: ${guard}`);
+      const to = source.indexOf(end, from);
+      NodeAssert.ok(source.indexOf(offer) > from, `${file}: ${offer}`);
+      NodeAssert.ok(source.lastIndexOf(offer) < to, `${file}: ${offer}`);
+    };
+    const web = "apps/web/src/components/settings/ReadAloudSettingsSection.tsx";
+    const phone = "apps/mobile/src/features/settings/ReadAloudSection.tsx";
+    for (const file of [web, phone]) {
+      const source = read(file);
+      NodeAssert.match(source, /^const FORK_LOCAL_READ_ALOUD: boolean = false;$/m, file);
+      NodeAssert.doesNotMatch(
+        source,
+        /(?<!FORK_LOCAL_READ_ALOUD && )\b(?:environments\.length > 0|prepared && catalog\.wordTimingModel|wordTiming && prepared) && /,
+        file,
+      );
+    }
+    // The web's choice of an environment's model, then its Word timing row.
+    guarded(
+      web,
+      "{FORK_LOCAL_READ_ALOUD && environments.length > 0 && (",
+      "</SelectGroup>",
+      "value={`local:${environment.environmentId}`}",
+    );
+    guarded(
+      web,
+      "{FORK_LOCAL_READ_ALOUD && prepared && catalog.wordTimingModel && (",
+      ")}",
+      "<WordTimingRow",
+    );
+    // The phone's: its On an environment list, then its Word timing section.
+    guarded(
+      phone,
+      "{FORK_LOCAL_READ_ALOUD && environments.length > 0 && (",
+      "</ListSection>",
+      'provider: "local"',
+    );
+    guarded(
+      phone,
+      "{FORK_LOCAL_READ_ALOUD && wordTiming && prepared && ",
+      "</ListSection>",
+      "{ id: WORD_TIMING_MODEL_ID, key: wordTimingKey }",
+    );
+  },
+);
+
+NodeTest.test(
   "no T3 Code profile is taken over by what is built: its names are the fork's own there",
   () => {
     const read = (file: string) =>

@@ -71,6 +71,10 @@ import { ReadAloudKeyDialog } from "./ReadAloudKeyDialog";
 import { SpeechProviderIcon } from "./SpeechProviderIcon";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
+/** An environment's own models (and Word timing, which runs on the same library) download it from upstream's audio.cpp
+ * releases, which this fork's build sends nowhere (FORK.md): only the hosted providers and system voices are offered. */
+const FORK_LOCAL_READ_ALOUD: boolean = false;
+
 const formatSize = (bytes: number) => `${Math.round(bytes / 1024 / 1024)} MB`;
 
 function LocalSpeechModel({
@@ -740,7 +744,7 @@ export function ReadAloudSettingsSection() {
                       </span>
                     </SelectItem>
                   </SelectGroup>
-                  {environments.length > 0 && (
+                  {FORK_LOCAL_READ_ALOUD && environments.length > 0 && (
                     <SelectGroup>
                       <SelectGroupLabel>
                         <T>On an environment</T>
@@ -926,7 +930,7 @@ export function ReadAloudSettingsSection() {
               </Select>
             }
           />
-          {prepared && catalog.wordTimingModel && (
+          {FORK_LOCAL_READ_ALOUD && prepared && catalog.wordTimingModel && (
             <WordTimingRow
               prepared={prepared}
               install={catalog.wordTimingModel}
