@@ -83,7 +83,7 @@ function setup(
 ) {
   const sent: Array<PushQuestion> = [];
   const secrets = new Map<string, Uint8Array>();
-  const failing = { read: false, write: false };
+  const failing = { read: false, write: false, sessions: false };
   let sessions: ReadonlyArray<AuthSessionId> = [PHONE, OTHER];
   let takes: PushTakes = "question";
   const sender = {
@@ -111,7 +111,11 @@ function setup(
     }),
     Layer.mock(EnvironmentAuth.EnvironmentAuth)({
       listSessions: () =>
-        Effect.succeed(sessions.map((sessionId) => ({ sessionId }) as AuthClientSession)),
+        failing.sessions
+          ? Effect.fail(
+              new EnvironmentAuth.ServerAuthSessionCredentialValidationError({ cause: "db" }),
+            )
+          : Effect.succeed(sessions.map((sessionId) => ({ sessionId }) as AuthClientSession)),
     }),
   );
   const service = Effect.andThen(
@@ -350,6 +354,32 @@ describe("own push", () => {
       assert.equal(yield* push.register(PHONE, second, false), "ok");
       yield* push.tell([CHECKS]);
       assert.deepEqual(t.sent.map((sent) => sent.token).sort(), [TOKEN, "cd".repeat(32)]);
+    }).pipe(Effect.provide(t.layer));
+  });
+
+  it.effect("bytes it can't read as phones are a failed read: never written over", () => {
+    const t = setup();
+    return Effect.gen(function* () {
+      const corrupt = new TextEncoder().encode("{not the phones");
+      t.secrets.set("own-push", corrupt);
+      const push = yield* t.service;
+      assert.equal(yield* push.register(PHONE, registration(), false), "unavailable");
+      yield* push.tell([question()]);
+      assert.strictEqual(t.secrets.get("own-push"), corrupt);
+      assert.deepEqual(t.sent, []);
+    }).pipe(Effect.provide(t.layer));
+  });
+
+  it.effect("sessions it can't read keep a phone's place as it is, and say so", () => {
+    const t = setup();
+    return Effect.gen(function* () {
+      const push = yield* t.service;
+      assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+      const stored = t.secrets.get("own-push");
+      t.failing.sessions = true;
+      const elsewhere = registration({ pushToken: "cd".repeat(32) });
+      assert.equal(yield* push.register(OTHER, elsewhere, false), "unavailable");
+      assert.strictEqual(t.secrets.get("own-push"), stored);
     }).pipe(Effect.provide(t.layer));
   });
 

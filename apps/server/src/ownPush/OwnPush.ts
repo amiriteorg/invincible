@@ -157,8 +157,12 @@ export const make = Effect.fn("OwnPush.make")(function* (
       yield* Effect.logWarning("own push: could not read the phones");
       return false;
     }
-    const kept = Option.flatMap(read.value, (bytes) => decodeKept(new TextDecoder().decode(bytes)));
-    if (Option.isSome(kept)) {
+    if (Option.isSome(read.value)) {
+      const kept = decodeKept(new TextDecoder().decode(read.value.value));
+      if (Option.isNone(kept)) {
+        yield* Effect.logWarning("own push: the kept phones are not in a form it reads");
+        return false;
+      }
       for (const device of kept.value.devices)
         devices.set(device.registration.deviceId, {
           ...device,
@@ -220,7 +224,8 @@ export const make = Effect.fn("OwnPush.make")(function* (
             held.registration.pushToken === registration.pushToken;
           if (!samePhone) {
             const active = yield* activeSessions;
-            if (active === null || active.has(held.sessionId)) return "refused" as const;
+            if (active === null) return "unavailable" as const;
+            if (active.has(held.sessionId)) return "refused" as const;
           }
         }
         // One Apple token is one phone: an app installed again has a new id and may have the same token.
