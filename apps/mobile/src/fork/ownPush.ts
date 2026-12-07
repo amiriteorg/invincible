@@ -1,18 +1,22 @@
 /**
  * Turns upstream's notification registration on for a phone with no relay: it is registered with each server it is
- * connected to (ownRelay.ts), again when those or its titles' switch change and once a day (upstream skips a registration it
- * has already made).
+ * connected to (ownRelay.ts), again when those or its titles' switch change, and the first time the app opens on a new
+ * day (upstream skips a registration it has already made).
  */
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
-import { Platform } from "react-native";
+import { AppState, Platform } from "react-native";
 
-import { setAgentAwarenessRelayTokenProvider } from "../features/agent-awareness/remoteRegistration";
+import {
+  refreshAgentAwarenessRegistration,
+  setAgentAwarenessRelayTokenProvider,
+} from "../features/agent-awareness/remoteRegistration";
+import { runtime } from "../lib/runtime";
 import { appAtomRegistry } from "../state/atom-registry";
 import { mobilePreferencesAtom } from "../state/preferences";
 import { environmentSession } from "../state/session";
 import { savedConnectionsByIdAtom } from "../state/use-remote-environment-registry";
-import { setOwnServers, type OwnServer } from "./ownRelay";
+import { ownServersBehind, setOwnServers, type OwnServer } from "./ownRelay";
 
 function connected(): ReadonlyArray<OwnServer> {
   return Object.values(appAtomRegistry.get(savedConnectionsByIdAtom)).flatMap((connection) => {
@@ -43,7 +47,7 @@ export function installOwnPush(): () => void {
   if (Platform.OS !== "ios") return () => {};
   setOwnServers(connected, () => titles() === true);
   let current = "";
-  const follow = () => {
+  const update = (retry: boolean) => {
     const titled = titles();
     if (titled === null) return;
     const servers = connected();
@@ -55,14 +59,26 @@ export function installOwnPush(): () => void {
             .map((server) => server.environmentId)
             .sort()
             .join(" ")}`;
-    if (identity === current) return;
+    if (identity === current) {
+      // A server that hasn't taken the settings yet (titles turned off, say) is asked again.
+      if (retry && identity !== "" && ownServersBehind().behind > 0)
+        void runtime.runPromise(refreshAgentAwarenessRegistration());
+      return;
+    }
     current = identity;
     // A phone that has lost its servers for now keeps what it registered; it says so again when they are back.
     if (identity !== "") setAgentAwarenessRelayTokenProvider(async () => "own", identity);
   };
+  const follow = () => update(true);
+  // The identity carries the day, so the first time the app opens on a new day it registers again. Upstream asks the
+  // servers again itself each time the app opens.
+  const opened = AppState.addEventListener("change", (state) => {
+    if (state === "active") update(false);
+  });
   const unsubscribe = [
     appAtomRegistry.subscribe(savedConnectionsByIdAtom, follow, { immediate: true }),
     appAtomRegistry.subscribe(mobilePreferencesAtom, follow),
+    () => opened.remove(),
   ];
   return () => {
     for (const stop of unsubscribe) stop();

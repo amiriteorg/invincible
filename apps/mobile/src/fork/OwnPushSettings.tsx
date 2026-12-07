@@ -23,6 +23,7 @@ import { makePermissionStatusAtom } from "../lib/permissionStatusAtom";
 import { runtime } from "../lib/runtime";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../state/preferences";
 import { useAtomCommand } from "../state/use-atom-command";
+import { ownServersBehind, subscribeOwnServersBehind } from "./ownRelay";
 
 type Permission = "checking" | "on" | "off";
 const permissionAtom = makePermissionStatusAtom<Permission>({
@@ -44,6 +45,11 @@ export function OwnPushSettings() {
     subscribeAgentAwarenessRegistrationStatus,
     getAgentAwarenessRegistrationStatus,
     () => "unknown" as const,
+  );
+  const behind = useSyncExternalStore(
+    subscribeOwnServersBehind,
+    ownServersBehind,
+    ownServersBehind,
   );
   // Apple sees a title: off until the owner turns it on.
   const titles =
@@ -89,11 +95,15 @@ export function OwnPushSettings() {
           />
         </SettingsSection>
         <Text accessibilityLiveRegion="polite" className="px-4 text-sm text-foreground-muted">
-          {permission === "on" && registration === "failed"
-            ? gt`None of your servers took this phone’s registration. A server sends notifications once its Apple push key is added.`
-            : titles
-              ? gt`When a workflow asks you something: checks that failed, or a pull request ready to merge. Sent by your own server, through Apple, with the question’s title.`
-              : gt`When a workflow asks you something: checks that failed, or a pull request ready to merge. Sent by your own server, through Apple, without the question’s title.`}
+          {behind.behind === 1
+            ? gt`1 of ${{ servers: behind.servers }} servers hasn’t taken these settings yet. It’s asked again when the app opens.`
+            : behind.behind > 1
+              ? gt`${{ behind: behind.behind }} of ${{ servers: behind.servers }} servers haven’t taken these settings yet. They’re asked again when the app opens.`
+              : permission === "on" && registration === "failed"
+                ? gt`None of your servers took this phone’s registration. A server sends notifications once its Apple push key is added.`
+                : titles
+                  ? gt`When a workflow asks you something: checks that failed, or a pull request ready to merge. Sent by your own server, through Apple, with the question’s title.`
+                  : gt`When a workflow asks you something: checks that failed, or a pull request ready to merge. Sent by your own server, through Apple, without the question’s title.`}
         </Text>
       </ScrollView>
     </SettingsScreen>

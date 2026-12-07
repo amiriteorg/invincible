@@ -4,7 +4,7 @@ import * as Layer from "effect/Layer";
 import { expect, it } from "@effect/vitest";
 import { afterEach, vi } from "vite-plus/test";
 
-import { layer, setOwnServers, type OwnServer } from "./ownRelay";
+import { layer, ownServersBehind, setOwnServers, type OwnServer } from "./ownRelay";
 
 const servers: ReadonlyArray<OwnServer> = [
   {
@@ -39,7 +39,8 @@ function answering(answers: Readonly<Record<string, { status: number }>>) {
     asked.push({ url, init });
     const answer = answers[new URL(url).host]!;
     if (answer.status === 0) throw new TypeError("unreachable");
-    return new Response(JSON.stringify({ ok: answer.status === 200 }), { status: answer.status });
+    const body = answer.status === 204 ? null : JSON.stringify({ ok: answer.status < 300 });
+    return new Response(body, { status: answer.status });
   });
   return asked;
 }
@@ -69,8 +70,9 @@ afterEach(() => {
 it.effect("registers with each server, with that server's own session and no other's", () =>
   Effect.gen(function* () {
     setOwnServers(() => servers);
+    // Any 2xx is taken; a server that sends no push answers 404 and needs nothing.
     const asked = answering({
-      "192.0.2.1:7480": { status: 200 },
+      "192.0.2.1:7480": { status: 201 },
       "two.example.test": { status: 404 },
     });
     const exit = yield* run((relay) => relay.registerDevice({ clerkToken: "own", payload }));
@@ -132,12 +134,31 @@ it.effect("has failed when no server took it, whatever went wrong", () =>
   }),
 );
 
+it.effect(
+  "counts a change only once every server has it, and asks the one that missed it again",
+  () =>
+    Effect.gen(function* () {
+      setOwnServers(() => servers);
+      const register = () => run((relay) => relay.registerDevice({ clerkToken: "own", payload }));
+      // Titles turned off while one server is out of reach: that server may still hold them on.
+      answering({ "192.0.2.1:7480": { status: 200 }, "two.example.test": { status: 0 } });
+      expect((yield* register())._tag).toBe("Failure");
+      expect(ownServersBehind()).toEqual({ behind: 1, servers: 2 });
+      answering({ "192.0.2.1:7480": { status: 200 }, "two.example.test": { status: 503 } });
+      expect((yield* register())._tag).toBe("Failure");
+      expect(ownServersBehind()).toEqual({ behind: 1, servers: 2 });
+      answering({ "192.0.2.1:7480": { status: 200 }, "two.example.test": { status: 200 } });
+      expect((yield* register())._tag).toBe("Success");
+      expect(ownServersBehind()).toEqual({ behind: 0, servers: 2 });
+    }),
+);
+
 it.effect("takes the phone back from each server by its id", () =>
   Effect.gen(function* () {
     setOwnServers(() => servers);
     const asked = answering({
-      "192.0.2.1:7480": { status: 200 },
-      "two.example.test": { status: 200 },
+      "192.0.2.1:7480": { status: 204 },
+      "two.example.test": { status: 204 },
     });
     const exit = yield* run((relay) =>
       relay.unregisterDevice({ clerkToken: "own", deviceId: "phone/1" }),

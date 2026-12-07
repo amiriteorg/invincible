@@ -1,6 +1,6 @@
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
-import { beforeEach, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 const told = vi.hoisted(() => ({
   os: "ios",
@@ -8,6 +8,9 @@ const told = vi.hoisted(() => ({
   identities: [] as Array<string | undefined>,
   titles: undefined as undefined | (() => boolean),
   follow: new Map<unknown, () => void>(),
+  foreground: undefined as undefined | ((state: string) => void),
+  behind: { behind: 0, servers: 1 },
+  refreshed: 0,
 }));
 vi.mock("../state/atom-registry", () => ({
   appAtomRegistry: {
@@ -33,6 +36,12 @@ vi.mock("react-native", () => ({
       return told.os;
     },
   },
+  AppState: {
+    addEventListener: (_event: string, listener: (state: string) => void) => {
+      told.foreground = listener;
+      return { remove: () => (told.foreground = undefined) };
+    },
+  },
 }));
 vi.mock("../state/session", () => ({
   environmentSession: { preparedConnectionValueAtom: () => "prepared" },
@@ -44,11 +53,21 @@ vi.mock("../state/preferences", () => ({ mobilePreferencesAtom: "preferences" })
 vi.mock("../features/agent-awareness/remoteRegistration", () => ({
   setAgentAwarenessRelayTokenProvider: (_provider: unknown, identity?: string) =>
     told.identities.push(identity),
+  refreshAgentAwarenessRegistration: () => "refresh",
+}));
+vi.mock("../lib/runtime", () => ({
+  runtime: {
+    runPromise: (effect: unknown) => {
+      if (effect === "refresh") told.refreshed++;
+      return Promise.resolve();
+    },
+  },
 }));
 vi.mock("./ownRelay", () => ({
   setOwnServers: (_read: unknown, titles?: () => boolean) => {
     told.titles = titles;
   },
+  ownServersBehind: () => told.behind,
 }));
 
 const { installOwnPush } = await import("./ownPush");
@@ -61,7 +80,12 @@ beforeEach(() => {
   told.os = "ios";
   told.identities.length = 0;
   told.titles = undefined;
+  told.behind = { behind: 0, servers: 1 };
+  told.refreshed = 0;
   set(null);
+});
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 it("registers once the settings are read, and again when the titles' switch changes", () => {
@@ -87,6 +111,35 @@ it("registers once the settings are read, and again when the titles' switch chan
 
   stop();
   expect(told.follow.size).toBe(0);
+  expect(told.foreground).toBeUndefined();
+});
+
+it("registers again on the first time the app opens on a new day", () => {
+  vi.setSystemTime(new Date("2026-12-07T22:00:00Z"));
+  onTestFinished(installOwnPush());
+  set({});
+  expect(told.identities).toHaveLength(1);
+  told.foreground?.("active");
+  expect(told.identities).toHaveLength(1);
+  vi.setSystemTime(new Date("2026-12-08T07:00:00Z"));
+  told.foreground?.("background");
+  expect(told.identities).toHaveLength(1);
+  told.foreground?.("active");
+  expect(told.identities).toHaveLength(2);
+  expect(told.identities[1]).toContain("2026-12-08");
+});
+
+it("asks again, while a server hasn't taken the settings, each time they are looked at", () => {
+  onTestFinished(installOwnPush());
+  set({});
+  expect(told.refreshed).toBe(0);
+  told.behind = { behind: 1, servers: 2 };
+  set({ liveActivitiesEnabled: false });
+  expect(told.identities).toHaveLength(1);
+  expect(told.refreshed).toBe(1);
+  told.behind = { behind: 0, servers: 2 };
+  set({ liveActivitiesEnabled: true });
+  expect(told.refreshed).toBe(1);
 });
 
 it("registers no phone but an iPhone: the servers send to Apple alone", () => {

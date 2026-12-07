@@ -20,6 +20,19 @@ export interface OwnServer {
 const TIMEOUT_MS = 10_000;
 let servers: () => ReadonlyArray<OwnServer> = () => [];
 let wantsTitles: () => boolean = () => false;
+/** Of the servers last asked to register this phone, how many weren't reached: they may hold what it asked before. */
+let behind = { behind: 0, servers: 0 };
+const watching = new Set<() => void>();
+const noteBehind = (next: { behind: number; servers: number }) => {
+  behind = next;
+  for (const listener of watching) listener();
+};
+export const ownServersBehind = () => behind;
+export function subscribeOwnServersBehind(listener: () => void): () => void {
+  watching.add(listener);
+  return () => void watching.delete(listener);
+}
+
 /** The servers to ask, and whether this phone's owner lets them name a question to Apple: no until they say so. */
 export function setOwnServers(
   read: () => ReadonlyArray<OwnServer>,
@@ -27,13 +40,20 @@ export function setOwnServers(
 ): void {
   servers = read;
   wantsTitles = titles;
+  noteBehind({ behind: 0, servers: 0 });
 }
+
+const taken = (status: number) => status >= 200 && status < 300;
+/** No answer, or the server's own failure: it may hold an earlier registration until it takes this one. */
+const unreached = (status: number) => status === 0 || status >= 500;
 
 class NoServerTookItError extends Schema.TaggedError<NoServerTookItError>()("NoServerTookItError", {
   statuses: Schema.Array(Schema.Number),
 }) {
   override get message(): string {
-    return "No connected server took the request.";
+    return this.statuses.some(taken)
+      ? "Not every connected server took the request."
+      : "No connected server took the request.";
   }
 }
 
@@ -93,8 +113,9 @@ const ask = Effect.fn("ownRelay.ask")(function* (
 const took = (
   action: "register relay mobile device" | "unregister relay mobile device",
   statuses: ReadonlyArray<number>,
+  everyReached = false,
 ) =>
-  statuses.some((status) => status === 200)
+  statuses.some(taken) && !(everyReached && statuses.some(unreached))
     ? Effect.succeed({ ok: true as const })
     : Effect.fail(
         new ManagedRelay.ManagedRelayRequestFailedError({
@@ -109,7 +130,7 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const relay = yield* ManagedRelay.ManagedRelayClient;
     const signer = yield* ManagedRelay.ManagedRelayDpopSigner;
-    /** Asks every server; done when one of them took it (one that sends no push answers 404 and needs nothing). */
+    /** Asks every server, at once: one that sends no push answers 404 and needs nothing. */
     const askAll = (method: Method, path: string, payload?: object) =>
       Effect.forEach(servers(), (server) => ask(signer, server, method, path, payload), {
         concurrency: "unbounded",
@@ -118,11 +139,15 @@ export const layer = Layer.effect(
     if (relay.relayUrl !== "http://relay.invalid") return relay;
     return ManagedRelay.ManagedRelayClient.of({
       ...relay,
+      // Done only once every server reached has it: one that missed titles turning off still sends them. Upstream
+      // keeps no record of a registration that failed, and asks again when the app next opens.
       registerDevice: Effect.fn("ownRelay.registerDevice")(function* ({ payload }) {
-        return yield* took(
-          "register relay mobile device",
-          yield* askAll("POST", "/api/push/devices", { ...payload, titles: wantsTitles() }),
-        );
+        const statuses = yield* askAll("POST", "/api/push/devices", {
+          ...payload,
+          titles: wantsTitles(),
+        });
+        noteBehind({ behind: statuses.filter(unreached).length, servers: statuses.length });
+        return yield* took("register relay mobile device", statuses, true);
       }),
       unregisterDevice: Effect.fn("ownRelay.unregisterDevice")(function* ({ deviceId }) {
         return yield* took(
