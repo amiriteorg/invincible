@@ -22,6 +22,7 @@ import { expect } from "vite-plus/test";
 
 import { daily, every, Tick, webhook, WebhookRequest } from "./triggers.ts";
 import { issues, pullRequests } from "./forgeApi.ts";
+import { threads } from "./threadsApi.ts";
 import { cancel, runs, signalAll, start, withdraw } from "./stepServices.ts";
 import {
   type InRun,
@@ -39,6 +40,7 @@ import {
   type WorkflowDefinition,
 } from "./workflow.ts";
 import { type AgentResult, WorkflowAgentError, WorkflowAgents } from "./WorkflowAgents.ts";
+import { ThreadUsage, WorkflowThreadError, WorkflowThreads } from "./WorkflowThreads.ts";
 import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
 import WorkflowSkippedRunsMigration from "../persistence/Migrations/113_WorkflowSkippedRuns.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -890,6 +892,45 @@ const aboutFinder = workflow(
 );
 
 const PROJECT = "/home/me/app";
+// What an agent's thread had used, read in a step; or why it couldn't be.
+const usageReader = workflow(
+  "usageReader",
+  {
+    version: 1,
+    payload: Schema.Struct({
+      threadId: Schema.String,
+      environment: Schema.optional(Schema.String),
+    }),
+    returns: Schema.Struct({
+      usage: Schema.NullOr(ThreadUsage),
+      refused: Schema.NullOr(Schema.String),
+    }),
+  },
+  Effect.fn(function* (thread) {
+    const read = yield* step.try("usage", { returns: ThreadUsage }, threads.usage(thread));
+    return read.outcome === "done"
+      ? { usage: read.value, refused: null }
+      : { usage: null, refused: read.reason };
+  }),
+);
+const SPENT = {
+  turns: 2,
+  inputTokens: 300,
+  cachedInputTokens: 100,
+  cacheCreationTokens: 0,
+  outputTokens: 40,
+  reasoningTokens: 0,
+  incompleteTurns: 0,
+  costUsd: 0.25,
+  unpricedTokens: 0,
+};
+const fakeThreads = WorkflowThreads.of({
+  usage: Effect.fn(function* (threadId) {
+    if (threadId !== "thread-1")
+      return yield* new WorkflowThreadError({ reason: `no thread ${threadId}` });
+    return SPENT;
+  }),
+});
 const triage = workflow(
   "triage",
   {
@@ -1103,11 +1144,13 @@ const harness = Effect.fnUntraced(function* (
     ...pooled,
     about,
     aboutFinder,
+    usageReader,
   ];
   const engineOf = (registered: ReadonlyArray<WorkflowDefinition>) =>
     WorkflowEngine.layer(registered, store).pipe(
       Layer.provide(Layer.succeed(WorkflowAgents, agentService(agents))),
       Layer.provide(Layer.succeed(WorkflowForge, forge.service)),
+      Layer.provide(Layer.succeed(WorkflowThreads, fakeThreads)),
       Layer.provide(database),
       Layer.provide(NodeCrypto.layer),
     );
@@ -3945,4 +3988,34 @@ it.effect("a run cancelled while its start is in flight never executes a step", 
       [effects],
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "a step reads what an agent's thread has used, but not a thread in a linked environment",
+  () =>
+    Effect.gen(function* () {
+      const { boot } = yield* harness();
+      yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const read = Effect.fn(function* (key: string, thread: object) {
+            const { runId } = yield* workflows.start("usageReader", thread, {
+              idempotencyKey: key,
+            });
+            return (yield* workflows.waitFor(runId, status("completed"))).result;
+          });
+          assert.deepStrictEqual(yield* read("here", { threadId: "thread-1" }), {
+            usage: SPENT,
+            refused: null,
+          });
+          const linked = (yield* read("linked", {
+            threadId: "thread-1",
+            environment: "env-2",
+          })) as {
+            readonly refused: string;
+          };
+          assert.include(linked.refused, "linked environment");
+        }),
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

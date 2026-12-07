@@ -37,6 +37,7 @@ import {
   unavailable,
   WorkflowForge,
 } from "./WorkflowForge.ts";
+import { unavailable as noThreads, WorkflowThreads } from "./WorkflowThreads.ts";
 import { subjectSet } from "./runReferences.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import { withoutRoutineSpans } from "@t3tools/shared/observability";
@@ -1097,6 +1098,10 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
       const keyValues = yield* KeyValues;
       const link = yield* EngineLink;
       const forge = Option.getOrElse(yield* Effect.serviceOption(WorkflowForge), () => unavailable);
+      const threads = Option.getOrElse(
+        yield* Effect.serviceOption(WorkflowThreads),
+        () => noThreads,
+      );
       yield* Activity.make({
         name: "run/begin",
         execute: store.runStarted({
@@ -1169,7 +1174,7 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
             workflow: definition.name,
             store,
             names: new Set(),
-            forStep: (name) => forStep(store, keyValues, link, forge, runId, name),
+            forStep: (name) => forStep(store, keyValues, link, forge, threads, runId, name),
             inFlight: link.inFlight,
             watchTurn: Effect.fn("RunContext.watchTurn")(function* (wait: string) {
               if (link.current !== undefined) yield* link.current.watchTurn(runId, wait);

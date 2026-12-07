@@ -61,10 +61,10 @@ property of `T3`: take what you use at the top of the file, as the quick start d
 `step(…)` without that line is a `ReferenceError`.
 
 - **Definitions & body**: `workflow`, `step`, `agent`, `ask`, `wait`, `sleep`, `title`, `stop`, `skip`, `invoke`, `within`
-- **Inside `step` / `onEnd` only**: `store`, `signal`, `signalAll`, `start`, `runs`, `cancel`
+- **Inside `step` / `onEnd` only**: `store`, `signal`, `signalAll`, `start`, `runs`, `cancel`, `threads`
 - **Trackers & hosts**: `issues`, `pullRequests` (triggers, step calls, and `pullRequests.wait` in the body)
 - **Triggers**: `every`, `daily`, `webhook`
-- **Schemas**: `Tick`, `WebhookRequest`, `Issue`, `IssueDetail`, `PullRequest`, `PullRequestStanding`
+- **Schemas**: `Tick`, `WebhookRequest`, `Issue`, `IssueDetail`, `PullRequest`, `PullRequestStanding`, `ThreadUsage`
 
 ### Effect v4 `Schema` cheatsheet
 
@@ -186,6 +186,7 @@ Effect.fn(function* () {
 ```
 
 - **Linked environments:** Enable Settings → Labs → Linked environments. The run stays on this server; only the thread runs remotely, bounded by the link's paired access. For a machine per run, create and link it in a `step` (`t3 auth pairing create --json` on the remote, `t3 environment link <url> --pairing-code <code> --access <access>` here), return its id, and delete it in `onEnd`.
+- **Usage:** `threads.usage(thread)`, inside a `step` or `onEnd`, gives what an agent's thread has used so far: its tokens; `costUsd` for those the Usage page's rates price; and `unpricedTokens` for the rest, a model with no rate or tokens reported with no model. Journal it, as `step("usage", { returns: ThreadUsage }, threads.usage(work.thread))`. A thread in a linked environment can't be read from here.
 
 ## Other workflows
 
