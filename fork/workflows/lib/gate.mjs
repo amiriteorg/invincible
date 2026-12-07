@@ -1,0 +1,187 @@
+// The checks gate's run, shared by checks-gate.ts and pr-loop.ts. It uses the globals a workflow file is handed (T3,
+// Effect, Schema, Option), so only a workflow imports it; checks.mjs holds the logic node --test reaches.
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
+import {
+  bounds,
+  certify,
+  checked,
+  classify,
+  cleanBrief,
+  fixBrief,
+  runLine,
+  tailOf,
+} from "./checks.mjs";
+import { readTree, runChecks } from "./run-checks.mjs";
+
+/** The gate's verdict: the commit the last run checked, and whether the tree held nothing beside it. */
+export const ChecksResult = Schema.Struct({
+  status: Schema.Literals(["passed", "failed", "broken"]),
+  attempts: Schema.Number,
+  exit: Schema.NullOr(Schema.Number),
+  reason: Schema.String,
+  head: Schema.NullOr(Schema.String),
+  clean: Schema.Boolean,
+});
+
+const Ran = Schema.Struct({
+  head: Schema.NullOr(Schema.String),
+  clean: Schema.Boolean,
+  exitCode: Schema.NullOr(Schema.Number),
+  signal: Schema.NullOr(Schema.String),
+  timedOut: Schema.Boolean,
+  error: Schema.NullOr(Schema.String),
+  tail: Schema.String,
+  durationMs: Schema.Number,
+});
+
+// One line a run, for the loop's numbers. Beside the workflows folder, not in it: a change there reloads every workflow.
+const LOG = NodePath.join(import.meta.dirname, "..", "..", "checks-gate.jsonl");
+
+/**
+ * The gate's rounds for `payload` (`thread`, `cwd`, `command`; optional `name`, `attempts`, `timeoutMinutes`): the
+ * checks, the agent's fixes and a person's retry or give-up, then one line in the log. `prefix` keeps its step names
+ * apart, for a caller that runs it more than once. It returns the verdict and how many questions it asked.
+ */
+export function gate(payload, { runId, prefix = "" }) {
+  const { step, agent, ask, within } = T3;
+  return Effect.gen(function* () {
+    const { attempts, timeoutMs, name } = bounds(payload);
+    let tried = 0;
+    let spent = 0;
+    let asked = 0;
+    let verdict = {
+      status: "failed",
+      attempts: 0,
+      exit: null,
+      reason: "",
+      head: null,
+      clean: false,
+    };
+    // A person may send a round that failed back for another; each round has step names of its own.
+    for (let round = 1; ; round += 1) {
+      // The worktree's real path, read once a round so a replay keeps it: the round's checks run there and lock it, so a
+      // path that changes its target can't move a run outside its lock. A path that won't resolve runs no checks.
+      const worktree = yield* step.try(
+        `${prefix}worktree/${round}`,
+        { returns: Schema.String },
+        Effect.sync(() => NodeFS.realpathSync(payload.cwd)),
+      );
+      if (worktree.outcome === "failed") {
+        verdict = {
+          status: "broken",
+          attempts: tried,
+          exit: null,
+          reason: `the worktree's path can't be resolved: ${worktree.reason}`,
+          head: null,
+          clean: false,
+        };
+      }
+      const cwd = worktree.outcome === "done" ? worktree.value : "";
+      const lock = `checks:${cwd}`;
+      for (let attempt = 1; worktree.outcome === "done" && attempt <= attempts; attempt += 1) {
+        const ran = yield* within(
+          lock,
+          { limit: 1 },
+          step.try(
+            `${prefix}checks/${round}.${attempt}`,
+            { returns: Ran },
+            Effect.promise(async (signal) => {
+              const before = await readTree(cwd);
+              const result = await runChecks({ command: payload.command, cwd, timeoutMs, signal });
+              return {
+                ...checked(before, await readTree(cwd)),
+                exitCode: result.exitCode,
+                signal: result.signal ?? null,
+                timedOut: result.timedOut,
+                error: result.error ?? null,
+                tail: tailOf(result.output),
+                durationMs: result.durationMs,
+              };
+            }),
+          ),
+        );
+        tried += 1;
+        if (ran.outcome === "failed") {
+          verdict = {
+            status: "broken",
+            attempts: tried,
+            exit: null,
+            reason: `the checks step failed: ${ran.reason}`,
+            head: null,
+            clean: false,
+          };
+          break;
+        }
+        spent += ran.value.durationMs;
+        const classified = certify(classify(ran.value), ran.value);
+        verdict = {
+          status: classified.status,
+          attempts: tried,
+          exit: ran.value.exitCode,
+          reason: classified.reason,
+          head: ran.value.head,
+          clean: ran.value.clean,
+        };
+        if (classified.status !== "failed" || attempt === attempts) break;
+        const fixed = yield* agent.try(`${prefix}fix/${round}.${attempt}`, {
+          thread: payload.thread,
+          brief:
+            ran.value.exitCode === 0
+              ? cleanBrief({ attempt, attempts })
+              : fixBrief({
+                  command: payload.command,
+                  exitCode: ran.value.exitCode,
+                  tail: ran.value.tail,
+                  attempt,
+                  attempts,
+                }),
+          timeout: "2 hours",
+        });
+        if (fixed.outcome === "failed") {
+          verdict = {
+            ...verdict,
+            reason: `${verdict.reason}; the agent couldn't take the fix: ${fixed.reason}`,
+          };
+          break;
+        }
+      }
+      if (verdict.status === "passed") break;
+      // Never done on checks that failed or couldn't run: a person says whether to go again.
+      asked += 1;
+      const answer = yield* ask(`${prefix}after/${round}`, {
+        kind: "checks",
+        title:
+          verdict.status === "broken"
+            ? `The checks couldn't run (${name}): ${verdict.reason}`
+            : `The checks still fail after ${verdict.attempts} attempt${verdict.attempts === 1 ? "" : "s"} (${name}: ${verdict.reason})`,
+        choices: ["retry", "give up"],
+        timeout: "3 days",
+      });
+      if (Option.isNone(answer) || answer.value.choice !== "retry") break;
+    }
+    const final = verdict;
+    yield* step.try(
+      `${prefix}record`,
+      { returns: Schema.Boolean },
+      Effect.sync(() => {
+        NodeFS.appendFileSync(
+          LOG,
+          runLine({
+            at: new Date().toISOString(),
+            run: runId,
+            name,
+            status: final.status,
+            attempts: final.attempts,
+            exit: final.exit,
+            durationMs: spent,
+            head: final.head,
+          }),
+        );
+        return true;
+      }),
+    );
+    return { verdict: final, asks: asked };
+  });
+}
