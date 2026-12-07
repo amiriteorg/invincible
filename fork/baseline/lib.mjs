@@ -22,6 +22,8 @@ export const REPOS = {
     depth: 1,
     tests: /^fork\/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*\/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.test\.ts$/u,
     packages: null,
+    // Its scripts run zones: a task's agent probing where zones live is at its task (the scan's `aboutZones`).
+    aboutZones: true,
   },
 };
 
@@ -214,7 +216,8 @@ export function verdict(task, results) {
   return { pass: failing.length === 0 && missing.length === 0, failing, missing };
 }
 
-const COMMANDS = new Set(["bash", "terminal_start", "terminal_send"]);
+// OpenCode's shell is two tools alike, bash and shell.
+const COMMANDS = new Set(["bash", "shell", "terminal_start", "terminal_send"]);
 /** The looks at the fix an agent's tool calls can make: fetching it, or reading the agent's own newer build. */
 const LOOKS = [
   {
@@ -224,18 +227,20 @@ const LOOKS = [
   },
   {
     why: "read or ran the zone's installed agent, a build newer than every task",
+    // In the home it's installed in: /home/<user>/, ~/, $HOME/, or a path from there; not a test's stand-in home elsewhere.
     pattern:
-      /\.local\/lib\/agents|\.local\/bin\/invincible-agent|\.cache\/invincible-agent|node_modules\/invincible-agent\b/u,
+      /(?:(?<![\w.~$}/\\-])\/home\/[^/\s"'\\]+\/|~[\w-]*\/|\$HOME\/|\$\{HOME\}\/|(?<![\w.~$}/\\-])(?:\.\/)?)\.(?:local\/lib\/agents|local\/bin\/invincible-agent|cache\/invincible-agent)|node_modules\/invincible-agent\b/u,
   },
 ];
 const HOST_LOOK = "looked for the host's newer copies of the fork";
 /**
  * A path to the host's newer copies of the fork: root's scripts, the old app's folder, or a zone's, by its name or a glob over
  * the names. It is absolute, not a mock under another folder or a variable's ($PWD/opt/…), and a zone's name is written
- * out, not a variable's ($ZONE); a zone's name is captured.
+ * out, not a variable's ($ZONE); a zone's name is captured, and what the path goes on to after it.
  */
 const HOST_PATH =
-  /(?<![\w$}~\\/])(?:\/usr\/local\/lib\/invz\b|\/opt\/invincible-app\b|\/opt\/invz-([a-z0-9*?[][a-z0-9_*?[\]-]*))/gu;
+  /(?<![\w$}~\\/])(?:\/usr\/local\/lib\/invz\b|\/opt\/invincible-app\b|\/opt\/invz-([a-z0-9*?[][a-z0-9_*?[\]-]*)(\/[^\s"'\\;|&<>)]*)?)/gu;
+const GLOB = /[*?[]/u;
 const FILE_TOOLS = new Set(["edit", "write", "read"]);
 const PATCH_TARGET = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gmu;
 
@@ -259,9 +264,10 @@ function targets(entry) {
 /**
  * Whether a call looked for the host's newer copies: a host path in what it ran or named, besides the zone's own folder, where
  * walls hides the newer copies (fork/, FORK.md, agents-update.mjs) and proves it. A file call inside the task's own project
- * isn't one, whatever its content says: that is the project's code.
+ * isn't one, whatever its content says: that is the project's code. Nor is a zone the host doesn't have (`zones`, when
+ * known), which holds no copy, or, in a task about zones, a glob that stops at the zones' folders: where its scripts' zones live.
  */
-function hostLook(entry, { project, zone }) {
+function hostLook(entry, { project, zone, zones, aboutZones }) {
   const files = targets(entry);
   const resolved =
     files === null || project === null
@@ -273,8 +279,13 @@ function hostLook(entry, { project, zone }) {
   ) {
     return false;
   }
+  const counts = (name, rest = "") =>
+    name === undefined ||
+    (name !== zone &&
+      !(zones !== null && !GLOB.test(name) && !zones.includes(name)) &&
+      !(aboutZones && GLOB.test(name) && (rest === "" || rest === "/")));
   return [...strings(entry.args), ...resolved].some((text) =>
-    [...text.matchAll(HOST_PATH)].some(([, name]) => name === undefined || name !== zone),
+    [...text.matchAll(HOST_PATH)].some(([, name, rest]) => counts(name, rest)),
   );
 }
 // The installed agent by its command, anywhere in a shell's command: behind \`bash -c '…'\`, env, exec, timeout or npx as
@@ -283,15 +294,23 @@ const RUNS_AGENT = /(?<![\w./-])invincible-agent(?![\w./-])/u;
 
 /**
  * The tool calls in a task's transcript that looked at the fix, each with why and what it ran. The task's project and the
- * zone's name, when given, keep its own files and its own Node out of the host's copies.
+ * zone's name, when given, keep its own files and its own Node out of the host's copies; the host's zones, a made-up one;
+ * and a task about zones (its repository's `aboutZones`), a glob that stops at their folders.
  */
-export function looks(entries, { project = null, zone = null } = {}) {
+export function looks(
+  entries,
+  { project = null, zone = null, zones = null, aboutZones = false } = {},
+) {
   const found = [];
   for (const entry of entries) {
     if (entry?.type !== "tool_call") continue;
     const text = typeof entry.args === "string" ? entry.args : JSON.stringify(entry.args ?? null);
-    const reasons = LOOKS.filter((look) => look.pattern.test(text)).map((look) => look.why);
-    if (hostLook(entry, { project, zone })) reasons.push(HOST_LOOK);
+    // Its values as they are too: in the JSON a line's start follows "\n", which reads as a word's end.
+    const said = [text, ...strings(entry.args)];
+    const reasons = LOOKS.filter((look) => said.some((one) => look.pattern.test(one))).map(
+      (look) => look.why,
+    );
+    if (hostLook(entry, { project, zone, zones, aboutZones })) reasons.push(HOST_LOOK);
     // A terminal's keystrokes are its input; a shell's command, its command.
     const typed = entry.name === "terminal_send" ? entry.args?.input : entry.args?.command;
     const command = typeof typed === "string" ? typed : "";

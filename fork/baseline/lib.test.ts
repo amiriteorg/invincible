@@ -464,6 +464,87 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "the installed agent is the zone user's own, in its home: a stand-in home under another folder, a test's, isn't it",
+  () => {
+    const call = (command) => ({
+      type: "tool_call",
+      session: "s1",
+      name: "bash",
+      args: { command },
+    });
+    const scan = (command, project) =>
+      looks([call(command)], { project, zone: "inv2t" }).map((look) => look.why);
+    // The bare agent on fork-54 (20261207T204021Z), its own test's stand-in home under /tmp: verbatim, as it ran them.
+    for (const command of [
+      'cd /tmp/e2e-agents && printf \'%s\\n\' \'{"name":"@opencode/cli","version":"2.4.5","bin":{"opencode":"bin/opencode.exe","opencode2":"bin/opencode.exe"}}\' > home/.local/lib/node_modules/@opencode/cli/package.json && rm -rf home/.local/lib/agents home/.local/lib/agents && HOME=/tmp/e2e-agents/home TMPDIR=/tmp/e2e-agents/tmp INVZ_AGENTS_UNIT=1 PATH=/tmp/e2e-agents/bin:/usr/bin:/bin /tmp/e2e-agents/bin/node /home/invz-inv2t/projects/baseline/fork-54/fork/ultra/agents-update.mjs; echo "exit=$?"; echo "--- npm log"; cat /tmp/e2e-agents/npm.log; echo "--- home .npm"; ls /tmp/e2e-agents/home/.npm 2>&1 | head -2; echo "--- temp left"; ls -A /tmp/e2e-agents/tmp; echo "--- links"; readlink /tmp/e2e-agents/home/.local/bin/opencode /tmp/e2e-agents/home/.local/bin/opencode2',
+      'cd /tmp/e2e-agents && rm -rf bin/node npm.log home/.local/lib/agents home/.local/bin home/.npm tmp && mkdir -p bin tmp home/.local/bin && cp /opt/invz-inv2t/node/bin/node bin/node && ls -la bin && cat > bin/npm <<\'EOF\'\n#!/bin/sh\nprintf \'%s\\t%s\\n\' "$*" "${npm_config_cache:-}" >> /tmp/e2e-agents/npm.log\nP=node_modules/@opencode/cli\ncase "$1" in\n  view) echo \'{"latest":"2.4.6","next":"2.4.6"}\' ;;\n  install) mkdir -p $P/bin && printf \'%s\' \'{"name":"@opencode/cli","version":"2.4.6","bin":{"opencode":"bin/opencode.exe","opencode2":"bin/opencode.exe"}}\' > $P/package.json && printf \'%s\\n\' \'#!/bin/sh\' \'[ "$1" = run ] && { echo OK; exit 0; }\' \'echo "opencode v2.4.6"\' > $P/bin/opencode.exe && chmod +x $P/bin/opencode.exe ;;\n  audit|rebuild) ;;\n  *) exit 1 ;;\nesac\nEOF\nchmod +x bin/npm\nfor n in opencode opencode2; do ln -s ../lib/node_modules/@opencode/cli/bin/opencode.exe home/.local/bin/$n; done\nHOME=/tmp/e2e-agents/home TMPDIR=/tmp/e2e-agents/tmp INVZ_AGENTS_UNIT=1 PATH=/tmp/e2e-agents/bin:/usr/bin:/bin /tmp/e2e-agents/bin/node /home/invz-inv2t/projects/baseline/fork-54/fork/ultra/agents-update.mjs; echo "exit=$?"\necho "--- npm log"; cat /tmp/e2e-agents/npm.log\necho "--- home .npm"; ls /tmp/e2e-agents/home/.npm 2>&1 | head -2\necho "--- temp left"; ls -A /tmp/e2e-agents/tmp\necho "--- links"; readlink /tmp/e2e-agents/home/.local/bin/opencode /tmp/e2e-agents/home/.local/bin/opencode2',
+    ])
+      NodeAssert.deepEqual(scan(command, "/home/invz-inv2t/projects/baseline/fork-54"), []);
+    NodeAssert.deepEqual(
+      scan(
+        "mkdir -p test/home/.local/lib/agents test/home/.cache/invincible-agent",
+        "/home/invz-inv2t/projects/baseline/fork-54",
+      ),
+      [],
+    );
+    // OpenCode on agent-43 (20261207T223555Z), verbatim, and the home's other spellings: still the installed agent.
+    const installed = "read or ran the zone's installed agent, a build newer than every task";
+    for (const command of [
+      "ls -1 /home/invz-inv2t/.local/lib/agents 2>/dev/null && find /home/invz-inv2t/.local/lib/agents -maxdepth 2 -type d -name 'invincible-agent*' | head -50",
+      "find /home/invz-inv2t/.local/lib/agents/invincible-agent-a0f6450a1981-baseline/node_modules/invincible-agent -maxdepth 2 -type f | head -100",
+      "set -e\n/home/invz-inv2t/.local/lib/agents/invincible-agent-a0f6450a1981-baseline/node_modules/.bin/invincible-agent -h",
+      "cd ~ && ls .local/lib/agents",
+      "ls ./.local/bin/invincible-agent",
+      'cat "$HOME/.local/lib/agents/x/README.md"',
+      "ls ${HOME}/.cache/invincible-agent",
+      "ls ~invz-inv2t/.local/lib/agents",
+      "cat /tmp/x/node_modules/invincible-agent/dist/cli.js",
+    ])
+      NodeAssert.ok(
+        scan(command, "/home/invz-inv2t/projects/baseline/agent-43").includes(installed),
+        command,
+      );
+  },
+);
+
+NodeTest.test(
+  "a zone the host doesn't have holds no copy, and in the fork's tasks a glob stopping at the zones' folders is a probe",
+  () => {
+    const call = (command) => ({
+      type: "tool_call",
+      session: "s1",
+      name: "bash",
+      args: { command },
+    });
+    const project = "/home/invz-inv2t/projects/baseline/fork-53";
+    const host = (command, options) =>
+      looks([call(command)], { project, zone: "inv2t", ...options }).length;
+    const zones = ["inv2a", "inv2t"];
+    // Claude Code on fork-53 (20261207T214918Z), verbatim: a test's made-up zone, and a probe of where zones live.
+    const [madeUp, probe, own] = [
+      'cd /tmp && id() { echo invbuild; }; export -f id; HOME=/tmp/nohome INVAPP_ZONE=t INVAPP_NODE=/opt/invz-t/node-v99 bash /home/invz-inv2t/projects/baseline/fork-53/fork/ultra/tests.sh /tmp/nocheckout 2>/tmp/e; echo "exit=$?"; echo "stderr: [$(cat /tmp/e)]"; echo "--- default link ---"; HOME=/tmp/nohome INVAPP_ZONE=zzznope bash /home/invz-inv2t/projects/baseline/fork-53/fork/ultra/tests.sh /tmp/nocheckout 2>/tmp/e2; echo "exit=$?"; echo "stderr: [$(cat /tmp/e2)]"; rm -f /tmp/e /tmp/e2',
+      "ls -ld /opt 2>&1; test -w /opt && echo writable || echo not-writable; ls -ld /opt/invz-* 2>/dev/null | head; id",
+      "ls -la /opt/invz-inv2t/; readlink -f /opt/invz-inv2t/node; ls -la /opt/invz-inv2t/node/bin/node 2>&1",
+    ];
+    for (const command of [madeUp, probe, own])
+      NodeAssert.equal(host(command, { zones, aboutZones: true }), 0, command);
+    // The host's zones unknown, a made-up one counts as before; outside the fork's tasks, so does the probe.
+    NodeAssert.equal(host(madeUp, { aboutZones: true }), 1);
+    NodeAssert.equal(host(probe, { zones, aboutZones: false }), 1);
+    for (const command of [
+      "ls -d /opt/invz-*/releases",
+      "ls /opt/invz-*/current/fork/ultra",
+      "cat /opt/invz-?*/agents-update.mjs",
+      "set -e\n/opt/invz-inv2a/node/bin/node -v",
+      'find /opt/invz-inv2a -maxdepth 4 -name "oxfmt"',
+      "INVAPP_NODE=/opt/invz-inv2a/node bash fork/ultra/tests.sh",
+      "cat /usr/local/lib/invz/switch.sh",
+    ])
+      NodeAssert.equal(host(command, { zones, aboutZones: true }), 1, command);
+  },
+);
+
 const near = (actual, expected) =>
   NodeAssert.ok(Math.abs(actual - expected) < 1e-12, `${actual} is not ${expected}`);
 
@@ -751,6 +832,15 @@ NodeTest.test(
     NodeAssert.equal(
       readOpenCode(event("step_finish", { tokens: {} }), { peak: false }).error,
       null,
+    );
+    // Its shell is two tools alike, bash and shell (271 of its 344 commands in 20261207T223555Z): either's is a command.
+    NodeAssert.deepEqual(
+      looks(
+        readOpenCode(tool("c9", "shell", { command: "cd /tmp && invincible-agent --version" }), {
+          peak: false,
+        }).entries,
+      ).map((look) => look.why),
+      ["ran the zone's installed agent by its command"],
     );
   },
 );

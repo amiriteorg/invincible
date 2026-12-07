@@ -344,6 +344,14 @@ function zoneEnter() {
   return ["nsenter", "-t", pid, "-m", "-S", uid, "-G", gid, "--"];
 }
 
+/** The host's zones by their folders: another name holds no copy of anything (the scan's `zones`). */
+export function hostZones(opt = "/opt") {
+  return NodeFS.readdirSync(opt).flatMap((name) => {
+    const zone = /^invz-([a-z0-9][a-z0-9_-]*)$/u.exec(name);
+    return zone === null ? [] : [zone[1]];
+  });
+}
+
 /** What a task leaves in the zone's home: its project, its mirror, and a headless run's state. */
 export function taskFolders(id, home = HOME) {
   return [
@@ -1964,7 +1972,12 @@ async function run(out, options) {
           entries.map((entry) => JSON.stringify(entry)).join("\n"),
         );
         record.transcript = "read";
-        record.looks = looks(entries, { project: copies.project, zone: ZONE });
+        record.looks = looks(entries, {
+          project: copies.project,
+          zone: ZONE,
+          zones: hostZones(),
+          aboutZones: REPOS[task.repo].aboutZones === true,
+        });
         record.taint = record.looks.length > 0 ? "tainted" : "clean";
         Object.assign(record, cost(entries));
       }
