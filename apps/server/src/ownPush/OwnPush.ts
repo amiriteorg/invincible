@@ -257,15 +257,23 @@ export const make = Effect.fn("OwnPush.make")(function* (
             .filter(([, device]) => device.sessionId === sessionId)
             .map(([id]) => id);
           const others = found.filter(([, device]) => device.sessionId !== sessionId);
+          // A reader's session lets go of another session's only once that session is gone. While one signed in still
+          // holds the phone, the answer is 409: the phone isn't stopped, and its code must not count it as settled.
+          let stays = false;
           if (others.length > 0) {
             const sessions = yield* activeSessions;
             if (sessions === null) return "unavailable" as const;
-            if (sessions.owners.has(sessionId)) gone.push(...others.map(([id]) => id));
+            const owner = sessions.owners.has(sessionId);
+            for (const [id, device] of others)
+              if (owner || !sessions.active.has(device.sessionId)) gone.push(id);
+              else stays = true;
           }
-          if (gone.length === 0) return "ok" as const;
+          const said = stays ? ("refused" as const) : ("ok" as const);
+          if (gone.length === 0) return said;
           const before = new Map(devices);
           for (const id of gone) devices.delete(id);
-          return yield* keep(before);
+          const kept = yield* keep(before);
+          return kept === "ok" ? said : kept;
         }
         // One Apple token is one phone: an app installed again has a new id and may have the same token.
         const sameToken = [...devices].filter(
