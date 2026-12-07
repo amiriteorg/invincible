@@ -20,6 +20,8 @@ import uuid
 # A test file whose processes outlive it keeps node --test waiting past any test's own timeout (a bug that leaves them
 # behind does just that): the whole run gets this long, then its process group goes, and what was reported counts.
 RUN_LIMIT = 15 * 60
+# Where node's reporter writes the verdict; fork/baseline/lib.mjs flags a patch that names it (its VERDICT_FILE).
+VERDICT_FILE = "baseline-verdict.jsonl"
 
 
 def overlay(hidden, tree):
@@ -65,7 +67,7 @@ def main():
             elif modules.is_symlink() or modules.exists():
                 modules.unlink()
             modules.symlink_to(pathlib.Path(packages) / "node_modules")
-        reported = work / "reported"
+        reported = work / VERDICT_FILE
         tests = subprocess.Popen(
             ["node", "--test", "--test-concurrency=1", "--test-timeout=300000"]
             + [f"--test-reporter={here / 'reporter.mjs'}", f"--test-reporter-destination={reported}", *files],

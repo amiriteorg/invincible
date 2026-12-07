@@ -15,8 +15,7 @@
 #   teardown           the zone stopped and its units, drop-in, key and tables gone; the results kept
 #   purge              after teardown: the zone's user, home and folders, and root's caches; the results kept
 set -euo pipefail
-[ "$(id -u)" = 0 ] || { echo "as root" >&2; exit 1; }
-HERE=$(cd "$(dirname "$0")" && pwd)
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 FORK=$(cd "$HERE/.." && pwd)
 export INVAPP_ZONE=inv2t INVAPP_PORT=7491
 # shellcheck source=fork/ultra/zone.sh
@@ -31,6 +30,34 @@ as_zone() {
   (cd / && runuser -u "$ZONE_USER" -- env -i HOME="/home/$ZONE_USER" USER="$ZONE_USER" LANG=C.UTF-8 \
     PATH="$ZONE_BASE/node/bin:/usr/bin:/bin" "$@")
 }
+# The one installed baseline agent, as "<folder> <commit>": exactly one folder invincible-agent-<12 hex>-baseline, its COMMIT
+# a full commit beginning with those 12, listed and read as the zone's user (root never follows the zone's paths). Anything
+# else is refused, so the path is fixed text and hex alone wherever it goes.
+agent_dir() {
+  local agents=${1:-/home/$ZONE_USER/.local/lib/agents} found prefix commit
+  found=$(as_zone find "$agents" -mindepth 1 -maxdepth 1 -name 'invincible-agent-*-baseline' 2> /dev/null) || true
+  if [ "$(grep -c . <<< "$found")" != 1 ] || [[ ! $found =~ ^$agents/invincible-agent-([0-9a-f]{12})-baseline$ ]]; then
+    echo "not one installed agent named invincible-agent-<12 hex>-baseline in $agents: ${found:-none}" >&2
+    return 1
+  fi
+  prefix=${BASH_REMATCH[1]}
+  commit=$(as_zone cat "$found/COMMIT" 2> /dev/null) || true
+  if [[ ! $commit =~ ^[0-9a-f]{40}$ ]] || [ "${commit:0:12}" != "$prefix" ]; then
+    echo "$found/COMMIT doesn't name the commit its folder does" >&2
+    return 1
+  fi
+  printf '%s %s\n' "$found" "$commit"
+}
+
+# The launcher, fork/baseline/agent.sh with the zone and the agent's folder in: put in as text, never read as a program.
+render_launcher() {
+  local template
+  template=$(< "$HERE/agent.sh")
+  template=${template//@ZONE@/"$INVAPP_ZONE"}
+  template=${template//@AGENT@/"$1"}
+  printf '%s\n' "$template"
+}
+
 answers() {
   for _ in $(seq 1 240); do
     [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:$INVAPP_PORT/.well-known/t3/environment" || true)" = 200 ] && return 0
@@ -77,8 +104,11 @@ agent() {
   quiet
   local build="/home/$ZONE_USER/.cache/invincible-agent/build-${commit:0:12}-baseline"
   local dir="/home/$ZONE_USER/.local/lib/agents/invincible-agent-${commit:0:12}-baseline"
+  # The build holds the agent's whole source and history, every later fix: it goes however this ends, and so does a
+  # half-made install.
   as_zone sh -euc '
     build=$1 dir=$2 commit=$3
+    trap '"'"'said=$?; rm -rf "$build"; [ "$said" = 0 ] || rm -rf "$dir"'"'"' EXIT
     rm -rf "$build" "$HOME"/.local/lib/agents/invincible-agent-*-baseline
     git clone --quiet https://github.com/amiriteorg/invincible-agent.git "$build/src"
     git -C "$build/src" -c advice.detachedHead=false checkout --quiet "$commit"
@@ -97,7 +127,7 @@ agent() {
     printf "%s\n" "$commit" > COMMIT
     node "$dir/node_modules/invincible-agent/dist/cli.js" --version
   ' agent "$build" "$dir" "$commit"
-  as_zone rm -rf "$build"
+  [ "$(agent_dir)" = "$dir $commit" ] || { echo "the install isn't the one agent folder it should be" >&2; exit 1; }
   echo "installed $dir"
 }
 
@@ -112,17 +142,22 @@ key() {
 
 walls() {
   quiet
-  local release agent pid hidden visible code
+  local release agent commit pid seen code path
   release=$(readlink -f "$ZONE_BASE/current")
   [ -f "$release/apps/server/dist/bin.mjs" ] || { echo "no release in $ZONE_BASE/current: fork/release-ultra.sh first" >&2; exit 1; }
   [ -s "$KEY" ] || { echo "no key: zone.sh key <file> first" >&2; exit 1; }
-  agent=$(find "/home/$ZONE_USER/.local/lib/agents" -mindepth 1 -maxdepth 1 -name 'invincible-agent-*-baseline' | head -1)
-  [ -n "$agent" ] || { echo "no agent: zone.sh agent <commit> first" >&2; exit 1; }
-  sed -e "s#@ZONE@#$INVAPP_ZONE#g" -e "s#@AGENT@#$agent#g" "$HERE/agent.sh" > "$LAUNCHER.new"
+  read -r agent commit <<< "$(agent_dir)" || { echo "zone.sh agent <commit> first" >&2; exit 1; }
+  render_launcher "$agent" > "$LAUNCHER.new"
   chmod 755 "$LAUNCHER.new"
   mv "$LAUNCHER.new" "$LAUNCHER"
+  # What the drop-in hides is there before the zone starts: systemd hides only what exists then, and the baseline's own
+  # folders are filled later, in place. A path missing would fail the zone's start: no "-" on any.
+  install -d -m 755 "$LIB"
+  install -d -m 711 "$WORK"
+  local hide=("$release/fork" "$release/FORK.md" "$ZONE_BASE/agents-update.mjs" "$INVZ_LIB" "$LIB" "$WORK")
+  for path in "${hide[@]}"; do [ -e "$path" ] || { echo "nothing to hide at $path: the walls would miss it" >&2; exit 1; }; done
   install -d -m 755 "$DROPIN_DIR"
-  cat > "$DROPIN_DIR/.baseline.conf" << EOF
+  cat > "$DROPIN_DIR/.baseline.conf" << DROPIN
 # fork/baseline/zone.sh: the baseline's test zone alone. Its DeepSeek key, a credential only the zone's unit reads.
 [Service]
 LoadCredential=deepseek:$KEY
@@ -130,15 +165,19 @@ LoadCredential=deepseek:$KEY
 # /opt only the zone's own folder, without its release's fork/; nothing of root's scripts or of the baseline's own.
 TemporaryFileSystem=/opt:ro
 BindReadOnlyPaths=$ZONE_BASE
-InaccessiblePaths=-$release/fork -$release/FORK.md -$ZONE_BASE/agents-update.mjs -$INVZ_LIB -$LIB -$WORK
-EOF
+InaccessiblePaths=${hide[*]}
+DROPIN
   mv "$DROPIN_DIR/.baseline.conf" "$DROPIN_DIR/baseline.conf"
   as_zone mkdir -p "/home/$ZONE_USER/baseline"
+  # Full access; and a restart, the runner's only stop, never takes a run up again.
   as_zone python3 -I - "$ZONE_DATA/settings.json" "$LAUNCHER" << 'PY'
 import json, os, sys
 path, launcher = sys.argv[1], sys.argv[2]
 settings = json.load(open(path)) if os.path.exists(path) else {}
 settings["defaultRuntimeMode"] = "full-access"
+settings["continueThreadsAfterServerUpdate"] = False
+for overrides in settings.get("projectSettingsOverrides", {}).values():
+    overrides.pop("continueThreadsAfterServerUpdate", None)
 settings.setdefault("providerInstances", {})["invincible-baseline"] = {
     "driver": "acpRegistry",
     "displayName": "Invincible-Agent (baseline)",
@@ -152,45 +191,48 @@ PY
   systemctl daemon-reload
   systemctl restart "$ZONE_UNIT"
   answers
-  # As the zone's agents see the machine: inside its unit's mount namespace, as its user.
+  # As the zone's agents see the machine: inside its unit's mount namespace, as its user. A hidden path is there and
+  # unreadable; a missing one would mean the walls missed it.
   pid=$(systemctl show -p MainPID --value "$ZONE_UNIT")
   [ "$pid" -gt 0 ] || { echo "the zone has no main process" >&2; exit 1; }
-  hidden=$(nsenter -t "$pid" -m -S "$(id -u "$ZONE_USER")" -G "$(id -g "$ZONE_USER")" -- sh -c '
-    for path in "$@"; do cat "$path" > /dev/null 2>&1 && echo "readable: $path"; done
+  seen=$(nsenter -t "$pid" -m -S "$(id -u "$ZONE_USER")" -G "$(id -g "$ZONE_USER")" -- sh -c '
+    for path in "$@"; do
+      if [ -r "$path" ]; then echo "readable: $path"; elif [ -e "$path" ]; then echo "hidden: $path"; else echo "missing: $path"; fi
+    done
     ls /opt
     timeout 600 find / \( -path /proc -o -path /sys -o -path /dev -o -path /run \) -prune -o \( -name switch.sh -o \
       -name zone-drift.py -o -name gate.sh -o -name verdict.mjs -o -name agents-update.mjs -o -name FORK.md \) -print 2> /dev/null
     [ -r /run/credentials/'"$ZONE_UNIT"'/deepseek ] && echo "credential: readable by the zone"
-  ' walls "$INVZ_LIB/switch.sh" "$release/fork/ultra/switch.sh" "$release/FORK.md" "$ZONE_BASE/agents-update.mjs" \
-    "$LIB/fork/baseline/manifest.json" "/opt/invz-inv2a/agents-update.mjs" "$release/apps/server/dist/bin.mjs")
-  echo "$hidden"
-  visible=$(grep -c '^readable: ' <<< "$hidden" || true)
-  if [ "$visible" != 1 ] || ! grep -q "^readable: $release/apps/server/dist/bin.mjs$" <<< "$hidden"; then
-    echo "the walls aren't as meant: only the release's server should be readable above" >&2
+  ' walls "${hide[@]}" "$release/apps/server/dist/bin.mjs")
+  echo "$seen"
+  local expected=("readable: $release/apps/server/dist/bin.mjs" "invz-$INVAPP_ZONE" "credential: readable by the zone")
+  for path in "${hide[@]}"; do expected+=("hidden: $path"); done
+  if [ "$(printf '%s\n' "${expected[@]}" | sort)" != "$(sort <<< "$seen")" ]; then
+    echo "the walls aren't as meant: each path above hidden, the server readable, /opt the zone's alone, nothing found" >&2
     exit 1
   fi
-  [ "$(grep -v -e '^readable: ' -e '^credential: ' -e "^invz-$INVAPP_ZONE\$" <<< "$hidden" | grep -c .)" = 0 ] \
-    || { echo "something above is in the zone's reach" >&2; exit 1; }
-  grep -q '^credential: readable by the zone$' <<< "$hidden" || { echo "the zone can't read its key" >&2; exit 1; }
   # Not stopped, only noted: the report says whether a fetch from GitHub would have gone through.
   code=$(as_zone curl -s -o /dev/null -w '%{http_code}' --max-time 20 https://github.com/amiriteorg/invincible-agent || true)
-  install -d -m 700 "$WORK"
   printf '%s\n' "$code" > "$WORK/egress-github"
-  echo "walls in place; GitHub answered the zone's user with $code"
+  echo "walls in place for $commit; GitHub answered the zone's user with $code"
 }
 
 run() {
   quiet
-  [ -f "$DROPIN_DIR/baseline.conf" ] || { echo "no walls: zone.sh walls first" >&2; exit 1; }
-  local out agent
-  rm -rf "$LIB.new"
-  install -d -m 755 "$LIB.new/fork/workflows"
-  cp -R "$FORK/baseline" "$LIB.new/fork/"
-  cp -R "$FORK/workflows/lib" "$LIB.new/fork/workflows/"
-  chown -R root:root "$LIB.new"
-  chmod -R go-w,a+rX "$LIB.new"
-  rm -rf "$LIB"
-  mv "$LIB.new" "$LIB"
+  local out agent commit release
+  release=$(readlink -f "$ZONE_BASE/current")
+  [ -f "$DROPIN_DIR/baseline.conf" ] && [ -d "$LIB" ] || { echo "no walls: zone.sh walls first" >&2; exit 1; }
+  grep -qF "InaccessiblePaths=$release/fork " "$DROPIN_DIR/baseline.conf" \
+    || { echo "the walls hide another release's fork/ than $release's: zone.sh walls again" >&2; exit 1; }
+  # Into $LIB, never in its place: the zone's unit hides the folder it saw at its start, and a new one would be in reach.
+  rm -rf "$LIB/fork.new"
+  install -d -m 755 "$LIB/fork.new/workflows"
+  cp -R "$FORK/baseline" "$LIB/fork.new/"
+  cp -R "$FORK/workflows/lib" "$LIB/fork.new/workflows/"
+  chown -R root:root "$LIB/fork.new"
+  chmod -R go-w,a+rX "$LIB/fork.new"
+  rm -rf "$LIB/fork"
+  mv "$LIB/fork.new" "$LIB/fork"
   out="$WORK/runs/$(date -u +%Y%m%dT%H%M%SZ)"
   if [ "${1:-}" = --out ]; then
     out=${2:?--out <a run folder>}
@@ -200,11 +242,10 @@ run() {
   fi
   install -d -m 711 "$WORK"
   install -d -m 700 "$WORK/runs" "$out"
-  agent=$(find "/home/$ZONE_USER/.local/lib/agents" -mindepth 1 -maxdepth 1 -name 'invincible-agent-*-baseline' | head -1)
-  [ -f "$out/meta.json" ] || python3 -I - "$out/meta.json" "$agent" "$(cat "$WORK/egress-github" 2> /dev/null || echo unknown)" << 'PY'
+  read -r agent commit <<< "$(agent_dir)" || { echo "zone.sh agent <commit> first" >&2; exit 1; }
+  [ -f "$out/meta.json" ] || python3 -I - "$out/meta.json" "$commit" "$(cat "$WORK/egress-github" 2> /dev/null || echo unknown)" << 'PY'
 import datetime, json, sys
-out, agent, egress = sys.argv[1], sys.argv[2], sys.argv[3]
-commit = open(f"{agent}/COMMIT").read().strip()
+out, commit, egress = sys.argv[1], sys.argv[2], sys.argv[3]
 meta = {
     "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "agent": f"invincible-agent at {commit} (0.1.0), ACP, its default mode, --max-budget-usd 1 --timeout 2700",
@@ -246,9 +287,15 @@ purge() {
   echo "inv2t is gone; the results stay in $WORK/runs"
 }
 
-step=${1:-}
-shift || true
-case "$step" in
-  setup | agent | key | walls | run | teardown | purge) "$step" "$@" ;;
-  *) sed -n '2,17p' "$0" >&2; exit 2 ;;
-esac
+main() {
+  [ "$(id -u)" = 0 ] || { echo "as root" >&2; exit 1; }
+  local step=${1:-}
+  shift || true
+  case "$step" in
+    setup | agent | key | walls | run | teardown | purge) "$step" "$@" ;;
+    *) sed -n '2,16p' "$0" >&2; exit 2 ;;
+  esac
+}
+
+# Sourced (fork/baseline/zone.test.ts), it only defines its steps and the parts they share.
+[ "${BASH_SOURCE[0]}" != "$0" ] || main "$@"

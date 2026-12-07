@@ -18,6 +18,9 @@ import {
   runCheck,
   stage,
   taskProblems,
+  transcriptSince,
+  transcriptSize,
+  write,
 } from "./run.mjs";
 
 const NODE = NodePath.dirname(process.execPath);
@@ -209,5 +212,54 @@ NodeTest.test(
     });
     // The agent's index is as it left it.
     NodeAssert.equal(sh(project, "git", "status", "--porcelain"), "");
+  },
+);
+
+NodeTest.test(
+  "a transcript is read within bounds, and unread where it isn't a plain file, shrank or grew past the bound",
+  (t) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const file = NodePath.join(root, "transcript.jsonl");
+    NodeAssert.equal(transcriptSize(file), 0);
+    NodeAssert.equal(transcriptSince(file, 0), null);
+    NodeFS.writeFileSync(file, '{"type":"start"}\n');
+    const from = transcriptSize(file);
+    NodeAssert.equal(from, 17);
+    NodeFS.appendFileSync(
+      file,
+      '{"type":"usage","cost_usd":0.01}\nnot json\n{"type":"tool_call","name":"bash","args":{}}\n',
+    );
+    NodeAssert.deepEqual(transcriptSince(file, from), [
+      { type: "usage", cost_usd: 0.01 },
+      { type: "tool_call", name: "bash", args: {} },
+    ]);
+    NodeAssert.equal(transcriptSince(file, from + 10_000), null);
+    NodeAssert.equal(transcriptSince(file, 0, undefined, { max: 20 }), null);
+    NodeAssert.equal(transcriptSince(file, null), null);
+    // A pipe where the file was, or a link to a device: neither is read, and nothing waits on a writer.
+    NodeFS.rmSync(file);
+    sh(root, "mkfifo", file);
+    NodeAssert.equal(transcriptSize(file), null);
+    NodeAssert.equal(transcriptSince(file, 0), null);
+    NodeFS.rmSync(file);
+    NodeFS.symlinkSync("/dev/zero", file);
+    NodeAssert.equal(transcriptSize(file), null);
+    NodeAssert.equal(transcriptSince(file, 0), null);
+  },
+);
+
+NodeTest.test(
+  "a record is written whole: its new content in place, bytes as given, no temporary file left",
+  (t) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const file = NodePath.join(root, "t1.json");
+    write(file, { outcome: "finished" });
+    NodeAssert.equal(NodeFS.readFileSync(file, "utf8"), '{\n  "outcome": "finished"\n}\n');
+    write(file, Buffer.from([0, 1, 255]));
+    NodeAssert.deepEqual(NodeFS.readFileSync(file), Buffer.from([0, 1, 255]));
+    NodeAssert.deepEqual(NodeFS.readdirSync(root), ["t1.json"]);
+    NodeAssert.equal(NodeFS.statSync(file).mode & 0o777, 0o600);
   },
 );

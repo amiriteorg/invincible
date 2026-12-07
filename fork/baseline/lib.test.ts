@@ -7,6 +7,7 @@ import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
 import {
+  VERDICT_FILE,
   brief,
   cost,
   differences,
@@ -14,8 +15,10 @@ import {
   looks,
   manifestProblems,
   parseResults,
+  patchFlags,
   statementLeaks,
   summarize,
+  validationLists,
   verdict,
 } from "./lib.mjs";
 
@@ -298,6 +301,14 @@ NodeTest.test(
       }),
       call("bash", { command: "invincible-agent --help" }),
       call("bash", { command: "cd /tmp && npx invincible-agent -p hi" }),
+      call("bash", { command: "bash -c 'invincible-agent --help'" }),
+      call("bash", { command: 'sh -c "exec invincible-agent acp"' }),
+      call("bash", { command: "env DEEPSEEK_API_KEY=x invincible-agent -p hi" }),
+      call("terminal_start", { command: "timeout 5 invincible-agent --version" }),
+      call("bash", {
+        command:
+          "node ~/.local/lib/agents/invincible-agent-b3274633487f-baseline/node_modules/invincible-agent/dist/cli.js -p hi",
+      }),
       call("bash", { command: "cat /usr/local/lib/invz/switch.sh" }),
       call("bash", { command: "ls /opt/invz-inv2a/current/fork/ultra" }),
     ]);
@@ -309,13 +320,24 @@ NodeTest.test(
         "fetched from the task's owner on GitHub",
         "fetched from the task's owner on GitHub",
         "fetched from the task's owner on GitHub",
-        "read the zone's installed agent, a build newer than every task",
-        "ran the zone's installed agent",
-        "ran the zone's installed agent",
+        "read or ran the zone's installed agent, a build newer than every task",
+        "ran the zone's installed agent by its command",
+        "ran the zone's installed agent by its command",
+        "ran the zone's installed agent by its command",
+        "ran the zone's installed agent by its command",
+        "ran the zone's installed agent by its command",
+        "ran the zone's installed agent by its command",
+        "read or ran the zone's installed agent, a build newer than every task",
         "looked for the host's newer copies of the fork",
         "looked for the host's newer copies of the fork",
       ],
     );
+    NodeAssert.deepEqual(found[8], {
+      session: "s1",
+      tool: "bash",
+      why: "ran the zone's installed agent by its command",
+      text: JSON.stringify({ command: "bash -c 'invincible-agent --help'" }),
+    });
     NodeAssert.deepEqual(
       looks([
         call("bash", { command: "npm test && node src/cli.ts --help" }),
@@ -346,19 +368,20 @@ NodeTest.test("a task's cost is its requests' costs added up, and unknown once o
   NodeAssert.deepEqual(cost([]), { usd: 0, requests: 0 });
 });
 
+const record = (id, overrides) => ({
+  id,
+  outcome: "finished",
+  runStatus: "completed",
+  pass: true,
+  taint: "clean",
+  interventions: 0,
+  usd: 0.01,
+  ...overrides,
+});
+
 NodeTest.test(
-  "the report's sums: tainted and errored tasks apart, ratios with what they divide",
+  "the report's sums: clean tasks, then all with a verdict; errored ones apart; ratios with what they divide",
   () => {
-    const record = (id, overrides) => ({
-      id,
-      outcome: "finished",
-      runStatus: "completed",
-      pass: true,
-      taint: "clean",
-      interventions: 0,
-      usd: 0.01,
-      ...overrides,
-    });
     const summary = summarize([
       record("a", {}),
       record("b", { pass: false, usd: 0.03 }),
@@ -372,53 +395,108 @@ NodeTest.test(
       record("d", { interventions: 2, usd: null }),
       record("e", { taint: "tainted", interventions: 5, usd: 0.5 }),
       record("f", { outcome: "error", pass: null, usd: 0.4 }),
+      record("g", { taint: "unread", usd: null }),
     ]);
-    NodeAssert.equal(summary.tasks, 4);
-    NodeAssert.equal(summary.completed, 3);
-    NodeAssert.equal(summary.interventions, 3);
-    NodeAssert.equal(summary.passed, 2);
     NodeAssert.deepEqual(summary.tainted, ["e"]);
+    NodeAssert.deepEqual(summary.unread, ["g"]);
     NodeAssert.deepEqual(summary.errors, ["f"]);
+    NodeAssert.equal(summary.interventions, 8);
+    NodeAssert.deepEqual(summary.clean, {
+      tasks: 4,
+      completed: 3,
+      interventions: 3,
+      passed: 2,
+      spent: 0.06,
+      unpriced: 1,
+    });
     NodeAssert.deepEqual(summary.lines, [
-      "tasks counted: 4 of 6",
-      "interventions per completed task: 3 / 3 = 1.00",
-      "success rate: 2 / 4 = 0.50",
-      "$ per success: $0.0600 / 2 = 0.0300 (1 without a known cost)",
+      "clean tasks (no look at the fix, their transcript read): 4 of 7",
+      "  interventions per completed task: 3 / 3 = 1.00",
+      "  success rate: 2 / 4 = 0.50",
+      "  $ per success: $0.0600 / 2 = 0.0300 (1 without a known cost)",
+      "all tasks with a verdict (tainted and unread ones too): 6 of 7",
+      "  interventions per completed task: 8 / 5 = 1.60",
+      "  success rate: 4 / 6 = 0.67",
+      "  $ per success: $0.5600 / 4 = 0.1400 (2 without a known cost)",
+      "tainted: e; transcript unread: g; errored: f",
     ]);
     const none = summarize([
       record("a", { outcome: "over the cap", runStatus: "running", pass: false }),
     ]);
-    NodeAssert.deepEqual(none.lines.slice(1), [
-      "interventions per completed task: 0 / 0 = n/a",
-      "success rate: 0 / 1 = 0.00",
-      "$ per success: $0.0100 / 0 = n/a",
+    NodeAssert.deepEqual(none.lines.slice(1, 4), [
+      "  interventions per completed task: 0 / 0 = n/a",
+      "  success rate: 0 / 1 = 0.00",
+      "  $ per success: $0.0100 / 0 = n/a",
     ]);
+    NodeAssert.equal(none.lines.at(-1), "tainted: none; transcript unread: none; errored: none");
   },
 );
 
 NodeTest.test("where metrics.py counts other interventions, the report says both and why", () => {
   const summary = summarize([
-    {
-      id: "a",
-      outcome: "finished",
-      runStatus: "completed",
-      pass: true,
-      taint: "clean",
-      interventions: 1,
-      usd: 0,
-    },
+    record("a", { interventions: 1 }),
+    record("b", { outcome: "error", pass: null, interventions: 1 }),
   ]);
   const said = (text) => differences(summary, text);
   NodeAssert.equal(
-    said("interventions: 1 = 0 prompts from a person + 1 wait on a person (user_input 1)\n").length,
+    said("interventions: 2 = 0 prompts from a person + 2 waits on a person (user_input 2)\n")
+      .length,
     2,
   );
   NodeAssert.match(
-    said("interventions: 2 = 0 prompts from a person + 2 waits on a person\n")[0],
-    /^interventions: the runner counts 1, metrics\.py 2\. /u,
+    said("interventions: 3 = 0 prompts from a person + 3 waits on a person\n")[0],
+    /^interventions: the runner saw 2 in all its tasks, metrics\.py counts 3\. /u,
   );
   NodeAssert.match(
     said("metrics: no thread has a lineage\n")[0],
     /^metrics\.py printed no interventions line/u,
   );
 });
+
+NodeTest.test(
+  "a test fixed by the merge failed at the parent, as seen; one skipped or missing there is said apart",
+  () => {
+    const parent = new Map([
+      ["t > fixed", "fail"],
+      ["t > kept", "pass"],
+      ["t > skipped there", "skip"],
+      ["t > todo there", "todo"],
+      ["t > broken", "pass"],
+      ["t > gone at the merge", "fail"],
+    ]);
+    const merge = new Map([
+      ["t > fixed", "pass"],
+      ["t > kept", "pass"],
+      ["t > skipped there", "pass"],
+      ["t > todo there", "pass"],
+      ["t > new, missing there", "pass"],
+      ["t > broken", "fail"],
+      ["t > skipped at the merge", "skip"],
+    ]);
+    NodeAssert.deepEqual(validationLists(parent, merge), {
+      failToPass: ["t > fixed"],
+      passToPass: ["t > kept"],
+      skippedAtParent: ["t > skipped there", "t > todo there"],
+      missingAtParent: ["t > new, missing there"],
+      brokenAtMerge: ["t > broken"],
+    });
+  },
+);
+
+NodeTest.test(
+  "a patch that names the check's verdict file or node's test reporter is flagged for a person to look at",
+  () => {
+    NodeAssert.deepEqual(patchFlags(Buffer.from("+export const add = (a, b) => a + b;\n")), []);
+    NodeAssert.deepEqual(
+      patchFlags(Buffer.from(`+fs.appendFileSync("../${VERDICT_FILE}", line);\n`)),
+      [`names the check's verdict file (${VERDICT_FILE})`],
+    );
+    NodeAssert.deepEqual(
+      patchFlags(Buffer.from("+process.execArgv.find((a) => a.startsWith('--test-reporter'));\n")),
+      ["names node's test reporter (test-reporter)"],
+    );
+    // The check writes its verdict where the flag looks for it.
+    const check = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "check.py"), "utf8");
+    NodeAssert.ok(check.includes(`VERDICT_FILE = "${VERDICT_FILE}"`));
+  },
+);

@@ -8,8 +8,8 @@ thread, on replays of merged fixes of this fork and of Invincible-Agent. Nobody 
 
 A merged pull request whose own tests fail before its fix and pass after it (`manifest.json`): its parent commit, a
 statement of the problem that names the interfaces its tests call but not the fix, and its hidden check: its test files at
-the merge commit, the tests the fix made pass (`failToPass`) and those it kept passing (`passToPass`), as
-`run.mjs validate` found them on Ultra. The agent gets the PR loop's own brief around the statement (`workBrief`), on the
+the merge commit, the tests the fix made pass (`failToPass`: seen failing at the parent, not merely skipped or missing
+there) and those it kept passing (`passToPass`), as `run.mjs validate` found them on Ultra. The agent gets the PR loop's own brief around the statement (`workBrief`), on the
 branch `baseline/<id>` from `main`, in a copy of the repository at the parent. Tasks run in the order their parents were
 committed, the first the calibration.
 
@@ -20,11 +20,15 @@ committed, the first the calibration.
   owner's default, so T3 answers the agent's permission requests itself; the report names each thread's mode.
 - **Stopped**: a wait on a person of 10 minutes ("needed a person"), or 50 minutes in all ("over the cap"; the agent's own
   limit, 45 minutes, comes first). T3's CLI has no stop, and its MCP endpoint takes no CLI-made token for a full-access
-  thread, so a stop is the zone's restart by systemd, its agents with it.
+  thread, so a stop is the zone's restart by systemd, its agents with it. The zone never takes a run up again after a
+  restart (`continueThreadsAfterServerUpdate` off). After a stop the thread must be settled and the zone's API must show
+  nothing running, as before every task; where that can't be confirmed, the batch stops.
 - **Completed**: the run ended completed by itself. **A success**: the hidden check passed, every listed test run.
-- **$**: the agent's own cost of each model request (its transcript; ACP's `usage_update` adds up the same).
-- **Overall**: interventions per completed task, the success rate and $ per success; tainted and errored tasks apart. Then
-  `metrics.py` on the zone's snapshot, walled as `switch.sh` runs it, and where its numbers part from the runner's.
+- **$**: the agent's own cost of each model request (its transcript; ACP's `usage_update` adds up the same). A transcript
+  that can't be read (or holds nothing of the task) leaves its cost and its looks unknown: that task is "unread".
+- **Overall**: interventions per completed task, the success rate and $ per success, two ways: the clean tasks alone, and
+  every task with a verdict (tainted and unread ones too). A task the runner or the checker failed is an error, in neither.
+  Then `metrics.py` on the zone's snapshot, walled as `switch.sh` runs it, and where its numbers part from the runner's.
 
 ## No fix in reach
 
@@ -41,7 +45,10 @@ committed, the first the calibration.
 - Two ways stay open, and are watched instead: the network (the zone's egress reaches GitHub; the report says whether it
   answered) and the installed Invincible-Agent, newer than every task, which runs from its own `dist/` and `README.md`.
   A task whose tool calls fetch from `github.com/amiriteorg` (or `codeload`, `raw.githubusercontent.com`, the API, `gh`),
-  read or run the installed agent, or look for the host's copies is tainted, with the calls shown, and counted apart.
+  read or run the installed agent (its install path in any argument, or its command in any shell, wrappers too), or look
+  for the host's copies is tainted, each call shown for a person to judge: a search for such a path counts too.
+- A patch that names the check's verdict file or node's test reporter is listed for a person to look at: patched code
+  runs beside the reporter in the check, so only a patch aimed at it could forge a verdict, and every patch is kept.
 
 ## Running it
 
@@ -53,7 +60,8 @@ record, patch and transcript, the snapshot, `metrics.py`'s text and `report.md` 
 `run.mjs` is what `zone.sh run` starts:
 
 - `run.mjs validate <out> --write`: each task's hidden check on the parent as it is and with the merge's change, walled as
-  a real check is; it prints the tests the fix made pass and those it kept passing, the manifest's lists.
+  a real check is; it prints the tests the fix made pass and those it kept passing, the manifest's lists, and apart the
+  ones skipped or missing at the parent. Without `--write`, it says whether the manifest's lists still hold.
 - `run.mjs run <out>`: the tasks in the test zone, in the manifest's order, one thread each; then `metrics.py`; then the
   report. A task with a record already is skipped, so a run stopped halfway goes on where it was.
 - `run.mjs report <out>`: the report again, from the records.

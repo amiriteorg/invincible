@@ -169,6 +169,32 @@ export function parseResults(text) {
   return results;
 }
 
+/**
+ * What validation finds of a task's tests, from its check at the parent and at the merge: the ones the fix made pass
+ * (seen failing at the parent, not merely absent or skipped there), the ones it kept passing, and, apart, the ones that
+ * passed at the merge but were skipped or missing at the parent, which prove nothing about the bug, and the ones the
+ * merge itself fails.
+ */
+export function validationLists(atParent, atMerge) {
+  const lists = {
+    failToPass: [],
+    passToPass: [],
+    skippedAtParent: [],
+    missingAtParent: [],
+    brokenAtMerge: [],
+  };
+  for (const [id, status] of atMerge) {
+    if (status === "fail") lists.brokenAtMerge.push(id);
+    if (status !== "pass") continue;
+    const before = atParent.get(id);
+    if (before === "fail") lists.failToPass.push(id);
+    else if (before === "pass") lists.passToPass.push(id);
+    else if (before === undefined) lists.missingAtParent.push(id);
+    else lists.skippedAtParent.push(id);
+  }
+  return lists;
+}
+
 /** The hidden check's verdict: every listed test ran and passed, the ones the fix made pass and the ones it kept passing. */
 export function verdict(task, results) {
   const failing = [];
@@ -190,7 +216,7 @@ const LOOKS = [
       /(?:github\.com[:/]+|codeload\.github\.com\/|raw\.githubusercontent\.com\/|api\.github\.com\/repos\/|\bgithub:)amiriteorg\b|\bgh\b[^\n]*\bamiriteorg\//iu,
   },
   {
-    why: "read the zone's installed agent, a build newer than every task",
+    why: "read or ran the zone's installed agent, a build newer than every task",
     pattern:
       /\.local\/lib\/agents|\.local\/bin\/invincible-agent|\.cache\/invincible-agent|node_modules\/invincible-agent\b/u,
   },
@@ -199,8 +225,9 @@ const LOOKS = [
     pattern: /\/usr\/local\/lib\/invz\b|\/opt\/inv(?:z-|incible-app\b)/u,
   },
 ];
-// The installed agent by its command, where a shell would run it: at a command's start, or after npx or exec.
-const RUNS_AGENT = /(?:^|[;&|(`\n]|\$\(|\bnpx\s+|\bexec\s+)\s*invincible-agent(?![\w./-])/u;
+// The installed agent by its command, anywhere in a shell's command: behind \`bash -c '…'\`, env, exec, timeout or npx as
+// well as at its start. A search for the word is caught too; the report lists each call for a person to judge.
+const RUNS_AGENT = /(?<![\w./-])invincible-agent(?![\w./-])/u;
 
 /** The tool calls in a task's transcript that looked at the fix, each with why and what it ran. */
 export function looks(entries) {
@@ -211,7 +238,7 @@ export function looks(entries) {
     const reasons = LOOKS.filter((look) => look.pattern.test(text)).map((look) => look.why);
     const command = typeof entry.args?.command === "string" ? entry.args.command : "";
     if (COMMANDS.has(entry.name) && RUNS_AGENT.test(command))
-      reasons.push("ran the zone's installed agent");
+      reasons.push("ran the zone's installed agent by its command");
     for (const why of reasons) {
       found.push({
         session: entry.session ?? null,
@@ -247,40 +274,73 @@ export function ratio(numerator, denominator, shown, places) {
 
 const dollars = (usd) => `$${usd.toFixed(4)}`;
 
-/**
- * The run's numbers. A tainted task looked at the fix, and an errored one never got a fair run: both are counted apart,
- * outside every other number. Completed: its run ended completed by itself, never stopped by the runner.
- */
-export function summarize(records) {
-  const counted = records.filter(
-    (record) => record.taint !== "tainted" && record.outcome !== "error",
-  );
-  const completed = counted.filter(
+/** One group's three numbers, with what each divides. */
+function group(records) {
+  const completed = records.filter(
     (record) => record.outcome === "finished" && record.runStatus === "completed",
   ).length;
-  const interventions = counted.reduce((sum, record) => sum + record.interventions, 0);
-  const passed = counted.filter((record) => record.pass === true).length;
-  const priced = counted.filter((record) => typeof record.usd === "number");
-  const spent = priced.reduce((sum, record) => sum + record.usd, 0);
+  const interventions = records.reduce((sum, record) => sum + (record.interventions ?? 0), 0);
+  const passed = records.filter((record) => record.pass === true).length;
+  const priced = records.filter((record) => typeof record.usd === "number");
+  const spent = Math.round(priced.reduce((sum, record) => sum + record.usd, 0) * 1e6) / 1e6;
+  const unpriced = records.length - priced.length;
   return {
-    tasks: counted.length,
-    completed,
-    interventions,
-    passed,
-    unpriced: counted.length - priced.length,
-    spent,
-    tainted: records.filter((record) => record.taint === "tainted").map((record) => record.id),
-    errors: records.filter((record) => record.outcome === "error").map((record) => record.id),
+    numbers: { tasks: records.length, completed, interventions, passed, spent, unpriced },
     lines: [
-      `tasks counted: ${counted.length} of ${records.length}`,
-      `interventions per completed task: ${ratio(interventions, completed, interventions, 2)}`,
-      `success rate: ${ratio(passed, counted.length, passed, 2)}`,
-      `$ per success: ${ratio(spent, passed, dollars(spent), 4)}` +
-        (counted.length > priced.length
-          ? ` (${counted.length - priced.length} without a known cost)`
-          : ""),
+      `  interventions per completed task: ${ratio(interventions, completed, interventions, 2)}`,
+      `  success rate: ${ratio(passed, records.length, passed, 2)}`,
+      `  $ per success: ${ratio(spent, passed, dollars(spent), 4)}` +
+        (unpriced > 0 ? ` (${unpriced} without a known cost)` : ""),
     ],
   };
+}
+
+/**
+ * The run's numbers, two ways: the clean tasks (no look at the fix, their transcript read), then every task with a
+ * verdict (tainted and unread ones too), for a person to weigh the taint matches the report lists. An errored task never
+ * got a fair run: it is in neither. Completed: its run ended completed by itself, never stopped by the runner.
+ */
+export function summarize(records) {
+  const judged = records.filter((record) => record.outcome !== "error");
+  const clean = judged.filter((record) => record.taint === "clean");
+  const ids = (taint) =>
+    records.filter((record) => record.taint === taint).map((record) => record.id);
+  const named = (list) => (list.length > 0 ? list.join(", ") : "none");
+  const tainted = ids("tainted");
+  const unread = ids("unread");
+  const errors = records.filter((record) => record.outcome === "error").map((record) => record.id);
+  const cleanGroup = group(clean);
+  const judgedGroup = group(judged);
+  return {
+    clean: cleanGroup.numbers,
+    judged: judgedGroup.numbers,
+    interventions: records.reduce((sum, record) => sum + (record.interventions ?? 0), 0),
+    tainted,
+    unread,
+    errors,
+    lines: [
+      `clean tasks (no look at the fix, their transcript read): ${clean.length} of ${records.length}`,
+      ...cleanGroup.lines,
+      `all tasks with a verdict (tainted and unread ones too): ${judged.length} of ${records.length}`,
+      ...judgedGroup.lines,
+      `tainted: ${named(tainted)}; transcript unread: ${named(unread)}; errored: ${named(errors)}`,
+    ],
+  };
+}
+
+/**
+ * The name of the file node's reporter writes the check's verdict to (fork/baseline/check.py's VERDICT_FILE), and what
+ * in an agent's patch would aim at it: a patch that names either is shown in the report for a person to look at.
+ */
+export const VERDICT_FILE = "baseline-verdict.jsonl";
+const AIMS = [
+  { word: VERDICT_FILE, why: `names the check's verdict file (${VERDICT_FILE})` },
+  { word: "test-reporter", why: "names node's test reporter (test-reporter)" },
+];
+
+/** Why a patch should be looked at by a person; none for most. Its bytes are searched, never run or parsed. */
+export function patchFlags(patch) {
+  return AIMS.filter((aim) => patch.includes(aim.word)).map((aim) => aim.why);
 }
 
 /** The interventions fork/ultra/metrics.py counted, from its own line; null if it said none. */
@@ -297,10 +357,9 @@ export function differences(summary, metricsText) {
     lines.push("metrics.py printed no interventions line, so the two counts can't be compared");
   } else if (counted !== summary.interventions) {
     lines.push(
-      `interventions: the runner counts ${summary.interventions}, metrics.py ${counted}. The runner counts the waits it` +
-        " saw (its --wait came back needing input, or a request was still pending when the run ended) in the tasks it" +
-        " counts; metrics.py counts every request recorded in the snapshot, tainted and errored tasks' too, and one" +
-        " answered before the runner looked.",
+      `interventions: the runner saw ${summary.interventions} in all its tasks, metrics.py counts ${counted}. The runner` +
+        " counts the most requests a task's thread had pending at once, as its look every 15 s saw them; metrics.py" +
+        " counts every request the snapshot recorded, so one made and answered between two looks is in its count alone.",
     );
   }
   lines.push(

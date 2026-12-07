@@ -18,7 +18,9 @@ import {
   looks,
   manifestProblems,
   parseResults,
+  patchFlags,
   summarize,
+  validationLists,
   verdict,
 } from "./lib.mjs";
 
@@ -98,7 +100,8 @@ export function exec(command, args, { input, as, cwd, env = {}, max = 1 << 30, t
     timeout,
   });
   return {
-    code: result.status ?? -1,
+    // Past `max` spawnSync says ENOBUFS yet may keep the exit status and the whole output: an error is a failure.
+    code: result.error === undefined ? (result.status ?? -1) : -1,
     stdout: result.stdout ?? Buffer.alloc(0),
     stderr: String(result.stderr ?? result.error ?? ""),
   };
@@ -438,20 +441,26 @@ async function held(out, task) {
     await sleep(30_000);
   }
 }
-const write = (file, value) =>
-  NodeFS.writeFileSync(
-    file,
-    typeof value === "string" ? value : `${JSON.stringify(value, null, 2)}\n`,
-    { mode: 0o600 },
-  );
+/** A file written whole or not at all: under a temporary name beside it, then renamed over it. */
+export function write(file, value) {
+  const temporary = `${file}.${process.pid}.tmp`;
+  const bytes =
+    typeof value === "string" || Buffer.isBuffer(value)
+      ? value
+      : `${JSON.stringify(value, null, 2)}\n`;
+  NodeFS.writeFileSync(temporary, bytes, { mode: 0o600 });
+  NodeFS.renameSync(temporary, file);
+}
 
-function cli(args, input) {
-  return exec(CLI, args, { input, timeout: 120_000 });
+function cli(args, input, timeout = 120_000) {
+  return exec(CLI, args, { input, timeout });
 }
 
 /** The zone stopped and started by systemd, its agents with it: the CLI has no stop, and nothing is killed by name. */
 async function restartZone() {
-  must(exec("systemctl", ["restart", `invz-${ZONE}.service`]), "restart the zone");
+  const restarted = exec("systemctl", ["restart", `invz-${ZONE}.service`]);
+  if (restarted.code !== 0)
+    throw new BatchStop(`the zone didn't restart: ${restarted.stderr.trim().slice(0, 300)}`);
   for (let tries = 0; tries < 240; tries += 1) {
     const answered = await fetch(`http://127.0.0.1:${PORT}/.well-known/t3/environment`).then(
       (response) => response.status,
@@ -460,35 +469,99 @@ async function restartZone() {
     if (answered === 200) return;
     await sleep(500);
   }
-  throw new Error(`the zone didn't answer on ${PORT} after its restart`);
+  throw new BatchStop(`the zone didn't answer on ${PORT} after its restart`);
 }
 
-/** The transcript's entries past `from` bytes: the ones a task's sessions wrote. */
-function transcriptSince(from) {
-  let text;
-  try {
-    const fd = NodeFS.openSync(TRANSCRIPT, "r");
-    try {
-      const size = NodeFS.fstatSync(fd).size;
-      const buffer = Buffer.alloc(Math.max(0, size - from));
-      NodeFS.readSync(fd, buffer, 0, buffer.length, from);
-      text = buffer.toString("utf8");
-    } finally {
-      NodeFS.closeSync(fd);
-    }
-  } catch {
-    return [];
-  }
-  return text.split("\n").flatMap((line) => {
-    try {
-      return [JSON.parse(line)];
-    } catch {
-      return [];
-    }
+/** Why the batch can't go on: the next task would share the zone with something this one may have left running. */
+export class BatchStop extends Error {}
+
+/** Why the zone isn't idle, or null: a thread still runs a turn, by the zone's own API (fork/ultra/userdata.py running). */
+function zoneBusy() {
+  const said = exec("python3", ["-I", `${INVZ_LIB}/userdata.py`, "running", CLI, PORT], {
+    timeout: 300_000,
   });
+  const count = String(said.stdout).trim();
+  return said.code === 0 && count === "0"
+    ? null
+    : `the zone's API says ${count || "nothing"} (exit ${said.code}: ${said.stderr.trim().slice(0, 200)})`;
 }
 
-const transcriptSize = () => (NodeFS.existsSync(TRANSCRIPT) ? NodeFS.statSync(TRANSCRIPT).size : 0);
+/**
+ * The task stopped: the zone restarted (zone.sh walls turns continueThreadsAfterServerUpdate off, so nothing takes the
+ * run up again), then its thread settled and nothing running, or the batch stops.
+ */
+async function stopTask(threadId) {
+  await restartZone();
+  let why = null;
+  for (let tries = 0; tries < 6; tries += 1) {
+    const shown = cli(["thread", "show", threadId, "--messages", "0", "--json"]);
+    const thread = shown.code === 0 ? JSON.parse(String(shown.stdout)).thread : null;
+    why =
+      thread === null
+        ? `thread show failed: ${shown.stderr.trim().slice(0, 200)}`
+        : thread.activeRunId !== null || !SETTLED.has(thread.status)
+          ? `its thread is ${thread.status}`
+          : zoneBusy();
+    if (why === null) return thread;
+    await sleep(10_000);
+  }
+  throw new BatchStop(`after the zone's restart, nothing running can't be confirmed: ${why}`);
+}
+
+/** The bound on what root takes of a transcript: past it, the task's transcript counts as unread. */
+const TRANSCRIPT_MAX = 256 << 20;
+
+/**
+ * The transcript's size as `as` sees it: 0 before the agent writes one, null where it isn't a plain file or can't be
+ * told. Root never opens a path in the zone's home itself: the zone's user could make it a link or a pipe.
+ */
+export function transcriptSize(file, as, timeout = 30_000) {
+  const said = exec(
+    "sh",
+    [
+      "-c",
+      '[ -e "$1" ] || [ -L "$1" ] || { echo 0; exit 0; }; [ -f "$1" ] && exec wc -c < "$1"; exit 1',
+      "size",
+      file,
+    ],
+    { as, timeout },
+  );
+  return sizeOf(said);
+}
+
+function sizeOf(said) {
+  const size = Number(String(said.stdout).trim());
+  return said.code === 0 && Number.isSafeInteger(size) && size >= 0 ? size : null;
+}
+
+/**
+ * The transcript's entries past `from` bytes, the ones a task's sessions wrote, read as `as` within a time and a size
+ * bound. Null, unread, where that can't be done: the size before unknown, not a plain file, shorter than before.
+ */
+export function transcriptSince(file, from, as, { timeout = 120_000, max = TRANSCRIPT_MAX } = {}) {
+  if (from === null) return null;
+  const said = exec(
+    "sh",
+    [
+      "-c",
+      '[ -f "$1" ] && [ "$(wc -c < "$1")" -ge "$2" ] && exec tail -c +"$(($2 + 1))" "$1"; exit 1',
+      "since",
+      file,
+      String(from),
+    ],
+    { as, timeout, max },
+  );
+  if (said.code !== 0) return null;
+  return String(said.stdout)
+    .split("\n")
+    .flatMap((line) => {
+      try {
+        return [JSON.parse(line)];
+      } catch {
+        return [];
+      }
+    });
+}
 
 /**
  * Wrangler: the task's thread through the zone's own CLI, as the PR loop starts one: its brief, the zone's instance,
@@ -522,23 +595,32 @@ async function wrangler(task, project, log) {
     ),
   );
   const started = Date.now();
+  // The cap holds whatever the looks do: each look's wait is what is left of it, and a look that fails still ends there.
+  const deadline = started + CAP_MS;
   let waits = 0;
   let waitedMs = 0;
   let waitingSince = null;
-  let missed = 0;
+  let seen = started;
   let last = null;
   let outcome = null;
   while (outcome === null) {
-    await sleep(LOOK_MS);
+    await sleep(Math.max(0, Math.min(LOOK_MS, deadline - Date.now())));
+    const left = deadline - Date.now();
+    const shown =
+      left > 0
+        ? cli(
+            ["thread", "show", launched.threadId, "--messages", "0", "--json"],
+            undefined,
+            Math.max(5_000, Math.min(120_000, left)),
+          )
+        : null;
     const now = Date.now();
-    const shown = cli(["thread", "show", launched.threadId, "--messages", "0", "--json"]);
-    if (shown.code !== 0) {
-      missed += 1;
-      if (missed * LOOK_MS > 5 * 60_000)
-        throw new Error(`thread show failed for 5 minutes: ${shown.stderr.slice(0, 300)}`);
+    if (shown === null || shown.code !== 0) {
+      if (now >= deadline) outcome = "over the cap";
+      else if (now - seen >= 5 * 60_000) outcome = "lost";
       continue;
     }
-    missed = 0;
+    seen = now;
     last = JSON.parse(String(shown.stdout)).thread;
     if (last.pendingRequestCount > 0) {
       waits = Math.max(waits, last.pendingRequestCount);
@@ -549,15 +631,18 @@ async function wrangler(task, project, log) {
     }
     if (last.activeRunId === null && SETTLED.has(last.status)) outcome = "finished";
     else if (waitingSince !== null && now - waitingSince >= WAIT_MS) outcome = "needed a person";
-    else if (now - started >= CAP_MS) outcome = "over the cap";
+    else if (now >= deadline) outcome = "over the cap";
   }
   const ended = Date.now();
   if (waitingSince !== null) waitedMs += ended - waitingSince;
   if (outcome !== "finished") {
     log(`${task.id}: ${outcome}: the zone restarts to stop it`);
-    await restartZone();
-    const after = cli(["thread", "show", launched.threadId, "--messages", "0", "--json"]);
-    if (after.code === 0) last = JSON.parse(String(after.stdout)).thread;
+    last = (await stopTask(launched.threadId)) ?? last;
+  }
+  if (outcome === "lost") {
+    throw new Error(
+      "the runner lost sight of its thread for 5 minutes; the task was stopped and the zone holds nothing",
+    );
   }
   return {
     threadId: launched.threadId,
@@ -604,12 +689,13 @@ async function validate(out, options) {
   workFolders(WORK);
   for (const task of loadManifest(options.manifest, options.tasks, { lists: !options.write })) {
     await held(out, task);
-    const source = sourceOf(WORK, task.repo);
-    const problems = taskProblems(source, task);
-    if (problems.length > 0) throw new Error(`${task.id}: ${problems.join("; ")}`);
-    const packages = packagesFor(WORK, source, task, options.node);
     const runs = {};
     try {
+      // Each step is the task's own: one that can't be set up or checked is a finding about it, and the rest go on.
+      const source = sourceOf(WORK, task.repo);
+      const problems = taskProblems(source, task);
+      if (problems.length > 0) throw new Error(problems.join("; "));
+      const packages = packagesFor(WORK, source, task, options.node);
       const fix = must(
         git(source, ["diff", "--binary", "--no-renames", task.parent, task.merge]),
         "fix",
@@ -621,39 +707,30 @@ async function validate(out, options) {
         const tree = checkTree(source, task, patch, NodePath.join(out, `${task.id}.index`));
         runs[name] = runCheck(source, task, tree, { node: options.node, packages, wall: WALL });
         if (runs[name].results === null)
-          throw new Error(`at the ${name}, the check said nothing (${runs[name].said})`);
+          throw new Error(
+            `at the ${name}, the check couldn't judge (exit ${runs[name].code}: ${runs[name].said})`,
+          );
       }
     } catch (error) {
-      // One task that can't be validated is a finding about that task: the others go on.
       found[task.id] = { error: String(error.message ?? error).slice(0, 2000) };
       console.log(`${task.id}: NOT VALIDATED: ${found[task.id].error.slice(0, 300)}`);
       write(NodePath.join(out, "validate.json"), found);
       continue;
     }
-    const atMerge = runs.merge.results;
-    const atParent = runs.parent.results;
-    const failToPass = [...atMerge]
-      .filter(([id, status]) => status === "pass" && atParent.get(id) !== "pass")
-      .map(([id]) => id);
-    const passToPass = [...atMerge]
-      .filter(([id, status]) => status === "pass" && atParent.get(id) === "pass")
-      .map(([id]) => id);
-    const brokenAtMerge = [...atMerge].filter(([, status]) => status === "fail").map(([id]) => id);
-    found[task.id] = { failToPass, passToPass, brokenAtMerge };
+    const lists = validationLists(runs.parent.results, runs.merge.results);
+    found[task.id] = lists;
     write(NodePath.join(out, "validate.json"), found);
-    const listed = verdict(task, atMerge);
-    const parent = verdict(
-      { tests: { failToPass: task.tests.failToPass, passToPass: [] } },
-      atParent,
+    const hold =
+      task.tests.failToPass.every((id) => lists.failToPass.includes(id)) &&
+      task.tests.passToPass.every((id) => lists.passToPass.includes(id));
+    console.log(
+      `${task.id}: ${lists.failToPass.length} fixed (seen failing at the parent), ${lists.passToPass.length} kept` +
+        ` passing; ${lists.skippedAtParent.length} skipped and ${lists.missingAtParent.length} missing at the parent,` +
+        ` ${lists.brokenAtMerge.length} failing at the merge; the manifest's lists ` +
+        `${task.tests.failToPass.length === 0 ? "are a draft's" : hold ? "hold" : "DON'T HOLD"}` +
+        ` (check ${runs.merge.minutes.toFixed(1)} min)`,
     );
-    const line = `${task.id}: at the merge ${listed.pass ? "passes" : `FAILS (${[...listed.failing, ...listed.missing].length})`}; at the parent ${
-      parent.failing.length + parent.missing.length === task.tests.failToPass.length
-        ? "every failToPass fails"
-        : "SOME failToPass PASS"
-    } (check ${runs.merge.minutes.toFixed(1)} min)`;
-    console.log(line);
   }
-  write(NodePath.join(out, "validate.json"), found);
   if (options.write) console.log(JSON.stringify(found, null, 2));
 }
 
@@ -678,7 +755,10 @@ async function run(out, options) {
       startedAt: new Date().toISOString(),
     };
     record.peak = peak(new Date());
+    let stop = null;
     try {
+      const busy = zoneBusy();
+      if (busy !== null) throw new BatchStop(`before ${task.id}, the zone isn't idle: ${busy}`);
       const source = sourceOf(WORK, task.repo);
       const problems = taskProblems(source, task);
       if (problems.length > 0) throw new Error(problems.join("; "));
@@ -698,21 +778,28 @@ async function run(out, options) {
         if (leaks.length > 0) throw new Error(`the zone's ${copy}: ${leaks.join("; ")}`);
       }
       record.leakCheck = "the zone's mirror and project hold nothing past the parent";
-      const from = transcriptSize();
+      const from = transcriptSize(TRANSCRIPT, USER);
       Object.assign(record, await wrangler(task, copies.project, log));
-      const entries = transcriptSince(from);
-      write(
-        NodePath.join(out, "tasks", `${task.id}.transcript.jsonl`),
-        entries.map((entry) => JSON.stringify(entry)).join("\n"),
-      );
-      record.looks = looks(entries);
-      record.taint =
-        record.looks.length > 0
-          ? "tainted"
-          : entries.some((entry) => entry.type === "tool_call")
-            ? "clean"
-            : "unscanned";
-      Object.assign(record, cost(entries));
+      const entries = transcriptSince(TRANSCRIPT, from, USER);
+      if (entries === null || entries.length === 0) {
+        // Its cost and its looks unknown: in neither the clean numbers nor any cost, and listed as unread.
+        Object.assign(record, {
+          transcript: entries === null ? "unread" : "empty",
+          taint: "unread",
+          looks: [],
+          usd: null,
+          requests: null,
+        });
+      } else {
+        write(
+          NodePath.join(out, "tasks", `${task.id}.transcript.jsonl`),
+          entries.map((entry) => JSON.stringify(entry)).join("\n"),
+        );
+        record.transcript = "read";
+        record.looks = looks(entries);
+        record.taint = record.looks.length > 0 ? "tainted" : "clean";
+        Object.assign(record, cost(entries));
+      }
       const patch = agentPatch(copies.project, task, USER);
       if (patch.code !== 0) {
         Object.assign(record, {
@@ -720,9 +807,8 @@ async function run(out, options) {
           reason: `its work can't be read as a change: ${patch.stderr.slice(0, 300)}`,
         });
       } else {
-        NodeFS.writeFileSync(NodePath.join(out, "tasks", `${task.id}.patch`), patch.stdout, {
-          mode: 0o600,
-        });
+        write(NodePath.join(out, "tasks", `${task.id}.patch`), patch.stdout);
+        record.flags = patchFlags(patch.stdout);
         const packages = packagesFor(WORK, source, task, options.node);
         const tree = checkTree(
           source,
@@ -732,21 +818,20 @@ async function run(out, options) {
         );
         const checked = runCheck(source, task, tree, { node: options.node, packages, wall: WALL });
         record.checkMinutes = checked.minutes;
-        if (checked.results === null) {
-          Object.assign(record, {
-            pass: false,
-            reason: `the check said nothing (exit ${checked.code}): ${checked.said}`,
-          });
-        } else {
-          const judged = verdict(task, checked.results);
-          Object.assign(record, judged, {
-            reason: judged.pass
-              ? null
-              : `${judged.failing.length} failing, ${judged.missing.length} missing: ${[...judged.failing, ...judged.missing].slice(0, 3).join("; ")}`,
-          });
-        }
+        // A check that said nothing failed itself, not the agent: the task errs, apart from every count.
+        if (checked.results === null)
+          throw new Error(
+            `the check couldn't judge the patch (exit ${checked.code}): ${checked.said}`,
+          );
+        const judged = verdict(task, checked.results);
+        Object.assign(record, judged, {
+          reason: judged.pass
+            ? null
+            : `${judged.failing.length} failing, ${judged.missing.length} missing: ${[...judged.failing, ...judged.missing].slice(0, 3).join("; ")}`,
+        });
       }
     } catch (error) {
+      if (error instanceof BatchStop) stop = error.message;
       // How the thread ended, if it ran, stays beside the error: the runner, not the agent, failed the task.
       Object.assign(record, {
         ranAs: record.outcome ?? null,
@@ -758,8 +843,14 @@ async function run(out, options) {
     record.endedAt = new Date().toISOString();
     write(recordFile, record);
     log(
-      `${task.id}: ${record.outcome}, ${record.pass === true ? "pass" : record.pass === false ? "fail" : "no verdict"}, ${record.taint ?? "unscanned"}`,
+      `${task.id}: ${record.outcome}, ${record.pass === true ? "pass" : record.pass === false ? "fail" : "no verdict"}, ${record.taint ?? "no taint scan"}`,
     );
+    if (stop !== null) {
+      log(`the batch stops: ${stop}`);
+      write(NodePath.join(out, "stopped.txt"), `${stop}\n`);
+      process.exitCode = 1;
+      break;
+    }
   }
   metrics(out);
   report(out);
@@ -828,11 +919,19 @@ function report(out) {
   const gate = NodeFS.existsSync(NodePath.join(out, "gate.jsonl"))
     ? lines(NodeFS.readFileSync(NodePath.join(out, "gate.jsonl"))).length
     : 0;
+  const quoted = (text) => `\`${String(text).replaceAll("`", "'")}\``;
+  // Each match with the call that made it, for a person to judge: a search for a host's path is caught as a look too.
   const found = records.flatMap((record) =>
     (record.looks ?? []).map(
-      (look) => `- ${record.id}: ${look.why}: \`${look.text.replaceAll("`", "'")}\``,
+      (look) => `- ${record.id}, ${look.tool}: ${look.why}: ${quoted(look.text)}`,
     ),
   );
+  const flagged = records.flatMap((record) =>
+    (record.flags ?? []).map((why) => `- ${record.id}: its patch ${why} (${record.id}.patch)`),
+  );
+  const stopped = NodeFS.existsSync(NodePath.join(out, "stopped.txt"))
+    ? NodeFS.readFileSync(NodePath.join(out, "stopped.txt"), "utf8").trim()
+    : null;
   const rows = records.map((record) =>
     [
       record.id + (record.calibration ? " (calibration)" : ""),
@@ -864,14 +963,20 @@ function report(out) {
     "|---|---|---|---|---|---|---|---|---|---|---|",
     ...rows.map((row) => `| ${row} |`),
     "",
-    "## Overall (tainted and errored tasks apart)",
+    ...(stopped === null ? [] : [`**The batch stopped:** ${stopped}`, ""]),
+    "## Overall",
     "",
-    ...summary.lines.map((line) => `- ${line}`),
-    `- tainted: ${summary.tainted.join(", ") || "none"}; errored: ${summary.errors.join(", ") || "none"}`,
+    "```",
+    ...summary.lines,
+    "```",
     "",
     "## Looks at the fix",
     "",
     ...(found.length > 0 ? found : ["- none"]),
+    "",
+    "## Patches for a person to look at",
+    "",
+    ...(flagged.length > 0 ? flagged : ["- none"]),
     "",
     "## metrics.py on the zone's snapshot",
     "",
