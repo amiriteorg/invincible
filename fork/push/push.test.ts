@@ -846,7 +846,87 @@ NodeTest.test("says what it takes when a server asks, and sends nothing for that
   const ask = await socket({ send: async (request) => (taken.push(request), { ok: true }) });
   NodeAssert.equal(
     await ask((to) => to.write('{"kind":"takes"}\n')),
-    '{"ok":true,"takes":{"badge":true}}\n',
+    '{"ok":true,"takes":{"badge":true,"question":true}}\n',
   );
   NodeAssert.deepEqual(taken, []);
+});
+
+// A workflow's question (item 7): a person answers it on its run, so the run is where a thread would be.
+const QUESTION = {
+  kind: "question",
+  token: TOKEN,
+  host: "production",
+  environment: "env",
+  run: "2421476cbdeb84a8c0a2562e1be9f643",
+  title: "Ready for you to merge",
+} as const;
+
+NodeTest.test("takes a workflow's question, with its run and no thread", () => {
+  NodeAssert.deepEqual(parse(JSON.stringify(QUESTION)), QUESTION);
+  const { title: _title, ...untitled } = QUESTION;
+  const more = { ...untitled, collapse: "a-b_c.1", badge: 2 };
+  NodeAssert.deepEqual(parse(JSON.stringify(more)), more);
+  const { run: _run, ...runless } = untitled;
+  for (const [why, value] of [
+    ["run", runless],
+    ["run", { ...untitled, run: "r un" }],
+    ["run", { ...untitled, run: "x".repeat(LIMITS.id + 1) }],
+    ["run", { ...untitled, run: 7 }],
+    ["environment", { ...untitled, environment: "e nv" }],
+    ["title", { ...QUESTION, title: "two\nlines" }],
+    ["collapse", { ...untitled, collapse: "a\r\nb" }],
+    ["badge", { ...untitled, badge: -1 }],
+    ["a field it doesn't take", { ...QUESTION, thread: "thread" }],
+    ["a field it doesn't take", { ...DONE, run: "run" }],
+    ["a field it doesn't take", { ...ACTIVITY, run: "run" }],
+    ["a field it doesn't take", { ...BADGE, run: "run" }],
+  ] as const)
+    NodeAssert.equal(parse(JSON.stringify(value)), why, JSON.stringify(value).slice(0, 120));
+});
+
+NodeTest.test("a question's words are its own, and it opens its run", () => {
+  NodeAssert.deepEqual(payload(QUESTION, 0), {
+    aps: {
+      alert: { title: "Ready for you to merge", body: "Asks you something" },
+      sound: "default",
+      "thread-id": "env/workflows/2421476cbdeb84a8c0a2562e1be9f643",
+    },
+    body: {
+      environmentId: "env",
+      runId: "2421476cbdeb84a8c0a2562e1be9f643",
+      deepLink: "/workflows/env/2421476cbdeb84a8c0a2562e1be9f643",
+    },
+  });
+  const { title: _title, ...untitled } = QUESTION;
+  NodeAssert.deepEqual((payload(untitled, 0) as { aps: { alert: object } }).aps.alert, {
+    title: DISPLAY_NAME,
+    body: "A workflow asks you something",
+  });
+  NodeAssert.equal(
+    (payload({ ...untitled, badge: 4 }, 0) as { aps: { badge: number } }).aps.badge,
+    4,
+  );
+  NodeAssert.match(
+    JSON.stringify(payload({ ...untitled, run: "a/../b?c#d" }, 0)),
+    /"deepLink":"\/workflows\/env\/a%2F..%2Fb%3Fc%23d"/,
+  );
+});
+
+NodeTest.test("a question goes to Apple as an alert, taking the place of its run's last one", async () => {
+  const { asked, hosts } = await apple();
+  const { sender, log } = sending({ hosts });
+  NodeAssert.deepEqual(await sender.send({ ...QUESTION, collapse: "run.1" }), { ok: true });
+  const [{ headers, body }] = asked as [(typeof asked)[number]];
+  NodeAssert.deepEqual(
+    [
+      headers["apns-topic"],
+      headers["apns-push-type"],
+      headers["apns-priority"],
+      headers["apns-collapse-id"],
+    ],
+    [TOPIC, "alert", "10", "run.1"],
+  );
+  NodeAssert.equal(JSON.parse(body).body.deepLink, "/workflows/env/2421476cbdeb84a8c0a2562e1be9f643");
+  // Never its title or its run.
+  NodeAssert.doesNotMatch(log.join("\n"), /Ready|2421476c/);
 });

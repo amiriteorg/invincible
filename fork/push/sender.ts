@@ -7,9 +7,10 @@
 //   {"kind":"approval"|"input"|"done"|"failed","token","host","environment","thread","title"?,"collapse"?,"badge"?}
 //   {"kind":"activity","token","host","count","rows":[{"phase","environment","thread","title"?}]}
 //   {"kind":"badge","token","host","environment","badge"}: the icon's number alone, no words, no sound
+//   {"kind":"question","token","host","environment","run","title"?,"collapse"?,"badge"?}: a workflow's, on its run
 //   → {"ok":true} | {"ok":false,"gone":boolean,"why":string}
-//   {"kind":"takes"} → {"ok":true,"takes":{"badge":true}}: what this program takes beyond the first two; one before it
-//   refuses that line, and a server sends it no badge.
+//   {"kind":"takes"} → {"ok":true,"takes":{"badge":true,"question":true}}: what this program takes beyond the first two;
+//   one before it refuses that line, and a server sends it neither.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeHttp2 from "node:http2";
@@ -31,6 +32,7 @@ const ALERTS = {
   done: ["Finished", "An agent finished"],
   failed: ["Failed", "An agent failed"],
 } as const;
+const ASKS = ["Asks you something", "A workflow asks you something"] as const;
 export type AlertKind = keyof typeof ALERTS;
 const PHASES = {
   starting: "Connecting",
@@ -67,6 +69,17 @@ export interface Alert extends Where {
   /** The app icon's number with it. */
   readonly badge?: number;
 }
+/** A workflow's question for a person, who answers it on its run. */
+export interface Question {
+  readonly kind: "question";
+  readonly token: string;
+  readonly host: Host;
+  readonly environment: string;
+  readonly run: string;
+  readonly title?: string;
+  readonly collapse?: string;
+  readonly badge?: number;
+}
 /** The app icon's number alone: no words, no sound, sent quietly. */
 export interface Badge {
   readonly kind: "badge";
@@ -86,9 +99,12 @@ export interface Activity {
   readonly count: number;
   readonly rows: ReadonlyArray<Where & { readonly phase: Phase }>;
 }
-export type Request = Alert | Activity | Badge;
+export type Request = Alert | Question | Activity | Badge;
 export type Outcome =
-  | { readonly ok: true; readonly takes?: { readonly badge: boolean } }
+  | {
+      readonly ok: true;
+      readonly takes?: { readonly badge: boolean; readonly question: boolean };
+    }
   | { readonly ok: false; readonly gone: boolean; readonly why: string };
 
 const refused = (why: string): Outcome => ({ ok: false, gone: false, why });
@@ -135,6 +151,13 @@ const badge = (value: unknown): number =>
   Number.isInteger(value) && (value as number) >= 0 && (value as number) <= LIMITS.badge
     ? (value as number)
     : refuse("badge");
+/** An alert's or a question's own two fields, each optional. */
+const extras = (all: Record<string, unknown>) => ({
+  ...(all.collapse === undefined
+    ? {}
+    : { collapse: matching(all.collapse, /^[\w.-]{1,64}$/, "collapse") }),
+  ...(all.badge === undefined ? {} : { badge: badge(all.badge) }),
+});
 
 /** The request a line asks for, or why it asks for none. */
 export function parse(line: string): Request | Takes | string {
@@ -145,6 +168,7 @@ export function parse(line: string): Request | Takes | string {
       "host",
       "environment",
       "thread",
+      "run",
       "title",
       "collapse",
       "count",
@@ -184,15 +208,23 @@ export function parse(line: string): Request | Takes | string {
         badge: badge(all.badge),
       };
     }
+    if (all.kind === "question") {
+      fields(all, ["kind", "token", "host", "environment", "run", "title", "collapse", "badge"]);
+      return {
+        kind: "question",
+        ...to,
+        environment: matching(all.environment, ID, "environment"),
+        run: matching(all.run, ID, "run"),
+        ...title(all.title),
+        ...extras(all),
+      };
+    }
     fields(all, ["kind", "token", "host", "environment", "thread", "title", "collapse", "badge"]);
     return {
       kind: oneOf(all.kind, ALERTS, "kind"),
       ...to,
       ...where(all),
-      ...(all.collapse === undefined
-        ? {}
-        : { collapse: matching(all.collapse, /^[\w.-]{1,64}$/, "collapse") }),
-      ...(all.badge === undefined ? {} : { badge: badge(all.badge) }),
+      ...extras(all),
     };
   } catch (error) {
     return error instanceof Refused ? error.message : "not JSON";
@@ -201,6 +233,8 @@ export function parse(line: string): Request | Takes | string {
 
 const link = ({ environment, thread }: Where): string =>
   `/threads/${encodeURIComponent(environment)}/${encodeURIComponent(thread)}`;
+const runLink = ({ environment, run }: Question): string =>
+  `/workflows/${encodeURIComponent(environment)}/${encodeURIComponent(run)}`;
 
 export function payload(request: Request, now: number): object {
   // Read by the app as a remote push's data, as an alert's `body` is.
@@ -208,6 +242,19 @@ export function payload(request: Request, now: number): object {
     return {
       aps: { badge: request.badge },
       body: { kind: "badge", environmentId: request.environment },
+    };
+  if (request.kind === "question")
+    return {
+      aps: {
+        alert:
+          request.title === undefined
+            ? { title: SHOWN_NAME, body: ASKS[1] }
+            : { title: request.title, body: ASKS[0] },
+        sound: "default",
+        "thread-id": `${request.environment}/workflows/${request.run}`,
+        ...(request.badge === undefined ? {} : { badge: request.badge }),
+      },
+      body: { environmentId: request.environment, runId: request.run, deepLink: runLink(request) },
     };
   if (request.kind !== "activity") {
     const [named, unnamed] = ALERTS[request.kind];
@@ -592,7 +639,8 @@ export function serve(
         asked = true;
         const request = parse(line.slice(0, end));
         if (typeof request === "string") return answer(refused(`refused: ${request}`));
-        if (request.kind === "takes") return answer({ ok: true, takes: { badge: true } });
+        if (request.kind === "takes")
+          return answer({ ok: true, takes: { badge: true, question: true } });
         sender.send(request).then(answer, () => answer(refused("failed")));
         return;
       }
