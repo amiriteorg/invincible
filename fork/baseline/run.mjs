@@ -1053,7 +1053,7 @@ async function run(out, options) {
           entries.map((entry) => JSON.stringify(entry)).join("\n"),
         );
         record.transcript = "read";
-        record.looks = looks(entries);
+        record.looks = looks(entries, { project: copies.project, zone: ZONE });
         record.taint = record.looks.length > 0 ? "tainted" : "clean";
         Object.assign(record, cost(entries));
       }

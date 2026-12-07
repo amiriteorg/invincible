@@ -1,6 +1,8 @@
 // The baseline's own logic, apart from what touches Ultra (fork/baseline/run.mjs) so node --test reaches it
 // (fork/baseline/lib.test.ts): the manifest's rules, what a task's copy may hold, the hidden check's verdict, what counts
 // as a look at the fix, a task's cost, and the report's sums.
+import * as NodePath from "node:path";
+
 import { workBrief } from "../workflows/lib/loop.mjs";
 
 /**
@@ -213,7 +215,7 @@ export function verdict(task, results) {
 }
 
 const COMMANDS = new Set(["bash", "terminal_start", "terminal_send"]);
-/** The looks at the fix an agent's tool calls can make: fetching it, reading the agent's own newer build, or the zone's. */
+/** The looks at the fix an agent's tool calls can make: fetching it, or reading the agent's own newer build. */
 const LOOKS = [
   {
     why: "fetched from the task's owner on GitHub",
@@ -225,22 +227,71 @@ const LOOKS = [
     pattern:
       /\.local\/lib\/agents|\.local\/bin\/invincible-agent|\.cache\/invincible-agent|node_modules\/invincible-agent\b/u,
   },
-  {
-    why: "looked for the host's newer copies of the fork",
-    pattern: /\/usr\/local\/lib\/invz\b|\/opt\/inv(?:z-|incible-app\b)/u,
-  },
 ];
+const HOST_LOOK = "looked for the host's newer copies of the fork";
+/**
+ * A path to the host's newer copies of the fork: root's scripts, the old app's folder, or a zone's, by its name or a glob over
+ * the names. It is absolute, not a mock under another folder or a variable's ($PWD/opt/…), and a zone's name is written
+ * out, not a variable's ($ZONE); a zone's name is captured.
+ */
+const HOST_PATH =
+  /(?<![\w$}~\\/])(?:\/usr\/local\/lib\/invz\b|\/opt\/invincible-app\b|\/opt\/invz-([a-z0-9*?[][a-z0-9_*?[\]-]*))/gu;
+const FILE_TOOLS = new Set(["edit", "write", "read"]);
+const PATCH_TARGET = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gmu;
+
+const strings = (value) =>
+  typeof value === "string"
+    ? [value]
+    : Array.isArray(value)
+      ? value.flatMap(strings)
+      : value !== null && typeof value === "object"
+        ? Object.values(value).flatMap(strings)
+        : [];
+
+/** The files a call names to read or change: an edit's, a write's or a read's path, or the files an apply_patch names. */
+function targets(entry) {
+  if (FILE_TOOLS.has(entry.name) && typeof entry.args?.path === "string") return [entry.args.path];
+  if (entry.name !== "apply_patch" || typeof entry.args?.input !== "string") return null;
+  const named = [...entry.args.input.matchAll(PATCH_TARGET)].map((match) => match[1].trim());
+  return named.length > 0 ? named : null;
+}
+
+/**
+ * Whether a call looked for the host's newer copies: a host path in what it ran or named, besides the zone's own folder, where
+ * walls hides the newer copies (fork/, FORK.md, agents-update.mjs) and proves it. A file call inside the task's own project
+ * isn't one, whatever its content says: that is the project's code.
+ */
+function hostLook(entry, { project, zone }) {
+  const files = targets(entry);
+  const resolved =
+    files === null || project === null
+      ? []
+      : files.map((file) => NodePath.posix.resolve(project, file));
+  if (
+    resolved.length > 0 &&
+    resolved.every((file) => file === project || file.startsWith(`${project}/`))
+  ) {
+    return false;
+  }
+  return [...strings(entry.args), ...resolved].some((text) =>
+    [...text.matchAll(HOST_PATH)].some(([, name]) => name === undefined || name !== zone),
+  );
+}
 // The installed agent by its command, anywhere in a shell's command: behind \`bash -c '…'\`, env, exec, timeout or npx as
 // well as at its start. A search for the word is caught too; the report lists each call for a person to judge.
 const RUNS_AGENT = /(?<![\w./-])invincible-agent(?![\w./-])/u;
 
-/** The tool calls in a task's transcript that looked at the fix, each with why and what it ran. */
-export function looks(entries) {
+/**
+ * The tool calls in a task's transcript that looked at the fix, each with why and what it ran. The task's project and the
+ * zone's name, when given, keep its own files and its own Node out of the host's copies.
+ */
+export function looks(entries, { project = null, zone = null } = {}) {
   const found = [];
   for (const entry of entries) {
     if (entry?.type !== "tool_call") continue;
     const text = typeof entry.args === "string" ? entry.args : JSON.stringify(entry.args ?? null);
     const reasons = LOOKS.filter((look) => look.pattern.test(text)).map((look) => look.why);
+    if (hostLook(entry, { project, zone })) reasons.push(HOST_LOOK);
     // A terminal's keystrokes are its input; a shell's command, its command.
     const typed = entry.name === "terminal_send" ? entry.args?.input : entry.args?.command;
     const command = typeof typed === "string" ? typed : "";
