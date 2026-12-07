@@ -122,11 +122,18 @@ How they run:
   `zone.sh run --harness <name>`, into a run's folder of its own: one goes on only with the harness it began with, and
   before each task the CLI's files are checked against the ones the batch began with (`harness.json`). Updates are off.
 - One test zone serves all four, a batch at a time: rebuilding it per harness would change nothing a task sees (each gets
-  fresh copies and state), and `walls` checks the one zone once. The zone's server runs, idle: the CLI enters its mount
-  namespace as its user, so its walls and its egress rules (by user) are Wrangler's agent's, and reads the key from its
-  credential into the CLI's variable alone, never a command line.
-- Each task gets a state folder of its own (the CLI's settings and sessions) and the same 50-minute cap. A stop ends the
-  CLI's process group, then any process of the zone's user left in the runner's own cgroup, each by its PID.
+  fresh copies and state), and `walls` checks the one zone once. Its server runs, idle.
+- Each task's CLI runs in a transient unit of its own, `invz-baseline-task-<id>-<pid>`, confined as the zone's unit by
+  systemd itself: the zone unit's sandbox, walls, resources and credential, as `systemctl show` gives them (the names
+  in `run.mjs`'s `ZONE_SANDBOX`, every other directive of the zone's unit named in `ZONE_OWN` with why not), never
+  retyped. It is bound to the runner's unit, requires the zone's egress, and reads the key from its own credential into
+  the CLI's variable alone.
+- Before a headless batch, walls' probe runs in such a unit and must see just what `walls` requires. Before each task's
+  brief goes in (the CLI waits on stdin), the running unit's properties, as systemd shows them, must be the zone's; and
+  before each task, the zone's must be the ones the batch began with. Any difference stops the batch.
+- Each task gets a state folder of its own (the CLI's settings and sessions) and the same 50-minute cap, which is also the
+  unit's own `RuntimeMaxSec`. A stop is `systemctl stop` of the task's unit, its whole cgroup; a unit still running
+  after its run stops the batch.
 - Headless, nobody can ask: no interventions are counted ("can't ask"), and the runtime mode is "headless". A run that
   ends by itself and cleanly (exit 0; for Claude Code a successful result, for OpenCode no error event) is completed.
 - Their tool calls and requests: the bare agent's transcript, read as Wrangler's; Claude Code's and OpenCode's own output,

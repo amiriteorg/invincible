@@ -887,9 +887,6 @@ export const OPENCODE_SETTINGS = {
   ],
 };
 
-/** Where the zone's unit hands its key over: read in the zone, by its user, into the CLI's environment alone. */
-const CREDENTIAL = `/run/credentials/invz-${ZONE}.service/deepseek`;
-
 /**
  * A headless harness's command in the zone: its program and arguments, its environment (no key: `key` names the variable
  * the launch fills from the credential), and the task's own state folder for its settings and sessions. The bare agent's
@@ -974,49 +971,378 @@ export function harnessCommand(name, { agent, state, transcript }) {
   throw new Error(`no such harness: ${name}`);
 }
 
-/** The launch, in the zone as its user: in the task's project, the key from the credential into its variable, then the CLI. */
+/**
+ * The launch, in a task's unit as the zone's user, in its project: the key from the unit's own credential into the CLI's
+ * variable alone, then the CLI.
+ */
 export const LAUNCH =
-  'cd "$1" && shift && key=$(cat "$BASELINE_CREDENTIAL") && export "$BASELINE_KEY_VAR=$key" && ' +
-  'unset key BASELINE_CREDENTIAL BASELINE_KEY_VAR && exec "$@"';
+  'key=$(cat "$CREDENTIALS_DIRECTORY/deepseek") && export "$BASELINE_KEY_VAR=$key" && ' +
+  'unset key BASELINE_KEY_VAR && exec "$@"';
 
 /**
- * A command run to its end, its stdin given, its stdout kept to `max` bytes: past the cap, or past `max`, its process
- * group (the PID captured at spawn) is stopped, TERM then KILL. Its output is done `grace` after it exits.
+ * The zone unit's confinement a headless task's own unit takes, by name, each value as systemd shows the zone's unit (its
+ * baseline drop-in in), never retyped: its user, sandbox, walls, resources and credential.
  */
-export function bounded(command, { input, cap, max, grace = 10_000 }) {
+export const ZONE_SANDBOX = [
+  "User",
+  "Group",
+  "UMask",
+  "NoNewPrivileges",
+  "CapabilityBoundingSet",
+  "AmbientCapabilities",
+  "PrivateTmp",
+  "PrivateDevices",
+  "ProtectProc",
+  "ProtectSystem",
+  "ProtectHome",
+  "BindPaths",
+  "BindReadOnlyPaths",
+  "ReadWritePaths",
+  "InaccessiblePaths",
+  "TemporaryFileSystem",
+  "ProtectKernelTunables",
+  "ProtectKernelModules",
+  "ProtectKernelLogs",
+  "ProtectControlGroups",
+  "ProtectClock",
+  "ProtectHostname",
+  "RestrictSUIDSGID",
+  "LockPersonality",
+  "RestrictRealtime",
+  "RestrictNamespaces",
+  "RemoveIPC",
+  "SystemCallArchitectures",
+  "SystemCallFilter",
+  "SystemCallErrorNumber",
+  "RestrictAddressFamilies",
+  "IPAddressDeny",
+  "IPAddressAllow",
+  "MemoryMax",
+  "TasksMax",
+  "CPUWeight",
+  "OOMPolicy",
+  "LoadCredential",
+];
+
+/** The zone unit's directives a task's unit doesn't take, each with why (fork/ultra/invz.service). */
+export const ZONE_OWN = Object.fromEntries(
+  [
+    [
+      "the zone's place among the units (a task's unit requires the zone's egress itself)",
+      [
+        "Description",
+        "Wants",
+        "After",
+        "Requires",
+        "StartLimitIntervalSec",
+        "StartLimitBurst",
+        "OnFailure",
+        "WantedBy",
+      ],
+    ],
+    ["a task works in its own project", ["WorkingDirectory"]],
+    ["a task's CLI has its own environment", ["Environment"]],
+    ["the zone's program and its checks", ["ExecStartPre", "ExecStart"]],
+    [
+      "the zone's lifecycle: a task's unit runs once, is stopped whole and has its cap",
+      ["Restart", "RestartSec", "KillMode", "TimeoutStopSec", "SuccessExitStatus"],
+    ],
+    ["the zone's journal: a task's output goes to the runner", ["LogFilterPatterns"]],
+  ].flatMap(([why, names]) => names.map((name) => [name, why])),
+);
+
+/** `systemctl show -p …`'s output by name, each value as shown: what follows the first "=". */
+export function parseShow(text, names) {
+  const shown = new Map();
+  for (const line of String(text).split("\n")) {
+    const at = line.indexOf("=");
+    if (at > 0 && names.includes(line.slice(0, at)))
+      shown.set(line.slice(0, at), line.slice(at + 1));
+  }
+  return shown;
+}
+
+/** A unit's confinement as systemd shows it, or null where it can't be read. */
+function showSandbox(unit) {
+  const said = exec("systemctl", ["show", unit, ...ZONE_SANDBOX.flatMap((name) => ["-p", name])], {
+    timeout: 30_000,
+  });
+  return said.code === 0 ? parseShow(said.stdout, ZONE_SANDBOX) : null;
+}
+
+/** A shown value as a set: systemd prints a set's members (IPAddressDeny's, say) in no fixed order. */
+const members = (value) => value.split(/\s+/u).filter(Boolean).sort().join(" ");
+
+/** Why a unit isn't confined as the zone's (each property it lacks or holds otherwise, by name), or null. */
+export function confinedAs(zone, unit, shown) {
+  const differ = ZONE_SANDBOX.filter(
+    (name) =>
+      !zone.has(name) || !shown.has(name) || members(shown.get(name)) !== members(zone.get(name)),
+  );
+  return differ.length === 0
+    ? null
+    : `${unit} isn't confined as the zone's unit: ${differ.join(", ")}`;
+}
+
+/** The lists that, empty, are none at all: systemd takes no empty one ("Source path is not absolute"), and needs none. */
+const NONE_WHEN_EMPTY = new Set([
+  "BindPaths",
+  "BindReadOnlyPaths",
+  "TemporaryFileSystem",
+  "ReadWritePaths",
+  "InaccessiblePaths",
+  "IPAddressAllow",
+  "IPAddressDeny",
+]);
+
+/**
+ * The zone's confinement as systemd-run takes it, each "Name=Value" as systemd showed it: "[not set]" left to the default it
+ * is, an empty list left out, and a value systemd can't print ("[unprintable]": LoadCredential) taken from the baseline
+ * drop-in's own lines. An empty value of any other (CapabilityBoundingSet: none) is passed as empty. Throws where neither
+ * can give one.
+ */
+export function sandboxCopy(shown, dropin) {
+  return [...shown].flatMap(([name, value]) => {
+    if (value === "[not set]" || (value === "" && NONE_WHEN_EMPTY.has(name))) return [];
+    if (value !== "[unprintable]") return [`${name}=${value}`];
+    const lines = dropin.get(name) ?? [];
+    if (lines.length === 0)
+      throw new BatchStop(`the zone's ${name} can't be read: not from systemd, nor the drop-in`);
+    return lines.map((line) => `${name}=${line}`);
+  });
+}
+
+/**
+ * A headless task's own unit, as systemd-run starts it: the zone unit's confinement (its "Name=Value"s, sandboxCopy's),
+ * its own lifecycle (bound to the runner's unit, the zone's egress required, the cap its last limit), its folder and
+ * environment, then the command.
+ */
+export function taskUnit(unit, copy, { cwd, env, argv }) {
+  return [
+    "systemd-run",
+    `--unit=${unit}`,
+    "--pipe",
+    "--wait",
+    "--collect",
+    "--quiet",
+    "-p",
+    "BindsTo=invz-baseline.service",
+    "-p",
+    "After=invz-baseline.service",
+    "-p",
+    `Requires=invz-${ZONE}-egress.service`,
+    "-p",
+    `After=invz-${ZONE}-egress.service`,
+    "-p",
+    `RuntimeMaxSec=${CAP_MS / 1000 + 120}`,
+    "-p",
+    "TimeoutStopSec=15",
+    "-p",
+    `WorkingDirectory=${cwd}`,
+    ...copy.flatMap((property) => ["-p", property]),
+    ...Object.entries(env).flatMap(([name, value]) => ["-E", `${name}=${value}`]),
+    "--",
+    ...argv,
+  ];
+}
+
+/** A task's unit stopped, its whole cgroup, without waiting on it: its run ends as systemd stops it. */
+function unitStop(unit) {
+  return () => exec("systemctl", ["stop", "--no-block", `${unit}.service`], { timeout: 30_000 });
+}
+
+/**
+ * Whether a task's unit is confined as the zone's: once systemd has it running (its command waits on stdin until then),
+ * its properties as systemd shows them, against the zone's. Null when they agree, else why not.
+ */
+function unitReady(unit, zone) {
+  return async (child) => {
+    for (let tries = 0; tries < 150; tries += 1) {
+      const state = String(
+        exec("systemctl", ["show", "-p", "ActiveState", "--value", `${unit}.service`], {
+          timeout: 30_000,
+        }).stdout,
+      ).trim();
+      if (state === "active") break;
+      if (child.exitCode !== null || child.signalCode !== null) return `${unit} didn't start`;
+      await sleep(200);
+    }
+    const shown = showSandbox(`${unit}.service`);
+    return shown === null ? `${unit}'s confinement can't be read` : confinedAs(zone, unit, shown);
+  };
+}
+
+/** Null once a task's unit has ended, else why not: it is stopped once more, and what still runs stops the batch. */
+async function unitGone(unit) {
+  for (let tries = 0; tries < 100; tries += 1) {
+    const state = String(
+      exec("systemctl", ["is-active", `${unit}.service`], { timeout: 30_000 }).stdout,
+    ).trim();
+    if (!["active", "activating", "deactivating", "reloading", "refreshing"].includes(state))
+      return null;
+    if (tries === 0) unitStop(unit)();
+    await sleep(300);
+  }
+  return `${unit} outlived its run: something of the zone's user still runs in it`;
+}
+
+/** The walls' probe (fork/baseline/probe.sh), its text handed over whole: where it runs, the baseline's folder is hidden. */
+const PROBE = NodeFS.readFileSync(NodePath.join(HERE, "probe.sh"), "utf8");
+
+/** What walls requires the probe to see: the server readable, the zone's own folder alone in /opt, the key, each hidden path. */
+export function wallsExpected({ server, zone, hidden }) {
+  return [
+    `readable: ${server}`,
+    `invz-${zone}`,
+    "credential: readable by the zone",
+    ...hidden.map((path) => `hidden: ${path}`),
+  ];
+}
+
+/**
+ * Where a probe's output parts from what walls requires, as zone.sh's walls_verdict compares them (both sorted, line for
+ * line): each line missing with "-", each one more with "+"; null where they agree.
+ */
+export function probeVerdict(seen, expected) {
+  const got = String(seen).replace(/\n+$/u, "").split("\n");
+  const left = [...expected];
+  const extra = [];
+  for (const line of got) {
+    const at = left.indexOf(line);
+    if (at === -1) extra.push(line);
+    else left.splice(at, 1);
+  }
+  return left.length === 0 && extra.length === 0
+    ? null
+    : [...left.map((line) => `- ${line}`), ...extra.map((line) => `+ ${line}`)].join("; ");
+}
+
+/** The baseline drop-in's directives (zone.sh walls), each name's values in order, or null without one. */
+export function dropinLines(text) {
+  const found = new Map();
+  for (const line of String(text).split("\n")) {
+    const match = /^([A-Z][A-Za-z]+)=(.*)$/u.exec(line);
+    if (match !== null) found.set(match[1], [...(found.get(match[1]) ?? []), match[2]]);
+  }
+  return found;
+}
+
+function readDropin(file = `/etc/systemd/system/invz-${ZONE}.service.d/baseline.conf`) {
+  try {
+    return dropinLines(NodeFS.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Before a headless batch: the zone unit's confinement as systemd shows it, then walls' probe in a task's unit built from
+ * it, which must be confined as the zone's and see just what walls requires. The confinement the tasks take, or a
+ * BatchStop.
+ */
+async function confinement() {
+  const shown = showSandbox(`invz-${ZONE}.service`);
+  if (shown === null || ZONE_SANDBOX.some((name) => !shown.has(name))) {
+    throw new BatchStop("the zone's unit's confinement can't be read in full");
+  }
+  const release = wallsRecord()?.release;
+  const dropin = readDropin();
+  const hidden = (dropin?.get("InaccessiblePaths") ?? []).flatMap((line) =>
+    line.split(/\s+/u).filter(Boolean),
+  );
+  if (!release || dropin === null || hidden.length === 0) {
+    throw new BatchStop("walls has no record, or the zone no baseline drop-in: zone.sh walls");
+  }
+  const sandbox = { shown, copy: sandboxCopy(shown, dropin) };
+  const server = `${release}/apps/server/dist/bin.mjs`;
+  const unit = `invz-baseline-walls-${process.pid}`;
+  const command = taskUnit(unit, sandbox.copy, {
+    cwd: "/",
+    env: {},
+    argv: [
+      "sh",
+      "-c",
+      'IFS= read -r go && exec sh -c "$0" probe "$@"',
+      PROBE,
+      "/",
+      "/opt",
+      "600",
+      `/run/credentials/${unit}.service/deepseek`,
+      ...hidden,
+      server,
+    ],
+  });
+  const ran = await bounded(command, {
+    input: "go\n",
+    cap: 15 * 60_000,
+    max: 1 << 20,
+    stop: unitStop(unit),
+    ready: unitReady(unit, sandbox.shown),
+  });
+  const gone = await unitGone(unit);
+  if (ran.refused !== null) throw new BatchStop(ran.refused);
+  if (gone !== null) throw new BatchStop(gone);
+  const differ = probeVerdict(ran.stdout, wallsExpected({ server, zone: ZONE, hidden }));
+  if (differ !== null)
+    throw new BatchStop(`a task's unit doesn't see what walls checked: ${differ}`);
+  return sandbox;
+}
+
+/** Why the zone's confinement isn't the one the batch began with, or null. */
+function sandboxDrift(sandbox) {
+  if (sandbox === null) return null;
+  const now = showSandbox(`invz-${ZONE}.service`);
+  return now === null
+    ? "the zone's unit's confinement can't be read"
+    : confinedAs(sandbox.shown, `invz-${ZONE}`, now);
+}
+
+/** A process group (the PID captured at spawn) stopped, TERM then KILL. */
+function groupStop(pid) {
+  for (const [signal, after] of [
+    ["SIGTERM", 0],
+    ["SIGKILL", 10_000],
+  ]) {
+    setTimeout(() => {
+      try {
+        process.kill(-pid, signal);
+      } catch {
+        // Gone already.
+      }
+    }, after).unref();
+  }
+}
+
+/**
+ * A command run to its end, its stdout kept to `max` bytes: its stdin given once `ready` says null (else it is stopped,
+ * the input withheld, and `refused` says why), stopped past the cap or past `max` (`stop`, else its process group). Its
+ * output is done `grace` after it exits.
+ */
+export function bounded(
+  command,
+  { input, cap, max, grace = 10_000, stop, ready = async () => null },
+) {
   return new Promise((resolve) => {
     const child = NodeChildProcess.spawn(command[0], command.slice(1), {
       stdio: ["pipe", "pipe", "pipe"],
       detached: true,
     });
+    const halt = stop ?? (() => groupStop(child.pid));
     const chunks = [];
     let size = 0;
     let capped = false;
     let over = false;
+    let refused = null;
     let stderr = "";
-    const stop = () => {
-      for (const [signal, after] of [
-        ["SIGTERM", 0],
-        ["SIGKILL", 10_000],
-      ]) {
-        setTimeout(() => {
-          try {
-            process.kill(-child.pid, signal);
-          } catch {
-            // Gone already.
-          }
-        }, after).unref();
-      }
-    };
     const timer = setTimeout(() => {
       capped = true;
-      stop();
+      halt();
     }, cap);
     child.stdout.on("data", (chunk) => {
       if (over) return;
       if (size + chunk.length > max) {
         over = true;
-        stop();
+        halt();
         return;
       }
       chunks.push(chunk);
@@ -1026,17 +1352,6 @@ export function bounded(command, { input, cap, max, grace = 10_000 }) {
       stderr = (stderr + chunk).slice(-8192);
     });
     child.stdin.on("error", () => {});
-    child.on("error", (error) => {
-      clearTimeout(timer);
-      resolve({
-        pid: child.pid,
-        code: -1,
-        stdout: "",
-        stderr: String(error.message),
-        capped,
-        over,
-      });
-    });
     let settled = false;
     const finish = (code) => {
       if (settled) return;
@@ -1049,10 +1364,15 @@ export function bounded(command, { input, cap, max, grace = 10_000 }) {
         stderr,
         capped,
         over,
+        refused,
       });
     };
+    child.on("error", (error) => {
+      stderr = String(error.message);
+      finish(-1);
+    });
     child.on("close", finish);
-    // Something the CLI started may hold its output open past its end: 10 s after the CLI exits, its output is done.
+    // Something the command started may hold its output open past its end: `grace` after it exits, its output is done.
     child.on("exit", (code) => {
       setTimeout(() => {
         child.stdout.destroy();
@@ -1060,54 +1380,35 @@ export function bounded(command, { input, cap, max, grace = 10_000 }) {
         finish(code);
       }, grace);
     });
-    child.stdin.end(input);
+    ready(child).then(
+      (why) => {
+        if (why === null) {
+          child.stdin.end(input);
+          return;
+        }
+        refused = why;
+        halt();
+        child.stdin.end();
+      },
+      (error) => {
+        refused = String(error?.message ?? error);
+        halt();
+        child.stdin.end();
+      },
+    );
   });
 }
 
 /**
- * The zone's user's processes left in the runner's own cgroup once a headless run ended (a tool's background shell, a
- * daemon): each killed by its PID, read from the cgroup, never matched by name. Null once none is left, else why not.
+ * A headless run of a task: its CLI in a unit of the task's own, confined as the zone's (checked on the running unit before
+ * the brief goes in), a state folder of its own, the same cap. Nobody can answer it: 0 interventions, "headless". Its calls
+ * and requests: its own output (Claude Code, OpenCode), or its transcript as Wrangler's (the bare agent).
  */
-async function sweep() {
-  const group = /^0::(\/.+)$/mu.exec(NodeFS.readFileSync("/proc/self/cgroup", "utf8"))?.[1];
-  const uid = Number(String(exec("id", ["-u", USER], { timeout: 30_000 }).stdout).trim());
-  if (group === undefined || !Number.isInteger(uid))
-    return "the runner's cgroup or the zone's user can't be read";
-  const left = () =>
-    lines(NodeFS.readFileSync(`/sys/fs/cgroup${group}/cgroup.procs`))
-      .map(Number)
-      .filter((pid) => {
-        try {
-          return NodeFS.statSync(`/proc/${pid}`).uid === uid;
-        } catch {
-          return false;
-        }
-      });
-  for (let tries = 0; tries < 50; tries += 1) {
-    const pids = left();
-    if (pids.length === 0) return null;
-    for (const pid of pids) {
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch {
-        // Gone already.
-      }
-    }
-    await sleep(200);
-  }
-  return `processes of ${USER} outlived the task: ${left().join(", ")}`;
-}
-
-/**
- * A headless harness's run of a task: its CLI in the zone's mount namespace as its user (the walls and egress Wrangler's
- * agent has), the brief on stdin, a state folder of the task's own, the same cap. Nobody can answer it: its interventions
- * are 0 and its runtime mode "headless". Its tool calls and requests come from its own output (Claude Code, OpenCode) or
- * its transcript, as Wrangler's (the bare agent).
- */
-async function headless(name, task, project, log, { out, peak: atPeak, node }) {
+async function headless(name, task, project, log, { out, peak: atPeak, node, sandbox }) {
   const agent = wallsRecord()?.folder;
-  if (name === "invincible-agent" && !agent)
+  if (name === "invincible-agent" && !agent) {
     throw new BatchStop("walls has no agent on record: zone.sh walls");
+  }
   const state = `${HOME}/baseline/harness/${task.id}`;
   must(
     exec("sh", ["-c", 'rm -rf -- "$1" && mkdir -p -- "$1"', "state", state], { as: USER }),
@@ -1123,46 +1424,52 @@ async function headless(name, task, project, log, { out, peak: atPeak, node }) {
           "settings",
           `${state}/xdg-config/opencode`,
         ],
-        {
-          as: USER,
-          input: `${JSON.stringify(OPENCODE_SETTINGS, null, 2)}\n`,
-        },
+        { as: USER, input: `${JSON.stringify(OPENCODE_SETTINGS, null, 2)}\n` },
       ),
       "OpenCode's settings",
     );
   }
   const transcript = `${TRANSCRIPTS}/${process.pid}-${Date.now()}000000.jsonl`;
   const { argv, env, key } = harnessCommand(name, { agent, state, transcript });
-  const command = [
-    ...zoneEnter(),
-    "env",
-    "-i",
-    `HOME=${HOME}`,
-    `USER=${USER}`,
-    "LANG=C.UTF-8",
-    `PATH=${node}:/usr/bin:/bin`,
-    ...Object.entries(env).map(([variable, value]) => `${variable}=${value}`),
-    `BASELINE_CREDENTIAL=${CREDENTIAL}`,
-    `BASELINE_KEY_VAR=${key}`,
-    "sh",
-    "-c",
-    LAUNCH,
-    "harness",
-    project,
-    ...argv,
-  ];
-  log(`${task.id}: ${name}, headless`);
+  const unit = `invz-baseline-task-${task.id}-${process.pid}`;
+  const command = taskUnit(unit, sandbox.copy, {
+    cwd: project,
+    env: {
+      HOME,
+      USER,
+      LANG: "C.UTF-8",
+      PATH: `${node}:/usr/bin:/bin`,
+      ...env,
+      BASELINE_KEY_VAR: key,
+    },
+    argv: ["sh", "-c", LAUNCH, "harness", ...argv],
+  });
+  log(`${task.id}: ${name}, headless in ${unit}`);
   const started = Date.now();
-  const ran = await bounded(command, { input: brief(task), cap: CAP_MS, max: TRANSCRIPT_MAX });
+  const ran = await bounded(command, {
+    input: brief(task),
+    cap: CAP_MS,
+    max: TRANSCRIPT_MAX,
+    stop: unitStop(unit),
+    ready: unitReady(unit, sandbox.shown),
+  });
   const ended = Date.now();
-  const left = await sweep();
-  if (left !== null) throw new BatchStop(left);
+  const gone = await unitGone(unit);
+  if (ran.refused !== null) throw new BatchStop(ran.refused);
+  if (gone !== null) throw new BatchStop(gone);
   // Root's alone, beside the record and never in it: what the CLI said, as it said it.
   write(NodePath.join(out, "tasks", `${task.id}.stderr`), ran.stderr);
   const reader = name === "claude-code" ? readClaude : name === "opencode" ? readOpenCode : null;
   if (reader !== null) write(NodePath.join(out, "tasks", `${task.id}.stream.jsonl`), ran.stdout);
   const read = reader === null || ran.over ? null : reader(ran.stdout, { peak: atPeak });
-  const failed = ran.code !== 0 ? `exit ${ran.code}` : (read?.error ?? null);
+  // A unit stopped by request exits 0: the runner's own stop says how the run ended first.
+  const failed = ran.capped
+    ? "stopped at the cap"
+    : ran.over
+      ? "stopped past its output's bound"
+      : ran.code !== 0
+        ? `exit ${ran.code}`
+        : (read?.error ?? null);
   return {
     outcome: ran.capped ? "over the cap" : "finished",
     runStatus: failed === null ? "completed" : "failed",
@@ -1311,6 +1618,20 @@ async function run(out, options) {
   NodeFS.rmSync(stopped, { force: true });
   const nodeBin = NodePath.join(options.node, "node");
   const pin = harnessPin(out, options.harness, nodeBin);
+  // A headless batch starts only where a task's unit is confined as the zone's and sees what walls checked.
+  let sandbox = null;
+  if (options.harness !== "wrangler") {
+    try {
+      sandbox = await confinement();
+    } catch (error) {
+      const stop = `before the batch: ${error.message}`;
+      log(`the batch stops: ${stop}`);
+      write(stopped, `${stop}\n`);
+      process.exitCode = 1;
+      return;
+    }
+    log("a task's unit is confined as the zone's unit and sees what walls checked");
+  }
   for (const task of tasks) {
     const recordFile = NodePath.join(out, "tasks", `${task.id}.json`);
     const dispatched = NodePath.join(out, "tasks", `${task.id}.dispatched`);
@@ -1354,7 +1675,10 @@ async function run(out, options) {
     // A zone that isn't idle or isn't what walls checked, or a balance that can't be read, stops the batch before this
     // task starts: no record, so a resume runs it.
     const busy =
-      zoneBusy() ?? wallsDrift({ as: USER, node: nodeBin }) ?? harnessDrift(pin, nodeBin);
+      zoneBusy() ??
+      wallsDrift({ as: USER, node: nodeBin }) ??
+      harnessDrift(pin, nodeBin) ??
+      sandboxDrift(sandbox);
     const before = busy === null ? await readBalance() : null;
     if (busy !== null || before === null) {
       const stop = `before ${task.id}: ${busy ?? "the account's balance can't be read"}`;
@@ -1394,6 +1718,7 @@ async function run(out, options) {
               out,
               peak: record.peak,
               node: options.node,
+              sandbox,
             });
       Object.assign(record, ran);
       // The account's own word on what the task spent: the agent's ceiling is its own, and the zone can read the key.
