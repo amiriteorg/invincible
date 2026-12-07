@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vite-plus
 
 const told = vi.hoisted(() => ({
   os: "ios",
+  cloud: false,
   preferences: undefined as unknown,
   identities: [] as Array<string | undefined>,
   titles: undefined as undefined | (() => boolean),
@@ -50,6 +51,7 @@ vi.mock("../state/use-remote-environment-registry", () => ({
   savedConnectionsByIdAtom: "connections",
 }));
 vi.mock("../state/preferences", () => ({ mobilePreferencesAtom: "preferences" }));
+vi.mock("../features/cloud/publicConfig", () => ({ hasCloudPublicConfig: () => told.cloud }));
 vi.mock("../features/agent-awareness/remoteRegistration", () => ({
   setAgentAwarenessRelayTokenProvider: (_provider: unknown, identity?: string) =>
     told.identities.push(identity),
@@ -78,6 +80,7 @@ const set = (preferences: object | null) => {
 };
 beforeEach(() => {
   told.os = "ios";
+  told.cloud = false;
   told.identities.length = 0;
   told.titles = undefined;
   told.behind = { behind: 0, servers: 1 };
@@ -142,7 +145,7 @@ it("asks again, while a server hasn't taken the settings, each time they are loo
   expect(told.refreshed).toBe(1);
 });
 
-it("registers no phone but an iPhone: the servers send to Apple alone", () => {
+it("registers no phone but an iPhone with no relay: the servers send to Apple alone", () => {
   told.os = "android";
   const stop = installOwnPush();
   set({ notificationTitles: true });
@@ -150,4 +153,12 @@ it("registers no phone but an iPhone: the servers send to Apple alone", () => {
   expect(told.titles).toBeUndefined();
   expect(told.follow.size).toBe(0);
   stop();
+  // Where a relay is set, upstream's own registration is left as it is.
+  told.os = "ios";
+  told.cloud = true;
+  const relayed = installOwnPush();
+  set({ notificationTitles: true });
+  expect(told.identities).toEqual([]);
+  expect(told.follow.size).toBe(0);
+  relayed();
 });

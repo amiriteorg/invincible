@@ -1,5 +1,6 @@
 import { ManagedRelay } from "@t3tools/client-runtime/relay";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import { expect, it } from "@effect/vitest";
 import { afterEach, vi } from "vite-plus/test";
@@ -23,6 +24,7 @@ const payload = {
   label: "Phone",
   platform: "ios" as const,
   iosMajorVersion: 27,
+  pushToken: "ab".repeat(32),
   preferences: {
     liveActivitiesEnabled: false,
     notificationsEnabled: true,
@@ -147,9 +149,71 @@ it.effect(
       answering({ "192.0.2.1:7480": { status: 200 }, "two.example.test": { status: 503 } });
       expect((yield* register())._tag).toBe("Failure");
       expect(ownServersBehind()).toEqual({ behind: 1, servers: 2 });
+      // A refusal is no taking either: the server may keep what it took before.
+      for (const refused of [401, 409]) {
+        answering({ "192.0.2.1:7480": { status: 200 }, "two.example.test": { status: refused } });
+        expect((yield* register())._tag).toBe("Failure");
+        expect(ownServersBehind()).toEqual({ behind: 1, servers: 2 });
+      }
       answering({ "192.0.2.1:7480": { status: 200 }, "two.example.test": { status: 200 } });
       expect((yield* register())._tag).toBe("Success");
       expect(ownServersBehind()).toEqual({ behind: 0, servers: 2 });
+    }),
+);
+
+it.effect("counts what the latest attempt found, whatever finishes after it", () =>
+  Effect.gen(function* () {
+    let list = [servers[0]!];
+    setOwnServers(() => list);
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    let first = true;
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (new URL(url).host === "two.example.test") throw new TypeError("unreachable");
+      if (first) {
+        first = false;
+        started.resolve();
+        await gate.promise;
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    const register = () => run((relay) => relay.registerDevice({ clerkToken: "own", payload }));
+    const older = yield* Effect.forkChild(register());
+    yield* Effect.promise(() => started.promise);
+    list = [...servers];
+    expect((yield* register())._tag).toBe("Failure");
+    expect(ownServersBehind()).toEqual({ behind: 1, servers: 2 });
+    gate.resolve();
+    yield* Fiber.join(older);
+    expect(ownServersBehind()).toEqual({ behind: 1, servers: 2 });
+  }),
+);
+
+it.effect(
+  "tells no server of a phone without a token, and takes back one with notifications off",
+  () =>
+    Effect.gen(function* () {
+      setOwnServers(() => servers);
+      const asked = answering({
+        "192.0.2.1:7480": { status: 200 },
+        "two.example.test": { status: 200 },
+      });
+      const { pushToken: _token, ...tokenless } = payload;
+      const quiet = yield* run((relay) =>
+        relay.registerDevice({ clerkToken: "own", payload: tokenless }),
+      );
+      expect(quiet._tag).toBe("Success");
+      expect(asked).toEqual([]);
+      const off = {
+        ...payload,
+        preferences: { ...payload.preferences, notificationsEnabled: false },
+      };
+      const exit = yield* run((relay) => relay.registerDevice({ clerkToken: "own", payload: off }));
+      expect(exit._tag).toBe("Success");
+      expect(asked.map(({ url, init }) => [url, init.method])).toEqual([
+        ["http://192.0.2.1:7480/api/push/devices/phone", "DELETE"],
+        ["https://two.example.test/api/push/devices/phone", "DELETE"],
+      ]);
     }),
 );
 

@@ -20,8 +20,10 @@ export interface OwnServer {
 const TIMEOUT_MS = 10_000;
 let servers: () => ReadonlyArray<OwnServer> = () => [];
 let wantsTitles: () => boolean = () => false;
-/** Of the servers last asked to register this phone, how many weren't reached: they may hold what it asked before. */
+/** Of the servers last asked to register this phone, how many didn't take it: they may hold what it asked before. */
 let behind = { behind: 0, servers: 0 };
+/** Attempts can overlap: only the latest one says how many servers are behind. */
+let attempts = 0;
 const watching = new Set<() => void>();
 const noteBehind = (next: { behind: number; servers: number }) => {
   behind = next;
@@ -44,8 +46,8 @@ export function setOwnServers(
 }
 
 const taken = (status: number) => status >= 200 && status < 300;
-/** No answer, or the server's own failure: it may hold an earlier registration until it takes this one. */
-const unreached = (status: number) => status === 0 || status >= 500;
+/** Neither taken nor 404 (no push there): a server that refused it, or wasn't reached, may hold what it took before. */
+const unsettled = (status: number) => !taken(status) && status !== 404;
 
 class NoServerTookItError extends Schema.TaggedError<NoServerTookItError>()("NoServerTookItError", {
   statuses: Schema.Array(Schema.Number),
@@ -113,9 +115,9 @@ const ask = Effect.fn("ownRelay.ask")(function* (
 const took = (
   action: "register relay mobile device" | "unregister relay mobile device",
   statuses: ReadonlyArray<number>,
-  everyReached = false,
+  done = statuses.some(taken),
 ) =>
-  statuses.some(taken) && !(everyReached && statuses.some(unreached))
+  done
     ? Effect.succeed({ ok: true as const })
     : Effect.fail(
         new ManagedRelay.ManagedRelayRequestFailedError({
@@ -135,19 +137,35 @@ export const layer = Layer.effect(
       Effect.forEach(servers(), (server) => ask(signer, server, method, path, payload), {
         concurrency: "unbounded",
       });
+    /** Every server settled, and for a registration, one of them took it. */
+    const settled = (attempt: number, statuses: ReadonlyArray<number>, needsTaken: boolean) => {
+      if (attempt === attempts)
+        noteBehind({ behind: statuses.filter(unsettled).length, servers: statuses.length });
+      const done = (!needsTaken || statuses.some(taken)) && !statuses.some(unsettled);
+      return took("register relay mobile device", statuses, done);
+    };
     // The address lib/runtime.ts gives a build with no relay, which every build of the fork is.
     if (relay.relayUrl !== "http://relay.invalid") return relay;
     return ManagedRelay.ManagedRelayClient.of({
       ...relay,
-      // Done only once every server reached has it: one that missed titles turning off still sends them. Upstream
-      // keeps no record of a registration that failed, and asks again when the app next opens.
+      // Done only once every server has it: one that missed titles turning off still sends them. Upstream keeps no
+      // record of a registration that failed, and asks again when the app next opens.
       registerDevice: Effect.fn("ownRelay.registerDevice")(function* ({ payload }) {
+        const attempt = ++attempts;
+        // A phone that can't be told keeps nothing on any server: with notifications off, each takes it back.
+        if (!payload.preferences.notificationsEnabled) {
+          const statuses = yield* askAll(
+            "DELETE",
+            `/api/push/devices/${encodeURIComponent(payload.deviceId)}`,
+          );
+          return yield* settled(attempt, statuses, false);
+        }
+        if (payload.pushToken === undefined) return { ok: true as const };
         const statuses = yield* askAll("POST", "/api/push/devices", {
           ...payload,
           titles: wantsTitles(),
         });
-        noteBehind({ behind: statuses.filter(unreached).length, servers: statuses.length });
-        return yield* took("register relay mobile device", statuses, true);
+        return yield* settled(attempt, statuses, true);
       }),
       unregisterDevice: Effect.fn("ownRelay.unregisterDevice")(function* ({ deviceId }) {
         return yield* took(

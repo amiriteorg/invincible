@@ -67,6 +67,7 @@ const AgentAwarenessOperation = Schema.Literals([
   "load-live-activity-prime-preferences",
   "prime-live-activity",
   "load-registration-record",
+  "clear-registration-record",
 ]);
 
 export class AgentAwarenessOperationError extends Schema.TaggedError<AgentAwarenessOperationError>()(
@@ -437,6 +438,14 @@ const registerDeviceWithRelay = Effect.fn("remoteRegistration.registerDeviceWith
   }
 
   const client = yield* ManagedRelay.ManagedRelayClient;
+  // A registration that fails part-way leaves no record a later one could match, since one server may hold it (FORK.md,
+  // "Push"). Without that, nothing is sent.
+  yield* storage.clearAgentAwarenessRegistrationRecord.pipe(
+    Effect.mapError(
+      (cause) =>
+        new AgentAwarenessOperationError({ operation: "clear-registration-record", cause }),
+    ),
+  );
   yield* client.registerDevice({
     clerkToken: token,
     payload,
@@ -496,7 +505,12 @@ export function armAgentAwarenessLiveActivityForLocalWork(input: {
   readonly threadTitle: string;
   readonly projectTitle: string;
 }): void {
-  if (!canRegisterRemoteLiveActivities() || !relayTokenProvider) {
+  // With no relay, nothing would update or end the card: the fork's own push sends none (FORK.md, "Push").
+  if (
+    !canRegisterRemoteLiveActivities() ||
+    !relayTokenProvider ||
+    !resolveCloudPublicConfig().relay.url
+  ) {
     return;
   }
   if (!environmentPublishesAgentActivity(input.environmentId)) {

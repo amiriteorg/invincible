@@ -11,6 +11,7 @@ import {
   refreshAgentAwarenessRegistration,
   setAgentAwarenessRelayTokenProvider,
 } from "../features/agent-awareness/remoteRegistration";
+import { hasCloudPublicConfig } from "../features/cloud/publicConfig";
 import { runtime } from "../lib/runtime";
 import { appAtomRegistry } from "../state/atom-registry";
 import { mobilePreferencesAtom } from "../state/preferences";
@@ -42,9 +43,16 @@ function titles(): boolean | null {
   return AsyncResult.isSuccess(preferences) ? preferences.value.notificationTitles === true : null;
 }
 
+/**
+ * Whether this phone is told by its own servers: an iPhone, since their sender speaks to Apple alone, in a build with no
+ * relay, which every build of the fork is. Where a relay is set, upstream's registration is left as it is.
+ */
+export function ownPushHere(): boolean {
+  return Platform.OS === "ios" && !hasCloudPublicConfig();
+}
+
 export function installOwnPush(): () => void {
-  // The servers' push sender speaks to Apple alone, and they turn any other phone away.
-  if (Platform.OS !== "ios") return () => {};
+  if (!ownPushHere()) return () => {};
   setOwnServers(connected, () => titles() === true);
   let current = "";
   const update = (retry: boolean) => {

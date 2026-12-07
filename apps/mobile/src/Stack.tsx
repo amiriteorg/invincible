@@ -152,7 +152,7 @@ import { WorkflowRunRouteScreen } from "./features/workflows/WorkflowRunRouteScr
 import { WorkflowStepSheet } from "./features/workflows/WorkflowStepSheet";
 import { SettingsAboutRouteScreen } from "./features/settings/SettingsAboutRouteScreen";
 import { SettingsNotificationsRouteScreen } from "./features/settings/SettingsNotificationsRouteScreen";
-import { hasCloudPublicConfig } from "./features/cloud/publicConfig";
+import { ownPushHere } from "./fork/ownPush";
 import { OwnPushSettings } from "./fork/OwnPushSettings";
 import { SettingsRouteScreen } from "./features/settings/SettingsRouteScreen";
 import { SettingsLabsRouteScreen } from "./features/settings/ThreadSettingsSections";
@@ -318,10 +318,7 @@ const SETTINGS_SCREENS = {
   }),
   SettingsNotifications: createNativeStackScreen({
     // With no relay, which every build of the fork has, an iPhone is told by its own servers (FORK.md, "Push").
-    screen:
-      !hasCloudPublicConfig() && Platform.OS === "ios"
-        ? OwnPushSettings
-        : SettingsNotificationsRouteScreen,
+    screen: ownPushHere() ? OwnPushSettings : SettingsNotificationsRouteScreen,
     linking: "settings/notifications",
     options: settingsPage(),
   }),
