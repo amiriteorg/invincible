@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vite-plus
 
 const told = vi.hoisted(() => ({
   os: "ios",
-  cloud: false,
+  extra: undefined as unknown,
   preferences: undefined as unknown,
   identities: [] as Array<string | undefined>,
   titles: undefined as undefined | (() => boolean),
@@ -51,7 +51,13 @@ vi.mock("../state/use-remote-environment-registry", () => ({
   savedConnectionsByIdAtom: "connections",
 }));
 vi.mock("../state/preferences", () => ({ mobilePreferencesAtom: "preferences" }));
-vi.mock("../features/cloud/publicConfig", () => ({ hasCloudPublicConfig: () => told.cloud }));
+vi.mock("expo-constants", () => ({
+  default: {
+    get expoConfig() {
+      return { extra: told.extra };
+    },
+  },
+}));
 vi.mock("../features/agent-awareness/remoteRegistration", () => ({
   setAgentAwarenessRelayTokenProvider: (_provider: unknown, identity?: string) =>
     told.identities.push(identity),
@@ -72,7 +78,7 @@ vi.mock("./ownRelay", () => ({
   ownServersBehind: () => told.behind,
 }));
 
-const { installOwnPush } = await import("./ownPush");
+const { installOwnPush, ownPushHere } = await import("./ownPush");
 const set = (preferences: object | null) => {
   told.preferences =
     preferences === null ? AsyncResult.initial() : AsyncResult.success(preferences);
@@ -80,7 +86,7 @@ const set = (preferences: object | null) => {
 };
 beforeEach(() => {
   told.os = "ios";
-  told.cloud = false;
+  told.extra = undefined;
   told.identities.length = 0;
   told.titles = undefined;
   told.behind = { behind: 0, servers: 1 };
@@ -155,10 +161,20 @@ it("registers no phone but an iPhone with no relay: the servers send to Apple al
   stop();
   // Where a relay is set, upstream's own registration is left as it is.
   told.os = "ios";
-  told.cloud = true;
+  told.extra = {
+    relay: { url: "https://relay.example.test" },
+    clerk: { publishableKey: "pk_test", jwtTemplate: "relay" },
+  };
   const relayed = installOwnPush();
   set({ notificationTitles: true });
   expect(told.identities).toEqual([]);
   expect(told.follow.size).toBe(0);
   relayed();
+  // A relay's address is enough, whatever else the build lacks.
+  told.extra = { relay: { url: "https://relay.example.test" } };
+  expect(ownPushHere()).toBe(false);
+  const relayOnly = installOwnPush();
+  set({ notificationTitles: true });
+  expect(told.identities).toEqual([]);
+  relayOnly();
 });
