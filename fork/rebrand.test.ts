@@ -455,6 +455,25 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "upstream's audio.cpp releases are found nowhere: no voice's library, model data or clip is fetched from them",
+  () => {
+    NodeAssert.equal(
+      rebrand("url: `https://github.com/pingdotgg/audio.cpp/releases/download/${version}/${file}`"),
+      "url: `https://unset.invalid/releases/download/${version}/${file}`",
+    );
+    NodeAssert.equal(rebrand('id: "pingdotgg/audio.cpp",'), `id: "${NOWHERE}/audio.cpp",`);
+    for (const file of [
+      "packages/audio-cpp/src/runtime.ts",
+      "apps/server/src/speech/LocalSpeechSynthesis.ts",
+    ]) {
+      const at = NodePath.join(import.meta.dirname, "..", file);
+      NodeAssert.ok(isRebranded(at), file);
+      NodeAssert.doesNotMatch(rebrand(NodeFS.readFileSync(at, "utf8"), at), /pingdotgg/, file);
+    }
+  },
+);
+
 NodeTest.test("an SSH host's home is this one's", () => {
   NodeAssert.equal(
     rebrand('T3_RUNTIME_DIR="$HOME/.t3/runtime/versions/$V"\nDEFAULT_SERVER_HOME="$HOME/.t3"'),
@@ -633,6 +652,45 @@ NodeTest.test("a bundle that still draws T3's mark fails the dist check; the I-b
   }
 });
 
+NodeTest.test(
+  "the dist check lets the two .t3 folders it allows through as the server's minified bundle spells them, and no other",
+  () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "check-dist-"));
+    const check = (code: string) => {
+      NodeFS.writeFileSync(NodePath.join(dir, "index.mjs"), code);
+      return NodeChildProcess.spawnSync(
+        process.execPath,
+        [NodePath.join(import.meta.dirname, "check-dist.mjs"), dir],
+        { encoding: "utf8" },
+      );
+    };
+    try {
+      for (const allowed of [
+        // packages/shared/src/devHome.ts, resolveWorktreeT3Home: a linked worktree's own dev home.
+        'return path.join(worktreePath, ".t3");',
+        "let t=yield*Zm(e);if(t!==void 0)return(yield*$).join(t,`.t3`)});var Rp=1;",
+        // apps/server/src/project/AgentSessionScanner.ts: T3 Code's worktrees, left out of imports as the fork's own are.
+        'normalized.includes("/.t3/worktrees/") ||',
+        "return r.startsWith(normalizeForWorktreeMatch(t,n))||r.includes(`/.t3/worktrees/`)||r.includes(`/.invincible-app/worktrees/`)}",
+      ]) {
+        const result = check(allowed);
+        NodeAssert.equal(result.status, 0, result.stdout);
+      }
+      for (const refused of [
+        "let n=e.homedir();return(yield*$).join(n,`.t3`)",
+        "if(t!==void 0)return(yield*$).join(n,`.t3`)",
+        "r.includes(`/.t3/userdata/`)",
+      ]) {
+        const result = check(refused);
+        NodeAssert.equal(result.status, 1, refused);
+        NodeAssert.match(result.stdout, /^home\t/m, refused);
+      }
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
 NodeTest.test("the web app installs under the name it shows (fork/icons.mjs, in a copy)", () => {
   const fork = NodePath.join(import.meta.dirname);
   const copy = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-icons-"));
@@ -665,6 +723,60 @@ NodeTest.test(
     );
     for (const capability of ["triage", "npmReleaseLookup", "agentFeedback", "mcpHostedApproval"])
       NodeAssert.doesNotMatch(source, new RegExp(`^\\s+${capability}: true,$`, "m"), capability);
+  },
+);
+
+NodeTest.test(
+  "read aloud offers no on-device model and no word timing: both run on audio.cpp, whose downloads go nowhere",
+  () => {
+    const read = (file: string) =>
+      NodeFS.readFileSync(NodePath.join(import.meta.dirname, "..", file), "utf8");
+    /** `offer` is drawn only between `guard` and the `end` that follows it. */
+    const guarded = (file: string, guard: string, end: string, offer: string) => {
+      const source = read(file);
+      const from = source.indexOf(guard);
+      NodeAssert.ok(from >= 0, `${file}: ${guard}`);
+      const to = source.indexOf(end, from);
+      NodeAssert.ok(source.indexOf(offer) > from, `${file}: ${offer}`);
+      NodeAssert.ok(source.lastIndexOf(offer) < to, `${file}: ${offer}`);
+    };
+    const web = "apps/web/src/components/settings/ReadAloudSettingsSection.tsx";
+    const phone = "apps/mobile/src/features/settings/ReadAloudSection.tsx";
+    for (const file of [web, phone]) {
+      const source = read(file);
+      NodeAssert.match(source, /^const FORK_LOCAL_READ_ALOUD: boolean = false;$/m, file);
+      NodeAssert.doesNotMatch(
+        source,
+        /(?<!FORK_LOCAL_READ_ALOUD && )\b(?:environments\.length > 0|prepared && catalog\.wordTimingModel|wordTiming && prepared) && /,
+        file,
+      );
+    }
+    // The web's choice of an environment's model, then its Word timing row.
+    guarded(
+      web,
+      "{FORK_LOCAL_READ_ALOUD && environments.length > 0 && (",
+      "</SelectGroup>",
+      "value={`local:${environment.environmentId}`}",
+    );
+    guarded(
+      web,
+      "{FORK_LOCAL_READ_ALOUD && prepared && catalog.wordTimingModel && (",
+      ")}",
+      "<WordTimingRow",
+    );
+    // The phone's: its On an environment list, then its Word timing section.
+    guarded(
+      phone,
+      "{FORK_LOCAL_READ_ALOUD && environments.length > 0 && (",
+      "</ListSection>",
+      'provider: "local"',
+    );
+    guarded(
+      phone,
+      "{FORK_LOCAL_READ_ALOUD && wordTiming && prepared && ",
+      "</ListSection>",
+      "{ id: WORD_TIMING_MODEL_ID, key: wordTimingKey }",
+    );
   },
 );
 

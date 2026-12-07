@@ -24,12 +24,16 @@ const RULES = [
 ];
 // Names a bundled dependency prints about itself, and files that must name their authors.
 const SKIP = /third-party-licenses\.json$|\.map$/;
-// The empty build setting; a dev worktree's own folder; sessions T3 Code ran in its worktrees, left out of imports.
+// Each as the source spells it and as the server's minified bundle does (upstream builds it with `minify: true`).
 const ALLOWED = [
   /derived from the T3 Code source code/,
+  // The empty build setting.
   /T3CODE_DESKTOP_UPDATE_REPOSITORY:``/,
+  // A linked git worktree's own dev home (packages/shared/src/devHome.ts): the worktree just found, joined with `.t3`.
   /join\(worktreePath, "\.t3"\)/,
-  /includes\("\/\.t3\/worktrees\/"\)/,
+  /([\w$]+)!==void 0\)return\(yield\*[\w$]+\)\.join\(\1,`\.t3`\)/,
+  // Sessions T3 Code ran in its worktrees, left out of imports as the fork's own are (AgentSessionScanner.ts).
+  /includes\(["`]\/\.t3\/worktrees\/["`]\)/,
 ];
 let found = 0;
 function walk(target) {
