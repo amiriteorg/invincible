@@ -51,7 +51,8 @@ afterwards, still clean and at the base, and refuses a plan that was made by edi
 `lib/team.mjs` checks the plan mechanically:
 
 - there are 2 to `maxParts` parts;
-- their scopes share no file: neither a file of the base's tree they match, nor a new file they name;
+- their scopes share no file: neither a file of the base's tree they match, nor a new file they name, and no scope's
+  folder lies inside another's, where both could make the same new file;
 - every part has an acceptance criterion and a test;
 - every contract has one owner, and a part uses it that doesn't own it.
 
@@ -94,7 +95,9 @@ its own. A part's run:
 - runs the gate on the part's own tests, when the plan names a command for them. The gate's fix loop wakes the part's
   own thread, and its question asks a person as it always does.
 - checks the scope of the head it returns, after the gate's fixes. Files changed outside it go back to the agent once;
-  any still changed are then recorded for the integrator. Every routed fix (step 5) is checked the same way.
+  any still changed are then recorded for the integrator. When sending them back changes the head, the gate runs again
+  on the new head, so the head a part returns is always one its checks saw. Every routed fix (step 5) is checked the
+  same way.
 - returns its branch, the head its checks saw, its thread, its notes, its usage and its state.
 
 A part that ends failed or broken gets one fresh retry: a new child run on the next agent in `agents` (the same one if
