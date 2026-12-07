@@ -595,6 +595,10 @@ describe("own push", () => {
         const readers = registration({ deviceId: "phone-9", preferences: off });
         assert.equal(yield* push.register(READER, readers, false), "ok");
         assert.deepEqual(keptPhones(t.secrets), ["session-phone:phone-1"]);
+        // The same phone paired again under a full session and a new id, opting out there: the old id stops too.
+        const repaired = registration({ deviceId: "phone-1c", preferences: off });
+        assert.equal(yield* push.register(OTHER, repaired, false), "ok");
+        assert.deepEqual(keptPhones(t.secrets), []);
       }).pipe(Effect.provide(t.layer));
     },
   );
