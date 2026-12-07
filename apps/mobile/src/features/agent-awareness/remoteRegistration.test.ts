@@ -36,6 +36,7 @@ import * as MobileStorage from "../../persistence/mobile-storage";
 import {
   __resetAgentAwarenessRemoteRegistrationForTest,
   agentAwarenessNotificationsReady,
+  armAgentAwarenessLiveActivityForLocalWork,
   getAgentAwarenessRegistrationStatus,
   refreshActiveLiveActivityRemoteRegistration,
   refreshAgentAwarenessRegistration,
@@ -247,7 +248,10 @@ const layerPersistenceTest = Layer.merge(
           try: () => saveAgentAwarenessRegistrationRecord(record),
           catch: storageFailure,
         }),
-      clearAgentAwarenessRegistrationRecord: unexpectedStorage(),
+      clearAgentAwarenessRegistrationRecord: Effect.tryPromise({
+        try: () => clearAgentAwarenessRegistrationRecord(),
+        catch: storageFailure,
+      }),
       loadRecentThreadShortcuts: unexpectedStorage(),
       saveRecentThreadShortcuts: unexpectedStorage,
     }),
@@ -504,6 +508,57 @@ describe("makeRelayDeviceRegistrationRequest", () => {
       yield* refreshAgentAwarenessRegistration();
       expect(getAgentAwarenessRegistrationStatus()).toBe("registered");
       expect(saveAgentAwarenessRegistrationRecord).not.toHaveBeenCalled();
+    }).pipe(Effect.provide(layerRelayTest));
+  });
+
+  it.effect(
+    "keeps no record of a registration that failed, so a later one is sent whatever it matches",
+    () => {
+      const fetchMock = stubRelayFetch();
+      const relay = fetchMock.getMockImplementation()!;
+      const isDevices = (request: RequestInfo | URL) =>
+        (request instanceof Request ? request.url : String(request)).endsWith("/v1/mobile/devices");
+      let devicesFail = false;
+      fetchMock.mockImplementation((request: RequestInfo | URL) =>
+        devicesFail && isDevices(request)
+          ? Promise.resolve(Response.json({ error: "unavailable" }, { status: 503 }))
+          : relay(request),
+      );
+      const devicePosts = () =>
+        fetchMock.mock.calls.filter(([request]) => isDevices(request)).length;
+      Constants.expoConfig!.extra = { relay: { url: "https://relay.example.test/" } };
+      const provider = () => Promise.resolve("clerk-token-user-a");
+
+      return Effect.gen(function* () {
+        setAgentAwarenessRelayTokenProvider(provider, "untitled");
+        yield* runBackgroundOperations();
+        expect(devicePosts()).toBe(1);
+        // A change that fails part-way: what was kept for the one before must not survive it.
+        devicesFail = true;
+        setAgentAwarenessRelayTokenProvider(provider, "titled");
+        yield* runBackgroundOperations();
+        expect(devicePosts()).toBe(2);
+        devicesFail = false;
+        setAgentAwarenessRelayTokenProvider(provider, "untitled");
+        yield* runBackgroundOperations();
+        expect(devicePosts()).toBe(3);
+      }).pipe(Effect.provide(layerRelayTest));
+    },
+  );
+
+  it.effect("arms no Live Activity where there is no relay to update or end it", () => {
+    stubRelayFetch();
+    vi.mocked(loadPreferences).mockResolvedValue({ liveActivitiesEnabled: true });
+    setAgentAwarenessRelayTokenProvider(() => Promise.resolve("own"), "own");
+
+    return Effect.gen(function* () {
+      armAgentAwarenessLiveActivityForLocalWork({
+        environmentId: "env-1" as EnvironmentId,
+        threadTitle: "Fix the build",
+        projectTitle: "web",
+      });
+      yield* runBackgroundOperations();
+      expect(widgetMocks.start).not.toHaveBeenCalled();
     }).pipe(Effect.provide(layerRelayTest));
   });
 
