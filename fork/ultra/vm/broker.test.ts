@@ -40,6 +40,36 @@ if "--send-limit" in opts:
 binds = [int(opts[opts.index("--bind-fails") + 1])] if "--bind-fails" in opts else []
 broker.make_private = lambda path: None
 swap = [opts[opts.index("--swap") + 1]] if "--swap" in opts else []
+send_buffer = int(opts[opts.index("--send-buffer") + 1]) if "--send-buffer" in opts else 0
+if "--no-space" in opts:
+    import errno
+    full, makedirs = opts[opts.index("--no-space") + 1], os.makedirs
+    def no_space(path, *args, **kwargs):
+        if os.path.basename(path) == full:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), path)
+        return makedirs(path, *args, **kwargs)
+    os.makedirs = no_space
+if "--late-cut" in opts:
+    # Where a cut-off starts after the kill is on its way, it starts only once run() has come to join it: docker exec
+    # ending in that window, held open.
+    import threading
+    on_its_way, joined = threading.Event(), threading.Event()
+    start, join = threading.Thread.start, threading.Thread.join
+    def named(thread):
+        return getattr(getattr(thread, "_target", None), "__name__", "")
+    def late_start(thread):
+        if named(thread) == "tell_kill":
+            on_its_way.set()
+        if named(thread) == "cut_off" and on_its_way.is_set():
+            return start(threading.Thread(target=lambda: (joined.wait(), start(thread)), daemon=True))
+        return start(thread)
+    def seen_join(thread, timeout=None):
+        try:
+            return join(thread, timeout)
+        finally:
+            if named(thread) == "cut_off":
+                joined.set()
+    threading.Thread.start, threading.Thread.join = late_start, seen_join
 def load():
     try:
         return json.load(open(pins_path))
@@ -76,6 +106,8 @@ print("ready", flush=True)
 children = []
 for _ in range(int(opts[opts.index("--accept") + 1]) if "--accept" in opts else 1):
     conn, _ = listener.accept()
+    if send_buffer:
+        conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, send_buffer)
     pid = os.fork()
     if pid == 0:
         listener.close()
@@ -116,6 +148,10 @@ elif args[0] == "run":
     if os.path.exists(f"{here}/run-fails"):
         sys.exit("Error response from daemon: the VM didn't start")
     name = args[args.index("--name") + 1]
+    if os.path.exists(f"{here}/run-leaves-created"):
+        containers[name] = "created"
+        save(containers)
+        sys.exit("docker: Error response from daemon: failed to create task for container")
     containers[name] = "running"
     save(containers)
     labels = json.load(open(f"{here}/labels.json")) if os.path.exists(f"{here}/labels.json") else {}
@@ -125,6 +161,8 @@ elif args[0] == "run":
         sys.exit("docker: the run timed out")
     print(ident(name))
 elif args[0] == "rm":
+    if os.path.exists(f"{here}/rm-fails"):
+        sys.exit("Error response from daemon: could not kill container: tried to kill container, but did not receive an exit event")
     containers.pop(args[-1], None)
     save(containers)
 elif args[0] == "exec":
@@ -1432,3 +1470,222 @@ NodeTest.test("its first frame is the environment, or it runs nothing", ONLY_LIN
     NodeAssert.match(got[0]![1].toString(), why);
   }
 });
+
+NodeTest.test(
+  "a start whose second pin's folder can't be made leaves no pin",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const broker = await t1.start("--no-space", "worktrees");
+      const { reply } = await talk(
+        t1.socketPath,
+        [line({ op: "ensure", project: `${t1.projects}/proj` })],
+        { end: true },
+      );
+      NodeAssert.deepEqual(await broker.exits, [1], broker.log());
+      NodeAssert.match(reply.error ?? "", /couldn't pin .*worktrees: No space left on device/);
+      NodeAssert.deepEqual(t1.pins(), {});
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a failed start whose VM can't be removed keeps its pins, for stop to take",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      NodeFS.writeFileSync(NodePath.join(t1.dir, "run-leaves-created"), "");
+      NodeFS.writeFileSync(NodePath.join(t1.dir, "rm-fails"), "");
+      const starting = await t1.start();
+      const { reply } = await talk(t1.socketPath, [line({ op: "ensure", project })], { end: true });
+      NodeAssert.deepEqual(await starting.exits, [1], starting.log());
+      NodeAssert.match(reply.error ?? "", /^docker run: .*failed to create task/);
+      NodeAssert.equal(
+        Object.keys(t1.pins()).length,
+        2,
+        "the pins went while the VM was still there",
+      );
+      NodeFS.rmSync(NodePath.join(t1.dir, "rm-fails"));
+      const stopping = await t1.start();
+      const stopped = await talk(t1.socketPath, [line({ op: "stop", project })], { end: true });
+      NodeAssert.deepEqual(await stopping.exits, [0], stopping.log());
+      NodeAssert.equal(stopped.reply.ok, true);
+      NodeAssert.deepEqual(t1.pins(), {});
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a docker exec that ends before its cut-off has begun still has its command killed",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      NodeFS.writeFileSync(NodePath.join(t1.dir, "quits"), "");
+      const broker = await t1.start("--late-cut");
+      const { frames: got } = await talk(
+        t1.socketPath,
+        [line({ op: "exec", project, cwd: project, argv: ["true"], tty: false }), env({})],
+        { leaveWhen: (seen) => seen.some(([kind]) => kind === "P") },
+      );
+      NodeAssert.deepEqual(await broker.exits, [1], broker.log());
+      const pid = got
+        .find(([kind]) => kind === "S")![1]
+        .toString()
+        .split(" ")[0]!;
+      NodeAssert.ok(gone(Number(pid)), `its command ${pid} still runs`);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a client slower than the grace still gets its command's exit, never a failure",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      // A send buffer this small fills at once, so the broker waits on the client while the command ends.
+      const broker = await t1.start("--grace", "0.3", "--send-buffer", "4096");
+      // The client's own pace: one read of 4 KiB, nothing more for a second, well past the grace, then all of it.
+      let stalled = true;
+      let data = Buffer.alloc(0);
+      const sock = NodeNet.connect({
+        path: t1.socketPath,
+        onread: {
+          buffer: Buffer.alloc(4096),
+          callback: (size, buffer) => {
+            data = Buffer.concat([data, buffer.subarray(0, size)]);
+            return !stalled;
+          },
+        },
+      });
+      sock.on("error", () => undefined);
+      const closed = new Promise((resolve) => sock.on("close", resolve));
+      sock.on("connect", () => {
+        sock.write(
+          line({
+            op: "exec",
+            project,
+            cwd: project,
+            argv: ["head", "-c", "40000", "/dev/zero"],
+            tty: false,
+          }),
+        );
+        sock.write(env({ PATH: "/usr/bin:/bin" }));
+        setTimeout(() => {
+          stalled = false;
+          sock.resume();
+        }, 1000);
+      });
+      await closed;
+      const got = frames(data.subarray(data.indexOf(10) + 1));
+      NodeAssert.deepEqual(
+        got.filter(([kind]) => kind === "F").map(([, body]) => body.toString()),
+        [],
+      );
+      NodeAssert.equal(
+        Buffer.concat(got.filter(([kind]) => kind === "O").map(([, body]) => body)).length,
+        40000,
+      );
+      NodeAssert.deepEqual(got.at(-1), ["Z", Buffer.from([0, 0, 0, 0])]);
+      NodeAssert.deepEqual(await broker.exits, [0], broker.log());
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "stdin's end is final: what is sent after it never reaches the command",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      const broker = await t1.start();
+      // More than a pipe holds, to a command that reads nothing for a second: the supervisor's writer is held on it
+      // while the end, and more, come.
+      const before = Array.from({ length: 4 }, () => frame("I", Buffer.alloc(65536, "a")));
+      const { frames: got } = await talk(t1.socketPath, [
+        line({
+          op: "exec",
+          project,
+          cwd: project,
+          argv: ["sh", "-c", "sleep 1; exec cat"],
+          tty: false,
+        }),
+        env({ PATH: "/usr/bin:/bin" }),
+        ...before,
+        frame("C"),
+        frame("I", "b"),
+      ]);
+      NodeAssert.deepEqual(await broker.exits, [0], broker.log());
+      const out = Buffer.concat(got.filter(([kind]) => kind === "O").map(([, body]) => body));
+      NodeAssert.equal(out.length, 4 * 65536, "input sent after stdin's end reached the command");
+      NodeAssert.ok(!out.includes("b"));
+      NodeAssert.deepEqual(got.at(-1), ["Z", Buffer.from([0, 0, 0, 0])]);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a client that leaves takes with it a process whose parents ended one after another",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      const broker = await t1.start();
+      // Five generations, each forking and ending at once, so each comes up to the subreaper in turn; the last prints its
+      // pid and stays.
+      const chain = [
+        "import os, time",
+        "for _ in range(5):",
+        "    if os.fork():",
+        "        os._exit(0)",
+        "print(os.getpid(), flush=True)",
+        "time.sleep(300)",
+      ].join("\n");
+      // Whole lines only: a pid cut across two frames is no pid yet.
+      const said = (seen: Frame[]) =>
+        Buffer.concat(seen.filter(([kind]) => kind === "O").map(([, body]) => body))
+          .toString()
+          .split("\n")
+          .slice(0, -1)
+          .map(Number);
+      const { reply, frames: got } = await talk(
+        t1.socketPath,
+        [
+          line({
+            op: "exec",
+            project,
+            cwd: project,
+            argv: ["sh", "-c", `python3 -c '${chain}' &\nsleep 303`],
+            tty: false,
+          }),
+          env({ PATH: "/usr/bin:/bin" }),
+        ],
+        { leaveWhen: (seen) => said(seen).length >= 1 },
+      );
+      NodeAssert.deepEqual(await broker.exits, [1], broker.log());
+      NodeAssert.equal(reply.ok, true);
+      const [pid] = said(got);
+      NodeAssert.ok(pid !== undefined && gone(pid), `${pid} still runs`);
+    } finally {
+      t1.done();
+    }
+  },
+);

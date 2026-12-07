@@ -280,9 +280,12 @@ def pinned(target, fd):
 
 
 def pin(fd, target):
-    os.makedirs(target, mode=0o700, exist_ok=True)
-    if mounted(target):
-        unbind(target)
+    try:
+        os.makedirs(target, mode=0o700, exist_ok=True)
+        if mounted(target):
+            unbind(target)
+    except OSError as error:
+        raise Refused(f"couldn't pin {target}: {error.strerror or error}") from None
     bind(f"/proc/self/fd/{fd}", target)
 
 
@@ -384,17 +387,19 @@ class Project:
                 for target, fd in zip(self.pins, folders):
                     pin(fd, target)
                 self.id = docker(self.conf, *self.run_args()).stdout.strip()
-            except Refused as error:
+            except (Refused, OSError) as error:
                 # A run that failed or timed out may have made the VM all the same: one that runs, as asked, keeps its
-                # pins; where Docker can't say, they stay for stop to take; anything else goes, the VM first.
+                # pins; where Docker can't say, or can't remove it, they stay for stop to take; anything else goes, the
+                # VM first.
                 try:
                     state = self.status()
+                    kept = state == "running" and self.made_with == self.settings()
+                    if state is not None and not kept:
+                        docker(self.conf, "rm", "-f", self.container)
                 except Refused:
                     raise error from None
-                if state == "running" and self.made_with == self.settings():
+                if kept:
                     return "started"
-                if state is not None:
-                    docker(self.conf, "rm", "-f", self.container, check=False)
                 self.unpin()
                 raise
             return "started"
@@ -575,10 +580,11 @@ class Relay:
             if self.ended or self.finished:
                 return
             self.ended = True
+            # Begun before run() can see it: run() never joins a cut-off that hasn't started.
             self.cutting = threading.Thread(target=self.cut_off, daemon=True)
+            self.cutting.start()
         log(self.project.zone, f"{self.project.container}: {why}")
         threading.Thread(target=self.tell_kill, daemon=True).start()
-        self.cutting.start()
 
     def tell_kill(self):
         with self.writing:
@@ -622,8 +628,9 @@ class Relay:
         for thread in threads:
             thread.start()
         code = self.proc.wait()
-        # Its pipes are docker exec's alone, but a stream left open by anything else holds no broker up.
-        threads[1].join(GRACE)
+        # The output relayed whole before a missing exit is called a failure: each send to a slow client ends within
+        # SEND_LIMIT. Its pipes are docker exec's alone, but a stream left open by anything else holds no broker up.
+        threads[1].join(GRACE + SEND_LIMIT)
         threads[2].join(GRACE)
         with self.ending:
             self.finished = True

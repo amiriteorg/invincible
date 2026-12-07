@@ -110,7 +110,8 @@ def descendants(root):
 
 def kill_tree(root, grace=TERM_GRACE, reap=lambda: None):
     """Every process under root, SIGTERM and after the grace SIGKILL, till two scans running apart find none (one can
-    miss a child whose parent ended as it was read; the next finds it come up to the subreaper): at most 10 s."""
+    miss a child whose parent ended as it was read; the next finds it come up to the subreaper): at most 10 s. A process
+    that forks and ends during every scan can still outrun them: stop, which ends the VM, is the kill nothing outruns."""
     until = time.monotonic() + grace
     sig = signal.SIGTERM if grace > 0 else signal.SIGKILL
     empty = 0
@@ -197,6 +198,9 @@ class Session:
                 kind, body = got
                 if kind == b"I" and body:
                     with self.cond:
+                        # After stdin's end, nothing more is the command's.
+                        if self.closing:
+                            continue
                         # Each entry counts its own weight too, so no number of small frames grows it without bound.
                         if self.size + len(body) + 64 > PENDING_MAX:
                             failure = b"the command's stdin has 16 MiB waiting: killed"
