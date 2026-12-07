@@ -652,6 +652,45 @@ NodeTest.test("a bundle that still draws T3's mark fails the dist check; the I-b
   }
 });
 
+NodeTest.test(
+  "the dist check lets the two .t3 folders it allows through as the server's minified bundle spells them, and no other",
+  () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "check-dist-"));
+    const check = (code: string) => {
+      NodeFS.writeFileSync(NodePath.join(dir, "index.mjs"), code);
+      return NodeChildProcess.spawnSync(
+        process.execPath,
+        [NodePath.join(import.meta.dirname, "check-dist.mjs"), dir],
+        { encoding: "utf8" },
+      );
+    };
+    try {
+      for (const allowed of [
+        // packages/shared/src/devHome.ts, resolveWorktreeT3Home: a linked worktree's own dev home.
+        'return path.join(worktreePath, ".t3");',
+        "let t=yield*Zm(e);if(t!==void 0)return(yield*$).join(t,`.t3`)});var Rp=1;",
+        // apps/server/src/project/AgentSessionScanner.ts: T3 Code's worktrees, left out of imports as the fork's own are.
+        'normalized.includes("/.t3/worktrees/") ||',
+        "return r.startsWith(normalizeForWorktreeMatch(t,n))||r.includes(`/.t3/worktrees/`)||r.includes(`/.invincible-app/worktrees/`)}",
+      ]) {
+        const result = check(allowed);
+        NodeAssert.equal(result.status, 0, result.stdout);
+      }
+      for (const refused of [
+        "let n=e.homedir();return(yield*$).join(n,`.t3`)",
+        "if(t!==void 0)return(yield*$).join(n,`.t3`)",
+        "r.includes(`/.t3/userdata/`)",
+      ]) {
+        const result = check(refused);
+        NodeAssert.equal(result.status, 1, refused);
+        NodeAssert.match(result.stdout, /^home\t/m, refused);
+      }
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
 NodeTest.test("the web app installs under the name it shows (fork/icons.mjs, in a copy)", () => {
   const fork = NodePath.join(import.meta.dirname);
   const copy = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-icons-"));
