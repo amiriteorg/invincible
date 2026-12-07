@@ -51,7 +51,7 @@ afterwards, still clean and at the base, and refuses a plan that was made by edi
 `lib/team.mjs` checks the plan mechanically:
 
 - there are 2 to `maxParts` parts;
-- their scopes share no file, read against the base's tree;
+- their scopes share no file: neither a file of the base's tree they match, nor a new file they name;
 - every part has an acceptance criterion and a test;
 - every contract has one owner, and a part uses it that doesn't own it.
 
@@ -74,30 +74,33 @@ One part runs the PR loop's steps through its libraries: the work brief, the gat
 The scaffold runs only when the plan has contracts. An agent (the integrator's) writes them as code in the integration
 worktree and commits: types, interfaces, schemas, and stubs that fail loudly when called, nothing else. Given a
 `scaffoldCommand` (a typecheck, say), the gate checks the scaffold. The whole suite isn't expected to pass on stubs.
-Every part branches from the scaffold's commit, so all of them code against the same contracts.
+Every part branches from the scaffold's commit, so all of them code against the same contracts. With no contracts there
+is no scaffold, and the parts branch from the base's commit the integration worktree was made at. Either one is the
+parts' base.
 
 ### 3. Parts
 
 Each part is a child run of `team-part`, started with `invoke`, and all start at once, so each is listed and resumed on
 its own. A part's run:
 
-- makes its worktree, `<T3 home>/team/<run>/part-<i>`, on `<prefix>/<run>-part-<i>`, from the scaffold's commit;
+- makes its worktree, `<T3 home>/team/<run>/part-<i>-<n>`, on `<prefix>/<run>-part-<i>-<n>`, from the parts' base.
+  `<n>` is the attempt, 1 or 2, so a retry never meets the first attempt's worktree or branch;
 - runs its agent with the part's brief:
   - it carries the task for context, the part's scope, the contracts it provides and uses, and its acceptance criteria
     and tests;
   - the agent may change only the contracts this part owns;
   - it commits and doesn't push;
   - a change it needs outside its scope, or to a contract it doesn't own, it doesn't make: it writes it in its notes.
-- checks the scope. Files changed outside it go back to the agent once; any still changed are then recorded for the
-  integrator.
 - runs the gate on the part's own tests, when the plan names a command for them. The gate's fix loop wakes the part's
   own thread, and its question asks a person as it always does.
+- checks the scope of the head it returns, after the gate's fixes. Files changed outside it go back to the agent once;
+  any still changed are then recorded for the integrator. Every routed fix (step 5) is checked the same way.
 - returns its branch, the head its checks saw, its thread, its notes, its usage and its state.
 
 A part that ends failed or broken gets one fresh retry: a new child run on the next agent in `agents` (the same one if
-it is the only one), from the scaffold's commit, with the failed attempt's notes and failing output as context. A
-second failure ends the run, without integrating: every part is needed. Both attempts are in the run's record and the
-pull request's body.
+it is the only one), under its own names, from the parts' base, with the failed attempt's notes and failing output as
+context. A second failure ends the run, without integrating: every part is needed. Both attempts are in the run's
+record and the pull request's body.
 
 ### 4. Integrate
 
@@ -122,8 +125,8 @@ the team's rounds take their place. A failure is routed:
 
 1. the integrator reads the failing output, fenced as data, against the plan, and returns each failure's owner. That is
    a part, for a failure inside the part's scope or in a contract it provides, or the integration, for one across parts;
-2. each owning part's thread is woken in its own worktree with its failures, fixes them and commits, and the part is
-   merged again;
+2. each owning part's thread is woken in its own worktree with its failures, fixes them and commits; its scope is
+   checked again, and the part is merged again;
 3. the integrator fixes the cross-cutting ones in the integration worktree;
 4. then the gate runs again.
 
@@ -180,7 +183,8 @@ All of it is journaled, each with its `Schema`:
 - **Plan:** `{ split, reason, contracts: [{ name, kind, files, shape, owner }], parts: [{ id, title, scope, provides,
   uses, acceptance, tests: { files, command? } }] }`.
 - **Part:** `{ id, state, branch, head, thread, agent, notes: { summary, outOfScope, contractChanges }, usage,
-  rounds, retried }`, where `retried` holds the failed attempt, if there was one: its agent, state, notes and usage.
+  rounds, retried }`, where `retried` holds the failed attempt, if there was one: its agent, state, notes, usage and
+  failing output, the retry's context.
 - **Merge:** `{ part, head, conflicted: [file], resolved }`.
 - **Routing:** `{ failures: [{ owner, summary, files }] }`.
 - **Verdict:** the gate's `ChecksResult`.
@@ -208,7 +212,11 @@ All of it is journaled, each with its `Schema`:
   - Spend is read from the threads' usage, which the engine doesn't give a workflow today. One read is added,
     `threads.usage(thread)` in a step. It sums the tokens the server already keeps for each of the thread's turns, and
     prices them, by the model each turn reports, with the rate table the server's usage page uses. No provider records a
-    cost in the thread itself, so a model the table doesn't list leaves its turns unpriced.
+    cost in the thread itself.
+  - **Unpriced usage:** some tokens can't be priced. Examples are a model the table doesn't list, or tokens a turn
+    reports without a model, such as a subagent's (`otherUsage`). They are counted as tokens and marked unpriced, and
+    the spend bound doesn't cover them. A part with any unpriced usage shows its cost as unpriced, never as $0, in its
+    title, the run's record and the pull request.
 
 ## Crash-safety and isolation
 
