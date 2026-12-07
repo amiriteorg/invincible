@@ -13,6 +13,8 @@ import * as NodeTest from "node:test";
 import {
   agentPatch,
   bounded,
+  clearTask,
+  clearTasks,
   confinedAs,
   dropinLines,
   checkTree,
@@ -25,6 +27,7 @@ import {
   parseShow,
   probeVerdict,
   sandboxCopy,
+  strayCopies,
   leaksIn,
   runCheck,
   stage,
@@ -894,5 +897,111 @@ NodeTest.test(
     });
     NodeAssert.equal(ran.refused, "not confined as the zone's");
     NodeAssert.equal(ran.stdout, "");
+  },
+);
+
+NodeTest.test(
+  "a second batch's start probe passes after a first: each task's copies and state go with its record, a batch starts with none",
+  { skip: process.getuid?.() === 0 ? "as root, nothing is unreadable" : false },
+  (t) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-zone-"));
+    const release = NodePath.join(root, "opt/invz-inv2t/releases/abc");
+    const server = NodePath.join(release, "apps/server/dist/bin.mjs");
+    const hidden = [NodePath.join(release, "fork"), NodePath.join(root, "usr/local/lib/invz")];
+    t.after(() => {
+      for (const path of hidden) if (NodeFS.existsSync(path)) NodeFS.chmodSync(path, 0o755);
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    });
+    // The zone's view: its own folder alone in /opt, its server readable, the fork and root's scripts hidden, the key.
+    for (const dir of [NodePath.dirname(server), NodePath.join(release, "fork/ultra"), hidden[1]]) {
+      NodeFS.mkdirSync(dir, { recursive: true });
+    }
+    for (const file of [
+      server,
+      NodePath.join(release, "fork/ultra/gate.sh"),
+      NodePath.join(hidden[1], "switch.sh"),
+    ]) {
+      NodeFS.writeFileSync(file, "x");
+    }
+    NodeFS.writeFileSync(NodePath.join(root, "key"), "k");
+    for (const path of hidden) NodeFS.chmodSync(path, 0o000);
+    const home = NodePath.join(root, "home/invz-inv2t");
+    // What a first batch's tasks leave: their copies (the fork's at its parent, by the names walls looks for) and state,
+    // the agent's sessions and transcripts.
+    const leave = () => {
+      for (const id of ["agent-6", "fork-44"]) {
+        NodeFS.mkdirSync(NodePath.join(home, "projects/baseline", id, "fork/ultra"), {
+          recursive: true,
+        });
+        NodeFS.writeFileSync(NodePath.join(home, "projects/baseline", id, "FORK.md"), "x");
+        NodeFS.writeFileSync(
+          NodePath.join(home, "projects/baseline", id, "fork/ultra/gate.sh"),
+          "x",
+        );
+        NodeFS.mkdirSync(NodePath.join(home, "baseline/mirrors", `${id}.git`), { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(home, "baseline/mirrors", `${id}.git`, "HEAD"), "x");
+        NodeFS.mkdirSync(NodePath.join(home, "baseline/harness", id), { recursive: true });
+      }
+      for (const [dir, file] of [
+        ["sessions", "0f4e2c1a-0000-4000-8000-000000000000.json"],
+        ["transcripts", "41-1765100000000000000.jsonl"],
+      ]) {
+        NodeFS.mkdirSync(NodePath.join(home, "baseline", dir), { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(home, "baseline", dir, file), "{}");
+      }
+    };
+    const probe = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "probe.sh"), "utf8");
+    const verdict = () =>
+      probeVerdict(
+        NodeChildProcess.spawnSync(
+          "sh",
+          [
+            "-c",
+            probe,
+            "probe",
+            root,
+            NodePath.join(root, "opt"),
+            "60",
+            NodePath.join(root, "key"),
+            ...hidden,
+            server,
+          ],
+          { encoding: "utf8" },
+        ).stdout,
+        wallsExpected({ server, zone: "inv2t", hidden }),
+      );
+    leave();
+    NodeAssert.match(
+      verdict() ?? "",
+      /\+ found: .*projects\/baseline\/fork-44\/FORK\.md/u,
+      "a first batch's copies fail the next probe, as they failed walls",
+    );
+    NodeAssert.deepEqual(
+      strayCopies("agent-6", { enter: [], home }),
+      [
+        NodePath.join(home, "projects/baseline/fork-44"),
+        NodePath.join(home, "baseline/mirrors/fork-44.git"),
+        NodePath.join(home, "baseline/harness/fork-44"),
+        NodePath.join(home, "baseline/sessions/0f4e2c1a-0000-4000-8000-000000000000.json"),
+        NodePath.join(home, "baseline/transcripts/41-1765100000000000000.jsonl"),
+      ],
+      "before a task, another's copies, state, sessions and transcripts stop the batch; its own copies don't",
+    );
+    for (const id of ["agent-6", "fork-44"])
+      NodeAssert.equal(clearTask(id, { enter: [], home }), null);
+    NodeAssert.equal(verdict(), null, "a second batch's start probe passes");
+    NodeAssert.deepEqual(strayCopies("agent-7", { enter: [], home }), []);
+    for (const dir of ["sessions", "transcripts"]) {
+      NodeAssert.deepEqual(
+        NodeFS.readdirSync(NodePath.join(home, "baseline", dir)),
+        [],
+        `${dir}, made anew, empty`,
+      );
+    }
+    // A batch that stopped left its tasks': the next one's start clears them.
+    leave();
+    NodeAssert.equal(clearTasks({ enter: [], home }), null);
+    NodeAssert.equal(verdict(), null);
+    NodeAssert.deepEqual(strayCopies("agent-6", { enter: [], home }), []);
   },
 );
