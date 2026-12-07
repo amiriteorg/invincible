@@ -9,6 +9,7 @@ import * as NodeCrypto from "node:crypto";
 import {
   AuthOrchestrationReadScope,
   type AuthSessionId,
+  AuthStandardClientScopes,
   type WorkflowQuestion,
 } from "@t3tools/contracts";
 import { RelayDeviceRegistrationRequest } from "@t3tools/contracts/relay";
@@ -52,7 +53,11 @@ const PASS_EVERY = "1 minute";
 const PUSH_TOKEN = /^[0-9a-fA-F]{64,512}$/;
 const TITLE = 120;
 // What the program refuses in a title (fork/push/sender.ts): no control, line or direction characters.
-const NOT_WORDS = /[\p{Cc}\p{Zl}\p{Zp}؜‎‏‪-‮⁦-⁩]+/gu;
+// Escapes in a string: the formatter writes a regex literal's escapes out as the characters, which can't be seen.
+const NOT_WORDS = new RegExp(
+  "[\\p{Cc}\\p{Zl}\\p{Zp}\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]+",
+  "gu",
+);
 
 const Device = Schema.Struct({
   sessionId: Schema.String,
@@ -206,9 +211,19 @@ export const make = Effect.fn("OwnPush.make")(function* (
       dirty = true;
       return Effect.succeed("unavailable" as const);
     });
-  // Asked each time it runs: who is signed in changes.
+  // Asked each time it runs: who is signed in changes. An owner's session holds every scope a phone's own pairing
+  // grants; a reader's (a guest's, an MCP token's) holds less, and may only change the phones it registered itself.
   const activeSessions = Effect.suspend(() => auth.listSessions()).pipe(
-    Effect.map((sessions) => new Set<string>(sessions.map((session) => session.sessionId))),
+    Effect.map((sessions) => ({
+      active: new Set<string>(sessions.map((session) => session.sessionId)),
+      owners: new Set<string>(
+        sessions
+          .filter((session) =>
+            AuthStandardClientScopes.every((scope) => session.scopes.includes(scope)),
+          )
+          .map((session) => session.sessionId),
+      ),
+    })),
     Effect.orElseSucceed(() => null),
   );
 
@@ -224,33 +239,68 @@ export const make = Effect.fn("OwnPush.make")(function* (
           return "refused" as const;
         if (!(yield* load)) return "unavailable" as const;
         const registration = lowered(asked);
-        // Another session's phone: the same phone paired again (its token), or one whose session has gone.
         const held = devices.get(registration.deviceId);
-        if (held !== undefined && held.sessionId !== sessionId) {
-          const samePhone =
-            registration.pushToken !== undefined &&
-            held.registration.pushToken === registration.pushToken;
-          if (!samePhone) {
-            const active = yield* activeSessions;
-            if (active === null) return "unavailable" as const;
-            if (active.has(held.sessionId)) return "refused" as const;
+        // A phone with no token, or with notifications off, takes no place. This session lets go of its entries under
+        // the phone's id or holding its token (an app installed again has a new id); an owner's session, of another
+        // session's too, token or not, since stopping a phone is the safe direction.
+        if (
+          registration.pushToken === undefined ||
+          !registration.preferences.notificationsEnabled
+        ) {
+          const found = [...devices].filter(
+            ([id, device]) =>
+              id === registration.deviceId ||
+              (registration.pushToken !== undefined &&
+                device.registration.pushToken === registration.pushToken),
+          );
+          const gone = found
+            .filter(([, device]) => device.sessionId === sessionId)
+            .map(([id]) => id);
+          const others = found.filter(([, device]) => device.sessionId !== sessionId);
+          if (others.length > 0) {
+            const sessions = yield* activeSessions;
+            if (sessions === null) return "unavailable" as const;
+            if (sessions.owners.has(sessionId)) gone.push(...others.map(([id]) => id));
           }
+          if (gone.length === 0) return "ok" as const;
+          const before = new Map(devices);
+          for (const id of gone) devices.delete(id);
+          return yield* keep(before);
         }
         // One Apple token is one phone: an app installed again has a new id and may have the same token.
-        const replaced = [...devices]
-          .filter(
-            ([id, device]) =>
-              id !== registration.deviceId &&
-              registration.pushToken !== undefined &&
-              device.registration.pushToken === registration.pushToken,
+        const sameToken = [...devices].filter(
+          ([id, device]) =>
+            id !== registration.deviceId &&
+            device.registration.pushToken === registration.pushToken,
+        );
+        // Moving a phone from a session still signed in takes an owner's session. It outranks a reader's whatever the
+        // token; from another owner's, it takes the phone's own id only with the phone's own token.
+        if (
+          (held !== undefined && held.sessionId !== sessionId) ||
+          sameToken.some(([, device]) => device.sessionId !== sessionId)
+        ) {
+          const sessions = yield* activeSessions;
+          if (sessions === null) return "unavailable" as const;
+          const owner = sessions.owners.has(sessionId);
+          const signedIn = (device: Device) =>
+            device.sessionId !== sessionId && sessions.active.has(device.sessionId);
+          const outranks = (device: Device) => owner && !sessions.owners.has(device.sessionId);
+          if (
+            held !== undefined &&
+            signedIn(held) &&
+            !outranks(held) &&
+            !(owner && held.registration.pushToken === registration.pushToken)
           )
-          .map(([id]) => id);
-        const dropped = new Set(replaced);
+            return "refused" as const;
+          if (!owner && sameToken.some(([, device]) => signedIn(device))) return "refused" as const;
+        }
+        const dropped = new Set(sameToken.map(([id]) => id));
         // At the cap, a phone whose session is gone gives up its place.
         if (!devices.has(registration.deviceId) && devices.size - dropped.size >= MAX_DEVICES) {
-          const active = yield* activeSessions;
-          if (active === null) return "unavailable" as const;
-          for (const [id, device] of devices) if (!active.has(device.sessionId)) dropped.add(id);
+          const sessions = yield* activeSessions;
+          if (sessions === null) return "unavailable" as const;
+          for (const [id, device] of devices)
+            if (!sessions.active.has(device.sessionId)) dropped.add(id);
           if (devices.size - dropped.size >= MAX_DEVICES) return "refused" as const;
         }
         const before = new Map(devices);
@@ -314,10 +364,10 @@ export const make = Effect.fn("OwnPush.make")(function* (
       return yield* fail("no questions taken");
     }
     // Without the list of sessions nobody is known to be allowed still: nothing is sent.
-    const active = yield* activeSessions;
-    if (active === null) return yield* fail("sessions unread");
+    const sessions = yield* activeSessions;
+    if (sessions === null) return yield* fail("sessions unread");
     for (const [id, device] of devices)
-      if (!active.has(device.sessionId)) {
+      if (!sessions.active.has(device.sessionId)) {
         devices.delete(id);
         dirty = true;
       }
@@ -357,10 +407,9 @@ export const make = Effect.fn("OwnPush.make")(function* (
           }
           failed++;
           if (outcome.why === "no push program" || outcome.why === "no answer") takes = "unknown";
-          // A token Apple says no phone has is dropped; the phone registers it again when it has one.
+          // A token Apple says no phone has goes with its phone, which registers again when it has one.
           if (outcome.gone) {
-            const { pushToken: _gone, ...registration } = device.registration;
-            devices.set(id, { ...device, registration });
+            devices.delete(id);
             return settle(key, id, null, now);
           }
           const attempts = tried(question.pending[id]?.attempts ?? 0);

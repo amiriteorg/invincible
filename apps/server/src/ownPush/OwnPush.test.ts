@@ -9,6 +9,7 @@ import {
   type AuthClientSession,
   AuthOrchestrationReadScope,
   AuthSessionId,
+  AuthStandardClientScopes,
   EnvironmentId,
   type WorkflowQuestion,
   type WorkflowRunsUpdate,
@@ -35,6 +36,13 @@ const DAY = 24 * 60 * 60_000;
 const A_MONTH_AND_A_DAY_ON = new Date(NOW + 32 * DAY).toISOString();
 const PHONE = AuthSessionId.make("session-phone");
 const OTHER = AuthSessionId.make("session-other");
+/** A session that may read, as a guest's or an MCP token's: not what a phone's own pairing grants. */
+const READER = AuthSessionId.make("session-reader");
+/** A signed-in session as the server lists it: with what a phone's own pairing grants, unless said otherwise. */
+const listed = (
+  sessionId: AuthSessionId,
+  scopes: AuthClientSession["scopes"] = AuthStandardClientScopes,
+) => ({ sessionId, scopes }) as AuthClientSession;
 const TOKEN = "ab".repeat(32);
 const RUN = "2421476cbdeb84a8c0a2562e1be9f643";
 
@@ -70,6 +78,15 @@ const question = (over: Partial<WorkflowQuestion> = {}): WorkflowQuestion => ({
   thread: null,
   ...over,
 });
+/** The phones kept, as `session:id`. */
+const keptPhones = (secrets: ReadonlyMap<string, Uint8Array>) => {
+  const bytes = secrets.get("own-push");
+  if (bytes === undefined) return [];
+  const kept = JSON.parse(new TextDecoder().decode(bytes)) as {
+    devices: Array<{ sessionId: string; registration: { deviceId: string } }>;
+  };
+  return kept.devices.map((device) => `${device.sessionId}:${device.registration.deviceId}`);
+};
 const CHECKS = question({
   name: "gate/1/after/1",
   kind: "checks",
@@ -85,7 +102,7 @@ function setup(
   const sent: Array<PushQuestion> = [];
   const secrets = new Map<string, Uint8Array>();
   const failing = { read: false, write: false, afterWrite: false, sessions: false };
-  let sessions: ReadonlyArray<AuthSessionId> = [PHONE, OTHER];
+  let sessions: ReadonlyArray<AuthSessionId> = [PHONE, OTHER, READER];
   let takes: PushTakes = "question";
   const sender = {
     isHere: () => options.here ?? true,
@@ -127,7 +144,11 @@ function setup(
           ? Effect.fail(
               new EnvironmentAuth.ServerAuthSessionCredentialValidationError({ cause: "db" }),
             )
-          : Effect.succeed(sessions.map((sessionId) => ({ sessionId }) as AuthClientSession)),
+          : Effect.succeed(
+              sessions.map((sessionId) =>
+                listed(sessionId, sessionId === READER ? [AuthOrchestrationReadScope] : undefined),
+              ),
+            ),
     }),
   );
   const service = Effect.andThen(
@@ -206,6 +227,9 @@ describe("own push", () => {
     assert.deepEqual(titled(" \n "), {});
     assert.deepEqual(titled(7), {});
     assert.deepEqual(OwnPush.titleOf(question({ request: ["Ready"] })), {});
+    // What it takes out can't be seen, so its own source holds none of it: NOT_WORDS is written in escapes.
+    const source = NodeFS.readFileSync(new URL("./OwnPush.ts", import.meta.url), "utf8");
+    assert.notMatch(source, /\p{Cf}/u);
   });
 
   it.effect("a restart tells nobody twice, and goes on with the new", () => {
@@ -351,12 +375,13 @@ describe("own push", () => {
     }).pipe(Effect.provide(t.layer));
   });
 
-  it.effect("forgets a token Apple no longer knows, and keeps the phone", () => {
+  it.effect("forgets a phone whose token Apple no longer knows, until it registers again", () => {
     const t = setup({ answer: () => ({ ok: false, gone: true, why: "410 Unregistered" }) });
     return Effect.gen(function* () {
       const push = yield* t.service;
       assert.equal(yield* push.register(PHONE, registration(), false), "ok");
       assert.deepEqual(yield* push.tell([question()]), { sent: 0, failed: 1 });
+      assert.deepEqual(keptPhones(t.secrets), []);
       yield* push.tell([CHECKS]);
       assert.equal(t.sent.length, 1);
       assert.equal(yield* push.register(PHONE, registration(), false), "ok");
@@ -494,6 +519,101 @@ describe("own push", () => {
     },
   );
 
+  it.effect("only a session with the owner's scope moves a phone from another session", () => {
+    const t = setup();
+    return Effect.gen(function* () {
+      const push = yield* t.service;
+      assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+      // A reader that learned the phone's id and token moves neither, and nothing changes.
+      assert.equal(yield* push.register(READER, registration(), true), "refused");
+      assert.equal(
+        yield* push.register(READER, registration({ deviceId: "phone-2" }), true),
+        "refused",
+      );
+      assert.deepEqual(keptPhones(t.secrets), ["session-phone:phone-1"]);
+      yield* push.tell([question()]);
+      assert.equal(t.sent[0]?.title, undefined);
+      // A full session with another token, while the owner is signed in: refused.
+      const elsewhere = registration({ pushToken: "cd".repeat(32) });
+      assert.equal(yield* push.register(OTHER, elsewhere, false), "refused");
+      // A full session with the phone's token: the same phone paired again takes its place.
+      assert.equal(yield* push.register(OTHER, registration(), false), "ok");
+      assert.deepEqual(keptPhones(t.secrets), ["session-other:phone-1"]);
+      // The app installed again under its own session: a new id with its token takes its place.
+      assert.equal(
+        yield* push.register(OTHER, registration({ deviceId: "phone-1b" }), false),
+        "ok",
+      );
+      assert.deepEqual(keptPhones(t.secrets), ["session-other:phone-1b"]);
+      // Sessions it can't read leave every place as it is.
+      t.failing.sessions = true;
+      assert.equal(
+        yield* push.register(READER, registration({ deviceId: "phone-1b" }), true),
+        "unavailable",
+      );
+      assert.deepEqual(keptPhones(t.secrets), ["session-other:phone-1b"]);
+      // A reader that took a free id first holds no phone's place against its owner, whatever the token.
+      t.failing.sessions = false;
+      const squatted = registration({ deviceId: "phone-3", pushToken: "ef".repeat(32) });
+      assert.equal(yield* push.register(READER, squatted, false), "ok");
+      assert.equal(yield* push.register(PHONE, registration({ deviceId: "phone-3" }), false), "ok");
+      assert.deepEqual(keptPhones(t.secrets), ["session-phone:phone-3"]);
+    }).pipe(Effect.provide(t.layer));
+  });
+
+  it.effect(
+    "keeps no phone without a token, and lets go of one that turns notifications off",
+    () => {
+      const t = setup();
+      return Effect.gen(function* () {
+        const push = yield* t.service;
+        const { pushToken: _token, ...tokenless } = registration();
+        assert.equal(yield* push.register(PHONE, tokenless, false), "ok");
+        assert.deepEqual(keptPhones(t.secrets), []);
+        assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+        const off = { ...registration().preferences, notificationsEnabled: false };
+        // A reader's word changes nothing of this session's phone, whatever token it carries.
+        assert.equal(yield* push.register(READER, registration({ preferences: off }), false), "ok");
+        const another = registration({ pushToken: "cd".repeat(32), preferences: off });
+        assert.equal(yield* push.register(READER, another, false), "ok");
+        assert.deepEqual(keptPhones(t.secrets), ["session-phone:phone-1"]);
+        assert.equal(yield* push.register(PHONE, registration({ preferences: off }), false), "ok");
+        assert.deepEqual(keptPhones(t.secrets), []);
+        // The same phone paired again under a full session, whose old session still holds it: off is off.
+        assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+        assert.equal(yield* push.register(OTHER, registration({ preferences: off }), false), "ok");
+        assert.deepEqual(keptPhones(t.secrets), []);
+        yield* push.tell([question()]);
+        assert.deepEqual(t.sent, []);
+        // The app installed again under the same session, opting out under its new id: the old id stops too.
+        assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+        const reinstalled = registration({ deviceId: "phone-1b", preferences: off });
+        assert.equal(yield* push.register(PHONE, reinstalled, false), "ok");
+        assert.deepEqual(keptPhones(t.secrets), []);
+        // A reader opting out under an id of its own, with the phone's token, changes nothing of another session's.
+        assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+        const readers = registration({ deviceId: "phone-9", preferences: off });
+        assert.equal(yield* push.register(READER, readers, false), "ok");
+        assert.deepEqual(keptPhones(t.secrets), ["session-phone:phone-1"]);
+        // The same phone paired again under a full session and a new id, opting out there: the old id stops too.
+        const repaired = registration({ deviceId: "phone-1c", preferences: off });
+        assert.equal(yield* push.register(OTHER, repaired, false), "ok");
+        assert.deepEqual(keptPhones(t.secrets), []);
+        // A re-paired owner's opt-out under the phone's id lets go of the entry another session holds there, whatever
+        // token it carries (upstream sends none with notifications off), and nothing more is sent.
+        assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+        assert.equal(yield* push.register(OTHER, another, false), "ok");
+        assert.deepEqual(keptPhones(t.secrets), []);
+        assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+        const { pushToken: _dropped, ...tokenlessOff } = registration({ preferences: off });
+        assert.equal(yield* push.register(OTHER, tokenlessOff, false), "ok");
+        assert.deepEqual(keptPhones(t.secrets), []);
+        yield* push.tell([question({ name: "after" })]);
+        assert.deepEqual(t.sent, []);
+      }).pipe(Effect.provide(t.layer));
+    },
+  );
+
   it.effect("a question a phone didn't get is sent to it again later, and told once", () => {
     let failedOnce = false;
     const t = setup({
@@ -614,7 +734,7 @@ describe("own push, as the server runs it", () => {
               set: (name, value) => Effect.sync(() => void secrets.set(name, value)),
             }),
             Layer.mock(EnvironmentAuth.EnvironmentAuth)({
-              listSessions: () => Effect.succeed([{ sessionId: PHONE } as AuthClientSession]),
+              listSessions: () => Effect.succeed([listed(PHONE)]),
             }),
             Layer.mock(ServerEnvironment.ServerEnvironment)({
               getEnvironmentId: Effect.succeed(EnvironmentId.make("env")),

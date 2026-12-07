@@ -497,11 +497,15 @@ program that reads the owner's Apple key: the server has no key and speaks to no
   and its routes answer 404.
 - **Delivery:** once a send of a question is answered as delivered, that phone isn't sent it again; an answer lost on the
   way can mean a second push. A send that fails goes again on a later pass, at least five minutes apart, three times at
-  most, and is then given up with a log line; a token Apple says is gone is dropped. A question owed to a phone goes to
+  most, and is then given up with a log line; a token Apple says is gone takes its phone with it. A question owed to a phone goes to
   its token alone, never to a phone that took its place with another.
-- **A phone's place:** another session may take it only as the same phone (its token), or once the owning session is
-  gone; otherwise 409. When the phones or the sessions can't be read, or a change can't be kept, the answer is 503 and
-  nothing changes.
+- **A phone's place:** a phone and its token belong to the session that registered them. Another session may take them
+  once that session is gone. An owner's session, with every scope a phone's pairing grants, outranks a reader's (a
+  guest's, an MCP token's) whatever the token, and takes another owner's phone only with the phone's own token; a reader
+  changes only its own. Otherwise 409. A phone with no token, or with notifications off, takes no place: the session
+  lets go of its entries under the phone's id or holding its token, and an owner's session of another session's too,
+  token or not. When the phones or the sessions can't be read, or a change can't be kept, the answer is 503 and nothing
+  changes.
 - **A phone** registers over its own session at `/api/push/devices`. A question's title goes to Apple only where the phone
   says yes; otherwise the alert reads "Invincible Wrangler", "A workflow asks you something". It opens the run, where the
   question is answered. On an iPhone with no relay, Settings › Notifications holds the switches, question titles off until

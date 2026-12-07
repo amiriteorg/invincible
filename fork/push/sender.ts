@@ -130,7 +130,11 @@ const oneOf = <Name extends string>(
   typeof value === "string" && Object.hasOwn(names, value) ? (value as Name) : refuse(what);
 const ID = new RegExp(`^[\\x21-\\x7e]{1,${LIMITS.id}}$`);
 /** Nothing that is no character, and nothing that turns a line around. */
-const NOT_WORDS = /[\p{Cc}\p{Zl}\p{Zp}؜‎‏‪-‮⁦-⁩]/u;
+// Escapes in a string: the formatter writes a regex literal's escapes out as the characters, which can't be seen.
+const NOT_WORDS = new RegExp(
+  "[\\p{Cc}\\p{Zl}\\p{Zp}\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]",
+  "u",
+);
 function title(value: unknown): { readonly title?: string } {
   if (value === undefined) return {};
   const ok =
