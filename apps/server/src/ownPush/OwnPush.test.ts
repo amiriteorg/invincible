@@ -83,6 +83,7 @@ function setup(
 ) {
   const sent: Array<PushQuestion> = [];
   const secrets = new Map<string, Uint8Array>();
+  const failing = { read: false, write: false };
   let sessions: ReadonlyArray<AuthSessionId> = [PHONE, OTHER];
   let takes: PushTakes = "question";
   const sender = {
@@ -95,8 +96,18 @@ function setup(
   };
   const layer = Layer.mergeAll(
     Layer.mock(ServerSecretStore.ServerSecretStore)({
-      get: (name) => Effect.succeed(Option.fromNullishOr(secrets.get(name))),
-      set: (name, value) => Effect.sync(() => void secrets.set(name, value)),
+      get: (name) =>
+        failing.read
+          ? Effect.fail(
+              new ServerSecretStore.SecretStoreReadError({ resource: name, cause: "disk" }),
+            )
+          : Effect.succeed(Option.fromNullishOr(secrets.get(name))),
+      set: (name, value) =>
+        failing.write
+          ? Effect.fail(
+              new ServerSecretStore.SecretStorePersistError({ resource: name, cause: "disk" }),
+            )
+          : Effect.sync(() => void secrets.set(name, value)),
     }),
     Layer.mock(EnvironmentAuth.EnvironmentAuth)({
       listSessions: () =>
@@ -112,6 +123,7 @@ function setup(
     secrets,
     layer,
     service,
+    failing,
     sessionsAre: (next: ReadonlyArray<AuthSessionId>) => (sessions = next),
     takesAre: (next: PushTakes) => (takes = next),
   };
@@ -299,7 +311,7 @@ describe("own push", () => {
       const push = yield* t.service;
       assert.equal(yield* push.register(PHONE, registration(), false), "ok");
       t.takesAre("no question");
-      assert.deepEqual(yield* push.tell([question()]), { sent: 0, failed: 0 });
+      assert.deepEqual(yield* push.tell([question()]), { sent: 0, failed: 1 });
       t.takesAre("question");
       yield* push.tell([CHECKS]);
       assert.deepEqual(
@@ -318,6 +330,122 @@ describe("own push", () => {
       yield* push.tell([CHECKS]);
       assert.equal(t.sent.length, 1);
       assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+    }).pipe(Effect.provide(t.layer));
+  });
+
+  it.effect("never writes over phones it couldn't read, and reads them when it can", () => {
+    const t = setup();
+    return Effect.gen(function* () {
+      const first = yield* t.service;
+      assert.equal(yield* first.register(PHONE, registration(), false), "ok");
+      const stored = t.secrets.get("own-push");
+      t.failing.read = true;
+      const push = yield* t.service;
+      const second = registration({ deviceId: "phone-2", pushToken: "cd".repeat(32) });
+      assert.equal(yield* push.register(PHONE, second, false), "unavailable");
+      yield* push.tell([question()]);
+      assert.strictEqual(t.secrets.get("own-push"), stored);
+      assert.deepEqual(t.sent, []);
+      t.failing.read = false;
+      assert.equal(yield* push.register(PHONE, second, false), "ok");
+      yield* push.tell([CHECKS]);
+      assert.deepEqual(t.sent.map((sent) => sent.token).sort(), [TOKEN, "cd".repeat(32)]);
+    }).pipe(Effect.provide(t.layer));
+  });
+
+  it.effect("keeps nothing it couldn't keep: a failed save is undone and said", () => {
+    const t = setup();
+    return Effect.gen(function* () {
+      const push = yield* t.service;
+      t.failing.write = true;
+      assert.equal(yield* push.register(PHONE, registration(), false), "unavailable");
+      yield* push.tell([question()]);
+      assert.deepEqual(t.sent, []);
+      t.failing.write = false;
+      assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+      t.failing.write = true;
+      assert.equal(yield* push.unregister(PHONE, "phone-1"), "unavailable");
+      t.failing.write = false;
+      yield* push.tell([CHECKS]);
+      assert.equal(t.sent.length, 1);
+    }).pipe(Effect.provide(t.layer));
+  });
+
+  it.effect("one token is one phone, whatever case it was written in", () => {
+    const t = setup();
+    return Effect.gen(function* () {
+      const push = yield* t.service;
+      const upper = registration({ pushToken: TOKEN.toUpperCase() });
+      assert.equal(yield* push.register(PHONE, upper, false), "ok");
+      assert.equal(yield* push.register(PHONE, registration({ deviceId: "phone-2" }), false), "ok");
+      yield* push.tell([question()]);
+      assert.deepEqual(
+        t.sent.map((sent) => sent.token),
+        [TOKEN],
+      );
+    }).pipe(Effect.provide(t.layer));
+  });
+
+  it.effect(
+    "another session takes a phone's place only as that phone, or once its owner is gone",
+    () => {
+      const t = setup();
+      return Effect.gen(function* () {
+        const push = yield* t.service;
+        assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+        const elsewhere = registration({ pushToken: "cd".repeat(32) });
+        assert.equal(yield* push.register(OTHER, elsewhere, false), "refused");
+        // The same phone, paired again: its token says so.
+        assert.equal(yield* push.register(OTHER, registration(), false), "ok");
+        assert.equal(yield* push.unregister(PHONE, "phone-1"), "ok");
+        yield* push.tell([question()]);
+        assert.equal(t.sent.length, 1);
+
+        // Its owner signed out (the session revoked): another session may take its place.
+        const u = setup();
+        const fresh = yield* Effect.provide(u.service, u.layer);
+        assert.equal(yield* fresh.register(PHONE, registration(), false), "ok");
+        u.sessionsAre([OTHER]);
+        assert.equal(yield* fresh.register(OTHER, elsewhere, false), "ok");
+      }).pipe(Effect.provide(t.layer));
+    },
+  );
+
+  it.effect("a question a phone didn't get is sent again later, and told once", () => {
+    let calls = 0;
+    const t = setup({
+      answer: () =>
+        ++calls === 1 ? { ok: false, gone: false, why: "503 ServiceUnavailable" } : { ok: true },
+    });
+    return Effect.gen(function* () {
+      const push = yield* t.service;
+      assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+      assert.deepEqual(yield* push.tell([question()]), { sent: 0, failed: 1 });
+      // Not before its time, however often a pass comes.
+      assert.deepEqual(yield* push.tell([]), { sent: 0, failed: 0 });
+      yield* TestClock.adjust(5 * 60_000);
+      assert.deepEqual(yield* push.tell([]), { sent: 1, failed: 0 });
+      yield* TestClock.adjust(5 * 60_000);
+      assert.deepEqual(yield* push.tell([question()]), { sent: 0, failed: 0 });
+      assert.equal(t.sent.length, 2);
+      // And after a restart, nothing is owed.
+      const again = yield* t.service;
+      yield* TestClock.adjust(5 * 60_000);
+      assert.deepEqual(yield* again.tell([]), { sent: 0, failed: 0 });
+    }).pipe(Effect.provide(t.layer));
+  });
+
+  it.effect("a question still not sent after its first try and three more is given up", () => {
+    const t = setup({ answer: () => ({ ok: false, gone: false, why: "no answer" }) });
+    return Effect.gen(function* () {
+      const push = yield* t.service;
+      assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+      yield* push.tell([question()]);
+      for (let retry = 0; retry < 4; retry++) {
+        yield* TestClock.adjust(5 * 60_000);
+        yield* push.tell([]);
+      }
+      assert.equal(t.sent.length, 4);
     }).pipe(Effect.provide(t.layer));
   });
 
@@ -427,7 +555,7 @@ describe("own push's routes", () => {
   it("lets a paired session that reads threads register its phone, and nobody else", async () => {
     const calls: Array<ReadonlyArray<unknown>> = [];
     let configured = true;
-    let said: "ok" | "refused" = "ok";
+    let said: "ok" | "refused" | "unavailable" = "ok";
     const push = OwnPush.OwnPush.of({
       configured: Effect.sync(() => configured),
       register: (sessionId, device, titles) =>
@@ -436,7 +564,10 @@ describe("own push's routes", () => {
           return said;
         }),
       unregister: (sessionId, deviceId) =>
-        Effect.sync(() => void calls.push(["unregister", sessionId, deviceId])),
+        Effect.sync(() => {
+          calls.push(["unregister", sessionId, deviceId]);
+          return said === "unavailable" ? said : ("ok" as const);
+        }),
       tell: () => Effect.succeed({ sent: 0, failed: 0 }),
     });
     const session = (sessionId: AuthSessionId, scopes: ReadonlyArray<string>) =>
@@ -482,6 +613,10 @@ describe("own push's routes", () => {
       said = "refused";
       assert.equal(await ask("POST", "/api/push/devices", "phone", registration()), 409);
       assert.equal(await ask("DELETE", "/api/push/devices/phone-1", "phone"), 200);
+      // Phones that couldn't be read or kept: nothing changed, and the phone asks again later.
+      said = "unavailable";
+      assert.equal(await ask("POST", "/api/push/devices", "phone", registration()), 503);
+      assert.equal(await ask("DELETE", "/api/push/devices/phone-1", "phone"), 503);
       configured = false;
       assert.equal(await ask("POST", "/api/push/devices", "phone", registration()), 404);
       assert.deepEqual(calls, [
@@ -490,6 +625,8 @@ describe("own push's routes", () => {
         ["register", PHONE, "phone-1", false],
         ["register", PHONE, "phone-1", false],
         ["register", PHONE, "phone-1", false],
+        ["register", PHONE, "phone-1", false],
+        ["unregister", PHONE, "phone-1"],
         ["register", PHONE, "phone-1", false],
         ["unregister", PHONE, "phone-1"],
       ]);

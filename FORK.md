@@ -481,6 +481,10 @@ program that reads the owner's Apple key: the server has no key and speaks to no
   folder from where root installed it, so nothing passed to it can name another key.
 - **The server:** on where its unit names that socket, `INVAPP_PUSH_SOCKET=/run/invz-<zone>-push.sock`; off otherwise,
   and its routes answer 404.
+- **Delivery:** a phone gets a question at most once. A send that fails goes again on a later pass, five minutes apart,
+  three times at most, and is then given up with a log line; a token Apple says is gone is dropped.
+- **A phone's place:** another session may take it only as the same phone (its token), or once the owning session is
+  gone; otherwise 409. Phones that can't be read or kept get 503, and nothing changes.
 - **A phone** registers over its own session at `/api/push/devices`. A question's title goes to Apple only where the phone
   says yes; otherwise the alert reads "Invincible Wrangler", "A workflow asks you something". It opens the run, where the
   question is answered. The phone's half isn't in inv2 yet.
