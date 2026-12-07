@@ -10,6 +10,7 @@ import * as NodePath from "node:path";
 
 import {
   REPOS,
+  balanceOf,
   branchOf,
   brief,
   cost,
@@ -17,6 +18,7 @@ import {
   leakProblems,
   looks,
   manifestProblems,
+  overspent,
   parseResults,
   patchFlags,
   summarize,
@@ -280,24 +282,59 @@ export function handOver(staged, task, { mirror, project, as }) {
 }
 
 /**
- * What the agent changed against the parent, committed or not, as git diffs it: made as the zone's user (its repository,
- * its git config), from a temporary index of its own so the agent's index stays as it left it.
+ * What the agent changed against the parent, committed or not, as git diffs it: taken where the agent ran, in the zone's
+ * mount namespace as its user (`enter`, zoneEnter's nsenter; none in tests), git's system and global config and attributes
+ * left out, from a temporary index so the agent's own stays as it was. A repository whose config defines a content filter,
+ * or whose attributes name one, is refused (exit 10): git would run it on git add, and the task counts as tainted.
  */
-export function agentPatch(project, task, as) {
+export function agentPatch(project, task, { enter = [], timeout = 300_000 } = {}) {
   const script = [
-    'cd "$1" && export GIT_INDEX_FILE="$(git rev-parse --absolute-git-dir)/baseline-index" && rm -f "$GIT_INDEX_FILE"',
-    'git read-tree "$2" && git add -A',
-    'git diff --cached --binary --no-color --no-ext-diff --no-textconv --no-renames "$2"; said=$?',
-    'rm -f "$GIT_INDEX_FILE"; exit $said',
-  ].join(" && ");
-  const args = [
+    'cd "$1" || exit 2',
+    'g() { git -c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.attributesFile=/dev/null "$@"; }',
+    'if g config --includes --get-regexp "^filter\\." > /dev/null 2>&1; then',
+    '  echo "refused: its config defines a content filter" >&2; exit 10',
+    "fi",
+    "info=$(g rev-parse --git-path info/attributes) || exit 2",
+    'named=$(find . -path ./.git -prune -o -name .gitattributes -type f -exec grep -l "filter=" {} + 2> /dev/null)',
+    'if grep -qs "filter=" "$info" || [ -n "$named" ]; then',
+    '  echo "refused: its attributes name a content filter" >&2; exit 10',
+    "fi",
+    'GIT_INDEX_FILE="$(g rev-parse --absolute-git-dir)/baseline-index" && export GIT_INDEX_FILE && rm -f "$GIT_INDEX_FILE"',
+    'g read-tree "$2" && g add -A && g diff --cached --binary --no-color --no-ext-diff --no-textconv --no-renames "$2"',
+    "said=$?",
+    'rm -f "$GIT_INDEX_FILE"',
+    'exit "$said"',
+  ].join("\n");
+  const command = [
+    ...enter,
+    "env",
+    "-i",
+    "PATH=/usr/bin:/bin",
+    "LANG=C.UTF-8",
+    "HOME=/tmp",
+    "GIT_CONFIG_NOSYSTEM=1",
+    "GIT_CONFIG_GLOBAL=/dev/null",
+    "GIT_ATTR_NOSYSTEM=1",
+    "sh",
     "-c",
-    script.replace(/^/u, `git() { command git ${GIT.join(" ")} "$@"; }; `),
-    "baseline-patch",
+    script,
+    "patch",
     project,
     task.parent,
   ];
-  return exec("sh", args, { as, max: 512 << 20 });
+  return exec(command[0], command.slice(1), { max: 512 << 20, timeout });
+}
+
+/** The command that runs as the zone's user inside its unit's mount namespace, where its agents run. */
+function zoneEnter() {
+  const read = (command, args) => String(exec(command, args, { timeout: 30_000 }).stdout).trim();
+  const pid = read("systemctl", ["show", "-p", "MainPID", "--value", `invz-${ZONE}.service`]);
+  const uid = read("id", ["-u", USER]);
+  const gid = read("id", ["-g", USER]);
+  if (!/^[1-9][0-9]*$/u.test(pid) || !/^[0-9]+$/u.test(uid) || !/^[0-9]+$/u.test(gid)) {
+    throw new Error("the zone's namespace can't be entered: it has no main process");
+  }
+  return ["nsenter", "-t", pid, "-m", "-S", uid, "-G", gid, "--"];
 }
 
 /**
@@ -411,6 +448,37 @@ export function packagesFor(work, source, task, node) {
     NodeFS.writeFileSync(NodePath.join(dir, ".done"), "");
   }
   return dir;
+}
+
+/** Root's copy of the zone's key (fork/baseline/zone.sh key), and where DeepSeek gives the account's balance. */
+const KEY = `/etc/invz-${ZONE}/baseline/deepseek.key`;
+const BALANCE = "https://api.deepseek.com/user/balance";
+
+/**
+ * The account's balance, read as root with root's copy of the key: the key goes in the request's header, never in a record
+ * or a log. Three tries; null where it can't be read.
+ */
+export async function readBalance({ url = BALANCE, keyFile = KEY, pause = 5_000 } = {}) {
+  let key;
+  try {
+    key = NodeFS.readFileSync(keyFile, "utf8").trim();
+  } catch {
+    return null;
+  }
+  for (let tries = 0; tries < 3; tries += 1) {
+    try {
+      const response = await fetch(url, {
+        headers: { authorization: `Bearer ${key}`, accept: "application/json" },
+        signal: AbortSignal.timeout(30_000),
+      });
+      const found = response.ok ? balanceOf(await response.json()) : null;
+      if (found !== null) return found;
+    } catch {
+      // Tried again, after the pause.
+    }
+    if (tries < 2) await sleep(pause);
+  }
+  return null;
 }
 
 /** CI work on this host, as the bench's gate sees it (invincible-agent's bench/invbench/ci_gate.py); null for none. */
@@ -801,7 +869,25 @@ async function run(out, options) {
   NodeFS.rmSync(NodePath.join(out, "stopped.txt"), { force: true });
   for (const task of tasks) {
     const recordFile = NodePath.join(out, "tasks", `${task.id}.json`);
+    const dispatched = NodePath.join(out, "tasks", `${task.id}.dispatched`);
     if (NodeFS.existsSync(recordFile)) continue;
+    if (NodeFS.existsSync(dispatched)) {
+      // The runner stopped while this task's thread ran: its outcome is unknown. Its record removed, it runs afresh.
+      const since = NodeFS.readFileSync(dispatched, "utf8").trim();
+      write(recordFile, {
+        id: task.id,
+        repo: task.repo,
+        pr: task.pr,
+        calibration: task.calibration,
+        startedAt: since,
+        outcome: "error",
+        pass: null,
+        reason: `the runner stopped while this task ran (from ${since}): its outcome is unknown`,
+      });
+      NodeFS.rmSync(dispatched, { force: true });
+      log(`${task.id}: dispatched before the runner stopped, recorded as an error`);
+      continue;
+    }
     await held(out, task);
     const record = {
       id: task.id,
@@ -811,10 +897,12 @@ async function run(out, options) {
       startedAt: new Date().toISOString(),
     };
     record.peak = peak(new Date());
-    // A zone that isn't idle stops the batch before this task starts: no record, so a resume runs it.
+    // A zone that isn't idle, or a balance that can't be read, stops the batch before this task starts: no record, so a
+    // resume runs it.
     const busy = zoneBusy();
-    if (busy !== null) {
-      const stop = `before ${task.id}, the zone isn't idle: ${busy}`;
+    const before = busy === null ? await readBalance() : null;
+    if (busy !== null || before === null) {
+      const stop = `before ${task.id}, ${busy === null ? "the account's balance can't be read" : `the zone isn't idle: ${busy}`}`;
       log(`the batch stops: ${stop}`);
       write(NodePath.join(out, "stopped.txt"), `${stop}\n`);
       process.exitCode = 1;
@@ -843,7 +931,12 @@ async function run(out, options) {
       record.leakCheck = "the zone's mirror and project hold nothing past the parent";
       if (!openWindow(TRANSCRIPTS, task.id, USER))
         throw new Error("the task's window couldn't be marked");
+      write(dispatched, `${record.startedAt}\n`);
       Object.assign(record, await wrangler(task, copies.project, log));
+      // The account's own word on what the task spent: the agent's ceiling is its own, and the zone can read the key.
+      const after = await readBalance();
+      record.balance = { before, after, spent: after === null ? null : before.total - after.total };
+      stop = overspent(before, after);
       const entries = taskTranscript({
         transcripts: TRANSCRIPTS,
         sessions: SESSIONS,
@@ -870,13 +963,29 @@ async function run(out, options) {
         record.taint = record.looks.length > 0 ? "tainted" : "clean";
         Object.assign(record, cost(entries));
       }
-      const patch = agentPatch(copies.project, task, USER);
+      const patch = agentPatch(copies.project, task, { enter: zoneEnter() });
       // Not captured at all (past its bound, or not started): the runner's failure, not the agent's.
       if (patch.code === -1)
         throw new Error(
           `the agent's change couldn't be taken: ${patch.stderr.trim().slice(0, 300)}`,
         );
-      if (patch.code !== 0) {
+      if (patch.code === 10) {
+        // A content filter in its repository: taking its change would run it, so the task is tainted and its change untaken.
+        record.taint = "tainted";
+        record.looks = [
+          ...(record.looks ?? []),
+          {
+            session: null,
+            tool: "git",
+            why: "its repository names a content filter, which git would run while its change is taken",
+            text: patch.stderr.trim().slice(0, 300),
+          },
+        ];
+        Object.assign(record, {
+          pass: false,
+          reason: "its change wasn't taken: its repository names a content filter",
+        });
+      } else if (patch.code !== 0) {
         Object.assign(record, {
           pass: false,
           reason: `its work can't be read as a change: ${patch.stderr.slice(0, 300)}`,
@@ -907,6 +1016,16 @@ async function run(out, options) {
       }
     } catch (error) {
       if (error instanceof BatchStop) stop = error.message;
+      else if (stop === null && record.balance === undefined && NodeFS.existsSync(dispatched)) {
+        // Thrown before the balance was read again: read it now, so a task that errs is held to the limit too.
+        const after = await readBalance();
+        record.balance = {
+          before,
+          after,
+          spent: after === null ? null : before.total - after.total,
+        };
+        stop = overspent(before, after);
+      }
       // How the thread ended, if it ran, stays beside the error: the runner, not the agent, failed the task.
       Object.assign(record, {
         ranAs: record.outcome ?? null,
@@ -917,6 +1036,7 @@ async function run(out, options) {
     }
     record.endedAt = new Date().toISOString();
     write(recordFile, record);
+    NodeFS.rmSync(dispatched, { force: true });
     log(
       `${task.id}: ${record.outcome}, ${record.pass === true ? "pass" : record.pass === false ? "fail" : "no verdict"}, ${record.taint ?? "no taint scan"}`,
     );

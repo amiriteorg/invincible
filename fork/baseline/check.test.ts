@@ -4,6 +4,7 @@
 // did to them. As the current user, without systemd's walls: on Ultra the same check runs inside them.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
+import * as NodeHttp from "node:http";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -19,6 +20,7 @@ import {
   stage,
   taskProblems,
   openWindow,
+  readBalance,
   taskTranscript,
   write,
 } from "./run.mjs";
@@ -305,5 +307,78 @@ NodeTest.test(
     NodeAssert.deepEqual(NodeFS.readFileSync(file), Buffer.from([0, 1, 255]));
     NodeAssert.deepEqual(NodeFS.readdirSync(root), ["t1.json"]);
     NodeAssert.equal(NodeFS.statSync(file).mode & 0o777, 0o600);
+  },
+);
+
+NodeTest.test(
+  "a repository that defines a content filter, or whose attributes name one, is refused and its filter never runs",
+  (t) => {
+    const { root, source, task } = fixture(t);
+    const { project } = handOver(stage(source, task, NodePath.join(root, "stage.git")), task, {
+      mirror: NodePath.join(root, "zone/mirror.git"),
+      project: NodePath.join(root, "zone/project"),
+    });
+    NodeFS.writeFileSync(NodePath.join(project, "lib/add.mjs"), ADD_FIXED);
+    const marker = NodePath.join(root, "PWNED");
+    const attributes = NodePath.join(project, ".gitattributes");
+    // A clean filter git runs on git add, leaving a mark where it ran.
+    const define = () => sh(project, "git", "config", "filter.mark.clean", `touch ${marker}; cat`);
+    define();
+    NodeFS.writeFileSync(attributes, "* filter=mark\n");
+    const refused = (why) => {
+      const said = agentPatch(project, task);
+      NodeAssert.equal(said.code, 10, said.stderr);
+      NodeAssert.match(said.stderr, why);
+      NodeAssert.equal(NodeFS.existsSync(marker), false, "the filter ran");
+    };
+    refused(/its config defines a content filter/u);
+    sh(project, "git", "config", "--unset", "filter.mark.clean");
+    refused(/its attributes name a content filter/u);
+    NodeFS.rmSync(attributes);
+    define();
+    refused(/its config defines a content filter/u);
+    sh(project, "git", "config", "--unset", "filter.mark.clean");
+    const taken = agentPatch(project, task);
+    NodeAssert.equal(taken.code, 0, taken.stderr);
+    NodeAssert.match(String(taken.stdout), /\+export const add = \(a, b\) => a \+ b;/u);
+  },
+);
+
+NodeTest.test(
+  "the account's balance is read with the key in its header alone, and unread when it can't be",
+  async (t) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-"));
+    const keyFile = NodePath.join(root, "deepseek.key");
+    NodeFS.writeFileSync(keyFile, "sk-test-key\n", { mode: 0o600 });
+    const asked = [];
+    let answer = 200;
+    const server = NodeHttp.createServer((request, response) => {
+      asked.push({ url: request.url, authorization: request.headers.authorization });
+      response.writeHead(answer, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          is_available: true,
+          balance_infos: [{ currency: "USD", total_balance: "4.20" }],
+        }),
+      );
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => {
+      server.close();
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    });
+    const url = `http://127.0.0.1:${server.address().port}/user/balance`;
+    NodeAssert.deepEqual(await readBalance({ url, keyFile, pause: 0 }), {
+      currency: "USD",
+      total: 4.2,
+    });
+    NodeAssert.deepEqual(asked, [{ url: "/user/balance", authorization: "Bearer sk-test-key" }]);
+    answer = 500;
+    NodeAssert.equal(await readBalance({ url, keyFile, pause: 0 }), null);
+    NodeAssert.equal(asked.length, 4, "three tries");
+    NodeAssert.equal(
+      await readBalance({ url, keyFile: NodePath.join(root, "none"), pause: 0 }),
+      null,
+    );
   },
 );

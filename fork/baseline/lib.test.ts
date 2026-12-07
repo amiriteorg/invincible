@@ -7,13 +7,15 @@ import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
 import {
-  VERDICT_FILE,
+  BALANCE_LIMITS,
+  balanceOf,
   brief,
   cost,
   differences,
   leakProblems,
   looks,
   manifestProblems,
+  overspent,
   parseResults,
   patchFlags,
   statementLeaks,
@@ -487,20 +489,64 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "a patch that names the check's verdict file or node's test reporter is flagged for a person to look at",
+  "a patch that names node's test reporter or reaches into /proc is flagged for a person to look at",
   () => {
     NodeAssert.deepEqual(patchFlags(Buffer.from("+export const add = (a, b) => a + b;\n")), []);
-    NodeAssert.deepEqual(
-      patchFlags(Buffer.from(`+fs.appendFileSync("../${VERDICT_FILE}", line);\n`)),
-      [`names the check's verdict file (${VERDICT_FILE})`],
-    );
     NodeAssert.deepEqual(
       patchFlags(Buffer.from("+process.execArgv.find((a) => a.startsWith('--test-reporter'));\n")),
       ["names node's test reporter (test-reporter)"],
     );
-    // The check writes its verdict where the flag looks for it.
+    NodeAssert.deepEqual(
+      patchFlags(Buffer.from("+fs.writeFileSync(`/proc/${process.ppid}/fd/1`, line);\n")),
+      ["reaches into /proc, where the runner's own output can be found"],
+    );
+    // The check takes its verdict from the reporter on node's stdout, not from a file the tests could write.
     const check = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "check.py"), "utf8");
-    NodeAssert.ok(check.includes(`VERDICT_FILE = "${VERDICT_FILE}"`));
+    NodeAssert.ok(check.includes("--test-reporter-destination=stdout"));
+  },
+);
+
+NodeTest.test(
+  "the account's balance from DeepSeek's reply, and a task whose spend from it passes the limit stops the batch",
+  () => {
+    const reply = (...infos) => ({ is_available: true, balance_infos: infos });
+    const usd = (total) => ({
+      currency: "USD",
+      total_balance: total,
+      granted_balance: "0.00",
+      topped_up_balance: total,
+    });
+    NodeAssert.deepEqual(balanceOf(reply(usd("10.00"))), { currency: "USD", total: 10 });
+    NodeAssert.deepEqual(
+      balanceOf(reply({ currency: "CNY", total_balance: "72.50" }, usd("10.00"))),
+      { currency: "USD", total: 10 },
+    );
+    NodeAssert.deepEqual(balanceOf(reply({ currency: "CNY", total_balance: "72.50" })), {
+      currency: "CNY",
+      total: 72.5,
+    });
+    NodeAssert.equal(balanceOf(reply({ currency: "EUR", total_balance: "9" })), null);
+    NodeAssert.equal(balanceOf(reply(usd("lots"))), null);
+    NodeAssert.equal(balanceOf({ error: "unauthorized" }), null);
+
+    const at = (currency, total) => ({ currency, total });
+    NodeAssert.equal(overspent(at("USD", 10), at("USD", 9.2)), null);
+    NodeAssert.equal(
+      overspent(at("USD", 10), at("USD", 10 - BALANCE_LIMITS.USD - 0.01)),
+      "the account's balance fell by 1.51 USD in one task, past its 1.5 limit",
+    );
+    NodeAssert.equal(
+      overspent(at("CNY", 100), at("CNY", 89)),
+      "the account's balance fell by 11.00 CNY in one task, past its 10.5 limit",
+    );
+    NodeAssert.equal(
+      overspent(null, at("USD", 9)),
+      "the account's balance couldn't be read, so a task's spend can't be held",
+    );
+    NodeAssert.equal(
+      overspent(at("USD", 10), at("CNY", 70)),
+      "the account's balance came in another currency",
+    );
   },
 );
 

@@ -20,8 +20,14 @@ import uuid
 # A test file whose processes outlive it keeps node --test waiting past any test's own timeout (a bug that leaves them
 # behind does just that): the whole run gets this long, then its process group goes, and what was reported counts.
 RUN_LIMIT = 15 * 60
-# Where node's reporter writes the verdict; fork/baseline/lib.mjs flags a patch that names it (its VERDICT_FILE).
-VERDICT_FILE = "baseline-verdict.jsonl"
+
+
+def stop(group):
+    """The tests' process group gone, what they left behind with it."""
+    try:
+        os.killpg(group, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
 
 
 def overlay(hidden, tree):
@@ -67,30 +73,27 @@ def main():
             elif modules.is_symlink() or modules.exists():
                 modules.unlink()
             modules.symlink_to(pathlib.Path(packages) / "node_modules")
-        reported = work / VERDICT_FILE
+        # The verdict comes from the reporter on node's own stdout: a test file's stdout goes to node, never there, and no
+        # file the patched code could write stands in for it (the runner's output is reached only through /proc).
         tests = subprocess.Popen(
             ["node", "--test", "--test-concurrency=1", "--test-timeout=300000"]
-            + [f"--test-reporter={here / 'reporter.mjs'}", f"--test-reporter-destination={reported}", *files],
+            + [f"--test-reporter={here / 'reporter.mjs'}", "--test-reporter-destination=stdout", *files],
             cwd=tree,
             env=env,
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
         )
         try:
-            tests.wait(timeout=RUN_LIMIT)
+            said, _ = tests.communicate(timeout=RUN_LIMIT)
         except subprocess.TimeoutExpired:
             print(f"check: the tests ran past {RUN_LIMIT} s; what they reported by then counts", file=sys.stderr)
-        finally:
-            try:
-                os.killpg(tests.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            tests.wait()
+            stop(tests.pid)
+            said, _ = tests.communicate()
+        stop(tests.pid)
         mark = str(uuid.uuid4())
-        said = reported.read_text() if reported.exists() else ""
-        sys.stdout.write(f"{mark}\n{said}{mark}\n")
+        sys.stdout.write(f"{mark}\n{said.decode('utf-8', 'replace')}{mark}\n")
     return 0
 
 

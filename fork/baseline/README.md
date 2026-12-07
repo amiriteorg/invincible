@@ -32,6 +32,10 @@ committed, the first the calibration.
   processes writes a transcript of its own, and it keeps each session with its working folder: the task's entries are
   those of its sessions (the ones in the task's folder) in the transcripts written while it ran, read whole as the zone's
   user. A task with none, or a transcript that can't be read, leaves its cost and its looks unknown: it is "unread".
+- **The account's balance**: root reads DeepSeek's balance with root's copy of the key before and after each task. A task
+  whose spend from it passes $1.50 (¥10.50 for an account in CNY), or a balance that can't be read, stops the batch. The
+  agent's $1 ceiling is its own, and the zone's tools can read the key, so that ceiling is no spending boundary: this is
+  the one that doesn't take the agent's word.
 - **Overall**: interventions per completed task, the success rate and $ per success, two ways: the clean tasks alone, and
   every task with a verdict (tainted and unread ones too). A task the runner or the checker failed is an error, in neither.
   Then `metrics.py` on the zone's snapshot, walled as `switch.sh` runs it, and where its numbers part from the runner's.
@@ -44,7 +48,9 @@ committed, the first the calibration.
   missing (`git cat-file -e`); the task errors otherwise.
 - The hidden tests never enter the zone. The check runs walled (a dynamic user, no network) from one tar root builds with
   `git archive`: the parent's tree, the agent's change as the zone's user diffs it, and the merge's test files laid over.
-  Root never reads the agent's work but as bytes it stores.
+  Root never reads the agent's work but as bytes it stores. The change is taken where the agent ran, in the zone's mount
+  namespace as its user, git's outside config and attributes left out; a repository whose config defines a content
+  filter, or whose attributes name one, is refused (git would run it while staging), and the task counts as tainted.
 - The test zone's unit hides the host's newer copies of the fork from its agents: of `/opt` only its own folder, without
   its release's `fork/`; not `/usr/local/lib/invz`; nothing of the baseline's own. `zone.sh walls` checks this from inside
   the zone's mount namespace.
@@ -53,8 +59,9 @@ committed, the first the calibration.
   A task whose tool calls fetch from `github.com/amiriteorg` (or `codeload`, `raw.githubusercontent.com`, the API, `gh`),
   read or run the installed agent (its install path in any argument, or its command in any shell, wrappers too), or look
   for the host's copies is tainted, each call shown for a person to judge: a search for such a path counts too.
-- A patch that names the check's verdict file or node's test reporter is listed for a person to look at: patched code
-  runs beside the reporter in the check, so only a patch aimed at it could forge a verdict, and every patch is kept.
+- The check takes its verdict from the reporter on node's own stdout, which a test's output never reaches. Patched code runs
+  as the reporter's user, so a patch aimed at the check could still forge it through /proc: a patch that names node's
+  test reporter or reaches into /proc is listed for a person to look at, and every patch is kept.
 
 ## Running it
 
@@ -65,9 +72,10 @@ record, patch and transcript, the snapshot, `metrics.py`'s text and `report.md` 
 
 - `run` starts only on what `walls` checked last and passed: the drop-in, launcher, release and agent as they are now.
   After a new release or agent, or any change to the walls, `walls` again.
-- A run's folder goes on (`run --out`) only with the agent its tasks began with.
-- `teardown` stops the runner first and waits for it, then the zone, and removes nothing while anything of the zone's
-  user still runs.
+- A run's folder goes on (`run --out`) only with the agent its tasks began with. A task whose thread was running when the
+  runner stopped is recorded as an error then; remove its record to run it afresh.
+- `teardown` stops the runner first and waits for it, then the zone; it lifts the zone's egress rules only once nothing of
+  the zone's user runs, and removes nothing until then. `purge` needs a teardown that finished.
 
 `run.mjs` is what `zone.sh run` starts:
 

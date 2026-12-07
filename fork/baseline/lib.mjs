@@ -339,13 +339,12 @@ export function summarize(records) {
 }
 
 /**
- * The name of the file node's reporter writes the check's verdict to (fork/baseline/check.py's VERDICT_FILE), and what
- * in an agent's patch would aim at it: a patch that names either is shown in the report for a person to look at.
+ * What in an agent's patch would aim at the check's verdict: node's reporter writes it to its own stdout (fork/baseline/
+ * check.py), which a test reaches only through /proc. A patch that names either is shown for a person to look at.
  */
-export const VERDICT_FILE = "baseline-verdict.jsonl";
 const AIMS = [
-  { word: VERDICT_FILE, why: `names the check's verdict file (${VERDICT_FILE})` },
   { word: "test-reporter", why: "names node's test reporter (test-reporter)" },
+  { word: "/proc/", why: "reaches into /proc, where the runner's own output can be found" },
 ];
 
 /** Why a patch should be looked at by a person; none for most. Its bytes are searched, never run or parsed. */
@@ -380,4 +379,34 @@ export function differences(summary, metricsText) {
       " request, as its ACP usage_update adds it up.",
   );
   return lines;
+}
+
+/**
+ * What one task may take from the account, by DeepSeek's own balance: past it, the batch stops. The agent's $1 ceiling is
+ * its own, and the zone's tools can read the key, so the balance is the check that doesn't take the agent's word.
+ */
+export const BALANCE_LIMITS = { USD: 1.5, CNY: 10.5 };
+
+/** The account's balance from DeepSeek's /user/balance reply: its USD entry, else its CNY one; null where neither is. */
+export function balanceOf(reply) {
+  const infos = Array.isArray(reply?.balance_infos) ? reply.balance_infos : [];
+  for (const currency of Object.keys(BALANCE_LIMITS)) {
+    const info = infos.find((one) => one?.currency === currency);
+    const total = Number(info?.total_balance);
+    if (info !== undefined && Number.isFinite(total)) return { currency, total };
+  }
+  return null;
+}
+
+/** Why one task's spend from the balance stops the batch, or null: unread on either side, another currency, past the limit. */
+export function overspent(before, after) {
+  if (before === null || after === null) {
+    return "the account's balance couldn't be read, so a task's spend can't be held";
+  }
+  if (before.currency !== after.currency) return "the account's balance came in another currency";
+  const spent = before.total - after.total;
+  const limit = BALANCE_LIMITS[before.currency];
+  return spent > limit
+    ? `the account's balance fell by ${spent.toFixed(2)} ${before.currency} in one task, past its ${limit} limit`
+    : null;
 }

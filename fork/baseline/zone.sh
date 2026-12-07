@@ -28,6 +28,8 @@ LAUNCHER=$ZONE_ETC/baseline-agent.sh
 # What walls checked last, written once every check passed: run starts only on the drop-in, launcher, release and agent
 # it names.
 WALLS_OK=$ZONE_ETC/baseline/walls.ok
+# Written last by a teardown that stopped everything; purge removes nothing without it.
+TEARDOWN_OK=$WORK/teardown.ok
 # What walls runs in the zone's mount namespace, as its user: sh -c "$PROBE" probe <root> <opt> <seconds> <key> <path>...
 # Each path readable, hidden (there, unreadable) or missing; /opt's names; each task file found by name elsewhere (a
 # hidden file keeps its name in its folder: the paths given aren't "found"); a scan cut short; and the key in reach.
@@ -92,10 +94,19 @@ walls_verdict() {
   diff <(printf '%s\n' "${expected[@]}" | sort) <(sort <<< "$seen") >&2
 }
 
-# What walls checked: the drop-in and launcher as they are, the release, the agent's commit.
+# What walls checked: the drop-in and launcher as they are, the release it hid (walls_state <commit> <release>), the agent.
 walls_state() {
   printf 'dropin %s\nlauncher %s\nrelease %s\ncommit %s\n' "$(sha256sum < "$DROPIN_DIR/baseline.conf" | cut -d' ' -f1)" \
-    "$(sha256sum < "$LAUNCHER" | cut -d' ' -f1)" "$(readlink -f "$ZONE_BASE/current")" "$1"
+    "$(sha256sum < "$LAUNCHER" | cut -d' ' -f1)" "$2" "$1"
+}
+
+# Nothing of the zone's user runs; anything that does is listed, never killed.
+zone_quiet() {
+  if pgrep -u "$ZONE_USER" > /dev/null; then
+    echo "processes of $ZONE_USER still run:" >&2
+    pgrep -l -u "$ZONE_USER" >&2
+    return 1
+  fi
 }
 
 answers() {
@@ -187,8 +198,8 @@ walls() {
   [ -f "$release/apps/server/dist/bin.mjs" ] || { echo "no release in $ZONE_BASE/current: fork/release-ultra.sh first" >&2; exit 1; }
   [ -s "$KEY" ] || { echo "no key: zone.sh key <file> first" >&2; exit 1; }
   read -r agent commit <<< "$(agent_dir)" || { echo "zone.sh agent <commit> first" >&2; exit 1; }
-  # Not checked from here on, until every check below has passed.
-  rm -f "$WALLS_OK"
+  # Not checked from here on, until every check below has passed; and the zone is live again.
+  rm -f "$WALLS_OK" "$TEARDOWN_OK"
   render_launcher "$agent" > "$LAUNCHER.new"
   chmod 755 "$LAUNCHER.new"
   mv "$LAUNCHER.new" "$LAUNCHER"
@@ -244,7 +255,8 @@ PY
   # Not stopped, only noted: the report says whether a fetch from GitHub would have gone through.
   code=$(as_zone curl -s -o /dev/null -w '%{http_code}' --max-time 20 https://github.com/amiriteorg/invincible-agent || true)
   printf '%s\n' "$code" > "$WORK/egress-github"
-  walls_state "$commit" > "$WALLS_OK.new"
+  # The release hidden is the one read at the start: one switched in since would be another, and unchecked.
+  walls_state "$commit" "$release" > "$WALLS_OK.new"
   mv "$WALLS_OK.new" "$WALLS_OK"
   echo "walls in place for $commit; GitHub answered the zone's user with $code"
 }
@@ -252,10 +264,11 @@ PY
 run() {
   quiet
   local out agent commit
+  rm -f "$TEARDOWN_OK"
   read -r agent commit <<< "$(agent_dir)" || { echo "zone.sh agent <commit> first" >&2; exit 1; }
   # Only on what walls checked last, and passed: its drop-in, launcher, release and agent, as they are now.
   [ -f "$DROPIN_DIR/baseline.conf" ] && [ -f "$LAUNCHER" ] && [ -d "$LIB" ] && [ -f "$WALLS_OK" ] \
-    && [ "$(walls_state "$commit")" = "$(cat "$WALLS_OK")" ] \
+    && [ "$(walls_state "$commit" "$(readlink -f "$ZONE_BASE/current")")" = "$(cat "$WALLS_OK")" ] \
     || { echo "the walls weren't checked as they are now (another drop-in, launcher, release or agent): zone.sh walls" >&2; exit 1; }
   # Into $LIB, never in its place: the zone's unit hides the folder it saw at its start, and a new one would be in reach.
   rm -rf "$LIB/fork.new"
@@ -299,31 +312,36 @@ PY
 
 teardown() {
   local unit state
-  # The runner first: while it runs, it restarts the zone and reads its data. systemctl stop waits for it.
+  rm -f "$TEARDOWN_OK"
+  # The runner first, then the zone: systemctl stop waits for each. The egress rules stay until nothing of the zone's user
+  # runs, so nothing it started reaches past them.
   if [ "$(systemctl is-active invz-baseline.service 2> /dev/null || true)" != inactive ]; then
     systemctl stop invz-baseline.service
   fi
-  systemctl disable --now "$ZONE_UNIT" "invz-$INVAPP_ZONE-egress.service"
-  for unit in invz-baseline.service "$ZONE_UNIT" "invz-$INVAPP_ZONE-egress.service"; do
+  systemctl disable --now "$ZONE_UNIT"
+  for unit in invz-baseline.service "$ZONE_UNIT"; do
     state=$(systemctl is-active "$unit" 2> /dev/null || true)
     case "$state" in inactive | failed) ;; *) echo "$unit is $state: nothing is removed" >&2; exit 1 ;; esac
   done
-  if pgrep -u "$ZONE_USER" > /dev/null; then
-    echo "processes of $ZONE_USER still run: nothing is removed" >&2
-    pgrep -l -u "$ZONE_USER" >&2
-    exit 1
-  fi
+  zone_quiet || { echo "nothing is removed" >&2; exit 1; }
+  systemctl disable --now "invz-$INVAPP_ZONE-egress.service"
+  state=$(systemctl is-active "invz-$INVAPP_ZONE-egress.service" 2> /dev/null || true)
+  case "$state" in inactive | failed) ;; *) echo "the egress unit is $state: nothing else is removed" >&2; exit 1 ;; esac
   rm -f "$DROPIN_DIR/baseline.conf"
   rmdir "$DROPIN_DIR" 2> /dev/null || true
   rm -rf "$ZONE_ETC/baseline" "$LAUNCHER" "$LIB"
   nft delete table inet "invz_$INVAPP_ZONE" 2> /dev/null || true
   nft delete table inet "invz_${INVAPP_ZONE}_lo" 2> /dev/null || true
   systemctl daemon-reload
+  install -d -m 711 "$WORK"
+  date -u +%Y-%m-%dT%H:%M:%SZ > "$TEARDOWN_OK"
   echo "the runner and the zone are stopped; the results stay in $WORK/runs"
 }
 
 purge() {
-  [ "$(systemctl is-enabled "$ZONE_UNIT" 2> /dev/null)" != enabled ] || { echo "teardown first" >&2; exit 1; }
+  [ -f "$TEARDOWN_OK" ] || { echo "no teardown that finished: zone.sh teardown first" >&2; exit 1; }
+  [ "$(systemctl is-enabled "$ZONE_UNIT" 2> /dev/null)" != enabled ] || { echo "the zone is enabled again: teardown first" >&2; exit 1; }
+  zone_quiet || { echo "nothing is removed" >&2; exit 1; }
   local unit
   for unit in "$ZONE_UNIT" "invz-$INVAPP_ZONE-egress.service" "invz-$INVAPP_ZONE-agents.service" \
     "invz-$INVAPP_ZONE-agents.timer" "invz-$INVAPP_ZONE-health.service" "invz-$INVAPP_ZONE-health.timer" \
@@ -335,7 +353,7 @@ purge() {
   systemctl daemon-reload
   userdel -r "$ZONE_USER" 2> /dev/null || true
   rm -rf "$ZONE_BASE" "$ZONE_ETC" "$ZONE_BACKUPS" "/usr/local/bin/invapp-$INVAPP_ZONE" "/run/invz-$INVAPP_ZONE.lock" \
-    "/run/invz-$INVAPP_ZONE.started" "$WORK/source" "$WORK/stage" "$WORK/packages" "$WORK/egress-github"
+    "/run/invz-$INVAPP_ZONE.started" "$WORK/source" "$WORK/stage" "$WORK/packages" "$WORK/egress-github" "$TEARDOWN_OK"
   echo "inv2t is gone; the results stay in $WORK/runs"
 }
 
