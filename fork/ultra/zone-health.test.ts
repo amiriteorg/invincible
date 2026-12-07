@@ -105,6 +105,7 @@ function check(state: {
       code: ran.status,
       said: ran.stderr,
       out: ran.stdout,
+      calls,
       stopped: calls.includes("systemctl stop invz-t1.service"),
       looked: calls.includes("systemctl is-active"),
     };
@@ -293,16 +294,29 @@ NodeTest.test(
       ],
     });
     NodeAssert.equal(used.code, 0);
+    // Docker only ever within its 10 s: a daemon that hangs must not hold the unit into its timeout, an alert.
+    const docker = used.calls.split("\n").filter((call) => call.includes("docker ps"));
+    NodeAssert.deepEqual(docker, [
+      "timeout 10 docker ps -q --filter label=invz.zone=t1",
+      "docker ps -q --filter label=invz.zone=t1",
+      "timeout 10 docker ps -aq --filter label=invz.zone=t1",
+      "docker ps -aq --filter label=invz.zone=t1",
+    ]);
     NodeAssert.equal(
       used.out,
       "zone t1: VMs: socket enabled (active); 2 running, 3 in all; 4 pins\n",
     );
-    // vm.conf's state folder, where it names one.
-    const moved = check({
-      vmConf: "state = /var/lib/invz-vm/t1\n",
-      mounts: ["/var/lib/invz-vm/t1/0123456789ab/project"],
-    });
-    NodeAssert.match(moved.out, /; 1 pins\n$/);
+    // vm.conf's state folder, where it names one, read as the broker reads it: the value stripped, CRLF or trailing spaces
+    // and all, and the last setting the one that counts.
+    for (const vmConf of [
+      "state = /var/lib/invz-vm/t1\n",
+      "state = /var/lib/invz-vm/t1   \n",
+      "state = /var/lib/invz-vm/t1\r\n",
+      "state = /run/elsewhere\n  state =   /var/lib/invz-vm/t1 \t\n",
+    ]) {
+      const moved = check({ vmConf, mounts: ["/var/lib/invz-vm/t1/0123456789ab/project"] });
+      NodeAssert.match(moved.out, /; 1 pins\n$/, JSON.stringify(vmConf));
+    }
     // Docker that doesn't answer is reported, and alerts no one; a zone's own problem still does, the report beside it.
     const blind = check({ vms: "fails" });
     NodeAssert.equal(blind.code, 0);

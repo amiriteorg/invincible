@@ -57,11 +57,13 @@ fi
 vm_report() {
   local conf=${INVZ_VM_CONF:-/etc/invz-$ZONE/vm.conf} mounts=${INVZ_MOUNTINFO:-/proc/1/mountinfo}
   local folder socket active ids running='?' all='?' pins
-  folder=$(sed -n 's/^[[:space:]]*state[[:space:]]*=[[:space:]]*//p' "$conf" 2> /dev/null | tail -1)
+  # As the broker reads it: the value stripped (trailing spaces, a CR too), the last setting the one that counts.
+  folder=$(sed -n '/^[[:space:]]*state[[:space:]]*=/{s/^[^=]*=[[:space:]]*//;s/[[:space:]]*$//;p;}' "$conf" \
+    2> /dev/null | tail -1)
   folder=${folder:-/run/invz-vm/$ZONE}
   socket=$(systemctl is-enabled "invz-$ZONE-vm.socket" 2> /dev/null)
   active=$(systemctl is-active "invz-$ZONE-vm.socket" 2> /dev/null)
-  # Docker's answer within 10 s or none: a daemon that hangs is reported, never left to time this unit out into an alert.
+  # Docker's answer within 10 s or none: a daemon that hangs is reported, never left to time the unit out into an alert.
   ids=$(timeout 10 docker ps -q --filter "label=invz.zone=$ZONE" 2> /dev/null) && running=$(grep -c . <<< "$ids")
   ids=$(timeout 10 docker ps -aq --filter "label=invz.zone=$ZONE" 2> /dev/null) && all=$(grep -c . <<< "$ids")
   pins=$(awk -v under="$folder/" 'index($5, under) == 1' "$mounts" 2> /dev/null | wc -l | tr -d ' ')
