@@ -9,7 +9,8 @@
     "!**/*.test.{ts,tsx}",
     "!../mobile-nitro/src/**/*.test.{ts,tsx}",
     "!src/features/settings/agents/**",
-    "!src/features/settings/keys/**"
+    "!src/features/settings/keys/**",
+    "!src/fork/**"
   ],
   "files": {
     "gt": {

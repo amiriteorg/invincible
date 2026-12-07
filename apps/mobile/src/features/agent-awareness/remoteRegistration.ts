@@ -170,13 +170,9 @@ function mergeAgentAwarenessRegistrationPreferences(
   return { ...stored, ...override };
 }
 
+// With no relay, the servers this phone is connected to stand in for one (src/fork/ownRelay.ts).
 function readRelayConfig(): { readonly url: string } | null {
-  const relayUrl = resolveCloudPublicConfig().relay.url;
-  if (!relayUrl) {
-    return null;
-  }
-
-  return { url: relayUrl };
+  return { url: resolveCloudPublicConfig().relay.url ?? "own" };
 }
 
 function canRegisterRemoteLiveActivities(): boolean {
