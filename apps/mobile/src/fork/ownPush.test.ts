@@ -168,13 +168,15 @@ it("asks a server again, past upstream's record, when its session there is new",
   expect(told.identities.join(" ")).not.toContain("one-token");
   told.follow.get("connections")?.();
   expect(told.cleared).toBe(1);
-  // The only server gone for a while: nothing is asked when it's back with the same session...
+  // The only server gone for a while, then back with the same session: upstream is told the same identity again, which
+  // retries a registration that hasn't succeeded, and nothing more is asked...
   told.token = null;
   told.follow.get("connections")?.();
   told.token = "one-token-again";
   told.follow.get("connections")?.();
+  expect(told.identities).toHaveLength(2);
   expect(told.cleared).toBe(1);
-  // ...but back with a new one, paired again the same day, it is.
+  // ...but back with a new one, paired again the same day, the servers are asked again.
   told.token = null;
   told.follow.get("connections")?.();
   told.token = "one-token-third";
@@ -182,7 +184,7 @@ it("asks a server again, past upstream's record, when its session there is new",
   await told.clearing;
   expect(told.cleared).toBe(2);
   expect(told.refreshed).toBe(2);
-  expect(told.identities).toHaveLength(1);
+  expect(new Set(told.identities).size).toBe(1);
 });
 
 it("asks again, while a server hasn't taken the settings, each time they are looked at", () => {

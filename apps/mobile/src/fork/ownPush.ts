@@ -59,6 +59,12 @@ export function installOwnPush(): () => void {
   // The session each server was last seen with, kept here only: a new one (the phone paired again) doesn't hold this
   // phone yet, so the servers are asked again.
   const sessions = new Map<string, string>();
+  // Upstream would match its record of the last registration and send nothing, so that goes first.
+  const askAgain = () =>
+    void clearAgentAwarenessRegistrationRecord().then(
+      () => runtime.runPromise(refreshAgentAwarenessRegistration()),
+      () => undefined,
+    );
   const update = (retry: boolean) => {
     const titled = titles();
     if (titled === null) return;
@@ -78,23 +84,21 @@ export function installOwnPush(): () => void {
             .map((server) => server.environmentId)
             .sort()
             .join(" ")}`;
-    // A phone that has lost its servers for now keeps what it registered, and its identity: back with a new session
-    // (paired again meanwhile), a server is asked again below, where upstream would see an identity it already has.
-    if (identity === "") return;
     if (identity === current) {
-      // Upstream would match its record of the last registration and send nothing, so that goes first.
-      if (paired)
-        void clearAgentAwarenessRegistrationRecord().then(
-          () => runtime.runPromise(refreshAgentAwarenessRegistration()),
-          () => undefined,
-        );
+      if (identity === "") return;
+      if (paired) askAgain();
       // A server that hasn't taken the settings yet (titles turned off, say) is asked again.
       else if (retry && ownServersBehind().behind > 0)
         void runtime.runPromise(refreshAgentAwarenessRegistration());
       return;
     }
     current = identity;
+    // A phone that has lost its servers for now keeps what it registered. When they're back, upstream is told again and
+    // retries a registration that hasn't succeeded; one back with a new session (paired again while gone) is asked
+    // again, since upstream may already have that identity.
+    if (identity === "") return;
     setAgentAwarenessRelayTokenProvider(async () => "own", identity);
+    if (paired) askAgain();
   };
   const follow = () => update(true);
   // The identity carries the day, so the first time the app opens on a new day it registers again. Upstream asks the
