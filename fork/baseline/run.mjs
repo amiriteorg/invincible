@@ -341,6 +341,78 @@ function zoneEnter() {
   return ["nsenter", "-t", pid, "-m", "-S", uid, "-G", gid, "--"];
 }
 
+/** What a task leaves in the zone's home: its project, its mirror, and a headless run's state. */
+export function taskFolders(id, home = HOME) {
+  return [
+    `${home}/projects/baseline/${id}`,
+    `${home}/baseline/mirrors/${id}.git`,
+    `${home}/baseline/harness/${id}`,
+  ];
+}
+
+/** The folders a task's copies and state go in, each entry a task's own. */
+const copyRoots = (home) => [
+  `${home}/projects/baseline`,
+  `${home}/baseline/mirrors`,
+  `${home}/baseline/harness`,
+];
+
+/**
+ * The agent's sessions and transcripts: what it read and wrote, as it read it. The runner keeps a task's entries in its
+ * run's folder, so they go once its record is written.
+ */
+const agentRecords = (home) => [`${home}/baseline/sessions`, `${home}/baseline/transcripts`];
+
+/**
+ * Folders removed, as the zone's user in its mount namespace (`enter`: zoneEnter()'s; root never follows the zone's
+ * paths), and the agent's sessions and transcripts made anew, empty. Null once done, else why not.
+ */
+function clear(paths, { enter, home }) {
+  for (const command of [
+    [...enter, "rm", "-rf", "--", ...paths, ...agentRecords(home)],
+    [...enter, "mkdir", "-p", "--", ...agentRecords(home)],
+  ]) {
+    const said = exec(command[0], command.slice(1), { timeout: 600_000 });
+    if (said.code !== 0) {
+      return `the zone's task folders can't be cleared: ${String(said.stderr).trim().slice(0, 300)}`;
+    }
+  }
+  return null;
+}
+
+/**
+ * After a task's record: what it left in the zone goes. A later task's copies hold earlier tasks' fixes, and walls finds
+ * the fork's files by name: the zone keeps none past its task.
+ */
+export function clearTask(id, { enter, home = HOME }) {
+  return clear(taskFolders(id, home), { enter, home });
+}
+
+/** At a batch's start: whatever a run that stopped left in the zone, every task's, goes. */
+export function clearTasks({ enter, home = HOME }) {
+  return clear(copyRoots(home), { enter, home });
+}
+
+/**
+ * Another task's copies, state, sessions or transcripts still in the zone, read as its user in its namespace: the paths,
+ * none but this task's own copies and state allowed; null where they can't be read.
+ */
+export function strayCopies(id, { enter, home = HOME }) {
+  const command = [
+    ...enter,
+    "sh",
+    "-c",
+    'for dir in "$@"; do [ ! -e "$dir" ] || ls -A -- "$dir" | sed "s|^|$dir/|" || exit 1; done',
+    "copies",
+    ...copyRoots(home),
+    ...agentRecords(home),
+  ];
+  const said = exec(command[0], command.slice(1), { timeout: 60_000 });
+  if (said.code !== 0) return null;
+  const own = taskFolders(id, home);
+  return lines(said.stdout).filter((path) => !own.includes(path));
+}
+
 /**
  * The check's input as one tree in root's copy: tree/ the parent's files, agent.patch the agent's change (stored as bytes,
  * never read), hidden/ the merge's test files. A temporary index of root's own; nothing changes but objects added.
@@ -1288,6 +1360,15 @@ async function confinement() {
   return sandbox;
 }
 
+/** Why the zone holds another task's copies or state before this task, or null. */
+function strays(id) {
+  const found = strayCopies(id, { enter: zoneEnter() });
+  if (found === null) return "the zone's task folders can't be read";
+  return found.length === 0
+    ? null
+    : `the zone still holds another task's copies: ${found.join(", ")}`;
+}
+
 /** Why the zone's confinement isn't the one the batch began with, or null. */
 function sandboxDrift(sandbox) {
   if (sandbox === null) return null;
@@ -1618,20 +1699,8 @@ async function run(out, options) {
   NodeFS.rmSync(stopped, { force: true });
   const nodeBin = NodePath.join(options.node, "node");
   const pin = harnessPin(out, options.harness, nodeBin);
-  // A headless batch starts only where a task's unit is confined as the zone's and sees what walls checked.
   let sandbox = null;
-  if (options.harness !== "wrangler") {
-    try {
-      sandbox = await confinement();
-    } catch (error) {
-      const stop = `before the batch: ${error.message}`;
-      log(`the batch stops: ${stop}`);
-      write(stopped, `${stop}\n`);
-      process.exitCode = 1;
-      return;
-    }
-    log("a task's unit is confined as the zone's unit and sees what walls checked");
-  }
+  let started = false;
   for (const task of tasks) {
     const recordFile = NodePath.join(out, "tasks", `${task.id}.json`);
     const dispatched = NodePath.join(out, "tasks", `${task.id}.dispatched`);
@@ -1663,6 +1732,27 @@ async function run(out, options) {
       }
       continue;
     }
+    // The batch's start, before its first task that runs: whatever a run that stopped left in the zone goes, and a headless
+    // batch goes on only where a task's unit is confined as the zone's and sees what walls checked.
+    if (!started) {
+      started = true;
+      let why = null;
+      try {
+        why = clearTasks({ enter: zoneEnter() });
+        if (why === null && options.harness !== "wrangler") sandbox = await confinement();
+      } catch (error) {
+        why = String(error.message ?? error);
+      }
+      if (why !== null) {
+        const stop = `before the batch: ${why}`;
+        log(`the batch stops: ${stop}`);
+        write(stopped, `${stop}\n`);
+        process.exitCode = 1;
+        break;
+      }
+      if (sandbox !== null)
+        log("a task's unit is confined as the zone's unit and sees what walls checked");
+    }
     await held(out, task);
     const record = {
       id: task.id,
@@ -1678,7 +1768,8 @@ async function run(out, options) {
       zoneBusy() ??
       wallsDrift({ as: USER, node: nodeBin }) ??
       harnessDrift(pin, nodeBin) ??
-      sandboxDrift(sandbox);
+      sandboxDrift(sandbox) ??
+      strays(task.id);
     const before = busy === null ? await readBalance() : null;
     if (busy !== null || before === null) {
       const stop = `before ${task.id}: ${busy ?? "the account's balance can't be read"}`;
@@ -1827,6 +1918,13 @@ async function run(out, options) {
     record.endedAt = new Date().toISOString();
     write(recordFile, record);
     NodeFS.rmSync(dispatched, { force: true });
+    let left;
+    try {
+      left = clearTask(task.id, { enter: zoneEnter() });
+    } catch (error) {
+      left = String(error.message ?? error);
+    }
+    if (stop === null && left !== null) stop = left;
     log(
       `${task.id}: ${record.outcome}, ${record.pass === true ? "pass" : record.pass === false ? "fail" : "no verdict"}, ${record.taint ?? "no taint scan"}`,
     );

@@ -87,6 +87,16 @@ and gate holds, as the runner wrote them; no transcripts or patches), with an `A
 - A run's folder goes on (`run --out`) only with the agent its tasks began with. A task whose thread was running when the
   runner stopped is recorded as an error then, its spend charged from the balance it began with; remove its record to run
   it afresh.
+- A task leaves nothing in the zone: once its record is written, its project, mirror and headless state go, and the
+  agent's sessions and transcripts with them (the runner keeps its entries), removed as the zone's user in its mount
+  namespace. A batch starts by clearing whatever a run that stopped left, and a task starts only where the zone holds no
+  other task's. A later task's copies hold earlier tasks' fixes: walls finds the fork's by name, but nothing finds
+  Invincible-Agent's.
+- A batch after the first on a zone needs a fresh zone database, logs and baseline state: the database keeps what
+  Wrangler's agents read and wrote, every thread's, the server's logs can hold tool output, and a zone's agents can read
+  both. With the zone stopped, as its user: remove `userdata/statev2.sqlite*`, empty `userdata/logs`,
+  `userdata/provider-processes` and `userdata/attachments` (keep `settings.json`, `server-owner.sqlite`, `secrets` and
+  `environment-id`); then start it and run `walls`. The baseline's own state, the runner clears itself.
 - `teardown` stops the runner first and waits for it, then the zone; it lifts the zone's egress rules only once nothing of
   the zone's user runs, and removes nothing until then. `purge` needs a teardown that finished, and stops, saying so, if
   the zone's user can't be removed.
