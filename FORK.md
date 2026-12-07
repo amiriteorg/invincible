@@ -483,11 +483,13 @@ program that reads the owner's Apple key: the server has no key and speaks to no
   and its routes answer 404.
 - **Delivery:** once a send of a question is answered as delivered, that phone isn't sent it again; an answer lost on the
   way can mean a second push. A send that fails goes again on a later pass, at least five minutes apart, three times at
-  most, and is then given up with a log line; a token Apple says is gone is dropped. A question owed to a phone goes to
+  most, and is then given up with a log line; a token Apple says is gone takes its phone with it. A question owed to a phone goes to
   its token alone, never to a phone that took its place with another.
-- **A phone's place:** another session may take it only as the same phone (its token), or once the owning session is
-  gone; otherwise 409. When the phones or the sessions can't be read, or a change can't be kept, the answer is 503 and
-  nothing changes.
+- **A phone's place:** a phone and its token belong to the session that registered them. Another session may take them
+  once that session is gone, or, with the phone's own token, when it holds every scope a phone's pairing grants: a
+  reader's session (a guest's, an MCP token's) changes only its own; otherwise 409. A phone with no token, or with
+  notifications off, takes no place, and the session's own entry is let go. When the phones or the sessions can't be
+  read, or a change can't be kept, the answer is 503 and nothing changes.
 - **A phone** registers over its own session at `/api/push/devices`. A question's title goes to Apple only where the phone
   says yes; otherwise the alert reads "Invincible Wrangler", "A workflow asks you something". It opens the run, where the
   question is answered. The phone's half isn't in inv2 yet.
