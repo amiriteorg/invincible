@@ -572,10 +572,14 @@ describe("own push", () => {
         assert.deepEqual(keptPhones(t.secrets), []);
         assert.equal(yield* push.register(PHONE, registration(), false), "ok");
         const off = { ...registration().preferences, notificationsEnabled: false };
-        // A reader's word changes nothing of this session's phone, whatever token it carries.
-        assert.equal(yield* push.register(READER, registration({ preferences: off }), false), "ok");
+        // A reader's word changes nothing of this session's phone, whatever token it carries, and is answered so: the
+        // phone isn't stopped.
+        assert.equal(
+          yield* push.register(READER, registration({ preferences: off }), false),
+          "refused",
+        );
         const another = registration({ pushToken: "cd".repeat(32), preferences: off });
-        assert.equal(yield* push.register(READER, another, false), "ok");
+        assert.equal(yield* push.register(READER, another, false), "refused");
         assert.deepEqual(keptPhones(t.secrets), ["session-phone:phone-1"]);
         assert.equal(yield* push.register(PHONE, registration({ preferences: off }), false), "ok");
         assert.deepEqual(keptPhones(t.secrets), []);
@@ -593,7 +597,7 @@ describe("own push", () => {
         // A reader opting out under an id of its own, with the phone's token, changes nothing of another session's.
         assert.equal(yield* push.register(PHONE, registration(), false), "ok");
         const readers = registration({ deviceId: "phone-9", preferences: off });
-        assert.equal(yield* push.register(READER, readers, false), "ok");
+        assert.equal(yield* push.register(READER, readers, false), "refused");
         assert.deepEqual(keptPhones(t.secrets), ["session-phone:phone-1"]);
         // The same phone paired again under a full session and a new id, opting out there: the old id stops too.
         const repaired = registration({ deviceId: "phone-1c", preferences: off });
@@ -610,6 +614,17 @@ describe("own push", () => {
         assert.deepEqual(keptPhones(t.secrets), []);
         yield* push.tell([question({ name: "after" })]);
         assert.deepEqual(t.sent, []);
+        // An owner's opt-out leaves a phone with another id and token as it is.
+        assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+        const unrelated = registration({ deviceId: "phone-2", pushToken: "ef".repeat(32) });
+        assert.equal(yield* push.register(OTHER, unrelated, false), "ok");
+        assert.equal(yield* push.register(OTHER, tokenlessOff, false), "ok");
+        assert.deepEqual(keptPhones(t.secrets), ["session-other:phone-2"]);
+        // Once the session that held the phone is gone, a reader's opt-out lets go of it too.
+        assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+        t.sessionsAre([OTHER, READER]);
+        assert.equal(yield* push.register(READER, readers, false), "ok");
+        assert.deepEqual(keptPhones(t.secrets), ["session-other:phone-2"]);
       }).pipe(Effect.provide(t.layer));
     },
   );

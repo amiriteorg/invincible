@@ -490,8 +490,9 @@ program that reads the owner's Apple key: the server has no key and speaks to no
   guest's, an MCP token's) whatever the token, and takes another owner's phone only with the phone's own token; a reader
   changes only its own. Otherwise 409. A phone with no token, or with notifications off, takes no place: the session
   lets go of its entries under the phone's id or holding its token, and an owner's session of another session's too,
-  token or not. When the phones or the sessions can't be read, or a change can't be kept, the answer is 503 and nothing
-  changes.
+  token or not. A reader's lets go of another session's only once that session is gone, and is answered 409 while a
+  signed-in one still holds the phone. When the phones or the sessions can't be read, or a change can't be kept, the
+  answer is 503 and nothing changes.
 - **A phone** registers over its own session at `/api/push/devices`. A question's title goes to Apple only where the phone
   says yes; otherwise the alert reads "Invincible Wrangler", "A workflow asks you something". It opens the run, where the
   question is answered. The phone's half isn't in inv2 yet.
