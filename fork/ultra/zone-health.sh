@@ -2,6 +2,7 @@
 # zone-health.sh <zone> <port>: run as root every 5 minutes by invz-<zone>-health.timer. Exits 1, and its unit's OnFailure=
 # tells the owner, when an enabled zone isn't serving or a table of its walls is gone while it runs; a missing table also
 # stops the zone, failing closed: its agents would otherwise reach what the table kept from them. A disabled zone: exit 0.
+# Each look at an enabled zone also says, on stdout, what its microVM broker has going: a report, never a problem.
 set -uo pipefail
 ZONE=${1:?zone} PORT=${2:?port}
 UNIT=invz-$ZONE.service
@@ -51,6 +52,25 @@ if [ "$state" = active ]; then
 elif [ "$release" = no ]; then
   problems+=("$UNIT is $state")
 fi
+# What the zone's microVM broker has going (fork/ultra/vm), on stdout and never a problem: its socket unit, the zone's VMs
+# by Docker's label, and the pins under its state folder (vm.conf's, else its default) in the host's mount table.
+vm_report() {
+  local conf=${INVZ_VM_CONF:-/etc/invz-$ZONE/vm.conf} mounts=${INVZ_MOUNTINFO:-/proc/1/mountinfo}
+  local folder socket active ids running='?' all='?' pins
+  # As the broker reads it: the value stripped (trailing spaces, a CR too), the last setting the one that counts.
+  folder=$(sed -n '/^[[:space:]]*state[[:space:]]*=/{s/^[^=]*=[[:space:]]*//;s/[[:space:]]*$//;p;}' "$conf" \
+    2> /dev/null | tail -1)
+  folder=${folder:-/run/invz-vm/$ZONE}
+  socket=$(systemctl is-enabled "invz-$ZONE-vm.socket" 2> /dev/null)
+  active=$(systemctl is-active "invz-$ZONE-vm.socket" 2> /dev/null)
+  # Docker's answer within 10 s or none: a daemon that hangs is reported, never left to time the unit out into an alert.
+  ids=$(timeout 10 docker ps -q --filter "label=invz.zone=$ZONE" 2> /dev/null) && running=$(grep -c . <<< "$ids")
+  ids=$(timeout 10 docker ps -aq --filter "label=invz.zone=$ZONE" 2> /dev/null) && all=$(grep -c . <<< "$ids")
+  pins=$(awk -v under="$folder/" 'index($5, under) == 1' "$mounts" 2> /dev/null | wc -l | tr -d ' ')
+  printf 'zone %s: VMs: socket %s (%s); %s running, %s in all; %s pins\n' \
+    "$ZONE" "${socket:-not installed}" "${active:-inactive}" "$running" "$all" "$pins"
+}
+vm_report
 [ ${#problems[@]} -eq 0 ] && exit 0
 for problem in "${problems[@]}"; do printf 'zone %s: %s\n' "$ZONE" "$problem" >&2; done
 exit 1
