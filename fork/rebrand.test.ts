@@ -727,6 +727,39 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "no client offers read aloud: no voice reads a reply, so nothing asks for what can't be downloaded",
+  () => {
+    const read = (file: string) =>
+      NodeFS.readFileSync(NodePath.join(import.meta.dirname, "..", file), "utf8");
+    // The settings where read aloud is turned on are drawn only behind the fork's switch, which is off.
+    for (const [file, section] of [
+      ["apps/web/src/components/settings/VoiceSettingsPanel.tsx", "ReadAloudSettingsSection"],
+      ["apps/mobile/src/features/settings/SettingsVoiceRouteScreen.tsx", "ReadAloudSection"],
+    ] as const) {
+      const source = read(file);
+      NodeAssert.match(source, /^const FORK_READ_ALOUD: boolean = false;$/m, file);
+      const drawn = source.match(new RegExp(`<${section}\\b[^>]*/>`, "g")) ?? [];
+      NodeAssert.equal(drawn.length, 1, file);
+      NodeAssert.ok(source.includes(`{FORK_READ_ALOUD ? <${section} /> : null}`), file);
+    }
+    NodeAssert.doesNotMatch(
+      read("apps/web/src/components/settings/settingsSearch.ts"),
+      /id: "read-aloud"/,
+    );
+    // With them out of reach, read aloud stays at its default, off, and nothing else draws it.
+    NodeAssert.match(
+      read("packages/contracts/src/readAloud.ts"),
+      /DEFAULT_READ_ALOUD_SETTINGS: ReadAloudSettings = \{\s*provider: "off",/,
+    );
+    for (const file of [
+      "apps/web/src/components/chat/ReadAloudButton.tsx",
+      "apps/mobile/src/features/read-aloud/ReadAloudButton.tsx",
+    ])
+      NodeAssert.match(read(file), /if \(settings\.provider === "off"\) return null;/, file);
+  },
+);
+
+NodeTest.test(
   "no T3 Code profile is taken over by what is built: its names are the fork's own there",
   () => {
     const read = (file: string) =>

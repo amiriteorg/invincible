@@ -135,6 +135,9 @@ import { useScopedModelDisabledReason } from "./useScopedModelAvailability";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
+/** No voice reads replies aloud in this fork, and its models download from upstream's releases (FORK.md). */
+const FORK_READ_ALOUD: boolean = false;
+
 const OFF = "off";
 const UNSET = "unset";
 const DEVICE = "device";
@@ -1855,7 +1858,7 @@ export function VoiceSettingsPanel() {
           />
         ) : null}
       </SettingsSection>
-      <ReadAloudSettingsSection />
+      {FORK_READ_ALOUD ? <ReadAloudSettingsSection /> : null}
     </SettingsPageContainer>
   );
 }

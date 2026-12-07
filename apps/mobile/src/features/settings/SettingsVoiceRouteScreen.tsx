@@ -47,6 +47,9 @@ import {
   localVoiceTranscriberAtom,
 } from "../voice-input/VoiceInputProvider";
 
+/** No voice reads replies aloud in this fork, and its models download from upstream's releases (FORK.md). */
+const FORK_READ_ALOUD: boolean = false;
+
 type MicrophonePermission = "checking" | "granted" | "ask" | "denied";
 
 function toMicrophonePermission(response: {
@@ -398,7 +401,7 @@ export function SettingsVoiceRouteScreen() {
             ? gt`Voice input uses the first connected microphone in this list. A wired or Bluetooth microphone is added by name the first time you dictate with it connected; until then it falls under Other. Swipe left on a named microphone to forget it. Android may still use a different microphone if the preferred one can’t be routed.`
             : gt`Voice input uses the first connected microphone in this list. A wired or Bluetooth microphone is added by name the first time you dictate with it connected; until then it falls under Other. Swipe left on a named microphone to forget it.`}
         </Text>
-        <ReadAloudSection />
+        {FORK_READ_ALOUD ? <ReadAloudSection /> : null}
       </ScrollView>
     </SettingsScreen>
   );
