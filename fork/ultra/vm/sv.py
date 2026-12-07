@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # The supervisor of one command in a project's VM: fork/ultra/vm/broker.py starts it by docker exec, as the zone's user,
 # from root's read-only copy mounted at /invz/sv.py, run by the image's python3.
-#   sv.py [--tty] -- <argv...>   runs argv with the environment of the stream's first frame, as its subreaper
+#   sv.py [--tty] [--held-open <s>] -- <argv...>   runs argv with the environment of the stream's first frame, as its
+#                                subreaper; --held-open, for tests, is how long an output may bring nothing once the
+#                                command and what it started are gone
 #   sv.py --kill <pid> <start>   kills that supervisor and every process under it, if it is still the process that
 #                                started then (/proc/<pid>/stat's 22nd field): the broker's way when docker exec is gone
 # Frames on stdin and stdout: [type: 1 byte][length: 4 bytes, big-endian][payload, at most 64 KiB].
@@ -20,6 +22,7 @@ import ctypes
 import fcntl
 import json
 import os
+import select
 import signal
 import struct
 import subprocess
@@ -34,6 +37,9 @@ PENDING_MAX = 16 << 20
 TERM_GRACE = 2.0
 # Once it kills, the supervisor exits within this whatever it is held on (an output nobody reads, say).
 EXIT_DEADLINE = 10.0
+# Once the command and what it started are gone, how long an output may bring nothing before it counts as held open
+# by something the kill missed. Only bytes from the command reset it: a client that reads slowly never trips it.
+HELD_OPEN = 30.0
 PR_SET_CHILD_SUBREAPER = 36
 
 out_lock = threading.Lock()
@@ -132,8 +138,13 @@ def kill_tree(root, grace=TERM_GRACE, reap=lambda: None):
 
 
 class Session:
-    def __init__(self, argv, env, tty):
+    def __init__(self, argv, env, tty, held_open=HELD_OPEN):
         self.tty = tty
+        self.held_open = held_open
+        # Wakes the pumps once the command and what it started are gone; from then on each waits HELD_OPEN at most.
+        self.wake_r, self.wake_w = os.pipe()
+        self.draining = False
+        self.held = False
         self.pending = collections.deque()
         self.size = 0
         self.closing = False
@@ -265,7 +276,16 @@ class Session:
                 pass
 
     def pump(self, fd, kind):
+        watched = [fd, self.wake_r]
         while True:
+            ready, _, _ = select.select(watched, [], [], self.held_open if self.draining else None)
+            if not ready:
+                self.held = True
+                return
+            if self.wake_r in ready:
+                watched = [fd]  # the wake byte stays, for the other pump
+                if fd not in ready:
+                    continue
             try:
                 chunk = os.read(fd, FRAME_MAX)
             except OSError:  # a terminal's master reads EIO once its last slave is closed
@@ -289,9 +309,16 @@ class Session:
         # What the command left running, in its own groups and sessions too, goes with it.
         kill_tree(os.getpid(), reap=self.reap)
         # Z last, after every byte of output, however slowly the stream takes it: each pump ends at its output's end,
-        # which comes once nothing the command started holds it. One that outran the kill holds it till the client goes.
+        # which comes once nothing the command started holds it. An output that brings nothing for HELD_OPEN after the
+        # kill is held by something the kill missed: that ends in F, never a wait for the client to go.
+        self.draining = True
+        os.write(self.wake_w, b"!")
         for pump in pumps:
             pump.join()
+        if self.held:
+            why = f"exit {code}, but its output was held open after it ended: something it started outlived the kill"
+            self.say(b"F", why.encode())
+            return 1
         self.say(b"Z", struct.pack(">i", code))
         return 0
 
@@ -312,23 +339,39 @@ def main(argv):
         if len(argv) != 4 or not (argv[2].isdigit() and argv[3].isdigit()):
             return 2
         target = int(argv[2])
-        if started(target) != argv[3]:
-            return 0  # gone, or its pid is another process's now
-        # Everything under it first, while it still holds its orphans; then itself.
-        kill_tree(target, grace=0)
+        # A handle on the process first: the last kill goes through it, so it never reaches a process that took the pid
+        # since, however long the sweep takes.
         try:
-            os.kill(target, signal.SIGKILL)
+            handle = os.pidfd_open(target)
         except ProcessLookupError:
-            pass
-        return 0
+            return 0  # gone
+        try:
+            if started(target) != argv[3]:
+                return 0  # its pid is another process's now
+            # Everything under it first, while it still holds its orphans; then itself.
+            kill_tree(target, grace=0)
+            try:
+                signal.pidfd_send_signal(handle, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            return 0
+        finally:
+            os.close(handle)
     try:
         send(b"S", f"{os.getpid()} {started(os.getpid())}".encode())
     except OSError:
         return 2
-    tty = argv[1:2] == ["--tty"]
-    rest = argv[2:] if tty else argv[1:]
-    if rest[:1] != ["--"] or len(rest) < 2:
-        send(b"F", b"usage: sv.py [--tty] -- <argv...>")
+    tty, held_open, rest = False, HELD_OPEN, argv[1:]
+    while rest[:1] in (["--tty"], ["--held-open"]):
+        if rest[0] == "--tty":
+            tty, rest = True, rest[1:]
+            continue
+        try:
+            held_open, rest = float(rest[1]), rest[2:]
+        except (IndexError, ValueError):
+            rest = []
+    if rest[:1] != ["--"] or len(rest) < 2 or not held_open > 0:
+        send(b"F", b"usage: sv.py [--tty] [--held-open <s>] -- <argv...>")
         return 2
     try:
         if ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
@@ -341,7 +384,7 @@ def main(argv):
         send(b"F", str(error).encode())
         return 2
     try:
-        session = Session(rest[1:], env, tty)
+        session = Session(rest[1:], env, tty, held_open)
     except OSError as error:
         send(b"F", f"{rest[1]}: {error.strerror}".encode())
         send(b"Z", struct.pack(">i", 127))

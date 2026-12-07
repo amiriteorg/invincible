@@ -383,11 +383,17 @@ class Project:
                 vms = f"{len(held)} VM{'' if len(held) == 1 else 's'}"
                 raise Refused(f"the zone has {vms} already (vms = {self.conf['vms']}): stop one first")
             # A start that fails leaves no pin, however far it got.
+            asked = False
             try:
                 for target, fd in zip(self.pins, folders):
                     pin(fd, target)
+                asked = True
                 self.id = docker(self.conf, *self.run_args()).stdout.strip()
             except (Refused, OSError) as error:
+                if not asked:
+                    # No VM was asked for, so what was pinned goes, whatever Docker could say.
+                    self.unpin()
+                    raise
                 # A run that failed or timed out may have made the VM all the same: one that runs, as asked, keeps its
                 # pins; where Docker can't say, or can't remove it, they stay for stop to take; anything else goes, the
                 # VM first.
@@ -632,6 +638,10 @@ class Relay:
         # SEND_LIMIT. Its pipes are docker exec's alone, but a stream left open by anything else holds no broker up.
         threads[1].join(GRACE + SEND_LIMIT)
         threads[2].join(GRACE)
+        if threads[1].is_alive():
+            # The relay still going at its limit: a client that takes the output too slowly, each send moving. Cancelled,
+            # as a client that leaves is: a missing exit is never called a failure while it may still be on its way.
+            self.end("the relay of its output outlasted its limit: the client reads too slowly")
         with self.ending:
             self.finished = True
         if self.cutting is not None:

@@ -140,7 +140,9 @@ args = sys.argv[1:]
 containers = load()
 ident = lambda name: __import__("hashlib").sha256(name.encode()).hexdigest()
 if args[0] == "inspect":
-    if os.path.exists(f"{here}/inspect-fails"):
+    looks = sum(1 for one in open(f"{here}/docker.log") if json.loads(one)["argv"][0] == "inspect")
+    fails_from = int(open(f"{here}/inspect-fails-from").read()) if os.path.exists(f"{here}/inspect-fails-from") else 0
+    if os.path.exists(f"{here}/inspect-fails") or 0 < fails_from <= looks:
         sys.exit("Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?")
     if args[-1] not in containers:
         sys.exit(f"Error: No such container: {args[-1]}")
@@ -1777,5 +1779,199 @@ NodeTest.test(
     } finally {
       t1.done();
     }
+  },
+);
+
+NodeTest.test(
+  "a start whose pin fails while Docker can't answer either leaves no pin",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      // Docker answers ensure's first look, then nothing.
+      NodeFS.writeFileSync(NodePath.join(t1.dir, "inspect-fails-from"), "2");
+      const broker = await t1.start("--no-space", "worktrees");
+      const { reply } = await talk(
+        t1.socketPath,
+        [line({ op: "ensure", project: `${t1.projects}/proj` })],
+        { end: true },
+      );
+      NodeAssert.deepEqual(await broker.exits, [1], broker.log());
+      NodeAssert.match(reply.error ?? "", /couldn't pin .*worktrees: No space left on device/);
+      NodeAssert.deepEqual(t1.pins(), {});
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a client that reads, but too slowly, is cut off as cancelled, never told of a failure",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      // The relay waits the grace and the send limit in all, 0.7 s here, which this client outlasts while it reads.
+      const broker = await t1.start(
+        "--grace",
+        "0.2",
+        "--send-limit",
+        "0.5",
+        "--send-buffer",
+        "4096",
+      );
+      let data = Buffer.alloc(0);
+      // The client's own pace: 4 KiB, then nothing for 0.3 s, again and again.
+      const sock = NodeNet.connect({
+        path: t1.socketPath,
+        onread: {
+          buffer: Buffer.alloc(4096),
+          callback: (size, buffer) => {
+            data = Buffer.concat([data, buffer.subarray(0, size)]);
+            setTimeout(() => sock.resume(), 300);
+            return false;
+          },
+        },
+      });
+      sock.on("error", () => undefined);
+      const closed = new Promise((resolve) => sock.on("close", resolve));
+      sock.on("connect", () => {
+        sock.write(
+          line({
+            op: "exec",
+            project,
+            cwd: project,
+            argv: ["head", "-c", "100000", "/dev/zero"],
+            tty: false,
+          }),
+        );
+        sock.write(env({ PATH: "/usr/bin:/bin" }));
+      });
+      const exits = await broker.exits;
+      await closed;
+      const got = frames(data.subarray(data.indexOf(10) + 1));
+      NodeAssert.deepEqual(
+        got.filter(([kind]) => kind === "F").map(([, body]) => body.toString()),
+        [],
+      );
+      NodeAssert.deepEqual(exits, [1], broker.log());
+      NodeAssert.match(broker.log(), /outlasted its limit: the client reads too slowly/);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "an output held open after the command ended, by something the kill missed, ends in a failure, not a wait",
+  ONLY_LINUX,
+  async () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-held-"));
+    const holderSocket = NodePath.join(dir, "holder.sock");
+    // Outside the command's session, so no kill of the supervisor's reaches it: it takes the command's stdout, and keeps it.
+    const holder = NodeChildProcess.spawn(
+      PYTHON,
+      [
+        "-I",
+        "-c",
+        [
+          "import socket, sys, time",
+          "s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1)",
+          "print('ready', flush=True)",
+          "c, _ = s.accept()",
+          "kept = socket.recv_fds(c, 1, 1)",
+          "c.sendall(b'k')",
+          "time.sleep(300)",
+        ].join("\n"),
+        holderSocket,
+      ],
+      { stdio: ["ignore", "pipe", "inherit"] },
+    );
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let said = "";
+        holder.stdout!.on("data", (chunk: Buffer) => {
+          said += chunk.toString();
+          if (said.includes("ready\n")) resolve();
+        });
+        holder.on("close", () => reject(new Error("the holder ended")));
+      });
+      const command =
+        "import socket, sys; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); socket.send_fds(s, [b'x'], [1]); s.recv(1)";
+      const sv = NodeChildProcess.spawn(
+        PYTHON,
+        [
+          "-I",
+          NodePath.join(HERE, "sv.py"),
+          "--held-open",
+          "0.5",
+          "--",
+          PYTHON,
+          "-I",
+          "-c",
+          command,
+          holderSocket,
+        ],
+        { cwd: dir, stdio: ["pipe", "pipe", "inherit"] },
+      );
+      let out = Buffer.alloc(0);
+      sv.stdout.on("data", (chunk: Buffer) => (out = Buffer.concat([out, chunk])));
+      const ended = new Promise((resolve) => sv.on("close", resolve));
+      sv.stdin.write(env({ PATH: "/usr/bin:/bin" }));
+      sv.stdin.write(frame("C"));
+      await ended;
+      sv.stdin.destroy();
+      const got = frames(out).filter(([kind]) => kind !== "S" && kind !== "P");
+      NodeAssert.deepEqual(
+        got.map(([kind]) => kind),
+        ["F"],
+        JSON.stringify(got.map(([kind, body]) => [kind, body.toString()])),
+      );
+      NodeAssert.match(got[0]![1].toString(), /held open/);
+    } finally {
+      holder.kill("SIGKILL");
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test(
+  "a slow reader of the output, reading on, never trips the held-open bound",
+  ONLY_LINUX,
+  async () => {
+    const sv = NodeChildProcess.spawn(
+      PYTHON,
+      [
+        "-I",
+        NodePath.join(HERE, "sv.py"),
+        "--held-open",
+        "0.5",
+        "--",
+        "head",
+        "-c",
+        "300000",
+        "/dev/zero",
+      ],
+      { cwd: NodeOS.tmpdir(), stdio: ["pipe", "pipe", "inherit"] },
+    );
+    let out = Buffer.alloc(0);
+    // The reader's own pace: what comes, then nothing for 0.2 s, again and again, longer than the bound in all.
+    sv.stdout.on("data", (chunk: Buffer) => {
+      out = Buffer.concat([out, chunk]);
+      sv.stdout.pause();
+      setTimeout(() => sv.stdout.resume(), 200);
+    });
+    const ended = new Promise((resolve) => sv.on("close", resolve));
+    sv.stdin.write(env({ PATH: "/usr/bin:/bin" }));
+    sv.stdin.write(frame("C"));
+    await ended;
+    sv.stdin.destroy();
+    const got = frames(out).filter(([kind]) => kind !== "S" && kind !== "P");
+    NodeAssert.equal(
+      Buffer.concat(got.filter(([kind]) => kind === "O").map(([, body]) => body)).length,
+      300000,
+    );
+    NodeAssert.deepEqual(got.at(-1), ["Z", Buffer.from([0, 0, 0, 0])]);
   },
 );
