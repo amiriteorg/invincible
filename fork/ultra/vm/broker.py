@@ -708,10 +708,15 @@ def serve(conn, zone, conf_path):
 
 
 def linger(conn):
-    """The refusal read before the connection closes, whatever the client is still sending: at most 16 MiB, or 1 s."""
+    """The refusal read before the connection closes, whatever the client is still sending: at most 16 MiB, or 1 s in
+    all."""
     conn.shutdown(socket.SHUT_WR)
-    conn.settimeout(1)
+    until = time.monotonic() + 1
     for _ in range(256):
+        left = until - time.monotonic()
+        if left <= 0:
+            break
+        conn.settimeout(left)
         if not conn.recv(65536):
             break
 
