@@ -1,6 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off extendsNativeError:off globalDate:off globalTimers:off globalConsole:off - Node's alone, with nothing installed.
-// The only program that reads the owner's Apple push key (FORK.md, "Push"). It runs as invpush, from a root-owned copy of
-// this one file, and imports nothing but Node. Whoever may write to its socket can have a notification sent: the words, the
+// The only program that reads the owner's Apple push key (FORK.md, "Push"). It runs as its zone's push user, from a
+// root-owned copy of this one file, and imports nothing but Node. Whoever may write to its socket can have a notification sent: the words, the
 // payload, the topic and the two hosts are made here, so that is all they can do.
 //
 // One JSON line in, one JSON line out, then the connection ends:
@@ -302,6 +302,15 @@ function readRoots(file: string, owner: number): string {
   }
 }
 
+/**
+ * A zone's key folder, from where root installed this program (fork/push/setup.sh): `/opt/invz-<zone>/push` reads
+ * `/etc/invz-<zone>-push`. Nothing else names it, so no caller can point it at another key. Null anywhere else.
+ */
+export function keyFolder(installedAt: string): string | null {
+  const zone = /^\/opt\/invz-([a-z0-9]{2,12})\/push$/.exec(installedAt)?.[1];
+  return zone === undefined ? null : `/etc/invz-${zone}-push`;
+}
+
 /** `config.json` ({"teamId","keyId"}) and `AuthKey.p8` in the folder. Throws, naming the file and never its words. */
 export function readKey(folder: string, owner = 0): Key {
   const config = NodePath.join(folder, "config.json");
@@ -595,14 +604,19 @@ export function serve(
   return server.listen(options as NodeNet.ListenOptions);
 }
 
-// systemd opened the socket (invincible-push.socket) and passes it as the first descriptor after the standard three.
+// systemd opened the socket (invz-<zone>-push.socket) and passes it as the first descriptor after the standard three.
 if (import.meta.main) {
-  if (process.env.LISTEN_FDS !== "1" || process.env.LISTEN_PID !== String(process.pid)) {
-    console.error("run by invincible-push.service, which is given its socket");
+  const folder = keyFolder(import.meta.dirname);
+  if (
+    process.env.LISTEN_FDS !== "1" ||
+    process.env.LISTEN_PID !== String(process.pid) ||
+    folder === null
+  ) {
+    console.error("run from /opt/invz-<zone>/push by invz-<zone>-push.service, given its socket");
     process.exit(1);
   }
   const sender = new Sender({
-    key: () => readKey("/etc/invincible-push"),
+    key: () => readKey(folder),
     log: (line) => console.log(line),
   });
   const server = serve(sender, { fd: 3 });

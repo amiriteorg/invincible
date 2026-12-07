@@ -13,6 +13,7 @@ import * as NodeTest from "node:test";
 import {
   APPLE,
   bearer,
+  keyFolder,
   LIMITS,
   parse,
   payload,
@@ -619,6 +620,22 @@ NodeTest.test("the socket: one that says nothing is let go of", { timeout: 10_00
 
 const read = (name: string) => NodeFS.readFileSync(NodePath.join(HERE, name), "utf8");
 const says = (text: string, line: string) => NodeAssert.ok(text.split("\n").includes(line), line);
+NodeTest.test("a zone's sender reads its own zone's key, never the old fork's", () => {
+  NodeAssert.doesNotMatch(read("sender.ts"), /\/etc\/invincible-push/);
+  // Where setup.sh puts it, as is: the folder is worked out from there, never from an argument or a variable.
+  says(read("setup.sh"), 'install -o root -g root -m 644 sender.ts check.ts "$ZONE_BASE/push/"');
+  NodeAssert.equal(keyFolder("/opt/invz-inv2a/push"), "/etc/invz-inv2a-push");
+  for (const place of [
+    HERE,
+    "/opt/invincible-app/push",
+    "/opt/invz-inv2a/push/x",
+    "/opt/invz-Inv2a/push",
+    "/opt/invz-a/push",
+    "/opt/invz-a/b/push",
+    "/opt/invz-inv2a/push/../../invz-other/push",
+  ])
+    NodeAssert.equal(keyFolder(place), null, place);
+});
 NodeTest.test("the unit: its own user, nothing it can write, and never without its rule", () => {
   const unit = read("invz-push.service");
   for (const line of [
