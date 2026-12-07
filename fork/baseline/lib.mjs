@@ -324,6 +324,232 @@ export function cost(entries) {
   return { usd, requests };
 }
 
+/**
+ * DeepSeek's list prices for deepseek-flash, USD a million tokens, as the TB2 rig prices token counts (invincible-agent's
+ * bench/prices.json, from https://api-docs.deepseek.com/quick_start/pricing, read 2026-12-06). A harness that can't price
+ * DeepSeek's requests itself is priced from its tokens with these.
+ */
+export const DEEPSEEK_FLASH_PRICES = {
+  offPeak: { hit: 0.003, miss: 0.15, output: 0.6 },
+  peak: { hit: 0.006, miss: 0.3, output: 1.2 },
+};
+
+const tokens = (count) => (Number.isFinite(count) && count > 0 ? count : 0);
+
+/** One request's cost from its tokens: cache hits, misses and output (DeepSeek bills a model's thinking as output). */
+export function tokenCost({ hit, miss, output }, peak) {
+  const price = peak ? DEEPSEEK_FLASH_PRICES.peak : DEEPSEEK_FLASH_PRICES.offPeak;
+  return (
+    (tokens(hit) * price.hit + tokens(miss) * price.miss + tokens(output) * price.output) / 1e6
+  );
+}
+
+/** Claude Code's file tools as the scan reads Invincible-Agent's: by name and by `path`; its shell is bash. */
+const CLAUDE_TOOLS = {
+  Bash: "bash",
+  Read: "read",
+  Write: "write",
+  Edit: "edit",
+  MultiEdit: "edit",
+  NotebookEdit: "edit",
+};
+
+function claudeCall(name, input) {
+  const args = input !== null && typeof input === "object" ? input : {};
+  const { file_path: filePath, notebook_path: notebookPath, ...rest } = args;
+  const path = filePath ?? notebookPath;
+  const mapped = CLAUDE_TOOLS[name];
+  if (mapped === undefined) return { name: String(name), args };
+  return {
+    name: mapped,
+    args: typeof path === "string" && mapped !== "bash" ? { path, ...rest } : args,
+  };
+}
+
+const jsonLines = (text) =>
+  String(text)
+    .split("\n")
+    .flatMap((line) => {
+      try {
+        const event = JSON.parse(line);
+        return event !== null && typeof event === "object" ? [event] : [];
+      } catch {
+        return [];
+      }
+    });
+
+/**
+ * A Claude Code run from its stream-json output (`claude --print --output-format=stream-json --verbose`): its tool calls and
+ * model requests as the scan and the cost read Invincible-Agent's, and why it didn't end in success, or null. Each message's
+ * usage counts once, however many events carry it; a request is priced from its tokens, as Claude Code can't price
+ * DeepSeek's.
+ */
+export function readClaude(text, { peak }) {
+  const entries = [];
+  const calls = new Set();
+  const usage = new Map();
+  let end = null;
+  for (const event of jsonLines(text)) {
+    if (event.type === "result") end = event;
+    if (event.type !== "assistant" || event.message === null || typeof event.message !== "object")
+      continue;
+    const session = event.session_id ?? null;
+    for (const block of Array.isArray(event.message.content) ? event.message.content : []) {
+      if (block?.type !== "tool_use" || calls.has(block.id)) continue;
+      if (block.id !== undefined) calls.add(block.id);
+      entries.push({ type: "tool_call", session, ...claudeCall(block.name, block.input) });
+    }
+    if (typeof event.message.id === "string" && event.message.usage) {
+      usage.set(event.message.id, { session, used: event.message.usage });
+    }
+  }
+  for (const { session, used } of usage.values()) {
+    const cost = tokenCost(
+      {
+        hit: used.cache_read_input_tokens,
+        miss: tokens(used.input_tokens) + tokens(used.cache_creation_input_tokens),
+        output: used.output_tokens,
+      },
+      peak,
+    );
+    entries.push({ type: "usage", session, cost_usd: cost });
+  }
+  const error =
+    end === null
+      ? "it ended without a result"
+      : end.subtype === "success" && end.is_error !== true
+        ? null
+        : `its result was ${end.subtype}${end.is_error === true ? ", an error" : ""}`;
+  return { entries, error };
+}
+
+/** OpenCode's file tools name their file `filePath`: the scan reads it as `path`. */
+const OPENCODE_FILE_TOOLS = new Set(["read", "write", "edit"]);
+
+/**
+ * An OpenCode run from its JSON events (`opencode run --format=json`): its tool calls once each, a request for each step's
+ * end, priced from its tokens (its thinking billed as output), and why it didn't end cleanly, or null. A step that
+ * reports no tokens leaves its cost unknown.
+ */
+export function readOpenCode(text, { peak }) {
+  const entries = [];
+  const calls = new Set();
+  let errors = 0;
+  for (const event of jsonLines(text)) {
+    const session = event.sessionID ?? null;
+    const part = event.part !== null && typeof event.part === "object" ? event.part : {};
+    if (event.type === "error") errors += 1;
+    if (event.type === "tool_use" && part.type === "tool") {
+      const id = part.callID ?? part.id;
+      if (id !== undefined && calls.has(id)) continue;
+      if (id !== undefined) calls.add(id);
+      const input =
+        part.state?.input !== null && typeof part.state?.input === "object" ? part.state.input : {};
+      const { filePath, ...rest } = input;
+      const name = String(part.tool);
+      const args =
+        OPENCODE_FILE_TOOLS.has(name) && typeof filePath === "string"
+          ? { path: filePath, ...rest }
+          : input;
+      entries.push({ type: "tool_call", session, name, args });
+    }
+    if (event.type === "step_finish") {
+      const used = part.tokens;
+      const cost =
+        used === null || typeof used !== "object"
+          ? null
+          : tokenCost(
+              {
+                hit: used.cache?.read,
+                miss: tokens(used.input) + tokens(used.cache?.write),
+                output: tokens(used.output) + tokens(used.reasoning),
+              },
+              peak,
+            );
+      entries.push({ type: "usage", session, cost_usd: cost });
+    }
+  }
+  return {
+    entries,
+    error: errors > 0 ? `${errors} error ${errors === 1 ? "event" : "events"}` : null,
+  };
+}
+
+/** Each harness as a report names it. Only Wrangler's runs have someone to ask; a headless one has nobody. */
+export const HARNESS_TITLES = {
+  wrangler: "Wrangler (Invincible-Agent through the zone's API)",
+  "invincible-agent": "Invincible-Agent, bare (headless, -p)",
+  "claude-code": "Claude Code (headless, --print)",
+  opencode: "OpenCode (headless, run)",
+};
+
+/**
+ * Runs of the same tasks side by side, one a harness (each run's report.json): each harness's numbers over its tasks with
+ * a verdict (the clean ones counted apart), then each task in each. Interventions only where a harness can ask a person.
+ */
+export function comparison(reports) {
+  const harnessOf = (report) => report.meta?.harness ?? "wrangler";
+  const titleOf = (report) => HARNESS_TITLES[harnessOf(report)] ?? harnessOf(report);
+  const summary = reports.map((report) => {
+    const judged = report.records.filter((record) => record.outcome !== "error");
+    const passed = judged.filter((record) => record.pass === true).length;
+    const priced = judged.filter((record) => typeof record.usd === "number");
+    const spent = priced.reduce((sum, record) => sum + record.usd, 0);
+    // A task whose cost is unknown leaves the spend a lower bound.
+    const least = priced.length < judged.length ? "at least " : "";
+    const minutes = judged.reduce((sum, record) => sum + (record.wallMinutes ?? 0), 0);
+    const clean = judged.filter((record) => record.taint === "clean").length;
+    const asked =
+      harnessOf(report) === "wrangler"
+        ? String(judged.reduce((sum, record) => sum + (record.interventions ?? 0), 0))
+        : "can't ask";
+    return [
+      titleOf(report),
+      `${judged.length} (${clean} clean)`,
+      `${passed} / ${judged.length}`,
+      `${least}${dollars(spent)}`,
+      passed > 0 ? `${least}${dollars(spent / passed)}` : "n/a",
+      minutes.toFixed(1),
+      asked,
+    ];
+  });
+  const ids = [...new Set(reports.flatMap((report) => report.records.map((record) => record.id)))];
+  const cell = (record) => {
+    if (record === undefined) return "not run";
+    if (record.outcome === "error") return "error";
+    const verdict = `${record.pass === true ? "pass" : "fail"}${record.taint === "clean" ? "" : ` (${record.taint})`}`;
+    const spent = typeof record.usd === "number" ? dollars(record.usd) : "$ unknown";
+    return `${verdict}, ${spent}, ${(record.wallMinutes ?? 0).toFixed(1)} min`;
+  };
+  const row = (cells) => `| ${cells.join(" | ")} |`;
+  return [
+    "## Per harness",
+    "",
+    row([
+      "Harness",
+      "Tasks with a verdict",
+      "Passed",
+      "$",
+      "$ per success",
+      "Wall minutes",
+      "Interventions",
+    ]),
+    row(Array.from({ length: 7 }, () => "---")),
+    ...summary.map(row),
+    "",
+    "## Per task",
+    "",
+    row(["Task", ...reports.map(titleOf)]),
+    row(Array.from({ length: reports.length + 1 }, () => "---")),
+    ...ids.map((id) =>
+      row([
+        id,
+        ...reports.map((report) => cell(report.records.find((record) => record.id === id))),
+      ]),
+    ),
+  ].join("\n");
+}
+
 /** A ratio with what it divides, as fork/ultra/metrics.py shows its own, so it can be checked by hand. */
 export function ratio(numerator, denominator, shown, places) {
   const value = denominator ? (numerator / denominator).toFixed(places) : "n/a";
