@@ -240,27 +240,23 @@ export const make = Effect.fn("OwnPush.make")(function* (
         if (!(yield* load)) return "unavailable" as const;
         const registration = lowered(asked);
         const held = devices.get(registration.deviceId);
-        // A phone with no token, or with notifications off, takes no place. This session lets go of its own entry for
-        // the id and of every entry holding the phone's token (an app installed again has a new id); an owner's session,
-        // of another session's too.
+        // A phone with no token, or with notifications off, takes no place. This session lets go of its entries under
+        // the phone's id or holding its token (an app installed again has a new id); an owner's session, of another
+        // session's too, token or not, since stopping a phone is the safe direction.
         if (
           registration.pushToken === undefined ||
           !registration.preferences.notificationsEnabled
         ) {
-          const phone = (id: string, device: Device) =>
-            id === registration.deviceId ||
-            (registration.pushToken !== undefined &&
-              device.registration.pushToken === registration.pushToken);
-          const own = [...devices].filter(
-            ([id, device]) => device.sessionId === sessionId && phone(id, device),
+          const found = [...devices].filter(
+            ([id, device]) =>
+              id === registration.deviceId ||
+              (registration.pushToken !== undefined &&
+                device.registration.pushToken === registration.pushToken),
           );
-          const others = [...devices].filter(
-            ([, device]) =>
-              device.sessionId !== sessionId &&
-              registration.pushToken !== undefined &&
-              device.registration.pushToken === registration.pushToken,
-          );
-          const gone = own.map(([id]) => id);
+          const gone = found
+            .filter(([, device]) => device.sessionId === sessionId)
+            .map(([id]) => id);
+          const others = found.filter(([, device]) => device.sessionId !== sessionId);
           if (others.length > 0) {
             const sessions = yield* activeSessions;
             if (sessions === null) return "unavailable" as const;

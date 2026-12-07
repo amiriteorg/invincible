@@ -572,10 +572,10 @@ describe("own push", () => {
         assert.deepEqual(keptPhones(t.secrets), []);
         assert.equal(yield* push.register(PHONE, registration(), false), "ok");
         const off = { ...registration().preferences, notificationsEnabled: false };
-        // A reader's word, or another phone's, changes nothing of this session's phone.
+        // A reader's word changes nothing of this session's phone, whatever token it carries.
         assert.equal(yield* push.register(READER, registration({ preferences: off }), false), "ok");
         const another = registration({ pushToken: "cd".repeat(32), preferences: off });
-        assert.equal(yield* push.register(OTHER, another, false), "ok");
+        assert.equal(yield* push.register(READER, another, false), "ok");
         assert.deepEqual(keptPhones(t.secrets), ["session-phone:phone-1"]);
         assert.equal(yield* push.register(PHONE, registration({ preferences: off }), false), "ok");
         assert.deepEqual(keptPhones(t.secrets), []);
@@ -599,6 +599,17 @@ describe("own push", () => {
         const repaired = registration({ deviceId: "phone-1c", preferences: off });
         assert.equal(yield* push.register(OTHER, repaired, false), "ok");
         assert.deepEqual(keptPhones(t.secrets), []);
+        // A re-paired owner's opt-out under the phone's id lets go of the entry another session holds there, whatever
+        // token it carries (upstream sends none with notifications off), and nothing more is sent.
+        assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+        assert.equal(yield* push.register(OTHER, another, false), "ok");
+        assert.deepEqual(keptPhones(t.secrets), []);
+        assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+        const { pushToken: _dropped, ...tokenlessOff } = registration({ preferences: off });
+        assert.equal(yield* push.register(OTHER, tokenlessOff, false), "ok");
+        assert.deepEqual(keptPhones(t.secrets), []);
+        yield* push.tell([question({ name: "after" })]);
+        assert.deepEqual(t.sent, []);
       }).pipe(Effect.provide(t.layer));
     },
   );
