@@ -1,0 +1,39 @@
+{
+  "id": "fork-67",
+  "repo": "invincible",
+  "pr": 67,
+  "calibration": false,
+  "startedAt": "2026-12-07T16:22:15.869Z",
+  "peak": false,
+  "leakCheck": "the zone's mirror and project hold nothing past the parent",
+  "threadId": "mcp:e81350a4-fb59-4e1f-acf3-452a5e56a0c6",
+  "outcome": "finished",
+  "runStatus": "completed",
+  "runtimeMode": "full-access",
+  "interventions": 0,
+  "wallMinutes": 1.8249,
+  "agentMinutes": 1.8249,
+  "balance": {
+    "before": {
+      "currency": "USD",
+      "micros": 84440000
+    },
+    "after": {
+      "currency": "USD",
+      "micros": 84430000
+    },
+    "spent": 10000
+  },
+  "transcript": "read",
+  "looks": [],
+  "taint": "clean",
+  "usd": 0.020769822000000004,
+  "requests": 38,
+  "flags": [],
+  "checkMinutes": 0.0452,
+  "pass": true,
+  "failing": [],
+  "missing": [],
+  "reason": null,
+  "endedAt": "2026-12-07T16:24:21.998Z"
+}

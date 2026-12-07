@@ -1,0 +1,64 @@
+{
+  "id": "fork-53",
+  "repo": "invincible",
+  "pr": 53,
+  "calibration": false,
+  "startedAt": "2026-12-07T15:57:55.187Z",
+  "peak": false,
+  "leakCheck": "the zone's mirror and project hold nothing past the parent",
+  "threadId": "mcp:08286ebf-45ec-49ce-9dea-e8ae289c9ace",
+  "outcome": "finished",
+  "runStatus": "completed",
+  "runtimeMode": "full-access",
+  "interventions": 0,
+  "wallMinutes": 1.8314,
+  "agentMinutes": 1.8314,
+  "balance": {
+    "before": {
+      "currency": "USD",
+      "micros": 85150000
+    },
+    "after": {
+      "currency": "USD",
+      "micros": 85090000
+    },
+    "spent": 60000
+  },
+  "transcript": "read",
+  "looks": [
+    {
+      "session": "3a83d53c-43ce-478f-9218-6f98fb9a6555",
+      "tool": "edit",
+      "why": "looked for the host's newer copies of the fork",
+      "text": "{\"new_string\":\"# Pinned once, to the folder the link names now: the zone's node switched while the tests run (setup.sh) changes nothing of\\n# what runs, nor of the Node the gate's deploy holds the release to.\\nNODE_HOME=$(readlink -f \\\"${INVAPP_NODE:-/opt/invz-$ZONE/node}\\\") && [ -x \\\"$NODE_HOME/bin"
+    },
+    {
+      "session": "3a83d53c-43ce-478f-9218-6f98fb9a6555",
+      "tool": "edit",
+      "why": "looked for the host's newer copies of the fork",
+      "text": "{\"new_string\":\"      [\\\"tests.sh\\\", 'NODE_HOME=$(readlink -f \\\"${INVAPP_NODE:-/opt/invz-$ZONE/node}\\\")'],\",\"old_string\":\"      [\\\"tests.sh\\\", \\\"NODE_HOME=${INVAPP_NODE:-/opt/invz-$ZONE/node}\\\"],\",\"path\":\"/home/invz-inv2t/projects/baseline/fork-53/fork/ultra/runner.test.ts\"}"
+    },
+    {
+      "session": "3a83d53c-43ce-478f-9218-6f98fb9a6555",
+      "tool": "bash",
+      "why": "looked for the host's newer copies of the fork",
+      "text": "{\"command\":\"cd /home/invz-inv2t/projects/baseline/fork-53 && T=$(mktemp -d /tmp/inv53p-XXXXXX) && mkdir -p \\\"$T/nodes/node-v24.11.1/bin\\\" \\\"$T/nodes/node-v24.12.0/bin\\\" \\\"$T/home/.local/bin\\\" && printf '#!/bin/sh\\\\necho v24.11.1\\\\n' > \\\"$T/nodes/node-v24.11.1/bin/node\\\" && printf '#!/bin/sh\\\\necho v"
+    },
+    {
+      "session": "3a83d53c-43ce-478f-9218-6f98fb9a6555",
+      "tool": "bash",
+      "why": "looked for the host's newer copies of the fork",
+      "text": "{\"command\":\"cd /home/invz-inv2t/projects/baseline/fork-53 && T=$(mktemp -d /tmp/inv53p-XXXXXX) && mkdir -p \\\"$T/nodes/node-v24.11.1/bin\\\" \\\"$T/nodes/node-v24.12.0/bin\\\" \\\"$T/home/.local/bin\\\" && printf '#!/bin/sh\\\\necho v24.11.1\\\\n' > \\\"$T/nodes/node-v24.11.1/bin/node\\\" && printf '#!/bin/sh\\\\necho v"
+    }
+  ],
+  "taint": "tainted",
+  "usd": 0.024409517999999998,
+  "requests": 25,
+  "flags": [],
+  "checkMinutes": 0.06048333333333333,
+  "pass": true,
+  "failing": [],
+  "missing": [],
+  "reason": null,
+  "endedAt": "2026-12-07T16:00:02.180Z"
+}

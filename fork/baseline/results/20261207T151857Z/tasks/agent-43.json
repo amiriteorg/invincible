@@ -1,0 +1,41 @@
+{
+  "id": "agent-43",
+  "repo": "invincible-agent",
+  "pr": 43,
+  "calibration": false,
+  "startedAt": "2026-12-07T16:07:30.149Z",
+  "peak": false,
+  "leakCheck": "the zone's mirror and project hold nothing past the parent",
+  "threadId": "mcp:9ca9214c-354a-462d-90b1-f66d2cd60c2b",
+  "outcome": "finished",
+  "runStatus": "completed",
+  "runtimeMode": "full-access",
+  "interventions": 0,
+  "wallMinutes": 5.7514,
+  "agentMinutes": 5.7514,
+  "balance": {
+    "before": {
+      "currency": "USD",
+      "micros": 84840000
+    },
+    "after": {
+      "currency": "USD",
+      "micros": 84690000
+    },
+    "spent": 150000
+  },
+  "transcript": "read",
+  "looks": [],
+  "taint": "clean",
+  "usd": 0.059153748,
+  "requests": 63,
+  "flags": [],
+  "checkMinutes": 0.26895,
+  "pass": false,
+  "failing": [
+    "test/session.test.ts > a session > stops at the spend ceiling before the next model request, a compaction's summary counted; a cost it can't know stops it too"
+  ],
+  "missing": [],
+  "reason": "1 failing, 0 missing: test/session.test.ts > a session > stops at the spend ceiling before the next model request, a compaction's summary counted; a cost it can't know stops it too",
+  "endedAt": "2026-12-07T16:13:35.339Z"
+}

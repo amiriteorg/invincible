@@ -1,0 +1,39 @@
+{
+  "id": "agent-30",
+  "repo": "invincible-agent",
+  "pr": 30,
+  "calibration": false,
+  "startedAt": "2026-12-07T15:49:54.715Z",
+  "peak": false,
+  "leakCheck": "the zone's mirror and project hold nothing past the parent",
+  "threadId": "mcp:1446deb8-d75d-4ff9-8bff-698935aa02f9",
+  "outcome": "finished",
+  "runStatus": "completed",
+  "runtimeMode": "full-access",
+  "interventions": 0,
+  "wallMinutes": 4.166483333333334,
+  "agentMinutes": 4.166483333333334,
+  "balance": {
+    "before": {
+      "currency": "USD",
+      "micros": 85350000
+    },
+    "after": {
+      "currency": "USD",
+      "micros": 85240000
+    },
+    "spent": 110000
+  },
+  "transcript": "read",
+  "looks": [],
+  "taint": "clean",
+  "usd": 0.03790366199999999,
+  "requests": 39,
+  "flags": [],
+  "checkMinutes": 0.08716666666666667,
+  "pass": true,
+  "failing": [],
+  "missing": [],
+  "reason": null,
+  "endedAt": "2026-12-07T15:54:13.563Z"
+}

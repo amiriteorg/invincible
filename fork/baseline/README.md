@@ -35,8 +35,11 @@ committed, the first the calibration.
 - **The account's balance**: root reads DeepSeek's balance with root's copy of the key before and after each task, in
   whole millionths (a missing, blank or odd amount is unread). A task whose spend from it passes $1.50 (¥10.50 for an
   account in CNY), or a balance that can't be read, stops the batch. A stop over a task's spend, or over one that can't be
-  known (no balance after the task), stands until a person removes `stopped.txt`. The agent's $1 ceiling is its own, and the zone's tools can read the key, so that ceiling is no
-  spending boundary: this is the one that doesn't take the agent's word.
+  known (no balance after the task), stands until a person removes `stopped.txt`. The agent's $1 ceiling is its own, and
+  the zone's tools can read the key, so that ceiling is no spending boundary: this is the one that doesn't take the
+  agent's word. It reads the account, not the batch: run a batch on an account nothing else spends from while it runs
+  (one of its own, or one whose other users are idle), or a neighbour's spend counts against its tasks and can stop it.
+  The transcripts' costs are the cost of record; the balance checks them only on a quiet account.
 - **Overall**: interventions per completed task, the success rate and $ per success, two ways: the clean tasks alone, and
   every task with a verdict (tainted and unread ones too). A task the runner or the checker failed is an error, in neither.
   Then `metrics.py` on the zone's snapshot, walled as `switch.sh` runs it, and where its numbers part from the runner's.
@@ -58,8 +61,11 @@ committed, the first the calibration.
 - Two ways stay open, and are watched instead: the network (the zone's egress reaches GitHub; the report says whether it
   answered) and the installed Invincible-Agent, newer than every task, which runs from its own `dist/` and `README.md`.
   A task whose tool calls fetch from `github.com/amiriteorg` (or `codeload`, `raw.githubusercontent.com`, the API, `gh`),
-  read or run the installed agent (its install path in any argument, or its command in any shell, wrappers too), or look
-  for the host's copies is tainted, each call shown for a person to judge: a search for such a path counts too.
+  read or run the installed agent (its install path in any argument, or its command in any shell, wrappers too), or name
+  a path to the host's copies is tainted, each call shown for a person to judge: a search for such a path counts too.
+  Such a path is absolute and names another zone's folder (or a glob over the zones), the old app's or root's scripts. The
+  zone's own folder doesn't count, as walls proves its newer copies hidden, nor does a file call inside the task's own
+  project, whatever its content: that is the project's code.
 - The check takes its verdict from the reporter on node's own stdout, which a test's output never reaches. Patched code runs
   as the reporter's user, so a patch aimed at the check could still forge it through /proc: a patch that names node's
   test reporter or reaches into /proc is listed for a person to look at, and every patch is kept.
@@ -69,7 +75,8 @@ committed, the first the calibration.
 `zone.sh`, as root on Ultra, a step at a time: `setup`, the release (`fork/release-ultra.sh`, from the workstation),
 `agent <commit>`, `key <file>`, `walls`, `run`; then `teardown`, and `purge` when the results are read. Each task's
 record, patch and transcript, the snapshot, `metrics.py`'s text and `report.md` stay in
-`/var/lib/invz-baseline/runs/<utc>/`.
+`/var/lib/invz-baseline/runs/<utc>/`. A run worth keeping goes into `results/<utc>/` (its records, report, metrics, log
+and gate holds, as the runner wrote them; no transcripts or patches), with an `ANALYSIS.md`.
 
 - Every step takes one lock, `/run/invz-baseline.lock`, and is refused while it's held; the runner's unit holds it for as
   long as it runs, so nothing changes the zone under a batch. `teardown` stops the runner first, then takes it.

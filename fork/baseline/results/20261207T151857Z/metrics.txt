@@ -1,0 +1,16 @@
+schema: migration 131
+window: 7 days to 2026-12-07T16:24:05Z
+completed tasks, A (settled in the window): 0
+completed tasks, B (last run completed in the window, then an hour without one): 0
+task families at work in the window that neither counts: 15
+stale runs (never ended, asked for over a day before the window's end): 0
+interventions: 0 = 0 prompts from a person + 0 waits on a person
+interventions per completed task, A: 0 / 0 = n/a
+interventions per completed task, B: 0 / 0 = n/a
+agent minutes unattended: 52
+minutes unattended per intervention: 52 / 0 = n/a
+automatic wakes from pull request watches: 0
+merged tasks: 0 (0 report a cost in USD, 0 don't)
+$ per merged task: 0.00 / 0 = n/a (USD, of those that report a cost)
+cost: each agent session at its highest reported cumulative cost, once; a task's sessions added up
+not counted: an agent answering a request with t3_pending_request counts as a person; a person's Stop or rollback is no intervention, and a rolled-back run's work is left out; only ACP agents report a cost
