@@ -1,0 +1,262 @@
+# The team workflow: one task, several agents, one tested result (design only)
+
+Nothing here is built yet. The team workflow splits one task across 2 to 5 agents working in parallel, each in its own
+worktree. It merges their work into one branch, tests that branch whole, and delivers it as one pull request.
+
+On a task one agent can hold, one agent does as well alone. In the 7 December baseline, Wrangler with IA passed 13 of 15
+tasks, bare IA 14 and Claude Code 14. The team is for tasks that split: what it adds is the planning, the integration
+and testing the whole. It is built from the PR loop (`pr-loop.ts`), the checks gate (`lib/gate.mjs`) and the worktree
+lib (`lib/worktree.mjs`), and runs in the workflow engine as they do: `team.ts`, `team-part.ts` and `lib/team.mjs`.
+
+## The run
+
+```
+plan ─► scaffold ─► parts, in parallel ─► integrate ─► test and route ─► review (optional) ─► deliver
+```
+
+A person starts one as they start the PR loop, with a full-access session and a new key:
+
+```
+invapp workflow start team --key <key> --input '{"project":"/…","task":"…","command":"vp run check"}'
+```
+
+- `project`, `task`, `command`, `base`, `branchPrefix` and `timeoutMinutes`, as the PR loop takes them. `command` is the
+  whole suite: the integrated result is tested whole, not part by part.
+- `agents`: the parts' agents, a list of `{ instanceId, model, options? }` as `agent` takes them. Part _i_ gets the
+  _i_-th, going round the list, so a list of several mixes agents. Any of the zone's providers may be used but Codex,
+  which the workflow refuses.
+- `planner`, `integrator` and `reviewer`: their agents. Each is the project's default when left out.
+- `maxParts` (2 to 5, default 4), `rounds` (1 to 5, default 3), `review` (default off) and `budget`
+  (`{ totalUsd, partUsd? }`).
+- Two settings the measurement uses: `integration` (`"agent"`, or `"merge"` for a plain `git merge`) and `deliver`
+  (`"pr"`, or `"branch"` to end at the tested branch).
+
+### 1. Plan
+
+The integration worktree is made first, from `origin/<base>`, on the branch the pull request will have,
+`<prefix>/<run>`. The planner reads the task and the repository there and changes nothing. The workflow checks the tree
+afterwards, still clean and at the base, and refuses a plan that was made by editing. The plan the planner returns
+(`returns`) holds:
+
+- `split`, and its `reason`;
+- `contracts`: what the parts share, such as a type, an API, a schema, a command's output or a file format. Each has a
+  name, its files, a summary of its shape, and its owner: the scaffold, or one part.
+- `parts`: each has an id, a title and a scope: the files and folders it may change, new ones included. It also lists
+  the contracts it provides and uses, its acceptance criteria, and its tests: test files, and a command that runs them
+  alone where the repository has one.
+
+`lib/team.mjs` checks the plan mechanically:
+
+- there are 2 to `maxParts` parts;
+- their scopes share no file, read against the base's tree;
+- every part has an acceptance criterion and a test;
+- every contract has one owner, and a part uses it that doesn't own it.
+
+A plan that fails goes back to the planner once, with the reasons. If it fails again, the run goes on as one part.
+
+**When it is one part.** The planner is told to split only when all four of these hold, and to name the one that
+doesn't:
+
+1. the parts' files don't overlap;
+2. what they share can be fixed up front, as contracts;
+3. each part can be tested alone, against the contracts;
+4. the task is big enough for parallel work to pay for the planning and the integration. The brief's rule of thumb is
+   more than one agent's sitting.
+
+One part runs the PR loop's steps through its libraries: the work brief, the gate and the delivery, with the first of
+`agents`, in the integration worktree.
+
+### 2. Scaffold
+
+The scaffold runs only when the plan has contracts. An agent (the integrator's) writes them as code in the integration
+worktree and commits: types, interfaces, schemas, and stubs that fail loudly when called, nothing else. Given a
+`scaffoldCommand` (a typecheck, say), the gate checks the scaffold. The whole suite isn't expected to pass on stubs.
+Every part branches from the scaffold's commit, so all of them code against the same contracts.
+
+### 3. Parts
+
+Each part is a child run of `team-part`, started with `invoke`, and all start at once, so each is listed and resumed on
+its own. A part's run:
+
+- makes its worktree, `<T3 home>/team/<run>/part-<i>`, on `<prefix>/<run>-part-<i>`, from the scaffold's commit;
+- runs its agent with the part's brief:
+  - it carries the task for context, the part's scope, the contracts it provides and uses, and its acceptance criteria
+    and tests;
+  - the agent may change only the contracts this part owns;
+  - it commits and doesn't push;
+  - a change it needs outside its scope, or to a contract it doesn't own, it doesn't make: it writes it in its notes.
+- checks the scope. Files changed outside it go back to the agent once; any still changed are then recorded for the
+  integrator.
+- runs the gate on the part's own tests, when the plan names a command for them. The gate's fix loop wakes the part's
+  own thread, and its question asks a person as it always does.
+- returns its branch, the head its checks saw, its thread, its notes, its usage and its state.
+
+A part that ends failed or broken ends the run so, without integrating: every part is needed.
+
+### 4. Integrate
+
+In the integration worktree, the parts' branches are merged one at a time, in the plan's order, with
+`git merge --no-ff`, one step each.
+
+- **A merge step that runs again** goes on if it finds its part already merged (its head is an ancestor). If it finds a
+  merge left half done, it aborts it and starts again.
+- **A merge that conflicts** stops for the integrator to resolve, and its part, files and hunks are recorded. The next
+  merge waits until it is resolved.
+- **Wiring.** Then the integrator, in a thread of its own, wires the parts together: calls, registrations,
+  configuration, documentation, and the stubs the parts implemented. It is told the task, the plan, each part's notes
+  and the out-of-scope requests, and it commits.
+
+With `integration: "merge"`, there is no integrator: a conflict ends the run as failed, nothing is wired, and the
+checks run once, with nobody to route a failure to.
+
+### 5. Test and route
+
+The gate checks the integrated head with `command`, under its usual lock, but without its own fix loop and its question:
+the team's rounds take their place. A failure is routed:
+
+1. the integrator reads the failing output, fenced as data, against the plan, and returns each failure's owner. That is
+   a part, for a failure inside the part's scope or in a contract it provides, or the integration, for one across parts;
+2. each owning part's thread is woken in its own worktree with its failures, fixes them and commits, and the part is
+   merged again;
+3. the integrator fixes the cross-cutting ones in the integration worktree;
+4. then the gate runs again.
+
+This runs for up to `rounds` rounds.
+
+- **Checks that still fail** become a question to a person, as the gate asks (kind `checks`): retry, for another
+  `rounds`, or give up. Giving up ends the run failed, and its branches stay.
+- **Checks that can't run at all** (a missing command, a timeout) ask at once, since no change to the code fixes them.
+- **A conflict** the integrator can't resolve in `rounds` asks too (kind `conflict`).
+
+### 6. Review (optional)
+
+With `review: true`, a fresh thread, ideally on another provider, reads the task, the plan and the combined diff
+(`<base>...<head>`). It returns its findings, with the blocking ones apart. Blocking findings are routed as failures
+are, and the gate runs again, within the same rounds. Review is off by default until the measurement shows whether it
+pays.
+
+### 7. Deliver
+
+With `deliver: "pr"`, the run uses the PR loop's delivery, moved from `pr-loop.ts` into `lib/deliver.mjs` with its step
+names unchanged.
+
+- **The pull request:** the integrator pushes the integration branch at the head the checks passed and opens the pull
+  request. CI and review rounds follow, then the question that hands it to a person to merge (kind `merge`).
+- **Its body** is the workflow's, built from the run's record:
+  - the task;
+  - the parts, each with its scope, agent, state, rounds and cost;
+  - the contracts;
+  - the integration notes: the conflicts and how they were resolved, and the wiring;
+  - the checks, round by round;
+  - the review's findings;
+  - the total cost.
+
+With `deliver: "branch"`, the run ends at the tested branch.
+
+Every run adds a line to `<T3 home>/team.jsonl`: its parts (agent, state, rounds, cost), conflicts, gate rounds,
+questions, cost, wall time and outcome.
+
+## The data between the steps
+
+All of it is journaled, each with its `Schema`:
+
+- **Plan:** `{ split, reason, contracts: [{ name, kind, files, shape, owner }], parts: [{ id, title, scope, provides,
+  uses, acceptance, tests: { files, command? } }] }`.
+- **Part:** `{ id, state, branch, head, thread, agent, notes: { summary, outOfScope, contractChanges }, usage,
+  rounds }`.
+- **Merge:** `{ part, head, conflicted: [file], resolved }`.
+- **Routing:** `{ failures: [{ owner, summary, files }] }`.
+- **Verdict:** the gate's `ChecksResult`.
+- **Result:** `{ status, pr, branch, head, parts, rounds, asks, conflicts, cost: { total, byPart }, reason }`.
+
+## Visibility, questions and spend
+
+- **The view.** The team run's title names its phase and its cost so far. Each part's run is listed under a title of its
+  own, such as `Team part 2/4: <title> · <agent> · $0.41`, renamed after each turn, and its state is that run's. Each
+  agent's thread opens from its step, as in any workflow.
+- **Questions** come only where bounds run out:
+  - checks still failing after their rounds;
+  - checks that can't run;
+  - a conflict not resolved;
+  - a budget spent;
+  - the hand-over to merge.
+
+  Push tells the phone of `checks` and `merge`; `conflict` and `spend` join them.
+
+- **Spend.** Before every turn it starts, the workflow adds up what each part and the whole run have spent, and doesn't
+  start a turn past a budget. Instead it asks (kind `spend`) whether to add to the budget or give up.
+  - A turn already running isn't stopped by the budget: its timeout bounds it, and so does the provider's own limit,
+    where it has one (IA's budget a session, as the baseline set it).
+  - Spend is read from the threads' usage, which the engine doesn't give a workflow today. One read is added,
+    `threads.usage(thread)` in a step, from the usage the server already keeps for each thread: tokens, and the cost
+    where the provider reports one.
+
+## Crash-safety and isolation
+
+- **Every effect is a step or an agent**, named for its part and round (`part/2/fix/1`), so a restart replays to where
+  it was. The git steps can run again safely:
+  - a worktree that exists is checked, not made again;
+  - a merge already done is skipped;
+  - a merge left half done is aborted and done again.
+- **Each part has its own worktree and branch**, and the integration has one more. They live under
+  `<T3 home>/team/<run>/` and go when the run ends (`onEnd`); the branches stay. Cancelling the run cancels its parts.
+- **Checks** keep the gate's lock per worktree, and a pool (`team-checks`, 2) bounds how many suites run at once on the
+  zone.
+
+## What is reused, and what is new
+
+- **Reused:**
+  - the worktree lib, given a commit as the base beside a branch;
+  - the checks' run, classification and certification, and the gate, with an entry that runs the checks once, without
+    its fix loop and its question;
+  - the PR loop's briefs, branch names and pull-request checks (`lib/loop.mjs`), and its delivery (into
+    `lib/deliver.mjs`);
+  - the engine's `invoke`, `agent`, `ask` and `within`.
+- **New:**
+  - `team.ts` and `team-part.ts`;
+  - `lib/team.mjs`, the logic `node --test` reaches: the plan's checks, the scopes, the routing, the budgets and the
+    pull request's body;
+  - the engine's thread-usage read;
+  - push's two question kinds.
+
+## Limits
+
+- **A task splits only by files.** Work that changes the same files everywhere, or whose shared shape can't be fixed
+  before it is written, runs as one part and gains nothing.
+- **Contracts are fixed before the parts start.** A part that needs one changed says so, and the integrator changes it;
+  the other parts aren't told while they run.
+- **Routing a failure is the integrator's judgment.** Only the next run of the checks tests it.
+- **After the pull request opens,** CI and review fixes are the integrator's, in the integration worktree, as the PR
+  loop's agent makes them; they aren't routed to the parts.
+- **N agents, a planner and an integrator cost more than one agent.** The measurement decides where that pays.
+- **Spend binds between turns, not inside one, and only where a provider reports cost.** A part whose provider reports
+  only tokens is bounded by its time.
+- **Codex is kept out by its instance's id**, since the workflow can't see an instance's driver, and by zones that don't
+  enable it.
+- **One repository and one base.** All the agents run on the zone, so its machine bounds N.
+
+## Measuring it
+
+The measurement uses tasks the team is for. Each combines 3 or 4 related merged pull requests from the owner's
+repositories into one feature, replayed from the parent of the first, as the baseline replays one (`fork/baseline/`):
+
+- the statement names the interfaces their tests call, but not the code;
+- nothing of the later history is in reach;
+- the hidden check is the union of their tests, run walled on the result.
+
+Three arms run on the same model and the same total budget:
+
+- **A**, the team with N agents (`integration: "agent"`, `deliver: "branch"`);
+- **B**, one agent on the whole task (the baseline's runner, with the PR loop's brief);
+- **C**, N agents and a plain `git merge`, nothing integrated (`integration: "merge"`, `deliver: "branch"`).
+
+For each arm:
+
+- the hidden check's pass rate on the combined result;
+- wall time;
+- cost, counting every agent's, the planner's and the integrator's;
+- interventions;
+- conflicts resolved.
+
+The run's line in `team.jsonl` holds what the harness needs from the workflow. The cost of record is the agents' own, as
+in the baseline.
