@@ -455,6 +455,25 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "upstream's audio.cpp releases are found nowhere: no voice's library, model data or clip is fetched from them",
+  () => {
+    NodeAssert.equal(
+      rebrand("url: `https://github.com/pingdotgg/audio.cpp/releases/download/${version}/${file}`"),
+      "url: `https://unset.invalid/releases/download/${version}/${file}`",
+    );
+    NodeAssert.equal(rebrand('id: "pingdotgg/audio.cpp",'), `id: "${NOWHERE}/audio.cpp",`);
+    for (const file of [
+      "packages/audio-cpp/src/runtime.ts",
+      "apps/server/src/speech/LocalSpeechSynthesis.ts",
+    ]) {
+      const at = NodePath.join(import.meta.dirname, "..", file);
+      NodeAssert.ok(isRebranded(at), file);
+      NodeAssert.doesNotMatch(rebrand(NodeFS.readFileSync(at, "utf8"), at), /pingdotgg/, file);
+    }
+  },
+);
+
 NodeTest.test("an SSH host's home is this one's", () => {
   NodeAssert.equal(
     rebrand('T3_RUNTIME_DIR="$HOME/.t3/runtime/versions/$V"\nDEFAULT_SERVER_HOME="$HOME/.t3"'),
