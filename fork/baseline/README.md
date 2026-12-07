@@ -153,9 +153,10 @@ How they run:
 - Headless, nobody can ask: no interventions are counted ("can't ask"), and the runtime mode is "headless". A run that
   ends by itself and cleanly (exit 0; for Claude Code a successful result, for OpenCode no error event) is completed.
 - Their tool calls and requests: the bare agent's transcript, the one file the runner names for its run, read whole (`-p`
-  keeps no session and tags no entry with one); Claude Code's and OpenCode's own output,
-  each request priced from its tokens at the rig's list prices (`DEEPSEEK_FLASH_PRICES`), since neither prices DeepSeek's
-  requests itself. The same taint scan reads them. Claude Code and OpenCode have no dollar ceiling of their own: the cap
-  and the account's balance hold them.
+  keeps no session and tags no entry with one); Claude Code's and OpenCode's own output, each request priced from its
+  tokens at the rig's list prices (`DEEPSEEK_FLASH_PRICES`), since neither prices DeepSeek's requests itself. Claude
+  Code's messages carry their usage as they began, output 0: its run costs its result's usage, output and thinking in it;
+  one without a result leaves its cost unknown. The same taint scan reads them. Claude Code and OpenCode have no dollar
+  ceiling of their own: the cap and the account's balance hold them.
 - `run.mjs compare <run folder>...` sets the runs side by side: each harness's numbers, then each task in each.
 - Run each when nothing else spends from the account (the benchmark rig idle), as every batch needs.
