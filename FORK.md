@@ -123,7 +123,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 
 ## Upstream files edited
 
-95 files, one row each; `fork/upstream-merge.sh` fails where this table and the edits differ.
+100 files, one row each; `fork/upstream-merge.sh` fails where this table and the edits differ.
 
 | File                                                                            | Why                                                                                                                                                                                                                                                                                                      |
 | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -180,10 +180,15 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `apps/server/src/device/sshDeviceScript.ts`                                     | Home on an SSH device host                                                                                                                                                                                                                                                                               |
 | `apps/server/src/environment/ServerEnvironment.ts`                              | No triage, release lookup, hosted approval or agent feedback offered to clients                                                                                                                                                                                                                          |
 | `apps/server/src/os-jank.ts`                                                    | Home                                                                                                                                                                                                                                                                                                     |
+| `apps/server/src/ownPush/OwnPush.test.ts`                                       | Added: its test                                                                                                                                                                                                                                                                                          |
+| `apps/server/src/ownPush/OwnPush.ts`                                            | Added: the server's own push ([Push](#push)): the phones a paired session registers (`/api/push/devices`) are told of the questions a workflow asks of the kinds `checks` and `merge`, once each, through the zone's push sender; off where no socket is named                                           |
+| `apps/server/src/ownPush/sender.test.ts`                                        | Added: its test                                                                                                                                                                                                                                                                                          |
+| `apps/server/src/ownPush/sender.ts`                                             | Added: one line to the zone's push sender and one back, at the socket `T3CODE_PUSH_SOCKET` names (`INVAPP_PUSH_SOCKET` once built); no default                                                                                                                                                           |
 | `apps/server/src/project/AgentSessionScanner.ts`                                | Its own worktrees are left out of imports, as T3 Code's are                                                                                                                                                                                                                                              |
 | `apps/server/src/secrets/secretProviderDefinitions.ts`                          | Runs the Bitwarden secret provider's driver after 1Password's                                                                                                                                                                                                                                            |
 | `apps/server/src/secrets/secretProviderSecrets.test.ts`                         | Added: its test                                                                                                                                                                                                                                                                                          |
 | `apps/server/src/secrets/secretProviderSecrets.ts`                              | Added: a credential in a secret provider's own config (Bitwarden's access token) is kept in the secret store, in a slot named for the server it is sent to, never in the file or a client's copy, and dropped when that server changes                                                                   |
+| `apps/server/src/server.ts`                                                     | One route layer more: the server's own push (`ownPush/OwnPush.ts`)                                                                                                                                                                                                                                       |
 | `apps/server/src/settingsSecrets.ts`                                            | Secret providers' config credentials join the settings secrets: two calls into `secrets/secretProviderSecrets.ts`                                                                                                                                                                                        |
 | `apps/server/src/telemetry/AnalyticsService.ts`                                 | Usage data only where asked for                                                                                                                                                                                                                                                                          |
 | `apps/server/src/workflows/WorkflowRuntime.test.ts`                             | Upstream's retry test holds the next retry at its look at the folder while its run starts: a retry replaces the engine and cut that start short, failing about 1 run in 30                                                                                                                               |
@@ -465,9 +470,32 @@ an agent there reaches that project and nothing else of the zone: not its databa
   in whatever group or session. `stop` is the one kill that never depends on the VM's side.
 - **Not in use yet.** The socket is installed, not enabled, and no agent is routed there before the setting that does it.
 
+## Push
+
+A zone's server tells the owner's phone of the questions its workflows wait on, the PR loop's `checks` and `merge`, each
+once, as it is asked (`apps/server/src/ownPush/`). It does so through the zone's push sender (`fork/push/`), the one
+program that reads the owner's Apple key: the server has no key and speaks to no host of Apple's.
+
+- **The sender:** `fork/push/setup.sh`, as root, for each zone. The key (`AuthKey.p8` and `config.json`) goes into
+  `/etc/invz-<zone>-push` by hand; without it the socket doesn't start and nothing is sent. The sender works out its zone's
+  folder from where root installed it, so nothing passed to it can name another key.
+- **The server:** on where its unit names that socket, `INVAPP_PUSH_SOCKET=/run/invz-<zone>-push.sock`; off otherwise,
+  and its routes answer 404.
+- **Delivery:** once a send of a question is answered as delivered, that phone isn't sent it again; an answer lost on the
+  way can mean a second push. A send that fails goes again on a later pass, at least five minutes apart, three times at
+  most, and is then given up with a log line; a token Apple says is gone is dropped. A question owed to a phone goes to
+  its token alone, never to a phone that took its place with another.
+- **A phone's place:** another session may take it only as the same phone (its token), or once the owning session is
+  gone; otherwise 409. When the phones or the sessions can't be read, or a change can't be kept, the answer is 503 and
+  nothing changes.
+- **A phone** registers over its own session at `/api/push/devices`. A question's title goes to Apple only where the phone
+  says yes; otherwise the alert reads "Invincible Wrangler", "A workflow asks you something". It opens the run, where the
+  question is answered. The phone's half isn't in inv2 yet.
+- A question answered before the engine's next notice of it is never sent.
+
 ## Left out of inv2, for now
 
 The old fork's walls between projects, its keys program, agents' approvals and guards, the phone's and iPad's rewrites, group
-join, Git hosts, answers as they are written, chats, the server's own push (`apps/server/src/ownPush`: the push sender in
-`fork/push/` has no server to send it anything yet), and the old fork's tests-off list. Each comes back, if it does, one at
+join, Git hosts, answers as they are written, chats, the rest of the server's own push (threads' approvals, questions and
+endings, the Live Activity and the badge: [Push](#push) has workflow questions alone), and the old fork's tests-off list. Each comes back, if it does, one at
 a time and only where it earns its place.
