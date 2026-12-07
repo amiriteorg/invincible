@@ -16,6 +16,7 @@ import {
 import type { RelayDeviceRegistrationRequest } from "@t3tools/contracts/relay";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
@@ -83,7 +84,7 @@ function setup(
 ) {
   const sent: Array<PushQuestion> = [];
   const secrets = new Map<string, Uint8Array>();
-  const failing = { read: false, write: false, sessions: false };
+  const failing = { read: false, write: false, afterWrite: false, sessions: false };
   let sessions: ReadonlyArray<AuthSessionId> = [PHONE, OTHER];
   let takes: PushTakes = "question";
   const sender = {
@@ -107,7 +108,18 @@ function setup(
           ? Effect.fail(
               new ServerSecretStore.SecretStorePersistError({ resource: name, cause: "disk" }),
             )
-          : Effect.sync(() => void secrets.set(name, value)),
+          : Effect.suspend(() => {
+              secrets.set(name, value);
+              // A write can go through and still fail: the file renamed into place, then its mode not set.
+              return failing.afterWrite
+                ? Effect.fail(
+                    new ServerSecretStore.SecretStorePersistError({
+                      resource: name,
+                      cause: "chmod",
+                    }),
+                  )
+                : Effect.void;
+            }),
     }),
     Layer.mock(EnvironmentAuth.EnvironmentAuth)({
       listSessions: () =>
@@ -205,7 +217,14 @@ describe("own push", () => {
       const again = yield* t.service;
       yield* again.tell([question()]);
       assert.equal(t.sent.length, 1);
+      // What went while it couldn't be kept is kept on the next pass, though nothing else changed.
+      t.failing.write = true;
       yield* again.tell([CHECKS]);
+      t.failing.write = false;
+      yield* again.tell([]);
+      assert.equal(t.sent.length, 2);
+      const third = yield* t.service;
+      yield* third.tell([CHECKS]);
       assert.equal(t.sent.length, 2);
     }).pipe(Effect.provide(t.layer));
   });
@@ -238,6 +257,7 @@ describe("own push", () => {
   });
 
   it.effect("refuses another app's phone and what is no token, and keeps one phone a token", () => {
+    const another = registration({ deviceId: "one-more", pushToken: "cd".repeat(32) });
     const t = setup();
     return Effect.gen(function* () {
       const push = yield* t.service;
@@ -276,6 +296,12 @@ describe("own push", () => {
       );
       yield* push.tell([question()]);
       assert.equal(t.sent.length, 32);
+      // At the cap, a phone whose session is gone gives up its place; with the sessions unread, none does.
+      t.failing.sessions = true;
+      assert.equal(yield* push.register(OTHER, another, false), "unavailable");
+      t.failing.sessions = false;
+      t.sessionsAre([OTHER]);
+      assert.equal(yield* push.register(OTHER, another, false), "ok");
     }).pipe(Effect.provide(t.layer));
   });
 
@@ -398,6 +424,18 @@ describe("own push", () => {
       t.failing.write = false;
       yield* push.tell([CHECKS]);
       assert.equal(t.sent.length, 1);
+      // A write that went through and still failed: the next pass writes what was answered, and a restart reads that.
+      t.failing.afterWrite = true;
+      const second = registration({ deviceId: "phone-2", pushToken: "cd".repeat(32) });
+      assert.equal(yield* push.register(PHONE, second, false), "unavailable");
+      t.failing.afterWrite = false;
+      yield* push.tell([]);
+      const again = yield* t.service;
+      yield* again.tell([question({ name: "later" })]);
+      assert.deepEqual(
+        t.sent.slice(1).map((sent) => sent.token),
+        [TOKEN],
+      );
     }).pipe(Effect.provide(t.layer));
   });
 
@@ -431,33 +469,57 @@ describe("own push", () => {
         yield* push.tell([question()]);
         assert.equal(t.sent.length, 1);
 
-        // Its owner signed out (the session revoked): another session may take its place.
-        const u = setup();
+        // Its owner signed out (the session revoked): another session may take its place, and hears only of later
+        // questions, not one still owed to the phone before it.
+        let calls = 0;
+        const u = setup({
+          answer: () =>
+            ++calls === 1
+              ? { ok: false, gone: false, why: "503 ServiceUnavailable" }
+              : { ok: true },
+        });
         const fresh = yield* Effect.provide(u.service, u.layer);
         assert.equal(yield* fresh.register(PHONE, registration(), false), "ok");
+        assert.deepEqual(yield* fresh.tell([question()]), { sent: 0, failed: 1 });
         u.sessionsAre([OTHER]);
         assert.equal(yield* fresh.register(OTHER, elsewhere, false), "ok");
+        yield* TestClock.adjust(5 * 60_000);
+        assert.deepEqual(yield* fresh.tell([]), { sent: 0, failed: 0 });
+        yield* fresh.tell([CHECKS]);
+        assert.deepEqual(
+          u.sent.map((sent) => sent.token),
+          [TOKEN, "cd".repeat(32)],
+        );
       }).pipe(Effect.provide(t.layer));
     },
   );
 
-  it.effect("a question a phone didn't get is sent again later, and told once", () => {
-    let calls = 0;
+  it.effect("a question a phone didn't get is sent to it again later, and told once", () => {
+    let failedOnce = false;
     const t = setup({
-      answer: () =>
-        ++calls === 1 ? { ok: false, gone: false, why: "503 ServiceUnavailable" } : { ok: true },
+      answer: (message) => {
+        if (message.token !== TOKEN || failedOnce) return { ok: true };
+        failedOnce = true;
+        return { ok: false, gone: false, why: "503 ServiceUnavailable" };
+      },
     });
     return Effect.gen(function* () {
       const push = yield* t.service;
       assert.equal(yield* push.register(PHONE, registration(), false), "ok");
-      assert.deepEqual(yield* push.tell([question()]), { sent: 0, failed: 1 });
+      const second = registration({ deviceId: "phone-2", pushToken: "cd".repeat(32) });
+      assert.equal(yield* push.register(PHONE, second, false), "ok");
+      assert.deepEqual(yield* push.tell([question()]), { sent: 1, failed: 1 });
       // Not before its time, however often a pass comes.
       assert.deepEqual(yield* push.tell([]), { sent: 0, failed: 0 });
       yield* TestClock.adjust(5 * 60_000);
       assert.deepEqual(yield* push.tell([]), { sent: 1, failed: 0 });
+      assert.deepEqual(
+        t.sent.slice(2).map((sent) => sent.token),
+        [TOKEN],
+      );
       yield* TestClock.adjust(5 * 60_000);
       assert.deepEqual(yield* push.tell([question()]), { sent: 0, failed: 0 });
-      assert.equal(t.sent.length, 2);
+      assert.equal(t.sent.length, 3);
       // And after a restart, nothing is owed.
       const again = yield* t.service;
       yield* TestClock.adjust(5 * 60_000);
@@ -559,6 +621,7 @@ describe("own push, as the server runs it", () => {
             }),
             Layer.mock(Workflows.Workflows)({
               watch: Stream.concat(Stream.fromIterable(UPDATES), Stream.never),
+              questions: Effect.succeed([]),
             }),
           ),
         ),
@@ -579,6 +642,36 @@ describe("own push, as the server runs it", () => {
       );
     }).pipe(Effect.scoped),
   );
+
+  it.effect("tells a question a failed read kept back on the next minute's pass, once", () => {
+    const t = setup();
+    const workflows = Layer.mock(Workflows.Workflows)({
+      watch: Stream.concat(Stream.fromIterable(UPDATES.slice(0, 1)), Stream.never),
+      questions: Effect.succeed([CHECKS]),
+    });
+    return Effect.gen(function* () {
+      const first = yield* t.service;
+      assert.equal(yield* first.register(PHONE, registration(), false), "ok");
+      // A restart that couldn't read the phones when the open questions first came.
+      t.failing.read = true;
+      const push = yield* t.service;
+      const following = yield* OwnPush.asked(yield* Workflows.Workflows).pipe(
+        Stream.runForEach((questions) => push.tell(questions)),
+        Effect.forkChild,
+      );
+      yield* TestClock.adjust("1 second");
+      assert.deepEqual(t.sent, []);
+      t.failing.read = false;
+      yield* TestClock.adjust("1 minute");
+      yield* TestClock.adjust("1 minute");
+      yield* push.tell([]);
+      yield* Fiber.interrupt(following);
+      assert.deepEqual(
+        t.sent.map((sent) => sent.token),
+        [TOKEN],
+      );
+    }).pipe(Effect.provide(Layer.merge(t.layer, workflows)));
+  });
 });
 
 describe("own push's routes", () => {

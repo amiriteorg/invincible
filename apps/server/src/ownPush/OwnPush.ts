@@ -44,7 +44,7 @@ const MAX_DEVICES = 32;
 const ASKED: ReadonlySet<string> = new Set(["checks", "merge"]);
 /** A question is remembered past the longest the loop leaves one open (30 days), then forgotten. */
 const TOLD_FOR_MS = 31 * 24 * 60 * 60_000;
-/** A phone's first send of a question and three more, five minutes apart; then it is given up, with a line. */
+/** A phone's first send of a question and three more, at least five minutes apart; then it is given up, with a line. */
 const ATTEMPTS = 4;
 const RETRY_AFTER_MS = 5 * 60_000;
 /** How often what is still to be sent is looked at, when no question has changed. */
@@ -61,8 +61,8 @@ const Device = Schema.Struct({
   titles: Schema.optional(Schema.Boolean),
 });
 type Device = typeof Device.Type;
-/** A phone still to be told of a question: how often it was tried, and when last. */
-const Pending = Schema.Struct({ attempts: Schema.Number, at: Schema.Number });
+/** A phone still to be told of a question: how often it was tried, when last, and the token it was owed to. */
+const Pending = Schema.Struct({ attempts: Schema.Number, at: Schema.Number, token: Schema.String });
 const Told = Schema.Struct({
   askedAt: Schema.String,
   run: Schema.String,
@@ -125,7 +125,7 @@ export class OwnPush extends Context.Service<
     ) => Effect.Effect<"ok" | "unavailable">;
     /**
      * The questions here of the kinds in ASKED that are new are each to be told to the phones that may hear them now;
-     * then whatever is due goes, a question to a phone at most once.
+     * then whatever is due goes, to a phone until a send of it is answered as delivered.
      */
     readonly tell: (
       questions: ReadonlyArray<WorkflowQuestion>,
@@ -150,6 +150,8 @@ export const make = Effect.fn("OwnPush.make")(function* (
   const told = new Map<string, Told>();
   // Read before anything is kept: phones that can't be read aren't the same as none, and are never written over.
   let loaded = false;
+  // What changed and isn't kept yet: kept on the next pass, so a restart never sends again what went.
+  let dirty = false;
   const load = Effect.gen(function* () {
     if (loaded) return true;
     const read = yield* secrets.get(KEPT).pipe(Effect.option);
@@ -185,7 +187,10 @@ export const make = Effect.fn("OwnPush.make")(function* (
       ),
     ),
   ).pipe(
-    Effect.as(true),
+    Effect.map(() => {
+      dirty = false;
+      return true;
+    }),
     Effect.catch((cause) =>
       Effect.as(Effect.logWarning("own push: could not keep the phones", { cause }), false),
     ),
@@ -196,6 +201,9 @@ export const make = Effect.fn("OwnPush.make")(function* (
       if (saved) return Effect.succeed("ok" as const);
       devices.clear();
       for (const [id, device] of before) devices.set(id, device);
+      // A write can fail after it went through (the file renamed, then its mode not set): what was answered is what
+      // the next pass writes.
+      dirty = true;
       return Effect.succeed("unavailable" as const);
     });
   // Asked each time it runs: who is signed in changes.
@@ -237,10 +245,16 @@ export const make = Effect.fn("OwnPush.make")(function* (
               device.registration.pushToken === registration.pushToken,
           )
           .map(([id]) => id);
-        if (!devices.has(registration.deviceId) && devices.size - replaced.length >= MAX_DEVICES)
-          return "refused" as const;
+        const dropped = new Set(replaced);
+        // At the cap, a phone whose session is gone gives up its place.
+        if (!devices.has(registration.deviceId) && devices.size - dropped.size >= MAX_DEVICES) {
+          const active = yield* activeSessions;
+          if (active === null) return "unavailable" as const;
+          for (const [id, device] of devices) if (!active.has(device.sessionId)) dropped.add(id);
+          if (devices.size - dropped.size >= MAX_DEVICES) return "refused" as const;
+        }
         const before = new Map(devices);
-        for (const id of replaced) devices.delete(id);
+        for (const id of dropped) devices.delete(id);
         devices.set(registration.deviceId, { sessionId, registration, titles });
         return yield* keep(before);
       }),
@@ -267,13 +281,14 @@ export const make = Effect.fn("OwnPush.make")(function* (
   const settle = (key: string, id: string, attempted: number | null, now: number) => {
     const question = told.get(key);
     if (question === undefined) return;
-    const { [id]: _done, ...rest } = question.pending;
+    const { [id]: owed, ...rest } = question.pending;
     // null: sent, or the phone can't be told any more. Otherwise one try more, unless that was the last.
     const pending =
-      attempted === null || attempted >= ATTEMPTS
+      owed === undefined || attempted === null || attempted >= ATTEMPTS
         ? rest
-        : { ...rest, [id]: { attempts: attempted, at: now } };
+        : { ...rest, [id]: { ...owed, attempts: attempted, at: now } };
     told.set(key, { ...question, pending });
+    dirty = true;
   };
 
   const deliver = Effect.fnUntraced(function* (now: number) {
@@ -301,7 +316,11 @@ export const make = Effect.fn("OwnPush.make")(function* (
     // Without the list of sessions nobody is known to be allowed still: nothing is sent.
     const active = yield* activeSessions;
     if (active === null) return yield* fail("sessions unread");
-    for (const [id, device] of devices) if (!active.has(device.sessionId)) devices.delete(id);
+    for (const [id, device] of devices)
+      if (!active.has(device.sessionId)) {
+        devices.delete(id);
+        dirty = true;
+      }
     const environment = yield* environmentId;
     let sent = 0;
     let failed = 0;
@@ -311,7 +330,13 @@ export const make = Effect.fn("OwnPush.make")(function* (
         Effect.gen(function* () {
           const device = devices.get(id);
           const token = device?.registration.pushToken;
-          if (device === undefined || token === undefined || !wants(device))
+          // Owed to a token: a phone that took this one's place with another hears only of later questions.
+          if (
+            device === undefined ||
+            token === undefined ||
+            token !== question.pending[id]?.token ||
+            !wants(device)
+          )
             return settle(key, id, null, now);
           const outcome = yield* Effect.promise(() =>
             sender.send({
@@ -360,10 +385,11 @@ export const make = Effect.fn("OwnPush.make")(function* (
         if (!(yield* load)) return { sent: 0, failed: 0 };
         const now = yield* Clock.currentTimeMillis;
         // A new question is for the phones that may hear it now: a phone registered later hears of later ones.
-        const listening = [...devices]
-          .filter(([, device]) => device.registration.pushToken !== undefined && wants(device))
-          .map(([id]) => id);
-        let changed = false;
+        const listening = [...devices].flatMap(([id, device]) =>
+          device.registration.pushToken !== undefined && wants(device)
+            ? [[id, { attempts: 0, at: 0, token: device.registration.pushToken }] as const]
+            : [],
+        );
         for (const question of questions) {
           if (question.kind === undefined || !ASKED.has(question.kind)) continue;
           if (told.has(keyOf(question))) continue;
@@ -371,25 +397,39 @@ export const make = Effect.fn("OwnPush.make")(function* (
             askedAt: question.askedAt,
             run: question.runId,
             ...titleOf(question),
-            pending: Object.fromEntries(listening.map((id) => [id, { attempts: 0, at: 0 }])),
+            pending: Object.fromEntries(listening),
           });
-          changed = true;
+          dirty = true;
         }
         for (const [key, question] of told) {
           const at = Date.parse(question.askedAt);
           if (!Number.isFinite(at) || now - at > TOLD_FOR_MS) {
             told.delete(key);
-            changed = true;
+            dirty = true;
           }
         }
         const result = yield* deliver(now);
-        if (changed || result.sent + result.failed > 0) yield* save;
+        if (dirty) yield* save;
         return result;
       }),
     );
 
   return OwnPush.of({ configured, register, unregister, tell });
 });
+
+/**
+ * Each question as it is asked, and a pass a minute with all that are open now: one that a failed read kept from being
+ * told goes then, and what is still to be sent goes when nothing else changes.
+ */
+export const asked = (workflows: Workflows.Workflows["Service"]) =>
+  Stream.merge(
+    workflows.watch.pipe(Stream.map((update) => update.questions)),
+    Stream.tick(PASS_EVERY).pipe(
+      Stream.mapEffect(() =>
+        workflows.questions.pipe(Effect.orElseSucceed((): ReadonlyArray<WorkflowQuestion> => [])),
+      ),
+    ),
+  );
 
 export const layer = Layer.effect(
   OwnPush,
@@ -407,13 +447,9 @@ export const layer = Layer.effect(
       },
       environment.getEnvironmentId,
     );
-    // Each question as it is asked, and a pass a minute for what is still to be sent when nothing else changes.
     if (socket !== null) {
       const workflows = yield* Workflows.Workflows;
-      yield* Stream.merge(
-        workflows.watch.pipe(Stream.map((update) => update.questions)),
-        Stream.tick(PASS_EVERY).pipe(Stream.map((): ReadonlyArray<WorkflowQuestion> => [])),
-      ).pipe(
+      yield* asked(workflows).pipe(
         Stream.runForEach((questions) => push.tell(questions)),
         Effect.catchCause((cause) =>
           Effect.logWarning("own push: stopped following questions", {

@@ -481,8 +481,10 @@ program that reads the owner's Apple key: the server has no key and speaks to no
   folder from where root installed it, so nothing passed to it can name another key.
 - **The server:** on where its unit names that socket, `INVAPP_PUSH_SOCKET=/run/invz-<zone>-push.sock`; off otherwise,
   and its routes answer 404.
-- **Delivery:** a phone gets a question at most once. A send that fails goes again on a later pass, five minutes apart,
-  three times at most, and is then given up with a log line; a token Apple says is gone is dropped.
+- **Delivery:** once a send of a question is answered as delivered, that phone isn't sent it again; an answer lost on the
+  way can mean a second push. A send that fails goes again on a later pass, at least five minutes apart, three times at
+  most, and is then given up with a log line; a token Apple says is gone is dropped. A question owed to a phone goes to
+  its token alone, never to a phone that took its place with another.
 - **A phone's place:** another session may take it only as the same phone (its token), or once the owning session is
   gone; otherwise 409. When the phones or the sessions can't be read, or a change can't be kept, the answer is 503 and
   nothing changes.
