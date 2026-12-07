@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 /** A server this phone is connected to, with its session there. */
 export interface OwnServer {
@@ -22,8 +23,8 @@ let servers: () => ReadonlyArray<OwnServer> = () => [];
 let wantsTitles: () => boolean = () => false;
 /** Of the servers last asked to register this phone, how many didn't take it: they may hold what it asked before. */
 let behind = { behind: 0, servers: 0 };
-/** Attempts can overlap: only the latest one says how many servers are behind. */
-let attempts = 0;
+// A server keeps whichever registration reaches it last, so one waits for the one before it to settle.
+const oneAtATime = Semaphore.makeUnsafe(1);
 const watching = new Set<() => void>();
 const noteBehind = (next: { behind: number; servers: number }) => {
   behind = next;
@@ -138,9 +139,8 @@ export const layer = Layer.effect(
         concurrency: "unbounded",
       });
     /** Every server settled, and for a registration, one of them took it. */
-    const settled = (attempt: number, statuses: ReadonlyArray<number>, needsTaken: boolean) => {
-      if (attempt === attempts)
-        noteBehind({ behind: statuses.filter(unsettled).length, servers: statuses.length });
+    const settled = (statuses: ReadonlyArray<number>, needsTaken: boolean) => {
+      noteBehind({ behind: statuses.filter(unsettled).length, servers: statuses.length });
       const done = (!needsTaken || statuses.some(taken)) && !statuses.some(unsettled);
       return took("register relay mobile device", statuses, done);
     };
@@ -151,13 +151,16 @@ export const layer = Layer.effect(
       // Done only once every server has it: one that missed titles turning off still sends them. Upstream keeps no
       // record of a registration that failed, and asks again when the app next opens.
       registerDevice: Effect.fn("ownRelay.registerDevice")(function* ({ payload }) {
-        const attempt = ++attempts;
         // A phone that can't be told keeps nothing on any server: with notifications off, each is told so, and lets
         // it go wherever this session may, even where another of the phone's sessions holds it.
         const off = !payload.preferences.notificationsEnabled;
         if (!off && payload.pushToken === undefined) return { ok: true as const };
-        const body = off ? payload : { ...payload, titles: wantsTitles() };
-        return yield* settled(attempt, yield* askAll("POST", "/api/push/devices", body), !off);
+        return yield* oneAtATime.withPermits(1)(
+          Effect.gen(function* () {
+            const body = off ? payload : { ...payload, titles: wantsTitles() };
+            return yield* settled(yield* askAll("POST", "/api/push/devices", body), !off);
+          }),
+        );
       }),
       unregisterDevice: Effect.fn("ownRelay.unregisterDevice")(function* ({ deviceId }) {
         return yield* took(

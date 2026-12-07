@@ -161,31 +161,43 @@ it.effect(
     }),
 );
 
-it.effect("counts what the latest attempt found, whatever finishes after it", () =>
+it.effect("sends one registration at a time, so an older one can't land after a newer one", () =>
   Effect.gen(function* () {
-    let list = [servers[0]!];
-    setOwnServers(() => list);
+    let titles = true;
+    let fannedOut = 0;
+    setOwnServers(
+      () => {
+        fannedOut++;
+        return [servers[0]!];
+      },
+      () => titles,
+    );
+    // A stand-in server keeps what reaches it last, and the first request is slow on the way.
     const started = Promise.withResolvers<void>();
     const gate = Promise.withResolvers<void>();
+    let kept: unknown;
     let first = true;
-    vi.stubGlobal("fetch", async (url: string) => {
-      if (new URL(url).host === "two.example.test") throw new TypeError("unreachable");
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
       if (first) {
         first = false;
         started.resolve();
         await gate.promise;
       }
+      kept = (JSON.parse(String(init.body)) as { titles?: unknown }).titles;
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     });
     const register = () => run((relay) => relay.registerDevice({ clerkToken: "own", payload }));
     const older = yield* Effect.forkChild(register());
     yield* Effect.promise(() => started.promise);
-    list = [...servers];
-    expect((yield* register())._tag).toBe("Failure");
-    expect(ownServersBehind()).toEqual({ behind: 1, servers: 2 });
+    // Titles turned off while the first is on its way: the second runs until it waits, and hasn't gone out.
+    titles = false;
+    const newer = yield* Effect.forkChild(register(), { startImmediately: true });
+    expect(fannedOut).toBe(1);
     gate.resolve();
-    yield* Fiber.join(older);
-    expect(ownServersBehind()).toEqual({ behind: 1, servers: 2 });
+    expect((yield* Fiber.join(older))._tag).toBe("Success");
+    expect((yield* Fiber.join(newer))._tag).toBe("Success");
+    expect(kept).toBe(false);
+    expect(ownServersBehind()).toEqual({ behind: 0, servers: 1 });
   }),
 );
 
