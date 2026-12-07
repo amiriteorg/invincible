@@ -6,6 +6,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 
 import {
@@ -38,6 +39,8 @@ const HOME = `/home/${USER}`;
 const CLI = `/usr/local/bin/invapp-${ZONE}`;
 const INVZ_LIB = "/usr/local/lib/invz";
 const WORK = process.env.BASELINE_WORK ?? "/var/lib/invz-baseline";
+/** The zone's own node, as a task's unit sees it. */
+const NODE_IN_ZONE = `/opt/invz-${ZONE}/node/bin/node`;
 /** The zone's provider instance (fork/baseline/zone.sh writes it) and the model, the TB2 comparison's. */
 export const INSTANCE = "invincible-baseline";
 export const MODEL = "deepseek-flash";
@@ -746,6 +749,33 @@ export function openWindow(dir, name, as) {
   return made.code === 0;
 }
 
+/** A transcript's entries, each line's JSON object; what isn't one is left out. */
+export function parseTranscript(text) {
+  return String(text)
+    .split("\n")
+    .flatMap((line) => {
+      try {
+        const entry = JSON.parse(line);
+        return entry !== null && typeof entry === "object" ? [entry] : [];
+      } catch {
+        return [];
+      }
+    });
+}
+
+/**
+ * A headless agent's entries: all of the one transcript the runner named for its run (`-p` keeps no session, and tags no
+ * entry with one), read whole as `as`. Null, unread, where it isn't a plain file or passes the bound.
+ */
+export function ownTranscript(file, { as, timeout = 120_000, max = TRANSCRIPT_MAX }) {
+  const read = exec(
+    "sh",
+    ["-c", '[ -f "$1" ] && [ ! -L "$1" ] && exec cat -- "$1"; exit 1', "read", file],
+    { as, timeout, max },
+  );
+  return read.code === 0 ? parseTranscript(read.stdout) : null;
+}
+
 const SESSION = /^\.\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.json$/u;
 const PROCESS = /^\.\/([0-9]+-[0-9]+\.jsonl)$/u;
 
@@ -1210,12 +1240,44 @@ export function taskUnit(unit, copy, { cwd, env, argv }) {
     "-p",
     "TimeoutStopSec=15",
     "-p",
+    `Slice=${SLICE}`,
+    "-p",
     `WorkingDirectory=${cwd}`,
     ...copy.flatMap((property) => ["-p", property]),
     ...Object.entries(env).flatMap(([name, value]) => ["-E", `${name}=${value}`]),
     "--",
     ...argv,
   ];
+}
+
+/**
+ * The slice a headless task's unit runs in, which zone.sh walls makes before the zone starts: the zone's loopback table
+ * accepts its units' own listeners as it does the zone unit's, by its cgroup.
+ */
+export const SLICE = `invz-${ZONE}-baseline.slice`;
+
+/**
+ * What a headless task's unit does with loopback, as node runs it (`node -e LOOPBACK <port>...`): a listener of its own,
+ * reached, and each port given, of another's listener, refused.
+ */
+export const LOOPBACK = `
+const net = require("node:net");
+const reach = (port) => new Promise((resolve) => {
+  const socket = net.connect({ host: "127.0.0.1", port });
+  const timer = setTimeout(() => { socket.destroy(); resolve("timed out"); }, 5000);
+  socket.once("connect", () => { clearTimeout(timer); socket.destroy(); resolve("reached"); });
+  socket.once("error", (error) => { clearTimeout(timer); resolve(error.code ?? "error"); });
+});
+const own = net.createServer((connection) => connection.end()).listen(0, "127.0.0.1", async () => {
+  console.log("own: " + await reach(own.address().port));
+  for (const port of process.argv.slice(1)) console.log("other " + port + ": " + ((await reach(Number(port))) === "reached" ? "reached" : "refused"));
+  own.close();
+});
+`;
+
+/** What the loopback check must see: its own listener reached, each other one refused. */
+export function loopbackExpected(others) {
+  return ["own: reached", ...others.map((port) => `other ${port}: refused`)];
 }
 
 /** A task's unit stopped, its whole cgroup, without waiting on it: its run ends as systemd stops it. */
@@ -1357,6 +1419,8 @@ async function confinement() {
   const differ = probeVerdict(ran.stdout, wallsExpected({ server, zone: ZONE, hidden }));
   if (differ !== null)
     throw new BatchStop(`a task's unit doesn't see what walls checked: ${differ}`);
+  const loopback = await loopbackParity(sandbox);
+  if (loopback !== null) throw new BatchStop(loopback);
   return sandbox;
 }
 
@@ -1367,6 +1431,59 @@ function strays(id) {
   return found.length === 0
     ? null
     : `the zone still holds another task's copies: ${found.join(", ")}`;
+}
+
+/** A listener of the runner's on 127.0.0.1 (port 0: an ephemeral one), and its port; root's, in the runner's unit. */
+function listener(port) {
+  return new Promise((resolve, reject) => {
+    const server = NodeNet.createServer((connection) => connection.end());
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", () => resolve(server));
+  });
+}
+
+/**
+ * Loopback in a task's unit as in the zone's: a listener of its own reached; another's refused, on an ephemeral port (the
+ * zone's loopback table) or a fixed one (its egress). Null where it holds, else why not.
+ */
+async function loopbackParity(sandbox) {
+  const others = [await listener(0)];
+  for (let port = 20000 + (process.pid % 9000); others.length < 2; port += 1) {
+    others.push(await listener(port).catch(() => null));
+    if (others.at(-1) === null) others.pop();
+  }
+  try {
+    const ports = others.map((server) => server.address().port);
+    const unit = `invz-baseline-loopback-${process.pid}`;
+    const command = taskUnit(unit, sandbox.copy, {
+      cwd: "/",
+      env: {},
+      argv: [
+        "sh",
+        "-c",
+        'IFS= read -r go && exec "$@"',
+        "loopback",
+        NODE_IN_ZONE,
+        "-e",
+        LOOPBACK,
+        ...ports.map(String),
+      ],
+    });
+    const ran = await bounded(command, {
+      input: "go\n",
+      cap: 2 * 60_000,
+      max: 1 << 16,
+      stop: unitStop(unit),
+      ready: unitReady(unit, sandbox.shown),
+    });
+    const gone = await unitGone(unit);
+    if (ran.refused !== null) return ran.refused;
+    if (gone !== null) return gone;
+    const differ = probeVerdict(ran.stdout, loopbackExpected(ports));
+    return differ === null ? null : `a task's unit hasn't the zone's loopback: ${differ}`;
+  } finally {
+    for (const server of others) server.close();
+  }
 }
 
 /** Why the zone's confinement isn't the one the batch began with, or null. */
@@ -1559,8 +1676,13 @@ async function headless(name, task, project, log, { out, peak: atPeak, node, san
     wallMinutes: (ended - started) / 60_000,
     agentMinutes: (ended - started) / 60_000,
     ...(failed === null ? {} : { runError: failed }),
-    // Wrangler's way for the bare agent (its transcript, its sessions by folder); unread past the output's bound.
-    entries: reader === null ? undefined : read === null ? null : read.entries,
+    // The bare agent's own transcript; unread past the output's bound.
+    entries:
+      reader === null
+        ? ownTranscript(transcript, { as: USER })
+        : read === null
+          ? null
+          : read.entries,
   };
 }
 

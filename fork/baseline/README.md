@@ -138,7 +138,13 @@ How they run:
   in `run.mjs`'s `ZONE_SANDBOX`, every other directive of the zone's unit named in `ZONE_OWN` with why not), never
   retyped. It is bound to the runner's unit, requires the zone's egress, and reads the key from its own credential into
   the CLI's variable alone.
-- Before a headless batch, walls' probe runs in such a unit and must see just what `walls` requires. Before each task's
+- Its loopback is the zone's: it runs in the baseline slice (`invz-<zone>-baseline.slice`, which `walls` makes and the
+  zone wants, there before it starts), and `walls` puts the zone's own loopback rule, the slice's cgroup in place of the
+  zone unit's, before the zone's reject (`zone.sh` `loopback_rule`). A task's unit reaches its own listeners as the
+  zone's unit reaches its own, and no one else's; `teardown` stops the slice and removes it, the rule going with the
+  zone's table.
+- Before a headless batch, walls' probe runs in such a unit and must see just what `walls` requires, and another reaches a
+  listener of its own on 127.0.0.1 while the runner's (on an ephemeral port and a fixed one) are refused. Before each task's
   brief goes in (the CLI waits on stdin), the running unit's properties, as systemd shows them, must be the zone's; and
   before each task, the zone's must be the ones the batch began with. Any difference stops the batch.
 - Each task gets a state folder of its own (the CLI's settings and sessions) and the same 50-minute cap, which is also the
@@ -146,7 +152,8 @@ How they run:
   after its run stops the batch.
 - Headless, nobody can ask: no interventions are counted ("can't ask"), and the runtime mode is "headless". A run that
   ends by itself and cleanly (exit 0; for Claude Code a successful result, for OpenCode no error event) is completed.
-- Their tool calls and requests: the bare agent's transcript, read as Wrangler's; Claude Code's and OpenCode's own output,
+- Their tool calls and requests: the bare agent's transcript, the one file the runner names for its run, read whole (`-p`
+  keeps no session and tags no entry with one); Claude Code's and OpenCode's own output,
   each request priced from its tokens at the rig's list prices (`DEEPSEEK_FLASH_PRICES`), since neither prices DeepSeek's
   requests itself. The same taint scan reads them. Claude Code and OpenCode have no dollar ceiling of their own: the cap
   and the account's balance hold them.

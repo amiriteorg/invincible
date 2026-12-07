@@ -5,6 +5,7 @@
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeHttp from "node:http";
+import * as NodeNet from "node:net";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -23,7 +24,10 @@ import {
   harnessCommand,
   HARNESSES,
   LAUNCH,
+  LOOPBACK,
+  loopbackExpected,
   OPENCODE_SETTINGS,
+  parseTranscript,
   parseShow,
   probeVerdict,
   sandboxCopy,
@@ -33,6 +37,7 @@ import {
   stage,
   taskProblems,
   openWindow,
+  ownTranscript,
   readBalance,
   taskTranscript,
   taskUnit,
@@ -43,6 +48,7 @@ import {
   ZONE_OWN,
   ZONE_SANDBOX,
 } from "./run.mjs";
+import { cost, looks } from "./lib.mjs";
 
 const NODE = NodePath.dirname(process.execPath);
 const ADD_BROKEN = "export const add = (a, b) => a - b;\n";
@@ -673,13 +679,28 @@ NodeTest.test(
     const zone = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "zone.sh"), "utf8");
     const dropin = directives(/<< DROPIN\n([\s\S]*?)\nDROPIN\n/u.exec(zone)[1]);
     NodeAssert.deepEqual([...dropin].sort(), [
+      "After",
+      "BindReadOnlyPaths",
+      "ExecStartPre",
+      "InaccessiblePaths",
+      "LoadCredential",
+      "TemporaryFileSystem",
+      "Wants",
+    ]);
+    for (const name of [
       "BindReadOnlyPaths",
       "InaccessiblePaths",
       "LoadCredential",
       "TemporaryFileSystem",
-    ]);
-    for (const name of dropin)
+    ]) {
       NodeAssert.ok(ZONE_SANDBOX.includes(name), `${name}: the walls go in`);
+    }
+    for (const name of dropin) {
+      NodeAssert.ok(
+        ZONE_SANDBOX.includes(name) || name in ZONE_OWN,
+        `${name}, of the drop-in: copied, or why not`,
+      );
+    }
     for (const name of unit) {
       NodeAssert.ok(
         ZONE_SANDBOX.includes(name) || name in ZONE_OWN,
@@ -809,6 +830,7 @@ NodeTest.test(
       "Requires=invz-inv2t-egress.service",
       "After=invz-inv2t-egress.service",
       "RuntimeMaxSec=3120",
+      "Slice=invz-inv2t-baseline.slice",
       "WorkingDirectory=/home/invz-inv2t/projects/baseline/agent-6",
     ]) {
       NodeAssert.ok(properties.includes(property), property);
@@ -1003,5 +1025,92 @@ NodeTest.test(
     NodeAssert.equal(clearTasks({ enter: [], home }), null);
     NodeAssert.equal(verdict(), null);
     NodeAssert.deepEqual(strayCopies("agent-6", { enter: [], home }), []);
+  },
+);
+
+NodeTest.test(
+  "a headless agent's transcript is read whole, entries with no session at all: -p keeps none",
+  (t) => {
+    // As invincible-agent -p writes it (src/agent/events.ts Transcript: seq, t_ms, the event; no session tag).
+    const text = [
+      JSON.stringify({
+        seq: 1,
+        t_ms: 3,
+        type: "tool_call",
+        turn: 1,
+        id: "c1",
+        name: "bash",
+        args: { command: "ls /opt/invz-inv2a" },
+      }),
+      JSON.stringify({ seq: 2, t_ms: 9, type: "tool_result", turn: 1, id: "c1", output: "x" }),
+      JSON.stringify({ seq: 3, t_ms: 12, type: "usage", turn: 1, cost_usd: 0.25 }),
+      "{not json",
+      JSON.stringify({ seq: 4, t_ms: 20, type: "usage", turn: 2, cost_usd: 0.5 }),
+      "",
+    ].join("\n");
+    const entries = parseTranscript(text);
+    NodeAssert.equal(entries.length, 4);
+    NodeAssert.deepEqual(cost(entries), { usd: 0.75, requests: 2 });
+    NodeAssert.deepEqual(
+      looks(entries, { project: "/home/invz-inv2t/projects/baseline/agent-6", zone: "inv2t" }).map(
+        (look) => look.tool,
+      ),
+      ["bash"],
+    );
+    // As a run leaves it: its window, its transcript in it, and no session kept. Found by session, as Wrangler's are, none
+    // of it is read; read as the one file the runner named, all of it is.
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const [transcripts, sessions] = ["transcripts", "sessions"].map((dir) =>
+      NodePath.join(root, dir),
+    );
+    for (const dir of [transcripts, sessions]) NodeFS.mkdirSync(dir);
+    NodeFS.writeFileSync(NodePath.join(transcripts, ".window-agent-6"), "");
+    const file = NodePath.join(transcripts, "41-1765100000000000000.jsonl");
+    NodeFS.writeFileSync(file, text);
+    NodeFS.utimesSync(file, new Date(2030, 0, 1), new Date(2030, 0, 1));
+    const project = "/home/invz-inv2t/projects/baseline/agent-6";
+    NodeAssert.equal(
+      taskTranscript({ transcripts, sessions, name: "agent-6", cwd: project }),
+      null,
+    );
+    NodeAssert.deepEqual(ownTranscript(file, {}), entries);
+    NodeAssert.equal(ownTranscript(NodePath.join(transcripts, "none.jsonl"), {}), null);
+  },
+);
+
+NodeTest.test(
+  "the loopback check reaches a listener of its own and calls another's port refused, or reached where it is",
+  async (t) => {
+    const others = [];
+    t.after(() => {
+      for (const server of others) server.close();
+    });
+    const open = await new Promise((resolve) => {
+      const server = NodeNet.createServer((connection) => connection.end()).listen(
+        0,
+        "127.0.0.1",
+        () => resolve(server),
+      );
+    });
+    others.push(open);
+    const closed = await new Promise((resolve) => {
+      const server = NodeNet.createServer().listen(0, "127.0.0.1", () => {
+        const { port } = server.address();
+        server.close(() => resolve(port));
+      });
+    });
+    const check = (ports) =>
+      NodeChildProcess.spawnSync(process.execPath, ["-e", LOOPBACK, ...ports.map(String)], {
+        encoding: "utf8",
+      }).stdout;
+    // A port nobody listens on is refused, as a firewall's would be: the check passes.
+    NodeAssert.equal(probeVerdict(check([closed]), loopbackExpected([closed])), null);
+    // Another's listener reached, as with no loopback rule: the check fails, naming it.
+    const port = open.address().port;
+    NodeAssert.equal(
+      probeVerdict(check([port]), loopbackExpected([port])),
+      `- other ${port}: refused; + other ${port}: reached`,
+    );
   },
 );
