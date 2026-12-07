@@ -152,20 +152,12 @@ export const layer = Layer.effect(
       // record of a registration that failed, and asks again when the app next opens.
       registerDevice: Effect.fn("ownRelay.registerDevice")(function* ({ payload }) {
         const attempt = ++attempts;
-        // A phone that can't be told keeps nothing on any server: with notifications off, each takes it back.
-        if (!payload.preferences.notificationsEnabled) {
-          const statuses = yield* askAll(
-            "DELETE",
-            `/api/push/devices/${encodeURIComponent(payload.deviceId)}`,
-          );
-          return yield* settled(attempt, statuses, false);
-        }
-        if (payload.pushToken === undefined) return { ok: true as const };
-        const statuses = yield* askAll("POST", "/api/push/devices", {
-          ...payload,
-          titles: wantsTitles(),
-        });
-        return yield* settled(attempt, statuses, true);
+        // A phone that can't be told keeps nothing on any server: with notifications off, each is told so, and lets
+        // it go wherever this session may, even where another of the phone's sessions holds it.
+        const off = !payload.preferences.notificationsEnabled;
+        if (!off && payload.pushToken === undefined) return { ok: true as const };
+        const body = off ? payload : { ...payload, titles: wantsTitles() };
+        return yield* settled(attempt, yield* askAll("POST", "/api/push/devices", body), !off);
       }),
       unregisterDevice: Effect.fn("ownRelay.unregisterDevice")(function* ({ deviceId }) {
         return yield* took(

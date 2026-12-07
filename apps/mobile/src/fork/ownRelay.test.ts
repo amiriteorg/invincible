@@ -204,15 +204,23 @@ it.effect(
       );
       expect(quiet._tag).toBe("Success");
       expect(asked).toEqual([]);
+      // Upstream sends no token with notifications off. Each server is told as a registration, so it lets the phone go
+      // wherever this session may, even where another of the phone's sessions holds it.
       const off = {
-        ...payload,
+        ...tokenless,
         preferences: { ...payload.preferences, notificationsEnabled: false },
       };
       const exit = yield* run((relay) => relay.registerDevice({ clerkToken: "own", payload: off }));
       expect(exit._tag).toBe("Success");
-      expect(asked.map(({ url, init }) => [url, init.method])).toEqual([
-        ["http://192.0.2.1:7480/api/push/devices/phone", "DELETE"],
-        ["https://two.example.test/api/push/devices/phone", "DELETE"],
+      expect(
+        asked.map(({ url, init }) => [
+          url,
+          init.method,
+          init.body && JSON.parse(String(init.body)),
+        ]),
+      ).toEqual([
+        ["http://192.0.2.1:7480/api/push/devices", "POST", off],
+        ["https://two.example.test/api/push/devices", "POST", off],
       ]);
     }),
 );
