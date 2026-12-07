@@ -162,7 +162,7 @@ const REFUSED: ReadonlyArray<readonly [string, unknown]> = [
   ["thread", { ...DONE, thread: "thréad" }],
   ["title", { ...DONE, title: "x".repeat(LIMITS.title + 1) }],
   ["title", { ...DONE, title: "two\nlines" }],
-  ["title", { ...DONE, title: "turned ‮ round" }],
+  ["title", { ...DONE, title: "turned \u202e round" }],
   ["title", { ...DONE, title: "half \ud800" }],
   ["title", { ...DONE, title: " " }],
   ["title", { ...DONE, title: 1 }],
@@ -180,6 +180,9 @@ NodeTest.test("refuses everything else, and says which part", () => {
     NodeAssert.equal(parse(JSON.stringify(value)), why, JSON.stringify(value).slice(0, 120));
   NodeAssert.equal(parse("{"), "not JSON");
   NodeAssert.equal(parse("null"), "not an object");
+  // What it refuses can't be seen, so its own source holds none of it: NOT_WORDS is written in escapes.
+  const source = NodeFS.readFileSync(new URL("./sender.ts", import.meta.url), "utf8");
+  NodeAssert.doesNotMatch(source, /\p{Cf}/u);
 });
 
 NodeTest.test("the words are its own; the title is the thread's, or there is none", () => {

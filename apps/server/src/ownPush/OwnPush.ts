@@ -52,7 +52,11 @@ const PASS_EVERY = "1 minute";
 const PUSH_TOKEN = /^[0-9a-fA-F]{64,512}$/;
 const TITLE = 120;
 // What the program refuses in a title (fork/push/sender.ts): no control, line or direction characters.
-const NOT_WORDS = /[\p{Cc}\p{Zl}\p{Zp}؜‎‏‪-‮⁦-⁩]+/gu;
+// Escapes in a string: the formatter writes a regex literal's escapes out as the characters, which can't be seen.
+const NOT_WORDS = new RegExp(
+  "[\\p{Cc}\\p{Zl}\\p{Zp}\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]+",
+  "gu",
+);
 
 const Device = Schema.Struct({
   sessionId: Schema.String,

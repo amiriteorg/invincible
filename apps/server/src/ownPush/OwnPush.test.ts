@@ -206,6 +206,9 @@ describe("own push", () => {
     assert.deepEqual(titled(" \n "), {});
     assert.deepEqual(titled(7), {});
     assert.deepEqual(OwnPush.titleOf(question({ request: ["Ready"] })), {});
+    // What it takes out can't be seen, so its own source holds none of it: NOT_WORDS is written in escapes.
+    const source = NodeFS.readFileSync(new URL("./OwnPush.ts", import.meta.url), "utf8");
+    assert.notMatch(source, /\p{Cf}/u);
   });
 
   it.effect("a restart tells nobody twice, and goes on with the new", () => {
