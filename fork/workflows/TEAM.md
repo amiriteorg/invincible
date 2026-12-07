@@ -25,6 +25,9 @@ invapp workflow start team --key <key> --input '{"project":"/…","task":"…","
 - `agents`: the parts' agents, a list of `{ instanceId, model, options? }` as `agent` takes them. Part _i_ gets the
   _i_-th, going round the list, so a list of several mixes agents. Any of the zone's providers may be used but Codex,
   which the workflow refuses.
+  - **Left out,** it is the zone's default, which the zone's setup writes to the workflows store (`team/agents`). Until
+    the measurement says otherwise, that is IA, then Claude Code, where the zone has both.
+  - **With no default set,** every part has the project's default agent.
 - `planner`, `integrator` and `reviewer`: their agents. Each is the project's default when left out.
 - `maxParts` (2 to 5, default 4), `rounds` (1 to 5, default 3), `review` (default off) and `budget`
   (`{ totalUsd, partUsd? }`).
@@ -91,7 +94,10 @@ its own. A part's run:
   own thread, and its question asks a person as it always does.
 - returns its branch, the head its checks saw, its thread, its notes, its usage and its state.
 
-A part that ends failed or broken ends the run so, without integrating: every part is needed.
+A part that ends failed or broken gets one fresh retry: a new child run on the next agent in `agents` (the same one if
+it is the only one), from the scaffold's commit, with the failed attempt's notes and failing output as context. A
+second failure ends the run, without integrating: every part is needed. Both attempts are in the run's record and the
+pull request's body.
 
 ### 4. Integrate
 
@@ -144,7 +150,7 @@ names unchanged.
   request. CI and review rounds follow, then the question that hands it to a person to merge (kind `merge`).
 - **Its body** is the workflow's, built from the run's record:
   - the task;
-  - the parts, each with its scope, agent, state, rounds and cost;
+  - the parts, each with its scope, agent, state, rounds and cost, and the attempt that failed where one was retried;
   - the contracts;
   - the integration notes: the conflicts and how they were resolved, and the wiring;
   - the checks, round by round;
@@ -153,8 +159,19 @@ names unchanged.
 
 With `deliver: "branch"`, the run ends at the tested branch.
 
-Every run adds a line to `<T3 home>/team.jsonl`: its parts (agent, state, rounds, cost), conflicts, gate rounds,
-questions, cost, wall time and outcome.
+Every run adds a line to `<T3 home>/team.jsonl`:
+
+- its parts: agent, state, attempts, rounds and cost;
+- the plan's quality:
+  - whether it split, and its parts and contracts;
+  - the scope violations;
+  - the conflicts;
+  - the failures routed, by owner;
+  - the rounds used.
+
+  A bad split shows up here as conflicts and failures across parts.
+
+- its questions, cost, wall time and outcome.
 
 ## The data between the steps
 
@@ -163,11 +180,12 @@ All of it is journaled, each with its `Schema`:
 - **Plan:** `{ split, reason, contracts: [{ name, kind, files, shape, owner }], parts: [{ id, title, scope, provides,
   uses, acceptance, tests: { files, command? } }] }`.
 - **Part:** `{ id, state, branch, head, thread, agent, notes: { summary, outOfScope, contractChanges }, usage,
-  rounds }`.
+  rounds, retried }`, where `retried` holds the failed attempt, if there was one: its agent, state, notes and usage.
 - **Merge:** `{ part, head, conflicted: [file], resolved }`.
 - **Routing:** `{ failures: [{ owner, summary, files }] }`.
 - **Verdict:** the gate's `ChecksResult`.
-- **Result:** `{ status, pr, branch, head, parts, rounds, asks, conflicts, cost: { total, byPart }, reason }`.
+- **Result:** `{ status, pr, branch, head, parts, rounds, asks, conflicts, routed: { byOwner }, scopeViolations,
+  cost: { total, byPart }, reason }`.
 
 ## Visibility, questions and spend
 
@@ -256,7 +274,8 @@ For each arm:
 - wall time;
 - cost, counting every agent's, the planner's and the integrator's;
 - interventions;
-- conflicts resolved.
+- conflicts resolved;
+- for A and C, the plan's quality, from `team.jsonl`.
 
 The run's line in `team.jsonl` holds what the harness needs from the workflow. The cost of record is the agents' own, as
 in the baseline.
