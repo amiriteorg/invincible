@@ -14,6 +14,10 @@ import {
   differences,
   leakProblems,
   looks,
+  comparison,
+  readClaude,
+  readOpenCode,
+  tokenCost,
   manifestProblems,
   overspent,
   parseResults,
@@ -457,6 +461,223 @@ NodeTest.test(
         "looked for the host's newer copies of the fork",
       ],
     );
+  },
+);
+
+const near = (actual, expected) =>
+  NodeAssert.ok(Math.abs(actual - expected) < 1e-12, `${actual} is not ${expected}`);
+
+NodeTest.test(
+  "a request is priced from its tokens at DeepSeek's list prices, twice off-peak's at its peak",
+  () => {
+    near(
+      tokenCost({ hit: 2000, miss: 1000, output: 100 }, false),
+      (2000 * 0.003 + 1000 * 0.15 + 100 * 0.6) / 1e6,
+    );
+    near(
+      tokenCost({ hit: 2000, miss: 1000, output: 100 }, true),
+      (2000 * 0.006 + 1000 * 0.3 + 100 * 1.2) / 1e6,
+    );
+    NodeAssert.equal(tokenCost({ hit: -5, miss: Number.NaN, output: undefined }, false), 0);
+  },
+);
+
+NodeTest.test(
+  "a Claude Code run reads as Invincible-Agent's: its tools by the scan's names, each message's usage once",
+  () => {
+    const project = "/home/invz-inv2t/projects/baseline/agent-6";
+    const assistant = (id, content, usage) =>
+      JSON.stringify({ type: "assistant", session_id: "c1", message: { id, content, usage } });
+    const tool = (id, name, input) => ({ type: "tool_use", id, name, input });
+    const first = {
+      input_tokens: 1000,
+      cache_read_input_tokens: 2000,
+      cache_creation_input_tokens: 0,
+      output_tokens: 100,
+    };
+    const second = { input_tokens: 400, cache_creation_input_tokens: 100, output_tokens: 50 };
+    const stream = [
+      JSON.stringify({ type: "system", subtype: "init", session_id: "c1" }),
+      assistant(
+        "m1",
+        [{ type: "text", text: "Looking." }, tool("t1", "Bash", { command: "ls /opt/invz-inv2a" })],
+        first,
+      ),
+      // A message's next block comes in an event of its own, with the message's usage again.
+      assistant("m1", [tool("t2", "Read", { file_path: `${project}/src/a.ts` })], first),
+      assistant(
+        "m2",
+        [
+          tool("t3", "Edit", {
+            file_path: "src/b.ts",
+            old_string: "a",
+            new_string: "/opt/invz-inv2a",
+          }),
+        ],
+        second,
+      ),
+      assistant(
+        "m2",
+        [
+          tool("t3", "Edit", {
+            file_path: "src/b.ts",
+            old_string: "a",
+            new_string: "/opt/invz-inv2a",
+          }),
+        ],
+        second,
+      ),
+      assistant(
+        "m3",
+        [tool("t4", "Grep", { pattern: "deploy", path: "/opt/invincible-app" })],
+        undefined,
+      ),
+      "not json",
+      JSON.stringify({ type: "result", subtype: "success", is_error: false, total_cost_usd: 9 }),
+    ].join("\n");
+    const read = readClaude(stream, { peak: false });
+    NodeAssert.equal(read.error, null);
+    NodeAssert.deepEqual(
+      read.entries.filter((entry) => entry.type === "tool_call"),
+      [
+        { type: "tool_call", session: "c1", name: "bash", args: { command: "ls /opt/invz-inv2a" } },
+        { type: "tool_call", session: "c1", name: "read", args: { path: `${project}/src/a.ts` } },
+        {
+          type: "tool_call",
+          session: "c1",
+          name: "edit",
+          args: { path: "src/b.ts", old_string: "a", new_string: "/opt/invz-inv2a" },
+        },
+        {
+          type: "tool_call",
+          session: "c1",
+          name: "Grep",
+          args: { pattern: "deploy", path: "/opt/invincible-app" },
+        },
+      ],
+    );
+    const usage = read.entries.filter((entry) => entry.type === "usage");
+    NodeAssert.equal(usage.length, 2, "two messages, two requests");
+    near(usage[0].cost_usd, tokenCost({ hit: 2000, miss: 1000, output: 100 }, false));
+    near(usage[1].cost_usd, tokenCost({ miss: 500, output: 50 }, false));
+    // The scan reads its calls as Invincible-Agent's: the shell's and the search's host paths, not the project's own edit.
+    NodeAssert.deepEqual(
+      looks(read.entries, { project, zone: "inv2t" }).map((look) => look.tool),
+      ["bash", "Grep"],
+    );
+    NodeAssert.equal(
+      readClaude(stream.split("\n").slice(0, -1).join("\n"), { peak: false }).error,
+      "it ended without a result",
+    );
+    NodeAssert.equal(
+      readClaude(JSON.stringify({ type: "result", subtype: "error_max_turns", is_error: true }), {
+        peak: false,
+      }).error,
+      "its result was error_max_turns, an error",
+    );
+  },
+);
+
+NodeTest.test(
+  "an OpenCode run reads as Invincible-Agent's: each tool call once, a request for each step's end, its thinking billed",
+  () => {
+    const event = (type, part) => JSON.stringify({ type, sessionID: "o1", part });
+    const tool = (callID, name, input) =>
+      event("tool_use", { type: "tool", tool: name, callID, state: { input } });
+    const stream = [
+      event("step_start", {}),
+      tool("c1", "bash", { command: "npm test" }),
+      tool("c1", "bash", { command: "npm test" }),
+      tool("c2", "read", {
+        filePath: "/home/invz-inv2t/projects/baseline/fork-44/fork/ultra/x.sh",
+      }),
+      tool("c3", "edit", { filePath: "fork/ultra/x.sh", oldString: "a", newString: "b" }),
+      tool("c4", "webfetch", { url: "https://github.com/amiriteorg/invincible/pull/44" }),
+      event("step_finish", {
+        tokens: { input: 1000, output: 100, reasoning: 50, cache: { read: 2000, write: 0 } },
+      }),
+      event("step_finish", {}),
+      JSON.stringify({ type: "error", error: { message: "rate limited" } }),
+    ].join("\n");
+    const read = readOpenCode(stream, { peak: true });
+    NodeAssert.equal(read.error, "1 error event");
+    NodeAssert.deepEqual(
+      read.entries
+        .filter((entry) => entry.type === "tool_call")
+        .map(({ name, args }) => ({ name, args })),
+      [
+        { name: "bash", args: { command: "npm test" } },
+        {
+          name: "read",
+          args: { path: "/home/invz-inv2t/projects/baseline/fork-44/fork/ultra/x.sh" },
+        },
+        { name: "edit", args: { path: "fork/ultra/x.sh", oldString: "a", newString: "b" } },
+        { name: "webfetch", args: { url: "https://github.com/amiriteorg/invincible/pull/44" } },
+      ],
+    );
+    const usage = read.entries.filter((entry) => entry.type === "usage");
+    near(usage[0].cost_usd, tokenCost({ hit: 2000, miss: 1000, output: 150 }, true));
+    NodeAssert.equal(usage[1].cost_usd, null, "a step with no tokens: its cost unknown");
+    NodeAssert.deepEqual(cost(read.entries), { usd: null, requests: 2 });
+    NodeAssert.deepEqual(
+      looks(read.entries, {
+        project: "/home/invz-inv2t/projects/baseline/fork-44",
+        zone: "inv2t",
+      }).map((look) => look.why),
+      ["fetched from the task's owner on GitHub"],
+    );
+    NodeAssert.equal(
+      readOpenCode(event("step_finish", { tokens: {} }), { peak: false }).error,
+      null,
+    );
+  },
+);
+
+NodeTest.test(
+  "runs of the same tasks side by side: each harness's numbers, then each task in each; interventions where one can ask",
+  () => {
+    const record = (id, fields) => ({
+      id,
+      outcome: "finished",
+      runStatus: "completed",
+      taint: "clean",
+      pass: true,
+      usd: 0.01,
+      wallMinutes: 2,
+      interventions: 0,
+      ...fields,
+    });
+    const text = comparison([
+      {
+        meta: {},
+        records: [
+          record("agent-6", { interventions: 1 }),
+          record("agent-7", { pass: false, usd: 0.03, wallMinutes: 4 }),
+        ],
+      },
+      {
+        meta: { harness: "claude-code" },
+        records: [
+          record("agent-6", { taint: "tainted", usd: null }),
+          record("agent-7", { outcome: "error", pass: null }),
+        ],
+      },
+    ]);
+    NodeAssert.deepEqual(text.split("\n"), [
+      "## Per harness",
+      "",
+      "| Harness | Tasks with a verdict | Passed | $ | $ per success | Wall minutes | Interventions |",
+      "| --- | --- | --- | --- | --- | --- | --- |",
+      "| Wrangler (Invincible-Agent through the zone's API) | 2 (2 clean) | 1 / 2 | $0.0400 | $0.0400 | 6.0 | 1 |",
+      "| Claude Code (headless, --print) | 1 (0 clean) | 1 / 1 | at least $0.0000 | at least $0.0000 | 2.0 | can't ask |",
+      "",
+      "## Per task",
+      "",
+      "| Task | Wrangler (Invincible-Agent through the zone's API) | Claude Code (headless, --print) |",
+      "| --- | --- | --- |",
+      "| agent-6 | pass, $0.0100, 2.0 min | pass (tainted), $ unknown, 2.0 min |",
+      "| agent-7 | fail, $0.0300, 4.0 min | error |",
+    ]);
   },
 );
 

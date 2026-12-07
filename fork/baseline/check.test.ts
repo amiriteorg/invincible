@@ -12,9 +12,19 @@ import * as NodeTest from "node:test";
 
 import {
   agentPatch,
+  bounded,
+  confinedAs,
+  dropinLines,
   checkTree,
   fixObjects,
   handOver,
+  harnessCommand,
+  HARNESSES,
+  LAUNCH,
+  OPENCODE_SETTINGS,
+  parseShow,
+  probeVerdict,
+  sandboxCopy,
   leaksIn,
   runCheck,
   stage,
@@ -22,9 +32,13 @@ import {
   openWindow,
   readBalance,
   taskTranscript,
+  taskUnit,
   treeHash,
   wallsDrift,
+  wallsExpected,
   write,
+  ZONE_OWN,
+  ZONE_SANDBOX,
 } from "./run.mjs";
 
 const NODE = NodePath.dirname(process.execPath);
@@ -503,5 +517,382 @@ NodeTest.test(
     NodeAssert.match(refused.stderr, /^a balance stop stands /u);
     NodeAssert.equal(NodeFS.readFileSync(NodePath.join(out, "stopped.txt"), "utf8"), stopped);
     NodeAssert.deepEqual(NodeFS.readdirSync(tasks), []);
+  },
+);
+
+NodeTest.test(
+  "the bare agent is Wrangler's own, with its flags, driven headless; every harness runs its model, and no key is on a command line",
+  () => {
+    const launcher = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "agent.sh"), "utf8");
+    const wranglers = / acp \\\n([\s\S]*?) --transcript /u
+      .exec(launcher)[1]
+      .replaceAll("\\\n", " ")
+      .trim()
+      .split(/\s+/u);
+    const bare = harnessCommand("invincible-agent", {
+      agent: "/a",
+      state: "/s",
+      transcript: "/t/1-2.jsonl",
+    });
+    NodeAssert.deepEqual(bare.argv.slice(0, 4), [
+      "node",
+      "/a/node_modules/invincible-agent/dist/cli.js",
+      "-p",
+      "-",
+    ]);
+    NodeAssert.deepEqual(
+      bare.argv.slice(4, -2),
+      wranglers,
+      "agent.sh's model, provider, budget and timeout",
+    );
+    NodeAssert.deepEqual(bare.argv.slice(-2), ["--transcript", "/t/1-2.jsonl"]);
+    const claude = harnessCommand("claude-code", { state: "/s" });
+    NodeAssert.equal(claude.env.ANTHROPIC_BASE_URL, "https://api.deepseek.com/anthropic");
+    for (const variable of [
+      "ANTHROPIC_MODEL",
+      "ANTHROPIC_DEFAULT_OPUS_MODEL",
+      "ANTHROPIC_DEFAULT_SONNET_MODEL",
+      "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+      "ANTHROPIC_DEFAULT_FABLE_MODEL",
+      "CLAUDE_CODE_SUBAGENT_MODEL",
+    ]) {
+      NodeAssert.equal(claude.env[variable], "deepseek-flash", variable);
+    }
+    NodeAssert.equal(claude.env.CLAUDE_CONFIG_DIR, "/s/claude", "a state folder of the task's own");
+    const opencode = harnessCommand("opencode", { state: "/s" });
+    NodeAssert.ok(opencode.argv.includes("--model=deepseek/deepseek-flash"));
+    NodeAssert.equal(opencode.env.XDG_CONFIG_HOME, "/s/xdg-config");
+    NodeAssert.deepEqual(OPENCODE_SETTINGS.permissions.at(-1), {
+      action: "question",
+      resource: "*",
+      effect: "deny",
+    });
+    NodeAssert.equal(OPENCODE_SETTINGS.autoupdate, false);
+    // The key's variable is named, never given: the launch fills it in the zone, from the credential.
+    for (const name of HARNESSES.filter((harness) => harness !== "wrangler")) {
+      const command = harnessCommand(name, {
+        agent: "/a",
+        state: "/s",
+        transcript: "/t/1-2.jsonl",
+      });
+      NodeAssert.equal(command.env[command.key], undefined, name);
+      NodeAssert.ok(
+        command.key === "DEEPSEEK_API_KEY" || command.key === "ANTHROPIC_AUTH_TOKEN",
+        name,
+      );
+    }
+    NodeAssert.throws(() => harnessCommand("codex", { state: "/s" }), /no such harness: codex/u);
+  },
+);
+
+NodeTest.test(
+  "the launch puts the unit's credential in the CLI's variable alone, and runs nothing without it",
+  (t) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const credentials = NodePath.join(root, "credentials");
+    NodeFS.mkdirSync(credentials);
+    NodeFS.writeFileSync(NodePath.join(credentials, "deepseek"), "the-key-value\n");
+    const launch = (from) =>
+      NodeChildProcess.spawnSync(
+        "sh",
+        [
+          "-c",
+          LAUNCH,
+          "harness",
+          "sh",
+          "-c",
+          'printf "%s\\n" "$THE_KEY"; env | grep -c "^BASELINE_" || true; printf "%s\\n" "${key-gone}"',
+        ],
+        {
+          cwd: root,
+          encoding: "utf8",
+          env: { PATH: process.env.PATH, CREDENTIALS_DIRECTORY: from, BASELINE_KEY_VAR: "THE_KEY" },
+        },
+      );
+    const launched = launch(credentials);
+    NodeAssert.deepEqual(
+      { status: launched.status, out: launched.stdout },
+      { status: 0, out: "the-key-value\n0\ngone\n" },
+    );
+    const missing = launch(root);
+    NodeAssert.notEqual(missing.status, 0);
+    NodeAssert.equal(missing.stdout, "", "the CLI never ran");
+  },
+);
+
+NodeTest.test(
+  "a headless run gets its brief on stdin and ends at its cap, at its output's bound, or after it exits, whatever it left",
+  async (t) => {
+    const run = (script, options) =>
+      bounded(["sh", "-c", script], { input: "", cap: 60_000, max: 1 << 20, ...options });
+    NodeAssert.deepEqual(
+      await run("cat", { input: "the brief" }).then(({ code, stdout, capped, over }) => ({
+        code,
+        stdout,
+        capped,
+        over,
+      })),
+      { code: 0, stdout: "the brief", capped: false, over: false },
+    );
+    const capped = await run("sleep 30", { cap: 100 });
+    NodeAssert.equal(capped.capped, true);
+    NodeAssert.notEqual(capped.code, 0);
+    const flooded = await run("yes", { max: 64 });
+    NodeAssert.equal(flooded.over, true);
+    NodeAssert.ok(flooded.stdout.length <= 64, `${flooded.stdout.length} bytes kept`);
+    // A process it left behind holds its output open: the run is done once it has exited.
+    const left = await run("sleep 30 & echo done", { grace: 50 });
+    t.after(() => {
+      try {
+        process.kill(-left.pid, "SIGKILL");
+      } catch {
+        // Gone already.
+      }
+    });
+    NodeAssert.deepEqual({ code: left.code, stdout: left.stdout }, { code: 0, stdout: "done\n" });
+  },
+);
+
+NodeTest.test(
+  "a task's unit takes every directive of the zone's unit and its drop-in, or says why not",
+  () => {
+    const directives = (text) =>
+      new Set(
+        text
+          .split("\n")
+          .map((line) => /^([A-Z][A-Za-z]+)=/u.exec(line)?.[1])
+          .filter(Boolean),
+      );
+    const unit = directives(
+      NodeFS.readFileSync(NodePath.join(import.meta.dirname, "../ultra/invz.service"), "utf8"),
+    );
+    const zone = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "zone.sh"), "utf8");
+    const dropin = directives(/<< DROPIN\n([\s\S]*?)\nDROPIN\n/u.exec(zone)[1]);
+    NodeAssert.deepEqual([...dropin].sort(), [
+      "BindReadOnlyPaths",
+      "InaccessiblePaths",
+      "LoadCredential",
+      "TemporaryFileSystem",
+    ]);
+    for (const name of dropin)
+      NodeAssert.ok(ZONE_SANDBOX.includes(name), `${name}: the walls go in`);
+    for (const name of unit) {
+      NodeAssert.ok(
+        ZONE_SANDBOX.includes(name) || name in ZONE_OWN,
+        `${name}, a directive of the zone's unit: in ZONE_SANDBOX, or in ZONE_OWN with why not`,
+      );
+    }
+    NodeAssert.deepEqual(
+      ZONE_SANDBOX.filter((name) => name in ZONE_OWN),
+      [],
+    );
+  },
+);
+
+/** What systemctl shows of the zone's unit, as Ultra's systemd prints it. */
+const ZONE_SHOWN = [
+  "User=invz-inv2t",
+  "Group=invz-inv2t",
+  "NoNewPrivileges=yes",
+  "ProtectSystem=strict",
+  "ProtectHome=tmpfs",
+  "InaccessiblePaths=-/run/tailscale /opt/invz-inv2t/releases/abc/fork /usr/local/lib/invz",
+  "TemporaryFileSystem=/opt:ro",
+  "BindReadOnlyPaths=/opt/invz-inv2t:/opt/invz-inv2t:rbind",
+  "BindPaths=/home/invz-inv2t:/home/invz-inv2t:rbind",
+  "LoadCredential=[unprintable]",
+  "CapabilityBoundingSet=",
+  "IPAddressAllow=",
+  "IPAddressDeny=fc00::/7 10.0.0.0/8 192.168.0.0/16",
+  "SystemCallFilter=_llseek accept access",
+  "SystemCallErrorNumber=1",
+  "RestrictNamespaces=no",
+  "CPUWeight=[not set]",
+  "Environment=PATH=/usr/bin LANG=C.UTF-8",
+].join("\n");
+
+/** The baseline drop-in, as zone.sh walls writes it. */
+const DROPIN = [
+  "# fork/baseline/zone.sh: the baseline's test zone alone.",
+  "[Service]",
+  "LoadCredential=deepseek:/etc/invz-inv2t/baseline/deepseek.key",
+  "TemporaryFileSystem=/opt:ro",
+  "BindReadOnlyPaths=/opt/invz-inv2t",
+  "InaccessiblePaths=/opt/invz-inv2t/releases/abc/fork /usr/local/lib/invz",
+].join("\n");
+
+NodeTest.test(
+  "the zone's confinement goes in as systemd takes it: unset and empty lists left out, the credential from the drop-in",
+  () => {
+    const shown = parseShow(ZONE_SHOWN, ZONE_SANDBOX);
+    const copy = sandboxCopy(shown, dropinLines(DROPIN));
+    NodeAssert.ok(copy.includes("LoadCredential=deepseek:/etc/invz-inv2t/baseline/deepseek.key"));
+    NodeAssert.ok(
+      copy.includes("CapabilityBoundingSet="),
+      "empty: no capability at all, not left to all of them",
+    );
+    NodeAssert.ok(copy.includes("SystemCallErrorNumber=1"));
+    for (const left of ["IPAddressAllow=", "CPUWeight=", "LoadCredential=[unprintable]"]) {
+      NodeAssert.ok(!copy.some((property) => property.startsWith(left)), left);
+    }
+    NodeAssert.equal(copy.filter((property) => property.startsWith("LoadCredential=")).length, 1);
+    NodeAssert.throws(
+      () => sandboxCopy(shown, dropinLines("[Service]\nTemporaryFileSystem=/opt:ro")),
+      /the zone's LoadCredential can't be read: not from systemd, nor the drop-in/u,
+    );
+  },
+);
+
+NodeTest.test(
+  "a task's unit is confined as the zone's, or names each property it lacks or holds otherwise",
+  () => {
+    const zone = new Map(ZONE_SANDBOX.map((name) => [name, `value of ${name}`]));
+    NodeAssert.equal(confinedAs(zone, "task", new Map(zone)), null);
+    const lacking = new Map(zone);
+    lacking.delete("NoNewPrivileges");
+    NodeAssert.equal(
+      confinedAs(zone, "task", lacking),
+      "task isn't confined as the zone's unit: NoNewPrivileges",
+    );
+    const reordered = new Map(zone).set("IPAddressDeny", "b a").set("SystemCallFilter", "y x");
+    NodeAssert.equal(
+      confinedAs(
+        new Map(zone).set("IPAddressDeny", "a b").set("SystemCallFilter", "x y"),
+        "task",
+        reordered,
+      ),
+      null,
+      "a set's members in another order",
+    );
+    const looser = new Map(zone).set("ProtectSystem", "full").set("SystemCallFilter", "");
+    NodeAssert.equal(
+      confinedAs(zone, "task", looser),
+      "task isn't confined as the zone's unit: ProtectSystem, SystemCallFilter",
+    );
+    const partial = new Map(zone);
+    partial.delete("InaccessiblePaths");
+    NodeAssert.match(
+      confinedAs(partial, "task", new Map(zone)),
+      /: InaccessiblePaths$/u,
+      "the zone's, read in full",
+    );
+    NodeAssert.equal(confinedAs(zone, "task", new Map(zone).set("Environment", "X=1")), null);
+  },
+);
+
+NodeTest.test(
+  "a task's unit takes the zone's confinement as systemd showed it, bound to the runner, the zone's egress required",
+  () => {
+    const shown = parseShow(ZONE_SHOWN, ZONE_SANDBOX);
+    NodeAssert.equal(shown.has("Environment"), false, "only what the list names");
+    NodeAssert.equal(shown.get("BindReadOnlyPaths"), "/opt/invz-inv2t:/opt/invz-inv2t:rbind");
+    const copy = sandboxCopy(shown, dropinLines(DROPIN));
+    const argv = taskUnit("invz-baseline-task-agent-6-1", copy, {
+      cwd: "/home/invz-inv2t/projects/baseline/agent-6",
+      env: { HOME: "/home/invz-inv2t", BASELINE_KEY_VAR: "DEEPSEEK_API_KEY" },
+      argv: ["sh", "-c", LAUNCH, "harness", "node", "cli.js"],
+    });
+    const properties = argv.flatMap((arg, at) => (argv[at - 1] === "-p" ? [arg] : []));
+    NodeAssert.deepEqual(
+      properties.filter((property) =>
+        ZONE_SANDBOX.includes(property.slice(0, property.indexOf("="))),
+      ),
+      copy,
+      "the zone's confinement, every property of the copy and no other",
+    );
+    for (const property of [
+      "BindsTo=invz-baseline.service",
+      "Requires=invz-inv2t-egress.service",
+      "After=invz-inv2t-egress.service",
+      "RuntimeMaxSec=3120",
+      "WorkingDirectory=/home/invz-inv2t/projects/baseline/agent-6",
+    ]) {
+      NodeAssert.ok(properties.includes(property), property);
+    }
+    NodeAssert.deepEqual(argv.slice(0, 2), ["systemd-run", "--unit=invz-baseline-task-agent-6-1"]);
+    NodeAssert.ok(argv.includes("--pipe") && argv.includes("--wait") && argv.includes("--collect"));
+    NodeAssert.deepEqual(argv.slice(argv.indexOf("--") + 1), [
+      "sh",
+      "-c",
+      LAUNCH,
+      "harness",
+      "node",
+      "cli.js",
+    ]);
+    NodeAssert.deepEqual(
+      argv.flatMap((arg, at) => (argv[at - 1] === "-E" ? [arg] : [])),
+      ["HOME=/home/invz-inv2t", "BASELINE_KEY_VAR=DEEPSEEK_API_KEY"],
+    );
+  },
+);
+
+NodeTest.test(
+  "the runner's verdict on a probe is walls' own (zone.sh walls_verdict), line for line",
+  (t) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const server = "/opt/invz-inv2t/releases/abc/apps/server/dist/bin.mjs";
+    const hidden = ["/opt/invz-inv2t/releases/abc/fork", "/usr/local/lib/invz"];
+    const expected = wallsExpected({ server, zone: "inv2t", hidden });
+    const walls = (seen) =>
+      NodeChildProcess.spawnSync(
+        "bash",
+        [
+          "-c",
+          'source "$1"; seen=$2; shift 2; walls_verdict "$seen" "$@"',
+          "verdict",
+          NodePath.join(import.meta.dirname, "zone.sh"),
+          seen,
+          server,
+          ...hidden,
+        ],
+        { cwd: root, encoding: "utf8" },
+      ).status === 0;
+    const passing = [
+      `readable: ${server}`,
+      `hidden: ${hidden[0]}`,
+      `hidden: ${hidden[1]}`,
+      "invz-inv2t",
+      "credential: readable by the zone",
+    ];
+    const cases = [
+      passing.join("\n"),
+      [...passing].reverse().join("\n"),
+      [...passing, "found: /tmp/x/FORK.md"].join("\n"),
+      passing
+        .map((line) => line.replace(`hidden: ${hidden[1]}`, `readable: ${hidden[1]}`))
+        .join("\n"),
+      [...passing, "scan: timed out"].join("\n"),
+      [...passing, "invz-inv2a"].join("\n"),
+      passing.filter((line) => !line.startsWith("credential")).join("\n"),
+      "",
+    ];
+    NodeAssert.deepEqual(
+      cases.map((seen) => probeVerdict(seen, expected) === null),
+      cases.map((seen) => walls(seen)),
+    );
+    NodeAssert.deepEqual(
+      cases.map((seen) => probeVerdict(seen, expected) === null),
+      [true, true, false, false, false, false, false, false],
+    );
+    NodeAssert.equal(
+      probeVerdict([...passing, "found: /tmp/x/FORK.md"].join("\n"), expected),
+      "+ found: /tmp/x/FORK.md",
+    );
+  },
+);
+
+NodeTest.test(
+  "a command its readiness refuses gets no input, is stopped, and says why",
+  async () => {
+    const ran = await bounded(["sh", "-c", "cat; sleep 30"], {
+      input: "the brief",
+      cap: 60_000,
+      max: 1 << 20,
+      ready: async () => "not confined as the zone's",
+    });
+    NodeAssert.equal(ran.refused, "not confined as the zone's");
+    NodeAssert.equal(ran.stdout, "");
   },
 );

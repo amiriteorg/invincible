@@ -264,3 +264,13 @@ NodeTest.test(
     );
   },
 );
+
+NodeTest.test("run takes only a harness it knows, before it changes anything", (t) => {
+  const { root } = agents(t, {});
+  NodeAssert.deepEqual(zone(root, "quiet() { :; }; run --tasks agent-6 --harness codex"), {
+    code: 1,
+    out: "",
+    err: "--harness: wrangler, invincible-agent, claude-code or opencode\n",
+  });
+  NodeAssert.deepEqual(NodeFS.readdirSync(root), ["agents"], "nothing ran there");
+});
