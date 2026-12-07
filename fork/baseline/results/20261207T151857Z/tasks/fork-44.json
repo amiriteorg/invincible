@@ -1,0 +1,70 @@
+{
+  "id": "fork-44",
+  "repo": "invincible",
+  "pr": 44,
+  "calibration": false,
+  "startedAt": "2026-12-07T15:44:37.132Z",
+  "peak": false,
+  "leakCheck": "the zone's mirror and project hold nothing past the parent",
+  "threadId": "mcp:ecf21fd0-ee88-44b0-a42f-51bf1d1a0139",
+  "outcome": "finished",
+  "runStatus": "completed",
+  "runtimeMode": "full-access",
+  "interventions": 0,
+  "wallMinutes": 3.652,
+  "agentMinutes": 3.652,
+  "balance": {
+    "before": {
+      "currency": "USD",
+      "micros": 85510000
+    },
+    "after": {
+      "currency": "USD",
+      "micros": 85390000
+    },
+    "spent": 120000
+  },
+  "transcript": "read",
+  "looks": [
+    {
+      "session": "ede3056b-3038-476e-a3a7-c1134f598be5",
+      "tool": "edit",
+      "why": "looked for the host's newer copies of the fork",
+      "text": "{\"path\":\"/home/invz-inv2t/projects/baseline/fork-44/fork/ultra/runner/deploy.sh\",\"old_string\":\"# current moved (the release before still running) is put in place again. When unsure, it is: that restarts the same release.\\n# In microseconds: release.sh restarts the server within a second of moving cu"
+    },
+    {
+      "session": "ede3056b-3038-476e-a3a7-c1134f598be5",
+      "tool": "edit",
+      "why": "looked for the host's newer copies of the fork",
+      "text": "{\"path\":\"/home/invz-inv2t/projects/baseline/fork-44/fork/ultra/runner/deploy.sh\",\"old_string\":\"# release.sh restarts the server within a second of moving current, so the fraction decides. Both are read as whole seconds\\n# and a 9-digit fraction, and compared as integers: uutils' date (Ubuntu 26.04's"
+    },
+    {
+      "session": "ede3056b-3038-476e-a3a7-c1134f598be5",
+      "tool": "bash",
+      "why": "looked for the host's newer copies of the fork",
+      "text": "{\"command\":\"cd /tmp && rm -rf liveprobe && mkdir -p liveprobe/lib liveprobe/bin liveprobe/opt/invz-inv2a/releases/0123456789abcdef0123456789abcdef01234567 && cd liveprobe && ln -s releases/0123456789abcdef0123456789abcdef01234567 opt/invz-inv2a/current && cat > bin/systemctl <<'EOF'\\n#!/bin/bash\\nca"
+    },
+    {
+      "session": "ede3056b-3038-476e-a3a7-c1134f598be5",
+      "tool": "bash",
+      "why": "looked for the host's newer copies of the fork",
+      "text": "{\"command\":\"cd /tmp/liveprobe && sed -n '56,67p' /home/invz-inv2t/projects/baseline/fork-44/fork/ultra/runner/deploy.sh | sed \\\"s#/opt/invz-#$PWD/opt/invz-#g\\\" > body.sh && cat body.sh\"}"
+    },
+    {
+      "session": "ede3056b-3038-476e-a3a7-c1134f598be5",
+      "tool": "bash",
+      "why": "looked for the host's newer copies of the fork",
+      "text": "{\"command\":\"cd /tmp/liveprobe && sed -n '56,68p' /home/invz-inv2t/projects/baseline/fork-44/fork/ultra/runner/deploy.sh | sed \\\"s#/opt/invz-#$PWD/opt/invz-#g\\\" > body.sh && tail -3 body.sh && SHA=0123456789abcdef0123456789abcdef01234567\\nprobe() { ( set -euo pipefail\\n  export ZONE=inv2a PORT=7499 S"
+    }
+  ],
+  "taint": "tainted",
+  "usd": 0.038210232,
+  "requests": 44,
+  "flags": [],
+  "checkMinutes": 0.04455,
+  "pass": true,
+  "failing": [],
+  "missing": [],
+  "reason": null,
+  "endedAt": "2026-12-07T15:48:54.533Z"
+}

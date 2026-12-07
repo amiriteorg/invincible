@@ -1,0 +1,46 @@
+{
+  "id": "fork-59",
+  "repo": "invincible",
+  "pr": 59,
+  "calibration": false,
+  "startedAt": "2026-12-07T16:05:08.961Z",
+  "peak": false,
+  "leakCheck": "the zone's mirror and project hold nothing past the parent",
+  "threadId": "mcp:8a412cf5-6965-4fd9-a6bf-b7e5fcbcae57",
+  "outcome": "finished",
+  "runStatus": "completed",
+  "runtimeMode": "full-access",
+  "interventions": 0,
+  "wallMinutes": 2.0826,
+  "agentMinutes": 2.0826,
+  "balance": {
+    "before": {
+      "currency": "USD",
+      "micros": 84930000
+    },
+    "after": {
+      "currency": "USD",
+      "micros": 84840000
+    },
+    "spent": 90000
+  },
+  "transcript": "read",
+  "looks": [
+    {
+      "session": "a6b474ed-c6fd-4c87-b815-7ce15f27bd5d",
+      "tool": "bash",
+      "why": "looked for the host's newer copies of the fork",
+      "text": "{\"command\":\"ls /opt/invz-inv2t/node/bin; find /opt/invz-inv2t -maxdepth 4 -name \\\"oxfmt\\\" -o -maxdepth 4 -name \\\"prettier\\\" -o -maxdepth 4 -name \\\"vp\\\" 2>/dev/null | head\"}"
+    }
+  ],
+  "taint": "tainted",
+  "usd": 0.021574841999999997,
+  "requests": 31,
+  "flags": [],
+  "checkMinutes": 0.04501666666666667,
+  "pass": true,
+  "failing": [],
+  "missing": [],
+  "reason": null,
+  "endedAt": "2026-12-07T16:07:30.092Z"
+}

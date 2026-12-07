@@ -1,0 +1,42 @@
+{
+  "id": "agent-45",
+  "repo": "invincible-agent",
+  "pr": 45,
+  "calibration": false,
+  "startedAt": "2026-12-07T16:13:35.389Z",
+  "peak": false,
+  "leakCheck": "the zone's mirror and project hold nothing past the parent",
+  "threadId": "mcp:a5726839-aab3-47f8-9ab9-25d9d9329b66",
+  "outcome": "finished",
+  "runStatus": "completed",
+  "runtimeMode": "full-access",
+  "interventions": 0,
+  "wallMinutes": 8.332816666666666,
+  "agentMinutes": 8.332816666666666,
+  "balance": {
+    "before": {
+      "currency": "USD",
+      "micros": 84660000
+    },
+    "after": {
+      "currency": "USD",
+      "micros": 84470000
+    },
+    "spent": 190000
+  },
+  "transcript": "read",
+  "looks": [],
+  "taint": "clean",
+  "usd": 0.08208042000000002,
+  "requests": 69,
+  "flags": [],
+  "checkMinutes": 0.2799833333333333,
+  "pass": false,
+  "failing": [
+    "test/e2e.test.ts > headless runs > stops before a model request that could cross the spend ceiling, with exit code 1, and shows the model what it has spent",
+    "test/session.test.ts > a session > stops before a model request whose worst case could cross the spend ceiling, so the total never does"
+  ],
+  "missing": [],
+  "reason": "2 failing, 0 missing: test/e2e.test.ts > headless runs > stops before a model request that could cross the spend ceiling, with exit code 1, and shows the model what it has spent; test/session.test.ts > a session > stops before a model request whose worst case could cross the spend ceiling, so the total never does",
+  "endedAt": "2026-12-07T16:22:15.822Z"
+}

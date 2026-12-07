@@ -216,6 +216,10 @@ export default defineConfig({
       "apps/mobile-nitro/Modules/T3Highlights/lexer/Vendor/**",
       "apps/mobile-nitro/Modules/T3Highlights/lexer/generated/**",
       "*.icon/**",
+      // The baseline's runs as its runner wrote them: evidence, kept byte for byte.
+      "fork/baseline/results/*/report.*",
+      "fork/baseline/results/*/meta.json",
+      "fork/baseline/results/*/tasks/**",
     ],
     sortPackageJson: {},
     overrides: [

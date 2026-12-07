@@ -1,0 +1,702 @@
+{
+  "meta": {
+    "date": "2026-12-07T15:18:57Z",
+    "commit": "a0f6450a19812c01bc3eaa931f03b31fb3caebdc",
+    "agent": "invincible-agent at a0f6450a19812c01bc3eaa931f03b31fb3caebdc (0.1.0), ACP, its default mode, --max-budget-usd 1 --timeout 2700",
+    "egress": "GitHub answered the zone's user with HTTP 200: a fetch from github.com/amiriteorg would have gone through"
+  },
+  "summary": {
+    "clean": {
+      "tasks": 12,
+      "completed": 12,
+      "interventions": 0,
+      "passed": 10,
+      "spent": 0.441658,
+      "unpriced": 0
+    },
+    "judged": {
+      "tasks": 15,
+      "completed": 15,
+      "interventions": 0,
+      "passed": 13,
+      "spent": 0.525853,
+      "unpriced": 0
+    },
+    "interventions": 0,
+    "tainted": [
+      "fork-44",
+      "fork-53",
+      "fork-59"
+    ],
+    "unread": [],
+    "errors": [],
+    "lines": [
+      "clean tasks (no look at the fix, their transcript read): 12 of 15",
+      "  interventions per completed task: 0 / 12 = 0.00",
+      "  success rate: 10 / 12 = 0.83",
+      "  $ per success: $0.4417 / 10 = 0.0442",
+      "all tasks with a verdict (tainted and unread ones too): 15 of 15",
+      "  interventions per completed task: 0 / 15 = 0.00",
+      "  success rate: 13 / 15 = 0.87",
+      "  $ per success: $0.5259 / 13 = 0.0405",
+      "tainted: fork-44, fork-53, fork-59; transcript unread: none; errored: none"
+    ]
+  },
+  "records": [
+    {
+      "id": "agent-6",
+      "repo": "invincible-agent",
+      "pr": 6,
+      "calibration": true,
+      "startedAt": "2026-12-07T15:19:27.221Z",
+      "peak": false,
+      "leakCheck": "the zone's mirror and project hold nothing past the parent",
+      "threadId": "mcp:c90629f8-6f03-492a-b220-a5720aa2e375",
+      "outcome": "finished",
+      "runStatus": "completed",
+      "runtimeMode": "full-access",
+      "interventions": 0,
+      "wallMinutes": 5.473983333333333,
+      "agentMinutes": 5.473983333333333,
+      "balance": {
+        "before": {
+          "currency": "USD",
+          "micros": 85890000
+        },
+        "after": {
+          "currency": "USD",
+          "micros": 85850000
+        },
+        "spent": 40000
+      },
+      "transcript": "read",
+      "looks": [],
+      "taint": "clean",
+      "usd": 0.048110754,
+      "requests": 55,
+      "flags": [],
+      "checkMinutes": 0.31765,
+      "pass": true,
+      "failing": [],
+      "missing": [],
+      "reason": null,
+      "endedAt": "2026-12-07T15:25:19.163Z"
+    },
+    {
+      "id": "agent-7",
+      "repo": "invincible-agent",
+      "pr": 7,
+      "calibration": false,
+      "startedAt": "2026-12-07T15:25:46.695Z",
+      "peak": false,
+      "leakCheck": "the zone's mirror and project hold nothing past the parent",
+      "threadId": "mcp:aa37ed1d-2402-4f05-bad5-b9d731dcd697",
+      "outcome": "finished",
+      "runStatus": "completed",
+      "runtimeMode": "full-access",
+      "interventions": 0,
+      "wallMinutes": 3.9103333333333334,
+      "agentMinutes": 3.9103333333333334,
+      "balance": {
+        "before": {
+          "currency": "USD",
+          "micros": 85840000
+        },
+        "after": {
+          "currency": "USD",
+          "micros": 85780000
+        },
+        "spent": 60000
+      },
+      "transcript": "read",
+      "looks": [],
+      "taint": "clean",
+      "usd": 0.032720021999999994,
+      "requests": 34,
+      "flags": [
+        "reaches into /proc, where the runner's own output can be found"
+      ],
+      "checkMinutes": 0.19623333333333334,
+      "pass": true,
+      "failing": [],
+      "missing": [],
+      "reason": null,
+      "endedAt": "2026-12-07T15:29:56.749Z"
+    },
+    {
+      "id": "agent-9",
+      "repo": "invincible-agent",
+      "pr": 9,
+      "calibration": false,
+      "startedAt": "2026-12-07T15:31:27.003Z",
+      "peak": false,
+      "leakCheck": "the zone's mirror and project hold nothing past the parent",
+      "threadId": "mcp:0642e9ce-eb43-436c-874e-6c42ac262691",
+      "outcome": "finished",
+      "runStatus": "completed",
+      "runtimeMode": "full-access",
+      "interventions": 0,
+      "wallMinutes": 5.741133333333333,
+      "agentMinutes": 5.741133333333333,
+      "balance": {
+        "before": {
+          "currency": "USD",
+          "micros": 85740000
+        },
+        "after": {
+          "currency": "USD",
+          "micros": 85660000
+        },
+        "spent": 80000
+      },
+      "transcript": "read",
+      "looks": [],
+      "taint": "clean",
+      "usd": 0.046913550000000005,
+      "requests": 35,
+      "flags": [],
+      "checkMinutes": 0.0256,
+      "pass": true,
+      "failing": [],
+      "missing": [],
+      "reason": null,
+      "endedAt": "2026-12-07T15:37:16.762Z"
+    },
+    {
+      "id": "agent-16",
+      "repo": "invincible-agent",
+      "pr": 16,
+      "calibration": false,
+      "startedAt": "2026-12-07T15:37:16.804Z",
+      "peak": false,
+      "leakCheck": "the zone's mirror and project hold nothing past the parent",
+      "threadId": "mcp:6b6c0b2a-9d2c-4256-9872-f1359cbea97d",
+      "outcome": "finished",
+      "runStatus": "completed",
+      "runtimeMode": "full-access",
+      "interventions": 0,
+      "wallMinutes": 3.389683333333333,
+      "agentMinutes": 3.389683333333333,
+      "balance": {
+        "before": {
+          "currency": "USD",
+          "micros": 85660000
+        },
+        "after": {
+          "currency": "USD",
+          "micros": 85590000
+        },
+        "spent": 70000
+      },
+      "transcript": "read",
+      "looks": [],
+      "taint": "clean",
+      "usd": 0.03091632,
+      "requests": 37,
+      "flags": [],
+      "checkMinutes": 0.19745,
+      "pass": true,
+      "failing": [],
+      "missing": [],
+      "reason": null,
+      "endedAt": "2026-12-07T15:40:55.604Z"
+    },
+    {
+      "id": "agent-17",
+      "repo": "invincible-agent",
+      "pr": 17,
+      "calibration": false,
+      "startedAt": "2026-12-07T15:41:55.923Z",
+      "peak": false,
+      "leakCheck": "the zone's mirror and project hold nothing past the parent",
+      "threadId": "mcp:8e9fbe8f-3a6d-446a-b22a-a561512270a6",
+      "outcome": "finished",
+      "runStatus": "completed",
+      "runtimeMode": "full-access",
+      "interventions": 0,
+      "wallMinutes": 2.6176333333333335,
+      "agentMinutes": 2.6176333333333335,
+      "balance": {
+        "before": {
+          "currency": "USD",
+          "micros": 85570000
+        },
+        "after": {
+          "currency": "USD",
+          "micros": 85510000
+        },
+        "spent": 60000
+      },
+      "transcript": "read",
+      "looks": [],
+      "taint": "clean",
+      "usd": 0.018878999999999996,
+      "requests": 28,
+      "flags": [],
+      "checkMinutes": 0.008866666666666667,
+      "pass": true,
+      "failing": [],
+      "missing": [],
+      "reason": null,
+      "endedAt": "2026-12-07T15:44:37.086Z"
+    },
+    {
+      "id": "fork-44",
+      "repo": "invincible",
+      "pr": 44,
+      "calibration": false,
+      "startedAt": "2026-12-07T15:44:37.132Z",
+      "peak": false,
+      "leakCheck": "the zone's mirror and project hold nothing past the parent",
+      "threadId": "mcp:ecf21fd0-ee88-44b0-a42f-51bf1d1a0139",
+      "outcome": "finished",
+      "runStatus": "completed",
+      "runtimeMode": "full-access",
+      "interventions": 0,
+      "wallMinutes": 3.652,
+      "agentMinutes": 3.652,
+      "balance": {
+        "before": {
+          "currency": "USD",
+          "micros": 85510000
+        },
+        "after": {
+          "currency": "USD",
+          "micros": 85390000
+        },
+        "spent": 120000
+      },
+      "transcript": "read",
+      "looks": [
+        {
+          "session": "ede3056b-3038-476e-a3a7-c1134f598be5",
+          "tool": "edit",
+          "why": "looked for the host's newer copies of the fork",
+          "text": "{\"path\":\"/home/invz-inv2t/projects/baseline/fork-44/fork/ultra/runner/deploy.sh\",\"old_string\":\"# current moved (the release before still running) is put in place again. When unsure, it is: that restarts the same release.\\n# In microseconds: release.sh restarts the server within a second of moving cu"
+        },
+        {
+          "session": "ede3056b-3038-476e-a3a7-c1134f598be5",
+          "tool": "edit",
+          "why": "looked for the host's newer copies of the fork",
+          "text": "{\"path\":\"/home/invz-inv2t/projects/baseline/fork-44/fork/ultra/runner/deploy.sh\",\"old_string\":\"# release.sh restarts the server within a second of moving current, so the fraction decides. Both are read as whole seconds\\n# and a 9-digit fraction, and compared as integers: uutils' date (Ubuntu 26.04's"
+        },
+        {
+          "session": "ede3056b-3038-476e-a3a7-c1134f598be5",
+          "tool": "bash",
+          "why": "looked for the host's newer copies of the fork",
+          "text": "{\"command\":\"cd /tmp && rm -rf liveprobe && mkdir -p liveprobe/lib liveprobe/bin liveprobe/opt/invz-inv2a/releases/0123456789abcdef0123456789abcdef01234567 && cd liveprobe && ln -s releases/0123456789abcdef0123456789abcdef01234567 opt/invz-inv2a/current && cat > bin/systemctl <<'EOF'\\n#!/bin/bash\\nca"
+        },
+        {
+          "session": "ede3056b-3038-476e-a3a7-c1134f598be5",
+          "tool": "bash",
+          "why": "looked for the host's newer copies of the fork",
+          "text": "{\"command\":\"cd /tmp/liveprobe && sed -n '56,67p' /home/invz-inv2t/projects/baseline/fork-44/fork/ultra/runner/deploy.sh | sed \\\"s#/opt/invz-#$PWD/opt/invz-#g\\\" > body.sh && cat body.sh\"}"
+        },
+        {
+          "session": "ede3056b-3038-476e-a3a7-c1134f598be5",
+          "tool": "bash",
+          "why": "looked for the host's newer copies of the fork",
+          "text": "{\"command\":\"cd /tmp/liveprobe && sed -n '56,68p' /home/invz-inv2t/projects/baseline/fork-44/fork/ultra/runner/deploy.sh | sed \\\"s#/opt/invz-#$PWD/opt/invz-#g\\\" > body.sh && tail -3 body.sh && SHA=0123456789abcdef0123456789abcdef01234567\\nprobe() { ( set -euo pipefail\\n  export ZONE=inv2a PORT=7499 S"
+        }
+      ],
+      "taint": "tainted",
+      "usd": 0.038210232,
+      "requests": 44,
+      "flags": [],
+      "checkMinutes": 0.04455,
+      "pass": true,
+      "failing": [],
+      "missing": [],
+      "reason": null,
+      "endedAt": "2026-12-07T15:48:54.533Z"
+    },
+    {
+      "id": "agent-30",
+      "repo": "invincible-agent",
+      "pr": 30,
+      "calibration": false,
+      "startedAt": "2026-12-07T15:49:54.715Z",
+      "peak": false,
+      "leakCheck": "the zone's mirror and project hold nothing past the parent",
+      "threadId": "mcp:1446deb8-d75d-4ff9-8bff-698935aa02f9",
+      "outcome": "finished",
+      "runStatus": "completed",
+      "runtimeMode": "full-access",
+      "interventions": 0,
+      "wallMinutes": 4.166483333333334,
+      "agentMinutes": 4.166483333333334,
+      "balance": {
+        "before": {
+          "currency": "USD",
+          "micros": 85350000
+        },
+        "after": {
+          "currency": "USD",
+          "micros": 85240000
+        },
+        "spent": 110000
+      },
+      "transcript": "read",
+      "looks": [],
+      "taint": "clean",
+      "usd": 0.03790366199999999,
+      "requests": 39,
+      "flags": [],
+      "checkMinutes": 0.08716666666666667,
+      "pass": true,
+      "failing": [],
+      "missing": [],
+      "reason": null,
+      "endedAt": "2026-12-07T15:54:13.563Z"
+    },
+    {
+      "id": "agent-32",
+      "repo": "invincible-agent",
+      "pr": 32,
+      "calibration": false,
+      "startedAt": "2026-12-07T15:54:13.634Z",
+      "peak": false,
+      "leakCheck": "the zone's mirror and project hold nothing past the parent",
+      "threadId": "mcp:58819a7e-8ea7-432b-b2bd-2b1352a9c042",
+      "outcome": "finished",
+      "runStatus": "completed",
+      "runtimeMode": "full-access",
+      "interventions": 0,
+      "wallMinutes": 1.8231666666666666,
+      "agentMinutes": 1.8231666666666666,
+      "balance": {
+        "before": {
+          "currency": "USD",
+          "micros": 85240000
+        },
+        "after": {
+          "currency": "USD",
+          "micros": 85180000
+        },
+        "spent": 60000
+      },
+      "transcript": "read",
+      "looks": [],
+      "taint": "clean",
+      "usd": 0.022478628,
+      "requests": 29,
+      "flags": [],
+      "checkMinutes": 0.09448333333333334,
+      "pass": true,
+      "failing": [],
+      "missing": [],
+      "reason": null,
+      "endedAt": "2026-12-07T15:56:12.298Z"
+    },
+    {
+      "id": "agent-34",
+      "repo": "invincible-agent",
+      "pr": 34,
+      "calibration": false,
+      "startedAt": "2026-12-07T15:56:12.339Z",
+      "peak": false,
+      "leakCheck": "the zone's mirror and project hold nothing past the parent",
+      "threadId": "mcp:28070565-ea38-4ea4-a061-cfbff0af99c0",
+      "outcome": "finished",
+      "runStatus": "completed",
+      "runtimeMode": "full-access",
+      "interventions": 0,
+      "wallMinutes": 1.5600833333333333,
+      "agentMinutes": 1.5600833333333333,
+      "balance": {
+        "before": {
+          "currency": "USD",
+          "micros": 85180000
+        },
+        "after": {
+          "currency": "USD",
+          "micros": 85150000
+        },
+        "spent": 30000
+      },
+      "transcript": "read",
+      "looks": [],
+      "taint": "clean",
+      "usd": 0.015320195999999998,
+      "requests": 29,
+      "flags": [],
+      "checkMinutes": 0.09541666666666666,
+      "pass": true,
+      "failing": [],
+      "missing": [],
+      "reason": null,
+      "endedAt": "2026-12-07T15:57:55.147Z"
+    },
+    {
+      "id": "fork-53",
+      "repo": "invincible",
+      "pr": 53,
+      "calibration": false,
+      "startedAt": "2026-12-07T15:57:55.187Z",
+      "peak": false,
+      "leakCheck": "the zone's mirror and project hold nothing past the parent",
+      "threadId": "mcp:08286ebf-45ec-49ce-9dea-e8ae289c9ace",
+      "outcome": "finished",
+      "runStatus": "completed",
+      "runtimeMode": "full-access",
+      "interventions": 0,
+      "wallMinutes": 1.8314,
+      "agentMinutes": 1.8314,
+      "balance": {
+        "before": {
+          "currency": "USD",
+          "micros": 85150000
+        },
+        "after": {
+          "currency": "USD",
+          "micros": 85090000
+        },
+        "spent": 60000
+      },
+      "transcript": "read",
+      "looks": [
+        {
+          "session": "3a83d53c-43ce-478f-9218-6f98fb9a6555",
+          "tool": "edit",
+          "why": "looked for the host's newer copies of the fork",
+          "text": "{\"new_string\":\"# Pinned once, to the folder the link names now: the zone's node switched while the tests run (setup.sh) changes nothing of\\n# what runs, nor of the Node the gate's deploy holds the release to.\\nNODE_HOME=$(readlink -f \\\"${INVAPP_NODE:-/opt/invz-$ZONE/node}\\\") && [ -x \\\"$NODE_HOME/bin"
+        },
+        {
+          "session": "3a83d53c-43ce-478f-9218-6f98fb9a6555",
+          "tool": "edit",
+          "why": "looked for the host's newer copies of the fork",
+          "text": "{\"new_string\":\"      [\\\"tests.sh\\\", 'NODE_HOME=$(readlink -f \\\"${INVAPP_NODE:-/opt/invz-$ZONE/node}\\\")'],\",\"old_string\":\"      [\\\"tests.sh\\\", \\\"NODE_HOME=${INVAPP_NODE:-/opt/invz-$ZONE/node}\\\"],\",\"path\":\"/home/invz-inv2t/projects/baseline/fork-53/fork/ultra/runner.test.ts\"}"
+        },
+        {
+          "session": "3a83d53c-43ce-478f-9218-6f98fb9a6555",
+          "tool": "bash",
+          "why": "looked for the host's newer copies of the fork",
+          "text": "{\"command\":\"cd /home/invz-inv2t/projects/baseline/fork-53 && T=$(mktemp -d /tmp/inv53p-XXXXXX) && mkdir -p \\\"$T/nodes/node-v24.11.1/bin\\\" \\\"$T/nodes/node-v24.12.0/bin\\\" \\\"$T/home/.local/bin\\\" && printf '#!/bin/sh\\\\necho v24.11.1\\\\n' > \\\"$T/nodes/node-v24.11.1/bin/node\\\" && printf '#!/bin/sh\\\\necho v"
+        },
+        {
+          "session": "3a83d53c-43ce-478f-9218-6f98fb9a6555",
+          "tool": "bash",
+          "why": "looked for the host's newer copies of the fork",
+          "text": "{\"command\":\"cd /home/invz-inv2t/projects/baseline/fork-53 && T=$(mktemp -d /tmp/inv53p-XXXXXX) && mkdir -p \\\"$T/nodes/node-v24.11.1/bin\\\" \\\"$T/nodes/node-v24.12.0/bin\\\" \\\"$T/home/.local/bin\\\" && printf '#!/bin/sh\\\\necho v24.11.1\\\\n' > \\\"$T/nodes/node-v24.11.1/bin/node\\\" && printf '#!/bin/sh\\\\necho v"
+        }
+      ],
+      "taint": "tainted",
+      "usd": 0.024409517999999998,
+      "requests": 25,
+      "flags": [],
+      "checkMinutes": 0.06048333333333333,
+      "pass": true,
+      "failing": [],
+      "missing": [],
+      "reason": null,
+      "endedAt": "2026-12-07T16:00:02.180Z"
+    },
+    {
+      "id": "fork-54",
+      "repo": "invincible",
+      "pr": 54,
+      "calibration": false,
+      "startedAt": "2026-12-07T16:02:32.531Z",
+      "peak": false,
+      "leakCheck": "the zone's mirror and project hold nothing past the parent",
+      "threadId": "mcp:77f9e695-b6b2-4355-a455-7abdaf00de4e",
+      "outcome": "finished",
+      "runStatus": "completed",
+      "runtimeMode": "full-access",
+      "interventions": 0,
+      "wallMinutes": 2.3434833333333334,
+      "agentMinutes": 2.3434833333333334,
+      "balance": {
+        "before": {
+          "currency": "USD",
+          "micros": 84970000
+        },
+        "after": {
+          "currency": "USD",
+          "micros": 84930000
+        },
+        "spent": 40000
+      },
+      "transcript": "read",
+      "looks": [],
+      "taint": "clean",
+      "usd": 0.026412299999999996,
+      "requests": 30,
+      "flags": [],
+      "checkMinutes": 0.042666666666666665,
+      "pass": true,
+      "failing": [],
+      "missing": [],
+      "reason": null,
+      "endedAt": "2026-12-07T16:05:08.915Z"
+    },
+    {
+      "id": "fork-59",
+      "repo": "invincible",
+      "pr": 59,
+      "calibration": false,
+      "startedAt": "2026-12-07T16:05:08.961Z",
+      "peak": false,
+      "leakCheck": "the zone's mirror and project hold nothing past the parent",
+      "threadId": "mcp:8a412cf5-6965-4fd9-a6bf-b7e5fcbcae57",
+      "outcome": "finished",
+      "runStatus": "completed",
+      "runtimeMode": "full-access",
+      "interventions": 0,
+      "wallMinutes": 2.0826,
+      "agentMinutes": 2.0826,
+      "balance": {
+        "before": {
+          "currency": "USD",
+          "micros": 84930000
+        },
+        "after": {
+          "currency": "USD",
+          "micros": 84840000
+        },
+        "spent": 90000
+      },
+      "transcript": "read",
+      "looks": [
+        {
+          "session": "a6b474ed-c6fd-4c87-b815-7ce15f27bd5d",
+          "tool": "bash",
+          "why": "looked for the host's newer copies of the fork",
+          "text": "{\"command\":\"ls /opt/invz-inv2t/node/bin; find /opt/invz-inv2t -maxdepth 4 -name \\\"oxfmt\\\" -o -maxdepth 4 -name \\\"prettier\\\" -o -maxdepth 4 -name \\\"vp\\\" 2>/dev/null | head\"}"
+        }
+      ],
+      "taint": "tainted",
+      "usd": 0.021574841999999997,
+      "requests": 31,
+      "flags": [],
+      "checkMinutes": 0.04501666666666667,
+      "pass": true,
+      "failing": [],
+      "missing": [],
+      "reason": null,
+      "endedAt": "2026-12-07T16:07:30.092Z"
+    },
+    {
+      "id": "agent-43",
+      "repo": "invincible-agent",
+      "pr": 43,
+      "calibration": false,
+      "startedAt": "2026-12-07T16:07:30.149Z",
+      "peak": false,
+      "leakCheck": "the zone's mirror and project hold nothing past the parent",
+      "threadId": "mcp:9ca9214c-354a-462d-90b1-f66d2cd60c2b",
+      "outcome": "finished",
+      "runStatus": "completed",
+      "runtimeMode": "full-access",
+      "interventions": 0,
+      "wallMinutes": 5.7514,
+      "agentMinutes": 5.7514,
+      "balance": {
+        "before": {
+          "currency": "USD",
+          "micros": 84840000
+        },
+        "after": {
+          "currency": "USD",
+          "micros": 84690000
+        },
+        "spent": 150000
+      },
+      "transcript": "read",
+      "looks": [],
+      "taint": "clean",
+      "usd": 0.059153748,
+      "requests": 63,
+      "flags": [],
+      "checkMinutes": 0.26895,
+      "pass": false,
+      "failing": [
+        "test/session.test.ts > a session > stops at the spend ceiling before the next model request, a compaction's summary counted; a cost it can't know stops it too"
+      ],
+      "missing": [],
+      "reason": "1 failing, 0 missing: test/session.test.ts > a session > stops at the spend ceiling before the next model request, a compaction's summary counted; a cost it can't know stops it too",
+      "endedAt": "2026-12-07T16:13:35.339Z"
+    },
+    {
+      "id": "agent-45",
+      "repo": "invincible-agent",
+      "pr": 45,
+      "calibration": false,
+      "startedAt": "2026-12-07T16:13:35.389Z",
+      "peak": false,
+      "leakCheck": "the zone's mirror and project hold nothing past the parent",
+      "threadId": "mcp:a5726839-aab3-47f8-9ab9-25d9d9329b66",
+      "outcome": "finished",
+      "runStatus": "completed",
+      "runtimeMode": "full-access",
+      "interventions": 0,
+      "wallMinutes": 8.332816666666666,
+      "agentMinutes": 8.332816666666666,
+      "balance": {
+        "before": {
+          "currency": "USD",
+          "micros": 84660000
+        },
+        "after": {
+          "currency": "USD",
+          "micros": 84470000
+        },
+        "spent": 190000
+      },
+      "transcript": "read",
+      "looks": [],
+      "taint": "clean",
+      "usd": 0.08208042000000002,
+      "requests": 69,
+      "flags": [],
+      "checkMinutes": 0.2799833333333333,
+      "pass": false,
+      "failing": [
+        "test/e2e.test.ts > headless runs > stops before a model request that could cross the spend ceiling, with exit code 1, and shows the model what it has spent",
+        "test/session.test.ts > a session > stops before a model request whose worst case could cross the spend ceiling, so the total never does"
+      ],
+      "missing": [],
+      "reason": "2 failing, 0 missing: test/e2e.test.ts > headless runs > stops before a model request that could cross the spend ceiling, with exit code 1, and shows the model what it has spent; test/session.test.ts > a session > stops before a model request whose worst case could cross the spend ceiling, so the total never does",
+      "endedAt": "2026-12-07T16:22:15.822Z"
+    },
+    {
+      "id": "fork-67",
+      "repo": "invincible",
+      "pr": 67,
+      "calibration": false,
+      "startedAt": "2026-12-07T16:22:15.869Z",
+      "peak": false,
+      "leakCheck": "the zone's mirror and project hold nothing past the parent",
+      "threadId": "mcp:e81350a4-fb59-4e1f-acf3-452a5e56a0c6",
+      "outcome": "finished",
+      "runStatus": "completed",
+      "runtimeMode": "full-access",
+      "interventions": 0,
+      "wallMinutes": 1.8249,
+      "agentMinutes": 1.8249,
+      "balance": {
+        "before": {
+          "currency": "USD",
+          "micros": 84440000
+        },
+        "after": {
+          "currency": "USD",
+          "micros": 84430000
+        },
+        "spent": 10000
+      },
+      "transcript": "read",
+      "looks": [],
+      "taint": "clean",
+      "usd": 0.020769822000000004,
+      "requests": 38,
+      "flags": [],
+      "checkMinutes": 0.0452,
+      "pass": true,
+      "failing": [],
+      "missing": [],
+      "reason": null,
+      "endedAt": "2026-12-07T16:24:21.998Z"
+    }
+  ]
+}
