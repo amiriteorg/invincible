@@ -912,21 +912,27 @@ NodeTest.test("a question's words are its own, and it opens its run", () => {
   );
 });
 
-NodeTest.test("a question goes to Apple as an alert, taking the place of its run's last one", async () => {
-  const { asked, hosts } = await apple();
-  const { sender, log } = sending({ hosts });
-  NodeAssert.deepEqual(await sender.send({ ...QUESTION, collapse: "run.1" }), { ok: true });
-  const [{ headers, body }] = asked as [(typeof asked)[number]];
-  NodeAssert.deepEqual(
-    [
-      headers["apns-topic"],
-      headers["apns-push-type"],
-      headers["apns-priority"],
-      headers["apns-collapse-id"],
-    ],
-    [TOPIC, "alert", "10", "run.1"],
-  );
-  NodeAssert.equal(JSON.parse(body).body.deepLink, "/workflows/env/2421476cbdeb84a8c0a2562e1be9f643");
-  // Never its title or its run.
-  NodeAssert.doesNotMatch(log.join("\n"), /Ready|2421476c/);
-});
+NodeTest.test(
+  "a question goes to Apple as an alert, taking the place of its run's last one",
+  async () => {
+    const { asked, hosts } = await apple();
+    const { sender, log } = sending({ hosts });
+    NodeAssert.deepEqual(await sender.send({ ...QUESTION, collapse: "run.1" }), { ok: true });
+    const [{ headers, body }] = asked as [(typeof asked)[number]];
+    NodeAssert.deepEqual(
+      [
+        headers["apns-topic"],
+        headers["apns-push-type"],
+        headers["apns-priority"],
+        headers["apns-collapse-id"],
+      ],
+      [TOPIC, "alert", "10", "run.1"],
+    );
+    NodeAssert.equal(
+      JSON.parse(body).body.deepLink,
+      "/workflows/env/2421476cbdeb84a8c0a2562e1be9f643",
+    );
+    // Never its title or its run.
+    NodeAssert.doesNotMatch(log.join("\n"), /Ready|2421476c/);
+  },
+);
