@@ -544,6 +544,14 @@ NodeTest.test(
           cache_read_input_tokens: 2000,
           output_tokens: 150,
         },
+        modelUsage: {
+          "deepseek-flash": {
+            inputTokens: 1400,
+            cacheCreationInputTokens: 100,
+            cacheReadInputTokens: 2000,
+            outputTokens: 150,
+          },
+        },
       }),
     ].join("\n");
     const read = readClaude(stream, { peak: false });
@@ -628,7 +636,16 @@ NodeTest.test(
         is_error: false,
         total_cost_usd: 2.247906,
         usage,
-        modelUsage: { "deepseek-flash": { outputTokens: 22483, thinkingTokens: 13326 } },
+        modelUsage: {
+          "deepseek-flash": {
+            inputTokens: 79707,
+            outputTokens: 22483,
+            cacheReadInputTokens: 2574592,
+            cacheCreationInputTokens: 0,
+            thinkingTokens: 13326,
+            costUSD: 2.247906,
+          },
+        },
       }),
     ].join("\n");
     const spent = cost(readClaude(stream, { peak: false }).entries);
@@ -641,6 +658,45 @@ NodeTest.test(
       null,
       "without its result, its output is unknown, and so its cost",
     );
+  },
+);
+
+NodeTest.test(
+  "a Claude Code run's delegated requests count: it costs its result's modelUsage, every model's, and nothing is free unseen",
+  () => {
+    const assistant = (id, input, parent = null) =>
+      JSON.stringify({
+        type: "assistant",
+        session_id: "s",
+        parent_tool_use_id: parent,
+        message: { id, content: [], usage: { input_tokens: input, output_tokens: 0 } },
+      });
+    const result = (fields) => JSON.stringify({ type: "result", subtype: "success", ...fields });
+    const priced = (stream) => cost(readClaude(stream.join("\n"), { peak: false }).entries);
+    // A subagent's message streams with its own usage; the result's usage holds the main loop's alone, its modelUsage both.
+    const delegated = [
+      assistant("main", 1000),
+      assistant("sub", 3000, "toolu_task"),
+      result({
+        usage: { input_tokens: 1000, output_tokens: 200 },
+        modelUsage: {
+          "deepseek-flash": { inputTokens: 3500, outputTokens: 450, cacheReadInputTokens: 8000 },
+          "deepseek-flash-small": { inputTokens: 500, outputTokens: 50 },
+        },
+      }),
+    ];
+    near(priced(delegated).usd, tokenCost({ hit: 8000, miss: 4000, output: 500 }, false));
+    NodeAssert.equal(priced(delegated).requests, 2);
+    // Stopped before any message's usage: a request may have been in flight, so the cost is unknown, never $0.
+    NodeAssert.deepEqual(priced([JSON.stringify({ type: "system", subtype: "init" })]), {
+      usd: null,
+      requests: 1,
+    });
+    // Ended without a message: what its result counts is still spent, and nothing counted is nothing spent.
+    const unstreamed = priced([result({ modelUsage: { "deepseek-flash": { inputTokens: 500 } } })]);
+    near(unstreamed.usd, tokenCost({ miss: 500 }, false));
+    NodeAssert.equal(unstreamed.requests, 1);
+    NodeAssert.deepEqual(priced([result({ modelUsage: {} })]), { usd: 0, requests: 0 });
   },
 );
 

@@ -416,14 +416,34 @@ export function readClaude(text, { peak }) {
     session,
     cost_usd: priced(used),
   }));
-  // A message's usage is as it began, its output 0; the run's own, its output with its thinking in it, comes in its result.
-  // The run costs that, what its messages don't hold going to the last; without a result, its cost is unknown.
+  // A message's usage is as it began, its output 0. The run's, its delegated requests and its thinking in it, is its result's
+  // modelUsage: the run costs that, what its messages don't hold going to the last. Without it, its cost is unknown, as a
+  // request may still have been in flight.
+  const models = end?.modelUsage;
+  const total =
+    models === null || typeof models !== "object"
+      ? null
+      : Object.values(models).reduce(
+          (sum, used) =>
+            sum +
+            tokenCost(
+              {
+                hit: used?.cacheReadInputTokens,
+                miss: tokens(used?.inputTokens) + tokens(used?.cacheCreationInputTokens),
+                output: used?.outputTokens,
+              },
+              peak,
+            ),
+          0,
+        );
+  if (requests.length === 0 && total !== 0)
+    requests.push({ type: "usage", session: end?.session_id ?? null, cost_usd: 0 });
   const last = requests.at(-1);
-  if (last !== undefined && (end?.usage === null || typeof end?.usage !== "object"))
-    last.cost_usd = null;
-  else if (last !== undefined) {
-    last.cost_usd += priced(end.usage) - requests.reduce((sum, entry) => sum + entry.cost_usd, 0);
-  }
+  if (last !== undefined)
+    last.cost_usd =
+      total === null
+        ? null
+        : last.cost_usd + total - requests.reduce((sum, entry) => sum + entry.cost_usd, 0);
   entries.push(...requests);
   const error =
     end === null
