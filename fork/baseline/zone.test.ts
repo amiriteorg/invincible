@@ -274,3 +274,45 @@ NodeTest.test("run takes only a harness it knows, before it changes anything", (
   });
   NodeAssert.deepEqual(NodeFS.readdirSync(root), ["agents"], "nothing ran there");
 });
+
+NodeTest.test(
+  "the baseline slice's loopback rule is the zone's own, its cgroup swapped, and the guard takes it; anything else is refused",
+  (t) => {
+    const { root } = agents(t, {});
+    const template = NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "../ultra/invz-loopback.nft"),
+      "utf8",
+    );
+    const rendered = NodePath.join(root, "loopback.nft");
+    // As setup.sh renders it for inv2t, whose user's uid is 1012.
+    NodeFS.writeFileSync(
+      rendered,
+      template.replaceAll("@ZONE@", "inv2t").replaceAll("@MARK@", "0x7a0003f4"),
+    );
+    const said = zone(root, 'loopback_rule "$1"', rendered);
+    NodeAssert.equal(said.code, 0, said.err);
+    NodeAssert.equal(
+      said.out.split("\n")[1],
+      'insert rule inet invz_inv2t_lo in iifname "lo" ct mark 0x7a0003f4 ct state new socket cgroupv2 level 3 "invz.slice/invz-inv2t.slice/invz-inv2t-baseline.slice" accept',
+    );
+    const rule = NodePath.join(root, "baseline.nft");
+    NodeFS.writeFileSync(rule, said.out);
+    const guard = NodeChildProcess.spawnSync(
+      "bash",
+      [NodePath.join(import.meta.dirname, "../ultra/nft-load.sh"), "--validate", rule],
+      { encoding: "utf8" },
+    );
+    NodeAssert.equal(guard.status, 0, guard.stderr);
+    for (const text of [
+      "",
+      `${NodeFS.readFileSync(rendered, "utf8")}\n${NodeFS.readFileSync(rendered, "utf8")}`,
+    ]) {
+      NodeFS.writeFileSync(rendered, text);
+      NodeAssert.deepEqual(zone(root, 'loopback_rule "$1"', rendered), {
+        code: 1,
+        out: "",
+        err: `not the zone's one loopback rule in ${rendered}\n`,
+      });
+    }
+  },
+);

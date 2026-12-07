@@ -34,6 +34,11 @@ WALLS_OK=$ZONE_ETC/baseline/walls.ok
 TEARDOWN_OK=$WORK/teardown.ok
 # One step at a time, the runner's whole run among them: its unit holds this lock for as long as it runs.
 LOCK=/run/invz-baseline.lock
+# The slice a headless task's unit runs in (fork/baseline/run.mjs SLICE), its cgroup, and the loopback rule that lets its
+# units reach their own listeners as the zone's unit reaches its own: there before the zone starts, which loads the rule.
+SLICE=invz-$INVAPP_ZONE-baseline.slice
+SLICE_CGROUP=invz.slice/invz-$INVAPP_ZONE.slice/invz-$INVAPP_ZONE-baseline.slice
+LOOPBACK_RULE=$ZONE_ETC/baseline/loopback.nft
 # What walls runs in the zone's mount namespace, as its user (fork/baseline/probe.sh, the runner's too).
 PROBE=$(cat "$HERE/probe.sh")
 quiet() { if pgrep -x Runner.Worker > /dev/null; then echo "a CI job runs: again in a quiet window" >&2; exit 1; fi; }
@@ -81,6 +86,20 @@ lock() {
 # The installed agent's files' hash, read as the zone's user by the runner's own code, so walls and the runner agree.
 agent_hash() {
   "$ZONE_BASE/node/bin/node" "$HERE/run.mjs" tree-hash "$1" --node "$ZONE_BASE/node/bin" 8>&-
+}
+
+# The baseline slice's loopback rule from the zone's own (setup.sh's, in loopback_rule <the zone's loopback.nft>): the
+# zone's accept rule as it is, its unit's cgroup swapped for the slice's, put before the zone's reject. Refused where the
+# zone's rule isn't there just once.
+loopback_rule() {
+  local own="socket cgroupv2 level 2 \"system.slice/$ZONE_UNIT\" accept" found
+  found=$(grep -F -- "$own" "$1" 2> /dev/null) || true
+  if [ "$(grep -c . <<< "$found")" != 1 ] || [[ ! $found =~ ^[[:space:]]*(iifname \"lo\" ct mark 0x[0-9a-f]+ ct state new )$own$ ]]; then
+    echo "not the zone's one loopback rule in $1" >&2
+    return 1
+  fi
+  printf '# fork/baseline/zone.sh walls: the loopback rule of the zone (%s), for its baseline slice.\n' "$1"
+  printf 'insert rule inet invz_%s_lo in %ssocket cgroupv2 level 3 "%s" accept\n' "$INVAPP_ZONE" "${BASH_REMATCH[1]}" "$SLICE_CGROUP"
 }
 
 # Whether what the probe saw is the walls as meant: each path hidden, the server readable, the zone's own folder alone in
@@ -236,9 +255,19 @@ walls() {
   install -d -m 711 "$WORK"
   local hide=("$release/fork" "$release/FORK.md" "$ZONE_BASE/agents-update.mjs" "$INVZ_LIB" "$LIB" "$WORK")
   for path in "${hide[@]}"; do [ -e "$path" ] || { echo "nothing to hide at $path: the walls would miss it" >&2; exit 1; }; done
+  # A headless task's unit runs in the baseline slice: made before the zone starts, which loads the rule naming its cgroup.
+  loopback_rule "$ZONE_ETC/loopback.nft" > "$LOOPBACK_RULE.new" || exit 1
+  /usr/local/sbin/invz-nft-load --validate "$LOOPBACK_RULE.new" > /dev/null || exit 1
+  mv "$LOOPBACK_RULE.new" "$LOOPBACK_RULE"
+  printf '[Unit]\nDescription=Zone %s: its baseline headless tasks (fork/baseline/zone.sh)\n\n[Slice]\n' "$INVAPP_ZONE" \
+    > "/etc/systemd/system/$SLICE"
   install -d -m 755 "$DROPIN_DIR"
   cat > "$DROPIN_DIR/.baseline.conf" << DROPIN
 # fork/baseline/zone.sh: the baseline's test zone alone. Its DeepSeek key, a credential only the zone's unit reads.
+[Unit]
+# Its headless tasks' slice, there before the zone starts: the loopback rule below names its cgroup.
+Wants=$SLICE
+After=$SLICE
 [Service]
 LoadCredential=deepseek:$KEY
 # The tasks replay this fork's and Invincible-Agent's fixes: no newer copy of the fork in reach of the zone's agents. Of
@@ -246,6 +275,8 @@ LoadCredential=deepseek:$KEY
 TemporaryFileSystem=/opt:ro
 BindReadOnlyPaths=$ZONE_BASE
 InaccessiblePaths=${hide[*]}
+# A headless task's unit reaches its own loopback listeners as the zone's unit reaches its own, and no other's.
+ExecStartPre=+/usr/local/sbin/invz-nft-load $LOOPBACK_RULE
 DROPIN
   mv "$DROPIN_DIR/.baseline.conf" "$DROPIN_DIR/baseline.conf"
   as_zone mkdir -p "/home/$ZONE_USER/baseline/transcripts" "/home/$ZONE_USER/baseline/sessions"
@@ -382,6 +413,8 @@ teardown() {
   case "$state" in inactive | failed) ;; *) echo "the egress unit is $state: nothing else is removed" >&2; exit 1 ;; esac
   rm -f "$DROPIN_DIR/baseline.conf"
   rmdir "$DROPIN_DIR" 2> /dev/null || true
+  systemctl stop "$SLICE" 2> /dev/null || true
+  rm -f "/etc/systemd/system/$SLICE"
   rm -rf "$ZONE_ETC/baseline" "$LAUNCHER" "$LIB"
   nft delete table inet "invz_$INVAPP_ZONE" 2> /dev/null || true
   nft delete table inet "invz_${INVAPP_ZONE}_lo" 2> /dev/null || true
@@ -400,7 +433,7 @@ purge() {
     "invz-$INVAPP_ZONE-agents.timer" "invz-$INVAPP_ZONE-health.service" "invz-$INVAPP_ZONE-health.timer" \
     "invz-$INVAPP_ZONE-backup.service" "invz-$INVAPP_ZONE-backup.timer" "invz-$INVAPP_ZONE-backup-drill.service" \
     "invz-$INVAPP_ZONE-backup-drill.timer" "invz-$INVAPP_ZONE-vm.socket" "invz-$INVAPP_ZONE-vm@.service" \
-    "invz-$INVAPP_ZONE-vm.slice"; do
+    "invz-$INVAPP_ZONE-vm.slice" "$SLICE"; do
     rm -f "/etc/systemd/system/$unit"
   done
   systemctl daemon-reload
