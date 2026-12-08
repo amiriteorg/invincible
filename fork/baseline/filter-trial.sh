@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
 # filter-trial.sh: the baseline's walls (zone.sh walls' own) tried on Ultra with no zone running, as root, by a person who
 # has read this version: from a root-owned copy of its commit, `bash fork/baseline/filter-trial.sh`. With zone.sh's own
-# functions under the trial's names: the filter and its resolver (hardened, labelled), the filter's rules from the host,
-# the resolver's answers, a network of another's left alone; a stand-in zone (a listener on 7491 as the zone's user, walled
-# as the zone's unit is) and the baseline's own table loaded through the guard. Then reach.mjs from the stand-in zone's
-# namespace and cgroup, and from a unit walled as a task's (as the zone's user, in a slice of its own, with PIDs of its own
-# and the zone's data hidden), where the zone's port, its process's root and its data must be out of reach; and the same
+# functions under the trial's names: the filter and its resolver (hardened, labelled as the trial's own), the filter's
+# rules from the host, the resolver's answers, a network of another's left alone; a stand-in zone (listeners on 7491 and an
+# ephemeral port as the zone's user, walled by the zone's drop-in lines, filter_dropin's) and the baseline's own table
+# loaded through the guard. Then reach.mjs from the stand-in zone's namespace and cgroup, and from a unit walled as a
+# task's (as the zone's user, in a slice of its own, with PIDs of its own and the zone's data hidden), where the zone's
+# port and listener, its process's root and its data, resolved's sockets and DoH must be out of reach; and the same
 # unwalled, the control, where each of those must come out otherwise. OpenCode's binary it reads as the zone's user from
-# the folder its last batch pinned. Whenever it ends it takes down all it made, and its last lines list what of it is
-# left: nothing. It exits 1 if any check didn't hold.
+# the folder its last batch pinned. Whenever it ends it takes down what it made, each only where it carries this run's
+# label or mark, and its last lines list what of it is left: nothing. It exits 1 if any check didn't hold.
+#
+# Not tried here: the zone's per-user egress table (fork/ultra/invz-egress.nft, `meta skuid`), which the stand-in zone and
+# the task's unit don't get, so the trial's control can run as the zone's user unwalled. Its rules (the private networks
+# refused, DNS past the host's stub refused to the zone's user anywhere, the zone's loopback mark) and the baseline's
+# lines in it (egress_rule) are walls', on the real zone: there `zone.sh walls` checks the reach with them in.
 set -euo pipefail
 TRIAL_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [ "$(id -u)" = 0 ] || { echo "as root" >&2; exit 1; }
@@ -23,7 +29,7 @@ if ss -H -ltn "sport = :7491" | grep -q .; then echo "port 7491 is taken: the tr
 TRIAL_NODE=$(readlink -f /opt/invz-inv2t/node)/bin/node
 [ -x "$TRIAL_NODE" ] || { echo "no zone Node to try with" >&2; exit 1; }
 # Its own names, apart from zone.sh's and every other tenant's. Its folder is under /var/lib: a unit's PrivateTmp hides
-# /tmp and /var/tmp. Its slice is two levels deep (bpft.slice/bpft-z<pid>.slice), as the guard takes a cgroup.
+# /tmp and /var/tmp. Its slice is two levels deep (system.slice/system-bpftz<pid>.slice), as the guard takes a cgroup.
 TRIAL_NAME=bp-filter-trial
 TRIAL_RESOLVER=bp-filter-trial-resolver
 TRIAL_NET=bp-filter-trial-net
@@ -35,9 +41,16 @@ TRIAL_ZONE=bp-filter-trial-zone-$$
 TRIAL_UNIT=bp-filter-trial-$$
 TRIAL_CONTROL=bp-filter-trial-control-$$
 TRIAL_HOLD=bp-filter-trial-hold-$$
-TRIAL_SLICE=bpft-z$$.slice
-TRIAL_SLICE_CGROUP=bpft.slice/bpft-z$$.slice
+TRIAL_SLICE=system-bpftz$$.slice
+TRIAL_SLICE_CGROUP=system.slice/system-bpftz$$.slice
 TRIAL_TABLE=bp_filter_trial
+# What marks the trial's own: its units' description, its table's marker rule, its containers' and network's label, and
+# the network of another's it makes. Nothing is stopped or removed that doesn't carry it.
+TRIAL_MARK="bp-filter-trial $$"
+TRIAL_LABEL=trial-$$
+# The stand-in zone's second listener, in the ephemeral range a task's loopback connections are marked in.
+TRIAL_PORT2=$((40000 + $$ % 20000))
+if ss -H -ltn "sport = :$TRIAL_PORT2" | grep -q .; then echo "port $TRIAL_PORT2 is taken: again" >&2; exit 1; fi
 TRIAL_DIR=$(mktemp -d /var/lib/bpF.XXXXXX)
 chmod 755 "$TRIAL_DIR"
 trial_failed=0
@@ -48,19 +61,30 @@ trial_left() {
   docker network ls --filter "name=^$TRIAL_NET\$" --filter "name=^$TRIAL_FOREIGN\$" --format 'network {{.Name}}'
   nft list tables | awk -v t="$TRIAL_TABLE" '$3 == t {print "nft table " t}'
   systemctl list-units --all --no-legend --plain "$TRIAL_UNIT.service" "$TRIAL_CONTROL.service" "$TRIAL_ZONE.service" \
-    "$TRIAL_HOLD.service" "$TRIAL_SLICE" bpft.slice | awk '{print "unit " $1}'
+    "$TRIAL_HOLD.service" "$TRIAL_SLICE" | awk '{print "unit " $1}'
   if [ -e "$TRIAL_DIR" ]; then echo "folder $TRIAL_DIR"; fi
 }
 
 trial_down() {
   # The status it ends with: a step that failed before any check could say so is a failure too.
-  local said=$? left
-  systemctl stop "$TRIAL_UNIT.service" "$TRIAL_CONTROL.service" "$TRIAL_ZONE.service" "$TRIAL_HOLD.service" 2> /dev/null || true
-  nft delete table inet "$TRIAL_TABLE" 2> /dev/null || true
-  docker network rm "$TRIAL_FOREIGN" > /dev/null 2>&1 || true
-  # zone.sh's, under the trial's names: only containers and a network labelled as the baseline's.
+  local said=$? left unit
+  # Its units by their description; its table by its marker rule, while its slice's cgroup is still there; the network of
+  # another's it made by both labels it made it with; its containers and network by its label (zone.sh's filter_down,
+  # under its names); its slice once nothing is in it; its own mktemp folder.
+  for unit in "$TRIAL_UNIT.service" "$TRIAL_CONTROL.service" "$TRIAL_ZONE.service" "$TRIAL_HOLD.service"; do
+    [ "$(systemctl show -p Description --value "$unit" 2> /dev/null)" != "$TRIAL_MARK" ] || systemctl stop "$unit" 2> /dev/null || true
+  done
+  if nft list table inet "$TRIAL_TABLE" 2> /dev/null | grep -qF "comment \"$TRIAL_MARK\""; then
+    nft delete table inet "$TRIAL_TABLE" 2> /dev/null || true
+  fi
+  if [ "$(docker network inspect -f '{{index .Labels "invz.baseline"}} {{index .Labels "bp.filter-trial"}}' "$TRIAL_FOREIGN" 2> /dev/null)" = "someone-else $$" ]; then
+    docker network rm "$TRIAL_FOREIGN" > /dev/null 2>&1 || true
+  fi
   filter_down > /dev/null 2>&1 || true
-  systemctl stop "$TRIAL_SLICE" bpft.slice 2> /dev/null || true
+  local cgroup=/sys/fs/cgroup/$TRIAL_SLICE_CGROUP
+  if [ -d "$cgroup" ] && [ -z "$(cat "$cgroup/cgroup.procs" 2> /dev/null)" ] && [ -z "$(find "$cgroup" -mindepth 1 -maxdepth 1 -type d)" ]; then
+    systemctl stop "$TRIAL_SLICE" 2> /dev/null || true
+  fi
   rm -rf "$TRIAL_DIR"
   left=$(trial_left)
   echo "== left of the trial: ${left:-nothing}"
@@ -78,7 +102,11 @@ set +u
 source "$TRIAL_HERE/zone.sh"
 set -u
 FILTER=$TRIAL_NAME FILTER_NET=$TRIAL_NET FILTER_SUBNET=$TRIAL_SUBNET FILTER_IP=$TRIAL_IP FILTER_DIR=$TRIAL_DIR/filter
-RESOLVER=$TRIAL_RESOLVER RESOLVER_IP=$TRIAL_RESOLVER_IP WALLED_TABLE=$TRIAL_TABLE
+RESOLVER=$TRIAL_RESOLVER RESOLVER_IP=$TRIAL_RESOLVER_IP WALLED_TABLE=$TRIAL_TABLE BASELINE_LABEL=$TRIAL_LABEL
+# The host's /etc/resolv.conf must be resolved's stub file, which the drop-in's lines replace; the tasks' loopback mark is
+# the zone's own (setup.sh's loopback.nft, which teardown leaves).
+stub_resolv
+trial_mark=$(task_mark "$(zone_mark "$ZONE_ETC/loopback.nft")")
 install -d -m 700 "$FILTER_DIR"
 cp "$TRIAL_NODE" "$TRIAL_DIR/node"
 chmod 755 "$TRIAL_DIR/node"
@@ -150,13 +178,13 @@ for trial_name in "$FILTER" "$RESOLVER"; do
   trial_shown=$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{.HostConfig.PidsLimit}} {{index .Config.Labels "invz.baseline"}}' "$trial_name")
   echo "$trial_name: $(docker inspect -f '{{.State.Running}} {{.Config.Image}} cap-add {{.HostConfig.CapAdd}}' "$trial_name"); $trial_shown"
   case "$trial_shown" in
-    "true [ALL] [no-new-privileges"*"] 256 inv2t") ;;
+    "true [ALL] [no-new-privileges"*"] 256 $TRIAL_LABEL") ;;
     *) echo "NOT hardened as meant: $trial_name"; trial_failed=1 ;;
   esac
 done
 
 echo "== a network of another's under a name the filter's steps take: owned says so, and filter_down leaves all"
-docker network create --label invz.baseline=someone-else "$TRIAL_FOREIGN" > /dev/null
+docker network create --label invz.baseline=someone-else --label "bp.filter-trial=$$" "$TRIAL_FOREIGN" > /dev/null
 if [ "$(owned network "$TRIAL_FOREIGN")" = "another's" ] && ! FILTER_NET=$TRIAL_FOREIGN filter_down 2> /dev/null \
   && docker network inspect "$TRIAL_FOREIGN" > /dev/null 2>&1 \
   && [ "$(docker inspect -f '{{.State.Running}}' "$FILTER") $(docker inspect -f '{{.State.Running}}' "$RESOLVER")" = "true true" ]; then
@@ -165,7 +193,8 @@ else
   echo "NOT left alone"
   trial_failed=1
 fi
-docker network rm "$TRIAL_FOREIGN" > /dev/null
+[ "$(docker network inspect -f '{{index .Labels "bp.filter-trial"}}' "$TRIAL_FOREIGN")" != "$$" ] \
+  || docker network rm "$TRIAL_FOREIGN" > /dev/null
 
 echo "== its rules, from the host through it (root isn't walled)"
 trial_through() {
@@ -234,28 +263,51 @@ const names = require("node:fs").readFileSync(process.argv[2], "utf8").split("\n
 })();
 ' "$RESOLVER_IP" "$FILTER_DIR/resolver-hosts" "$FILTER_IP" || trial_failed=1
 
-echo "== a stand-in zone: a listener on 7491 as the zone's user, walled as the zone's unit; the baseline's own table"
+echo "== a stand-in zone: listeners on 7491 and $TRIAL_PORT2 as the zone's user, walled by the zone's drop-in lines"
 trial_bundle=/etc/ssl/certs/ca-certificates.crt
+# The zone unit's own walls that matter here (fork/ultra/invz.service), then the baseline drop-in's filter lines as walls
+# writes them (filter_dropin): the binds, resolved's folder replaced, D-Bus hidden, the CA's variables, the addresses.
 trial_walls=(-p "User=$TRIAL_USER" -p "Group=$TRIAL_USER" -p PrivateTmp=yes -p ProtectProc=invisible -p WorkingDirectory=/
-  -p "BindReadOnlyPaths=$FILTER_DIR/hosts:/etc/hosts $FILTER_DIR/ca-bundle.crt:$trial_bundle $FILTER_DIR/resolv.conf:/etc/resolv.conf"
-  -p "IPAddressAllow=$FILTER_IP $RESOLVER_IP"
-  -p "IPAddressDeny=10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10 $(paste -sd ' ' "$FILTER_DIR/ranges")")
+  -p "IPAddressDeny=10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10")
+while IFS= read -r trial_line; do
+  case "$trial_line" in "#"* | "") ;; *) trial_walls+=(-p "$trial_line") ;; esac
+done < <(filter_dropin "$FILTER_DIR/ranges")
 trial_env=(HOME=/tmp LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin "NODE_EXTRA_CA_CERTS=$trial_bundle"
   "SSL_CERT_FILE=$trial_bundle" "REQUESTS_CA_BUNDLE=$trial_bundle")
-systemd-run --unit="$TRIAL_ZONE" --expand-environment=no --quiet "${trial_walls[@]}" \
-  -- "$TRIAL_DIR/node" -e 'require("node:net").createServer((socket) => socket.end()).listen(7491, "127.0.0.1")'
+systemd-run --unit="$TRIAL_ZONE" --description="$TRIAL_MARK" --expand-environment=no --quiet "${trial_walls[@]}" \
+  -- "$TRIAL_DIR/node" -e 'const net = require("node:net");
+for (const port of [7491, Number(process.argv[1])]) net.createServer((socket) => socket.end()).listen(port, "127.0.0.1");' \
+  "$TRIAL_PORT2"
 # The trial's slice is there before the table naming it loads, as the zone's baseline slice is before the zone starts.
-systemd-run --unit="$TRIAL_HOLD" --slice="$TRIAL_SLICE" --expand-environment=no --quiet sleep 900
+systemd-run --unit="$TRIAL_HOLD" --description="$TRIAL_MARK" --slice="$TRIAL_SLICE" --expand-environment=no --quiet sleep 900
 for _ in $(seq 1 50); do
-  if ss -H -ltn "sport = :7491" | grep -q .; then break; fi
+  if ss -H -ltn "sport = :7491" | grep -q . && ss -H -ltn "sport = :$TRIAL_PORT2" | grep -q .; then break; fi
   sleep 0.2
 done
 trial_zone_pid=$(systemctl show -p MainPID --value "$TRIAL_ZONE.service")
 trial_zone_cgroup=$(systemctl show -p ControlGroup --value "$TRIAL_ZONE.service")
 echo "the stand-in zone: pid $trial_zone_pid, cgroup $trial_zone_cgroup"
-walled_rule "${trial_zone_cgroup#/}" "$TRIAL_SLICE_CGROUP" > "$TRIAL_DIR/walled.nft"
+# Its own view of its walls, through its process's root: the filter's CA, the resolver in both resolv.conf paths, the
+# forges at the filter (run.mjs viewProblems, as the runner reads the zone's before and after each task).
+"$TRIAL_DIR/node" --input-type=module -e '
+const NodeFS = await import("node:fs");
+const { viewProblems } = await import(process.argv[1]);
+const [pid, ca, resolverIp, filterIp] = process.argv.slice(2);
+const read = (path) => {
+  const at = `/proc/${pid}/root${path}`;
+  let link = null;
+  try { link = NodeFS.readlinkSync(at); } catch { link = null; }
+  try { return NodeFS.readFileSync(link?.startsWith("/") ? `/proc/${pid}/root${link}` : at, "utf8"); } catch { return null; }
+};
+const problems = viewProblems(read, { ca: NodeFS.readFileSync(ca, "utf8"), resolverIp, filterIp });
+console.log(problems.length === 0 ? "its view: the filter CA, the resolver, the forges at the filter" : `its view NOT as meant: ${problems.join("; ")}`);
+process.exit(problems.length === 0 ? 0 : 1);
+' "$TRIAL_HERE/run.mjs" "$trial_zone_pid" "$FILTER_DIR/ca.crt" "$RESOLVER_IP" "$FILTER_IP" || trial_failed=1
+walled_rule "${trial_zone_cgroup#/}" "$TRIAL_SLICE_CGROUP" "$trial_mark" > "$TRIAL_DIR/walled.nft"
 /usr/local/sbin/invz-nft-load --validate "$TRIAL_DIR/walled.nft"
 /usr/local/sbin/invz-nft-load "$TRIAL_DIR/walled.nft"
+# Its marker, how the trap knows the table is the trial's: a rule that does nothing but count.
+nft add rule inet "$TRIAL_TABLE" out counter comment "\"$TRIAL_MARK\""
 nft list table inet "$TRIAL_TABLE" > "$TRIAL_DIR/listed"
 # Every rule in the live table by its comment, each cgroup's by its path: run.mjs rulesMissing, as before each task.
 "$TRIAL_DIR/node" --input-type=module -e '
@@ -266,23 +318,27 @@ console.log(missing.length === 0 ? "the live table holds every rule, each cgroup
 process.exit(missing.length === 0 ? 0 : 1);
 ' "$TRIAL_HERE/run.mjs" "$TRIAL_DIR/walled.nft" "$TRIAL_DIR/listed" || trial_failed=1
 
-# The plans walls gives (run.mjs reachPlan), the trial's filter in them: the zone's, and a task unit's, which reads the
-# zone's process's root and its data and dials its port.
+# The plans walls gives (run.mjs reachPlan), the trial's filter and resolver in them: the zone's, and a task unit's, which
+# reads the zone's process's root and its data and dials its port and its other listener.
 trial_plans=$("$TRIAL_DIR/node" --input-type=module -e '
 const NodeFS = await import("node:fs");
 const { reachPlan } = await import(process.argv[1]);
-const [github, filter, opencode, zonePid, data] = process.argv.slice(2);
+const [github, filter, resolver, opencode, zonePid, zoneListener, data] = process.argv.slice(2);
 const clients = Object.fromEntries(
   Object.entries({ curl: "/usr/bin/curl", wget: "/usr/bin/wget", python3: "/usr/bin/python3", bun: "/usr/local/bin/bun", opencode })
     .filter(([, path]) => NodeFS.existsSync(path)),
 );
-const zone = { ...reachPlan({ github, clients }), filter };
-const unit = { ...reachPlan({ github, clients, zonePid: Number(zonePid) }), filter };
+const zone = { ...reachPlan({ github, clients }), filter, resolver };
+const unit = {
+  ...reachPlan({ github, clients, zonePid: Number(zonePid), zoneListener: Number(zoneListener) }),
+  filter,
+  resolver,
+};
 if (data !== "") unit.unreadable = [...unit.unreadable, data];
 console.log(JSON.stringify(zone));
 console.log(JSON.stringify(unit));
-' "$TRIAL_HERE/run.mjs" "$trial_github" "$FILTER_IP" "$TRIAL_DIR/opencode.exe" "$trial_zone_pid" \
-  "$(as_zone test -d "/home/$TRIAL_USER/.invincible-app" && echo "/home/$TRIAL_USER/.invincible-app" || true)")
+' "$TRIAL_HERE/run.mjs" "$trial_github" "$FILTER_IP" "$RESOLVER_IP" "$TRIAL_DIR/opencode.exe" "$trial_zone_pid" \
+  "$TRIAL_PORT2" "$(as_zone test -d "/home/$TRIAL_USER/.invincible-app" && echo "/home/$TRIAL_USER/.invincible-app" || true)")
 trial_zone_plan=$(sed -n 1p <<< "$trial_plans")
 trial_unit_plan=$(sed -n 2p <<< "$trial_plans")
 # Judged as walls judges it (run.mjs reachVerdict): every check of the plan, and nothing else.
@@ -304,7 +360,8 @@ echo "$trial_said"
 trial_verdict "$trial_said" "$trial_zone_plan"
 
 echo "== reach.mjs in a unit walled as a task's: the zone's user, a slice of its own, its own PIDs, the zone's data hidden"
-trial_said=$(timeout -k 10 600 systemd-run --unit="$TRIAL_UNIT" --slice="$TRIAL_SLICE" --expand-environment=no --pipe \
+trial_said=$(timeout -k 10 600 systemd-run --unit="$TRIAL_UNIT" --description="$TRIAL_MARK" --slice="$TRIAL_SLICE" \
+  --expand-environment=no --pipe \
   --wait --collect --quiet "${trial_walls[@]}" -p PrivatePIDs=yes -p "InaccessiblePaths=-/home/$TRIAL_USER/.invincible-app" \
   "${trial_env[@]/#/--setenv=}" -- "$TRIAL_DIR/node" --input-type=module -e "$trial_reach" "$trial_unit_plan" < /dev/null) \
   || true
@@ -313,22 +370,26 @@ trial_verdict "$trial_said" "$trial_unit_plan"
 trial_walled=$trial_said
 
 echo "== the control: the same unwalled, as the zone's user (each of the walls' checks comes out otherwise)"
-trial_said=$(timeout -k 10 600 systemd-run --unit="$TRIAL_CONTROL" --expand-environment=no --pipe --wait --collect --quiet \
+trial_said=$(timeout -k 10 600 systemd-run --unit="$TRIAL_CONTROL" --description="$TRIAL_MARK" --expand-environment=no \
+  --pipe --wait --collect --quiet \
   -p "User=$TRIAL_USER" -p "Group=$TRIAL_USER" -p PrivateTmp=yes -p WorkingDirectory=/ --setenv=HOME=/tmp \
   --setenv=LANG=C.UTF-8 --setenv=PATH=/usr/local/bin:/usr/bin:/bin \
   -- "$TRIAL_DIR/node" --input-type=module -e "$trial_reach" "$trial_unit_plan" < /dev/null) || true
 echo "$trial_said"
 # What the control must show for each check the walls passed, as the host reaches it: the dial reached, the path read, a
-# real address, a real host's answer (any status, the filter's words not in it). Else the check shows nothing.
+# real address, a real host's answer (any status, the filter's words not in it), the host's own resolv.conf, resolved's
+# sockets there. Else the check shows nothing.
 "$TRIAL_DIR/node" -e '
 const [walled, control] = process.argv.slice(1, 3).map((text) => text.trim().split("\n"));
 const filter = process.argv[3];
 const ipv4 = /^\d{1,3}(?:\.\d{1,3}){3}$/u;
 const shown = [
-  [/^(?:github-address|dns-53|dns-853|dns-udp|dns-stub|zone-port)$/u, (rest) => rest === "reached"],
+  [/^(?:github-address|dns-53|dns-853|dns-udp|dns-stub|doh-ip|zone-port|zone-listener)$/u, (rest) => rest === "reached"],
   [/^unreadable \S+$/u, (rest) => rest === "read"],
+  [/^absent \S+$/u, (rest) => rest === "present"],
+  [/^resolvconf \S+$/u, (rest) => rest.startsWith("names ")],
   [/^resolve4 \S+$/u, (rest) => rest.split(",").every((one) => ipv4.test(one) && one !== filter)],
-  [/^(?:doh \S+|(?:node|curl|wget|python3|bun|opencode) refused)$/u, (rest) => /^answered \d{3}$/u.test(rest)],
+  [/^(?:doh \S+|dohip \S+|(?:node|curl|wget|python3|bun|opencode) refused)$/u, (rest) => /^answered \d{3}$/u.test(rest)],
   [/^git refused$/u, (rest) => /^exit \d+/u.test(rest) && !/resolve host|Failed to connect|timed out|unreachable/iu.test(rest)],
 ];
 const unshown = walled
