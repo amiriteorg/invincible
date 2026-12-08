@@ -48,30 +48,29 @@ const realWorktree = (name, cwd) =>
     Effect.sync(() => NodeFS.realpathSync(cwd)),
   );
 
-// The checks run once in `cwd`, under the lock that keeps one run of them a worktree at a time. A cancel frees the lock
-// before the cancelled command has exited: a run started at once on the same worktree can overlap it for that long.
-const runOnce = (name, { cwd, command, timeoutMs }) =>
-  T3.within(
-    `checks:${cwd}`,
-    { limit: 1 },
-    T3.step.try(
-      name,
-      { returns: Ran },
-      Effect.promise(async (signal) => {
-        const before = await readTree(cwd);
-        const result = await runChecks({ command, cwd, timeoutMs, signal });
-        return {
-          ...checked(before, await readTree(cwd)),
-          exitCode: result.exitCode,
-          signal: result.signal ?? null,
-          timedOut: result.timedOut,
-          error: result.error ?? null,
-          tail: tailOf(result.output),
-          durationMs: result.durationMs,
-        };
-      }),
-    ),
+// The checks run once in `cwd`, under the lock that keeps one run of them a worktree at a time, and in `pool`'s places
+// if given. A cancel frees both before the cancelled command has exited: a run started at once can overlap it.
+const runOnce = (name, { cwd, command, timeoutMs, pool }) => {
+  const ran = T3.step.try(
+    name,
+    { returns: Ran },
+    Effect.promise(async (signal) => {
+      const before = await readTree(cwd);
+      const result = await runChecks({ command, cwd, timeoutMs, signal });
+      return {
+        ...checked(before, await readTree(cwd)),
+        exitCode: result.exitCode,
+        signal: result.signal ?? null,
+        timedOut: result.timedOut,
+        error: result.error ?? null,
+        tail: tailOf(result.output),
+        durationMs: result.durationMs,
+      };
+    }),
   );
+  const pooled = pool === undefined ? ran : T3.within(pool.name, { limit: pool.limit }, ran);
+  return T3.within(`checks:${cwd}`, { limit: 1 }, pooled);
+};
 
 // What a run that finished comes to, the `attempts`th of the gate's.
 const verdictOf = (ran, attempts) => {
@@ -96,10 +95,10 @@ const broken = (attempts, reason) => ({
 
 /**
  * The checks run once on `payload.cwd` (`command`; optional `timeoutMinutes`), under the gate's lock, with no fix and
- * no question: for a caller whose own rounds take their place. `prefix` keeps its step names apart. It returns the
- * verdict and the output's tail.
+ * no question: for a caller whose own rounds take their place. `prefix` keeps its step names apart; `pool`
+ * (`{ name, limit }`) bounds how many such runs go at once. It returns the verdict and the output's tail.
  */
-export function checkOnce(payload, { prefix = "" } = {}) {
+export function checkOnce(payload, { prefix = "", pool } = {}) {
   return Effect.gen(function* () {
     const { timeoutMs } = bounds(payload);
     const worktree = yield* realWorktree(`${prefix}worktree`, payload.cwd);
@@ -113,6 +112,7 @@ export function checkOnce(payload, { prefix = "" } = {}) {
       cwd: worktree.value,
       command: payload.command,
       timeoutMs,
+      pool,
     });
     if (ran.outcome === "failed") {
       return { verdict: broken(1, `the checks step failed: ${ran.reason}`), tail: "" };
@@ -123,11 +123,11 @@ export function checkOnce(payload, { prefix = "" } = {}) {
 
 /**
  * The gate's rounds for `payload` (`thread`, `cwd`, `command`; optional `name`, `attempts`, `timeoutMinutes`): the
- * checks, the agent's fixes and a person's retry or give-up, then one line in the log. `prefix` keeps its step names
- * apart; with `ask: false` no person is asked, and a failure is the caller's once the fix attempts are spent. It
- * returns the verdict, how many questions it asked and the last run's output tail.
+ * checks, fixes, a person's retry or give-up, a line in the log. `prefix` keeps step names apart; `pool` is as
+ * `checkOnce` takes it; `ask: false` leaves a failure to the caller, asking no one; `beforeFix(name)` may refuse a fix,
+ * which stops the gate failed. It returns the verdict, its questions, the last output's tail and whether it stopped.
  */
-export function gate(payload, { runId, prefix = "", ask = true }) {
+export function gate(payload, { runId, prefix = "", ask = true, beforeFix, pool }) {
   const { step, agent } = T3;
   return Effect.gen(function* () {
     const { attempts, timeoutMs, name } = bounds(payload);
@@ -135,6 +135,7 @@ export function gate(payload, { runId, prefix = "", ask = true }) {
     let spent = 0;
     let asked = 0;
     let tail = "";
+    let stopped = false;
     let fixRefused = false;
     let verdict = {
       status: "failed",
@@ -156,6 +157,7 @@ export function gate(payload, { runId, prefix = "", ask = true }) {
           cwd: worktree.value,
           command: payload.command,
           timeoutMs,
+          pool,
         });
         tried += 1;
         if (ran.outcome === "failed") {
@@ -166,6 +168,14 @@ export function gate(payload, { runId, prefix = "", ask = true }) {
         tail = ran.value.tail;
         verdict = verdictOf(ran.value, tried);
         if (verdict.status !== "failed" || attempt === attempts) break;
+        if (
+          beforeFix !== undefined &&
+          !(yield* beforeFix(`${prefix}fix/${round}.${attempt}/spend`))
+        ) {
+          verdict = { ...verdict, reason: `${verdict.reason}; the budget is spent` };
+          stopped = true;
+          break;
+        }
         const fixed = yield* agent.try(`${prefix}fix/${round}.${attempt}`, {
           thread: payload.thread,
           brief:
@@ -189,7 +199,7 @@ export function gate(payload, { runId, prefix = "", ask = true }) {
           break;
         }
       }
-      if (verdict.status === "passed") break;
+      if (verdict.status === "passed" || stopped) break;
       if (!ask) {
         if (verdict.status === "failed" && !fixRefused) {
           verdict = { ...verdict, reason: `fix attempts spent: ${verdict.reason}` };
@@ -230,6 +240,6 @@ export function gate(payload, { runId, prefix = "", ask = true }) {
         return true;
       }),
     );
-    return { verdict: final, asks: asked, tail };
+    return { verdict: final, asks: asked, tail, stopped };
   });
 }
