@@ -224,7 +224,9 @@ Each is a script, read before it runs, in a quiet window (none during the repeat
 
 1. the zone's release with #99 (B's `maxParts: 1` is in it), and `zone.sh walls --harness team --budget 5`;
 2. the validation, walled, writing the manifest's lists, committed before any run (`team-validate.sh`);
-3. the fresh zone tried once (`fresh-trial.sh`): the zone's own data aside, a fresh zone, the same folders back;
+3. the fresh zone tried once (`fresh-trial.sh`): the zone's own data aside, a fresh zone, the same folders back; then a
+   dry run of team-1's three arms with an agent that spends nothing, to a record per arm and a report row each, so the
+   calibration's first run isn't where a wiring fault shows;
 4. the calibration task's three arms, at $5 (`zone.sh run --harness team --tasks team-1`), from which X is set, for the
    orchestrator to look at;
 5. `zone.sh walls --harness team --budget <X>`, then the batch, each run on a fresh zone, resuming where it stopped;

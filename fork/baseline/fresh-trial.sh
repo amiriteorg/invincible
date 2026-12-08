@@ -5,7 +5,11 @@
 # (~/.invincible-app) and IA's sessions folder aside into <out>/zone-before (root's, 700), starts it fresh (walls'
 # settings alone, no run, empty sessions, the team workflow where the release has it) and looks; then it keeps the fresh
 # state in <out>/trial-fresh, puts the zone's own data back by rename and starts it again: the very folders it had (their
-# inodes) and its runs. Each check is said; it exits 0 when all held. It writes nothing outside the zone's home but <out>.
+# inodes) and its runs. Then, where the release has the team workflow and walls ran for the team, the dry run: team-1's
+# three arms through the real workflow engine, each on a fresh zone, with an agent that spends nothing
+# (fork/baseline/fake-agent.mjs), to a record per arm and a report row each in <out>/dry-run, the zone's own data back
+# after it. Each check is said; it exits 0 when all held. It writes nothing outside the zone's home but <out> and the
+# runner's work folder (the check's packages).
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [ "$(id -u)" = 0 ] || { echo "as root" >&2; exit 1; }

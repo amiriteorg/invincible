@@ -14,6 +14,7 @@ import * as NodeTest from "node:test";
 
 import {
   agentHiding,
+  dryRunSettings,
   putBack,
   setAside,
   branchPatch,
@@ -2541,6 +2542,103 @@ NodeTest.test(
     NodeAssert.deepEqual(
       bound.unexpected.map((request) => request.what),
       ["its part run-1-part-2 asked (checks)"],
+    );
+  },
+);
+
+NodeTest.test(
+  "the dry run's agent answers ACP's handshake, and each prompt with one line and end_turn, spending nothing",
+  async (t) => {
+    const agent = NodeChildProcess.spawn(
+      process.execPath,
+      [NodePath.join(import.meta.dirname, "fake-agent.mjs")],
+      {
+        stdio: ["pipe", "pipe", "inherit"],
+      },
+    );
+    t.after(() => agent.kill());
+    const replies = [];
+    let buffered = "";
+    const waiting = [];
+    let exited = false;
+    agent.on("exit", () => {
+      exited = true;
+      for (const resolve of waiting.splice(0)) resolve();
+    });
+    agent.stdout.on("data", (chunk) => {
+      buffered += chunk;
+      for (let end = buffered.indexOf("\n"); end >= 0; end = buffered.indexOf("\n")) {
+        replies.push(JSON.parse(buffered.slice(0, end)));
+        buffered = buffered.slice(end + 1);
+        waiting.shift()?.();
+      }
+    });
+    const reply = async (message, count = 1) => {
+      const before = replies.length;
+      agent.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+      while (replies.length < before + count) {
+        if (exited) throw new Error("the agent exited");
+        await new Promise((resolve) => waiting.push(resolve));
+      }
+      return replies.slice(before);
+    };
+    const [init] = await reply({ id: 1, method: "initialize", params: { protocolVersion: 1 } });
+    NodeAssert.equal(init.id, 1);
+    NodeAssert.equal(init.result.protocolVersion, 1);
+    const [made] = await reply({
+      id: 2,
+      method: "session/new",
+      params: { cwd: "/w", mcpServers: [] },
+    });
+    const sessionId = made.result.sessionId;
+    NodeAssert.match(sessionId, /^[0-9a-f-]{36}$/u);
+    NodeAssert.deepEqual(made.result.models.availableModels, [
+      { modelId: "dry-run", name: "Dry run" },
+    ]);
+    const turn = await reply(
+      { id: 3, method: "session/prompt", params: { sessionId, prompt: [] } },
+      2,
+    );
+    NodeAssert.equal(turn[0].method, "session/update");
+    NodeAssert.equal(turn[0].params.update.sessionUpdate, "agent_message_chunk");
+    NodeAssert.deepEqual(turn[1], { jsonrpc: "2.0", id: 3, result: { stopReason: "end_turn" } });
+    const [unknown] = await reply({ id: 4, method: "fs/what", params: {} });
+    NodeAssert.equal(unknown.error.code, -32601);
+  },
+);
+
+NodeTest.test(
+  "a dry run's fresh zone has its agent's instance beside walls' settings, its command the zone's own Node",
+  () => {
+    const walls = {
+      defaultRuntimeMode: "full-access",
+      continueThreadsAfterServerUpdate: false,
+      providerInstances: { "invincible-baseline": { driver: "acpRegistry" } },
+    };
+    NodeAssert.deepEqual(
+      dryRunSettings(walls, "/home/invz-inv2t/.invincible-app/dry-run-agent.mjs"),
+      {
+        ...walls,
+        providerInstances: {
+          "invincible-baseline": { driver: "acpRegistry" },
+          "invincible-dry-run": {
+            driver: "acpRegistry",
+            displayName: "Dry run (team benchmark)",
+            enabled: true,
+            config: {
+              source: "local",
+              commandPath: "/opt/invz-inv2t/node/bin/node",
+              commandArgs: ["/home/invz-inv2t/.invincible-app/dry-run-agent.mjs"],
+              customModels: ["dry-run"],
+            },
+          },
+        },
+      },
+    );
+    NodeAssert.deepEqual(
+      walls.providerInstances,
+      { "invincible-baseline": { driver: "acpRegistry" } },
+      "unchanged",
     );
   },
 );

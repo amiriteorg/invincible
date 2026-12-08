@@ -1281,14 +1281,16 @@ export function teamBudgetOf(out) {
  * One arm of a team task: its copy a project of the zone's, the team workflow started on it with the arm's payload under
  * a key of this dispatch's own, and watched to its end (teamRun). A run lost from sight is stopped with the zone.
  */
-async function teamDispatch(task, project, budget, log) {
+async function teamDispatch(
+  task,
+  project,
+  budget,
+  log,
+  agent = { instanceId: INSTANCE, model: MODEL },
+) {
   must(cli(["project", "add", project, "--title", `team ${task.id}`]), "project add");
   const ran = await teamRun({
-    payload: teamPayload(task, task.arm, {
-      project,
-      budget,
-      agent: { instanceId: INSTANCE, model: MODEL },
-    }),
+    payload: teamPayload(task, task.arm, { project, budget, agent }),
     key: `${task.id}-${new Date().toISOString()}`,
     cli,
   });
@@ -1333,6 +1335,30 @@ export function zoneSettings(text) {
     defaultRuntimeMode: "full-access",
     continueThreadsAfterServerUpdate: false,
     providerInstances: { [INSTANCE]: instance },
+  };
+}
+
+/** The dry run's agent (fork/baseline/fake-agent.mjs): it spends nothing, and every arm's agents are it. */
+const DRY_AGENT = { instanceId: "invincible-dry-run", model: "dry-run" };
+
+/** A dry run's fresh settings: walls' own, and its agent's instance beside them, run by the zone's own Node. */
+export function dryRunSettings(settings, agentPath) {
+  return {
+    ...settings,
+    providerInstances: {
+      ...settings.providerInstances,
+      [DRY_AGENT.instanceId]: {
+        driver: "acpRegistry",
+        displayName: "Dry run (team benchmark)",
+        enabled: true,
+        config: {
+          source: "local",
+          commandPath: NODE_IN_ZONE,
+          commandArgs: [agentPath],
+          customModels: [DRY_AGENT.model],
+        },
+      },
+    },
   };
 }
 
@@ -1421,7 +1447,7 @@ function walledSettings(before) {
  * made as its user with walls' settings alone, IA's sessions folder empty, the team workflow from the release walls
  * checked (none where `release` is null, the trial's), and the zone started again.
  */
-async function freshZone(into, { settings, release }) {
+async function freshZone(into, { settings, release, agent = null }) {
   const workflows = release === null ? null : NodePath.join(release, "fork", "workflows");
   if (workflows !== null && !NodeFS.existsSync(NodePath.join(workflows, "team.ts")))
     throw new BatchStop(`the zone's release has no team workflow (${workflows}/team.ts)`);
@@ -1447,6 +1473,15 @@ async function freshZone(into, { settings, release }) {
     ),
     "the fresh zone's settings",
   );
+  // A dry run's agent, in the fresh home its zone's unit reads (the baseline's own folders it doesn't).
+  if (agent !== null)
+    must(
+      exec("sh", ["-c", 'umask 077 && cat > "$1"', "agent", `${home}/dry-run-agent.mjs`], {
+        as: USER,
+        input: agent,
+      }),
+      "the dry run's agent in the fresh zone",
+    );
   if (workflows !== null) {
     const packed = must(
       exec("tar", ["-C", workflows, "-cf", "-", "team.ts", "lib"], { max: 64 << 20 }),
@@ -1481,7 +1516,7 @@ async function zoneBack(before, last, { start = true } = {}) {
  * fresh, with no run, walls' settings alone, the team workflow where the release has it and IA's sessions empty; then the
  * very folders it had are back (their inodes) and its runs with them. Each check said; 0 when all held, else 1.
  */
-async function freshTrial(out) {
+async function freshTrial(out, options) {
   let failed = false;
   const said = (line, held = true) => {
     console.log(`${held ? "ok" : "NOT AS MEANT"}: ${line}`);
@@ -1539,6 +1574,51 @@ async function freshTrial(out) {
   const back = { inodes: inodes(), runs: runs() };
   said(`the zone's own folders are back (inodes ${back.inodes})`, back.inodes === had.inodes);
   said(`and its runs (${back.runs})`, back.runs === had.runs);
+  // The dry run: team-1's three arms through the real workflow engine on fresh zones, with an agent that spends nothing,
+  // to a record per arm and a report row each, before the calibration spends anything.
+  if (!team || wallsRecord()?.harness !== "team") {
+    said(
+      "the dry run waits for the team workflow in the zone's release and walls for the team (zone.sh walls --harness team --budget 5)",
+    );
+    return failed ? 1 : 0;
+  }
+  const dry = NodePath.join(out, "dry-run");
+  NodeFS.mkdirSync(NodePath.join(dry, "tasks"), { recursive: true, mode: 0o700 });
+  write(NodePath.join(dry, "meta.json"), {
+    date: new Date().toISOString(),
+    harness: "team",
+    budget: "5",
+    dryRun: true,
+    agent: "the dry run's agent (fork/baseline/fake-agent.mjs), which spends nothing",
+  });
+  await run(dry, {
+    ...options,
+    harness: "team",
+    tasks: ["team-1"],
+    manifest: NodePath.join(HERE, "team-manifest.json"),
+    dryRun: true,
+  });
+  const arms = ["a", "b", "c"];
+  const recorded = arms.filter((arm) =>
+    NodeFS.existsSync(NodePath.join(dry, "tasks", `team-1-${arm}.json`)),
+  );
+  said(
+    `the dry run: a record per arm (${recorded.length} of 3, ${dry}/tasks)`,
+    recorded.length === 3,
+  );
+  const report = NodeFS.existsSync(NodePath.join(dry, "report.md"))
+    ? NodeFS.readFileSync(NodePath.join(dry, "report.md"), "utf8")
+    : "";
+  said(
+    "and a report row each",
+    arms.every((arm) => report.includes(`| team-1-${arm}`)),
+  );
+  const after = { inodes: inodes(), runs: runs() };
+  said(
+    `the zone's own folders are back after it (inodes ${after.inodes})`,
+    after.inodes === had.inodes,
+  );
+  said(`and its runs (${after.runs})`, after.runs === had.runs);
   return failed ? 1 : 0;
 }
 
@@ -3220,15 +3300,19 @@ async function validate(out, options) {
 
 async function run(out, options) {
   const team = options.harness === "team";
+  // A dry run (fresh-trial.sh) needs no lists: its agent does nothing, and its verdicts count for nothing.
+  const dry = options.dryRun === true;
   // A task validation left out of the set (its `excluded`, the reason) never runs.
-  const named = loadManifest(options.manifest, options.tasks);
+  const named = loadManifest(options.manifest, options.tasks, { lists: !dry });
   const listed = named.filter((task) => task.excluded === undefined);
   if (team && listed.some((task) => !Array.isArray(task.prs)))
     throw new Error(
       `a team batch runs groups of pull requests: ${options.manifest} isn't the team's`,
     );
   // A team batch runs each task's three arms, at the run budget zone.sh run recorded from the launcher walls wrote.
-  const tasks = team ? teamUnits(listed, loadManifest(options.manifest, null)) : listed;
+  const tasks = team
+    ? teamUnits(listed, loadManifest(options.manifest, null, { lists: !dry }))
+    : listed;
   const budget = team ? teamBudgetOf(out) : null;
   const limits = team ? { budgetUsd: budget, per: "run" } : undefined;
   workFolders(WORK);
@@ -3341,7 +3425,16 @@ async function run(out, options) {
       }
       await held(out, task);
       if (team) {
-        fresh ??= { settings: walledSettings(zoneBefore), release: wallsRecord()?.release ?? null };
+        fresh ??= dry
+          ? {
+              settings: dryRunSettings(
+                walledSettings(zoneBefore),
+                `${ZONE_DATA[0]}/dry-run-agent.mjs`,
+              ),
+              release: wallsRecord()?.release ?? null,
+              agent: NodeFS.readFileSync(NodePath.join(HERE, "fake-agent.mjs")),
+            }
+          : { settings: walledSettings(zoneBefore), release: wallsRecord()?.release ?? null };
         if (fresh.release === null)
           throw new BatchStop("walls has no release on record: zone.sh walls");
         // The zone's own data the first time, a run's state after it ran, or what a runner that stopped left.
@@ -3361,6 +3454,7 @@ async function run(out, options) {
         pr: task.pr,
         calibration: task.calibration,
         ...(team ? { task: task.task, arm: task.arm, split: task.split, budget } : {}),
+        ...(dry ? { dryRun: true } : {}),
         startedAt: new Date().toISOString(),
       };
       record.peak = peak(new Date());
@@ -3418,7 +3512,7 @@ async function run(out, options) {
           options.harness === "wrangler"
             ? await wrangler(task, copies.project, log)
             : team
-              ? await teamDispatch(task, copies.project, budget, log)
+              ? await teamDispatch(task, copies.project, budget, log, dry ? DRY_AGENT : undefined)
               : await headless(options.harness, task, copies.project, log, {
                   out,
                   peak: record.peak,
@@ -3828,7 +3922,7 @@ async function main() {
   // A fresh zone tried, then the zone's own data back: fork/baseline/fresh-trial.sh, before a team batch.
   if (command === "fresh-trial" && rest[0] !== undefined) {
     NodeFS.mkdirSync(rest[0], { recursive: true, mode: 0o700 });
-    process.exitCode = await freshTrial(rest[0]);
+    process.exitCode = await freshTrial(rest[0], options);
     return;
   }
   const out = rest[0];
