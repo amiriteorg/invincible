@@ -1,0 +1,275 @@
+// A team's part (fork/workflows/TEAM.md, "3. Parts"): one agent's part of a team's task, in a worktree of its own made
+// from the parts' base, checked by its own tests and its scope, and its branch, head, thread, notes and usage returned.
+// team.ts invokes one a part. Its worktree stays for the fixes routed to it later; the team removes its worktrees.
+import * as NodePath from "node:path";
+
+import { gate } from "./lib/gate.mjs";
+import { readTree } from "./lib/run-checks.mjs";
+import { costLabel, outOfScope, partBranch, partBrief, scopeBrief, spentOf } from "./lib/team.mjs";
+import { addWorktreeAt, changedFiles } from "./lib/worktree.mjs";
+
+const { workflow, step, agent, title, threads, ThreadUsage } = T3;
+
+const Model = Schema.Struct({
+  instanceId: Schema.String,
+  model: Schema.String,
+  options: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        value: Schema.Union([Schema.String, Schema.Number, Schema.Boolean]),
+      }),
+    ),
+  ),
+});
+
+const Contract = Schema.Struct({
+  name: Schema.String,
+  kind: Schema.String,
+  files: Schema.Array(Schema.String),
+  shape: Schema.String,
+  owner: Schema.String,
+});
+
+const Part = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  scope: Schema.Array(Schema.String),
+  provides: Schema.Array(Schema.String),
+  uses: Schema.Array(Schema.String),
+  acceptance: Schema.Array(Schema.String),
+  tests: Schema.Struct({
+    files: Schema.Array(Schema.String),
+    command: Schema.optional(Schema.String),
+  }),
+});
+
+const Notes = Schema.Struct({
+  summary: Schema.String,
+  outOfScope: Schema.Array(Schema.String),
+  contractChanges: Schema.Array(Schema.String),
+});
+
+const PartPayload = Schema.Struct({
+  /** The repository's root folder, a project of this server. */
+  project: Schema.String.check(Schema.isPattern(/^\//)),
+  /** The team's run: it names the part's worktree and branch. */
+  team: Schema.String,
+  index: Schema.Number,
+  of: Schema.Number,
+  /** 1, or 2 for the retry of a part whose first attempt failed. */
+  attempt: Schema.Number,
+  task: Schema.String,
+  part: Part,
+  contracts: Schema.Array(Contract),
+  /** The parts' base: the scaffold's commit, or the base's. */
+  base: Schema.String,
+  branchPrefix: Schema.optional(Schema.String),
+  agent: Model,
+  timeoutMinutes: Schema.optional(Schema.Number),
+  /** For a retry: how the first attempt ended, its notes and its failing output. */
+  retry: Schema.optional(
+    Schema.Struct({ state: Schema.String, notes: Notes, failing: Schema.String }),
+  ),
+});
+
+const Thread = Schema.Struct({
+  threadId: Schema.String,
+  environment: Schema.optional(Schema.String),
+});
+
+const PartResult = Schema.Struct({
+  id: Schema.String,
+  state: Schema.Literals(["done", "failed", "broken"]),
+  branch: Schema.String,
+  /** The commit its checks saw, or the one it returned when it names no checks; null when it made none. */
+  head: Schema.NullOr(Schema.String),
+  thread: Schema.NullOr(Thread),
+  agent: Model,
+  notes: Notes,
+  /** Files still changed outside its scope after it was sent back once: for the integrator. */
+  outside: Schema.Array(Schema.String),
+  usage: Schema.NullOr(ThreadUsage),
+  rounds: Schema.Number,
+  /** The output's tail when its checks failed, for a retry to start from. */
+  failing: Schema.String,
+  reason: Schema.String,
+});
+
+const Scoped = Schema.Struct({ head: Schema.String, outside: Schema.Array(Schema.String) });
+
+// The team's worktrees are beside the workflows folder, not in it: a change there reloads every workflow.
+const HOME = NodePath.join(import.meta.dirname, "..");
+const worktreeOf = (team: string, index: number, attempt: number) =>
+  NodePath.join(HOME, "team", team, `part-${index}-${attempt}`);
+
+export default workflow(
+  "team-part",
+  {
+    version: 1,
+    payload: PartPayload,
+    returns: PartResult,
+    asks: { checks: "Checks that failed or couldn't run" },
+  },
+  Effect.fn(function* (payload, run) {
+    const { part, agent: model } = payload;
+    const branch = partBranch(payload.branchPrefix, payload.team, payload.index, payload.attempt);
+    const path = worktreeOf(payload.team, payload.index, payload.attempt);
+    const named = `Team part ${payload.index}/${payload.of}: ${part.title} · ${model.model}`;
+    yield* title(named);
+    let notes: typeof Notes.Type = { summary: "", outOfScope: [], contractChanges: [] };
+    let thread: typeof Thread.Type | null = null;
+    let head: string | null = null;
+    let outside: ReadonlyArray<string> = [];
+    let usage: typeof ThreadUsage.Type | null = null;
+    let turns = 0;
+    // After each turn the title shows what the part has cost so far, never $0 for what can't be priced.
+    const retitle = Effect.gen(function* () {
+      turns += 1;
+      const read = yield* step.try(
+        `usage/${turns}`,
+        { returns: ThreadUsage },
+        threads.usage(thread!),
+      );
+      if (read.outcome === "done") usage = read.value;
+      yield* title(`${named} · ${usage === null ? "unpriced" : costLabel(spentOf([usage]))}`);
+    });
+    const end = (state: "done" | "failed" | "broken", reason: string, failing = "") =>
+      Effect.succeed({
+        id: part.id,
+        state,
+        branch,
+        head,
+        thread,
+        agent: model,
+        notes,
+        outside,
+        usage,
+        rounds: 1,
+        failing,
+        reason,
+      });
+    // The part's own tests, when the plan names a command for them: the gate's fix loop wakes this part's thread.
+    const checks = (n: number) =>
+      gate(
+        {
+          thread: thread!,
+          cwd: path,
+          command: part.tests.command!,
+          timeoutMinutes: payload.timeoutMinutes,
+        },
+        { runId: run.id, prefix: `gate/${n}/` },
+      );
+    // The head and the files it changed since the base that are outside the part's scope.
+    const scoped = (name: string) =>
+      step.try(
+        name,
+        { returns: Scoped },
+        Effect.promise(async () => {
+          const tree = await readTree(path);
+          if (tree.head === null) throw new Error("the worktree has no commit");
+          return {
+            head: tree.head,
+            outside: outOfScope(await changedFiles({ path, base: payload.base }), part.scope),
+          };
+        }),
+      );
+
+    const made = yield* step.try(
+      "worktree",
+      { returns: Schema.Boolean },
+      Effect.promise(() =>
+        addWorktreeAt({ project: payload.project, path, branch, commit: payload.base }).then(
+          () => true,
+        ),
+      ),
+    );
+    if (made.outcome === "failed") {
+      return yield* end("broken", `the worktree couldn't be made: ${made.reason}`);
+    }
+    const work = yield* agent.try("work", {
+      project: payload.project,
+      workspace: { type: "existing_worktree", worktreePath: path, branch },
+      model,
+      brief: partBrief({
+        task: payload.task,
+        part,
+        contracts: payload.contracts,
+        branch,
+        base: payload.base,
+        retry: payload.retry,
+      }),
+      returns: Notes,
+      timeout: `${payload.timeoutMinutes ?? 240} minutes`,
+    });
+    if (work.outcome === "failed") {
+      // A turn that ran and failed still cost what it used.
+      if (work.thread !== undefined) {
+        thread = work.thread;
+        yield* retitle;
+      }
+      return yield* end("broken", `the agent couldn't take the part: ${work.reason}`);
+    }
+    thread = work.thread;
+    notes = work.value;
+    yield* retitle;
+
+    if (part.tests.command !== undefined) {
+      const tested: { verdict: { status: string; reason: string }; tail: string } =
+        yield* checks(1);
+      yield* retitle;
+      if (tested.verdict.status !== "passed") {
+        return yield* end(
+          tested.verdict.status === "broken" ? "broken" : "failed",
+          tested.verdict.reason,
+          tested.tail,
+        );
+      }
+    }
+    // Files changed outside the scope go back to the agent once; any still changed are recorded for the integrator.
+    let scope = yield* scoped("scope/1");
+    if (scope.outcome === "failed") {
+      return yield* end("broken", `the part's changes couldn't be read: ${scope.reason}`);
+    }
+    if (scope.value.outside.length > 0) {
+      const back = yield* agent.try("scope", {
+        thread: thread!,
+        brief: scopeBrief({ files: scope.value.outside, scope: part.scope }),
+        returns: Notes,
+        timeout: "1 hour",
+      });
+      if (back.outcome === "failed") {
+        yield* retitle;
+        return yield* end("broken", `the agent couldn't take its scope back: ${back.reason}`);
+      }
+      notes = back.value;
+      yield* retitle;
+      const before = scope.value.head;
+      scope = yield* scoped("scope/2");
+      if (scope.outcome === "failed") {
+        return yield* end("broken", `the part's changes couldn't be read: ${scope.reason}`);
+      }
+      // A head the scope moved is checked again, so the head a part returns is one its checks saw; what the
+      // checks' fixes change is read once more, and recorded.
+      if (scope.value.head !== before && part.tests.command !== undefined) {
+        const tested: { verdict: { status: string; reason: string }; tail: string } =
+          yield* checks(2);
+        yield* retitle;
+        if (tested.verdict.status !== "passed") {
+          return yield* end(
+            tested.verdict.status === "broken" ? "broken" : "failed",
+            tested.verdict.reason,
+            tested.tail,
+          );
+        }
+        scope = yield* scoped("scope/3");
+        if (scope.outcome === "failed") {
+          return yield* end("broken", `the part's changes couldn't be read: ${scope.reason}`);
+        }
+      }
+    }
+    head = scope.value.head;
+    outside = scope.value.outside;
+    return yield* end("done", "");
+  }),
+);

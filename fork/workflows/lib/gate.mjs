@@ -124,7 +124,8 @@ export function checkOnce(payload, { prefix = "" } = {}) {
 /**
  * The gate's rounds for `payload` (`thread`, `cwd`, `command`; optional `name`, `attempts`, `timeoutMinutes`): the
  * checks, the agent's fixes and a person's retry or give-up, then one line in the log. `prefix` keeps its step names
- * apart, for a caller that runs it more than once. It returns the verdict and how many questions it asked.
+ * apart, for a caller that runs it more than once. It returns the verdict, how many questions it asked and the last
+ * run's output tail.
  */
 export function gate(payload, { runId, prefix = "" }) {
   const { step, agent, ask } = T3;
@@ -133,6 +134,7 @@ export function gate(payload, { runId, prefix = "" }) {
     let tried = 0;
     let spent = 0;
     let asked = 0;
+    let tail = "";
     let verdict = {
       status: "failed",
       attempts: 0,
@@ -160,6 +162,7 @@ export function gate(payload, { runId, prefix = "" }) {
           break;
         }
         spent += ran.value.durationMs;
+        tail = ran.value.tail;
         verdict = verdictOf(ran.value, tried);
         if (verdict.status !== "failed" || attempt === attempts) break;
         const fixed = yield* agent.try(`${prefix}fix/${round}.${attempt}`, {
@@ -219,6 +222,6 @@ export function gate(payload, { runId, prefix = "" }) {
         return true;
       }),
     );
-    return { verdict: final, asks: asked };
+    return { verdict: final, asks: asked, tail };
   });
 }

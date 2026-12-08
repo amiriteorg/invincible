@@ -24,6 +24,24 @@ export async function addWorktree({ project, path, branch, base }) {
   await git(project, ["worktree", "add", "--quiet", "-b", branch, path, `origin/${base}`]);
 }
 
+/** A new worktree at `path` on a new `branch`, from `commit`, which the repository has: a team part's base. */
+export async function addWorktreeAt({ project, path, branch, commit }) {
+  await git(project, ["worktree", "add", "--quiet", "-b", branch, path, commit]);
+}
+
+/** The files the worktree's commit changed since `base`, sorted: a rename's two paths, a deletion's one. */
+export async function changedFiles({ path, base }) {
+  const named = await git(
+    path,
+    ["diff", "--name-only", "--no-renames", "-z", base, "HEAD"],
+    environment(),
+  );
+  return named
+    .split("\0")
+    .filter((file) => file !== "")
+    .toSorted();
+}
+
 /** The worktree's folder goes and its branch stays. Nothing to do for a run that made none. */
 export async function removeWorktree({ project, path }) {
   if (!NodeFS.existsSync(path)) return;
