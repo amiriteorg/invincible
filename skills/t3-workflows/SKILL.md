@@ -186,7 +186,7 @@ Effect.fn(function* () {
 ```
 
 - **Linked environments:** Enable Settings → Labs → Linked environments. The run stays on this server; only the thread runs remotely, bounded by the link's paired access. For a machine per run, create and link it in a `step` (`t3 auth pairing create --json` on the remote, `t3 environment link <url> --pairing-code <code> --access <access>` here), return its id, and delete it in `onEnd`.
-- **Usage:** `threads.usage(thread)`, inside a `step` or `onEnd`, gives what an agent's thread has used so far: its tokens; `costUsd`, what they cost at the Usage page's rates, null unless every turn reported all its tokens and every token has a rate; `pricedUsd`, what the tokens with a rate cost, a lower bound when `costUsd` is null; and `unpricedTokens`, those with no rate or reported with no model. Show a null `costUsd` as unknown, never as $0. Journal it, as `step("usage", { returns: ThreadUsage }, threads.usage(work.thread))`. A thread in a linked environment can't be read from here.
+- **Usage:** `threads.usage(thread)`, inside a `step` or `onEnd`, gives what an agent's thread has used so far: its tokens; `costUsd`, what they cost at the Usage page's rates, null unless every turn reported all its tokens and every token has a rate; `pricedUsd`, what the tokens with a rate cost, an estimate and not a floor (a long-context tier can overprice a long turn); and `unpricedTokens`, those with no rate or reported with no model. Both costs are at list price, so they can be up to 2× what a provider charges off-peak. Show a null `costUsd` as unknown, never as $0. Journal it, as `step("usage", { returns: ThreadUsage }, threads.usage(work.thread))`. A thread in a linked environment can't be read from here.
 
 ## Other workflows
 
