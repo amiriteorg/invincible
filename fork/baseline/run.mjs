@@ -3845,16 +3845,16 @@ function report(out) {
     judgedFile(),
     NodePath.basename(out),
   );
-  const summary = summarize(records);
   const metricsText = NodeFS.existsSync(NodePath.join(out, "metrics.txt"))
     ? NodeFS.readFileSync(NodePath.join(out, "metrics.txt"), "utf8")
     : "";
   const meta = NodeFS.existsSync(NodePath.join(out, "meta.json"))
     ? JSON.parse(NodeFS.readFileSync(NodePath.join(out, "meta.json"), "utf8"))
     : {};
-  // A team batch's numbers are per arm, its completed runs those that ended tested (TEAM-BENCH.md, "What is counted").
+  // A team batch's numbers are per arm, the calibration's apart, its completed runs those that ended tested and its
+  // success a pass within budget (TEAM-BENCH.md, "What is counted"): in report.json too.
   const teamBatch = meta.harness === "team";
-  const teamNumbers = teamBatch ? teamSummary(records) : null;
+  const summary = teamBatch ? teamSummary(records) : summarize(records);
   const gate = NodeFS.existsSync(NodePath.join(out, "gate.jsonl"))
     ? lines(NodeFS.readFileSync(NodePath.join(out, "gate.jsonl"))).length
     : 0;
@@ -3917,7 +3917,7 @@ function report(out) {
     "## Overall",
     "",
     "```",
-    ...(teamBatch ? teamNumbers.lines : summary.lines),
+    ...summary.lines,
     "```",
     "",
     ...(teamBatch ? ["## Each task's arms", "", ...teamTable(records), ""] : []),
@@ -3933,24 +3933,24 @@ function report(out) {
     "",
     ...(flagged.length > 0 ? flagged : ["- none"]),
     "",
-    "## metrics.py on the zone's snapshot",
-    "",
-    "```",
-    metricsText.trim(),
-    "```",
-    "",
-    "## Where the counts part",
-    "",
-    ...differences(summary, metricsText).map((line) => `- ${line}`),
-    "",
+    // A team batch's runs each had a zone of their own: the zone's snapshot is none of theirs, and metrics.py isn't run.
+    ...(teamBatch
+      ? []
+      : [
+          "## metrics.py on the zone's snapshot",
+          "",
+          "```",
+          metricsText.trim(),
+          "```",
+          "",
+          "## Where the counts part",
+          "",
+          ...differences(summary, metricsText).map((line) => `- ${line}`),
+          "",
+        ]),
   ].join("\n");
   write(NodePath.join(out, "report.md"), text);
-  write(NodePath.join(out, "report.json"), {
-    meta,
-    summary,
-    ...(teamBatch ? { team: teamNumbers.numbers } : {}),
-    records,
-  });
+  write(NodePath.join(out, "report.json"), { meta, summary, records });
   console.log(text);
 }
 

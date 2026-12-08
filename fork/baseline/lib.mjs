@@ -918,36 +918,73 @@ export const HARNESS_TITLES = {
 export function comparison(reports) {
   const harnessOf = (report) => report.meta?.harness ?? "wrangler";
   const titleOf = (report) => HARNESS_TITLES[harnessOf(report)] ?? harnessOf(report);
-  const summary = reports.map((report) => {
+  const minutesOf = (judged) =>
+    judged.reduce((sum, record) => sum + (record.wallMinutes ?? 0), 0).toFixed(1);
+  const counted = (judged) => {
+    const clean = judged.filter((record) => record.taint === "clean").length;
+    const judgedClean = judged.filter((record) => record.taint === "judged").length;
+    return `${judged.length} (${clean} clean${judgedClean > 0 ? `, ${judgedClean} judged` : ""})`;
+  };
+  const summary = reports.flatMap((report) => {
+    // A team report's arms, each over the batch's runs (the calibration apart): its success is a pass within budget.
+    if (harnessOf(report) === "team") {
+      const batch = report.records.filter(
+        (record) =>
+          record.calibration !== true && record.outcome !== "error" && record.outcome !== "dry",
+      );
+      return ARMS.map((arm) => {
+        const judged = batch.filter((record) => record.arm === arm);
+        const n = armNumbers(judged);
+        const least = n.unpriced > 0 ? "at least " : "";
+        return [
+          `${titleOf(report)}, arm ${arm}`,
+          counted(judged),
+          `${n.succeeded} / ${n.runs} within budget (${n.passed} passed)`,
+          `${least}${dollars(n.spent)}`,
+          n.succeeded > 0 ? `${least}${dollars(n.spent / n.succeeded)}` : "n/a",
+          minutesOf(judged),
+          String(n.interventions),
+        ];
+      });
+    }
     const judged = report.records.filter((record) => record.outcome !== "error");
     const passed = judged.filter((record) => record.pass === true).length;
     const priced = judged.filter((record) => typeof record.usd === "number");
     const spent = priced.reduce((sum, record) => sum + record.usd, 0);
     // A task whose cost is unknown leaves the spend a lower bound.
     const least = priced.length < judged.length ? "at least " : "";
-    const minutes = judged.reduce((sum, record) => sum + (record.wallMinutes ?? 0), 0);
-    const clean = judged.filter((record) => record.taint === "clean").length;
-    const judgedClean = judged.filter((record) => record.taint === "judged").length;
     const asked =
       harnessOf(report) === "wrangler"
         ? String(judged.reduce((sum, record) => sum + (record.interventions ?? 0), 0))
         : "can't ask";
     return [
-      titleOf(report),
-      `${judged.length} (${clean} clean${judgedClean > 0 ? `, ${judgedClean} judged` : ""})`,
-      `${passed} / ${judged.length}`,
-      `${least}${dollars(spent)}`,
-      passed > 0 ? `${least}${dollars(spent / passed)}` : "n/a",
-      minutes.toFixed(1),
-      asked,
+      [
+        titleOf(report),
+        counted(judged),
+        `${passed} / ${judged.length}`,
+        `${least}${dollars(spent)}`,
+        passed > 0 ? `${least}${dollars(spent / passed)}` : "n/a",
+        minutesOf(judged),
+        asked,
+      ],
     ];
   });
   const ids = [...new Set(reports.flatMap((report) => report.records.map((record) => record.id)))];
+  // A team run's calibration is named as such: its numbers are in no arm's row.
+  const calibrations = new Set(
+    reports.flatMap((report) =>
+      report.records
+        .filter((record) => record.arm !== undefined && record.calibration === true)
+        .map((record) => record.id),
+    ),
+  );
   const cell = (record) => {
     if (record === undefined) return "not run";
-    if (record.outcome === "error") return "error";
+    if (record.outcome === "error" || record.outcome === "dry") return record.outcome;
     const taint = record.taint === "judged" ? "clean (judged)" : record.taint;
-    const verdict = `${record.pass === true ? "pass" : "fail"}${record.taint === "clean" ? "" : ` (${taint})`}`;
+    const passed =
+      record.arm === undefined ? (record.pass === true ? "pass" : "fail") : teamVerdict(record);
+    const verdict = `${passed}${record.taint === "clean" ? "" : ` (${taint})`}`;
     const spent = typeof record.usd === "number" ? dollars(record.usd) : "$ unknown";
     return `${verdict}, ${spent}, ${(record.wallMinutes ?? 0).toFixed(1)} min`;
   };
@@ -973,7 +1010,7 @@ export function comparison(reports) {
     row(Array.from({ length: reports.length + 1 }, () => "---")),
     ...ids.map((id) =>
       row([
-        id,
+        `${id}${calibrations.has(id) ? " (calibration)" : ""}`,
         ...reports.map((report) => cell(report.records.find((record) => record.id === id))),
       ]),
     ),
@@ -1053,6 +1090,18 @@ const overBudget = (run) =>
   typeof run.usd === "number" && typeof run.budget === "number" && run.usd > run.budget;
 const withinBudget = (run) =>
   typeof run.usd === "number" && typeof run.budget === "number" && run.usd <= run.budget;
+
+/** A team run's verdict: a pass within budget, or over it, or its spend unknown; a fail; or no verdict. */
+const teamVerdict = (run) =>
+  run.pass === true
+    ? overBudget(run)
+      ? "pass, over budget"
+      : withinBudget(run)
+        ? "pass"
+        : "pass, spend unknown"
+    : run.pass === false
+      ? "fail"
+      : "error";
 
 const PLACES = ["1st", "2nd", "3rd"];
 
@@ -1147,15 +1196,7 @@ export function teamTable(records) {
     run === undefined
       ? ""
       : [
-          run.pass === true
-            ? overBudget(run)
-              ? "pass, over budget"
-              : withinBudget(run)
-                ? "pass"
-                : "pass, spend unknown"
-            : run.pass === false
-              ? "fail"
-              : "error",
+          teamVerdict(run),
           run.outcome ?? "",
           typeof run.usd === "number"
             ? `${dollars(run.usd)}${typeof run.budget === "number" ? ` (${(run.usd / run.budget).toFixed(2)} X)` : ""}`

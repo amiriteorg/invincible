@@ -231,7 +231,8 @@ The report gives, per arm:
 - how often it ran first, second and third.
 
 It gives each for the clean runs and for all, then each task's three arms side by side, with each run's place and the
-selector's `split` beside each plan.
+selector's `split` beside each plan. `report.json` holds the same numbers, and `run.mjs compare` gives a row per arm
+over the batch's runs, the calibration's apart.
 
 ## Steps for the orchestrator
 

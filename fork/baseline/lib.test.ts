@@ -1364,6 +1364,67 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "a team report compared: a row per arm over the batch's runs, success within budget, the calibration apart",
+  () => {
+    const run = (task, arm, fields) => ({
+      id: `${task}-${arm.toLowerCase()}`,
+      task,
+      arm,
+      calibration: task === "team-1",
+      outcome: "finished",
+      result: { status: "tested" },
+      pass: true,
+      taint: "clean",
+      interventions: 0,
+      wallMinutes: 10,
+      usd: 1,
+      budget: 2,
+      ...fields,
+    });
+    const text = comparison([
+      {
+        meta: { harness: "team" },
+        records: [
+          run("team-1", "A", { interventions: 3 }),
+          run("team-1", "B", {}),
+          run("team-1", "C", {}),
+          run("team-2", "A", { usd: 3 }),
+          run("team-2", "B", { outcome: "asked:checks", pass: false, interventions: 1 }),
+          run("team-2", "C", {}),
+          run("team-3", "A", {}),
+          run("team-3", "B", { outcome: "error", pass: null }),
+          run("team-3", "C", { taint: "tainted" }),
+        ],
+      },
+    ]);
+    const title = "the team benchmark (three arms through the team workflow)";
+    NodeAssert.deepEqual(text.split("\n"), [
+      "## Per harness",
+      "",
+      "| Harness | Tasks with a verdict | Passed | $ | $ per success | Wall minutes | Interventions |",
+      "| --- | --- | --- | --- | --- | --- | --- |",
+      `| ${title}, arm A | 2 (2 clean) | 1 / 2 within budget (2 passed) | $4.0000 | $4.0000 | 20.0 | 0 |`,
+      `| ${title}, arm B | 1 (1 clean) | 0 / 1 within budget (0 passed) | $1.0000 | n/a | 10.0 | 1 |`,
+      `| ${title}, arm C | 2 (1 clean) | 2 / 2 within budget (2 passed) | $2.0000 | $1.0000 | 20.0 | 0 |`,
+      "",
+      "## Per task",
+      "",
+      `| Task | ${title} |`,
+      "| --- | --- |",
+      "| team-1-a (calibration) | pass, $1.0000, 10.0 min |",
+      "| team-1-b (calibration) | pass, $1.0000, 10.0 min |",
+      "| team-1-c (calibration) | pass, $1.0000, 10.0 min |",
+      "| team-2-a | pass, over budget, $3.0000, 10.0 min |",
+      "| team-2-b | fail, $1.0000, 10.0 min |",
+      "| team-2-c | pass, $1.0000, 10.0 min |",
+      "| team-3-a | pass, $1.0000, 10.0 min |",
+      "| team-3-b | error |",
+      "| team-3-c | pass (tainted), $1.0000, 10.0 min |",
+    ]);
+  },
+);
+
 NodeTest.test("a task's cost is its requests' costs added up, and unknown once one is", () => {
   const usage = (cost_usd) => ({ type: "usage", session: "s1", turn: 1, cost_usd });
   NodeAssert.deepEqual(cost([usage(0.0012), { type: "assistant" }, usage(0.003)]), {
