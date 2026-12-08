@@ -74,12 +74,38 @@ built=\${FAKE_IA_VERSION:-$version}
 root="$prefix/node_modules/invincible-agent"
 mkdir -p "$root/dist"
 printf '{"name":"invincible-agent","version":"%s"}\\n' "$built" > "$root/package.json"
-printf 'process.stdout.write("%s\\\\n");\\n' "$built" > "$root/dist/cli.js"
+eval "acp=\\\${FAKE_IA_ACP_$(printf %s "$version" | tr . _):-answer}"
+sed -e "s/__VERSION__/$built/" -e "s/__ACP__/$acp/" "$FAKE_IA_CLI" > "$root/dist/cli.js"
 # As npm 11 keys it: from the prefix to the package's real path, so a prefix reached through a
 # symlink gets "../../<real path>/node_modules/invincible-agent".
 key=$(node -e 'const path = require("node:path"); process.stdout.write(path.relative(process.argv[1], path.join(require("node:fs").realpathSync(process.argv[1]), "node_modules", "invincible-agent")))' "$prefix")
 printf '{"lockfileVersion":3,"packages":{"%s":{"version":"%s","integrity":"%s"}}}\\n' "$key" "$built" "$integrity" > "$prefix/node_modules/.package-lock.json"
 `;
+
+// The stand-in package's CLI: --version prints its version, and `acp` answers initialize as
+// invincible-agent (FAKE_IA_ACP_<version> unset), exits without a word ("exit"), or answers as
+// another agent ("other").
+const FAKE_CLI = [
+  'const version = "__VERSION__";',
+  'const acp = "__ACP__";',
+  'if (process.argv[2] !== "acp") process.stdout.write(version + "\\n");',
+  'else if (acp === "exit") process.exit(0);',
+  "else {",
+  '  let buffered = "";',
+  '  process.stdin.on("data", (chunk) => {',
+  "    buffered += chunk;",
+  '    const lines = buffered.split("\\n");',
+  "    buffered = lines.pop();",
+  "    for (const line of lines) {",
+  "      const request = JSON.parse(line);",
+  '      if (request.method !== "initialize") continue;',
+  '      const name = acp === "other" ? "another-agent" : "invincible-agent";',
+  "      const result = { protocolVersion: 1, agentInfo: { name, version } };",
+  '      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: request.id, result }) + "\\n");',
+  "    }",
+  "  });",
+  "}",
+].join("\n");
 
 const settings = (input: Partial<AcpRegistrySettings> = {}) =>
   decodeSettings({ agentId: INVINCIBLE_AGENT_ID, ...input });
@@ -95,6 +121,7 @@ const makeToolchain = Effect.fn("invincibleAgent.test.makeToolchain")(function* 
   yield* fileSystem.makeDirectory(bin, { recursive: true });
   yield* fileSystem.writeFileString(path.join(bin, "npm"), FAKE_NPM);
   yield* fileSystem.chmod(path.join(bin, "npm"), 0o755);
+  yield* fileSystem.writeFileString(path.join(root, "cli.js"), FAKE_CLI);
   yield* fileSystem.writeFileString(log, "");
   // A PATH with node and nothing else: no npm, whatever the host has.
   const nodeOnly = path.join(root, "node-only");
@@ -113,6 +140,7 @@ const makeToolchain = Effect.fn("invincibleAgent.test.makeToolchain")(function* 
       ...host,
       PATH: `${bin}:${host.PATH ?? ""}`,
       FAKE_NPM_LOG: log,
+      FAKE_IA_CLI: path.join(root, "cli.js"),
       ...Object.fromEntries(
         [INVINCIBLE_AGENT_VERSION, "0.3.0", "0.4.0"].map((version) => [
           `FAKE_IA_INTEGRITY_${version.replaceAll(".", "_")}`,
@@ -776,6 +804,33 @@ describe("Invincible-Agent in a server's agent catalog", () => {
           INVINCIBLE_AGENT_VERSION,
         ]);
       }).pipe(Effect.provide(catalogLayer(toolchain.environment, undefined, npmLatest("0.3.0"))));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each([
+    { name: "exits without answering initialize", acp: "exit", raw: "no answer" },
+    { name: "answers initialize as another agent", acp: "other", raw: "another-agent" },
+  ])("refuses an update whose new version $name, and keeps the one it chose", ({ acp, raw }) =>
+    Effect.gen(function* () {
+      const toolchain = yield* makeToolchain({
+        INVINCIBLE_AGENT_MODEL: "m",
+        FAKE_IA_ACP_0_4_0: acp,
+      });
+      let latest = "0.3.0";
+      yield* Effect.gen(function* () {
+        const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
+        const fileSystem = yield* FileSystem.FileSystem;
+        yield* update;
+        latest = "0.4.0";
+        const failure = yield* Effect.flip(update);
+        expect(failure.message).toContain("initialize");
+        expect(failure.message).not.toContain(raw);
+        expect(String(failure.cause)).toContain(raw);
+        expect(yield* catalog.inspect(settings())).toMatchObject({ version: "0.3.0" });
+        expect(yield* fileSystem.readDirectory(yield* agentDirectory)).not.toContain("0.4.0");
+      }).pipe(
+        Effect.provide(catalogLayer(toolchain.environment, undefined, () => npmLatest(latest)())),
+      );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

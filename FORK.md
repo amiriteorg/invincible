@@ -105,7 +105,8 @@ latest seldom meets an edit of ours.
     install it and remove it as they do the registry's. It isn't on the registry: npm installs the version that file
     pins from the npm registry (`invincible-agent`, with `--ignore-scripts`: the published package carries its build)
     into a folder of its own among the server's tools; the tarball must be the one whose integrity the file pins too,
-    and the copy's own `--version` must name the pinned version. A release moves the pin, and each of its agents takes
+    the copy's own `--version` must name the pinned version, and, started as its sessions start it (`acp`), it must
+    answer ACP's `initialize` as that version within 30 seconds. A release moves the pin, and each of its agents takes
     the new version at its next start. Its page in the web's and the phone's agent settings offers npm's newest version
     (the public registry's `latest`, whatever registry the server's npm uses: one on a mirror that hasn't it yet gets
     npm's error) with the Update button the other agents have; the server then installs and runs that version in

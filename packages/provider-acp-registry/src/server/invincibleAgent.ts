@@ -70,6 +70,7 @@ const DESCRIPTION =
 const MODEL_VARIABLE = "INVINCIBLE_AGENT_MODEL";
 const INSTALL_TIMEOUT = "20 minutes";
 const VERSION_TIMEOUT = "30 seconds";
+const INITIALIZE_TIMEOUT = "30 seconds";
 // npm prints the actionable error last.
 const MAX_ERROR_TAIL_CHARS = 1_000;
 // Older clients omit the limit and check a reply against 20 agents, as the catalog's search does.
@@ -118,6 +119,20 @@ const encodeLaunchIdentity = Schema.encodeSync(
 );
 const decodeManifest = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ name: Schema.String, version: Schema.String })),
+);
+// What an install sends the copy before it counts: ACP's first request.
+const INITIALIZE = new TextEncoder().encode(
+  `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } })}\n`,
+);
+const decodeInitializeReply = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      id: Schema.Literal(1),
+      result: Schema.Struct({
+        agentInfo: Schema.Struct({ name: Schema.String, version: Schema.String }),
+      }),
+    }),
+  ),
 );
 // npm writes the tarball it installed, and its integrity, in the prefix's hidden lockfile, also
 // with package-lock off.
@@ -252,6 +267,36 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
         orElse: () => Effect.fail(fail("install_failed", `Timed out running '${command}'.`)),
       }),
     );
+  });
+
+  // The copy started as the agent its sessions run, asked who it is; none if it doesn't answer.
+  const initialize = Effect.fn("InvincibleAgent.initialize")(function* (
+    node: string,
+    cli: string,
+    env: NodeJS.ProcessEnv,
+  ) {
+    const resolved = yield* resolveSpawnCommand(node, [cli, "acp"], { env });
+    const reply = yield* Effect.gen(function* () {
+      const child = yield* spawner.spawn(
+        ChildProcess.make(resolved.command, resolved.args, {
+          cwd: agentDirectory,
+          env,
+          shell: resolved.shell,
+          // Left open: an agent may end at its input's end before it answers.
+          stdin: { stream: Stream.make(INITIALIZE), endOnDone: false },
+        }),
+      );
+      yield* Effect.addFinalizer(() => child.kill().pipe(Effect.ignore));
+      yield* Stream.runDrain(child.stderr).pipe(Effect.ignore, Effect.forkScoped);
+      return yield* child.stdout.pipe(
+        Stream.decodeText(),
+        Stream.splitLines,
+        Stream.map((line) => decodeInitializeReply(line)),
+        Stream.filter(Option.isSome),
+        Stream.runHead,
+      );
+    }).pipe(Effect.scoped, Effect.timeoutOption(INITIALIZE_TIMEOUT));
+    return Option.flatten(Option.flatten(reply)).pipe(Option.map(({ result }) => result.agentInfo));
   });
 
   const isInstalled = Effect.fn("InvincibleAgent.isInstalled")(function* (release: Release) {
@@ -417,6 +462,23 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
               "install_failed",
               `The installed Invincible-Agent doesn't report version ${release.version} (exit code ${reported.exitCode}).`,
               new Error(`--version printed "${reported.stdout}": ${reported.stderr}`),
+            );
+          }
+          // Started as its sessions start it, before anything switches to it.
+          const agent = yield* initialize(node, cliPath(staging), environment);
+          if (
+            Option.isNone(agent) ||
+            agent.value.name !== PACKAGE_NAME ||
+            agent.value.version !== release.version
+          ) {
+            return yield* fail(
+              "install_failed",
+              `The installed Invincible-Agent ${release.version} didn't answer ACP's initialize as ${PACKAGE_NAME} ${release.version}.`,
+              new Error(
+                Option.isSome(agent)
+                  ? `initialize answered ${agent.value.name} ${agent.value.version}`
+                  : "no answer to initialize",
+              ),
             );
           }
           yield* fileSystem.writeFileString(
