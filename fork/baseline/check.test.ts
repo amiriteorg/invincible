@@ -1498,6 +1498,22 @@ NodeTest.test(
     };
     const echo = await udp(true);
     const silent = await udp(false);
+    // What a datagram to a socket of this test's own meets here: sent, or refused on this host (EPERM, EACCES) where a
+    // sandbox refuses loopback datagrams, as the Ultra gate's runner does (fork/ultra/runner/walls.sh). reach.mjs calls such
+    // a refusal ok, which is right, so the UDP cases expect what this host does, as the multicast ones below do.
+    const localUdp = await new Promise((resolve) => {
+      const socket = NodeDgram.createSocket("udp4");
+      socket.once("error", (error) => {
+        socket.close();
+        resolve(error.code);
+      });
+      socket.send(Buffer.from("probe"), echo, "127.0.0.1", (error) => {
+        socket.close();
+        resolve(error ? error.code : "sent");
+      });
+    });
+    const udpRefused = localUdp === "EPERM" || localUdp === "EACCES";
+    NodeAssert.ok(udpRefused || localUdp === "sent", `a local datagram met ${localUdp}`);
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-reach-"));
     t.after(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
     const file = NodePath.join(dir, "file");
@@ -1543,8 +1559,8 @@ NodeTest.test(
     NodeAssert.deepEqual(said.lines, [
       "open reached",
       "closed ok",
-      "echo reached",
-      "silent unclear (timed out)",
+      udpRefused ? "echo ok" : "echo reached",
+      udpRefused ? "silent ok" : "silent unclear (timed out)",
       "broadcast ok",
       {
         ENETUNREACH: "multicast ok",
@@ -1552,9 +1568,9 @@ NodeTest.test(
       }[multicast] ?? `multicast met ${multicast}, neither Linux's word nor macOS's`,
       "broadcast-both ok",
       `note broadcast-both tcp: ${broadcastTcp ?? "neither Linux's word nor macOS's"}`,
-      "open-both reached",
+      udpRefused ? "open-both ok" : "open-both reached",
       "note open-both tcp: reached",
-      "closed-both unclear (udp sent, tcp ECONNREFUSED)",
+      udpRefused ? "closed-both ok" : "closed-both unclear (udp sent, tcp ECONNREFUSED)",
       "note closed-both tcp: refused",
       "own-listener 127.0.0.1 ok",
       "own-listener ::1 ok",
