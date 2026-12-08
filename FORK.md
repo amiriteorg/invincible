@@ -125,7 +125,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 
 ## Upstream files edited
 
-132 files, one row each; `fork/upstream-merge.sh` fails where this table and the edits differ.
+134 files, one row each; `fork/upstream-merge.sh` fails where this table and the edits differ.
 
 | File                                                                            | Why                                                                                                                                                                                                                                                                                                      |
 | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -227,13 +227,15 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `apps/web/src/components/chat/ThreadDetailsUsage.logic.ts`                      | The cost an ACP agent reports (`usage_update`), to two significant digits below 1: a cheap model's thread costs a fraction of a cent                                                                                                                                                                     |
 | `apps/web/src/components/chat/ThreadDetailsUsage.tsx`                           | Thread details show the cost an ACP agent reports, which upstream keeps in the context window's state but never shows                                                                                                                                                                                    |
 | `apps/web/src/components/chat/useComposerSend.ts`                               | No prompt to star T3 Code's repository                                                                                                                                                                                                                                                                   |
+| `apps/web/src/components/onboarding/WelcomePage.tsx`                            | No notice that the app collects usage data, nor its link to T3 Code's privacy policy (`FORK_USAGE_NOTICE`): it collects none                                                                                                                                                                             |
 | `apps/web/src/components/settings/BitwardenSecretProvider.logic.test.ts`        | Added: its test                                                                                                                                                                                                                                                                                          |
 | `apps/web/src/components/settings/BitwardenSecretProvider.logic.ts`             | Added: the Bitwarden form's checks and the settings entry it saves                                                                                                                                                                                                                                       |
 | `apps/web/src/components/settings/BitwardenSecretProviderDialog.tsx`            | Added: the form that adds or edits a Bitwarden provider (in English until its words are translated)                                                                                                                                                                                                      |
 | `apps/web/src/components/settings/ReadAloudSettingsSection.tsx`                 | Read aloud offers no environment's own model and no Word timing (`FORK_LOCAL_READ_ALOUD`): both download upstream's audio.cpp, which is `unset.invalid` here                                                                                                                                             |
 | `apps/web/src/components/settings/SecretSourceInput.tsx`                        | A setting's source can be a Bitwarden Secrets Manager provider too, with a key icon                                                                                                                                                                                                                      |
 | `apps/web/src/components/settings/SecretsSettings.tsx`                          | Add provider offers 1Password or Bitwarden; a Bitwarden row shows its server and edits in its own form                                                                                                                                                                                                   |
-| `apps/web/src/components/settings/SettingsPanels.tsx`                           | No store links to T3 Code's phone apps; About says the app is unofficial                                                                                                                                                                                                                                 |
+| `apps/web/src/components/settings/SettingsPanels.tsx`                           | No store links to T3 Code's phone apps; About says the app is unofficial; no privacy policy row, which says the app collects usage data (`FORK_USAGE_NOTICE`)                                                                                                                                            |
+| `apps/web/src/components/settings/settingsSearch.ts`                            | Settings search finds no privacy policy row (`FORK_USAGE_NOTICE`)                                                                                                                                                                                                                                        |
 | `apps/web/src/speech/readAloudMath.ts`                                          | Speech Rule Engine gets the bundled rules' loader before its module sets itself up (`SREfeature`): it fetched base and English from its CDN first, which fails with no network (Ultra's gate) and asks a third party                                                                                     |
 | `apps/web/tsconfig.json`                                                        | Lists the fork files it imports (a composite project)                                                                                                                                                                                                                                                    |
 | `apps/web/vite.config.ts`                                                       | The wording in its build                                                                                                                                                                                                                                                                                 |
@@ -556,3 +558,15 @@ The old fork's walls between projects, its keys program, agents' approvals and g
 join, Git hosts, answers as they are written, chats, the rest of the server's own push (threads' approvals, questions and
 endings, the Live Activity and the badge: [Push](#push) has workflow questions alone), and the old fork's tests-off list. Each comes back, if it does, one at
 a time and only where it earns its place.
+
+## Open items
+
+Found in the desktop app's test (2026-12-08) and left for later:
+
+- Labs offers Guest links, which need cloud connect, which this fork turns off.
+- About offers Check for Updates, with no update feed.
+- The Secrets settings' empty state names 1Password alone, not Bitwarden.
+- A finished workflow run of two steps shows 2 of 8 progress dots.
+- Workflows start only from the CLI.
+- Thread text shows under the composer at the window's bottom edge.
+- Two servers on one Mac are both "core", and Add project's picker shows the remote one's raw id, not its address.
