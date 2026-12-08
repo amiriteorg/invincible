@@ -24,6 +24,7 @@ import {
   hiding,
   reachClients,
   reachPlan,
+  reachSaid,
   reachVerdict,
   clearTask,
   clearTasks,
@@ -1344,6 +1345,25 @@ NodeTest.test(
       "doh-ip ok",
     ];
     NodeAssert.equal(reachVerdict(`${all.join("\n")}\n`, plan), null);
+    // Every line ok from a run that then failed, ran over its cap or over its output's bound: not its word.
+    const ran = {
+      code: 0,
+      stdout: `${all.join("\n")}\n`,
+      stderr: "killed\n",
+      capped: false,
+      over: false,
+    };
+    NodeAssert.equal(reachVerdict(reachSaid(ran), plan), null);
+    for (const [failed, why] of [
+      [{ code: 1 }, "exit 1"],
+      [{ capped: true }, "over its cap"],
+      [{ over: true }, "its output over the bound"],
+    ])
+      NodeAssert.ok(
+        reachVerdict(reachSaid({ ...ran, ...failed }), plan).startsWith(
+          `${why}: killed; no "node allowed ok"`,
+        ),
+      );
     // A real address for a name the filter takes, by either resolver, or an answer from DNS past it: each said.
     NodeAssert.equal(
       reachVerdict(

@@ -1640,6 +1640,16 @@ export function reachPlan({ github, clients, zonePid = null, zoneListener = null
   };
 }
 
+/**
+ * What a run of reach.mjs gives to judge: its output, where it ran to its end; else why not. Lines a run printed and then
+ * failed, or ran over its cap or its output's bound, aren't its word.
+ */
+export function reachSaid({ code, stdout, stderr, capped = false, over = false }) {
+  if (code === 0 && !capped && !over) return String(stdout);
+  const why = capped ? "over its cap" : over ? "its output over the bound" : `exit ${code}`;
+  return `${why}: ${String(stderr).trim().slice(-300)}`;
+}
+
 /** Why what reach.mjs said isn't every check of the plan passing, or null. */
 export function reachVerdict(said, plan) {
   const expected = [
@@ -1967,9 +1977,7 @@ function reachFromZone(plan, environment) {
     ],
     { timeout: 10 * 60_000 },
   );
-  return said.code === 0
-    ? String(said.stdout)
-    : `exit ${said.code}: ${said.stderr.trim().slice(-300)}`;
+  return reachSaid(said);
 }
 
 /** reach.mjs in a task's unit, made as the tasks' are; bound to the runner's unit as theirs are, or (walls) to none. */
@@ -2008,7 +2016,7 @@ async function reachFromUnit(zone, plan, environment, { bound }) {
   const gone = await unitGone(unit);
   if (ran.refused !== null) throw new BatchStop(ran.refused);
   if (gone !== null) throw new BatchStop(gone);
-  return String(ran.stdout);
+  return reachSaid(ran);
 }
 
 /**
