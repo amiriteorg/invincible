@@ -178,7 +178,8 @@ A run:
 5. **The result:** the run's result and its steps (the plan, the merges, the routings), from `workflow show`. The
    harness reads the run itself and needs no `team.jsonl` line. A run it cancelled is read once it has ended; one that
    hasn't 2 minutes on still has agents at work, which stop with the zone first (the next run's is fresh anyway: a
-   restart would replay the run).
+   restart would replay the run). A run the runner loses sight of for 5 minutes stops the batch, the zone stopped
+   and left so for a person, its own home back.
 6. **The hidden check,** walled, on the integration branch at its last commit, whatever the run's status.
 7. **The scan,** over every thread of the run.
 8. **The copy goes,** with its branches.

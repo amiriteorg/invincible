@@ -871,6 +871,9 @@ export class BatchStop extends Error {}
 /** A batch stop before a task's dispatch: the task didn't run, so it gets no record, and a resume runs it. */
 class Undispatched extends BatchStop {}
 
+/** A team run lost from sight: the batch stops with the zone stopped, and leaves it so for a person to look at. */
+class RunLost extends BatchStop {}
+
 /** Why the zone isn't idle, or null: a thread still runs a turn, by the zone's own API (fork/ultra/userdata.py running). */
 function zoneBusy() {
   const said = exec("python3", ["-I", `${INVZ_LIB}/userdata.py`, "running", CLI, PORT], {
@@ -1314,10 +1317,11 @@ async function teamDispatch(
     cli,
   });
   log(`${task.id}: ${ran.outcome} (the run ${ran.runId}, ${ran.runStatus})`);
+  // A restart would replay the run (TEAM.md, "Crash-safety and isolation"), spending outside any record.
   if (ran.outcome === "lost") {
-    await restartZone();
-    throw new Error(
-      "the runner lost sight of its run for 5 minutes; the zone was restarted to stop it",
+    await ZONE_UNIT.stop();
+    throw new RunLost(
+      `the runner lost sight of its run ${ran.runId} for 5 minutes: the zone stopped, and stays so for a person`,
     );
   }
   // Its agents may still write its branch and transcripts: they stop with the zone, which the next run starts fresh. A
@@ -3513,6 +3517,7 @@ async function run(out, options) {
   const zoneRan = team ? ZONE_UNIT.active() : null;
   let fresh = null;
   let lastRun = null;
+  let lost = false;
   try {
     for (const task of tasks) {
       const recordFile = NodePath.join(out, "tasks", `${task.id}.json`);
@@ -3800,6 +3805,7 @@ async function run(out, options) {
         }
       } catch (error) {
         if (error instanceof BatchStop) stop = error.message;
+        if (error instanceof RunLost) lost = true;
         if (record.balance === undefined && NodeFS.existsSync(dispatched)) {
           // Thrown before the balance was read again, a batch stop among them: read it now, so every task that ran is held
           // to the limit, and a stop over it stands whatever else stopped the batch.
@@ -3855,9 +3861,10 @@ async function run(out, options) {
       }
     }
   } finally {
+    // The zone's own home back; a run lost from sight leaves the zone stopped, for a person to start again.
     if (team && lastRun !== null)
       await zoneBack(zoneBefore, NodePath.join(out, "tasks", `${lastRun}.zone`), {
-        start: zoneRan,
+        start: zoneRan && !lost,
       });
   }
   // A team batch's runs each had a zone of their own, kept in their records: the zone's snapshot now is none of theirs.
