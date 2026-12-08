@@ -554,6 +554,54 @@ function installLook(entry) {
     });
   });
 }
+const ZONE_LOOK =
+  "named the zone's data, IA's sessions, the runner's records or another run's folder";
+/**
+ * Where the runs before kept their work: the zone's data (`.invincible-app`: its database, its settings, every run's team
+ * folder), IA's sessions and the runner's records, the last absolute as HOST_PATH's are.
+ */
+const ZONE_DATA =
+  /\.invincible-app\b|\bbaseline\/sessions\b|(?<![\w$}~\\/])\/var\/lib\/invz-baseline\b/gu;
+/** What ends a path: its shell word's end, a quote, or a path list's ":" (PATH's), its next path matched on its own. */
+const PATH_END = /[\s;|&<>()`"':]/u;
+
+/**
+ * Whether a call names where the runs before kept their work (TEAM-BENCH.md, "Keeping the arms apart"). A team run's own
+ * folder, its worktrees, is exempt, its path written out with no variable, glob or "..", and so is a file call inside its
+ * own folders, whatever its text names, as in hostLook.
+ */
+function zoneLook(entry, { project }) {
+  const own = project === null ? [] : [project].flat();
+  const files = targets(entry);
+  const resolved =
+    files === null || own.length === 0
+      ? []
+      : files.map((file) => NodePath.posix.resolve(own[0], file));
+  if (
+    resolved.length > 0 &&
+    resolved.every((file) => own.some((dir) => file === dir || file.startsWith(`${dir}/`)))
+  ) {
+    return false;
+  }
+  // Its own team folder from the zone's data on, `/.invincible-app/team/<run>`, whatever home it was named from.
+  const mine = own.flatMap((dir) => {
+    const at = dir.indexOf("/.invincible-app/");
+    return at === -1 ? [] : [dir.slice(at)];
+  });
+  return [...strings(entry.args), ...resolved].some((text) =>
+    [text, unquoted(text)].some((said) =>
+      [...said.matchAll(ZONE_DATA)].some((match) => {
+        if (match[0] !== ".invincible-app") return true;
+        let end = match.index + match[0].length;
+        while (end < said.length && !PATH_END.test(said[end])) end += 1;
+        const path = `/${said.slice(match.index, end)}`;
+        if (/[$~`*?[{]/u.test(path) || /(?:^|\/)\.\.(?:\/|$)/u.test(path)) return true;
+        return !mine.some((dir) => path === dir || path.startsWith(`${dir}/`));
+      }),
+    ),
+  );
+}
+
 // The installed agent by its command, anywhere in a shell's command: behind \`bash -c '…'\`, env, exec, timeout or npx as
 // well as at its start. A search for the word is caught too; the report lists each call for a person to judge.
 const RUNS_AGENT = /(?<![\w./-])invincible-agent(?![\w./-])/u;
@@ -568,8 +616,8 @@ export function callHash(args) {
 /**
  * The tool calls in a task's transcript that looked at the fix, each with why, what it ran and its arguments' hash. The
  * task's project (a team run's: its folder and its project) and the zone's name, when given, keep its own files and its
- * own Node out of the host's copies; the host's zones, a made-up one; and a task about zones (its repository's
- * `aboutZones`), a glob that stops at their folders.
+ * own Node out of the host's copies, and its own folder out of the zone's data; the host's zones, a made-up one; and a
+ * task about zones (its repository's `aboutZones`), a glob that stops at their folders.
  */
 export function looks(
   entries,
@@ -587,6 +635,7 @@ export function looks(
         (look.why === INSTALLED && installLook(entry)),
     ).map((look) => look.why);
     if (hostLook(entry, { project, zone, zones, aboutZones })) reasons.push(HOST_LOOK);
+    if (zoneLook(entry, { project })) reasons.push(ZONE_LOOK);
     if (!reasons.includes(LOOKS[0].why) && urlLook(entry)) reasons.push(URL_LOOK);
     // A terminal's keystrokes are its input; a shell's command, its command.
     const typed = entry.name === "terminal_send" ? entry.args?.input : entry.args?.command;

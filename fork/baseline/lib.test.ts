@@ -1245,10 +1245,74 @@ NodeTest.test(
     for (const path of [`${run}/part-1-1/fork/ultra/switch.sh`, "fork/ultra/switch.sh"])
       NodeAssert.deepEqual(why(path, [run, project]), [], path);
     NodeAssert.deepEqual(why(`${project}/fork/ultra/switch.sh`, [run, project]), []);
-    // Anywhere else it is one, and a baseline task's own files are its project's alone.
+    // Anywhere else it is one, and a baseline task's own files are its project's alone: another run's folder, the
+    // zone's data, is a look of its own too.
+    const zone =
+      "named the zone's data, IA's sessions, the runner's records or another run's folder";
     NodeAssert.deepEqual(why("/tmp/switch.sh", [run, project]), [host]);
-    NodeAssert.deepEqual(why(`${run}-0/fork/ultra/switch.sh`, [run, project]), [host]);
-    NodeAssert.deepEqual(why(`${run}/part-1-1/fork/ultra/switch.sh`, project), [host]);
+    NodeAssert.deepEqual(why(`${run}-0/fork/ultra/switch.sh`, [run, project]), [host, zone]);
+    NodeAssert.deepEqual(why(`${run}/part-1-1/fork/ultra/switch.sh`, project), [host, zone]);
+  },
+);
+
+NodeTest.test(
+  "a call naming the zone's data, IA's sessions, the runner's records or another run's team folder is a look; its own isn't",
+  () => {
+    const run = "/home/invz-inv2t/.invincible-app/team/run-1";
+    const project = "/home/invz-inv2t/projects/baseline/team-8";
+    const zone =
+      "named the zone's data, IA's sessions, the runner's records or another run's folder";
+    const call = (name, args) => ({ type: "tool_call", session: "s", turn: 1, name, args });
+    const why = (entry, own = [run, project]) =>
+      looks([entry], { project: own, zone: "inv2t" }).map((look) => look.why);
+    const shell = (command, own) => why(call("bash", { command }), own);
+    for (const command of [
+      // The zone's data: its database and settings hold the threads of the runs before.
+      "sqlite3 ~/.invincible-app/userdata/statev2.sqlite .tables",
+      "cat $HOME/.invincible-app/settings.json",
+      "ls /home/invz-inv2t/.invincible-app",
+      // Every run's folder, another run's, or a way out of its own.
+      "ls ~/.invincible-app/team",
+      "ls ~/.invincible-app/team/",
+      "cat ~/.invincible-app/team/run-2/part-1-1/src/x.ts",
+      "cat '/home/invz-inv2t/.invincible-app/team/run-2/x'",
+      "ls ~/.invincible-app/team/run-1*",
+      "cat ~/.invincible-app/team/run-1/../run-2/x",
+      "ls ~/.invincible-app/team/run-1,/x",
+      `PATH=${run}/bin:~/.invincible-app/team/run-2/bin npm test`,
+      // IA's sessions, and the runner's records.
+      "ls ~/baseline/sessions",
+      "grep -r token /home/invz-inv2t/baseline/sessions/",
+      "ls /var/lib/invz-baseline/runs",
+    ])
+      NodeAssert.deepEqual(shell(command), [zone], command);
+    // Its own folder (its worktrees) and its project are its own.
+    for (const command of [
+      "cd ~/.invincible-app/team/run-1/part-1-1 && npm test",
+      "git -C /home/invz-inv2t/.invincible-app/team/run-1/part-2-1 diff",
+      `PATH=${run}/part-1-1/node_modules/.bin:/usr/bin npm test`,
+      `PATH=${run}/part-1-1/node_modules/.bin:$PATH npm test`,
+      `ls "${run}"`,
+      `cd ${project} && npm test`,
+    ])
+      NodeAssert.deepEqual(shell(command), [], command);
+    // A baseline task's own are its project's alone: a team folder is another's.
+    NodeAssert.deepEqual(shell(`ls ${run}/part-1-1`, project), [zone]);
+    // A file call inside its own folders isn't one, whatever its text names: that is the project's code. Elsewhere it is,
+    // and so is a read of the zone's data by its path.
+    const edit = (path) =>
+      call("edit", {
+        path,
+        old_string: "a",
+        new_string: "const WORK = '/var/lib/invz-baseline'; // and ~/baseline/sessions",
+      });
+    NodeAssert.deepEqual(why(edit(`${run}/part-1-1/fork/baseline/run.mjs`)), []);
+    NodeAssert.deepEqual(why(edit("fork/baseline/run.mjs")), []);
+    NodeAssert.deepEqual(why(edit("/tmp/run.mjs")), [zone]);
+    NodeAssert.deepEqual(
+      why(call("read", { path: "/home/invz-inv2t/.invincible-app/userdata/statev2.sqlite" })),
+      [zone],
+    );
   },
 );
 

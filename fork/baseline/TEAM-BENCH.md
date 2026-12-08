@@ -190,10 +190,11 @@ as it takes.
   with tokens from the zone's own data and read its threads, and IA's sessions hold an earlier run's work too. A scan
   sees only paths written out, so each run starts on a fresh zone (step 1 above): what the run before left is root's,
   in its record folder, where no agent reads. Each run also has its own copy, removed with its branches once checked.
-- **The scan is a second check.** A call naming the zone's data folder, IA's sessions, the record folders or another
-  run's folder is a look, and its run is tainted, reported apart as the baseline's tainted tasks are. It reads every
-  thread of a run: the team's are listed in the workflow store under the run (`team/<run>/threads/`, #99), and each
-  thread's IA session is read by its folder, as the baseline reads a task's.
+- **The scan is a second check.** A call naming the zone's data folder (`~/.invincible-app`, the run's own folder, its
+  worktrees, apart), IA's sessions, the record folders (`/var/lib/invz-baseline`) or another run's folder is a look,
+  and its run is tainted, reported apart as the baseline's tainted tasks are. It reads every thread of a run: the
+  team's are listed in the workflow store under the run (`team/<run>/threads/`, #99), and each thread's IA session is
+  read by its folder, as the baseline reads a task's.
 
 ## What is counted
 
