@@ -7,7 +7,7 @@ import * as NodePath from "node:path";
 import { breaker, StallRecord } from "./breaker.mjs";
 import { gate } from "./gate.mjs";
 import { readTree } from "./run-checks.mjs";
-import { listThread, spendRead } from "./spend.mjs";
+import { leftFor, listThread, recordCeiling, spendRead } from "./spend.mjs";
 import { failingOf, freshStall } from "./stall.mjs";
 import {
   ceilingStop,
@@ -103,7 +103,7 @@ const PartPayload = Schema.Struct({
   branchPrefix: Schema.optional(Schema.String),
   /** Left out, the part has the project's default agent. */
   agent: Schema.optional(Model),
-  /** Its thread's spend ceiling, the share of the budget held for it (TEAM.md, "Spend"); 0 when none is left. */
+  /** The spend ceiling the thread it continues (`fix.thread`) holds (TEAM.md, "Spend"). */
   ceilingUsd: Schema.optional(Schema.Number),
   timeoutMinutes: Schema.optional(Schema.Number),
   /** For a retry: how the first attempt ended, its notes and its failing output. */
@@ -156,6 +156,8 @@ export const PartResult = Schema.Struct({
   stall: StallRecord,
   /** What went wrong beside it, which leaves how it ended as it was: its tests' line in checks-gate.jsonl not written. */
   warnings: Schema.Array(Schema.String),
+  /** The spend ceiling its thread holds, or null. */
+  ceilingUsd: Schema.NullOr(Schema.Number),
 });
 
 const Scoped = Schema.Struct({
@@ -178,10 +180,22 @@ export default workflow(
   },
   Effect.fn(function* (payload, run) {
     const { part, agent: model, fix } = payload;
-    // Its thread holds a spend ceiling: a turn that dies isn't tried again, on a new thread whose ceiling starts afresh.
-    // Any turn of it that fails stops the part (TEAM.md, "Spend"), its worktree kept, and the team asks.
-    const capped = model?.ceiling === true && payload.ceilingUsd !== undefined;
-    const once = capped ? { retry: false } : {};
+    // The spend ceiling its thread holds (TEAM.md, "Spend"): one it continues was given it, a new one's is what its
+    // budget leaves. A turn on it that dies isn't tried again, and any that fails stops the part, its worktree kept.
+    let ceiling: number | null = fix?.thread === undefined ? null : (payload.ceilingUsd ?? null);
+    const once = () => (ceiling === null ? {} : { retry: false });
+    // Before a new thread: its ceiling, from the part's budget, or why it can't start.
+    const opening = (turn: string) =>
+      Effect.gen(function* () {
+        if (model?.ceiling !== true) return null;
+        const left: number | null = yield* leftFor(`${turn}/ceiling`, {
+          team: payload.team,
+          party: `part-${payload.index}`,
+        });
+        if (left !== null && left <= 0) return SPENT;
+        ceiling = left;
+        return null;
+      });
     const branch = partBranch(payload.branchPrefix, payload.team, payload.index, payload.attempt);
     const path = worktreeOf(payload.team, payload.index, payload.attempt);
     const by = model?.model ?? "default agent";
@@ -225,9 +239,10 @@ export default workflow(
         reason,
         stall: stall.record,
         warnings,
+        ceilingUsd: ceiling,
       });
     const atCeiling = () =>
-      end("stopped", ceilingStop(spentOf(usage === null ? [] : [usage]), payload.ceilingUsd!));
+      end("stopped", ceilingStop(spentOf(usage === null ? [] : [usage]), ceiling!));
     // Before each turn: the run's spend and this part's, both attempts', against their budgets, then the stall breaker
     // (TEAM.md, "Stalls"). A part asks no one: one that may not go on ends stopped or stalled, its branch and thread
     // kept, and the team asks. Why it can't, if it can't.
@@ -259,7 +274,7 @@ export default workflow(
           home: run.home,
           prefix: `gate/${n}/`,
           ask: false,
-          ...once,
+          ...once(),
           beforeFix: (turn: string, verdict: { status: string; exit: number | null }) =>
             mayStart(turn, { checks: failingOf(verdict) }),
         },
@@ -300,14 +315,13 @@ export default workflow(
       }
       const notWorked = yield* mayStart("work");
       if (notWorked !== null) return yield* end(halt, notWorked);
-      if (capped && payload.ceilingUsd! <= 0) return yield* end("stopped", SPENT);
+      const notOpened = yield* opening("work");
+      if (notOpened !== null) return yield* end("stopped", notOpened);
       const work = yield* agent.try("work", {
         project: payload.project,
         workspace: { type: "existing_worktree", worktreePath: path, branch },
-        ...(model === undefined
-          ? {}
-          : { model: modelFor(model, capped ? payload.ceilingUsd : undefined) }),
-        ...once,
+        ...(model === undefined ? {} : { model: modelFor(model, ceiling ?? undefined) }),
+        ...once(),
         brief: partBrief({
           task: payload.task,
           part,
@@ -328,17 +342,28 @@ export default workflow(
           `part-${payload.index}-${payload.attempt}`,
           thread,
         );
+        if (ceiling !== null) {
+          yield* recordCeiling(
+            "work/ceiling/kept",
+            payload.team,
+            `part-${payload.index}-${payload.attempt}`,
+            ceiling,
+          );
+        }
       }
       if (work.outcome === "failed") {
         if (thread !== null) yield* retitle;
-        if (capped) return yield* atCeiling();
+        if (ceiling !== null) return yield* atCeiling();
         return yield* end("broken", `the agent couldn't take the part: ${work.reason}`);
       }
       notes = work.value;
     } else {
       const notFixed = yield* mayStart("fix");
       if (notFixed !== null) return yield* end(halt, notFixed);
-      if (capped && payload.ceilingUsd! <= 0) return yield* end("stopped", SPENT);
+      if (fix.thread === undefined) {
+        const notOpened = yield* opening("fix");
+        if (notOpened !== null) return yield* end("stopped", notOpened);
+      }
       const brief =
         fix.resume === true
           ? resumeBrief({
@@ -353,10 +378,8 @@ export default workflow(
           ? {
               project: payload.project,
               workspace: { type: "existing_worktree", worktreePath: path, branch },
-              ...(model === undefined
-                ? {}
-                : { model: modelFor(model, capped ? payload.ceilingUsd : undefined) }),
-              ...once,
+              ...(model === undefined ? {} : { model: modelFor(model, ceiling ?? undefined) }),
+              ...once(),
               brief: `${partBrief({
                 task: payload.task,
                 part,
@@ -368,7 +391,7 @@ export default workflow(
               returns: Notes,
               timeout: "2 hours",
             }
-          : { thread: fix.thread, ...once, brief, returns: Notes, timeout: "2 hours" },
+          : { thread: fix.thread, ...once(), brief, returns: Notes, timeout: "2 hours" },
       );
       if (fix.thread === undefined && fixed.thread !== undefined) {
         thread = fixed.thread;
@@ -378,10 +401,18 @@ export default workflow(
           `part-${payload.index}-${payload.attempt}-${fix.round}`,
           thread,
         );
+        if (ceiling !== null) {
+          yield* recordCeiling(
+            "fix/ceiling/kept",
+            payload.team,
+            `part-${payload.index}-${payload.attempt}-${fix.round}`,
+            ceiling,
+          );
+        }
       }
       if (fixed.outcome === "failed") {
         if (thread !== null) yield* retitle;
-        if (capped) return yield* atCeiling();
+        if (ceiling !== null) return yield* atCeiling();
         return yield* end("broken", `the agent couldn't take the fix: ${fixed.reason}`);
       }
       notes = fixed.value;
@@ -411,12 +442,8 @@ export default workflow(
     const failed = (ran: Tested) =>
       ran.stopped !== null
         ? end(halt, ran.stopped, ran.tail)
-        : capped && ran.fixFailed
-          ? end(
-              "stopped",
-              ceilingStop(spentOf(usage === null ? [] : [usage]), payload.ceilingUsd!),
-              ran.tail,
-            )
+        : ceiling !== null && ran.fixFailed
+          ? end("stopped", ceilingStop(spentOf(usage === null ? [] : [usage]), ceiling!), ran.tail)
           : end(
               ran.verdict.status === "broken" ? "broken" : "failed",
               ran.verdict.reason,
@@ -441,14 +468,14 @@ export default workflow(
         if (notCommitted !== null) return yield* end(halt, notCommitted);
         const back = yield* agent.try("commit", {
           thread: thread!,
-          ...once,
+          ...once(),
           brief: commitBrief(),
           returns: Notes,
           timeout: "1 hour",
         });
         yield* retitle;
         if (back.outcome === "failed") {
-          if (capped) return yield* atCeiling();
+          if (ceiling !== null) return yield* atCeiling();
           return yield* end("broken", `the agent couldn't commit its work: ${back.reason}`);
         }
         notes = back.value;
@@ -460,14 +487,14 @@ export default workflow(
         if (notScoped !== null) return yield* end(halt, notScoped);
         const back = yield* agent.try("scope", {
           thread: thread!,
-          ...once,
+          ...once(),
           brief: scopeBrief({ files: read.outside, scope: part.scope }),
           returns: Notes,
           timeout: "1 hour",
         });
         yield* retitle;
         if (back.outcome === "failed") {
-          if (capped) return yield* atCeiling();
+          if (ceiling !== null) return yield* atCeiling();
           return yield* end("broken", `the agent couldn't take its scope back: ${back.reason}`);
         }
         notes = back.value;

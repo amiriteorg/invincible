@@ -8,6 +8,7 @@ import {
   agentFor,
   budgetReached,
   byOwner,
+  cents,
   ceilingQuestion,
   ceilingStop,
   conflictBrief,
@@ -33,7 +34,7 @@ import {
   routeBrief,
   scaffoldBrief,
   scopeBrief,
-  shareOf,
+  splitBudget,
   spendQuestion,
   spentOf,
   teamBounds,
@@ -868,7 +869,7 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "a thread's spend ceiling: the model it goes on, its share, what was spent past it, who has none",
+  "a thread's spend ceiling: the model it goes on, the split, what was spent past it, who has none",
   () => {
     const ia = {
       instanceId: "ia",
@@ -890,33 +891,33 @@ NodeTest.test(
       [{ id: "spendCeilingUsd", value: "0.25" }],
     );
     const spent = (pricedUsd: number, unpriced = false) => ({ pricedUsd, unpriced });
-    // $10 with $1 spent: a live $3 ceiling with $1 of it spent holds $2, a retired one nothing; three share $7.
-    NodeAssert.equal(
-      shareOf({
+    NodeAssert.equal(cents(1.15), 1.15);
+    NodeAssert.equal(cents(2.339), 2.33);
+    NodeAssert.equal(cents(-1), 0);
+    // $10 with $0.50 spent by the planner: two parts, the integrator and the reviewer have $2.37 each.
+    NodeAssert.deepEqual(
+      splitBudget({ totalUsd: 10, spentUsd: 0.5, parts: 2, integrator: true, reviewer: true }),
+      { "part-1": 2.37, "part-2": 2.37, integrator: 2.37, reviewer: 2.37 },
+    );
+    NodeAssert.deepEqual(
+      splitBudget({
         totalUsd: 10,
-        spent: spent(1),
-        ceilings: [
-          { usd: 3, live: true, spent: spent(1) },
-          { usd: 5, live: false, spent: spent(0) },
-        ],
-        parties: 3,
+        spentUsd: 0,
+        partUsd: 1,
+        parts: 2,
+        integrator: true,
+        reviewer: false,
       }),
-      2.33,
+      { "part-1": 1, "part-2": 1, integrator: 3.33 },
+      "a part's no more than its own budget",
+    );
+    NodeAssert.deepEqual(
+      splitBudget({ partUsd: 0.4, spentUsd: 0, parts: 2, integrator: true, reviewer: false }),
+      { "part-1": 0.4, "part-2": 0.4 },
+      "only parts have a budget",
     );
     NodeAssert.equal(
-      shareOf({
-        totalUsd: 10,
-        spent: spent(1),
-        ceilings: [{ usd: 3, live: true, spent: spent(1, true) }],
-        parties: 1,
-      }),
-      6,
-      "a ceiling whose spend isn't priced is held whole",
-    );
-    NodeAssert.equal(shareOf({ totalUsd: 1.15, spent: spent(0), ceilings: [], parties: 1 }), 1.15);
-    NodeAssert.equal(shareOf({ totalUsd: 1, spent: spent(2), ceilings: [], parties: 2 }), 0);
-    NodeAssert.equal(
-      shareOf({ totalUsd: undefined, spent: spent(0), ceilings: [], parties: 2 }),
+      splitBudget({ spentUsd: 0, parts: 2, integrator: true, reviewer: false }),
       null,
     );
     NodeAssert.deepEqual(
@@ -938,18 +939,14 @@ NodeTest.test(
     );
     NodeAssert.equal(
       ceilingStop(spent(0.47), 0.47),
-      "stopped at its spend ceiling, or a turn failed: $0.47 of its $0.47 share",
+      "stopped at its spend ceiling, or a turn failed: $0.47 of its $0.47 ceiling",
     );
     NodeAssert.equal(
-      ceilingQuestion(
-        [
-          { id: "api", spent: spent(0.47), ceilingUsd: 0.47 },
-          { id: "ui", spent: spent(0.1, true), ceilingUsd: 0.47 },
-        ],
-        1,
-        "run",
-      ),
-      "Stopped at a spend ceiling, or a turn failed: part api, $0.47 of its $0.47 share; part ui, $0.10 priced, the rest unpriced of its $0.47 share. Add $1.00 to the run's budget, or give up?",
+      ceilingQuestion([
+        { id: "api", spent: spent(0.31), shareUsd: 0.31, addUsd: 0.31 },
+        { id: "ui", spent: spent(0.1, true), shareUsd: 0.31, addUsd: 0.31 },
+      ]),
+      "Stopped at a spend ceiling, or a turn failed: part api, $0.31 of its $0.31 budget; part ui, $0.10 priced, the rest unpriced of its $0.31 budget. Add $0.62, each part its budget again, or give up?",
     );
   },
 );

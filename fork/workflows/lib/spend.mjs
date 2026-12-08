@@ -4,9 +4,9 @@
 import {
   budgetReached,
   ceilingQuestion,
+  cents,
   pastCeilings,
   raiseBudget,
-  shareOf,
   spendQuestion,
   spentOf,
 } from "./team.mjs";
@@ -18,6 +18,11 @@ const Thread = Schema.Struct({
 const Budget = Schema.Struct({
   totalUsd: Schema.optional(Schema.Number),
   partUsd: Schema.optional(Schema.Number),
+  // Each party's budget (TEAM.md, "Spend"), fixed at the split: as set (`start`), and as adding raised it (`shares`).
+  shares: Schema.optional(Schema.Record(Schema.String, Schema.Number)),
+  start: Schema.optional(Schema.Record(Schema.String, Schema.Number)),
+  // The steps whose raise is in it, each applied once though its step run again.
+  applied: Schema.optional(Schema.Array(Schema.String)),
 });
 const Spent = Schema.Struct({ pricedUsd: Schema.Number, unpriced: Schema.Boolean });
 const Read = Schema.Struct({
@@ -73,10 +78,28 @@ const readSpend = (team, parts = []) =>
     };
   });
 
-// The budget a turn would start past, the run's before any part's, or null.
-const reachedOf = (read) => {
-  for (const part of read.parts.length > 0 ? read.parts : [undefined]) {
-    const reached = budgetReached(read.budget, { total: read.total, part });
+// What `party`'s threads have used: `part-2` is every `part-2-…` thread.
+const spentBy = (used, party) =>
+  spentOf(
+    used
+      .filter((one) => one.who === party || one.who.startsWith(`${party}-`))
+      .map((one) => one.usage),
+  );
+
+// A part's own budget, its thread names' `prefix` (`part-2-`): its share from the split, else `partUsd`.
+const partBudget = (budget, prefix) => {
+  const share = budget.shares?.[prefix.replace(/-$/, "")];
+  return share === undefined ? budget : { ...budget, partUsd: share };
+};
+
+// The budget a turn would start past, the run's before any part's (`prefixes`, as `readSpend` was given), or null.
+const reachedOf = (read, prefixes = []) => {
+  if (read.parts.length === 0) return budgetReached(read.budget, { total: read.total });
+  for (const [at, part] of read.parts.entries()) {
+    const reached = budgetReached(partBudget(read.budget, prefixes[at] ?? ""), {
+      total: read.total,
+      part,
+    });
     if (reached !== null) return reached;
   }
   return null;
@@ -94,7 +117,7 @@ export function spentSoFar(name, team) {
 export function spendRead(name, { team, part }) {
   return Effect.map(
     T3.step(name, { returns: Read }, readSpend(team, [part])),
-    (read) => reachedOf(read) === null,
+    (read) => reachedOf(read, [part]) === null,
   );
 }
 
@@ -107,7 +130,7 @@ export function spendCheck(name, { team, parts = [], start }) {
   const { step, ask } = T3;
   return Effect.gen(function* () {
     const read = yield* step(name, { returns: Read }, readSpend(team, parts));
-    const reached = reachedOf(read);
+    const reached = reachedOf(read, parts);
     if (reached === null) return { go: true, asked: false };
     const adds = (reached.budget === "run" ? start.totalUsd : start.partUsd) ?? reached.budgetUsd;
     const answer = yield* ask(`${name}/ask`, {
@@ -117,17 +140,30 @@ export function spendCheck(name, { team, parts = [], start }) {
       timeout: "3 days",
     });
     if (Option.isNone(answer) || answer.value.choice !== "add") return { go: false, asked: true };
+    const key = `${name}/add`;
     yield* step(
-      `${name}/add`,
+      key,
       { returns: Schema.Boolean },
       Effect.as(
-        budgetOf(team).update((current) =>
-          raiseBudget(
-            Option.getOrElse(current, () => read.budget),
-            reached.budget,
-            adds,
-          ),
-        ),
+        budgetOf(team).update((current) => {
+          const budget = Option.getOrElse(current, () => read.budget);
+          if (budget.applied?.includes(key)) return budget;
+          const applied = [...(budget.applied ?? []), key];
+          if (reached.budget !== "part" || budget.shares === undefined) {
+            return { ...raiseBudget(budget, reached.budget, adds), applied };
+          }
+          // Each stopped part's share grows by what it was at the split, and the run's budget as much in all.
+          const shares = { ...budget.shares };
+          let added = 0;
+          for (const prefix of parts) {
+            const party = prefix.replace(/-$/, "");
+            const more = budget.start?.[party] ?? adds;
+            shares[party] = (shares[party] ?? 0) + more;
+            added += more;
+          }
+          const run = budget.totalUsd === undefined ? {} : { totalUsd: budget.totalUsd + added };
+          return { ...budget, shares, ...run, applied };
+        }),
         true,
       ),
     );
@@ -135,81 +171,43 @@ export function spendCheck(name, { team, parts = [], start }) {
   });
 }
 
-// A thread's spend ceiling (TEAM.md, "Spend"), kept while the run goes on: `live` while its thread may turn again.
-const Ceiling = Schema.Struct({ usd: Schema.Number, live: Schema.Boolean });
-const ceilingAt = (team, who) => T3.store.entry(`${under(team)}ceilings/${who}`, Ceiling);
-// Each ceiling, with what its thread has spent: one not listed yet has spent nothing.
-const readCeilings = (team, used) =>
-  Effect.map(T3.store.entries(`${under(team)}ceilings/`, Ceiling), (entries) =>
-    entries.map(({ key, value }) => {
-      const who = key.slice(`${under(team)}ceilings/`.length);
-      const spent = spentOf(used.filter((one) => one.who === who).map((one) => one.usage));
-      return { who, ...value, spent };
-    }),
-  );
-
-/**
- * Ceilings for `whos`, threads about to start together: each a share of what the run's budget leaves, split `parties`
- * ways (team.mjs `shareOf`), and a part's (`part-<n>-…`) at most what its own leaves. One at a time, so two never share
- * out the same money. Each in USD, 0 when nothing is left, null without a budget.
- */
-export function holdCeilings(name, team, whos, parties = whos.length) {
-  const hold = T3.step(
-    name,
-    { returns: Schema.Array(Schema.NullOr(Schema.Number)) },
-    Effect.gen(function* () {
-      const { budget, used } = yield* readUsed(team);
-      const total = spentOf(used.map((one) => one.usage));
-      const ceilings = yield* readCeilings(team, used);
-      const share = shareOf({
-        totalUsd: budget.totalUsd,
-        spent: total,
-        ceilings,
-        parties,
-      });
-      const held = [];
-      for (const who of whos) {
-        const part = /^part-\d+-/.exec(who)?.[0];
-        const own =
-          part === undefined || budget.partUsd === undefined
-            ? null
-            : shareOf({
-                totalUsd: budget.partUsd,
-                spent: spentOf(
-                  used.filter((one) => one.who.startsWith(part)).map((one) => one.usage),
-                ),
-                ceilings: [],
-                parties: 1,
-              });
-        const usd = share === null ? own : own === null ? share : Math.min(share, own);
-        if (usd !== null && usd > 0) yield* ceilingAt(team, who).set({ usd, live: true });
-        held.push(usd);
-      }
-      return held;
-    }),
-  );
-  return T3.within(`team-ceilings:${team}`, { limit: 1 }, hold);
-}
-
-/**
- * `who`'s thread won't turn again: what its ceiling still holds goes back to what the budget leaves. Under the holds' own
- * lock, so a hold never reads usage from before a retirement with the ledger from after it.
- */
-export function retireCeiling(name, team, who) {
-  const retire = T3.step(
+/** Each party's budget, fixed at the split (team.mjs `splitBudget`): a replay keeps what was set. */
+export function setShares(name, team, shares) {
+  return T3.step(
     name,
     { returns: Schema.Boolean },
     Effect.as(
-      ceilingAt(team, who).update((current) =>
-        Option.match(current, {
-          onNone: () => undefined,
-          onSome: (one) => ({ ...one, live: false }),
-        }),
-      ),
+      budgetOf(team).update((current) => {
+        const budget = Option.getOrElse(current, () => ({}));
+        return budget.shares === undefined ? { ...budget, shares, start: shares } : budget;
+      }),
       true,
     ),
   );
-  return T3.within(`team-ceilings:${team}`, { limit: 1 }, retire);
+}
+
+/**
+ * What `party`'s budget leaves, all its threads' spend taken off, in whole cents down: a new thread's ceiling. Before
+ * the split (the planner), the run's budget less what the run has spent. Null without a budget for it.
+ */
+export function leftFor(name, { team, party }) {
+  return T3.step(
+    name,
+    { returns: Schema.NullOr(Schema.Number) },
+    Effect.map(readUsed(team), ({ budget, used }) => {
+      const share = budget.shares?.[party];
+      if (share !== undefined) return cents(share - spentBy(used, party).pricedUsd);
+      if (budget.shares !== undefined || budget.totalUsd === undefined) return null;
+      return cents(budget.totalUsd - spentOf(used.map((one) => one.usage)).pricedUsd);
+    }),
+  );
+}
+
+const ceilingAt = (team, who) => T3.store.entry(`${under(team)}ceilings/${who}`, Schema.Number);
+
+/** The ceiling `who`'s thread started with, kept for the result's `spendNotes`: nothing decides by it. */
+export function recordCeiling(name, team, who, usd) {
+  return T3.step(name, { returns: Schema.Boolean }, Effect.as(ceilingAt(team, who).set(usd), true));
 }
 
 /** What the run's threads spent past their ceilings, read as it ends: the lines for its result. */
@@ -219,53 +217,70 @@ export function ceilingsPassed(name, team) {
     { returns: Schema.Array(Schema.String) },
     Effect.gen(function* () {
       const { used } = yield* readUsed(team);
-      return pastCeilings(yield* readCeilings(team, used));
+      const ceilings = yield* T3.store.entries(`${under(team)}ceilings/`, Schema.Number);
+      return pastCeilings(
+        ceilings.map(({ key, value }) => {
+          const who = key.slice(`${under(team)}ceilings/`.length);
+          const spent = spentOf(used.filter((one) => one.who === who).map((one) => one.usage));
+          return { who, usd: value, spent };
+        }),
+      );
     }),
   );
 }
 
 /**
- * The team's look at parts a failed turn stopped on threads with spend ceilings (`stopped`: `{ id, who, ceilingUsd }`,
- * `who` naming the thread): it asks a person once, with each one's spend against its share. Adding raises the run's
- * budget by what it was at `start`, or each part's when only parts have one; giving up, or no answer, stops the run. It
- * returns whether to go on.
+ * The team's look at parts a failed turn stopped on threads with ceilings (`stopped`: `{ id, party }`): it asks a person
+ * once, with each one's spend against its budget. Adding gives each its budget from the split again, and the run's
+ * budget as much in all, in one write that names this step, so a replay applies it once. Whether to go on.
  */
-export function ceilingAsk(name, { team, stopped, start }) {
+export function raiseShares(name, { team, stopped }) {
   const { step, ask } = T3;
   return Effect.gen(function* () {
-    const spent = yield* step(
+    const read = yield* step(
       name,
-      { returns: Schema.Array(Spent) },
-      Effect.map(readUsed(team), ({ used }) =>
-        stopped.map(({ who }) =>
-          spentOf(used.filter((one) => one.who === who).map((one) => one.usage)),
+      {
+        returns: Schema.Array(
+          Schema.Struct({ spent: Spent, shareUsd: Schema.Number, addUsd: Schema.Number }),
         ),
+      },
+      Effect.map(readUsed(team), ({ budget, used }) =>
+        stopped.map(({ party }) => ({
+          spent: spentBy(used, party),
+          shareUsd: budget.shares?.[party] ?? 0,
+          addUsd: budget.start?.[party] ?? 0,
+        })),
       ),
     );
-    const whose = start.totalUsd !== undefined ? "run" : "part";
-    const adds = (whose === "run" ? start.totalUsd : start.partUsd) ?? 0;
     const answer = yield* ask(`${name}/ask`, {
       kind: "spend",
-      title: ceilingQuestion(
-        stopped.map((one, at) => ({ id: one.id, spent: spent[at], ceilingUsd: one.ceilingUsd })),
-        adds,
-        whose,
-      ),
+      title: ceilingQuestion(stopped.map((one, at) => ({ id: one.id, ...read[at] }))),
       choices: ["add", "give up"],
       timeout: "3 days",
     });
     if (Option.isNone(answer) || answer.value.choice !== "add") return false;
+    const key = `${name}/add`;
     yield* step(
-      `${name}/add`,
+      key,
       { returns: Schema.Boolean },
       Effect.as(
-        budgetOf(team).update((current) =>
-          raiseBudget(
-            Option.getOrElse(current, () => start),
-            whose,
-            adds,
-          ),
-        ),
+        budgetOf(team).update((current) => {
+          const budget = Option.getOrElse(current, () => ({}));
+          if (budget.applied?.includes(key)) return budget;
+          const shares = { ...budget.shares };
+          let added = 0;
+          for (const { party } of stopped) {
+            const more = budget.start?.[party] ?? 0;
+            shares[party] = (shares[party] ?? 0) + more;
+            added += more;
+          }
+          return {
+            ...budget,
+            shares,
+            ...(budget.totalUsd === undefined ? {} : { totalUsd: budget.totalUsd + added }),
+            applied: [...(budget.applied ?? []), key],
+          };
+        }),
         true,
       ),
     );

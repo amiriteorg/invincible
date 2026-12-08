@@ -608,22 +608,32 @@ export function modelFor(model, usd) {
   return { ...plain, options: [...options, { id: CEILING_OPTION, value: usd.toFixed(2) }] };
 }
 
+/** An amount in whole cents down, never below 0: what a ceiling may hold. */
+export function cents(usd) {
+  return Math.max(0, Math.floor(usd * 100 + 1e-9) / 100);
+}
+
 /**
- * What each of `parties` threads starting together may spend: the run's budget less what its threads spent and what
- * the live ceilings still hold, split evenly, in whole cents down. A ceiling whose thread's spend isn't all priced is
- * held whole. Null without a run budget.
+ * Each party's budget, fixed at the split (TEAM.md, "Spend"): what the run's budget leaves after the planner, in even
+ * shares among the `parts`, the integrator and the reviewer when there are ones, a part's no more than `partUsd`. With
+ * only `partUsd`, each part has that and no one else a budget; with neither, null.
  */
-export function shareOf({ totalUsd, spent, ceilings, parties }) {
-  if (totalUsd === undefined) return null;
-  const held = ceilings.reduce(
-    (sum, one) =>
-      one.live ? sum + Math.max(0, one.usd - (one.spent.unpriced ? 0 : one.spent.pricedUsd)) : sum,
-    0,
-  );
-  return Math.max(
-    0,
-    Math.floor(((totalUsd - spent.pricedUsd - held) / parties) * 100 + 1e-9) / 100,
-  );
+export function splitBudget({ totalUsd, spentUsd, partUsd, parts, integrator, reviewer }) {
+  const others = [...(integrator ? ["integrator"] : []), ...(reviewer ? ["reviewer"] : [])];
+  if (totalUsd === undefined && partUsd === undefined) return null;
+  const each =
+    totalUsd === undefined ? null : cents((totalUsd - spentUsd) / (parts + others.length));
+  const shares = {};
+  for (let index = 1; index <= parts; index += 1) {
+    shares[`part-${index}`] =
+      each === null
+        ? cents(partUsd)
+        : partUsd === undefined
+          ? each
+          : Math.min(each, cents(partUsd));
+  }
+  if (each !== null) for (const one of others) shares[one] = each;
+  return shares;
 }
 
 /** The ceilings threads spent past (Claude stops after the request that crosses one), as the result says them. */
@@ -642,22 +652,22 @@ export function pastCeilings(ceilings) {
  * ceiling, as invincible-agent stops short of it, or for something else (TEAM.md, "Spend").
  */
 export function ceilingStop(spent, ceilingUsd) {
-  return `stopped at its spend ceiling, or a turn failed: ${costLabel(spent)} of its ${dollars(ceilingUsd)} share`;
+  return `stopped at its spend ceiling, or a turn failed: ${costLabel(spent)} of its ${dollars(ceilingUsd)} ceiling`;
 }
 
 /**
- * The question for parts `ceilingStop` ended (`{ id, spent, ceilingUsd }`): adding gives `whose` budget, the run's or each
- * part's, `addUsd` more, and the parts go on in new threads.
+ * The question for parts `ceilingStop` ended (`{ id, spent, shareUsd, addUsd }`, `shareUsd` each one's budget): adding
+ * gives each its budget from the split again, `addUsd`, and they go on in new threads.
  */
-export function ceilingQuestion(stopped, addUsd, whose) {
+export function ceilingQuestion(stopped) {
   const each = stopped
     .map(
-      ({ id, spent, ceilingUsd }) =>
-        `part ${id}, ${costLabel(spent)} of its ${dollars(ceilingUsd)} share`,
+      ({ id, spent, shareUsd }) =>
+        `part ${id}, ${costLabel(spent)} of its ${dollars(shareUsd)} budget`,
     )
     .join("; ");
-  const budget = whose === "run" ? "the run's budget" : "each part's budget";
-  return `Stopped at a spend ceiling, or a turn failed: ${each}. Add ${dollars(addUsd)} to ${budget}, or give up?`;
+  const more = stopped.reduce((sum, one) => sum + one.addUsd, 0);
+  return `Stopped at a spend ceiling, or a turn failed: ${each}. Add ${dollars(more)}, each part its budget again, or give up?`;
 }
 
 /**

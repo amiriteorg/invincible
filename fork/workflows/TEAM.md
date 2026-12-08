@@ -266,14 +266,15 @@ All of it is journaled, each with its `Schema`:
   - **Ceilings.** Under a budget, a thread whose agent is marked `ceiling: true` (on `agents`, `planner`, `integrator`
     or `reviewer`: Claude, or invincible-agent through ACP) starts with a spend ceiling, which its turns can't spend
     past while they run.
-    - A ceiling is what the budget leaves less what the threads that may still turn hold, split evenly among the threads
-      starting together and those still to come (the integrator's and the reviewer's). The planner holds all of it, and
-      gives back what it didn't spend once its plan is taken. Parts at once hold even shares. An integrator that opens
-      before the parts, for the scaffold, holds a share beside theirs; one that opens after them, and the reviewer, hold
-      what's left. A part's thread holds no more than its own budget leaves, either.
+    - **Each party has a budget, fixed at the split.** Once the plan is taken, what the run's budget leaves after the
+      planner is split evenly among the parts, the integrator and the reviewer (when the run reviews); a part's is no
+      more than `partUsd`. With only `partUsd`, each part has that. The planner, before the split, has the run's whole
+      budget. A thread's ceiling is what its party's budget leaves when the thread starts, all the party's threads'
+      spend taken off, so a part's retry or new thread can't take a sibling's money. Nothing is held or given back
+      between parties: what one doesn't spend stays its own.
     - Under a run budget, the parts go at once only when every part agent is marked. Otherwise they go one at a time,
-      each holding an even share of what's left among those still to run, and the result's `spendNotes` says why
-      ("parts ran one at a time: <agent> has no spend ceiling"). Parts on the project's default agent count as unmarked.
+      and so do their resumes, routed fixes and retries; the result's `spendNotes` says why ("parts ran one at a time:
+      <agent> has no spend ceiling"). Parts on the project's default agent count as unmarked.
     - It travels as a model option, `spendCeilingUsd`, set as the thread starts: in USD as a string, as an option's
       value is a string or a boolean. Only marked agents get it, as Cursor passes every option to its SDK.
       ClaudeAdapterV2 makes it the SDK's `maxBudgetUsd`, and provider-acp sends it with each prompt in
@@ -284,16 +285,17 @@ All of it is journaled, each with its `Schema`:
     - A part whose turn fails on such a thread stops, its worktree kept. Spend can't tell invincible-agent's ceiling stop
       from a crash: it ends short of the ceiling, starting no request that could cross it. Telling them apart by the
       failure's code would need one more upstream file. The team asks once for such parts, with each one's spend
-      against its share ("Stopped at a spend ceiling, or a turn failed: …"). Adding raises the run's budget by what it
-      was at the start (each part's, where only parts have one), and each part goes on in a new thread of its
-      worktree, holding a fresh share. A crash costs a question, never money spent unasked.
+      against its budget ("Stopped at a spend ceiling, or a turn failed: …"). Adding gives each its budget from the
+      split again, and the run's budget as much in all; each part goes on in a new thread of its worktree, and stays
+      due one until a new thread opens. A crash costs a question, never money spent unasked.
+    - An answer to add is applied once: the write that raises a budget names its step, and a step run again after a
+      restart finds its name there and raises nothing.
     - A team turn that fails on such a thread (the planner's, the integrator's, the reviewer's, the delivery's) ends
       the run as that turn's failure always has.
-    - **Trade-offs.** A ceiling is fixed when its thread starts, so what a thread doesn't spend stays held while it may
-      turn again: a part's thread holds its share until the run ends, as a routed fix continues it, and what one part
-      leaves isn't another's. Claude stops after the request that crosses its ceiling, so it can spend up to one
-      request past it; `spendNotes` says by how much ("part-1-1 spent $0.02 past its ceiling of $0.32"). Claude's count
-      also starts again with a new query, as after a server restart.
+    - **Trade-offs.** Budgets are fixed at the split, so money a party leaves unspent isn't anyone else's: a part that
+      needs more asks for it even while a sibling has some left. Claude stops after the request that crosses its
+      ceiling, so it can spend up to one request past it; `spendNotes` says by how much ("part-1-1 spent $0.02 past its
+      ceiling of $0.31"). Claude's count also starts again with a new query, as after a server restart.
   - Spend is read with `threads.usage(thread)` in a step. It sums the tokens the server keeps for each of the
     thread's turns, and prices them, by the model each turn reports, with the rate table the server's usage page uses.
     No provider records a cost in the thread itself.
