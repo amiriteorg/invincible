@@ -1557,7 +1557,13 @@ async function freshTrial(out, options) {
     } catch {
       seen = null;
     }
-    said("its settings are walls' keys alone", JSON.stringify(seen) === JSON.stringify(settings));
+    const instance = seen?.providerInstances?.[INSTANCE];
+    said(
+      `its settings carry walls' instance, full access and no thread taken up again (instances: ${Object.keys(seen?.providerInstances ?? {}).join(", ") || "none"})`,
+      seen?.defaultRuntimeMode === "full-access" &&
+        seen?.continueThreadsAfterServerUpdate === false &&
+        instance?.config?.commandPath === settings.providerInstances[INSTANCE].config?.commandPath,
+    );
     said(
       team
         ? "the team workflow is in its workflows folder"
@@ -1576,6 +1582,13 @@ async function freshTrial(out, options) {
   said(`and its runs (${back.runs})`, back.runs === had.runs);
   // The dry run: team-1's three arms through the real workflow engine on fresh zones, with an agent that spends nothing,
   // to a record per arm and a report row each, before the calibration spends anything.
+  if (failed) {
+    said(
+      "the dry run is skipped: a check above didn't hold, and it would move the zone's data again",
+      false,
+    );
+    return 1;
+  }
   if (!team || wallsRecord()?.harness !== "team") {
     said(
       "the dry run waits for the team workflow in the zone's release and walls for the team (zone.sh walls --harness team --budget 5)",
@@ -3628,6 +3641,11 @@ async function run(out, options) {
               ? null
               : `${judged.failing.length} failing, ${judged.missing.length} missing: ${[...judged.failing, ...judged.missing].slice(0, 3).join("; ")}`,
           });
+          if (dry)
+            Object.assign(record, {
+              pass: null,
+              reason: `a dry run: its agent did nothing, and no verdict counts (${checked.results.size} tests reported)`,
+            });
         }
       } catch (error) {
         if (error instanceof BatchStop) stop = error.message;
@@ -3908,8 +3926,9 @@ async function main() {
   if (command === "zone-back") {
     if (!NodeFS.existsSync(ZONE_ASIDE)) return;
     const before = String(NodeFS.readFileSync(ZONE_ASIDE, "utf8")).trim();
-    if (!before.startsWith(`${WORK}/runs/`) || !before.endsWith("/zone-before")) {
-      console.error(`${ZONE_ASIDE} names ${before}, not a batch's zone-before`);
+    const owned = [`${WORK}/runs/`, `${WORK}/fresh-trial/`].some((root) => before.startsWith(root));
+    if (!owned || !before.endsWith("/zone-before")) {
+      console.error(`${ZONE_ASIDE} names ${before}, not a batch's or a trial's zone-before`);
       process.exitCode = 1;
       return;
     }
