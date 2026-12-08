@@ -10,6 +10,7 @@ import { UNCLEAN, cleanBrief } from "./lib/checks.mjs";
 import { deliver } from "./lib/deliver.mjs";
 import { checkOnce, gate } from "./lib/gate.mjs";
 import { branchName, repositoryOf, workBrief } from "./lib/loop.mjs";
+import { appendOnce } from "./lib/record.mjs";
 import { readTree } from "./lib/run-checks.mjs";
 import { clearTeam, listThread, setBudget, spendCheck, spentSoFar } from "./lib/spend.mjs";
 import { capOf, failingOf, freshStall, resumed, stallQuestion } from "./lib/stall.mjs";
@@ -321,7 +322,7 @@ export default workflow(
           { returns: Schema.Boolean },
           Effect.sync(() => {
             if (run.home === undefined) throw new Error("the server names no home");
-            NodeFS.appendFileSync(
+            appendOnce(
               NodePath.join(run.home, "team.jsonl"),
               teamLine({
                 at: new Date().toISOString(),
@@ -340,6 +341,7 @@ export default workflow(
                 cost: total,
                 wallMs: Date.now() - started,
               }),
+              { field: "run", value: run.id },
             );
             return true;
           }),
