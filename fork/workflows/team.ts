@@ -44,6 +44,9 @@ import {
 } from "./lib/team.mjs";
 import {
   addWorktree,
+  attach,
+  branchHead,
+  currentBranch,
   listFiles,
   mergeHead,
   mergeState,
@@ -355,6 +358,13 @@ export default workflow(
         }
         return turn;
       });
+    // An agent's turn may leave the integration detached, or on a branch of its own: the run's branch goes back on the
+    // head the turn left, so it holds what is checked and delivered.
+    const ownTree = async () => {
+      const tree = await readTree(integration);
+      if (tree.head !== null) await attach({ path: integration, branch, commit: tree.head });
+      return tree;
+    };
     // After an integrator's turn: what it left uncommitted goes back once to be committed; left again, the run fails.
     // With `keeps`, its head is one the integration must keep from then on.
     const committed = (name: string, keeps = false) =>
@@ -363,7 +373,7 @@ export default workflow(
           const tree = yield* step.try(
             `${name}/tree/${n}`,
             { returns: Tree },
-            Effect.promise(() => readTree(integration)),
+            Effect.promise(ownTree),
           );
           if (tree.outcome === "failed") {
             return `the integration's tree couldn't be read: ${tree.reason}`;
@@ -389,8 +399,9 @@ export default workflow(
         { returns: Schema.Boolean },
         Effect.promise(async () => {
           const tree = await readTree(integration);
-          if (tree.head === commit && tree.clean) return false;
-          await resetTo({ path: integration, commit });
+          const on = await currentBranch(integration);
+          if (tree.head === commit && tree.clean && on === branch) return false;
+          await resetTo({ path: integration, commit, branch });
           return true;
         }),
       );
@@ -513,6 +524,25 @@ export default workflow(
           }
         }
       });
+    // The run's branch at `commit`, the one checked, whatever a turn left checked out: "tested" and a pull request name
+    // that branch, so it must hold that commit. Why it couldn't be put there, if it couldn't.
+    const branchAt = (name: string, commit: string) =>
+      Effect.map(
+        step.try(
+          name,
+          { returns: Schema.Boolean },
+          Effect.promise(async () => {
+            await attach({ path: integration, branch, commit });
+            const at = await branchHead({ path: integration, branch });
+            if (at !== commit) throw new Error(`${branch} is at ${at ?? "nothing"}, not ${commit}`);
+            return true;
+          }),
+        ),
+        (placed) =>
+          placed.outcome === "failed"
+            ? `the branch couldn't be put at the tested commit: ${placed.reason}`
+            : null,
+      );
     // A part's run, given to `invoke`: its first attempt, and a retry on the next agent when that one fails.
     const partPayload = (index: number, attempt: number) => {
       const agentOf = agentFor(agents, index + 1, attempt);
@@ -773,8 +803,11 @@ export default workflow(
         { returns: Schema.Array(Schema.String) },
         Effect.promise(async () => {
           const tree = await readTree(integration);
-          const edited = tree.head !== baseCommit || !tree.clean;
-          if (edited) await resetTo({ path: integration, commit: baseCommit });
+          const edited =
+            tree.head !== baseCommit ||
+            !tree.clean ||
+            (await currentBranch(integration)) !== branch;
+          if (edited) await resetTo({ path: integration, commit: baseCommit, branch });
           const files = await listFiles(integration);
           return [
             ...(edited ? ["the planner changed the worktree, which a plan doesn't"] : []),
@@ -1131,6 +1164,8 @@ export default workflow(
     // 7. Deliver: the tested branch, or its pull request with the run's record as its body.
     const dropped = yield* held("deliver/held");
     if (dropped !== null) return yield* finish("failed", dropped);
+    const placed = yield* branchAt("deliver/branch", head!);
+    if (placed !== null) return yield* finish("failed", placed);
     if (delivery === "branch") return yield* finish("tested", "");
     yield* phase("delivering");
     const total = yield* spentSoFar("deliver/cost", run.id);
@@ -1185,7 +1220,11 @@ export default workflow(
               if (kept.outcome === "failed") {
                 return { status: "broken", reason: kept.reason, head: null };
               }
-              if (kept.value.length === 0) return tested.verdict;
+              if (kept.value.length === 0) {
+                const placed = yield* branchAt(`deliver/branch/${at}`, tested.verdict.head!);
+                if (placed !== null) return { status: "failed", reason: placed, head: null };
+                return tested.verdict;
+              }
             }
             return {
               status: "failed",
