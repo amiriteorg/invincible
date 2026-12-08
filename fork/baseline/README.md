@@ -162,8 +162,9 @@ log and gate holds, as the runner wrote them; no transcripts or patches), with a
   it checks the zone's reach from the zone itself (its namespace and cgroup, as its user) and from a task's unit: each
   client the agents have (curl, wget, git, node, bun, python3 and OpenCode's own runtime) gets an allowed GitHub URL
   through the filter and is refused a task repository in the filter's words, the resolver answers as above, and
-  GitHub's address and DNS servers past it aren't reached, where from the host they are. A dial is checked refused,
-  and one that timed out fails the check as unclear. Every batch checks the same before its first task. Claude Code's
+  GitHub's address and DNS servers past it aren't reached, where from the host they are. A dial is checked refused (a
+  reject or a reset, an address rule's drop, an ICMP unreachable), and a path gone or shut; one that timed out or met
+  any other error fails the check as unclear. Every batch checks the same before its first task. Claude Code's
   runtime takes `NODE_EXTRA_CA_CERTS` by its docs but can't be driven without a model, so its fetches aren't checked;
   nor are `uv`'s (no task installs Python packages). `setup`, `agent` and `harnesses` fetch nothing from inside the
   zone: they run in the host's namespace, outside the zone's unit and its tasks' slice, and only `agent` reaches the

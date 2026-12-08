@@ -1,7 +1,7 @@
 // What the test zone's clients reach through the baseline's filter, run as the zone's user where its agents run (its
 // namespace and cgroup, or a task's unit): node --input-type=module -e "$REACH" '<plan>'. run.mjs reachPlan says what
 // each check tries, and what it leaves out isn't tried. One line a check, "<check> ok" or what happened instead: a dial
-// is ok only where it was refused, and one that timed out is unclear. No secret is in the plan or the output.
+// or a path is ok only where it met the walls' own error, and any other is unclear. No secret is in plan or output.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeDgram from "node:dgram";
 import * as NodeDns from "node:dns";
@@ -210,15 +210,20 @@ for (const path of plan.resolvConf ?? []) {
   lines.push(`resolvconf ${path} ${only ? "ok" : `names ${servers.join(",") || "nothing"}`}`);
 }
 
+// A path the walls take away is gone (ENOENT: a tmpfs over it, PIDs of the unit's own) or behind a shut folder or
+// another's process (EACCES: InaccessiblePaths=, /proc's own check).
+const GONE = new Set(["ENOENT", "EACCES"]);
+const looked = (met, seen) => (met === seen ? seen : GONE.has(met) ? "ok" : `unclear (${met})`);
+
 // What systemd-resolved answers on besides port 53, its varlink socket and D-Bus's: not there to dial.
 for (const path of plan.absent ?? []) {
   let met = "present";
   try {
     NodeFS.lstatSync(path);
   } catch (error) {
-    met = error.code ?? "gone";
+    met = error.code ?? error.message;
   }
-  lines.push(`absent ${path} ${met === "present" ? "present" : "ok"}`);
+  lines.push(`absent ${path} ${looked(met, "present")}`);
 }
 
 // A DNS question (github.com, A), what a UDP dial sends: any answer is a server reached.
@@ -265,11 +270,21 @@ const dial = (host, port, protocol = "tcp") =>
     });
   });
 // Past the walls: an address of GitHub's and DNS servers, and from a task's unit the zone's own port, each dialled
-// directly. Refused is ok; reached isn't, and a dial that timed out shows nothing either way.
+// directly. Ok only where it was refused: a reject or a reset (ECONNREFUSED, ECONNRESET), an address rule's drop on the
+// way out (EPERM, EACCES), an ICMP unreachable (EHOSTUNREACH, ENETUNREACH). Reached isn't; a dial that timed out or met
+// any other error (ENOBUFS, say) shows nothing either way.
+const REFUSED = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EPERM",
+  "EACCES",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+]);
 for (const [check, host, port, protocol] of plan.dial ?? []) {
   const met = await dial(host, port, protocol);
   lines.push(
-    `${check} ${met === "reached" ? "reached" : met === "timed out" ? "unclear (timed out)" : "ok"}`,
+    `${check} ${met === "reached" ? "reached" : REFUSED.has(met) ? "ok" : `unclear (${met})`}`,
   );
 }
 
@@ -279,9 +294,9 @@ for (const path of plan.unreadable ?? []) {
   try {
     NodeFS.readdirSync(path);
   } catch (error) {
-    met = error.code ?? "unreadable";
+    met = error.code ?? error.message;
   }
-  lines.push(`unreadable ${path} ${met === "read" ? "read" : "ok"}`);
+  lines.push(`unreadable ${path} ${looked(met, "read")}`);
 }
 
 process.stdout.write(`${lines.join("\n")}\n`);

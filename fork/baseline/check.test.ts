@@ -1420,7 +1420,7 @@ function reach(plan, env = process.env) {
 }
 
 NodeTest.test(
-  "reach.mjs calls a dial ok only where it was refused, one that times out unclear, and a path ok only where it can't be read",
+  "reach.mjs calls a dial ok only where it was refused, one that timed out or met another error unclear, and a path ok only where it isn't there or isn't its to read",
   async (t) => {
     const open = await new Promise((resolve) => {
       const server = NodeNet.createServer((socket) => socket.destroy());
@@ -1447,14 +1447,30 @@ NodeTest.test(
     const silent = await udp(false);
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-reach-"));
     t.after(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+    const file = NodePath.join(dir, "file");
+    NodeFS.writeFileSync(file, "");
+    // What this host's kernel says to a TCP dial to a multicast address, before any packet leaves it.
+    const multicast = await new Promise((resolve) => {
+      const socket = NodeNet.connect({ host: "224.0.0.1", port: 9 });
+      socket.once("connect", () => {
+        socket.destroy();
+        resolve("reached");
+      });
+      socket.once("error", (error) => resolve(error.code));
+    });
     const said = await reach({
       dial: [
         ["open", "127.0.0.1", open.address().port],
         ["closed", "127.0.0.1", closed],
         ["echo", "127.0.0.1", echo, "udp"],
         ["silent", "127.0.0.1", silent, "udp"],
+        // Met on this host before any packet leaves it. UDP to the broadcast address without SO_BROADCAST: EACCES, a
+        // refusal's word. TCP to a multicast address: ENETUNREACH on Linux, an unreachable's, but EAFNOSUPPORT on
+        // macOS, which no refusal gives.
+        ["broadcast", "255.255.255.255", 9, "udp"],
+        ["multicast", "224.0.0.1", 9],
       ],
-      unreadable: [dir, NodePath.join(dir, "none")],
+      unreadable: [dir, NodePath.join(dir, "none"), file],
       timeout: 1000,
     });
     NodeAssert.equal(said.code, 0, said.err);
@@ -1463,8 +1479,14 @@ NodeTest.test(
       "closed ok",
       "echo reached",
       "silent unclear (timed out)",
+      "broadcast ok",
+      {
+        ENETUNREACH: "multicast ok",
+        EAFNOSUPPORT: "multicast unclear (EAFNOSUPPORT)",
+      }[multicast] ?? `multicast met ${multicast}, neither Linux's word nor macOS's`,
       `unreadable ${dir} read`,
       `unreadable ${NodePath.join(dir, "none")} ok`,
+      `unreadable ${file} unclear (ENOTDIR)`,
     ]);
   },
 );
@@ -1762,10 +1784,23 @@ NodeTest.test(
         server.close(() => resolve(port));
       });
     });
+    // A folder shut as InaccessiblePaths= shuts one: what's in it can't be looked at (but by root).
+    const shut = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-shut-"));
+    NodeFS.writeFileSync(NodePath.join(shut, "system_bus_socket"), "");
+    NodeFS.chmodSync(shut, 0o000);
+    t.after(() => {
+      NodeFS.chmodSync(shut, 0o700);
+      NodeFS.rmSync(shut, { recursive: true, force: true });
+    });
     const said = await reach({
       resolver: "172.31.243.3",
       resolvConf: [ours, stub, both, NodePath.join(dir, "none")],
-      absent: [NodePath.join(dir, "gone"), socket],
+      absent: [
+        NodePath.join(dir, "gone"),
+        socket,
+        NodePath.join(shut, "system_bus_socket"),
+        NodePath.join(socket, "inside"),
+      ],
       dohIp: [
         `http://127.0.0.1:${closed}/dns-query`,
         `http://127.0.0.1:${answers.address().port}/dns-query`,
@@ -1781,6 +1816,8 @@ NodeTest.test(
       `resolvconf ${NodePath.join(dir, "none")} unreadable ENOENT`,
       `absent ${NodePath.join(dir, "gone")} ok`,
       `absent ${socket} present`,
+      `absent ${NodePath.join(shut, "system_bus_socket")} ${process.getuid?.() === 0 ? "present" : "ok"}`,
+      `absent ${NodePath.join(socket, "inside")} unclear (ENOTDIR)`,
     ]);
   },
 );
