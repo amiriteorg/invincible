@@ -805,6 +805,37 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "no page says the app collects usage data, nor links T3 Code's privacy policy: this one collects none",
+  () => {
+    const read = (file: string) =>
+      NodeFS.readFileSync(NodePath.join(import.meta.dirname, "..", file), "utf8");
+    const welcome = read("apps/web/src/components/onboarding/WelcomePage.tsx");
+    const about = read("apps/web/src/components/settings/SettingsPanels.tsx");
+    const search = read("apps/web/src/components/settings/settingsSearch.ts");
+    for (const source of [welcome, about, search])
+      NodeAssert.match(source, /^const FORK_USAGE_NOTICE: boolean = false;$/m);
+    // The welcome page's notice, About's privacy row and its settings search entry, each behind the guard alone.
+    NodeAssert.deepEqual(
+      welcome.match(/.*<TelemetryNotice .*/g)?.map((line) => line.trim()),
+      ["{FORK_USAGE_NOTICE && <TelemetryNotice environmentId={environmentId} />}"],
+    );
+    NodeAssert.equal(about.match(/setting\("privacy-policy"\)/g)?.length, 1);
+    NodeAssert.match(
+      about,
+      /\{FORK_USAGE_NOTICE && \(\s*<SettingsRow\s+\{\.\.\.setting\("privacy-policy"\)\}/,
+    );
+    const filter = search.slice(
+      search.indexOf("export function filterAvailableSettingsSearchItems("),
+    );
+    NodeAssert.ok(
+      filter
+        .slice(0, filter.indexOf("\nexport function "))
+        .includes('(FORK_USAGE_NOTICE || item.id !== "privacy-policy")'),
+    );
+  },
+);
+
+NodeTest.test(
   "no T3 Code profile is taken over by what is built: its names are the fork's own there",
   () => {
     const read = (file: string) =>
