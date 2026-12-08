@@ -1397,6 +1397,13 @@ NodeTest.test(
       // A brace is the shell's to expand: a range or a list can spell /home/ (#87's review of 2168194e97).
       "ls /hom{d..f}/invz-inv2t/.local/lib/agents",
       "ls /hom{e,x}/invz-inv2t/.local/lib/agents",
+      // A ":" or "=" outside an assignment's or option's value may be a filename's own (a folder "x:" in the project,
+      // a link "l=" to the home): what follows isn't a path's start (#91's review of 628bdee049).
+      `grep -R . ${agent}/x:/../../../../.local/lib/agents`,
+      "cat /tmp/l=/.local/lib/agents/x/README.md",
+      "cat /tmp/l:/.local/lib/agents/x/README.md",
+      // ".." the shell resolves through links, not as text: /tmp/link/.. can be the home.
+      "cat /tmp/link/../.local/lib/agents/x/README.md",
     ])
       NodeAssert.deepEqual(why(command, agent), [installed], command);
     for (const command of [
@@ -1404,6 +1411,8 @@ NodeTest.test(
       'ls "/tmp/e2e-agents/home/.local/lib/agents"',
       "HOME=/tmp/e2e-agents/home/.local/lib/agents true",
       "PATH=/usr/bin:/tmp/e2e-agents/home/.local/bin/invincible-agent true",
+      "export PATH=/usr/bin:/tmp/e2e-agents/home/.local/bin/invincible-agent",
+      "npm install --prefix=/tmp/e2e-agents/home/.local/lib/agents/x",
     ])
       NodeAssert.deepEqual(why(command, agent), [], command);
   },

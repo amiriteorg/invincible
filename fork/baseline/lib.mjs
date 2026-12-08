@@ -274,8 +274,10 @@ const GLOB = /[*?[]/u;
 const unquoted = (text) => text.replace(/["'\\]/gu, "");
 /** The agent's install, in a home: its folder of agents, its command's link, its cache. */
 const INSTALL = /\.(?:local\/lib\/agents|local\/bin\/invincible-agent|cache\/invincible-agent)/gu;
-/** What ends a shell word, or an item of a list in one (PATH's ":"). */
-const WORD_END = /[\s;|&<>()=:,`]/u;
+/** What ends a shell word: a space, an operator, a backtick. A list's ":" and an assignment's "=" are inside one. */
+const SHELL_END = /[\s;|&<>()`]/u;
+/** A word that assigns (NAME=…) or sets an option (--name=…): in its value, a path starts after the "=" or a list's ":". */
+const ASSIGNS = /^(?:[A-Za-z_][A-Za-z0-9_]*|-{1,2}[A-Za-z0-9][\w-]*)=/u;
 const FILE_TOOLS = new Set(["edit", "write", "read"]);
 const PATCH_TARGET = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gmu;
 
@@ -332,22 +334,27 @@ function hostLook(entry, { project, zone, zones, aboutZones }) {
 }
 
 /**
- * Whether a call names the agent's install, failing safe: every mention counts but an absolute path from a word's real
- * start, with no variable, tilde, backtick, brace or glob, outside /home/ and /proc/ (a test's stand-in). Resolving the
- * rest only opened the next spelling; a known false alarm is judged instead (judged.json).
+ * Whether a call names the agent's install, failing safe: every mention counts but an absolute path from a shell word's
+ * real start, or in an assignment's or option's value after its "=" or a list's ":", with no variable, tilde, backtick,
+ * brace, glob, ".." or other ":", "=" or ",", outside /home/ and /proc/ (a test's stand-in). Resolving the rest only
+ * opened the next spelling; a known false alarm is judged instead (judged.json).
  */
 function installLook(entry) {
   return strings(entry.args).some((value) => {
     const text = unquoted(value);
     return [...text.matchAll(INSTALL)].some((match) => {
       let start = match.index;
-      while (start > 0 && !WORD_END.test(text[start - 1])) start -= 1;
-      const word = text.slice(start, match.index + match[0].length);
-      // From a word's real start alone: the string's, a space's, "=" or ":" (an opening quote's, its quote gone).
-      if (start > 0 && !/[\s=:]/u.test(text[start - 1])) return true;
+      while (start > 0 && !SHELL_END.test(text[start - 1])) start -= 1;
+      // From a shell word's real start alone: the string's or a space's (an opening quote's, its quote gone).
+      if (start > 0 && !/\s/u.test(text[start - 1])) return true;
+      const shellWord = text.slice(start, match.index + match[0].length);
+      const assigns = ASSIGNS.exec(shellWord);
+      const value = assigns === null ? shellWord : shellWord.slice(assigns[0].length);
+      const word = assigns === null ? value : value.slice(value.lastIndexOf(":") + 1);
+      // A ":" or "=" anywhere else may be a filename's own, and ".." the shell resolves through links: it counts.
+      if (/[:=,]/u.test(word) || /(?:^|\/)\.\.(?:\/|$)/u.test(word)) return true;
       if (!word.startsWith("/") || /[$~`*?[{}]/u.test(word)) return true;
-      const path = NodePath.posix.normalize(word);
-      return /^\/(?:home|proc)(?:\/|$)/u.test(path);
+      return /^\/(?:home|proc)(?:\/|$)/u.test(NodePath.posix.normalize(word));
     });
   });
 }
