@@ -26,6 +26,9 @@ NODE_HOME=$(readlink -f "${INVAPP_NODE:-/opt/invz-$ZONE/node}") && [ -x "$NODE_H
 # As upstream's CI runs them: CI is set, DO_NOT_TRACK isn't (its telemetry tests read the process's own). The zone's Node
 # comes first: a node of the user's own (~/.local/bin, beside pnpm) runs nothing.
 export PATH="$NODE_HOME/bin:$HOME/.local/bin:/usr/bin:/bin" CI=1 VP_REMOTE_CACHE=off NO_COLOR=1
+# The zone named only which Node to run on. The suites see none, as on CI and a workstation: a test that reads
+# INVAPP_ZONE (fork/baseline's run.mjs, inv2t by default) would otherwise check the deploy's zone (ultra.yml's inv2a).
+unset INVAPP_ZONE INVAPP_NODE
 cd "$1" && [ -f fork/ultra/tests.sh ] || { echo "not a checkout: $1" >&2; exit 1; }
 CHECKOUT=$(pwd)
 if [ "${2:-}" = --release ]; then
