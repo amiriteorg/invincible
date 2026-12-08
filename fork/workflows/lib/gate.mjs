@@ -13,6 +13,7 @@ import {
   runLine,
   tailOf,
 } from "./checks.mjs";
+import { appendOnce } from "./record.mjs";
 import { readTree, runChecks } from "./run-checks.mjs";
 
 /** The gate's verdict: the commit the last run checked, and whether the tree held nothing beside it. */
@@ -223,11 +224,13 @@ export function gate(payload, { runId, home, prefix = "", ask = true, beforeFix,
       { returns: Schema.Boolean },
       Effect.sync(() => {
         if (home === undefined) throw new Error("the server names no home");
-        NodeFS.appendFileSync(
+        const key = `${runId}/${prefix}`;
+        appendOnce(
           NodePath.join(home, "checks-gate.jsonl"),
           runLine({
             at: new Date().toISOString(),
             run: runId,
+            key,
             name,
             status: final.status,
             attempts: final.attempts,
@@ -235,6 +238,7 @@ export function gate(payload, { runId, home, prefix = "", ask = true, beforeFix,
             durationMs: spent,
             head: final.head,
           }),
+          { field: "key", value: key },
         );
         return true;
       }),

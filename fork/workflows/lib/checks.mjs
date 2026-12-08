@@ -118,7 +118,10 @@ export function cleanBrief({ attempt, attempts }) {
   ].join("\n");
 }
 
-/** One run's line for the loop's numbers: what ran, on which commit, and how it ended; never its output. */
-export function runLine({ at, run, name, status, attempts, exit, durationMs, head }) {
-  return `${JSON.stringify({ at, run, name, status, attempts, exit, durationMs, head })}\n`;
+/**
+ * One run's line for the loop's numbers: what ran, on which commit, and how it ended; never its output. `key` names the
+ * gate within its workflow run, so a step run again after a restart doesn't write the line twice.
+ */
+export function runLine({ at, run, key, name, status, attempts, exit, durationMs, head }) {
+  return `${JSON.stringify({ at, run, key, name, status, attempts, exit, durationMs, head })}\n`;
 }
