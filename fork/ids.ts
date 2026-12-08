@@ -36,6 +36,10 @@ export const ANDROID_PACKAGE = "sh.invincible.bot";
 /** RFC 6761: names under `.invalid` never resolve, so nothing built from this can reach a T3 host. */
 export const NOWHERE = "unset.invalid";
 
+/** The fork's site. Its privacy policy is the one the phone's Legal row opens and App Store Connect names. */
+export const SITE = "https://invincible.sh";
+export const PRIVACY_POLICY_URL = `${SITE}/privacy`;
+
 /**
  * What a page of a server's localhost is called to the phone's web view (T3TunnelWebView.swift): an iPhone sends loopback to no
  * proxy. It is plain HTTP to a proxy in the app, which speaks TLS to the server, so it is let through App Transport Security.

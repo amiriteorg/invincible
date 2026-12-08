@@ -125,7 +125,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 
 ## Upstream files edited
 
-134 files, one row each; `fork/upstream-merge.sh` fails where this table and the edits differ.
+135 files, one row each; `fork/upstream-merge.sh` fails where this table and the edits differ.
 
 | File                                                                            | Why                                                                                                                                                                                                                                                                                                      |
 | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -177,6 +177,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `apps/mobile/src/features/settings/keys/routes.ts`                              | Added: the keys screens' routes, spread into the root stack's                                                                                                                                                                                                                                            |
 | `apps/mobile/src/features/settings/keys/secret-providers.test.ts`               | Added: the tests of `secret-providers.ts`                                                                                                                                                                                                                                                                |
 | `apps/mobile/src/features/settings/keys/secret-providers.ts`                    | Added: the 1Password and Bitwarden forms' checks and the settings entries they save, as the web's do                                                                                                                                                                                                     |
+| `apps/mobile/src/features/settings/lib/legal-document-url.ts`                   | About's Legal row opens the fork's privacy policy (`PRIVACY_POLICY_URL` in `fork/ids.ts`), which App Review asks the app to link: T3's site is `unset.invalid` in a build, where the row loaded nothing                                                                                                  |
 | `apps/mobile/src/fork/OwnPushSettings.tsx`                                      | Added: Settings › Notifications with no relay: notifications on or off, and question titles, off until turned on ([Push](#push))                                                                                                                                                                         |
 | `apps/mobile/src/fork/ownPush.test.ts`                                          | Added: its test                                                                                                                                                                                                                                                                                          |
 | `apps/mobile/src/fork/ownPush.ts`                                               | Added: registers an iPhone with each server it is connected to, again when those, their sessions or the titles' switch change, and the first time the app opens on a new day                                                                                                                             |
@@ -500,6 +501,11 @@ The mini's one-time setup (4 Dec): CocoaPods and JDK 17 from Homebrew, the Andro
 whose password is in `~/.invincible-ios/keychain-pass` (0600). The keychain is in the user's search list and locks after an
 idle hour. It holds an Apple Development certificate, made through App Store Connect's API from a key generated on the mini
 (the key never left it), and Apple's WWDR G3 intermediate.
+
+What App Review reads of the iPhone app, beside its metadata (`node --test fork/mobile/appstore.test.ts`):
+
+- **A privacy policy.** Settings › About › Legal opens `PRIVACY_POLICY_URL` (`fork/ids.ts`, `https://invincible.sh/privacy`),
+  in a viewer that runs no JavaScript; App Store Connect names the same page.
 
 ## A project's microVM
 
