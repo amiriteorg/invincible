@@ -31,6 +31,11 @@ export interface ProviderMaintenanceManagedAction {
   readonly run: (
     onProgress: (message: string) => Effect.Effect<void>,
   ) => Effect.Effect<void, Error>;
+  /** Installs a version a client asks for by name, which this action alone vouches for. */
+  readonly installVersion?: (
+    version: string,
+    onProgress: (message: string) => Effect.Effect<void>,
+  ) => Effect.Effect<void, Error>;
 }
 
 export interface ProviderMaintenanceCommandAction {

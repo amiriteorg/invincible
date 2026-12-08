@@ -20,6 +20,8 @@ import {
   switchLinks,
   BY_ITS_UNIT,
   PAUSED,
+  status,
+  statusLine,
   update,
 } from "./agents-update.mjs";
 import * as Updater from "./agents-update.mjs";
@@ -280,42 +282,116 @@ NodeTest.test(
       // The folder the old link pointed into stays, for a switch back by hand.
       NodeAssert.ok(NodeFS.existsSync(NodePath.resolve(binDir, oldLink)));
       NodeAssert.equal(update(opencode, { home, npm }), true);
-      NodeAssert.equal(NodeFS.readdirSync(NodePath.join(home, ".local/lib/agents")).length, 1);
+      // One build's folder, beside the record of its proof.
+      NodeAssert.deepEqual(
+        NodeFS.readdirSync(NodePath.join(home, ".local/lib/agents")).map((name) =>
+          name.replace(/^opencode-2\.4\.6-.*$/, "opencode-2.4.6-*"),
+        ),
+        ["opencode-2.4.6-*", "opencode.proof"],
+      );
     } finally {
       done();
     }
   },
 );
 
-/** A build that answers a proof turn as told (OK, or something else), and writes down each turn it is asked. */
+/** An OpenCode build that answers its offline proof (--help) as told, and writes down each time it is asked. */
 const proving = (reply: string, code = 0) =>
-  `#!/bin/sh\n[ "$1" = run ] && { echo "$*" >> "$(dirname "$0")/turns.log"; echo '${reply}'; exit ${code}; }\necho "opencode v2.4.6"\n`;
+  `#!/bin/sh\n[ "$1" = --help ] && { echo "$*" >> "$(dirname "$0")/turns.log"; echo '${reply}'; exit ${code}; }\necho "opencode v2.4.6"\n`;
+
+/**
+ * A Claude Code build as a script: its version; its reply to a turn and the turn's exit, each turn written down in
+ * <home>/turns.log with the build's version; and its --help's exit, the offline self-test.
+ */
+const claudeBuild = (
+  home: string,
+  version: string,
+  { reply = "OK", code = 0, help = 0 }: { reply?: string; code?: number; help?: number } = {},
+) =>
+  [
+    "#!/bin/sh",
+    'case "$1" in',
+    `  -p) echo "${version} $*" >> '${home}/turns.log'; echo '${reply}'; exit ${code} ;;`,
+    `  --help) echo "Usage: claude [options]"; exit ${help} ;;`,
+    "esac",
+    `echo "${version} (Claude Code)"`,
+    "",
+  ].join("\n");
+
+/**
+ * A home with Claude Code 2.1.337 installed, and an npm that names 2.1.339 and installs a stand-in of it with no network:
+ * each build a script claudeBuild makes, told how to answer.
+ */
+function homeWithClaude(
+  old: Parameters<typeof claudeBuild>[2] = {},
+  fresh: Parameters<typeof claudeBuild>[2] = {},
+) {
+  const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "home-"));
+  const oldPkg = NodePath.join(home, ".local/lib/node_modules/@anthropic-ai/claude-code");
+  NodeFS.mkdirSync(oldPkg, { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(oldPkg, "cli.js"), claudeBuild(home, "2.1.337", old), {
+    mode: 0o755,
+  });
+  const binDir = NodePath.join(home, ".local/bin");
+  NodeFS.mkdirSync(binDir);
+  const oldLink = "../lib/node_modules/@anthropic-ai/claude-code/cli.js";
+  NodeFS.symlinkSync(oldLink, NodePath.join(binDir, "claude"));
+  const manifest = JSON.stringify({
+    name: "@anthropic-ai/claude-code",
+    version: "2.1.339",
+    bin: { claude: "cli.js" },
+  });
+  const freshFile = NodePath.join(home, "stand-in");
+  NodeFS.writeFileSync(freshFile, claudeBuild(home, "2.1.339", fresh), { mode: 0o755 });
+  const npm = NodePath.join(home, "npm");
+  NodeFS.writeFileSync(
+    npm,
+    [
+      "#!/bin/sh",
+      "P=node_modules/@anthropic-ai/claude-code",
+      'case "$1" in',
+      `  view) echo '{"latest":"2.1.339","next":"2.1.339"}' ;;`,
+      `  install) mkdir -p $P && printf '%s' '${manifest}' > $P/package.json && cp '${freshFile}' $P/cli.js ;;`,
+      "  audit|rebuild) ;;",
+      "  *) exit 1 ;;",
+      "esac",
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  const turns = () => {
+    const file = NodePath.join(home, "turns.log");
+    return NodeFS.existsSync(file)
+      ? NodeFS.readFileSync(file, "utf8").split("\n").filter(Boolean)
+      : [];
+  };
+  const done = () => NodeFS.rmSync(home, { recursive: true, force: true });
+  return { home, binDir, oldLink, npm, turns, done };
+}
+
+const notSignedIn = { reply: "Not logged in · Please run /login", code: 1 };
 
 NodeTest.test(
   "a switched agent proves itself with one short turn: its model and time said, never its reply",
   (t) => {
     const log = t.mock.method(console, "log", () => {});
-    const { home, binDir, npm, done } = homeWithOpenCode({ standIn: proving("OK") });
+    const { home, npm, turns, done } = homeWithClaude();
     try {
-      NodeAssert.equal(update(opencode, { home, npm }), true);
+      NodeAssert.equal(update(claude, { home, npm }), true);
       const said = log.mock.calls.map((call) => String(call.arguments[0]));
       NodeAssert.ok(
         said.some((line) =>
-          /^opencode: 2\.4\.6: proof passed \(opencode\/\S+, [\d.]+ s, a reply of 2 bytes\)$/.test(
-            line,
-          ),
+          /^claude: 2\.1\.339: proof passed \(haiku, [\d.]+ s, a reply of 2 bytes\)$/.test(line),
         ),
         said.join("\n"),
       );
       // Asked once, on its cheapest model, for OK; current again, it isn't asked again.
-      // Run by its command's link: the log is beside it.
-      const turns = () => NodeFS.readFileSync(NodePath.join(binDir, "turns.log"), "utf8");
-      NodeAssert.equal(
-        turns(),
-        "run Reply with OK and nothing else. --model opencode/deepseek-v4.1-flash-free\n",
-      );
-      NodeAssert.equal(update(opencode, { home, npm }), true);
-      NodeAssert.equal(turns().split("\n").filter(Boolean).length, 1);
+      NodeAssert.deepEqual(turns(), [
+        "2.1.339 -p Reply with OK and nothing else. --model haiku --output-format text",
+      ]);
+      NodeAssert.equal(status(claude, home), "on 2.1.339, proven");
+      NodeAssert.equal(update(claude, { home, npm }), true);
+      NodeAssert.equal(turns().length, 1);
     } finally {
       done();
     }
@@ -323,42 +399,180 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "a proof that fails switches back, and says whether its provider answers at all",
+  "an agent whose link dangles is reported as running nothing, its proof no longer standing",
+  (t) => {
+    t.mock.method(console, "log", () => {});
+    const { home, binDir, npm, done } = homeWithClaude();
+    try {
+      NodeAssert.equal(update(claude, { home, npm }), true);
+      NodeAssert.equal(statusLine(claude, home), "claude: on 2.1.339, proven");
+      const link = NodePath.join(binDir, "claude");
+      NodeFS.rmSync(NodePath.resolve(binDir, NodeFS.readlinkSync(link)));
+      NodeAssert.equal(
+        statusLine(claude, home),
+        "claude: on nothing that answers, no proof on record",
+      );
+      NodeAssert.equal(statusLine(opencode, home), null);
+    } finally {
+      done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a new build that fails the proof the build before passes is switched back, never its reply said",
+  (t) => {
+    const log = t.mock.method(console, "log", () => {});
+    const { home, binDir, oldLink, npm, turns, done } = homeWithClaude(
+      {},
+      { reply: "no, not today", code: 1 },
+    );
+    try {
+      NodeAssert.equal(update(claude, { home, npm, reach: () => true }), false);
+      NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(binDir, "claude")), oldLink);
+      NodeAssert.deepEqual(NodeFS.readdirSync(NodePath.join(home, ".local/lib/agents")), []);
+      const said = log.mock.calls.map((call) => String(call.arguments[0]));
+      for (const line of [
+        /^claude: 2\.1\.339: proof failed \(haiku, [\d.]+ s, a reply of 13 bytes\)$/,
+        /^claude: 2\.1\.339: 2\.1\.337 passes the same proof, so 2\.1\.339 failed it$/,
+        /^claude: back to 2\.1\.337$/,
+      ])
+        NodeAssert.ok(
+          said.some((one) => line.test(one)),
+          `${line}\n${said.join("\n")}`,
+        );
+      NodeAssert.ok(!said.some((line) => line.includes("not today")));
+      // The same proof on each: the new build's turn, then the one before's.
+      NodeAssert.deepEqual(
+        turns().map((turn) => turn.split(" ")[0]),
+        ["2.1.339", "2.1.337"],
+      );
+    } finally {
+      done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a zone whose Claude isn't signed in keeps a new build, unproven, on the checks that need no account",
+  (t) => {
+    const log = t.mock.method(console, "log", () => {});
+    const { home, binDir, npm, turns, done } = homeWithClaude(notSignedIn, notSignedIn);
+    try {
+      // No build can pass here: the one before fails the same proof, so the new one isn't to blame.
+      NodeAssert.equal(update(claude, { home, npm, reach: () => true }), true);
+      NodeAssert.match(
+        NodeFS.readlinkSync(NodePath.join(binDir, "claude")),
+        /^\.\.\/lib\/agents\/claude-2\.1\.339-/,
+      );
+      const said = log.mock.calls.map((call) => String(call.arguments[0]));
+      NodeAssert.ok(
+        said.includes("claude: 2.1.339: kept unproven: not signed in"),
+        said.join("\n"),
+      );
+      NodeAssert.ok(!said.some((line) => /Please run|Not logged in/.test(line)));
+      NodeAssert.equal(status(claude, home), "on 2.1.339, unproven: not signed in");
+      NodeAssert.deepEqual(
+        turns().map((turn) => turn.split(" ")[0]),
+        ["2.1.339", "2.1.337"],
+      );
+    } finally {
+      done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a build kept unproven is asked its proof again each run that doesn't switch it, and proven once the zone can",
+  (t) => {
+    t.mock.method(console, "log", () => {});
+    const { home, binDir, npm, turns, done } = homeWithClaude(notSignedIn, notSignedIn);
+    try {
+      NodeAssert.equal(update(claude, { home, npm, reach: () => true }), true);
+      // Still not signed in: asked again, still unproven, nothing switched; and so with npm naming nothing it can take
+      // (its registry down).
+      NodeAssert.equal(update(claude, { home, npm, reach: () => true }), true);
+      const down = NodePath.join(home, "npm-down");
+      NodeFS.writeFileSync(down, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      NodeAssert.equal(update(claude, { home, npm: down, reach: () => true }), false);
+      NodeAssert.equal(turns().length, 4);
+      NodeAssert.equal(status(claude, home), "on 2.1.339, unproven: not signed in");
+      // Signed in: the next run proves it, though the newer build npm names fails to install, and the runs after ask
+      // nothing more.
+      const live = NodePath.resolve(binDir, NodeFS.readlinkSync(NodePath.join(binDir, "claude")));
+      NodeFS.writeFileSync(live, claudeBuild(home, "2.1.339"), { mode: 0o755 });
+      const failing = NodePath.join(home, "npm-failing");
+      NodeFS.writeFileSync(
+        failing,
+        `#!/bin/sh\n[ "$1" = view ] && { echo '{"latest":"2.1.340"}'; exit 0; }\necho "network error" >&2\nexit 1\n`,
+        { mode: 0o755 },
+      );
+      NodeAssert.equal(update(claude, { home, npm: failing, reach: () => true }), false);
+      NodeAssert.equal(status(claude, home), "on 2.1.339, proven");
+      NodeAssert.equal(update(claude, { home, npm, reach: () => true }), true);
+      NodeAssert.equal(turns().length, 5);
+    } finally {
+      done();
+    }
+  },
+);
+
+NodeTest.test(
+  "where neither build can prove, the new one stays unproven, and why: its provider silent, or the one before failing too",
   (t) => {
     for (const [answers, why] of [
-      [
-        true,
-        /^opencode: back to 2\.4\.5: https:\/\/opencode\.ai answers, so 2\.4\.6 failed its proof$/,
-      ],
-      [
-        false,
-        /^opencode: back to 2\.4\.5: https:\/\/opencode\.ai doesn't answer, an outage rather than 2\.4\.6's fault$/,
-      ],
+      [false, "https://api.anthropic.com doesn't answer"],
+      [true, "2.1.337 fails the same proof"],
     ] as const) {
-      const log = t.mock.method(console, "log", () => {});
-      const { home, binDir, oldLink, npm, done } = homeWithOpenCode({
-        standIn: proving("no, not today", 1),
-      });
+      t.mock.method(console, "log", () => {});
+      const failing = { reply: "API Error: Connection error.", code: 1 };
+      const { home, npm, done } = homeWithClaude(failing, failing);
       try {
-        NodeAssert.equal(update(opencode, { home, npm, reach: () => answers }), false);
-        for (const name of ["opencode", "opencode2"])
-          NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(binDir, name)), oldLink);
-        NodeAssert.deepEqual(NodeFS.readdirSync(NodePath.join(home, ".local/lib/agents")), []);
-        const said = log.mock.calls.map((call) => String(call.arguments[0]));
-        NodeAssert.ok(
-          said.some((line) => /^opencode: 2\.4\.6: proof failed \(/.test(line)),
-          said.join("\n"),
-        );
-        NodeAssert.ok(
-          said.some((line) => why.test(line)),
-          said.join("\n"),
-        );
-        // Never the reply itself.
-        NodeAssert.ok(!said.some((line) => line.includes("not today")));
+        NodeAssert.equal(update(claude, { home, npm, reach: () => answers }), true);
+        NodeAssert.equal(status(claude, home), `on 2.1.339, unproven: ${why}`);
       } finally {
-        log.mock.restore();
         done();
       }
+    }
+  },
+);
+
+NodeTest.test(
+  "neither able to prove by a turn, a build that fails its offline self-test where the one before passes it goes back",
+  (t) => {
+    t.mock.method(console, "log", () => {});
+    const { home, binDir, oldLink, npm, done } = homeWithClaude(notSignedIn, {
+      ...notSignedIn,
+      help: 1,
+    });
+    try {
+      NodeAssert.equal(update(claude, { home, npm, reach: () => true }), false);
+      NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(binDir, "claude")), oldLink);
+      NodeAssert.equal(status(claude, home), "on 2.1.337, no proof on record");
+    } finally {
+      done();
+    }
+  },
+);
+
+NodeTest.test(
+  "OpenCode is proved offline, by its --help: its free models' limits prove nothing of a build",
+  (t) => {
+    const log = t.mock.method(console, "log", () => {});
+    const { home, binDir, npm, done } = homeWithOpenCode({ standIn: proving("Usage: opencode") });
+    try {
+      NodeAssert.equal(update(opencode, { home, npm }), true);
+      const said = log.mock.calls.map((call) => String(call.arguments[0]));
+      NodeAssert.ok(
+        said.some((line) =>
+          /^opencode: 2\.4\.6: proof passed \(offline: its --help, [\d.]+ s\)$/.test(line),
+        ),
+        said.join("\n"),
+      );
+      NodeAssert.equal(NodeFS.readFileSync(NodePath.join(binDir, "turns.log"), "utf8"), "--help\n");
+      NodeAssert.equal(status(opencode, home), "on 2.4.6, proven offline");
+    } finally {
+      done();
     }
   },
 );
@@ -550,14 +764,18 @@ NodeTest.test("a way back tries every link, and names the ones it couldn't put b
 NodeTest.test(
   "a proof that fails when its way back fails too stays pending: the next run settles it before the build counts as current",
   (t) => {
-    for (const passes of [false, true]) {
+    for (const [passes, beforeFails] of [
+      [false, false],
+      [true, false],
+      [false, true],
+    ] as const) {
       const log = t.mock.method(console, "log", () => {});
       // Its first turn fails and leaves the links' folder read-only (the way back fails); the next passes where told.
       const { home, binDir, oldLink, npm, done } = homeWithOpenCode({
         standIn: [
           "#!/bin/sh",
           'd=$(dirname "$0")',
-          'if [ "$1" = run ]; then',
+          'if [ "$1" = --help ]; then',
           '  echo "$*" >> "$d/turns.log"',
           '  if [ -e "$d/../blocks" ]; then rm -f "$d/../blocks"; chmod a-w "$d"; echo no; exit 1; fi',
           '  if [ -e "$d/../passes" ]; then echo OK; exit 0; fi',
@@ -576,6 +794,12 @@ NodeTest.test(
         NodeAssert.equal(answer(NodePath.join(binDir, "opencode")), "opencode v2.4.6");
         NodeFS.chmodSync(binDir, 0o755);
         if (passes) NodeFS.writeFileSync(NodePath.join(home, ".local/passes"), "");
+        // The build before fails this time (a transient failure): no reason to keep a build already decided against.
+        if (beforeFails)
+          NodeFS.writeFileSync(
+            NodePath.resolve(binDir, oldLink),
+            '#!/bin/sh\n[ "$1" = --help ] && exit 1\necho "opencode v2.4.5"\n',
+          );
         // Not current unproved: the next run asks its proof again, and keeps the build only if it passes.
         // Settled, the run ends there for the agent, though npm names a newer version now: that, and its turn, are the next
         // run's (one proof turn an agent a run).

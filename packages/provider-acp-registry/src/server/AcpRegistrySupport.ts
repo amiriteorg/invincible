@@ -32,7 +32,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
-import { withInvincibleAgent } from "./invincibleAgent.ts";
+import { withInvincibleAgent, type ManagedAgentVersion } from "./invincibleAgent.ts";
 import * as PlatformError from "effect/PlatformError";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
@@ -551,6 +551,8 @@ export class AcpRegistryCatalog extends Context.Service<
     readonly uninstallManagedBinary: (
       input: AcpRegistryManagedBinaryUninstallInput,
     ) => Effect.Effect<AcpRegistryManagedBinaryUninstallResult, AcpRegistryError>;
+    /** An agent whose version the catalog itself installs and updates (Invincible-Agent). */
+    readonly managedVersion?: (settings: AcpRegistrySettings) => ManagedAgentVersion | undefined;
   }
 >()("@t3tools/provider-acp-registry/server/AcpRegistrySupport/AcpRegistryCatalog") {}
 
