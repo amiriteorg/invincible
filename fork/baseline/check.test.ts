@@ -20,6 +20,7 @@ import {
   branchPatch,
   commandHiding,
   forkCommands,
+  freshTrial,
   agentPatch,
   asCommand,
   bounded,
@@ -67,6 +68,7 @@ import {
   teamFolder,
   teamRun,
   wallsDrift,
+  zoneBack,
   zoneSettings,
   wallsExpected,
   write,
@@ -2640,5 +2642,73 @@ NodeTest.test(
       { "invincible-baseline": { driver: "acpRegistry" } },
       "unchanged",
     );
+  },
+);
+
+NodeTest.test(
+  "the fresh-zone trial runs on the zone walls left up for the team: a stopped zone is refused, left stopped, nothing moved",
+  async (t) => {
+    const out = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-trial-"));
+    t.after(() => NodeFS.rmSync(out, { recursive: true, force: true }));
+    const calls = [];
+    const said = [];
+    const unit = {
+      active: () => false,
+      stop: async () => calls.push("stop"),
+      start: async () => calls.push("start"),
+    };
+    NodeAssert.equal(await freshTrial(out, {}, { unit, say: (line) => said.push(line) }), 1);
+    NodeAssert.deepEqual(calls, [], "the zone neither stopped nor started");
+    NodeAssert.match(
+      said.join("\n"),
+      /^NOT AS MEANT: the zone is stopped: zone\.sh walls --harness team --budget 5 first/mu,
+    );
+    NodeAssert.deepEqual(NodeFS.readdirSync(out), [], "nothing written");
+  },
+);
+
+NodeTest.test(
+  "the zone's own data goes back from where it went aside, never what never left; the zone started again only if it ran",
+  async (t) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-back-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const home = NodePath.join(root, "home/.invincible-app");
+    const sessions = NodePath.join(root, "home/baseline/sessions");
+    const before = NodePath.join(root, "run/zone-before");
+    const aside = NodePath.join(root, "zone-aside");
+    const lay = () => {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+      // The zone's own home went aside, and a fresh one took its place; the sessions' rename failed, so they never left.
+      NodeFS.mkdirSync(NodePath.join(before, "1"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(before, "1/own.txt"), "the zone's own");
+      NodeFS.mkdirSync(home, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(home, "fresh.txt"), "fresh");
+      NodeFS.mkdirSync(sessions, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(sessions, "s.json"), "its sessions");
+      NodeFS.writeFileSync(aside, `${before}\n`);
+    };
+    for (const running of [false, true]) {
+      lay();
+      const calls = [];
+      const unit = {
+        active: () => running,
+        stop: async () => calls.push("stop"),
+        start: async () => calls.push("start"),
+      };
+      const kept = NodePath.join(root, "run/kept");
+      await zoneBack(before, kept, { start: running, unit, data: [home, sessions], aside });
+      NodeAssert.deepEqual(calls, running ? ["stop", "start"] : ["stop"], String(running));
+      NodeAssert.equal(
+        NodeFS.readFileSync(NodePath.join(home, "own.txt"), "utf8"),
+        "the zone's own",
+      );
+      NodeAssert.equal(
+        NodeFS.readFileSync(NodePath.join(sessions, "s.json"), "utf8"),
+        "its sessions",
+      );
+      NodeAssert.equal(NodeFS.readFileSync(NodePath.join(kept, "1/fresh.txt"), "utf8"), "fresh");
+      NodeAssert.equal(NodeFS.existsSync(NodePath.join(kept, "2")), false, "what never left stays");
+      NodeAssert.equal(NodeFS.existsSync(aside), false, "the mark goes");
+    }
   },
 );

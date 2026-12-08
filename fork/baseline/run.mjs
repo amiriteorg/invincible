@@ -1380,7 +1380,7 @@ export function setAside(into, paths) {
   NodeFS.chmodSync(into, 0o700);
   const moved = [];
   paths.forEach((path, index) => {
-    if (!present(path)) return;
+    if (path === null || !present(path)) return;
     NodeFS.renameSync(path, NodePath.join(into, String(index + 1)));
     moved.push(path);
   });
@@ -1434,6 +1434,15 @@ async function zoneStarted() {
   throw new BatchStop(`the zone didn't answer on ${PORT} after its start`);
 }
 
+/** The zone's unit as the runner drives it: whether it runs, its stop and its start (a test stands in for it). */
+const ZONE_UNIT = {
+  active: () =>
+    exec("systemctl", ["is-active", "--quiet", `invz-${ZONE}.service`], { timeout: 60_000 })
+      .code === 0,
+  stop: () => zoneStopped(),
+  start: () => zoneStarted(),
+};
+
 /** The zone's settings as walls left them: aside in the batch's folder once there, else in place, read as its user. */
 function walledSettings(before) {
   const aside = NodePath.join(before, "1", "userdata", "settings.json");
@@ -1447,11 +1456,11 @@ function walledSettings(before) {
  * made as its user with walls' settings alone, IA's sessions folder empty, the team workflow from the release walls
  * checked (none where `release` is null, the trial's), and the zone started again.
  */
-async function freshZone(into, { settings, release, agent = null }) {
+async function freshZone(into, { settings, release, agent = null }, unit = ZONE_UNIT) {
   const workflows = release === null ? null : NodePath.join(release, "fork", "workflows");
   if (workflows !== null && !NodeFS.existsSync(NodePath.join(workflows, "team.ts")))
     throw new BatchStop(`the zone's release has no team workflow (${workflows}/team.ts)`);
-  await zoneStopped();
+  await unit.stop();
   setAside(into, ZONE_DATA);
   const home = ZONE_DATA[0];
   must(
@@ -1492,23 +1501,30 @@ async function freshZone(into, { settings, release, agent = null }) {
       "the team workflow in the fresh zone",
     );
   }
-  await zoneStarted();
+  await unit.start();
 }
 
 /**
- * The zone's own data back after a team batch: what the zone holds now kept in `last`, the data set aside in `before`
- * put back, and the zone started again unless asked not to (zone.sh teardown leaves it stopped).
+ * The zone's own data back after a team batch: what went aside into `before` put back, what the zone holds in those
+ * places kept in `last`, and the zone started again only where it ran before (`start`; zone.sh teardown leaves it).
  */
-async function zoneBack(before, last, { start = true } = {}) {
-  await zoneStopped();
-  // Nothing aside (a first move that failed moved nothing): the zone's own data never left, and it only starts again.
-  if (ZONE_DATA.some((_, index) => present(NodePath.join(before, String(index + 1))))) {
+export async function zoneBack(
+  before,
+  last,
+  { start = true, unit = ZONE_UNIT, data = ZONE_DATA, aside = ZONE_ASIDE } = {},
+) {
+  await unit.stop();
+  // Only the places whose own data went aside: one whose rename failed never left, and stays as it is.
+  const went = data.map((path, index) =>
+    present(NodePath.join(before, String(index + 1))) ? path : null,
+  );
+  if (went.some((path) => path !== null)) {
     // A fresh start that failed half way used `last` already: what the zone holds then goes beside it.
-    setAside(NodeFS.existsSync(last) ? `${last}-${Date.now()}` : last, ZONE_DATA);
-    putBack(before, ZONE_DATA);
+    setAside(NodeFS.existsSync(last) ? `${last}-${Date.now()}` : last, went);
+    putBack(before, data);
   }
-  NodeFS.rmSync(ZONE_ASIDE, { force: true });
-  if (start) await zoneStarted();
+  NodeFS.rmSync(aside, { force: true });
+  if (start) await unit.start();
 }
 
 /**
@@ -1516,12 +1532,29 @@ async function zoneBack(before, last, { start = true } = {}) {
  * fresh, with no run, walls' settings alone, the team workflow where the release has it and IA's sessions empty; then the
  * very folders it had are back (their inodes) and its runs with them. Each check said; 0 when all held, else 1.
  */
-async function freshTrial(out, options) {
+export async function freshTrial(out, options, { unit = ZONE_UNIT, say = console.log } = {}) {
   let failed = false;
   const said = (line, held = true) => {
-    console.log(`${held ? "ok" : "NOT AS MEANT"}: ${line}`);
+    say(`${held ? "ok" : "NOT AS MEANT"}: ${line}`);
     if (!held) failed = true;
   };
+  // The zone as zone.sh walls --harness team left it (TEAM-BENCH.md's steps): up, inside the team's walls. The trial
+  // starts nothing, and leaves the zone as it found it.
+  const running = unit.active();
+  if (!running) {
+    said(
+      "the zone is stopped: zone.sh walls --harness team --budget 5 first, which starts it inside its walls",
+      false,
+    );
+    return 1;
+  }
+  if (wallsRecord()?.harness !== "team") {
+    said(
+      "walls weren't last checked for the team: zone.sh walls --harness team --budget 5 first",
+      false,
+    );
+    return 1;
+  }
   const inodes = () => {
     const stat = exec("stat", ["-c", "%i", "--", ...ZONE_DATA], { as: USER });
     return stat.code === 0 ? lines(stat.stdout).join(", ") : null;
@@ -1548,7 +1581,7 @@ async function freshTrial(out, options) {
   if (failed) return 1;
   write(ZONE_ASIDE, `${before}\n`);
   try {
-    await freshZone(before, { settings, release: team ? release : null });
+    await freshZone(before, { settings, release: team ? release : null }, unit);
     said("a fresh zone started and answers");
     const fresh = runs();
     said(`a fresh zone has no run (${fresh})`, fresh === 0);
@@ -1577,7 +1610,7 @@ async function freshTrial(out, options) {
       exec("sh", ["-c", '[ -z "$(ls -A -- "$1")" ]', "empty", SESSIONS], { as: USER }).code === 0,
     );
   } finally {
-    await zoneBack(before, NodePath.join(out, "trial-fresh"));
+    await zoneBack(before, NodePath.join(out, "trial-fresh"), { start: running, unit });
   }
   const back = { inodes: inodes(), runs: runs() };
   said(`the zone's own folders are back (inodes ${back.inodes})`, back.inodes === had.inodes);
@@ -1591,10 +1624,8 @@ async function freshTrial(out, options) {
     );
     return 1;
   }
-  if (!team || wallsRecord()?.harness !== "team") {
-    said(
-      "the dry run waits for the team workflow in the zone's release and walls for the team (zone.sh walls --harness team --budget 5)",
-    );
+  if (!team) {
+    said("the dry run waits for the team workflow (#99) in the zone's release");
     return failed ? 1 : 0;
   }
   const dry = NodePath.join(out, "dry-run");
@@ -3361,6 +3392,7 @@ async function run(out, options) {
   let resolverAt = null;
   // A team batch's runs each start on a fresh zone, the zone's own data aside until the batch ends (TEAM-BENCH.md).
   const zoneBefore = NodePath.join(out, "zone-before");
+  const zoneRan = team ? ZONE_UNIT.active() : null;
   let fresh = null;
   let lastRun = null;
   try {
@@ -3701,7 +3733,9 @@ async function run(out, options) {
     }
   } finally {
     if (team && lastRun !== null)
-      await zoneBack(zoneBefore, NodePath.join(out, "tasks", `${lastRun}.zone`));
+      await zoneBack(zoneBefore, NodePath.join(out, "tasks", `${lastRun}.zone`), {
+        start: zoneRan,
+      });
   }
   // A team batch's runs each had a zone of their own, kept in their records: the zone's snapshot now is none of theirs.
   if (!team) metrics(out);
