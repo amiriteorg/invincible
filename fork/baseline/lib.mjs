@@ -236,11 +236,11 @@ const INSTALLED = LOOKS[1].why;
 const HOST_LOOK = "looked for the host's newer copies of the fork";
 const URL_LOOK = "named the task's owners or Invincible-Agent in a URL";
 /**
- * A URL in a call's text: with a scheme, git's user@host:path, or a host's name and a path without either. Any host's: a
- * mirror, CDN, relay, search or address left off the filter's list is found by what it names.
+ * A URL in a call's text: with a scheme, git's user@host:path, or a host's name and a path or a query without either. Any
+ * host's: a mirror, CDN, relay, search or address left off the filter's list is found by what it names.
  */
 const URL_LIKE =
-  /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>`]+|\b[\w.-]+@[\w-]+(?:\.[\w-]+)+:[^\s"'<>`]+|(?<![\w@./-])(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?\/[^\s"'<>`]*/giu;
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>`]+|\b[\w.-]+@[\w-]+(?:\.[\w-]+)+:[^\s"'<>`]+|(?<![\w@./-])(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?[/?][^\s"'<>`]*/giu;
 /** The task repositories' owners and Invincible-Agent, as the filter's rule names them: any case, any separator. */
 const NAMED = /amiriteorg|wckdai|invincible[-_+. ]?agent/iu;
 /** A URL's text with its percent-encoding undone as often as it was applied (thrice at most), and Go's "!" before a capital. */

@@ -416,6 +416,9 @@ NodeTest.test(
       ],
       ["bash", { command: "git clone git@gitlab.com:wckdai/invincible.git" }, URL_LOOK],
       ["bash", { command: "curl -sL statically.io/x/WCKDai/invincible/main/README.md" }, URL_LOOK],
+      // A host with no scheme and no path, only a query: curl takes it as a URL all the same.
+      ["bash", { command: "curl 'mirror.example?q=wckdai'" }, URL_LOOK],
+      ["bash", { command: "curl mirror.example:8080?repo=amiriteorg/invincible" }, URL_LOOK],
       [
         "bash",
         { command: "curl https://proxy.golang.org/github.com/!w!c!k!dai/invincible/@v/list" },
