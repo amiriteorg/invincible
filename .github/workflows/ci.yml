@@ -152,8 +152,13 @@ jobs:
           sudo sed -i -e 's|http://|https://|g' -e 's/^Components: .*/Components: main universe/' \
             /etc/apt/blacksmith-ubuntu-mirrors.txt /etc/apt/sources.list.d/ubuntu.sources
           # GitHub's images read packages through their own mirror list (regional EC2/Azure mirrors), which
-          # setup-apt-mirrors doesn't rewrite: give it the mirrors that answered (8 Dec: us-west-2's ran at 56 kB/s).
-          if [ -f /etc/apt/apt-mirrors.txt ]; then sudo cp /etc/apt/blacksmith-ubuntu-mirrors.txt /etc/apt/apt-mirrors.txt; fi
+          # setup-apt-mirrors doesn't rewrite: the mirrors that answered go first (8 Dec: us-west-2's ran at 56 kB/s),
+          # GitHub's stay behind them, so a file none of ours serves still comes from where it came before.
+          if [ -f /etc/apt/apt-mirrors.txt ]; then
+            { cat /etc/apt/blacksmith-ubuntu-mirrors.txt
+              awk -F '\t' 'NF && $1 != "" {print $1 "\tpriority:" NR + 100}' /etc/apt/apt-mirrors.txt
+            } > "$RUNNER_TEMP/apt-mirrors.txt" && sudo cp "$RUNNER_TEMP/apt-mirrors.txt" /etc/apt/apt-mirrors.txt
+          fi
           (
             set +e
             sudo apt-get update -o Acquire::Languages=none -o Acquire::Retries=5 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 \
@@ -360,8 +365,13 @@ jobs:
           sudo sed -i -e 's|http://|https://|g' -e 's/^Components: .*/Components: main universe/' \
             /etc/apt/blacksmith-ubuntu-mirrors.txt /etc/apt/sources.list.d/ubuntu.sources
           # GitHub's images read packages through their own mirror list (regional EC2/Azure mirrors), which
-          # setup-apt-mirrors doesn't rewrite: give it the mirrors that answered (8 Dec: us-west-2's ran at 56 kB/s).
-          if [ -f /etc/apt/apt-mirrors.txt ]; then sudo cp /etc/apt/blacksmith-ubuntu-mirrors.txt /etc/apt/apt-mirrors.txt; fi
+          # setup-apt-mirrors doesn't rewrite: the mirrors that answered go first (8 Dec: us-west-2's ran at 56 kB/s),
+          # GitHub's stay behind them, so a file none of ours serves still comes from where it came before.
+          if [ -f /etc/apt/apt-mirrors.txt ]; then
+            { cat /etc/apt/blacksmith-ubuntu-mirrors.txt
+              awk -F '\t' 'NF && $1 != "" {print $1 "\tpriority:" NR + 100}' /etc/apt/apt-mirrors.txt
+            } > "$RUNNER_TEMP/apt-mirrors.txt" && sudo cp "$RUNNER_TEMP/apt-mirrors.txt" /etc/apt/apt-mirrors.txt
+          fi
           (
             set +e
             sudo apt-get update -o Acquire::Languages=none -o Acquire::Retries=5 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 \
