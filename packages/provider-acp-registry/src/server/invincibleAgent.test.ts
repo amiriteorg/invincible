@@ -75,8 +75,9 @@ const makeToolchain = Effect.fn("invincibleAgent.test.makeToolchain")(function* 
   const nodeOnly = path.join(root, "node-only");
   yield* fileSystem.makeDirectory(nodeOnly, { recursive: true });
   yield* fileSystem.symlink(process.execPath, path.join(nodeOnly, "node"));
-  // The stand-in npm runs on the real host, beside its node.
-  const host = HostProcess.Environment.defaultValue();
+  // The stand-in npm runs on the real host, beside its node; a model the developer's shell exports isn't the test's.
+  const host = { ...HostProcess.Environment.defaultValue() };
+  delete host.INVINCIBLE_AGENT_MODEL;
   return {
     log,
     nodeOnly,
