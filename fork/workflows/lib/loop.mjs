@@ -71,11 +71,17 @@ export function prRefusal(detail, { branch, head, origin }) {
   if (detail.headBranch !== branch) {
     return `the pull request's branch is ${detail.headBranch}, not the loop's ${branch}`;
   }
-  if (detail.headSha !== head) {
-    return `the pull request's head is ${detail.headSha ?? "not given"}, not ${head}, the commit the checks passed`;
-  }
+  const moved = headRefusal(detail, head);
+  if (moved !== null) return moved;
   if (detail.state !== "open") return `the pull request is ${detail.state}`;
   return null;
+}
+
+/** Why the pull request isn't at `head`, the commit the checks passed, whatever its state; null if it is. */
+export function headRefusal(detail, head) {
+  return detail.headSha === head
+    ? null
+    : `the pull request's head is ${detail.headSha ?? "not given"}, not ${head}, the commit the checks passed`;
 }
 
 /** The task, for the agent's first turn. It commits but neither pushes nor opens a pull request: the checks come first. */
