@@ -152,7 +152,8 @@ A harness `team` in `run.mjs`, with the baseline's zone, walls, copies, check, s
   its record and the report. The time of day, DeepSeek's load and its prefix cache (below) fall on all three alike.
   One run at a time: the account's balance is read per run, and a run's parts already work at once.
 - **The calibration task goes first,** its three arms alone, at $5 and T. X comes from its B run, and the orchestrator
-  looks at it before the rest run. Its results are reported apart from the batch's.
+  looks at it before the rest run. A batch leaves it out unless it is named (`--tasks team-1`), and its results are
+  reported apart from the batch's.
 
 A run:
 
@@ -245,7 +246,8 @@ Each is a script, read before it runs, in a quiet window (none during the repeat
    and a report row each, so the calibration's first run isn't where a wiring fault shows;
 4. the calibration task's three arms, at $5 (`zone.sh run --harness team --tasks team-1`), from which X is set, for the
    orchestrator to look at;
-5. `zone.sh walls --harness team --budget <X>`, then the batch, each run on a fresh zone, resuming where it stopped;
+5. `zone.sh walls --harness team --budget <X>`, then the batch (`zone.sh run --harness team`, the calibration left
+   out), each run on a fresh zone, resuming where it stopped;
 6. the teardown, the zone's own data and IA's sessions folder put back where a runner stopped short of it.
 
 ## Limits

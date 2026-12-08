@@ -53,6 +53,7 @@ import {
   sandboxCopy,
   strayCopies,
   leaksIn,
+  loadManifest,
   runCheck,
   stage,
   taskProblems,
@@ -2407,6 +2408,24 @@ NodeTest.test(
       NodeAssert.throws(() => teamBudgetOf(out), /names no team budget/u, budget);
     }
     NodeAssert.equal(teamFolder("run-1", "/home/z"), "/home/z/.invincible-app/team/run-1");
+  },
+);
+
+NodeTest.test(
+  "a team batch leaves its calibration out unless it is named; a validation keeps it",
+  () => {
+    const file = NodePath.join(import.meta.dirname, "team-manifest.json");
+    const ids = (tasks) => tasks.map((task) => task.id);
+    const all = loadManifest(file, null, { lists: false });
+    NodeAssert.equal(all[0].calibration, true);
+    NodeAssert.deepEqual(
+      ids(loadManifest(file, null, { lists: false, calibration: false })),
+      ids(all.slice(1)),
+    );
+    NodeAssert.deepEqual(
+      ids(loadManifest(file, ["team-1", "team-3"], { lists: false, calibration: false })),
+      ["team-1", "team-3"],
+    );
   },
 );
 

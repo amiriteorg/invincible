@@ -3261,12 +3261,14 @@ function parseOptions(argv) {
   return { options, rest };
 }
 
-function loadManifest(file, only, { lists = true } = {}) {
+export function loadManifest(file, only, { lists = true, calibration = true } = {}) {
   const manifest = JSON.parse(NodeFS.readFileSync(file, "utf8"));
   const problems = manifestProblems(manifest, { lists });
   if (problems.length > 0) throw new Error(`the manifest: ${problems.join("; ")}`);
   const tasks =
-    only === null ? manifest.tasks : manifest.tasks.filter((task) => only.includes(task.id));
+    only === null
+      ? manifest.tasks.filter((task) => calibration || task.calibration !== true)
+      : manifest.tasks.filter((task) => only.includes(task.id));
   if (only !== null && tasks.length !== only.length)
     throw new Error(`no such task among ${only.join(", ")}`);
   return tasks;
@@ -3374,8 +3376,9 @@ async function run(out, options) {
   const team = options.harness === "team";
   // A dry run (fresh-trial.sh) needs no lists: its agent does nothing, and its verdicts count for nothing.
   const dry = options.dryRun === true;
-  // A task validation left out of the set (its `excluded`, the reason) never runs.
-  const named = loadManifest(options.manifest, options.tasks, { lists: !dry });
+  // A task validation left out of the set (its `excluded`, the reason) never runs, nor a team's calibration unless named:
+  // it runs alone at $5, before X is set (TEAM-BENCH.md).
+  const named = loadManifest(options.manifest, options.tasks, { lists: !dry, calibration: !team });
   const listed = named.filter((task) => task.excluded === undefined);
   if (team && listed.some((task) => !Array.isArray(task.prs)))
     throw new Error(
