@@ -95,8 +95,8 @@ its own. A part's run:
   - it commits and doesn't push;
   - a change it needs outside its scope, or to a contract it doesn't own, it doesn't make: it writes it in its notes.
 - runs the gate on the part's own tests, when the plan names a command for them. The gate's fix loop wakes the part's
-  own thread. A part asks no person: when the fix attempts are spent, it ends failed with its failing output, and the
-  team's fresh retry takes over.
+  own thread. A part asks no person about its checks: when the fix attempts are spent, it ends failed with its failing
+  output, and the team's fresh retry takes over.
 - checks the scope of the head it returns, after the gate's fixes. Files changed outside it go back to the agent once;
   any still changed are then recorded for the integrator. When sending them back changes the head, the gate runs again
   on the new head, so the head a part returns is always one its checks saw. Every routed fix (step 5) is checked the
@@ -210,8 +210,9 @@ All of it is journaled, each with its `Schema`:
   - a budget spent;
   - the hand-over to merge.
 
-  A part asks no one: when its own checks' fix attempts are spent, it ends failed and the team's fresh retry takes
-  over; a second failure ends the run.
+  A part asks no one about its checks: when its own checks' fix attempts are spent, it ends failed and the team's
+  fresh retry takes over; a second failure ends the run. The one question a part may ask is the spend one: a budget is
+  the team's bound, and asking there keeps the part's work.
 
   Push tells the phone of `checks` and `merge`; `conflict` and `spend` join them.
 
@@ -280,8 +281,11 @@ All of it is journaled, each with its `Schema`:
 - **N agents, a planner and an integrator cost more than one agent.** The measurement decides where that pays.
 - **Spend binds between turns, not inside one, and only where turns can be priced.** A part whose model the rate table
   doesn't list, or whose provider reports no tokens, is bounded by its time.
-- **Codex is kept out by its instance's id**, since the workflow can't see an instance's driver, and by zones that don't
-  enable it.
+- **Codex is kept out by its instance's id, at best effort:** an instance whose id starts with `codex` is refused, since
+  a workflow can't read an instance's driver; one named otherwise isn't caught, so zones that don't enable Codex are
+  the real bound.
+- **Any run may continue any thread:** the engine checks no thread's owner, which a routed fix relies on to continue a
+  part's thread from a run of its own. Restricting that is the engine's to decide, not the team's.
 - **One repository and one base.** All the agents run on the zone, so its machine bounds N.
 
 ## Measuring it
