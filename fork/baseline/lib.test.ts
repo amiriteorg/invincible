@@ -1821,6 +1821,7 @@ NodeTest.test(
       interventions: 0,
       wallMinutes: 30,
       usd: 1,
+      budget: 5,
       ...fields,
     });
     const records = [
@@ -1830,25 +1831,39 @@ NodeTest.test(
       run("team-2", "A", { wallMinutes: 40, usd: 2, result: { status: "tested", conflicts: 2 } }),
       run("team-2", "B", { pass: false, outcome: "asked:budget", interventions: 1, usd: 3 }),
       run("team-2", "C", { pass: false, result: { status: "failed", conflicts: 1 }, usd: null }),
-      run("team-3", "A", { wallMinutes: 50, taint: "tainted" }),
+      // Cancelled at its conflict's question, no result: its conflict is the run's journal's, and its pass cost 6 of 5.
+      run("team-3", "A", {
+        outcome: "asked:conflict",
+        result: null,
+        conflicts: 1,
+        interventions: 1,
+        wallMinutes: 50,
+        usd: 6,
+        taint: "tainted",
+      }),
       run("team-3", "B", { outcome: "error", pass: null }),
       run("team-3", "C", { pass: false, outcome: "over the cap", result: null }),
     ];
     const { numbers, lines } = teamSummary(records);
+    // Success is within budget: a pass whose priced spend passed X is over budget, there a failure.
     NodeAssert.deepEqual(numbers["batch/all/A"], {
       runs: 2,
       passed: 2,
-      completed: 2,
-      interventions: 0,
+      succeeded: 1,
+      overBudget: 1,
+      completed: 1,
+      interventions: 1,
       wallMinutes: 45,
-      spent: 3,
+      spent: 8,
       unpriced: 0,
-      conflicts: 2,
+      conflicts: 3,
     });
     // An errored run is in no count; a question is one intervention request, and its run isn't completed.
     NodeAssert.deepEqual(numbers["batch/all/B"], {
       runs: 1,
       passed: 0,
+      succeeded: 0,
+      overBudget: 0,
       completed: 0,
       interventions: 1,
       wallMinutes: 30,
@@ -1860,6 +1875,8 @@ NodeTest.test(
     NodeAssert.deepEqual(numbers["batch/all/C"], {
       runs: 2,
       passed: 0,
+      succeeded: 0,
+      overBudget: 0,
       completed: 0,
       interventions: 0,
       wallMinutes: 30,
@@ -1878,7 +1895,7 @@ NodeTest.test(
     NodeAssert.ok(
       lines.some((line) =>
         line.includes(
-          "A: success 2 / 2 = 1.00; completed 2 / 2 = 1.00; intervention requests 0, per completed task 0 / 2 = 0.00",
+          "A: success within budget 1 / 2 = 0.50; plain pass 2 / 2 = 1.00, 1 over budget; completed 1 / 2 = 0.50; intervention requests 1, per completed task 1 / 1 = 1.00",
         ),
       ),
       lines.join("\n"),
@@ -1886,7 +1903,7 @@ NodeTest.test(
     NodeAssert.ok(
       lines.some((line) =>
         line.includes(
-          "B: success 0 / 1 = 0.00; completed 0 / 1 = 0.00; intervention requests 1, per completed task 1 / 0 = n/a",
+          "B: success within budget 0 / 1 = 0.00; plain pass 0 / 1 = 0.00, 0 over budget; completed 0 / 1 = 0.00; intervention requests 1, per completed task 1 / 0 = n/a",
         ),
       ),
       lines.join("\n"),
@@ -1905,6 +1922,7 @@ NodeTest.test(
       pass: true,
       outcome: "finished",
       usd: 1.5,
+      budget: 5,
       wallMinutes: 42,
       result: { status: "tested", split: true, parts: [{}, {}, {}] },
       ...fields,
@@ -1912,13 +1930,17 @@ NodeTest.test(
     NodeAssert.deepEqual(
       teamTable([
         run("B", { result: { status: "tested", split: false, parts: [{}] } }),
-        run("A", {}),
-        run("C", { pass: false, outcome: "asked:conflict", usd: null, result: null }),
+        run("A", { usd: 6 }),
+        run("C", {
+          pass: false,
+          usd: null,
+          result: { status: "failed", split: true, parts: [{}, {}], conflicts: 1 },
+        }),
       ]),
       [
         "| Task | Split expected | A | B | C |",
         "|---|---|---|---|---|",
-        "| team-2 | files | pass · finished · $1.5000 · 42.0 min · split, 3 parts | pass · finished · $1.5000 · 42.0 min · one part | fail · asked:conflict · $? · 42.0 min |",
+        "| team-2 | files | pass, over budget · finished · $6.0000 (1.20 X) · 42.0 min · split, 3 parts | pass · finished · $1.5000 (0.30 X) · 42.0 min · one part | fail · finished · $? · 42.0 min · split, 2 parts |",
       ],
     );
     NodeAssert.equal(

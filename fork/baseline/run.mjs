@@ -1168,6 +1168,8 @@ export async function teamRun({
   const begun = now();
   const deadline = begun + capMs;
   let last = started.run;
+  // The run's journal as last seen: its merge steps say which parts conflicted, whatever ends the run.
+  let steps = started.steps ?? [];
   let seen = begun;
   let outcome = null;
   let asked = [];
@@ -1190,6 +1192,7 @@ export async function teamRun({
     seen = at;
     const [shown, listed, runs, threads] = said.map((one) => JSON.parse(String(one.stdout)));
     last = shown.run;
+    steps = shown.steps ?? steps;
     // The run's parts are its runs' runs: each part a child run.
     const family = new Set([runId]);
     for (let grew = true; grew;) {
@@ -1241,7 +1244,7 @@ export async function teamRun({
     cli(["workflow", "cancel", runId, "--reason", outcome, "--json"]);
     for (let tries = 0; tries < 8 && !RUN_ENDED.has(last.status); tries += 1) {
       const shown = cli(["workflow", "show", runId, "--json"]);
-      if (shown.code === 0) last = JSON.parse(String(shown.stdout)).run;
+      if (shown.code === 0) ({ run: last, steps = steps } = JSON.parse(String(shown.stdout)));
       if (!RUN_ENDED.has(last.status)) await wait(15_000);
     }
   }
@@ -1253,6 +1256,12 @@ export async function teamRun({
     asked: asked.map(({ name, kind, askedAt }) => ({ name, kind: kind ?? null, askedAt })),
     unexpected: [...unexpected.values()],
     interventions: asked.length + unexpected.size,
+    // A conflict is a merge step that conflicted (fork/workflows/team.ts mergePart), or the question it ended in.
+    conflicts: Math.max(
+      last.result?.conflicts ?? 0,
+      steps.filter((step) => step.result?.conflicted?.length > 0).length,
+      asked.filter((question) => question.kind === "conflict").length,
+    ),
     wallMinutes: (now() - begun) / 60_000,
   };
 }
@@ -3868,7 +3877,9 @@ function report(out) {
       record.interventions ?? "",
       minutes(record.wallMinutes),
       minutes(record.agentMinutes),
-      typeof record.usd === "number" ? `$${record.usd.toFixed(4)}` : "unknown",
+      typeof record.usd === "number"
+        ? `$${record.usd.toFixed(4)}${teamBatch && typeof record.budget === "number" ? ` (${(record.usd / record.budget).toFixed(2)} X)` : ""}`
+        : "unknown",
       record.peak ? "peak" : "off-peak",
       String(record.reason ?? "")
         .replaceAll("|", "\\|")

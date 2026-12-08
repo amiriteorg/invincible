@@ -2276,6 +2276,11 @@ function fakeZone({
   let status = "running";
   const answer = (value) => ({ code: 0, stdout: JSON.stringify(value), stderr: "" });
   const run = () => ({ runId: "run-1", workflow: "team", title: "t", status, result: null });
+  // The run's journal: a part merged clean, and one whose merge conflicted.
+  const steps = [
+    { name: "merge/p1", kind: "step", status: "completed", result: { conflicted: [] } },
+    { name: "merge/p2", kind: "step", status: "completed", result: { conflicted: ["src/a.ts"] } },
+  ];
   const cli = (args) => {
     calls.push(args);
     const [what, verb] = args;
@@ -2296,7 +2301,7 @@ function fakeZone({
     if (verb === "show") {
       looks += 1;
       if (ends !== null && looks >= ends && status === "running") status = "completed";
-      return answer({ run: run(), steps: [] });
+      return answer({ run: run(), steps });
     }
     if (verb === "questions") {
       const questions = [];
@@ -2345,6 +2350,7 @@ NodeTest.test(
       NodeAssert.equal(ran.runId, "run-1");
       NodeAssert.equal(ran.interventions, 1, "the question is one intervention request");
       NodeAssert.equal(ran.runStatus, "cancelled");
+      NodeAssert.equal(ran.conflicts, 1, "its journal's conflict, though the run has no result");
       const cancels = zone.calls.filter((args) => args[1] === "cancel");
       NodeAssert.deepEqual(cancels, [
         ["workflow", "cancel", "run-1", "--reason", outcome, "--json"],

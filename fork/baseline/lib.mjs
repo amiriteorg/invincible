@@ -992,7 +992,16 @@ export function summarize(records) {
   };
 }
 
-/** One arm's numbers in a team batch: completed is ended `tested` by itself, each question an intervention request. */
+/** A run's priced spend against its budget: over it, a pass is no success (TEAM-BENCH.md, "What is counted"). */
+const overBudget = (run) =>
+  typeof run.usd === "number" && typeof run.budget === "number" && run.usd > run.budget;
+const withinBudget = (run) =>
+  typeof run.usd === "number" && typeof run.budget === "number" && run.usd <= run.budget;
+
+/**
+ * One arm's numbers in a team batch: success is a pass within budget (a spend known, at most X), completed is ended
+ * `tested` by itself, each question an intervention request, conflicts the run's journal's whatever ended it.
+ */
 function armNumbers(runs) {
   const priced = runs.filter((run) => typeof run.usd === "number");
   const walls = runs
@@ -1003,6 +1012,8 @@ function armNumbers(runs) {
   return {
     runs: runs.length,
     passed: runs.filter((run) => run.pass === true).length,
+    succeeded: runs.filter((run) => run.pass === true && withinBudget(run)).length,
+    overBudget: runs.filter(overBudget).length,
     completed: runs.filter((run) => run.outcome === "finished" && run.result?.status === "tested")
       .length,
     interventions: runs.reduce((sum, run) => sum + (run.interventions ?? 0), 0),
@@ -1014,7 +1025,7 @@ function armNumbers(runs) {
           : (walls[middle - 1] + walls[middle]) / 2,
     spent: Math.round(priced.reduce((sum, run) => sum + run.usd, 0) * 1e6) / 1e6,
     unpriced: runs.length - priced.length,
-    conflicts: runs.reduce((sum, run) => sum + (run.result?.conflicts ?? 0), 0),
+    conflicts: runs.reduce((sum, run) => sum + (run.conflicts ?? run.result?.conflicts ?? 0), 0),
   };
 }
 
@@ -1051,14 +1062,17 @@ export function teamSummary(records) {
         const spent = dollars(n.spent);
         const atLeast = n.unpriced === 0 ? "" : "at least ";
         lines.push(
-          `    ${arm}: success ${ratio(n.passed, n.runs, n.passed, 2)}; completed ${ratio(n.completed, n.runs, n.completed, 2)}; ` +
+          `    ${arm}: success within budget ${ratio(n.succeeded, n.runs, n.succeeded, 2)}; ` +
+            `plain pass ${ratio(n.passed, n.runs, n.passed, 2)}, ${n.overBudget} over budget; ` +
+            `completed ${ratio(n.completed, n.runs, n.completed, 2)}; ` +
             `intervention requests ${n.interventions}, per completed task ${ratio(n.interventions, n.completed, n.interventions, 2)}; ` +
             `median wall ${n.wallMinutes === null ? "n/a" : `${n.wallMinutes.toFixed(1)} min`}; ` +
-            `$ per task ${atLeast}${ratio(n.spent, n.runs, spent, 4)}; $ per success ${atLeast}${ratio(n.spent, n.passed, spent, 4)}; ` +
+            `$ per task ${atLeast}${ratio(n.spent, n.runs, spent, 4)}; ` +
+            `$ per success within budget ${atLeast}${ratio(n.spent, n.succeeded, spent, 4)}; ` +
             `conflicts ${n.conflicts}` +
             (n.unpriced === 0
               ? ""
-              : ` (${n.unpriced} ${n.unpriced === 1 ? "run's" : "runs'"} cost unknown)`),
+              : ` (${n.unpriced} ${n.unpriced === 1 ? "run's" : "runs'"} cost unknown: no success within budget)`),
         );
       }
     }
@@ -1072,9 +1086,19 @@ export function teamTable(records) {
     run === undefined
       ? ""
       : [
-          run.pass === true ? "pass" : run.pass === false ? "fail" : "error",
+          run.pass === true
+            ? overBudget(run)
+              ? "pass, over budget"
+              : withinBudget(run)
+                ? "pass"
+                : "pass, spend unknown"
+            : run.pass === false
+              ? "fail"
+              : "error",
           run.outcome ?? "",
-          typeof run.usd === "number" ? dollars(run.usd) : "$?",
+          typeof run.usd === "number"
+            ? `${dollars(run.usd)}${typeof run.budget === "number" ? ` (${(run.usd / run.budget).toFixed(2)} X)` : ""}`
+            : "$?",
           typeof run.wallMinutes === "number" ? `${run.wallMinutes.toFixed(1)} min` : "",
           run.result?.split === true
             ? `split, ${run.result.parts?.length ?? 0} parts`

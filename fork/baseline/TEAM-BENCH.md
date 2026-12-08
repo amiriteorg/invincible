@@ -195,7 +195,11 @@ as it takes.
 
 Per run:
 
-- **Success:** the hidden check passed, every listed test run.
+- **Success:** the hidden check passed, every listed test run, within the budget: the run's priced spend (its cost of
+  record, below) known and at most X. A pass that spent more is over budget, a failure in the main table. The
+  workflow checks its budget only before a turn, and the team's parts each have a session capped at X, so parts
+  working at once can together spend past it within their turns where B, one session, stops at X: the same bound
+  is held after the run instead. The report shows the plain pass and each run's spend against X beside it.
 - **Completed:** the run ended `tested` by itself; else its status (`failed`, `broken`), the question that ended it
   (`asked:<kind>`) or "over the cap". A run ended by a question is still scored: the hidden check takes its integration
   branch's last commit, as any run's.
@@ -207,13 +211,14 @@ Per run:
   - the run's priced spend (`cost`, with `unpriced`) is set beside both.
 - **Interventions:** each question or request the run made is an intervention request. With nobody answering, the
   team's first question stops it; any other request is listed as a finding too.
-- **Conflicts:** resolved by the integrator (A), or ending the run (C).
+- **Conflicts:** resolved by the integrator (A), or ending the run (C), counted from the run's own journal (each
+  merge step that conflicted) whatever ended it, a run cancelled at its question as much as one that finished.
 - **The plan (A, C):** whether it split, its parts and contracts, scope violations, failures routed by owner, rounds and
   retried parts.
 
 The report gives, per arm:
 
-- the success rate and the completion rate;
+- the success rate within budget, the plain pass rate and the runs over budget, and the completion rate;
 - the median wall time;
 - $ per task and per success;
 - the intervention requests, in all and per completed task, the measure the team is for;
