@@ -45,10 +45,10 @@ const PACKAGE_NAME = "invincible-agent";
 export const INVINCIBLE_AGENT_VERSION = "0.2.0";
 /**
  * That version's tarball as the npm registry gives it (`dist.integrity`): npm checks the tarball
- * against the registry's, and the install against this. 0.2.0 isn't on npm yet: this placeholder
- * matches no tarball, so every install refuses until the published one's integrity replaces it.
+ * against the registry's, and the install against this.
  */
-export const INVINCIBLE_AGENT_INTEGRITY = "sha512-TODO-at-publish";
+export const INVINCIBLE_AGENT_INTEGRITY =
+  "sha512-aETE4OhDnsgdYdV/iko01d23pUKJnVLNSrawhsZMFJCr0NJyXw5cNh5hyEt5W7W8Z+5hTwI33F6rUG7EJX1VwQ==";
 const DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
 const NPM_LATEST_URL = `https://registry.npmjs.org/${PACKAGE_NAME}/latest`;
 const LATEST_TIMEOUT = "4 seconds";
