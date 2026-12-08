@@ -269,11 +269,11 @@ All of it is journaled, each with its `Schema`:
     past while they run.
     - **Each party has a budget, fixed at the split.** Once the plan is taken, what the run's budget leaves after the
       planner is split evenly among the parts, the integrator and the reviewer (when the run reviews); a part's is no
-      more than `partUsd`. With only `partUsd`, each part has that. The budget is read as it stands then, with what a
-      person added while planning. A split that gives a party $0 starts no part on it, as its thread couldn't open and
-      adding its share again would add nothing: the team asks once whether to add what the run's budget was at the
-      start, saying so, and splits again; giving up ends the run. The planner, before the split, has the run's whole
-      budget.
+      more than `partUsd`. With only `partUsd`, each part has that. The run's budget is checked first, as the planner
+      may have spent it, and the split reads the budget as it stands, with what a person added. A split that gives a
+      party $0 starts no part on it, as its thread couldn't open and adding its share again would add nothing: the team
+      asks once whether to add what the run's budget was at the start, saying so, and splits again; giving up ends the
+      run. The planner, before the split, has the run's whole budget.
       A thread's ceiling is what its party's budget leaves when the thread starts, all the party's threads' spend taken
       off, so a part's retry or new thread can't take a sibling's money. Nothing is held or given back between
       parties: what one doesn't spend stays its own.

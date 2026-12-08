@@ -1071,8 +1071,10 @@ export default workflow(
     // Each party's budget, fixed here (TEAM.md, "Spend"): the parts, the integrator and the reviewer share what the
     // planner left. What one leaves unspent stays its own.
     if (budgeted) {
-      // The budget as it stands: an answer to add while planning raised it. A split that gives a party $0 starts no
-      // part on it: the team asks to add to the run's budget and splits again, or the run ends.
+      // The run's budget first, as the planner may have spent it; then the budget as it stands, with what a person
+      // added. A split that gives a party $0 starts no part on it: the team asks to add to the run's budget and splits
+      // again, or the run ends.
+      if (!(yield* spendGo("split/spend"))) return yield* finish("failed", SPENT);
       for (let round = 1; ; round += 1) {
         const now = yield* budgetNow(round === 1 ? "split/spent" : `split/${round}/spent`, run.id);
         const { totalUsd, partUsd } = now.budget;
