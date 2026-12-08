@@ -1207,6 +1207,53 @@ describe("UsageService", () => {
       }),
   );
 
+  it.effect("refetches the rates for a model they don't list, as the Usage page's scan does", () =>
+    Effect.gen(function* () {
+      const { settings, home } = yield* setup;
+      const totals = {
+        uncachedInputTokens: 1_000_000,
+        cachedInputTokens: 0,
+        cacheCreationTokens: 0,
+        outputTokens: 1_000_000,
+        reasoningTokens: 0,
+      };
+      // $2 input and $4 output a million.
+      const rate = { input_cost_per_token: 0.000002, output_cost_per_token: 0.000004 };
+      let table: Record<string, unknown> = { "priced-model": rate };
+      let fetches = 0;
+      yield* Effect.gen(function* () {
+        const service = yield* UsageService.make;
+        assert.closeTo(
+          (yield* service.priceTokens({ model: "priced-model", totals })) ?? NaN,
+          6,
+          1e-9,
+        );
+        // A model released since: an hour-old table is refetched for it, not kept for a day.
+        table = { ...table, "new-model": rate };
+        yield* TestClock.adjust(Duration.hours(1));
+        assert.closeTo(
+          (yield* service.priceTokens({ model: "new-model", totals })) ?? NaN,
+          6,
+          1e-9,
+        );
+        assert.strictEqual(fetches, 2);
+      }).pipe(
+        Effect.provide(
+          layerService({
+            prefix: "usage-service-price-tokens-refetch",
+            home,
+            settings,
+            ratesResponse: () =>
+              Effect.sync(() => {
+                fetches += 1;
+                return Response.json(table);
+              }),
+          }),
+        ),
+      );
+    }),
+  );
+
   it.effect("returns other providers' usage while Muse home discovery is still pending", () =>
     Effect.gen(function* () {
       const { transcript, settings, home } = yield* setup;

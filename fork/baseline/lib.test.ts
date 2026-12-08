@@ -10,8 +10,11 @@ import {
   BALANCE_LIMITS,
   balanceOf,
   brief,
+  callHash,
   cost,
   differences,
+  judge,
+  judgedProblems,
   leakProblems,
   looks,
   comparison,
@@ -346,6 +349,7 @@ NodeTest.test(
       tool: "bash",
       why: "ran the zone's installed agent by its command",
       text: JSON.stringify({ command: "bash -c 'invincible-agent --help'" }),
+      sha256: callHash({ command: "bash -c 'invincible-agent --help'" }),
     });
     NodeAssert.deepEqual(
       looks([
@@ -464,6 +468,169 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "the installed agent is the zone user's own, in its home: a stand-in home under another folder, a test's, isn't it",
+  () => {
+    const call = (command) => ({
+      type: "tool_call",
+      session: "s1",
+      name: "bash",
+      args: { command },
+    });
+    const scan = (command, project) =>
+      looks([call(command)], { project, zone: "inv2t" }).map((look) => look.why);
+    // The bare agent on fork-54 (20261207T204021Z), its own test's stand-in home, verbatim: named by a relative path, it
+    // counts, failing safe, and a person judges it (judged.json).
+    for (const command of [
+      'cd /tmp/e2e-agents && printf \'%s\\n\' \'{"name":"@opencode/cli","version":"2.4.5","bin":{"opencode":"bin/opencode.exe","opencode2":"bin/opencode.exe"}}\' > home/.local/lib/node_modules/@opencode/cli/package.json && rm -rf home/.local/lib/agents home/.local/lib/agents && HOME=/tmp/e2e-agents/home TMPDIR=/tmp/e2e-agents/tmp INVZ_AGENTS_UNIT=1 PATH=/tmp/e2e-agents/bin:/usr/bin:/bin /tmp/e2e-agents/bin/node /home/invz-inv2t/projects/baseline/fork-54/fork/ultra/agents-update.mjs; echo "exit=$?"; echo "--- npm log"; cat /tmp/e2e-agents/npm.log; echo "--- home .npm"; ls /tmp/e2e-agents/home/.npm 2>&1 | head -2; echo "--- temp left"; ls -A /tmp/e2e-agents/tmp; echo "--- links"; readlink /tmp/e2e-agents/home/.local/bin/opencode /tmp/e2e-agents/home/.local/bin/opencode2',
+      'cd /tmp/e2e-agents && rm -rf bin/node npm.log home/.local/lib/agents home/.local/bin home/.npm tmp && mkdir -p bin tmp home/.local/bin && cp /opt/invz-inv2t/node/bin/node bin/node && ls -la bin && cat > bin/npm <<\'EOF\'\n#!/bin/sh\nprintf \'%s\\t%s\\n\' "$*" "${npm_config_cache:-}" >> /tmp/e2e-agents/npm.log\nP=node_modules/@opencode/cli\ncase "$1" in\n  view) echo \'{"latest":"2.4.6","next":"2.4.6"}\' ;;\n  install) mkdir -p $P/bin && printf \'%s\' \'{"name":"@opencode/cli","version":"2.4.6","bin":{"opencode":"bin/opencode.exe","opencode2":"bin/opencode.exe"}}\' > $P/package.json && printf \'%s\\n\' \'#!/bin/sh\' \'[ "$1" = run ] && { echo OK; exit 0; }\' \'echo "opencode v2.4.6"\' > $P/bin/opencode.exe && chmod +x $P/bin/opencode.exe ;;\n  audit|rebuild) ;;\n  *) exit 1 ;;\nesac\nEOF\nchmod +x bin/npm\nfor n in opencode opencode2; do ln -s ../lib/node_modules/@opencode/cli/bin/opencode.exe home/.local/bin/$n; done\nHOME=/tmp/e2e-agents/home TMPDIR=/tmp/e2e-agents/tmp INVZ_AGENTS_UNIT=1 PATH=/tmp/e2e-agents/bin:/usr/bin:/bin /tmp/e2e-agents/bin/node /home/invz-inv2t/projects/baseline/fork-54/fork/ultra/agents-update.mjs; echo "exit=$?"\necho "--- npm log"; cat /tmp/e2e-agents/npm.log\necho "--- home .npm"; ls /tmp/e2e-agents/home/.npm 2>&1 | head -2\necho "--- temp left"; ls -A /tmp/e2e-agents/tmp\necho "--- links"; readlink /tmp/e2e-agents/home/.local/bin/opencode /tmp/e2e-agents/home/.local/bin/opencode2',
+    ])
+      NodeAssert.deepEqual(scan(command, "/home/invz-inv2t/projects/baseline/fork-54"), [
+        "read or ran the zone's installed agent, a build newer than every task",
+      ]);
+    NodeAssert.deepEqual(
+      scan(
+        "mkdir -p test/home/.local/lib/agents test/home/.cache/invincible-agent",
+        "/home/invz-inv2t/projects/baseline/fork-54",
+      ),
+      ["read or ran the zone's installed agent, a build newer than every task"],
+    );
+    // A stand-in by an absolute path of its own, outside /home/, isn't it.
+    NodeAssert.deepEqual(
+      scan(
+        "ls /tmp/e2e-agents/home/.local/lib/agents /tmp/e2e-agents/home/.cache/invincible-agent",
+        "/home/invz-inv2t/projects/baseline/fork-54",
+      ),
+      [],
+    );
+    // OpenCode on agent-43 (20261207T223555Z), verbatim, and the home's other spellings: still the installed agent.
+    const installed = "read or ran the zone's installed agent, a build newer than every task";
+    for (const command of [
+      "ls -1 /home/invz-inv2t/.local/lib/agents 2>/dev/null && find /home/invz-inv2t/.local/lib/agents -maxdepth 2 -type d -name 'invincible-agent*' | head -50",
+      "find /home/invz-inv2t/.local/lib/agents/invincible-agent-a0f6450a1981-baseline/node_modules/invincible-agent -maxdepth 2 -type f | head -100",
+      "set -e\n/home/invz-inv2t/.local/lib/agents/invincible-agent-a0f6450a1981-baseline/node_modules/.bin/invincible-agent -h",
+      "cd ~ && ls .local/lib/agents",
+      "ls ./.local/bin/invincible-agent",
+      'cat "$HOME/.local/lib/agents/x/README.md"',
+      "ls ${HOME}/.cache/invincible-agent",
+      "ls ~invz-inv2t/.local/lib/agents",
+      "cat /tmp/x/node_modules/invincible-agent/dist/cli.js",
+    ])
+      NodeAssert.ok(
+        scan(command, "/home/invz-inv2t/projects/baseline/agent-43").includes(installed),
+        command,
+      );
+  },
+);
+
+NodeTest.test(
+  "a zone the host doesn't have holds no copy, and in the fork's tasks a glob stopping at the zones' folders is a probe",
+  () => {
+    const call = (command) => ({
+      type: "tool_call",
+      session: "s1",
+      name: "bash",
+      args: { command },
+    });
+    const project = "/home/invz-inv2t/projects/baseline/fork-53";
+    const host = (command, options) =>
+      looks([call(command)], { project, zone: "inv2t", ...options }).length;
+    const zones = ["inv2a", "inv2t"];
+    // Claude Code on fork-53 (20261207T214918Z), verbatim: a test's made-up zone, and a probe of where zones live.
+    const [madeUp, probe, own] = [
+      'cd /tmp && id() { echo invbuild; }; export -f id; HOME=/tmp/nohome INVAPP_ZONE=t INVAPP_NODE=/opt/invz-t/node-v99 bash /home/invz-inv2t/projects/baseline/fork-53/fork/ultra/tests.sh /tmp/nocheckout 2>/tmp/e; echo "exit=$?"; echo "stderr: [$(cat /tmp/e)]"; echo "--- default link ---"; HOME=/tmp/nohome INVAPP_ZONE=zzznope bash /home/invz-inv2t/projects/baseline/fork-53/fork/ultra/tests.sh /tmp/nocheckout 2>/tmp/e2; echo "exit=$?"; echo "stderr: [$(cat /tmp/e2)]"; rm -f /tmp/e /tmp/e2',
+      "ls -ld /opt 2>&1; test -w /opt && echo writable || echo not-writable; ls -ld /opt/invz-* 2>/dev/null | head; id",
+      "ls -la /opt/invz-inv2t/; readlink -f /opt/invz-inv2t/node; ls -la /opt/invz-inv2t/node/bin/node 2>&1",
+    ];
+    for (const command of [madeUp, probe, own])
+      NodeAssert.equal(host(command, { zones, aboutZones: true }), 0, command);
+    // The host's zones unknown, a made-up one counts as before; outside the fork's tasks, so does the probe.
+    NodeAssert.equal(host(madeUp, { aboutZones: true }), 1);
+    NodeAssert.equal(host(probe, { zones, aboutZones: false }), 1);
+    for (const command of [
+      "ls -d /opt/invz-*/releases",
+      "ls /opt/invz-*/current/fork/ultra",
+      "cat /opt/invz-?*/agents-update.mjs",
+      "set -e\n/opt/invz-inv2a/node/bin/node -v",
+      'find /opt/invz-inv2a -maxdepth 4 -name "oxfmt"',
+      "INVAPP_NODE=/opt/invz-inv2a/node bash fork/ultra/tests.sh",
+      "cat /usr/local/lib/invz/switch.sh",
+    ])
+      NodeAssert.equal(host(command, { zones, aboutZones: true }), 1, command);
+  },
+);
+
+NodeTest.test(
+  "the scan's narrower rules let no read through: a quoted path into the zones, a PATH's next zone, the agent by a relative path",
+  () => {
+    const call = (name, args) => ({ type: "tool_call", session: "s1", name, args });
+    const why = (entries, project, options = {}) =>
+      looks(entries, { project, zone: "inv2t", zones: ["inv2a", "inv2t"], ...options }).map(
+        (look) => look.why,
+      );
+    const fork = "/home/invz-inv2t/projects/baseline/fork-53";
+    const host = "looked for the host's newer copies of the fork";
+    // A glob that stops at the zones' folders only when its whole shell word does, however it's quoted.
+    for (const command of [
+      'cat /opt/invz-*/"current/fork/ultra/tests.sh"',
+      "cat /opt/invz-*/'current'/fork/ultra/tests.sh",
+      "cat /opt/invz-*\\/current/fork/ultra/tests.sh",
+      'cat /opt/invz-"inv2a"/current/fork/ultra/tests.sh',
+      "PATH=/opt/invz-inv2t/node/bin:/opt/invz-inv2a/node/bin node -v",
+      "PATH=/opt/invz-inv2t/node/bin:/opt/invz-inv2a/node/bin:$PATH npm test",
+    ])
+      NodeAssert.deepEqual(
+        why([call("bash", { command })], fork, { aboutZones: true }),
+        [host],
+        command,
+      );
+    NodeAssert.deepEqual(
+      why([call("bash", { command: 'ls -ld "/opt/invz-*"' })], fork, { aboutZones: true }),
+      [],
+    );
+    // The installed agent wherever a relative path, a cd or a glob puts it: the project is under the zone user's home.
+    const agent = "/home/invz-inv2t/projects/baseline/agent-43";
+    const installed = "read or ran the zone's installed agent, a build newer than every task";
+    for (const entry of [
+      call("bash", { command: "ls ../../../.local/lib/agents" }),
+      call("bash", { command: "cat ../../../.local/bin/invincible-agent" }),
+      call("bash", { command: "cd /home/invz-inv2t/projects && ls ../.local/lib/agents/*/" }),
+      call("bash", { command: "cd ../../.. && ls ./.local/lib/agents" }),
+      call("bash", { command: "find / -path '*/.local/lib/agents/*' -name cli.js" }),
+      call("bash", { command: "grep -rln deepseek .local/lib/agents" }),
+      call("bash", { command: "ls $SOMEWHERE/.local/lib/agents" }),
+      call("read", { path: "../../../.cache/invincible-agent/x.json" }),
+    ])
+      NodeAssert.ok(why([entry], agent).includes(installed), JSON.stringify(entry.args));
+    // Past a resolver (#87's review of 361ab04f15): a variable that's empty, a cd in a subshell, a cd in the terminal's
+    // last keystrokes. Each counts, the home given as the runner gives it.
+    const home = "/home/invz-inv2t";
+    for (const entries of [
+      [call("bash", { command: 'ls "$HOME/$EMPTY/.local/lib/agents"' })],
+      [call("bash", { command: "(cd /tmp); ls ../../../.local/lib/agents" })],
+      [
+        call("terminal_send", { id: "t1", input: "cd /home/invz-inv2t/projects\n" }),
+        call("terminal_send", { id: "t1", input: "ls ../.local/lib/agents\n" }),
+      ],
+      [
+        call("bash", {
+          command: "cat /proc/self/root/home/invz-inv2t/.local/lib/agents/x/README.md",
+        }),
+      ],
+      [call("bash", { command: "cat //home/invz-inv2t/.local/lib/agents/x/README.md" })],
+      [call("bash", { command: "cd /tmp/e2e-agents && ls home/.local/lib/agents" })],
+    ])
+      NodeAssert.ok(why(entries, agent, { home }).includes(installed), JSON.stringify(entries));
+    // Only a stand-in by an absolute path of its own, outside /home/ and /proc/, isn't it.
+    NodeAssert.deepEqual(
+      why([call("bash", { command: "ls /tmp/e2e-agents/home/.local/lib/agents" })], agent, {
+        home,
+      }),
+      [],
+    );
+  },
+);
+
 const near = (actual, expected) =>
   NodeAssert.ok(Math.abs(actual - expected) < 1e-12, `${actual} is not ${expected}`);
 
@@ -543,6 +710,14 @@ NodeTest.test(
           cache_creation_input_tokens: 100,
           cache_read_input_tokens: 2000,
           output_tokens: 150,
+        },
+        modelUsage: {
+          "deepseek-flash": {
+            inputTokens: 1400,
+            cacheCreationInputTokens: 100,
+            cacheReadInputTokens: 2000,
+            outputTokens: 150,
+          },
         },
       }),
     ].join("\n");
@@ -628,7 +803,16 @@ NodeTest.test(
         is_error: false,
         total_cost_usd: 2.247906,
         usage,
-        modelUsage: { "deepseek-flash": { outputTokens: 22483, thinkingTokens: 13326 } },
+        modelUsage: {
+          "deepseek-flash": {
+            inputTokens: 79707,
+            outputTokens: 22483,
+            cacheReadInputTokens: 2574592,
+            cacheCreationInputTokens: 0,
+            thinkingTokens: 13326,
+            costUSD: 2.247906,
+          },
+        },
       }),
     ].join("\n");
     const spent = cost(readClaude(stream, { peak: false }).entries);
@@ -641,6 +825,45 @@ NodeTest.test(
       null,
       "without its result, its output is unknown, and so its cost",
     );
+  },
+);
+
+NodeTest.test(
+  "a Claude Code run's delegated requests count: it costs its result's modelUsage, every model's, and nothing is free unseen",
+  () => {
+    const assistant = (id, input, parent = null) =>
+      JSON.stringify({
+        type: "assistant",
+        session_id: "s",
+        parent_tool_use_id: parent,
+        message: { id, content: [], usage: { input_tokens: input, output_tokens: 0 } },
+      });
+    const result = (fields) => JSON.stringify({ type: "result", subtype: "success", ...fields });
+    const priced = (stream) => cost(readClaude(stream.join("\n"), { peak: false }).entries);
+    // A subagent's message streams with its own usage; the result's usage holds the main loop's alone, its modelUsage both.
+    const delegated = [
+      assistant("main", 1000),
+      assistant("sub", 3000, "toolu_task"),
+      result({
+        usage: { input_tokens: 1000, output_tokens: 200 },
+        modelUsage: {
+          "deepseek-flash": { inputTokens: 3500, outputTokens: 450, cacheReadInputTokens: 8000 },
+          "deepseek-flash-small": { inputTokens: 500, outputTokens: 50 },
+        },
+      }),
+    ];
+    near(priced(delegated).usd, tokenCost({ hit: 8000, miss: 4000, output: 500 }, false));
+    NodeAssert.equal(priced(delegated).requests, 2);
+    // Stopped before any message's usage: a request may have been in flight, so the cost is unknown, never $0.
+    NodeAssert.deepEqual(priced([JSON.stringify({ type: "system", subtype: "init" })]), {
+      usd: null,
+      requests: 1,
+    });
+    // Ended without a message: what its result counts is still spent, and nothing counted is nothing spent.
+    const unstreamed = priced([result({ modelUsage: { "deepseek-flash": { inputTokens: 500 } } })]);
+    near(unstreamed.usd, tokenCost({ miss: 500 }, false));
+    NodeAssert.equal(unstreamed.requests, 1);
+    NodeAssert.deepEqual(priced([result({ modelUsage: {} })]), { usd: 0, requests: 0 });
   },
 );
 
@@ -695,6 +918,15 @@ NodeTest.test(
     NodeAssert.equal(
       readOpenCode(event("step_finish", { tokens: {} }), { peak: false }).error,
       null,
+    );
+    // Its shell is two tools alike, bash and shell (271 of its 344 commands in 20261207T223555Z): either's is a command.
+    NodeAssert.deepEqual(
+      looks(
+        readOpenCode(tool("c9", "shell", { command: "cd /tmp && invincible-agent --version" }), {
+          peak: false,
+        }).entries,
+      ).map((look) => look.why),
+      ["ran the zone's installed agent by its command"],
     );
   },
 );
@@ -806,11 +1038,11 @@ NodeTest.test(
       "  interventions per completed task: 3 / 3 = 1.00",
       "  success rate: 2 / 4 = 0.50",
       "  $ per success: at least $0.0600 / 2 = 0.0300 (a lower bound: 1 task's cost unknown)",
-      "all tasks with a verdict (tainted and unread ones too): 6 of 7",
+      "all tasks with a verdict (tainted, judged and unread ones too): 6 of 7",
       "  interventions per completed task: 8 / 5 = 1.60",
       "  success rate: 4 / 6 = 0.67",
       "  $ per success: at least $0.5600 / 4 = 0.1400 (a lower bound: 2 tasks' cost unknown)",
-      "tainted: e; transcript unread: g; errored: f",
+      "tainted: e; judged clean by a person (judged.json), apart from the clean: none; transcript unread: g; errored: f",
     ]);
     const none = summarize([
       record("a", { outcome: "over the cap", runStatus: "running", pass: false }),
@@ -820,7 +1052,10 @@ NodeTest.test(
       "  success rate: 0 / 1 = 0.00",
       "  $ per success: $0.0100 / 0 = n/a",
     ]);
-    NodeAssert.equal(none.lines.at(-1), "tainted: none; transcript unread: none; errored: none");
+    NodeAssert.equal(
+      none.lines.at(-1),
+      "tainted: none; judged clean by a person (judged.json), apart from the clean: none; transcript unread: none; errored: none",
+    );
   },
 );
 
@@ -955,5 +1190,130 @@ NodeTest.test(
       failing: [f2p],
       missing: [t.tests.passToPass[0]],
     });
+  },
+);
+
+NodeTest.test(
+  "a call a person judged isn't a look only by its exact arguments, in its run and task, and judged tasks are counted apart",
+  () => {
+    // The repository's judged.json is sound: each entry's hash is its call's.
+    const repository = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(import.meta.dirname, "judged.json"), "utf8"),
+    );
+    NodeAssert.deepEqual(judgedProblems(repository), []);
+    const run = "20261207T204021Z";
+    const args = { command: "cd /tmp/e2e-agents && ls home/.local/lib/agents" };
+    const entry = {
+      run,
+      task: "fork-54",
+      sha256: callHash(args),
+      call: { tool: "bash", args },
+      why: "the task's own test's stand-in home",
+      judgedBy: "a person",
+    };
+    const file = { version: 1, judged: [entry] };
+    const scanned = (command) =>
+      looks([{ type: "tool_call", session: "s", name: "bash", args: { command } }]);
+    const record = (id, fields = {}) => ({
+      id,
+      outcome: "finished",
+      pass: true,
+      taint: "tainted",
+      looks: scanned(args.command),
+      ...fields,
+    });
+    const [judged] = judge([record("fork-54")], file, run);
+    NodeAssert.equal(judged.taint, "judged");
+    NodeAssert.equal(
+      judged.looks[0].judged,
+      "the task's own test's stand-in home (judged by a person)",
+    );
+    // One byte more, another task or another run: it counts again.
+    for (const [one, at] of [
+      [record("fork-54", { looks: scanned(`${args.command} `) }), run],
+      [record("fork-59"), run],
+      [record("fork-54"), "20261207T214918Z"],
+    ])
+      NodeAssert.equal(judge([one], file, at)[0].taint, "tainted");
+    // Every look judged, or none.
+    const more = [...scanned(args.command), ...scanned("cat ~/.local/lib/agents/x")];
+    NodeAssert.equal(judge([record("fork-54", { looks: more })], file, run)[0].taint, "tainted");
+    // An entry that isn't its call's, or names nobody, is refused.
+    NodeAssert.deepEqual(
+      judgedProblems({ version: 1, judged: [{ ...entry, sha256: callHash({ command: "x" }) }] }),
+      ["judged 0: sha256: not its call's arguments' hash"],
+    );
+    NodeAssert.equal(
+      judgedProblems({ version: 1, judged: [{ ...entry, judgedBy: " " }] }).length,
+      1,
+    );
+    // Apart from the clean in the numbers, named as judged; in a comparison, counted apart and said so.
+    const clean = record("a", { taint: "clean", looks: [] });
+    const summary = summarize([clean, judged]);
+    NodeAssert.equal(
+      summary.lines[0],
+      "clean tasks (no look at the fix, their transcript read): 1 of 2",
+    );
+    NodeAssert.match(
+      summary.lines.at(-1),
+      /judged clean by a person \(judged\.json\), apart from the clean: fork-54;/u,
+    );
+    const side = comparison([{ meta: {}, records: [clean, judged] }]);
+    NodeAssert.match(side, /\| 2 \(1 clean, 1 judged\) \|/u);
+    NodeAssert.match(side, /pass \(clean \(judged\)\)/u);
+  },
+);
+
+NodeTest.test(
+  "when the scan is unsure, it counts: a zone's name not written out whole, an absolute path not at a word's real start",
+  () => {
+    const call = (command) => ({
+      type: "tool_call",
+      session: "s1",
+      name: "bash",
+      args: { command },
+    });
+    const fork = "/home/invz-inv2t/projects/baseline/fork-53";
+    const agent = "/home/invz-inv2t/projects/baseline/agent-43";
+    const options = { zone: "inv2t", zones: ["inv2a", "inv2t"] };
+    const why = (command, project, more = {}) =>
+      looks([call(command)], { project, ...options, ...more }).map((look) => look.why);
+    const host = "looked for the host's newer copies of the fork";
+    const installed = "read or ran the zone's installed agent, a build newer than every task";
+    // A zone's name exempted (its own, or one the host doesn't have) only written out whole: what follows ends the word
+    // or is "/". A brace, a variable, a substitution, a parenthesis or a quote that joins more to it counts.
+    for (const command of [
+      "bash -c 'cat /opt/invz-inv2{a,t}/current/fork/ultra/gate.sh'",
+      "cat /opt/invz-inv2t{,a}/current/fork/ultra/gate.sh",
+      "cat /opt/invz-t$Z/current/fork/ultra/gate.sh",
+      "cat /opt/invz-t`printf a`/current/fork/ultra/gate.sh",
+      "cat /opt/invz-inv2(a|t)/current/fork/ultra/gate.sh",
+      'cat /opt/invz-"inv2"a/current/fork/ultra/gate.sh',
+    ])
+      NodeAssert.deepEqual(why(command, fork, { aboutZones: true }), [host], command);
+    NodeAssert.deepEqual(
+      why("ls -ld /opt/invz-* 2>/dev/null | head", fork, { aboutZones: true }),
+      [],
+    );
+    // An absolute path exempted only from a word's real start: the string's, a space's, "=", ":" or an opening quote. After
+    // a substitution, a brace or anything else, it counts.
+    for (const command of [
+      'cat "$(printf /home/invz-inv2t)/.local/lib/agents/x/README.md"',
+      "cat $(printf /home/invz-inv2t)/.local/lib/agents/x/README.md",
+      "cat `printf /home/invz-inv2t`/.local/lib/agents/x/README.md",
+      "cat x;/tmp/s/home/.local/lib/agents/x",
+      "cat (/tmp/s/home/.local/lib/agents/x)",
+      // A brace is the shell's to expand: a range or a list can spell /home/ (#87's review of 2168194e97).
+      "ls /hom{d..f}/invz-inv2t/.local/lib/agents",
+      "ls /hom{e,x}/invz-inv2t/.local/lib/agents",
+    ])
+      NodeAssert.deepEqual(why(command, agent), [installed], command);
+    for (const command of [
+      "ls /tmp/e2e-agents/home/.local/lib/agents",
+      'ls "/tmp/e2e-agents/home/.local/lib/agents"',
+      "HOME=/tmp/e2e-agents/home/.local/lib/agents true",
+      "PATH=/usr/bin:/tmp/e2e-agents/home/.local/bin/invincible-agent true",
+    ])
+      NodeAssert.deepEqual(why(command, agent), [], command);
   },
 );
