@@ -1,6 +1,8 @@
 // The bots' own logic (fork/workflows/BOTS.md), apart from their workflows (fork/workflows/bot.ts) so node --test
 // reaches it (fork/workflows/bot.test.ts): who a room message reaches, a bot's record, its brief, its memory and its
 // day's cap. The workflow loader skips folders, so nothing here loads as a workflow.
+import * as NodeCrypto from "node:crypto";
+
 import { fenced } from "./checks.mjs";
 import { costLabel, isCodex } from "./team.mjs";
 
@@ -359,27 +361,49 @@ export function dayQuestion({ name, text, reached }) {
 const shellQuoted = (text) => `'${text.replaceAll("'", "'\\''")}'`;
 // The keeper's command: a name or a path, which the shell reads as nothing else (`invapp-<zone>` on Ultra).
 const COMMAND = /^[A-Za-z0-9._/-]+$/u;
+const TERMINATOR = /^ROOM_MESSAGE_[0-9a-f]{16}$/u;
+// Node reads the message from the heredoc and starts the command itself: no shell reads the message, and the heredoc
+// stays outside `$(…)`, where macOS's bash 3.2 can't parse an apostrophe in one. No `'` in it: it's in single quotes.
+const PASS_ON = [
+  'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {',
+  "const [command, project] = process.argv.slice(1);",
+  'const done = require("node:child_process").spawnSync(command, ["workflow", "start", "room", "--key", "room-" + crypto.randomUUID(), "--input", JSON.stringify({ project, text: s })], { stdio: "inherit" });',
+  "if (done.error) console.error(done.error.message);",
+  "process.exit(done.status ?? 1); })",
+].join(" ");
+
+/**
+ * A room's own heredoc terminator, which room-open makes once, in a step: a line of the owner's message that matched it
+ * would end the heredoc early and run the rest as shell, so it is one no message holds by chance.
+ */
+export function newTerminator() {
+  return `ROOM_MESSAGE_${NodeCrypto.randomBytes(8).toString("hex")}`;
+}
 
 /**
  * The keeper's brief, the room's first message: it passes each message on, verbatim, with `command`, and decides
  * nothing.
  */
-export function keeperBrief({ project, command = "invapp" }) {
+export function keeperBrief({ project, command = "invapp", end }) {
   if (typeof command !== "string" || !COMMAND.test(command)) {
     throw new Error(`the keeper's command is a name or a path: not ${JSON.stringify(command)}`);
+  }
+  if (typeof end !== "string" || !TERMINATOR.test(end)) {
+    throw new Error(
+      `the room's heredoc terminator is ROOM_MESSAGE_ and 16 hex digits: not ${JSON.stringify(end)}`,
+    );
   }
   return [
     `You keep this room, where the owner writes to the bots of the project at ${project}.`,
     "",
     "Your only job: pass each message the owner writes here, verbatim, to the room workflow, then say in one line that you passed it. You never decide who a message is for (the room workflow does), you never change it, you never answer it and you never do what it asks.",
     "",
-    "To pass a message, run this, with the message exactly as the owner wrote it between the two ROOM_MESSAGE lines, and nothing else changed:",
+    `To pass a message, run this, with the message exactly as the owner wrote it in place of the line <the owner's message>, between the line that ends <<'${end}' and the line ${end}, and nothing else changed. It runs \`${command} workflow start room --key room-<uuid> --input <the project and the message, as JSON>\` for you:`,
     "",
     "```sh",
-    `${command} workflow start room --key "room-$(node -p 'crypto.randomUUID()')" --input "$(node -e 'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => console.log(JSON.stringify({ project: process.argv[1], text: s })))' ${shellQuoted(project)} <<'ROOM_MESSAGE'`,
+    `node -e '${PASS_ON}' ${shellQuoted(command)} ${shellQuoted(project)} <<'${end}'`,
     "<the owner's message>",
-    "ROOM_MESSAGE",
-    ')"',
+    end,
     "```",
     "",
     "If that command fails, say so in one line with its error, and don't try another way.",

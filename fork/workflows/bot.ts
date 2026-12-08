@@ -17,6 +17,7 @@ import {
   keeperBrief,
   memoryNotes,
   mergeMemory,
+  newTerminator,
   readBot,
   reportLine,
   roomNotice,
@@ -381,12 +382,14 @@ workflow(
         `the room is open already, in thread ${open.threadId}: delete ${roomKey(payload.project)} from the workflow store to open another`,
       );
     }
+    // The room's own heredoc terminator, made once: a replay keeps it, so the brief stays the one the keeper was given.
+    const end = yield* step("terminator", { returns: Schema.String }, Effect.sync(newTerminator));
     const keeper = yield* agent.try("room", {
       project: payload.project,
       title: "Room",
       runtimeMode: "full-access",
       ...(payload.model === undefined ? {} : { model: payload.model }),
-      brief: keeperBrief({ project: payload.project, command: payload.command }),
+      brief: keeperBrief({ project: payload.project, command: payload.command, end }),
       timeout: "30 minutes",
     });
     if (keeper.outcome === "failed") return yield* stop(`the room couldn't open: ${keeper.reason}`);

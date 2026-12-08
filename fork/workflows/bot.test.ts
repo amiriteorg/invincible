@@ -2,6 +2,10 @@
 // The bots' own logic (fork/workflows/lib/bot.mjs, BOTS.md): who a room message reaches, a bot's record, its brief with
 // its memory fenced as data, the memory's merge, and the day's cap.
 import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
 import {
@@ -17,6 +21,7 @@ import {
   looksSecret,
   memoryNotes,
   mergeMemory,
+  newTerminator,
   readBot,
   reportLine,
   roomNotice,
@@ -27,6 +32,8 @@ import {
 const RUN = "2421476cbdeb84a8c0a2562e1be9f643";
 const PROJECT = "/srv/repos/web";
 const CLAUDE = { instanceId: "claudeAgent", model: "claude-haiku-4-5" };
+// A room's own heredoc terminator, as room-open makes one.
+const END = "ROOM_MESSAGE_0123456789abcdef";
 
 const record = (more: Record<string, unknown> = {}) => ({
   project: PROJECT,
@@ -403,7 +410,7 @@ NodeTest.test("the spend question names the bot, the task, the day's spend and i
 });
 
 NodeTest.test("the keeper passes each message on verbatim, and never routes or answers it", () => {
-  const brief = keeperBrief({ project: "/srv/repos/it's web" });
+  const brief = keeperBrief({ project: "/srv/repos/it's web", end: END });
   NodeAssert.match(brief, /verbatim/);
   NodeAssert.match(brief, /invapp workflow start room --key/);
   // With the server's own Node, which a zone's PATH carries, never a JSON written by hand.
@@ -419,14 +426,15 @@ NodeTest.test("the keeper passes each message on verbatim, and never routes or a
 NodeTest.test(
   "the keeper's command is invapp unless the room names another, and only a plain name or path",
   () => {
-    const command = (brief: string) => /^(\S+) workflow start room --key/m.exec(brief)?.[1];
-    NodeAssert.equal(command(keeperBrief({ project: PROJECT })), "invapp");
+    // The command Node is given to start: the first argument after its script.
+    const command = (brief: string) => /^node -e '[^']*' '([^']*)' /m.exec(brief)?.[1];
+    NodeAssert.equal(command(keeperBrief({ project: PROJECT, end: END })), "invapp");
     NodeAssert.equal(
-      command(keeperBrief({ project: PROJECT, command: "invapp-inv2a" })),
+      command(keeperBrief({ project: PROJECT, command: "invapp-inv2a", end: END })),
       "invapp-inv2a",
     );
     NodeAssert.equal(
-      command(keeperBrief({ project: PROJECT, command: "/usr/local/bin/invapp-inv2a" })),
+      command(keeperBrief({ project: PROJECT, command: "/usr/local/bin/invapp-inv2a", end: END })),
       "/usr/local/bin/invapp-inv2a",
     );
     for (const bad of [
@@ -441,10 +449,106 @@ NodeTest.test(
       "x&",
     ]) {
       NodeAssert.throws(
-        () => keeperBrief({ project: PROJECT, command: bad }),
+        () => keeperBrief({ project: PROJECT, command: bad, end: END }),
         /command/,
         JSON.stringify(bad),
       );
+    }
+  },
+);
+
+NodeTest.test(
+  "the brief's heredoc ends at the room's own terminator, ROOM_MESSAGE_ and 16 random hex digits",
+  () => {
+    const lines = keeperBrief({ project: PROJECT, end: END }).split("\n");
+    NodeAssert.ok(lines.some((line) => line.endsWith(`<<'${END}'`)));
+    NodeAssert.ok(lines.includes(END));
+    NodeAssert.ok(
+      !lines.some((line) => line === "ROOM_MESSAGE" || line.endsWith("<<'ROOM_MESSAGE'")),
+    );
+    for (const end of [
+      undefined,
+      "ROOM_MESSAGE",
+      "ROOM_MESSAGE_0123",
+      "ROOM_MESSAGE_0123456789ABCDEF",
+      "EOF",
+      `${END}\nid`,
+    ]) {
+      NodeAssert.throws(
+        () => keeperBrief({ project: PROJECT, end }),
+        /terminator/,
+        JSON.stringify(end),
+      );
+    }
+    const one = newTerminator();
+    NodeAssert.match(one, /^ROOM_MESSAGE_[0-9a-f]{16}$/);
+    NodeAssert.notEqual(newTerminator(), one);
+  },
+);
+
+NodeTest.test(
+  "the keeper's command passes a message verbatim, a line ROOM_MESSAGE and shell in it included",
+  () => {
+    const dir = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "keeper-test-")),
+    );
+    try {
+      // A stand-in for the command: it writes the arguments it was given, NUL-separated.
+      const bin = NodePath.join(dir, "bin");
+      NodeFS.mkdirSync(bin);
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "invapp"),
+        '#!/bin/sh\nprintf "%s\\0" "$@" > "$KEEPER_OUT"\n',
+        {
+          mode: 0o755,
+        },
+      );
+      const ran = NodePath.join(dir, "ran");
+      const messages = [
+        // The old terminator, then shell: with a terminator of its own, the room runs none of it.
+        ["Here it ends?", "ROOM_MESSAGE", `touch ${ran}`].join("\n"),
+        [
+          `It's "quoted", with $HOME, \`id\`, $(id) and a back\\slash`,
+          "ROOM_MESSAGE",
+          `touch ${ran}`,
+          ')"',
+          "ROOM_MESSAGE_0000000000000000",
+          "  the end, @docs 🚀",
+        ].join("\n"),
+      ];
+      const project = "/srv/repos/it's web";
+      const command = keeperBrief({ project, end: END }).split("```sh\n")[1]!.split("\n```")[0]!;
+      const shells = ["bash", "zsh"].filter(
+        (shell) => NodeChildProcess.spawnSync(shell, ["-c", "exit 0"]).status === 0,
+      );
+      NodeAssert.ok(shells.includes("bash"));
+      for (const shell of shells) {
+        for (const [n, message] of messages.entries()) {
+          const out = NodePath.join(dir, `${shell}-${n}.out`);
+          const done = NodeChildProcess.spawnSync(
+            shell,
+            ["-c", command.replace("<the owner's message>", message)],
+            {
+              encoding: "utf8",
+              env: {
+                PATH: [bin, NodePath.dirname(process.execPath), "/usr/bin", "/bin"].join(":"),
+                KEEPER_OUT: out,
+              },
+            },
+          );
+          NodeAssert.ok(!NodeFS.existsSync(ran), `${shell} ran a line of message ${n}`);
+          NodeAssert.equal(done.status, 0, `${shell}, message ${n}: ${done.stderr}`);
+          const given = NodeFS.readFileSync(out, "utf8").split("\0").slice(0, -1);
+          NodeAssert.deepEqual(given.slice(0, 3), ["workflow", "start", "room"]);
+          NodeAssert.match(given[given.indexOf("--key") + 1]!, /^room-[0-9a-f-]{36}$/);
+          NodeAssert.deepEqual(JSON.parse(given[given.indexOf("--input") + 1]!), {
+            project,
+            text: `${message}\n`,
+          });
+        }
+      }
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
     }
   },
 );
