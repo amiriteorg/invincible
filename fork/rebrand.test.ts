@@ -542,6 +542,24 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "the product takes the article its name begins with: an Invincible, not a Invincible",
+  () => {
+    NodeAssert.equal(
+      rebrand("A T3 Code server is already running."),
+      `An ${PRODUCT} server is already running.`,
+    );
+    NodeAssert.equal(rebrand("is not a T3 Code policy key"), `is not an ${PRODUCT} policy key`);
+    NodeAssert.equal(
+      rebrand("not running inside a T3 thread."),
+      `not running inside an ${PRODUCT} thread.`,
+    );
+    NodeAssert.equal(rebrand("Investigate a T3 Code problem"), `Investigate an ${PRODUCT} problem`);
+    // A word that merely ends in "a" keeps what follows.
+    NodeAssert.equal(rebrand("via T3 Code"), `via ${PRODUCT}`);
+  },
+);
+
+NodeTest.test(
   "the web app's page and the name its tabs are titled with are the app's as it is shown, and only they",
   () => {
     const root = NodePath.join(import.meta.dirname, "..");

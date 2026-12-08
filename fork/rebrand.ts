@@ -199,6 +199,8 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
     /(?:\b|(?<=\\n))(?<!\}\s*=\s*)T3(?!:\s*\{)(?=(?:'s|’s|\s+[A-Za-z]|[.,:;)](?:\s|["'`])|-launched\b))/g,
     PRODUCT,
   ],
+  // Upstream's "a T3 Code server" is said "an" before a product whose name begins with a vowel.
+  [new RegExp(`\\b([Aa]) (?=${/^[AEIOU]/.test(PRODUCT) ? PRODUCT : "(?!)"}\\b)`, "g"), "$1n "],
   // The title a tab or window gets for a server on another stage: from the name shown, not the desktop app's baseName,
   // which Electron and its Keychain item are named by.
   [
