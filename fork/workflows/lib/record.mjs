@@ -4,11 +4,14 @@ import * as NodeFS from "node:fs";
 
 /**
  * Appends `line` to `file` unless a line there already has `field` equal to `value`, written by an earlier run of the
- * same step. A line that doesn't parse, as one cut short, matches nothing. Whether it wrote `line`.
+ * same step. A line that doesn't parse, as one cut short, matches nothing, and `line` starts on a line of its own after
+ * it. Whether it wrote `line`.
  */
 export function appendOnce(file, line, { field, value }) {
+  let text = "";
   if (NodeFS.existsSync(file)) {
-    for (const one of NodeFS.readFileSync(file, "utf8").split("\n")) {
+    text = NodeFS.readFileSync(file, "utf8");
+    for (const one of text.split("\n")) {
       if (one.trim() === "") continue;
       let parsed;
       try {
@@ -19,6 +22,6 @@ export function appendOnce(file, line, { field, value }) {
       if (parsed !== null && typeof parsed === "object" && parsed[field] === value) return false;
     }
   }
-  NodeFS.appendFileSync(file, line);
+  NodeFS.appendFileSync(file, text === "" || text.endsWith("\n") ? line : `\n${line}`);
   return true;
 }

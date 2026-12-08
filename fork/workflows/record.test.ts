@@ -49,18 +49,20 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "a line cut short, or a line before keys, matches nothing; a file that can't be read throws",
+  "a line cut short, or a line before keys, matches nothing, and the line after it reads whole; a file that can't be read throws",
   () => {
     const dir = folder();
     const file = NodePath.join(dir, "checks-gate.jsonl");
     NodeFS.writeFileSync(file, `${lineOf({ run: "r", name: "vp" })}{"run":"r","key":"r/gate/1/`);
-    NodeAssert.equal(
+    const again = () =>
       appendOnce(file, lineOf({ run: "r", key: "r/gate/1/" }), {
         field: "key",
         value: "r/gate/1/",
-      }),
-      true,
-    );
+      });
+    NodeAssert.equal(again(), true);
+    const last = NodeFS.readFileSync(file, "utf8").trimEnd().split("\n").at(-1) ?? "";
+    NodeAssert.deepEqual(JSON.parse(last), { run: "r", key: "r/gate/1/" });
+    NodeAssert.equal(again(), false);
     NodeFS.mkdirSync(NodePath.join(dir, "team.jsonl"));
     NodeAssert.throws(() =>
       appendOnce(NodePath.join(dir, "team.jsonl"), lineOf({ run: "r" }), {
