@@ -661,6 +661,8 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       continuationKey: continuationIdentity.continuationKey,
     };
     const effectiveConfig = { ...config, enabled } satisfies AcpRegistrySettings;
+    // An agent the catalog installs and updates itself (Invincible-Agent, invincibleAgent.ts).
+    const managedVersion = catalog.managedVersion?.(effectiveConfig);
     const processEnvironment = yield* mergeProviderInstanceEnvironment(
       environment,
       hostEnvironment,
@@ -989,7 +991,8 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
     const snapshot = yield* makeManagedServerProvider<
       ProviderSnapshotSettings<AcpRegistrySettings>
     >({
-      resolveMaintenance: () => Effect.succeed(MAINTENANCE),
+      resolveMaintenance: (options) =>
+        managedVersion?.maintenance(options) ?? Effect.succeed(MAINTENANCE),
       getSettings: snapshotSettings.getSettings,
       streamSettings: snapshotSettings.streamSettings,
       haveSettingsChanged: haveProviderSnapshotSettingsChanged,
@@ -999,8 +1002,12 @@ export const AcpRegistryDriver: ProviderDriver<AcpRegistrySettings, AcpRegistryD
       enrichSnapshot: Effect.fn("enrichSnapshot")(function* ({
         snapshot,
         getSnapshot,
-        publishSnapshot,
+        publishSnapshot: publish,
       }) {
+        const publishSnapshot = (provider: ServerProvider) =>
+          managedVersion === undefined
+            ? publish(provider)
+            : managedVersion.withVersionAdvisory(provider).pipe(Effect.flatMap(publish));
         let targetSnapshot = snapshot;
         if (!targetSnapshot.installed) {
           if (!hasRegistryAgent) return;
