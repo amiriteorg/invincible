@@ -312,7 +312,7 @@ const problems = viewProblems(read, { ca: NodeFS.readFileSync(ca, "utf8"), resol
 console.log(problems.length === 0 ? "its view: the filter CA, the resolver, the forges at the filter" : `its view NOT as meant: ${problems.join("; ")}`);
 process.exit(problems.length === 0 ? 0 : 1);
 ' "$TRIAL_HERE/run.mjs" "$trial_zone_pid" "$FILTER_DIR/ca.crt" "$RESOLVER_IP" "$FILTER_IP" || trial_failed=1
-walled_rule "${trial_zone_cgroup#/}" "$TRIAL_SLICE_CGROUP" "$trial_mark" > "$TRIAL_DIR/walled.nft"
+walled_rule "${trial_zone_cgroup#/}" "$TRIAL_SLICE_CGROUP" "$trial_mark" "$FILTER_DIR/ranges" > "$TRIAL_DIR/walled.nft"
 /usr/local/sbin/invz-nft-load --validate "$TRIAL_DIR/walled.nft"
 /usr/local/sbin/invz-nft-load "$TRIAL_DIR/walled.nft"
 # Its marker, how the trap knows the table is the trial's: a rule that does nothing but count.

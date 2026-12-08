@@ -406,10 +406,17 @@ const NFT_WORDS = new Set(
   ),
 );
 
-/** The tables and chains nft text names: those it makes, and those its rules go into. */
+/** GitHub's ranges as walls writes them (zone.sh published_ranges), a few: a folder's `ranges` file. */
+const ranges = (dir) => {
+  const file = NodePath.join(dir, "ranges");
+  NodeFS.writeFileSync(file, "140.82.112.0/20\n192.30.252.0/22\n2a0a:a440::/29\n");
+  return file;
+};
+
+/** The tables, sets and chains nft text names: those it makes, and those its rules go into. */
 const nftNames = (text) => [
   ...[...text.matchAll(/^\s*table\s+\S+\s+([^\s{]+)/gmu)].map((match) => match[1]),
-  ...[...text.matchAll(/^\s*chain\s+([^\s{]+)/gmu)].map((match) => match[1]),
+  ...[...text.matchAll(/^\s*(?:chain|set)\s+([^\s{]+)\s*\{/gmu)].map((match) => match[1]),
   ...[...text.matchAll(/^\s*(?:add|insert)\s+rule\s+\S+\s+(\S+)\s+(\S+)/gmu)].flatMap((match) =>
     match.slice(1),
   ),
@@ -419,7 +426,11 @@ NodeTest.test(
   "no table or chain the baseline's nft names is one of nft's own words: walls' table, its egress lines, the zone's egress and loopback tables",
   (t) => {
     const dir = folder(t);
-    const walled = zone(dir, 'walled_rule "$ZONE_CGROUP" "$SLICE_CGROUP" 0x7b0003f4');
+    const walled = zone(
+      dir,
+      'walled_rule "$ZONE_CGROUP" "$SLICE_CGROUP" 0x7b0003f4 "$1"',
+      ranges(dir),
+    );
     NodeAssert.equal(walled.code, 0, walled.err);
     const egress = zone(dir, "egress_rule");
     NodeAssert.equal(egress.code, 0, egress.err);
@@ -455,7 +466,7 @@ NodeTest.test(
     const own = /^0::\/(.+)$/mu.exec(NodeFS.readFileSync("/proc/self/cgroup", "utf8"))?.[1];
     NodeAssert.ok(own, "no cgroup v2 path for this process");
     const file = NodePath.join(dir, "walled.nft");
-    const rule = zone(dir, 'walled_rule "$1" "$1" 0x7b0003f4 > "$2"', own, file);
+    const rule = zone(dir, 'walled_rule "$1" "$1" 0x7b0003f4 "$3" > "$2"', own, file, ranges(dir));
     NodeAssert.equal(rule.code, 0, rule.err);
     const checked = NodeChildProcess.spawnSync("nft", ["-c", "-f", file], { encoding: "utf8" });
     NodeAssert.equal(checked.status, 0, checked.stderr);
@@ -466,18 +477,44 @@ NodeTest.test(
   "the baseline's own table: where the zone's agents run, DNS only through the resolver and the tasks never on the zone's port; the guard takes it",
   (t) => {
     const dir = folder(t);
-    const rule = zone(dir, 'walled_rule "$ZONE_CGROUP" "$SLICE_CGROUP" 0x7b0003f4');
+    const rule = zone(
+      dir,
+      'walled_rule "$ZONE_CGROUP" "$SLICE_CGROUP" 0x7b0003f4 "$1"',
+      ranges(dir),
+    );
     NodeAssert.equal(rule.code, 0, rule.err);
     const zoneUnit = 'socket cgroupv2 level 2 "system.slice/invz-inv2t.service"';
     const tasks = 'socket cgroupv2 level 3 "invz.slice/invz-inv2t.slice/invz-inv2t-baseline.slice"';
+    // GitHub's ranges and the DoH resolvers' addresses refused at once, a TCP reset or an ICMP unreachable, before any
+    // accept: the drop-in's IPAddressDeny only drops them, and a dial would wait out its timeout.
+    const denied = (match, where) => [
+      `    ${match} ip daddr @denied4 meta l4proto tcp reject with tcp reset comment "${where}: GitHub and DoH addresses, TCP"`,
+      `    ${match} ip daddr @denied4 reject with icmpx admin-prohibited comment "${where}: GitHub and DoH addresses"`,
+      `    ${match} ip6 daddr @denied6 meta l4proto tcp reject with tcp reset comment "${where}: GitHub and DoH IPv6 addresses, TCP"`,
+      `    ${match} ip6 daddr @denied6 reject with icmpx admin-prohibited comment "${where}: GitHub and DoH IPv6 addresses"`,
+    ];
     NodeAssert.deepEqual(
       rule.out.split("\n").filter((line) => !line.startsWith("#")),
       [
         "table inet invz_inv2t_baseline",
         "delete table inet invz_inv2t_baseline",
         "table inet invz_inv2t_baseline {",
+        "  set denied4 {",
+        "    type ipv4_addr",
+        "    flags interval",
+        "    auto-merge",
+        "    elements = { 140.82.112.0/20, 192.30.252.0/22, 1.1.1.1, 1.0.0.1, 8.8.8.8, 8.8.4.4, 9.9.9.9, 149.112.112.112, 208.67.222.222, 208.67.220.220 }",
+        "  }",
+        "  set denied6 {",
+        "    type ipv6_addr",
+        "    flags interval",
+        "    auto-merge",
+        "    elements = { 2a0a:a440::/29, 2606:4700:4700::1111, 2606:4700:4700::1001, 2001:4860:4860::8888, 2001:4860:4860::8844, 2620:fe::fe, 2620:fe::9, 2620:119:35::35, 2620:119:53::53 }",
+        "  }",
         "  chain out {",
         "    type filter hook output priority 0; policy accept;",
+        ...denied(zoneUnit, "zone"),
+        ...denied(tasks, "tasks"),
         `    ${zoneUnit} ip daddr 172.31.243.3 meta l4proto { tcp, udp } th dport 53 accept comment "zone: the resolver"`,
         `    ${zoneUnit} meta l4proto { tcp, udp } th dport { 53, 853 } reject comment "zone: no other DNS"`,
         `    ${tasks} ip daddr 172.31.243.3 meta l4proto { tcp, udp } th dport 53 accept comment "tasks: the resolver"`,
@@ -513,9 +550,10 @@ NodeTest.test(
     // Another zone unit and slice (the trial's): each level as its path is deep.
     const other = zone(
       dir,
-      'walled_rule "$1" "$2" 0x7b000001',
+      'walled_rule "$1" "$2" 0x7b000001 "$3"',
       "system.slice/bpft-z1.service",
       "bpft.slice/bpft-z1.slice",
+      ranges(dir),
     ).out;
     NodeAssert.match(
       other,
@@ -529,7 +567,19 @@ NodeTest.test(
     NodeAssert.deepEqual(zone(dir, "task_mark 0x7a0003f4").out, "0x7b0003f4\n");
     for (const bad of ["0x7b0003f4", "0x7a03f4", "7a0003f4", ""])
       NodeAssert.equal(zone(dir, 'task_mark "$1"', bad).code, 1, bad);
-    NodeAssert.equal(zone(dir, 'walled_rule "$ZONE_CGROUP" "$SLICE_CGROUP" 0x7a0003f4').code, 1);
+    NodeAssert.equal(
+      zone(dir, 'walled_rule "$ZONE_CGROUP" "$SLICE_CGROUP" 0x7a0003f4 "$1"', ranges(dir)).code,
+      1,
+    );
+    // No ranges walls read: no table to write.
+    NodeAssert.equal(
+      zone(
+        dir,
+        'walled_rule "$ZONE_CGROUP" "$SLICE_CGROUP" 0x7b0003f4 "$1"',
+        NodePath.join(dir, "none"),
+      ).code,
+      1,
+    );
   },
 );
 

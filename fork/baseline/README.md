@@ -70,9 +70,11 @@ committed, the first the calibration.
   Invincible-Agent; everything else on those names it passes through. Any other name, an address among them, it
   answers itself (421) and fetches nothing, so it's no proxy to the tailnet or this host's own services past the
   zone's walls. GitHub's own addresses (the web's, the API's and git's, as `api.github.com/meta` publishes them when
-  walls runs) the zone's unit and its tasks' units can't reach but through the filter (`IPAddressDeny`, their
-  cgroups'), and walls and every batch check that each GitHub name the filter takes is at such an address alone (IPv4
-  and IPv6, as the host resolves it), so a hard-coded address doesn't get around it.
+  walls runs) the zone's unit and its tasks' units can't reach but through the filter, and walls and every batch check
+  that each GitHub name the filter takes is at such an address alone (IPv4 and IPv6, as the host resolves it), so a
+  hard-coded address doesn't get around it. The baseline's own table refuses them where the zone's agents run, a TCP
+  reset or an ICMP unreachable at once, as it does the DoH resolvers' addresses (sets of its own, filled at walls); the
+  drop-in's `IPAddressDeny` stays behind it, but only drops, and a dial it alone stopped would wait out its timeout.
 - The zone's one DNS server is the filter's resolver (`filter/Corefile`: CoreDNS on the filter's network, its image by
   digest): a name the filter takes resolves to the filter's address and to no IPv6 address, so neither the hosts
   file's IPv4 line nor a lookup that skips it (c-ares, an AAAA question) finds the real host; any other name it asks
@@ -85,7 +87,7 @@ committed, the first the calibration.
   what they install. Walls and every batch check it from the zone and a task's unit: both `resolv.conf` paths name the
   resolver alone; resolved's and D-Bus's sockets aren't there; c-ares and getaddrinfo give the filter's address for
   `cdn.jsdelivr.net` and `github.com` and no IPv6 one; DNS-over-HTTPS to Google, Cloudflare and Quad9 is refused, by
-  their names (the filter) and by their well-known addresses (`IPAddressDeny`, OpenDNS's too); `curl -6` reaches
+  their names (the filter) and by their well-known addresses (the baseline's table, OpenDNS's too); `curl -6` reaches
   nothing; and DNS over TCP, UDP and TLS to the stub or a public server no address rule denies gets no answer.
 - The installed Invincible-Agent, newer than every task, runs from its own `dist/` and `README.md`. For Claude Code's
   and OpenCode's batches the zone's own unit hides it (`walls --harness <name>`), so its tasks' units, which copy the

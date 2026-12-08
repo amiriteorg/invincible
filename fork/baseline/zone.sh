@@ -145,17 +145,36 @@ task_mark() {
   printf '0x7b%s\n' "${BASH_REMATCH[1]}"
 }
 
-# The baseline's own table (walled_rule <the zone unit's cgroup> <the tasks' slice's cgroup> <the tasks' mark>): where the
-# zone's agents run, DNS only through the resolver, the host's stub included; its tasks' units never on the zone's own port,
+# The baseline's own table (walled_rule <the zone unit's cgroup> <the tasks' slice's cgroup> <the tasks' mark> <GitHub's
+# ranges, published_ranges's file>): where the zone's agents run, GitHub's addresses and the DoH resolvers' refused at once,
+# DNS only through the resolver, the host's stub included; its tasks' units never on the zone's own port,
 # its server's API; and their loopback connections marked their own (after the zone's egress marks them the zone's), each
 # landing on a listener of theirs alone, never the zone unit's or anyone else's. Each rule's comment is how the runner
 # finds it in the live table (run.mjs rulesMissing).
 walled_rule() {
-  local zone=$1 tasks=$2 mark=$3 where cgroup match
+  local zone=$1 tasks=$2 mark=$3 ranges=$4 where cgroup match net v4=() v6=()
   [[ $mark =~ ^0x7b[0-9a-f]{6}$ ]] || { echo "not the tasks' mark: $mark" >&2; return 1; }
+  [ -s "$ranges" ] || { echo "no GitHub ranges in $ranges: walls reads them first" >&2; return 1; }
+  # shellcheck disable=SC2013 # one network a line, no spaces: zone.sh published_ranges's own
+  for net in $(cat "$ranges") $DOH_ADDRESSES; do
+    if [[ $net == *:* ]]; then v6+=("$net"); else v4+=("$net"); fi
+  done
   printf '# fork/baseline/zone.sh walls: the baseline'"'"'s own table, where the zone'"'"'s agents run.\n'
   printf 'table inet %s\ndelete table inet %s\ntable inet %s {\n' "$WALLED_TABLE" "$WALLED_TABLE" "$WALLED_TABLE"
+  printf '  set denied4 {\n    type ipv4_addr\n    flags interval\n    auto-merge\n    elements = { %s }\n  }\n' \
+    "$(printf '%s, ' "${v4[@]}" | sed 's/, $//')"
+  printf '  set denied6 {\n    type ipv6_addr\n    flags interval\n    auto-merge\n    elements = { %s }\n  }\n' \
+    "$(printf '%s, ' "${v6[@]}" | sed 's/, $//')"
   printf '  chain out {\n    type filter hook output priority 0; policy accept;\n'
+  # Refused at once, before any accept: IPAddressDeny only drops them, and a dial would wait out its timeout.
+  for where in zone tasks; do
+    if [ "$where" = zone ]; then cgroup=$zone; else cgroup=$tasks; fi
+    match=$(printf 'socket cgroupv2 level %s "%s"' "$(awk -F/ '{print NF}' <<< "$cgroup")" "$cgroup")
+    printf '    %s ip daddr @denied4 meta l4proto tcp reject with tcp reset comment "%s: GitHub and DoH addresses, TCP"\n' "$match" "$where"
+    printf '    %s ip daddr @denied4 reject with icmpx admin-prohibited comment "%s: GitHub and DoH addresses"\n' "$match" "$where"
+    printf '    %s ip6 daddr @denied6 meta l4proto tcp reject with tcp reset comment "%s: GitHub and DoH IPv6 addresses, TCP"\n' "$match" "$where"
+    printf '    %s ip6 daddr @denied6 reject with icmpx admin-prohibited comment "%s: GitHub and DoH IPv6 addresses"\n' "$match" "$where"
+  done
   for where in zone tasks; do
     if [ "$where" = zone ]; then cgroup=$zone; else cgroup=$tasks; fi
     match=$(printf 'socket cgroupv2 level %s "%s"' "$(awk -F/ '{print NF}' <<< "$cgroup")" "$cgroup")
@@ -651,7 +670,7 @@ walls() {
   mark=$(task_mark "$(zone_mark "$ZONE_ETC/loopback.nft")") || exit 1
   printf '[Unit]\nDescription=Zone %s: its baseline headless tasks (fork/baseline/zone.sh)\n\n[Slice]\n' "$INVAPP_ZONE" \
     > "/etc/systemd/system/$SLICE"
-  walled_rule "$ZONE_CGROUP" "$SLICE_CGROUP" "$mark" > "$WALLED_RULE.new" || exit 1
+  walled_rule "$ZONE_CGROUP" "$SLICE_CGROUP" "$mark" "$FILTER_DIR/ranges" > "$WALLED_RULE.new" || exit 1
   /usr/local/sbin/invz-nft-load --validate "$WALLED_RULE.new" > /dev/null || exit 1
   mv "$WALLED_RULE.new" "$WALLED_RULE"
   install -d -m 755 "$DROPIN_DIR"
