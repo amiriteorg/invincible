@@ -16,8 +16,9 @@
 #   run [--out <dir>] [--tasks a,b] [--harness <name>]  the runner as the transient unit invz-baseline (journalctl -u
 #                      invz-baseline -f); --out goes on in a run's folder, its recorded tasks skipped; --harness wrangler
 #                      (the default), invincible-agent, claude-code or opencode
-#   teardown           the zone stopped and its units, drop-ins, key, tables and filter gone; the results kept
-#   purge              after teardown: the zone's user, home and folders, and root's caches; the results kept
+#   teardown           the runner and the zone stopped and their units disabled; the baseline's drop-ins, key, tables,
+#                      filter and resolver gone; the zone's unit files, user and home stay (purge); the results kept
+#   purge              after teardown: the zone's unit files, user, home and folders, and root's caches; the results kept
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 FORK=$(cd "$HERE/.." && pwd)
@@ -309,30 +310,36 @@ filter_certs() {
 }
 
 # Whether a container or network of this name is the baseline's own, by its label (invz.baseline, this zone): "ours",
-# "none" where Docker has no such one, or "another's", which is never reused or removed. owned container|network <name>
+# "none" where Docker says it has no such one, "another's", which is never reused or removed, or "unknown (<Docker's
+# word>)" where Docker doesn't answer, refused as another's is. owned container|network <name>
 owned() {
-  local label
-  if [ "$1" = container ]; then
-    label=$(docker container inspect -f '{{index .Config.Labels "invz.baseline"}}' "$2" 2> /dev/null) || { echo none; return 0; }
+  local format='{{index .Labels "invz.baseline"}}' said
+  [ "$1" = network ] || format='{{index .Config.Labels "invz.baseline"}}'
+  if said=$(docker "$1" inspect -f "$format" "$2" 2>&1); then
+    if [ "$said" = "$INVAPP_ZONE" ]; then echo ours; else echo "another's"; fi
+  elif grep -qiE 'no such|not found' <<< "$said"; then
+    echo none
   else
-    label=$(docker network inspect -f '{{index .Labels "invz.baseline"}}' "$2" 2> /dev/null) || { echo none; return 0; }
+    echo "unknown ($(head -1 <<< "$said"))"
+    return 1
   fi
-  if [ "$label" = "$INVAPP_ZONE" ]; then echo ours; else echo "another's"; fi
 }
 
 # The filter and its resolver, made anew at each walls: their network if a prune or a teardown took it, each container in
 # place of the one before, their configs from the filter's folder; refused, with nothing changed, where a network or
 # container of their names isn't the baseline's own. Nothing else of Docker's is named or looked at.
 filter_up() {
-  local name tries
-  case "$(owned network "$FILTER_NET")" in ours | none) ;; *)
-    echo "the network $FILTER_NET isn't the baseline's: nothing is changed" >&2
+  local name tries verdict
+  verdict=$(owned network "$FILTER_NET") || true
+  case "$verdict" in ours | none) ;; *)
+    echo "the network $FILTER_NET is $verdict: nothing is changed" >&2
     return 1
     ;;
   esac
   for name in "$FILTER" "$RESOLVER"; do
-    case "$(owned container "$name")" in ours | none) ;; *)
-      echo "the container $name isn't the baseline's: nothing is changed" >&2
+    verdict=$(owned container "$name") || true
+    case "$verdict" in ours | none) ;; *)
+      echo "the container $name is $verdict: nothing is changed" >&2
       return 1
       ;;
     esac
@@ -370,26 +377,25 @@ filter_up() {
   return 1
 }
 
-# The filter, its resolver and their network gone, each only where it's the baseline's own: where one of their names is
-# another's, nothing is removed and it says so (1).
+# The filter, its resolver and their network gone, each only where it's the baseline's own. Where one of their names is
+# another's, or Docker doesn't answer, nothing is removed and it says so (1); so does a removal that fails: only what
+# Docker says isn't there counts as gone.
 filter_down() {
-  local name
-  for name in "$FILTER" "$RESOLVER"; do
-    case "$(owned container "$name")" in ours | none) ;; *)
-      echo "the container $name isn't the baseline's: it's left, and so is the rest" >&2
+  local name verdict
+  for name in "container $FILTER" "container $RESOLVER" "network $FILTER_NET"; do
+    verdict=$(owned $name) || true
+    case "$verdict" in ours | none) ;; *)
+      echo "the ${name% *} ${name#* } is $verdict: it's left, and so is the rest" >&2
       return 1
       ;;
     esac
   done
-  case "$(owned network "$FILTER_NET")" in ours | none) ;; *)
-    echo "the network $FILTER_NET isn't the baseline's: it's left, and so is the rest" >&2
-    return 1
-    ;;
-  esac
   for name in "$FILTER" "$RESOLVER"; do
-    [ "$(owned container "$name")" != ours ] || docker rm -f "$name" > /dev/null
+    [ "$(owned container "$name")" = none ] || docker rm -f "$name" > /dev/null \
+      || { echo "the container $name couldn't be removed" >&2; return 1; }
   done
-  [ "$(owned network "$FILTER_NET")" != ours ] || docker network rm "$FILTER_NET" > /dev/null
+  [ "$(owned network "$FILTER_NET")" = none ] || docker network rm "$FILTER_NET" > /dev/null \
+    || { echo "the network $FILTER_NET couldn't be removed" >&2; return 1; }
 }
 
 # Whether what the probe saw is the walls as meant: each path hidden, the server readable, the zone's own folder alone in
@@ -804,7 +810,7 @@ main() {
       lock
       "$step" "$@"
       ;;
-    *) sed -n '2,20p' "$0" >&2; exit 2 ;;
+    *) sed -n '2,21p' "$0" >&2; exit 2 ;;
   esac
 }
 

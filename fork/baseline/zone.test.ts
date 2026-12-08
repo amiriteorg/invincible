@@ -846,17 +846,21 @@ NodeTest.test(
 );
 
 /**
- * docker as the filter's steps meet it: `inspect` shows each name's label from LABELS ("name=label ..."; a name not there
- * is none), and every other call is logged to $LOG with whether the drop-in is still there.
+ * docker as the filter's steps meet it: `inspect` shows each name's label from LABELS ("name=label ..."; for a name not
+ * there Docker says it has no such one), and every other call is logged to $LOG with whether the drop-in is still there.
+ * With DOWN set it answers nothing; with RMFAIL a removal fails.
  */
 const DOCKER = `docker() {
   local name=\${*: -1} entry
+  if [ -n "\${DOWN:-}" ]; then echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock." >&2; return 1; fi
   case "$1 $2" in
     "container inspect" | "network inspect")
       for entry in $LABELS; do [ "\${entry%%=*}" = "$name" ] && { echo "\${entry#*=}"; return 0; }; done
+      echo "Error: No such $1: $name" >&2
       return 1 ;;
   esac
   if [ -e "\${DROPIN_DIR:-/nonexistent}/baseline.conf" ]; then echo "docker $* (drop-in there)" >> "$LOG"; else echo "docker $* (drop-in gone)" >> "$LOG"; fi
+  case "$1 $2" in "rm -f" | "network rm") [ -z "\${RMFAIL:-}" ] || return 1 ;; esac
 }`;
 
 NodeTest.test(
@@ -898,6 +902,13 @@ NodeTest.test(
         "invz-inv2t-filter=coolify",
       ).out,
       "another's\n",
+    );
+    // Docker not answering is no "none": it says so, and every step that asks is refused.
+    const down = zone(dir, `DOWN=1; ${DOCKER}; owned container invz-inv2t-filter`);
+    NodeAssert.equal(down.code, 1);
+    NodeAssert.equal(
+      down.out,
+      "unknown (Cannot connect to the Docker daemon at unix:///var/run/docker.sock.)\n",
     );
     // Up: its own taken down and made again, hardened.
     const up = run(ours, "filter_up");
@@ -944,7 +955,7 @@ NodeTest.test(
     ]) {
       const refused = run(labels, "filter_up");
       NodeAssert.equal(refused.code, 1, labels);
-      NodeAssert.match(refused.err, /isn't the baseline's: nothing is changed/u);
+      NodeAssert.match(refused.err, /is another's: nothing is changed/u);
       NodeAssert.deepEqual(refused.calls, [], labels);
     }
     // Down: its own removed, none there nothing to do, another's left and refused.
@@ -960,6 +971,16 @@ NodeTest.test(
     const left = run("invz-inv2t-filter-net=inv2t invz-inv2t-filter=someone-else", "filter_down");
     NodeAssert.equal(left.code, 1);
     NodeAssert.deepEqual(left.calls, []);
+    // Docker not answering, or a removal that fails: refused, never taken for done.
+    for (const script of ["DOWN=1; filter_up", "DOWN=1; filter_down"]) {
+      const failed = run(ours, script);
+      NodeAssert.equal(failed.code, 1, script);
+      NodeAssert.match(failed.err, /is unknown \(Cannot connect to the Docker daemon/u, script);
+      NodeAssert.deepEqual(failed.calls, [], script);
+    }
+    const stuck = run(ours, "RMFAIL=1; filter_down");
+    NodeAssert.equal(stuck.code, 1);
+    NodeAssert.match(stuck.err, /invz-inv2t-filter couldn't be removed/u);
   },
 );
 
@@ -977,7 +998,7 @@ NodeTest.test(
       const said = zone(
         dir,
         [
-          "LOG=$1 LABELS=$2 D=$3",
+          'LOG=$1 LABELS=$2 D=$3; [ "$LABELS" != DOWN ] || DOWN=1',
           "DROPIN_DIR=$D/dropin EGRESS_DROPIN_DIR=$D/egress ZONE_ETC=$D/etc LAUNCHER=$D/launcher LIB=$D/lib",
           "WORK=$D/work TEARDOWN_OK=$D/work/teardown.ok SLICE=bp-test-nothing.slice",
           "lock() { :; }; zone_quiet() { :; }; nft() { :; }",
@@ -1004,12 +1025,19 @@ NodeTest.test(
       "docker network rm invz-inv2t-filter-net (drop-in there)",
     ]);
     NodeAssert.ok(!NodeFS.existsSync(NodePath.join(dir, "dropin/baseline.conf")));
-    const stopped = teardown("invz-inv2t-filter-net=inv2t invz-inv2t-filter=someone-else");
-    NodeAssert.equal(stopped.code, 1);
-    NodeAssert.match(stopped.err, /nothing else is removed/u);
-    NodeAssert.ok(
-      NodeFS.existsSync(NodePath.join(dir, "dropin/baseline.conf")),
-      "the drop-in went",
-    );
+    // Another's, or Docker not answering: teardown stops there, the drop-ins kept and no teardown on record.
+    for (const labels of ["invz-inv2t-filter-net=inv2t invz-inv2t-filter=someone-else", "DOWN"]) {
+      const stopped = teardown(labels);
+      NodeAssert.equal(stopped.code, 1, labels);
+      NodeAssert.match(stopped.err, /nothing else is removed/u, labels);
+      NodeAssert.ok(
+        NodeFS.existsSync(NodePath.join(dir, "dropin/baseline.conf")),
+        `the drop-in went (${labels})`,
+      );
+      NodeAssert.ok(
+        !NodeFS.existsSync(NodePath.join(dir, "work/teardown.ok")),
+        `teardown called itself done (${labels})`,
+      );
+    }
   },
 );

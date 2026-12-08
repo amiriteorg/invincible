@@ -190,10 +190,12 @@ log and gate holds, as the runner wrote them; no transcripts or patches), with a
   both. With the zone stopped, as its user: remove `userdata/statev2.sqlite*`, empty `userdata/logs`,
   `userdata/provider-processes` and `userdata/attachments` (keep `settings.json`, `server-owner.sqlite`, `secrets` and
   `environment-id`); then start it and run `walls`. The baseline's own state, the runner clears itself.
-- `teardown` stops the runner first and waits for it, then the zone; it lifts the zone's egress rules only once nothing
-  of the zone's user runs, and removes nothing until then. The filter, its resolver and their network go before the
-  drop-ins, each only if its label is the baseline's; one that isn't stops the teardown there, the drop-ins kept.
-  `purge` needs a teardown that finished, and stops, saying so, if the zone's user can't be removed.
+- `teardown` stops the runner first and waits for it, then the zone; it lifts the zone's egress rules only once
+  nothing of the zone's user runs, and removes nothing until then. The filter, its resolver and their network go
+  before the drop-ins, each only if its label is the baseline's, and only what Docker says isn't there counts as gone:
+  one that isn't the baseline's, Docker not answering or a removal that fails stops the teardown there, the drop-ins
+  kept and no teardown on record. `purge` needs a teardown that finished, and stops, saying so, if the zone's user
+  can't be removed.
 
 `run.mjs` is what `zone.sh run` starts:
 
