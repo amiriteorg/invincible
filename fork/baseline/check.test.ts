@@ -298,6 +298,18 @@ NodeTest.test(
       "two",
       "the second change's own line",
     ]);
+    // The leak check looks for every pull request's fix: each merge, its tree and its files as it left them, once each,
+    // and the reference's own tree.
+    const objects = fixObjects(source, { ...group, reference: tree });
+    const named = (name) => objects.find((object) => object.name === name)?.id;
+    NodeAssert.equal(named("the merge commit (#1)"), first);
+    NodeAssert.equal(named("the merge commit (#2)"), second);
+    for (const pr of [1, 2]) NodeAssert.ok(named(`the merge's tree (#${pr})`), `#${pr}'s tree`);
+    NodeAssert.ok(named("a.txt as the fix left it (#1)"));
+    NodeAssert.ok(named("b.txt as the fix left it (#2)"));
+    NodeAssert.ok(named("test/b.test.ts as the fix left it (#2)"));
+    NodeAssert.equal(named("the reference's tree"), tree);
+    NodeAssert.equal(new Set(objects.map((object) => object.id)).size, objects.length, "once each");
   },
 );
 

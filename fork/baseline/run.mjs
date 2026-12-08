@@ -273,9 +273,24 @@ export function addedCode(source, from, to, tests) {
 
 /**
  * What of the fix the leak check looks for: the merge commit, its tree, and each file as the fix left it, unless the
- * parent's tree holds that same content already (a file moved, or put back as it was).
+ * parent's tree holds that same content already (a file moved, or put back as it was). A group's: each of its pull
+ * requests' (named by its number), once each, and the reference's tree.
  */
 export function fixObjects(source, task) {
+  if (Array.isArray(task.prs)) {
+    const seen = new Set();
+    const objects = [];
+    for (const { pr, merge } of task.prs) {
+      for (const object of fixObjects(source, { ...task, prs: undefined, merge })) {
+        if (seen.has(object.id)) continue;
+        seen.add(object.id);
+        objects.push({ name: `${object.name} (#${pr})`, id: object.id });
+      }
+    }
+    if (typeof task.reference === "string" && !seen.has(task.reference))
+      objects.push({ name: "the reference's tree", id: task.reference });
+    return objects;
+  }
   const before = new Set(
     lines(must(git(source, ["ls-tree", "-r", task.parent]), "parent tree").stdout).map(
       (line) => line.split(/\s+/u)[2],
