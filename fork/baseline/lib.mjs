@@ -168,7 +168,8 @@ export function manifestProblems(manifest, { lists = true } = {}) {
 
 /**
  * The manifest as validation found it (run.mjs validate --write): each task's lists and a group's reference tree; a group
- * its check couldn't judge walled, or that no test tells from its parent, left out with why. Tasks not validated stay.
+ * its check couldn't judge walled, whose tests fail on the reference, or that no test tells from its parent, left out
+ * with why. Tasks not validated stay.
  */
 export function validatedManifest(manifest, found) {
   return {
@@ -184,11 +185,22 @@ export function validatedManifest(manifest, found) {
         ...(group ? { reference: one.reference } : {}),
         tests: { ...task.tests, failToPass: one.failToPass, passToPass: one.passToPass },
       };
-      return group && one.failToPass.length === 0
-        ? { ...kept, excluded: "no test fails at the parent and passes on the reference" }
-        : kept;
+      const excluded = group ? groupLeftOut(one) : null;
+      return excluded === null ? kept : { ...kept, excluded };
     }),
   };
+}
+
+/** Why validation leaves a group out, or null: its union fails on the reference, walled, or no test tells it apart. */
+function groupLeftOut({ failToPass, brokenAtMerge, skippedAtMerge }) {
+  if (brokenAtMerge.length > 0)
+    return `${brokenAtMerge.length} of its tests fail on the reference, walled: ${brokenAtMerge.slice(0, 3).join("; ")}`;
+  if (failToPass.length > 0) return null;
+  const skipped =
+    skippedAtMerge.length > 0
+      ? `; ${skippedAtMerge.length} of its tests are skipped on the reference, walled`
+      : "";
+  return `no test fails at the parent and passes on the reference${skipped}`;
 }
 
 /** The branch a task's agent works on, and what it is told: the PR loop's own brief around the statement. */
@@ -241,29 +253,38 @@ export function parseResults(text) {
 }
 
 /**
- * What validation finds of a task's tests, from its check at the parent and at the merge: the ones the fix made pass
- * (seen failing at the parent, not merely absent or skipped there), the ones it kept passing, and, apart, the ones that
- * passed at the merge but were skipped or missing at the parent, which prove nothing about the bug, and the ones the
- * merge itself fails.
+ * What validation finds of a task's tests at the parent and at the merge: the ones the fix made pass (seen failing at the
+ * parent), the ones it kept passing, and apart, those missing or skipped at the parent, which prove nothing about a bug,
+ * and those the merge fails or skips. A group's change is a feature: every test it makes pass counts with failToPass.
  */
-export function validationLists(atParent, atMerge) {
+export function validationLists(atParent, atMerge, { group = false } = {}) {
   const lists = {
     failToPass: [],
     passToPass: [],
     skippedAtParent: [],
     missingAtParent: [],
     brokenAtMerge: [],
+    skippedAtMerge: [],
   };
   for (const [id, status] of atMerge) {
     if (status === "fail") lists.brokenAtMerge.push(id);
+    else if (status !== "pass") lists.skippedAtMerge.push(id);
     if (status !== "pass") continue;
     const before = atParent.get(id);
-    if (before === "fail") lists.failToPass.push(id);
-    else if (before === "pass") lists.passToPass.push(id);
-    else if (before === undefined) lists.missingAtParent.push(id);
-    else lists.skippedAtParent.push(id);
+    if (before === "pass") {
+      lists.passToPass.push(id);
+      continue;
+    }
+    if (before === "fail" || group) lists.failToPass.push(id);
+    if (before === undefined) lists.missingAtParent.push(id);
+    else if (before !== "fail") lists.skippedAtParent.push(id);
   }
   return lists;
+}
+
+/** The hidden files the check runs: its test files, not the helpers and fixtures laid over the tree with them. */
+export function testFilesToRun(files) {
+  return files.filter((file) => /\.test\.[cm]?[jt]sx?$/u.test(file));
 }
 
 /** The verdict of a check that judged, or null for one that reported no test at all: its checker failed, not the patch. */

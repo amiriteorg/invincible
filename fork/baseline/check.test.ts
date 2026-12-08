@@ -297,6 +297,60 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "the hidden check lays a task's helpers and fixtures over the tree, and runs its test files alone",
+  (t) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-support-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const work = NodePath.join(root, "work");
+    NodeFS.mkdirSync(NodePath.join(work, "lib"), { recursive: true });
+    sh(work, "git", "init", "--quiet", "--initial-branch=main");
+    const commit = (files, message) => {
+      for (const [file, text] of Object.entries(files))
+        NodeFS.writeFileSync(NodePath.join(work, file), text);
+      sh(work, "git", "add", "-A");
+      sh(work, "git", "commit", "--quiet", "-m", message);
+      return sh(work, "git", "rev-parse", "HEAD");
+    };
+    const parent = commit({ "lib/add.mjs": ADD_BROKEN, "lib/add.test.mjs": TEST_BEFORE }, "parent");
+    const merge = commit(
+      {
+        "lib/add.mjs": ADD_FIXED,
+        "lib/add.test.mjs":
+          'import assert from "node:assert/strict";\nimport * as NodeFS from "node:fs";\nimport { test } from "node:test";\n' +
+          'import { add } from "./add.mjs";\nimport { numbers } from "./numbers.mjs";\n' +
+          'test("adds the fixture\'s numbers", () => {\n' +
+          '  const [a, b, sum] = numbers(NodeFS.readFileSync(new URL("./cases.txt", import.meta.url), "utf8"));\n' +
+          "  assert.equal(add(a, b), sum);\n});\n",
+        "lib/numbers.mjs": 'export const numbers = (text) => text.trim().split(" ").map(Number);\n',
+        "lib/cases.txt": "2 3 5\n",
+      },
+      "the feature, its helper and its fixture",
+    );
+    const source = NodePath.join(root, "source.git");
+    sh(root, "git", "clone", "--quiet", "--bare", work, source);
+    const task = {
+      id: "team-1",
+      repo: "invincible-agent",
+      parent,
+      merge,
+      tests: {
+        files: ["lib/add.test.mjs", "lib/numbers.mjs", "lib/cases.txt"],
+        failToPass: ["lib/add.test.mjs > adds the fixture's numbers"],
+        passToPass: [],
+      },
+    };
+    // The agent's change is the code alone: the helper and the fixture reach the tree as hidden files, and aren't run.
+    const patch = sh(source, "git", "diff", parent, merge, "--", "lib/add.mjs");
+    const tree = checkTree(source, task, `${patch}\n`, NodePath.join(root, "check.index"));
+    const checked = runCheck(source, task, tree, { node: NODE, packages: null, wall: [] });
+    NodeAssert.notEqual(checked.results, null, checked.said);
+    NodeAssert.deepEqual(Object.fromEntries(checked.results), {
+      "lib/add.test.mjs > adds the fixture's numbers": "pass",
+    });
+  },
+);
+
 NodeTest.test("a repository staged at depth 1 holds the parent alone", (t) => {
   const { root, source, task } = fixture(t, "invincible");
   const staged = stage(source, task, NodePath.join(root, "stage.git"));

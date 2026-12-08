@@ -179,11 +179,31 @@ NodeTest.test(
 NodeTest.test(
   "validation's findings go into the manifest: the lists and a group's reference, or why a group left the set",
   () => {
+    const lists = (overrides) => ({
+      failToPass: [],
+      passToPass: [],
+      skippedAtParent: [],
+      missingAtParent: [],
+      brokenAtMerge: [],
+      skippedAtMerge: [],
+      ...overrides,
+    });
     const found = {
-      "ia-45": { failToPass: ["a"], passToPass: ["b"] },
-      "team-1": { failToPass: ["x"], passToPass: [], reference: "c".repeat(40) },
+      "ia-45": lists({ failToPass: ["a"], passToPass: ["b"], brokenAtMerge: ["c"] }),
+      "team-1": {
+        ...lists({ failToPass: ["x"], skippedAtMerge: ["x > on a Mac"] }),
+        reference: "c".repeat(40),
+      },
       "team-2": { error: "at the parent, the check couldn't judge (exit 1: nft: not found)" },
-      "team-3": { failToPass: [], passToPass: ["y"], reference: "d".repeat(40) },
+      "team-3": { ...lists({ passToPass: ["y"] }), reference: "d".repeat(40) },
+      "team-5": {
+        ...lists({ passToPass: ["y"], skippedAtMerge: ["y > GNU", "y > GNU too"] }),
+        reference: "e".repeat(40),
+      },
+      "team-6": {
+        ...lists({ failToPass: ["x"], brokenAtMerge: ["x > walled", "y > walled"] }),
+        reference: "f".repeat(40),
+      },
     };
     const manifest = {
       version: 1,
@@ -193,16 +213,31 @@ NodeTest.test(
         group({ id: "team-2", calibration: false }),
         group({ id: "team-3", calibration: false }),
         group({ id: "team-4", calibration: false }),
+        group({ id: "team-5", calibration: false }),
+        group({ id: "team-6", calibration: false }),
       ],
     };
-    const [single, kept, judged, empty, untouched] = validatedManifest(manifest, found).tasks;
+    const [single, kept, judged, empty, untouched, skipped, broken] = validatedManifest(
+      manifest,
+      found,
+    ).tasks;
     NodeAssert.deepEqual(single.tests, { ...task().tests, failToPass: ["a"], passToPass: ["b"] });
+    NodeAssert.equal(single.excluded, undefined);
     NodeAssert.equal(kept.excluded, undefined);
     NodeAssert.equal(kept.reference, "c".repeat(40));
     NodeAssert.deepEqual(kept.tests.failToPass, ["x"]);
     NodeAssert.equal(judged.excluded, found["team-2"].error);
     NodeAssert.equal(empty.excluded, "no test fails at the parent and passes on the reference");
     NodeAssert.deepEqual(untouched, manifest.tasks[4]);
+    NodeAssert.equal(
+      skipped.excluded,
+      "no test fails at the parent and passes on the reference; 2 of its tests are skipped on the reference, walled",
+    );
+    // A group whose union fails on the reference, walled, leaves the set (TEAM-BENCH.md, "Validation").
+    NodeAssert.equal(
+      broken.excluded,
+      "2 of its tests fail on the reference, walled: x > walled; y > walled",
+    );
   },
 );
 
@@ -1325,6 +1360,17 @@ NodeTest.test(
       skippedAtParent: ["t > skipped there", "t > todo there"],
       missingAtParent: ["t > new, missing there"],
       brokenAtMerge: ["t > broken"],
+      skippedAtMerge: ["t > skipped at the merge"],
+    });
+    // A group's change is a feature: a test it makes pass that its file couldn't load at the parent (missing there), or
+    // that was skipped there, is one the feature makes pass, said apart too.
+    NodeAssert.deepEqual(validationLists(parent, merge, { group: true }), {
+      failToPass: ["t > fixed", "t > skipped there", "t > todo there", "t > new, missing there"],
+      passToPass: ["t > kept"],
+      skippedAtParent: ["t > skipped there", "t > todo there"],
+      missingAtParent: ["t > new, missing there"],
+      brokenAtMerge: ["t > broken"],
+      skippedAtMerge: ["t > skipped at the merge"],
     });
   },
 );

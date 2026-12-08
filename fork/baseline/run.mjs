@@ -32,6 +32,7 @@ import {
   readClaude,
   readOpenCode,
   summarize,
+  testFilesToRun,
   validatedManifest,
   validationLists,
   verdictOf,
@@ -568,7 +569,7 @@ export function runCheck(source, task, tree, { node, packages, wall }) {
     NodePath.join(HERE, "check.py"),
     node,
     packages ?? "-",
-    ...task.tests.files,
+    ...testFilesToRun(task.tests.files),
   ];
   const quoted = command.map((word) => `'${word.replaceAll("'", "'\\''")}'`).join(" ");
   const started = Date.now();
@@ -2663,16 +2664,22 @@ async function validate(out, options) {
       write(NodePath.join(out, "validate.json"), found);
       continue;
     }
-    const lists = validationLists(runs.parent.results, runs.merge.results);
+    const lists = validationLists(runs.parent.results, runs.merge.results, {
+      group: reference !== null,
+    });
     found[task.id] = reference === null ? lists : { ...lists, reference: reference.tree };
     write(NodePath.join(out, "validate.json"), found);
     const hold =
       task.tests.failToPass.every((id) => lists.failToPass.includes(id)) &&
       task.tests.passToPass.every((id) => lists.passToPass.includes(id));
+    const fixed =
+      reference === null ? "seen failing at the parent" : "a group's: not passing at the parent";
+    const at = reference === null ? "merge" : "reference";
     console.log(
-      `${task.id}: ${lists.failToPass.length} fixed (seen failing at the parent), ${lists.passToPass.length} kept` +
+      `${task.id}: ${lists.failToPass.length} fixed (${fixed}), ${lists.passToPass.length} kept` +
         ` passing; ${lists.skippedAtParent.length} skipped and ${lists.missingAtParent.length} missing at the parent,` +
-        ` ${lists.brokenAtMerge.length} failing at the merge; the manifest's lists ` +
+        ` ${lists.brokenAtMerge.length} failing and ${lists.skippedAtMerge.length} skipped at the ${at};` +
+        ` the manifest's lists ` +
         `${task.tests.failToPass.length === 0 ? "are a draft's" : hold ? "hold" : "DON'T HOLD"}` +
         ` (check ${runs.merge.minutes.toFixed(1)} min)`,
     );
