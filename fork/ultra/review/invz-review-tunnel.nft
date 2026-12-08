@@ -1,0 +1,22 @@
+# What the App Review zone's tunnel may reach (cloudflared, user @USER@): root's own, /etc/invz-@ZONE@/tunnel.nft, loaded
+# through the guard (/usr/local/sbin/invz-nft-load) by its unit before it starts (fork/ultra/review/tunnel.sh).
+# - Cloudflare's edge, on the internet: the tunnel dials out, and nothing comes in to Ultra.
+# - Loopback: the review zone's own port, for the requests it carries in, and DNS at 127.0.0.53. Whatever the tunnel's
+#   dashboard config names, it reaches no other zone's server, no host daemon and no private, Tailscale, link-local or
+#   container network.
+table inet invz_@ZONE@_tunnel
+delete table inet invz_@ZONE@_tunnel
+table inet invz_@ZONE@_tunnel {
+  chain out {
+    type filter hook output priority 0; policy accept;
+    meta skuid "@USER@" goto confined
+  }
+  chain confined {
+    ct state established,related accept
+    ip daddr 127.0.0.53 oifname "lo" meta l4proto { tcp, udp } th dport 53 accept
+    oifname "lo" ip daddr 127.0.0.1 tcp dport @PORT@ accept
+    oifname "lo" reject
+    ip daddr { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } reject with icmp port-unreachable
+    ip6 daddr { ::1, fc00::/7, fe80::/10 } reject with icmpv6 port-unreachable
+  }
+}
