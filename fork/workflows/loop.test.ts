@@ -9,6 +9,7 @@ import {
   branchName,
   ciBrief,
   failingChecks,
+  headRefusal,
   loopLine,
   loopTitle,
   prRefusal,
@@ -111,6 +112,20 @@ NodeTest.test(
     NodeAssert.match(prRefusal({ ...detail, headBranch: "main" }, own) ?? "", /branch is main/);
     NodeAssert.match(prRefusal({ ...detail, headSha: "b2" }, own) ?? "", /head is b2, not a1/);
     NodeAssert.match(prRefusal({ ...detail, state: "closed" }, own) ?? "", /is closed/);
+  },
+);
+
+NodeTest.test(
+  "the pull request handed over is at the commit the checks passed, merged since or not",
+  () => {
+    NodeAssert.equal(headRefusal({ headSha: "a1", state: "open" }, "a1"), null);
+    // A run that asked before this check existed checks on its next start, after a person may have merged.
+    NodeAssert.equal(headRefusal({ headSha: "a1", state: "merged" }, "a1"), null);
+    NodeAssert.match(
+      headRefusal({ headSha: "b2", state: "open" }, "a1") ?? "",
+      /head is b2, not a1, the commit the checks passed/,
+    );
+    NodeAssert.match(headRefusal({ state: "open" }, "a1") ?? "", /head is not given/);
   },
 );
 
