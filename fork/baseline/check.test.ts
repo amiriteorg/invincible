@@ -14,6 +14,8 @@ import * as NodeTest from "node:test";
 
 import {
   agentHiding,
+  commandHiding,
+  forkCommands,
   agentPatch,
   asCommand,
   bounded,
@@ -1340,7 +1342,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a task's unit hides the zone's own data besides the zone's walls; the installed agent the zone's walls hide themselves, for the CLIs that aren't it",
-  () => {
+  (t) => {
     const sandbox = {
       shown: new Map([
         ["User", "invz-inv2t"],
@@ -1382,7 +1384,7 @@ NodeTest.test(
         `the zone's walls don't hide the installed agent from ${harness}: zone.sh walls --harness ${harness}`,
       );
     }
-    for (const harness of ["wrangler", "invincible-agent"]) {
+    for (const harness of ["wrangler", "invincible-agent", "team"]) {
       NodeAssert.equal(agentHiding(harness, ["/opt/invz-inv2t/releases/a/fork"], agent), null);
       NodeAssert.equal(
         agentHiding(harness, zoneHides, agent),
@@ -1390,6 +1392,25 @@ NodeTest.test(
       );
     }
     NodeAssert.match(agentHiding("opencode", zoneHides, undefined), /no agent on record/u);
+    // The fork's commands root installed, newer than the team's tasks: hidden from a team batch's zone, and from it alone.
+    const sbin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-sbin-"));
+    t.after(() => NodeFS.rmSync(sbin, { recursive: true, force: true }));
+    NodeFS.mkdirSync(NodePath.join(sbin, "invz-folder"));
+    for (const name of ["invz-rollback", "invz-nft-load", "other"])
+      NodeFS.writeFileSync(NodePath.join(sbin, name), "#!/bin/sh\n");
+    const commands = forkCommands(sbin);
+    NodeAssert.deepEqual(commands, [
+      NodePath.join(sbin, "invz-nft-load"),
+      NodePath.join(sbin, "invz-rollback"),
+    ]);
+    NodeAssert.deepEqual(forkCommands(NodePath.join(sbin, "none")), []);
+    NodeAssert.equal(commandHiding("team", [...zoneHides, ...commands], commands), null);
+    NodeAssert.equal(
+      commandHiding("team", [...zoneHides, commands[0]], commands),
+      `the zone's walls don't hide ${commands[1]} from the team's tasks: zone.sh walls --harness team`,
+    );
+    for (const harness of ["wrangler", "invincible-agent", "claude-code", "opencode"])
+      NodeAssert.equal(commandHiding(harness, zoneHides, commands), null, harness);
     // A task's unit is bound to the runner's; walls' check, run with no runner, to none.
     const unit = (bound) =>
       taskUnit("u", [], {

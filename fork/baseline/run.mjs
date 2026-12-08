@@ -1531,6 +1531,39 @@ export function agentHiding(harness, hidden, agent) {
     : null;
 }
 
+/** The fork's commands root installed (fork/ultra/setup.sh): each invz- file of the folder, as zone.sh fork_commands. */
+export function forkCommands(folder = "/usr/local/sbin") {
+  let names;
+  try {
+    names = NodeFS.readdirSync(folder);
+  } catch {
+    return [];
+  }
+  return names
+    .filter((name) => name.startsWith("invz-"))
+    .map((name) => NodePath.join(folder, name))
+    .filter((path) => {
+      try {
+        return NodeFS.statSync(path).isFile();
+      } catch {
+        return false;
+      }
+    })
+    .sort();
+}
+
+/**
+ * Whether the zone's walls hide the fork's root commands as a team batch needs (zone.sh walls --harness team): its tasks
+ * replay this fork's scripts, and the installed ones are newer. No other harness's batch asks it. Null, or why not.
+ */
+export function commandHiding(harness, hidden, commands) {
+  if (harness !== "team") return null;
+  const shown = commands.filter((command) => !hidden.includes(command));
+  return shown.length === 0
+    ? null
+    : `the zone's walls don't hide ${shown.join(", ")} from the team's tasks: zone.sh walls --harness team`;
+}
+
 /** What the zone's drop-in hides, path by path, an optional one ("-/run/dbus") by its path. */
 export const dropinHidden = (sandbox) =>
   (sandbox.dropin.get("InaccessiblePaths") ?? []).flatMap((line) =>
@@ -2768,8 +2801,12 @@ async function run(out, options) {
       let why = null;
       try {
         why = clearTasks({ enter: zoneEnter() });
-        if (why === null)
-          why = agentHiding(options.harness, dropinHidden(zoneSandbox()), wallsRecord()?.folder);
+        if (why === null) {
+          const hidden = dropinHidden(zoneSandbox());
+          why =
+            agentHiding(options.harness, hidden, wallsRecord()?.folder) ??
+            commandHiding(options.harness, hidden, forkCommands());
+        }
         if (why === null && hidesAgent) why = installUnreal(wallsRecord()?.folder);
         if (why === null && options.harness !== "wrangler") sandbox = await confinement();
         if (why === null) {

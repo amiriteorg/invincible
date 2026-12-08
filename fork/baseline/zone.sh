@@ -105,12 +105,39 @@ agent_dir() {
 }
 
 # The launcher, fork/baseline/agent.sh with the zone and the agent's folder in: put in as text, never read as a program.
+# render_launcher <agent> [<budget>]: with the team's run budget, it passes that a session and T (90 minutes) a prompt in
+# place of $1 and 45 minutes, so neither cuts an arm short (TEAM-BENCH.md, "The bounds").
 render_launcher() {
-  local template
+  local template flags="--max-budget-usd 1 --timeout 2700"
   template=$(< "$HERE/agent.sh")
+  if [ -n "${2:-}" ]; then
+    [ "$(grep -c -F -e "$flags" <<< "$template")" = 1 ] \
+      || { echo "agent.sh doesn't pass its flags as one line holds them: no team launcher" >&2; return 1; }
+    template=${template/"$flags"/"--max-budget-usd $2 --timeout 5400"}
+  fi
   template=${template//@ZONE@/"$INVAPP_ZONE"}
   template=${template//@AGENT@/"$1"}
   printf '%s\n' "$template"
+}
+
+# The team's run budget, or exit 1: X, from $1.50 to $5 (TEAM-BENCH.md), in dollars and cents as the launcher passes it.
+team_budget() {
+  local cents
+  if [[ ${1:-} =~ ^([0-9])(\.([0-9]{1,2}))?$ ]]; then
+    cents=${BASH_REMATCH[3]:-0}0
+    cents=$((10#${BASH_REMATCH[1]} * 100 + 10#${cents:0:2}))
+    [ "$cents" -ge 150 ] && [ "$cents" -le 500 ] && return 0
+  fi
+  echo "--budget: the team's run budget, from 1.50 to 5 dollars, not '${1:-}'" >&2
+  return 1
+}
+
+# The fork's commands root installed (fork/ultra/setup.sh): each invz- file of <folder>, one a line.
+fork_commands() {
+  local path
+  for path in "$1"/invz-*; do
+    if [ -f "$path" ]; then printf '%s\n' "$path"; fi
+  done
 }
 
 # The lock, or exit: lock [<seconds to wait>]. A step, or the runner, that holds it is waited for that long, else refused.
@@ -634,11 +661,23 @@ key() {
 }
 
 walls() {
-  local harness=wrangler release agent commit pid seen path hidden
-  case "${1:-}" in "") ;; --harness) harness=${2:-} ;; *) echo "walls [--harness <name>]" >&2; exit 1 ;; esac
+  local harness=wrangler budget="" release agent commit pid seen path hidden
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --harness | --budget)
+        [ $# -ge 2 ] || { echo "walls [--harness <name>] [--budget <usd>, the team's]" >&2; exit 1; }
+        if [ "$1" = --harness ]; then harness=$2; else budget=$2; fi
+        shift 2
+        ;;
+      *) echo "walls [--harness <name>] [--budget <usd>, the team's]" >&2; exit 1 ;;
+    esac
+  done
   case "$harness" in
-    wrangler | invincible-agent | claude-code | opencode) ;;
-    *) echo "--harness: wrangler, invincible-agent, claude-code or opencode" >&2; exit 1 ;;
+    wrangler | invincible-agent | claude-code | opencode)
+      [ -z "$budget" ] || { echo "--budget: the team harness's alone" >&2; exit 1; }
+      ;;
+    team) team_budget "$budget" || exit 1 ;;
+    *) echo "--harness: wrangler, invincible-agent, claude-code, opencode or team" >&2; exit 1 ;;
   esac
   quiet
   vm_off || exit 1
@@ -650,7 +689,7 @@ walls() {
   read -r agent commit <<< "$(agent_dir)" || { echo "zone.sh agent <commit> first" >&2; exit 1; }
   # Not checked from here on, until every check below has passed; and the zone is live again.
   rm -f "$WALLS_OK" "$TEARDOWN_OK"
-  render_launcher "$agent" > "$LAUNCHER.new"
+  render_launcher "$agent" "$budget" > "$LAUNCHER.new" || exit 1
   chmod 755 "$LAUNCHER.new"
   mv "$LAUNCHER.new" "$LAUNCHER"
   # The filter in front of the forges, new each time: GitHub's addresses as it publishes them, a CA and certificate, the
@@ -681,6 +720,12 @@ walls() {
   if [ "$hidden" = yes ]; then
     real_dirs "$agent" || exit 1
     hide+=("$agent")
+  fi
+  # The team's tasks replay this fork's root scripts too, and root's installed commands are newer: hidden from the zone's
+  # unit for this harness alone (its library, $INVZ_LIB, is for every harness). The unit's ExecStartPre=+ lines run them
+  # outside these walls.
+  if [ "$harness" = team ]; then
+    while IFS= read -r path; do hide+=("$path"); done < <(fork_commands /usr/local/sbin)
   fi
   for path in "${hide[@]}"; do there "$path" || { echo "nothing to hide at $path: the walls would miss it" >&2; exit 1; }; done
   # A headless task's unit runs in the baseline slice: made before the zone starts, which loads the table naming its cgroup.
@@ -770,7 +815,12 @@ run() {
   case "$harness" in
     wrangler | invincible-agent) ;;
     claude-code | opencode) version=$("$ZONE_BASE/node/bin/node" "$HERE/run.mjs" pins | awk -v h="$harness" '$1 == h {print $3}') ;;
-    *) echo "--harness: wrangler, invincible-agent, claude-code or opencode" >&2; exit 1 ;;
+    # The team's version is its launcher's run budget: a batch goes on only with the budget it began with.
+    team)
+      version=$(grep -o -E -e '--max-budget-usd [0-9.]+ --timeout 5400' "$LAUNCHER" 2> /dev/null | cut -d' ' -f2) || version=""
+      [ -n "$version" ] || { echo "the launcher isn't the team's: zone.sh walls --harness team --budget <usd>" >&2; exit 1; }
+      ;;
+    *) echo "--harness: wrangler, invincible-agent, claude-code, opencode or team" >&2; exit 1 ;;
   esac
   vm_off || exit 1
   rm -f "$TEARDOWN_OK"
@@ -804,6 +854,9 @@ run() {
       || { echo "$out began with another agent than $commit: a new run's folder for this one" >&2; exit 1; }
     [ "$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("harness", "wrangler"))' "$out/meta.json")" = "$harness" ] \
       || { echo "$out began with another harness than $harness: a new run's folder for this one" >&2; exit 1; }
+    [ "$harness" != team ] \
+      || [ "$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("budget", ""))' "$out/meta.json")" = "$version" ] \
+      || { echo "$out began with another run budget than \$$version: a new run's folder for this one" >&2; exit 1; }
   fi
   [ -f "$out/meta.json" ] || python3 -I - "$out/meta.json" "$commit" "$(cat "$WORK/egress-github" 2> /dev/null || echo unknown)" \
     "$harness" "$version" << 'PY'
@@ -814,12 +867,14 @@ agents = {
     "invincible-agent": f"invincible-agent at {commit} (0.1.0), headless (-p -), --max-budget-usd 1 --timeout 2700",
     "claude-code": f"Claude Code {version}, headless (--print), on DeepSeek's Anthropic endpoint",
     "opencode": f"OpenCode {version}, headless (run --auto), its own DeepSeek provider",
+    "team": f"invincible-agent at {commit} (0.1.0), ACP, its default mode, through the team workflow, --max-budget-usd {version} --timeout 5400",
 }
 meta = {
     "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "commit": commit,
     "harness": harness,
     "agent": agents[harness],
+    **({"budget": version} if harness == "team" else {}),
     "egress": "the baseline filter refused the task repositories to the zone's clients, from the zone and a task's unit"
     if egress == "refused" else f"GitHub answered the zone's user with {egress}",
 }

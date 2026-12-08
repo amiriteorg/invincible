@@ -99,6 +99,67 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "the team's launcher passes its run's budget a session and T a prompt, every other harness's $1 and 45 minutes",
+  (t) => {
+    const { root } = agents(t, {});
+    const template = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "agent.sh"), "utf8");
+    const filled = template.replaceAll("@ZONE@", "inv2t").replaceAll("@AGENT@", "/a");
+    const team = zone(root, 'render_launcher /a "$1"', "2.25");
+    NodeAssert.equal(team.code, 0, team.err);
+    NodeAssert.equal(
+      team.out,
+      filled.replace("--max-budget-usd 1 --timeout 2700", "--max-budget-usd 2.25 --timeout 5400"),
+    );
+    NodeAssert.ok(team.out.includes("--max-budget-usd 2.25 --timeout 5400 --transcript"));
+    NodeAssert.deepEqual(zone(root, "render_launcher /a"), { code: 0, out: filled, err: "" });
+    // The team's run budget: X, from $1.50 to $5 (TEAM-BENCH.md), dollars and cents.
+    for (const usd of ["5", "1.50", "1.5", "2.25", "4.9"])
+      NodeAssert.deepEqual(zone(root, 'team_budget "$1"', usd), { code: 0, out: "", err: "" });
+    for (const usd of [
+      "",
+      "1.49",
+      "5.01",
+      "6",
+      "0",
+      "2.255",
+      "1e1",
+      "-2",
+      ".5",
+      "2.",
+      "2,5",
+      "5 ",
+    ]) {
+      const said = zone(root, 'team_budget "$1"', usd);
+      NodeAssert.equal(said.code, 1, JSON.stringify(usd));
+      NodeAssert.match(said.err, /^--budget: the team's run budget, from 1\.50 to 5 dollars/u);
+    }
+  },
+);
+
+NodeTest.test(
+  "the fork's commands root installed are each of its invz- files, nothing else",
+  (t) => {
+    const { root } = agents(t, {});
+    const sbin = NodePath.join(root, "sbin");
+    NodeFS.mkdirSync(NodePath.join(sbin, "invz-folder"), { recursive: true });
+    for (const name of ["invz-nft-load", "invz-deploy", "invzx", "other", "invz-rollback"])
+      NodeFS.writeFileSync(NodePath.join(sbin, name), "#!/bin/sh\n");
+    NodeAssert.deepEqual(zone(root, 'fork_commands "$1"', sbin), {
+      code: 0,
+      out: ["invz-deploy", "invz-nft-load", "invz-rollback"]
+        .map((name) => `${NodePath.join(sbin, name)}\n`)
+        .join(""),
+      err: "",
+    });
+    NodeAssert.deepEqual(zone(root, 'fork_commands "$1"', NodePath.join(root, "none")), {
+      code: 0,
+      out: "",
+      err: "",
+    });
+  },
+);
+
+NodeTest.test(
   "what root runs as the zone's user reads neither git's nor npm's config from the zone's home, which its agents write",
   () => {
     // runuser as root has it: this test's user in the zone's place, the command run as given.
@@ -296,7 +357,7 @@ NodeTest.test("run takes only a harness it knows, before it changes anything", (
   NodeAssert.deepEqual(zone(root, "quiet() { :; }; run --tasks agent-6 --harness codex"), {
     code: 1,
     out: "",
-    err: "--harness: wrangler, invincible-agent, claude-code or opencode\n",
+    err: "--harness: wrangler, invincible-agent, claude-code, opencode or team\n",
   });
   NodeAssert.deepEqual(NodeFS.readdirSync(root), ["agents"], "nothing ran there");
 });
@@ -350,14 +411,30 @@ NodeTest.test(
     NodeAssert.deepEqual(zone(root, "quiet() { :; }; walls --harness codex"), {
       code: 1,
       out: "",
-      err: "--harness: wrangler, invincible-agent, claude-code or opencode\n",
+      err: "--harness: wrangler, invincible-agent, claude-code, opencode or team\n",
     });
+    // The team's batches take its run budget, and no other harness's do.
+    for (const [args, err] of [
+      ["--harness team", "--budget: the team's run budget, from 1.50 to 5 dollars, not ''\n"],
+      [
+        "--harness team --budget 7",
+        "--budget: the team's run budget, from 1.50 to 5 dollars, not '7'\n",
+      ],
+      ["--harness wrangler --budget 2", "--budget: the team harness's alone\n"],
+      ["--harness", "walls [--harness <name>] [--budget <usd>, the team's]\n"],
+    ])
+      NodeAssert.deepEqual(
+        zone(root, `quiet() { :; }; walls ${args}`),
+        { code: 1, out: "", err },
+        args,
+      );
     NodeAssert.deepEqual(NodeFS.readdirSync(root), ["agents"], "nothing ran there");
     for (const [harness, hidden] of [
       ["wrangler", "no"],
       ["invincible-agent", "no"],
       ["claude-code", "yes"],
       ["opencode", "yes"],
+      ["team", "no"],
     ])
       NodeAssert.equal(zone(root, 'agent_hidden "$1"', harness).out, `${hidden}\n`, harness);
     // What walls checked, as run compares it: the harness it was checked for, and whether the zone hides the agent.

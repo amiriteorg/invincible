@@ -126,6 +126,9 @@ The bounds are the same for every arm:
   it as `--max-budget-usd`, where `agent.sh` passes $1. B is one session, while A's and C's parts each have one of their
   own, so a $1 cap would stop B at $1 of its budget. The workflow's spend check and the balance's stop stay the bounds
   that bind. The other harnesses keep $1.
+- **IA's time a prompt** is T, 90 minutes (`--timeout 5400`, where `agent.sh` passes 45 minutes), so T alone bounds a
+  run's time: B's one prompt holds the whole task, where A's and C's parts each hold a share. The other harnesses keep
+  45 minutes. `zone.sh walls --harness team --budget <usd>` writes both into the launcher.
 
 ## Running it
 
@@ -134,9 +137,10 @@ A harness `team` in `run.mjs`, with the baseline's zone, walls, copies, check, s
 - `zone.sh walls --harness team`: the walls Wrangler's batches have, the installed agent not hidden (the agents are IA,
   run by the zone's server). The team workflow is installed in the zone's workflows folder as the PR loop is: `team.ts`,
   `lib/team-part.ts` and `lib/`, from the zone's release.
-- **For this harness alone,** the host's installed copies of the fork's scripts (`/usr/local/lib/invz`,
-  `/usr/local/sbin/invz-*`), newer than the fork's tasks, are hidden from the zone's unit, and so from the tasks' units,
-  which copy it. The probe and the trial check them hidden. The other harnesses keep the walls their batches ran with.
+- **For this harness alone,** the host's installed commands of the fork (`/usr/local/sbin/invz-*`), newer than the
+  fork's tasks, are hidden from the zone's unit, as its scripts' library (`/usr/local/lib/invz`) is for every harness.
+  The unit's privileged `ExecStartPre=+` lines run them outside these walls. The probe and the runner check them hidden.
+  The other harnesses keep the walls their batches ran with.
 - `zone.sh run --harness team --manifest team-manifest.json` runs each task's three arms back to back. Their order
   rotates across tasks (ABC, BCA, CAB, …), so the time of day and DeepSeek's load fall on all three alike. One run at a
   time: the account's balance is read per run, and a run's parts already work at once.
