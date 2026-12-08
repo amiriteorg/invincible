@@ -1907,6 +1907,8 @@ NodeTest.test(
       }),
       run("team-3", "B", { outcome: "error", pass: null, position: 3 }),
       run("team-3", "C", { pass: false, outcome: "over the cap", result: null, position: 1 }),
+      // A dry run's record, its agent having done nothing: in no count, as an errored run isn't.
+      run("team-4", "A", { outcome: "dry", ranAs: "finished", pass: null, dryRun: true }),
     ];
     const { numbers, lines } = teamSummary(records);
     // Success is within budget: a pass whose priced spend passed X is over budget, there a failure.

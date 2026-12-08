@@ -3372,6 +3372,20 @@ async function validate(out, options) {
   }
 }
 
+/** A run's own fields in its record, whether it ran or a resume found it dispatched: a team run's task, arm and place. */
+export function recordFields(task, { team = false, dry = false, budget = null } = {}) {
+  return {
+    id: task.id,
+    repo: task.repo,
+    pr: task.pr,
+    calibration: task.calibration,
+    ...(team
+      ? { task: task.task, arm: task.arm, position: task.position, split: task.split, budget }
+      : {}),
+    ...(dry ? { dryRun: true } : {}),
+  };
+}
+
 async function run(out, options) {
   const team = options.harness === "team";
   // A dry run (fresh-trial.sh) needs no lists: its agent does nothing, and its verdicts count for nothing.
@@ -3435,10 +3449,7 @@ async function run(out, options) {
         const now = await readBalance();
         const over = overspent(marked.before, now, limits);
         write(recordFile, {
-          id: task.id,
-          repo: task.repo,
-          pr: task.pr,
-          calibration: task.calibration,
+          ...recordFields(task, { team, dry, budget }),
           startedAt: marked.startedAt,
           outcome: "error",
           pass: null,
@@ -3524,14 +3535,7 @@ async function run(out, options) {
         lastRun = task.id;
       }
       const record = {
-        id: task.id,
-        repo: task.repo,
-        pr: task.pr,
-        calibration: task.calibration,
-        ...(team
-          ? { task: task.task, arm: task.arm, position: task.position, split: task.split, budget }
-          : {}),
-        ...(dry ? { dryRun: true } : {}),
+        ...recordFields(task, { team, dry, budget }),
         startedAt: new Date().toISOString(),
       };
       record.peak = peak(new Date());
@@ -3738,6 +3742,9 @@ async function run(out, options) {
         undispatched = error instanceof Undispatched;
       }
       if (!undispatched) {
+        // A dry run's verdict counts for nothing: its outcome is its own, how its run ended kept beside it.
+        if (dry && record.outcome !== "error")
+          Object.assign(record, { ranAs: record.outcome ?? null, outcome: "dry", pass: null });
         record.endedAt = new Date().toISOString();
         write(recordFile, record);
       }

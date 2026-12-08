@@ -1042,8 +1042,9 @@ function armNumbers(runs) {
 
 /**
  * A team batch's numbers per arm (TEAM-BENCH.md, "What is counted"): the calibration's runs apart from the batch's, each
- * for its clean runs and for all with a verdict (an errored run in neither). Per arm: success and completion, intervention
- * requests in all and per completed task, the median wall time, $ per task and per success, and conflicts.
+ * for its clean runs and for all with a verdict (an errored or dry run in neither). Per arm: success and completion,
+ * intervention requests in all and per completed task, the median wall time, $ per task and per success, conflicts and
+ * places.
  */
 export function teamSummary(records) {
   const numbers = {};
@@ -1056,7 +1057,7 @@ export function teamSummary(records) {
     const chosen = records.filter((run) => (run.calibration === true) === (part === "calibration"));
     if (chosen.length === 0) continue;
     lines.push(title);
-    const judged = chosen.filter((run) => run.outcome !== "error");
+    const judged = chosen.filter((run) => run.outcome !== "error" && run.outcome !== "dry");
     const kinds = [
       [
         "clean",

@@ -243,7 +243,8 @@ Each is a script, read before it runs, in a quiet window (none during the repeat
    another harness's walls, it refuses before anything moves) and leaves the zone as it found it. The zone's own data
    goes aside, a fresh zone starts, the same folders come back; then, once the zone's release has #99 (B's
    `maxParts: 1` is in it), a dry run of team-1's three arms with an agent that spends nothing, to a record per arm
-   and a report row each, so the calibration's first run isn't where a wiring fault shows;
+   (its outcome `dry`, how the run ended beside it, in no count) and a report row each, so the calibration's first
+   run isn't where a wiring fault shows;
 4. the calibration task's three arms, at $5 (`zone.sh run --harness team --tasks team-1`), from which X is set, for the
    orchestrator to look at;
 5. `zone.sh walls --harness team --budget <X>`, then the batch (`zone.sh run --harness team`, the calibration left

@@ -62,6 +62,7 @@ import {
   openWindow,
   ownTranscript,
   readBalance,
+  recordFields,
   taskTranscript,
   taskUnit,
   treeHash,
@@ -2425,6 +2426,39 @@ NodeTest.test(
     NodeAssert.deepEqual(
       ids(loadManifest(file, ["team-1", "team-3"], { lists: false, calibration: false })),
       ["team-1", "team-3"],
+    );
+  },
+);
+
+NodeTest.test(
+  "a team run's record names its task, arm, place, split and budget, whether it ran or a resume found it dispatched",
+  () => {
+    const unit = {
+      id: "team-2-b",
+      repo: "invincible",
+      calibration: false,
+      task: "team-2",
+      arm: "B",
+      position: 3,
+      split: "files",
+      prs: [],
+    };
+    NodeAssert.deepEqual(recordFields(unit, { team: true, budget: 2.25 }), {
+      id: "team-2-b",
+      repo: "invincible",
+      pr: undefined,
+      calibration: false,
+      task: "team-2",
+      arm: "B",
+      position: 3,
+      split: "files",
+      budget: 2.25,
+    });
+    NodeAssert.equal(recordFields(unit, { team: true, dry: true, budget: 5 }).dryRun, true);
+    // Another harness's task: its own fields alone.
+    NodeAssert.deepEqual(
+      recordFields({ id: "ia-45", repo: "invincible-agent", pr: 45, calibration: true }),
+      { id: "ia-45", repo: "invincible-agent", pr: 45, calibration: true },
     );
   },
 );
