@@ -184,7 +184,12 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bT3\s+Connect\b/g, "cloud connect"],
   [/\bT3\s+Chat\b/g, "Rose"],
   [/\bT3 Tools, Inc\.?/g, PRODUCT],
-  [/(?:\b|(?<=\\n))T3(?=(?:'s|’s|\s+[A-Za-z]|[.,:;)](?:\s|["'`])|-launched\b))/g, PRODUCT],
+  // Not the global a workflow file reads (`T3: { … }` where the server sets it, `} = T3;` where a file takes it): the
+  // name of an API, which the fork's workflows and the workflow skill spell T3.
+  [
+    /(?:\b|(?<=\\n))(?<!\}\s*=\s*)T3(?!:\s*\{)(?=(?:'s|’s|\s+[A-Za-z]|[.,:;)](?:\s|["'`])|-launched\b))/g,
+    PRODUCT,
+  ],
   // The title a tab or window gets for a server on another stage: from the name shown, not the desktop app's baseName,
   // which Electron and its Keychain item are named by.
   [
