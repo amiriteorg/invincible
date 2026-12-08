@@ -48,7 +48,8 @@ const realWorktree = (name, cwd) =>
     Effect.sync(() => NodeFS.realpathSync(cwd)),
   );
 
-// The checks run once in `cwd`, under the lock that keeps one run of them a worktree at a time.
+// The checks run once in `cwd`, under the lock that keeps one run of them a worktree at a time. A cancel frees the lock
+// before the cancelled command has exited: a run started at once on the same worktree can overlap it for that long.
 const runOnce = (name, { cwd, command, timeoutMs }) =>
   T3.within(
     `checks:${cwd}`,

@@ -235,7 +235,8 @@ All of it is journaled, each with its `Schema`:
 - **Each part has its own worktree and branch**, and the integration has one more. They live under
   `<T3 home>/team/<run>/` and go when the run ends (`onEnd`); the branches stay. Cancelling the run cancels its parts.
 - **Checks** keep the gate's lock per worktree, and a pool (`team-checks`, 2) bounds how many suites run at once on the
-  zone.
+  zone. A cancel frees a worktree's lock before the cancelled command has exited, so a run started at once on the same
+  worktree can overlap it for that long; each team run checks in worktrees of its own, which keeps that out of its path.
 
 ## What is reused, and what is new
 
