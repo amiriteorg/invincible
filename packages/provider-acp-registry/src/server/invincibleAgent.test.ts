@@ -540,7 +540,7 @@ describe("Invincible-Agent in a server's agent catalog", () => {
 
   // Live: the install is a subprocess (the stand-in npm, held), which the removal must not wait on.
   it.live(
-    "leaves an install under way alone, and never waits on it while holding the settings",
+    "leaves an install under way alone: a removal never waits on it, and a start waiting on it can stop",
     () =>
       Effect.gen(function* () {
         const toolchain = yield* makeToolchain({ FAKE_NPM_HOLD: "1" });
@@ -564,7 +564,18 @@ describe("Invincible-Agent in a server's agent catalog", () => {
             .uninstallManagedBinary({ agentId: INVINCIBLE_AGENT_ID })
             .pipe(Effect.timeoutOption("10 seconds"));
           expect(removal).toEqual(Option.some({ agentId: INVINCIBLE_AGENT_ID, removed: false }));
+          // A start waits on the install's permit; it must stop when its caller goes away, not when
+          // npm finishes (the timeout stands in for a stop that never comes).
+          const starting = yield* catalog
+            .resolve(settings(), "/workspace", {
+              ...toolchain.environment,
+              INVINCIBLE_AGENT_MODEL: "deepseek-flash",
+            })
+            .pipe(Effect.scoped, Effect.forkScoped({ startImmediately: true }));
+          const stopping = yield* Fiber.interrupt(starting).pipe(Effect.forkScoped);
+          const stopped = yield* Fiber.await(stopping).pipe(Effect.timeoutOption("10 seconds"));
           yield* fileSystem.writeFileString(`${toolchain.log}.release`, "");
+          expect(Option.isSome(stopped)).toBe(true);
           yield* Fiber.join(preparing);
           const receipt = path.join(directory, INVINCIBLE_AGENT_VERSION, "installed.json");
           expect(yield* fileSystem.exists(receipt)).toBe(true);

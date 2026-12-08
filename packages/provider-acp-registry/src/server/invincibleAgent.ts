@@ -651,18 +651,19 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
     const env = environment ?? hostEnvironment;
     yield* requireModel(env);
     const override = settings.commandPath.trim();
-    // The session holds the version it starts on, so no update's clean-up removes it under it.
+    // The session holds the version it starts on, so no update's clean-up removes it under it. The
+    // wait for the permit stays interruptible: only choosing and leasing are, beneath it.
     const release = override
       ? undefined
-      : yield* Effect.acquireRelease(
-          installPermit.withPermits(1)(
+      : yield* installPermit.withPermits(1)(
+          Effect.acquireRelease(
             running.pipe(Effect.tap((held) => Ref.update(leases, (all) => [...all, held.version]))),
+            (held) =>
+              Ref.update(leases, (all) => {
+                const at = all.indexOf(held.version);
+                return all.filter((_, index) => index !== at);
+              }),
           ),
-          (held) =>
-            Ref.update(leases, (all) => {
-              const at = all.indexOf(held.version);
-              return all.filter((_, index) => index !== at);
-            }),
         );
     if (release) yield* ensureInstalled(release);
     const command = yield* resolveExecutable(override || "node", env);
