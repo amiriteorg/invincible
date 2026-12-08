@@ -289,3 +289,34 @@ NodeTest.test(
     );
   },
 );
+
+NodeTest.test(
+  "no server page on the phone offers Check for updates: it looked T3's releases up on GitHub, nowhere in a build",
+  () => {
+    const dir = "apps/mobile/src/features/settings";
+    const read = (file: string) => NodeFS.readFileSync(NodePath.join(ROOT, dir, file), "utf8");
+    const detail = read("SettingsEnvironmentDetailRouteScreen.tsx");
+    const outdated = read("OutdatedServerUpdateSection.tsx");
+    for (const source of [detail, outdated]) {
+      NodeAssert.match(source, /^const FORK_RELEASE_LOOKUP: boolean = false;$/m);
+      NodeAssert.equal(source.split("label={gt`Check for updates`}").length - 1, 1);
+    }
+    // Each row behind the guard; a release ("Update to") is only ever what a check found.
+    NodeAssert.match(
+      detail,
+      /\{updatesDenial \|\| !FORK_RELEASE_LOOKUP \? null : \(\s*<SettingsActionRow\s+icon="arrow\.clockwise"\s+label=\{gt`Check for updates`\}/,
+    );
+    NodeAssert.match(
+      outdated,
+      /\{FORK_RELEASE_LOOKUP && \(\s*<SettingsActionRow\s+icon="arrow\.clockwise"\s+label=\{gt`Check for updates`\}/,
+    );
+    // Nothing else on the phone starts the lookup.
+    NodeAssert.deepEqual(
+      shippedSources()
+        .filter(([, text]) => text.includes("environmentReleaseCheckAtom("))
+        .map(([file]) => file)
+        .sort(),
+      [`${dir}/OutdatedServerUpdateSection.tsx`, `${dir}/SettingsEnvironmentDetailRouteScreen.tsx`],
+    );
+  },
+);
