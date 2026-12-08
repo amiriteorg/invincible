@@ -1544,6 +1544,8 @@ async function freshTrial(out, options) {
     `the zone's data folders (inodes ${had.inodes}) and its ${had.runs} runs`,
     had.inodes !== null && had.runs !== null,
   );
+  // Without them, nothing could show the zone's own data came back: nothing moves.
+  if (failed) return 1;
   write(ZONE_ASIDE, `${before}\n`);
   try {
     await freshZone(before, { settings, release: team ? release : null });
