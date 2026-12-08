@@ -17,7 +17,8 @@ and none of the owner's sign-ins or keys. It goes on the owner's word once the a
   land on the proxy alone.
 - **A restart of the proxy** ends its run. Its opener opens the next one at once, with what is left of the review's $20
   and of the UTC day's $2: the proxy counts what the run's name spent that day. Only a day spent past its cap holds it
-  back, till 00:00 UTC.
+  back, till 00:00 UTC. An agent already running sends the new token from its next request on: it reads the token's
+  file at each request, so nothing restarts.
 - **The zone** has inv2a's walls (the internet, no private, Tailscale or container network, no other zone), runs small
   beside the rig, keeps its agents and release fixed through review, and sends nothing offsite. Guest links, linked
   servers, the MCP gateway, workflows and prompt suggestions are off (`fork/ultra/zone-policy.json`).

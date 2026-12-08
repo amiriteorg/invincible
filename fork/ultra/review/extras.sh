@@ -12,7 +12,7 @@
 # - the zone's agents updater paused and its timer off (a fixed zone through review), and its offsite backups off for
 #   good (no reviewer's data leaves Ultra): root's $REVIEW_ETC/offsite-off, which setup.sh and backup.sh honour; its
 #   health timer stays on, so the owner hears if it goes down;
-# - /etc/invz-inv2r/review-agent.sh, root's: the agent's launcher, which reads the run's token at each start;
+# - /etc/invz-inv2r/review-agent.sh, root's: the agent's launcher, which gives it the run's token file, never the token;
 # - the zone's settings, as its user: the launcher as its one agent, the built-in Codex and Claude off, guest links,
 #   linked servers, the MCP gateway, workflows and prompt suggestions off (fork/ultra/zone-policy.json's inv2r).
 set -euo pipefail
@@ -46,14 +46,16 @@ tmp=$(mktemp "$REVIEW_ETC/.review-agent.sh.XXXXXX")
 cat > "$tmp" << LAUNCHER
 #!/bin/sh
 # The App Review zone's Invincible-Agent (fork/ultra/review/extras.sh): ACP on DeepSeek's OpenAI endpoint through the zone's
-# metering proxy, with deepseek-flash, \$$SESSION_USD a session. The proxy holds the key: the agent gets only the run's token,
-# read anew at each start from root's file, so a new token reaches the next agent without the zone's restart.
+# metering proxy, with deepseek-flash, \$$SESSION_USD a session. The proxy holds the key: the agent gets only the path of
+# root's file with the run's token, which it reads at each model request, so a new token reaches a live agent too.
 set -eu
-DEEPSEEK_API_KEY=\$(cat "$METER_TOKEN")
-export DEEPSEEK_API_KEY
+# Its key the file's alone: a variable named by an inherited INVINCIBLE_AGENT_API_KEY_ENV would come before it.
+unset INVINCIBLE_AGENT_API_KEY_ENV
+INVINCIBLE_AGENT_API_KEY_FILE="$METER_TOKEN"
+export INVINCIBLE_AGENT_API_KEY_FILE
 exec $REVIEW_BASE/node/bin/node "$agent/node_modules/invincible-agent/dist/cli.js" acp \\
   --provider openai --base-url http://api.deepseek.com:$METER_PORT/deepseek --model deepseek-flash \\
-  --api-key-env DEEPSEEK_API_KEY --max-budget-usd $SESSION_USD --timeout 1800
+  --max-budget-usd $SESSION_USD --timeout 1800
 LAUNCHER
 chmod 755 "$tmp"
 mv -f "$tmp" "$REVIEW_ETC/review-agent.sh"

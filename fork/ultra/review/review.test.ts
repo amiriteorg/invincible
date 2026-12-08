@@ -81,6 +81,9 @@ NodeTest.test(
       "REVIEW_HOME_SIZE",
     );
     NodeAssert.match(v.IA_COMMIT!, /^[0-9a-f]{40}$/);
+    // The first Invincible-Agent that reads its key from INVINCIBLE_AGENT_API_KEY_FILE at each request, as the launcher
+    // (extras.sh) gives it the run's token file.
+    NodeAssert.equal(v.IA_COMMIT, "94dc0f758c1faccc9517214da15e45bd6f95411c");
     NodeAssert.match(v.METER_COMMIT!, /^[0-9a-f]{40}$/);
     NodeAssert.match(v.CLOUDFLARED_SHA256!, /^[0-9a-f]{64}$/);
     // The proxy's three files, each with a whole sum, in sha256sum --check's form.
@@ -419,37 +422,86 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "the review agent spends through the proxy with the run's token read at each start, $0.25 a session",
+  "the review agent spends through the proxy with the run's token file, read at each request, never the token: $0.25 a session",
   () => {
     const body = heredoc("extras.sh", 'cat > "$tmp" << LAUNCHER', "LAUNCHER");
-    const run = NodeChildProcess.spawnSync(
-      "bash",
-      [
-        "-c",
-        `. "$1"; agent=/home/invz-inv2r/.local/lib/agents/x; cat << LAUNCHER\n${body}LAUNCHER\n`,
-        "launcher",
-        NodePath.join(HERE, "vars.sh"),
-      ],
-      { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } },
-    );
-    NodeAssert.equal(run.status, 0, run.stderr);
-    const launcher = run.stdout;
-    NodeAssert.match(launcher, /^DEEPSEEK_API_KEY=\$\(cat "\/etc\/invz-inv2r\/meter-token"\)$/m);
+    // extras.sh's launcher as extras.sh renders it: with the zone's paths, or with a node and a token file of the test's.
+    const render = (base: string, token: string) =>
+      NodeChildProcess.spawnSync(
+        "bash",
+        [
+          "-c",
+          `. "$1"; REVIEW_BASE=$2 METER_TOKEN=$3; agent=/home/invz-inv2r/.local/lib/agents/x; cat << LAUNCHER\n${body}LAUNCHER\n`,
+          "launcher",
+          NodePath.join(HERE, "vars.sh"),
+          base,
+          token,
+        ],
+        { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } },
+      );
+    const zone = render("/opt/invz-inv2r", "/etc/invz-inv2r/meter-token");
+    NodeAssert.equal(zone.status, 0, zone.stderr);
     NodeAssert.match(
-      launcher,
-      /--provider openai --base-url http:\/\/api\.deepseek\.com:8788\/deepseek --model deepseek-flash \\\n\s+--api-key-env DEEPSEEK_API_KEY --max-budget-usd 0\.25 --timeout 1800$/m,
-    );
-    NodeAssert.match(
-      launcher,
+      zone.stdout,
       /^exec \/opt\/invz-inv2r\/node\/bin\/node "\/home\/invz-inv2r\/\.local\/lib\/agents\/x\/node_modules/m,
     );
-    NodeAssert.doesNotMatch(launcher, /\$(SESSION_USD|METER_TOKEN|METER_PORT|REVIEW_BASE)\b/);
-    const file = NodePath.join(NodeOS.tmpdir(), `review-agent-${process.pid}.sh`);
-    NodeFS.writeFileSync(file, launcher);
+    NodeAssert.doesNotMatch(zone.stdout, /\$(SESSION_USD|METER_TOKEN|METER_PORT|REVIEW_BASE)\b/);
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "review-launcher-"));
     try {
-      NodeAssert.equal(NodeChildProcess.spawnSync("sh", ["-n", file]).status, 0);
+      const zoneLauncher = NodePath.join(dir, "zone-launcher.sh");
+      NodeFS.writeFileSync(zoneLauncher, zone.stdout);
+      NodeAssert.equal(NodeChildProcess.spawnSync("sh", ["-n", zoneLauncher]).status, 0);
+      // The agent stood in for: it writes down its environment and its arguments, a line each.
+      const token = NodePath.join(dir, "meter-token");
+      const secret = "run-token-never-seen-0123456789abcdef";
+      NodeFS.writeFileSync(token, `${secret}\n`);
+      NodeFS.mkdirSync(NodePath.join(dir, "node", "bin"), { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(dir, "node", "bin", "node"),
+        `#!/bin/sh\nenv > '${dir}/env'\nprintf '%s\\n' "$@" > '${dir}/args'\n`,
+        { mode: 0o755 },
+      );
+      const here = render(dir, token);
+      NodeAssert.equal(here.status, 0, here.stderr);
+      const launcher = NodePath.join(dir, "review-agent.sh");
+      NodeFS.writeFileSync(launcher, here.stdout);
+      // Started from an environment that names another key variable, which would come before a key file.
+      const ran = NodeChildProcess.spawnSync("sh", [launcher], {
+        encoding: "utf8",
+        env: {
+          PATH: "/usr/bin:/bin",
+          INVINCIBLE_AGENT_API_KEY_ENV: "ANOTHER_KEY",
+          ANOTHER_KEY: "another",
+        },
+      });
+      NodeAssert.equal(ran.status, 0, ran.stderr);
+      const env = NodeFS.readFileSync(NodePath.join(dir, "env"), "utf8").split("\n");
+      const args = NodeFS.readFileSync(NodePath.join(dir, "args"), "utf8")
+        .split("\n")
+        .filter(Boolean);
+      // The token file's path in its environment, read at each request; the token itself nowhere.
+      NodeAssert.ok(env.includes(`INVINCIBLE_AGENT_API_KEY_FILE=${token}`), env.join("\n"));
+      NodeAssert.ok(
+        !env.some((line) => line.startsWith("INVINCIBLE_AGENT_API_KEY_ENV=")),
+        env.join("\n"),
+      );
+      NodeAssert.ok(![...env, ...args].some((line) => line.includes(secret)));
+      NodeAssert.deepEqual(args, [
+        "/home/invz-inv2r/.local/lib/agents/x/node_modules/invincible-agent/dist/cli.js",
+        "acp",
+        "--provider",
+        "openai",
+        "--base-url",
+        "http://api.deepseek.com:8788/deepseek",
+        "--model",
+        "deepseek-flash",
+        "--max-budget-usd",
+        "0.25",
+        "--timeout",
+        "1800",
+      ]);
     } finally {
-      NodeFS.rmSync(file, { force: true });
+      NodeFS.rmSync(dir, { recursive: true, force: true });
     }
     // api.deepseek.com, in the zone's hosts file, is the proxy on loopback, so the agent's DeepSeek choices hold.
     NodeAssert.match(read("extras.sh"), /"127\.0\.0\.1 api\.deepseek\.com"/);

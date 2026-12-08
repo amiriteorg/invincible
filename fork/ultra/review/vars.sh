@@ -14,15 +14,17 @@ METER_PORT=8788
 METER_DAY_USD=2
 METER_TOTAL_USD=20
 SESSION_USD=0.25
-# The run's token, root's, read by the zone's agent at each start (extras.sh's launcher): 0640, the zone's group.
+# The run's token, root's, read by the zone's agent at each model request (extras.sh's launcher gives it this path):
+# 0640, the zone's group.
 METER_TOKEN=$REVIEW_ETC/meter-token
 # What the owner's side hands root, through the orchestrator: the review's own DeepSeek key, and the tunnel's token. Each
 # is root's alone (0600), and neither is ever printed, nor on a command line.
 REVIEW_KEYS=/root/invz-review
 DEEPSEEK_KEY_FILE=$REVIEW_KEYS/deepseek
 TUNNEL_TOKEN_FILE=$REVIEW_KEYS/tunnel-token
-# Invincible-Agent at this commit: the zone's agent (agent.sh).
-IA_COMMIT=df762119f6e962d58510d8a823d145101f9bd5fc
+# Invincible-Agent at this commit: the zone's agent (agent.sh). From its #103 on, it reads its key from a file at each
+# request (INVINCIBLE_AGENT_API_KEY_FILE), so a new run's token reaches a live agent.
+IA_COMMIT=94dc0f758c1faccc9517214da15e45bd6f95411c
 IA_REPO=https://github.com/amiriteorg/invincible-agent.git
 # The metering proxy's code (meter.sh): Invincible-Agent's at this commit, where a run has a day cap of its own (its #92)
 # and reopens after a restart with what is left of its day (its #96), and each of its three files' sha256 there

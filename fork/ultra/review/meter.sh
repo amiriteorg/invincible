@@ -16,7 +16,7 @@
 # - the run's opener, meter-run.mjs, root's, with invz-inv2r-meter-run.service and its timer. After each start of the
 #   proxy, which ends every open run, and every 10 minutes, it opens the review's run where none is: $20 less what the
 #   review has spent, at most $2 a UTC day, DeepSeek only. Its token goes to /etc/invz-inv2r/meter-token (0640
-#   root:invz-inv2r), which the zone's agent reads at each start.
+#   root:invz-inv2r), which the zone's agent reads at each model request.
 # It (re)starts the proxy and checks the run's token is there. Run again, it restarts the proxy: the open run ends, and
 # one opens at once with what is left: of the review's $20, and of the UTC day's $2 (the proxy counts what the run's name
 # spent that day). Only a day spent past its cap holds the run back, till 00:00 UTC.
