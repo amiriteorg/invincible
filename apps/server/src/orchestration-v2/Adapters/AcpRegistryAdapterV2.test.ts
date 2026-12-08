@@ -2393,6 +2393,23 @@ describe("AcpRegistryAdapterV2", () => {
       usage: { ...counted, models: ["fake-model", "other-model"] },
     },
     {
+      name: "IA, its model changed and back during the turn",
+      agent: "invincible-agent",
+      launch: wrapper,
+      session: { configOptions: [modelOption("fake-model", twoModels)] },
+      during: [
+        {
+          sessionUpdate: "config_option_update",
+          configOptions: [modelOption("other-model", twoModels)],
+        },
+        {
+          sessionUpdate: "config_option_update",
+          configOptions: [modelOption("fake-model", twoModels)],
+        },
+      ],
+      usage: { ...counted, models: ["fake-model", "other-model"] },
+    },
+    {
       name: "another agent",
       agent: "another-agent",
       launch: wrapper,

@@ -3047,6 +3047,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             (yield* Ref.get(activeSessionSetup))?.sessionSetupResult.models?.currentModelId.trim();
           if (model) context.reportedModels.add(model);
         });
+        // A model the turn's own session reports while the turn runs: the turn may have worked on it.
+        const recordModelUpdate = Effect.fnUntraced(function* (
+          sessionId: string,
+          model: string | undefined,
+        ) {
+          if (!reportsPerTurnPromptUsage || flavor.executedModel !== undefined) return;
+          const context = yield* Ref.get(activeTurn);
+          const reported = model?.trim();
+          if (context === null || context.finalized || context.nativeThreadId !== sessionId) return;
+          if (reported) context.reportedModels.add(reported);
+        });
         const readModes = Effect.gen(function* () {
           const modes = new Map<string, string>();
           let hasNativeSessionModeOption = false;
@@ -8954,6 +8965,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 notification.update.sessionUpdate === "current_mode_update"
               ) {
                 yield* publishSessionConfiguration(runtime);
+              }
+              if (notification.update.sessionUpdate === "config_option_update") {
+                yield* recordModelUpdate(
+                  rawNotification.sessionId,
+                  findModelConfigOption(notification.update.configOptions)?.currentValue,
+                );
               }
               const normalized = flavor.normalizeSessionUpdate?.(notification) ?? notification;
               // Turn projection misses compactions that finish while idle or after settlement.
