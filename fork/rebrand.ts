@@ -59,9 +59,13 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/refs\/t3\//g, "refs/invapp/"],
   [/(?<=["`])\.t3\/sparse-checkout/g, ".invincible-app/sparse-checkout"],
 
-  // Environment variables, and everything else spelled `t3code` (scheme, storage keys, service and cache names).
+  // Environment variables, and everything else spelled `t3code` (scheme, storage keys, service and cache names), also
+  // where a terminal colour code runs into it (`\x1b[1;36mt3code`, the appearance settings' preview prompt).
   [/\bT3CODE_/g, ENV_PREFIX],
-  [/(?<![A-Za-z0-9@])t3code(?![A-Za-z0-9])(?!\.preparedServerCache)/g, SCHEME],
+  [
+    /(?:(?<![A-Za-z0-9@])|(?<=\\x1[bB]\[[\d;]*m))t3code(?![A-Za-z0-9])(?!\.preparedServerCache)/g,
+    SCHEME,
+  ],
 
   // The agents' tool server and its tools.
   [/(?<![A-Za-z0-9])t3_code(?!_[a-z]*_instructions)/g, "invincible"],
