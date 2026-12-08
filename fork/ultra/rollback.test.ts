@@ -42,11 +42,20 @@ const gnu =
     ? {}
     : { skip: "no GNU ln and mv, or no Bash 5, here (on a Mac: brew install coreutils bash)" };
 const sha = (n: number) => `${String(n).repeat(12)}${"0".repeat(28)}`;
+// What of a zone still ran once its test had stopped it: each of its processes names the zone's folder.
+const outlived: string[] = [];
+const runningIn = (root: string) =>
+  NodeChildProcess.execFileSync("ps", ["-A", "-o", "pid=,args="], { encoding: "utf8" })
+    .split("\n")
+    .filter((line) => line.includes(`${root}/`))
+    .map((line) => line.trim());
+NodeTest.after(() => NodeAssert.deepEqual(outlived, [], "no zone's process outlives its test"));
 const A = sha(1);
 const B = sha(2);
 
 /**
- * systemctl for one unit: start runs the supervisor below in a process group of its own, stop ends that group. Its start
+ * systemctl for one unit: start runs the supervisor below in a process group of its own, stop ends that group. A start
+ * replaces a supervisor still waiting to start its server again, as systemd's replaces a pending restart. Its start
  * limit is the zone unit's (10 starts in 300 s, automatic ones counted): past it, starts fail until reset-failed.
  */
 const SYSTEMCTL = `#!/usr/bin/env node
@@ -59,17 +68,22 @@ const args = process.argv.slice(2);
 fs.appendFileSync(process.env.CALLS, "systemctl " + args.join(" ") + "\\n");
 // A release cut short where told: the script that reloads the units ends there, as a kill would end it.
 if (args[0] === "daemon-reload" && fs.existsSync(at("cut-at-reload"))) { fs.rmSync(at("cut-at-reload")); process.kill(process.ppid, "SIGKILL"); process.exit(1); }
-function stop() {
-  if (fs.existsSync(at("stop-fails"))) { console.error("Job for the unit failed."); process.exit(1); }
+function end() {
   const group = Number(read("supervisor"));
   if (alive(group)) {
     try { process.kill(-group, "SIGTERM"); } catch {}
     for (let i = 0; i < 100 && alive(group); i++) sleep(50);
     try { process.kill(-group, "SIGKILL"); } catch {}
   }
+}
+function stop() {
+  if (fs.existsSync(at("stop-fails"))) { console.error("Job for the unit failed."); process.exit(1); }
+  end();
   fs.writeFileSync(at("mainpid"), "0");
 }
 function start() {
+  // Left running, a supervisor waiting out its server's restart would start a second server, which no stop reaches.
+  end();
   fs.writeFileSync(at("mainpid"), "0");
   if (fs.existsSync(at("start-limit-hit"))) { console.error("Start request repeated too quickly."); process.exit(1); }
   const child = spawn(process.execPath, [process.env.SUPERVISOR], { detached: true, stdio: "ignore" });
@@ -336,6 +350,7 @@ async function zone(releases: Readonly<Record<string, Behaviour>>) {
   };
   const done = () => {
     run('systemctl stop "$ZONE_UNIT"');
+    outlived.push(...runningIn(root));
     NodeFS.rmSync(root, { recursive: true, force: true });
   };
   return { at, run, stage, live, read, done };
@@ -1484,6 +1499,38 @@ NodeTest.test(
       NodeAssert.equal(back.status, 0, back.stdout + back.stderr);
       NodeAssert.equal(z.read.current(), `releases/${B}`);
     } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a start while the unit waits to start its server again replaces the supervisor that waits",
+  gnu,
+  async () => {
+    const z = await zone({ [A]: {} });
+    // A supervisor whose server went down, waiting out its restart: alive, and the unit's MainPID 0.
+    NodeFS.writeFileSync(
+      z.at("waiting.cjs"),
+      'require("node:fs").writeFileSync(require("node:path").join(process.env.STATE, "mainpid"), "0");\nsetInterval(() => {}, 1 << 30);\n',
+    );
+    let waiting = 0;
+    try {
+      const first = z.run(`point ${A} && systemctl start "$ZONE_UNIT"`, {
+        SUPERVISOR: z.at("waiting.cjs"),
+      });
+      NodeAssert.equal(first.status, 0, first.stdout + first.stderr);
+      waiting = Number(NodeFS.readFileSync(z.at("state/supervisor"), "utf8"));
+      const started = z.run('systemctl start "$ZONE_UNIT" && answers');
+      NodeAssert.equal(started.status, 0, started.stdout + started.stderr);
+      NodeAssert.throws(() => process.kill(waiting, 0), "the supervisor that waited is gone");
+    } finally {
+      // Ended here too, so a failing run leaves nothing behind.
+      if (waiting > 0) {
+        try {
+          process.kill(-waiting, "SIGKILL");
+        } catch {}
+      }
       z.done();
     }
   },
