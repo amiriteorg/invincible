@@ -145,6 +145,18 @@ NodeTest.test("a plan needs 2 to maxParts parts, each with its own id", () => {
   NodeAssert.match(twice.join("\n"), /`a` names more than one part/);
 });
 
+NodeTest.test("a part's id is letters, digits and dashes, as step names carry it", () => {
+  const problems = (id: string) =>
+    planProblems(plan([part(id, ["src/api/"]), part("ui", ["src/ui/"])]), {
+      maxParts: 4,
+      files: FILES,
+    }).join("\n");
+  for (const id of ["api/1", "a b", "-api", "api.v2", ""]) {
+    NodeAssert.match(problems(id), /isn't an id: letters, digits and `-` only/, id);
+  }
+  NodeAssert.equal(problems("api-2"), "");
+});
+
 NodeTest.test(
   "no part takes the scaffold's or the integration's name, which own contracts and failures",
   () => {
@@ -631,7 +643,10 @@ NodeTest.test(
       NodeAssert.ok(brief.includes(condition), condition);
     }
     NodeAssert.match(brief, /don't split: set `split` to false, name the one in `reason`/);
-    NodeAssert.match(brief, /`scaffold` and `integration` aren't part ids/);
+    NodeAssert.match(
+      brief,
+      /A part's id is letters, digits and `-`, and not `scaffold` or `integration`\./,
+    );
     NodeAssert.match(brief, /Don't look up a finished answer to copy/);
     NodeAssert.match(
       replanBrief({ problems: ["`a` has no test"] }),

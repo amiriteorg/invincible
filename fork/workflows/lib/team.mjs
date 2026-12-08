@@ -61,6 +61,9 @@ export function planProblems(plan, { maxParts, files }) {
     if (part.id === "scaffold" || part.id === "integration") {
       problems.push(`\`${part.id}\` is the ${part.id}'s name; a part needs another`);
     }
+    if (!/^[A-Za-z0-9][A-Za-z0-9-]*$/u.test(part.id)) {
+      problems.push(`\`${part.id}\` isn't an id: letters, digits and \`-\` only`);
+    }
     if (part.scope.length === 0) problems.push(`\`${part.id}\` has no scope`);
     for (const entry of part.scope) {
       if (!rooted(entry)) problems.push(`\`${entry}\` isn't a path from the repository's root`);
@@ -398,7 +401,7 @@ export function planBrief({ task, maxParts, base }) {
     "",
     "A plan that splits has:",
     "- `contracts`: what the parts share, such as a type, an API, a schema, a command's output or a file format. Each has a `name`, a `kind`, its `files`, a summary of its `shape`, and its `owner`: `scaffold`, for one written before the parts start, or the id of the one part that provides it.",
-    "- `parts`: each has an `id`, a `title` and a `scope`: the files and folders it may change, new ones included, as paths from the repository's root, a folder ending in `/`. No file may be in two scopes, and no scope's folder in another's. Each part lists the contracts it `provides` and `uses`, its `acceptance` criteria, and its `tests`: test `files`, and a `command` that runs them alone where the repository has one. `scaffold` and `integration` aren't part ids.",
+    "- `parts`: each has an `id`, a `title` and a `scope`: the files and folders it may change, new ones included, as paths from the repository's root, a folder ending in `/`. No file may be in two scopes, and no scope's folder in another's. Each part lists the contracts it `provides` and `uses`, its `acceptance` criteria, and its `tests`: test `files`, and a `command` that runs them alone where the repository has one. A part's id is letters, digits and `-`, and not `scaffold` or `integration`.",
     "",
     OWN_WORK,
   ].join("\n");

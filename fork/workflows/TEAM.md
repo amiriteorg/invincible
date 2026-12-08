@@ -46,15 +46,16 @@ afterwards, still clean and at the base, and refuses a plan that was made by edi
 - `split`, and its `reason`;
 - `contracts`: what the parts share, such as a type, an API, a schema, a command's output or a file format. Each has a
   name, its files, a summary of its shape, and its owner: the scaffold, or one part.
-- `parts`: each has an id, a title and a scope: the files and folders it may change, new ones included. It also lists
-  the contracts it provides and uses, its acceptance criteria, and its tests: test files, and a command that runs them
-  alone where the repository has one.
+- `parts`: each has an id (letters, digits and `-`, as the run's step names carry it), a title and a scope: the files
+  and folders it may change, new ones included. It also lists the contracts it provides and uses, its acceptance
+  criteria, and its tests: test files, and a command that runs them alone where the repository has one.
 
 `lib/team.mjs` checks the plan mechanically:
 
 - there are 2 to `maxParts` parts;
 - their scopes share no file: neither a file of the base's tree they match, nor a new file they name, and no scope's
   folder lies inside another's, where both could make the same new file;
+- every part's id is letters, digits and `-`, and not `scaffold` or `integration`;
 - every part has an acceptance criterion and a test;
 - every contract has one owner, and a part uses it that doesn't own it.
 
