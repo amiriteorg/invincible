@@ -8,8 +8,10 @@
 # task's (as the zone's user, in a slice of its own, with PIDs of its own and the zone's data hidden), where the zone's
 # port and listener, its process's root and its data, resolved's sockets and DoH must be out of reach; and the same
 # unwalled, the control, where each of those must come out otherwise. OpenCode's binary it reads as the zone's user from
-# the folder its last batch pinned. Whenever it ends it takes down what it made, each only where it carries this run's
-# label or mark, and its last lines list what of it is left: nothing. It exits 1 if any check didn't hold.
+# the folder its last batch pinned: that batch's harness.json in /var/lib/invz-baseline/runs, which the runner writes as an
+# OpenCode batch starts. On a zone that has run none, the trial stops there, before any check, and says why. Whenever it
+# ends it takes down what it made, each only where it carries this run's label or mark, and its last lines list what of
+# it is left: nothing. It exits 1 if any check didn't hold.
 #
 # Not tried here: the zone's per-user egress table (fork/ultra/invz-egress.nft, `meta skuid`), which the stand-in zone and
 # the task's unit don't get, so the trial's control can run as the zone's user unwalled. Its rules (the private networks
@@ -55,13 +57,18 @@ TRIAL_DIR=$(mktemp -d /var/lib/bpF.XXXXXX)
 chmod 755 "$TRIAL_DIR"
 trial_failed=0
 
-# What of the trial is left, by its own names alone: nothing, once trial_down has run.
+# What of the trial is left, by its own names alone: nothing, once trial_down has run. A listing that fails says so, and
+# that fails the trial too: what it couldn't look at isn't known to be gone.
 trial_left() {
-  docker ps -a --filter "name=^$TRIAL_NAME\$" --filter "name=^$TRIAL_RESOLVER\$" --format 'container {{.Names}}'
-  docker network ls --filter "name=^$TRIAL_NET\$" --filter "name=^$TRIAL_FOREIGN\$" --format 'network {{.Name}}'
-  nft list tables | awk -v t="$TRIAL_TABLE" '$3 == t {print "nft table " t}'
+  docker ps -a --filter "name=^$TRIAL_NAME\$" --filter "name=^$TRIAL_RESOLVER\$" --format 'container {{.Names}}' \
+    || echo "containers unverified: docker ps failed"
+  docker network ls --filter "name=^$TRIAL_NET\$" --filter "name=^$TRIAL_FOREIGN\$" --format 'network {{.Name}}' \
+    || echo "networks unverified: docker network ls failed"
+  nft list tables | awk -v t="$TRIAL_TABLE" '$3 == t {print "nft table " t}' \
+    || echo "nft tables unverified: nft list tables failed"
   systemctl list-units --all --no-legend --plain "$TRIAL_UNIT.service" "$TRIAL_CONTROL.service" "$TRIAL_ZONE.service" \
-    "$TRIAL_HOLD.service" "$TRIAL_SLICE" | awk '{print "unit " $1}'
+    "$TRIAL_HOLD.service" "$TRIAL_SLICE" | awk '{print "unit " $1}' \
+    || echo "units unverified: systemctl list-units failed"
   if [ -e "$TRIAL_DIR" ]; then echo "folder $TRIAL_DIR"; fi
 }
 
