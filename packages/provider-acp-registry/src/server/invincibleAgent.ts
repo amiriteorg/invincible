@@ -355,9 +355,11 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
             INSTALL_TIMEOUT,
           );
           if (installed.exitCode !== 0) {
+            // What npm printed goes in the cause only (docs/internals/02_effect-services.md, "Safe values").
             return yield* fail(
               "install_failed",
-              `npm could not install Invincible-Agent ${release.version} (exit code ${installed.exitCode}): ${installed.stderr}`,
+              `npm could not install Invincible-Agent ${release.version} (exit code ${installed.exitCode}).`,
+              new Error(`npm install: ${installed.stderr}`),
             );
           }
           const manifest = yield* fileSystem
@@ -376,7 +378,8 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
               : "no package";
             return yield* fail(
               "install_failed",
-              `npm installed ${found}, not ${PACKAGE_NAME} ${release.version}.`,
+              `npm didn't install ${PACKAGE_NAME} ${release.version}.`,
+              new Error(`npm installed ${found}`),
             );
           }
           const lockfile = yield* fileSystem
@@ -391,7 +394,10 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
           if (integrity !== release.integrity) {
             return yield* fail(
               "install_failed",
-              `npm installed ${PACKAGE_NAME} ${release.version} from a tarball whose integrity is ${integrity ?? "unknown"}, not ${release.integrity}.`,
+              `npm installed ${PACKAGE_NAME} ${release.version} from a tarball other than the one expected.`,
+              new Error(
+                `npm's lockfile names integrity ${integrity ?? "none"}, expected ${release.integrity}`,
+              ),
             );
           }
           const reported = yield* run(
@@ -403,7 +409,8 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
           if (reported.exitCode !== 0 || reported.stdout !== release.version) {
             return yield* fail(
               "install_failed",
-              `The installed Invincible-Agent reports version "${reported.stdout}", not ${release.version}: ${reported.stderr}`,
+              `The installed Invincible-Agent doesn't report version ${release.version} (exit code ${reported.exitCode}).`,
+              new Error(`--version printed "${reported.stdout}": ${reported.stderr}`),
             );
           }
           yield* fileSystem.writeFileString(
@@ -673,28 +680,33 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
       if (input.agentId.trim() !== INVINCIBLE_AGENT_ID) {
         return catalog.uninstallManagedBinary(input);
       }
+      const kept = { agentId: INVINCIBLE_AGENT_ID, removed: false };
       return hostSettings
-        .withSnapshot((settings) =>
-          installPermit.withPermits(1)(
-            Effect.gen(function* () {
-              const referenced = Object.values(settings.providerInstances).some((instance) => {
-                const config = instance.config;
-                return (
-                  instance.driver === "acpRegistry" &&
-                  typeof config === "object" &&
-                  config !== null &&
-                  (config as Record<string, unknown>).source !== "local" &&
-                  String((config as Record<string, unknown>).agentId ?? "").trim() ===
-                    INVINCIBLE_AGENT_ID
-                );
-              });
-              if (referenced) return { agentId: INVINCIBLE_AGENT_ID, removed: false };
-              const existed = yield* fileSystem.exists(agentDirectory);
-              if (existed) yield* fileSystem.remove(agentDirectory, { recursive: true });
-              return { agentId: INVINCIBLE_AGENT_ID, removed: existed };
-            }),
-          ),
-        )
+        .withSnapshot((settings) => {
+          const referenced = Object.values(settings.providerInstances).some((instance) => {
+            const config = instance.config;
+            return (
+              instance.driver === "acpRegistry" &&
+              typeof config === "object" &&
+              config !== null &&
+              (config as Record<string, unknown>).source !== "local" &&
+              String((config as Record<string, unknown>).agentId ?? "").trim() ===
+                INVINCIBLE_AGENT_ID
+            );
+          });
+          if (referenced) return Effect.succeed(kept);
+          // An install under way is someone preparing it: left alone, so nothing here waits on npm
+          // while it holds the server's settings.
+          return installPermit
+            .withPermitsIfAvailable(1)(
+              Effect.gen(function* () {
+                const existed = yield* fileSystem.exists(agentDirectory);
+                if (existed) yield* fileSystem.remove(agentDirectory, { recursive: true });
+                return { agentId: INVINCIBLE_AGENT_ID, removed: existed };
+              }),
+            )
+            .pipe(Effect.map(Option.getOrElse(() => kept)));
+        })
         .pipe(
           Effect.mapError((cause) =>
             fail("install_failed", "Could not remove Invincible-Agent's install.", cause),

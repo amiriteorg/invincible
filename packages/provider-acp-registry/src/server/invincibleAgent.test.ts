@@ -1,3 +1,6 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- the stand-in npm is a subprocess, and expect.poll reads its log as it runs.
+import * as NodeFS from "node:fs";
+
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
@@ -12,8 +15,10 @@ import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -57,6 +62,7 @@ const integrityOf = (version: string) =>
 const FAKE_NPM = `#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_NPM_LOG"
 env > "$FAKE_NPM_LOG.env"
+[ -z "$FAKE_NPM_HOLD" ] || while [ ! -e "$FAKE_NPM_LOG.release" ]; do sleep 0.05; done
 [ "$1" = install ] || exit 64
 prefix= previous= spec=
 for arg in "$@"; do [ "$previous" = --prefix ] && prefix=$arg; previous=$arg; spec=$arg; done
@@ -411,15 +417,22 @@ describe("Invincible-Agent in a server's agent catalog", () => {
     {
       name: "a build of another version",
       extra: { FAKE_IA_VERSION: "9.9.9" },
-      says: `9.9.9, not invincible-agent ${INVINCIBLE_AGENT_VERSION}`,
+      says: `didn't install invincible-agent ${INVINCIBLE_AGENT_VERSION}`,
+      raw: "9.9.9",
     },
     {
       name: "a tarball other than the pinned one",
       extra: { FAKE_IA_INTEGRITY: "sha512-c29tZXRoaW5nIGVsc2U=" },
-      says: "sha512-c29tZXRoaW5nIGVsc2U=",
+      says: "a tarball other than the one expected",
+      raw: "sha512-c29tZXRoaW5nIGVsc2U=",
     },
-    { name: "a failed npm", extra: { FAKE_NPM_FAIL: "ETARGET" }, says: "ETARGET" },
-  ])("refuses $name and leaves nothing installed", ({ extra, says }) =>
+    {
+      name: "a failed npm",
+      extra: { FAKE_NPM_FAIL: "ETARGET" },
+      says: "exit code 1",
+      raw: "ETARGET",
+    },
+  ])("refuses $name and leaves nothing installed", ({ extra, says, raw }) =>
     Effect.gen(function* () {
       const toolchain = yield* makeToolchain(extra);
       yield* Effect.gen(function* () {
@@ -429,9 +442,46 @@ describe("Invincible-Agent in a server's agent catalog", () => {
         const failure = yield* Effect.flip(catalog.prepare({ agentId: INVINCIBLE_AGENT_ID }));
         expect(failure.reason).toBe("install_failed");
         expect(failure.detail).toContain(says);
+        // What npm or the package printed stays in the cause, never in the message the app shows.
+        expect(failure.detail).not.toContain(raw);
+        expect(String(failure.cause)).toContain(raw);
         expect(yield* fileSystem.readDirectory(directory)).toEqual([]);
       }).pipe(Effect.provide(catalogLayer(toolchain.environment)));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  // Live: the install is a subprocess (the stand-in npm, held), which the removal must not wait on.
+  it.live(
+    "leaves an install under way alone, and never waits on it while holding the settings",
+    () =>
+      Effect.gen(function* () {
+        const toolchain = yield* makeToolchain({ FAKE_NPM_HOLD: "1" });
+        yield* Effect.gen(function* () {
+          const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const directory = yield* agentDirectory;
+          const preparing = yield* Effect.forkChild(
+            catalog.prepare({ agentId: INVINCIBLE_AGENT_ID }),
+          );
+          // npm has started (its call is in the log): the install holds its permit.
+          yield* Effect.promise(() =>
+            expect
+              .poll(() => NodeFS.readFileSync(toolchain.log, "utf8").trim().length)
+              .toBeGreaterThan(0),
+          );
+          // npm holds until the test lets it go, so the install is under way throughout the removal;
+          // a removal that waited on it would never return (the timeout stands in for that).
+          const removal = yield* catalog
+            .uninstallManagedBinary({ agentId: INVINCIBLE_AGENT_ID })
+            .pipe(Effect.timeoutOption("10 seconds"));
+          expect(removal).toEqual(Option.some({ agentId: INVINCIBLE_AGENT_ID, removed: false }));
+          yield* fileSystem.writeFileString(`${toolchain.log}.release`, "");
+          yield* Fiber.join(preparing);
+          const receipt = path.join(directory, INVINCIBLE_AGENT_VERSION, "installed.json");
+          expect(yield* fileSystem.exists(receipt)).toBe(true);
+        }).pipe(Effect.provide(catalogLayer(toolchain.environment)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("is removed only when no agent on the server uses it", () =>
@@ -532,14 +582,16 @@ describe("Invincible-Agent in a server's agent catalog", () => {
     {
       name: "a build of another version",
       extra: { FAKE_IA_VERSION: "9.9.9" },
-      says: "9.9.9, not invincible-agent 0.3.0",
+      says: "didn't install invincible-agent 0.3.0",
+      raw: "9.9.9",
     },
     {
       name: "a tarball other than the registry's",
       extra: { FAKE_IA_INTEGRITY_0_3_0: "sha512-c29tZXRoaW5nIGVsc2U=" },
-      says: "sha512-c29tZXRoaW5nIGVsc2U=",
+      says: "a tarball other than the one expected",
+      raw: "sha512-c29tZXRoaW5nIGVsc2U=",
     },
-  ])("refuses an update to $name, and keeps the version it ran", ({ extra, says }) =>
+  ])("refuses an update to $name, and keeps the version it ran", ({ extra, says, raw }) =>
     Effect.gen(function* () {
       const toolchain = yield* makeToolchain({ INVINCIBLE_AGENT_MODEL: "m", ...extra });
       yield* Effect.gen(function* () {
@@ -547,6 +599,8 @@ describe("Invincible-Agent in a server's agent catalog", () => {
         const fileSystem = yield* FileSystem.FileSystem;
         const failure = yield* Effect.flip(update);
         expect(failure.message).toContain(says);
+        expect(failure.message).not.toContain(raw);
+        expect(String(failure.cause)).toContain(raw);
         expect(yield* fileSystem.readDirectory(yield* agentDirectory)).toEqual([]);
         expect(yield* catalog.inspect(settings())).toMatchObject({
           version: INVINCIBLE_AGENT_VERSION,
