@@ -610,8 +610,8 @@ LoadCredential=deepseek:$KEY
 TemporaryFileSystem=/opt:ro
 BindReadOnlyPaths=$ZONE_BASE
 InaccessiblePaths=${hide[*]}
-# A headless task's unit reaches its own loopback listeners as the zone's unit reaches its own, and no other's; never the
-# zone's own port.
+# A headless task's unit reaches its own loopback listeners as the zone's unit reaches its own, and no other's; and the
+# baseline's own table: DNS through its resolver alone where the zone's agents run, and the zone's port not from its tasks.
 ExecStartPre=+/usr/local/sbin/invz-nft-load $LOOPBACK_RULE
 ExecStartPre=+/usr/local/sbin/invz-nft-load $WALLED_RULE
 $(filter_dropin "$FILTER_DIR/ranges")

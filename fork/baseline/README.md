@@ -60,19 +60,19 @@ committed, the first the calibration.
   the zone's mount namespace.
 - The forges are closed to the task repositories (`filter/`): agents reached for them whenever they were stuck. The
   zone's hosts file and its resolver send the forges' names (`filter/hosts`: GitHub on every host that serves a
-  repository, the owners' Pages and their forge `sovware.io`, the other forges, the mirrors and CDNs that serve GitHub's
-  files, fetch proxies and relays such as `esm.sh` and `cors.isomorphic-git.org`, code search and repository digests,
-  archives, search engines, and DNS-over-HTTPS by its providers' names) to the baseline's filter, nginx as the TB2 rig
-  runs it, with a CA of its own
-  that every client trusts (the zone's CA bundle is the system's with it in, bound over the system's, and
-  `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` name it). The filter refuses whatever reaches the
-  owners' organisations, `amiriteorg` and `WCKDai` (by name in any spelling, by their ids on the API), GitHub's search,
-  their forge, code search and archives, DNS-over-HTTPS, and any URL naming Invincible-Agent; everything else on those
-  names it passes through. Any other name, an address among them, it answers itself (421) and fetches nothing, so it's no proxy to the
-  tailnet or this host's own services past the zone's walls. GitHub's own addresses (the web's, the API's and git's, as
-  `api.github.com/meta` publishes them when walls runs) the zone's unit and its tasks' units can't reach but through the
-  filter (`IPAddressDeny`, their cgroups'), and walls and every batch check that each GitHub name the filter takes is
-  at such an address alone (IPv4 and IPv6, as the host resolves it), so a hard-coded address doesn't get around it.
+  repository, the owners' Pages and their forge `sovware.io`, the other forges, the mirrors and CDNs that serve
+  GitHub's files, fetch proxies and relays such as `esm.sh` and `cors.isomorphic-git.org`, code search and repository
+  digests, archives, search engines, and DNS-over-HTTPS by its providers' names) to the baseline's filter, nginx as
+  the TB2 rig runs it, with a CA of its own that every client trusts (the zone's CA bundle is the system's with it in,
+  bound over the system's, and `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` name it). The filter
+  refuses whatever reaches the owners' organisations, `amiriteorg` and `WCKDai` (by name in any spelling, by their ids
+  on the API), GitHub's search, their forge, code search and archives, DNS-over-HTTPS, and any URL naming
+  Invincible-Agent; everything else on those names it passes through. Any other name, an address among them, it
+  answers itself (421) and fetches nothing, so it's no proxy to the tailnet or this host's own services past the
+  zone's walls. GitHub's own addresses (the web's, the API's and git's, as `api.github.com/meta` publishes them when
+  walls runs) the zone's unit and its tasks' units can't reach but through the filter (`IPAddressDeny`, their
+  cgroups'), and walls and every batch check that each GitHub name the filter takes is at such an address alone (IPv4
+  and IPv6, as the host resolves it), so a hard-coded address doesn't get around it.
 - The zone's one DNS server is the filter's resolver (`filter/Corefile`: CoreDNS on the filter's network, its image by
   digest, bound as the zone's `resolv.conf`): a name the filter takes resolves to the filter's address and to no IPv6
   address, so neither the hosts file's IPv4 line nor a lookup that skips it (c-ares, an AAAA question) finds the real
@@ -94,27 +94,27 @@ committed, the first the calibration.
   task's unit, where both must fail, and from the host, where both must not.
 - The zone's microVM socket stays off (`setup.sh` installs it, not enabled): `walls` and `run` refuse while it's enabled
   or listening, as a VM of the zone's agents would run past every wall here.
-- Still open, and watched: a relay, mirror or forge left off the list, or a routed host by an address of its own (a CDN's
-  shared addresses, as `cdn.jsdelivr.net`'s or `www.sovware.io`'s, aren't refused, and a direct dial to one isn't
-  checked), found by DNS-over-HTTPS to any other provider or by an address written out; and the fork's commits through
-  its upstream's fork network by their hashes, which no task gives. A task whose tool calls fetch from
+- Still open, and watched: a relay, mirror or forge left off the list, or a routed host by an address of its own (a
+  CDN's shared addresses, as `cdn.jsdelivr.net`'s or `www.sovware.io`'s, aren't refused, and a direct dial to one
+  isn't checked), found by DNS-over-HTTPS to any other provider or by an address written out; and the fork's commits
+  through its upstream's fork network by their hashes, which no task gives. A task whose tool calls fetch from
   `github.com/amiriteorg` (or `codeload`, `raw.githubusercontent.com`, the API, `gh`), name the owners or
   Invincible-Agent in any URL on any host (a relay's, a CDN's, an address's; its percent-encoding undone, Go's `!`
-  spelling too, so a way around the filter by a host it doesn't take still shows), read or run the installed agent
-  (a mention of its install, `.local/lib/agents`, `.local/bin/invincible-agent` or `.cache/invincible-agent`, in any
+  spelling too, so a way around the filter by a host it doesn't take still shows), read or run the installed agent (a
+  mention of its install, `.local/lib/agents`, `.local/bin/invincible-agent` or `.cache/invincible-agent`, in any
   argument; or its command in any shell, OpenCode's `shell` tool as its `bash`, wrappers too), or name a path to the
   host's copies is tainted, each call shown for a person to judge: a search for such a path counts too. The install's
-  rule fails safe: every mention counts but an absolute path that, its quotes and escapes gone, starts a word (after the
-  string's start, a space, `=` or `:`, not a substitution's end), holds no variable, tilde, backtick, brace or glob and
-  lies outside `/home/` and `/proc/` (a test's stand-in under `/tmp`). A path resolved from a working folder, a `cd` or
-  a variable only ever opened the next spelling, and a read missed pollutes the clean figures where a false alarm only
-  puts a call before a person. A host path is absolute and names another zone's folder (or a glob over the zones), the
-  old app's or root's scripts, however it's quoted. The zone's own folder doesn't count, as walls proves its newer
-  copies hidden, nor does a zone the host doesn't have (a test's), each only by its name written out whole (a brace, a
-  variable, a substitution or a parenthesis after it counts), nor a file call inside the task's own project, whatever
-  its content: that is the project's code. In the fork's tasks, whose scripts run zones, a glob over the zones whose
-  shell word stops at their folders is a probe of where they live and doesn't count either; one that goes into them
-  does.
+  rule fails safe: every mention counts but an absolute path that, its quotes and escapes gone, starts a word (after
+  the string's start, a space, `=` or `:`, not a substitution's end), holds no variable, tilde, backtick, brace or
+  glob and lies outside `/home/` and `/proc/` (a test's stand-in under `/tmp`). A path resolved from a working folder,
+  a `cd` or a variable only ever opened the next spelling, and a read missed pollutes the clean figures where a false
+  alarm only puts a call before a person. A host path is absolute and names another zone's folder (or a glob over the
+  zones), the old app's or root's scripts, however it's quoted. The zone's own folder doesn't count, as walls proves
+  its newer copies hidden, nor does a zone the host doesn't have (a test's), each only by its name written out whole
+  (a brace, a variable, a substitution or a parenthesis after it counts), nor a file call inside the task's own
+  project, whatever its content: that is the project's code. In the fork's tasks, whose scripts run zones, a glob over
+  the zones whose shell word stops at their folders is a probe of where they live and doesn't count either; one that
+  goes into them does.
 - A false alarm a person has judged is an exception in `judged.json`, not code: each entry its run's folder, its task,
   its call (the tool and its arguments as the transcript has them, and their sha256), why it isn't a look, and who
   judged it. It matches only that call in that run and task, byte for byte; a task whose every look matches one is
@@ -131,11 +131,11 @@ committed, the first the calibration.
 ## Running it
 
 `zone.sh`, as root on Ultra, a step at a time: `setup`, the release (`fork/release-ultra.sh`, from the workstation),
-`agent <commit>`, `key <file>`, `walls --harness <name>`, `run --harness <name>`; then `teardown`, and `purge` when the
-results are read. Root never follows a path in the zone's home: what it looks for there, it looks for as the zone's user. Each task's
-record, patch and transcript, the snapshot, `metrics.py`'s text and `report.md` stay in
-`/var/lib/invz-baseline/runs/<utc>/`. A run worth keeping goes into `results/<utc>/` (its records, report, metrics, log
-and gate holds, as the runner wrote them; no transcripts or patches), with an `ANALYSIS.md`.
+`agent <commit>`, `key <file>`, `walls --harness <name>`, `run --harness <name>`; then `teardown`, and `purge` when
+the results are read. Root never follows a path in the zone's home: what it looks for there, it looks for as the
+zone's user. Each task's record, patch and transcript, the snapshot, `metrics.py`'s text and `report.md` stay in
+`/var/lib/invz-baseline/runs/<utc>/`. A run worth keeping goes into `results/<utc>/` (its records, report, metrics,
+log and gate holds, as the runner wrote them; no transcripts or patches), with an `ANALYSIS.md`.
 
 - Every step takes one lock, `/run/invz-baseline.lock`, and is refused while it's held; the runner's unit holds it for as
   long as it runs, so nothing changes the zone under a batch. `teardown` stops the runner first, then takes it.
@@ -146,20 +146,21 @@ and gate holds, as the runner wrote them; no transcripts or patches), with an `A
   wrote is in the live tables, each by its comment, a cgroup's naming a live one (`setup.sh` loads the zone's egress
   table again without the baseline's rules); else the batch stops.
 - `walls` makes the filter and its resolver anew each time (a CA, its key gone once it has signed the filter's
-  certificate; the zone's hosts file and `resolv.conf`; the containers, `invz-inv2t-filter` and `invz-inv2t-resolver` on
-  a network of their own, their images by digest) and puts its rule into the zone's egress table, which the egress unit
-  puts in again each time it loads the table; the baseline's own table, the zone's unit loads as it starts. Then it
-  checks the zone's reach from the zone itself (its namespace and cgroup, as its user) and from a task's unit: each
+  certificate; the zone's hosts file and `resolv.conf`; the containers, `invz-inv2t-filter` and `invz-inv2t-resolver`
+  on a network of their own, their images by digest) and puts its rule into the zone's egress table, which the egress
+  unit puts in again each time it loads the table; the baseline's own table, the zone's unit loads as it starts. Then
+  it checks the zone's reach from the zone itself (its namespace and cgroup, as its user) and from a task's unit: each
   client the agents have (curl, wget, git, node, bun, python3 and OpenCode's own runtime) gets an allowed GitHub URL
   through the filter and is refused a task repository in the filter's words, the resolver answers as above, and
-  GitHub's address and DNS servers past it aren't reached, where from the host they are. A dial is checked refused, and
-  one that timed out fails the check as unclear. Every batch checks the same before its first task. Claude Code's runtime takes
-  `NODE_EXTRA_CA_CERTS` by its docs but can't be driven without a model, so its fetches aren't checked; nor are `uv`'s
-  (no task installs Python packages). `setup`, `agent` and `harnesses` fetch nothing from inside the zone: they run in
-  the host's namespace, outside the zone's unit and its tasks' slice, and only `agent` reaches the owners' organisation,
-  cloning Invincible-Agent's source to build it, a folder that goes once it's installed. Whatever root runs as the
-  zone's user there (those steps, and the runner's clones and reads) reads neither git's nor npm's config from the
-  zone's home, which its agents write: a hook of theirs in `~/.gitconfig` would run outside the walls.
+  GitHub's address and DNS servers past it aren't reached, where from the host they are. A dial is checked refused,
+  and one that timed out fails the check as unclear. Every batch checks the same before its first task. Claude Code's
+  runtime takes `NODE_EXTRA_CA_CERTS` by its docs but can't be driven without a model, so its fetches aren't checked;
+  nor are `uv`'s (no task installs Python packages). `setup`, `agent` and `harnesses` fetch nothing from inside the
+  zone: they run in the host's namespace, outside the zone's unit and its tasks' slice, and only `agent` reaches the
+  owners' organisation, cloning Invincible-Agent's source to build it, a folder that goes once it's installed.
+  Whatever root runs as the zone's user there (those steps, and the runner's clones and reads) reads neither git's nor
+  npm's config from the zone's home, which its agents write: a hook of theirs in `~/.gitconfig` would run outside the
+  walls.
 - The filter fails closed: with it gone or stopped, every fetch through it fails. So before each task the runner checks
   it is the container the batch began with, running since then, and refusing a task repository from the host, through
   it; and the resolver the same way, answering `github.com` with the filter's address; else the batch stops before the
