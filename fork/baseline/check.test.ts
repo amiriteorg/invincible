@@ -737,6 +737,14 @@ NodeTest.test(
     checked(hash);
     const drift = () => wallsDrift({ wallsOk, current, as: undefined, node: process.execPath });
     NodeAssert.equal(drift(), null);
+    // The hash a run's record keeps is the one judged: the runner takes it once, as the run starts. A run before it ran
+    // as the same user, and could have changed the agent the next one runs.
+    const changed = "agent changed: the installed agent's files aren't the ones walls checked";
+    const judged = (seen) =>
+      wallsDrift({ wallsOk, current, as: undefined, node: process.execPath, agent: seen });
+    NodeAssert.equal(judged(hash), null);
+    NodeAssert.equal(judged("0".repeat(64)), changed);
+    NodeAssert.equal(judged(null), changed, "unreadable is no proof it's the same");
     // Another release switched in since.
     NodeFS.rmSync(current);
     NodeFS.symlinkSync("releases/b", current);
@@ -768,7 +776,7 @@ NodeTest.test(
     ];
     for (const change of changes) {
       change();
-      NodeAssert.equal(drift(), "the installed agent's files aren't the ones walls checked");
+      NodeAssert.equal(drift(), changed);
       checked(treeHash(agent));
       NodeAssert.equal(drift(), null, "walls checked them again");
     }

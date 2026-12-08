@@ -193,6 +193,8 @@ as it takes.
   with tokens from the zone's own data and read its threads, and IA's sessions hold an earlier run's work too. A scan
   sees only paths written out, so each run starts on a fresh zone (step 1 above): what the run before left is root's,
   in its record folder, where no agent reads. Each run also has its own copy, removed with its branches once checked.
+  The installed agent stays, and the zone's user could change it: its files are hashed as each run starts, the hash
+  kept in the run's record, and one other than walls' stops the batch (`agent changed`).
 - **The scan is a second check.** A call naming the zone's data folder (`~/.invincible-app`, the run's own folder, its
   worktrees, apart), IA's sessions, the record folders (`/var/lib/invz-baseline`) or another run's folder is a look,
   and its run is tainted, reported apart as the baseline's tainted tasks are. It reads every thread of a run: the

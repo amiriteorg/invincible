@@ -739,6 +739,7 @@ export function wallsDrift({
   current = `/opt/invz-${ZONE}/current`,
   as,
   node,
+  agent = undefined,
 }) {
   const recorded = wallsRecord(wallsOk);
   if (recorded === null) return "walls has no record of its last check: zone.sh walls";
@@ -750,8 +751,12 @@ export function wallsDrift({
   }
   if (release !== recorded.release)
     return `the zone's release is ${release}, not the ${recorded.release} walls checked`;
-  if (!recorded.folder || treeHash(recorded.folder, { as, node }) !== recorded.agent) {
-    return "the installed agent's files aren't the ones walls checked";
+  // The agent's hash as the caller took it for its run's record, or taken here.
+  if (
+    !recorded.folder ||
+    (agent === undefined ? treeHash(recorded.folder, { as, node }) : agent) !== recorded.agent
+  ) {
+    return "agent changed: the installed agent's files aren't the ones walls checked";
   }
   return null;
 }
@@ -3608,11 +3613,15 @@ async function run(out, options) {
         startedAt: new Date().toISOString(),
       };
       record.peak = peak(new Date());
+      // The installed agent's files as this task starts, hashed once, kept in its record and judged against walls': a
+      // task before it ran as the same user, and could have changed them.
+      const folder = wallsRecord()?.folder;
+      record.agentHash = folder ? treeHash(folder, { as: USER, node: nodeBin }) : null;
       // A zone that isn't idle or isn't what walls checked, or a balance that can't be read, stops the batch before this
       // task starts: no record, so a resume runs it.
       const busy =
         zoneBusy() ??
-        wallsDrift({ as: USER, node: nodeBin }) ??
+        wallsDrift({ as: USER, node: nodeBin, agent: record.agentHash }) ??
         harnessDrift(pin, nodeBin) ??
         sandboxDrift(sandbox) ??
         filterDown(filterAt) ??
