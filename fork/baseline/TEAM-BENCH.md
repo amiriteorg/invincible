@@ -160,9 +160,12 @@ A run:
    Wrangler's thread starts.
 4. **A look every 15 seconds** with `invapp workflow show <run> --json` and `invapp workflow questions --json`. The
    team asks only where its bounds ran out (checks still failing after its rounds, a conflict, a budget spent), and
-   nobody answers in a benchmark: a question of the run's own ends it at once, cancelled (`invapp workflow cancel`), its
-   kind the outcome (`asked:checks`, `asked:conflict`, `asked:budget`). The cap ends it too ("over the cap"). The
-   workflow itself keeps its wait for a person, for real use; the runner answers nothing, in every arm alike.
+   nobody answers in a benchmark: such a question of the run's own ends it at once, cancelled (`invapp workflow
+   cancel`), its kind the outcome (`asked:checks`, `asked:conflict`, `asked:budget`). Any other request (a question of
+   another kind, a part's, or an agent's waiting in a thread of the run's project) nobody expected, since parts ask no
+   one: each is a finding in the report, and one pending 10 minutes ends the run ("needed a person"). The cap ends it
+   too ("over the cap"). The workflow itself keeps its wait for a person, for real use; the runner answers nothing, in
+   every arm alike.
 5. **The result:** the run's result and its steps (the plan, the merges, the routings), from `workflow show`. The
    harness reads the run itself and needs no `team.jsonl` line.
 6. **The hidden check,** walled, on the integration branch at its last commit, whatever the run's status.
@@ -198,8 +201,8 @@ Per run:
     the integrator), from their transcripts;
   - the account's balance before and after the run checks it, on a quiet account;
   - the run's priced spend (`cost`, with `unpriced`) is set beside both.
-- **Interventions:** each question the run asked is an intervention request. With nobody answering, the first one
-  stops it.
+- **Interventions:** each question or request the run made is an intervention request. With nobody answering, the
+  team's first question stops it; any other request is listed as a finding too.
 - **Conflicts:** resolved by the integrator (A), or ending the run (C).
 - **The plan (A, C):** whether it split, its parts and contracts, scope violations, failures routed by owner, rounds and
   retried parts.

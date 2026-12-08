@@ -1132,6 +1132,8 @@ async function wrangler(task, project, log) {
 const TEAM_CAP_MS = 90 * 60_000;
 /** A workflow run's statuses once it has ended (packages/contracts WorkflowRunStatus). */
 const RUN_ENDED = new Set(["completed", "stopped", "skipped", "cancelled"]);
+/** Where the team asks once its own bounds ran out (fork/workflows/TEAM.md): checks, a conflict, a budget spent. */
+const TEAM_BOUNDS = new Set(["checks", "conflict", "spend"]);
 
 /** A team question's outcome: where the run's bounds ran out, by the kind its workflow declared (spend is its budget). */
 function askedOutcome(question) {
@@ -1141,10 +1143,9 @@ function askedOutcome(question) {
 }
 
 /**
- * One team run watched to its end through the zone's workflow CLI: started under its key (the same key is the same run),
- * looked at every `lookMs`. Its own question ends it at the look that finds it, its kind the outcome: the team asks only
- * where its bounds ran out, and nobody answers in a benchmark. The cap, T, ends it too. A run that didn't end by itself
- * is cancelled, and looked at until it has.
+ * One team run watched to its end through the zone's workflow CLI, under its key (the same key is the same run). The
+ * team's own question where its bounds ran out ends it at once, its kind the outcome; any other request nobody expected
+ * is a finding, and one pending WAIT_MS ends it ("needed a person"); so does the cap. Each is an intervention request.
  */
 export async function teamRun({
   payload,
@@ -1170,27 +1171,71 @@ export async function teamRun({
   let seen = begun;
   let outcome = null;
   let asked = [];
+  let waitingSince = null;
+  const unexpected = new Map();
   while (outcome === null) {
     await wait(Math.max(0, Math.min(lookMs, deadline - now())));
     const at = now();
-    const shown = cli(["workflow", "show", runId, "--json"]);
-    const listed = cli(["workflow", "questions", "--json"]);
-    if (shown.code !== 0 || listed.code !== 0) {
+    const said = [
+      cli(["workflow", "show", runId, "--json"]),
+      cli(["workflow", "questions", "--json"]),
+      cli(["workflow", "list", "--json"]),
+      cli(["thread", "list", "--project", payload.project, "--json"]),
+    ];
+    if (said.some((one) => one.code !== 0)) {
       if (at >= deadline) outcome = "over the cap";
       else if (at - seen >= 5 * 60_000) outcome = "lost";
       continue;
     }
     seen = at;
-    last = JSON.parse(String(shown.stdout)).run;
-    // Only the team asks (fork/workflows/TEAM.md): its parts end stopped, and it asks for them under its own run.
-    const own = (JSON.parse(String(listed.stdout)).questions ?? []).filter(
-      (question) => question.runId === runId,
-    );
+    const [shown, listed, runs, threads] = said.map((one) => JSON.parse(String(one.stdout)));
+    last = shown.run;
+    // The run's parts are its runs' runs: each part a child run.
+    const family = new Set([runId]);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const one of runs ?? [])
+        if (!family.has(one.runId) && family.has(one.parentRunId)) {
+          family.add(one.runId);
+          grew = true;
+        }
+    }
+    const questions = listed.questions ?? [];
+    const own = questions.filter((question) => question.runId === runId);
+    const bounds = own.filter((question) => TEAM_BOUNDS.has(question.kind));
+    const kind = (question) => question.kind ?? "no kind";
+    // Only the team asks, and only where its bounds ran out: any other request is one nobody expected.
+    const others = [
+      ...own
+        .filter((question) => !TEAM_BOUNDS.has(question.kind))
+        .map((question) => [
+          `${question.runId} ${question.name}`,
+          `the run asked (${kind(question)})`,
+        ]),
+      ...questions
+        .filter((question) => question.runId !== runId && family.has(question.runId))
+        .map((question) => [
+          `${question.runId} ${question.name}`,
+          `its part ${question.runId} asked (${kind(question)})`,
+        ]),
+      ...(threads ?? [])
+        .filter((thread) => thread.pendingRequestCount > 0)
+        .map((thread) => [
+          `thread ${thread.threadId}`,
+          `a request waits in its thread ${thread.title}`,
+        ]),
+    ];
+    for (const [key, what] of others)
+      if (!unexpected.has(key)) unexpected.set(key, { what, minutes: (at - begun) / 60_000 });
     if (RUN_ENDED.has(last.status)) outcome = "finished";
-    else if (own.length > 0) {
-      asked = own;
-      outcome = askedOutcome(own[0]);
-    } else if (at >= deadline) outcome = "over the cap";
+    else if (bounds.length > 0) {
+      asked = bounds;
+      outcome = askedOutcome(bounds[0]);
+    } else {
+      waitingSince = others.length > 0 ? (waitingSince ?? at) : null;
+      if (waitingSince !== null && at - waitingSince >= WAIT_MS) outcome = "needed a person";
+      else if (at >= deadline) outcome = "over the cap";
+    }
   }
   if (outcome !== "finished" && outcome !== "lost") {
     cli(["workflow", "cancel", runId, "--reason", outcome, "--json"]);
@@ -1206,7 +1251,8 @@ export async function teamRun({
     runStatus: last.status,
     result: last.result ?? null,
     asked: asked.map(({ name, kind, askedAt }) => ({ name, kind: kind ?? null, askedAt })),
-    interventions: asked.length,
+    unexpected: [...unexpected.values()],
+    interventions: asked.length + unexpected.size,
     wallMinutes: (now() - begun) / 60_000,
   };
 }
@@ -3636,6 +3682,11 @@ function report(out) {
         (look.judged === undefined ? "" : `; judged not a look: ${look.judged}`),
     ),
   );
+  const surprises = records.flatMap((record) =>
+    (record.unexpected ?? []).map(
+      (request) => `- ${record.id}: ${request.what}, ${minutes(request.minutes)} min into its run`,
+    ),
+  );
   const flagged = records.flatMap((record) =>
     (record.flags ?? []).map((why) => `- ${record.id}: its patch ${why} (${record.id}.patch)`),
   );
@@ -3665,7 +3716,7 @@ function report(out) {
     "",
     `- Zone ${ZONE}; agent ${meta.agent ?? "(see meta.json)"}; model ${MODEL}${(meta.harness ?? "wrangler") === "wrangler" ? ` on instance ${INSTANCE}` : ""}; runtime mode as each task ran (below)`,
     teamBatch
-      ? `- Per run: the team's own question ends it at once ("asked:<kind>"), still scored; ${TEAM_CAP_MS / 60_000} minutes in all stop it ("over the cap"); its budget $${meta.budget}, IA's cap a session and the workflow's in all`
+      ? `- Per run: the team's own question, where its bounds ran out, ends it at once ("asked:<kind>"), still scored; any other request pending ${WAIT_MS / 60_000} minutes ("needed a person"), or ${TEAM_CAP_MS / 60_000} minutes in all ("over the cap"), stop it; its budget $${meta.budget}, IA's cap a session and the workflow's in all`
       : `- Per task: a ${WAIT_MS / 60_000}-minute wait on a person stops it ("needed a person"); ${CAP_MS / 60_000} minutes in all stop it ("over the cap")`,
     `- Runtime modes seen: ${[...new Set(records.map((record) => record.runtimeMode).filter(Boolean))].join(", ") || "none"}`,
     `- Egress: ${meta.egress ?? "not recorded"}`,
@@ -3683,6 +3734,10 @@ function report(out) {
     "```",
     "",
     ...(teamBatch ? ["## Each task's arms", "", ...teamTable(records), ""] : []),
+    // Parts ask no one, and the team only where its bounds ran out: any other request is a finding.
+    ...(teamBatch
+      ? ["## Requests nobody expected", "", ...(surprises.length > 0 ? surprises : ["- none"]), ""]
+      : []),
     "## Looks at the fix",
     "",
     ...(found.length > 0 ? found : ["- none"]),

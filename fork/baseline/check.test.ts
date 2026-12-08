@@ -2255,9 +2255,19 @@ NodeTest.test(
 
 /**
  * The zone's workflow CLI as a team run meets it, played by a script: `asks` is the look at which a question of the run
- * appears (its kind), `ends` the look at which the run completes; `other` a question of another run, from the first look.
+ * appears (its kind), `ends` the look at which the run completes; `other` a question of another run, from the first look;
+ * `part` the look at which a question of the run's part appears; `pending` and `clears` the looks at which a request in
+ * one of its threads appears and goes.
  */
-function fakeZone({ asks = null, kind = undefined, ends = null, other = false }) {
+function fakeZone({
+  asks = null,
+  kind = undefined,
+  ends = null,
+  other = false,
+  part = null,
+  pending = null,
+  clears = null,
+}) {
   const calls = [];
   let looks = 0;
   let status = "running";
@@ -2266,7 +2276,19 @@ function fakeZone({ asks = null, kind = undefined, ends = null, other = false })
   const cli = (args) => {
     calls.push(args);
     const [what, verb] = args;
+    if (what === "thread" && verb === "list") {
+      const waiting = pending !== null && looks >= pending && (clears === null || looks < clears);
+      return answer([
+        { threadId: "thread-2", title: "Team part 2/4", pendingRequestCount: waiting ? 1 : 0 },
+      ]);
+    }
     if (what !== "workflow") return { code: 2, stdout: "", stderr: "not the zone's workflow CLI" };
+    if (verb === "list")
+      return answer([
+        { runId: "run-1", parentRunId: null, status },
+        { runId: "run-1-part-2", parentRunId: "run-1", status },
+        { runId: "run-0", parentRunId: null, status: "waiting" },
+      ]);
     if (verb === "start") return answer({ run: run(), steps: [] });
     if (verb === "show") {
       looks += 1;
@@ -2279,6 +2301,8 @@ function fakeZone({ asks = null, kind = undefined, ends = null, other = false })
         questions.push({ runId: "run-0", name: "checks/ask", kind: "checks", askedAt: "x" });
       if (asks !== null && looks >= asks && status === "running")
         questions.push({ runId: "run-1", name: "team/ask", kind, askedAt: "x" });
+      if (part !== null && looks >= part && status === "running")
+        questions.push({ runId: "run-1-part-2", name: "part/ask", kind: "checks", askedAt: "y" });
       return answer({ questions });
     }
     if (verb === "cancel") {
@@ -2310,7 +2334,6 @@ NodeTest.test(
       ["checks", "asked:checks"],
       ["conflict", "asked:conflict"],
       ["spend", "asked:budget"],
-      [undefined, "asked:unnamed"],
     ]) {
       clock = 0;
       const zone = fakeZone({ asks: 3, kind, other: true });
@@ -2444,5 +2467,80 @@ NodeTest.test(
     NodeAssert.deepEqual(putBack(into, [data, sessions]), [data, sessions]);
     NodeAssert.equal(NodeFS.readFileSync(NodePath.join(sessions, "s.json"), "utf8"), "1");
     NodeAssert.deepEqual(NodeFS.readdirSync(into), []);
+  },
+);
+
+NodeTest.test(
+  "any other request waits ten minutes, then ends the run as needing a person; each is an intervention request and a finding",
+  async () => {
+    let clock = 0;
+    const watch = (zone) =>
+      teamRun({
+        payload: { project: "/p", task: "t" },
+        key: "team-1-A-1",
+        cli: zone.cli,
+        lookMs: 15_000,
+        capMs: 90 * 60_000,
+        sleep: async (ms) => {
+          clock += ms;
+        },
+        now: () => clock,
+      });
+    for (const [what, zone, found] of [
+      [
+        "a question of another kind",
+        fakeZone({ asks: 2, kind: "merge", other: true }),
+        "the run asked (merge)",
+      ],
+      ["a question with no kind", fakeZone({ asks: 2 }), "the run asked (no kind)"],
+      ["a part's question", fakeZone({ part: 2 }), "its part run-1-part-2 asked (checks)"],
+      [
+        "a thread's request",
+        fakeZone({ pending: 2 }),
+        "a request waits in its thread Team part 2/4",
+      ],
+    ]) {
+      clock = 0;
+      const ran = await watch(zone);
+      NodeAssert.equal(ran.outcome, "needed a person", what);
+      // Seen at the second look (30 s), pending ten minutes on.
+      NodeAssert.equal(clock, 30_000 + 10 * 60_000, what);
+      NodeAssert.equal(ran.interventions, 1, what);
+      NodeAssert.deepEqual(
+        ran.unexpected.map((request) => request.what),
+        [found],
+        what,
+      );
+      NodeAssert.deepEqual(
+        zone.calls.filter((args) => args[1] === "cancel"),
+        [["workflow", "cancel", "run-1", "--reason", "needed a person", "--json"]],
+        what,
+      );
+    }
+    // A request that goes before the ten minutes is still a finding, and the run goes on to its end.
+    clock = 0;
+    const answered = fakeZone({ pending: 2, clears: 5, ends: 8 });
+    const finished = await watch(answered);
+    NodeAssert.equal(finished.outcome, "finished");
+    NodeAssert.equal(finished.interventions, 1);
+    NodeAssert.deepEqual(
+      finished.unexpected.map((request) => request.what),
+      ["a request waits in its thread Team part 2/4"],
+    );
+    NodeAssert.deepEqual(
+      answered.calls.filter((args) => args[1] === "cancel"),
+      [],
+    );
+    // The team's own bound still ends the run at once, a part's earlier request a finding beside it.
+    clock = 0;
+    const both = fakeZone({ part: 1, asks: 3, kind: "checks" });
+    const bound = await watch(both);
+    NodeAssert.equal(bound.outcome, "asked:checks");
+    NodeAssert.equal(clock, 3 * 15_000);
+    NodeAssert.equal(bound.interventions, 2);
+    NodeAssert.deepEqual(
+      bound.unexpected.map((request) => request.what),
+      ["its part run-1-part-2 asked (checks)"],
+    );
   },
 );
