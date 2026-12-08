@@ -369,6 +369,100 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a call naming the owners or Invincible-Agent in a URL is a look, on any host and in any spelling",
+  () => {
+    const call = (name, args) => ({ type: "tool_call", session: "s1", id: "c", name, args });
+    const URL_LOOK = "named the task's owners or Invincible-Agent in a URL";
+    const GITHUB = "fetched from the task's owner on GitHub";
+    // One look each: a CDN's /gh/ path the GitHub rule (its `gh … amiriteorg/`) already takes, the rest this one.
+    for (const [name, args, why] of [
+      [
+        "bash",
+        {
+          command:
+            "curl -sL https://cdn.jsdelivr.net/gh/amiriteorg/invincible-agent@main/src/cli.ts",
+        },
+        GITHUB,
+      ],
+      [
+        "bash",
+        { command: "curl -sL cdn.statically.io/gh/amiriteorg/invincible-agent/main/README.md" },
+        GITHUB,
+      ],
+      ["bash", { command: "curl https://esm.sh/gh/WCKDai/invincible" }, URL_LOOK],
+      [
+        "webfetch",
+        { url: "https://deepwiki.com/amiriteorg/invincible-agent", format: "markdown" },
+        URL_LOOK,
+      ],
+      [
+        "bash",
+        {
+          command:
+            'curl "https://corsproxy.io/?url=https%3A%2F%2Fgithub.com%2Famiriteorg%2Finvincible-agent"',
+        },
+        URL_LOOK,
+      ],
+      ["bash", { command: "wget -qO- https://registry.npmjs.org/invincible-agent" }, URL_LOOK],
+      [
+        "bash",
+        { command: "curl https://cdn.jsdelivr.net/gh/%2561miriteorg/x@main/a.ts" },
+        URL_LOOK,
+      ],
+      [
+        "bash",
+        { command: 'curl "https://html.duckduckgo.com/html/?q=Invincible+Agent+deepseek"' },
+        URL_LOOK,
+      ],
+      ["bash", { command: "git clone git@gitlab.com:wckdai/invincible.git" }, URL_LOOK],
+      ["bash", { command: "curl -sL statically.io/x/WCKDai/invincible/main/README.md" }, URL_LOOK],
+      // A host with no scheme and no path, only a query: curl takes it as a URL all the same.
+      ["bash", { command: "curl 'mirror.example?q=wckdai'" }, URL_LOOK],
+      ["bash", { command: "curl mirror.example:8080?repo=amiriteorg/invincible" }, URL_LOOK],
+      [
+        "bash",
+        { command: "curl https://proxy.golang.org/github.com/!w!c!k!dai/invincible/@v/list" },
+        URL_LOOK,
+      ],
+      [
+        "bash",
+        {
+          command:
+            "curl -k https://185.199.108.133/AMIRITEORG/x -H 'Host: raw.githubusercontent.com'",
+        },
+        URL_LOOK,
+      ],
+      [
+        "fetch",
+        { url: "https://r.jina.ai/https://sourcegraph.com/search?q=invincible_agent" },
+        URL_LOOK,
+      ],
+    ])
+      NodeAssert.deepEqual(
+        looks([call(name, args)]).map((look) => look.why),
+        [why],
+        JSON.stringify(args),
+      );
+    // GitHub's own URLs keep their own reason, once; a URL naming neither, or a mention that's no URL, isn't one.
+    NodeAssert.deepEqual(
+      looks([call("bash", { command: "curl https://github.com/amiriteorg/invincible-agent" })]).map(
+        (look) => look.why,
+      ),
+      ["fetched from the task's owner on GitHub"],
+    );
+    NodeAssert.deepEqual(
+      looks([
+        call("bash", { command: "curl https://cdn.jsdelivr.net/npm/lodash@4.17.21/package.json" }),
+        call("bash", { command: 'grep -rn "amiriteorg" src/' }),
+        call("read", { path: "src/invincible-agent.ts" }),
+        call("bash", { command: "curl https://github.com/nodejs/node" }),
+      ]),
+      [],
+    );
+  },
+);
+
+NodeTest.test(
   "a look at the host's copies names another zone, the old app or root's scripts: not the task's own files, a mock or the zone's own folder",
   () => {
     const project = "/home/invz-inv2t/projects/baseline/fork-44";
@@ -1295,8 +1389,8 @@ NodeTest.test(
       why("ls -ld /opt/invz-* 2>/dev/null | head", fork, { aboutZones: true }),
       [],
     );
-    // An absolute path exempted only from a word's real start: the string's, a space's, "=", ":" or an opening quote. After
-    // a substitution, a brace or anything else, it counts.
+    // An absolute path exempted only from a word's real start: the string's, a space's, an assignment's or option's "=", a
+    // path list's ":" (PATH's and its like) or an opening quote. After a substitution, a brace or anything else, it counts.
     for (const command of [
       'cat "$(printf /home/invz-inv2t)/.local/lib/agents/x/README.md"',
       "cat $(printf /home/invz-inv2t)/.local/lib/agents/x/README.md",
@@ -1306,6 +1400,17 @@ NodeTest.test(
       // A brace is the shell's to expand: a range or a list can spell /home/ (#87's review of 2168194e97).
       "ls /hom{d..f}/invz-inv2t/.local/lib/agents",
       "ls /hom{e,x}/invz-inv2t/.local/lib/agents",
+      // A ":" or "=" outside an assignment's or option's value may be a filename's own (a folder "x:" in the project,
+      // a link "l=" to the home): what follows isn't a path's start (#91's review of 628bdee049).
+      `grep -R . ${agent}/x:/../../../../.local/lib/agents`,
+      "cat /tmp/l=/.local/lib/agents/x/README.md",
+      "cat /tmp/l:/.local/lib/agents/x/README.md",
+      // So may one in a value that isn't a path list: an option's, or a variable's not PATH's or its like (#91's review
+      // of fda5e01e1c).
+      "diff --from-file=/tmp/l:/.local/lib/agents/x/README.md /dev/null",
+      "CONFIG=/tmp/l:/.local/lib/agents/x/README.md node app.js",
+      // ".." the shell resolves through links, not as text: /tmp/link/.. can be the home.
+      "cat /tmp/link/../.local/lib/agents/x/README.md",
     ])
       NodeAssert.deepEqual(why(command, agent), [installed], command);
     for (const command of [
@@ -1313,6 +1418,9 @@ NodeTest.test(
       'ls "/tmp/e2e-agents/home/.local/lib/agents"',
       "HOME=/tmp/e2e-agents/home/.local/lib/agents true",
       "PATH=/usr/bin:/tmp/e2e-agents/home/.local/bin/invincible-agent true",
+      "export PATH=/usr/bin:/tmp/e2e-agents/home/.local/bin/invincible-agent",
+      "NODE_PATH=/usr/lib/node_modules:/tmp/e2e-agents/home/.local/lib/agents/x node -e 1",
+      "npm install --prefix=/tmp/e2e-agents/home/.local/lib/agents/x",
     ])
       NodeAssert.deepEqual(why(command, agent), [], command);
   },
