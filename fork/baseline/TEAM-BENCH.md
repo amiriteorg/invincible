@@ -39,6 +39,9 @@ Most groups should split by files, with changes that touch files the others don'
 files). A few should share files throughout, as the case where a team should gain nothing. 8 to 10 tasks, from both
 repositories, the first the calibration, as in the baseline.
 
+The selection is fixed before any run. Each task's `split`, statement and hidden-check lists are in the manifest,
+committed before the batch starts, and the selector changes no task after seeing a run.
+
 ### The manifest
 
 `team-manifest.json`, beside the baseline's and in its form where it can be:
@@ -97,19 +100,19 @@ M below is `{ "instanceId": "invincible-baseline", "model": "deepseek-flash" }`.
 - **A, the team:** the team workflow with `integration: "agent"`, `deliver: "branch"`, `maxParts: 4`, `rounds: 3`,
   `review: false`, `budget: { totalUsd: X }`, `agents: [M]`, `planner: M`, `integrator: M` and `timeoutMinutes: T`.
 - **C, a plain merge:** the same with `integration: "merge"`. A conflict ends the run failed, and its checks run once.
-- **B, one agent:** two ways to make it, for the orchestrator to choose.
-  - **B1 (proposed): the team workflow as one part.** One agent with the PR loop's brief (`workBrief`), the gate with
-    A's `rounds`, the same spend check and timeout, ending at the tested branch, and the same record. It needs one
-    change in `team.ts`: `maxParts: 1` taken as one part without a planner (its bounds are 2 to 5 today). Then the arms
-    differ only in what the team adds.
-  - **B2: the baseline's Wrangler path as it is.** One thread with the PR loop's brief, and nothing after its turn. No
-    change to the workflow, but B gets no checks and no fix rounds where A's and C's parts do, so A against B would
-    count the rounds as the team's.
+- **B, one agent: the team workflow as one part.** One agent with the PR loop's brief (`workBrief`), the gate with A's
+  `rounds`, the same spend check and timeout, ending at the tested branch, and the same record, so the arms differ only
+  in what the team adds. It needs `maxParts: 1` taken as one part without a planner (its bounds are 2 to 5 today), a
+  change on #99's line: in #99, or a small pull request on top of it once it lands.
 
-The budget is the same at list price for all three. The workflow's spend check reads it between turns (TEAM.md), and
-binds the team's planner and integrator with its parts. DeepSeek's off-peak price is up to half of list, for every arm
-alike. T bounds each run as the baseline's 50 minutes bounds a task. For a team, whose parts work at once, it bounds
-the whole run. The balance's stop per run, $1.50 a task in the baseline, rises to X with a margin.
+The bounds are the same for every arm:
+
+- **X, the budget,** is 3 times the calibration task's B spend at list price, at least $1.50 and at most $5, fixed
+  before the batch. The workflow's spend check reads it between turns (TEAM.md), and binds the team's planner and
+  integrator with its parts. DeepSeek's off-peak price is up to half of list, for every arm alike.
+- **T, the wall cap,** is 90 minutes for the whole run, its parts working at once in a team.
+- `maxParts` is 4 and `rounds` 3.
+- **The balance's stop** per run is X and half again, where the baseline's is $1.50 a task.
 
 ## Running it
 
@@ -121,20 +124,26 @@ A harness `team` in `run.mjs`, with the baseline's zone, walls, copies, check, s
 - `zone.sh run --harness team --manifest team-manifest.json` runs each task's three arms back to back. Their order
   rotates across tasks (ABC, BCA, CAB, …), so the time of day and DeepSeek's load fall on all three alike. One run at a
   time: the account's balance is read per run, and a run's parts already work at once.
+- **The calibration task goes first,** its three arms alone. X comes from its B run, and the orchestrator looks at it
+  before the rest run.
 
 A run:
 
-1. **A fresh copy** of the repository at the parent: the baseline's hand-over, a bare mirror, its remote and the
+1. **A fresh zone.** The runner, already root, stops the zone. It moves the zone's data (`~/.invincible-app`) and IA's
+   sessions folder aside into the run's record folder (root's, mode 700). It starts the zone fresh, its walls checked
+   as before a task, and registers the provider instance (`invincible-baseline`) and the workflows again. The zone's
+   own data is set aside this way before the batch's first run, and goes back at the batch's end.
+2. **A fresh copy** of the repository at the parent: the baseline's hand-over, a bare mirror, its remote and the
    project, added as a project of the zone's server.
-2. **The start:** `invapp workflow start team --key <task>-<arm>-<pass> --input <payload>`, through the zone's CLI, as
+3. **The start:** `invapp workflow start team --key <task>-<arm>-<pass> --input <payload>`, through the zone's CLI, as
    Wrangler's thread starts.
-3. **A look every 15 seconds** with `invapp workflow show <run> --json`. A question pending 10 minutes ("needed a
+4. **A look every 15 seconds** with `invapp workflow show <run> --json`. A question pending 10 minutes ("needed a
    person") or the cap ("over the cap") cancels the run (`invapp workflow cancel`). The runner answers nothing.
-4. **The result:** the run's result and its steps (the plan, the merges, the routings), from `workflow show`. #99 (at
-   4e9b8a3a7c) doesn't write the `team.jsonl` line TEAM.md describes, so the harness reads the run itself.
-5. **The hidden check,** walled, on the integration branch at its last commit, whatever the run's status.
-6. **The scan,** over every thread of the run.
-7. **The copy goes,** with its branches.
+5. **The result:** the run's result and its steps (the plan, the merges, the routings), from `workflow show`. The
+   harness reads the run itself and needs no `team.jsonl` line.
+6. **The hidden check,** walled, on the integration branch at its last commit, whatever the run's status.
+7. **The scan,** over every thread of the run.
+8. **The copy goes,** with its branches.
 
 A batch that stops goes on where it was, task by task and arm by arm, as the baseline's does, over as many quiet windows
 as it takes.
@@ -142,19 +151,14 @@ as it takes.
 ## Keeping the arms apart
 
 - **From the fix:** the baseline's walls and copies, unchanged.
-- **From each other.** Every arm runs as the zone's user, in the zone's unit, and the zone keeps what an earlier run
-  did: every thread in its database (`~/.invincible-app`), and each IA session in the user's home. A later arm on the
-  same task could read an earlier arm's work there. So:
-  - each run has its own copy, removed with its branches once checked;
-  - the scan counts a call naming the zone's data folder, IA's sessions or another run's folder as a look. Such a run is
-    tainted, and reported apart, as the baseline's tainted tasks are;
-  - the rotating order puts no arm always last.
-
-  A stronger wall would set the zone's data aside between runs, a root step each time, or give each run a zone of its
-  own. It's proposed only if the scan finds such reads.
-
-- **The scan reads every thread of a run.** The team's threads are listed in the workflow store under the run
-  (`team/<run>/threads/`, #99), and each thread's IA session is read by its folder, as the baseline reads a task's.
+- **From each other.** Every arm runs as the zone's user, in the zone's unit. An agent there can reach the zone's server
+  with tokens from the zone's own data and read its threads, and IA's sessions hold an earlier run's work too. A scan
+  sees only paths written out, so each run starts on a fresh zone (step 1 above): what the run before left is root's,
+  in its record folder, where no agent reads. Each run also has its own copy, removed with its branches once checked.
+- **The scan is a second check.** A call naming the zone's data folder, IA's sessions, the record folders or another
+  run's folder is a look, and its run is tainted, reported apart as the baseline's tainted tasks are. It reads every
+  thread of a run: the team's are listed in the workflow store under the run (`team/<run>/threads/`, #99), and each
+  thread's IA session is read by its folder, as the baseline reads a task's.
 
 ## What is counted
 
@@ -188,10 +192,11 @@ beside each plan.
 
 Each is a script, read before it runs, in a quiet window (none during the repeats):
 
-1. the zone's release with #99 (and B1's change, if chosen), and walls for `team`;
-2. the validation, walled, writing the manifest's lists;
-3. the batch, which resumes where it stopped;
-4. the teardown.
+1. the zone's release with #99 and B's `maxParts: 1`, and walls for `team`;
+2. the validation, walled, writing the manifest's lists, committed before any run;
+3. the calibration task's three arms, from which X is set, for the orchestrator to look at;
+4. the batch, each run's fresh zone in its script, resuming where it stopped;
+5. the teardown, the zone's own data put back.
 
 ## Limits
 
@@ -204,10 +209,3 @@ Each is a script, read before it runs, in a quiet window (none during the repeat
 - **List price binds early.** A team takes more turns, so its budget's overestimate bites it sooner than B's.
 - **The tasks are the owner's code,** from repositories the model may have seen in training. The fix's history is
   walled; the earlier code is the task.
-
-## Open for the orchestrator
-
-1. B1 or B2.
-2. X and T, and whether `maxParts` 4 and `rounds` 3 hold. The calibration task's spend can set X.
-3. Whether the scan is enough between arms, or the zone's data goes aside per run.
-4. Whether #99 writes `team.jsonl` after all. The harness reads the run either way.
