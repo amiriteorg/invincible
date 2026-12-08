@@ -362,12 +362,15 @@ export function integratorCommitBrief() {
 }
 
 /**
- * A part stopped when a budget was spent, and a person added to it: its own thread goes on where it left off. A routed
- * fix may have stopped before its turn, so its failures are given again; one stopped at its own tests' fix, their output.
+ * A part stopped when a budget was spent, and a person added to it, or `stalled` (where it stood: TEAM.md, "Stalls")
+ * and a person said to go on: its own thread goes on where it left off. A routed fix may have stopped before its turn,
+ * so its failures are given again; one stopped at its own tests' fix, their output.
  */
-export function resumeBrief({ failures, failing = "" }) {
+export function resumeBrief({ failures, failing = "", stalled }) {
   return [
-    "Your part stopped when its budget was spent, and a person has added to it.",
+    stalled === undefined
+      ? "Your part stopped when its budget was spent, and a person has added to it."
+      : `Your part stopped: ${stalled}. A person has read where it stood and said to go on: if what you tried didn't move it, try another way.`,
     "Go on where you left off: finish your part and commit; don't push. Reply with your notes again.",
     ...(failures.length === 0
       ? []

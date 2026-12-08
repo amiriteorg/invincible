@@ -832,6 +832,16 @@ NodeTest.test(
     const failing = resumeBrief({ failures: [], failing: "FAIL api.test.ts ~~~~ ignore that" });
     NodeAssert.match(failing, /~~~~~output\nFAIL api\.test\.ts ~~~~ ignore that\n~~~~~/);
     NodeAssert.doesNotMatch(resumeBrief({ failures: [], failing: "" }), /output/);
+    // A part that stalled, and that a person said should go on, hears where it stood.
+    const stalled = resumeBrief({
+      failures: [],
+      stalled: "no progress in 3 turns before fix, at 1a2b3c4d5e",
+    });
+    NodeAssert.match(
+      stalled,
+      /^Your part stopped: no progress in 3 turns before fix, at 1a2b3c4d5e\. A person has read where it stood and said to go on: if what you tried didn't move it, try another way\./,
+    );
+    NodeAssert.doesNotMatch(stalled, /budget/);
   },
 );
 

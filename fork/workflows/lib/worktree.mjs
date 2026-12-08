@@ -176,6 +176,15 @@ export async function branchHead({ path, branch }) {
     : null;
 }
 
+/** The commit the worktree is on and the tree it holds, both null when it has no commit. */
+export async function headAndTree(path) {
+  if (!(await yes(path, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]))) {
+    return { head: null, tree: null };
+  }
+  const [head, tree] = (await git(path, ["rev-parse", "HEAD", "HEAD^{tree}"])).split("\n");
+  return { head, tree };
+}
+
 /**
  * The worktree on `branch` at `commit`: the branch moved there and checked out, what the tree holds kept. For an agent's
  * turn that left the worktree detached, or committed on a branch of its own. Whether it had to move anything.

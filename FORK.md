@@ -292,7 +292,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `fork/ultra/invz-unit.test.ts`                                                                                                                                                                                                                              | A zone's unit keeps its confinement                                                                                               |
 | `fork/ci-changes.test.ts`                                                                                                                                                                                                                                   | Upstream's CI skips the fork's own files, but not those its apps import                                                           |
 | `fork/workflows/checks-gate.ts`, `fork/workflows/lib/` (`checks.mjs`, `run-checks.mjs`, `gate.mjs`), `fork/workflows/checks.test.ts`                                                                                                                        | The checks gate, a Workflow: the repository's own checks before an agent's work is done, a bounded fix loop                       |
-| `fork/workflows/pr-loop.ts`, `fork/workflows/lib/` (`loop.mjs`, `worktree.mjs`), `fork/workflows/loop.test.ts`                                                                                                                                              | The PR loop, a Workflow: a task to a pull request its checks, CI and reviews passed, for a person to merge                        |
+| `fork/workflows/pr-loop.ts`, `fork/workflows/lib/` (`loop.mjs`, `worktree.mjs`, `stall.mjs`, `breaker.mjs`), `fork/workflows/loop.test.ts`, `fork/workflows/stall.test.ts`                                                                                  | The PR loop, a Workflow: a task to a pull request its checks, CI and reviews passed, for a person to merge                        |
 | `fork/workflows/team.ts`, `fork/workflows/TEAM.md`, `fork/workflows/lib/` (`team-part.ts`, `team.mjs`, `spend.mjs`, `deliver.mjs`), `fork/workflows/team.test.ts`, `fork/workflows/worktree.test.ts`                                                        | The team workflow, a Workflow: one task split across agents working at once, merged into one branch tested whole                  |
 | `fork/mini-build.sh`, `fork/mac/` (`build.sh`, `release.sh`, the release runner's `runner-job-started.sh` and `runner-job-completed.sh`)                                                                                                                    | The Mac app: built on a GitHub-hosted Mac (or the mini), signed on the release runner (or the MacBook)                            |
 | `fork/mobile/`                                                                                                                                                                                                                                              | The phone app's identity, its brand's stand-ins, look-throughs of a build, and its release                                        |
@@ -518,10 +518,10 @@ an agent there reaches that project and nothing else of the zone: not its databa
 
 ## Push
 
-A zone's server tells the owner's phone of the questions its workflows wait on, the PR loop's and the team's `checks`
-and `merge` and the team's `conflict` and `spend`, each once, as it is asked (`apps/server/src/ownPush/`). It does so
-through the zone's push sender (`fork/push/`), the one program that reads the owner's Apple key: the server has no key
-and speaks to no host of Apple's.
+A zone's server tells the owner's phone of the questions its workflows wait on, the PR loop's and the team's `checks`,
+`stall` and `merge` and the team's `conflict` and `spend`, each once, as it is asked (`apps/server/src/ownPush/`). It
+does so through the zone's push sender (`fork/push/`), the one program that reads the owner's Apple key: the server has
+no key and speaks to no host of Apple's.
 
 - **The sender:** `fork/push/setup.sh`, as root, for each zone. The key (`AuthKey.p8` and `config.json`) goes into
   `/etc/invz-<zone>-push` by hand; without it the socket doesn't start and nothing is sent. The sender works out its zone's

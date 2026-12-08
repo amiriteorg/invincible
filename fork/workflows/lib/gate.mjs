@@ -124,8 +124,8 @@ export function checkOnce(payload, { prefix = "", pool } = {}) {
 /**
  * The gate's rounds for `payload` (`thread`, `cwd`, `command`; optional `name`, `attempts`, `timeoutMinutes`): the
  * checks, fixes, a person's retry or give-up, a line in the log. `prefix` keeps step names apart; `pool` is as
- * `checkOnce` takes it; `ask: false` leaves a failure to the caller, asking no one; `beforeFix(name)` may refuse a fix,
- * which stops the gate failed. It returns the verdict, its questions, the last output's tail and whether it stopped.
+ * `checkOnce` takes it; `ask: false` leaves a failure to the caller; `beforeFix(turn, verdict)` may refuse a fix by
+ * saying why, stopping the gate failed. It returns the verdict, its questions, the output's tail, and why it stopped.
  */
 export function gate(payload, { runId, prefix = "", ask = true, beforeFix, pool }) {
   const { step, agent } = T3;
@@ -135,7 +135,7 @@ export function gate(payload, { runId, prefix = "", ask = true, beforeFix, pool 
     let spent = 0;
     let asked = 0;
     let tail = "";
-    let stopped = false;
+    let stopped = null;
     let fixRefused = false;
     let verdict = {
       status: "failed",
@@ -168,12 +168,13 @@ export function gate(payload, { runId, prefix = "", ask = true, beforeFix, pool 
         tail = ran.value.tail;
         verdict = verdictOf(ran.value, tried);
         if (verdict.status !== "failed" || attempt === attempts) break;
-        if (
-          beforeFix !== undefined &&
-          !(yield* beforeFix(`${prefix}fix/${round}.${attempt}/spend`))
-        ) {
-          verdict = { ...verdict, reason: `${verdict.reason}; the budget is spent` };
-          stopped = true;
+        const refused =
+          beforeFix === undefined
+            ? null
+            : yield* beforeFix(`${prefix}fix/${round}.${attempt}`, verdict);
+        if (refused !== null) {
+          verdict = { ...verdict, reason: `${verdict.reason}; ${refused}` };
+          stopped = refused;
           break;
         }
         const fixed = yield* agent.try(`${prefix}fix/${round}.${attempt}`, {
@@ -199,7 +200,7 @@ export function gate(payload, { runId, prefix = "", ask = true, beforeFix, pool 
           break;
         }
       }
-      if (verdict.status === "passed" || stopped) break;
+      if (verdict.status === "passed" || stopped !== null) break;
       if (!ask) {
         if (verdict.status === "failed" && !fixRefused) {
           verdict = { ...verdict, reason: `fix attempts spent: ${verdict.reason}` };

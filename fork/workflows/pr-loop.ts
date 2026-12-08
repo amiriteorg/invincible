@@ -5,12 +5,15 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { askStall, breaker } from "./lib/breaker.mjs";
 import { deliver } from "./lib/deliver.mjs";
 import { gate } from "./lib/gate.mjs";
 import { branchName, loopLine, loopTitle, repositoryOf, workBrief } from "./lib/loop.mjs";
+import { capOf, failingOf, freshStall, stallQuestion } from "./lib/stall.mjs";
+import { costLabel, spentOf } from "./lib/team.mjs";
 import { addWorktree, originOf, removeWorktree } from "./lib/worktree.mjs";
 
-const { workflow, step, agent, title } = T3;
+const { workflow, step, agent, title, threads, ThreadUsage } = T3;
 
 const LoopPayload = Schema.Struct({
   /** The repository's root folder, a project of this server; its remote is `origin`. */
@@ -26,6 +29,8 @@ const LoopPayload = Schema.Struct({
   timeoutMinutes: Schema.optional(Schema.Number),
   /** How long reviewers get after a push before the agent reads them; 10 minutes. */
   reviewWaitMinutes: Schema.optional(Schema.Number),
+  /** How long the run goes before it asks whether to go on (fork/workflows/TEAM.md, "Stalls"); 240 minutes. */
+  capMinutes: Schema.optional(Schema.Number),
 });
 
 const LoopResult = Schema.Struct({
@@ -46,10 +51,14 @@ const worktreeOf = (runId: string) => NodePath.join(HOME, "loop", runId);
 export default workflow(
   "pr-loop",
   {
-    version: 1,
+    version: 2,
     payload: LoopPayload,
     returns: LoopResult,
-    asks: { checks: "Checks that failed or couldn't run", merge: "Pull requests ready to merge" },
+    asks: {
+      checks: "Checks that failed or couldn't run",
+      stall: "Runs that stopped making progress",
+      merge: "Pull requests ready to merge",
+    },
     concurrency: 2,
     // However the run ends, its worktree goes; the branch, pushed or not, stays.
     onEnd: (payload, end) =>
@@ -67,6 +76,41 @@ export default workflow(
     let pr: string | null = null;
     let rounds = 0;
     let asks = 0;
+    // The stall breaker (fork/workflows/TEAM.md, "Stalls"): before each turn, no progress in 3 turns, or the run past
+    // its time, asks a person once whether it goes on; a second stall ends it. Why the turn can't start, if it can't.
+    const started = yield* step("started", { returns: Schema.Number }, Effect.sync(Date.now));
+    const cap = capOf(payload);
+    let deadline = started + cap;
+    let stalled = false;
+    let working: { threadId: string; environment?: string } | null = null;
+    const stall = breaker({ cwd: path, record: freshStall() });
+    const mayStart = (turn: string, seen?: Record<string, ReadonlyArray<string>>) =>
+      Effect.gen(function* () {
+        const line: string | null = yield* stall.before(turn, seen, { deadline, cap });
+        if (line === null) return null;
+        if (stalled) return `stalled again: ${line}`;
+        stalled = true;
+        asks += 1;
+        const used =
+          working === null
+            ? null
+            : yield* step.try(
+                `${turn}/stall/cost`,
+                { returns: ThreadUsage },
+                threads.usage(working),
+              );
+        const cost =
+          used === null
+            ? "nothing yet"
+            : used.outcome === "done"
+              ? costLabel(spentOf([used.value]))
+              : "an amount that couldn't be read";
+        const at: number | null = yield* askStall(`${turn}/stall/ask`, stallQuestion([line], cost));
+        if (at === null) return `stalled: ${line}`;
+        deadline = at + cap;
+        stall.goOn();
+        return null;
+      });
     const finish = (status: typeof LoopResult.Type.status, reason: string) =>
       Effect.gen(function* () {
         yield* step.try(
@@ -91,13 +135,19 @@ export default workflow(
             attempts: payload.attempts,
             timeoutMinutes: payload.timeoutMinutes,
           },
-          { runId: run.id, prefix: `gate/${n}/` },
+          {
+            runId: run.id,
+            prefix: `gate/${n}/`,
+            beforeFix: (turn: string, verdict: { status: string; exit: number | null }) =>
+              mayStart(turn, { checks: failingOf(verdict) }),
+          },
         ),
         (gated: {
-          verdict: { status: string; reason: string; head: string | null };
+          verdict: { status: string; reason: string; head: string | null; exit: number | null };
           asks: number;
         }) => {
           asks += gated.asks;
+          stall.saw({ checks: failingOf(gated.verdict) });
           return gated.verdict;
         },
       );
@@ -123,6 +173,8 @@ export default workflow(
     if (origin.outcome === "failed") {
       return yield* finish("broken", `origin can't be read: ${origin.reason}`);
     }
+    const notWorked = yield* mayStart("work");
+    if (notWorked !== null) return yield* finish("failed", notWorked);
     const work = yield* agent.try("work", {
       project,
       workspace: { type: "existing_worktree", worktreePath: path, branch },
@@ -134,6 +186,7 @@ export default workflow(
       return yield* finish("broken", `the agent couldn't take the task: ${work.reason}`);
     }
     const thread = work.thread;
+    working = thread;
     const verdict = yield* checks(1, thread);
     if (verdict.status !== "passed")
       return yield* finish(verdict.status as "failed", verdict.reason);
@@ -153,7 +206,7 @@ export default workflow(
         origin: origin.value,
         reviewWaitMinutes: payload.reviewWaitMinutes ?? 10,
       },
-      { checks: (n: number) => checks(n, thread) },
+      { checks: (n: number) => checks(n, thread), beforeTurn: mayStart },
     );
     pr = delivered.pr;
     rounds = delivered.rounds;

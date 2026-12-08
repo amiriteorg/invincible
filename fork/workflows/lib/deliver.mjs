@@ -24,7 +24,7 @@ const WebAddress = Schema.String.check(
 /**
  * Delivers `head`, which the checks passed, from `branch` into `base`: `thread`'s agent pushes and opens the pull
  * request in `origin`, with `body` if given, then takes its CI and reviews, `checks(n)` checking each change first.
- * `beforeTurn(name)`, if given, says before each turn whether it may start (the team's spend): false ends it failed.
+ * `beforeTurn(turn, seen)`, if given, may refuse a turn by saying why, ending it failed; `seen` is what CI just failed.
  * It returns how it ended, the pull request, the head last tested, the rounds and the questions it asked.
  */
 export function deliver(
@@ -38,9 +38,8 @@ export function deliver(
     let asks = 0;
     let at = head;
     const end = (status, reason) => ({ status, pr, head: at, rounds, asks, reason });
-    const spent = (name) =>
-      beforeTurn === undefined ? Effect.succeed(false) : Effect.map(beforeTurn(name), (go) => !go);
-    const SPENT = "the budget is spent";
+    const refusal = (turn, seen) =>
+      beforeTurn === undefined ? Effect.succeed(null) : beforeTurn(turn, seen);
     const own = (name, checked) =>
       step.try(
         name,
@@ -50,7 +49,8 @@ export function deliver(
         ),
       );
 
-    if (yield* spent("open/spend")) return end("failed", SPENT);
+    const notOpened = yield* refusal("open");
+    if (notOpened !== null) return end("failed", notOpened);
     const opened = yield* agent.try("open", {
       thread,
       brief: openBrief({ branch, base, head: at, body }),
@@ -88,7 +88,11 @@ export function deliver(
           { returns: Schema.Array(Schema.String) },
           Effect.map(pullRequests.read({ project, url: pr }), failingChecks),
         );
-        if (yield* spent(`ci/${rounds}/fix/spend`)) return end("failed", SPENT);
+        const notFixed = yield* refusal(
+          `ci/${rounds}/fix`,
+          failing.outcome === "done" ? { ci: failing.value } : undefined,
+        );
+        if (notFixed !== null) return end("failed", notFixed);
         const fixed = yield* agent.try(`ci/${rounds}/fix`, {
           thread,
           brief: ciBrief({ url: pr, failing: failing.outcome === "done" ? failing.value : [] }),
@@ -100,7 +104,8 @@ export function deliver(
         changed = true;
       } else {
         yield* sleep(`review/${rounds}/wait`, `${reviewWaitMinutes} minutes`);
-        if (yield* spent(`review/${rounds}/spend`)) return end("failed", SPENT);
+        const notReviewed = yield* refusal(`review/${rounds}`, { ci: [] });
+        if (notReviewed !== null) return end("failed", notReviewed);
         const reviewed = yield* agent.try(`review/${rounds}`, {
           thread,
           brief: reviewBrief({ url: pr }),
@@ -119,7 +124,8 @@ export function deliver(
       const verdict = yield* checks(rounds + 1);
       if (verdict.status !== "passed") return end(verdict.status, verdict.reason);
       at = verdict.head;
-      if (yield* spent(`push/${rounds}/spend`)) return end("failed", SPENT);
+      const notPushed = yield* refusal(`push/${rounds}`);
+      if (notPushed !== null) return end("failed", notPushed);
       const pushed = yield* agent.try(`push/${rounds}`, {
         thread,
         brief: pushBrief({ branch, head: at }),

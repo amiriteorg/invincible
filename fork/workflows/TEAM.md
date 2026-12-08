@@ -233,13 +233,14 @@ All of it is journaled, each with its `Schema`:
   - checks that can't run;
   - a conflict not resolved;
   - a budget spent;
+  - a stall;
   - the hand-over to merge.
 
   A part asks no one. When its own checks' fix attempts are spent, it ends failed and the team's fresh retry takes
   over; a second failure ends the run. When a budget is reached before one of its turns, it ends `stopped`, its branch
-  and thread kept, and the team asks.
+  and thread kept, and the team asks; when it stalls, it ends `stalled` the same way.
 
-  Push tells the phone of `checks` and `merge`; `conflict` and `spend` join them.
+  Push tells the phone of `checks` and `merge`; `conflict`, `spend` and `stall` join them.
 
 - **Spend.** Before every turn it starts, the workflow adds up what each part and the whole run have spent, and doesn't
   start a turn past a budget. Instead it asks (kind `spend`) whether to add to the budget or give up.
@@ -267,6 +268,22 @@ All of it is journaled, each with its `Schema`:
     reports without a model, such as a subagent's (`otherUsage`). They are counted as tokens and marked unpriced, and
     the spend bound doesn't cover them. A part with any unpriced usage shows its cost as unpriced, never as $0, in its
     title, the run's record and the pull request.
+
+- **Stalls.** After the spend, before every turn, the workflow looks at the worker's worktree: a worker that has gone 3
+  turns in a row without progress, or a run past its time (`capMinutes`, 240 from its start), stalls.
+  - **Progress** is a commit holding files the worker hasn't had before, or a change in what its checks fail: their
+    exit, or the CI checks failing. A check that now passes is one. Going back to files it had is none, nor is a
+    check's first reading.
+  - **The workers:** each part, counted across its runs on one attempt (its routed fixes and resumes), while a retry
+    starts afresh; and the team's own turns, the planner's, integrator's and reviewer's, counted on the integration.
+  - **One question a run** (kind `stall`), with where each worker stands (why, before which turn, its commit, what
+    fails) and what the run has cost. A part that stalls ends `stalled`, and once the parts have ended the team asks
+    for all of them. Going on starts the run's time again and the stalled workers' counts from none, and stalled parts
+    go on, on their own threads, told where they stood. Giving up, no answer, or a second stall ends the run failed.
+  - **The PR loop** (`pr-loop.ts`) has the same breaker for its agent, and asks the same way.
+  - A person's retry of checks or of a conflict counts nothing as progress: an agent that still makes none stalls.
+  - **Upgrading:** the breaker's steps came with `team` 2, `team-part` 3 and `pr-loop` 2. A run of an earlier version
+    still going when they're installed doesn't resume.
 
 ## Crash-safety and isolation
 
@@ -299,8 +316,9 @@ All of it is journaled, each with its `Schema`:
   - `lib/team.mjs`, the logic `node --test` reaches: the plan's checks, the scopes, the routing, the budgets, the
     briefs and the pull request's body;
   - `lib/spend.mjs`, the spend checks, and a hook before each turn in the gate and the delivery that runs them;
+  - `lib/stall.mjs` and `lib/breaker.mjs`, the stall breaker, which the PR loop shares, on the same hook;
   - the engine's thread-usage read;
-  - push's two question kinds.
+  - push's three question kinds.
 
 ## Limits
 
@@ -319,7 +337,8 @@ All of it is journaled, each with its `Schema`:
   loop's agent makes them; they aren't routed to the parts.
 - **N agents, a planner and an integrator cost more than one agent.** The measurement decides where that pays.
 - **Spend binds between turns, not inside one, and only where turns can be priced.** A part whose model the rate table
-  doesn't list, or whose provider reports no tokens, is bounded by its time.
+  doesn't list, or whose provider reports no tokens, is bounded by its time. A stall binds between turns too: a turn
+  running past the run's time ends at its own timeout.
 - **Codex is kept out by its instance's id, at best effort:** an instance whose id starts with `codex` is refused, since
   a workflow can't read an instance's driver; one named otherwise isn't caught, so zones that don't enable Codex are
   the real bound.
