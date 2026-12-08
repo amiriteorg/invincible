@@ -85,10 +85,24 @@ export async function changedFiles({ path, base, head = "HEAD" }) {
     .toSorted();
 }
 
+/** Of `commits`, those the worktree's HEAD doesn't hold: a merge an agent's reset dropped, say. */
+export async function missingFrom({ path, commits }) {
+  const missing = [];
+  for (const commit of commits) {
+    if (!(await yes(path, ["merge-base", "--is-ancestor", commit, "HEAD"]))) missing.push(commit);
+  }
+  return missing;
+}
+
 /** The worktree's folder goes and its branch stays. Nothing to do for a run that made none. */
 export async function removeWorktree({ project, path }) {
   if (!NodeFS.existsSync(path)) return;
   await git(project, ["worktree", "remove", "--force", path]);
+}
+
+/** The repository's records of worktrees whose folders are gone, dropped. */
+export async function pruneWorktrees(project) {
+  await git(project, ["worktree", "prune"]);
 }
 
 /** The address the worktree's `origin` names, read as the checks gate reads git: none of the server's secrets. */

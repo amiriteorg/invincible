@@ -15,6 +15,7 @@ import {
   listFiles,
   mergeHead,
   mergeState,
+  missingFrom,
   resetTo,
 } from "./lib/worktree.mjs";
 
@@ -302,3 +303,19 @@ NodeTest.test("a worktree put back at its commit loses what was changed in it", 
     cleanup();
   }
 });
+
+NodeTest.test(
+  "the commits a branch no longer holds are named: a part's merge a reset dropped",
+  async () => {
+    const { path, head, git, cleanup } = await integration({ integration: "", part: "the part\n" });
+    try {
+      const before = git(path, "rev-parse", "HEAD");
+      await mergeHead({ path, head, message: "Merge part 1" });
+      NodeAssert.deepEqual(await missingFrom({ path, commits: [before, head] }), []);
+      git(path, "reset", "-q", "--hard", before);
+      NodeAssert.deepEqual(await missingFrom({ path, commits: [before, head] }), [head]);
+    } finally {
+      cleanup();
+    }
+  },
+);
