@@ -40,6 +40,7 @@ import {
   type WorkflowDefinition,
 } from "./workflow.ts";
 import { type AgentResult, WorkflowAgentError, WorkflowAgents } from "./WorkflowAgents.ts";
+import { WorkflowHome } from "./WorkflowHome.ts";
 import { ThreadUsage, WorkflowThreadError, WorkflowThreads } from "./WorkflowThreads.ts";
 import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
 import WorkflowSkippedRunsMigration from "../persistence/Migrations/113_WorkflowSkippedRuns.ts";
@@ -925,6 +926,15 @@ const SPENT = {
   pricedUsd: 0.25,
   unpricedTokens: 0,
 };
+// The server's home, as a run's body is given it.
+const HOME = "/srv/t3-home";
+const homeReader = workflow(
+  "homeReader",
+  { version: 1, payload: Schema.Struct({}), returns: Schema.NullOr(Schema.String) },
+  Effect.fn(function* (_, run) {
+    return run.home ?? null;
+  }),
+);
 const fakeThreads = WorkflowThreads.of({
   usage: Effect.fn(function* (threadId) {
     if (threadId !== "thread-1")
@@ -1146,12 +1156,14 @@ const harness = Effect.fnUntraced(function* (
     about,
     aboutFinder,
     usageReader,
+    homeReader,
   ];
   const engineOf = (registered: ReadonlyArray<WorkflowDefinition>) =>
     WorkflowEngine.layer(registered, store).pipe(
       Layer.provide(Layer.succeed(WorkflowAgents, agentService(agents))),
       Layer.provide(Layer.succeed(WorkflowForge, forge.service)),
       Layer.provide(Layer.succeed(WorkflowThreads, fakeThreads)),
+      Layer.provide(Layer.succeed(WorkflowHome, WorkflowHome.of({ dir: HOME }))),
       Layer.provide(database),
       Layer.provide(NodeCrypto.layer),
     );
@@ -3987,6 +3999,19 @@ it.effect("a run cancelled while its start is in flight never executes a step", 
         assert.equal(yield* Ref.get(executed), 0);
       }),
       [effects],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a run's body is given the server's home, where its files go", () =>
+  Effect.gen(function* () {
+    const { boot } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("homeReader", {}, { idempotencyKey: "home" });
+        assert.equal((yield* workflows.waitFor(runId, status("completed"))).result, HOME);
+      }),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
