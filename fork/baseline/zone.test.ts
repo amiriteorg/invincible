@@ -1002,7 +1002,7 @@ NodeTest.test(
 /**
  * docker as the filter's steps meet it: `inspect` shows each name's label from LABELS ("name=label ..."; for a name not
  * there Docker says it has no such one), and every other call is logged to $LOG with whether the drop-in is still there.
- * With DOWN set it answers nothing; with RMFAIL a removal fails.
+ * With DOWN set it answers nothing; with RMFAIL a removal fails, with RUNFAIL a start.
  */
 const DOCKER = `docker() {
   local name=\${*: -1} entry
@@ -1014,7 +1014,10 @@ const DOCKER = `docker() {
       return 1 ;;
   esac
   if [ -e "\${DROPIN_DIR:-/nonexistent}/baseline.conf" ]; then echo "docker $* (drop-in there)" >> "$LOG"; else echo "docker $* (drop-in gone)" >> "$LOG"; fi
-  case "$1 $2" in "rm -f" | "network rm") [ -z "\${RMFAIL:-}" ] || return 1 ;; esac
+  case "$1 $2" in
+    "rm -f" | "network rm") [ -z "\${RMFAIL:-}" ] || return 1 ;;
+    "run -d") [ -z "\${RUNFAIL:-}" ] || return 1 ;;
+  esac
 }`;
 
 NodeTest.test(
@@ -1149,6 +1152,26 @@ NodeTest.test(
     const stuck = run(ours, "RMFAIL=1; filter_down");
     NodeAssert.equal(stuck.code, 1);
     NodeAssert.match(stuck.err, /invz-inv2t-filter couldn't be removed/u);
+    // Up, as walls calls it (`||`, no errexit): a removal or a start that fails stops it there, nothing checked after.
+    for (const [script, calls, said] of [
+      ["RMFAIL=1", ["docker rm -f invz-inv2t-filter"], /invz-inv2t-filter couldn't be removed/u],
+      [
+        "RUNFAIL=1",
+        ["docker rm -f invz-inv2t-filter", "docker rm -f invz-inv2t-resolver", "docker run"],
+        /invz-inv2t-filter couldn't be started/u,
+      ],
+    ]) {
+      const failed = run(ours, `${script}; filter_up || exit 1`);
+      NodeAssert.equal(failed.code, 1, script);
+      NodeAssert.match(failed.err, said, script);
+      NodeAssert.deepEqual(
+        failed.calls.map((line) =>
+          line.replace(/^(docker run) .*$|( \(drop-in (there|gone)\))$/u, "$1"),
+        ),
+        calls,
+        script,
+      );
+    }
   },
 );
 

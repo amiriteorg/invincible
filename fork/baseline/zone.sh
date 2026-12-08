@@ -421,12 +421,17 @@ filter_up() {
       ;;
     esac
   done
-  install -m 644 "$HERE/filter/nginx.conf" "$FILTER_DIR/nginx.conf"
-  install -m 644 "$HERE/filter/Corefile" "$FILTER_DIR/Corefile"
+  # Called as `filter_up || exit 1`, it runs without errexit: each step that fails stops it here, so what's checked after
+  # is what it made, not what was there before.
+  install -m 644 "$HERE/filter/nginx.conf" "$FILTER_DIR/nginx.conf" \
+    && install -m 644 "$HERE/filter/Corefile" "$FILTER_DIR/Corefile" \
+    || { echo "the filter's configs couldn't be put in $FILTER_DIR" >&2; return 1; }
   [ "$(owned network "$FILTER_NET")" = ours ] \
-    || docker network create --driver bridge --subnet "$FILTER_SUBNET" --label "invz.baseline=$BASELINE_LABEL" "$FILTER_NET" > /dev/null
+    || docker network create --driver bridge --subnet "$FILTER_SUBNET" --label "invz.baseline=$BASELINE_LABEL" "$FILTER_NET" > /dev/null \
+    || { echo "the network $FILTER_NET couldn't be made" >&2; return 1; }
   for name in "$FILTER" "$RESOLVER"; do
-    [ "$(owned container "$name")" = none ] || docker rm -f "$name" > /dev/null
+    [ "$(owned container "$name")" = none ] || docker rm -f "$name" > /dev/null \
+      || { echo "the container $name couldn't be removed" >&2; return 1; }
   done
   # nginx's root read-only but its cache and pid; no capability but its master's, to bind its ports, start its workers as
   # its own user and give them its cache; no new privileges, few processes. Its egress is Docker's: no DOCKER-USER rule
@@ -437,7 +442,8 @@ filter_up() {
     --cap-drop ALL --cap-add NET_BIND_SERVICE --cap-add SETUID --cap-add SETGID --cap-add CHOWN \
     --security-opt no-new-privileges \
     -v "$FILTER_DIR/nginx.conf:/etc/nginx/nginx.conf:ro" -v "$FILTER_DIR/server.crt:/filter/server.crt:ro" \
-    -v "$FILTER_DIR/server.key:/filter/server.key:ro" "$FILTER_IMAGE" > /dev/null
+    -v "$FILTER_DIR/server.key:/filter/server.key:ro" "$FILTER_IMAGE" > /dev/null \
+    || { echo "the container $FILTER couldn't be started" >&2; return 1; }
   # The resolver runs as the image's own user, its root read-only, no capability but the one its binary holds (port 53,
   # which the sysctl opens to any user anyway, as no new privilege is taken), no new privileges, few processes.
   docker run -d --name "$RESOLVER" --restart unless-stopped --network "$FILTER_NET" --ip "$RESOLVER_IP" \
@@ -445,7 +451,8 @@ filter_up() {
     --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges \
     --sysctl net.ipv4.ip_unprivileged_port_start=0 \
     -v "$FILTER_DIR/Corefile:/resolver/Corefile:ro" -v "$FILTER_DIR/resolver-hosts:/resolver/hosts:ro" \
-    "$RESOLVER_IMAGE" -conf /resolver/Corefile > /dev/null
+    "$RESOLVER_IMAGE" -conf /resolver/Corefile > /dev/null \
+    || { echo "the container $RESOLVER couldn't be started" >&2; return 1; }
   for tries in $(seq 1 20); do
     docker exec "$FILTER" nginx -t > /dev/null 2>&1 && [ "$(resolver_answers github.com)" = "$FILTER_IP" ] && return 0
     sleep 1
