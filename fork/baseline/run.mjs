@@ -1420,9 +1420,12 @@ async function freshZone(into, { settings, release }) {
  */
 async function zoneBack(before, last, { start = true } = {}) {
   await zoneStopped();
-  // A fresh start that failed half way used `last` already: what the zone holds then goes beside it.
-  setAside(NodeFS.existsSync(last) ? `${last}-${Date.now()}` : last, ZONE_DATA);
-  putBack(before, ZONE_DATA);
+  // Nothing aside (a first move that failed moved nothing): the zone's own data never left, and it only starts again.
+  if (ZONE_DATA.some((_, index) => present(NodePath.join(before, String(index + 1))))) {
+    // A fresh start that failed half way used `last` already: what the zone holds then goes beside it.
+    setAside(NodeFS.existsSync(last) ? `${last}-${Date.now()}` : last, ZONE_DATA);
+    putBack(before, ZONE_DATA);
+  }
   NodeFS.rmSync(ZONE_ASIDE, { force: true });
   if (start) await zoneStarted();
 }
