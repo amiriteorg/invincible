@@ -124,15 +124,18 @@ export function checkOnce(payload, { prefix = "" } = {}) {
 /**
  * The gate's rounds for `payload` (`thread`, `cwd`, `command`; optional `name`, `attempts`, `timeoutMinutes`): the
  * checks, the agent's fixes and a person's retry or give-up, then one line in the log. `prefix` keeps its step names
- * apart, for a caller that runs it more than once. It returns the verdict and how many questions it asked.
+ * apart; with `ask: false` no person is asked, and a failure is the caller's once the fix attempts are spent. It
+ * returns the verdict, how many questions it asked and the last run's output tail.
  */
-export function gate(payload, { runId, prefix = "" }) {
-  const { step, agent, ask } = T3;
+export function gate(payload, { runId, prefix = "", ask = true }) {
+  const { step, agent } = T3;
   return Effect.gen(function* () {
     const { attempts, timeoutMs, name } = bounds(payload);
     let tried = 0;
     let spent = 0;
     let asked = 0;
+    let tail = "";
+    let fixRefused = false;
     let verdict = {
       status: "failed",
       attempts: 0,
@@ -160,6 +163,7 @@ export function gate(payload, { runId, prefix = "" }) {
           break;
         }
         spent += ran.value.durationMs;
+        tail = ran.value.tail;
         verdict = verdictOf(ran.value, tried);
         if (verdict.status !== "failed" || attempt === attempts) break;
         const fixed = yield* agent.try(`${prefix}fix/${round}.${attempt}`, {
@@ -181,13 +185,20 @@ export function gate(payload, { runId, prefix = "" }) {
             ...verdict,
             reason: `${verdict.reason}; the agent couldn't take the fix: ${fixed.reason}`,
           };
+          fixRefused = true;
           break;
         }
       }
       if (verdict.status === "passed") break;
+      if (!ask) {
+        if (verdict.status === "failed" && !fixRefused) {
+          verdict = { ...verdict, reason: `fix attempts spent: ${verdict.reason}` };
+        }
+        break;
+      }
       // Never done on checks that failed or couldn't run: a person says whether to go again.
       asked += 1;
-      const answer = yield* ask(`${prefix}after/${round}`, {
+      const answer = yield* T3.ask(`${prefix}after/${round}`, {
         kind: "checks",
         title:
           verdict.status === "broken"
@@ -219,6 +230,6 @@ export function gate(payload, { runId, prefix = "" }) {
         return true;
       }),
     );
-    return { verdict: final, asks: asked };
+    return { verdict: final, asks: asked, tail };
   });
 }

@@ -6,7 +6,8 @@ worktree. It merges their work into one branch, tests that branch whole, and del
 On a task one agent can hold, one agent does as well alone. In the 7 December baseline, Wrangler with IA passed 13 of 15
 tasks, bare IA 14 and Claude Code 14. The team is for tasks that split: what it adds is the planning, the integration
 and testing the whole. It is built from the PR loop (`pr-loop.ts`), the checks gate (`lib/gate.mjs`) and the worktree
-lib (`lib/worktree.mjs`), and runs in the workflow engine as they do: `team.ts`, `team-part.ts` and `lib/team.mjs`.
+lib (`lib/worktree.mjs`), and runs in the workflow engine as they do: `team.ts`, `lib/team-part.ts` and
+`lib/team.mjs`.
 
 ## The run
 
@@ -93,11 +94,15 @@ its own. A part's run:
   - it commits and doesn't push;
   - a change it needs outside its scope, or to a contract it doesn't own, it doesn't make: it writes it in its notes.
 - runs the gate on the part's own tests, when the plan names a command for them. The gate's fix loop wakes the part's
-  own thread, and its question asks a person as it always does.
-- checks the scope of the head it returns, after the gate's fixes. Files changed outside it go back to the agent once;
-  any still changed are then recorded for the integrator. When sending them back changes the head, the gate runs again
-  on the new head, so the head a part returns is always one its checks saw. Every routed fix (step 5) is checked the
-  same way.
+  own thread. A part asks no person: when the fix attempts are spent, it ends failed with its failing output, and the
+  team's fresh retry takes over.
+- reads its tree after the gate's fixes, and sends each problem back to the agent once:
+  - changes it left uncommitted, which its head doesn't hold, to commit; a tree still dirty ends the part failed;
+  - files changed outside its scope, to undo; any still changed are then recorded for the integrator.
+
+  Whenever the head has moved since its tests ran, for whatever reason, they run again, so the head a part returns is
+  always one its checks saw. Every routed fix (step 5) is checked the same way.
+
 - returns its branch, the head its checks saw, its thread, its notes, its usage and its state.
 
 A part that ends failed or broken gets one fresh retry: a new child run on the next agent in `agents` (the same one if
@@ -206,6 +211,9 @@ All of it is journaled, each with its `Schema`:
   - a budget spent;
   - the hand-over to merge.
 
+  A part asks no one: when its own checks' fix attempts are spent, it ends failed and the team's fresh retry takes
+  over; a second failure ends the run.
+
   Push tells the phone of `checks` and `merge`; `conflict` and `spend` join them.
 
 - **Spend.** Before every turn it starts, the workflow adds up what each part and the whole run have spent, and doesn't
@@ -229,7 +237,8 @@ All of it is journaled, each with its `Schema`:
 
 - **Every effect is a step or an agent**, named for its part and round (`part/2/fix/1`), so a restart replays to where
   it was. The git steps can run again safely:
-  - a worktree that exists is checked, not made again;
+  - a worktree that exists is reused when it is the repository's, on its branch, at its base or past it and clean,
+    and refused otherwise;
   - a merge already done is skipped;
   - a merge left half done is aborted and done again.
 - **Each part has its own worktree and branch**, and the integration has one more. They live under
@@ -249,7 +258,7 @@ All of it is journaled, each with its `Schema`:
     `lib/deliver.mjs`);
   - the engine's `invoke`, `agent`, `ask` and `within`.
 - **New:**
-  - `team.ts` and `team-part.ts`;
+  - `team.ts` and `lib/team-part.ts`;
   - `lib/team.mjs`, the logic `node --test` reaches: the plan's checks, the scopes, the routing, the budgets and the
     pull request's body;
   - the engine's thread-usage read;
