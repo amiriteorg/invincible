@@ -324,9 +324,19 @@ describe("Invincible-Agent in a server's agent catalog", () => {
   );
 
   it.effect.each([
-    { name: "a build of another version", extra: { FAKE_IA_VERSION: "9.9.9" }, says: "0.1.0" },
-    { name: "a failed npm", extra: { FAKE_NPM_FAIL: "ETARGET" }, says: "ETARGET" },
-  ])("refuses $name and leaves nothing installed", ({ extra, says }) =>
+    {
+      name: "a build of another version",
+      extra: { FAKE_IA_VERSION: "9.9.9" },
+      says: "0.1.0",
+      raw: "9.9.9",
+    },
+    {
+      name: "a failed npm",
+      extra: { FAKE_NPM_FAIL: "ETARGET" },
+      says: "exit code 1",
+      raw: "ETARGET",
+    },
+  ])("refuses $name and leaves nothing installed", ({ extra, says, raw }) =>
     Effect.gen(function* () {
       const toolchain = yield* makeToolchain(extra);
       yield* Effect.gen(function* () {
@@ -336,6 +346,9 @@ describe("Invincible-Agent in a server's agent catalog", () => {
         const failure = yield* Effect.flip(catalog.prepare({ agentId: INVINCIBLE_AGENT_ID }));
         expect(failure.reason).toBe("install_failed");
         expect(failure.detail).toContain(says);
+        // What npm or the package printed stays in the cause, never in the message the app shows.
+        expect(failure.detail).not.toContain(raw);
+        expect(String(failure.cause)).toContain(raw);
         expect(yield* fileSystem.readDirectory(directory)).toEqual([]);
       }).pipe(Effect.provide(catalogLayer(toolchain.environment)));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),

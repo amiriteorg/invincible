@@ -231,9 +231,11 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
             INSTALL_TIMEOUT,
           );
           if (installed.exitCode !== 0) {
+            // What npm printed goes in the cause only (docs/internals/02_effect-services.md, "Safe values").
             return yield* fail(
               "install_failed",
-              `npm could not install Invincible-Agent ${INVINCIBLE_AGENT_VERSION} (exit code ${installed.exitCode}): ${installed.stderr}`,
+              `npm could not install Invincible-Agent ${INVINCIBLE_AGENT_VERSION} (exit code ${installed.exitCode}).`,
+              new Error(`npm install: ${installed.stderr}`),
             );
           }
           const manifest = yield* fileSystem
@@ -252,7 +254,8 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
               : "no package";
             return yield* fail(
               "install_failed",
-              `npm installed ${found}, not ${PACKAGE_NAME} ${PACKAGE_VERSION}.`,
+              `npm didn't install ${PACKAGE_NAME} ${PACKAGE_VERSION}.`,
+              new Error(`npm installed ${found}`),
             );
           }
           const reported = yield* run(
@@ -264,7 +267,8 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
           if (reported.exitCode !== 0 || reported.stdout !== PACKAGE_VERSION) {
             return yield* fail(
               "install_failed",
-              `The installed Invincible-Agent reports version "${reported.stdout}", not ${PACKAGE_VERSION}: ${reported.stderr}`,
+              `The installed Invincible-Agent doesn't report version ${PACKAGE_VERSION} (exit code ${reported.exitCode}).`,
+              new Error(`--version printed "${reported.stdout}": ${reported.stderr}`),
             );
           }
           yield* fileSystem.writeFileString(
