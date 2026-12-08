@@ -23,6 +23,7 @@ import {
   handOver,
   harnessCommand,
   HARNESSES,
+  hostZones,
   LAUNCH,
   LOOPBACK,
   loopbackExpected,
@@ -1025,6 +1026,20 @@ NodeTest.test(
     NodeAssert.equal(clearTasks({ enter: [], home }), null);
     NodeAssert.equal(verdict(), null);
     NodeAssert.deepEqual(strayCopies("agent-6", { enter: [], home }), []);
+  },
+);
+
+NodeTest.test(
+  "the host's zones are its zone folders' names, as the scan names them: any other holds no copy",
+  () => {
+    const opt = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "bp-opt-"));
+    try {
+      for (const name of ["invz-inv2a", "invz-inv2t", "invincible-app", "invz-", "other"])
+        NodeFS.mkdirSync(NodePath.join(opt, name));
+      NodeAssert.deepEqual(hostZones(opt).sort(), ["inv2a", "inv2t"]);
+    } finally {
+      NodeFS.rmSync(opt, { recursive: true, force: true });
+    }
   },
 );
 

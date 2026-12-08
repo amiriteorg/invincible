@@ -1106,9 +1106,11 @@ describe("AcpAdapterV2", () => {
         hasSubagents: false,
         inputTokens: 60,
         outputTokens: 15,
+        models: ["default"],
       });
       // Continuation attach: drains wake traffic and finalizes without ever
-      // dispatching session/prompt, so it must report unavailable usage.
+      // dispatching session/prompt, so it must report unavailable usage, and no
+      // model: with no prompt reply, nothing shows the model worked in it.
       yield* runtime.startTurn(
         makeTurnInput({
           threadId,
@@ -1145,6 +1147,7 @@ describe("AcpAdapterV2", () => {
         hasSubagents: false,
         inputTokens: 130,
         outputTokens: 30,
+        models: ["default"],
       });
       assert.equal(promptOrdinal, 2, "continuation turn must not dispatch session/prompt");
     }).pipe(Effect.provide(layerTest)),

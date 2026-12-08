@@ -2327,7 +2327,8 @@ describe("AcpRegistryAdapterV2", () => {
   );
 
   // Recorded from invincible-agent 0.1.0 (amiriteorg/invincible-agent#61) over a fake model: its initialize
-  // and prompt replies as it sent them. GLM, known by its command, and another agent get the same frames.
+  // and prompt replies, and session/new's model option, as it sent them. GLM, known by its command, and another
+  // agent get the same frames; GLM reports its model as the session's model state.
   const wrapper = { source: "local", commandPath: "node", commandArgs: ["agent-wrapper.mjs"] };
   const counted = {
     usageScope: "main_agent",
@@ -2339,20 +2340,85 @@ describe("AcpRegistryAdapterV2", () => {
     cacheCreationTokens: 0,
     reasoningTokens: 30,
   };
+  const modelOption = (currentValue: string, values: ReadonlyArray<string> = [currentValue]) => ({
+    id: "model",
+    name: "Model",
+    category: "model",
+    type: "select",
+    currentValue,
+    options: values.map((value) => ({ value, name: value })),
+  });
+  const twoModels = ["fake-model", "other-model"];
   it.effect.each([
-    { agent: "invincible-agent", launch: wrapper, usage: counted },
     {
+      name: "IA, its model option",
+      agent: "invincible-agent",
+      launch: wrapper,
+      session: { configOptions: [modelOption("fake-model")] },
+      during: [],
+      usage: { ...counted, models: ["fake-model"] },
+    },
+    {
+      name: "GLM, its session model",
       agent: "glm-acp-agent",
       launch: { source: "local", commandPath: "glm-acp-agent", commandArgs: [] },
+      session: {
+        models: {
+          currentModelId: "glm-4.6",
+          availableModels: [{ modelId: "glm-4.6", name: "GLM-4.6" }],
+        },
+      },
+      during: [],
+      usage: { ...counted, models: ["glm-4.6"] },
+    },
+    {
+      name: "IA, no model reported",
+      agent: "invincible-agent",
+      launch: wrapper,
+      session: {},
+      during: [],
       usage: counted,
     },
     {
+      name: "IA, its model changed during the turn",
+      agent: "invincible-agent",
+      launch: wrapper,
+      session: { configOptions: [modelOption("fake-model", twoModels)] },
+      during: [
+        {
+          sessionUpdate: "config_option_update",
+          configOptions: [modelOption("other-model", twoModels)],
+        },
+      ],
+      usage: { ...counted, models: ["fake-model", "other-model"] },
+    },
+    {
+      name: "IA, its model changed and back during the turn",
+      agent: "invincible-agent",
+      launch: wrapper,
+      session: { configOptions: [modelOption("fake-model", twoModels)] },
+      during: [
+        {
+          sessionUpdate: "config_option_update",
+          configOptions: [modelOption("other-model", twoModels)],
+        },
+        {
+          sessionUpdate: "config_option_update",
+          configOptions: [modelOption("fake-model", twoModels)],
+        },
+      ],
+      usage: { ...counted, models: ["fake-model", "other-model"] },
+    },
+    {
+      name: "another agent",
       agent: "another-agent",
       launch: wrapper,
+      session: { configOptions: [modelOption("fake-model")] },
+      during: [],
       usage: { usageScope: "main_agent", usageStatus: "unavailable", hasSubagents: false },
     },
   ])(
-    "takes a turn's usage from its prompt reply only from agents known to give it ($agent)",
+    "takes a turn's usage, and the model the agent reports, from agents known to give it ($name)",
     (case_) =>
       Effect.gen(function* () {
         const sessionId = "eca579c4-cc36-4d9c-90b5-d6f873d05c24";
@@ -2389,7 +2455,11 @@ describe("AcpRegistryAdapterV2", () => {
             },
             {
               type: "emit_inbound",
-              frame: { kind: "response", method: "session/new", result: { sessionId } },
+              frame: {
+                kind: "response",
+                method: "session/new",
+                result: { sessionId, ...case_.session },
+              },
             },
             {
               type: "expect_outbound",
@@ -2400,6 +2470,7 @@ describe("AcpRegistryAdapterV2", () => {
               sessionUpdate: "agent_message_chunk",
               content: { type: "text", text: "Done." },
             }),
+            ...case_.during.map(update),
             update({ sessionUpdate: "usage_update", used: 3050, size: 128000 }),
             {
               type: "emit_inbound",
