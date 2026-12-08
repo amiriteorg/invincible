@@ -52,7 +52,9 @@ function shippedSources(): Array<[string, string]> {
     "packages/client-runtime/src",
     "packages/shared/src",
   ])
-    for (const name of NodeFS.readdirSync(NodePath.join(ROOT, dir), { recursive: true }) as string[])
+    for (const name of NodeFS.readdirSync(NodePath.join(ROOT, dir), {
+      recursive: true,
+    }) as string[])
       if (
         /\.(tsx?|swift|mm?)$/.test(name) &&
         !/\.test\.tsx?$|(^|\/)(tests?|__tests__|node_modules|Vendor)\//.test(name)
@@ -111,23 +113,29 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("the app answers App Store Connect's export question itself: no non-exempt encryption", () => {
-  for (const variant of ["production", "preview"])
-    NodeAssert.equal(
-      (withFork({ ios: { infoPlist: {} }, extra: { appVariant: variant } }) as any).ios.infoPlist
-        .ITSAppUsesNonExemptEncryption,
-      false,
+NodeTest.test(
+  "the app answers App Store Connect's export question itself: no non-exempt encryption",
+  () => {
+    for (const variant of ["production", "preview"])
+      NodeAssert.equal(
+        (withFork({ ios: { infoPlist: {} }, extra: { appVariant: variant } }) as any).ios.infoPlist
+          .ITSAppUsesNonExemptEncryption,
+        false,
+      );
+    // The crypto in the app's own native code is CryptoKit's P-256 signing, for its sessions' proofs; nothing else
+    // shipped encrypts with its own code.
+    const sources = shippedSources();
+    NodeAssert.ok(sources.some(([, text]) => text.includes("P256.Signing.PrivateKey")));
+    const own = sources.filter(
+      ([file, text]) =>
+        /\.(swift|mm?)$/.test(file) &&
+        /CommonCrypto|CCCrypt|SecKeyCreateEncryptedData|AES\.GCM|ChaChaPoly|SymmetricKey/.test(
+          text,
+        ),
     );
-  // The crypto in the app's own native code is CryptoKit's P-256 signing, for its sessions' proofs; nothing else
-  // shipped encrypts with its own code.
-  const sources = shippedSources();
-  NodeAssert.ok(sources.some(([, text]) => text.includes("P256.Signing.PrivateKey")));
-  const own = sources.filter(([file, text]) =>
-    /\.(swift|mm?)$/.test(file) &&
-    /CommonCrypto|CCCrypt|SecKeyCreateEncryptedData|AES\.GCM|ChaChaPoly|SymmetricKey/.test(text),
-  );
-  NodeAssert.deepEqual(
-    own.map(([file]) => file),
-    [],
-  );
-});
+    NodeAssert.deepEqual(
+      own.map(([file]) => file),
+      [],
+    );
+  },
+);
