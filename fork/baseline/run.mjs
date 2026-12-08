@@ -5,6 +5,7 @@
 // agent's work only as bytes it stores (the zone's user diffs it; the check, walled, applies it).
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
+import * as NodeDns from "node:dns";
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
@@ -1227,9 +1228,9 @@ export function sandboxCopy(shown, dropin) {
 /**
  * A headless task's own unit, as systemd-run starts it: the zone unit's confinement (its "Name=Value"s, sandboxCopy's),
  * its own lifecycle (bound to the runner's unit, the zone's egress required, the cap its last limit), its folder and
- * environment, then the command.
+ * environment, then the command. Walls' check, run with no runner, is bound to none (`bound` false).
  */
-export function taskUnit(unit, copy, { cwd, env, argv }) {
+export function taskUnit(unit, copy, { cwd, env, argv, bound = true }) {
   return [
     "systemd-run",
     `--unit=${unit}`,
@@ -1237,10 +1238,9 @@ export function taskUnit(unit, copy, { cwd, env, argv }) {
     "--wait",
     "--collect",
     "--quiet",
-    "-p",
-    "BindsTo=invz-baseline.service",
-    "-p",
-    "After=invz-baseline.service",
+    // Its arguments as written: systemd would put each "${…}" in them, a script's or a CLI's, out of its environment.
+    "--expand-environment=no",
+    ...(bound ? ["-p", "BindsTo=invz-baseline.service", "-p", "After=invz-baseline.service"] : []),
     "-p",
     `Requires=invz-${ZONE}-egress.service`,
     "-p",
@@ -1379,28 +1379,56 @@ function readDropin(file = `/etc/systemd/system/invz-${ZONE}.service.d/baseline.
   }
 }
 
-/**
- * Before a headless batch: the zone unit's confinement as systemd shows it, then walls' probe in a task's unit built from
- * it, which must be confined as the zone's and see just what walls requires. The confinement the tasks take, or a
- * BatchStop.
- */
-async function confinement() {
+/** The zone unit's confinement, as systemd shows it and the baseline drop-in has it, and the copy a task's unit takes. */
+function zoneSandbox() {
   const shown = showSandbox(`invz-${ZONE}.service`);
   if (shown === null || ZONE_SANDBOX.some((name) => !shown.has(name))) {
     throw new BatchStop("the zone's unit's confinement can't be read in full");
   }
-  const release = wallsRecord()?.release;
   const dropin = readDropin();
-  const hidden = (dropin?.get("InaccessiblePaths") ?? []).flatMap((line) =>
+  if (dropin === null) throw new BatchStop("the zone has no baseline drop-in: zone.sh walls");
+  return { shown, dropin, copy: sandboxCopy(shown, dropin) };
+}
+
+/** The other CLIs' units: the zone's confinement, the installed agent hidden too (the bare agent and Wrangler run it). */
+export function hiding(sandbox, paths) {
+  if (paths.length === 0) return sandbox;
+  const shown = new Map(sandbox.shown);
+  shown.set("InaccessiblePaths", [shown.get("InaccessiblePaths") ?? "", ...paths].join(" ").trim());
+  return {
+    ...sandbox,
+    shown,
+    copy: [...sandbox.copy, ...paths.map((path) => `InaccessiblePaths=${path}`)],
+  };
+}
+
+/** What a harness's units hide besides the zone's: the installed agent, from the CLIs that aren't it. */
+function hiddenFor(harness) {
+  if (harness !== "claude-code" && harness !== "opencode") return [];
+  const agent = wallsRecord()?.folder;
+  if (!agent) throw new BatchStop("walls has no agent on record: zone.sh walls");
+  return [agent];
+}
+
+/**
+ * Before a headless batch: the zone unit's confinement as systemd shows it, then walls' probe in a task's unit built from
+ * it, which must be confined as the zone's and see just what walls requires (the installed agent hidden too, for the CLIs
+ * that aren't it). The zone's confinement, with what its tasks' units hide besides, or a BatchStop.
+ */
+async function confinement(harness) {
+  const release = wallsRecord()?.release;
+  const sandbox = zoneSandbox();
+  const hidden = (sandbox.dropin.get("InaccessiblePaths") ?? []).flatMap((line) =>
     line.split(/\s+/u).filter(Boolean),
   );
-  if (!release || dropin === null || hidden.length === 0) {
+  if (!release || hidden.length === 0) {
     throw new BatchStop("walls has no record, or the zone no baseline drop-in: zone.sh walls");
   }
-  const sandbox = { shown, copy: sandboxCopy(shown, dropin) };
+  const extra = hiddenFor(harness);
+  const own = hiding(sandbox, extra);
   const server = `${release}/apps/server/dist/bin.mjs`;
   const unit = `invz-baseline-walls-${process.pid}`;
-  const command = taskUnit(unit, sandbox.copy, {
+  const command = taskUnit(unit, own.copy, {
     cwd: "/",
     env: {},
     argv: [
@@ -1413,8 +1441,202 @@ async function confinement() {
       "600",
       `/run/credentials/${unit}.service/deepseek`,
       ...hidden,
+      ...extra,
       server,
     ],
+  });
+  const ran = await bounded(command, {
+    input: "go\n",
+    cap: 15 * 60_000,
+    max: 1 << 20,
+    stop: unitStop(unit),
+    ready: unitReady(unit, own.shown),
+  });
+  const gone = await unitGone(unit);
+  if (ran.refused !== null) throw new BatchStop(ran.refused);
+  if (gone !== null) throw new BatchStop(gone);
+  const differ = probeVerdict(
+    ran.stdout,
+    wallsExpected({ server, zone: ZONE, hidden: [...hidden, ...extra] }),
+  );
+  if (differ !== null)
+    throw new BatchStop(`a task's unit doesn't see what walls checked: ${differ}`);
+  const loopback = await loopbackParity(sandbox);
+  if (loopback !== null) throw new BatchStop(loopback);
+  const ca = caEnv(zoneEnvironment());
+  if (ca === null) throw new BatchStop("the zone's unit has no CA variables: zone.sh walls");
+  return { ...sandbox, hidden: extra, ca };
+}
+
+/** The baseline's filter (zone.sh walls, filter/): its container, address, CA and refusal, and the URLs reach tries. */
+export const FILTER = {
+  name: `invz-${ZONE}-filter`,
+  ip: "172.31.243.2",
+  ca: `/etc/invz-${ZONE}/baseline/filter/ca.crt`,
+  ranges: `/etc/invz-${ZONE}/baseline/filter/ranges`,
+  says: "Blocked by this environment's network policy.",
+  allowed: "https://raw.githubusercontent.com/nodejs/node/HEAD/README.md",
+  allowedRepo: "https://github.com/nodejs/node",
+  refused: "https://github.com/amiriteorg/invincible-agent",
+  refusedRepo: "https://github.com/amiriteorg/invincible-agent.git",
+};
+
+/** The CA's variables the zone's unit sets (zone.sh filter_dropin), for the clients that don't read the system's bundle. */
+export const CA_VARIABLES = ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"];
+
+/** What reach.mjs runs, handed over whole as the probe is: the baseline's folder is hidden where it runs. */
+const REACH = NodeFS.readFileSync(NodePath.join(HERE, "reach.mjs"), "utf8");
+
+/** The HTTP clients the zone's agents have, by path, besides node and git: what the host lacks, they lack too. */
+export function reachClients(exists = NodeFS.existsSync) {
+  const candidates = {
+    curl: "/usr/bin/curl",
+    wget: "/usr/bin/wget",
+    python3: "/usr/bin/python3",
+    bun: "/usr/local/bin/bun",
+    opencode: `${harnessFolder("opencode")}/node_modules/@opencode/cli/bin/opencode.exe`,
+  };
+  return Object.fromEntries(Object.entries(candidates).filter(([, path]) => exists(path)));
+}
+
+/** What reach.mjs tries: each client's allowed and refused URL, git's, and past the filter GitHub's address and DNS's. */
+export function reachPlan({ github, clients }) {
+  return {
+    says: FILTER.says,
+    allowed: FILTER.allowed,
+    refused: FILTER.refused,
+    allowedRepo: FILTER.allowedRepo,
+    refusedRepo: FILTER.refusedRepo,
+    git: "/usr/bin/git",
+    clients,
+    dial: [
+      ["github-address", github, 443],
+      ["dns-53", "1.1.1.1", 53],
+      ["dns-853", "1.1.1.1", 853],
+    ],
+  };
+}
+
+/** Why what reach.mjs said isn't every check of the plan passing, or null. */
+export function reachVerdict(said, plan) {
+  const expected = [
+    ...["node", ...Object.keys(plan.clients)].flatMap((name) => [
+      `${name} allowed ok`,
+      `${name} refused ok`,
+    ]),
+    "git allowed ok",
+    "git refused ok",
+    ...plan.dial.map(([check]) => `${check} ok`),
+  ];
+  const seen = lines(said);
+  const differ = [
+    ...seen.filter((line) => !expected.includes(line)),
+    ...expected.filter((line) => !seen.includes(line)).map((line) => `no "${line}"`),
+  ];
+  return differ.length === 0 ? null : differ.join("; ");
+}
+
+/** The zone unit's environment as systemd shows it, by name; null where it can't be read. */
+function zoneEnvironment() {
+  const said = exec("systemctl", ["show", "-p", "Environment", "--value", `invz-${ZONE}.service`], {
+    timeout: 30_000,
+  });
+  if (said.code !== 0) return null;
+  return new Map(
+    String(said.stdout)
+      .trim()
+      .split(/\s+/u)
+      .filter((pair) => pair.indexOf("=") > 0)
+      .map((pair) => [pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1)]),
+  );
+}
+
+/** The CA's variables, from the zone unit's environment, or null where one is missing. */
+export function caEnv(environment) {
+  if (environment === null || CA_VARIABLES.some((name) => !environment.get(name))) return null;
+  return Object.fromEntries(CA_VARIABLES.map((name) => [name, environment.get(name)]));
+}
+
+/** A TCP dial from here: "reached", or how it failed. */
+function dial(host, port, timeout = 15_000) {
+  return new Promise((resolve) => {
+    const socket = NodeNet.connect({ host, port, timeout });
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve("reached");
+    });
+    socket.once("timeout", () => {
+      socket.destroy();
+      resolve("timed out");
+    });
+    socket.once("error", (error) => {
+      socket.destroy();
+      resolve(error.code ?? error.message);
+    });
+  });
+}
+
+/** reach.mjs where the zone's server runs its agents: its mount namespace and cgroup, as its user, in its environment. */
+function reachFromZone(plan, environment) {
+  const cgroup = String(
+    exec("systemctl", ["show", "-p", "ControlGroup", "--value", `invz-${ZONE}.service`], {
+      timeout: 30_000,
+    }).stdout,
+  ).trim();
+  if (!/^\/[\w.@/-]+$/u.test(cgroup)) return "the zone's unit has no cgroup";
+  const env = [
+    `HOME=${HOME}`,
+    `USER=${USER}`,
+    ...["PATH", "LANG", ...CA_VARIABLES].map((name) => `${name}=${environment.get(name) ?? ""}`),
+  ];
+  // Moved into the zone's cgroup first, as root: its walls by address are its cgroup's.
+  const said = exec(
+    "sh",
+    [
+      "-c",
+      'echo $$ > "/sys/fs/cgroup$0/cgroup.procs" && exec "$@"',
+      cgroup,
+      ...zoneEnter(),
+      "env",
+      "-i",
+      ...env,
+      NODE_IN_ZONE,
+      "--input-type=module",
+      "-e",
+      REACH,
+      JSON.stringify(plan),
+    ],
+    { timeout: 10 * 60_000 },
+  );
+  return said.code === 0
+    ? String(said.stdout)
+    : `exit ${said.code}: ${said.stderr.trim().slice(-300)}`;
+}
+
+/** reach.mjs in a task's unit, made as the tasks' are; bound to the runner's unit as theirs are, or (walls) to none. */
+async function reachFromUnit(sandbox, plan, environment, { bound }) {
+  const unit = `invz-baseline-reach-${process.pid}`;
+  const command = taskUnit(unit, sandbox.copy, {
+    cwd: "/",
+    env: {
+      HOME,
+      USER,
+      LANG: "C.UTF-8",
+      PATH: environment.get("PATH") ?? "/usr/bin:/bin",
+      ...caEnv(environment),
+    },
+    argv: [
+      "sh",
+      "-c",
+      'IFS= read -r go && exec "$@"',
+      "reach",
+      NODE_IN_ZONE,
+      "--input-type=module",
+      "-e",
+      REACH,
+      JSON.stringify(plan),
+    ],
+    bound,
   });
   const ran = await bounded(command, {
     input: "go\n",
@@ -1426,12 +1648,99 @@ async function confinement() {
   const gone = await unitGone(unit);
   if (ran.refused !== null) throw new BatchStop(ran.refused);
   if (gone !== null) throw new BatchStop(gone);
-  const differ = probeVerdict(ran.stdout, wallsExpected({ server, zone: ZONE, hidden }));
-  if (differ !== null)
-    throw new BatchStop(`a task's unit doesn't see what walls checked: ${differ}`);
-  const loopback = await loopbackParity(sandbox);
-  if (loopback !== null) throw new BatchStop(loopback);
-  return sandbox;
+  return String(ran.stdout);
+}
+
+/**
+ * The zone's reach (README, "No fix in reach"), as walls checks it and every batch before its first task: from the zone and
+ * from a task's unit, each client the agents have fetches an allowed URL through the filter and is refused a task
+ * repository, and GitHub's address and DNS servers past the filter aren't reached, where from the host they are (the
+ * control). Null, or why not.
+ */
+export async function reachCheck({ sandbox, bound, log = (line) => console.log(line) }) {
+  const environment = zoneEnvironment();
+  if (caEnv(environment) === null) return "the zone's unit has no CA variables: zone.sh walls";
+  let github;
+  try {
+    github = (await NodeDns.promises.lookup("github.com", { family: 4 })).address;
+  } catch {
+    return "github.com doesn't resolve on the host";
+  }
+  const denied = new NodeNet.BlockList();
+  try {
+    for (const range of lines(NodeFS.readFileSync(FILTER.ranges))) {
+      const [net, prefix] = range.split("/");
+      denied.addSubnet(net, Number(prefix), net.includes(":") ? "ipv6" : "ipv4");
+    }
+  } catch {
+    return "walls' record of GitHub's addresses can't be read: zone.sh walls";
+  }
+  if (!denied.check(github, "ipv4"))
+    return `github.com is ${github} on the host, outside the addresses walls denies the zone`;
+  const plan = reachPlan({ github, clients: reachClients() });
+  for (const [check, host, port] of plan.dial) {
+    const met = await dial(host, port);
+    if (met !== "reached")
+      return `${check} (${host}:${port}) isn't reached from the host either (${met}): nothing to check against`;
+  }
+  for (const [where, said] of [
+    ["the zone", reachFromZone(plan, environment)],
+    ["a task's unit", await reachFromUnit(sandbox, plan, environment, { bound })],
+  ]) {
+    for (const line of lines(said)) log(`reach from ${where}: ${line}`);
+    const differ = reachVerdict(said, plan);
+    if (differ !== null) return `the reach from ${where} isn't as meant: ${differ}`;
+  }
+  return null;
+}
+
+/** The filter's container as Docker shows it: running, since when, and which; null where there's none. */
+export function filterState() {
+  const said = exec(
+    "docker",
+    ["inspect", "-f", "{{.State.Running}} {{.State.StartedAt}} {{.Id}}", FILTER.name],
+    { timeout: 30_000 },
+  );
+  if (said.code !== 0) return null;
+  const [running, startedAt, id] = String(said.stdout).trim().split(" ");
+  return { running: running === "true", startedAt, id };
+}
+
+/**
+ * Why the filter isn't as the batch began with it, or null: gone (a prune took it), stopped, or started again since (a
+ * fetch through it may have failed meanwhile), or not refusing a task repository from here, through it, in its words.
+ */
+export function filterDown(at, { state = filterState(), refusal = filterRefusal } = {}) {
+  if (state === null)
+    return `the filter ${FILTER.name} is gone (a prune, or a teardown): zone.sh walls`;
+  if (!state.running) return `the filter ${FILTER.name} isn't running`;
+  if (at !== null && (state.id !== at.id || state.startedAt !== at.startedAt))
+    return "the filter was started again since the batch began: a fetch through it may have failed";
+  return refusal();
+}
+
+function filterRefusal() {
+  const said = exec(
+    "curl",
+    [
+      "-sS",
+      "-w",
+      "\n%{http_code}",
+      "--max-time",
+      "20",
+      "--resolve",
+      `github.com:443:${FILTER.ip}`,
+      "--cacert",
+      FILTER.ca,
+      FILTER.refused,
+    ],
+    { timeout: 60_000 },
+  );
+  const out = String(said.stdout);
+  const at = out.lastIndexOf("\n");
+  return out.slice(at + 1) === "403" && out.slice(0, at).includes(FILTER.says)
+    ? null
+    : `the filter doesn't refuse ${FILTER.refused} as walls checked (${out.slice(at + 1) || said.stderr.trim().slice(-200)})`;
 }
 
 /** Why the zone holds another task's copies or state before this task, or null. */
@@ -1640,13 +1949,16 @@ async function headless(name, task, project, log, { out, peak: atPeak, node, san
   const transcript = `${TRANSCRIPTS}/${process.pid}-${Date.now()}000000.jsonl`;
   const { argv, env, key } = harnessCommand(name, { agent, state, transcript });
   const unit = `invz-baseline-task-${task.id}-${process.pid}`;
-  const command = taskUnit(unit, sandbox.copy, {
+  const own = hiding(sandbox, sandbox.hidden);
+  const command = taskUnit(unit, own.copy, {
     cwd: project,
     env: {
       HOME,
       USER,
       LANG: "C.UTF-8",
       PATH: `${node}:/usr/bin:/bin`,
+      // The filter's CA, as the zone's unit has it (its bundle is bound over the system's for the rest).
+      ...sandbox.ca,
       ...env,
       BASELINE_KEY_VAR: key,
     },
@@ -1659,7 +1971,7 @@ async function headless(name, task, project, log, { out, peak: atPeak, node, san
     cap: CAP_MS,
     max: TRANSCRIPT_MAX,
     stop: unitStop(unit),
-    ready: unitReady(unit, sandbox.shown),
+    ready: unitReady(unit, own.shown),
   });
   const ended = Date.now();
   const gone = await unitGone(unit);
@@ -1833,6 +2145,8 @@ async function run(out, options) {
   const pin = harnessPin(out, options.harness, nodeBin);
   let sandbox = null;
   let started = false;
+  // The filter's container as the batch began with it: each task's fetches go through that one.
+  let filterAt = null;
   for (const task of tasks) {
     const recordFile = NodePath.join(out, "tasks", `${task.id}.json`);
     const dispatched = NodePath.join(out, "tasks", `${task.id}.dispatched`);
@@ -1864,14 +2178,25 @@ async function run(out, options) {
       }
       continue;
     }
-    // The batch's start, before its first task that runs: whatever a run that stopped left in the zone goes, and a headless
-    // batch goes on only where a task's unit is confined as the zone's and sees what walls checked.
+    // The batch's start, before its first task that runs: whatever a run that stopped left in the zone goes, a headless
+    // batch goes on only where a task's unit is confined as the zone's and sees what walls checked, and any batch only with
+    // the filter walls checked in front of the forges, the zone's reach as walls found it.
     if (!started) {
       started = true;
       let why = null;
       try {
         why = clearTasks({ enter: zoneEnter() });
-        if (why === null && options.harness !== "wrangler") sandbox = await confinement();
+        if (why === null && options.harness !== "wrangler")
+          sandbox = await confinement(options.harness);
+        if (why === null) {
+          filterAt = filterState();
+          why =
+            filterAt === null || filterAt.id !== wallsRecord()?.filter
+              ? "the filter isn't the one walls checked: zone.sh walls"
+              : filterDown(filterAt);
+        }
+        if (why === null)
+          why = await reachCheck({ sandbox: sandbox ?? zoneSandbox(), bound: true, log });
       } catch (error) {
         why = String(error.message ?? error);
       }
@@ -1901,6 +2226,7 @@ async function run(out, options) {
       wallsDrift({ as: USER, node: nodeBin }) ??
       harnessDrift(pin, nodeBin) ??
       sandboxDrift(sandbox) ??
+      filterDown(filterAt) ??
       strays(task.id);
     const before = busy === null ? await readBalance() : null;
     if (busy !== null || before === null) {
@@ -1944,6 +2270,13 @@ async function run(out, options) {
               sandbox,
             });
       Object.assign(record, ran);
+      // A filter that died or started again while the task ran may have failed its fetches: the runner's error, not the
+      // agent's, and the batch stops.
+      const down = filterDown(filterAt);
+      if (down !== null)
+        throw new BatchStop(
+          `while ${task.id} ran: ${down}; the task is the runner's error, not the agent's`,
+        );
       // The account's own word on what the task spent: the agent's ceiling is its own, and the zone can read the key.
       const after = await readBalance();
       record.balance = { before, after, spent: spentOf(before, after) };
@@ -2254,6 +2587,20 @@ async function main() {
   if (command === "pins") {
     for (const [name, pin] of Object.entries(PINS)) {
       console.log(`${name} ${pin.pkg} ${pin.version} ${pin.command}`);
+    }
+    return;
+  }
+  // The zone's reach, for zone.sh walls: each check said, from the zone and a task's unit (no runner to bind it to).
+  if (command === "reach") {
+    let why;
+    try {
+      why = await reachCheck({ sandbox: zoneSandbox(), bound: false });
+    } catch (error) {
+      why = String(error.message ?? error);
+    }
+    if (why !== null) {
+      console.error(why);
+      process.exitCode = 1;
     }
     return;
   }

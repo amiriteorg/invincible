@@ -1,0 +1,55 @@
+# The hosts the test zone's hosts file sends to the baseline's filter (filter/nginx.conf), one a line: GitHub on every host
+# that serves a repository or its files, the owners' Pages and forge, the other forges, the mirrors and CDNs that serve
+# GitHub's files, fetch proxies, code search, archives and search engines. A host left off is a way around the filter by
+# its name; GitHub's published addresses are refused to the zone outright besides (zone.sh walls). After the TB2 rig's list
+# (invincible-agent bench/filter.sh), without the benchmark's own sites.
+github.com
+www.github.com
+api.github.com
+uploads.github.com
+codeload.github.com
+gist.github.com
+raw.githubusercontent.com
+gist.githubusercontent.com
+patch-diff.githubusercontent.com
+objects.githubusercontent.com
+objects-origin.githubusercontent.com
+release-assets.githubusercontent.com
+amiriteorg.github.io
+wckdai.github.io
+sovware.io
+www.sovware.io
+gitlab.com
+codeberg.org
+gitee.com
+bitbucket.org
+cdn.jsdelivr.net
+fastly.jsdelivr.net
+gcore.jsdelivr.net
+testingcf.jsdelivr.net
+data.jsdelivr.com
+cdn.statically.io
+raw.githack.com
+rawcdn.githack.com
+ghproxy.net
+ghproxy.com
+mirror.ghproxy.com
+kkgithub.com
+bgithub.xyz
+gitclone.com
+xget.net
+r.jina.ai
+s.jina.ai
+grep.app
+sourcegraph.com
+searchcode.com
+archive.softwareheritage.org
+web.archive.org
+www.google.com
+google.com
+www.bing.com
+bing.com
+duckduckgo.com
+html.duckduckgo.com
+lite.duckduckgo.com
+search.brave.com

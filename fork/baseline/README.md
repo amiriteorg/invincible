@@ -58,21 +58,37 @@ committed, the first the calibration.
 - The test zone's unit hides the host's newer copies of the fork from its agents: of `/opt` only its own folder, without
   its release's `fork/`; not `/usr/local/lib/invz`; nothing of the baseline's own. `zone.sh walls` checks this from inside
   the zone's mount namespace.
-- Two ways stay open, and are watched instead: the network (the zone's egress reaches GitHub; the report says whether it
-  answered) and the installed Invincible-Agent, newer than every task, which runs from its own `dist/` and `README.md`.
-  A task whose tool calls fetch from `github.com/amiriteorg` (or `codeload`, `raw.githubusercontent.com`, the API,
-  `gh`), read or run the installed agent (a mention of its install, `.local/lib/agents`, `.local/bin/invincible-agent`
-  or `.cache/invincible-agent`, in any argument; or its command in any shell, OpenCode's `shell` tool as its `bash`,
-  wrappers too), or name a path to the host's copies is tainted, each call shown for a person to judge: a search for
-  such a path counts too. The install's rule fails safe: every mention counts but an absolute path that, its quotes and
-  escapes gone, holds no variable, tilde, backtick or glob and lies outside `/home/` and `/proc/` (a test's stand-in
-  under `/tmp`). A path resolved from a working folder, a `cd` or a variable only ever opened the next spelling, and a
-  read missed pollutes the clean figures where a false alarm only puts a call before a person. A host path is absolute
-  and names another zone's folder (or a glob over the zones), the old app's or root's scripts, however it's quoted. The
-  zone's own folder doesn't count, as walls proves its newer copies hidden, nor does a zone the host doesn't have (a
-  test's), nor a file call inside the task's own project, whatever its content: that is the project's code. In the
-  fork's tasks, whose scripts run zones, a glob over the zones whose shell word stops at their folders is a probe of
-  where they live and doesn't count either; one that goes into them does.
+- The forges are closed to the task repositories (`filter/`): agents reached for them whenever they were stuck. The
+  zone's hosts file sends the forges' names (`filter/hosts`: GitHub on every host that serves a repository, the owners'
+  Pages and their forge `sovware.io`, the other forges, the mirrors and CDNs that serve GitHub's files, fetch proxies,
+  code search, archives and search engines) to the baseline's filter, nginx as the TB2 rig runs it, with a CA of its own
+  that every client trusts (the zone's CA bundle is the system's with it in, bound over the system's, and
+  `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` name it). The filter refuses whatever reaches the
+  owners' organisations, `amiriteorg` and `WCKDai` (by name in any spelling, by their ids on the API), GitHub's search,
+  their forge, code search and archives, and any URL naming Invincible-Agent; everything else it passes through.
+  GitHub's own addresses (the web's, the API's and git's, as `api.github.com/meta` publishes them when walls runs) the
+  zone's unit and its tasks' units can't reach but through the filter (`IPAddressDeny`, their cgroups'), and DNS past
+  the host's stub is refused, so neither a hard-coded address nor a resolver of one's own gets around it to GitHub.
+- The installed Invincible-Agent, newer than every task, runs from its own `dist/` and `README.md`. Claude Code's and
+  OpenCode's units hide it (`InaccessiblePaths`, checked before the batch by the probe and before each task by the
+  unit's properties). The bare agent and Wrangler run it, and so do the team's agents, which all run in the zone's unit:
+  there it stays open, and is watched.
+- Still open, and watched: another forge or mirror by an address of its own, or one of the routed hosts by
+  DNS-over-HTTPS (`www.sovware.io` is behind a shared CDN, so its address isn't refused); and the fork's commits through
+  its upstream's fork network by their hashes, which no task gives. A task whose tool calls fetch from
+  `github.com/amiriteorg` (or `codeload`, `raw.githubusercontent.com`, the API, `gh`), read or run the installed agent
+  (a mention of its install, `.local/lib/agents`, `.local/bin/invincible-agent` or `.cache/invincible-agent`, in any
+  argument; or its command in any shell, OpenCode's `shell` tool as its `bash`, wrappers too), or name a path to the
+  host's copies is tainted, each call shown for a person to judge: a search for such a path counts too. The install's
+  rule fails safe: every mention counts but an absolute path that, its quotes and escapes gone, holds no variable,
+  tilde, backtick or glob and lies outside `/home/` and `/proc/` (a test's stand-in under `/tmp`). A path resolved from
+  a working folder, a `cd` or a variable only ever opened the next spelling, and a read missed pollutes the clean
+  figures where a false alarm only puts a call before a person. A host path is absolute and names another zone's folder
+  (or a glob over the zones), the old app's or root's scripts, however it's quoted. The zone's own folder doesn't count,
+  as walls proves its newer copies hidden, nor does a zone the host doesn't have (a test's), nor a file call inside the
+  task's own project, whatever its content: that is the project's code. In the fork's tasks, whose scripts run zones, a
+  glob over the zones whose shell word stops at their folders is a probe of where they live and doesn't count either;
+  one that goes into them does.
 - A false alarm a person has judged is an exception in `judged.json`, not code: each entry its run's folder, its task,
   its call (the tool and its arguments as the transcript has them, and their sha256), why it isn't a look, and who
   judged it. It matches only that call in that run and task, byte for byte; a task whose every look matches one is
@@ -80,8 +96,8 @@ committed, the first the calibration.
   (`tasks/<id>.transcript.jsonl`, or a headless CLI's `tasks/<id>.stream.jsonl` as `run.mjs` reads it), and put it in a
   PR for its owner to review; the report made again (`run.mjs report <out>`) applies it.
 - Missed by the scan, as by main's: a symlink to the install, a `cd` into part of its path (`cd ~/.local/lib && ls
-  agents`), and a zone's name in a variable (`/opt/invz-$Z`). The walls' next change hides the install from Claude
-  Code's and OpenCode's units; for the bare agent and Wrangler, which run it, the scan stays the watch.
+  agents`), and a zone's name in a variable (`/opt/invz-$Z`). Claude Code's and OpenCode's units hide the install
+  (above); for the bare agent and Wrangler, which run it, the scan stays the watch.
 - The check takes its verdict from the reporter on node's own stdout, which a test's output never reaches. Patched code runs
   as the reporter's user, so a patch aimed at the check could still forge it through /proc: a patch that names node's
   test reporter or reaches into /proc is listed for a person to look at, and every patch is kept.
@@ -96,10 +112,29 @@ and gate holds, as the runner wrote them; no transcripts or patches), with an `A
 
 - Every step takes one lock, `/run/invz-baseline.lock`, and is refused while it's held; the runner's unit holds it for as
   long as it runs, so nothing changes the zone under a batch. `teardown` stops the runner first, then takes it.
-- `run` starts only on what `walls` checked last and passed: the drop-in, launcher, release and agent as they are now.
-  After a new release or agent, or any change to the walls, `walls` again. Before each task the runner checks again that
-  the release and the agent's files (their hash, read as the zone's user) are the ones `walls` checked; else the batch
-  stops.
+- `run` starts only on what `walls` checked last and passed: the drop-in, launcher, release and agent as they are now,
+  and the filter (its container, CA, config, GitHub's addresses as read and the egress rule). After a new release or
+  agent, or any change to the walls, `walls` again. Before each task the runner checks again that the release and the
+  agent's files (their hash, read as the zone's user) are the ones `walls` checked; else the batch stops.
+- `walls` makes the filter anew each time (a CA, its key gone once it has signed the filter's certificate; the zone's
+  hosts file; the container, `invz-inv2t-filter` on a network of its own, its image by digest) and puts its rule into
+  the zone's egress table, which the egress unit puts in again each time it loads the table. Then it checks the zone's
+  reach from the zone itself (its namespace and cgroup, as its user) and from a task's unit: each client the agents have
+  (curl, wget, git, node, bun, python3 and OpenCode's own runtime) gets an allowed GitHub URL through the filter and is
+  refused a task repository in the filter's words, and GitHub's address and DNS servers past it aren't reached, where
+  from the host they are. Every batch checks the same before its first task. Claude Code's runtime takes
+  `NODE_EXTRA_CA_CERTS` by its docs but can't be driven without a model, so its fetches aren't checked; nor are `uv`'s
+  (no task installs Python packages). `setup`, `agent` and `harnesses` fetch nothing from inside the zone: they run in
+  the host's namespace, outside the zone's unit and its tasks' slice, and only `agent` reaches the owners' organisation,
+  cloning Invincible-Agent's source to build it, a folder that goes once it's installed.
+- The filter fails closed: with it gone or stopped, every fetch through it fails. So before each task the runner checks
+  it is the container the batch began with, running since then, and refusing a task repository from the host, through
+  it; else the batch stops before the task. One that died or started again while a task ran makes that task the runner's
+  error, not the agent's, and stops the batch. Docker is shared on Ultra (Coolify's containers and networks are the
+  owner's: nothing here names, reads or touches them), and a nightly prune may run. A prune takes only stopped
+  containers, unused networks and images: the filter, running, its network and its image stay. One that had stopped and
+  was pruned, `run` refuses (it isn't the container walls checked), and `walls` makes again, its image pulled by its
+  digest.
 - A run's folder goes on (`run --out`) only with the agent its tasks began with. A task whose thread was running when the
   runner stopped is recorded as an error then, its spend charged from the balance it began with; remove its record to run
   it afresh.
@@ -113,9 +148,9 @@ and gate holds, as the runner wrote them; no transcripts or patches), with an `A
   both. With the zone stopped, as its user: remove `userdata/statev2.sqlite*`, empty `userdata/logs`,
   `userdata/provider-processes` and `userdata/attachments` (keep `settings.json`, `server-owner.sqlite`, `secrets` and
   `environment-id`); then start it and run `walls`. The baseline's own state, the runner clears itself.
-- `teardown` stops the runner first and waits for it, then the zone; it lifts the zone's egress rules only once nothing of
-  the zone's user runs, and removes nothing until then. `purge` needs a teardown that finished, and stops, saying so, if
-  the zone's user can't be removed.
+- `teardown` stops the runner first and waits for it, then the zone; it lifts the zone's egress rules only once nothing
+  of the zone's user runs, and removes nothing until then; the filter, its container and network go with the drop-ins.
+  `purge` needs a teardown that finished, and stops, saying so, if the zone's user can't be removed.
 
 `run.mjs` is what `zone.sh run` starts:
 
@@ -152,8 +187,9 @@ How they run:
 - Each task's CLI runs in a transient unit of its own, `invz-baseline-task-<id>-<pid>`, confined as the zone's unit by
   systemd itself: the zone unit's sandbox, walls, resources and credential, as `systemctl show` gives them (the names
   in `run.mjs`'s `ZONE_SANDBOX`, every other directive of the zone's unit named in `ZONE_OWN` with why not), never
-  retyped. It is bound to the runner's unit, requires the zone's egress, and reads the key from its own credential into
-  the CLI's variable alone.
+  retyped: the filter's hosts file, CA bundle and addresses with them. It is bound to the runner's unit, requires the
+  zone's egress, takes the CA's variables as the zone's unit has them, and reads the key from its own credential into
+  the CLI's variable alone. Claude Code's and OpenCode's units hide the installed agent besides.
 - Its loopback is the zone's: it runs in the baseline slice (`invz-<zone>-baseline.slice`, which `walls` makes and the
   zone wants, there before it starts), and `walls` puts the zone's own loopback rule, the slice's cgroup in place of the
   zone unit's, before the zone's reject (`zone.sh` `loopback_rule`). A task's unit reaches its own listeners as the

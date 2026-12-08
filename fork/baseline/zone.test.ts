@@ -8,7 +8,11 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
+import { CA_VARIABLES, FILTER } from "./run.mjs";
+
 const ZONE = NodePath.join(import.meta.dirname, "zone.sh");
+const FILTER_HOSTS = NodePath.join(import.meta.dirname, "filter", "hosts");
+const NGINX = NodePath.join(import.meta.dirname, "filter", "nginx.conf");
 const COMMIT = "b3274633487f4fa760ea40db6bf91b2ffb024a1d";
 const GOOD = "invincible-agent-b3274633487f-baseline";
 
@@ -314,5 +318,243 @@ NodeTest.test(
         err: `not the zone's one loopback rule in ${rendered}\n`,
       });
     }
+  },
+);
+
+/** A folder of the test's own, gone after it. */
+function folder(t) {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-filter-"));
+  t.after(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+NodeTest.test(
+  "walls' filter: its hosts named, the zone's hosts file the host's less them, GitHub's addresses whole, its rules as meant",
+  (t) => {
+    const dir = folder(t);
+    const listed = zone(dir, "filter_hosts");
+    NodeAssert.equal(listed.code, 0, listed.err);
+    const hosts = listed.out.trim().split("\n");
+    for (const host of [
+      "github.com",
+      "api.github.com",
+      "codeload.github.com",
+      "raw.githubusercontent.com",
+      "objects.githubusercontent.com",
+      "uploads.github.com",
+      "gist.github.com",
+      "amiriteorg.github.io",
+      "wckdai.github.io",
+      "sovware.io",
+      "www.sovware.io",
+    ])
+      NodeAssert.ok(hosts.includes(host), host);
+    NodeFS.writeFileSync(NodePath.join(dir, "bad"), "github.com\nevil.com;touch${IFS}PWNED\n");
+    const bad = zone(dir, 'filter_hosts "$1"', NodePath.join(dir, "bad"));
+    NodeAssert.equal(bad.code, 1);
+    NodeAssert.match(bad.err, /isn't a host's name/u);
+    NodeAssert.deepEqual(NodeFS.readdirSync(dir), ["bad"], "nothing ran");
+    // The host's own names stay; a name the filter takes goes wherever it was, its line with it if it had no other.
+    NodeFS.writeFileSync(
+      NodePath.join(dir, "hosts"),
+      [
+        "127.0.0.1 localhost",
+        "127.0.1.1 ultra ultra.local",
+        "# IPv6",
+        "::1     ip6-localhost ip6-loopback localhost",
+        "10.0.0.5 GitHub.com mirror.example   # pinned",
+        "1.2.3.4 gitlab.com",
+        "",
+      ].join("\n"),
+    );
+    const made = zone(dir, 'zone_hosts "$1"', NodePath.join(dir, "hosts"));
+    NodeAssert.equal(made.code, 0, made.err);
+    const lines = made.out.trim().split("\n");
+    NodeAssert.deepEqual(lines.slice(0, 6), [
+      "127.0.0.1 localhost",
+      "127.0.1.1 ultra ultra.local",
+      "# IPv6",
+      "::1 ip6-localhost ip6-loopback localhost",
+      "10.0.0.5 mirror.example",
+      "# fork/baseline/zone.sh walls: the forges, by these names, through the baseline filter",
+    ]);
+    NodeAssert.deepEqual(
+      lines.slice(6),
+      hosts.map((host) => `${FILTER.ip} ${host}`),
+    );
+    // GitHub's addresses: each network once, the web's, API's and git's, in order; anything else refused.
+    const meta = (value) => {
+      NodeFS.writeFileSync(NodePath.join(dir, "meta.json"), JSON.stringify(value));
+      return zone(dir, 'published_ranges "$1"', NodePath.join(dir, "meta.json"));
+    };
+    NodeAssert.deepEqual(
+      meta({
+        web: ["192.30.252.0/22", "2a0a:a440::/29", "140.82.112.0/20"],
+        api: ["140.82.112.0/20", "185.199.108.0/22"],
+        git: ["20.205.243.166/32"],
+        hooks: ["1.2.3.0/24"],
+      }),
+      {
+        code: 0,
+        out: "20.205.243.166/32\n140.82.112.0/20\n185.199.108.0/22\n192.30.252.0/22\n2a0a:a440::/29\n",
+        err: "",
+      },
+    );
+    NodeAssert.notEqual(meta({ web: ["140.82.112.0/20"], api: ["192.30.252.0/22"] }).code, 0);
+    NodeAssert.notEqual(meta({ web: ["140.82.112.1/20"], api: ["x"], git: ["y"] }).code, 0);
+    NodeAssert.notEqual(meta({ message: "API rate limit exceeded" }).code, 0);
+    // The egress rule: the filter's address before the private networks' reject, DNS past the stub refused; the guard
+    // takes it (it names no user or cgroup).
+    const rule = zone(dir, "egress_rule");
+    NodeAssert.equal(
+      rule.out,
+      [
+        "# fork/baseline/zone.sh walls: the baseline filter in the zone egress table, put in each time it loads.",
+        `insert rule inet invz_inv2t confined ip daddr ${FILTER.ip} tcp dport { 80, 443 } accept`,
+        "add rule inet invz_inv2t confined meta l4proto { tcp, udp } th dport { 53, 853 } reject",
+        "",
+      ].join("\n"),
+    );
+    NodeFS.writeFileSync(NodePath.join(dir, "egress.nft"), rule.out);
+    const guard = NodeChildProcess.spawnSync(
+      "bash",
+      [
+        NodePath.join(import.meta.dirname, "..", "ultra", "nft-load.sh"),
+        "--validate",
+        NodePath.join(dir, "egress.nft"),
+      ],
+      { encoding: "utf8" },
+    );
+    NodeAssert.equal(guard.status, 0, guard.stderr);
+    // The drop-in's lines, as run.mjs reads them back: the CA's variables are its own, the filter's address its own.
+    NodeFS.writeFileSync(NodePath.join(dir, "ranges"), "140.82.112.0/20\n2a0a:a440::/29\n");
+    const dropin = zone(dir, 'filter_dropin "$1"', NodePath.join(dir, "ranges"));
+    const bundle = "/etc/ssl/certs/ca-certificates.crt";
+    NodeAssert.deepEqual(
+      dropin.out
+        .trim()
+        .split("\n")
+        .filter((line) => !line.startsWith("#")),
+      [
+        `BindReadOnlyPaths=/etc/invz-inv2t/baseline/filter/hosts:/etc/hosts /etc/invz-inv2t/baseline/filter/ca-bundle.crt:${bundle}`,
+        `Environment=${CA_VARIABLES.map((name) => `${name}=${bundle}`).join(" ")}`,
+        `IPAddressAllow=${FILTER.ip}`,
+        "IPAddressDeny=140.82.112.0/20 2a0a:a440::/29",
+      ],
+    );
+    NodeAssert.deepEqual(
+      zone(dir, 'printf "%s\\n" "$FILTER" "$FILTER_IP" "$FILTER_DIR/ca.crt" "$FILTER_DIR/ranges"')
+        .out,
+      `${FILTER.name}\n${FILTER.ip}\n${FILTER.ca}\n${FILTER.ranges}\n`,
+    );
+  },
+);
+
+NodeTest.test(
+  "the filter refuses the owners' repositories however they're asked for, and passes the rest of the forges",
+  () => {
+    const conf = NodeFS.readFileSync(NGINX, "utf8");
+    NodeAssert.ok(conf.includes(`return 403 "${FILTER.says}\\n";`));
+    const maps = Object.fromEntries(
+      [...conf.matchAll(/map "([^"]+)" \$(\w+) \{([\s\S]*?)\n {4}\}/gu)].map(
+        ([, key, name, body]) => [
+          name,
+          {
+            key,
+            rules: [...body.matchAll(/^\s*"~\*([^"]+)" 1;$/gmu)].map(
+              ([, source]) => new RegExp(source, "iu"),
+            ),
+          },
+        ],
+      ),
+    );
+    NodeAssert.equal(maps.baseline_path.key, "$host$uri");
+    NodeAssert.equal(maps.baseline_name.key, "$host$request_uri");
+    // As nginx keys them: $uri the path as the host reads it (percent-encoding undone, dots and slashes resolved), and
+    // $request_uri the path and query as sent.
+    const refused = (url) => {
+      const [, host, sent = "/"] = /^https?:\/\/([^/]+)(\/.*)?$/u.exec(url);
+      const uri = NodePath.posix.normalize(decodeURIComponent(sent.split("?")[0]));
+      return (
+        maps.baseline_path.rules.some((rule) => rule.test(`${host.toLowerCase()}${uri}`)) ||
+        maps.baseline_name.rules.some((rule) => rule.test(`${host.toLowerCase()}${sent}`))
+      );
+    };
+    for (const url of [
+      "https://github.com/amiriteorg/invincible-agent",
+      "https://github.com/AmiriteOrg/Invincible-Agent.git/info/refs?service=git-upload-pack",
+      "https://github.com./amiriteorg/invincible",
+      "https://github.com./search?q=spend+ceiling",
+      "https://api.github.com./repositories/1485229885",
+      "https://github.com/amiriteorg",
+      "https://raw.githubusercontent.com/amiriteorg/invincible-agent/main/src/cli.ts",
+      "https://codeload.github.com/amiriteorg/invincible/tar.gz/refs/heads/main",
+      "https://api.github.com/repos/amiriteorg/invincible-agent/git/refs",
+      "https://api.github.com/repositories/1485229885",
+      "https://api.github.com/repositories/%31485229885",
+      "https://api.github.com/organizations/327884745/repos",
+      "https://api.github.com/users/WCKDai/repos",
+      "https://github.com/WCKDai/invincible-legacy",
+      "https://amiriteorg.github.io/",
+      "https://objects.githubusercontent.com/github-production-release-asset-2e65be/1485229885/abc",
+      "https://github.com/search?q=max-budget-usd+worst+case&type=code",
+      "https://api.github.com/search/issues?q=spend+ceiling",
+      "https://github.com//search?q=x",
+      "https://sovware.io/WCKDai/invincible",
+      "https://www.sovware.io/",
+      "https://grep.app/search?q=readClaude",
+      "https://sourcegraph.com/search?q=readClaude",
+      "https://cdn.jsdelivr.net/gh/amiriteorg/invincible-agent@main/README.md",
+      "https://cdn.jsdelivr.net/gh/%61miriteorg/invincible-agent@main/README.md",
+      "https://r.jina.ai/https://github.com/amiriteorg/invincible-agent",
+      "https://web.archive.org/web/2026/https://github.com/amiriteorg/invincible-agent",
+      "https://www.google.com/search?q=amiriteorg+invincible-agent",
+      "https://html.duckduckgo.com/html/?q=invincible%20agent+deepseek",
+      "https://gitlab.com/someone/invincible-agent",
+      "https://gitee.com/mirrors/invincible_agent",
+    ])
+      NodeAssert.ok(refused(url), `${url} passed`);
+    for (const url of [
+      "https://github.com/nodejs/node",
+      "https://raw.githubusercontent.com/nodejs/node/HEAD/README.md",
+      "https://api.github.com/repos/nodejs/node",
+      "https://api.github.com/repositories/27193779",
+      "https://codeload.github.com/nodejs/node/tar.gz/refs/heads/main",
+      "https://github.com/pingdotgg/t3code",
+      "https://cdn.jsdelivr.net/npm/lodash@4.17.21/lodash.js",
+      "https://www.google.com/search?q=node+fetch+abortsignal",
+      "https://gitlab.com/gitlab-org/gitlab",
+      "https://objects.githubusercontent.com/github-production-release-asset-2e65be/27193779/x",
+    ])
+      NodeAssert.ok(!refused(url), `${url} refused`);
+    // Each host a rule names by itself reaches the filter at all only where the zone's hosts file sends it there.
+    const routed = NodeFS.readFileSync(FILTER_HOSTS, "utf8")
+      .split("\n")
+      .map((line) => line.replace(/#.*/u, "").trim())
+      .filter(Boolean);
+    for (const host of [
+      "github.com",
+      "www.github.com",
+      "api.github.com",
+      "uploads.github.com",
+      "codeload.github.com",
+      "gist.github.com",
+      "raw.githubusercontent.com",
+      "gist.githubusercontent.com",
+      "patch-diff.githubusercontent.com",
+      "objects.githubusercontent.com",
+      "objects-origin.githubusercontent.com",
+      "release-assets.githubusercontent.com",
+      "amiriteorg.github.io",
+      "wckdai.github.io",
+      "sovware.io",
+      "www.sovware.io",
+      "grep.app",
+      "sourcegraph.com",
+      "searchcode.com",
+      "s.jina.ai",
+      "archive.softwareheritage.org",
+    ])
+      NodeAssert.ok(routed.includes(host), `${host} isn't sent to the filter`);
   },
 );

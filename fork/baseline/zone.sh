@@ -10,11 +10,13 @@
 #   harnesses          the CLIs a comparison runs headless (run.mjs pins: the TB2 rig's), each installed as agent does
 #   key <file>         the DeepSeek key, from a root-only file, where only the zone's unit reads it (a credential)
 #   walls              the zone's instance and full access, its credential, and the host's newer copies of the fork hidden
-#                      from it; checked from inside the zone's own mount namespace; its reach to GitHub noted
+#                      from it; the forges by name through the baseline filter, and GitHub's addresses only through it;
+#                      checked from inside the zone's own mount namespace, and each client's reach from the zone and a
+#                      task's unit
 #   run [--out <dir>] [--tasks a,b] [--harness <name>]  the runner as the transient unit invz-baseline (journalctl -u
 #                      invz-baseline -f); --out goes on in a run's folder, its recorded tasks skipped; --harness wrangler
 #                      (the default), invincible-agent, claude-code or opencode
-#   teardown           the zone stopped and its units, drop-in, key and tables gone; the results kept
+#   teardown           the zone stopped and its units, drop-ins, key, tables and filter gone; the results kept
 #   purge              after teardown: the zone's user, home and folders, and root's caches; the results kept
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -41,6 +43,21 @@ SLICE_CGROUP=invz.slice/invz-$INVAPP_ZONE.slice/invz-$INVAPP_ZONE-baseline.slice
 LOOPBACK_RULE=$ZONE_ETC/baseline/loopback.nft
 # What walls runs in the zone's mount namespace, as its user (fork/baseline/probe.sh, the runner's too).
 PROBE=$(cat "$HERE/probe.sh")
+# The baseline's filter (fork/baseline/filter; README, "No fix in reach"): nginx on a Docker network of its own, which the
+# zone's hosts file sends the forges' names to. Its address is the one private address the zone reaches, and GitHub's
+# published addresses the zone's cgroups reach only through it. run.mjs's FILTER has the same.
+FILTER=invz-$INVAPP_ZONE-filter
+FILTER_NET=invz-$INVAPP_ZONE-filter-net
+FILTER_SUBNET=172.31.243.0/24
+FILTER_IP=172.31.243.2
+# The TB2 rig's nginx, by its digest: one a prune took comes back the same.
+FILTER_IMAGE=nginx:1.30.6-alpine@sha256:901e593c95dc85f5a729f5765516321366ef4ac401821431d408897e95287d0a
+FILTER_DIR=$ZONE_ETC/baseline/filter
+# The filter's part of the zone's egress table, put in by its egress unit each time that loads the table.
+EGRESS_RULE=$ZONE_ETC/baseline/egress.nft
+EGRESS_DROPIN_DIR=/etc/systemd/system/invz-$INVAPP_ZONE-egress.service.d
+# The system's CA bundle, which the zone's units see with the filter's CA in it.
+CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
 quiet() { if pgrep -x Runner.Worker > /dev/null; then echo "a CI job runs: again in a quiet window" >&2; exit 1; fi; }
 as_zone() {
   (cd / && runuser -u "$ZONE_USER" -- env -i HOME="/home/$ZONE_USER" USER="$ZONE_USER" LANG=C.UTF-8 \
@@ -102,6 +119,129 @@ loopback_rule() {
   printf 'insert rule inet invz_%s_lo in %ssocket cgroupv2 level 3 "%s" accept\n' "$INVAPP_ZONE" "${BASH_REMATCH[1]}" "$SLICE_CGROUP"
 }
 
+# The hosts the zone's hosts file sends to the filter (filter/hosts, or the file given): each a lower-case name, or refused.
+filter_hosts() {
+  local line
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%%#*}
+    line=${line//[[:space:]]/}
+    [ -n "$line" ] || continue
+    [[ $line =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] \
+      || { echo "filter/hosts: '$line' isn't a host's name" >&2; return 1; }
+    printf '%s\n' "$line"
+  done < "${1:-$HERE/filter/hosts}"
+}
+
+# The zone's hosts file: the host's own (localhost, its own name), less every name the filter takes, then those names at
+# the filter's address. zone_hosts <the host's hosts file> [<the filter's hosts>]
+zone_hosts() {
+  local names host
+  names=$(filter_hosts "${2:-}") || return 1
+  awk -v names="$(tr '\n' ' ' <<< "$names")" '
+    BEGIN { n = split(names, list, " "); for (i = 1; i <= n; i++) taken[list[i]] = 1 }
+    /^[ \t]*(#|$)/ { print; next }
+    {
+      line = $0; sub(/[ \t]*#.*/, "", line)
+      m = split(line, word, /[ \t]+/); kept = ""; left = 0
+      for (i = 2; i <= m; i++) if (word[i] != "" && !(tolower(word[i]) in taken)) { kept = kept " " word[i]; left++ }
+      if (left > 0) print word[1] kept
+    }' "$1"
+  printf '# fork/baseline/zone.sh walls: the forges, by these names, through the baseline filter\n'
+  while IFS= read -r host; do printf '%s %s\n' "$FILTER_IP" "$host"; done <<< "$names"
+}
+
+# GitHub's published addresses (https://api.github.com/meta), the web's, the API's and git's: each network once, in order,
+# or refused where one isn't a network or a kind is missing.
+published_ranges() {
+  python3 -I -c '
+import ipaddress, json, sys
+meta = json.load(open(sys.argv[1]))
+seen = set()
+for kind in ("web", "api", "git"):
+    nets = meta.get(kind)
+    if not isinstance(nets, list) or not nets:
+        sys.exit(f"GitHub'"'"'s meta has no {kind} addresses")
+    seen.update(ipaddress.ip_network(net, strict=True) for net in nets)
+for net in sorted(seen, key=lambda net: (net.version, net)):
+    print(net)
+' "$1"
+}
+
+# The filter's part of the zone's egress (fork/ultra/invz-egress.nft), put in after the table loads: the filter's address
+# taken before the private networks' reject, and DNS only through the stub, which reads the hosts file first.
+egress_rule() {
+  printf '# fork/baseline/zone.sh walls: the baseline filter in the zone egress table, put in each time it loads.\n'
+  printf 'insert rule inet invz_%s confined ip daddr %s tcp dport { 80, 443 } accept\n' "$INVAPP_ZONE" "$FILTER_IP"
+  printf 'add rule inet invz_%s confined meta l4proto { tcp, udp } th dport { 53, 853 } reject\n' "$INVAPP_ZONE"
+}
+
+# The filter's lines of the zone's drop-in, which task units copy: its hosts file and CA bundle bound over the system's,
+# the CA's variables for the clients that don't read the bundle, its address the one private one in reach, and GitHub's
+# published addresses out of it. filter_dropin <GitHub's addresses, one a line>
+filter_dropin() {
+  printf '# The forges by name through the baseline filter (fork/baseline/filter), its CA trusted by every client.\n'
+  printf 'BindReadOnlyPaths=%s:/etc/hosts %s:%s\n' "$FILTER_DIR/hosts" "$FILTER_DIR/ca-bundle.crt" "$CA_BUNDLE"
+  printf 'Environment=NODE_EXTRA_CA_CERTS=%s SSL_CERT_FILE=%s REQUESTS_CA_BUNDLE=%s\n' "$CA_BUNDLE" "$CA_BUNDLE" "$CA_BUNDLE"
+  printf '# GitHub by its published addresses (api.github.com/meta, as walls read it): only through the filter.\n'
+  printf 'IPAddressAllow=%s\n' "$FILTER_IP"
+  printf 'IPAddressDeny=%s\n' "$(paste -sd ' ' "$1")"
+}
+
+# The filter's CA and certificate, new at each walls: the CA signs a certificate naming each host the filter takes, and its
+# key goes at once, so nothing else is ever signed with it; the zone's bundle is the system's with the CA in it.
+filter_certs() {
+  local hosts host san=""
+  hosts=$(filter_hosts) || return 1
+  install -d -m 700 "$FILTER_DIR"
+  rm -f "$FILTER_DIR"/ca.key "$FILTER_DIR"/ca.crt "$FILTER_DIR"/ca.srl "$FILTER_DIR"/server.key "$FILTER_DIR"/server.crt \
+    "$FILTER_DIR"/server.csr "$FILTER_DIR"/ca-bundle.crt
+  while IFS= read -r host; do san+="DNS:$host,"; done <<< "$hosts"
+  (
+    umask 077
+    openssl req -x509 -newkey rsa:2048 -nodes -days 7 -subj "/CN=baseline filter CA (one walls)" \
+      -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
+      -keyout "$FILTER_DIR/ca.key" -out "$FILTER_DIR/ca.crt" 2> /dev/null
+    openssl req -newkey rsa:2048 -nodes -subj "/CN=baseline filter" \
+      -keyout "$FILTER_DIR/server.key" -out "$FILTER_DIR/server.csr" 2> /dev/null
+    openssl x509 -req -in "$FILTER_DIR/server.csr" -CA "$FILTER_DIR/ca.crt" -CAkey "$FILTER_DIR/ca.key" -CAcreateserial \
+      -days 7 -out "$FILTER_DIR/server.crt" \
+      -extfile <(printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth\n' "${san%,}") 2> /dev/null
+  )
+  rm -f "$FILTER_DIR/ca.key" "$FILTER_DIR/ca.srl" "$FILTER_DIR/server.csr"
+  while IFS= read -r host; do
+    openssl x509 -in "$FILTER_DIR/server.crt" -noout -checkhost "$host" | grep -q 'does match' \
+      || { echo "the filter's certificate doesn't name $host" >&2; return 1; }
+  done <<< "$hosts"
+  chmod 644 "$FILTER_DIR/ca.crt" "$FILTER_DIR/server.crt"
+  cat "$CA_BUNDLE" "$FILTER_DIR/ca.crt" > "$FILTER_DIR/ca-bundle.crt"
+  chmod 644 "$FILTER_DIR/ca-bundle.crt"
+}
+
+# The filter, made anew at each walls: its network if a prune or a teardown took it, its container in place of any before,
+# its config and certificate from the filter's folder. It names nothing of Docker's other tenants and looks at none.
+filter_up() {
+  install -m 644 "$HERE/filter/nginx.conf" "$FILTER_DIR/nginx.conf"
+  docker network inspect "$FILTER_NET" > /dev/null 2>&1 \
+    || docker network create --driver bridge --subnet "$FILTER_SUBNET" --label "invz.baseline=$INVAPP_ZONE" "$FILTER_NET" > /dev/null
+  docker rm -f "$FILTER" > /dev/null 2>&1 || true
+  docker run -d --name "$FILTER" --restart unless-stopped --network "$FILTER_NET" --ip "$FILTER_IP" \
+    --label "invz.baseline=$INVAPP_ZONE" --cpus 1 --memory 256m \
+    -v "$FILTER_DIR/nginx.conf:/etc/nginx/nginx.conf:ro" -v "$FILTER_DIR/server.crt:/filter/server.crt:ro" \
+    -v "$FILTER_DIR/server.key:/filter/server.key:ro" "$FILTER_IMAGE" > /dev/null
+  local tries
+  for tries in $(seq 1 20); do
+    docker exec "$FILTER" nginx -t > /dev/null 2>&1 && return 0
+    sleep 1
+  done
+  echo "the filter didn't start ($tries tries): docker logs $FILTER" >&2
+  return 1
+}
+
+filter_down() {
+  docker rm -f "$FILTER" > /dev/null 2>&1 || true
+  docker network rm "$FILTER_NET" > /dev/null 2>&1 || true
+}
+
 # Whether what the probe saw is the walls as meant: each path hidden, the server readable, the zone's own folder alone in
 # /opt, nothing found elsewhere, the scan whole, the key in reach. The differences go to stderr.
 walls_verdict() {
@@ -117,6 +257,16 @@ walls_verdict() {
 walls_state() {
   printf 'dropin %s\nlauncher %s\nrelease %s\ncommit %s\nfolder %s\nagent %s\n' \
     "$(sha256sum < "$DROPIN_DIR/baseline.conf" | cut -d' ' -f1)" "$(sha256sum < "$LAUNCHER" | cut -d' ' -f1)" "$2" "$1" "$3" "$4"
+  # The filter walls made: its container, CA and config, GitHub's addresses as walls read them, and the egress rule.
+  printf 'filter %s\nca %s\nconf %s\nranges %s\negress %s\n' \
+    "$(docker inspect -f '{{.Id}}' "$FILTER" 2> /dev/null || echo none)" "$(hash_of "$FILTER_DIR/ca.crt")" \
+    "$(hash_of "$FILTER_DIR/nginx.conf")" "$(hash_of "$FILTER_DIR/ranges")" \
+    "$(hash_of "$EGRESS_DROPIN_DIR/baseline.conf")-$(hash_of "$EGRESS_RULE")"
+}
+
+# A file's hash, or "none" without it.
+hash_of() {
+  if [ -f "$1" ]; then sha256sum < "$1" | cut -d' ' -f1; else echo none; fi
 }
 
 # Nothing of the zone's user runs; anything that does is listed, never killed.
@@ -239,7 +389,7 @@ key() {
 
 walls() {
   quiet
-  local release agent commit pid seen code path
+  local release agent commit pid seen path
   release=$(readlink -f "$ZONE_BASE/current")
   [ -f "$release/apps/server/dist/bin.mjs" ] || { echo "no release in $ZONE_BASE/current: fork/release-ultra.sh first" >&2; exit 1; }
   [ -s "$KEY" ] || { echo "no key: zone.sh key <file> first" >&2; exit 1; }
@@ -249,6 +399,22 @@ walls() {
   render_launcher "$agent" > "$LAUNCHER.new"
   chmod 755 "$LAUNCHER.new"
   mv "$LAUNCHER.new" "$LAUNCHER"
+  # The filter in front of the forges, new each time: GitHub's addresses as it publishes them, a CA and certificate, the
+  # zone's hosts file and the container; then the zone's egress for it, which its egress unit puts in each time it loads.
+  install -d -m 700 "$ZONE_ETC/baseline" "$FILTER_DIR"
+  curl -fsS --max-time 30 -o "$FILTER_DIR/meta.json" https://api.github.com/meta \
+    || { echo "GitHub's published addresses can't be read" >&2; exit 1; }
+  published_ranges "$FILTER_DIR/meta.json" > "$FILTER_DIR/ranges" || exit 1
+  filter_certs || exit 1
+  zone_hosts /etc/hosts > "$FILTER_DIR/hosts" || exit 1
+  chmod 644 "$FILTER_DIR/hosts"
+  filter_up || exit 1
+  egress_rule > "$EGRESS_RULE.new"
+  /usr/local/sbin/invz-nft-load --validate "$EGRESS_RULE.new" > /dev/null || exit 1
+  mv "$EGRESS_RULE.new" "$EGRESS_RULE"
+  install -d -m 755 "$EGRESS_DROPIN_DIR"
+  printf '# fork/baseline/zone.sh: the baseline filter in the zone egress table, each time it loads.\n[Service]\nExecStartPost=/usr/local/sbin/invz-nft-load %s\n' \
+    "$EGRESS_RULE" > "$EGRESS_DROPIN_DIR/baseline.conf"
   # What the drop-in hides is there before the zone starts: systemd hides only what exists then, and the baseline's own
   # folders are filled later, in place. A path missing would fail the zone's start: no "-" on any.
   install -d -m 755 "$LIB"
@@ -277,6 +443,7 @@ BindReadOnlyPaths=$ZONE_BASE
 InaccessiblePaths=${hide[*]}
 # A headless task's unit reaches its own loopback listeners as the zone's unit reaches its own, and no other's.
 ExecStartPre=+/usr/local/sbin/invz-nft-load $LOOPBACK_RULE
+$(filter_dropin "$FILTER_DIR/ranges")
 DROPIN
   mv "$DROPIN_DIR/.baseline.conf" "$DROPIN_DIR/baseline.conf"
   as_zone mkdir -p "/home/$ZONE_USER/baseline/transcripts" "/home/$ZONE_USER/baseline/sessions"
@@ -300,7 +467,10 @@ with open(path + ".new", "w") as out:
 os.replace(path + ".new", path)
 PY
   systemctl daemon-reload
-  systemctl restart "$ZONE_UNIT"
+  # Stopped first: the zone's egress table goes while its unit restarts, and comes back with the filter's rule in it.
+  systemctl stop "$ZONE_UNIT"
+  systemctl restart "invz-$INVAPP_ZONE-egress.service"
+  systemctl start "$ZONE_UNIT"
   answers
   # As the zone's agents see the machine: inside its unit's mount namespace, as its user.
   pid=$(systemctl show -p MainPID --value "$ZONE_UNIT")
@@ -310,15 +480,17 @@ PY
   echo "$seen"
   walls_verdict "$seen" "$release/apps/server/dist/bin.mjs" "${hide[@]}" \
     || { echo "the walls aren't as meant: the differences are above" >&2; exit 1; }
-  # Not stopped, only noted: the report says whether a fetch from GitHub would have gone through.
-  code=$(as_zone curl -s -o /dev/null -w '%{http_code}' --max-time 20 https://github.com/amiriteorg/invincible-agent || true)
-  printf '%s\n' "$code" > "$WORK/egress-github"
+  # Each client the agents have, from the zone and from a task's unit: an allowed fetch goes through the filter, a task
+  # repository is refused, and GitHub's address and DNS servers past the filter aren't reached.
+  "$ZONE_BASE/node/bin/node" "$HERE/run.mjs" reach 8>&- \
+    || { echo "the zone's reach isn't as meant: the difference is above" >&2; exit 1; }
+  printf 'refused\n' > "$WORK/egress-github"
   # The release hidden is the one read at the start: one switched in since would be another, and unchecked.
   local hash
   hash=$(agent_hash "$agent") || { echo "the agent's files can't be hashed" >&2; exit 1; }
   walls_state "$commit" "$release" "$agent" "$hash" > "$WALLS_OK.new"
   mv "$WALLS_OK.new" "$WALLS_OK"
-  echo "walls in place for $commit; GitHub answered the zone's user with $code"
+  echo "walls in place for $commit; the filter refuses the task repositories to the zone's clients"
 }
 
 run() {
@@ -380,8 +552,8 @@ meta = {
     "commit": commit,
     "harness": harness,
     "agent": agents[harness],
-    "egress": f"GitHub answered the zone's user with HTTP {egress}: a fetch from github.com/amiriteorg would have gone through"
-    if egress == "200" else f"GitHub answered the zone's user with {egress}",
+    "egress": "the baseline filter refused the task repositories to the zone's clients, from the zone and a task's unit"
+    if egress == "refused" else f"GitHub answered the zone's user with {egress}",
 }
 json.dump(meta, open(out, "w"), indent=2)
 PY
@@ -411,8 +583,9 @@ teardown() {
   systemctl disable --now "invz-$INVAPP_ZONE-egress.service"
   state=$(systemctl is-active "invz-$INVAPP_ZONE-egress.service" 2> /dev/null || true)
   case "$state" in inactive | failed) ;; *) echo "the egress unit is $state: nothing else is removed" >&2; exit 1 ;; esac
-  rm -f "$DROPIN_DIR/baseline.conf"
-  rmdir "$DROPIN_DIR" 2> /dev/null || true
+  rm -f "$DROPIN_DIR/baseline.conf" "$EGRESS_DROPIN_DIR/baseline.conf"
+  rmdir "$DROPIN_DIR" "$EGRESS_DROPIN_DIR" 2> /dev/null || true
+  filter_down
   systemctl stop "$SLICE" 2> /dev/null || true
   rm -f "/etc/systemd/system/$SLICE"
   rm -rf "$ZONE_ETC/baseline" "$LAUNCHER" "$LIB"
@@ -456,7 +629,7 @@ main() {
       lock
       "$step" "$@"
       ;;
-    *) sed -n '2,18p' "$0" >&2; exit 2 ;;
+    *) sed -n '2,20p' "$0" >&2; exit 2 ;;
   esac
 }
 

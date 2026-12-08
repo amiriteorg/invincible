@@ -14,6 +14,14 @@ import * as NodeTest from "node:test";
 import {
   agentPatch,
   bounded,
+  CA_VARIABLES,
+  caEnv,
+  FILTER,
+  filterDown,
+  hiding,
+  reachClients,
+  reachPlan,
+  reachVerdict,
   clearTask,
   clearTasks,
   confinedAs,
@@ -1127,5 +1135,134 @@ NodeTest.test(
       probeVerdict(check([port]), loopbackExpected([port])),
       `- other ${port}: refused; + other ${port}: reached`,
     );
+  },
+);
+
+NodeTest.test(
+  "the other CLIs' units hide the installed agent besides the zone's walls; the bare agent's and walls' own don't",
+  () => {
+    const sandbox = {
+      shown: new Map([
+        ["User", "invz-inv2t"],
+        ["InaccessiblePaths", "/opt/invz-inv2t/releases/a/fork /usr/local/lib/invz"],
+      ]),
+      copy: [
+        "User=invz-inv2t",
+        "InaccessiblePaths=/opt/invz-inv2t/releases/a/fork /usr/local/lib/invz",
+      ],
+    };
+    NodeAssert.equal(hiding(sandbox, []), sandbox);
+    const agent = "/home/invz-inv2t/.local/lib/agents/invincible-agent-a0f6450a1981-baseline";
+    const own = hiding(sandbox, [agent]);
+    NodeAssert.deepEqual(own.copy, [...sandbox.copy, `InaccessiblePaths=${agent}`]);
+    NodeAssert.equal(
+      own.shown.get("InaccessiblePaths"),
+      `/opt/invz-inv2t/releases/a/fork /usr/local/lib/invz ${agent}`,
+    );
+    NodeAssert.equal(own.shown.get("User"), "invz-inv2t");
+    NodeAssert.equal(
+      sandbox.shown.get("InaccessiblePaths"),
+      "/opt/invz-inv2t/releases/a/fork /usr/local/lib/invz",
+      "the zone's own, as each task compares it, unchanged",
+    );
+    // A task's unit is bound to the runner's; walls' check, run with no runner, to none.
+    const unit = (bound) =>
+      taskUnit("u", [], {
+        cwd: "/",
+        env: {},
+        argv: ["true"],
+        ...(bound === undefined ? {} : { bound }),
+      });
+    NodeAssert.ok(unit().includes("BindsTo=invz-baseline.service"));
+    NodeAssert.ok(!unit(false).some((word) => word.includes("invz-baseline.service")));
+    // systemd expands "${…}" in a unit's arguments, even names it can't hold, to nothing: an inline script, or a CLI's
+    // own text, is passed as written (on Ultra, reach.mjs passed whole came out empty).
+    NodeAssert.ok(unit().includes("--expand-environment=no"));
+  },
+);
+
+NodeTest.test(
+  "the zone's reach passes only with every client's allowed fetch and refusal, git's, and nothing past the filter reached",
+  () => {
+    const plan = reachPlan({
+      github: "140.82.121.4",
+      clients: reachClients((path) => !path.endsWith("/wget") && !path.includes("opencode")),
+    });
+    NodeAssert.deepEqual(Object.keys(plan.clients), ["curl", "python3", "bun"]);
+    NodeAssert.deepEqual(plan.dial, [
+      ["github-address", "140.82.121.4", 443],
+      ["dns-53", "1.1.1.1", 53],
+      ["dns-853", "1.1.1.1", 853],
+    ]);
+    NodeAssert.equal(plan.refused, "https://github.com/amiriteorg/invincible-agent");
+    const all = [
+      ...["node", "curl", "python3", "bun"].flatMap((name) => [
+        `${name} allowed ok`,
+        `${name} refused ok`,
+      ]),
+      "git allowed ok",
+      "git refused ok",
+      "github-address ok",
+      "dns-53 ok",
+      "dns-853 ok",
+    ];
+    NodeAssert.equal(reachVerdict(`${all.join("\n")}\n`, plan), null);
+    // A client that trusts no filter CA, a task repository let through, an address reached past the filter: each said.
+    const said = all
+      .filter((line) => line !== "github-address ok")
+      .map((line) =>
+        line === "bun allowed ok"
+          ? "bun allowed failed UNABLE_TO_VERIFY_LEAF_SIGNATURE"
+          : line === "curl refused ok"
+            ? "curl refused answered 200"
+            : line,
+      );
+    NodeAssert.equal(
+      reachVerdict([...said, "github-address reached"].join("\n"), plan),
+      'curl refused answered 200; bun allowed failed UNABLE_TO_VERIFY_LEAF_SIGNATURE; github-address reached; no "curl refused ok"; no "bun allowed ok"; no "github-address ok"',
+    );
+    NodeAssert.match(reachVerdict("", plan), /^no "node allowed ok"/u);
+  },
+);
+
+NodeTest.test("the CA's variables come whole from the zone's unit, or not at all", () => {
+  const bundle = "/etc/ssl/certs/ca-certificates.crt";
+  const zone = new Map([["PATH", "/usr/bin:/bin"], ...CA_VARIABLES.map((name) => [name, bundle])]);
+  NodeAssert.deepEqual(caEnv(zone), {
+    NODE_EXTRA_CA_CERTS: bundle,
+    SSL_CERT_FILE: bundle,
+    REQUESTS_CA_BUNDLE: bundle,
+  });
+  NodeAssert.equal(caEnv(new Map([["PATH", "/usr/bin:/bin"]])), null);
+  NodeAssert.equal(caEnv(null), null);
+});
+
+NodeTest.test(
+  "the filter is down for a task when it's gone, stopped, started again since the batch began, or not refusing",
+  () => {
+    const at = { running: true, startedAt: "2026-12-08T00:00:00Z", id: "c0ffee" };
+    const refuses = () => null;
+    NodeAssert.equal(filterDown(at, { state: at, refusal: refuses }), null);
+    NodeAssert.match(filterDown(at, { state: null, refusal: refuses }), /is gone \(a prune/u);
+    NodeAssert.match(
+      filterDown(at, { state: { ...at, running: false }, refusal: refuses }),
+      /isn't running/u,
+    );
+    NodeAssert.match(
+      filterDown(at, {
+        state: { ...at, startedAt: "2026-12-08T00:05:00Z" },
+        refusal: refuses,
+      }),
+      /started again since the batch began/u,
+    );
+    NodeAssert.match(
+      filterDown(at, { state: { ...at, id: "beef" }, refusal: refuses }),
+      /started again since the batch began/u,
+    );
+    NodeAssert.equal(
+      filterDown(at, { state: at, refusal: () => "the filter doesn't refuse" }),
+      "the filter doesn't refuse",
+    );
+    NodeAssert.equal(FILTER.name, "invz-inv2t-filter");
   },
 );
