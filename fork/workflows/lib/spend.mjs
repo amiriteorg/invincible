@@ -1,6 +1,6 @@
 // The team's spend (TEAM.md, "Spend"): before each turn the team or one of its parts starts, what every thread of the
-// run has used is added up, and a turn past a budget asks first. The run's threads are listed in the workflow store, so
-// a part counts its siblings' too. It uses the globals a workflow file is handed, so only a workflow imports it.
+// run has used is added up, and no turn starts past a budget. The run's threads are listed in the workflow store, so a
+// part counts its siblings' too. Only the team asks a person; a part stops. Only a workflow imports it (its globals).
 import { budgetReached, raiseBudget, spendQuestion, spentOf } from "./team.mjs";
 
 const Thread = Schema.Struct({
@@ -12,10 +12,16 @@ const Budget = Schema.Struct({
   partUsd: Schema.optional(Schema.Number),
 });
 const Spent = Schema.Struct({ pricedUsd: Schema.Number, unpriced: Schema.Boolean });
-const Read = Schema.Struct({ total: Spent, part: Schema.NullOr(Spent), budget: Budget });
+const Read = Schema.Struct({
+  total: Spent,
+  parts: Schema.Array(Spent),
+  budget: Budget,
+  givenUp: Schema.Boolean,
+});
 
 const under = (team) => `team/${team}/`;
 const budgetOf = (team) => T3.store.entry(`${under(team)}budget`, Budget);
+const givenUpOf = (team) => T3.store.entry(`${under(team)}given-up`, Schema.Boolean);
 // A thread nothing can read is counted as unpriced, never as $0.
 const UNREAD = { pricedUsd: 0, costUsd: null };
 
@@ -33,10 +39,12 @@ export function listThread(name, team, who, thread) {
   );
 }
 
-// What the run's listed threads have used, and the part's whose names start with `part`; for inside a step.
-const readSpend = (team, part) =>
+// What the run's listed threads have used, each part's whose threads' names start with one of `parts`, the budget, and
+// whether a person gave the run up; for inside a step.
+const readSpend = (team, parts = []) =>
   Effect.gen(function* () {
     const budget = Option.getOrElse(yield* budgetOf(team).get, () => ({}));
+    const givenUp = Option.getOrElse(yield* givenUpOf(team).get, () => false);
     const listed = yield* T3.store.entries(`${under(team)}threads/`, Thread);
     const used = yield* Effect.forEach(listed, ({ key, value }) =>
       T3.threads.usage(value).pipe(
@@ -44,13 +52,24 @@ const readSpend = (team, part) =>
         Effect.map((usage) => ({ who: key.slice(`${under(team)}threads/`.length), usage })),
       ),
     );
-    const mine = used.filter((one) => part !== undefined && one.who.startsWith(part));
     return {
       total: spentOf(used.map((one) => one.usage)),
-      part: part === undefined ? null : spentOf(mine.map((one) => one.usage)),
+      parts: parts.map((part) =>
+        spentOf(used.filter((one) => one.who.startsWith(part)).map((one) => one.usage)),
+      ),
       budget,
+      givenUp,
     };
   });
+
+// The budget a turn would start past, the run's before any part's, or null.
+const reachedOf = (read) => {
+  for (const part of read.parts.length > 0 ? read.parts : [undefined]) {
+    const reached = budgetReached(read.budget, { total: read.total, part });
+    if (reached !== null) return reached;
+  }
+  return null;
+};
 
 /** What every thread of the run has spent so far, read in a step: for its title and its result. */
 export function spentSoFar(name, team) {
@@ -58,19 +77,27 @@ export function spentSoFar(name, team) {
 }
 
 /**
- * Before a turn: what the run has spent, and the part whose threads' names start with `part`, if one is given. A turn
- * past a budget asks first. Adding raises the budget reached by what it was at `start` (the run's budget as it began),
- * and the turn goes ahead (true); giving up, or no answer, returns false.
+ * A part's look before a turn: whether it may start, with neither the run's budget nor its own (its threads' names
+ * start with `part`) reached, and the run not given up. It asks no one: a part that may not go on stops.
  */
-export function spendCheck(name, { team, part, start }) {
+export function spendRead(name, { team, part }) {
+  return Effect.map(
+    T3.step(name, { returns: Read }, readSpend(team, [part])),
+    (read) => !read.givenUp && reachedOf(read) === null,
+  );
+}
+
+/**
+ * The team's look before a turn, and before it goes on with stopped parts: the run's budget, and those of `parts` (the
+ * stopped parts' thread prefixes). Reached, it asks a person once: adding raises the budget reached by what it was at
+ * `start`; giving up, or no answer, gives the run up, which the parts still running read. It returns `{ go, asked }`.
+ */
+export function spendCheck(name, { team, parts = [], start }) {
   const { step, ask } = T3;
   return Effect.gen(function* () {
-    const read = yield* step(name, { returns: Read }, readSpend(team, part));
-    const reached = budgetReached(read.budget, {
-      total: read.total,
-      part: read.part ?? undefined,
-    });
-    if (reached === null) return true;
+    const read = yield* step(name, { returns: Read }, readSpend(team, parts));
+    const reached = reachedOf(read);
+    if (reached === null) return { go: true, asked: false };
     const adds = (reached.budget === "run" ? start.totalUsd : start.partUsd) ?? reached.budgetUsd;
     const answer = yield* ask(`${name}/ask`, {
       kind: "spend",
@@ -78,7 +105,14 @@ export function spendCheck(name, { team, part, start }) {
       choices: ["add", "give up"],
       timeout: "3 days",
     });
-    if (Option.isNone(answer) || answer.value.choice !== "add") return false;
+    if (Option.isNone(answer) || answer.value.choice !== "add") {
+      yield* step(
+        `${name}/give-up`,
+        { returns: Schema.Boolean },
+        Effect.as(givenUpOf(team).set(true), true),
+      );
+      return { go: false, asked: true };
+    }
     yield* step(
       `${name}/add`,
       { returns: Schema.Boolean },
@@ -93,7 +127,7 @@ export function spendCheck(name, { team, part, start }) {
         true,
       ),
     );
-    return true;
+    return { go: true, asked: true };
   });
 }
 

@@ -6,7 +6,7 @@ import * as NodePath from "node:path";
 
 import { gate } from "./gate.mjs";
 import { readTree } from "./run-checks.mjs";
-import { listThread, spendCheck } from "./spend.mjs";
+import { listThread, spendRead } from "./spend.mjs";
 import {
   commitBrief,
   costLabel,
@@ -14,6 +14,7 @@ import {
   partBranch,
   partBrief,
   partFixBrief,
+  resumeBrief,
   scopeBrief,
   spentOf,
   teamFolder,
@@ -97,21 +98,28 @@ const PartPayload = Schema.Struct({
   /** Left out, the part has the project's default agent. */
   agent: Schema.optional(Model),
   timeoutMinutes: Schema.optional(Schema.Number),
-  /** The run's budget as it began: what an answer to add gives a budget reached. */
-  budget: Schema.optional(Budget),
   /** For a retry: how the first attempt ended, its notes and its failing output. */
   retry: Schema.optional(
     Schema.Struct({ state: Schema.String, notes: Notes, failing: Schema.String }),
   ),
-  /** For a fix the team routes to the part, done before: its failures, to the part's own thread in its worktree. */
+  /**
+   * For a fix the team routes to the part, done before: its failures, to the part's own thread in its worktree. With
+   * `resume`, the part stopped when a budget was spent and a person added to it: its thread goes on where it left off,
+   * given a routed fix's failures again.
+   */
   fix: Schema.optional(
-    Schema.Struct({ round: Schema.Number, thread: Thread, failures: Schema.Array(Failure) }),
+    Schema.Struct({
+      round: Schema.Number,
+      thread: Thread,
+      failures: Schema.Array(Failure),
+      resume: Schema.optional(Schema.Boolean),
+    }),
   ),
 });
 
 export const PartResult = Schema.Struct({
   id: Schema.String,
-  /** `stopped`: a person gave up at a spend question, so the team neither retries it nor asks again. */
+  /** `stopped`: a budget reached, or the run given up, before a turn; its branch and thread are kept for the team. */
   state: Schema.Literals(["done", "failed", "broken", "stopped"]),
   branch: Schema.String,
   /** The commit its checks saw, or the one it returned when it names no checks; null when it made none. */
@@ -145,14 +153,13 @@ export default workflow(
     version: 1,
     payload: PartPayload,
     returns: PartResult,
-    asks: { spend: "Budgets spent" },
   },
   Effect.fn(function* (payload, run) {
     const { part, agent: model, fix } = payload;
     const branch = partBranch(payload.branchPrefix, payload.team, payload.index, payload.attempt);
     const path = worktreeOf(payload.team, payload.index, payload.attempt);
     const by = model?.model ?? "default agent";
-    const named = `Team part ${payload.index}/${payload.of}: ${part.title} · ${by}${fix === undefined ? "" : ` · fix ${fix.round}`}`;
+    const named = `Team part ${payload.index}/${payload.of}: ${part.title} · ${by}${fix === undefined ? "" : ` · ${fix.resume === true ? "resumed" : "fix"} ${fix.round}`}`;
     yield* title(named);
     let notes: typeof Notes.Type = { summary: "", outOfScope: [], contractChanges: [] };
     let thread: typeof Thread.Type | null = fix?.thread ?? null;
@@ -189,13 +196,10 @@ export default workflow(
         failing,
         reason,
       });
-    // Before each turn: the run's spend and this part's, both attempts', against their budgets.
+    // Before each turn: the run's spend and this part's, both attempts', against their budgets. A part asks no one:
+    // one that may not go on ends stopped, its branch and thread kept, and the team asks.
     const mayStart = (name: string) =>
-      spendCheck(name, {
-        team: payload.team,
-        part: `part-${payload.index}-`,
-        start: payload.budget ?? {},
-      });
+      spendRead(name, { team: payload.team, part: `part-${payload.index}-` });
     // The part's own tests, when the plan names a command for them: the gate's fix loop wakes this part's thread, and
     // asks no person. Its attempts spent, the part ends failed, and the team's fresh retry takes over.
     const checks = (n: number) =>
@@ -275,7 +279,10 @@ export default workflow(
       if (!(yield* mayStart("fix/spend"))) return yield* end("stopped", SPENT);
       const fixed = yield* agent.try("fix", {
         thread: fix.thread,
-        brief: partFixBrief({ failures: fix.failures }),
+        brief:
+          fix.resume === true
+            ? resumeBrief({ failures: fix.failures })
+            : partFixBrief({ failures: fix.failures }),
         returns: Notes,
         timeout: "2 hours",
       });
