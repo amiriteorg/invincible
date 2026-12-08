@@ -11,10 +11,12 @@ import * as NodeURL from "node:url";
 
 import { PRIVACY_POLICY_URL } from "../ids.ts";
 import { PRIVACY_MANIFEST, withFork } from "./config.ts";
+import { preparedFiles } from "./prepare.mjs";
 
 const ROOT = NodePath.resolve(import.meta.dirname, "../..");
 const require = NodeModule.createRequire(import.meta.url);
 const { phoneWords } = require("./words.cjs");
+const { STAND_INS } = require("./metro.cjs");
 
 NodeTest.test(
   "About's Legal row opens the fork's privacy policy, from source and as built",
@@ -135,6 +137,44 @@ NodeTest.test(
     );
     NodeAssert.deepEqual(
       own.map(([file]) => file),
+      [],
+    );
+  },
+);
+
+NodeTest.test(
+  "the iPhone links neither Clerk's native SDK nor Expo Observe's, whose JavaScript are stand-ins",
+  () => {
+    const file = "apps/mobile/package.json";
+    const read = (one: string) => NodeFS.readFileSync(NodePath.join(ROOT, one), "utf8");
+    const upstream = JSON.parse(read(file)).expo.autolinking;
+    const built = JSON.parse(preparedFiles(read).get(file)!).expo.autolinking;
+    // Expo autolinking's own names for them (`expo-modules-autolinking resolve --platform apple`): ClerkExpo comes from
+    // @clerk/expo-native-components; ExpoObserve and ExpoAppMetrics, which only expo-observe depends on, from theirs.
+    NodeAssert.deepEqual(built.ios.exclude, [
+      ...upstream.ios.exclude,
+      "@clerk/expo-native-components",
+      "expo-observe",
+      "expo-app-metrics",
+    ]);
+    // Nothing the app's JavaScript reaches asks for them: each entry point it imports is a stand-in (metro.cjs), and
+    // expo-image asks for ExpoObserve only if it is there (requireOptionalNativeModule).
+    for (const name of [
+      "@clerk/expo",
+      "@clerk/expo/native-components",
+      "@clerk/expo/token-cache",
+      "expo-observe",
+    ])
+      NodeAssert.ok(Object.hasOwn(STAND_INS, name), name);
+    const imports = new Set(
+      shippedSources().flatMap(([, text]) =>
+        [...text.matchAll(/from "(@clerk\/[^"]+|expo-observe|expo-app-metrics)"/g)].map(
+          (m) => m[1],
+        ),
+      ),
+    );
+    NodeAssert.deepEqual(
+      [...imports].filter((name) => !Object.hasOwn(STAND_INS, name)),
       [],
     );
   },

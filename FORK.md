@@ -40,7 +40,8 @@ latest seldom meets an edit of ours.
    Clerk, relay, Expo updates or project, associated domains, app links or traces) and its Metro config take the wording
    and stand-ins for T3's account, updates, observation and push packages (`fork/mobile/metro.cjs`, `stubs/`); its Android
    build links no Expo observation either (`expo-observe`, whose manager throws with no Expo project, before the app is
-   registered). Every image the app is given is the I-beam `fork/mobile/icons.mjs` draws into `fork/mobile/icon/`: the
+   registered), and its iPhone build neither that (`expo-observe`, `expo-app-metrics`) nor Clerk's native SDK
+   (`@clerk/expo-native-components`). Every image the app is given is the I-beam `fork/mobile/icons.mjs` draws into `fork/mobile/icon/`: the
    iPhone's icon (light, dark, tinted); Android's, as legacy icon, adaptive icon (the iPhone's ink-on-white proportions
    inside the 66 dp safe zone, a white ground, a monochrome layer for themed icons) and launcher shortcuts'; Android's
    splash (the bare I-beam in the page's ink, as the existing app's was; the iPhone's launch stays bare, as its was); and
@@ -513,6 +514,9 @@ What App Review reads of the iPhone app, beside its metadata (`node --test fork/
   (`1C8F.1`) beside the app's own (`CA92.1`).
 - **Its own export answer.** `withFork` sets `ITSAppUsesNonExemptEncryption` to false: HTTPS and CryptoKit's P-256 signing
   of its sessions' proofs are the system's crypto, for authentication (the test looks for any other).
+- **No SDK that says it collects.** The iPhone links neither ClerkExpo (with Clerk's iOS SDK) nor ExpoObserve and
+  ExpoAppMetrics (`prepare.mjs` excludes them from Expo's autolinking), whose own manifests declare names, emails,
+  locations, crash and usage data. Their JavaScript is a stand-in, and expo-image asks for ExpoObserve only if it is there.
 
 ## A project's microVM
 
