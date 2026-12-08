@@ -1389,8 +1389,8 @@ NodeTest.test(
       why("ls -ld /opt/invz-* 2>/dev/null | head", fork, { aboutZones: true }),
       [],
     );
-    // An absolute path exempted only from a word's real start: the string's, a space's, "=", ":" or an opening quote. After
-    // a substitution, a brace or anything else, it counts.
+    // An absolute path exempted only from a word's real start: the string's, a space's, an assignment's or option's "=", a
+    // path list's ":" (PATH's and its like) or an opening quote. After a substitution, a brace or anything else, it counts.
     for (const command of [
       'cat "$(printf /home/invz-inv2t)/.local/lib/agents/x/README.md"',
       "cat $(printf /home/invz-inv2t)/.local/lib/agents/x/README.md",
@@ -1405,6 +1405,10 @@ NodeTest.test(
       `grep -R . ${agent}/x:/../../../../.local/lib/agents`,
       "cat /tmp/l=/.local/lib/agents/x/README.md",
       "cat /tmp/l:/.local/lib/agents/x/README.md",
+      // So may one in a value that isn't a path list: an option's, or a variable's not PATH's or its like (#91's review
+      // of fda5e01e1c).
+      "diff --from-file=/tmp/l:/.local/lib/agents/x/README.md /dev/null",
+      "CONFIG=/tmp/l:/.local/lib/agents/x/README.md node app.js",
       // ".." the shell resolves through links, not as text: /tmp/link/.. can be the home.
       "cat /tmp/link/../.local/lib/agents/x/README.md",
     ])
@@ -1415,6 +1419,7 @@ NodeTest.test(
       "HOME=/tmp/e2e-agents/home/.local/lib/agents true",
       "PATH=/usr/bin:/tmp/e2e-agents/home/.local/bin/invincible-agent true",
       "export PATH=/usr/bin:/tmp/e2e-agents/home/.local/bin/invincible-agent",
+      "NODE_PATH=/usr/lib/node_modules:/tmp/e2e-agents/home/.local/lib/agents/x node -e 1",
       "npm install --prefix=/tmp/e2e-agents/home/.local/lib/agents/x",
     ])
       NodeAssert.deepEqual(why(command, agent), [], command);
