@@ -350,6 +350,9 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
               ([key]) => !/^npm_config_(?:prefix|global|location)$/iu.test(key),
             ),
           );
+          // npm keys its lockfile from a prefix's real path, so one reached through a symlink (as
+          // macOS's temporary folders are) names the package by a path that climbs to the root.
+          const prefix = yield* fileSystem.realPath(staging);
           // The published package carries its build, so no script of it or its dependencies runs.
           const installed = yield* run(
             npm,
@@ -359,7 +362,7 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
               "--no-audit",
               "--no-fund",
               "--prefix",
-              staging,
+              prefix,
               `${PACKAGE_NAME}@${release.version}`,
             ],
             npmEnvironment,

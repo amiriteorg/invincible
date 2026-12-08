@@ -75,7 +75,10 @@ root="$prefix/node_modules/invincible-agent"
 mkdir -p "$root/dist"
 printf '{"name":"invincible-agent","version":"%s"}\\n' "$built" > "$root/package.json"
 printf 'process.stdout.write("%s\\\\n");\\n' "$built" > "$root/dist/cli.js"
-printf '{"lockfileVersion":3,"packages":{"node_modules/invincible-agent":{"version":"%s","integrity":"%s"}}}\\n' "$built" "$integrity" > "$prefix/node_modules/.package-lock.json"
+# As npm 11 keys it: from the prefix to the package's real path, so a prefix reached through a
+# symlink gets "../../<real path>/node_modules/invincible-agent".
+key=$(node -e 'const path = require("node:path"); process.stdout.write(path.relative(process.argv[1], path.join(require("node:fs").realpathSync(process.argv[1]), "node_modules", "invincible-agent")))' "$prefix")
+printf '{"lockfileVersion":3,"packages":{"%s":{"version":"%s","integrity":"%s"}}}\\n' "$key" "$built" "$integrity" > "$prefix/node_modules/.package-lock.json"
 `;
 
 const settings = (input: Partial<AcpRegistrySettings> = {}) =>
@@ -410,6 +413,28 @@ describe("Invincible-Agent in a server's agent catalog", () => {
           });
         }).pipe(Effect.provide(catalogLayer(toolchain.environment)));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("checks the tarball also where the server's home is reached through a symlink", () =>
+    Effect.gen(function* () {
+      const toolchain = yield* makeToolchain();
+      yield* Effect.gen(function* () {
+        const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const { paths } = yield* ProviderHost.ProviderHost;
+        // As macOS's temporary folders are (/var is /private/var), and a home on a linked disk.
+        const real = path.join(paths.baseDir, "real-tools");
+        yield* fileSystem.makeDirectory(real, { recursive: true });
+        yield* fileSystem.symlink(real, path.join(paths.baseDir, "tools"));
+        expect(yield* catalog.prepare({ agentId: INVINCIBLE_AGENT_ID })).toMatchObject({
+          version: INVINCIBLE_AGENT_VERSION,
+        });
+        expect(yield* fileSystem.readDirectory(path.join(real, INVINCIBLE_AGENT_ID))).toEqual([
+          INVINCIBLE_AGENT_VERSION,
+        ]);
+      }).pipe(Effect.provide(catalogLayer(toolchain.environment)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("is ready on a server with npm, though its agent's PATH holds node alone", () =>
