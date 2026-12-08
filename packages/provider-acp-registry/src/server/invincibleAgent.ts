@@ -51,6 +51,8 @@ export const INVINCIBLE_AGENT_VERSION = "0.2.0";
 export const INVINCIBLE_AGENT_INTEGRITY =
   "sha512-aETE4OhDnsgdYdV/iko01d23pUKJnVLNSrawhsZMFJCr0NJyXw5cNh5hyEt5W7W8Z+5hTwI33F6rUG7EJX1VwQ==";
 const DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
+// The public registry's, whatever registry the server's npm uses: a mirror that hasn't the newest
+// version yet fails its Update with npm's error, which is accepted (the owner's, 8 Dec).
 const NPM_LATEST_URL = `https://registry.npmjs.org/${PACKAGE_NAME}/latest`;
 const LATEST_TIMEOUT = "4 seconds";
 // As the server keeps other agents' latest versions: an hour once found, a minute after a miss.
