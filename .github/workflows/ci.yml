@@ -151,12 +151,20 @@ jobs:
           # which a slow mirror can stretch past the wait below.
           sudo sed -i -e 's|http://|https://|g' -e 's/^Components: .*/Components: main universe/' \
             /etc/apt/blacksmith-ubuntu-mirrors.txt /etc/apt/sources.list.d/ubuntu.sources
+          # GitHub's images read packages through their own mirror list (regional EC2/Azure mirrors), which
+          # setup-apt-mirrors doesn't rewrite: the mirrors that answered go first (8 Dec: us-west-2's ran at 56 kB/s),
+          # GitHub's stay behind them, so a file none of ours serves still comes from where it came before.
+          if [ -f /etc/apt/apt-mirrors.txt ]; then
+            { cat /etc/apt/blacksmith-ubuntu-mirrors.txt
+              awk -F '\t' 'NF && $1 != "" {print $1 "\tpriority:" NR + 100}' /etc/apt/apt-mirrors.txt
+            } > "$RUNNER_TEMP/apt-mirrors.txt" && sudo cp "$RUNNER_TEMP/apt-mirrors.txt" /etc/apt/apt-mirrors.txt
+          fi
           (
             set +e
-            sudo apt-get update -o Acquire::Languages=none \
+            sudo apt-get update -o Acquire::Languages=none -o Acquire::Retries=5 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 \
               -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
               -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false &&
-              sudo apt-get install -y libsecret-1-dev pkg-config xvfb
+              sudo apt-get install -y -o Acquire::Retries=5 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 libsecret-1-dev pkg-config xvfb
             echo "$?" > "$RUNNER_TEMP/apt-status"
           ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
 
@@ -192,12 +200,12 @@ jobs:
       - name: Finish installing browser secret helper build libraries
         id: apt
         if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
-        timeout-minutes: 5
+        timeout-minutes: 11
         run: |
           # Give up before the step timeout so a stuck install still prints its log.
-          for _ in $(seq 280); do test -s "$RUNNER_TEMP/apt-status" && break; sleep 1; done
+          for _ in $(seq 600); do test -s "$RUNNER_TEMP/apt-status" && break; sleep 1; done
           cat "$RUNNER_TEMP/apt.log"
-          test -s "$RUNNER_TEMP/apt-status" || { echo "::error::apt did not finish in 280s"; exit 1; }
+          test -s "$RUNNER_TEMP/apt-status" || { echo "::error::apt did not finish in 600s"; exit 1; }
           exit "$(cat "$RUNNER_TEMP/apt-status")"
 
       - name: Build desktop pipeline
@@ -356,12 +364,20 @@ jobs:
           # which a slow mirror can stretch past the wait below.
           sudo sed -i -e 's|http://|https://|g' -e 's/^Components: .*/Components: main universe/' \
             /etc/apt/blacksmith-ubuntu-mirrors.txt /etc/apt/sources.list.d/ubuntu.sources
+          # GitHub's images read packages through their own mirror list (regional EC2/Azure mirrors), which
+          # setup-apt-mirrors doesn't rewrite: the mirrors that answered go first (8 Dec: us-west-2's ran at 56 kB/s),
+          # GitHub's stay behind them, so a file none of ours serves still comes from where it came before.
+          if [ -f /etc/apt/apt-mirrors.txt ]; then
+            { cat /etc/apt/blacksmith-ubuntu-mirrors.txt
+              awk -F '\t' 'NF && $1 != "" {print $1 "\tpriority:" NR + 100}' /etc/apt/apt-mirrors.txt
+            } > "$RUNNER_TEMP/apt-mirrors.txt" && sudo cp "$RUNNER_TEMP/apt-mirrors.txt" /etc/apt/apt-mirrors.txt
+          fi
           (
             set +e
-            sudo apt-get update -o Acquire::Languages=none \
+            sudo apt-get update -o Acquire::Languages=none -o Acquire::Retries=5 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 \
               -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
               -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false &&
-              sudo apt-get install -y libsecret-1-dev pkg-config
+              sudo apt-get install -y -o Acquire::Retries=5 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 libsecret-1-dev pkg-config
             echo "$?" > "$RUNNER_TEMP/apt-status"
           ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
 
@@ -394,12 +410,12 @@ jobs:
 
       - name: Finish installing browser secret helper build libraries
         if: steps.part.outputs.run == 'true'
-        timeout-minutes: 5
+        timeout-minutes: 11
         run: |
           # Give up before the step timeout so a stuck install still prints its log.
-          for _ in $(seq 280); do test -s "$RUNNER_TEMP/apt-status" && break; sleep 1; done
+          for _ in $(seq 600); do test -s "$RUNNER_TEMP/apt-status" && break; sleep 1; done
           cat "$RUNNER_TEMP/apt.log"
-          test -s "$RUNNER_TEMP/apt-status" || { echo "::error::apt did not finish in 280s"; exit 1; }
+          test -s "$RUNNER_TEMP/apt-status" || { echo "::error::apt did not finish in 600s"; exit 1; }
           exit "$(cat "$RUNNER_TEMP/apt-status")"
 
       # `changes` lists the affected packages, or nothing when all of them are.

@@ -13,6 +13,7 @@ import {
   runLine,
   tailOf,
 } from "./checks.mjs";
+import { appendOnce } from "./record.mjs";
 import { readTree, runChecks } from "./run-checks.mjs";
 
 /** The gate's verdict: the commit the last run checked, and whether the tree held nothing beside it. */
@@ -36,9 +37,6 @@ const Ran = Schema.Struct({
   durationMs: Schema.Number,
 });
 
-// One line a run, for the loop's numbers. Beside the workflows folder, not in it: a change there reloads every workflow.
-const LOG = NodePath.join(import.meta.dirname, "..", "..", "checks-gate.jsonl");
-
 // The worktree's real path, read in a step so a replay keeps it: the checks run there and lock it, so a path that
 // changes its target can't move a run outside its lock. A path that won't resolve runs no checks.
 const realWorktree = (name, cwd) =>
@@ -48,30 +46,29 @@ const realWorktree = (name, cwd) =>
     Effect.sync(() => NodeFS.realpathSync(cwd)),
   );
 
-// The checks run once in `cwd`, under the lock that keeps one run of them a worktree at a time. A cancel frees the lock
-// before the cancelled command has exited: a run started at once on the same worktree can overlap it for that long.
-const runOnce = (name, { cwd, command, timeoutMs }) =>
-  T3.within(
-    `checks:${cwd}`,
-    { limit: 1 },
-    T3.step.try(
-      name,
-      { returns: Ran },
-      Effect.promise(async (signal) => {
-        const before = await readTree(cwd);
-        const result = await runChecks({ command, cwd, timeoutMs, signal });
-        return {
-          ...checked(before, await readTree(cwd)),
-          exitCode: result.exitCode,
-          signal: result.signal ?? null,
-          timedOut: result.timedOut,
-          error: result.error ?? null,
-          tail: tailOf(result.output),
-          durationMs: result.durationMs,
-        };
-      }),
-    ),
+// The checks run once in `cwd`, under the lock that keeps one run of them a worktree at a time, and in `pool`'s places
+// if given. A cancel frees both before the cancelled command has exited: a run started at once can overlap it.
+const runOnce = (name, { cwd, command, timeoutMs, pool }) => {
+  const ran = T3.step.try(
+    name,
+    { returns: Ran },
+    Effect.promise(async (signal) => {
+      const before = await readTree(cwd);
+      const result = await runChecks({ command, cwd, timeoutMs, signal });
+      return {
+        ...checked(before, await readTree(cwd)),
+        exitCode: result.exitCode,
+        signal: result.signal ?? null,
+        timedOut: result.timedOut,
+        error: result.error ?? null,
+        tail: tailOf(result.output),
+        durationMs: result.durationMs,
+      };
+    }),
   );
+  const pooled = pool === undefined ? ran : T3.within(pool.name, { limit: pool.limit }, ran);
+  return T3.within(`checks:${cwd}`, { limit: 1 }, pooled);
+};
 
 // What a run that finished comes to, the `attempts`th of the gate's.
 const verdictOf = (ran, attempts) => {
@@ -96,10 +93,10 @@ const broken = (attempts, reason) => ({
 
 /**
  * The checks run once on `payload.cwd` (`command`; optional `timeoutMinutes`), under the gate's lock, with no fix and
- * no question: for a caller whose own rounds take their place. `prefix` keeps its step names apart. It returns the
- * verdict and the output's tail.
+ * no question: for a caller whose own rounds take their place. `prefix` keeps its step names apart; `pool`
+ * (`{ name, limit }`) bounds how many such runs go at once. It returns the verdict and the output's tail.
  */
-export function checkOnce(payload, { prefix = "" } = {}) {
+export function checkOnce(payload, { prefix = "", pool } = {}) {
   return Effect.gen(function* () {
     const { timeoutMs } = bounds(payload);
     const worktree = yield* realWorktree(`${prefix}worktree`, payload.cwd);
@@ -113,6 +110,7 @@ export function checkOnce(payload, { prefix = "" } = {}) {
       cwd: worktree.value,
       command: payload.command,
       timeoutMs,
+      pool,
     });
     if (ran.outcome === "failed") {
       return { verdict: broken(1, `the checks step failed: ${ran.reason}`), tail: "" };
@@ -122,12 +120,12 @@ export function checkOnce(payload, { prefix = "" } = {}) {
 }
 
 /**
- * The gate's rounds for `payload` (`thread`, `cwd`, `command`; optional `name`, `attempts`, `timeoutMinutes`): the
- * checks, the agent's fixes and a person's retry or give-up, then one line in the log. `prefix` keeps its step names
- * apart; with `ask: false` no person is asked, and a failure is the caller's once the fix attempts are spent. It
- * returns the verdict, how many questions it asked and the last run's output tail.
+ * The gate's rounds for `payload` (`thread`, `cwd`, `command`; optional `name`, `attempts`, `timeoutMinutes`): checks,
+ * fixes, a person's retry or give-up, a line in `<home>/checks-gate.jsonl` (the run's `run.home`). `prefix` keeps step
+ * names apart; `pool` is as `checkOnce` takes it; `ask: false` leaves a failure to the caller; `beforeFix(turn, verdict)`
+ * may refuse a fix, saying why. It returns the verdict, its questions, the output's tail, why it stopped, and warnings.
  */
-export function gate(payload, { runId, prefix = "", ask = true }) {
+export function gate(payload, { runId, home, prefix = "", ask = true, beforeFix, pool }) {
   const { step, agent } = T3;
   return Effect.gen(function* () {
     const { attempts, timeoutMs, name } = bounds(payload);
@@ -135,6 +133,7 @@ export function gate(payload, { runId, prefix = "", ask = true }) {
     let spent = 0;
     let asked = 0;
     let tail = "";
+    let stopped = null;
     let fixRefused = false;
     let verdict = {
       status: "failed",
@@ -156,6 +155,7 @@ export function gate(payload, { runId, prefix = "", ask = true }) {
           cwd: worktree.value,
           command: payload.command,
           timeoutMs,
+          pool,
         });
         tried += 1;
         if (ran.outcome === "failed") {
@@ -166,6 +166,15 @@ export function gate(payload, { runId, prefix = "", ask = true }) {
         tail = ran.value.tail;
         verdict = verdictOf(ran.value, tried);
         if (verdict.status !== "failed" || attempt === attempts) break;
+        const refused =
+          beforeFix === undefined
+            ? null
+            : yield* beforeFix(`${prefix}fix/${round}.${attempt}`, verdict);
+        if (refused !== null) {
+          verdict = { ...verdict, reason: `${verdict.reason}; ${refused}` };
+          stopped = refused;
+          break;
+        }
         const fixed = yield* agent.try(`${prefix}fix/${round}.${attempt}`, {
           thread: payload.thread,
           brief:
@@ -189,7 +198,7 @@ export function gate(payload, { runId, prefix = "", ask = true }) {
           break;
         }
       }
-      if (verdict.status === "passed") break;
+      if (verdict.status === "passed" || stopped !== null) break;
       if (!ask) {
         if (verdict.status === "failed" && !fixRefused) {
           verdict = { ...verdict, reason: `fix attempts spent: ${verdict.reason}` };
@@ -210,15 +219,18 @@ export function gate(payload, { runId, prefix = "", ask = true }) {
       if (Option.isNone(answer) || answer.value.choice !== "retry") break;
     }
     const final = verdict;
-    yield* step.try(
+    const recorded = yield* step.try(
       `${prefix}record`,
       { returns: Schema.Boolean },
       Effect.sync(() => {
-        NodeFS.appendFileSync(
-          LOG,
+        if (home === undefined) throw new Error("the server names no home");
+        const key = `${runId}/${prefix}`;
+        appendOnce(
+          NodePath.join(home, "checks-gate.jsonl"),
           runLine({
             at: new Date().toISOString(),
             run: runId,
+            key,
             name,
             status: final.status,
             attempts: final.attempts,
@@ -226,10 +238,14 @@ export function gate(payload, { runId, prefix = "", ask = true }) {
             durationMs: spent,
             head: final.head,
           }),
+          { field: "key", value: key },
         );
         return true;
       }),
     );
-    return { verdict: final, asks: asked, tail };
+    // A line that can't be written leaves the verdict as it was, and comes back as a warning.
+    const warnings =
+      recorded.outcome === "failed" ? [`measurement row not written: ${recorded.reason}`] : [];
+    return { verdict: final, asks: asked, tail, stopped, warnings };
   });
 }

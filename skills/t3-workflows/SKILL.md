@@ -96,7 +96,7 @@ Schema.Record(Schema.String, Schema.Number); // two arguments, not an object
 | `concurrency` | No       | At most this many runs of the workflow at once; later ones queue (see Pools and limits).                                                                                                    |
 | `onEnd`       | No       | `(payload, { id, outcome, reason }) => Effect`: cleanup hook run once when the run ends.                                                                                                    |
 
-The body is `Effect.fn(function* (payload, run) { … })`, where `run.id` is the run's id. Use `yield*` on every primitive.
+The body is `Effect.fn(function* (payload, run) { … })`, where `run.id` is the run's id and `run.home` the server's home: keep files a run writes for itself there, not beside the workflows folder, which `T3CODE_WORKFLOWS` can put anywhere. Use `yield*` on every primitive.
 
 ### Cleanup with `onEnd`
 

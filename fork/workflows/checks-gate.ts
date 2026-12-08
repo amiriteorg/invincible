@@ -19,17 +19,26 @@ const ChecksPayload = Schema.Struct({
   timeoutMinutes: Schema.optional(Schema.Number),
 });
 
+/**
+ * The verdict, and what went wrong beside it that leaves it as it was: its line in checks-gate.jsonl not written. A
+ * result kept before `warnings` existed has none, and decodes as if empty, so a parent that invoked one still replays.
+ */
+const CheckedResult = Schema.Struct({
+  ...ChecksResult.fields,
+  warnings: Schema.Array(Schema.String).pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
+});
+
 export default workflow(
   "checks-gate",
   {
     version: 1,
     payload: ChecksPayload,
-    returns: ChecksResult,
+    returns: CheckedResult,
     asks: { checks: "Checks that failed or couldn't run" },
   },
   Effect.fn(function* (payload, run) {
     yield* title(`Checks: ${bounds(payload).name}`);
-    const { verdict } = yield* gate(payload, { runId: run.id });
-    return verdict;
+    const { verdict, warnings } = yield* gate(payload, { runId: run.id, home: run.home });
+    return { ...verdict, warnings };
   }),
 );

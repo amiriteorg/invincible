@@ -130,6 +130,9 @@ import { cn } from "../../lib/utils";
 import { formatRelativeTime } from "../../timestampFormat";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
+/** This fork collects no product usage data, and T3 Code's privacy policy isn't this app's (FORK.md). */
+const FORK_USAGE_NOTICE: boolean = false;
+
 const AGENT_ONBOARDING_THREAD_ID = ThreadId.make("onboarding-agent-setup");
 const SCAN_LIMIT_MESSAGE = msg(
   "Scan limit reached. Some projects or conversations may be missing.",
@@ -370,7 +373,7 @@ export function WelcomePage({
                 </Button>
               </div>
             </div>
-            <TelemetryNotice environmentId={environmentId} />
+            {FORK_USAGE_NOTICE && <TelemetryNotice environmentId={environmentId} />}
           </div>
         </div>
       </div>

@@ -22,13 +22,14 @@ const WebAddress = Schema.String.check(
 );
 
 /**
- * Delivers `head`, which the checks passed, from `branch` into `base`. `thread`'s agent pushes and opens the pull
- * request, which must be in `origin`, then takes its CI failures and its reviews; `checks(n)` checks each change before
- * it is pushed. It returns how it ended, the pull request, the rounds and the questions it asked.
+ * Delivers `head`, which the checks passed, from `branch` into `base`: `thread`'s agent pushes and opens the pull
+ * request in `origin`, with `body` if given, then takes its CI and reviews, `checks(n)` checking each change first.
+ * `beforeTurn(turn, seen)`, if given, may refuse a turn by saying why, ending it failed; `seen` is what CI just failed.
+ * It returns how it ended, the pull request, the head last tested, the rounds and the questions it asked.
  */
 export function deliver(
-  { project, branch, base, head, thread, origin, reviewWaitMinutes },
-  { checks },
+  { project, branch, base, head, thread, origin, reviewWaitMinutes, body },
+  { checks, beforeTurn },
 ) {
   const { step, agent, ask, subject, sleep, pullRequests } = T3;
   return Effect.gen(function* () {
@@ -36,7 +37,9 @@ export function deliver(
     let rounds = 0;
     let asks = 0;
     let at = head;
-    const end = (status, reason) => ({ status, pr, rounds, asks, reason });
+    const end = (status, reason) => ({ status, pr, head: at, rounds, asks, reason });
+    const refusal = (turn, seen) =>
+      beforeTurn === undefined ? Effect.succeed(null) : beforeTurn(turn, seen);
     const own = (name, checked) =>
       step.try(
         name,
@@ -46,9 +49,11 @@ export function deliver(
         ),
       );
 
+    const notOpened = yield* refusal("open");
+    if (notOpened !== null) return end("failed", notOpened);
     const opened = yield* agent.try("open", {
       thread,
-      brief: openBrief({ branch, base, head: at }),
+      brief: openBrief({ branch, base, head: at, body }),
       returns: Schema.Struct({ url: WebAddress }),
       timeout: "1 hour",
     });
@@ -83,6 +88,11 @@ export function deliver(
           { returns: Schema.Array(Schema.String) },
           Effect.map(pullRequests.read({ project, url: pr }), failingChecks),
         );
+        const notFixed = yield* refusal(
+          `ci/${rounds}/fix`,
+          failing.outcome === "done" ? { ci: failing.value } : undefined,
+        );
+        if (notFixed !== null) return end("failed", notFixed);
         const fixed = yield* agent.try(`ci/${rounds}/fix`, {
           thread,
           brief: ciBrief({ url: pr, failing: failing.outcome === "done" ? failing.value : [] }),
@@ -94,6 +104,8 @@ export function deliver(
         changed = true;
       } else {
         yield* sleep(`review/${rounds}/wait`, `${reviewWaitMinutes} minutes`);
+        const notReviewed = yield* refusal(`review/${rounds}`, { ci: [] });
+        if (notReviewed !== null) return end("failed", notReviewed);
         const reviewed = yield* agent.try(`review/${rounds}`, {
           thread,
           brief: reviewBrief({ url: pr }),
@@ -112,6 +124,8 @@ export function deliver(
       const verdict = yield* checks(rounds + 1);
       if (verdict.status !== "passed") return end(verdict.status, verdict.reason);
       at = verdict.head;
+      const notPushed = yield* refusal(`push/${rounds}`);
+      if (notPushed !== null) return end("failed", notPushed);
       const pushed = yield* agent.try(`push/${rounds}`, {
         thread,
         brief: pushBrief({ branch, head: at }),
