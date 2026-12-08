@@ -517,6 +517,10 @@ What App Review reads of the iPhone app, beside its metadata (`node --test fork/
 - **No SDK that says it collects.** The iPhone links neither ClerkExpo (with Clerk's iOS SDK) nor ExpoObserve and
   ExpoAppMetrics (`prepare.mjs` excludes them from Expo's autolinking), whose own manifests declare names, emails,
   locations, crash and usage data. Their JavaScript is a stand-in, and expo-image asks for ExpoObserve only if it is there.
+- **The extensions' own manifests.** React Native's aggregation writes the app's manifest alone, so `fork/mobile/plugin.cjs`
+  puts one in each extension, in its own target's resources (`fork/mobile/privacy.cjs`): the widgets' App Group defaults
+  (`1C8F.1`); the share extension's, and its folders' creation dates in the App Group's container (`C617.1`). Where Expo is
+  installed, the test reads both extensions' code for the APIs Apple asks reasons for.
 
 ## A project's microVM
 

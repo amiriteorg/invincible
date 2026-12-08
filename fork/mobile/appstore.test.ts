@@ -17,6 +17,18 @@ const ROOT = NodePath.resolve(import.meta.dirname, "../..");
 const require = NodeModule.createRequire(import.meta.url);
 const { phoneWords } = require("./words.cjs");
 const { STAND_INS } = require("./metro.cjs");
+const { EXTENSION_PRIVACY, privacyManifestXml } = require("./privacy.cjs");
+
+/** Expo's config plugins and the packages they come with, where they are installed; elsewhere what reads them is skipped. */
+const mobile = NodePath.join(ROOT, "apps/mobile");
+const installed = (name: string) => {
+  try {
+    return NodePath.dirname(require.resolve(`${name}/package.json`, { paths: [mobile] }));
+  } catch {
+    return undefined;
+  }
+};
+const withExpo = { skip: installed("expo") === undefined ? "Expo isn't installed" : false };
 
 NodeTest.test(
   "About's Legal row opens the fork's privacy policy, from source and as built",
@@ -176,6 +188,104 @@ NodeTest.test(
     NodeAssert.deepEqual(
       [...imports].filter((name) => !Object.hasOwn(STAND_INS, name)),
       [],
+    );
+  },
+);
+
+NodeTest.test(
+  "the widgets and the share extension each carry a privacy manifest of the reasons their own code has",
+  () => {
+    NodeAssert.deepEqual(EXTENSION_PRIVACY, {
+      ExpoWidgetsTarget: { NSPrivacyAccessedAPICategoryUserDefaults: ["1C8F.1"] },
+      "expo-sharing-extension": {
+        NSPrivacyAccessedAPICategoryUserDefaults: ["1C8F.1"],
+        NSPrivacyAccessedAPICategoryFileTimestamp: ["C617.1"],
+      },
+    });
+    NodeAssert.equal(
+      privacyManifestXml(EXTENSION_PRIVACY["expo-sharing-extension"]),
+      [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+        '<plist version="1.0">',
+        "<dict>",
+        "\t<key>NSPrivacyAccessedAPITypes</key>",
+        "\t<array>",
+        "\t\t<dict>",
+        "\t\t\t<key>NSPrivacyAccessedAPIType</key>",
+        "\t\t\t<string>NSPrivacyAccessedAPICategoryUserDefaults</string>",
+        "\t\t\t<key>NSPrivacyAccessedAPITypeReasons</key>",
+        "\t\t\t<array>",
+        "\t\t\t\t<string>1C8F.1</string>",
+        "\t\t\t</array>",
+        "\t\t</dict>",
+        "\t\t<dict>",
+        "\t\t\t<key>NSPrivacyAccessedAPIType</key>",
+        "\t\t\t<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>",
+        "\t\t\t<key>NSPrivacyAccessedAPITypeReasons</key>",
+        "\t\t\t<array>",
+        "\t\t\t\t<string>C617.1</string>",
+        "\t\t\t</array>",
+        "\t\t</dict>",
+        "\t</array>",
+        "\t<key>NSPrivacyCollectedDataTypes</key>",
+        "\t<array/>",
+        "\t<key>NSPrivacyTracking</key>",
+        "\t<false/>",
+        "\t<key>NSPrivacyTrackingDomains</key>",
+        "\t<array/>",
+        "</dict>",
+        "</plist>",
+        "",
+      ].join("\n"),
+    );
+    // The fork's plugin writes them wherever the extensions are made (not in a build with no App Group).
+    NodeAssert.match(
+      NodeFS.readFileSync(NodePath.join(import.meta.dirname, "plugin.cjs"), "utf8"),
+      /withExtensionPrivacy\(withWidgetMark\(withOneShareScheme\(own\)\)\)/,
+    );
+  },
+);
+
+NodeTest.test(
+  "each extension's manifest has the reasons its code calls for, and none it doesn't",
+  withExpo,
+  () => {
+    const swift = (dir: string): string =>
+      (NodeFS.readdirSync(dir, { recursive: true }) as string[])
+        .filter((name) => name.endsWith(".swift"))
+        .map((name) => NodeFS.readFileSync(NodePath.join(dir, name), "utf8"))
+        .join("\n");
+    const widgets = installed("expo-widgets")!;
+    const sharing = installed("expo-sharing")!;
+    // The widget target builds expo-widgets' pod; the share extension, expo-sharing's template and its shared files.
+    const code = {
+      ExpoWidgetsTarget: swift(NodePath.join(widgets, "ios")),
+      "expo-sharing-extension":
+        swift(NodePath.join(sharing, "plugin/template-files/ios")) +
+        swift(NodePath.join(sharing, "ios/shared")),
+    };
+    // Apple's required-reason APIs as Swift spells them (NSPrivacyAccessedAPIType's reference).
+    const calls: Record<string, RegExp> = {
+      NSPrivacyAccessedAPICategoryUserDefaults: /\bUserDefaults\b/,
+      NSPrivacyAccessedAPICategoryFileTimestamp:
+        /creationDate|contentModificationDate|modificationDate|attributesOfItem|\b(f|l)?stat\(|getattrlist/,
+      NSPrivacyAccessedAPICategorySystemBootTime: /systemUptime|mach_absolute_time/,
+      NSPrivacyAccessedAPICategoryDiskSpace:
+        /volumeAvailableCapacity|volumeTotalCapacity|systemFreeSize|systemSize|statv?fs/,
+      NSPrivacyAccessedAPICategoryActiveKeyboards: /activeInputModes/,
+    };
+    for (const [target, text] of Object.entries(code)) {
+      const used = Object.keys(calls).filter((category) => calls[category]!.test(text));
+      NodeAssert.deepEqual(used.sort(), Object.keys(EXTENSION_PRIVACY[target]).sort(), target);
+      // Its user defaults are the App Group's alone (1C8F.1), never its own standard ones (CA92.1).
+      NodeAssert.doesNotMatch(text, /UserDefaults\.standard/, target);
+      NodeAssert.match(text, /UserDefaults\(suiteName:/, target);
+    }
+    // The share extension's dates are of its folders in the App Group's container (C617.1).
+    NodeAssert.match(
+      code["expo-sharing-extension"],
+      /containerURL\(forSecurityApplicationGroupIdentifier:/,
     );
   },
 );
