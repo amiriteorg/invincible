@@ -278,9 +278,10 @@ All of it is journaled, each with its `Schema`:
 
 - **Stalls.** After the spend, before every turn, the workflow looks at the worker's worktree: a worker that has gone 3
   turns in a row without progress, or a run past its time (`capMinutes`, 240 from its start), stalls.
-  - **Progress** is a commit holding files the worker hasn't had before, or a change in what its checks fail: their
-    exit, or the CI checks failing. A check that now passes is one. Going back to files it had is none, nor is a
-    check's first reading.
+  - **Progress** is judged on the whole git tree: a commit whose tree the worker hasn't had before, or a change in
+    what its checks fail (their exit, or the CI checks failing). Restoring one file while changing another makes a new
+    tree, so it's progress; returning to any earlier tree isn't. A check that now passes is progress, and a check's
+    first reading isn't.
   - **The workers:** each part, counted across its runs on one attempt (its routed fixes and resumes), while a retry
     starts afresh; and the team's own turns, the planner's, integrator's and reviewer's, counted on the integration.
   - **One question a run** (kind `stall`), with where each worker stands (why, before which turn, its commit, what
