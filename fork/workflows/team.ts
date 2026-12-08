@@ -5,12 +5,14 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { askStall, breaker } from "./lib/breaker.mjs";
 import { UNCLEAN, cleanBrief } from "./lib/checks.mjs";
 import { deliver } from "./lib/deliver.mjs";
 import { checkOnce, gate } from "./lib/gate.mjs";
 import { branchName, repositoryOf, workBrief } from "./lib/loop.mjs";
 import { readTree } from "./lib/run-checks.mjs";
 import { clearTeam, listThread, setBudget, spendCheck, spentSoFar } from "./lib/spend.mjs";
+import { capOf, failingOf, freshStall, resumed, stallQuestion } from "./lib/stall.mjs";
 import teamPart, {
   Budget,
   Contract,
@@ -24,6 +26,7 @@ import {
   agentFor,
   byOwner,
   conflictBrief,
+  costLabel,
   integrationFixBrief,
   integratorCommitBrief,
   integratorIntro,
@@ -84,6 +87,8 @@ const TeamPayload = Schema.Struct({
   /** A check for the scaffold alone, such as a typecheck: the whole suite isn't expected to pass on stubs. */
   scaffoldCommand: Schema.optional(Schema.String),
   reviewWaitMinutes: Schema.optional(Schema.Number),
+  /** How long the run goes before it asks whether to go on (TEAM.md, "Stalls"); 240 minutes. */
+  capMinutes: Schema.optional(Schema.Number),
 });
 
 const Plan = Schema.Struct({
@@ -137,19 +142,27 @@ const SPENT = "the budget is spent";
 const SUITES = { name: "team-checks", limit: 2 };
 type Result = typeof PartResult.Type;
 type ThreadRef = typeof Thread.Type;
-type Verdict = { status: string; reason: string; head: string | null };
-type Tested = { verdict: Verdict; asks: number; tail: string; stopped: boolean };
+type Verdict = { status: string; reason: string; head: string | null; exit: number | null };
+type Tested = {
+  verdict: Verdict;
+  asks: number;
+  tail: string;
+  stopped: string | null;
+  warnings: ReadonlyArray<string>;
+};
+type Seen = Record<string, ReadonlyArray<string>>;
 
 export default workflow(
   "team",
   {
-    version: 1,
+    version: 2,
     payload: TeamPayload,
     returns: TeamResult,
     asks: {
       checks: "Checks that failed or couldn't run",
       conflict: "Merges that still conflict",
       spend: "Budgets spent",
+      stall: "Runs that stopped making progress",
       merge: "Pull requests ready to merge",
     },
     concurrency: 2,
@@ -198,8 +211,16 @@ export default workflow(
     const delivery = payload.deliver ?? "pr";
     const timeout = `${payload.timeoutMinutes ?? 240} minutes`;
     const workspace = { type: "existing_worktree" as const, worktreePath: integration, branch };
+    // The run's time (TEAM.md, "Stalls"): no turn starts past `deadline` before a person says to go on; its own turns'
+    // progress is read on the integration, each part's on its worktree.
+    const cap = capOf(payload);
+    let deadline = started + cap;
+    let stallAsked = false;
+    const own = breaker({ cwd: integration, record: freshStall() });
     let views = 0;
     let asks = 0;
+    // Lines the run's gates and parts couldn't write: they leave how it ended as it was, but aren't silent.
+    const warnings: Array<string> = [];
     let round = 0;
     let conflicts = 0;
     let head: string | null = null;
@@ -292,7 +313,7 @@ export default workflow(
           scopeViolations: parts.filter((part) => part.result.outside.length > 0).length,
           cost: total,
           reason,
-          warnings: [] as Array<string>,
+          warnings: [...warnings],
         };
         // The measurement's line, in the server's home (TEAM.md, "7. Deliver"), whatever folder the definitions are in.
         const recorded = yield* step.try(
@@ -325,15 +346,16 @@ export default workflow(
         );
         // A line that can't be written (a full disk) leaves how the run ended as it was, but it isn't silent.
         if (recorded.outcome === "failed") {
-          const warning = `measurement row not written: ${recorded.reason}`;
-          result.warnings.push(warning);
-          yield* title(`${teamTitle(payload.task, status, total)} · ${warning}`);
+          result.warnings.push(`measurement row not written: ${recorded.reason}`);
+        }
+        if (result.warnings.length > 0) {
+          yield* title(`${teamTitle(payload.task, status, total)} · ${result.warnings.join("; ")}`);
         }
         return result;
       });
     // Before each turn the team starts, and before stopped parts go on: the run's spend, and theirs, against their
     // budgets (lib/spend.mjs). Only the team asks; each question it asks counts.
-    const mayStart = (name: string, stopped: ReadonlyArray<string> = []) =>
+    const spendGo = (name: string, stopped: ReadonlyArray<string> = []) =>
       Effect.map(
         spendCheck(name, { team: run.id, parts: stopped, start: bounds.budget }),
         (spent: { go: boolean; asked: boolean }) => {
@@ -341,6 +363,35 @@ export default workflow(
           return spent.go;
         },
       );
+    // The run's one stall question, `lines` saying where its workers stand: a person's go-on starts the run's time
+    // again; giving up, no answer, or a second stall ends the run. Why it can't go on, if it can't.
+    const stallAsk = (name: string, lines: ReadonlyArray<string>) =>
+      Effect.gen(function* () {
+        if (stallAsked) return `stalled again: ${lines.join("; ")}`;
+        stallAsked = true;
+        asks += 1;
+        const total = yield* spentSoFar(`${name}/cost`, run.id);
+        const at: number | null = yield* askStall(
+          `${name}/ask`,
+          stallQuestion(lines, costLabel(total)),
+        );
+        if (at === null) return `stalled: ${lines.join("; ")}`;
+        deadline = at + cap;
+        return null;
+      });
+    // Before each turn the team starts: the spend, then the stall breaker on the integration. Why it can't, if it can't.
+    const mayStart = (turn: string, seen?: Seen) =>
+      Effect.gen(function* () {
+        if (!(yield* spendGo(`${turn}/spend`))) return SPENT;
+        const line: string | null = yield* own.before(turn, seen, { deadline, cap });
+        if (line === null) return null;
+        const why = yield* stallAsk(`${turn}/stall`, [`the team: ${line}`]);
+        if (why === null) own.goOn();
+        return why;
+      });
+    // The gates' fixes: what the checks failed goes to the breaker with the turn.
+    const beforeFix = (turn: string, verdict: Verdict) =>
+      mayStart(turn, { checks: failingOf(verdict) });
     // The integrator's turns, in one thread: its first opens with its role, the task and the plan.
     const integratorTurn = (
       name: string,
@@ -392,7 +443,8 @@ export default workflow(
             return null;
           }
           if (n > 1) return "the integrator left changes it didn't commit";
-          if (!(yield* mayStart(`${name}/commit/spend`))) return SPENT;
+          const notCommitted = yield* mayStart(`${name}/commit`);
+          if (notCommitted !== null) return notCommitted;
           const back = yield* integratorTurn(`${name}/commit`, integratorCommitBrief(), {
             timeout: "1 hour",
           });
@@ -431,7 +483,8 @@ export default workflow(
         for (let tries = 0, batch = 1; ; batch += 1) {
           for (let n = 1; n <= bounds.rounds; n += 1) {
             tries += 1;
-            if (!(yield* mayStart(`${name}/resolve/${tries}/spend`))) return "stopped" as const;
+            const stopped = yield* mayStart(`${name}/resolve/${tries}`);
+            if (stopped !== null) return { stopped };
             const turn = yield* integratorTurn(
               `${name}/resolve/${tries}`,
               conflictBrief({ part: spec, files }),
@@ -493,7 +546,7 @@ export default workflow(
         }
         const resolved = yield* resolve(name, spec, partHead, files);
         merges.push({ part: spec.id, conflicted: files, resolved: resolved === "resolved" });
-        if (resolved === "stopped") return SPENT;
+        if (typeof resolved === "object") return resolved.stopped;
         if (resolved === "broken")
           return `the integrator couldn't take the conflict in part ${spec.id}`;
         if (resolved === "unresolved") return `part ${spec.id} conflicted in ${files.join(", ")}`;
@@ -568,28 +621,34 @@ export default workflow(
         ...(payload.branchPrefix === undefined ? {} : { branchPrefix: payload.branchPrefix }),
         ...(agentOf === undefined ? {} : { agent: agentOf }),
         ...(payload.timeoutMinutes === undefined ? {} : { timeoutMinutes: payload.timeoutMinutes }),
+        clock: { deadline, cap },
       };
     };
     const ended = (
       index: number,
       attempt: number,
       child: { outcome: string; value?: Result; reason?: string },
-    ): Result =>
-      child.outcome === "completed"
-        ? child.value!
-        : {
-            id: plan.parts[index]!.id,
-            state: "broken",
-            branch: "",
-            head: null,
-            thread: null,
-            agent: agentFor(agents, index + 1, attempt) ?? null,
-            notes: { summary: "", outOfScope: [], contractChanges: [] },
-            outside: [],
-            usage: null,
-            failing: "",
-            reason: `its run ended ${child.outcome}: ${child.reason ?? ""}`,
-          };
+    ): Result => {
+      if (child.outcome === "completed") {
+        warnings.push(...child.value!.warnings);
+        return child.value!;
+      }
+      return {
+        id: plan.parts[index]!.id,
+        state: "broken",
+        branch: "",
+        head: null,
+        thread: null,
+        agent: agentFor(agents, index + 1, attempt) ?? null,
+        notes: { summary: "", outOfScope: [], contractChanges: [] },
+        outside: [],
+        usage: null,
+        failing: "",
+        reason: `its run ended ${child.outcome}: ${child.reason ?? ""}`,
+        stall: freshStall(),
+        warnings: [],
+      };
+    };
     // A part's second attempt, on the next agent, from its first's state, notes and failing output.
     const retryPart = (index: number, first: Result) => {
       const retry = { state: first.state, notes: first.notes, failing: first.failing };
@@ -605,20 +664,23 @@ export default workflow(
           1,
           yield* invoke(`part/${index + 1}`, teamPart, partPayload(index, 1)),
         );
-        if (first.state === "done" || first.state === "stopped") {
+        if (first.state === "done" || first.state === "stopped" || first.state === "stalled") {
           return { result: first, attempt: 1, rounds: 1 };
         }
         return yield* retryPart(index, first);
       });
-    // A part a budget stopped goes on once a person adds to it: on its own thread, or from its start when it had none.
+    // A part a budget stopped goes on once a person adds to it, and one that stalled once a person says to go on, its
+    // turns counted from none: on its own thread, or from its start when it had none.
     const resumePart = (index: number, k: number) => {
       const current = parts[index]!;
       const thread = current.result.thread;
+      const stalled = current.result.state === "stalled";
       return Effect.map(
         invoke(`part/${index + 1}/resume/${k}`, teamPart, {
           ...partPayload(index, current.attempt),
           ...(current.result.agent === null ? {} : { agent: current.result.agent }),
           ...(current.retry === undefined ? {} : { retry: current.retry }),
+          stall: stalled ? resumed(current.result.stall) : current.result.stall,
           ...(thread === null
             ? {}
             : {
@@ -628,35 +690,47 @@ export default workflow(
                   failures: current.fixing ?? [],
                   failing: current.result.failing,
                   resume: true,
+                  ...(stalled ? { stalled: current.result.reason } : {}),
                 },
               }),
         }),
         (child) => ({ index, result: ended(index, current.attempt, child) }),
       );
     };
-    // The parts a budget stopped: the team asks once for all of them, then they go on, or the run fails. Why the run
-    // can't go on, if it can't.
+    // The parts a budget stopped, and those that stalled: the team asks once for all of each, then they go on, or the
+    // run fails. Why the run can't go on, if it can't.
     let resumes = 0;
     const settle = Effect.gen(function* () {
       // Budgets that read as not reached though parts stopped on them: a usage read that failed. The parts go on once
       // so; stopped again and still unread, the run ends rather than going round.
       let unasked = 0;
       for (;;) {
-        const stopped = parts.flatMap((part, index) =>
-          part.result.state === "stopped" ? [index] : [],
-        );
-        if (stopped.length === 0) return null;
+        const inState = (state: string) =>
+          parts.flatMap((part, index) => (part.result.state === state ? [index] : []));
+        const stopped = inState("stopped");
+        const stalled = inState("stalled");
+        if (stopped.length === 0 && stalled.length === 0) return null;
         resumes += 1;
-        const prefixes = stopped.map((index) => `part-${index + 1}-`);
-        const before = asks;
-        if (!(yield* mayStart(`parts/spend/${resumes}`, prefixes))) return SPENT;
-        unasked = asks === before ? unasked + 1 : 0;
-        if (unasked > 1) return "parts stopped on their budget again while it read as not reached";
-        const resumed = yield* Effect.all(
-          stopped.map((index) => resumePart(index, resumes)),
+        if (stalled.length > 0) {
+          const lines = stalled.map(
+            (index) => `part ${plan.parts[index]!.id}: ${parts[index]!.result.reason}`,
+          );
+          const why = yield* stallAsk(`parts/stall/${resumes}`, lines);
+          if (why !== null) return why;
+        }
+        if (stopped.length > 0) {
+          const prefixes = stopped.map((index) => `part-${index + 1}-`);
+          const before = asks;
+          if (!(yield* spendGo(`parts/spend/${resumes}`, prefixes))) return SPENT;
+          unasked = asks === before ? unasked + 1 : 0;
+          if (unasked > 1)
+            return "parts stopped on their budget again while it read as not reached";
+        }
+        const went = yield* Effect.all(
+          [...stopped, ...stalled].map((index) => resumePart(index, resumes)),
           { concurrency: "unbounded" },
         );
-        for (const { index, result } of resumed) {
+        for (const { index, result } of went) {
           const current = parts[index]!;
           parts[index] = {
             ...current,
@@ -695,6 +769,7 @@ export default workflow(
               invoke(`part/${index + 1}/fix/${n}`, teamPart, {
                 ...partPayload(index, current.attempt),
                 ...(current.result.agent === null ? {} : { agent: current.result.agent }),
+                stall: current.result.stall,
                 fix: { round: n, thread: current.result.thread!, failures: owned[owner]! },
               }),
               (child) => ({ index, result: ended(index, current.attempt, child) }),
@@ -724,7 +799,8 @@ export default workflow(
         }
         const across = owned.integration;
         if (across !== undefined) {
-          if (!(yield* mayStart(`route/${n}/integration/spend`))) return SPENT;
+          const notFixed = yield* mayStart(`route/${n}/integration`);
+          if (notFixed !== null) return notFixed;
           const turn = yield* integratorTurn(
             `route/${n}/integration`,
             integrationFixBrief({ failures: across, ...(tail === undefined ? {} : { tail }) }),
@@ -828,7 +904,8 @@ export default workflow(
     if (bounds.maxParts === 1) {
       plan = { split: false, reason: "maxParts is 1", contracts: [], parts: [] };
     } else {
-      if (!(yield* mayStart("plan/spend"))) return yield* finish("failed", SPENT);
+      const notPlanned = yield* mayStart("plan");
+      if (notPlanned !== null) return yield* finish("failed", notPlanned);
       const planned = yield* agent.try("plan", {
         project,
         workspace,
@@ -851,7 +928,8 @@ export default workflow(
       }
       problems = first.value;
       if (plan.split && problems.length > 0) {
-        if (!(yield* mayStart("plan/2/spend"))) return yield* finish("failed", SPENT);
+        const notReplanned = yield* mayStart("plan/2");
+        if (notReplanned !== null) return yield* finish("failed", notReplanned);
         const again = yield* agent.try("plan/2", {
           thread: planned.thread,
           brief: replanBrief({ problems }),
@@ -887,7 +965,8 @@ export default workflow(
       // One part runs the PR loop's steps through its libraries, with the first agent, in the integration worktree.
       yield* phase("one part");
       const who = agentFor(agents, 1, 1);
-      if (!(yield* mayStart("work/spend"))) return yield* finish("failed", SPENT);
+      const notWorked = yield* mayStart("work");
+      if (notWorked !== null) return yield* finish("failed", notWorked);
       const work = yield* agent.try("work", {
         project,
         workspace,
@@ -908,12 +987,14 @@ export default workflow(
           command: payload.command,
           timeoutMinutes: payload.timeoutMinutes,
         },
-        { runId: run.id, prefix: "gate/1/", beforeFix: mayStart, pool: SUITES },
+        { runId: run.id, home: run.home, prefix: "gate/1/", beforeFix, pool: SUITES },
       );
       asks += tested.asks;
+      warnings.push(...tested.warnings);
+      own.saw({ checks: failingOf(tested.verdict) });
       round = 1;
       checked.push({ verdict: tested.verdict, routed: {} });
-      if (tested.stopped) return yield* finish("failed", SPENT);
+      if (tested.stopped !== null) return yield* finish("failed", tested.stopped);
       if (tested.verdict.status !== "passed") {
         return yield* finish(tested.verdict.status as "failed" | "broken", tested.verdict.reason);
       }
@@ -922,7 +1003,8 @@ export default workflow(
       // 2. Scaffold: the contracts as code, which every part starts from.
       if (plan.contracts.length > 0) {
         yield* phase("scaffold");
-        if (!(yield* mayStart("scaffold/spend"))) return yield* finish("failed", SPENT);
+        const notScaffolded = yield* mayStart("scaffold");
+        if (notScaffolded !== null) return yield* finish("failed", notScaffolded);
         const scaffold = yield* integratorTurn(
           "scaffold",
           scaffoldBrief({ contracts: plan.contracts }),
@@ -946,10 +1028,12 @@ export default workflow(
               command: payload.scaffoldCommand,
               timeoutMinutes: payload.timeoutMinutes,
             },
-            { runId: run.id, prefix: "scaffold/gate/", beforeFix: mayStart },
+            { runId: run.id, home: run.home, prefix: "scaffold/gate/", beforeFix },
           );
           asks += tested.asks;
-          if (tested.stopped) return yield* finish("failed", SPENT);
+          warnings.push(...tested.warnings);
+          own.saw({ checks: failingOf(tested.verdict) });
+          if (tested.stopped !== null) return yield* finish("failed", tested.stopped);
           if (tested.verdict.status !== "passed") {
             return yield* finish(
               tested.verdict.status as "failed" | "broken",
@@ -1009,7 +1093,8 @@ export default workflow(
         if (why !== null) return yield* finish("failed", why);
       }
       if (mode === "agent") {
-        if (!(yield* mayStart("wire/spend"))) return yield* finish("failed", SPENT);
+        const notWired = yield* mayStart("wire");
+        if (notWired !== null) return yield* finish("failed", notWired);
         const wired = yield* integratorTurn(
           "wire",
           wiringBrief({
@@ -1046,6 +1131,7 @@ export default workflow(
           const dropped = yield* held(`check/${round}/held`);
           if (dropped !== null) return yield* finish("failed", dropped);
           const ran: { verdict: Verdict; tail: string } = yield* checkWhole(round);
+          own.saw({ checks: failingOf(ran.verdict) });
           // No inherited names: a part may be called `constructor`.
           const routed: Record<string, number> = Object.create(null);
           checked.push({ verdict: ran.verdict, routed });
@@ -1057,7 +1143,8 @@ export default workflow(
             }
             reviewed = true;
             yield* phase("review");
-            if (!(yield* mayStart("review/spend"))) return yield* finish("failed", SPENT);
+            const notReviewed = yield* mayStart("review");
+            if (notReviewed !== null) return yield* finish("failed", notReviewed);
             const read = yield* agent.try("review", {
               project,
               workspace,
@@ -1098,9 +1185,8 @@ export default workflow(
           if (ran.verdict.status === "broken") break;
           // Checks that passed on a tree holding changes go back to be cleaned up, as the gate sends them.
           if (ran.verdict.reason === UNCLEAN) {
-            if (!(yield* mayStart(`check/${round}/clean/spend`))) {
-              return yield* finish("failed", SPENT);
-            }
+            const notCleaned = yield* mayStart(`check/${round}/clean`);
+            if (notCleaned !== null) return yield* finish("failed", notCleaned);
             const turn = yield* integratorTurn(
               `check/${round}/clean`,
               cleanBrief({ attempt: 1, attempts: 1 }),
@@ -1114,7 +1200,8 @@ export default workflow(
             n = lastRound(n);
             continue;
           }
-          if (!(yield* mayStart(`route/${round}/spend`))) return yield* finish("failed", SPENT);
+          const notRouted = yield* mayStart(`route/${round}`);
+          if (notRouted !== null) return yield* finish("failed", notRouted);
           const owners = yield* integratorTurn(
             `route/${round}`,
             routeBrief({ command: payload.command, tail: ran.tail }),
@@ -1212,9 +1299,17 @@ export default workflow(
                   command: payload.command,
                   timeoutMinutes: payload.timeoutMinutes,
                 },
-                { runId: run.id, prefix: `deliver/gate/${at}/`, beforeFix: mayStart, pool: SUITES },
+                {
+                  runId: run.id,
+                  home: run.home,
+                  prefix: `deliver/gate/${at}/`,
+                  beforeFix,
+                  pool: SUITES,
+                },
               );
               asks += tested.asks;
+              warnings.push(...tested.warnings);
+              own.saw({ checks: failingOf(tested.verdict) });
               if (tested.verdict.status !== "passed") return tested.verdict;
               const kept = yield* step.try(
                 `deliver/kept/${at}`,
