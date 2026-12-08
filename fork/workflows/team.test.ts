@@ -32,6 +32,7 @@ import {
   spendQuestion,
   spentOf,
   teamBounds,
+  teamLine,
   teamReviewBrief,
   teamTitle,
   wiringBrief,
@@ -766,6 +767,43 @@ NodeTest.test(
       brief,
       /Commit the ones that are your part's work and undo the rest; don't push/,
     );
+  },
+);
+
+NodeTest.test(
+  "each run leaves one line for the measurement: its parts, the plan's quality, questions and cost",
+  () => {
+    const record = {
+      at: "2026-12-08T00:00:00.000Z",
+      run: "2421476cbdeb84a8c0a2562e1be9f643",
+      status: "tested",
+      reason: "",
+      pr: null,
+      split: true,
+      contracts: ["Route"],
+      parts: [
+        {
+          id: "api",
+          agent: null,
+          state: "done",
+          attempts: 2,
+          rounds: 1,
+          cost: { pricedUsd: 0.5, unpriced: false },
+        },
+      ],
+      scopeViolations: 1,
+      conflicts: 1,
+      routed: [{ owner: "api", failures: 2 }],
+      rounds: 2,
+      asks: 1,
+      cost: { pricedUsd: 1.25, unpriced: true },
+      wallMs: 61_000,
+    };
+    const line = teamLine(record);
+    NodeAssert.ok(line.endsWith("\n"));
+    NodeAssert.equal(line.split("\n").length, 2, "one line");
+    NodeAssert.deepEqual(JSON.parse(line), record);
+    NodeAssert.deepEqual(Object.keys(JSON.parse(line)), Object.keys(record), "its fields in order");
   },
 );
 
