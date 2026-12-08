@@ -92,7 +92,8 @@ each team run's plan did.
 It runs in the zone, walled, so it is a root step: a script for the orchestrator to read and run. A group whose union of
 tests can't run walled in the zone (one that needs nft, systemd, root or a VM) leaves the set there, with the reason in
 the manifest: tests that fail on the reference all three times, or none that tells it from its parent, the reason
-counting those skipped on the reference and those flaky. A flaky test alone doesn't take a group out. No task is
+counting those skipped on the reference and those flaky. So does one whose check ran past its 15-minute limit on
+either side, whose lists can't be told from part of its tests. A flaky test alone doesn't take a group out. No task is
 swapped in after validation: the set is smaller instead.
 
 ## The arms

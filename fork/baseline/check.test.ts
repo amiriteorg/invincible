@@ -73,6 +73,7 @@ import {
   viewProblems,
   ZONE_OWN,
   ZONE_SANDBOX,
+  ranPastLimit,
   validationCode,
   validationResume,
 } from "./run.mjs";
@@ -2180,5 +2181,20 @@ NodeTest.test(
     );
     NodeFS.rmSync(NodePath.join(out, "validate-meta.json"));
     NodeAssert.throws(() => validationResume(out, code), /began with other validating files/u);
+  },
+);
+
+NodeTest.test(
+  "a check cut at its time limit says so, in check.py's own words, for a group's validation to leave it out",
+  () => {
+    // The line check.py prints when its tests run past RUN_LIMIT, as its source writes it.
+    const source = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "check.py"), "utf8");
+    const written = /print\(f"(check: the tests ran past \{RUN_LIMIT\} s;[^"]*)"/u.exec(source);
+    NodeAssert.notEqual(written, null, "check.py says when its tests ran past its limit");
+    const said = written[1].replace("{RUN_LIMIT}", "900");
+    NodeAssert.equal(ranPastLimit(said), true);
+    NodeAssert.equal(ranPastLimit(`walls: something\n${said}`), true);
+    NodeAssert.equal(ranPastLimit(""), false);
+    NodeAssert.equal(ranPastLimit("check: the agent's change doesn't apply to the parent"), false);
   },
 );

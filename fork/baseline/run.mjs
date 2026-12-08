@@ -562,6 +562,14 @@ export function framed(stdout) {
 }
 
 /** A task's hidden check: git archive's tar of the check tree into check.py, behind `wall` (none in tests). */
+/**
+ * Whether a check's tests ran past check.py's time limit, by the line it says then: what they reported by then counts
+ * for a run's verdict, but a group's lists can't be told from part of its tests.
+ */
+export function ranPastLimit(said) {
+  return /^check: the tests ran past \d+ s;/mu.test(said);
+}
+
 export function runCheck(source, task, tree, { node, packages, wall }) {
   const command = [
     ...wall,
@@ -2709,6 +2717,11 @@ async function validate(out, options) {
           if (checked.results === null)
             throw new Error(
               `at the ${name}, the check couldn't judge (run ${pass} of ${times}, exit ${checked.code}: ${checked.said})`,
+            );
+          // A group's run cut at the limit reported part of its tests: the group leaves the set, its lists untold.
+          if (reference !== null && ranPastLimit(checked.said))
+            throw new Error(
+              `at the ${name}, the tests ran past the check's time limit (run ${pass} of ${times}): its lists can't be told from part of them`,
             );
           runs[name].push(checked);
         }
