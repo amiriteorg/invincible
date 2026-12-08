@@ -113,8 +113,9 @@ latest seldom meets an edit of ours.
     place of the pin, for every Invincible-Agent on it, until a release pins that version or a newer one
     (`chosen.json` in its folder): a release never downgrades it. While it runs another version, its page offers Back
     to the release's version (`releaseVersion` in its version advisory, which only the fork sets; the web's and the
-    phone's button, in English until translated). A version no agent runs, and no running session started on, is
-    removed. Its model, endpoint and API key are its environment variables (`INVINCIBLE_AGENT_MODEL`; a key kept as a
+    phone's button, in English until translated). Clean-up keeps the pin, the version the server runs, the one it ran
+    before its last switch (`previous.json`) and any a running session started on, and removes the rest. Its model,
+    endpoint and API key are its environment variables (`INVINCIBLE_AGENT_MODEL`; a key kept as a
     secret: `DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, or `INVINCIBLE_AGENT_API_KEY` with
     `INVINCIBLE_AGENT_BASE_URL` for any OpenAI-compatible endpoint), set with the agent's keys (7.); without a model
     it says what to set, and an agent whose settings choose another distribution than npm's (`binary`, `uvx`) is

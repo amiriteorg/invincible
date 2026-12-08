@@ -60,6 +60,8 @@ const LATEST_FOUND_TTL_MS = 60 * 60 * 1_000;
 const LATEST_MISSING_TTL_MS = 60 * 1_000;
 /** The version a server runs in place of its release's pin, in the agent's folder. */
 const CHOICE_FILE = "chosen.json";
+/** The version a server ran before its last switch, which no clean-up removes until the next. */
+const PREVIOUS_FILE = "previous.json";
 // A version also names its folder and npm's spec, so the registry's answer must be a plain one.
 const PLAIN_VERSION = /^\d+\.\d+\.\d+$/u;
 const REPOSITORY = "https://github.com/amiriteorg/invincible-agent";
@@ -108,6 +110,9 @@ const encodeReceipt = Schema.encodeSync(Schema.fromJsonString(Receipt));
 // The version a server chose over its release's pin, kept as a receipt is.
 const decodeChoice = decodeReceipt;
 const encodeChoice = encodeReceipt;
+const Previous = Schema.fromJsonString(Schema.Struct({ version: Schema.String }));
+const decodePrevious = Schema.decodeUnknownOption(Previous);
+const encodePrevious = Schema.encodeSync(Previous);
 const NpmLatest = Schema.Struct({
   version: Schema.String,
   dist: Schema.Struct({ integrity: Schema.String }),
@@ -200,6 +205,7 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
 
   const agentDirectory = path.join(options.toolsDir, INVINCIBLE_AGENT_ID);
   const choicePath = path.join(agentDirectory, CHOICE_FILE);
+  const previousPath = path.join(agentDirectory, PREVIOUS_FILE);
   const installRoot = (release: Release) => path.join(agentDirectory, release.version);
   const packageRoot = (prefix: string) => path.join(prefix, "node_modules", PACKAGE_NAME);
   const cliPath = (prefix: string) => path.join(packageRoot(prefix), "dist", "cli.js");
@@ -330,17 +336,38 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
   });
 
   // Each of these runs under the install permit.
-  const choose = (release: Release) =>
-    isAheadOfPin(release)
-      ? fileSystem
-          .writeFileString(`${choicePath}.tmp`, `${encodeChoice(release)}\n`)
-          .pipe(Effect.andThen(fileSystem.rename(`${choicePath}.tmp`, choicePath)))
+  const write = (target: string, text: string) =>
+    fileSystem
+      .writeFileString(`${target}.tmp`, `${text}\n`)
+      .pipe(Effect.andThen(fileSystem.rename(`${target}.tmp`, target)));
+  const choose = Effect.fn("InvincibleAgent.choose")(function* (release: Release) {
+    const before = yield* running;
+    const ahead = isAheadOfPin(release);
+    yield* ahead
+      ? write(choicePath, encodeChoice(release))
       : fileSystem.remove(choicePath, { force: true });
-  // What neither the pin, the version the server runs nor a running session needs: earlier
-  // releases' versions, a version updated past, and a choice a release's pin caught up with.
+    // What ran before stays a switch longer, should what replaced it not run as it did at install.
+    if (before.version !== (ahead ? release.version : PIN.version)) {
+      yield* write(previousPath, encodePrevious({ version: before.version }));
+    }
+  });
+  // What neither the pin, the version the server runs, the one it ran before nor a running session
+  // needs: earlier releases' versions, older updates, and a choice a release's pin caught up with.
   const removeUnused = Effect.gen(function* () {
     const current = yield* running;
-    const kept = new Set([PIN.version, current.version, ...(yield* Ref.get(leases))]);
+    const previous = yield* fileSystem.readFileString(previousPath).pipe(
+      Effect.map(decodePrevious),
+      Effect.orElseSucceed(() => Option.none()),
+    );
+    const kept = new Set([
+      PIN.version,
+      current.version,
+      ...(yield* Ref.get(leases)),
+      PREVIOUS_FILE,
+    ]);
+    if (Option.isSome(previous) && PLAIN_VERSION.test(previous.value.version)) {
+      kept.add(previous.value.version);
+    }
     if (current.version !== PIN.version) kept.add(CHOICE_FILE);
     const entries = yield* fileSystem
       .readDirectory(agentDirectory)
