@@ -1,7 +1,16 @@
 // The team's spend (TEAM.md, "Spend"): before each turn the team or one of its parts starts, what every thread of the
 // run has used is added up, and no turn starts past a budget. The run's threads are listed in the workflow store, so a
 // part counts its siblings' too. Only the team asks a person; a part stops. Only a workflow imports it (its globals).
-import { budgetReached, raiseBudget, spendQuestion, spentOf } from "./team.mjs";
+import {
+  budgetReached,
+  ceilingQuestion,
+  cents,
+  pastCeilings,
+  raiseBudget,
+  spendQuestion,
+  spentOf,
+  splitQuestion,
+} from "./team.mjs";
 
 const Thread = Schema.Struct({
   threadId: Schema.String,
@@ -10,6 +19,11 @@ const Thread = Schema.Struct({
 const Budget = Schema.Struct({
   totalUsd: Schema.optional(Schema.Number),
   partUsd: Schema.optional(Schema.Number),
+  // Each party's budget (TEAM.md, "Spend"), fixed at the split: as set (`start`), and as adding raised it (`shares`).
+  shares: Schema.optional(Schema.Record(Schema.String, Schema.Number)),
+  start: Schema.optional(Schema.Record(Schema.String, Schema.Number)),
+  // The steps whose raise is in it, each applied once though its step run again.
+  applied: Schema.optional(Schema.Array(Schema.String)),
 });
 const Spent = Schema.Struct({ pricedUsd: Schema.Number, unpriced: Schema.Boolean });
 const Read = Schema.Struct({
@@ -37,9 +51,8 @@ export function listThread(name, team, who, thread) {
   );
 }
 
-// What the run's listed threads have used, each part's whose threads' names start with one of `parts`, and the
-// budget; for inside a step.
-const readSpend = (team, parts = []) =>
+// The budget, and what each of the run's listed threads has used; for inside a step.
+const readUsed = (team) =>
   Effect.gen(function* () {
     const budget = Option.getOrElse(yield* budgetOf(team).get, () => ({}));
     const listed = yield* T3.store.entries(`${under(team)}threads/`, Thread);
@@ -49,6 +62,14 @@ const readSpend = (team, parts = []) =>
         Effect.map((usage) => ({ who: key.slice(`${under(team)}threads/`.length), usage })),
       ),
     );
+    return { budget, used };
+  });
+
+// What the run's listed threads have used, each part's whose threads' names start with one of `parts`, and the
+// budget; for inside a step.
+const readSpend = (team, parts = []) =>
+  Effect.gen(function* () {
+    const { budget, used } = yield* readUsed(team);
     return {
       total: spentOf(used.map((one) => one.usage)),
       parts: parts.map((part) =>
@@ -58,10 +79,28 @@ const readSpend = (team, parts = []) =>
     };
   });
 
-// The budget a turn would start past, the run's before any part's, or null.
-const reachedOf = (read) => {
-  for (const part of read.parts.length > 0 ? read.parts : [undefined]) {
-    const reached = budgetReached(read.budget, { total: read.total, part });
+// What `party`'s threads have used: `part-2` is every `part-2-…` thread.
+const spentBy = (used, party) =>
+  spentOf(
+    used
+      .filter((one) => one.who === party || one.who.startsWith(`${party}-`))
+      .map((one) => one.usage),
+  );
+
+// A part's own budget, its thread names' `prefix` (`part-2-`): its share from the split, else `partUsd`.
+const partBudget = (budget, prefix) => {
+  const share = budget.shares?.[prefix.replace(/-$/, "")];
+  return share === undefined ? budget : { ...budget, partUsd: share };
+};
+
+// The budget a turn would start past, the run's before any part's (`prefixes`, as `readSpend` was given), or null.
+const reachedOf = (read, prefixes = []) => {
+  if (read.parts.length === 0) return budgetReached(read.budget, { total: read.total });
+  for (const [at, part] of read.parts.entries()) {
+    const reached = budgetReached(partBudget(read.budget, prefixes[at] ?? ""), {
+      total: read.total,
+      part,
+    });
     if (reached !== null) return reached;
   }
   return null;
@@ -69,7 +108,12 @@ const reachedOf = (read) => {
 
 /** What every thread of the run has spent so far, read in a step: for its title and its result. */
 export function spentSoFar(name, team) {
-  return Effect.map(T3.step(name, { returns: Read }, readSpend(team)), (read) => read.total);
+  return Effect.map(budgetNow(name, team), (read) => read.total);
+}
+
+/** What every thread of the run has spent, and the budget as it stands, raised by any answer to add: for the split. */
+export function budgetNow(name, team) {
+  return T3.step(name, { returns: Read }, readSpend(team));
 }
 
 /**
@@ -79,44 +123,183 @@ export function spentSoFar(name, team) {
 export function spendRead(name, { team, part }) {
   return Effect.map(
     T3.step(name, { returns: Read }, readSpend(team, [part])),
-    (read) => reachedOf(read) === null,
+    (read) => reachedOf(read, [part]) === null,
   );
 }
 
 /**
- * The team's look before a turn, and before it goes on with stopped parts: the run's budget, and those of `parts` (the
- * stopped parts' thread prefixes). Reached, it asks a person once: adding raises the budget reached by what it was at
- * `start`; giving up, or no answer, stops the run. It returns `{ go, asked }`.
+ * The team's look before a turn of its own: the run's budget. Reached, it asks a person once: adding raises it by what it
+ * was at `start`; giving up, or no answer, stops the run. Parts a budget stopped go to `raiseShares`. It returns
+ * `{ go, asked }`.
  */
-export function spendCheck(name, { team, parts = [], start }) {
-  const { step, ask } = T3;
+export function spendCheck(name, { team, start }) {
   return Effect.gen(function* () {
-    const read = yield* step(name, { returns: Read }, readSpend(team, parts));
+    const read = yield* T3.step(name, { returns: Read }, readSpend(team));
     const reached = reachedOf(read);
     if (reached === null) return { go: true, asked: false };
-    const adds = (reached.budget === "run" ? start.totalUsd : start.partUsd) ?? reached.budgetUsd;
-    const answer = yield* ask(`${name}/ask`, {
+    const adds = start.totalUsd ?? reached.budgetUsd;
+    const go = yield* askToRaise(name, { team, title: spendQuestion(reached, adds), adds });
+    return { go, asked: true };
+  });
+}
+
+/**
+ * The team's look at a split that gives a party $0 (`why`, team.mjs `splitShort`): no part starts on it. It asks a
+ * person once whether to add what the run's budget was at `start`, to split again. Whether to.
+ */
+export function addForSplit(name, { team, start, why }) {
+  return askToRaise(name, {
+    team,
+    title: splitQuestion(why, start.totalUsd),
+    adds: start.totalUsd,
+  });
+}
+
+// Asks a person once, `title` saying why; adding raises the run's budget by `adds` in one write that names this step,
+// so a replay applies it once. Whether to go on.
+const askToRaise = (name, { team, title, adds }) =>
+  Effect.gen(function* () {
+    const answer = yield* T3.ask(`${name}/ask`, {
       kind: "spend",
-      title: spendQuestion(reached, adds),
+      title,
       choices: ["add", "give up"],
       timeout: "3 days",
     });
-    if (Option.isNone(answer) || answer.value.choice !== "add") return { go: false, asked: true };
-    yield* step(
-      `${name}/add`,
+    if (Option.isNone(answer) || answer.value.choice !== "add") return false;
+    const key = `${name}/add`;
+    yield* T3.step(
+      key,
       { returns: Schema.Boolean },
       Effect.as(
-        budgetOf(team).update((current) =>
-          raiseBudget(
-            Option.getOrElse(current, () => read.budget),
-            reached.budget,
-            adds,
-          ),
-        ),
+        budgetOf(team).update((current) => {
+          const budget = Option.getOrElse(current, () => ({}));
+          if (budget.applied?.includes(key)) return budget;
+          return { ...raiseBudget(budget, "run", adds), applied: [...(budget.applied ?? []), key] };
+        }),
         true,
       ),
     );
-    return { go: true, asked: true };
+    return true;
+  });
+
+/** Each party's budget, fixed at the split (team.mjs `splitBudget`): a replay keeps what was set. */
+export function setShares(name, team, shares) {
+  return T3.step(
+    name,
+    { returns: Schema.Boolean },
+    Effect.as(
+      budgetOf(team).update((current) => {
+        const budget = Option.getOrElse(current, () => ({}));
+        return budget.shares === undefined ? { ...budget, shares, start: shares } : budget;
+      }),
+      true,
+    ),
+  );
+}
+
+/**
+ * What `party`'s budget leaves, all its threads' spend taken off, in whole cents down: a new thread's ceiling. Before
+ * the split (the planner), the run's budget less what the run has spent. Null without a budget for it.
+ */
+export function leftFor(name, { team, party }) {
+  return T3.step(
+    name,
+    { returns: Schema.NullOr(Schema.Number) },
+    Effect.map(readUsed(team), ({ budget, used }) => {
+      const share = budget.shares?.[party];
+      if (share !== undefined) return cents(share - spentBy(used, party).pricedUsd);
+      if (budget.shares !== undefined || budget.totalUsd === undefined) return null;
+      return cents(budget.totalUsd - spentOf(used.map((one) => one.usage)).pricedUsd);
+    }),
+  );
+}
+
+const ceilingAt = (team, who) => T3.store.entry(`${under(team)}ceilings/${who}`, Schema.Number);
+
+/** The ceiling `who`'s thread started with, kept for the result's `spendNotes`: nothing decides by it. */
+export function recordCeiling(name, team, who, usd) {
+  return T3.step(name, { returns: Schema.Boolean }, Effect.as(ceilingAt(team, who).set(usd), true));
+}
+
+/** What the run's threads spent past their ceilings, read as it ends: the lines for its result. */
+export function ceilingsPassed(name, team) {
+  return T3.step(
+    name,
+    { returns: Schema.Array(Schema.String) },
+    Effect.gen(function* () {
+      const { used } = yield* readUsed(team);
+      const ceilings = yield* T3.store.entries(`${under(team)}ceilings/`, Schema.Number);
+      return pastCeilings(
+        ceilings.map(({ key, value }) => {
+          const who = key.slice(`${under(team)}ceilings/`.length);
+          const spent = spentOf(used.filter((one) => one.who === who).map((one) => one.usage));
+          return { who, usd: value, spent };
+        }),
+      );
+    }),
+  );
+}
+
+/**
+ * The team's look at parts that stopped (`stopped`: `{ id, party }`), on a budget or a ceiling, as `why` says: it asks a
+ * person once, with each one's spend against its budget and what adding gives. Adding gives each its budget from the
+ * split again, and the run's budget as much in all, in one write that names this step, so a replay applies it once.
+ * Whether to go on.
+ */
+export function raiseShares(name, { team, stopped, why }) {
+  const { step, ask } = T3;
+  return Effect.gen(function* () {
+    const read = yield* step(
+      name,
+      {
+        returns: Schema.Array(
+          Schema.Struct({ spent: Spent, shareUsd: Schema.Number, addUsd: Schema.Number }),
+        ),
+      },
+      Effect.map(readUsed(team), ({ budget, used }) =>
+        stopped.map(({ party }) => ({
+          spent: spentBy(used, party),
+          shareUsd: budget.shares?.[party] ?? 0,
+          addUsd: budget.start?.[party] ?? 0,
+        })),
+      ),
+    );
+    const answer = yield* ask(`${name}/ask`, {
+      kind: "spend",
+      title: ceilingQuestion(
+        why,
+        stopped.map((one, at) => ({ id: one.id, ...read[at] })),
+      ),
+      choices: ["add", "give up"],
+      timeout: "3 days",
+    });
+    if (Option.isNone(answer) || answer.value.choice !== "add") return false;
+    const key = `${name}/add`;
+    yield* step(
+      key,
+      { returns: Schema.Boolean },
+      Effect.as(
+        budgetOf(team).update((current) => {
+          const budget = Option.getOrElse(current, () => ({}));
+          if (budget.applied?.includes(key)) return budget;
+          const shares = { ...budget.shares };
+          let added = 0;
+          for (const { party } of stopped) {
+            const more = budget.start?.[party] ?? 0;
+            shares[party] = (shares[party] ?? 0) + more;
+            added += more;
+          }
+          return {
+            ...budget,
+            shares,
+            ...(budget.totalUsd === undefined ? {} : { totalUsd: budget.totalUsd + added }),
+            applied: [...(budget.applied ?? []), key],
+          };
+        }),
+        true,
+      ),
+    );
+    return true;
   });
 }
 

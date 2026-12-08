@@ -8,6 +8,9 @@ import {
   agentFor,
   budgetReached,
   byOwner,
+  cents,
+  ceilingQuestion,
+  ceilingStop,
   conflictBrief,
   costLabel,
   inScope,
@@ -15,10 +18,12 @@ import {
   integratorCommitBrief,
   integratorIntro,
   isCodex,
+  modelFor,
   outOfScope,
   partBranch,
   partBrief,
   partFixBrief,
+  pastCeilings,
   planBrief,
   commitBrief,
   planProblems,
@@ -29,12 +34,18 @@ import {
   routeBrief,
   scaffoldBrief,
   scopeBrief,
+  STOPPED_AT_CEILING,
+  STOPPED_ON_BUDGET,
+  splitBudget,
+  splitQuestion,
+  splitShort,
   spendQuestion,
   spentOf,
   teamBounds,
   teamLine,
   teamReviewBrief,
   teamTitle,
+  uncappedAgent,
   wiringBrief,
 } from "./lib/team.mjs";
 
@@ -858,5 +869,122 @@ NodeTest.test(
       integrationFixBrief({ failures: [{ owner: "integration", summary: "x", files: [] }] }),
       /~~~~output/,
     );
+  },
+);
+
+NodeTest.test(
+  "a thread's spend ceiling: the model it goes on, the split, what was spent past it, who has none",
+  () => {
+    const ia = {
+      instanceId: "ia",
+      model: "deepseek",
+      ceiling: true,
+      options: [{ id: "effort", value: "high" }],
+    };
+    NodeAssert.deepEqual(modelFor(ia), {
+      instanceId: "ia",
+      model: "deepseek",
+      options: [{ id: "effort", value: "high" }],
+    });
+    NodeAssert.deepEqual(modelFor(ia, 1.5).options, [
+      { id: "effort", value: "high" },
+      { id: "spendCeilingUsd", value: "1.50" },
+    ]);
+    NodeAssert.deepEqual(
+      modelFor({ ...ia, options: [{ id: "spendCeilingUsd", value: "9.00" }] }, 0.25).options,
+      [{ id: "spendCeilingUsd", value: "0.25" }],
+    );
+    const spent = (pricedUsd: number, unpriced = false) => ({ pricedUsd, unpriced });
+    NodeAssert.equal(cents(1.15), 1.15);
+    NodeAssert.equal(cents(2.339), 2.33);
+    NodeAssert.equal(cents(-1), 0);
+    // $10 with $0.50 spent by the planner: two parts, the integrator and the reviewer have $2.37 each.
+    NodeAssert.deepEqual(
+      splitBudget({ totalUsd: 10, spentUsd: 0.5, parts: 2, integrator: true, reviewer: true }),
+      { "part-1": 2.37, "part-2": 2.37, integrator: 2.37, reviewer: 2.37 },
+    );
+    NodeAssert.deepEqual(
+      splitBudget({
+        totalUsd: 10,
+        spentUsd: 0,
+        partUsd: 1,
+        parts: 2,
+        integrator: true,
+        reviewer: false,
+      }),
+      { "part-1": 1, "part-2": 1, integrator: 3.33 },
+      "a part's no more than its own budget",
+    );
+    NodeAssert.deepEqual(
+      splitBudget({ partUsd: 0.4, spentUsd: 0, parts: 2, integrator: true, reviewer: false }),
+      { "part-1": 0.4, "part-2": 0.4 },
+      "only parts have a budget",
+    );
+    NodeAssert.equal(
+      splitBudget({ spentUsd: 0, parts: 2, integrator: true, reviewer: false }),
+      null,
+    );
+    NodeAssert.deepEqual(
+      pastCeilings([
+        { who: "part-1-1", usd: 1, spent: spent(1.2) },
+        { who: "planner", usd: 1, spent: spent(0.5) },
+        { who: "part-2-1", usd: 1, spent: spent(3, true) },
+      ]),
+      ["part-1-1 spent $0.20 past its ceiling of $1.00"],
+    );
+    NodeAssert.equal(uncappedAgent([ia, { ...ia, instanceId: "claude", model: "opus" }]), null);
+    NodeAssert.equal(
+      uncappedAgent([ia, { instanceId: "codex", model: "gpt-5" }]),
+      "parts ran one at a time: codex gpt-5 has no spend ceiling",
+    );
+    NodeAssert.equal(
+      uncappedAgent([]),
+      "parts ran one at a time: the project's default agent has no spend ceiling",
+    );
+    NodeAssert.equal(
+      ceilingStop(spent(0.47), 0.47),
+      "stopped at its spend ceiling, or a turn failed: $0.47 of its $0.47 ceiling",
+    );
+    NodeAssert.equal(
+      ceilingQuestion(STOPPED_AT_CEILING, [
+        { id: "api", spent: spent(0.31), shareUsd: 0.31, addUsd: 0.31 },
+        { id: "ui", spent: spent(0.1, true), shareUsd: 0.31, addUsd: 0.31 },
+      ]),
+      "Stopped at a spend ceiling, or a turn failed: part api, $0.31 of its $0.31 budget; part ui, $0.10 priced, the rest unpriced of its $0.31 budget. Add $0.62, each part its budget again, or give up?",
+    );
+    // Parts a budget stopped: the sum the question says is what adding gives them, each its budget from the split.
+    NodeAssert.equal(
+      ceilingQuestion(STOPPED_ON_BUDGET, [
+        { id: "api", spent: spent(0.4), shareUsd: 0.31, addUsd: 0.31 },
+        { id: "ui", spent: spent(0.4), shareUsd: 0.31, addUsd: 0.31 },
+      ]),
+      "Stopped on a budget: part api, $0.40 of its $0.31 budget; part ui, $0.40 of its $0.31 budget. Add $0.62, each part its budget again, or give up?",
+    );
+    // A split that gives a party $0 starts no part on it: its thread couldn't open, and adding its share adds nothing.
+    // The question says so, and adding to the run's budget splits again.
+    const short = splitShort(
+      splitBudget({ totalUsd: 1, spentUsd: 0.99, parts: 2, integrator: true, reviewer: false }),
+      0.01,
+    );
+    NodeAssert.equal(
+      short,
+      "the budget left after planning, $0.01, gives part-1, part-2, integrator $0 each, so they can't start",
+    );
+    NodeAssert.equal(
+      splitQuestion(short!, 1),
+      "The budget left after planning, $0.01, gives part-1, part-2, integrator $0 each, so they can't start. Add $1.00 to the run's budget, or give up?",
+    );
+    NodeAssert.equal(
+      splitShort(splitBudget({ partUsd: 0.004, parts: 1, integrator: false, reviewer: false })),
+      "the budget left after planning gives part-1 $0 each, so they can't start",
+    );
+    NodeAssert.equal(
+      splitShort(
+        splitBudget({ totalUsd: 1, spentUsd: 0.05, parts: 2, integrator: true, reviewer: false }),
+        0.95,
+      ),
+      null,
+    );
+    NodeAssert.equal(splitShort(null), null);
   },
 );

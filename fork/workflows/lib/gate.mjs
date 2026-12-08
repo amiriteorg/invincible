@@ -121,11 +121,11 @@ export function checkOnce(payload, { prefix = "", pool } = {}) {
 
 /**
  * The gate's rounds for `payload` (`thread`, `cwd`, `command`; optional `name`, `attempts`, `timeoutMinutes`): checks,
- * fixes, a person's retry or give-up, a line in `<home>/checks-gate.jsonl` (the run's `run.home`). `prefix` keeps step
- * names apart; `pool` is as `checkOnce` takes it; `ask: false` leaves a failure to the caller; `beforeFix(turn, verdict)`
- * may refuse a fix, saying why. It returns the verdict, its questions, the output's tail, why it stopped, and warnings.
+ * fixes, a person's retry or give-up, a line in `<home>/checks-gate.jsonl`. `prefix` keeps step names apart; `pool` is
+ * as `checkOnce` has it; `ask: false` leaves a failure to the caller; `beforeFix(turn, verdict)` may refuse a fix;
+ * `retry` is the fix turns'. It returns the verdict, its questions, the tail, why it stopped, if a fix failed, warnings.
  */
-export function gate(payload, { runId, home, prefix = "", ask = true, beforeFix, pool }) {
+export function gate(payload, { runId, home, prefix = "", ask = true, beforeFix, pool, retry }) {
   const { step, agent } = T3;
   return Effect.gen(function* () {
     const { attempts, timeoutMs, name } = bounds(payload);
@@ -177,6 +177,7 @@ export function gate(payload, { runId, home, prefix = "", ask = true, beforeFix,
         }
         const fixed = yield* agent.try(`${prefix}fix/${round}.${attempt}`, {
           thread: payload.thread,
+          ...(retry === false ? { retry: false } : {}),
           brief:
             ran.value.exitCode === 0
               ? cleanBrief({ attempt, attempts })
@@ -246,6 +247,6 @@ export function gate(payload, { runId, home, prefix = "", ask = true, beforeFix,
     // A line that can't be written leaves the verdict as it was, and comes back as a warning.
     const warnings =
       recorded.outcome === "failed" ? [`measurement row not written: ${recorded.reason}`] : [];
-    return { verdict: final, asks: asked, tail, stopped, warnings };
+    return { verdict: final, asks: asked, tail, stopped, fixFailed: fixRefused, warnings };
   });
 }
