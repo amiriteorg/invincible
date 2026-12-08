@@ -343,13 +343,15 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
   const choose = Effect.fn("InvincibleAgent.choose")(function* (release: Release) {
     const before = yield* running;
     const ahead = isAheadOfPin(release);
-    yield* ahead
-      ? write(choicePath, encodeChoice(release))
-      : fileSystem.remove(choicePath, { force: true });
     // What ran before stays a switch longer, should what replaced it not run as it did at install.
+    // Recorded first: a switch stopped between the two writes then leaves only a record of the
+    // version still running, never a switch nothing recorded.
     if (before.version !== (ahead ? release.version : PIN.version)) {
       yield* write(previousPath, encodePrevious({ version: before.version }));
     }
+    yield* ahead
+      ? write(choicePath, encodeChoice(release))
+      : fileSystem.remove(choicePath, { force: true });
   });
   // What neither the pin, the version the server runs, the one it ran before nor a running session
   // needs: earlier releases' versions, older updates, and a choice a release's pin caught up with.

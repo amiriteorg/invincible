@@ -884,4 +884,37 @@ describe("Invincible-Agent in a server's agent catalog", () => {
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect.each([
+    { name: "its record of the version it replaces", blocked: "previous.json.tmp" },
+    { name: "its choice", blocked: "chosen.json.tmp" },
+  ])(
+    "a switch that can't write $name keeps the version that ran, and a retry completes it",
+    ({ blocked }) =>
+      Effect.gen(function* () {
+        const toolchain = yield* makeToolchain({ INVINCIBLE_AGENT_MODEL: "deepseek-flash" });
+        let latest = "0.3.0";
+        yield* Effect.gen(function* () {
+          const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const directory = yield* agentDirectory;
+          yield* update;
+          // A folder where the record's temporary file goes: that write fails, as a stop would.
+          yield* fileSystem.makeDirectory(path.join(directory, blocked));
+          latest = "0.4.0";
+          yield* Effect.flip(update);
+          // A later clean-up (each install runs one) leaves the version that ran in place.
+          yield* catalog.prepare({ agentId: INVINCIBLE_AGENT_ID });
+          expect(yield* fileSystem.exists(path.join(directory, "0.3.0"))).toBe(true);
+
+          yield* fileSystem.remove(path.join(directory, blocked), { recursive: true });
+          yield* update;
+          expect(yield* catalog.inspect(settings())).toMatchObject({ version: "0.4.0" });
+          expect(yield* fileSystem.exists(path.join(directory, "0.3.0"))).toBe(true);
+        }).pipe(
+          Effect.provide(catalogLayer(toolchain.environment, undefined, () => npmLatest(latest)())),
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });
