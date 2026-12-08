@@ -288,107 +288,108 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
         }),
       );
 
-  const search: AcpRegistrySupport.AcpRegistryCatalog["Service"]["search"] = (input) => {
+  const search: AcpRegistrySupport.AcpRegistryCatalog["Service"]["search"] = Effect.fn(
+    "InvincibleAgent.search",
+  )(function* (input) {
     // The pinned agent stands for the id, should the registry list one by it too.
     const others = (result: AcpRegistrySearchResult) =>
       result.agents.filter((agent) => agent.id !== INVINCIBLE_AGENT_ID);
-    if (!matches(input.query)) {
-      return catalog.search(input).pipe(Effect.map((result) => ({ agents: others(result) })));
+    if (!matches(input.query) || (yield* resolveExecutable("npm", hostEnvironment)) === undefined) {
+      return { agents: others(yield* catalog.search(input)) };
     }
-    return Effect.gen(function* () {
-      if ((yield* resolveExecutable("npm", hostEnvironment)) === undefined) {
-        return { agents: others(yield* catalog.search(input)) };
+    // Offered even while the registry can't be reached: nothing of it comes from there.
+    const listed = yield* catalog.search(input).pipe(
+      Effect.map(others),
+      Effect.orElseSucceed((): ReadonlyArray<AcpRegistrySearchAgent> => []),
+    );
+    return { agents: [SEARCH_AGENT, ...listed].slice(0, input.limit ?? DEFAULT_SEARCH_LIMIT) };
+  });
+
+  const prepare: AcpRegistrySupport.AcpRegistryCatalog["Service"]["prepare"] = Effect.fn(
+    "InvincibleAgent.prepare",
+  )(function* (input) {
+    if (input.agentId.trim() !== INVINCIBLE_AGENT_ID) return yield* catalog.prepare(input);
+    yield* ensureInstalled(hostEnvironment);
+    return {
+      agentId: INVINCIBLE_AGENT_ID,
+      version: INVINCIBLE_AGENT_VERSION,
+      distribution: "npx" as const,
+      prepared: true as const,
+    };
+  });
+
+  const inspect: AcpRegistrySupport.AcpRegistryCatalog["Service"]["inspect"] = Effect.fn(
+    "InvincibleAgent.inspect",
+  )(function* (settings, environment) {
+    if (!isInvincibleAgent(settings)) return yield* catalog.inspect(settings, environment);
+    const env = environment ?? hostEnvironment;
+    yield* requireModel(env);
+    const override = settings.commandPath.trim();
+    // The settings' executable override runs in place of the installed copy, as for any agent.
+    // A copy not yet installed is built with the server's own npm and node (as `resolve` builds
+    // it), and runs on the agent's node.
+    const runners: ReadonlyArray<readonly [string, NodeJS.ProcessEnv]> = override
+      ? [[override, env]]
+      : (yield* isInstalled)
+        ? [["node", env]]
+        : [
+            ["npm", hostEnvironment],
+            ["node", hostEnvironment],
+            ["node", env],
+          ];
+    for (const [runner, from] of runners) {
+      if ((yield* resolveExecutable(runner, from)) === undefined) {
+        return {
+          status: "missing_runner",
+          agentId: INVINCIBLE_AGENT_ID,
+          version: INVINCIBLE_AGENT_VERSION,
+          distribution: "npx",
+          runner,
+        } as const;
       }
-      // Offered even while the registry can't be reached: nothing of it comes from there.
-      const listed = yield* catalog.search(input).pipe(
-        Effect.map(others),
-        Effect.orElseSucceed((): ReadonlyArray<AcpRegistrySearchAgent> => []),
+    }
+    return {
+      status: "ready",
+      agentId: INVINCIBLE_AGENT_ID,
+      version: override ? null : INVINCIBLE_AGENT_VERSION,
+      distribution: "npx",
+      launchIdentity: encodeLaunchIdentity({
+        commit: INVINCIBLE_AGENT_COMMIT,
+        ...(override ? { commandOverride: override } : {}),
+      }),
+      documentationUrl: REPOSITORY,
+    } as const;
+  });
+
+  const resolve: AcpRegistrySupport.AcpRegistryCatalog["Service"]["resolve"] = Effect.fn(
+    "InvincibleAgent.resolve",
+  )(function* (settings, cwd, environment) {
+    if (!isInvincibleAgent(settings)) return yield* catalog.resolve(settings, cwd, environment);
+    const env = environment ?? hostEnvironment;
+    yield* requireModel(env);
+    const override = settings.commandPath.trim();
+    // Built with the server's own variables: npm runs every package's install scripts, and the
+    // agent's hold its keys.
+    if (!override) yield* ensureInstalled(hostEnvironment);
+    const command = yield* resolveExecutable(override || "node", env);
+    if (command === undefined) {
+      return yield* fail(
+        "runner_unavailable",
+        override
+          ? `Invincible-Agent's executable '${override}' isn't on this agent's PATH.`
+          : "Invincible-Agent runs on Node.js, which isn't on this agent's PATH.",
       );
-      return { agents: [SEARCH_AGENT, ...listed].slice(0, input.limit ?? DEFAULT_SEARCH_LIMIT) };
-    });
-  };
-
-  const prepare: AcpRegistrySupport.AcpRegistryCatalog["Service"]["prepare"] = (input) =>
-    input.agentId.trim() !== INVINCIBLE_AGENT_ID
-      ? catalog.prepare(input)
-      : ensureInstalled(hostEnvironment).pipe(
-          Effect.as({
-            agentId: INVINCIBLE_AGENT_ID,
-            version: INVINCIBLE_AGENT_VERSION,
-            distribution: "npx" as const,
-            prepared: true as const,
-          }),
-        );
-
-  const inspect: AcpRegistrySupport.AcpRegistryCatalog["Service"]["inspect"] = (
-    settings,
-    environment,
-  ) => {
-    if (!isInvincibleAgent(settings)) return catalog.inspect(settings, environment);
-    return Effect.gen(function* () {
-      const env = environment ?? hostEnvironment;
-      yield* requireModel(env);
-      const override = settings.commandPath.trim();
-      const ready = {
-        status: "ready",
-        agentId: INVINCIBLE_AGENT_ID,
-        distribution: "npx",
-        launchIdentity: encodeLaunchIdentity({
-          commit: INVINCIBLE_AGENT_COMMIT,
-          ...(override ? { commandOverride: override } : {}),
-        }),
-        documentationUrl: REPOSITORY,
-      } as const;
-      // The settings' executable override runs in place of the installed copy, as for any agent.
-      const runners = override ? [override] : (yield* isInstalled) ? ["node"] : ["npm", "node"];
-      for (const runner of runners) {
-        if ((yield* resolveExecutable(runner, env)) === undefined) {
-          return {
-            status: "missing_runner",
-            agentId: INVINCIBLE_AGENT_ID,
-            version: INVINCIBLE_AGENT_VERSION,
-            distribution: "npx",
-            runner,
-          } as const;
-        }
-      }
-      return { ...ready, version: override ? null : INVINCIBLE_AGENT_VERSION };
-    });
-  };
-
-  const resolve: AcpRegistrySupport.AcpRegistryCatalog["Service"]["resolve"] = (
-    settings,
-    cwd,
-    environment,
-  ) => {
-    if (!isInvincibleAgent(settings)) return catalog.resolve(settings, cwd, environment);
-    return Effect.gen(function* () {
-      const env = environment ?? hostEnvironment;
-      yield* requireModel(env);
-      const override = settings.commandPath.trim();
-      // Built with the server's own variables: npm runs every package's install scripts, and the
-      // agent's hold its keys.
-      if (!override) yield* ensureInstalled(hostEnvironment);
-      const command = yield* resolveExecutable(override || "node", env);
-      if (command === undefined) {
-        return yield* fail(
-          "runner_unavailable",
-          override
-            ? `Invincible-Agent's executable '${override}' isn't on this agent's PATH.`
-            : "Invincible-Agent runs on Node.js, which isn't on this agent's PATH.",
-        );
-      }
-      return {
-        distribution: "npx" as const,
-        spawn: {
-          command,
-          args: override ? ["acp"] : [cliPath(installRoot), "acp"],
-          cwd,
-          env,
-        },
-      };
-    });
-  };
+    }
+    return {
+      distribution: "npx" as const,
+      spawn: {
+        command,
+        args: override ? ["acp"] : [cliPath(installRoot), "acp"],
+        cwd,
+        env,
+      },
+    };
+  });
 
   const uninstallManagedBinary: AcpRegistrySupport.AcpRegistryCatalog["Service"]["uninstallManagedBinary"] =
     (input) => {

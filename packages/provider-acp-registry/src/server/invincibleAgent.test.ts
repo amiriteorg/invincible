@@ -71,10 +71,15 @@ const makeToolchain = Effect.fn("invincibleAgent.test.makeToolchain")(function* 
   yield* fileSystem.writeFileString(path.join(bin, "npm"), FAKE_NPM);
   yield* fileSystem.chmod(path.join(bin, "npm"), 0o755);
   yield* fileSystem.writeFileString(log, "");
+  // A PATH with node and nothing else: no npm, whatever the host has.
+  const nodeOnly = path.join(root, "node-only");
+  yield* fileSystem.makeDirectory(nodeOnly, { recursive: true });
+  yield* fileSystem.symlink(process.execPath, path.join(nodeOnly, "node"));
   // The stand-in npm runs on the real host, beside its node.
   const host = HostProcess.Environment.defaultValue();
   return {
     log,
+    nodeOnly,
     npmCalls: fileSystem
       .readFileString(log)
       .pipe(Effect.map((text) => text.split("\n").filter((line) => line.length > 0))),
@@ -261,9 +266,10 @@ describe("Invincible-Agent in a server's agent catalog", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("asks for a model, and for npm while it isn't installed", () =>
+  it.effect("asks for a model, and for npm while the server has none to build it with", () =>
     Effect.gen(function* () {
       const toolchain = yield* makeToolchain();
+      const serverWithoutNpm = { ...toolchain.environment, PATH: toolchain.nodeOnly };
       yield* Effect.gen(function* () {
         const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
         const unconfigured = yield* Effect.flip(catalog.inspect(settings()));
@@ -274,13 +280,38 @@ describe("Invincible-Agent in a server's agent catalog", () => {
         );
         expect(unstarted.reason).toBe("agent_not_configured");
 
-        const withoutNpm = { ...toolchain.environment, PATH: "", INVINCIBLE_AGENT_MODEL: "m" };
-        expect(yield* catalog.inspect(settings(), withoutNpm)).toMatchObject({
+        const configured = { ...serverWithoutNpm, INVINCIBLE_AGENT_MODEL: "m" };
+        expect(yield* catalog.inspect(settings(), configured)).toMatchObject({
           status: "missing_runner",
           agentId: INVINCIBLE_AGENT_ID,
           runner: "npm",
         });
         expect(yield* toolchain.npmCalls).toHaveLength(0);
+      }).pipe(Effect.provide(catalogLayer(serverWithoutNpm)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("is ready on a server with npm, though its agent's PATH holds node alone", () =>
+    Effect.gen(function* () {
+      const toolchain = yield* makeToolchain();
+      // The server builds it (with its own variables) and the agent only runs node.
+      const agentEnvironment = {
+        ...toolchain.environment,
+        PATH: toolchain.nodeOnly,
+        INVINCIBLE_AGENT_MODEL: "deepseek-flash",
+      };
+      yield* Effect.gen(function* () {
+        const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
+        const path = yield* Path.Path;
+        expect(yield* catalog.inspect(settings(), agentEnvironment)).toMatchObject({
+          status: "ready",
+          version: INVINCIBLE_AGENT_VERSION,
+        });
+        const resolved = yield* catalog
+          .resolve(settings(), "/workspace", agentEnvironment)
+          .pipe(Effect.scoped);
+        expect(resolved.spawn.command).toBe(path.join(toolchain.nodeOnly, "node"));
+        expect(yield* toolchain.npmCalls).toHaveLength(1);
       }).pipe(Effect.provide(catalogLayer(toolchain.environment)));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
