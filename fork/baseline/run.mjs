@@ -3591,11 +3591,12 @@ async function run(out, options) {
           : { settings: walledSettings(zoneBefore), release: wallsRecord()?.release ?? null };
         if (fresh.release === null)
           throw new BatchStop("walls has no release on record: zone.sh walls");
-        // The zone's own data the first time, a run's state after it ran, or what a runner that stopped left.
+        // The zone's own home the first time, a run's state after it ran, or what a runner that stopped left while
+        // zone-before still holds the zone's own: its list goes only once all of it is back, as a teardown puts it.
         const into =
           lastRun !== null
             ? NodePath.join(out, "tasks", `${lastRun}.zone`)
-            : NodeFS.existsSync(zoneBefore)
+            : asideListed(zoneBefore) !== null
               ? NodePath.join(out, `zone-left-${Date.now()}`)
               : zoneBefore;
         if (into === zoneBefore) write(ZONE_ASIDE, `${zoneBefore}\n`);
