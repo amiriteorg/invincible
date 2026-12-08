@@ -82,7 +82,9 @@ each team run's plan did.
   and `passToPass`; a test missing or skipped at the parent is listed apart;
 - it refuses a statement that holds a line of the reference's added code.
 
-It runs in the zone, walled, so it is a root step: a script for the orchestrator to read and run.
+It runs in the zone, walled, so it is a root step: a script for the orchestrator to read and run. A group whose union of
+tests can't run walled in the zone (one that needs nft, systemd, root or a VM) leaves the set there, with the reason in
+the manifest. No task is swapped in after validation: the set is smaller instead.
 
 ## The arms
 
@@ -107,12 +109,14 @@ M below is `{ "instanceId": "invincible-baseline", "model": "deepseek-flash" }`.
 
 The bounds are the same for every arm:
 
-- **X, the budget,** is 3 times the calibration task's B spend at list price, at least $1.50 and at most $5, fixed
-  before the batch. The workflow's spend check reads it between turns (TEAM.md), and binds the team's planner and
+- **X, the budget,** is 3 times the calibration task's B spend at list price, at least $1.50 and at most $5. The
+  calibration's three arms run before X exists, each with $5, its ceiling; X is then fixed from their B run, for every
+  other task's arms. The workflow's spend check reads it between turns (TEAM.md), and binds the team's planner and
   integrator with its parts. DeepSeek's off-peak price is up to half of list, for every arm alike.
 - **T, the wall cap,** is 90 minutes for the whole run, its parts working at once in a team.
 - `maxParts` is 4 and `rounds` 3.
-- **The balance's stop** per run is X and half again, where the baseline's is $1.50 a task.
+- **The balance's stop** per run is its budget and half again ($7.50 for the calibration's), where the baseline's is
+  $1.50 a task.
 
 ## Running it
 
@@ -121,18 +125,22 @@ A harness `team` in `run.mjs`, with the baseline's zone, walls, copies, check, s
 - `zone.sh walls --harness team`: the walls Wrangler's batches have, the installed agent not hidden (the agents are IA,
   run by the zone's server). The team workflow is installed in the zone's workflows folder as the PR loop is: `team.ts`,
   `lib/team-part.ts` and `lib/`, from the zone's release.
+- **For this harness alone,** the host's installed copies of the fork's scripts (`/usr/local/lib/invz`,
+  `/usr/local/sbin/invz-*`), newer than the fork's tasks, are hidden from the zone's unit, and so from the tasks' units,
+  which copy it. The probe and the trial check them hidden. The other harnesses keep the walls their batches ran with.
 - `zone.sh run --harness team --manifest team-manifest.json` runs each task's three arms back to back. Their order
   rotates across tasks (ABC, BCA, CAB, …), so the time of day and DeepSeek's load fall on all three alike. One run at a
   time: the account's balance is read per run, and a run's parts already work at once.
-- **The calibration task goes first,** its three arms alone. X comes from its B run, and the orchestrator looks at it
-  before the rest run.
+- **The calibration task goes first,** its three arms alone, at $5 and T. X comes from its B run, and the orchestrator
+  looks at it before the rest run. Its results are reported apart from the batch's.
 
 A run:
 
 1. **A fresh zone.** The runner, already root, stops the zone. It moves the zone's data (`~/.invincible-app`) and IA's
    sessions folder aside into the run's record folder (root's, mode 700). It starts the zone fresh, its walls checked
    as before a task, and registers the provider instance (`invincible-baseline`) and the workflows again. The zone's
-   own data is set aside this way before the batch's first run, and goes back at the batch's end.
+   own data and IA's sessions folder are set aside this way before the batch's first run, and both go back at the
+   batch's end.
 2. **A fresh copy** of the repository at the parent: the baseline's hand-over, a bare mirror, its remote and the
    project, added as a project of the zone's server.
 3. **The start:** `invapp workflow start team --key <task>-<arm>-<pass> --input <payload>`, through the zone's CLI, as
@@ -194,9 +202,9 @@ Each is a script, read before it runs, in a quiet window (none during the repeat
 
 1. the zone's release with #99 and B's `maxParts: 1`, and walls for `team`;
 2. the validation, walled, writing the manifest's lists, committed before any run;
-3. the calibration task's three arms, from which X is set, for the orchestrator to look at;
+3. the calibration task's three arms, at $5, from which X is set, for the orchestrator to look at;
 4. the batch, each run's fresh zone in its script, resuming where it stopped;
-5. the teardown, the zone's own data put back.
+5. the teardown, the zone's own data and IA's sessions folder put back.
 
 ## Limits
 
