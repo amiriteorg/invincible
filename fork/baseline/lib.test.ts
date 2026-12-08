@@ -11,6 +11,8 @@ import {
   balanceOf,
   brief,
   callHash,
+  codeLeaks,
+  validatedManifest,
   cost,
   differences,
   judge,
@@ -78,6 +80,129 @@ NodeTest.test(
       NodeFS.readFileSync(NodePath.join(import.meta.dirname, "manifest.json"), "utf8"),
     );
     NodeAssert.deepEqual(manifestProblems(shipped), []);
+  },
+);
+
+/** A group of pull requests (TEAM-BENCH.md): the task above's fields, its pull requests in place of one. */
+function group(overrides = {}) {
+  const { pr: _pr, merge: _merge, ...rest } = task();
+  return {
+    ...rest,
+    id: "team-1",
+    prs: [
+      { pr: 43, merge: M },
+      { pr: 49, merge: "3".repeat(40) },
+    ],
+    split: "files",
+    command: "npm test",
+    ...overrides,
+  };
+}
+
+NodeTest.test(
+  "a group is a task of two pull requests or more, each with its merge, a split and a command; any one named is a leak",
+  () => {
+    NodeAssert.deepEqual(manifestProblems({ version: 1, tasks: [group()] }), []);
+    for (const [overrides, problem] of [
+      [{ prs: [{ pr: 43, merge: M }] }, "team-1: prs: two pull requests or more, a group's"],
+      [
+        {
+          prs: [
+            { pr: 43, merge: M },
+            { pr: 43, merge: "3".repeat(40) },
+          ],
+        },
+        "team-1: prs[1].pr: given twice",
+      ],
+      [
+        { prs: [{ pr: 43, merge: M }, { pr: 49 }] },
+        "team-1: prs[1].merge: a full commit id, 40 lowercase hex digits",
+      ],
+      [
+        {
+          prs: [
+            { pr: 43, merge: P },
+            { pr: 49, merge: M },
+          ],
+        },
+        "team-1: prs[0].merge: the parent itself",
+      ],
+      [{ merge: M }, "team-1: pr, merge: a group's are each of its prs'"],
+      [{ split: "both" }, "team-1: split: files or shared, the selector's expectation"],
+      [{ command: " " }, "team-1: command: the suite the team's checks run"],
+      [{ reference: "tree" }, "team-1: reference: the reference's tree, 40 lowercase hex digits"],
+      [{ excluded: "" }, "team-1: excluded: why validation left it out"],
+      [{ statement: `${STATEMENT} As #49 did.` }, "team-1: statement names the pull request (#49)"],
+      [
+        { statement: `${STATEMENT} See 3333333.` },
+        "team-1: statement names the merge commit (3333333)",
+      ],
+    ])
+      NodeAssert.ok(
+        manifestProblems({ version: 1, tasks: [group(overrides)] }).includes(problem),
+        `${JSON.stringify(overrides)}: ${manifestProblems({ version: 1, tasks: [group(overrides)] }).join("; ")}`,
+      );
+    // Each of a group's runs starts on a fresh zone, so the parents' order in time binds single tasks alone; and a group
+    // validation left out needs no lists.
+    const earlier = group({ id: "team-2", calibration: false, parentTime: "2026-12-01T00:00:00Z" });
+    NodeAssert.deepEqual(manifestProblems({ version: 1, tasks: [group(), earlier] }), []);
+    const out = group({
+      excluded: "at the parent, the check couldn't judge",
+      tests: { files: ["test/session.test.ts"], failToPass: [], passToPass: [] },
+    });
+    NodeAssert.deepEqual(manifestProblems({ version: 1, tasks: [out] }), []);
+  },
+);
+
+NodeTest.test(
+  "a statement holding a whole line of the reference's added code gives it away; a name or a short line doesn't",
+  () => {
+    const added = [
+      "export function referenceOf(source, task) {",
+      "    return { commit: head, tree };",
+      "}",
+      "const x = 1;",
+    ];
+    NodeAssert.deepEqual(
+      codeLeaks(
+        "Add `referenceOf(source, task)`, returning the commit and its tree; const x = 1;",
+        added,
+      ),
+      [],
+    );
+    NodeAssert.deepEqual(codeLeaks("End with return { commit: head, tree }; as it is.", added), [
+      "return { commit: head, tree };",
+    ]);
+  },
+);
+
+NodeTest.test(
+  "validation's findings go into the manifest: the lists and a group's reference, or why a group left the set",
+  () => {
+    const found = {
+      "ia-45": { failToPass: ["a"], passToPass: ["b"] },
+      "team-1": { failToPass: ["x"], passToPass: [], reference: "c".repeat(40) },
+      "team-2": { error: "at the parent, the check couldn't judge (exit 1: nft: not found)" },
+      "team-3": { failToPass: [], passToPass: ["y"], reference: "d".repeat(40) },
+    };
+    const manifest = {
+      version: 1,
+      tasks: [
+        task(),
+        group({ excluded: "left out by an earlier pass" }),
+        group({ id: "team-2", calibration: false }),
+        group({ id: "team-3", calibration: false }),
+        group({ id: "team-4", calibration: false }),
+      ],
+    };
+    const [single, kept, judged, empty, untouched] = validatedManifest(manifest, found).tasks;
+    NodeAssert.deepEqual(single.tests, { ...task().tests, failToPass: ["a"], passToPass: ["b"] });
+    NodeAssert.equal(kept.excluded, undefined);
+    NodeAssert.equal(kept.reference, "c".repeat(40));
+    NodeAssert.deepEqual(kept.tests.failToPass, ["x"]);
+    NodeAssert.equal(judged.excluded, found["team-2"].error);
+    NodeAssert.equal(empty.excluded, "no test fails at the parent and passes on the reference");
+    NodeAssert.deepEqual(untouched, manifest.tasks[4]);
   },
 );
 

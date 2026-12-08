@@ -17,6 +17,7 @@ import {
   HARNESS_TITLES,
   branchOf,
   brief,
+  codeLeaks,
   comparison,
   cost,
   differences,
@@ -31,6 +32,7 @@ import {
   readClaude,
   readOpenCode,
   summarize,
+  validatedManifest,
   validationLists,
   verdictOf,
 } from "./lib.mjs";
@@ -181,11 +183,20 @@ export function sourceOf(work, repo) {
 
 /** Whether a task's commits are what the manifest says: the merge's first parent, and the parent's time. */
 export function taskProblems(source, task) {
-  const parents = git(source, ["rev-list", "--parents", "-n", "1", task.merge]);
-  if (parents.code !== 0) return [`the merge ${task.merge} isn't in ${task.repo}`];
+  // A group's parent is its first pull request's merge's first parent; each of its merges must be there.
+  const merges = Array.isArray(task.prs) ? task.prs.map((one) => one.merge) : [task.merge];
+  const missing = merges.filter(
+    (merge) => git(source, ["cat-file", "-e", `${merge}^{commit}`]).code !== 0,
+  );
+  if (missing.length > 0) return missing.map((merge) => `the merge ${merge} isn't in ${task.repo}`);
+  const parents = git(source, ["rev-list", "--parents", "-n", "1", merges[0]]);
   const problems = [];
   if (lines(parents.stdout)[0]?.split(" ")[1] !== task.parent)
-    problems.push("the parent isn't the merge's first parent");
+    problems.push(
+      Array.isArray(task.prs)
+        ? "the parent isn't the first pull request's merge's first parent"
+        : "the parent isn't the merge's first parent",
+    );
   const time = Number(
     String(must(git(source, ["show", "-s", "--format=%ct", task.parent]), "parent time").stdout),
   );
@@ -193,6 +204,69 @@ export function taskProblems(source, task) {
   if (iso !== task.parentTime)
     problems.push(`parentTime is ${task.parentTime}, the parent's ${iso}`);
   return problems;
+}
+
+/** The identity and time a reference's commits carry: its tree alone is what a run checks. */
+const REFERENCE_AUTHOR = {
+  GIT_AUTHOR_NAME: "team reference",
+  GIT_AUTHOR_EMAIL: "reference@localhost",
+  GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z",
+  GIT_COMMITTER_NAME: "team reference",
+  GIT_COMMITTER_EMAIL: "reference@localhost",
+  GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z",
+};
+
+/**
+ * A group's reference (TEAM-BENCH.md): each of its pull requests' changes, its merge against its first parent, applied in
+ * order onto the task's parent, in the source alone (git merge-tree). Its commit and tree; a change that doesn't apply
+ * onto what came before it, or a tree that isn't the manifest's `reference`, throws.
+ */
+export function referenceOf(source, task) {
+  let head = task.parent;
+  for (const { pr, merge } of task.prs) {
+    const merged = git(source, [
+      "merge-tree",
+      "--write-tree",
+      "--no-messages",
+      `--merge-base=${merge}^1`,
+      head,
+      merge,
+    ]);
+    const tree = lines(merged.stdout)[0] ?? "";
+    if (merged.code !== 0 || !/^[0-9a-f]{40}$/u.test(tree))
+      throw new Error(
+        `#${pr} doesn't apply in order onto the parent (merge-tree exit ${merged.code})`,
+      );
+    head = String(
+      must(
+        git(source, ["commit-tree", tree, "-p", head, "-m", `team reference: #${pr}`], {
+          env: REFERENCE_AUTHOR,
+        }),
+        `the reference's #${pr}`,
+      ).stdout,
+    ).trim();
+  }
+  const tree = String(
+    must(git(source, ["rev-parse", `${head}^{tree}`]), "the reference's tree").stdout,
+  ).trim();
+  if (task.reference !== undefined && task.reference !== tree)
+    throw new Error(`the reference's tree is ${tree}, not the manifest's ${task.reference}`);
+  return { commit: head, tree };
+}
+
+/** The lines a change adds outside its tests, `from` to `to`: what a statement mustn't hold (lib.mjs codeLeaks). */
+export function addedCode(source, from, to, tests) {
+  const diff = String(
+    must(git(source, ["diff", "--no-renames", "--unified=0", from, to]), "the reference's diff")
+      .stdout,
+  );
+  const added = [];
+  let counted = false;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("+++ ")) counted = !tests.test(line.replace(/^\+\+\+ (?:b\/)?/u, ""));
+    else if (counted && line.startsWith("+")) added.push(line.slice(1));
+  }
+  return added;
 }
 
 /**
@@ -2549,22 +2623,35 @@ async function validate(out, options) {
   for (const task of loadManifest(options.manifest, options.tasks, { lists: !options.write })) {
     await held(out, task);
     const runs = {};
+    let reference = null;
     try {
       // Each step is the task's own: one that can't be set up or checked is a finding about it, and the rest go on.
       const source = sourceOf(WORK, task.repo);
       const problems = taskProblems(source, task);
       if (problems.length > 0) throw new Error(problems.join("; "));
-      const packages = packagesFor(WORK, source, task, options.node);
+      // A group's fix is its reference: the commit its test files and packages are read at, as a merge's are.
+      let view = task;
+      if (Array.isArray(task.prs)) {
+        reference = referenceOf(source, task);
+        view = { ...task, merge: reference.commit };
+        const added = addedCode(source, task.parent, reference.commit, REPOS[task.repo].tests);
+        const leaks = codeLeaks(task.statement, added);
+        if (leaks.length > 0)
+          throw new Error(
+            `the statement holds the reference's code: ${leaks.slice(0, 3).join(" | ")}`,
+          );
+      }
+      const packages = packagesFor(WORK, source, view, options.node);
       const fix = must(
-        git(source, ["diff", "--binary", "--no-renames", task.parent, task.merge]),
+        git(source, ["diff", "--binary", "--no-renames", task.parent, view.merge]),
         "fix",
       ).stdout;
       for (const [name, patch] of [
         ["parent", Buffer.alloc(0)],
         ["merge", fix],
       ]) {
-        const tree = checkTree(source, task, patch, NodePath.join(out, `${task.id}.index`));
-        runs[name] = runCheck(source, task, tree, { node: options.node, packages, wall: WALL });
+        const tree = checkTree(source, view, patch, NodePath.join(out, `${task.id}.index`));
+        runs[name] = runCheck(source, view, tree, { node: options.node, packages, wall: WALL });
         if (runs[name].results === null)
           throw new Error(
             `at the ${name}, the check couldn't judge (exit ${runs[name].code}: ${runs[name].said})`,
@@ -2577,7 +2664,7 @@ async function validate(out, options) {
       continue;
     }
     const lists = validationLists(runs.parent.results, runs.merge.results);
-    found[task.id] = lists;
+    found[task.id] = reference === null ? lists : { ...lists, reference: reference.tree };
     write(NodePath.join(out, "validate.json"), found);
     const hold =
       task.tests.failToPass.every((id) => lists.failToPass.includes(id)) &&
@@ -2590,7 +2677,12 @@ async function validate(out, options) {
         ` (check ${runs.merge.minutes.toFixed(1)} min)`,
     );
   }
-  if (options.write) console.log(JSON.stringify(found, null, 2));
+  if (options.write) {
+    console.log(JSON.stringify(found, null, 2));
+    // The manifest as found, beside the findings, for a person to read and commit: lists, references, groups left out.
+    const manifest = JSON.parse(NodeFS.readFileSync(options.manifest, "utf8"));
+    write(NodePath.join(out, "manifest.json"), validatedManifest(manifest, found));
+  }
 }
 
 async function run(out, options) {

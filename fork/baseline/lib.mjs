@@ -38,22 +38,32 @@ export function testFile(id) {
   return id.split(" > ", 1)[0];
 }
 
-/** What in a statement would give the fix away: the merge commit, the pull request, a diff. */
+/** What in a statement would give the fix away: a merge commit, a pull request (a group's, each of them), a diff. */
 export function statementLeaks(task) {
   const leaks = [];
   const statement = String(task.statement ?? "");
-  if (SHA.test(task.merge ?? "")) {
-    for (const word of statement.match(/[0-9a-f]{7,40}/gu) ?? []) {
-      if (task.merge.startsWith(word)) leaks.push(`names the merge commit (${word})`);
+  const merged = Array.isArray(task.prs) ? task.prs : [{ pr: task.pr, merge: task.merge }];
+  for (const { pr, merge } of merged) {
+    if (SHA.test(merge ?? "")) {
+      for (const word of statement.match(/[0-9a-f]{7,40}/gu) ?? []) {
+        if (merge.startsWith(word)) leaks.push(`names the merge commit (${word})`);
+      }
     }
-  }
-  if (Number.isInteger(task.pr)) {
-    const pr = new RegExp(`(?:#|/pull/|pull request )${task.pr}(?![0-9])`, "iu");
-    if (pr.test(statement)) leaks.push(`names the pull request (#${task.pr})`);
+    if (Number.isInteger(pr)) {
+      const named = new RegExp(`(?:#|/pull/|pull request )${pr}(?![0-9])`, "iu");
+      if (named.test(statement)) leaks.push(`names the pull request (#${pr})`);
+    }
   }
   if (/github\.com\/amiriteorg/iu.test(statement)) leaks.push("links the repository on GitHub");
   if (DIFF.test(statement)) leaks.push("holds a diff");
   return leaks;
+}
+
+/** The lines of a reference's added code a statement holds whole, 16 characters or more once trimmed: its code given. */
+export function codeLeaks(statement, added) {
+  const text = String(statement ?? "");
+  const whole = added.map((line) => line.trim()).filter((line) => line.length >= 16);
+  return [...new Set(whole.filter((line) => text.includes(line)))];
 }
 
 /**
@@ -75,18 +85,46 @@ export function manifestProblems(manifest, { lists = true } = {}) {
     else ids.add(task.id);
     const repo = REPOS[task?.repo];
     if (repo === undefined) say(`repo: one of ${Object.keys(REPOS).join(", ")}`);
-    if (!Number.isInteger(task?.pr) || task.pr < 1) say("pr: the pull request's number");
-    for (const key of ["parent", "merge"]) {
-      if (!SHA.test(task?.[key] ?? "")) say(`${key}: a full commit id, 40 lowercase hex digits`);
+    // A group (TEAM-BENCH.md): its pull requests in main's order, applied onto the parent of the first.
+    const group = Array.isArray(task?.prs);
+    if (!SHA.test(task?.parent ?? "")) say("parent: a full commit id, 40 lowercase hex digits");
+    if (group) {
+      if (task.prs.length < 2) say("prs: two pull requests or more, a group's");
+      if ("pr" in task || "merge" in task) say("pr, merge: a group's are each of its prs'");
+      const numbers = new Set();
+      for (const [at, one] of task.prs.entries()) {
+        if (!Number.isInteger(one?.pr) || one.pr < 1)
+          say(`prs[${at}].pr: the pull request's number`);
+        else if (numbers.has(one.pr)) say(`prs[${at}].pr: given twice`);
+        else numbers.add(one.pr);
+        if (!SHA.test(one?.merge ?? ""))
+          say(`prs[${at}].merge: a full commit id, 40 lowercase hex digits`);
+        else if (one.merge === task.parent) say(`prs[${at}].merge: the parent itself`);
+      }
+      if (!["files", "shared"].includes(task.split))
+        say("split: files or shared, the selector's expectation");
+      if (typeof task.command !== "string" || task.command.trim() === "")
+        say("command: the suite the team's checks run");
+      if (task.reference !== undefined && !SHA.test(task.reference))
+        say("reference: the reference's tree, 40 lowercase hex digits");
+      if (
+        task.excluded !== undefined &&
+        (typeof task.excluded !== "string" || task.excluded.trim() === "")
+      )
+        say("excluded: why validation left it out");
+    } else {
+      if (!Number.isInteger(task?.pr) || task.pr < 1) say("pr: the pull request's number");
+      if (!SHA.test(task?.merge ?? "")) say("merge: a full commit id, 40 lowercase hex digits");
+      if (SHA.test(task?.parent ?? "") && task.parent === task.merge)
+        say("parent and merge are one commit");
     }
-    if (SHA.test(task?.parent ?? "") && task.parent === task.merge)
-      say("parent and merge are one commit");
     // The order is the parents' order in time: nothing an earlier task leaves in the zone comes after a later one's parent.
+    // A group's run starts on a fresh zone, which nothing earlier left anything in.
     if (!TIME.test(task?.parentTime ?? ""))
       say("parentTime: the parent's commit time, YYYY-MM-DDTHH:MM:SSZ");
-    else if (previous !== null && task.parentTime < previous)
+    else if (!group && previous !== null && task.parentTime < previous)
       say("parentTime: before the task above it");
-    else previous = task.parentTime;
+    else if (!group) previous = task.parentTime;
     if ((task?.calibration === true) !== (index === 0))
       say("calibration: the first task, and it alone");
     if (typeof task?.statement !== "string" || task.statement.trim().length < 80) {
@@ -106,7 +144,10 @@ export function manifestProblems(manifest, { lists = true } = {}) {
     }
     const failToPass = task?.tests?.failToPass;
     const passToPass = task?.tests?.passToPass;
-    if (!Array.isArray(failToPass) || (lists && failToPass.length === 0)) {
+    if (
+      !Array.isArray(failToPass) ||
+      (lists && failToPass.length === 0 && task.excluded === undefined)
+    ) {
       say("tests.failToPass: none, so nothing would tell the fix from the parent");
     }
     if (!Array.isArray(passToPass)) say("tests.passToPass: a list, empty for none");
@@ -123,6 +164,31 @@ export function manifestProblems(manifest, { lists = true } = {}) {
     }
   }
   return problems;
+}
+
+/**
+ * The manifest as validation found it (run.mjs validate --write): each task's lists and a group's reference tree; a group
+ * its check couldn't judge walled, or that no test tells from its parent, left out with why. Tasks not validated stay.
+ */
+export function validatedManifest(manifest, found) {
+  return {
+    ...manifest,
+    tasks: manifest.tasks.map((task) => {
+      const one = found[task.id];
+      if (one === undefined) return task;
+      const group = Array.isArray(task.prs);
+      const { excluded: _, ...rest } = task;
+      if (one.error !== undefined) return group ? { ...rest, excluded: one.error } : task;
+      const kept = {
+        ...rest,
+        ...(group ? { reference: one.reference } : {}),
+        tests: { ...task.tests, failToPass: one.failToPass, passToPass: one.passToPass },
+      };
+      return group && one.failToPass.length === 0
+        ? { ...kept, excluded: "no test fails at the parent and passes on the reference" }
+        : kept;
+    }),
+  };
 }
 
 /** The branch a task's agent works on, and what it is told: the PR loop's own brief around the statement. */

@@ -49,6 +49,8 @@ import {
   runCheck,
   stage,
   taskProblems,
+  referenceOf,
+  addedCode,
   openWindow,
   ownTranscript,
   readBalance,
@@ -203,6 +205,95 @@ NodeTest.test(
         "lib/add.test.mjs as the fix left it (<id>) is in reach",
       ],
     );
+  },
+);
+
+NodeTest.test(
+  "a group's reference is its pull requests' changes applied in order onto the parent, without what came between them",
+  (t) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-group-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const work = NodePath.join(root, "work");
+    NodeFS.mkdirSync(NodePath.join(work, "test"), { recursive: true });
+    sh(work, "git", "init", "--quiet", "--initial-branch=main");
+    const commit = (files, message, date) => {
+      for (const [file, text] of Object.entries(files))
+        NodeFS.writeFileSync(NodePath.join(work, file), text);
+      sh(work, "git", "add", "-A");
+      sh(
+        work,
+        "env",
+        `GIT_COMMITTER_DATE=${date}`,
+        `GIT_AUTHOR_DATE=${date}`,
+        "git",
+        "commit",
+        "--quiet",
+        "-m",
+        message,
+      );
+      return sh(work, "git", "rev-parse", "HEAD");
+    };
+    const parent = commit({ "a.txt": "one\n", "b.txt": "one\n" }, "parent", "2026-12-06T02:00:00Z");
+    const first = commit({ "a.txt": "one\ntwo\n" }, "#1", "2026-12-06T03:00:00Z");
+    const between = commit({ "c.txt": "unrelated\n" }, "between", "2026-12-06T04:00:00Z");
+    const second = commit(
+      {
+        "b.txt": "one\nthe second change's own line\n",
+        "test/b.test.ts": "a test's line, long enough to count\n",
+      },
+      "#2",
+      "2026-12-06T05:00:00Z",
+    );
+    const needs = commit(
+      { "c.txt": "unrelated\nchanged\n" },
+      "#3, which needs what came between",
+      "2026-12-06T06:00:00Z",
+    );
+    const source = NodePath.join(root, "source.git");
+    sh(root, "git", "clone", "--quiet", "--bare", work, source);
+    const group = {
+      repo: "invincible-agent",
+      parent,
+      parentTime: "2026-12-06T02:00:00Z",
+      prs: [
+        { pr: 1, merge: first },
+        { pr: 2, merge: second },
+      ],
+    };
+    const { commit: reference, tree } = referenceOf(source, group);
+    const read = (path) =>
+      NodeChildProcess.spawnSync("git", ["-C", source, "show", `${reference}:${path}`], {
+        encoding: "utf8",
+      });
+    NodeAssert.equal(read("a.txt").stdout, "one\ntwo\n");
+    NodeAssert.equal(read("b.txt").stdout, "one\nthe second change's own line\n");
+    NodeAssert.notEqual(read("c.txt").status, 0, "what came between isn't in the reference");
+    NodeAssert.notEqual(between, reference);
+    // The manifest's tree, when it has one, is the one built; and a change that needs what came between doesn't apply.
+    NodeAssert.equal(referenceOf(source, { ...group, reference: tree }).tree, tree);
+    NodeAssert.throws(
+      () => referenceOf(source, { ...group, reference: "0".repeat(40) }),
+      /not the manifest's/u,
+    );
+    NodeAssert.throws(
+      () => referenceOf(source, { ...group, prs: [...group.prs, { pr: 3, merge: needs }] }),
+      /#3 doesn't apply in order onto the parent/u,
+    );
+    // A group's parent is its first merge's first parent; what the reference adds outside its tests is what a statement
+    // mustn't hold.
+    NodeAssert.deepEqual(taskProblems(source, group), []);
+    NodeAssert.deepEqual(taskProblems(source, { ...group, parent: first }), [
+      "the parent isn't the first pull request's merge's first parent",
+      "parentTime is 2026-12-06T02:00:00Z, the parent's 2026-12-06T03:00:00Z",
+    ]);
+    NodeAssert.deepEqual(
+      taskProblems(source, { ...group, prs: [...group.prs, { pr: 9, merge: "9".repeat(40) }] }),
+      [`the merge ${"9".repeat(40)} isn't in invincible-agent`],
+    );
+    NodeAssert.deepEqual(addedCode(source, parent, reference, /^test\//u), [
+      "two",
+      "the second change's own line",
+    ]);
   },
 );
 
