@@ -88,9 +88,45 @@ it.effect(
         outputTokens: 50 + 20 + 1 + 2 + 7 + 3,
         reasoningTokens: 0,
         incompleteTurns: 2,
-        costUsd: 700 + 5,
+        costUsd: null,
+        pricedUsd: 700 + 5,
         unpricedTokens: 420 + 11 + 87,
       });
+    }),
+);
+
+it.effect(
+  "never reads usage it couldn't see or price as $0, but keeps what it priced as a floor",
+  () =>
+    Effect.gen(function* () {
+      const seen = turn({ model: "priced", turnTokenUsage: used(30, 1) });
+      const unseen = yield* WorkflowThreads.sumUsage(
+        [
+          turn({
+            model: "priced",
+            turnTokenUsage: {
+              usageScope: "main_agent",
+              hasSubagents: false,
+              usageStatus: "unavailable",
+            },
+          }),
+          turn({ model: "priced" }),
+        ],
+        price,
+      );
+      assert.include(unseen, { incompleteTurns: 2, costUsd: null, pricedUsd: 0 });
+      const partly = yield* WorkflowThreads.sumUsage(
+        [seen, turn({ model: "priced", turnTokenUsage: used(12, 1, { usageStatus: "partial" }) })],
+        price,
+      );
+      assert.include(partly, { incompleteTurns: 1, costUsd: null, pricedUsd: 42 });
+      const unpriced = yield* WorkflowThreads.sumUsage(
+        [seen, turn({ model: "unlisted", turnTokenUsage: used(5, 1) })],
+        price,
+      );
+      assert.include(unpriced, { incompleteTurns: 0, costUsd: null, pricedUsd: 30 });
+      const whole = yield* WorkflowThreads.sumUsage([seen], price);
+      assert.include(whole, { costUsd: 30, pricedUsd: 30 });
     }),
 );
 

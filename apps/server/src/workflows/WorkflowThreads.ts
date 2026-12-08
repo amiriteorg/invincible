@@ -23,9 +23,11 @@ export const ThreadUsage = Schema.Struct({
   reasoningTokens: Schema.Number,
   /** Turns whose tokens the provider gave only in part, or not at all. */
   incompleteTurns: Schema.Number,
-  /** What the priced tokens cost, in dollars. */
-  costUsd: Schema.Number,
-  /** Tokens nothing prices: a model without a rate, or usage reported with no model. Their cost isn't in `costUsd`. */
+  /** What the turns cost, in dollars: null unless every turn is complete and every token priced. */
+  costUsd: Schema.NullOr(Schema.Number),
+  /** What the priced tokens cost, in dollars: a lower bound when `costUsd` is null. */
+  pricedUsd: Schema.Number,
+  /** Tokens nothing prices: a model without a rate, or usage reported with no model. */
   unpricedTokens: Schema.Number,
 });
 export type ThreadUsage = typeof ThreadUsage.Type;
@@ -57,7 +59,7 @@ export const sumUsage = Effect.fn("WorkflowThreads.sumUsage")(function* (
     outputTokens: 0,
     reasoningTokens: 0,
     incompleteTurns: 0,
-    costUsd: 0,
+    pricedUsd: 0,
     unpricedTokens: 0,
   };
   for (const turn of turns) {
@@ -83,7 +85,7 @@ export const sumUsage = Effect.fn("WorkflowThreads.sumUsage")(function* (
     const model = turn.model ?? (reported.models?.length === 1 ? reported.models[0] : undefined);
     const cost = model === undefined ? null : yield* price(model, totals);
     if (cost === null) usage.unpricedTokens += tokens;
-    else usage.costUsd += cost;
+    else usage.pricedUsd += cost;
     // Subagents' and compaction's tokens come with no model to price them by.
     if (reported.otherUsage !== undefined) {
       usage.inputTokens += reported.otherUsage.inputTokens;
@@ -91,7 +93,8 @@ export const sumUsage = Effect.fn("WorkflowThreads.sumUsage")(function* (
       usage.unpricedTokens += reported.otherUsage.inputTokens + reported.otherUsage.outputTokens;
     }
   }
-  return usage satisfies ThreadUsage;
+  const known = usage.incompleteTurns === 0 && usage.unpricedTokens === 0;
+  return { ...usage, costUsd: known ? usage.pricedUsd : null } satisfies ThreadUsage;
 });
 
 export const make = Effect.gen(function* () {

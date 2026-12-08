@@ -922,6 +922,7 @@ const SPENT = {
   reasoningTokens: 0,
   incompleteTurns: 0,
   costUsd: 0.25,
+  pricedUsd: 0.25,
   unpricedTokens: 0,
 };
 const fakeThreads = WorkflowThreads.of({
