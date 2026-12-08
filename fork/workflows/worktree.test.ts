@@ -9,6 +9,7 @@ import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
 import {
+  addWorktree,
   addWorktreeAt,
   changedFiles,
   listFiles,
@@ -170,6 +171,35 @@ NodeTest.test(
       git(path, "add", "later.ts");
       git(path, "commit", "-qm", "a commit after the read");
       NodeAssert.deepEqual(await changedFiles({ path, base, head: read }), ["read.ts"]);
+    } finally {
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
+  "the integration's worktree, from origin's base, is reused when a restart finds it made",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    try {
+      const origin = NodePath.join(root, "origin.git");
+      git(root, "init", "-q", "--bare", "-b", "main", origin);
+      git(project, "remote", "add", "origin", origin);
+      git(project, "push", "-q", "origin", "HEAD:main");
+      const made = {
+        project,
+        path: NodePath.join(root, "integration"),
+        branch: "team/run",
+        base: "main",
+      };
+      await addWorktree(made);
+      // The step runs again, as after a restart that came before it was journaled.
+      await addWorktree(made);
+      NodeAssert.equal(git(made.path, "rev-parse", "--abbrev-ref", "HEAD"), "team/run");
+      NodeAssert.equal(
+        git(made.path, "rev-parse", "HEAD"),
+        git(project, "rev-parse", "origin/main"),
+      );
     } finally {
       cleanup();
     }
