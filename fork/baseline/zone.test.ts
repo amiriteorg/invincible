@@ -396,6 +396,72 @@ NodeTest.test(
   },
 );
 
+/**
+ * The words nft refuses as a table's or chain's name ("syntax error, unexpected mark, expecting string or last"): of the
+ * words a name might be, those nft 1.1.6 refused with `nft -c` on Ultra (2026-12-08). `in`, `out`, `input` it takes.
+ */
+const NFT_WORDS = new Set(
+  "mark table chain rule set map element elements counter meta ct ip ip6 inet arp bridge netdev tcp udp icmp icmpv6 accept drop reject log limit quota jump goto return continue queue hook type priority policy comment socket flow flowtable device handle index position dup fwd snat dnat masquerade redirect notrack synproxy tproxy reset iif oif iifname oifname skuid skgid time cpu size timeout flags include define add delete insert replace create list flush rename get destroy monitor describe export import ruleset all secmark ipsec exthdr fib rt numgen jhash symhash osf meter offload hour day".split(
+    " ",
+  ),
+);
+
+/** The tables and chains nft text names: those it makes, and those its rules go into. */
+const nftNames = (text) => [
+  ...[...text.matchAll(/^\s*table\s+\S+\s+([^\s{]+)/gmu)].map((match) => match[1]),
+  ...[...text.matchAll(/^\s*chain\s+([^\s{]+)/gmu)].map((match) => match[1]),
+  ...[...text.matchAll(/^\s*(?:add|insert)\s+rule\s+\S+\s+(\S+)\s+(\S+)/gmu)].flatMap((match) =>
+    match.slice(1),
+  ),
+];
+
+NodeTest.test(
+  "no table or chain the baseline's nft names is one of nft's own words: walls' table, its egress lines, the zone's egress and loopback tables",
+  (t) => {
+    const dir = folder(t);
+    const walled = zone(dir, 'walled_rule "$ZONE_CGROUP" "$SLICE_CGROUP" 0x7b0003f4');
+    NodeAssert.equal(walled.code, 0, walled.err);
+    const egress = zone(dir, "egress_rule");
+    NodeAssert.equal(egress.code, 0, egress.err);
+    const ultra = (name) =>
+      NodeFS.readFileSync(NodePath.join(import.meta.dirname, "..", "ultra", name), "utf8");
+    for (const [what, text] of [
+      ["walls' table", walled.out],
+      ["walls' egress lines", egress.out],
+      ["the zone's egress table", ultra("invz-egress.nft")],
+      ["the zone's loopback table", ultra("invz-loopback.nft")],
+    ]) {
+      const names = nftNames(text);
+      NodeAssert.ok(names.length > 1, `${what}: no names found`);
+      NodeAssert.deepEqual(
+        names.filter((name) => NFT_WORDS.has(name)),
+        [],
+        what,
+      );
+    }
+  },
+);
+
+/** nft here and ours to ask (root): `nft -c` checks a file, loading nothing. */
+const NFT_CHECK =
+  process.getuid?.() === 0 &&
+  NodeChildProcess.spawnSync("sh", ["-c", "command -v nft"]).status === 0;
+
+NodeTest.test(
+  "nft takes walls' table as written, checked (nft -c) in this process's own cgroup",
+  { skip: NFT_CHECK ? false : "no nft here, or not root: nft -c can't be asked" },
+  (t) => {
+    const dir = folder(t);
+    const own = /^0::\/(.+)$/mu.exec(NodeFS.readFileSync("/proc/self/cgroup", "utf8"))?.[1];
+    NodeAssert.ok(own, "no cgroup v2 path for this process");
+    const file = NodePath.join(dir, "walled.nft");
+    const rule = zone(dir, 'walled_rule "$1" "$1" 0x7b0003f4 > "$2"', own, file);
+    NodeAssert.equal(rule.code, 0, rule.err);
+    const checked = NodeChildProcess.spawnSync("nft", ["-c", "-f", file], { encoding: "utf8" });
+    NodeAssert.equal(checked.status, 0, checked.stderr);
+  },
+);
+
 NodeTest.test(
   "the baseline's own table: where the zone's agents run, DNS only through the resolver and the tasks never on the zone's port; the guard takes it",
   (t) => {
@@ -420,11 +486,11 @@ NodeTest.test(
         "  }",
         // The tasks' loopback connections a mark of their own (after the zone's egress marks them as the zone's), and
         // a marked one lands on a listener of the tasks' own alone: never the zone unit's, nor anyone else's.
-        "  chain mark {",
+        "  chain taskmark {",
         "    type filter hook output priority 10; policy accept;",
         `    ${tasks} oifname "lo" tcp dport 32768-60999 ct state new ct mark set 0x7b0003f4 comment "tasks: their own mark"`,
         "  }",
-        "  chain in {",
+        "  chain taskin {",
         "    type filter hook input priority 0; policy accept;",
         `    iifname "lo" ct mark 0x7b0003f4 ct state new ${tasks} accept comment "tasks: their own listeners"`,
         '    iifname "lo" ct mark 0x7b0003f4 ct state new reject with tcp reset comment "tasks: no other listener"',

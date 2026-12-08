@@ -163,9 +163,10 @@ walled_rule() {
     printf '    %s meta l4proto { tcp, udp } th dport { 53, 853 } reject comment "%s: no other DNS"\n' "$match" "$where"
   done
   printf '    %s oifname "lo" tcp dport %s reject with tcp reset comment "tasks: not the zone port"\n' "$match" "$INVAPP_PORT"
-  printf '  }\n  chain mark {\n    type filter hook output priority 10; policy accept;\n'
+  # Chains by names nft has no word for: `mark` is one of its own, and a table naming it doesn't parse.
+  printf '  }\n  chain taskmark {\n    type filter hook output priority 10; policy accept;\n'
   printf '    %s oifname "lo" tcp dport 32768-60999 ct state new ct mark set %s comment "tasks: their own mark"\n' "$match" "$mark"
-  printf '  }\n  chain in {\n    type filter hook input priority 0; policy accept;\n'
+  printf '  }\n  chain taskin {\n    type filter hook input priority 0; policy accept;\n'
   printf '    iifname "lo" ct mark %s ct state new %s accept comment "tasks: their own listeners"\n' "$mark" "$match"
   printf '    iifname "lo" ct mark %s ct state new reject with tcp reset comment "tasks: no other listener"\n' "$mark"
   printf '  }\n}\n'
