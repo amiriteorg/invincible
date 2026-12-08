@@ -469,14 +469,19 @@ export function rebrandPlugin() {
     // What is built: upstream's tests and its dev server read upstream's words (FORK.md).
     apply: "build" as const,
     load: standIn,
-    transform(code: string, id: string) {
-      if (isOwnPackage(id)) {
-        const out = ADDRESSES.reduce((text, [pattern, to]) => text.replace(pattern, to), code);
+    // GT's compiler hashes each message in a transform of order "pre", which runs before every plain one. Ours is "pre"
+    // too and listed first, so GT hashes the words the screen shows, as on the phone (fork/mobile/transformer.cjs).
+    transform: {
+      order: "pre" as const,
+      handler(code: string, id: string) {
+        if (isOwnPackage(id)) {
+          const out = ADDRESSES.reduce((text, [pattern, to]) => text.replace(pattern, to), code);
+          return out === code ? null : { code: out, map: null };
+        }
+        if (!isRebranded(id)) return null;
+        const out = rebrand(code, id);
         return out === code ? null : { code: out, map: null };
-      }
-      if (!isRebranded(id)) return null;
-      const out = rebrand(code, id);
-      return out === code ? null : { code: out, map: null };
+      },
     },
     // The page's last word: after the plugins that write its title, which names the app as it is shown.
     transformIndexHtml: {

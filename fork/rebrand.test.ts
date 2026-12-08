@@ -338,7 +338,7 @@ NodeTest.test(
       null,
       2,
     );
-    const out = plugin.transform(json, "/r/apps/server/package.json");
+    const out = plugin.transform.handler(json, "/r/apps/server/package.json");
     NodeAssert.ok(out, "upstream's address is rewritten in our own package.json");
     const parsed = JSON.parse(out.code);
     NodeAssert.equal(parsed.repository.url, `https://${NOWHERE}`);
@@ -354,12 +354,12 @@ NodeTest.test(
     );
     NodeAssert.doesNotMatch(out.code, /pingdotgg/);
     NodeAssert.equal(
-      plugin.transform(json, "/r/node_modules/.pnpm/t3/package.json"),
+      plugin.transform.handler(json, "/r/node_modules/.pnpm/t3/package.json"),
       null,
       "a dependency's stays",
     );
     NodeAssert.equal(
-      plugin.transform(json, "/r/fork/x/package.json"),
+      plugin.transform.handler(json, "/r/fork/x/package.json"),
       null,
       "the fork's own stays",
     );
@@ -519,6 +519,24 @@ NodeTest.test(
     NodeAssert.equal(
       plugin.transformIndexHtml.handler("<title>T3 Code (Beta)</title>"),
       `<title>${DISPLAY_NAME} (Beta)</title>`,
+    );
+  },
+);
+
+NodeTest.test(
+  "the web build words a message before GT's compiler hashes it, as the phone's does",
+  () => {
+    // GT's compiler is a transform of order "pre", which runs before every plain one, and makes gt`…` a call whose text
+    // the words no longer find. Ours is "pre" too, and listed before it.
+    NodeAssert.equal(rebrandPlugin().transform.order, "pre");
+    const config = NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "..", "apps", "web", "vite.config.ts"),
+      "utf8",
+    );
+    const ours = config.indexOf("rebrandPlugin()");
+    NodeAssert.ok(
+      ours !== -1 && ours < config.indexOf("gtCompiler()"),
+      "the rebrand is listed before GT's compiler",
     );
   },
 );
