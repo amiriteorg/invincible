@@ -493,10 +493,13 @@ NodeTest.test(
       NodeAssert.equal(update(claude, { home, npm, reach: () => true }), true);
       NodeAssert.equal(turns().length, 3);
       NodeAssert.equal(status(claude, home), "on 2.1.339, unproven: not signed in");
-      // Signed in: the next run proves it, and the runs after ask nothing more.
+      // Signed in: the next run proves it, though npm names nothing it can take (its registry down), and the runs after
+      // ask nothing more.
       const live = NodePath.resolve(binDir, NodeFS.readlinkSync(NodePath.join(binDir, "claude")));
       NodeFS.writeFileSync(live, claudeBuild(home, "2.1.339"), { mode: 0o755 });
-      NodeAssert.equal(update(claude, { home, npm, reach: () => true }), true);
+      const down = NodePath.join(home, "npm-down");
+      NodeFS.writeFileSync(down, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      NodeAssert.equal(update(claude, { home, npm: down, reach: () => true }), false);
       NodeAssert.equal(status(claude, home), "on 2.1.339, proven");
       NodeAssert.equal(update(claude, { home, npm, reach: () => true }), true);
       NodeAssert.equal(turns().length, 4);

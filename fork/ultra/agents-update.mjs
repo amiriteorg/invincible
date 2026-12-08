@@ -151,6 +151,20 @@ function judge(agent, fresh, before, { target, previous, reach = reachable }) {
   return { keep: true, state: `unproven: ${why}`, said: [...said, `kept unproven: ${why}`] };
 }
 
+/**
+ * A build kept unproven is asked its proof again each run that doesn't switch it, whatever npm names, and proven once the
+ * zone can (signed in, say).
+ */
+function proveAgain(agent, home, live, installed, said) {
+  const kept = readProof(agent, home);
+  if (kept?.version !== installed || !kept.state.startsWith("unproven")) return;
+  const proved = proof(agent, live);
+  if (proved.passed) {
+    keepProof(agent, home, installed, proved.offline ? "proven offline" : "proven");
+    said(`${installed}: proof passed now (${described(proved)})`);
+  } else said(`${installed}: still ${kept.state}`);
+}
+
 /** A switch decided against whose way back didn't finish: its build stays only where it passes its proof now. */
 function rejudge(agent, fresh) {
   const proved = proof(agent, fresh);
@@ -423,6 +437,7 @@ export function update(agent, { home, npm, cache, pause = "", reach = reachable 
     said(
       `no version its tags (${agent.tags.join(", ")}) name that the server can drive; ${installed ?? "what is there"} stays`,
     );
+    proveAgain(agent, home, live, installed, said);
     return view.code === 0 && installed !== null;
   }
   if (installed !== null && !newer(target, installed)) {
@@ -434,15 +449,7 @@ export function update(agent, { home, npm, cache, pause = "", reach = reachable 
     // longer declares keeps the version it had.
     const silent = declared.filter((name) => answers(NodePath.join(binDir, name)) !== installed);
     if (silent.length > 0) said(`${silent.join(", ")} did not answer as ${installed}`);
-    // A build kept unproven is asked its proof again each run, proven once the zone can (signed in, say).
-    const kept = readProof(agent, home);
-    if (kept?.version === installed && kept.state.startsWith("unproven")) {
-      const proved = proof(agent, live);
-      if (proved.passed) {
-        keepProof(agent, home, installed, proved.offline ? "proven offline" : "proven");
-        said(`${installed}: proof passed now (${described(proved)})`);
-      } else said(`${installed}: still ${kept.state}`);
-    }
+    proveAgain(agent, home, live, installed, said);
     return silent.length === 0;
   }
   // A new folder, never the live one (a repair can take the version that's linked): installed with scripts off, its
