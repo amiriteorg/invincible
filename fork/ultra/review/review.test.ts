@@ -828,6 +828,25 @@ const tunnelStep = (dir: string) => {
 };
 
 NodeTest.test(
+  "a teardown whose ledger is a link stops before it copies or removes anything: root follows no link of the proxy's user",
+  () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "review-teardown-"));
+    try {
+      // The proxy's user keeps its state folder, so it could leave the ledger a link to another file.
+      const other = NodePath.join(dir, "other.jsonl");
+      NodeFS.writeFileSync(other, '{"kind":"spend","usd":0}\n');
+      NodeFS.symlinkSync(other, NodePath.join(dir, "ledger.jsonl"));
+      const { ran, calls } = teardownStubbed(dir, {});
+      NodeAssert.notEqual(ran.status, 0, ran.stdout + ran.stderr);
+      NodeAssert.match(ran.stderr, /ledger.* is a link or not a regular file: nothing is removed/);
+      NodeAssert.doesNotMatch(calls, /^(install|rm|nft|userdel) /m);
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test(
   "the tunnel's step installs it the first time, when neither its rule nor its unit is there yet",
   () => {
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "review-tunnel-"));

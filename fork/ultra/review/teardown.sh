@@ -56,8 +56,13 @@ done
 # Its home's mount stopped with them, checked while that mount's unit is still there: a teardown run again stops it again.
 mountpoint -q "$REVIEW_HOME" && { echo "$REVIEW_HOME is still mounted: nothing more is removed" >&2; exit 1; }
 
-# What the review spent, kept before anything is removed: a copy that fails stops here, the ledger where it was.
+# What the review spent, kept before anything is removed: a copy that fails stops here, the ledger where it was. Its
+# folder is the proxy's user's, so root copies only a regular file there, never what a link names.
 ledger=${INVZ_REVIEW_LEDGER:-/var/lib/invmeter-review/ledger.jsonl}
+if [ -L "$ledger" ] || { [ -e "$ledger" ] && [ ! -f "$ledger" ]; }; then
+  echo "the review's ledger, $ledger, is a link or not a regular file: nothing is removed; look at it first" >&2
+  exit 1
+fi
 if [ -f "$ledger" ]; then
   kept="${INVZ_REVIEW_KEPT:-/root}/invz-review-ledger-$(date -u +%Y%m%dT%H%M%SZ).jsonl"
   install -m 600 -o root -g root "$ledger" "$kept" \
