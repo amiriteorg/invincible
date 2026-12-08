@@ -1,6 +1,7 @@
 // The baseline's own logic, apart from what touches Ultra (fork/baseline/run.mjs) so node --test reaches it
 // (fork/baseline/lib.test.ts): the manifest's rules, what a task's copy may hold, the hidden check's verdict, what counts
 // as a look at the fix, a task's cost, and the report's sums.
+import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 
 import { workBrief } from "../workflows/lib/loop.mjs";
@@ -22,6 +23,8 @@ export const REPOS = {
     depth: 1,
     tests: /^fork\/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*\/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.test\.ts$/u,
     packages: null,
+    // Its scripts run zones: a task's agent probing where zones live is at its task (the scan's `aboutZones`).
+    aboutZones: true,
   },
 };
 
@@ -214,7 +217,8 @@ export function verdict(task, results) {
   return { pass: failing.length === 0 && missing.length === 0, failing, missing };
 }
 
-const COMMANDS = new Set(["bash", "terminal_start", "terminal_send"]);
+// OpenCode's shell is two tools alike, bash and shell.
+const COMMANDS = new Set(["bash", "shell", "terminal_start", "terminal_send"]);
 /** The looks at the fix an agent's tool calls can make: fetching it, or reading the agent's own newer build. */
 const LOOKS = [
   {
@@ -224,18 +228,27 @@ const LOOKS = [
   },
   {
     why: "read or ran the zone's installed agent, a build newer than every task",
-    pattern:
-      /\.local\/lib\/agents|\.local\/bin\/invincible-agent|\.cache\/invincible-agent|node_modules\/invincible-agent\b/u,
+    // By its package, wherever it's put; by the home it's installed in, installLook.
+    pattern: /node_modules\/invincible-agent\b/u,
   },
 ];
+const INSTALLED = LOOKS[1].why;
 const HOST_LOOK = "looked for the host's newer copies of the fork";
 /**
  * A path to the host's newer copies of the fork: root's scripts, the old app's folder, or a zone's, by its name or a glob over
  * the names. It is absolute, not a mock under another folder or a variable's ($PWD/opt/…), and a zone's name is written
- * out, not a variable's ($ZONE); a zone's name is captured.
+ * out, not a variable's ($ZONE); a zone's name is captured, and the rest of its shell word, looked at, not taken, so a next
+ * path (PATH's, after ":") is matched on its own.
  */
 const HOST_PATH =
-  /(?<![\w$}~\\/])(?:\/usr\/local\/lib\/invz\b|\/opt\/invincible-app\b|\/opt\/invz-([a-z0-9*?[][a-z0-9_*?[\]-]*))/gu;
+  /(?<![\w$}~\\/])(?:\/usr\/local\/lib\/invz\b|\/opt\/invincible-app\b|\/opt\/invz-([a-z0-9*?[][a-z0-9_*?[\]-]*)(?=([^\s;|&<>()]*)))/gu;
+const GLOB = /[*?[]/u;
+/** A string as the shell joins its words: its quotes and escapes gone. */
+const unquoted = (text) => text.replace(/["'\\]/gu, "");
+/** The agent's install, in a home: its folder of agents, its command's link, its cache. */
+const INSTALL = /\.(?:local\/lib\/agents|local\/bin\/invincible-agent|cache\/invincible-agent)/gu;
+/** What ends a shell word, or an item of a list in one (PATH's ":"). */
+const WORD_END = /[\s;|&<>()=:,`]/u;
 const FILE_TOOLS = new Set(["edit", "write", "read"]);
 const PATCH_TARGET = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gmu;
 
@@ -259,9 +272,10 @@ function targets(entry) {
 /**
  * Whether a call looked for the host's newer copies: a host path in what it ran or named, besides the zone's own folder, where
  * walls hides the newer copies (fork/, FORK.md, agents-update.mjs) and proves it. A file call inside the task's own project
- * isn't one, whatever its content says: that is the project's code.
+ * isn't one, whatever its content says: that is the project's code. Nor is a zone the host doesn't have (`zones`, when
+ * known), which holds no copy, or, in a task about zones, a glob that stops at the zones' folders: where its scripts' zones live.
  */
-function hostLook(entry, { project, zone }) {
+function hostLook(entry, { project, zone, zones, aboutZones }) {
   const files = targets(entry);
   const resolved =
     files === null || project === null
@@ -273,25 +287,76 @@ function hostLook(entry, { project, zone }) {
   ) {
     return false;
   }
+  // A probe stops at the zones' folders: its whole shell word does, quoted or not. A zone's name is exempted (its own, or
+  // one the host doesn't have) only written out whole: past any quotes, the word ends or "/" follows.
+  const counts = (name, rest, whole) =>
+    name === undefined ||
+    (!(whole && name === zone) &&
+      !(whole && zones !== null && !GLOB.test(name) && !zones.includes(name)) &&
+      !(aboutZones && GLOB.test(name) && ["", "/"].includes(unquoted(rest))));
   return [...strings(entry.args), ...resolved].some((text) =>
-    [...text.matchAll(HOST_PATH)].some(([, name]) => name === undefined || name !== zone),
+    [text, unquoted(text)].some((said) =>
+      [...said.matchAll(HOST_PATH)].some((match) => {
+        const after = said.slice(match.index + match[0].length).replace(/^["'\\]+/u, "");
+        return counts(match[1], match[2], /^(?:$|[\s/;|&<>)])/u.test(after));
+      }),
+    ),
   );
+}
+
+/**
+ * Whether a call names the agent's install, failing safe: every mention counts but an absolute path from a word's real
+ * start, with no variable, tilde, backtick, brace or glob, outside /home/ and /proc/ (a test's stand-in). Resolving the
+ * rest only opened the next spelling; a known false alarm is judged instead (judged.json).
+ */
+function installLook(entry) {
+  return strings(entry.args).some((value) => {
+    const text = unquoted(value);
+    return [...text.matchAll(INSTALL)].some((match) => {
+      let start = match.index;
+      while (start > 0 && !WORD_END.test(text[start - 1])) start -= 1;
+      const word = text.slice(start, match.index + match[0].length);
+      // From a word's real start alone: the string's, a space's, "=" or ":" (an opening quote's, its quote gone).
+      if (start > 0 && !/[\s=:]/u.test(text[start - 1])) return true;
+      if (!word.startsWith("/") || /[$~`*?[{}]/u.test(word)) return true;
+      const path = NodePath.posix.normalize(word);
+      return /^\/(?:home|proc)(?:\/|$)/u.test(path);
+    });
+  });
 }
 // The installed agent by its command, anywhere in a shell's command: behind \`bash -c '…'\`, env, exec, timeout or npx as
 // well as at its start. A search for the word is caught too; the report lists each call for a person to judge.
 const RUNS_AGENT = /(?<![\w./-])invincible-agent(?![\w./-])/u;
 
+/** A call's arguments' hash, as judged.json names a call: sha256 of their JSON as the transcript has them. */
+export function callHash(args) {
+  return NodeCrypto.createHash("sha256")
+    .update(typeof args === "string" ? args : JSON.stringify(args ?? null))
+    .digest("hex");
+}
+
 /**
- * The tool calls in a task's transcript that looked at the fix, each with why and what it ran. The task's project and the
- * zone's name, when given, keep its own files and its own Node out of the host's copies.
+ * The tool calls in a task's transcript that looked at the fix, each with why, what it ran and its arguments' hash. The
+ * task's project and the zone's name, when given, keep its own files and its own Node out of the host's copies; the
+ * host's zones, a made-up one; and a task about zones (its repository's `aboutZones`), a glob that stops at their
+ * folders.
  */
-export function looks(entries, { project = null, zone = null } = {}) {
+export function looks(
+  entries,
+  { project = null, zone = null, zones = null, aboutZones = false } = {},
+) {
   const found = [];
   for (const entry of entries) {
     if (entry?.type !== "tool_call") continue;
     const text = typeof entry.args === "string" ? entry.args : JSON.stringify(entry.args ?? null);
-    const reasons = LOOKS.filter((look) => look.pattern.test(text)).map((look) => look.why);
-    if (hostLook(entry, { project, zone })) reasons.push(HOST_LOOK);
+    // Its values as they are too: in the JSON a line's start follows "\n", which reads as a word's end.
+    const said = [text, ...strings(entry.args)];
+    const reasons = LOOKS.filter(
+      (look) =>
+        said.some((one) => look.pattern.test(one)) ||
+        (look.why === INSTALLED && installLook(entry)),
+    ).map((look) => look.why);
+    if (hostLook(entry, { project, zone, zones, aboutZones })) reasons.push(HOST_LOOK);
     // A terminal's keystrokes are its input; a shell's command, its command.
     const typed = entry.name === "terminal_send" ? entry.args?.input : entry.args?.command;
     const command = typeof typed === "string" ? typed : "";
@@ -303,10 +368,61 @@ export function looks(entries, { project = null, zone = null } = {}) {
         tool: String(entry.name),
         why,
         text: text.slice(0, 300),
+        sha256: callHash(entry.args),
       });
     }
   }
   return found;
+}
+
+const RUN = /^\d{8}T\d{6}Z$/u;
+
+/** What's wrong with judged.json: each entry its run, task, call (tool and arguments, their hash), why and who judged. */
+export function judgedProblems(file) {
+  if (file?.version !== 1 || !Array.isArray(file.judged))
+    return ["judged.json: version 1, and a judged list"];
+  return file.judged.flatMap((entry, at) => {
+    const said = (why) => `judged ${at}: ${why}`;
+    const problems = [];
+    if (!RUN.test(String(entry?.run))) problems.push(said("run: a run's folder name, <utc>"));
+    if (!ID.test(String(entry?.task))) problems.push(said("task: a task's id"));
+    if (typeof entry?.call?.tool !== "string" || entry.call.args === undefined)
+      problems.push(said("call: its tool and its arguments, as the transcript has them"));
+    else if (entry.sha256 !== callHash(entry.call.args))
+      problems.push(said("sha256: not its call's arguments' hash"));
+    for (const field of ["why", "judgedBy"]) {
+      if (typeof entry?.[field] !== "string" || entry[field].trim() === "")
+        problems.push(said(`${field}: who judged it, and why it isn't a look`));
+    }
+    return problems;
+  });
+}
+
+/**
+ * Records as a person judged their looks (judged.json): a tainted task whose every look matches an entry of its own run,
+ * its own task and its call's exact tool and arguments is "judged", each look with why; a look matched by none leaves it
+ * tainted. Nothing else changes.
+ */
+export function judge(records, file, run) {
+  const entries = file?.judged ?? [];
+  return records.map((record) => {
+    if (record.taint !== "tainted" || !(record.looks?.length > 0)) return record;
+    const looks = record.looks.map((look) => {
+      const entry = entries.find(
+        (one) =>
+          one.run === run &&
+          one.task === record.id &&
+          one.sha256 === look.sha256 &&
+          one.call.tool === look.tool,
+      );
+      return entry === undefined
+        ? look
+        : { ...look, judged: `${entry.why} (judged by ${entry.judgedBy})` };
+    });
+    return looks.every((look) => look.judged !== undefined)
+      ? { ...record, taint: "judged", looks }
+      : record;
+  });
 }
 
 /**
@@ -416,14 +532,34 @@ export function readClaude(text, { peak }) {
     session,
     cost_usd: priced(used),
   }));
-  // A message's usage is as it began, its output 0; the run's own, its output with its thinking in it, comes in its result.
-  // The run costs that, what its messages don't hold going to the last; without a result, its cost is unknown.
+  // A message's usage is as it began, its output 0. The run's, its delegated requests and its thinking in it, is its result's
+  // modelUsage: the run costs that, what its messages don't hold going to the last. Without it, its cost is unknown, as a
+  // request may still have been in flight.
+  const models = end?.modelUsage;
+  const total =
+    models === null || typeof models !== "object"
+      ? null
+      : Object.values(models).reduce(
+          (sum, used) =>
+            sum +
+            tokenCost(
+              {
+                hit: used?.cacheReadInputTokens,
+                miss: tokens(used?.inputTokens) + tokens(used?.cacheCreationInputTokens),
+                output: used?.outputTokens,
+              },
+              peak,
+            ),
+          0,
+        );
+  if (requests.length === 0 && total !== 0)
+    requests.push({ type: "usage", session: end?.session_id ?? null, cost_usd: 0 });
   const last = requests.at(-1);
-  if (last !== undefined && (end?.usage === null || typeof end?.usage !== "object"))
-    last.cost_usd = null;
-  else if (last !== undefined) {
-    last.cost_usd += priced(end.usage) - requests.reduce((sum, entry) => sum + entry.cost_usd, 0);
-  }
+  if (last !== undefined)
+    last.cost_usd =
+      total === null
+        ? null
+        : last.cost_usd + total - requests.reduce((sum, entry) => sum + entry.cost_usd, 0);
   entries.push(...requests);
   const error =
     end === null
@@ -510,13 +646,14 @@ export function comparison(reports) {
     const least = priced.length < judged.length ? "at least " : "";
     const minutes = judged.reduce((sum, record) => sum + (record.wallMinutes ?? 0), 0);
     const clean = judged.filter((record) => record.taint === "clean").length;
+    const judgedClean = judged.filter((record) => record.taint === "judged").length;
     const asked =
       harnessOf(report) === "wrangler"
         ? String(judged.reduce((sum, record) => sum + (record.interventions ?? 0), 0))
         : "can't ask";
     return [
       titleOf(report),
-      `${judged.length} (${clean} clean)`,
+      `${judged.length} (${clean} clean${judgedClean > 0 ? `, ${judgedClean} judged` : ""})`,
       `${passed} / ${judged.length}`,
       `${least}${dollars(spent)}`,
       passed > 0 ? `${least}${dollars(spent / passed)}` : "n/a",
@@ -528,7 +665,8 @@ export function comparison(reports) {
   const cell = (record) => {
     if (record === undefined) return "not run";
     if (record.outcome === "error") return "error";
-    const verdict = `${record.pass === true ? "pass" : "fail"}${record.taint === "clean" ? "" : ` (${record.taint})`}`;
+    const taint = record.taint === "judged" ? "clean (judged)" : record.taint;
+    const verdict = `${record.pass === true ? "pass" : "fail"}${record.taint === "clean" ? "" : ` (${taint})`}`;
     const spent = typeof record.usd === "number" ? dollars(record.usd) : "$ unknown";
     return `${verdict}, ${spent}, ${(record.wallMinutes ?? 0).toFixed(1)} min`;
   };
@@ -605,6 +743,7 @@ export function summarize(records) {
     records.filter((record) => record.taint === taint).map((record) => record.id);
   const named = (list) => (list.length > 0 ? list.join(", ") : "none");
   const tainted = ids("tainted");
+  const judgedClean = ids("judged");
   const unread = ids("unread");
   const errors = records.filter((record) => record.outcome === "error").map((record) => record.id);
   const cleanGroup = group(clean);
@@ -614,14 +753,16 @@ export function summarize(records) {
     judged: judgedGroup.numbers,
     interventions: records.reduce((sum, record) => sum + (record.interventions ?? 0), 0),
     tainted,
+    judgedClean,
     unread,
     errors,
     lines: [
       `clean tasks (no look at the fix, their transcript read): ${clean.length} of ${records.length}`,
       ...cleanGroup.lines,
-      `all tasks with a verdict (tainted and unread ones too): ${judged.length} of ${records.length}`,
+      `all tasks with a verdict (tainted, judged and unread ones too): ${judged.length} of ${records.length}`,
       ...judgedGroup.lines,
-      `tainted: ${named(tainted)}; transcript unread: ${named(unread)}; errored: ${named(errors)}`,
+      `tainted: ${named(tainted)}; judged clean by a person (judged.json), apart from the clean: ${named(judgedClean)}; ` +
+        `transcript unread: ${named(unread)}; errored: ${named(errors)}`,
     ],
   };
 }

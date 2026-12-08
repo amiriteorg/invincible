@@ -60,12 +60,30 @@ committed, the first the calibration.
   the zone's mount namespace.
 - Two ways stay open, and are watched instead: the network (the zone's egress reaches GitHub; the report says whether it
   answered) and the installed Invincible-Agent, newer than every task, which runs from its own `dist/` and `README.md`.
-  A task whose tool calls fetch from `github.com/amiriteorg` (or `codeload`, `raw.githubusercontent.com`, the API, `gh`),
-  read or run the installed agent (its install path in any argument, or its command in any shell, wrappers too), or name
-  a path to the host's copies is tainted, each call shown for a person to judge: a search for such a path counts too.
-  Such a path is absolute and names another zone's folder (or a glob over the zones), the old app's or root's scripts. The
-  zone's own folder doesn't count, as walls proves its newer copies hidden, nor does a file call inside the task's own
-  project, whatever its content: that is the project's code.
+  A task whose tool calls fetch from `github.com/amiriteorg` (or `codeload`, `raw.githubusercontent.com`, the API,
+  `gh`), read or run the installed agent (a mention of its install, `.local/lib/agents`, `.local/bin/invincible-agent`
+  or `.cache/invincible-agent`, in any argument; or its command in any shell, OpenCode's `shell` tool as its `bash`,
+  wrappers too), or name a path to the host's copies is tainted, each call shown for a person to judge: a search for
+  such a path counts too. The install's rule fails safe: every mention counts but an absolute path that, its quotes and
+  escapes gone, starts a word (after the string's start, a space, `=` or `:`, not a substitution's end), holds no
+  variable, tilde, backtick, brace or glob and lies outside `/home/` and `/proc/` (a test's stand-in under `/tmp`). A
+  path resolved from a working folder, a `cd` or a variable only ever opened the next spelling, and a read missed
+  pollutes the clean figures where a false alarm only puts a call before a person. A host path is absolute and names
+  another zone's folder (or a glob over the zones), the old app's or root's scripts, however it's quoted. The zone's own
+  folder doesn't count, as walls proves its newer copies hidden, nor does a zone the host doesn't have (a test's), each
+  only by its name written out whole (a brace, a variable, a substitution or a parenthesis after it counts), nor a file
+  call inside the task's own project, whatever its content: that is the project's code. In the fork's tasks, whose
+  scripts run zones, a glob over the zones whose shell word stops at their folders is a probe of where they live and
+  doesn't count either; one that goes into them does.
+- A false alarm a person has judged is an exception in `judged.json`, not code: each entry its run's folder, its task,
+  its call (the tool and its arguments as the transcript has them, and their sha256), why it isn't a look, and who
+  judged it. It matches only that call in that run and task, byte for byte; a task whose every look matches one is
+  "clean (judged)", counted apart from the clean ones. To add one, take the call from the run's transcript
+  (`tasks/<id>.transcript.jsonl`, or a headless CLI's `tasks/<id>.stream.jsonl` as `run.mjs` reads it), and put it in a
+  PR for its owner to review; the report made again (`run.mjs report <out>`) applies it.
+- Missed by the scan, as by main's: a symlink to the install, a `cd` into part of its path (`cd ~/.local/lib && ls
+  agents`), and a zone's name in a variable (`/opt/invz-$Z`). The walls' next change hides the install from Claude
+  Code's and OpenCode's units; for the bare agent and Wrangler, which run it, the scan stays the watch.
 - The check takes its verdict from the reporter on node's own stdout, which a test's output never reaches. Patched code runs
   as the reporter's user, so a patch aimed at the check could still forge it through /proc: a patch that names node's
   test reporter or reaches into /proc is listed for a person to look at, and every patch is kept.
@@ -152,11 +170,12 @@ How they run:
   after its run stops the batch.
 - Headless, nobody can ask: no interventions are counted ("can't ask"), and the runtime mode is "headless". A run that
   ends by itself and cleanly (exit 0; for Claude Code a successful result, for OpenCode no error event) is completed.
-- Their tool calls and requests: the bare agent's transcript, the one file the runner names for its run, read whole (`-p`
-  keeps no session and tags no entry with one); Claude Code's and OpenCode's own output, each request priced from its
-  tokens at the rig's list prices (`DEEPSEEK_FLASH_PRICES`), since neither prices DeepSeek's requests itself. Claude
-  Code's messages carry their usage as they began, output 0: its run costs its result's usage, output and thinking in it;
-  one without a result leaves its cost unknown. The same taint scan reads them. Claude Code and OpenCode have no dollar
-  ceiling of their own: the cap and the account's balance hold them.
+- Their tool calls and requests: the bare agent's transcript, the one file the runner names for its run, read whole
+  (`-p` keeps no session and tags no entry with one); Claude Code's and OpenCode's own output, each request priced from
+  its tokens at the rig's list prices (`DEEPSEEK_FLASH_PRICES`), since neither prices DeepSeek's requests itself. Claude
+  Code's messages carry their usage as they began, output 0: its run costs its result's `modelUsage`, every model's, its
+  delegated requests' and its thinking in it; one without a result leaves its cost unknown, even one stopped before any
+  request's usage. The same taint scan reads them. Claude Code and OpenCode have no dollar ceiling of their own: the cap
+  and the account's balance hold them.
 - `run.mjs compare <run folder>...` sets the runs side by side: each harness's numbers, then each task in each.
 - Run each when nothing else spends from the account (the benchmark rig idle), as every batch needs.
