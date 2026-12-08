@@ -201,6 +201,17 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
           ),
         );
 
+  // npm installs it: an agent whose settings choose another distribution never runs, nor installs.
+  const requireNpx = (settings: AcpRegistrySettings) =>
+    settings.distribution === "auto" || settings.distribution === "npx"
+      ? Effect.void
+      : Effect.fail(
+          fail(
+            "agent_not_configured",
+            `Invincible-Agent is installed with npm, so it can't use the ${settings.distribution} distribution this agent's settings choose: set it to auto or npx.`,
+          ),
+        );
+
   const run = Effect.fn("InvincibleAgent.run")(function* (
     command: string,
     args: ReadonlyArray<string>,
@@ -548,7 +559,9 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
     AcpRegistrySupport.AcpRegistryCatalog["Service"]["managedVersion"]
   > = (settings) =>
     // An executable override runs a copy of the user's own, which nothing here updates.
-    isInvincibleAgent(settings) && !settings.commandPath.trim()
+    isInvincibleAgent(settings) &&
+    !settings.commandPath.trim() &&
+    (settings.distribution === "auto" || settings.distribution === "npx")
       ? {
           maintenance: (options) =>
             (options?.fresh ? Ref.set(latestCache, undefined) : Effect.void).pipe(
@@ -594,6 +607,7 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
     "InvincibleAgent.inspect",
   )(function* (settings, environment) {
     if (!isInvincibleAgent(settings)) return yield* catalog.inspect(settings, environment);
+    yield* requireNpx(settings);
     const env = environment ?? hostEnvironment;
     yield* requireModel(env);
     const override = settings.commandPath.trim();
@@ -638,6 +652,7 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
     "InvincibleAgent.resolve",
   )(function* (settings, cwd, environment) {
     if (!isInvincibleAgent(settings)) return yield* catalog.resolve(settings, cwd, environment);
+    yield* requireNpx(settings);
     const env = environment ?? hostEnvironment;
     yield* requireModel(env);
     const override = settings.commandPath.trim();

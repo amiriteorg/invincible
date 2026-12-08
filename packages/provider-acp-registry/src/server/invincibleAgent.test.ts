@@ -388,6 +388,30 @@ describe("Invincible-Agent in a server's agent catalog", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect.each(["binary", "uvx"] as const)(
+    "refuses an agent whose settings choose the %s distribution, and installs nothing",
+    (distribution) =>
+      Effect.gen(function* () {
+        const toolchain = yield* makeToolchain({ INVINCIBLE_AGENT_MODEL: "deepseek-flash" });
+        yield* Effect.gen(function* () {
+          const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
+          const chosen = settings({ distribution });
+          const unready = yield* Effect.flip(catalog.inspect(chosen));
+          expect(unready.reason).toBe("agent_not_configured");
+          expect(unready.detail).toContain(distribution);
+          const unstarted = yield* Effect.flip(
+            catalog.resolve(chosen, "/workspace").pipe(Effect.scoped),
+          );
+          expect(unstarted.reason).toBe("agent_not_configured");
+          expect(yield* toolchain.npmCalls).toHaveLength(0);
+          // npm's own distribution, named or left to the catalog, is the one it runs.
+          expect(yield* catalog.inspect(settings({ distribution: "npx" }))).toMatchObject({
+            status: "ready",
+          });
+        }).pipe(Effect.provide(catalogLayer(toolchain.environment)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("is ready on a server with npm, though its agent's PATH holds node alone", () =>
     Effect.gen(function* () {
       const toolchain = yield* makeToolchain();
