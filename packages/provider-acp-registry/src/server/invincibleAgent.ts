@@ -1,7 +1,8 @@
 /**
- * Invincible-Agent beside the ACP Registry's agents (FORK.md, "How it differs"). It is on neither
- * the registry nor npm, so npm builds the pinned commit from GitHub into a folder of its own; a
- * release moves the pin. Its model and API key are its own environment variables.
+ * Invincible-Agent beside the ACP Registry's agents (FORK.md, "How it differs"). npm installs the
+ * version a release pins from the npm registry into a folder of its own, checked against the
+ * tarball's integrity the release pins too; a release moves the pin. Its model and API key are
+ * its own environment variables.
  */
 import type { AcpRegistrySearchAgent, AcpRegistrySearchResult } from "@t3tools/contracts";
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
@@ -24,15 +25,15 @@ import type { AcpRegistrySettings } from "../settings.ts";
 import type * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 
 export const INVINCIBLE_AGENT_ID = "invincible-agent";
-/** The commit every server of a release installs; only a reviewed change moves it. */
-export const INVINCIBLE_AGENT_COMMIT = "d591f77838e67e87d42833c4352ec008eb45535c";
-/** Its package.json's at that commit, which the installed copy must report. */
-const PACKAGE_VERSION = "0.1.0";
 const PACKAGE_NAME = "invincible-agent";
-/** As the app shows it: the package's version with the commit, so two commits never read alike. */
-export const INVINCIBLE_AGENT_VERSION = `${PACKAGE_VERSION}+${INVINCIBLE_AGENT_COMMIT.slice(0, 12)}`;
-// Over HTTPS, which a server without GitHub SSH keys reaches too.
-const PACKAGE_SPEC = `git+https://github.com/amiriteorg/invincible-agent.git#${INVINCIBLE_AGENT_COMMIT}`;
+/** The npm version every server of a release installs; only a reviewed change moves it. */
+export const INVINCIBLE_AGENT_VERSION = "0.2.0";
+/**
+ * That version's tarball as the npm registry gives it (`dist.integrity`): npm checks the tarball
+ * against the registry's, and the install against this. 0.2.0 isn't on npm yet: this placeholder
+ * matches no tarball, so every install refuses until the published one's integrity replaces it.
+ */
+export const INVINCIBLE_AGENT_INTEGRITY = "sha512-TODO-at-publish";
 const REPOSITORY = "https://github.com/amiriteorg/invincible-agent";
 const NAME = "Invincible-Agent";
 const AUTHORS = ["amiriteorg"];
@@ -56,21 +57,33 @@ const SEARCH_AGENT: AcpRegistrySearchAgent = {
   website: null,
   repository: REPOSITORY,
   icon: null,
-  // npm installs it, from a commit git's hash pins as an npx package's exact version would.
+  // npm installs it, at the exact version and tarball the release pins.
   distribution: "npx",
   integrity: "registry",
 };
 
-const Receipt = Schema.Struct({ commit: Schema.String, version: Schema.String });
+const Receipt = Schema.Struct({ version: Schema.String, integrity: Schema.String });
 const decodeReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Receipt));
 const encodeReceipt = Schema.encodeSync(Schema.fromJsonString(Receipt));
 const encodeLaunchIdentity = Schema.encodeSync(
   Schema.fromJsonString(
-    Schema.Struct({ commit: Schema.String, commandOverride: Schema.optionalKey(Schema.String) }),
+    Schema.Struct({ version: Schema.String, commandOverride: Schema.optionalKey(Schema.String) }),
   ),
 );
 const decodeManifest = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ name: Schema.String, version: Schema.String })),
+);
+// npm writes the tarball it installed, and its integrity, in the prefix's hidden lockfile, also
+// with package-lock off.
+const decodeHiddenLockfile = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      packages: Schema.Record(
+        Schema.String,
+        Schema.Struct({ integrity: Schema.optionalKey(Schema.String) }),
+      ),
+    }),
+  ),
 );
 
 function matches(query: string): boolean {
@@ -111,7 +124,7 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
   const { fail } = options;
 
   const agentDirectory = path.join(options.toolsDir, INVINCIBLE_AGENT_ID);
-  const installRoot = path.join(agentDirectory, INVINCIBLE_AGENT_COMMIT);
+  const installRoot = path.join(agentDirectory, INVINCIBLE_AGENT_VERSION);
   const packageRoot = (prefix: string) => path.join(prefix, "node_modules", PACKAGE_NAME);
   const cliPath = (prefix: string) => path.join(packageRoot(prefix), "dist", "cli.js");
 
@@ -176,16 +189,16 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
     );
     if (
       Option.isNone(receipt) ||
-      receipt.value.commit !== INVINCIBLE_AGENT_COMMIT ||
-      receipt.value.version !== PACKAGE_VERSION
+      receipt.value.version !== INVINCIBLE_AGENT_VERSION ||
+      receipt.value.integrity !== INVINCIBLE_AGENT_INTEGRITY
     ) {
       return false;
     }
     return yield* fileSystem.exists(cliPath(installRoot)).pipe(Effect.orElseSucceed(() => false));
   });
 
-  // Built in a folder of its own and moved into place whole, so a stopped install never looks
-  // installed; then its own --version must name the pinned version.
+  // Installed in a folder of its own and moved into place whole, so a stopped install never looks
+  // installed; the tarball must be the pinned one, and its own --version must name the pin.
   const install = Effect.fn("InvincibleAgent.install")(function* (environment: NodeJS.ProcessEnv) {
     if (yield* isInstalled) return;
     const npm = yield* resolveExecutable("npm", environment);
@@ -207,25 +220,24 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
       fileSystem.makeTempDirectory({ directory: agentDirectory, prefix: ".install-" }),
       (staging) =>
         Effect.gen(function* () {
-          // A project install into the folder: npm 11 installs a git package globally without
-          // the dev dependencies its prepare script builds with. A server started by npm has
-          // npm_config_* variables that would point it elsewhere.
+          // A project install into the folder. A server started by npm has npm_config_* variables
+          // that would point it elsewhere.
           const npmEnvironment = Object.fromEntries(
             Object.entries(environment).filter(
               ([key]) => !/^npm_config_(?:prefix|global|location)$/iu.test(key),
             ),
           );
-          // npm 12 fetches no git package unless allowed (EALLOWGIT); npm 11 knows the setting, npm 10 ignores it.
+          // The published package carries its build, so no script of it or its dependencies runs.
           const installed = yield* run(
             npm,
             [
               "install",
-              "--allow-git=root",
+              "--ignore-scripts",
               "--no-audit",
               "--no-fund",
               "--prefix",
               staging,
-              PACKAGE_SPEC,
+              `${PACKAGE_NAME}@${INVINCIBLE_AGENT_VERSION}`,
             ],
             npmEnvironment,
             INSTALL_TIMEOUT,
@@ -245,14 +257,29 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
           if (
             Option.isNone(manifest) ||
             manifest.value.name !== PACKAGE_NAME ||
-            manifest.value.version !== PACKAGE_VERSION
+            manifest.value.version !== INVINCIBLE_AGENT_VERSION
           ) {
             const found = Option.isSome(manifest)
               ? `${manifest.value.name} ${manifest.value.version}`
               : "no package";
             return yield* fail(
               "install_failed",
-              `npm installed ${found}, not ${PACKAGE_NAME} ${PACKAGE_VERSION}.`,
+              `npm installed ${found}, not ${PACKAGE_NAME} ${INVINCIBLE_AGENT_VERSION}.`,
+            );
+          }
+          const lockfile = yield* fileSystem
+            .readFileString(path.join(staging, "node_modules", ".package-lock.json"))
+            .pipe(
+              Effect.map(decodeHiddenLockfile),
+              Effect.orElseSucceed(() => Option.none()),
+            );
+          const integrity = Option.isSome(lockfile)
+            ? lockfile.value.packages[`node_modules/${PACKAGE_NAME}`]?.integrity
+            : undefined;
+          if (integrity !== INVINCIBLE_AGENT_INTEGRITY) {
+            return yield* fail(
+              "install_failed",
+              `npm installed ${PACKAGE_NAME} ${INVINCIBLE_AGENT_VERSION} from a tarball whose integrity is ${integrity ?? "unknown"}, not the pinned ${INVINCIBLE_AGENT_INTEGRITY}.`,
             );
           }
           const reported = yield* run(
@@ -261,15 +288,15 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
             environment,
             VERSION_TIMEOUT,
           );
-          if (reported.exitCode !== 0 || reported.stdout !== PACKAGE_VERSION) {
+          if (reported.exitCode !== 0 || reported.stdout !== INVINCIBLE_AGENT_VERSION) {
             return yield* fail(
               "install_failed",
-              `The installed Invincible-Agent reports version "${reported.stdout}", not ${PACKAGE_VERSION}: ${reported.stderr}`,
+              `The installed Invincible-Agent reports version "${reported.stdout}", not ${INVINCIBLE_AGENT_VERSION}: ${reported.stderr}`,
             );
           }
           yield* fileSystem.writeFileString(
             path.join(staging, "installed.json"),
-            `${encodeReceipt({ commit: INVINCIBLE_AGENT_COMMIT, version: PACKAGE_VERSION })}\n`,
+            `${encodeReceipt({ version: INVINCIBLE_AGENT_VERSION, integrity: INVINCIBLE_AGENT_INTEGRITY })}\n`,
           );
           // A copy without a valid receipt is an install that stopped part way.
           yield* fileSystem.remove(installRoot, { recursive: true, force: true });
@@ -326,8 +353,8 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
     yield* requireModel(env);
     const override = settings.commandPath.trim();
     // The settings' executable override runs in place of the installed copy, as for any agent.
-    // A copy not yet installed is built with the server's own npm and node (as `resolve` builds
-    // it), and runs on the agent's node.
+    // A copy not yet installed is installed with the server's own npm and node (as `resolve`
+    // installs it), and runs on the agent's node.
     const runners: ReadonlyArray<readonly [string, NodeJS.ProcessEnv]> = override
       ? [[override, env]]
       : (yield* isInstalled)
@@ -354,7 +381,7 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
       version: override ? null : INVINCIBLE_AGENT_VERSION,
       distribution: "npx",
       launchIdentity: encodeLaunchIdentity({
-        commit: INVINCIBLE_AGENT_COMMIT,
+        version: INVINCIBLE_AGENT_VERSION,
         ...(override ? { commandOverride: override } : {}),
       }),
       documentationUrl: REPOSITORY,
@@ -368,8 +395,7 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
     const env = environment ?? hostEnvironment;
     yield* requireModel(env);
     const override = settings.commandPath.trim();
-    // Built with the server's own variables: npm runs every package's install scripts, and the
-    // agent's hold its keys.
+    // Installed with the server's own variables: the agent's hold its keys.
     if (!override) yield* ensureInstalled(hostEnvironment);
     const command = yield* resolveExecutable(override || "node", env);
     if (command === undefined) {

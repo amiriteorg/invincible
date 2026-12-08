@@ -20,14 +20,14 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { AcpRegistrySettings } from "../settings.ts";
 import * as AcpRegistrySupport from "./AcpRegistrySupport.ts";
 import {
-  INVINCIBLE_AGENT_COMMIT,
   INVINCIBLE_AGENT_ID,
+  INVINCIBLE_AGENT_INTEGRITY,
   INVINCIBLE_AGENT_VERSION,
 } from "./invincibleAgent.ts";
 
 // Invincible-Agent as a server's catalog offers it beside the ACP Registry's agents: built through
-// layerFromHost, as the server builds it, with a stand-in npm that "installs" a package whose CLI
-// prints the version it was given.
+// layerFromHost, as the server builds it, with a stand-in npm that "installs" the version it is
+// asked for, records the tarball's integrity as npm does, and whose CLI prints that version.
 
 const decodeSettings = Schema.decodeSync(AcpRegistrySettings);
 const REGISTRY = JSON.stringify({
@@ -42,18 +42,27 @@ const REGISTRY = JSON.stringify({
     },
   ],
 });
+/** A tarball's integrity as the stand-in registry and npm give it: the pin's is the source's. */
+const integrityOf = (version: string) =>
+  version === INVINCIBLE_AGENT_VERSION
+    ? INVINCIBLE_AGENT_INTEGRITY
+    : `sha512-${Buffer.from(`fake tarball ${version}`).toString("base64")}`;
 const FAKE_NPM = `#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_NPM_LOG"
 env > "$FAKE_NPM_LOG.env"
 [ "$1" = install ] || exit 64
-prefix= previous=
-for arg in "$@"; do [ "$previous" = --prefix ] && prefix=$arg; previous=$arg; done
+prefix= previous= spec=
+for arg in "$@"; do [ "$previous" = --prefix ] && prefix=$arg; previous=$arg; spec=$arg; done
 [ -n "$prefix" ] || exit 64
+case "$spec" in invincible-agent@*) version=\${spec#invincible-agent@} ;; *) exit 64 ;; esac
 if [ -n "$FAKE_NPM_FAIL" ]; then printf 'npm error %s\\n' "$FAKE_NPM_FAIL" >&2; exit 1; fi
+eval "integrity=\\\${FAKE_IA_INTEGRITY:-\\\${FAKE_IA_INTEGRITY_$(printf %s "$version" | tr . _)}}"
+built=\${FAKE_IA_VERSION:-$version}
 root="$prefix/node_modules/invincible-agent"
 mkdir -p "$root/dist"
-printf '{"name":"invincible-agent","version":"%s"}\\n' "\${FAKE_IA_VERSION:-0.1.0}" > "$root/package.json"
-printf 'process.stdout.write("%s\\\\n");\\n' "\${FAKE_IA_VERSION:-0.1.0}" > "$root/dist/cli.js"
+printf '{"name":"invincible-agent","version":"%s"}\\n' "$built" > "$root/package.json"
+printf 'process.stdout.write("%s\\\\n");\\n' "$built" > "$root/dist/cli.js"
+printf '{"lockfileVersion":3,"packages":{"node_modules/invincible-agent":{"version":"%s","integrity":"%s"}}}\\n' "$built" "$integrity" > "$prefix/node_modules/.package-lock.json"
 `;
 
 const settings = (input: Partial<AcpRegistrySettings> = {}) =>
@@ -88,6 +97,12 @@ const makeToolchain = Effect.fn("invincibleAgent.test.makeToolchain")(function* 
       ...host,
       PATH: `${bin}:${host.PATH ?? ""}`,
       FAKE_NPM_LOG: log,
+      ...Object.fromEntries(
+        [INVINCIBLE_AGENT_VERSION, "0.3.0", "0.4.0"].map((version) => [
+          `FAKE_IA_INTEGRITY_${version.replaceAll(".", "_")}`,
+          integrityOf(version),
+        ]),
+      ),
       ...extra,
     } satisfies NodeJS.ProcessEnv,
   };
@@ -156,7 +171,7 @@ describe("Invincible-Agent in a server's agent catalog", () => {
   );
 
   it.effect(
-    "installs the pinned commit once, and starts it in ACP with its agent's variables",
+    "installs the pinned npm version once, and starts it in ACP with its agent's variables",
     () =>
       Effect.gen(function* () {
         const toolchain = yield* makeToolchain();
@@ -181,9 +196,10 @@ describe("Invincible-Agent in a server's agent catalog", () => {
           yield* catalog.prepare({ agentId: INVINCIBLE_AGENT_ID });
           const calls = yield* toolchain.npmCalls;
           expect(calls).toHaveLength(1);
+          // A published package carries its build: no script runs, and no git is fetched.
           expect(calls[0]).toMatch(
             new RegExp(
-              `^install --allow-git=root --no-audit --no-fund --prefix \\S+ git\\+https://github\\.com/amiriteorg/invincible-agent\\.git#${INVINCIBLE_AGENT_COMMIT}$`,
+              `^install --ignore-scripts --no-audit --no-fund --prefix \\S+ invincible-agent@${INVINCIBLE_AGENT_VERSION.replaceAll(".", "\\.")}$`,
               "u",
             ),
           );
@@ -199,7 +215,7 @@ describe("Invincible-Agent in a server's agent catalog", () => {
             .pipe(Effect.scoped);
           const cli = path.join(
             directory,
-            INVINCIBLE_AGENT_COMMIT,
+            INVINCIBLE_AGENT_VERSION,
             "node_modules",
             "invincible-agent",
             "dist",
@@ -243,7 +259,7 @@ describe("Invincible-Agent in a server's agent catalog", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("takes a newly pinned commit at the agent's next start", () =>
+  it.effect("takes a newly pinned version at the agent's next start", () =>
     Effect.gen(function* () {
       const toolchain = yield* makeToolchain({ INVINCIBLE_AGENT_MODEL: "deepseek-flash" });
       yield* Effect.gen(function* () {
@@ -251,7 +267,7 @@ describe("Invincible-Agent in a server's agent catalog", () => {
         const fileSystem = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const directory = yield* agentDirectory;
-        // What the release before this one installed.
+        // What a release before this one installed: a commit npm built from git.
         const previous = path.join(directory, "0".repeat(40));
         yield* fileSystem.makeDirectory(previous, { recursive: true });
         yield* fileSystem.writeFileString(path.join(previous, "installed.json"), "{}");
@@ -261,7 +277,16 @@ describe("Invincible-Agent in a server's agent catalog", () => {
           version: INVINCIBLE_AGENT_VERSION,
         });
         const resolved = yield* catalog.resolve(settings(), "/workspace").pipe(Effect.scoped);
-        expect(resolved.spawn.args[0]).toContain(INVINCIBLE_AGENT_COMMIT);
+        expect(resolved.spawn.args[0]).toBe(
+          path.join(
+            directory,
+            INVINCIBLE_AGENT_VERSION,
+            "node_modules",
+            "invincible-agent",
+            "dist",
+            "cli.js",
+          ),
+        );
         expect(yield* toolchain.npmCalls).toHaveLength(1);
       }).pipe(Effect.provide(catalogLayer(toolchain.environment)));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
@@ -318,7 +343,16 @@ describe("Invincible-Agent in a server's agent catalog", () => {
   );
 
   it.effect.each([
-    { name: "a build of another version", extra: { FAKE_IA_VERSION: "9.9.9" }, says: "0.1.0" },
+    {
+      name: "a build of another version",
+      extra: { FAKE_IA_VERSION: "9.9.9" },
+      says: `9.9.9, not invincible-agent ${INVINCIBLE_AGENT_VERSION}`,
+    },
+    {
+      name: "a tarball other than the pinned one",
+      extra: { FAKE_IA_INTEGRITY: "sha512-c29tZXRoaW5nIGVsc2U=" },
+      says: "sha512-c29tZXRoaW5nIGVsc2U=",
+    },
     { name: "a failed npm", extra: { FAKE_NPM_FAIL: "ETARGET" }, says: "ETARGET" },
   ])("refuses $name and leaves nothing installed", ({ extra, says }) =>
     Effect.gen(function* () {
