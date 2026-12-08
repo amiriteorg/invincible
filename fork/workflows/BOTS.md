@@ -59,9 +59,14 @@ since the keeper only passes messages on; left out, it's the project's default. 
 stores `rooms/<project>` → the thread. A project has one room: `room-open` run again stops, and names the room's thread.
 To open another, delete `rooms/<project>` first.
 
+`command` is the command the keeper runs: `invapp` when left out. In a zone on Ultra it's the zone's own,
+`invapp-<zone>` (`fork/ultra/setup.sh`), which the zone's `PATH` reaches through `/usr/local/bin`
+(`fork/ultra/invz.service`). It is a name or a path, letters, digits and `._/-` alone, so the shell reads nothing else
+in it; any other is refused before the run starts.
+
 **The keeper** is the room's agent. Its only job is to pass each of the owner's messages, verbatim, to
-`invapp workflow start room --key room-<uuid> --input {project, text}`, and to read the reports. It never decides who
-a message is for, and never answers or does one itself.
+`<command> workflow start room --key room-<uuid> --input {project, text}`, and to read the reports. It never decides
+who a message is for, and never answers or does one itself.
 
 - It builds the input with Node from a quoted heredoc, never by hand, so quotes, `$`, backticks and new lines reach the
   room as written.
@@ -161,14 +166,11 @@ None of this has run on a zone yet.
 1. Turn workflows on in the zone (Settings → Labs → Workflows).
 2. Copy `bot.ts` and `lib/` into the zone's workflows folder, `/home/invz-inv2a/.invincible-app/workflows/`, as the
    zone's user, as the PR loop and the team are installed. The server reloads the folder.
-3. Check that the keeper can run the command. On Ultra, a zone's command is `invapp-<zone>`, in `/usr/local/bin`
-   (`fork/ultra/setup.sh`). Its unit's `PATH` puts the zone's `~/.local/bin` first, then its Node
-   (`fork/ultra/invz.service`). In a full-access thread of the project on inv2a, have the agent run
-   `command -v invapp invapp-inv2a node; echo "$PATH"`. With no `invapp` there, link one, as the zone's user:
-   `ln -s /usr/local/bin/invapp-inv2a ~/.local/bin/invapp`.
+3. Check that a thread's agent reaches the zone's command and Node: in a full-access thread of the project on inv2a,
+   have it run `command -v invapp-inv2a node`.
 4. Write a bot: `invapp-inv2a workflow store set bots/docs '{"project":"/home/invz-inv2a/projects/web","agent":{…},"instructions":"…"}'`.
-5. Open the room, with a cheap model:
-   `invapp-inv2a workflow start room-open --key room-open/web --input '{"project":"/home/invz-inv2a/projects/web","model":{…}}'`.
+5. Open the room, with a cheap model and the zone's command:
+   `invapp-inv2a workflow start room-open --key room-open/web --input '{"project":"/home/invz-inv2a/projects/web","model":{…},"command":"invapp-inv2a"}'`.
 6. In the thread "Room", write `@docs what does the README say about setup?`. The Workflows page shows a `room` run,
    then `@docs: what does the README say about setup?`, and the report lands in the room.
    `invapp-inv2a workflow store list bots/docs/` shows the memory and the day's spend.

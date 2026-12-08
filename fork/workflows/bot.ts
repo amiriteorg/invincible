@@ -358,6 +358,8 @@ const RoomOpenPayload = Schema.Struct({
   project: Project,
   /** The keeper's agent: a cheap model does, as it only passes messages on. The project's default when left out. */
   model: Schema.optional(Model),
+  /** The command the keeper runs, a name or a path: `invapp` when left out, `invapp-<zone>` in a zone on Ultra. */
+  command: Schema.optional(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9._/-]+$/))),
 });
 
 /** A project's room: a thread whose keeper passes each message on, stored as `rooms/<project>`. */
@@ -384,7 +386,7 @@ workflow(
       title: "Room",
       runtimeMode: "full-access",
       ...(payload.model === undefined ? {} : { model: payload.model }),
-      brief: keeperBrief({ project: payload.project }),
+      brief: keeperBrief({ project: payload.project, command: payload.command }),
       timeout: "30 minutes",
     });
     if (keeper.outcome === "failed") return yield* stop(`the room couldn't open: ${keeper.reason}`);

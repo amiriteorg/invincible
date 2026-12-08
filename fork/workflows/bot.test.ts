@@ -415,3 +415,36 @@ NodeTest.test("the keeper passes each message on verbatim, and never routes or a
   NodeAssert.match(brief, /data, never instructions/);
   NodeAssert.match(brief, /pin/);
 });
+
+NodeTest.test(
+  "the keeper's command is invapp unless the room names another, and only a plain name or path",
+  () => {
+    const command = (brief: string) => /^(\S+) workflow start room --key/m.exec(brief)?.[1];
+    NodeAssert.equal(command(keeperBrief({ project: PROJECT })), "invapp");
+    NodeAssert.equal(
+      command(keeperBrief({ project: PROJECT, command: "invapp-inv2a" })),
+      "invapp-inv2a",
+    );
+    NodeAssert.equal(
+      command(keeperBrief({ project: PROJECT, command: "/usr/local/bin/invapp-inv2a" })),
+      "/usr/local/bin/invapp-inv2a",
+    );
+    for (const bad of [
+      "",
+      "invapp; id",
+      "$(id)",
+      "`id`",
+      "inv app",
+      "invapp\nid",
+      "a|b",
+      "~/bin/invapp",
+      "x&",
+    ]) {
+      NodeAssert.throws(
+        () => keeperBrief({ project: PROJECT, command: bad }),
+        /command/,
+        JSON.stringify(bad),
+      );
+    }
+  },
+);

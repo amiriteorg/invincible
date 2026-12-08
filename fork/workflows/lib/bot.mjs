@@ -357,9 +357,17 @@ export function dayQuestion({ name, text, reached }) {
 }
 
 const shellQuoted = (text) => `'${text.replaceAll("'", "'\\''")}'`;
+// The keeper's command: a name or a path, which the shell reads as nothing else (`invapp-<zone>` on Ultra).
+const COMMAND = /^[A-Za-z0-9._/-]+$/u;
 
-/** The keeper's brief, the room's first message: it passes each message on, verbatim, and decides nothing. */
-export function keeperBrief({ project }) {
+/**
+ * The keeper's brief, the room's first message: it passes each message on, verbatim, with `command`, and decides
+ * nothing.
+ */
+export function keeperBrief({ project, command = "invapp" }) {
+  if (typeof command !== "string" || !COMMAND.test(command)) {
+    throw new Error(`the keeper's command is a name or a path: not ${JSON.stringify(command)}`);
+  }
   return [
     `You keep this room, where the owner writes to the bots of the project at ${project}.`,
     "",
@@ -368,7 +376,7 @@ export function keeperBrief({ project }) {
     "To pass a message, run this, with the message exactly as the owner wrote it between the two ROOM_MESSAGE lines, and nothing else changed:",
     "",
     "```sh",
-    `invapp workflow start room --key "room-$(node -p 'crypto.randomUUID()')" --input "$(node -e 'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => console.log(JSON.stringify({ project: process.argv[1], text: s })))' ${shellQuoted(project)} <<'ROOM_MESSAGE'`,
+    `${command} workflow start room --key "room-$(node -p 'crypto.randomUUID()')" --input "$(node -e 'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => console.log(JSON.stringify({ project: process.argv[1], text: s })))' ${shellQuoted(project)} <<'ROOM_MESSAGE'`,
     "<the owner's message>",
     "ROOM_MESSAGE",
     ')"',
