@@ -133,11 +133,11 @@ const TeamResult = Schema.Struct({
   scopeViolations: Schema.Number,
   cost: Spent,
   reason: Schema.String,
+  /** What went wrong beside the run, which leaves how it ended as it was: a measurement line not written. */
+  warnings: Schema.Array(Schema.String),
 });
 
 const SPENT = "the budget is spent";
-// Each run's line for the measurement, beside the workflows folder: a change in it reloads them.
-const LOG = NodePath.join(import.meta.dirname, "..", "team.jsonl");
 // How many whole suites run at once on the zone, the team's runs together.
 const SUITES = { name: "team-checks", limit: 2 };
 type Result = typeof PartResult.Type;
@@ -305,13 +305,16 @@ export default workflow(
           scopeViolations: parts.filter((part) => part.result.outside.length > 0).length,
           cost: total,
           reason,
+          warnings: [] as Array<string>,
         };
-        yield* step.try(
+        // The measurement's line, in the server's home (TEAM.md, "7. Deliver"), whatever folder the definitions are in.
+        const recorded = yield* step.try(
           "record",
           { returns: Schema.Boolean },
           Effect.sync(() => {
+            if (run.home === undefined) throw new Error("the server names no home");
             NodeFS.appendFileSync(
-              LOG,
+              NodePath.join(run.home, "team.jsonl"),
               teamLine({
                 at: new Date().toISOString(),
                 run: run.id,
@@ -333,6 +336,12 @@ export default workflow(
             return true;
           }),
         );
+        // A line that can't be written (a full disk) leaves how the run ended as it was, but it isn't silent.
+        if (recorded.outcome === "failed") {
+          const warning = `measurement row not written: ${recorded.reason}`;
+          result.warnings.push(warning);
+          yield* title(`${teamTitle(payload.task, status, total)} · ${warning}`);
+        }
         return result;
       });
     // Before each turn the team starts, and before stopped parts go on: the run's spend, and theirs, against their
