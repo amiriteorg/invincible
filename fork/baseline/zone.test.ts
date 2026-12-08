@@ -1064,6 +1064,20 @@ NodeTest.test(
       down.out,
       "unknown (Cannot connect to the Docker daemon at unix:///var/run/docker.sock.)\n",
     );
+    // Nor is a docker that can't be run, or a "not found" that isn't Docker's word for no such one (a context's).
+    const missing = zone(
+      dir,
+      `mkdir -p "$1" && ln -sf "$(command -v grep)" "$(command -v head)" "$1/" && PATH=$1 owned container invz-inv2t-filter`,
+      NodePath.join(dir, "no-docker"),
+    );
+    NodeAssert.equal(missing.code, 1, missing.out);
+    NodeAssert.match(missing.out, /^unknown \(.*docker: command not found\)\n$/u);
+    const context = zone(
+      dir,
+      `docker() { echo 'Error: context "gone": context not found' >&2; return 1; }; owned container invz-inv2t-filter`,
+    );
+    NodeAssert.equal(context.code, 1, context.out);
+    NodeAssert.equal(context.out, 'unknown (Error: context "gone": context not found)\n');
     // Up: its own taken down and made again, hardened.
     const up = run(ours, "filter_up");
     NodeAssert.equal(up.code, 0, up.err);

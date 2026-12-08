@@ -385,14 +385,16 @@ filter_certs() {
 }
 
 # Whether a container or network of this name is the baseline's own, by its label (invz.baseline, this zone): "ours",
-# "none" where Docker says it has no such one, "another's", which is never reused or removed, or "unknown (<Docker's
-# word>)" where Docker doesn't answer, refused as another's is. owned container|network <name>
+# "none" where Docker says it has no such one (its own words, exit 1: not a shell's or a context's "not found"),
+# "another's", which is never reused or removed, or "unknown (<what was said>)" where Docker doesn't answer so, refused
+# as another's is. owned container|network <name>
 owned() {
-  local format='{{index .Labels "invz.baseline"}}' said
+  local format='{{index .Labels "invz.baseline"}}' said status=0
   [ "$1" = network ] || format='{{index .Config.Labels "invz.baseline"}}'
-  if said=$(docker "$1" inspect -f "$format" "$2" 2>&1); then
+  said=$(docker "$1" inspect -f "$format" "$2" 2>&1) || status=$?
+  if [ "$status" = 0 ]; then
     if [ "$said" = "$BASELINE_LABEL" ]; then echo ours; else echo "another's"; fi
-  elif grep -qiE 'no such|not found' <<< "$said"; then
+  elif [ "$status" = 1 ] && grep -qiE "^Error( response from daemon)?: (No such ($1|object): |$1 [^ ]+ not found)" <<< "$said"; then
     echo none
   else
     echo "unknown ($(head -1 <<< "$said"))"
