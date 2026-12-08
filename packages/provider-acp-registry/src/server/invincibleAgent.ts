@@ -357,7 +357,9 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
       const env = environment ?? hostEnvironment;
       yield* requireModel(env);
       const override = settings.commandPath.trim();
-      if (!override) yield* ensureInstalled(env);
+      // Built with the server's own variables: npm runs every package's install scripts, and the
+      // agent's hold its keys.
+      if (!override) yield* ensureInstalled(hostEnvironment);
       const command = yield* resolveExecutable(override || "node", env);
       if (command === undefined) {
         return yield* fail(

@@ -44,6 +44,7 @@ const REGISTRY = JSON.stringify({
 });
 const FAKE_NPM = `#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_NPM_LOG"
+env > "$FAKE_NPM_LOG.env"
 [ "$1" = install ] || exit 64
 prefix= previous=
 for arg in "$@"; do [ "$previous" = --prefix ] && prefix=$arg; previous=$arg; done
@@ -209,6 +210,31 @@ describe("Invincible-Agent in a server's agent catalog", () => {
           expect(yield* toolchain.npmCalls).toHaveLength(1);
         }).pipe(Effect.provide(catalogLayer(toolchain.environment)));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("builds with the server's environment, never its agent's secrets", () =>
+    Effect.gen(function* () {
+      const toolchain = yield* makeToolchain();
+      const agentEnvironment = {
+        ...toolchain.environment,
+        INVINCIBLE_AGENT_MODEL: "deepseek-flash",
+        DEEPSEEK_API_KEY: "test-fake-key-not-real",
+      };
+      yield* Effect.gen(function* () {
+        const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
+        const fileSystem = yield* FileSystem.FileSystem;
+        // Started before anything installed it, so the start builds it: npm runs every package's
+        // install scripts, which must not see the agent's keys.
+        const resolved = yield* catalog
+          .resolve(settings(), "/workspace", agentEnvironment)
+          .pipe(Effect.scoped);
+        expect(resolved.spawn.env?.DEEPSEEK_API_KEY).toBe("test-fake-key-not-real");
+        expect(yield* toolchain.npmCalls).toHaveLength(1);
+        const seen = yield* fileSystem.readFileString(`${toolchain.log}.env`);
+        expect(seen).toContain("FAKE_NPM_LOG=");
+        expect(seen).not.toContain("test-fake-key-not-real");
+      }).pipe(Effect.provide(catalogLayer(toolchain.environment)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("takes a newly pinned commit at the agent's next start", () =>
