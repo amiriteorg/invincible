@@ -1303,6 +1303,9 @@ NodeTest.test(
       "cat `printf /home/invz-inv2t`/.local/lib/agents/x/README.md",
       "cat x;/tmp/s/home/.local/lib/agents/x",
       "cat (/tmp/s/home/.local/lib/agents/x)",
+      // A brace is the shell's to expand: a range or a list can spell /home/ (#87's review of 2168194e97).
+      "ls /hom{d..f}/invz-inv2t/.local/lib/agents",
+      "ls /hom{e,x}/invz-inv2t/.local/lib/agents",
     ])
       NodeAssert.deepEqual(why(command, agent), [installed], command);
     for (const command of [

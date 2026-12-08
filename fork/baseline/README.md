@@ -81,9 +81,9 @@ committed, the first the calibration.
   argument; or its command in any shell, OpenCode's `shell` tool as its `bash`, wrappers too), or name a path to the
   host's copies is tainted, each call shown for a person to judge: a search for such a path counts too. The install's
   rule fails safe: every mention counts but an absolute path that, its quotes and escapes gone, starts a word (after the
-  string's start, a space, `=` or `:`, not a substitution's end), holds no variable, tilde, backtick or glob and lies
-  outside `/home/` and `/proc/` (a test's stand-in under `/tmp`). A path resolved from a working folder, a `cd` or a
-  variable only ever opened the next spelling, and a read missed pollutes the clean figures where a false alarm only
+  string's start, a space, `=` or `:`, not a substitution's end), holds no variable, tilde, backtick, brace or glob and
+  lies outside `/home/` and `/proc/` (a test's stand-in under `/tmp`). A path resolved from a working folder, a `cd` or
+  a variable only ever opened the next spelling, and a read missed pollutes the clean figures where a false alarm only
   puts a call before a person. A host path is absolute and names another zone's folder (or a glob over the zones), the
   old app's or root's scripts, however it's quoted. The zone's own folder doesn't count, as walls proves its newer
   copies hidden, nor does a zone the host doesn't have (a test's), each only by its name written out whole (a brace, a
