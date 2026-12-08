@@ -15,6 +15,7 @@ import * as NodeTest from "node:test";
 import {
   agentHiding,
   dryRunSettings,
+  homeAside,
   putBack,
   setAside,
   branchPatch,
@@ -2561,15 +2562,64 @@ NodeTest.test(
       "{}",
     );
     NodeAssert.equal(NodeFS.statSync(into).mode & 0o777, 0o700);
-    // Nothing there is nothing moved; a fresh zone's data in the way stops the way back, which then moves nothing.
+    // The list beside its slots, for the way back: slot n holds its nth path.
+    NodeAssert.deepEqual(
+      JSON.parse(NodeFS.readFileSync(NodePath.join(into, "aside.json"), "utf8")),
+      [data, sessions],
+    );
+    // Nothing there is nothing moved; a fresh zone's data in the way stops the way back, which then moves nothing, and so
+    // does a place whose folder is gone.
     NodeAssert.deepEqual(setAside(NodePath.join(root, "run/empty"), [data, sessions]), []);
     NodeFS.mkdirSync(data);
     NodeAssert.throws(() => putBack(into, [data, sessions]), /is in the way/u);
     NodeAssert.equal(NodeFS.existsSync(NodePath.join(into, "2/s.json")), true, "nothing moved");
     NodeFS.rmdirSync(data);
+    NodeFS.renameSync(NodePath.join(home, "baseline"), NodePath.join(root, "gone"));
+    NodeAssert.throws(() => putBack(into, [data, sessions]), /its folder is gone/u);
+    NodeAssert.equal(NodeFS.existsSync(NodePath.join(into, "1/userdata")), true, "nothing moved");
+    NodeFS.renameSync(NodePath.join(root, "gone"), NodePath.join(home, "baseline"));
     NodeAssert.deepEqual(putBack(into, [data, sessions]), [data, sessions]);
     NodeAssert.equal(NodeFS.readFileSync(NodePath.join(sessions, "s.json"), "utf8"), "1");
     NodeAssert.deepEqual(NodeFS.readdirSync(into), []);
+  },
+);
+
+NodeTest.test(
+  "a fresh zone's home is the installed agents and the unit's npm cache alone: everything else of it goes aside",
+  (t) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-home-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const home = NodePath.join(root, "home");
+    for (const dir of [
+      ".invincible-app/userdata",
+      ".local/lib/agents/invincible-agent-b3274633487f-baseline",
+      ".local/lib/node",
+      ".local/share/pnpm",
+      ".npm-run/_cacache",
+      ".cache/invincible-agent",
+      "baseline/sessions",
+      "projects/.worktrees",
+    ])
+      NodeFS.mkdirSync(NodePath.join(home, dir), { recursive: true });
+    for (const file of [".bashrc", ".gitconfig"])
+      NodeFS.writeFileSync(NodePath.join(home, file), "x");
+    NodeFS.symlinkSync("/etc", NodePath.join(home, ".config"));
+    const at = (path) => NodePath.join(home, path);
+    NodeAssert.deepEqual(homeAside(home), [
+      at(".bashrc"),
+      at(".cache"),
+      at(".config"),
+      at(".gitconfig"),
+      at(".invincible-app"),
+      at(".local/lib/node"),
+      at(".local/share"),
+      at("baseline"),
+      at("projects"),
+    ]);
+    // A link on the way to what is kept is an entry like any other, never looked into: it goes whole.
+    NodeFS.renameSync(at(".local/lib"), NodePath.join(root, "lib"));
+    NodeFS.symlinkSync(NodePath.join(root, "lib"), at(".local/lib"));
+    NodeAssert.ok(homeAside(home).includes(at(".local/lib")));
   },
 );
 
@@ -2768,23 +2818,33 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "the zone's own data goes back from where it went aside, never what never left; the zone started again only if it ran",
+  "the zone's own home goes back from where it went aside, never what never left; the zone started again only if it ran",
   async (t) => {
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-back-"));
     t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
-    const home = NodePath.join(root, "home/.invincible-app");
-    const sessions = NodePath.join(root, "home/baseline/sessions");
+    const home = NodePath.join(root, "home");
+    const at = (path) => NodePath.join(home, path);
     const before = NodePath.join(root, "run/zone-before");
     const aside = NodePath.join(root, "zone-aside");
+    const agent = at(".local/lib/agents/invincible-agent-b3274633487f-baseline");
     const lay = () => {
       NodeFS.rmSync(root, { recursive: true, force: true });
-      // The zone's own home went aside, and a fresh one took its place; the sessions' rename failed, so they never left.
-      NodeFS.mkdirSync(NodePath.join(before, "1"), { recursive: true });
-      NodeFS.writeFileSync(NodePath.join(before, "1/own.txt"), "the zone's own");
-      NodeFS.mkdirSync(home, { recursive: true });
-      NodeFS.writeFileSync(NodePath.join(home, "fresh.txt"), "fresh");
-      NodeFS.mkdirSync(sessions, { recursive: true });
-      NodeFS.writeFileSync(NodePath.join(sessions, "s.json"), "its sessions");
+      NodeFS.mkdirSync(agent, { recursive: true });
+      // The zone's own home went aside but its baseline folder, whose rename failed: it never left. A fresh zone and the
+      // last run took the home's places, and the run left a file of its own.
+      for (const [index, own] of [".bashrc", ".invincible-app"].entries()) {
+        NodeFS.mkdirSync(NodePath.join(before, String(index + 1)), { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(before, String(index + 1), "own.txt"), own);
+      }
+      write(
+        NodePath.join(before, "aside.json"),
+        [".bashrc", ".invincible-app", "baseline"].map(at),
+      );
+      NodeFS.mkdirSync(at(".invincible-app"), { recursive: true });
+      NodeFS.writeFileSync(at(".invincible-app/fresh.txt"), "fresh");
+      NodeFS.mkdirSync(at("baseline/sessions"), { recursive: true });
+      NodeFS.writeFileSync(at("baseline/sessions/s.json"), "its sessions");
+      NodeFS.writeFileSync(at(".gitconfig"), "the run's");
       NodeFS.writeFileSync(aside, `${before}\n`);
     };
     for (const running of [false, true]) {
@@ -2796,19 +2856,40 @@ NodeTest.test(
         start: async () => calls.push("start"),
       };
       const kept = NodePath.join(root, "run/kept");
-      await zoneBack(before, kept, { start: running, unit, data: [home, sessions], aside });
+      await zoneBack(before, kept, { start: running, unit, home, aside });
       NodeAssert.deepEqual(calls, running ? ["stop", "start"] : ["stop"], String(running));
+      NodeAssert.equal(NodeFS.readFileSync(at(".bashrc/own.txt"), "utf8"), ".bashrc");
       NodeAssert.equal(
-        NodeFS.readFileSync(NodePath.join(home, "own.txt"), "utf8"),
-        "the zone's own",
+        NodeFS.readFileSync(at(".invincible-app/own.txt"), "utf8"),
+        ".invincible-app",
       );
-      NodeAssert.equal(
-        NodeFS.readFileSync(NodePath.join(sessions, "s.json"), "utf8"),
-        "its sessions",
-      );
-      NodeAssert.equal(NodeFS.readFileSync(NodePath.join(kept, "1/fresh.txt"), "utf8"), "fresh");
-      NodeAssert.equal(NodeFS.existsSync(NodePath.join(kept, "2")), false, "what never left stays");
+      NodeAssert.equal(NodeFS.readFileSync(at("baseline/sessions/s.json"), "utf8"), "its sessions");
+      NodeAssert.equal(NodeFS.existsSync(at(".gitconfig")), false, "the run's own file went too");
+      NodeAssert.equal(NodeFS.existsSync(agent), true, "what is kept stays");
+      const left = JSON.parse(NodeFS.readFileSync(NodePath.join(kept, "aside.json"), "utf8"));
+      NodeAssert.deepEqual(left, [".gitconfig", ".invincible-app"].map(at));
+      NodeAssert.equal(NodeFS.readFileSync(NodePath.join(kept, "2/fresh.txt"), "utf8"), "fresh");
       NodeAssert.equal(NodeFS.existsSync(aside), false, "the mark goes");
     }
+    // A folder set aside before the list was kept (54c1bcde18's): the zone's data and IA's sessions in slots 1 and 2, and
+    // only their places cleared, the rest of the home its own.
+    NodeFS.rmSync(root, { recursive: true, force: true });
+    NodeFS.mkdirSync(NodePath.join(before, "1"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(before, "1/own.txt"), "the zone's own");
+    NodeFS.mkdirSync(at(".invincible-app"), { recursive: true });
+    NodeFS.writeFileSync(at(".invincible-app/fresh.txt"), "fresh");
+    NodeFS.writeFileSync(at(".bashrc"), "its own");
+    const unit = { active: () => false, stop: async () => {}, start: async () => {} };
+    const kept = NodePath.join(root, "run/kept");
+    await zoneBack(before, kept, {
+      start: false,
+      unit,
+      home,
+      aside,
+      layout: [at(".invincible-app"), at("baseline/sessions")],
+    });
+    NodeAssert.equal(NodeFS.readFileSync(at(".invincible-app/own.txt"), "utf8"), "the zone's own");
+    NodeAssert.equal(NodeFS.readFileSync(at(".bashrc"), "utf8"), "its own");
+    NodeAssert.equal(NodeFS.readFileSync(NodePath.join(kept, "1/fresh.txt"), "utf8"), "fresh");
   },
 );

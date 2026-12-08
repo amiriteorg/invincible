@@ -1399,11 +1399,13 @@ const present = (path) => {
 
 /**
  * The zone's data set aside into `into` (root's, 700), each path renamed in under its place in the list (1, 2, …): never
- * copied, so a link stays a link, and a move across filesystems fails rather than follow anything. The paths moved.
+ * copied, so a link stays a link, and a move across filesystems fails rather than follow anything. The list is kept
+ * beside them first, for the way back. The paths moved.
  */
 export function setAside(into, paths) {
   NodeFS.mkdirSync(into, { recursive: true, mode: 0o700 });
   NodeFS.chmodSync(into, 0o700);
+  write(NodePath.join(into, ASIDE_LIST), paths);
   const moved = [];
   paths.forEach((path, index) => {
     if (path === null || !present(path)) return;
@@ -1414,8 +1416,8 @@ export function setAside(into, paths) {
 }
 
 /**
- * The zone's data set aside, put back in its places by rename: refused, nothing moved, where anything has taken one. A
- * place's folder isn't made: root makes nothing in the zone's home.
+ * The zone's data set aside, put back in its places by rename: refused, nothing moved, where anything has taken one or
+ * its folder is gone. A place's folder isn't made: root makes nothing in the zone's home.
  */
 export function putBack(from, paths) {
   const places = paths.map((path, index) => ({
@@ -1425,17 +1427,61 @@ export function putBack(from, paths) {
   for (const { path, aside } of places)
     if (present(aside) && present(path))
       throw new Error(`${path} is in the way: the zone's data stays aside in ${from}`);
+  for (const { path, aside } of places)
+    if (present(aside) && !present(NodePath.dirname(path)))
+      throw new Error(`${path}: its folder is gone: the zone's data stays aside in ${from}`);
   const moved = [];
   for (const { path, aside } of places) {
     if (!present(aside)) continue;
     NodeFS.renameSync(aside, path);
     moved.push(path);
   }
+  NodeFS.rmSync(NodePath.join(from, ASIDE_LIST), { force: true });
   return moved;
 }
 
-/** What a team run's fresh zone starts without, each run's kept in its record: the server's home and IA's sessions. */
-const ZONE_DATA = [`${HOME}/.invincible-app`, SESSIONS];
+/** The zone's own data, the server's home: each team run's fresh, with walls' settings alone. */
+const APP_HOME = `${HOME}/.invincible-app`;
+/**
+ * What of the zone's home a team run starts with, as walls left it (TEAM-BENCH.md, "A run"): the installed agents, and
+ * the npm cache its unit empties at each start. The rest goes aside, each run's into its record, and the runner makes
+ * anew what a run needs: the zone's data with walls' settings, IA's sessions, the task's copies.
+ */
+const HOME_KEPT = [".local/lib/agents", ".npm-run"];
+/** The list a folder set aside keeps beside its slots. */
+const ASIDE_LIST = "aside.json";
+/** A folder set aside before the list was kept (54c1bcde18's fresh-zone trial): the zone's data and IA's sessions. */
+const ASIDE_UNLISTED = [APP_HOME, SESSIONS];
+
+/**
+ * What of a home goes aside for a fresh zone, in order: each entry but those kept, looked into only where it is a folder
+ * on the way to one. A link is never looked into: it goes whole.
+ */
+export function homeAside(home, kept = HOME_KEPT) {
+  const aside = [];
+  const look = (dir, at) => {
+    for (const name of NodeFS.readdirSync(dir).sort()) {
+      const path = at === "" ? name : `${at}/${name}`;
+      if (kept.includes(path)) continue;
+      const full = NodePath.join(dir, name);
+      if (kept.some((one) => one.startsWith(`${path}/`)) && NodeFS.lstatSync(full).isDirectory())
+        look(full, path);
+      else aside.push(full);
+    }
+  };
+  look(home, "");
+  return aside;
+}
+
+/** The list a folder set aside keeps, or null where it keeps none (one set aside before the list was kept). */
+function asideListed(from) {
+  const file = NodePath.join(from, ASIDE_LIST);
+  if (!present(file)) return null;
+  const listed = JSON.parse(NodeFS.readFileSync(file, "utf8"));
+  if (!Array.isArray(listed) || !listed.every((path) => typeof path === "string"))
+    throw new Error(`${file} isn't the list of what went aside: the zone's data stays aside`);
+  return listed;
+}
 /** Where a team batch names the folder holding the zone's own data, until it is back (zone.sh teardown reads it too). */
 const ZONE_ASIDE = NodePath.join(WORK, "zone-aside");
 
@@ -1471,24 +1517,25 @@ const ZONE_UNIT = {
 
 /** The zone's settings as walls left them: aside in the batch's folder once there, else in place, read as its user. */
 function walledSettings(before) {
-  const aside = NodePath.join(before, "1", "userdata", "settings.json");
-  if (NodeFS.existsSync(aside)) return zoneSettings(NodeFS.readFileSync(aside, "utf8"));
-  const read = exec("cat", ["--", `${ZONE_DATA[0]}/userdata/settings.json`], { as: USER });
+  const slot = (asideListed(before) ?? ASIDE_UNLISTED).indexOf(APP_HOME) + 1;
+  const aside = NodePath.join(before, String(slot), "userdata", "settings.json");
+  if (slot > 0 && NodeFS.existsSync(aside)) return zoneSettings(NodeFS.readFileSync(aside, "utf8"));
+  const read = exec("cat", ["--", `${APP_HOME}/userdata/settings.json`], { as: USER });
   return zoneSettings(read.code === 0 ? String(read.stdout) : "");
 }
 
 /**
- * A fresh zone for a team run (TEAM-BENCH.md, "A run"): the zone stopped, its data set aside into `into`, a fresh home
- * made as its user with walls' settings alone, IA's sessions folder empty, the team workflow from the release walls
- * checked (none where `release` is null, the trial's), and the zone started again.
+ * A fresh zone for a team run (TEAM-BENCH.md, "A run"): the zone stopped, its home but what is kept set aside into `into`,
+ * fresh data made as its user with walls' settings alone, IA's sessions folder empty, the team workflow from the release
+ * walls checked (none where `release` is null, the trial's), and the zone started again.
  */
 async function freshZone(into, { settings, release, agent = null }, unit = ZONE_UNIT) {
   const workflows = release === null ? null : NodePath.join(release, "fork", "workflows");
   if (workflows !== null && !NodeFS.existsSync(NodePath.join(workflows, "team.ts")))
     throw new BatchStop(`the zone's release has no team workflow (${workflows}/team.ts)`);
   await unit.stop();
-  setAside(into, ZONE_DATA);
-  const home = ZONE_DATA[0];
+  setAside(into, homeAside(HOME));
+  const home = APP_HOME;
   must(
     exec("mkdir", ["-p", "-m", "700", `${home}/userdata`, `${home}/workflows`, SESSIONS], {
       as: USER,
@@ -1531,22 +1578,27 @@ async function freshZone(into, { settings, release, agent = null }, unit = ZONE_
 }
 
 /**
- * The zone's own data back after a team batch: what went aside into `before` put back, what the zone holds in those
- * places kept in `last`, and the zone started again only where it ran before (`start`; zone.sh teardown leaves it).
+ * The zone's own home back after a team batch: what went aside into `before` put back, what the zone holds then kept in
+ * `last`, and the zone started again only where it ran before (`start`; zone.sh teardown leaves it).
  */
 export async function zoneBack(
   before,
   last,
-  { start = true, unit = ZONE_UNIT, data = ZONE_DATA, aside = ZONE_ASIDE } = {},
+  { start = true, unit = ZONE_UNIT, home = HOME, aside = ZONE_ASIDE, layout = ASIDE_UNLISTED } = {},
 ) {
   await unit.stop();
+  const listed = asideListed(before);
+  const data = listed ?? layout;
   // Only the places whose own data went aside: one whose rename failed never left, and stays as it is.
-  const went = data.map((path, index) =>
-    present(NodePath.join(before, String(index + 1))) ? path : null,
-  );
-  if (went.some((path) => path !== null)) {
-    // A fresh start that failed half way used `last` already: what the zone holds then goes beside it.
-    setAside(NodeFS.existsSync(last) ? `${last}-${Date.now()}` : last, went);
+  const went = data.filter((_, index) => present(NodePath.join(before, String(index + 1))));
+  if (went.length > 0) {
+    // All the home holds but what is kept goes beside it, but a place whose own never left; a folder set aside before
+    // the list was kept had its two places alone. A fresh start that failed half way used `last` already.
+    const now =
+      listed === null
+        ? went
+        : homeAside(home).filter((path) => !data.includes(path) || went.includes(path));
+    setAside(NodeFS.existsSync(last) ? `${last}-${Date.now()}` : last, now);
     putBack(before, data);
   }
   NodeFS.rmSync(aside, { force: true });
@@ -1581,8 +1633,10 @@ export async function freshTrial(out, options, { unit = ZONE_UNIT, say = console
     );
     return 1;
   }
+  // What of its home goes aside, as the trial finds it: each the very same once back.
+  const own = homeAside(HOME);
   const inodes = () => {
-    const stat = exec("stat", ["-c", "%i", "--", ...ZONE_DATA], { as: USER });
+    const stat = exec("stat", ["-c", "%i", "--", ...own], { as: USER });
     return stat.code === 0 ? lines(stat.stdout).join(", ") : null;
   };
   const runs = () => {
@@ -1600,7 +1654,7 @@ export async function freshTrial(out, options, { unit = ZONE_UNIT, say = console
     release !== null && NodeFS.existsSync(NodePath.join(release, "fork", "workflows", "team.ts"));
   const had = { inodes: inodes(), runs: runs() };
   said(
-    `the zone's data folders (inodes ${had.inodes}) and its ${had.runs} runs`,
+    `the zone's home (${own.length} entries, inodes ${had.inodes}) and its ${had.runs} runs`,
     had.inodes !== null && had.runs !== null,
   );
   // Without them, nothing could show the zone's own data came back: nothing moves.
@@ -1611,7 +1665,7 @@ export async function freshTrial(out, options, { unit = ZONE_UNIT, say = console
     said("a fresh zone started and answers");
     const fresh = runs();
     said(`a fresh zone has no run (${fresh})`, fresh === 0);
-    const read = exec("cat", ["--", `${ZONE_DATA[0]}/userdata/settings.json`], { as: USER });
+    const read = exec("cat", ["--", `${APP_HOME}/userdata/settings.json`], { as: USER });
     let seen = null;
     try {
       seen = JSON.parse(String(read.stdout));
@@ -1629,7 +1683,7 @@ export async function freshTrial(out, options, { unit = ZONE_UNIT, say = console
       team
         ? "the team workflow is in its workflows folder"
         : "the release has no team workflow yet: its copy wasn't tried",
-      !team || exec("test", ["-f", `${ZONE_DATA[0]}/workflows/team.ts`], { as: USER }).code === 0,
+      !team || exec("test", ["-f", `${APP_HOME}/workflows/team.ts`], { as: USER }).code === 0,
     );
     said(
       "IA's sessions folder is empty",
@@ -1639,7 +1693,7 @@ export async function freshTrial(out, options, { unit = ZONE_UNIT, say = console
     await zoneBack(before, NodePath.join(out, "trial-fresh"), { start: running, unit });
   }
   const back = { inodes: inodes(), runs: runs() };
-  said(`the zone's own folders are back (inodes ${back.inodes})`, back.inodes === had.inodes);
+  said(`the zone's own home is back (inodes ${back.inodes})`, back.inodes === had.inodes);
   said(`and its runs (${back.runs})`, back.runs === had.runs);
   // The dry run: team-1's three arms through the real workflow engine on fresh zones, with an agent that spends nothing,
   // to a record per arm and a report row each, before the calibration spends anything.
@@ -3530,10 +3584,7 @@ async function run(out, options) {
       if (team) {
         fresh ??= dry
           ? {
-              settings: dryRunSettings(
-                walledSettings(zoneBefore),
-                `${ZONE_DATA[0]}/dry-run-agent.mjs`,
-              ),
+              settings: dryRunSettings(walledSettings(zoneBefore), `${APP_HOME}/dry-run-agent.mjs`),
               release: wallsRecord()?.release ?? null,
               agent: NodeFS.readFileSync(NodePath.join(HERE, "fake-agent.mjs")),
             }

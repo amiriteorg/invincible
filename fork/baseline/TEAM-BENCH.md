@@ -157,11 +157,12 @@ A harness `team` in `run.mjs`, with the baseline's zone, walls, copies, check, s
 
 A run:
 
-1. **A fresh zone.** The runner, already root, stops the zone. It moves the zone's data (`~/.invincible-app`) and IA's
-   sessions folder aside into the run's record folder (root's, mode 700). It starts the zone fresh, its walls checked
-   as before a task, and registers the provider instance (`invincible-baseline`) and the workflows again. The zone's
-   own data and IA's sessions folder are set aside this way before the batch's first run, and both go back at the
-   batch's end.
+1. **A fresh zone.** The runner, already root, stops the zone. It moves all of the zone's home aside into the run's
+   record folder (root's, mode 700) but an allow list: the installed agents (`.local/lib/agents`) and the npm cache
+   the zone's unit empties at each start (`.npm-run`). The zone's data (`~/.invincible-app`), IA's sessions, caches,
+   dotfiles and whatever a run left go with the rest. It starts the zone fresh, its walls checked as before a task,
+   with walls' settings alone, and registers the provider instance (`invincible-baseline`) and the workflows again.
+   The zone's own home is set aside this way before the batch's first run, and goes back at the batch's end.
 2. **A fresh copy** of the repository at the parent: the baseline's hand-over, a bare mirror, its remote and the
    project, added as a project of the zone's server.
 3. **The start:** `invapp workflow start team --key <task>-<arm>-<pass> --input <payload>`, through the zone's CLI, as
@@ -246,16 +247,16 @@ Each is a script, read before it runs, in a quiet window (none during the repeat
    zone;
 2. `zone.sh walls --harness team --budget 5`, which starts inv2t inside the team's walls;
 3. the fresh zone tried once (`fresh-trial.sh`) on the zone as step 2 left it: it starts nothing (a stopped zone, or
-   another harness's walls, it refuses before anything moves) and leaves the zone as it found it. The zone's own data
-   goes aside, a fresh zone starts, the same folders come back; then, once the zone's release has #99 (B's
-   `maxParts: 1` is in it), a dry run of team-1's three arms with an agent that spends nothing, to a record per arm
-   (its outcome `dry`, how the run ended beside it, in no count) and a report row each, so the calibration's first
-   run isn't where a wiring fault shows;
+   another harness's walls, it refuses before anything moves) and leaves the zone as it found it. The zone's home
+   goes aside but the allow list, a fresh zone starts, the same entries come back; then, once the zone's release has
+   #99 (B's `maxParts: 1` is in it), a dry run of team-1's three arms with an agent that spends nothing, to a record
+   per arm (its outcome `dry`, how the run ended beside it, in no count) and a report row each, so the calibration's
+   first run isn't where a wiring fault shows;
 4. the calibration task's three arms, at $5 (`zone.sh run --harness team --tasks team-1`), from which X is set, for the
    orchestrator to look at;
 5. `zone.sh walls --harness team --budget <X>`, then the batch (`zone.sh run --harness team`, the calibration left
    out), each run on a fresh zone, resuming where it stopped;
-6. the teardown, the zone's own data and IA's sessions folder put back where a runner stopped short of it.
+6. the teardown, the zone's own home put back where a runner stopped short of it.
 
 ## Limits
 
