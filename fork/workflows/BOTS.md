@@ -27,7 +27,8 @@ A bot is its record in the workflow store, `bots/<name>`:
 }
 ```
 
-- **The name** is `[a-z][a-z0-9-]{0,31}`. `all` is reserved.
+- **The name** is 1 to 32 lowercase letters, digits and dashes, from a letter to a letter or digit:
+  `[a-z]([a-z0-9-]{0,30}[a-z0-9])?`. It never ends in a dash, which a mention drops. `all` is reserved.
 - `project`: the repository's root folder, a project of this server. Its remote is `origin`.
 - `agent`: `{ instanceId, model, options? }`, as an agent step takes it. Bots are for Invincible-Agent, Claude Code and
   Antigravity. Codex is refused (see "Agents and writes").

@@ -86,7 +86,7 @@ const botFolder = (runId: string) => NodePath.join(import.meta.dirname, "..", "b
 const UNREAD = { pricedUsd: 0, costUsd: null };
 
 const BotPayload = Schema.Struct({
-  name: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,31}$/)),
+  name: Schema.String.check(Schema.isPattern(/^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/)),
   project: Project,
   text: Text,
 });

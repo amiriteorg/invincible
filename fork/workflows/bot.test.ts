@@ -142,15 +142,39 @@ NodeTest.test("the room says when a message reached no bot, or named one it hasn
   NodeAssert.match(roomNotice({ names: [], unknown: [], roster: [] }) ?? "", /has no bots/);
 });
 
-NodeTest.test("a bot's name is [a-z][a-z0-9-]{0,31}", () => {
-  for (const name of ["d", "docs", "docs-2", "a".repeat(32)]) {
-    NodeAssert.deepEqual(readBot(name, record()).problems, [], name);
-  }
-  for (const name of ["", "Docs", "2docs", "do_cs", "-docs", "a".repeat(33), "docs/x", "all"]) {
-    NodeAssert.ok(readBot(name, record()).problems.length > 0, name);
-    NodeAssert.equal(readBot(name, record()).bot, null, name);
-  }
-});
+NodeTest.test(
+  "a bot's name is 1 to 32 lowercase letters, digits and dashes, from a letter to a letter or digit",
+  () => {
+    for (const name of [
+      "d",
+      "docs",
+      "docs-2",
+      "a-b",
+      "a--b",
+      "a".repeat(32),
+      `${"a".repeat(31)}2`,
+    ]) {
+      NodeAssert.deepEqual(readBot(name, record()).problems, [], name);
+    }
+    // A trailing dash would never be reached: a mention drops it, so `@docs-` names docs.
+    for (const name of [
+      "",
+      "Docs",
+      "2docs",
+      "do_cs",
+      "-docs",
+      "docs-",
+      "docs--",
+      "a".repeat(33),
+      "docs/x",
+      "all",
+    ]) {
+      NodeAssert.ok(readBot(name, record()).problems.length > 0, name);
+      NodeAssert.equal(readBot(name, record()).bot, null, name);
+    }
+    NodeAssert.deepEqual(rosterOf([{ key: "bots/docs-", value: record() }], PROJECT), []);
+  },
+);
 
 NodeTest.test(
   "a record is checked: its project, agent, instructions, base, deliver and budget",

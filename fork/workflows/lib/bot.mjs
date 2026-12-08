@@ -6,7 +6,8 @@ import * as NodeCrypto from "node:crypto";
 import { fenced } from "./checks.mjs";
 import { costLabel, isCodex } from "./team.mjs";
 
-const NAME = /^[a-z][a-z0-9-]{0,31}$/u;
+// A name ends in a letter or a digit: a mention drops a trailing dash, so `@docs-` names docs.
+const NAME = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/u;
 const RESERVED = new Set(["all"]);
 const RECORD_KEY = /^bots\/([^/]+)$/u;
 const FIELDS = new Set(["project", "agent", "instructions", "base", "deliver", "budget", "listen"]);
@@ -31,7 +32,7 @@ const nonBlank = (value) => typeof value === "string" && value.trim() !== "";
 /** Why `name` can't be a bot's, or null. */
 function nameProblem(name) {
   if (typeof name !== "string" || !NAME.test(name)) {
-    return `a bot's name is a lowercase letter, then up to 31 lowercase letters, digits or dashes: not ${JSON.stringify(name)}`;
+    return `a bot's name is 1 to 32 lowercase letters, digits and dashes, from a letter to a letter or digit: not ${JSON.stringify(name)}`;
   }
   if (RESERVED.has(name)) return `"${name}" is reserved: @${name} reaches every bot that listens`;
   return null;
