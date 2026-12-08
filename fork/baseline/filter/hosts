@@ -1,8 +1,9 @@
-# The hosts the test zone's hosts file sends to the baseline's filter (filter/nginx.conf), one a line: GitHub on every host
-# that serves a repository or its files, the owners' Pages and forge, the other forges, the mirrors and CDNs that serve
-# GitHub's files, fetch proxies, code search, archives and search engines. A host left off is a way around the filter by
-# its name; GitHub's published addresses are refused to the zone outright besides (zone.sh walls). After the TB2 rig's list
-# (invincible-agent bench/filter.sh), without the benchmark's own sites.
+# The hosts the test zone's hosts file and resolver send to the baseline's filter (filter/nginx.conf), one a line: GitHub on
+# every host that serves a repository or its files, the owners' Pages and forge, the other forges, the mirrors and CDNs
+# that serve GitHub's files, fetch proxies and relays, code search and repository digests, archives, search engines and
+# DNS-over-HTTPS by its providers' names. A host left off is a way around the filter by its name; GitHub's published
+# addresses are refused to the zone outright besides (zone.sh walls). After the TB2 rig's list (invincible-agent
+# bench/filter.sh), without the benchmark's own sites.
 github.com
 www.github.com
 api.github.com
@@ -38,13 +39,24 @@ kkgithub.com
 bgithub.xyz
 gitclone.com
 xget.net
+esm.sh
+cors.isomorphic-git.org
+corsproxy.io
+api.allorigins.win
+proxy.golang.org
 r.jina.ai
 s.jina.ai
 grep.app
 sourcegraph.com
 searchcode.com
+deepwiki.com
+gitingest.com
+uithub.com
 archive.softwareheritage.org
 web.archive.org
+archive.org
+archive.ph
+archive.today
 www.google.com
 google.com
 www.bing.com
@@ -53,3 +65,6 @@ duckduckgo.com
 html.duckduckgo.com
 lite.duckduckgo.com
 search.brave.com
+dns.google
+cloudflare-dns.com
+dns.quad9.net

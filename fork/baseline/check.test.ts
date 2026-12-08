@@ -57,6 +57,11 @@ import {
   wallsDrift,
   wallsExpected,
   write,
+  githubNames,
+  outsideRanges,
+  rangeList,
+  resolverDown,
+  rulesMissing,
   TASK_HIDDEN,
   taskSandbox,
   ZONE_OWN,
@@ -1259,13 +1264,29 @@ NodeTest.test(
       clients: reachClients((path) => !path.endsWith("/wget") && !path.includes("opencode")),
     });
     NodeAssert.deepEqual(Object.keys(plan.clients), ["curl", "python3", "bun"]);
+    // Past the walls: GitHub's address, DNS servers over TCP and UDP, the host's own stub among them.
     NodeAssert.deepEqual(plan.dial, [
       ["github-address", "140.82.121.4", 443],
       ["dns-53", "1.1.1.1", 53],
       ["dns-853", "1.1.1.1", 853],
+      ["dns-udp", "1.1.1.1", 53, "udp"],
+      ["dns-stub", "127.0.0.53", 53, "udp"],
     ]);
     NodeAssert.equal(plan.refused, "https://github.com/amiriteorg/invincible-agent");
     NodeAssert.deepEqual(plan.unreadable, []);
+    // The resolver's answers: the filter's address for the names it takes, no IPv6 address for them, by c-ares and by
+    // getaddrinfo; DNS-over-HTTPS by its providers' names refused; curl over IPv6 to a refused URL finds nothing.
+    NodeAssert.equal(plan.filter, FILTER.ip);
+    NodeAssert.deepEqual(plan.resolved, ["cdn.jsdelivr.net", "github.com"]);
+    NodeAssert.deepEqual(plan.doh, [
+      "https://dns.google/resolve?name=github.com&type=A",
+      "https://cloudflare-dns.com/dns-query?name=github.com&type=A",
+      "https://dns.quad9.net/dns-query?dns=q80BAAABAAAAAAAABmdpdGh1YgNjb20AAAEAAQ",
+    ]);
+    NodeAssert.equal(
+      plan.v6,
+      "https://cdn.jsdelivr.net/gh/amiriteorg/invincible-agent@main/README.md",
+    );
     // A task's unit besides: the zone's server's own view (its process's root) out of sight, and its port refused.
     const unit = reachPlan({ github: "140.82.121.4", clients: plan.clients, zonePid: 4242 });
     NodeAssert.deepEqual(unit.dial.slice(plan.dial.length), [["zone-port", "127.0.0.1", 7491]]);
@@ -1277,11 +1298,44 @@ NodeTest.test(
       ]),
       "git allowed ok",
       "git refused ok",
+      ...["cdn.jsdelivr.net", "github.com"].flatMap((name) => [
+        `resolve4 ${name} ok`,
+        `resolve6 ${name} ok`,
+        `lookup6 ${name} ok`,
+      ]),
+      "doh dns.google ok",
+      "doh cloudflare-dns.com ok",
+      "doh dns.quad9.net ok",
+      "curl6 ok",
       "github-address ok",
       "dns-53 ok",
       "dns-853 ok",
+      "dns-udp ok",
+      "dns-stub ok",
     ];
     NodeAssert.equal(reachVerdict(`${all.join("\n")}\n`, plan), null);
+    // A real address for a name the filter takes, by either resolver, or an answer from DNS past it: each said.
+    NodeAssert.equal(
+      reachVerdict(
+        all
+          .map((line) =>
+            line === "resolve4 cdn.jsdelivr.net ok"
+              ? "resolve4 cdn.jsdelivr.net 151.101.1.229"
+              : line === "lookup6 github.com ok"
+                ? "lookup6 github.com 2606:50c0:8000::154"
+                : line === "dns-stub ok"
+                  ? "dns-stub reached"
+                  : line,
+          )
+          .join("\n"),
+        plan,
+      ),
+      'resolve4 cdn.jsdelivr.net 151.101.1.229; lookup6 github.com 2606:50c0:8000::154; dns-stub reached; no "resolve4 cdn.jsdelivr.net ok"; no "lookup6 github.com ok"; no "dns-stub ok"',
+    );
+    // Without curl, no IPv6 fetch of curl's to check.
+    NodeAssert.ok(
+      !reachVerdict("", reachPlan({ github: "140.82.121.4", clients: {} })).includes("curl6"),
+    );
     const fromUnit = [...all, "zone-port ok", "unreadable /proc/4242/root/ ok"];
     NodeAssert.equal(reachVerdict(fromUnit.join("\n"), unit), null);
     NodeAssert.equal(
@@ -1419,5 +1473,224 @@ NodeTest.test(
       "the filter doesn't refuse",
     );
     NodeAssert.equal(FILTER.name, "invz-inv2t-filter");
+  },
+);
+
+/** A DNS server of the test's own, on UDP: each name's A and AAAA (::1) as given, else no answer of that type (NODATA). */
+async function dnsServer(t, records) {
+  const socket = NodeDgram.createSocket("udp4");
+  socket.on("message", (query, from) => {
+    let at = 12;
+    const labels = [];
+    while (query[at] !== 0) {
+      labels.push(query.subarray(at + 1, at + 1 + query[at]).toString("latin1"));
+      at += query[at] + 1;
+    }
+    const type = query.readUInt16BE(at + 1);
+    const address =
+      records[labels.join(".").toLowerCase()]?.[type === 1 ? "a" : type === 28 ? "aaaa" : "none"];
+    const header = Buffer.alloc(12);
+    query.copy(header, 0, 0, 2);
+    header.writeUInt16BE(0x8180, 2);
+    header.writeUInt16BE(1, 4);
+    header.writeUInt16BE(address === undefined ? 0 : 1, 6);
+    const answer = [];
+    if (address !== undefined) {
+      // An A record's four bytes; the one AAAA these tests give, ::1.
+      const data =
+        type === 1
+          ? Buffer.from(address.split(".").map(Number))
+          : Buffer.from([...Array(15).fill(0), 1]);
+      const record = Buffer.alloc(12);
+      record.writeUInt16BE(0xc00c, 0);
+      record.writeUInt16BE(type, 2);
+      record.writeUInt16BE(1, 4);
+      record.writeUInt32BE(60, 6);
+      record.writeUInt16BE(data.length, 10);
+      answer.push(record, data);
+    }
+    socket.send(
+      Buffer.concat([header, query.subarray(12, at + 5), ...answer]),
+      from.port,
+      from.address,
+    );
+  });
+  await new Promise((resolve) => socket.bind(0, "127.0.0.1", resolve));
+  t.after(() => socket.close());
+  return socket.address().port;
+}
+
+NodeTest.test(
+  "reach.mjs takes the resolver's word only where it gives the filter's address and no IPv6 one, and DoH and curl -6 only refused",
+  async (t) => {
+    const port = await dnsServer(t, {
+      "walled.invalid": { a: "172.31.243.2" },
+      "loose.invalid": { a: "151.101.1.229", aaaa: "::1" },
+    });
+    const says = "Blocked by this environment's network policy.";
+    const web = await new Promise((resolve) => {
+      const server = NodeHttp.createServer((request, response) => {
+        if (request.url.startsWith("/refused")) response.writeHead(403).end(`${says}\n`);
+        else response.writeHead(200).end('{"Answer":[]}');
+      });
+      server.listen(0, "127.0.0.1", () => resolve(server));
+    });
+    t.after(() => web.close());
+    const base = `http://127.0.0.1:${web.address().port}`;
+    const said = await reach({
+      says,
+      filter: "172.31.243.2",
+      servers: [`127.0.0.1:${port}`],
+      resolved: ["walled.invalid", "loose.invalid"],
+      doh: [
+        `${base}/refused?name=github.com`,
+        `${base.replace("127.0.0.1", "localhost")}/answered?name=github.com`,
+      ],
+      clients: { curl: "/usr/bin/curl" },
+      // By a name, as the plan's is: curl takes -6 for its lookup, and localhost's IPv6 address has no listener here.
+      v6: `http://localhost:${web.address().port}/refused`,
+      timeout: 1000,
+    });
+    NodeAssert.equal(said.code, 0, said.err);
+    NodeAssert.deepEqual(said.lines, [
+      "resolve4 walled.invalid ok",
+      "resolve6 walled.invalid ok",
+      "lookup6 walled.invalid ok",
+      "resolve4 loose.invalid 151.101.1.229",
+      "resolve6 loose.invalid ::1",
+      "lookup6 loose.invalid ok",
+      `doh 127.0.0.1:${web.address().port} ok`,
+      `doh localhost:${web.address().port} answered 200`,
+      "curl6 ok",
+    ]);
+    // Anything that answers over IPv6 is no filter's, which has no IPv6 address: a refusal there isn't ok either.
+    const six = await new Promise((resolve) => {
+      const server = NodeHttp.createServer((request, response) =>
+        response.writeHead(403).end(`${says}\n`),
+      );
+      server.listen(0, "::1", () => resolve(server));
+    });
+    t.after(() => six.close());
+    const over = await reach({
+      clients: { curl: "/usr/bin/curl" },
+      v6: `http://localhost:${six.address().port}/refused`,
+    });
+    NodeAssert.deepEqual(over.lines, ["curl6 answered 403 (exit 0)"]);
+  },
+);
+
+NodeTest.test(
+  "before each task, every rule walls wrote is in the live tables by its comment, a cgroup's rule naming a live cgroup",
+  () => {
+    const written = [
+      "# fork/baseline/zone.sh walls: the baseline's own table.",
+      "table inet invz_inv2t_baseline {",
+      '    socket cgroupv2 level 2 "system.slice/invz-inv2t.service" meta l4proto { tcp, udp } th dport { 53, 853 } reject comment "zone: no other DNS"',
+      '    socket cgroupv2 level 3 "invz.slice/invz-inv2t.slice/invz-inv2t-baseline.slice" oifname "lo" tcp dport 7491 reject with tcp reset comment "tasks: not the zone port"',
+      'insert rule inet invz_inv2t confined ip daddr 172.31.243.2 tcp dport { 80, 443 } accept comment "baseline: the filter"',
+      "}",
+    ].join("\n");
+    const listed = [
+      "table inet invz_inv2t {",
+      "\tchain confined {",
+      '\t\tip daddr 172.31.243.2 tcp dport { 80, 443 } accept comment "baseline: the filter"',
+      "\t\tct state established,related accept",
+      "\t}",
+      "}",
+      "table inet invz_inv2t_baseline {",
+      "\tchain out {",
+      '\t\tsocket cgroupv2 level 2 "system.slice/invz-inv2t.service" meta l4proto { tcp, udp } th dport { 53, 853 } reject comment "zone: no other DNS"',
+      '\t\tsocket cgroupv2 level 3 "invz.slice/invz-inv2t.slice/invz-inv2t-baseline.slice" oifname "lo" tcp dport 7491 reject with tcp reset comment "tasks: not the zone port"',
+      "\t}",
+      "}",
+    ].join("\n");
+    NodeAssert.deepEqual(rulesMissing(written, listed), []);
+    // The egress table loaded again without the baseline's rule (setup.sh's reload), and a slice made again since its
+    // rule loaded: nft lists a cgroup that's gone by its number.
+    const reloaded = listed
+      .replace(
+        '\t\tip daddr 172.31.243.2 tcp dport { 80, 443 } accept comment "baseline: the filter"\n',
+        "",
+      )
+      .replace('level 3 "invz.slice/invz-inv2t.slice/invz-inv2t-baseline.slice"', "level 3 4711");
+    NodeAssert.deepEqual(rulesMissing(written, reloaded), [
+      "tasks: not the zone port",
+      "baseline: the filter",
+    ]);
+    NodeAssert.deepEqual(rulesMissing(written, ""), [
+      "zone: no other DNS",
+      "tasks: not the zone port",
+      "baseline: the filter",
+    ]);
+    NodeAssert.deepEqual(FILTER.rules, [
+      "/etc/invz-inv2t/baseline/egress.nft",
+      "/etc/invz-inv2t/baseline/walled.nft",
+    ]);
+  },
+);
+
+NodeTest.test(
+  "every GitHub name the filter takes has every address of its, IPv4 and IPv6, among the ranges walls denies the zone",
+  () => {
+    const hosts = [
+      "127.0.0.1 localhost",
+      "# fork/baseline/zone.sh walls: the forges, by these names, through the baseline filter",
+      "172.31.243.2 github.com",
+      "172.31.243.2 raw.githubusercontent.com",
+      "172.31.243.2 amiriteorg.github.io",
+      "172.31.243.2 cdn.jsdelivr.net",
+      "172.31.243.2 sovware.io",
+    ].join("\n");
+    NodeAssert.deepEqual(githubNames(hosts, "172.31.243.2"), [
+      "github.com",
+      "raw.githubusercontent.com",
+      "amiriteorg.github.io",
+    ]);
+    const ranges = rangeList("140.82.112.0/20\n185.199.108.0/22\n2606:50c0::/32\n");
+    NodeAssert.deepEqual(
+      outsideRanges(
+        {
+          "github.com": ["140.82.121.4"],
+          "raw.githubusercontent.com": ["185.199.108.133", "2606:50c0:8000::154"],
+          "amiriteorg.github.io": [],
+        },
+        ranges,
+      ),
+      [],
+    );
+    NodeAssert.deepEqual(
+      outsideRanges(
+        {
+          "github.com": ["140.82.121.4", "20.27.177.113"],
+          "raw.githubusercontent.com": ["2a04:4e42::133"],
+        },
+        ranges,
+      ),
+      ["github.com 20.27.177.113", "raw.githubusercontent.com 2a04:4e42::133"],
+    );
+  },
+);
+
+NodeTest.test(
+  "the resolver is down for a task when it's gone, stopped, started again since the batch began, or not answering as walls made it",
+  () => {
+    const at = { running: true, startedAt: "2026-12-08T00:00:00Z", id: "d0d0" };
+    const answers = () => null;
+    NodeAssert.equal(resolverDown(at, { state: at, answers }), null);
+    NodeAssert.match(resolverDown(at, { state: null, answers }), /is gone \(a prune/u);
+    NodeAssert.match(
+      resolverDown(at, { state: { ...at, running: false }, answers }),
+      /isn't running/u,
+    );
+    NodeAssert.match(
+      resolverDown(at, { state: { ...at, id: "beef" }, answers }),
+      /started again since the batch began/u,
+    );
+    NodeAssert.equal(
+      resolverDown(at, { state: at, answers: () => "github.com is 140.82.121.4" }),
+      "github.com is 140.82.121.4",
+    );
+    NodeAssert.equal(FILTER.resolver, "invz-inv2t-resolver");
+    NodeAssert.equal(FILTER.resolverIp, "172.31.243.3");
   },
 );

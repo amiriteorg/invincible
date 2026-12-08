@@ -59,18 +59,29 @@ committed, the first the calibration.
   its release's `fork/`; not `/usr/local/lib/invz`; nothing of the baseline's own. `zone.sh walls` checks this from inside
   the zone's mount namespace.
 - The forges are closed to the task repositories (`filter/`): agents reached for them whenever they were stuck. The
-  zone's hosts file sends the forges' names (`filter/hosts`: GitHub on every host that serves a repository, the owners'
-  Pages and their forge `sovware.io`, the other forges, the mirrors and CDNs that serve GitHub's files, fetch proxies,
-  code search, archives and search engines) to the baseline's filter, nginx as the TB2 rig runs it, with a CA of its own
+  zone's hosts file and its resolver send the forges' names (`filter/hosts`: GitHub on every host that serves a
+  repository, the owners' Pages and their forge `sovware.io`, the other forges, the mirrors and CDNs that serve GitHub's
+  files, fetch proxies and relays such as `esm.sh` and `cors.isomorphic-git.org`, code search and repository digests,
+  archives, search engines, and DNS-over-HTTPS by its providers' names) to the baseline's filter, nginx as the TB2 rig
+  runs it, with a CA of its own
   that every client trusts (the zone's CA bundle is the system's with it in, bound over the system's, and
   `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` name it). The filter refuses whatever reaches the
   owners' organisations, `amiriteorg` and `WCKDai` (by name in any spelling, by their ids on the API), GitHub's search,
-  their forge, code search and archives, and any URL naming Invincible-Agent; everything else on those names it passes
-  through. Any other name, an address among them, it answers itself (421) and fetches nothing, so it's no proxy to the
+  their forge, code search and archives, DNS-over-HTTPS, and any URL naming Invincible-Agent; everything else on those
+  names it passes through. Any other name, an address among them, it answers itself (421) and fetches nothing, so it's no proxy to the
   tailnet or this host's own services past the zone's walls. GitHub's own addresses (the web's, the API's and git's, as
   `api.github.com/meta` publishes them when walls runs) the zone's unit and its tasks' units can't reach but through the
-  filter (`IPAddressDeny`, their cgroups'), and DNS past the host's stub is refused, so neither a hard-coded address nor
-  a resolver of one's own gets around it to GitHub.
+  filter (`IPAddressDeny`, their cgroups'), and walls and every batch check that each GitHub name the filter takes is
+  at such an address alone (IPv4 and IPv6, as the host resolves it), so a hard-coded address doesn't get around it.
+- The zone's one DNS server is the filter's resolver (`filter/Corefile`: CoreDNS on the filter's network, its image by
+  digest, bound as the zone's `resolv.conf`): a name the filter takes resolves to the filter's address and to no IPv6
+  address, so neither the hosts file's IPv4 line nor a lookup that skips it (c-ares, an AAAA question) finds the real
+  host; any other name it asks of Docker's DNS. Where the zone's agents run (its unit and its tasks' slice, by their
+  cgroups), any DNS but the resolver's is refused, the host's stub's among it; elsewhere the zone's user has the stub
+  alone, for root's steps as that user outside the walls, which fetch what they install. Walls and every batch check
+  it from the zone and a task's unit: c-ares and getaddrinfo give the filter's address for `cdn.jsdelivr.net` and
+  `github.com` and no IPv6 one, DNS-over-HTTPS to Google, Cloudflare and Quad9 is refused, `curl -6` reaches nothing,
+  and DNS over UDP to the stub or a public server gets no answer.
 - The installed Invincible-Agent, newer than every task, runs from its own `dist/` and `README.md`. For Claude Code's
   and OpenCode's batches the zone's own unit hides it (`walls --harness <name>`), so its tasks' units, which copy the
   zone's walls, hide it too, and no process of the zone's user shows it to them through its `/proc/<pid>/root`: each
@@ -83,8 +94,9 @@ committed, the first the calibration.
   task's unit, where both must fail, and from the host, where both must not.
 - The zone's microVM socket stays off (`setup.sh` installs it, not enabled): `walls` and `run` refuse while it's enabled
   or listening, as a VM of the zone's agents would run past every wall here.
-- Still open, and watched: another forge or mirror by an address of its own, or one of the routed hosts by
-  DNS-over-HTTPS (`www.sovware.io` is behind a shared CDN, so its address isn't refused); and the fork's commits through
+- Still open, and watched: a relay, mirror or forge left off the list, or a routed host by an address of its own (a CDN's
+  shared addresses, as `cdn.jsdelivr.net`'s or `www.sovware.io`'s, aren't refused, and a direct dial to one isn't
+  checked), found by DNS-over-HTTPS to any other provider or by an address written out; and the fork's commits through
   its upstream's fork network by their hashes, which no task gives. A task whose tool calls fetch from
   `github.com/amiriteorg` (or `codeload`, `raw.githubusercontent.com`, the API, `gh`), read or run the installed agent
   (a mention of its install, `.local/lib/agents`, `.local/bin/invincible-agent` or `.cache/invincible-agent`, in any
@@ -126,16 +138,20 @@ and gate holds, as the runner wrote them; no transcripts or patches), with an `A
 - Every step takes one lock, `/run/invz-baseline.lock`, and is refused while it's held; the runner's unit holds it for as
   long as it runs, so nothing changes the zone under a batch. `teardown` stops the runner first, then takes it.
 - `run` starts only on what `walls` checked last and passed: the drop-in, launcher, release and agent as they are now,
-  and the filter (its container, CA, config, GitHub's addresses as read and the egress rule). After a new release or
-  agent, or any change to the walls, `walls` again. Before each task the runner checks again that the release and the
-  agent's files (their hash, read as the zone's user) are the ones `walls` checked; else the batch stops.
-- `walls` makes the filter anew each time (a CA, its key gone once it has signed the filter's certificate; the zone's
-  hosts file; the container, `invz-inv2t-filter` on a network of its own, its image by digest) and puts its rule into
-  the zone's egress table, which the egress unit puts in again each time it loads the table. Then it checks the zone's
-  reach from the zone itself (its namespace and cgroup, as its user) and from a task's unit: each client the agents have
-  (curl, wget, git, node, bun, python3 and OpenCode's own runtime) gets an allowed GitHub URL through the filter and is
-  refused a task repository in the filter's words, and GitHub's address and DNS servers past it aren't reached, where
-  from the host they are. Every batch checks the same before its first task. Claude Code's runtime takes
+  and the filter and resolver (their containers, CA, configs, GitHub's addresses as read and the rules). After a new
+  release or agent, or any change to the walls, `walls` again. Before each task the runner checks again that the release
+  and the agent's files (their hash, read as the zone's user) are the ones `walls` checked, and that every rule walls
+  wrote is in the live tables, each by its comment, a cgroup's naming a live one (`setup.sh` loads the zone's egress
+  table again without the baseline's rules); else the batch stops.
+- `walls` makes the filter and its resolver anew each time (a CA, its key gone once it has signed the filter's
+  certificate; the zone's hosts file and `resolv.conf`; the containers, `invz-inv2t-filter` and `invz-inv2t-resolver` on
+  a network of their own, their images by digest) and puts its rule into the zone's egress table, which the egress unit
+  puts in again each time it loads the table; the baseline's own table, the zone's unit loads as it starts. Then it
+  checks the zone's reach from the zone itself (its namespace and cgroup, as its user) and from a task's unit: each
+  client the agents have (curl, wget, git, node, bun, python3 and OpenCode's own runtime) gets an allowed GitHub URL
+  through the filter and is refused a task repository in the filter's words, the resolver answers as above, and
+  GitHub's address and DNS servers past it aren't reached, where from the host they are. A dial is checked refused, and
+  one that timed out fails the check as unclear. Every batch checks the same before its first task. Claude Code's runtime takes
   `NODE_EXTRA_CA_CERTS` by its docs but can't be driven without a model, so its fetches aren't checked; nor are `uv`'s
   (no task installs Python packages). `setup`, `agent` and `harnesses` fetch nothing from inside the zone: they run in
   the host's namespace, outside the zone's unit and its tasks' slice, and only `agent` reaches the owners' organisation,
@@ -144,12 +160,13 @@ and gate holds, as the runner wrote them; no transcripts or patches), with an `A
   zone's home, which its agents write: a hook of theirs in `~/.gitconfig` would run outside the walls.
 - The filter fails closed: with it gone or stopped, every fetch through it fails. So before each task the runner checks
   it is the container the batch began with, running since then, and refusing a task repository from the host, through
-  it; else the batch stops before the task. One that died or started again while a task ran makes that task the runner's
-  error, not the agent's, and stops the batch. Docker is shared on Ultra (Coolify's containers and networks are the
+  it; and the resolver the same way, answering `github.com` with the filter's address; else the batch stops before the
+  task. One that died or started again while a task ran makes that task the runner's error, not the agent's, and stops
+  the batch. Docker is shared on Ultra (Coolify's containers and networks are the
   owner's: nothing here names, reads or touches them), and a nightly prune may run. A prune takes only stopped
-  containers, unused networks and images: the filter, running, its network and its image stay. One that had stopped and
-  was pruned, `run` refuses (it isn't the container walls checked), and `walls` makes again, its image pulled by its
-  digest.
+  containers, unused networks and images: the filter and resolver, running, their network and images stay. One that had
+  stopped and was pruned, `run` refuses (it isn't the container walls checked), and `walls` makes again, its image
+  pulled by its digest.
 - A run's folder goes on (`run --out`) only with the agent its tasks began with. A task whose thread was running when the
   runner stopped is recorded as an error then, its spend charged from the balance it began with; remove its record to run
   it afresh.

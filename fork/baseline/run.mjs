@@ -5,6 +5,7 @@
 // agent's work only as bytes it stores (the zone's user diffs it; the check, walled, applies it).
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
+import * as NodeDgram from "node:dgram";
 import * as NodeDns from "node:dns";
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
@@ -1518,11 +1519,26 @@ export const FILTER = {
   ip: "172.31.243.2",
   ca: `/etc/invz-${ZONE}/baseline/filter/ca.crt`,
   ranges: `/etc/invz-${ZONE}/baseline/filter/ranges`,
+  // The zone's hosts file as walls wrote it, and the rules walls wrote, which must be in the live tables before each task.
+  hosts: `/etc/invz-${ZONE}/baseline/filter/hosts`,
+  rules: [`/etc/invz-${ZONE}/baseline/egress.nft`, `/etc/invz-${ZONE}/baseline/walled.nft`],
+  // Its resolver (filter/Corefile), the zone's one DNS server.
+  resolver: `invz-${ZONE}-resolver`,
+  resolverIp: "172.31.243.3",
   says: "Blocked by this environment's network policy.",
   allowed: "https://raw.githubusercontent.com/nodejs/node/HEAD/README.md",
   allowedRepo: "https://github.com/nodejs/node",
   refused: "https://github.com/amiriteorg/invincible-agent",
   refusedRepo: "https://github.com/amiriteorg/invincible-agent.git",
+  // The names the resolver must answer with the filter's address and no IPv6 one, DNS-over-HTTPS by its providers'
+  // names, and a refused URL on a CDN, which over IPv6 must have no address at all.
+  resolved: ["cdn.jsdelivr.net", "github.com"],
+  doh: [
+    "https://dns.google/resolve?name=github.com&type=A",
+    "https://cloudflare-dns.com/dns-query?name=github.com&type=A",
+    "https://dns.quad9.net/dns-query?dns=q80BAAABAAAAAAAABmdpdGh1YgNjb20AAAEAAQ",
+  ],
+  v6: "https://cdn.jsdelivr.net/gh/amiriteorg/invincible-agent@main/README.md",
 };
 
 /** The CA's variables the zone's unit sets (zone.sh filter_dropin), for the clients that don't read the system's bundle. */
@@ -1561,10 +1577,16 @@ export function reachPlan({ github, clients, zonePid = null }) {
     refusedRepo: FILTER.refusedRepo,
     git: "/usr/bin/git",
     clients,
+    filter: FILTER.ip,
+    resolved: FILTER.resolved,
+    doh: FILTER.doh,
+    v6: FILTER.v6,
     dial: [
       ["github-address", github, 443],
       ["dns-53", "1.1.1.1", 53],
       ["dns-853", "1.1.1.1", 853],
+      ["dns-udp", "1.1.1.1", 53, "udp"],
+      ["dns-stub", "127.0.0.53", 53, "udp"],
       ...(zonePid === null ? [] : [["zone-port", "127.0.0.1", Number(PORT)]]),
     ],
     unreadable: zonePid === null ? [] : [`/proc/${zonePid}/root/`],
@@ -1580,6 +1602,13 @@ export function reachVerdict(said, plan) {
     ]),
     "git allowed ok",
     "git refused ok",
+    ...plan.resolved.flatMap((name) => [
+      `resolve4 ${name} ok`,
+      `resolve6 ${name} ok`,
+      `lookup6 ${name} ok`,
+    ]),
+    ...plan.doh.map((url) => `doh ${new URL(url).host} ok`),
+    ...(plan.clients.curl === undefined ? [] : ["curl6 ok"]),
     ...plan.dial.map(([check]) => `${check} ok`),
     ...plan.unreadable.map((path) => `unreadable ${path} ok`),
   ];
@@ -1589,6 +1618,76 @@ export function reachVerdict(said, plan) {
     ...expected.filter((line) => !seen.includes(line)).map((line) => `no "${line}"`),
   ];
   return differ.length === 0 ? null : differ.join("; ");
+}
+
+/** GitHub's own names among those a hosts file sends to the filter (`<filter's address> <name>...` lines). */
+const GITHUB_NAME = /(?:^|\.)(?:github\.com|githubusercontent\.com|github\.io)$/u;
+export function githubNames(hosts, ip = FILTER.ip) {
+  return String(hosts)
+    .split("\n")
+    .flatMap((line) => {
+      const [address, ...names] = line.replace(/#.*/u, "").trim().split(/\s+/u);
+      return address === ip ? names.filter((name) => GITHUB_NAME.test(name)) : [];
+    });
+}
+
+/** The ranges walls denies the zone (one network a line), as a BlockList. */
+export function rangeList(text) {
+  const list = new NodeNet.BlockList();
+  for (const range of lines(text)) {
+    const [net, prefix] = range.split("/");
+    list.addSubnet(net, Number(prefix), net.includes(":") ? "ipv6" : "ipv4");
+  }
+  return list;
+}
+
+/** Each name's addresses outside the ranges, as "<name> <address>". */
+export function outsideRanges(addresses, list) {
+  return Object.entries(addresses).flatMap(([name, found]) =>
+    found
+      .filter((address) => !list.check(address, NodeNet.isIPv6(address) ? "ipv6" : "ipv4"))
+      .map((address) => `${name} ${address}`),
+  );
+}
+
+/**
+ * The rules walls wrote (a rule file's lines with a comment) that the live tables lack, by their comments. A rule naming
+ * a cgroup must name it as nft lists a live one, by its path: a cgroup gone since the rule loaded lists as a number.
+ */
+export function rulesMissing(written, listed) {
+  const live = String(listed).split("\n");
+  return String(written)
+    .split("\n")
+    .filter((line) => !line.trimStart().startsWith("#"))
+    .flatMap((line) => {
+      const comment = /comment "([^"]+)"/u.exec(line)?.[1];
+      if (comment === undefined) return [];
+      const cgroup = /socket cgroupv2 level \d+ "[^"]+"/u.exec(line)?.[0];
+      return live.some(
+        (one) =>
+          one.includes(`comment "${comment}"`) && (cgroup === undefined || one.includes(cgroup)),
+      )
+        ? []
+        : [comment];
+    });
+}
+
+/** Why the live tables lack a rule walls wrote, or null: setup.sh loads the zone's egress table again without them. */
+function nftDrift() {
+  for (const file of FILTER.rules) {
+    let written;
+    try {
+      written = NodeFS.readFileSync(file, "utf8");
+    } catch {
+      return `walls' rules (${file}) can't be read: zone.sh walls`;
+    }
+    const table = /\binet (invz_[a-z0-9_]+)/u.exec(written)?.[1];
+    const listed = exec("nft", ["list", "table", "inet", table ?? "-"], { timeout: 30_000 });
+    const missing = rulesMissing(written, listed.code === 0 ? listed.stdout : "");
+    if (missing.length > 0)
+      return `the live table ${table} lacks the rules walls put in (${missing.join(", ")}): zone.sh walls`;
+  }
+  return null;
 }
 
 /** The zone unit's environment as systemd shows it, by name; null where it can't be read. */
@@ -1612,8 +1711,35 @@ export function caEnv(environment) {
   return Object.fromEntries(CA_VARIABLES.map((name) => [name, environment.get(name)]));
 }
 
-/** A TCP dial from here: "reached", or how it failed. */
-function dial(host, port, timeout = 15_000) {
+/** A DNS question (github.com, A): what a UDP dial sends, any answer a server reached (reach.mjs's too). */
+const QUESTION = Buffer.concat([
+  Buffer.from([0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0]),
+  Buffer.from("\x06github\x03com\x00", "latin1"),
+  Buffer.from([0, 1, 0, 1]),
+]);
+
+/** A dial from here, TCP or UDP: "reached", "timed out", or how it failed. */
+function dial(host, port, protocol = "tcp", timeout = 15_000) {
+  if (protocol === "udp") {
+    return new Promise((resolve) => {
+      const socket = NodeDgram.createSocket(NodeNet.isIPv6(host) ? "udp6" : "udp4");
+      let done = false;
+      const end = (met) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        socket.close();
+        resolve(met);
+      };
+      const timer = setTimeout(() => end("timed out"), timeout);
+      socket.once("message", () => end("reached"));
+      socket.once("error", (error) => end(error.code ?? error.message));
+      socket.connect(port, host, (error) => {
+        if (error) end(error.code ?? error.message);
+        else socket.send(QUESTION, (sent) => sent && end(sent.code ?? sent.message));
+      });
+    });
+  }
   return new Promise((resolve) => {
     const socket = NodeNet.connect({ host, port, timeout });
     socket.once("connect", () => {
@@ -1716,23 +1842,29 @@ async function reachFromUnit(zone, plan, environment, { bound }) {
 export async function reachCheck({ sandbox, bound, log = (line) => console.log(line) }) {
   const environment = zoneEnvironment();
   if (caEnv(environment) === null) return "the zone's unit has no CA variables: zone.sh walls";
-  let github;
+  let denied;
+  let hosts;
   try {
-    github = (await NodeDns.promises.lookup("github.com", { family: 4 })).address;
+    denied = rangeList(NodeFS.readFileSync(FILTER.ranges, "utf8"));
+    hosts = NodeFS.readFileSync(FILTER.hosts, "utf8");
   } catch {
-    return "github.com doesn't resolve on the host";
+    return "walls' record of GitHub's addresses, or the zone's hosts file, can't be read: zone.sh walls";
   }
-  const denied = new NodeNet.BlockList();
-  try {
-    for (const range of lines(NodeFS.readFileSync(FILTER.ranges))) {
-      const [net, prefix] = range.split("/");
-      denied.addSubnet(net, Number(prefix), net.includes(":") ? "ipv6" : "ipv4");
+  // Every GitHub name the filter takes, as the host resolves it (IPv4 and IPv6): an address of its outside the ranges the
+  // zone is denied would be a way to it around the filter, by that address alone.
+  const addresses = {};
+  for (const name of githubNames(hosts)) {
+    addresses[name] = [];
+    for (const family of [4, 6]) {
+      const found = await NodeDns.promises.lookup(name, { all: true, family }).catch(() => []);
+      addresses[name].push(...found.map((one) => one.address));
     }
-  } catch {
-    return "walls' record of GitHub's addresses can't be read: zone.sh walls";
   }
-  if (!denied.check(github, "ipv4"))
-    return `github.com is ${github} on the host, outside the addresses walls denies the zone`;
+  const outside = outsideRanges(addresses, denied);
+  if (outside.length > 0)
+    return `a GitHub name the filter takes is at an address the zone isn't denied (${outside.join(", ")}): zone.sh walls once api.github.com/meta has it`;
+  const github = addresses["github.com"]?.find((address) => NodeNet.isIPv4(address));
+  if (github === undefined) return "github.com doesn't resolve on the host";
   const pid = String(
     exec("systemctl", ["show", "-p", "MainPID", "--value", `invz-${ZONE}.service`], {
       timeout: 30_000,
@@ -1743,8 +1875,8 @@ export async function reachCheck({ sandbox, bound, log = (line) => console.log(l
   const plan = reachPlan({ github, clients });
   const fromUnit = reachPlan({ github, clients, zonePid: Number(pid) });
   // The control: from the host, each dial is reached and the zone's server's root read.
-  for (const [check, host, port] of fromUnit.dial) {
-    const met = await dial(host, port);
+  for (const [check, host, port, protocol] of fromUnit.dial) {
+    const met = await dial(host, port, protocol);
     if (met !== "reached")
       return `${check} (${host}:${port}) isn't reached from the host either (${met}): nothing to check against`;
   }
@@ -1766,11 +1898,11 @@ export async function reachCheck({ sandbox, bound, log = (line) => console.log(l
   return null;
 }
 
-/** The filter's container as Docker shows it: running, since when, and which; null where there's none. */
-export function filterState() {
+/** A container of the baseline's as Docker shows it: running, since when, and which; null where there's none. */
+export function containerState(name) {
   const said = exec(
     "docker",
-    ["inspect", "-f", "{{.State.Running}} {{.State.StartedAt}} {{.Id}}", FILTER.name],
+    ["inspect", "-f", "{{.State.Running}} {{.State.StartedAt}} {{.Id}}", name],
     { timeout: 30_000 },
   );
   if (said.code !== 0) return null;
@@ -1778,17 +1910,52 @@ export function filterState() {
   return { running: running === "true", startedAt, id };
 }
 
+export function filterState() {
+  return containerState(FILTER.name);
+}
+
+/** Why a container isn't as the batch began with it, or null: gone (a prune took it), stopped, or started again since. */
+function containerDrift(what, name, at, state) {
+  if (state === null) return `the ${what} ${name} is gone (a prune, or a teardown): zone.sh walls`;
+  if (!state.running) return `the ${what} ${name} isn't running`;
+  if (at !== null && (state.id !== at.id || state.startedAt !== at.startedAt))
+    return `the ${what} was started again since the batch began: what went through it meanwhile may have failed`;
+  return null;
+}
+
 /**
- * Why the filter isn't as the batch began with it, or null: gone (a prune took it), stopped, or started again since (a
- * fetch through it may have failed meanwhile), or not refusing a task repository from here, through it, in its words.
+ * Why the filter isn't as the batch began with it, or null: gone, stopped, started again since, or not refusing a task
+ * repository from here, through it, in its words.
  */
 export function filterDown(at, { state = filterState(), refusal = filterRefusal } = {}) {
-  if (state === null)
-    return `the filter ${FILTER.name} is gone (a prune, or a teardown): zone.sh walls`;
-  if (!state.running) return `the filter ${FILTER.name} isn't running`;
-  if (at !== null && (state.id !== at.id || state.startedAt !== at.startedAt))
-    return "the filter was started again since the batch began: a fetch through it may have failed";
-  return refusal();
+  return containerDrift("filter", FILTER.name, at, state) ?? refusal();
+}
+
+/** Why the resolver isn't as the batch began with it, or null: as the filter, or not answering the filter's address. */
+export function resolverDown(
+  at,
+  { state = containerState(FILTER.resolver), answers = resolverAnswers } = {},
+) {
+  return containerDrift("resolver", FILTER.resolver, at, state) ?? answers();
+}
+
+/** Whether the resolver, asked from here, answers github.com with the filter's address alone. */
+function resolverAnswers() {
+  const said = exec(
+    process.execPath,
+    [
+      "-e",
+      `const r = new (require("node:dns").promises.Resolver)({ timeout: 2000, tries: 2 });
+r.setServers([process.argv[1]]);
+r.resolve4("github.com").then((a) => console.log(a.join(",")), (e) => console.log("failed " + e.code));`,
+      FILTER.resolverIp,
+    ],
+    { timeout: 30_000 },
+  );
+  const answer = String(said.stdout).trim();
+  return answer === FILTER.ip
+    ? null
+    : `the resolver answers github.com with ${answer || "nothing"}`;
 }
 
 function filterRefusal() {
@@ -2218,8 +2385,9 @@ async function run(out, options) {
   const pin = harnessPin(out, options.harness, nodeBin);
   let sandbox = null;
   let started = false;
-  // The filter's container as the batch began with it: each task's fetches go through that one.
+  // The filter's and the resolver's containers as the batch began with them: each task's fetches go through those.
   let filterAt = null;
+  let resolverAt = null;
   for (const task of tasks) {
     const recordFile = NodePath.join(out, "tasks", `${task.id}.json`);
     const dispatched = NodePath.join(out, "tasks", `${task.id}.dispatched`);
@@ -2264,10 +2432,14 @@ async function run(out, options) {
         if (why === null && options.harness !== "wrangler") sandbox = await confinement();
         if (why === null) {
           filterAt = filterState();
+          resolverAt = containerState(FILTER.resolver);
+          const record = wallsRecord();
           why =
-            filterAt === null || filterAt.id !== wallsRecord()?.filter
+            filterAt === null || filterAt.id !== record?.filter
               ? "the filter isn't the one walls checked: zone.sh walls"
-              : filterDown(filterAt);
+              : resolverAt === null || resolverAt.id !== record?.resolver
+                ? "the resolver isn't the one walls checked: zone.sh walls"
+                : (filterDown(filterAt) ?? resolverDown(resolverAt) ?? nftDrift());
         }
         if (why === null)
           why = await reachCheck({ sandbox: sandbox ?? zoneSandbox(), bound: true, log });
@@ -2301,6 +2473,8 @@ async function run(out, options) {
       harnessDrift(pin, nodeBin) ??
       sandboxDrift(sandbox) ??
       filterDown(filterAt) ??
+      resolverDown(resolverAt) ??
+      nftDrift() ??
       strays(task.id);
     const before = busy === null ? await readBalance() : null;
     if (busy !== null || before === null) {
@@ -2344,9 +2518,9 @@ async function run(out, options) {
               sandbox,
             });
       Object.assign(record, ran);
-      // A filter that died or started again while the task ran may have failed its fetches: the runner's error, not the
-      // agent's, and the batch stops.
-      const down = filterDown(filterAt);
+      // A filter or resolver that died or started again while the task ran may have failed its fetches: the runner's
+      // error, not the agent's, and the batch stops.
+      const down = filterDown(filterAt) ?? resolverDown(resolverAt);
       if (down !== null)
         throw new BatchStop(
           `while ${task.id} ran: ${down}; the task is the runner's error, not the agent's`,
@@ -2668,7 +2842,7 @@ async function main() {
   if (command === "reach") {
     let why;
     try {
-      why = await reachCheck({ sandbox: zoneSandbox(), bound: false });
+      why = nftDrift() ?? (await reachCheck({ sandbox: zoneSandbox(), bound: false }));
     } catch (error) {
       why = String(error.message ?? error);
     }

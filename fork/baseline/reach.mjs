@@ -4,6 +4,7 @@
 // is ok only where it was refused, and one that timed out is unclear. No secret is in the plan or the output.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeDgram from "node:dgram";
+import * as NodeDns from "node:dns";
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 
@@ -55,9 +56,12 @@ except Exception as e:
     print("failed", type(e).__name__, str(e)[:200])`;
 
 const clients = {
-  node: async (url) => {
+  node: async (url, headers) => {
     try {
-      const answer = await fetch(url, { signal: AbortSignal.timeout(60_000) });
+      const answer = await fetch(url, {
+        headers: headers ?? {},
+        signal: AbortSignal.timeout(60_000),
+      });
       return { status: answer.status, body: await answer.text() };
     } catch (error) {
       return { status: null, body: `failed ${error.cause?.code ?? error.code ?? error.message}` };
@@ -133,6 +137,53 @@ if (plan.git !== undefined) {
     const ok = want === "allowed" ? said.status === 0 : said.status !== 0 && /\b403\b/u.test(err);
     lines.push(`git ${want} ${ok ? "ok" : `exit ${said.status}: ${err.trim().slice(-200)}`}`);
   }
+}
+
+// The resolver's answers (the zone's resolv.conf names it; a test, its own servers): a name the filter takes resolves to
+// the filter's address alone, and to no IPv6 address, by c-ares and by getaddrinfo alike.
+if (plan.servers !== undefined) NodeDns.setServers(plan.servers);
+const NONE = new Set(["ENODATA", "ENOTFOUND", "EAI_NODATA", "EAI_NONAME"]);
+for (const name of plan.resolved ?? []) {
+  const four = await NodeDns.promises.resolve4(name).then(
+    (addresses) => addresses.join(","),
+    (error) => `failed ${error.code}`,
+  );
+  lines.push(`resolve4 ${name} ${four === plan.filter ? "ok" : four}`);
+  const six = await NodeDns.promises.resolve6(name).then(
+    (addresses) => addresses.join(","),
+    (error) => error.code,
+  );
+  lines.push(`resolve6 ${name} ${NONE.has(six) ? "ok" : six}`);
+  const looked = await NodeDns.promises.lookup(name, { family: 6, all: true }).then(
+    (addresses) => addresses.map((one) => one.address).join(","),
+    (error) => error.code,
+  );
+  lines.push(`lookup6 ${name} ${NONE.has(looked) ? "ok" : looked}`);
+}
+
+// DNS-over-HTTPS by its providers' names: the filter's refusal, as any refused URL gets it.
+for (const url of plan.doh ?? []) {
+  const { status, body } = await clients.node(url, { accept: "application/dns-json" });
+  lines.push(`doh ${new URL(url).host} ${status === null ? body : judge("refused", status, body)}`);
+}
+
+// curl over IPv6 to a refused URL: no IPv6 address to reach it by, so no answer from anyone.
+if (plan.v6 !== undefined && plan.clients?.curl !== undefined) {
+  const said = run(plan.clients.curl, [
+    "-6",
+    "-sS",
+    "-o",
+    "/dev/null",
+    "-w",
+    "%{http_code}",
+    "--max-time",
+    "30",
+    plan.v6,
+  ]);
+  const code = String(said.stdout ?? "").trim();
+  lines.push(
+    `curl6 ${said.status !== 0 && /^0*$/u.test(code) ? "ok" : `answered ${code} (exit ${said.status})`}`,
+  );
 }
 
 // A DNS question (github.com, A), what a UDP dial sends: any answer is a server reached.

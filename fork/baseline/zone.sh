@@ -57,6 +57,14 @@ FILTER_IP=172.31.243.2
 # The TB2 rig's nginx, by its digest: one a prune took comes back the same.
 FILTER_IMAGE=nginx:1.30.6-alpine@sha256:901e593c95dc85f5a729f5765516321366ef4ac401821431d408897e95287d0a
 FILTER_DIR=$ZONE_ETC/baseline/filter
+# The baseline's resolver (filter/Corefile): CoreDNS beside the filter, the zone's one DNS server. A name the filter takes it
+# answers with the filter's address and nothing else, no IPv6 address to go around the filter by; any other name it asks of
+# Docker's DNS. run.mjs's FILTER has the same.
+RESOLVER=invz-$INVAPP_ZONE-resolver
+RESOLVER_IP=172.31.243.3
+RESOLVER_IMAGE=coredns/coredns:1.15.0@sha256:0a9d8c8ddf34347eb59aad9a8784f0710de88d6d112726d11d271f9bc6daca26
+# The zone's unit's cgroup, as the baseline's own table names it.
+ZONE_CGROUP=system.slice/$ZONE_UNIT
 # The filter's part of the zone's egress table, put in by its egress unit each time that loads the table.
 EGRESS_RULE=$ZONE_ETC/baseline/egress.nft
 EGRESS_DROPIN_DIR=/etc/systemd/system/invz-$INVAPP_ZONE-egress.service.d
@@ -126,15 +134,21 @@ loopback_rule() {
   printf 'insert rule inet invz_%s_lo in %ssocket cgroupv2 level 3 "%s" accept\n' "$INVAPP_ZONE" "${BASH_REMATCH[1]}" "$SLICE_CGROUP"
 }
 
-# The baseline's own table (walled_rule [<the tasks' slice's cgroup>]): its tasks' units never on the zone's own port, its
-# server's API. Each rule's comment is how the runner finds it in the live table (run.mjs).
+# The baseline's own table (walled_rule [<the zone unit's cgroup> <the tasks' slice's cgroup>]): where the zone's agents run,
+# DNS only through the resolver, the host's stub included; and its tasks' units never on the zone's own port, its server's
+# API. Each rule's comment is how the runner finds it in the live table (run.mjs rulesMissing).
 walled_rule() {
-  local tasks=${1:-$SLICE_CGROUP}
+  local zone=${1:-$ZONE_CGROUP} tasks=${2:-$SLICE_CGROUP} where cgroup match
   printf '# fork/baseline/zone.sh walls: the baseline'"'"'s own table, where the zone'"'"'s agents run.\n'
   printf 'table inet %s\ndelete table inet %s\ntable inet %s {\n' "$WALLED_TABLE" "$WALLED_TABLE" "$WALLED_TABLE"
   printf '  chain out {\n    type filter hook output priority 0; policy accept;\n'
-  printf '    socket cgroupv2 level %s "%s" oifname "lo" tcp dport %s reject with tcp reset comment "tasks: not the zone port"\n' \
-    "$(awk -F/ '{print NF}' <<< "$tasks")" "$tasks" "$INVAPP_PORT"
+  for where in zone tasks; do
+    if [ "$where" = zone ]; then cgroup=$zone; else cgroup=$tasks; fi
+    match=$(printf 'socket cgroupv2 level %s "%s"' "$(awk -F/ '{print NF}' <<< "$cgroup")" "$cgroup")
+    printf '    %s ip daddr %s meta l4proto { tcp, udp } th dport 53 accept comment "%s: the resolver"\n' "$match" "$RESOLVER_IP" "$where"
+    printf '    %s meta l4proto { tcp, udp } th dport { 53, 853 } reject comment "%s: no other DNS"\n' "$match" "$where"
+  done
+  printf '    %s oifname "lo" tcp dport %s reject with tcp reset comment "tasks: not the zone port"\n' "$match" "$INVAPP_PORT"
   printf '  }\n}\n'
 }
 
@@ -215,23 +229,52 @@ for net in sorted(seen, key=lambda net: (net.version, net)):
 ' "$1"
 }
 
-# The filter's part of the zone's egress (fork/ultra/invz-egress.nft), put in after the table loads: the filter's address
-# taken before the private networks' reject, and DNS only through the stub, which reads the hosts file first.
+# The baseline's part of the zone's egress (fork/ultra/invz-egress.nft), put in after the table loads: the filter's and the
+# resolver's addresses taken before the private networks' reject, and DNS past the host's stub refused to every process of
+# the zone's user (the baseline's own table refuses the stub too where its agents run). Each rule by its comment.
 egress_rule() {
-  printf '# fork/baseline/zone.sh walls: the baseline filter in the zone egress table, put in each time it loads.\n'
-  printf 'insert rule inet invz_%s confined ip daddr %s tcp dport { 80, 443 } accept\n' "$INVAPP_ZONE" "$FILTER_IP"
-  printf 'add rule inet invz_%s confined meta l4proto { tcp, udp } th dport { 53, 853 } reject\n' "$INVAPP_ZONE"
+  printf '# fork/baseline/zone.sh walls: the baseline filter and resolver in the zone egress table, each time it loads.\n'
+  printf 'insert rule inet invz_%s confined ip daddr %s meta l4proto { tcp, udp } th dport 53 accept comment "baseline: the resolver"\n' \
+    "$INVAPP_ZONE" "$RESOLVER_IP"
+  printf 'insert rule inet invz_%s confined ip daddr %s tcp dport { 80, 443 } accept comment "baseline: the filter"\n' \
+    "$INVAPP_ZONE" "$FILTER_IP"
+  printf 'add rule inet invz_%s confined meta l4proto { tcp, udp } th dport { 53, 853 } reject comment "baseline: no DNS past the stub"\n' \
+    "$INVAPP_ZONE"
 }
 
-# The filter's lines of the zone's drop-in, which task units copy: its hosts file and CA bundle bound over the system's,
-# the CA's variables for the clients that don't read the bundle, its address the one private one in reach, and GitHub's
-# published addresses out of it. filter_dropin <GitHub's addresses, one a line>
+# The resolver's hosts file: each name the filter takes, at the filter's address alone.
+resolver_hosts() {
+  local names host
+  names=$(filter_hosts) || return 1
+  printf '# fork/baseline/zone.sh walls: the names the baseline filter takes, at its address\n'
+  while IFS= read -r host; do printf '%s %s\n' "$FILTER_IP" "$host"; done <<< "$names"
+}
+
+# The zone's resolv.conf: the resolver alone, no search domain.
+zone_resolv() {
+  printf '# fork/baseline/zone.sh walls: the baseline resolver alone (filter/Corefile)\nnameserver %s\n' "$RESOLVER_IP"
+}
+
+# The resolver's A records for a name, asked from the host; nothing where it doesn't answer.
+resolver_answers() {
+  "$ZONE_BASE/node/bin/node" -e '
+const resolver = new (require("node:dns").promises.Resolver)({ timeout: 2000, tries: 1 });
+resolver.setServers([process.argv[1]]);
+resolver.resolve4(process.argv[2]).then((addresses) => console.log(addresses.join("\n")), () => {});
+' "$RESOLVER_IP" "$1" 8>&-
+}
+
+# The filter's lines of the zone's drop-in, which task units copy: its hosts file, CA bundle and resolv.conf (the resolver
+# alone) bound over the system's, the CA's variables for the clients that don't read the bundle, its and the resolver's
+# addresses the private ones in reach, and GitHub's published addresses out of it. filter_dropin <GitHub's, one a line>
 filter_dropin() {
-  printf '# The forges by name through the baseline filter (fork/baseline/filter), its CA trusted by every client.\n'
-  printf 'BindReadOnlyPaths=%s:/etc/hosts %s:%s\n' "$FILTER_DIR/hosts" "$FILTER_DIR/ca-bundle.crt" "$CA_BUNDLE"
+  printf '# The forges by name through the baseline filter (fork/baseline/filter), its CA trusted by every client, and DNS\n'
+  printf '# from its resolver alone.\n'
+  printf 'BindReadOnlyPaths=%s:/etc/hosts %s:%s %s:/etc/resolv.conf\n' "$FILTER_DIR/hosts" "$FILTER_DIR/ca-bundle.crt" \
+    "$CA_BUNDLE" "$FILTER_DIR/resolv.conf"
   printf 'Environment=NODE_EXTRA_CA_CERTS=%s SSL_CERT_FILE=%s REQUESTS_CA_BUNDLE=%s\n' "$CA_BUNDLE" "$CA_BUNDLE" "$CA_BUNDLE"
   printf '# GitHub by its published addresses (api.github.com/meta, as walls read it): only through the filter.\n'
-  printf 'IPAddressAllow=%s\n' "$FILTER_IP"
+  printf 'IPAddressAllow=%s %s\n' "$FILTER_IP" "$RESOLVER_IP"
   printf 'IPAddressDeny=%s\n' "$(paste -sd ' ' "$1")"
 }
 
@@ -269,24 +312,33 @@ filter_certs() {
 # its config and certificate from the filter's folder. It names nothing of Docker's other tenants and looks at none.
 filter_up() {
   install -m 644 "$HERE/filter/nginx.conf" "$FILTER_DIR/nginx.conf"
+  install -m 644 "$HERE/filter/Corefile" "$FILTER_DIR/Corefile"
   docker network inspect "$FILTER_NET" > /dev/null 2>&1 \
     || docker network create --driver bridge --subnet "$FILTER_SUBNET" --label "invz.baseline=$INVAPP_ZONE" "$FILTER_NET" > /dev/null
-  docker rm -f "$FILTER" > /dev/null 2>&1 || true
+  docker rm -f "$FILTER" "$RESOLVER" > /dev/null 2>&1 || true
   docker run -d --name "$FILTER" --restart unless-stopped --network "$FILTER_NET" --ip "$FILTER_IP" \
     --label "invz.baseline=$INVAPP_ZONE" --cpus 1 --memory 256m \
     -v "$FILTER_DIR/nginx.conf:/etc/nginx/nginx.conf:ro" -v "$FILTER_DIR/server.crt:/filter/server.crt:ro" \
     -v "$FILTER_DIR/server.key:/filter/server.key:ro" "$FILTER_IMAGE" > /dev/null
+  # The resolver runs as the image's own user, its root read-only, no capability but the one its binary holds (port 53,
+  # which the sysctl opens to any user anyway, as no new privilege is taken), no new privileges, few processes.
+  docker run -d --name "$RESOLVER" --restart unless-stopped --network "$FILTER_NET" --ip "$RESOLVER_IP" \
+    --label "invz.baseline=$INVAPP_ZONE" --cpus 0.5 --memory 128m --pids-limit 256 --read-only \
+    --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges \
+    --sysctl net.ipv4.ip_unprivileged_port_start=0 \
+    -v "$FILTER_DIR/Corefile:/resolver/Corefile:ro" -v "$FILTER_DIR/resolver-hosts:/resolver/hosts:ro" \
+    "$RESOLVER_IMAGE" -conf /resolver/Corefile > /dev/null
   local tries
   for tries in $(seq 1 20); do
-    docker exec "$FILTER" nginx -t > /dev/null 2>&1 && return 0
+    docker exec "$FILTER" nginx -t > /dev/null 2>&1 && [ "$(resolver_answers github.com)" = "$FILTER_IP" ] && return 0
     sleep 1
   done
-  echo "the filter didn't start ($tries tries): docker logs $FILTER" >&2
+  echo "the filter or its resolver didn't start ($tries tries): docker logs $FILTER, docker logs $RESOLVER" >&2
   return 1
 }
 
 filter_down() {
-  docker rm -f "$FILTER" > /dev/null 2>&1 || true
+  docker rm -f "$FILTER" "$RESOLVER" > /dev/null 2>&1 || true
   docker network rm "$FILTER_NET" > /dev/null 2>&1 || true
 }
 
@@ -307,10 +359,12 @@ walls_state() {
   printf 'dropin %s\nlauncher %s\nrelease %s\ncommit %s\nfolder %s\nagent %s\nagent-hidden %s\nwalled %s\n' \
     "$(sha256sum < "$DROPIN_DIR/baseline.conf" | cut -d' ' -f1)" "$(sha256sum < "$LAUNCHER" | cut -d' ' -f1)" "$2" "$1" "$3" "$4" \
     "$5" "$(hash_of "$WALLED_RULE")"
-  # The filter walls made: its container, CA and config, GitHub's addresses as walls read them, and the egress rule.
-  printf 'filter %s\nca %s\nconf %s\nranges %s\negress %s\n' \
-    "$(docker inspect -f '{{.Id}}' "$FILTER" 2> /dev/null || echo none)" "$(hash_of "$FILTER_DIR/ca.crt")" \
-    "$(hash_of "$FILTER_DIR/nginx.conf")" "$(hash_of "$FILTER_DIR/ranges")" \
+  # The filter and resolver walls made: their containers, the CA and their configs, GitHub's addresses as walls read them,
+  # and the egress rule.
+  printf 'filter %s\nresolver %s\nca %s\nconf %s\ncorefile %s\nranges %s\negress %s\n' \
+    "$(docker inspect -f '{{.Id}}' "$FILTER" 2> /dev/null || echo none)" \
+    "$(docker inspect -f '{{.Id}}' "$RESOLVER" 2> /dev/null || echo none)" "$(hash_of "$FILTER_DIR/ca.crt")" \
+    "$(hash_of "$FILTER_DIR/nginx.conf")" "$(hash_of "$FILTER_DIR/Corefile")" "$(hash_of "$FILTER_DIR/ranges")" \
     "$(hash_of "$EGRESS_DROPIN_DIR/baseline.conf")-$(hash_of "$EGRESS_RULE")"
 }
 
@@ -464,7 +518,9 @@ walls() {
   published_ranges "$FILTER_DIR/meta.json" > "$FILTER_DIR/ranges" || exit 1
   filter_certs || exit 1
   zone_hosts /etc/hosts > "$FILTER_DIR/hosts" || exit 1
-  chmod 644 "$FILTER_DIR/hosts"
+  resolver_hosts > "$FILTER_DIR/resolver-hosts" || exit 1
+  zone_resolv > "$FILTER_DIR/resolv.conf"
+  chmod 644 "$FILTER_DIR/hosts" "$FILTER_DIR/resolver-hosts" "$FILTER_DIR/resolv.conf"
   filter_up || exit 1
   egress_rule > "$EGRESS_RULE.new"
   /usr/local/sbin/invz-nft-load --validate "$EGRESS_RULE.new" > /dev/null || exit 1

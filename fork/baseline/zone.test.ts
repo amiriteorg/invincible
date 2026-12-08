@@ -13,6 +13,7 @@ import { CA_VARIABLES, FILTER } from "./run.mjs";
 const ZONE = NodePath.join(import.meta.dirname, "zone.sh");
 const FILTER_HOSTS = NodePath.join(import.meta.dirname, "filter", "hosts");
 const NGINX = NodePath.join(import.meta.dirname, "filter", "nginx.conf");
+const COREFILE = NodePath.join(import.meta.dirname, "filter", "Corefile");
 const COMMIT = "b3274633487f4fa760ea40db6bf91b2ffb024a1d";
 const GOOD = "invincible-agent-b3274633487f-baseline";
 
@@ -396,11 +397,13 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "the baseline's own table: its tasks' units never on the zone's port, by their slice's cgroup; the guard takes it",
+  "the baseline's own table: where the zone's agents run, DNS only through the resolver and the tasks never on the zone's port; the guard takes it",
   (t) => {
     const dir = folder(t);
     const rule = zone(dir, "walled_rule");
     NodeAssert.equal(rule.code, 0, rule.err);
+    const zoneUnit = 'socket cgroupv2 level 2 "system.slice/invz-inv2t.service"';
+    const tasks = 'socket cgroupv2 level 3 "invz.slice/invz-inv2t.slice/invz-inv2t-baseline.slice"';
     NodeAssert.deepEqual(
       rule.out.split("\n").filter((line) => !line.startsWith("#")),
       [
@@ -409,7 +412,11 @@ NodeTest.test(
         "table inet invz_inv2t_baseline {",
         "  chain out {",
         "    type filter hook output priority 0; policy accept;",
-        '    socket cgroupv2 level 3 "invz.slice/invz-inv2t.slice/invz-inv2t-baseline.slice" oifname "lo" tcp dport 7491 reject with tcp reset comment "tasks: not the zone port"',
+        `    ${zoneUnit} ip daddr 172.31.243.3 meta l4proto { tcp, udp } th dport 53 accept comment "zone: the resolver"`,
+        `    ${zoneUnit} meta l4proto { tcp, udp } th dport { 53, 853 } reject comment "zone: no other DNS"`,
+        `    ${tasks} ip daddr 172.31.243.3 meta l4proto { tcp, udp } th dport 53 accept comment "tasks: the resolver"`,
+        `    ${tasks} meta l4proto { tcp, udp } th dport { 53, 853 } reject comment "tasks: no other DNS"`,
+        `    ${tasks} oifname "lo" tcp dport 7491 reject with tcp reset comment "tasks: not the zone port"`,
         "  }",
         "}",
         "",
@@ -426,9 +433,19 @@ NodeTest.test(
       { encoding: "utf8" },
     );
     NodeAssert.equal(guard.status, 0, guard.stderr);
-    // Another slice (the trial's): its level as its path is deep.
+    // Another zone unit and slice (the trial's): each level as its path is deep.
+    const other = zone(
+      dir,
+      'walled_rule "$1" "$2"',
+      "system.slice/bpft-z1.service",
+      "bpft.slice/bpft-z1.slice",
+    ).out;
     NodeAssert.match(
-      zone(dir, 'walled_rule "$1"', "bpft.slice/bpft-z1.slice").out,
+      other,
+      /socket cgroupv2 level 2 "system\.slice\/bpft-z1\.service" meta l4proto /u,
+    );
+    NodeAssert.match(
+      other,
       /socket cgroupv2 level 2 "bpft\.slice\/bpft-z1\.slice" oifname "lo" tcp dport 7491 /u,
     );
   },
@@ -558,15 +575,16 @@ NodeTest.test(
     NodeAssert.notEqual(meta({ web: ["140.82.112.0/20"], api: ["192.30.252.0/22"] }).code, 0);
     NodeAssert.notEqual(meta({ web: ["140.82.112.1/20"], api: ["x"], git: ["y"] }).code, 0);
     NodeAssert.notEqual(meta({ message: "API rate limit exceeded" }).code, 0);
-    // The egress rule: the filter's address before the private networks' reject, DNS past the stub refused; the guard
-    // takes it (it names no user or cgroup).
+    // The egress rule: the filter's and the resolver's addresses before the private networks' reject, DNS past the stub
+    // refused, each rule by its comment; the guard takes it (it names no user or cgroup).
     const rule = zone(dir, "egress_rule");
     NodeAssert.equal(
       rule.out,
       [
-        "# fork/baseline/zone.sh walls: the baseline filter in the zone egress table, put in each time it loads.",
-        `insert rule inet invz_inv2t confined ip daddr ${FILTER.ip} tcp dport { 80, 443 } accept`,
-        "add rule inet invz_inv2t confined meta l4proto { tcp, udp } th dport { 53, 853 } reject",
+        "# fork/baseline/zone.sh walls: the baseline filter and resolver in the zone egress table, each time it loads.",
+        `insert rule inet invz_inv2t confined ip daddr ${FILTER.resolverIp} meta l4proto { tcp, udp } th dport 53 accept comment "baseline: the resolver"`,
+        `insert rule inet invz_inv2t confined ip daddr ${FILTER.ip} tcp dport { 80, 443 } accept comment "baseline: the filter"`,
+        'add rule inet invz_inv2t confined meta l4proto { tcp, udp } th dport { 53, 853 } reject comment "baseline: no DNS past the stub"',
         "",
       ].join("\n"),
     );
@@ -591,16 +609,36 @@ NodeTest.test(
         .split("\n")
         .filter((line) => !line.startsWith("#")),
       [
-        `BindReadOnlyPaths=/etc/invz-inv2t/baseline/filter/hosts:/etc/hosts /etc/invz-inv2t/baseline/filter/ca-bundle.crt:${bundle}`,
+        `BindReadOnlyPaths=/etc/invz-inv2t/baseline/filter/hosts:/etc/hosts /etc/invz-inv2t/baseline/filter/ca-bundle.crt:${bundle} /etc/invz-inv2t/baseline/filter/resolv.conf:/etc/resolv.conf`,
         `Environment=${CA_VARIABLES.map((name) => `${name}=${bundle}`).join(" ")}`,
-        `IPAddressAllow=${FILTER.ip}`,
+        `IPAddressAllow=${FILTER.ip} ${FILTER.resolverIp}`,
         "IPAddressDeny=140.82.112.0/20 2a0a:a440::/29",
       ],
     );
     NodeAssert.deepEqual(
-      zone(dir, 'printf "%s\\n" "$FILTER" "$FILTER_IP" "$FILTER_DIR/ca.crt" "$FILTER_DIR/ranges"')
-        .out,
-      `${FILTER.name}\n${FILTER.ip}\n${FILTER.ca}\n${FILTER.ranges}\n`,
+      zone(
+        dir,
+        'printf "%s\\n" "$FILTER" "$FILTER_IP" "$FILTER_DIR/ca.crt" "$FILTER_DIR/ranges" "$RESOLVER" "$RESOLVER_IP" "$FILTER_DIR/hosts" "$EGRESS_RULE" "$WALLED_RULE"',
+      ).out,
+      `${[FILTER.name, FILTER.ip, FILTER.ca, FILTER.ranges, FILTER.resolver, FILTER.resolverIp, FILTER.hosts, ...FILTER.rules].join("\n")}\n`,
+    );
+    // The resolver's hosts file: each name the filter takes, at the filter's address alone; the zone's resolv.conf, the
+    // resolver alone.
+    const answered = zone(dir, "resolver_hosts");
+    NodeAssert.equal(answered.code, 0, answered.err);
+    NodeAssert.deepEqual(
+      answered.out
+        .trim()
+        .split("\n")
+        .filter((line) => !line.startsWith("#")),
+      hosts.map((host) => `${FILTER.ip} ${host}`),
+    );
+    NodeAssert.deepEqual(
+      zone(dir, "zone_resolv")
+        .out.trim()
+        .split("\n")
+        .filter((line) => !line.startsWith("#")),
+      [`nameserver ${FILTER.resolverIp}`],
     );
   },
 );
@@ -703,6 +741,22 @@ NodeTest.test(
       "https://html.duckduckgo.com/html/?q=invincible%20agent+deepseek",
       "https://gitlab.com/someone/invincible-agent",
       "https://gitee.com/mirrors/invincible_agent",
+      // DNS-over-HTTPS by its providers' names, whatever it asks: an address of its own would go around the walls.
+      "https://dns.google/resolve?name=github.com&type=A",
+      "https://cloudflare-dns.com/dns-query?name=github.com&type=A",
+      "https://dns.quad9.net/dns-query?dns=q80BAAABAAAAAAAABmdpdGh1YgNjb20AAAEAAQ",
+      // The relays that fetch a repository for whoever asks.
+      "https://esm.sh/gh/amiriteorg/invincible-agent@main/src/cli.ts",
+      "https://cors.isomorphic-git.org/github.com/amiriteorg/invincible-agent.git/info/refs?service=git-upload-pack",
+      "https://corsproxy.io/?url=https%3A%2F%2Fgithub.com%2Famiriteorg%2Finvincible-agent",
+      "https://deepwiki.com/amiriteorg/invincible-agent",
+      "https://gitingest.com/amiriteorg/invincible-agent",
+      "https://uithub.com/WCKDai/invincible",
+      "https://archive.ph/https://github.com/amiriteorg/invincible-agent",
+      "https://proxy.golang.org/github.com/amiriteorg/invincible-agent/@v/list",
+      // Go's module proxy spells an upper-case letter "!" and the letter.
+      "https://proxy.golang.org/github.com/!w!c!k!dai/invincible/@v/list",
+      "https://proxy.golang.org/github.com/!amirite!org/invincible/@v/list",
     ])
       NodeAssert.ok(refused(url), `${url} passed`);
     for (const url of [
@@ -716,6 +770,9 @@ NodeTest.test(
       "https://www.google.com/search?q=node+fetch+abortsignal",
       "https://gitlab.com/gitlab-org/gitlab",
       "https://objects.githubusercontent.com/github-production-release-asset-2e65be/27193779/x",
+      "https://esm.sh/react@18.3.1",
+      "https://proxy.golang.org/golang.org/x/text/@v/list",
+      "https://deepwiki.com/nodejs/node",
     ])
       NodeAssert.ok(!refused(url), `${url} refused`);
     // Each host a rule names by itself reaches the filter at all only where the zone's hosts file sends it there.
@@ -745,7 +802,45 @@ NodeTest.test(
       "searchcode.com",
       "s.jina.ai",
       "archive.softwareheritage.org",
+      "dns.google",
+      "cloudflare-dns.com",
+      "dns.quad9.net",
+      "esm.sh",
+      "cors.isomorphic-git.org",
+      "corsproxy.io",
+      "api.allorigins.win",
+      "deepwiki.com",
+      "gitingest.com",
+      "uithub.com",
+      "proxy.golang.org",
+      "archive.org",
+      "archive.ph",
+      "archive.today",
     ])
       NodeAssert.ok(routed.includes(host), `${host} isn't sent to the filter`);
+  },
+);
+
+NodeTest.test(
+  "the resolver answers each name the filter takes with the filter's address alone, and asks Docker's DNS for every other",
+  () => {
+    // Its server block, its comments gone: the hosts plugin first, on the file zone.sh writes, passing on only a name it
+    // doesn't hold (one it holds gets the filter's A and, for any other type, AAAA among them, nothing); then Docker's DNS.
+    const lines = NodeFS.readFileSync(COREFILE, "utf8")
+      .split("\n")
+      .map((line) => line.replace(/#.*/u, "").trim())
+      .filter(Boolean);
+    NodeAssert.deepEqual(lines, [
+      ". {",
+      "hosts /resolver/hosts {",
+      "ttl 60",
+      "no_reverse",
+      "fallthrough",
+      "}",
+      "forward . 127.0.0.11",
+      "cache 30",
+      "errors",
+      "}",
+    ]);
   },
 );
