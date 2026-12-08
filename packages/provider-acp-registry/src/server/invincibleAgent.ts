@@ -568,7 +568,8 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
     return found;
   });
 
-  // The Update button: npm's newest version, which this server then runs in place of the pin.
+  // The Update button: npm's newest version, which this server then runs in place of the pin. It
+  // only moves forward; going back to the pin is Back's.
   const updateToLatest = Effect.fn("InvincibleAgent.updateToLatest")(function* (
     onProgress: (message: string) => Effect.Effect<void>,
   ) {
@@ -577,6 +578,16 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
       return yield* fail(
         "registry_unavailable",
         "Could not find Invincible-Agent's newest version on the npm registry. Check this server's network connection and try again.",
+      );
+    }
+    const current = yield* running;
+    if (
+      compareSemverVersions(found.value.version, current.version) <= 0 ||
+      compareSemverVersions(found.value.version, PIN.version) <= 0
+    ) {
+      return yield* fail(
+        "install_failed",
+        `Invincible-Agent ${current.version} is already on the newest version.`,
       );
     }
     yield* onProgress(`Installing Invincible-Agent ${found.value.version}`);

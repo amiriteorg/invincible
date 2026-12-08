@@ -854,4 +854,34 @@ describe("Invincible-Agent in a server's agent catalog", () => {
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect.each([
+    { name: "back below the version it chose", latest: "0.2.5" },
+    { name: "back to the release's pin", latest: INVINCIBLE_AGENT_VERSION },
+  ])("refuses an update once npm's latest moves $name, and changes nothing", ({ latest: back }) =>
+    Effect.gen(function* () {
+      const toolchain = yield* makeToolchain({ INVINCIBLE_AGENT_MODEL: "deepseek-flash" });
+      let latest = "0.3.0";
+      yield* Effect.gen(function* () {
+        const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const directory = yield* agentDirectory;
+        const state = Effect.all([
+          fileSystem.readDirectory(directory).pipe(Effect.map((entries) => entries.toSorted())),
+          fileSystem.readFileString(path.join(directory, "chosen.json")),
+          toolchain.npmCalls,
+        ]);
+        yield* update;
+        const before = yield* state;
+        latest = back;
+        const failure = yield* Effect.flip(update);
+        expect(failure.message).toContain("already on the newest version");
+        expect(yield* state).toEqual(before);
+        expect(yield* catalog.inspect(settings())).toMatchObject({ version: "0.3.0" });
+      }).pipe(
+        Effect.provide(catalogLayer(toolchain.environment, undefined, () => npmLatest(latest)())),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });

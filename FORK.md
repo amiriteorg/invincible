@@ -111,7 +111,8 @@ latest seldom meets an edit of ours.
     (the public registry's `latest`, whatever registry the server's npm uses: one on a mirror that hasn't it yet gets
     npm's error) with the Update button the other agents have; the server then installs and runs that version in
     place of the pin, for every Invincible-Agent on it, until a release pins that version or a newer one
-    (`chosen.json` in its folder): a release never downgrades it. While it runs another version, its page offers Back
+    (`chosen.json` in its folder): a release never downgrades it. Update only moves forward, past both the version the
+    server runs and the pin, and refuses otherwise. While it runs another version, its page offers Back
     to the release's version (`releaseVersion` in its version advisory, which only the fork sets; the web's and the
     phone's button, in English until translated). Clean-up keeps the pin, the version the server runs, the one it ran
     before its last switch (`previous.json`) and any a running session started on, and removes the rest. Its model,
