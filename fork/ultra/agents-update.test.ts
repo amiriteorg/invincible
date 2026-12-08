@@ -483,26 +483,34 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "a build kept unproven is asked its proof again each run, and proven once the zone can",
+  "a build kept unproven is asked its proof again each run that doesn't switch it, and proven once the zone can",
   (t) => {
     t.mock.method(console, "log", () => {});
     const { home, binDir, npm, turns, done } = homeWithClaude(notSignedIn, notSignedIn);
     try {
       NodeAssert.equal(update(claude, { home, npm, reach: () => true }), true);
-      // Still not signed in: asked again, still unproven, nothing switched.
+      // Still not signed in: asked again, still unproven, nothing switched; and so with npm naming nothing it can take
+      // (its registry down).
       NodeAssert.equal(update(claude, { home, npm, reach: () => true }), true);
-      NodeAssert.equal(turns().length, 3);
-      NodeAssert.equal(status(claude, home), "on 2.1.339, unproven: not signed in");
-      // Signed in: the next run proves it, though npm names nothing it can take (its registry down), and the runs after
-      // ask nothing more.
-      const live = NodePath.resolve(binDir, NodeFS.readlinkSync(NodePath.join(binDir, "claude")));
-      NodeFS.writeFileSync(live, claudeBuild(home, "2.1.339"), { mode: 0o755 });
       const down = NodePath.join(home, "npm-down");
       NodeFS.writeFileSync(down, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
       NodeAssert.equal(update(claude, { home, npm: down, reach: () => true }), false);
+      NodeAssert.equal(turns().length, 4);
+      NodeAssert.equal(status(claude, home), "on 2.1.339, unproven: not signed in");
+      // Signed in: the next run proves it, though the newer build npm names fails to install, and the runs after ask
+      // nothing more.
+      const live = NodePath.resolve(binDir, NodeFS.readlinkSync(NodePath.join(binDir, "claude")));
+      NodeFS.writeFileSync(live, claudeBuild(home, "2.1.339"), { mode: 0o755 });
+      const failing = NodePath.join(home, "npm-failing");
+      NodeFS.writeFileSync(
+        failing,
+        `#!/bin/sh\n[ "$1" = view ] && { echo '{"latest":"2.1.340"}'; exit 0; }\necho "network error" >&2\nexit 1\n`,
+        { mode: 0o755 },
+      );
+      NodeAssert.equal(update(claude, { home, npm: failing, reach: () => true }), false);
       NodeAssert.equal(status(claude, home), "on 2.1.339, proven");
       NodeAssert.equal(update(claude, { home, npm, reach: () => true }), true);
-      NodeAssert.equal(turns().length, 4);
+      NodeAssert.equal(turns().length, 5);
     } finally {
       done();
     }

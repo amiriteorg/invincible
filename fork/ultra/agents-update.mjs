@@ -483,6 +483,7 @@ export function update(agent, { home, npm, cache, pause = "", reach = reachable 
       said(
         `${target} not taken: npm ${args[0]} failed: ${result.out.trim().split("\n").slice(-3).join(" / ")}`,
       );
+      proveAgain(agent, home, live, installed, said);
       return false;
     }
   }
@@ -502,6 +503,7 @@ export function update(agent, { home, npm, cache, pause = "", reach = reachable 
   ) {
     NodeFS.rmSync(dir, { recursive: true, force: true });
     said(`${target} not taken: it did not answer as itself`);
+    proveAgain(agent, home, live, installed, said);
     return false;
   }
 
