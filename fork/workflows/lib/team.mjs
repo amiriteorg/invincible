@@ -341,6 +341,14 @@ export function partBrief({ task, part, contracts, branch, base, retry }) {
   return lines.join("\n");
 }
 
+/** The part left changes it didn't commit, which its head doesn't hold: it commits its own and undoes the rest, once. */
+export function commitBrief() {
+  return [
+    "Your worktree has changes you didn't commit, which your part's head doesn't hold.",
+    "Commit the ones that are your part's work and undo the rest; don't push. Reply with your notes again.",
+  ].join("\n");
+}
+
 /** The part changed files outside its scope: it undoes them, or moves the need into its notes, once. */
 export function scopeBrief({ files, scope }) {
   return [

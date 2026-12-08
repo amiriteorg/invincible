@@ -7,6 +7,7 @@ import * as NodePath from "node:path";
 import { gate } from "./gate.mjs";
 import { readTree } from "./run-checks.mjs";
 import {
+  commitBrief,
   costLabel,
   outOfScope,
   partBranch,
@@ -105,7 +106,11 @@ const PartResult = Schema.Struct({
   reason: Schema.String,
 });
 
-const Scoped = Schema.Struct({ head: Schema.String, outside: Schema.Array(Schema.String) });
+const Scoped = Schema.Struct({
+  head: Schema.String,
+  clean: Schema.Boolean,
+  outside: Schema.Array(Schema.String),
+});
 
 const worktreeOf = (team: string, index: number, attempt: number) =>
   NodePath.join(teamFolder(team), `part-${index}-${attempt}`);
@@ -167,7 +172,7 @@ export default workflow(
         },
         { runId: run.id, prefix: `gate/${n}/`, ask: false },
       );
-    // The head and the files it changed since the base that are outside the part's scope.
+    // The head, whether the tree holds nothing beside it, and the files it changed since the base outside the scope.
     const scoped = (name: string) =>
       step.try(
         name,
@@ -177,6 +182,7 @@ export default workflow(
           if (tree.head === null) throw new Error("the worktree has no commit");
           return {
             head: tree.head,
+            clean: tree.clean,
             outside: outOfScope(await changedFiles({ path, base: payload.base }), part.scope),
           };
         }),
@@ -221,62 +227,75 @@ export default workflow(
     notes = work.value;
     yield* retitle;
 
+    // Its tests, then its tree read, each problem sent back to the agent once: changes left uncommitted, to commit;
+    // files outside the scope, to undo. A head the tests didn't see is tested, so the head returned is one they saw.
+    type Tested = {
+      verdict: { status: string; reason: string; head: string | null };
+      tail: string;
+    };
+    let tested: Tested | null = null;
+    let runs = 0;
+    const test = Effect.gen(function* () {
+      runs += 1;
+      const ran: Tested = yield* checks(runs);
+      tested = ran;
+      yield* retitle;
+      return ran;
+    });
+    const failed = (ran: Tested) =>
+      end(ran.verdict.status === "broken" ? "broken" : "failed", ran.verdict.reason, ran.tail);
     if (part.tests.command !== undefined) {
-      const tested: { verdict: { status: string; reason: string }; tail: string } =
-        yield* checks(1);
-      yield* retitle;
-      if (tested.verdict.status !== "passed") {
-        return yield* end(
-          tested.verdict.status === "broken" ? "broken" : "failed",
-          tested.verdict.reason,
-          tested.tail,
-        );
-      }
+      const ran = yield* test;
+      if (ran.verdict.status !== "passed") return yield* failed(ran);
     }
-    // Files changed outside the scope go back to the agent once; any still changed are recorded for the integrator.
-    let scope = yield* scoped("scope/1");
-    if (scope.outcome === "failed") {
-      return yield* end("broken", `the part's changes couldn't be read: ${scope.reason}`);
-    }
-    if (scope.value.outside.length > 0) {
-      const back = yield* agent.try("scope", {
-        thread: thread!,
-        brief: scopeBrief({ files: scope.value.outside, scope: part.scope }),
-        returns: Notes,
-        timeout: "1 hour",
-      });
-      if (back.outcome === "failed") {
-        yield* retitle;
-        return yield* end("broken", `the agent couldn't take its scope back: ${back.reason}`);
-      }
-      notes = back.value;
-      yield* retitle;
-      const before = scope.value.head;
-      scope = yield* scoped("scope/2");
+    let toCommit = true;
+    let toScope = true;
+    for (let n = 1; ; n += 1) {
+      const scope = yield* scoped(`scope/${n}`);
       if (scope.outcome === "failed") {
         return yield* end("broken", `the part's changes couldn't be read: ${scope.reason}`);
       }
-      // A head the scope moved is checked again, so the head a part returns is one its checks saw; what the
-      // checks' fixes change is read once more, and recorded.
-      if (scope.value.head !== before && part.tests.command !== undefined) {
-        const tested: { verdict: { status: string; reason: string }; tail: string } =
-          yield* checks(2);
+      const read = scope.value;
+      if (!read.clean) {
+        if (!toCommit) return yield* end("failed", "the part left changes it didn't commit");
+        toCommit = false;
+        const back = yield* agent.try("commit", {
+          thread: thread!,
+          brief: commitBrief(),
+          returns: Notes,
+          timeout: "1 hour",
+        });
         yield* retitle;
-        if (tested.verdict.status !== "passed") {
-          return yield* end(
-            tested.verdict.status === "broken" ? "broken" : "failed",
-            tested.verdict.reason,
-            tested.tail,
-          );
+        if (back.outcome === "failed") {
+          return yield* end("broken", `the agent couldn't commit its work: ${back.reason}`);
         }
-        scope = yield* scoped("scope/3");
-        if (scope.outcome === "failed") {
-          return yield* end("broken", `the part's changes couldn't be read: ${scope.reason}`);
-        }
+        notes = back.value;
+        continue;
       }
+      if (read.outside.length > 0 && toScope) {
+        toScope = false;
+        const back = yield* agent.try("scope", {
+          thread: thread!,
+          brief: scopeBrief({ files: read.outside, scope: part.scope }),
+          returns: Notes,
+          timeout: "1 hour",
+        });
+        yield* retitle;
+        if (back.outcome === "failed") {
+          return yield* end("broken", `the agent couldn't take its scope back: ${back.reason}`);
+        }
+        notes = back.value;
+        continue;
+      }
+      if (tested !== null && read.head !== (tested as Tested).verdict.head) {
+        if (runs === 3) return yield* end("failed", "its head moved after its tests, three times");
+        const ran = yield* test;
+        if (ran.verdict.status !== "passed") return yield* failed(ran);
+        continue;
+      }
+      head = read.head;
+      outside = read.outside;
+      return yield* end("done", "");
     }
-    head = scope.value.head;
-    outside = scope.value.outside;
-    return yield* end("done", "");
   }),
 );
