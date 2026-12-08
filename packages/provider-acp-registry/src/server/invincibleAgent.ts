@@ -215,9 +215,18 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
               ([key]) => !/^npm_config_(?:prefix|global|location)$/iu.test(key),
             ),
           );
+          // npm 12 fetches no git package unless allowed (EALLOWGIT); npm 11 knows the setting, npm 10 ignores it.
           const installed = yield* run(
             npm,
-            ["install", "--no-audit", "--no-fund", "--prefix", staging, PACKAGE_SPEC],
+            [
+              "install",
+              "--allow-git=root",
+              "--no-audit",
+              "--no-fund",
+              "--prefix",
+              staging,
+              PACKAGE_SPEC,
+            ],
             npmEnvironment,
             INSTALL_TIMEOUT,
           );

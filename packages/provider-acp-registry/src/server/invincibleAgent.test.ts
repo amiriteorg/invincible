@@ -177,7 +177,7 @@ describe("Invincible-Agent in a server's agent catalog", () => {
           expect(calls).toHaveLength(1);
           expect(calls[0]).toMatch(
             new RegExp(
-              `^install --no-audit --no-fund --prefix \\S+ git\\+https://github\\.com/amiriteorg/invincible-agent\\.git#${INVINCIBLE_AGENT_COMMIT}$`,
+              `^install --allow-git=root --no-audit --no-fund --prefix \\S+ git\\+https://github\\.com/amiriteorg/invincible-agent\\.git#${INVINCIBLE_AGENT_COMMIT}$`,
               "u",
             ),
           );
