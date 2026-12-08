@@ -27,7 +27,9 @@ TRIAL_USER=invz-inv2t
 id "$TRIAL_USER" > /dev/null 2>&1 || { echo "no $TRIAL_USER: the zone's user is what the trial runs as" >&2; exit 1; }
 # Nothing of the zone's user runs: what the trial reads in its home stays as it read it, and the zone's port is free.
 if pgrep -u "$TRIAL_USER" > /dev/null; then echo "processes of $TRIAL_USER run: tear the zone down first" >&2; exit 1; fi
-if ss -H -ltn "sport = :7491" | grep -q .; then echo "port 7491 is taken: the trial's stand-in zone listens there" >&2; exit 1; fi
+# What listens, read whole: under pipefail, `ss | grep -q` can fail by grep's early exit and read a taken port as free.
+trial_listening=$(ss -H -ltn "sport = :7491")
+[ -z "$trial_listening" ] || { echo "port 7491 is taken: the trial's stand-in zone listens there" >&2; exit 1; }
 [ -x /usr/local/sbin/invz-nft-load ] || { echo "no nft guard (fork/ultra/setup.sh installs it)" >&2; exit 1; }
 # The zone's Node, root's, in the zone's folder; the trial runs its own copy.
 TRIAL_NODE=$(readlink -f /opt/invz-inv2t/node)/bin/node
@@ -54,7 +56,8 @@ TRIAL_MARK="bp-filter-trial $$"
 TRIAL_LABEL=trial-$$
 # The stand-in zone's second listener, in the ephemeral range a task's loopback connections are marked in.
 TRIAL_PORT2=$((40000 + $$ % 20000))
-if ss -H -ltn "sport = :$TRIAL_PORT2" | grep -q .; then echo "port $TRIAL_PORT2 is taken: again" >&2; exit 1; fi
+trial_listening=$(ss -H -ltn "sport = :$TRIAL_PORT2")
+[ -z "$trial_listening" ] || { echo "port $TRIAL_PORT2 is taken: again" >&2; exit 1; }
 TRIAL_DIR=$(mktemp -d /var/lib/bpF.XXXXXX)
 chmod 755 "$TRIAL_DIR"
 trial_failed=0
@@ -83,7 +86,8 @@ trial_down() {
   for unit in "$TRIAL_UNIT.service" "$TRIAL_CONTROL.service" "$TRIAL_ZONE.service" "$TRIAL_HOLD.service"; do
     [ "$(systemctl show -p Description --value "$unit" 2> /dev/null)" != "$TRIAL_MARK" ] || systemctl stop "$unit" 2> /dev/null || true
   done
-  if nft list table inet "$TRIAL_TABLE" 2> /dev/null | grep -qF "comment \"$TRIAL_MARK\""; then
+  # The listing read whole (zone.sh holds): `nft list | grep -q` under pipefail once kept the table, nft's SIGPIPE failing it.
+  if holds "comment \"$TRIAL_MARK\"" nft list table inet "$TRIAL_TABLE" 2> /dev/null; then
     nft delete table inet "$TRIAL_TABLE" 2> /dev/null || true
   fi
   if [ "$(docker network inspect -f '{{index .Labels "invz.baseline"}} {{index .Labels "bp.filter-trial"}}' "$TRIAL_FOREIGN" 2> /dev/null)" = "someone-else $$" ]; then
@@ -290,7 +294,7 @@ for (const port of [7491, Number(process.argv[1])]) net.createServer((socket) =>
 # The trial's slice is there before the table naming it loads, as the zone's baseline slice is before the zone starts.
 systemd-run --unit="$TRIAL_HOLD" --description="$TRIAL_MARK" --slice="$TRIAL_SLICE" --expand-environment=no --quiet sleep 900
 for _ in $(seq 1 50); do
-  if ss -H -ltn "sport = :7491" | grep -q . && ss -H -ltn "sport = :$TRIAL_PORT2" | grep -q .; then break; fi
+  if [ -n "$(ss -H -ltn "sport = :7491")" ] && [ -n "$(ss -H -ltn "sport = :$TRIAL_PORT2")" ]; then break; fi
   sleep 0.2
 done
 trial_zone_pid=$(systemctl show -p MainPID --value "$TRIAL_ZONE.service")

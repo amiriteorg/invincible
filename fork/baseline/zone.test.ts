@@ -453,6 +453,30 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "a listing longer than a pipe holds still shows its marker: read whole, never cut short under pipefail",
+  (t) => {
+    const dir = folder(t);
+    // The marker first, then more than a pipe buffers: `lister | grep -q` stops at the marker, and under pipefail the
+    // lister's SIGPIPE fails the pipeline (how the trial's trap once kept its table).
+    const lister = `printf '%s\\n' 'comment "marker"'; head -c 300000 /dev/zero | tr '\\0' x; echo`;
+    const said = zone(
+      dir,
+      [
+        'if holds "comment \\"marker\\"" sh -c "$1"; then echo held; else echo "not held: $?"; fi',
+        'if holds absent sh -c "$1"; then echo held; else echo "not held: $?"; fi',
+        "if holds x sh -c 'exit 3'; then echo held; else echo \"not held: $?\"; fi",
+      ].join("\n"),
+      lister,
+    );
+    NodeAssert.deepEqual(
+      said.out.split("\n"),
+      ["held", "not held: 1", "not held: 2", ""],
+      said.err,
+    );
+  },
+);
+
 /** nft here and ours to ask (root): `nft -c` checks a file, loading nothing. */
 const NFT_CHECK =
   process.getuid?.() === 0 &&

@@ -203,6 +203,14 @@ there() {
   case "$1" in "/home/$ZONE_USER"/*) as_zone test -e "$1" ;; *) [ -e "$1" ] ;; esac
 }
 
+# Whether a command's whole output holds a text: 0 it does, 1 it doesn't, 2 the command failed. Read whole first: under
+# pipefail, `command | grep -q` fails where grep stops at the text and the command, writing on, dies of SIGPIPE.
+holds() {
+  local said
+  said=$("${@:2}") || return 2
+  grep -qF -- "$1" <<< "$said"
+}
+
 # The zone's microVM socket off (setup.sh installs it, not enabled): a VM of its agents runs past every wall here.
 vm_off() {
   local unit="invz-$INVAPP_ZONE-vm.socket" state
@@ -368,7 +376,7 @@ filter_certs() {
   )
   rm -f "$FILTER_DIR/ca.key" "$FILTER_DIR/ca.srl" "$FILTER_DIR/server.csr"
   while IFS= read -r host; do
-    openssl x509 -in "$FILTER_DIR/server.crt" -noout -checkhost "$host" | grep -q 'does match' \
+    holds 'does match' openssl x509 -in "$FILTER_DIR/server.crt" -noout -checkhost "$host" \
       || { echo "the filter's certificate doesn't name $host" >&2; return 1; }
   done <<< "$hosts"
   chmod 644 "$FILTER_DIR/ca.crt" "$FILTER_DIR/server.crt"
@@ -520,7 +528,9 @@ setup() {
     echo "$INVAPP_ZONE is in /etc/invz-deploy.zones: not a test zone" >&2
     exit 1
   fi
-  if [ ! -e "/etc/systemd/system/$ZONE_UNIT" ] && ss -H -ltn "sport = :$INVAPP_PORT" | grep -q .; then
+  local listening
+  listening=$(ss -H -ltn "sport = :$INVAPP_PORT") || { echo "ss can't say what listens on $INVAPP_PORT" >&2; exit 1; }
+  if [ ! -e "/etc/systemd/system/$ZONE_UNIT" ] && [ -n "$listening" ]; then
     echo "port $INVAPP_PORT is taken" >&2
     exit 1
   fi
