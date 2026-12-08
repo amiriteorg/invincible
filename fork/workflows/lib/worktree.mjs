@@ -69,11 +69,14 @@ export async function addWorktreeAt({ project, path, branch, commit }) {
   await git(project, ["worktree", "add", "--quiet", "-b", branch, path, commit]);
 }
 
-/** The files the worktree's commit changed since `base`, sorted: a rename's two paths, a deletion's one. */
-export async function changedFiles({ path, base }) {
+/**
+ * The files changed from `base` to `head`, the worktree's HEAD when not given, sorted: a rename's two paths, a
+ * deletion's one. A caller that read the head passes it, so the files belong to that head.
+ */
+export async function changedFiles({ path, base, head = "HEAD" }) {
   const named = await git(
     path,
-    ["diff", "--name-only", "--no-renames", "-z", base, "HEAD"],
+    ["diff", "--name-only", "--no-renames", "-z", base, head],
     environment(),
   );
   return named

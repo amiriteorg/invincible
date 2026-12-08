@@ -154,6 +154,28 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "the files changed belong to the head that was read, not to a commit after it",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    try {
+      const base = git(project, "rev-parse", "HEAD");
+      const path = NodePath.join(root, "part");
+      await addWorktreeAt({ project, path, branch: "team/run-part-1-1", commit: base });
+      NodeFS.writeFileSync(NodePath.join(path, "read.ts"), "read\n");
+      git(path, "add", "read.ts");
+      git(path, "commit", "-qm", "the head that was read");
+      const read = git(path, "rev-parse", "HEAD");
+      NodeFS.writeFileSync(NodePath.join(path, "later.ts"), "later\n");
+      git(path, "add", "later.ts");
+      git(path, "commit", "-qm", "a commit after the read");
+      NodeAssert.deepEqual(await changedFiles({ path, base, head: read }), ["read.ts"]);
+    } finally {
+      cleanup();
+    }
+  },
+);
+
 // The integration worktree and a part's, from one base, each with a commit.
 const integration = async (change: { integration: string; part: string }) => {
   const made = repository();

@@ -219,7 +219,10 @@ export default workflow(
           return {
             head: tree.head,
             clean: tree.clean,
-            outside: outOfScope(await changedFiles({ path, base: payload.base }), part.scope),
+            outside: outOfScope(
+              await changedFiles({ path, base: payload.base, head: tree.head }),
+              part.scope,
+            ),
           };
         }),
       );
