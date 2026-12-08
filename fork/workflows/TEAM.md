@@ -6,7 +6,8 @@ worktree. It merges their work into one branch, tests that branch whole, and del
 On a task one agent can hold, one agent does as well alone. In the 7 December baseline, Wrangler with IA passed 13 of 15
 tasks, bare IA 14 and Claude Code 14. The team is for tasks that split: what it adds is the planning, the integration
 and testing the whole. It is built from the PR loop (`pr-loop.ts`), the checks gate (`lib/gate.mjs`) and the worktree
-lib (`lib/worktree.mjs`), and runs in the workflow engine as they do: `team.ts`, `team-part.ts` and `lib/team.mjs`.
+lib (`lib/worktree.mjs`), and runs in the workflow engine as they do: `team.ts`, `lib/team-part.ts` and
+`lib/team.mjs`.
 
 ## The run
 
@@ -248,7 +249,7 @@ All of it is journaled, each with its `Schema`:
     `lib/deliver.mjs`);
   - the engine's `invoke`, `agent`, `ask` and `within`.
 - **New:**
-  - `team.ts` and `team-part.ts`;
+  - `team.ts` and `lib/team-part.ts`;
   - `lib/team.mjs`, the logic `node --test` reaches: the plan's checks, the scopes, the routing, the budgets and the
     pull request's body;
   - the engine's thread-usage read;

@@ -1,6 +1,8 @@
 // The team workflow's own logic (TEAM.md), apart from its workflows so node --test reaches it
 // (fork/workflows/team.test.ts): its bounds, the plan's checks, the scopes, the routing, the spend and the pull
 // request's body.
+import * as NodePath from "node:path";
+
 import { fenced } from "./checks.mjs";
 import { branchName } from "./loop.mjs";
 
@@ -260,6 +262,11 @@ export function prBody(record) {
 /** A part's branch: the team's, then the part's index and attempt, so a retry never meets the first attempt's. */
 export function partBranch(prefix, runId, index, attempt) {
   return `${branchName(prefix, runId)}-part-${index}-${attempt}`;
+}
+
+/** A team run's folder, for its worktrees: in the T3 home beside the workflows folder, as a change in it reloads them. */
+export function teamFolder(runId) {
+  return NodePath.join(import.meta.dirname, "..", "..", "team", runId);
 }
 
 // Invincible-agent's own prompt holds this (its #56); the team says it to every agent it briefs, since the team's

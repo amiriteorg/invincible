@@ -1,12 +1,21 @@
 // A team's part (fork/workflows/TEAM.md, "3. Parts"): one agent's part of a team's task, in a worktree of its own made
 // from the parts' base, checked by its own tests and its scope, and its branch, head, thread, notes and usage returned.
 // team.ts invokes one a part. Its worktree stays for the fixes routed to it later; the team removes its worktrees.
+// It is in lib/ because a file defines every workflow it imports: beside team.ts, it would be defined twice.
 import * as NodePath from "node:path";
 
-import { gate } from "./lib/gate.mjs";
-import { readTree } from "./lib/run-checks.mjs";
-import { costLabel, outOfScope, partBranch, partBrief, scopeBrief, spentOf } from "./lib/team.mjs";
-import { addWorktreeAt, changedFiles } from "./lib/worktree.mjs";
+import { gate } from "./gate.mjs";
+import { readTree } from "./run-checks.mjs";
+import {
+  costLabel,
+  outOfScope,
+  partBranch,
+  partBrief,
+  scopeBrief,
+  spentOf,
+  teamFolder,
+} from "./team.mjs";
+import { addWorktreeAt, changedFiles } from "./worktree.mjs";
 
 const { workflow, step, agent, title, threads, ThreadUsage } = T3;
 
@@ -98,10 +107,8 @@ const PartResult = Schema.Struct({
 
 const Scoped = Schema.Struct({ head: Schema.String, outside: Schema.Array(Schema.String) });
 
-// The team's worktrees are beside the workflows folder, not in it: a change there reloads every workflow.
-const HOME = NodePath.join(import.meta.dirname, "..");
 const worktreeOf = (team: string, index: number, attempt: number) =>
-  NodePath.join(HOME, "team", team, `part-${index}-${attempt}`);
+  NodePath.join(teamFolder(team), `part-${index}-${attempt}`);
 
 export default workflow(
   "team-part",
