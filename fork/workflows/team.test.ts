@@ -72,7 +72,7 @@ const contract = (name: string, owner: string) => ({
 });
 
 NodeTest.test(
-  "bounds: 2 to 5 parts (4), 1 to 5 rounds (3), and a budget's numbers only above 0",
+  "bounds: 1 to 5 parts (4), 1 to 5 rounds (3), and a budget's numbers only above 0",
   () => {
     NodeAssert.deepEqual(teamBounds({}), {
       maxParts: 4,
@@ -88,13 +88,15 @@ NodeTest.test(
       },
     );
     NodeAssert.deepEqual(
-      teamBounds({ maxParts: 1, rounds: 7.9, budget: { totalUsd: 0, partUsd: -2 } }),
+      teamBounds({ maxParts: 0, rounds: 7.9, budget: { totalUsd: 0, partUsd: -2 } }),
       {
-        maxParts: 2,
+        maxParts: 1,
         rounds: 5,
         budget: { totalUsd: undefined, partUsd: undefined },
       },
     );
+    // One part is the team with no planner.
+    NodeAssert.equal(teamBounds({ maxParts: 1 }).maxParts, 1);
   },
 );
 

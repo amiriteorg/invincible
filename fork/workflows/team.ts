@@ -707,57 +707,62 @@ export default workflow(
           ];
         }),
       );
-    if (!(yield* mayStart("plan/spend"))) return yield* finish("failed", SPENT);
-    const planned = yield* agent.try("plan", {
-      project,
-      workspace,
-      ...(payload.planner === undefined ? {} : { model: payload.planner }),
-      brief: planBrief({ task: payload.task, maxParts: bounds.maxParts, base: baseCommit }),
-      returns: Plan,
-      timeout: "1 hour",
-    });
-    if (planned.thread !== undefined) {
-      yield* listThread("plan/thread", run.id, "planner", planned.thread);
-    }
-    if (planned.outcome === "failed") {
-      return yield* finish("broken", `the planner couldn't plan: ${planned.reason}`);
-    }
-    plan = planned.value;
-    let problems: ReadonlyArray<string> = [];
-    const first = yield* planCheck("plan/check", plan);
-    if (first.outcome === "failed") {
-      return yield* finish("broken", `the plan couldn't be checked: ${first.reason}`);
-    }
-    problems = first.value;
-    if (plan.split && problems.length > 0) {
-      if (!(yield* mayStart("plan/2/spend"))) return yield* finish("failed", SPENT);
-      const again = yield* agent.try("plan/2", {
-        thread: planned.thread,
-        brief: replanBrief({ problems }),
+    // With `maxParts` 1 there's no planner: the run is one part.
+    if (bounds.maxParts === 1) {
+      plan = { split: false, reason: "maxParts is 1", contracts: [], parts: [] };
+    } else {
+      if (!(yield* mayStart("plan/spend"))) return yield* finish("failed", SPENT);
+      const planned = yield* agent.try("plan", {
+        project,
+        workspace,
+        ...(payload.planner === undefined ? {} : { model: payload.planner }),
+        brief: planBrief({ task: payload.task, maxParts: bounds.maxParts, base: baseCommit }),
         returns: Plan,
         timeout: "1 hour",
       });
-      if (again.outcome === "failed") {
-        problems = [`the planner couldn't plan again: ${again.reason}`];
-      } else {
-        plan = again.value;
-        const second = yield* planCheck("plan/2/check", plan);
-        if (second.outcome === "failed") {
-          return yield* finish("broken", `the plan couldn't be checked: ${second.reason}`);
-        }
-        problems = second.value;
+      if (planned.thread !== undefined) {
+        yield* listThread("plan/thread", run.id, "planner", planned.thread);
       }
-    }
-    split = plan.split && problems.length === 0;
-    if (!split) {
-      plan = {
-        split: false,
-        reason: plan.split
-          ? `its plan failed its checks twice: ${problems.join("; ")}`
-          : plan.reason,
-        contracts: [],
-        parts: [],
-      };
+      if (planned.outcome === "failed") {
+        return yield* finish("broken", `the planner couldn't plan: ${planned.reason}`);
+      }
+      plan = planned.value;
+      let problems: ReadonlyArray<string> = [];
+      const first = yield* planCheck("plan/check", plan);
+      if (first.outcome === "failed") {
+        return yield* finish("broken", `the plan couldn't be checked: ${first.reason}`);
+      }
+      problems = first.value;
+      if (plan.split && problems.length > 0) {
+        if (!(yield* mayStart("plan/2/spend"))) return yield* finish("failed", SPENT);
+        const again = yield* agent.try("plan/2", {
+          thread: planned.thread,
+          brief: replanBrief({ problems }),
+          returns: Plan,
+          timeout: "1 hour",
+        });
+        if (again.outcome === "failed") {
+          problems = [`the planner couldn't plan again: ${again.reason}`];
+        } else {
+          plan = again.value;
+          const second = yield* planCheck("plan/2/check", plan);
+          if (second.outcome === "failed") {
+            return yield* finish("broken", `the plan couldn't be checked: ${second.reason}`);
+          }
+          problems = second.value;
+        }
+      }
+      split = plan.split && problems.length === 0;
+      if (!split) {
+        plan = {
+          split: false,
+          reason: plan.split
+            ? `its plan failed its checks twice: ${problems.join("; ")}`
+            : plan.reason,
+          contracts: [],
+          parts: [],
+        };
+      }
     }
 
     let thread: ThreadRef;

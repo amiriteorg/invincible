@@ -30,8 +30,8 @@ invapp workflow start team --key <key> --input '{"project":"/…","task":"…","
     the measurement says otherwise, that is IA, then Claude Code, where the zone has both.
   - **With no default set,** every part has the project's default agent.
 - `planner`, `integrator` and `reviewer`: their agents. Each is the project's default when left out.
-- `maxParts` (2 to 5, default 4), `rounds` (1 to 5, default 3), `review` (default off) and `budget`
-  (`{ totalUsd, partUsd? }`).
+- `maxParts` (1 to 5, default 4), `rounds` (1 to 5, default 3), `review` (default off) and `budget`
+  (`{ totalUsd, partUsd? }`). With `maxParts: 1`, there's no planner: the run is one part.
 - Two settings the measurement uses: `integration` (`"agent"`, or `"merge"` for a plain `git merge`) and `deliver`
   (`"pr"`, or `"branch"` to end at the tested branch). A plain merge takes `deliver: "branch"` only: it has nobody to
   open a pull request.
@@ -71,7 +71,8 @@ doesn't:
    more than one agent's sitting.
 
 One part runs the PR loop's steps through its libraries: the work brief, the gate and the delivery, with the first of
-`agents`, in the integration worktree.
+`agents`, in the integration worktree. With `maxParts: 1`, the run starts there, with no planner, and its spend
+checks, rounds, record and delivery are the same.
 
 ### 2. Scaffold
 

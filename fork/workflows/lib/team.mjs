@@ -10,10 +10,10 @@ const whole = (value, fallback, low, high) =>
   Math.min(high, Math.max(low, Math.floor(Number.isFinite(value) ? value : fallback)));
 const aboveZero = (value) => (Number.isFinite(value) && value > 0 ? value : undefined);
 
-/** maxParts 2 to 5 (4), rounds 1 to 5 (3), and the budget's numbers, each kept only when above 0. */
+/** maxParts 1 to 5 (4), 1 being one part with no planner; rounds 1 to 5 (3); the budget's numbers, kept above 0. */
 export function teamBounds(payload) {
   return {
-    maxParts: whole(payload.maxParts, 4, 2, 5),
+    maxParts: whole(payload.maxParts, 4, 1, 5),
     rounds: whole(payload.rounds, 3, 1, 5),
     budget: {
       totalUsd: aboveZero(payload.budget?.totalUsd),
