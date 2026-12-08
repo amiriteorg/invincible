@@ -2,13 +2,13 @@
 // Install it with checks-gate.ts and lib/ in <T3 home>/workflows; `project` is the repository's root, a project here.
 // A person starts one with a full-access session and a new key (a key used before gives back that run):
 //   invapp workflow start pr-loop --key <key> --input '{"project":"/…","task":"…","command":"vp run check:changed"}'
-import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { askStall, breaker } from "./lib/breaker.mjs";
 import { deliver } from "./lib/deliver.mjs";
 import { gate } from "./lib/gate.mjs";
 import { branchName, loopLine, loopTitle, repositoryOf, workBrief } from "./lib/loop.mjs";
+import { appendOnce } from "./lib/record.mjs";
 import { capOf, failingOf, freshStall, stallQuestion } from "./lib/stall.mjs";
 import { costLabel, spentOf } from "./lib/team.mjs";
 import { addWorktree, originOf, removeWorktree } from "./lib/worktree.mjs";
@@ -124,7 +124,10 @@ export default workflow(
             if (run.home === undefined) throw new Error("the server names no home");
             const at = new Date().toISOString();
             const line = loopLine({ at, run: run.id, status, pr, rounds, asks });
-            NodeFS.appendFileSync(NodePath.join(run.home, "pr-loop.jsonl"), line);
+            appendOnce(NodePath.join(run.home, "pr-loop.jsonl"), line, {
+              field: "run",
+              value: run.id,
+            });
             return true;
           }),
         );
