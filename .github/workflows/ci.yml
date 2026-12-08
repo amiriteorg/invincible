@@ -151,6 +151,9 @@ jobs:
           # which a slow mirror can stretch past the wait below.
           sudo sed -i -e 's|http://|https://|g' -e 's/^Components: .*/Components: main universe/' \
             /etc/apt/blacksmith-ubuntu-mirrors.txt /etc/apt/sources.list.d/ubuntu.sources
+          # GitHub's images read packages through their own mirror list (regional EC2/Azure mirrors), which
+          # setup-apt-mirrors doesn't rewrite: give it the mirrors that answered (8 Dec: us-west-2's ran at 56 kB/s).
+          if [ -f /etc/apt/apt-mirrors.txt ]; then sudo cp /etc/apt/blacksmith-ubuntu-mirrors.txt /etc/apt/apt-mirrors.txt; fi
           (
             set +e
             sudo apt-get update -o Acquire::Languages=none -o Acquire::Retries=5 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 \
@@ -356,6 +359,9 @@ jobs:
           # which a slow mirror can stretch past the wait below.
           sudo sed -i -e 's|http://|https://|g' -e 's/^Components: .*/Components: main universe/' \
             /etc/apt/blacksmith-ubuntu-mirrors.txt /etc/apt/sources.list.d/ubuntu.sources
+          # GitHub's images read packages through their own mirror list (regional EC2/Azure mirrors), which
+          # setup-apt-mirrors doesn't rewrite: give it the mirrors that answered (8 Dec: us-west-2's ran at 56 kB/s).
+          if [ -f /etc/apt/apt-mirrors.txt ]; then sudo cp /etc/apt/blacksmith-ubuntu-mirrors.txt /etc/apt/apt-mirrors.txt; fi
           (
             set +e
             sudo apt-get update -o Acquire::Languages=none -o Acquire::Retries=5 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 \

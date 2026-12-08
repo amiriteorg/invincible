@@ -208,7 +208,7 @@ describe("own push", () => {
   });
 
   it.effect(
-    "tells each phone of the team's questions too: a merge that conflicts and a budget spent",
+    "tells each phone of the team's questions too: a merge that conflicts, a budget spent and a run that stalled",
     () => {
       const t = setup();
       return Effect.gen(function* () {
@@ -227,8 +227,16 @@ describe("own push", () => {
               title: "The run's budget is spent: $5.20 of $5.00. Add $5.00 more, or give up?",
             },
           }),
+          question({
+            name: "parts/stall/1/ask",
+            kind: "stall",
+            request: {
+              title:
+                "Stalled: part ui: no progress in 3 turns before fix, at 1a2b3c4d5e. It has cost $4.10. Go on, or give up?",
+            },
+          }),
         ]);
-        assert.deepEqual(result, { sent: 2, failed: 0 });
+        assert.deepEqual(result, { sent: 3, failed: 0 });
       }).pipe(Effect.provide(t.layer));
     },
   );

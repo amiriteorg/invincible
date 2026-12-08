@@ -36,9 +36,6 @@ const Ran = Schema.Struct({
   durationMs: Schema.Number,
 });
 
-// One line a run, for the loop's numbers. Beside the workflows folder, not in it: a change there reloads every workflow.
-const LOG = NodePath.join(import.meta.dirname, "..", "..", "checks-gate.jsonl");
-
 // The worktree's real path, read in a step so a replay keeps it: the checks run there and lock it, so a path that
 // changes its target can't move a run outside its lock. A path that won't resolve runs no checks.
 const realWorktree = (name, cwd) =>
@@ -122,12 +119,12 @@ export function checkOnce(payload, { prefix = "", pool } = {}) {
 }
 
 /**
- * The gate's rounds for `payload` (`thread`, `cwd`, `command`; optional `name`, `attempts`, `timeoutMinutes`): the
- * checks, fixes, a person's retry or give-up, a line in the log. `prefix` keeps step names apart; `pool` is as
- * `checkOnce` takes it; `ask: false` leaves a failure to the caller, asking no one; `beforeFix(name)` may refuse a fix,
- * which stops the gate failed. It returns the verdict, its questions, the last output's tail and whether it stopped.
+ * The gate's rounds for `payload` (`thread`, `cwd`, `command`; optional `name`, `attempts`, `timeoutMinutes`): checks,
+ * fixes, a person's retry or give-up, a line in `<home>/checks-gate.jsonl` (the run's `run.home`). `prefix` keeps step
+ * names apart; `pool` is as `checkOnce` takes it; `ask: false` leaves a failure to the caller; `beforeFix(turn, verdict)`
+ * may refuse a fix, saying why. It returns the verdict, its questions, the output's tail, why it stopped, and warnings.
  */
-export function gate(payload, { runId, prefix = "", ask = true, beforeFix, pool }) {
+export function gate(payload, { runId, home, prefix = "", ask = true, beforeFix, pool }) {
   const { step, agent } = T3;
   return Effect.gen(function* () {
     const { attempts, timeoutMs, name } = bounds(payload);
@@ -135,7 +132,7 @@ export function gate(payload, { runId, prefix = "", ask = true, beforeFix, pool 
     let spent = 0;
     let asked = 0;
     let tail = "";
-    let stopped = false;
+    let stopped = null;
     let fixRefused = false;
     let verdict = {
       status: "failed",
@@ -168,12 +165,13 @@ export function gate(payload, { runId, prefix = "", ask = true, beforeFix, pool 
         tail = ran.value.tail;
         verdict = verdictOf(ran.value, tried);
         if (verdict.status !== "failed" || attempt === attempts) break;
-        if (
-          beforeFix !== undefined &&
-          !(yield* beforeFix(`${prefix}fix/${round}.${attempt}/spend`))
-        ) {
-          verdict = { ...verdict, reason: `${verdict.reason}; the budget is spent` };
-          stopped = true;
+        const refused =
+          beforeFix === undefined
+            ? null
+            : yield* beforeFix(`${prefix}fix/${round}.${attempt}`, verdict);
+        if (refused !== null) {
+          verdict = { ...verdict, reason: `${verdict.reason}; ${refused}` };
+          stopped = refused;
           break;
         }
         const fixed = yield* agent.try(`${prefix}fix/${round}.${attempt}`, {
@@ -199,7 +197,7 @@ export function gate(payload, { runId, prefix = "", ask = true, beforeFix, pool 
           break;
         }
       }
-      if (verdict.status === "passed" || stopped) break;
+      if (verdict.status === "passed" || stopped !== null) break;
       if (!ask) {
         if (verdict.status === "failed" && !fixRefused) {
           verdict = { ...verdict, reason: `fix attempts spent: ${verdict.reason}` };
@@ -220,12 +218,13 @@ export function gate(payload, { runId, prefix = "", ask = true, beforeFix, pool 
       if (Option.isNone(answer) || answer.value.choice !== "retry") break;
     }
     const final = verdict;
-    yield* step.try(
+    const recorded = yield* step.try(
       `${prefix}record`,
       { returns: Schema.Boolean },
       Effect.sync(() => {
+        if (home === undefined) throw new Error("the server names no home");
         NodeFS.appendFileSync(
-          LOG,
+          NodePath.join(home, "checks-gate.jsonl"),
           runLine({
             at: new Date().toISOString(),
             run: runId,
@@ -240,6 +239,9 @@ export function gate(payload, { runId, prefix = "", ask = true, beforeFix, pool 
         return true;
       }),
     );
-    return { verdict: final, asks: asked, tail, stopped };
+    // A line that can't be written leaves the verdict as it was, and comes back as a warning.
+    const warnings =
+      recorded.outcome === "failed" ? [`measurement row not written: ${recorded.reason}`] : [];
+    return { verdict: final, asks: asked, tail, stopped, warnings };
   });
 }

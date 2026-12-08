@@ -4,9 +4,11 @@
 // it would be defined twice.
 import * as NodePath from "node:path";
 
+import { breaker, StallRecord } from "./breaker.mjs";
 import { gate } from "./gate.mjs";
 import { readTree } from "./run-checks.mjs";
 import { listThread, spendRead } from "./spend.mjs";
+import { failingOf, freshStall } from "./stall.mjs";
 import {
   commitBrief,
   costLabel,
@@ -104,8 +106,9 @@ const PartPayload = Schema.Struct({
   ),
   /**
    * For a fix the team routes to the part, done before: its failures, to the part's own thread in its worktree. With
-   * `resume`, the part stopped when a budget was spent and a person added to it: its thread goes on where it left off,
-   * given a routed fix's failures again, and its own tests' output (`failing`) when it stopped at their fix.
+   * `resume`, the part stopped when a budget was spent and a person added to it, or stalled (`stalled`, where it stood)
+   * and a person said to go on: its thread goes on where it left off, given a routed fix's failures again, and its own
+   * tests' output (`failing`) when it stopped at their fix.
    */
   fix: Schema.optional(
     Schema.Struct({
@@ -114,14 +117,22 @@ const PartPayload = Schema.Struct({
       failures: Schema.Array(Failure),
       resume: Schema.optional(Schema.Boolean),
       failing: Schema.optional(Schema.String),
+      stalled: Schema.optional(Schema.String),
     }),
   ),
+  /** The run's time (TEAM.md, "Stalls"): no turn of the part's starts past `deadline`; `cap` is how long it was. */
+  clock: Schema.optional(Schema.Struct({ deadline: Schema.Number, cap: Schema.Number })),
+  /** Where this attempt's turns stood when its last run ended, for them to count on from there. */
+  stall: Schema.optional(StallRecord),
 });
 
 export const PartResult = Schema.Struct({
   id: Schema.String,
-  /** `stopped`: a budget reached before a turn; its branch and thread are kept for the team. */
-  state: Schema.Literals(["done", "failed", "broken", "stopped"]),
+  /**
+   * `stopped`: a budget reached before a turn; `stalled`: no progress in 3 turns, or the run's time up (TEAM.md,
+   * "Stalls"). Either way its branch and thread are kept for the team.
+   */
+  state: Schema.Literals(["done", "failed", "broken", "stopped", "stalled"]),
   branch: Schema.String,
   /** The commit its checks saw, or the one it returned when it names no checks; null when it made none. */
   head: Schema.NullOr(Schema.String),
@@ -135,6 +146,10 @@ export const PartResult = Schema.Struct({
   /** The output's tail when its checks failed, for a retry to start from. */
   failing: Schema.String,
   reason: Schema.String,
+  /** Where its turns stand, for its next run on this attempt. */
+  stall: StallRecord,
+  /** What went wrong beside it, which leaves how it ended as it was: its tests' line in checks-gate.jsonl not written. */
+  warnings: Schema.Array(Schema.String),
 });
 
 const Scoped = Schema.Struct({
@@ -151,7 +166,7 @@ const worktreeOf = (team: string, index: number, attempt: number) =>
 export default workflow(
   "team-part",
   {
-    version: 2,
+    version: 3,
     payload: PartPayload,
     returns: PartResult,
   },
@@ -168,6 +183,8 @@ export default workflow(
     let outside: ReadonlyArray<string> = [];
     let usage: typeof ThreadUsage.Type | null = null;
     let turns = 0;
+    const warnings: Array<string> = [];
+    const stall = breaker({ cwd: path, record: payload.stall ?? freshStall() });
     // After each turn the title shows what the part has cost so far, never $0 for what can't be priced.
     const retitle = Effect.gen(function* () {
       turns += 1;
@@ -196,11 +213,25 @@ export default workflow(
         usage,
         failing,
         reason,
+        stall: stall.record,
+        warnings,
       });
-    // Before each turn: the run's spend and this part's, both attempts', against their budgets. A part asks no one:
-    // one that may not go on ends stopped, its branch and thread kept, and the team asks.
-    const mayStart = (name: string) =>
-      spendRead(name, { team: payload.team, part: `part-${payload.index}-` });
+    // Before each turn: the run's spend and this part's, both attempts', against their budgets, then the stall breaker
+    // (TEAM.md, "Stalls"). A part asks no one: one that may not go on ends stopped or stalled, its branch and thread
+    // kept, and the team asks. Why it can't, if it can't.
+    const clock = payload.clock ?? { deadline: Number.POSITIVE_INFINITY, cap: 0 };
+    let halt: "stopped" | "stalled" = "stopped";
+    const mayStart = (turn: string, seen?: Record<string, ReadonlyArray<string>>) =>
+      Effect.gen(function* () {
+        const own = `part-${payload.index}-`;
+        if (!(yield* spendRead(`${turn}/spend`, { team: payload.team, part: own }))) {
+          halt = "stopped";
+          return SPENT;
+        }
+        const line: string | null = yield* stall.before(turn, seen, clock);
+        if (line !== null) halt = "stalled";
+        return line;
+      });
     // The part's own tests, when the plan names a command for them: the gate's fix loop wakes this part's thread, and
     // asks no person. Its attempts spent, the part ends failed, and the team's fresh retry takes over.
     const checks = (n: number) =>
@@ -211,7 +242,14 @@ export default workflow(
           command: part.tests.command!,
           timeoutMinutes: payload.timeoutMinutes,
         },
-        { runId: run.id, prefix: `gate/${n}/`, ask: false, beforeFix: mayStart },
+        {
+          runId: run.id,
+          home: run.home,
+          prefix: `gate/${n}/`,
+          ask: false,
+          beforeFix: (turn: string, verdict: { status: string; exit: number | null }) =>
+            mayStart(turn, { checks: failingOf(verdict) }),
+        },
       );
     // The head, whether the tree holds nothing beside it, and the files it changed since the base outside the scope.
     const scoped = (name: string) =>
@@ -247,7 +285,8 @@ export default workflow(
       if (made.outcome === "failed") {
         return yield* end("broken", `the worktree couldn't be made: ${made.reason}`);
       }
-      if (!(yield* mayStart("work/spend"))) return yield* end("stopped", SPENT);
+      const notWorked = yield* mayStart("work");
+      if (notWorked !== null) return yield* end(halt, notWorked);
       const work = yield* agent.try("work", {
         project: payload.project,
         workspace: { type: "existing_worktree", worktreePath: path, branch },
@@ -279,12 +318,17 @@ export default workflow(
       }
       notes = work.value;
     } else {
-      if (!(yield* mayStart("fix/spend"))) return yield* end("stopped", SPENT);
+      const notFixed = yield* mayStart("fix");
+      if (notFixed !== null) return yield* end(halt, notFixed);
       const fixed = yield* agent.try("fix", {
         thread: fix.thread,
         brief:
           fix.resume === true
-            ? resumeBrief({ failures: fix.failures, failing: fix.failing ?? "" })
+            ? resumeBrief({
+                failures: fix.failures,
+                failing: fix.failing ?? "",
+                stalled: fix.stalled,
+              })
             : partFixBrief({ failures: fix.failures }),
         returns: Notes,
         timeout: "2 hours",
@@ -300,9 +344,10 @@ export default workflow(
     // Its tests, then its tree read, each problem sent back to the agent once: changes left uncommitted, to commit;
     // files outside the scope, to undo. A head the tests didn't see is tested, so the head returned is one they saw.
     type Tested = {
-      verdict: { status: string; reason: string; head: string | null };
+      verdict: { status: string; reason: string; head: string | null; exit: number | null };
       tail: string;
-      stopped: boolean;
+      stopped: string | null;
+      warnings: ReadonlyArray<string>;
     };
     let tested: Tested | null = null;
     let runs = 0;
@@ -310,15 +355,15 @@ export default workflow(
       runs += 1;
       const ran: Tested = yield* checks(runs);
       tested = ran;
+      warnings.push(...ran.warnings);
+      stall.saw({ checks: failingOf(ran.verdict) });
       yield* retitle;
       return ran;
     });
     const failed = (ran: Tested) =>
-      end(
-        ran.stopped ? "stopped" : ran.verdict.status === "broken" ? "broken" : "failed",
-        ran.verdict.reason,
-        ran.tail,
-      );
+      ran.stopped !== null
+        ? end(halt, ran.stopped, ran.tail)
+        : end(ran.verdict.status === "broken" ? "broken" : "failed", ran.verdict.reason, ran.tail);
     if (part.tests.command !== undefined) {
       const ran = yield* test;
       if (ran.verdict.status !== "passed") return yield* failed(ran);
@@ -334,7 +379,8 @@ export default workflow(
       if (!read.clean) {
         if (!toCommit) return yield* end("failed", "the part left changes it didn't commit");
         toCommit = false;
-        if (!(yield* mayStart("commit/spend"))) return yield* end("stopped", SPENT);
+        const notCommitted = yield* mayStart("commit");
+        if (notCommitted !== null) return yield* end(halt, notCommitted);
         const back = yield* agent.try("commit", {
           thread: thread!,
           brief: commitBrief(),
@@ -350,7 +396,8 @@ export default workflow(
       }
       if (read.outside.length > 0 && toScope) {
         toScope = false;
-        if (!(yield* mayStart("scope/spend"))) return yield* end("stopped", SPENT);
+        const notScoped = yield* mayStart("scope");
+        if (notScoped !== null) return yield* end(halt, notScoped);
         const back = yield* agent.try("scope", {
           thread: thread!,
           brief: scopeBrief({ files: read.outside, scope: part.scope }),
