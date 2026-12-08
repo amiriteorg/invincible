@@ -15,6 +15,7 @@ import { checkOptions } from "./options.ts";
 import { type StepReferences, stepReferences } from "./runReferences.ts";
 import type { WorkflowDefinition } from "./workflow.ts";
 import { type SubjectInput, subjectReference, WorkflowForge } from "./WorkflowForge.ts";
+import { WorkflowThreads } from "./WorkflowThreads.ts";
 import type { WorkflowError, WorkflowInputError } from "./Workflows.ts";
 import {
   prefixUpperBound,
@@ -124,7 +125,7 @@ export class Runs extends Context.Service<
   }
 >()("t3/workflows/stepServices/Runs") {}
 
-export type InStep = KeyValues | Signals | Runs | WorkflowForge | StepReferences;
+export type InStep = KeyValues | Signals | Runs | WorkflowForge | WorkflowThreads | StepReferences;
 
 /**
  * What a step needs of the engine, which exists only once the engine does, while the workflows
@@ -222,6 +223,7 @@ export const forStep = (
   keyValues: KeyValues["Service"],
   link: EngineLink["Service"],
   forge: WorkflowForge["Service"],
+  threads: WorkflowThreads["Service"],
   runId: string,
   name: string,
 ): Context.Context<InStep> => {
@@ -229,6 +231,7 @@ export const forStep = (
   const sent = new Map<string, number>();
   return Context.make(KeyValues, keyValues).pipe(
     Context.add(WorkflowForge, forge),
+    Context.add(WorkflowThreads, threads),
     Context.merge(stepReferences(store, runId, name)),
     Context.add(
       Signals,
