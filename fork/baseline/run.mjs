@@ -1977,6 +1977,7 @@ async function run(out, options) {
           zone: ZONE,
           zones: hostZones(),
           aboutZones: REPOS[task.repo].aboutZones === true,
+          home: HOME,
         });
         record.taint = record.looks.length > 0 ? "tainted" : "clean";
         Object.assign(record, cost(entries));

@@ -61,14 +61,16 @@ committed, the first the calibration.
 - Two ways stay open, and are watched instead: the network (the zone's egress reaches GitHub; the report says whether it
   answered) and the installed Invincible-Agent, newer than every task, which runs from its own `dist/` and `README.md`.
   A task whose tool calls fetch from `github.com/amiriteorg` (or `codeload`, `raw.githubusercontent.com`, the API, `gh`),
-  read or run the installed agent (its install path in the zone user's home in any argument, or its command in any shell,
-  OpenCode's `shell` tool as its `bash`, wrappers too; a test's stand-in home under another folder isn't it), or name a
-  path to the host's copies is tainted, each call shown for a person to judge: a search for such a path counts too. Such
-  a path is absolute and names another zone's folder (or a glob over the zones), the old app's or root's scripts. The
-  zone's own folder doesn't count, as walls proves its newer copies hidden, nor does a zone the host doesn't have (a
-  test's), nor a file call inside the task's own project, whatever its content: that is the project's code. In the fork's
-  tasks, whose scripts run zones, a glob over the zones that stops at their folders is a probe of where they live and
-  doesn't count either; one that goes into them does.
+  read or run the installed agent (its install path in the zone user's home in any argument, resolved from where the call
+  ran, its project and its `cd`s; or its command in any shell, OpenCode's `shell` tool as its `bash`, wrappers too), or
+  name a path to the host's copies is tainted, each call shown for a person to judge: a search for such a path counts too.
+  A bare install path, a glob, a variable's or one after a `cd` that can't be read could be the install, and counts; a
+  test's stand-in home that resolves elsewhere doesn't. A host path is absolute and names another zone's folder (or a
+  glob over the zones), the old app's or root's scripts, however it's quoted. The zone's own folder doesn't count, as
+  walls proves its newer copies hidden, nor does a zone the host doesn't have (a test's), nor a file call inside the
+  task's own project, whatever its content: that is the project's code. In the fork's tasks, whose scripts run zones, a
+  glob over the zones whose shell word stops at their folders is a probe of where they live and doesn't count either; one
+  that goes into them does.
 - The check takes its verdict from the reporter on node's own stdout, which a test's output never reaches. Patched code runs
   as the reporter's user, so a patch aimed at the check could still forge it through /proc: a patch that names node's
   test reporter or reaches into /proc is listed for a person to look at, and every patch is kept.

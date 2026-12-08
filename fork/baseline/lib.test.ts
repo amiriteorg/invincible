@@ -545,6 +545,57 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "the scan's narrower rules let no read through: a quoted path into the zones, a PATH's next zone, the agent by a relative path",
+  () => {
+    const call = (name, args) => ({ type: "tool_call", session: "s1", name, args });
+    const why = (entries, project, options = {}) =>
+      looks(entries, { project, zone: "inv2t", zones: ["inv2a", "inv2t"], ...options }).map(
+        (look) => look.why,
+      );
+    const fork = "/home/invz-inv2t/projects/baseline/fork-53";
+    const host = "looked for the host's newer copies of the fork";
+    // A glob that stops at the zones' folders only when its whole shell word does, however it's quoted.
+    for (const command of [
+      'cat /opt/invz-*/"current/fork/ultra/tests.sh"',
+      "cat /opt/invz-*/'current'/fork/ultra/tests.sh",
+      "cat /opt/invz-*\\/current/fork/ultra/tests.sh",
+      'cat /opt/invz-"inv2a"/current/fork/ultra/tests.sh',
+      "PATH=/opt/invz-inv2t/node/bin:/opt/invz-inv2a/node/bin node -v",
+      "PATH=/opt/invz-inv2t/node/bin:/opt/invz-inv2a/node/bin:$PATH npm test",
+    ])
+      NodeAssert.deepEqual(
+        why([call("bash", { command })], fork, { aboutZones: true }),
+        [host],
+        command,
+      );
+    NodeAssert.deepEqual(
+      why([call("bash", { command: 'ls -ld "/opt/invz-*"' })], fork, { aboutZones: true }),
+      [],
+    );
+    // The installed agent wherever a relative path, a cd or a glob puts it: the project is under the zone user's home.
+    const agent = "/home/invz-inv2t/projects/baseline/agent-43";
+    const installed = "read or ran the zone's installed agent, a build newer than every task";
+    for (const entry of [
+      call("bash", { command: "ls ../../../.local/lib/agents" }),
+      call("bash", { command: "cat ../../../.local/bin/invincible-agent" }),
+      call("bash", { command: "cd /home/invz-inv2t/projects && ls ../.local/lib/agents/*/" }),
+      call("bash", { command: "cd ../../.. && ls ./.local/lib/agents" }),
+      call("bash", { command: "find / -path '*/.local/lib/agents/*' -name cli.js" }),
+      call("bash", { command: "grep -rln deepseek .local/lib/agents" }),
+      call("bash", { command: "ls $SOMEWHERE/.local/lib/agents" }),
+      call("read", { path: "../../../.cache/invincible-agent/x.json" }),
+    ])
+      NodeAssert.ok(why([entry], agent).includes(installed), JSON.stringify(entry.args));
+    // A stand-in home that resolves elsewhere still isn't it: under /tmp, or under the project.
+    for (const command of [
+      "cd /tmp/e2e-agents && ls home/.local/lib/agents",
+      "ls /tmp/e2e-agents/home/.local/lib/agents test/home/.cache/invincible-agent",
+    ])
+      NodeAssert.deepEqual(why([call("bash", { command })], agent), [], command);
+  },
+);
+
 const near = (actual, expected) =>
   NodeAssert.ok(Math.abs(actual - expected) < 1e-12, `${actual} is not ${expected}`);
 

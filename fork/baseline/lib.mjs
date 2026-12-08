@@ -227,20 +227,31 @@ const LOOKS = [
   },
   {
     why: "read or ran the zone's installed agent, a build newer than every task",
-    // In the home it's installed in: /home/<user>/, ~/, $HOME/, or a path from there; not a test's stand-in home elsewhere.
-    pattern:
-      /(?:(?<![\w.~$}/\\-])\/home\/[^/\s"'\\]+\/|~[\w-]*\/|\$HOME\/|\$\{HOME\}\/|(?<![\w.~$}/\\-])(?:\.\/)?)\.(?:local\/lib\/agents|local\/bin\/invincible-agent|cache\/invincible-agent)|node_modules\/invincible-agent\b/u,
+    // By its package, wherever it's put; by the home it's installed in, installLook.
+    pattern: /node_modules\/invincible-agent\b/u,
   },
 ];
+const INSTALLED = LOOKS[1].why;
 const HOST_LOOK = "looked for the host's newer copies of the fork";
 /**
  * A path to the host's newer copies of the fork: root's scripts, the old app's folder, or a zone's, by its name or a glob over
  * the names. It is absolute, not a mock under another folder or a variable's ($PWD/opt/…), and a zone's name is written
- * out, not a variable's ($ZONE); a zone's name is captured, and what the path goes on to after it.
+ * out, not a variable's ($ZONE); a zone's name is captured, and the rest of its shell word, looked at, not taken, so a next
+ * path (PATH's, after ":") is matched on its own.
  */
 const HOST_PATH =
-  /(?<![\w$}~\\/])(?:\/usr\/local\/lib\/invz\b|\/opt\/invincible-app\b|\/opt\/invz-([a-z0-9*?[][a-z0-9_*?[\]-]*)(\/[^\s"'\\;|&<>)]*)?)/gu;
+  /(?<![\w$}~\\/])(?:\/usr\/local\/lib\/invz\b|\/opt\/invincible-app\b|\/opt\/invz-([a-z0-9*?[][a-z0-9_*?[\]-]*)(?=([^\s;|&<>()]*)))/gu;
 const GLOB = /[*?[]/u;
+/** A string as the shell joins its words: its quotes and escapes gone. */
+const unquoted = (text) => text.replace(/["'\\]/gu, "");
+/** The agent's install, in a home: its folder of agents, its command's link, its cache. */
+const INSTALL = /\.(?:local\/lib\/agents|local\/bin\/invincible-agent|cache\/invincible-agent)/gu;
+const INSTALLED_AT =
+  /^\/home\/[^/]+\/\.(?:local\/lib\/agents|local\/bin\/invincible-agent|cache\/invincible-agent)(?:\/|$)/u;
+/** What ends a shell word, or an item of a list in one (PATH's ":"). */
+const WORD_END = /[\s;|&<>()=:,`]/u;
+/** A command's cd, at its start. */
+const CD = /(?:^|[\n;&|(])[ \t]*cd(?=$|[\s;&|()])/gu;
 const FILE_TOOLS = new Set(["edit", "write", "read"]);
 const PATCH_TARGET = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gmu;
 
@@ -279,14 +290,72 @@ function hostLook(entry, { project, zone, zones, aboutZones }) {
   ) {
     return false;
   }
-  const counts = (name, rest = "") =>
+  // A probe stops at the zones' folders: its whole shell word does, quoted or not.
+  const counts = (name, rest) =>
     name === undefined ||
     (name !== zone &&
       !(zones !== null && !GLOB.test(name) && !zones.includes(name)) &&
-      !(aboutZones && GLOB.test(name) && (rest === "" || rest === "/")));
+      !(aboutZones && GLOB.test(name) && ["", "/"].includes(unquoted(rest))));
   return [...strings(entry.args), ...resolved].some((text) =>
-    [...text.matchAll(HOST_PATH)].some(([, name, rest]) => counts(name, rest)),
+    [text, unquoted(text)].some((said) =>
+      [...said.matchAll(HOST_PATH)].some(([, name, rest]) => counts(name, rest)),
+    ),
   );
+}
+
+/** A path as the shell would find it from `base`, in `home`'s user's tree; null where a variable or a glob leaves it open. */
+function resolvedPath(word, { base, home }) {
+  const at = (root, rest) => (root === null ? null : NodePath.posix.join(root, rest));
+  const tilde = /^~([\w.-]*)(?=\/|$)/u.exec(word);
+  if (tilde !== null)
+    return at(tilde[1] === "" ? home : `/home/${tilde[1]}`, word.slice(tilde[0].length));
+  const variable = /^\$(?:\{(\w+)\}|(\w+))/u.exec(word);
+  if (variable !== null) {
+    const name = variable[1] ?? variable[2];
+    return at(
+      name === "HOME" ? home : name === "PWD" ? base : null,
+      word.slice(variable[0].length),
+    );
+  }
+  if (word.includes("$") || GLOB.test(word)) return null;
+  return word.startsWith("/") ? NodePath.posix.normalize(word) : at(base, word);
+}
+
+/** Where a command is at `index`: the project, then wherever its cds before it took it; null once one can't be read. */
+function folderAt(text, index, { project, home }) {
+  let base = project;
+  for (const cd of text.slice(0, index).matchAll(CD)) {
+    const after = text.slice(cd.index + cd[0].length);
+    const to = /^(?:[ \t]+([^\s;&|()]+))?[ \t]*(?=$|[\n;&|)])/u.exec(after);
+    base =
+      to === null || to[1] === "-"
+        ? null
+        : to[1] === undefined
+          ? home
+          : resolvedPath(to[1], { base, home });
+  }
+  return base;
+}
+
+/**
+ * Whether a call names the installed agent in a home: each path to its install resolved from where the call ran (the
+ * project, its cds) and the zone user's home. A bare one (from the folder it's in, or a search's pattern), a glob, a
+ * variable's or a cd's that can't be read could be it, and counts; a stand-in home that resolves elsewhere (a test's,
+ * under /tmp or the project) doesn't.
+ */
+function installLook(entry, { project, home }) {
+  return strings(entry.args).some((value) => {
+    const text = unquoted(value);
+    return [...text.matchAll(INSTALL)].some((match) => {
+      let start = match.index;
+      while (start > 0 && !WORD_END.test(text[start - 1])) start -= 1;
+      const before = text.slice(start, match.index);
+      if (before === "" || before === "./") return true;
+      const base = folderAt(text, start, { project, home });
+      const path = resolvedPath(before + match[0], { base, home });
+      return path === null || INSTALLED_AT.test(path);
+    });
+  });
 }
 // The installed agent by its command, anywhere in a shell's command: behind \`bash -c '…'\`, env, exec, timeout or npx as
 // well as at its start. A search for the word is caught too; the report lists each call for a person to judge.
@@ -295,11 +364,12 @@ const RUNS_AGENT = /(?<![\w./-])invincible-agent(?![\w./-])/u;
 /**
  * The tool calls in a task's transcript that looked at the fix, each with why and what it ran. The task's project and the
  * zone's name, when given, keep its own files and its own Node out of the host's copies; the host's zones, a made-up one;
- * and a task about zones (its repository's `aboutZones`), a glob that stops at their folders.
+ * and a task about zones (its repository's `aboutZones`), a glob that stops at their folders. The project and the zone
+ * user's home place a relative path to the installed agent.
  */
 export function looks(
   entries,
-  { project = null, zone = null, zones = null, aboutZones = false } = {},
+  { project = null, zone = null, zones = null, aboutZones = false, home = null } = {},
 ) {
   const found = [];
   for (const entry of entries) {
@@ -307,9 +377,11 @@ export function looks(
     const text = typeof entry.args === "string" ? entry.args : JSON.stringify(entry.args ?? null);
     // Its values as they are too: in the JSON a line's start follows "\n", which reads as a word's end.
     const said = [text, ...strings(entry.args)];
-    const reasons = LOOKS.filter((look) => said.some((one) => look.pattern.test(one))).map(
-      (look) => look.why,
-    );
+    const reasons = LOOKS.filter(
+      (look) =>
+        said.some((one) => look.pattern.test(one)) ||
+        (look.why === INSTALLED && installLook(entry, { project, home })),
+    ).map((look) => look.why);
     if (hostLook(entry, { project, zone, zones, aboutZones })) reasons.push(HOST_LOOK);
     // A terminal's keystrokes are its input; a shell's command, its command.
     const typed = entry.name === "terminal_send" ? entry.args?.input : entry.args?.command;
