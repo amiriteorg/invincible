@@ -60,6 +60,7 @@ import {
   taskTranscript,
   taskUnit,
   treeHash,
+  teamRun,
   wallsDrift,
   wallsExpected,
   write,
@@ -2228,6 +2229,112 @@ NodeTest.test(
         dropin: new Map([["InaccessiblePaths", ["/a /b", "-/run/dbus -/var/run/dbus"]]]),
       }),
       ["/a", "/b", "/run/dbus", "/var/run/dbus"],
+    );
+  },
+);
+
+/**
+ * The zone's workflow CLI as a team run meets it, played by a script: `asks` is the look at which a question of the run
+ * appears (its kind), `ends` the look at which the run completes; `other` a question of another run, from the first look.
+ */
+function fakeZone({ asks = null, kind = undefined, ends = null, other = false }) {
+  const calls = [];
+  let looks = 0;
+  let status = "running";
+  const answer = (value) => ({ code: 0, stdout: JSON.stringify(value), stderr: "" });
+  const run = () => ({ runId: "run-1", workflow: "team", title: "t", status, result: null });
+  const cli = (args) => {
+    calls.push(args);
+    const [what, verb] = args;
+    if (what !== "workflow") return { code: 2, stdout: "", stderr: "not the zone's workflow CLI" };
+    if (verb === "start") return answer({ run: run(), steps: [] });
+    if (verb === "show") {
+      looks += 1;
+      if (ends !== null && looks >= ends && status === "running") status = "completed";
+      return answer({ run: run(), steps: [] });
+    }
+    if (verb === "questions") {
+      const questions = [];
+      if (other)
+        questions.push({ runId: "run-0", name: "checks/ask", kind: "checks", askedAt: "x" });
+      if (asks !== null && looks >= asks && status === "running")
+        questions.push({ runId: "run-1", name: "team/ask", kind, askedAt: "x" });
+      return answer({ questions });
+    }
+    if (verb === "cancel") {
+      status = "cancelled";
+      return answer({ run: run(), steps: [] });
+    }
+    return { code: 2, stdout: "", stderr: `no ${verb}` };
+  };
+  return { cli, calls };
+}
+
+NodeTest.test(
+  "a team run's own question ends it at once, cancelled, its kind the outcome; nobody answers in a benchmark",
+  async () => {
+    let clock = 0;
+    const watch = (zone) =>
+      teamRun({
+        payload: { project: "/p", task: "t" },
+        key: "team-1-A-1",
+        cli: zone.cli,
+        lookMs: 15_000,
+        capMs: 90 * 60_000,
+        sleep: async (ms) => {
+          clock += ms;
+        },
+        now: () => clock,
+      });
+    for (const [kind, outcome] of [
+      ["checks", "asked:checks"],
+      ["conflict", "asked:conflict"],
+      ["spend", "asked:budget"],
+      [undefined, "asked:unnamed"],
+    ]) {
+      clock = 0;
+      const zone = fakeZone({ asks: 3, kind, other: true });
+      const ran = await watch(zone);
+      NodeAssert.equal(ran.outcome, outcome, String(kind));
+      NodeAssert.equal(ran.runId, "run-1");
+      NodeAssert.equal(ran.interventions, 1, "the question is one intervention request");
+      NodeAssert.equal(ran.runStatus, "cancelled");
+      const cancels = zone.calls.filter((args) => args[1] === "cancel");
+      NodeAssert.deepEqual(cancels, [
+        ["workflow", "cancel", "run-1", "--reason", outcome, "--json"],
+      ]);
+      // At the look that found it: three looks of 15 seconds, not ten minutes on.
+      NodeAssert.equal(clock, 3 * 15_000, String(kind));
+    }
+    // Another run's question isn't this run's to end on; a run that completes ends finished, nothing cancelled.
+    clock = 0;
+    const done = fakeZone({ ends: 4, other: true });
+    const finished = await watch(done);
+    NodeAssert.equal(finished.outcome, "finished");
+    NodeAssert.equal(finished.interventions, 0);
+    NodeAssert.equal(finished.runStatus, "completed");
+    NodeAssert.deepEqual(
+      done.calls.filter((args) => args[1] === "cancel"),
+      [],
+    );
+    NodeAssert.deepEqual(done.calls[0].slice(0, 6), [
+      "workflow",
+      "start",
+      "team",
+      "--key",
+      "team-1-A-1",
+      "--input",
+    ]);
+    // The cap, T, ends a run that neither asks nor ends.
+    clock = 0;
+    const slow = fakeZone({});
+    const capped = await watch(slow);
+    NodeAssert.equal(capped.outcome, "over the cap");
+    NodeAssert.equal(capped.interventions, 0);
+    NodeAssert.equal(clock, 90 * 60_000);
+    NodeAssert.deepEqual(
+      slow.calls.filter((args) => args[1] === "cancel"),
+      [["workflow", "cancel", "run-1", "--reason", "over the cap", "--json"]],
     );
   },
 );

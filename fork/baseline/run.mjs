@@ -1108,6 +1108,89 @@ async function wrangler(task, project, log) {
   };
 }
 
+/** The team's T: its cap on a run's time, whatever the run does (TEAM-BENCH.md, "The bounds"). */
+const TEAM_CAP_MS = 90 * 60_000;
+/** A workflow run's statuses once it has ended (packages/contracts WorkflowRunStatus). */
+const RUN_ENDED = new Set(["completed", "stopped", "skipped", "cancelled"]);
+
+/** A team question's outcome: where the run's bounds ran out, by the kind its workflow declared (spend is its budget). */
+function askedOutcome(question) {
+  const kind =
+    typeof question?.kind === "string" && question.kind !== "" ? question.kind : "unnamed";
+  return `asked:${kind === "spend" ? "budget" : kind}`;
+}
+
+/**
+ * One team run watched to its end through the zone's workflow CLI: started under its key (the same key is the same run),
+ * looked at every `lookMs`. Its own question ends it at the look that finds it, its kind the outcome: the team asks only
+ * where its bounds ran out, and nobody answers in a benchmark. The cap, T, ends it too. A run that didn't end by itself
+ * is cancelled, and looked at until it has.
+ */
+export async function teamRun({
+  payload,
+  key,
+  cli,
+  lookMs = LOOK_MS,
+  capMs = TEAM_CAP_MS,
+  sleep: wait = sleep,
+  now = Date.now,
+}) {
+  const json = (said, what) => {
+    if (said.code !== 0) throw new Error(`${what}: ${String(said.stderr).trim().slice(0, 300)}`);
+    return JSON.parse(String(said.stdout));
+  };
+  const started = json(
+    cli(["workflow", "start", "team", "--key", key, "--input", JSON.stringify(payload), "--json"]),
+    "workflow start",
+  );
+  const runId = started.run.runId;
+  const begun = now();
+  const deadline = begun + capMs;
+  let last = started.run;
+  let seen = begun;
+  let outcome = null;
+  let asked = [];
+  while (outcome === null) {
+    await wait(Math.max(0, Math.min(lookMs, deadline - now())));
+    const at = now();
+    const shown = cli(["workflow", "show", runId, "--json"]);
+    const listed = cli(["workflow", "questions", "--json"]);
+    if (shown.code !== 0 || listed.code !== 0) {
+      if (at >= deadline) outcome = "over the cap";
+      else if (at - seen >= 5 * 60_000) outcome = "lost";
+      continue;
+    }
+    seen = at;
+    last = JSON.parse(String(shown.stdout)).run;
+    // Only the team asks (fork/workflows/TEAM.md): its parts end stopped, and it asks for them under its own run.
+    const own = (JSON.parse(String(listed.stdout)).questions ?? []).filter(
+      (question) => question.runId === runId,
+    );
+    if (RUN_ENDED.has(last.status)) outcome = "finished";
+    else if (own.length > 0) {
+      asked = own;
+      outcome = askedOutcome(own[0]);
+    } else if (at >= deadline) outcome = "over the cap";
+  }
+  if (outcome !== "finished" && outcome !== "lost") {
+    cli(["workflow", "cancel", runId, "--reason", outcome, "--json"]);
+    for (let tries = 0; tries < 8 && !RUN_ENDED.has(last.status); tries += 1) {
+      const shown = cli(["workflow", "show", runId, "--json"]);
+      if (shown.code === 0) last = JSON.parse(String(shown.stdout)).run;
+      if (!RUN_ENDED.has(last.status)) await wait(15_000);
+    }
+  }
+  return {
+    runId,
+    outcome,
+    runStatus: last.status,
+    result: last.result ?? null,
+    asked: asked.map(({ name, kind, askedAt }) => ({ name, kind: kind ?? null, askedAt })),
+    interventions: asked.length,
+    wallMinutes: (now() - begun) / 60_000,
+  };
+}
+
 /**
  * The harnesses a batch runs: Wrangler through the zone's API, or a CLI headless in the zone, as the TB2 rig runs it
  * (invincible-agent's bench/): bare Invincible-Agent (the agent walls checked, with Wrangler's model, budget and timeout),

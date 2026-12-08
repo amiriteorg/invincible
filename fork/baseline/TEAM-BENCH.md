@@ -158,8 +158,11 @@ A run:
    project, added as a project of the zone's server.
 3. **The start:** `invapp workflow start team --key <task>-<arm>-<pass> --input <payload>`, through the zone's CLI, as
    Wrangler's thread starts.
-4. **A look every 15 seconds** with `invapp workflow show <run> --json`. A question pending 10 minutes ("needed a
-   person") or the cap ("over the cap") cancels the run (`invapp workflow cancel`). The runner answers nothing.
+4. **A look every 15 seconds** with `invapp workflow show <run> --json` and `invapp workflow questions --json`. The
+   team asks only where its bounds ran out (checks still failing after its rounds, a conflict, a budget spent), and
+   nobody answers in a benchmark: a question of the run's own ends it at once, cancelled (`invapp workflow cancel`), its
+   kind the outcome (`asked:checks`, `asked:conflict`, `asked:budget`). The cap ends it too ("over the cap"). The
+   workflow itself keeps its wait for a person, for real use; the runner answers nothing, in every arm alike.
 5. **The result:** the run's result and its steps (the plan, the merges, the routings), from `workflow show`. The
    harness reads the run itself and needs no `team.jsonl` line.
 6. **The hidden check,** walled, on the integration branch at its last commit, whatever the run's status.
@@ -186,15 +189,17 @@ as it takes.
 Per run:
 
 - **Success:** the hidden check passed, every listed test run.
-- **Completed:** the run ended `tested` by itself; else its status (`failed`, `broken`), "needed a person" or "over the
-  cap".
+- **Completed:** the run ended `tested` by itself; else its status (`failed`, `broken`), the question that ended it
+  (`asked:<kind>`) or "over the cap". A run ended by a question is still scored: the hidden check takes its integration
+  branch's last commit, as any run's.
 - **Wall time,** start to end.
 - **Cost:**
   - the cost of record is the agents' own, as in the baseline: every thread's (the planner, the parts and their retries,
     the integrator), from their transcripts;
   - the account's balance before and after the run checks it, on a quiet account;
   - the run's priced spend (`cost`, with `unpriced`) is set beside both.
-- **Interventions:** the questions the run asked (`asks`). With nobody answering, the first one stops it.
+- **Interventions:** each question the run asked is an intervention request. With nobody answering, the first one
+  stops it.
 - **Conflicts:** resolved by the integrator (A), or ending the run (C).
 - **The plan (A, C):** whether it split, its parts and contracts, scope violations, failures routed by owner, rounds and
   retried parts.
@@ -204,7 +209,8 @@ The report gives, per arm:
 - the success rate and the completion rate;
 - the median wall time;
 - $ per task and per success;
-- interventions and conflicts.
+- the intervention requests, in all and per completed task, the measure the team is for;
+- the conflicts.
 
 It gives each for the clean runs and for all, then each task's three arms side by side, with the selector's `split`
 beside each plan.
