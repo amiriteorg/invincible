@@ -882,3 +882,106 @@ NodeTest.test("the font preview's terminal prompt says the fork's name in what i
   NodeAssert.doesNotMatch(prompt, /t3code/);
   NodeAssert.match(prompt, new RegExp(`m${SCHEME}\\\\x1b`));
 });
+
+const ROOT = NodePath.join(import.meta.dirname, "..");
+// The sources a build rewrites, as the tree holds them.
+const builtSources = () =>
+  NodeChildProcess.execFileSync("git", ["ls-files", "apps", "packages"], {
+    cwd: ROOT,
+    encoding: "utf8",
+  })
+    .split("\n")
+    .filter((file) => file !== "" && isRebranded(NodePath.join(ROOT, file)))
+    .map((file) => {
+      const path = NodePath.join(ROOT, file);
+      return { file, path, text: NodeFS.readFileSync(path, "utf8") };
+    });
+
+NodeTest.test("the tree's own templates get the words, each of these in one at least", () => {
+  const sources = builtSources();
+  for (const [upstream, built] of [
+    ["gt`Environments`", "gt`Servers`"],
+    ["gt`All providers`", "gt`All agents`"],
+    ["gt`Add environment`", "gt`Add server`"],
+    ["?? gt`This environment` }} has no", "?? gt`This server` }} has no"],
+  ] as const) {
+    const holding = sources.filter((one) => one.text.includes(upstream));
+    NodeAssert.ok(holding.length > 0, `no source holds ${upstream}`);
+    for (const one of holding) {
+      const out = rebrand(one.text, one.path);
+      NodeAssert.ok(out.includes(built) && !out.includes(upstream), `${one.file}: ${upstream}`);
+    }
+  }
+});
+
+// TypeScript's own parser, not the scanner rebrand.ts finds templates with: apps/marketing is the package that lists it.
+const ts = NodeModule.createRequire(NodePath.join(ROOT, "apps", "marketing", "package.json"))(
+  "typescript",
+);
+const TEMPLATE_TEXT = new Set([
+  ts.SyntaxKind.TemplateHead,
+  ts.SyntaxKind.TemplateMiddle,
+  ts.SyntaxKind.TemplateTail,
+  ts.SyntaxKind.NoSubstitutionTemplateLiteral,
+]);
+// What rebrand.ts's PROSE reads as text when it's a call's first argument, as a template's text is.
+const PROSE_CALLS = new Set(["gt", "msg", "withDescription", "withShortDescription", "Error"]);
+const isText = (node: any): boolean =>
+  TEMPLATE_TEXT.has(node.kind) ||
+  (ts.isStringLiteral(node) &&
+    ts.isCallExpression(node.parent) &&
+    node.parent.arguments[0] === node &&
+    ts.isIdentifier(node.parent.expression) &&
+    PROSE_CALLS.has(node.parent.expression.text));
+// Each `${…}` of a source's templates, in order, as its code: their text, and the text nested in them, left out.
+const placeholdersOf = (file: string, text: string): Array<string> => {
+  const kind = file.endsWith(".tsx")
+    ? ts.ScriptKind.TSX
+    : file.endsWith(".jsx")
+      ? ts.ScriptKind.JSX
+      : /\.[cm]?js$/.test(file)
+        ? ts.ScriptKind.JS
+        : ts.ScriptKind.TS;
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind);
+  const code = (node: any): string => {
+    if (isText(node)) return "`…`";
+    let out = "";
+    let at = node.getStart(source);
+    const cut = (child: any): void => {
+      if (!isText(child)) return void ts.forEachChild(child, cut);
+      out += `${text.slice(at, child.getStart(source))}\`…\``;
+      at = child.getEnd();
+    };
+    ts.forEachChild(node, cut);
+    return out + text.slice(at, node.getEnd());
+  };
+  const found: Array<string> = [];
+  const walk = (node: any): void => {
+    if (ts.isTemplateExpression(node)) {
+      for (const span of node.templateSpans) found.push(code(span.expression));
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(source);
+  return found;
+};
+
+NodeTest.test(
+  "the words leave each template's placeholders as they were, in order, as TypeScript reads them",
+  () => {
+    let read = 0;
+    for (const one of builtSources()) {
+      if (!/\.[cm]?[jt]sx?$/.test(one.file)) continue;
+      const before = renamed(one.text, one.path);
+      const after = rebrand(one.text, one.path);
+      if (after === before) continue;
+      read += 1;
+      NodeAssert.deepEqual(
+        placeholdersOf(one.file, after),
+        placeholdersOf(one.file, before),
+        one.file,
+      );
+    }
+    NodeAssert.ok(read > 0);
+  },
+);
