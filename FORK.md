@@ -259,7 +259,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `scripts/dev-runner.ts`                                                         | Dev ports 17480/5733; the dev runner's home and the live database it seeds from are the fork's                                                                                                                                                                                                           |
 | `scripts/release-smoke.ts`                                                      | Copies the Bitwarden secret provider's package too, as it does 1Password's                                                                                                                                                                                                                               |
 | `scripts/smoke-desktop-app.ts`                                                  | CI's launch check runs the fork's built app, which reads `INVAPP_*` for its home, usage data and updates                                                                                                                                                                                                 |
-| `skills/t3-workflows/SKILL.md`                                                  | `threads.usage` and `ThreadUsage`, for those who write workflows                                                                                                                                                                                                                                         |
+| `skills/t3-workflows/SKILL.md`                                                  | `threads.usage` and `ThreadUsage`, for those who write workflows; a cancel gives a pool's place back before its body has stopped; a helper's edit reloads the files that import it, with no restart                                                                                                      |
 | `vite.config.ts`                                                                | The test names in the tests that run under it (packages, scripts, the server); the formatter leaves the baseline's runs (`fork/baseline/results/`) as the runner wrote them                                                                                                                              |
 
 ## The fork's own files
@@ -342,7 +342,8 @@ All builds and tests run on Ultra as `invbuild` (`fork/sync-ultra.sh`), never on
   `WorkflowRuntime.make` over the workflow migrations `WorkflowRuntime.test.ts` lists, with stand-in agents and forge.
   Under Vitest a file's helper imports aren't versioned (the runtime's resolve hook, in `WorkflowRuntime.ts`, doesn't
   reach them there), so a test that restarts the runtime onto changed helpers loads them from a fresh folder. The
-  server itself reloads an edited helper.
+  server itself reloads an edited helper: it watches the workflows folder with its subfolders. Pointed at one file by
+  `T3CODE_WORKFLOWS`, it watches that file's folder alone, so a helper's edit waits for the next change there.
 - **The gate**: `fork/sync-ultra.sh --gate` runs it all for a clean commit, in a folder made new for it, and records
   `gate-out/<sha>/` there. `fork/release-ultra.sh` asks `fork/ultra/gate.sh` first and builds nothing for a commit without a
   whole gate (every suite on the list `tests.sh` wrote before it ran anything finished; none failed but where its failures
