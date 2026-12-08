@@ -9,7 +9,6 @@ import * as NodeTest from "node:test";
 import {
   ARMS,
   HARNESS_TITLES,
-  armOrder,
   BALANCE_LIMITS,
   balanceOf,
   brief,
@@ -1595,15 +1594,9 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "a team task's three arms take the same bounds and differ in their shape alone, in an order that turns by task",
+  "a team task's three arms take the same bounds and differ in their shape alone",
   () => {
     NodeAssert.deepEqual(ARMS, ["A", "B", "C"]);
-    NodeAssert.deepEqual([0, 1, 2, 3].map(armOrder), [
-      ["A", "B", "C"],
-      ["B", "C", "A"],
-      ["C", "A", "B"],
-      ["A", "B", "C"],
-    ]);
     const agent = { instanceId: "invincible-baseline", model: "deepseek-flash" };
     const one = { ...group(), statement: STATEMENT, command: "npm test" };
     const shared = {
@@ -1629,25 +1622,79 @@ NodeTest.test(
     NodeAssert.throws(() => payload("D"), /no arm D/u);
     // The integration branch the workflow names for a run: its prefix and the run's short id.
     NodeAssert.equal(teamBranch("0123456789abcdef0123"), "team/0123456789ab");
-    // A batch's runs: each task's arms, turned by its place in the manifest, so a batch of some tasks, or a resume, keeps
-    // every task's order; each run named for its task and arm, with its task's fields.
-    const tasks = [group({ id: "team-1" }), group({ id: "team-2", calibration: false })];
-    const runs = teamUnits(tasks, tasks);
+  },
+);
+
+NodeTest.test(
+  "a team batch runs each arm first, second and third as evenly as its tasks allow, dealt by its seed, the calibration ABC apart",
+  () => {
+    const calibration = group({ id: "team-1" });
+    const batchOf = (n) =>
+      Array.from({ length: n }, (_, at) => group({ id: `team-${at + 2}`, calibration: false }));
+    const batch = batchOf(7);
+    const seed = "20261209T020000Z";
+    const runs = teamUnits([calibration, ...batch], seed);
+    // Each task's three arms back to back, each run named for its task and arm, with its task's fields and its place.
     NodeAssert.deepEqual(
-      runs.map((run) => [run.id, run.task, run.arm]),
+      runs.slice(0, 3).map((run) => [run.id, run.task, run.arm, run.position]),
       [
-        ["team-1-a", "team-1", "A"],
-        ["team-1-b", "team-1", "B"],
-        ["team-1-c", "team-1", "C"],
-        ["team-2-b", "team-2", "B"],
-        ["team-2-c", "team-2", "C"],
-        ["team-2-a", "team-2", "A"],
+        ["team-1-a", "team-1", "A", 1],
+        ["team-1-b", "team-1", "B", 2],
+        ["team-1-c", "team-1", "C", 3],
       ],
     );
-    NodeAssert.deepEqual(runs[3].prs, tasks[1].prs);
+    for (const [at, task] of [calibration, ...batch].entries()) {
+      const its = runs.slice(at * 3, at * 3 + 3);
+      NodeAssert.deepEqual(
+        its.map((run) => [run.task, run.position]),
+        [1, 2, 3].map((position) => [task.id, position]),
+      );
+      NodeAssert.deepEqual(its.map((run) => run.arm).toSorted(), ARMS);
+      NodeAssert.deepEqual(
+        its.map((run) => run.id),
+        its.map((run) => `${task.id}-${run.arm.toLowerCase()}`),
+      );
+      NodeAssert.deepEqual(its[1].prs, task.prs);
+    }
+    // Over the batch's tasks alone, the calibration apart: each arm in each place ⌊n/3⌋ or ⌈n/3⌉ times, whatever the count
+    // or the seed. A batch of some tasks too: team-2, team-5 and team-8 by their manifest places would all turn alike.
+    const places = (units) =>
+      ARMS.map((arm) =>
+        [1, 2, 3].map(
+          (position) => units.filter((run) => run.arm === arm && run.position === position).length,
+        ),
+      );
+    for (const one of [seed, "20261210T020000Z", "x"]) {
+      for (let n = 1; n <= 9; n += 1) {
+        const units = teamUnits([calibration, ...batchOf(n)], one).filter(
+          (run) => run.task !== "team-1",
+        );
+        for (const count of places(units).flat())
+          NodeAssert.ok(
+            count === Math.floor(n / 3) || count === Math.ceil(n / 3),
+            `${one}, ${n} tasks: ${JSON.stringify(places(units))}`,
+          );
+      }
+      const some = [2, 5, 8].map((n) => group({ id: `team-${n}`, calibration: false }));
+      NodeAssert.deepEqual(places(teamUnits(some, one)), [
+        [1, 1, 1],
+        [1, 1, 1],
+        [1, 1, 1],
+      ]);
+    }
+    // The same seed deals the same order, so a resume of the batch runs it as it began, the calibration named or not;
+    // another seed deals another.
     NodeAssert.deepEqual(
-      teamUnits([tasks[1]], tasks).map((run) => run.id),
-      ["team-2-b", "team-2-c", "team-2-a"],
+      teamUnits([calibration, ...batch], seed).map((run) => run.id),
+      runs.map((run) => run.id),
+    );
+    NodeAssert.deepEqual(
+      teamUnits(batch, seed).map((run) => run.id),
+      runs.slice(3).map((run) => run.id),
+    );
+    NodeAssert.notDeepEqual(
+      teamUnits(batch, "20261210T020000Z").map((run) => run.id),
+      runs.slice(3).map((run) => run.id),
     );
   },
 );
@@ -1825,12 +1872,28 @@ NodeTest.test(
       ...fields,
     });
     const records = [
-      run("team-1", "A", {}),
-      run("team-1", "B", { pass: false, outcome: "asked:checks", interventions: 1 }),
-      run("team-1", "C", {}),
-      run("team-2", "A", { wallMinutes: 40, usd: 2, result: { status: "tested", conflicts: 2 } }),
-      run("team-2", "B", { pass: false, outcome: "asked:budget", interventions: 1, usd: 3 }),
-      run("team-2", "C", { pass: false, result: { status: "failed", conflicts: 1 }, usd: null }),
+      run("team-1", "A", { position: 1 }),
+      run("team-1", "B", { pass: false, outcome: "asked:checks", interventions: 1, position: 2 }),
+      run("team-1", "C", { position: 3 }),
+      run("team-2", "A", {
+        wallMinutes: 40,
+        usd: 2,
+        result: { status: "tested", conflicts: 2 },
+        position: 3,
+      }),
+      run("team-2", "B", {
+        pass: false,
+        outcome: "asked:budget",
+        interventions: 1,
+        usd: 3,
+        position: 1,
+      }),
+      run("team-2", "C", {
+        pass: false,
+        result: { status: "failed", conflicts: 1 },
+        usd: null,
+        position: 2,
+      }),
       // Cancelled at its conflict's question, no result: its conflict is the run's journal's, and its pass cost 6 of 5.
       run("team-3", "A", {
         outcome: "asked:conflict",
@@ -1840,9 +1903,10 @@ NodeTest.test(
         wallMinutes: 50,
         usd: 6,
         taint: "tainted",
+        position: 2,
       }),
-      run("team-3", "B", { outcome: "error", pass: null }),
-      run("team-3", "C", { pass: false, outcome: "over the cap", result: null }),
+      run("team-3", "B", { outcome: "error", pass: null, position: 3 }),
+      run("team-3", "C", { pass: false, outcome: "over the cap", result: null, position: 1 }),
     ];
     const { numbers, lines } = teamSummary(records);
     // Success is within budget: a pass whose priced spend passed X is over budget, there a failure.
@@ -1857,6 +1921,7 @@ NodeTest.test(
       spent: 8,
       unpriced: 0,
       conflicts: 3,
+      positions: [0, 1, 1],
     });
     // An errored run is in no count; a question is one intervention request, and its run isn't completed.
     NodeAssert.deepEqual(numbers["batch/all/B"], {
@@ -1870,6 +1935,7 @@ NodeTest.test(
       spent: 3,
       unpriced: 0,
       conflicts: 0,
+      positions: [1, 0, 0],
     });
     // A run that finished but failed isn't completed; one whose cost is unknown is counted apart.
     NodeAssert.deepEqual(numbers["batch/all/C"], {
@@ -1883,6 +1949,7 @@ NodeTest.test(
       spent: 1,
       unpriced: 1,
       conflicts: 1,
+      positions: [1, 1, 0],
     });
     NodeAssert.equal(
       numbers["batch/clean/A"].runs,
@@ -1908,6 +1975,12 @@ NodeTest.test(
       ),
       lines.join("\n"),
     );
+    NodeAssert.ok(
+      lines.some(
+        (line) => line.includes("A: ") && line.endsWith("; conflicts 3; ran 1st/2nd/3rd 0/1/1"),
+      ),
+      lines.join("\n"),
+    );
   },
 );
 
@@ -1929,18 +2002,19 @@ NodeTest.test(
     });
     NodeAssert.deepEqual(
       teamTable([
-        run("B", { result: { status: "tested", split: false, parts: [{}] } }),
-        run("A", { usd: 6 }),
+        run("B", { result: { status: "tested", split: false, parts: [{}] }, position: 1 }),
+        run("A", { usd: 6, position: 2 }),
         run("C", {
           pass: false,
           usd: null,
           result: { status: "failed", split: true, parts: [{}, {}], conflicts: 1 },
+          position: 3,
         }),
       ]),
       [
         "| Task | Split expected | A | B | C |",
         "|---|---|---|---|---|",
-        "| team-2 | files | pass, over budget · finished · $6.0000 (1.20 X) · 42.0 min · split, 3 parts | pass · finished · $1.5000 (0.30 X) · 42.0 min · one part | fail · finished · $? · 42.0 min · split, 2 parts |",
+        "| team-2 | files | pass, over budget · finished · $6.0000 (1.20 X) · 42.0 min · ran 2nd · split, 3 parts | pass · finished · $1.5000 (0.30 X) · 42.0 min · ran 1st · one part | fail · finished · $? · 42.0 min · ran 3rd · split, 2 parts |",
       ],
     );
     NodeAssert.equal(

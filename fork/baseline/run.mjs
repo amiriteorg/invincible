@@ -3381,10 +3381,9 @@ async function run(out, options) {
     throw new Error(
       `a team batch runs groups of pull requests: ${options.manifest} isn't the team's`,
     );
-  // A team batch runs each task's three arms, at the run budget zone.sh run recorded from the launcher walls wrote.
-  const tasks = team
-    ? teamUnits(listed, loadManifest(options.manifest, null, { lists: !dry }))
-    : listed;
+  // A team batch runs each task's three arms, at the run budget zone.sh run recorded from the launcher walls wrote, in an
+  // order its folder's name deals: a resume of the same tasks runs it as it began.
+  const tasks = team ? teamUnits(listed, NodePath.basename(out)) : listed;
   const budget = team ? teamBudgetOf(out) : null;
   const limits = team ? { budgetUsd: budget, per: "run" } : undefined;
   workFolders(WORK);
@@ -3526,7 +3525,9 @@ async function run(out, options) {
         repo: task.repo,
         pr: task.pr,
         calibration: task.calibration,
-        ...(team ? { task: task.task, arm: task.arm, split: task.split, budget } : {}),
+        ...(team
+          ? { task: task.task, arm: task.arm, position: task.position, split: task.split, budget }
+          : {}),
         ...(dry ? { dryRun: true } : {}),
         startedAt: new Date().toISOString(),
       };
@@ -3892,7 +3893,7 @@ function report(out) {
     "",
     `- Zone ${ZONE}; agent ${meta.agent ?? "(see meta.json)"}; model ${MODEL}${(meta.harness ?? "wrangler") === "wrangler" ? ` on instance ${INSTANCE}` : ""}; runtime mode as each task ran (below)`,
     teamBatch
-      ? `- Per run: the team's own question, where its bounds ran out, ends it at once ("asked:<kind>"), still scored; any other request pending ${WAIT_MS / 60_000} minutes ("needed a person"), or ${TEAM_CAP_MS / 60_000} minutes in all ("over the cap"), stop it; its budget $${meta.budget}, IA's cap a session and the workflow's in all`
+      ? `- Per run: the team's own question, where its bounds ran out, ends it at once ("asked:<kind>"), still scored; any other request pending ${WAIT_MS / 60_000} minutes ("needed a person"), or ${TEAM_CAP_MS / 60_000} minutes in all ("over the cap"), stop it; its budget $${meta.budget}, IA's cap a session and the workflow's in all\n- Order: each task's arms back to back, each arm first, second and third as evenly as the batch's tasks allow, dealt by the seed ${NodePath.basename(out)}; each run's place in its task's row below`
       : `- Per task: a ${WAIT_MS / 60_000}-minute wait on a person stops it ("needed a person"); ${CAP_MS / 60_000} minutes in all stop it ("over the cap")`,
     `- Runtime modes seen: ${[...new Set(records.map((record) => record.runtimeMode).filter(Boolean))].join(", ") || "none"}`,
     `- Egress: ${meta.egress ?? "not recorded"}`,

@@ -224,11 +224,6 @@ function groupLeftOut({ failToPass, brokenAtMerge, skippedAtMerge, flaky = [] })
 /** The team benchmark's arms (TEAM-BENCH.md, "The arms"): A the team, B the team workflow as one part, C a plain merge. */
 export const ARMS = ["A", "B", "C"];
 
-/** A task's arms in the order they run, turned by its place (ABC, BCA, CAB, …): the time of day falls on all alike. */
-export function armOrder(index) {
-  return ARMS.map((_, at) => ARMS[(index + at) % ARMS.length]);
-}
-
 /** The team workflow's input for one arm of a task: every bound the same for all three, the shape the arm's own. */
 export function teamPayload(task, arm, { project, budget, agent }) {
   if (!ARMS.includes(arm)) throw new Error(`no arm ${arm}: one of ${ARMS.join(", ")}`);
@@ -252,22 +247,34 @@ export function teamPayload(task, arm, { project, budget, agent }) {
 }
 
 /**
- * A team batch's runs: each task's arms in the order its place in the manifest turns them to, so a batch of some tasks,
- * or a resume, keeps every task's order. Each is named for its task and arm (`team-1-a`), with its task's fields.
+ * A team batch's runs (TEAM-BENCH.md, "Running"): each task's three arms back to back in one of three turns (ABC, BCA,
+ * CAB), each run named for its task and arm (`team-2-a`), with its task's fields and its place (1 to 3). Over the batch's
+ * tasks, the calibration apart (ABC), each turn is dealt alike and the rest to turns the seed picks, none twice, so each
+ * arm runs first, second and third as evenly as the count allows. The same seed and tasks deal the same order.
  */
-export function teamUnits(tasks, manifestTasks) {
+export function teamUnits(tasks, seed) {
+  const rank = (items, tag) =>
+    items
+      .map((item) => [
+        NodeCrypto.createHash("sha256").update(`${seed}:${tag}:${item}`).digest("hex"),
+        item,
+      ])
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([, item]) => item);
+  const batch = tasks.filter((task) => task.calibration !== true).map((task) => task.id);
+  const turns = [0, 1, 2].flatMap((turn) => Array(Math.floor(batch.length / 3)).fill(turn));
+  turns.push(...rank([0, 1, 2], "rest").slice(0, batch.length % 3));
+  const dealt = new Map(rank(batch, "task").map((id, at) => [id, turns[at]]));
   return tasks.flatMap((task) =>
-    armOrder(
-      Math.max(
-        0,
-        manifestTasks.findIndex((one) => one.id === task.id),
-      ),
-    ).map((arm) => ({
-      ...task,
-      id: `${task.id}-${arm.toLowerCase()}`,
-      task: task.id,
-      arm,
-    })),
+    ARMS.map((_, place) => ARMS[((dealt.get(task.id) ?? 0) + place) % ARMS.length]).map(
+      (arm, place) => ({
+        ...task,
+        id: `${task.id}-${arm.toLowerCase()}`,
+        task: task.id,
+        arm,
+        position: place + 1,
+      }),
+    ),
   );
 }
 
@@ -998,9 +1005,12 @@ const overBudget = (run) =>
 const withinBudget = (run) =>
   typeof run.usd === "number" && typeof run.budget === "number" && run.usd <= run.budget;
 
+const PLACES = ["1st", "2nd", "3rd"];
+
 /**
  * One arm's numbers in a team batch: success is a pass within budget (a spend known, at most X), completed is ended
- * `tested` by itself, each question an intervention request, conflicts the run's journal's whatever ended it.
+ * `tested` by itself, each question an intervention request, conflicts the run's journal's whatever ended it, and how
+ * often it ran first, second and third in its task.
  */
 function armNumbers(runs) {
   const priced = runs.filter((run) => typeof run.usd === "number");
@@ -1026,6 +1036,7 @@ function armNumbers(runs) {
     spent: Math.round(priced.reduce((sum, run) => sum + run.usd, 0) * 1e6) / 1e6,
     unpriced: runs.length - priced.length,
     conflicts: runs.reduce((sum, run) => sum + (run.conflicts ?? run.result?.conflicts ?? 0), 0),
+    positions: [1, 2, 3].map((place) => runs.filter((run) => run.position === place).length),
   };
 }
 
@@ -1069,7 +1080,7 @@ export function teamSummary(records) {
             `median wall ${n.wallMinutes === null ? "n/a" : `${n.wallMinutes.toFixed(1)} min`}; ` +
             `$ per task ${atLeast}${ratio(n.spent, n.runs, spent, 4)}; ` +
             `$ per success within budget ${atLeast}${ratio(n.spent, n.succeeded, spent, 4)}; ` +
-            `conflicts ${n.conflicts}` +
+            `conflicts ${n.conflicts}; ran ${PLACES.join("/")} ${n.positions.join("/")}` +
             (n.unpriced === 0
               ? ""
               : ` (${n.unpriced} ${n.unpriced === 1 ? "run's" : "runs'"} cost unknown: no success within budget)`),
@@ -1100,6 +1111,7 @@ export function teamTable(records) {
             ? `${dollars(run.usd)}${typeof run.budget === "number" ? ` (${(run.usd / run.budget).toFixed(2)} X)` : ""}`
             : "$?",
           typeof run.wallMinutes === "number" ? `${run.wallMinutes.toFixed(1)} min` : "",
+          PLACES[run.position - 1] === undefined ? "" : `ran ${PLACES[run.position - 1]}`,
           run.result?.split === true
             ? `split, ${run.result.parts?.length ?? 0} parts`
             : run.result?.split === false

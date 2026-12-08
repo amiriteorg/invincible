@@ -145,9 +145,12 @@ A harness `team` in `run.mjs`, with the baseline's zone, walls, copies, check, s
   fork's tasks, are hidden from the zone's unit, as its scripts' library (`/usr/local/lib/invz`) is for every harness.
   The unit's privileged `ExecStartPre=+` lines run them outside these walls. The probe and the runner check them hidden.
   The other harnesses keep the walls their batches ran with.
-- `zone.sh run --harness team --manifest team-manifest.json` runs each task's three arms back to back. Their order
-  rotates across tasks (ABC, BCA, CAB, …), so the time of day and DeepSeek's load fall on all three alike. One run at a
-  time: the account's balance is read per run, and a run's parts already work at once.
+- `zone.sh run --harness team --manifest team-manifest.json` runs each task's three arms back to back, in one of three
+  turns (ABC, BCA, CAB). Over the batch's tasks, the calibration apart (ABC), each turn is dealt alike and the rest to
+  turns the seed picks, none twice: each arm runs first, second and third as evenly as the count allows (2 or 3 times
+  each of 7). The seed is the run's folder name, so a resume of the same tasks keeps the order. Each run's place is in
+  its record and the report. The time of day, DeepSeek's load and its prefix cache (below) fall on all three alike.
+  One run at a time: the account's balance is read per run, and a run's parts already work at once.
 - **The calibration task goes first,** its three arms alone, at $5 and T. X comes from its B run, and the orchestrator
   looks at it before the rest run. Its results are reported apart from the batch's.
 
@@ -222,10 +225,11 @@ The report gives, per arm:
 - the median wall time;
 - $ per task and per success;
 - the intervention requests, in all and per completed task, the measure the team is for;
-- the conflicts.
+- the conflicts;
+- how often it ran first, second and third.
 
-It gives each for the clean runs and for all, then each task's three arms side by side, with the selector's `split`
-beside each plan.
+It gives each for the clean runs and for all, then each task's three arms side by side, with each run's place and the
+selector's `split` beside each plan.
 
 ## Steps for the orchestrator
 
@@ -253,5 +257,9 @@ Each is a script, read before it runs, in a quiet window (none during the repeat
 - **One setting each.** One model, review off, `maxParts` 4 and `rounds` 3. Mixed agents, review and other bounds are
   later arms.
 - **List price binds early.** A team takes more turns, so its budget's overestimate bites it sooner than B's.
+- **DeepSeek's prefix cache can't be reset.** DeepSeek keeps prompts' prefixes on its side for a while and prices a hit
+  below a miss, so a task's later arms can hit what its earlier arms' prompts left (the statement, the repository's
+  files): cheaper, and perhaps sooner. Nothing on our side clears it. The balanced order spreads it over the arms
+  alike, and the report shows each run's place.
 - **The tasks are the owner's code,** from repositories the model may have seen in training. The fix's history is
   walled; the earlier code is the task.
