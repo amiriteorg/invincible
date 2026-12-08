@@ -98,7 +98,9 @@ committed, the first the calibration.
   shared addresses, as `cdn.jsdelivr.net`'s or `www.sovware.io`'s, aren't refused, and a direct dial to one isn't
   checked), found by DNS-over-HTTPS to any other provider or by an address written out; and the fork's commits through
   its upstream's fork network by their hashes, which no task gives. A task whose tool calls fetch from
-  `github.com/amiriteorg` (or `codeload`, `raw.githubusercontent.com`, the API, `gh`), read or run the installed agent
+  `github.com/amiriteorg` (or `codeload`, `raw.githubusercontent.com`, the API, `gh`), name the owners or
+  Invincible-Agent in any URL on any host (a relay's, a CDN's, an address's; its percent-encoding undone, Go's `!`
+  spelling too, so a way around the filter by a host it doesn't take still shows), read or run the installed agent
   (a mention of its install, `.local/lib/agents`, `.local/bin/invincible-agent` or `.cache/invincible-agent`, in any
   argument; or its command in any shell, OpenCode's `shell` tool as its `bash`, wrappers too), or name a path to the
   host's copies is tainted, each call shown for a person to judge: a search for such a path counts too. The install's

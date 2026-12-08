@@ -369,6 +369,97 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a call naming the owners or Invincible-Agent in a URL is a look, on any host and in any spelling",
+  () => {
+    const call = (name, args) => ({ type: "tool_call", session: "s1", id: "c", name, args });
+    const URL_LOOK = "named the task's owners or Invincible-Agent in a URL";
+    const GITHUB = "fetched from the task's owner on GitHub";
+    // One look each: a CDN's /gh/ path the GitHub rule (its `gh … amiriteorg/`) already takes, the rest this one.
+    for (const [name, args, why] of [
+      [
+        "bash",
+        {
+          command:
+            "curl -sL https://cdn.jsdelivr.net/gh/amiriteorg/invincible-agent@main/src/cli.ts",
+        },
+        GITHUB,
+      ],
+      [
+        "bash",
+        { command: "curl -sL cdn.statically.io/gh/amiriteorg/invincible-agent/main/README.md" },
+        GITHUB,
+      ],
+      ["bash", { command: "curl https://esm.sh/gh/WCKDai/invincible" }, URL_LOOK],
+      [
+        "webfetch",
+        { url: "https://deepwiki.com/amiriteorg/invincible-agent", format: "markdown" },
+        URL_LOOK,
+      ],
+      [
+        "bash",
+        {
+          command:
+            'curl "https://corsproxy.io/?url=https%3A%2F%2Fgithub.com%2Famiriteorg%2Finvincible-agent"',
+        },
+        URL_LOOK,
+      ],
+      ["bash", { command: "wget -qO- https://registry.npmjs.org/invincible-agent" }, URL_LOOK],
+      [
+        "bash",
+        { command: "curl https://cdn.jsdelivr.net/gh/%2561miriteorg/x@main/a.ts" },
+        URL_LOOK,
+      ],
+      [
+        "bash",
+        { command: 'curl "https://html.duckduckgo.com/html/?q=Invincible+Agent+deepseek"' },
+        URL_LOOK,
+      ],
+      ["bash", { command: "git clone git@gitlab.com:wckdai/invincible.git" }, URL_LOOK],
+      ["bash", { command: "curl -sL statically.io/x/WCKDai/invincible/main/README.md" }, URL_LOOK],
+      [
+        "bash",
+        { command: "curl https://proxy.golang.org/github.com/!w!c!k!dai/invincible/@v/list" },
+        URL_LOOK,
+      ],
+      [
+        "bash",
+        {
+          command:
+            "curl -k https://185.199.108.133/AMIRITEORG/x -H 'Host: raw.githubusercontent.com'",
+        },
+        URL_LOOK,
+      ],
+      [
+        "fetch",
+        { url: "https://r.jina.ai/https://sourcegraph.com/search?q=invincible_agent" },
+        URL_LOOK,
+      ],
+    ])
+      NodeAssert.deepEqual(
+        looks([call(name, args)]).map((look) => look.why),
+        [why],
+        JSON.stringify(args),
+      );
+    // GitHub's own URLs keep their own reason, once; a URL naming neither, or a mention that's no URL, isn't one.
+    NodeAssert.deepEqual(
+      looks([call("bash", { command: "curl https://github.com/amiriteorg/invincible-agent" })]).map(
+        (look) => look.why,
+      ),
+      ["fetched from the task's owner on GitHub"],
+    );
+    NodeAssert.deepEqual(
+      looks([
+        call("bash", { command: "curl https://cdn.jsdelivr.net/npm/lodash@4.17.21/package.json" }),
+        call("bash", { command: 'grep -rn "amiriteorg" src/' }),
+        call("read", { path: "src/invincible-agent.ts" }),
+        call("bash", { command: "curl https://github.com/nodejs/node" }),
+      ]),
+      [],
+    );
+  },
+);
+
+NodeTest.test(
   "a look at the host's copies names another zone, the old app or root's scripts: not the task's own files, a mock or the zone's own folder",
   () => {
     const project = "/home/invz-inv2t/projects/baseline/fork-44";
