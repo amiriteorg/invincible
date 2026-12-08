@@ -279,7 +279,8 @@ All of it is journaled, each with its `Schema`:
 - **Stalls.** After the spend, before every turn, the workflow looks at the worker's worktree: a worker that has gone 3
   turns in a row without progress, or a run past its time (`capMinutes`, 240 from its start), stalls. `capMinutes` is
   taken in whole minutes, 1 to 1440 (24 hours), and a value outside that range is held to its nearer end. The time is
-  checked before each turn, so a turn already running when it passes finishes first, bounded by its own timeout.
+  checked before each turn, so a turn already running when it passes finishes first, bounded by its own timeout, and
+  the question comes before the next turn.
   - **Progress** is judged on the whole git tree: a commit whose tree the worker hasn't had before, or a change in
     what its checks fail (their exit, or the CI checks failing). Restoring one file while changing another makes a new
     tree, so it's progress; returning to any earlier tree isn't. A check that now passes is progress, and a check's
