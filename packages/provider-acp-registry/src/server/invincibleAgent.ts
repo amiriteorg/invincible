@@ -16,6 +16,7 @@ import {
 } from "@t3tools/provider-core/server/maintenanceResolver";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { compareSemverVersions } from "@t3tools/shared/semver";
 import { resolveSpawnCommand, SpawnExecutableResolution } from "@t3tools/shared/shell";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -94,18 +95,16 @@ interface Release {
 const PIN: Release = { version: INVINCIBLE_AGENT_VERSION, integrity: INVINCIBLE_AGENT_INTEGRITY };
 const isPlainRelease = (release: Release) =>
   PLAIN_VERSION.test(release.version) && release.integrity.startsWith("sha512-");
+// A choice outlives the pin it was made under only while it is ahead: a release never downgrades it.
+const isAheadOfPin = (release: Release) =>
+  isPlainRelease(release) && compareSemverVersions(release.version, PIN.version) > 0;
 
 const Receipt = Schema.Struct({ version: Schema.String, integrity: Schema.String });
 const decodeReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Receipt));
 const encodeReceipt = Schema.encodeSync(Schema.fromJsonString(Receipt));
-// With the pin it was chosen over: a release that moves the pin starts its agents on the new one.
-const Choice = Schema.Struct({
-  version: Schema.String,
-  integrity: Schema.String,
-  pin: Schema.String,
-});
-const decodeChoice = Schema.decodeUnknownOption(Schema.fromJsonString(Choice));
-const encodeChoice = Schema.encodeSync(Schema.fromJsonString(Choice));
+// The version a server chose over its release's pin, kept as a receipt is.
+const decodeChoice = decodeReceipt;
+const encodeChoice = encodeReceipt;
 const NpmLatest = Schema.Struct({
   version: Schema.String,
   dist: Schema.Struct({ integrity: Schema.String }),
@@ -278,29 +277,20 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
       Effect.map(decodeChoice),
       Effect.orElseSucceed(() => Option.none()),
     );
-    if (
-      Option.isNone(choice) ||
-      choice.value.pin !== PIN.version ||
-      choice.value.version === PIN.version ||
-      !isPlainRelease(choice.value)
-    ) {
-      return PIN;
-    }
-    return { version: choice.value.version, integrity: choice.value.integrity };
+    return Option.isSome(choice) && isAheadOfPin(choice.value)
+      ? { version: choice.value.version, integrity: choice.value.integrity }
+      : PIN;
   });
 
   // Each of these runs under the install permit.
   const choose = (release: Release) =>
-    release.version === PIN.version
-      ? fileSystem.remove(choicePath, { force: true })
-      : fileSystem
-          .writeFileString(
-            `${choicePath}.tmp`,
-            `${encodeChoice({ ...release, pin: PIN.version })}\n`,
-          )
-          .pipe(Effect.andThen(fileSystem.rename(`${choicePath}.tmp`, choicePath)));
+    isAheadOfPin(release)
+      ? fileSystem
+          .writeFileString(`${choicePath}.tmp`, `${encodeChoice(release)}\n`)
+          .pipe(Effect.andThen(fileSystem.rename(`${choicePath}.tmp`, choicePath)))
+      : fileSystem.remove(choicePath, { force: true });
   // What neither the pin, the version the server runs nor a running session needs: earlier
-  // releases' versions, a version updated past, and a choice a release's new pin overrode.
+  // releases' versions, a version updated past, and a choice a release's pin caught up with.
   const removeUnused = Effect.gen(function* () {
     const current = yield* running;
     const kept = new Set([PIN.version, current.version, ...(yield* Ref.get(leases))]);

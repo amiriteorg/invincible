@@ -108,10 +108,11 @@ latest seldom meets an edit of ours.
     and the copy's own `--version` must name the pinned version. A release moves the pin, and each of its agents takes
     the new version at its next start. Its page in the web's and the phone's agent settings offers npm's newest version
     (the registry's `latest`) with the Update button the other agents have; the server then installs and runs that
-    version in place of the pin, for every Invincible-Agent on it, until a release moves the pin (`chosen.json` in its
-    folder). While it runs another version, its page offers Back to the release's version (`releaseVersion` in its
-    version advisory, which only the fork sets; the web's and the phone's button, in English until translated). A
-    version no agent runs, and no running session started on, is removed. Its model, endpoint and API key
+    version in place of the pin, for every Invincible-Agent on it, until a release pins that version or a newer one
+    (`chosen.json` in its folder): a release never downgrades it. While it runs another version, its page offers Back
+    to the release's version (`releaseVersion` in its version advisory, which only the fork sets; the web's and the
+    phone's button, in English until translated). A version no agent runs, and no running session started on, is
+    removed. Its model, endpoint and API key
     are its environment variables (`INVINCIBLE_AGENT_MODEL`, `INVINCIBLE_AGENT_BASE_URL`, a key such as
     `DEEPSEEK_API_KEY` kept as a secret), set with the agent's keys (7.); without a model it says what to set, and an
     agent whose settings choose another distribution than npm's (`binary`, `uvx`) is refused before anything installs.

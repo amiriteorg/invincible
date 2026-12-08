@@ -366,6 +366,35 @@ describe("Invincible-Agent in a server's agent catalog", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  // The release's pin is 0.2.0; each choice was made under a release before it, pinned at 0.1.0.
+  it.effect.each([
+    { name: "newer than the pin it moved to, is kept", chosen: "0.3.0", runs: "0.3.0" },
+    { name: "the pin it moved to, is dropped", chosen: INVINCIBLE_AGENT_VERSION, runs: null },
+    { name: "older than the pin it moved to, is dropped", chosen: "0.1.5", runs: null },
+  ])("a version chosen before the pin moved, $name", ({ chosen, runs }) =>
+    Effect.gen(function* () {
+      const toolchain = yield* makeToolchain({ INVINCIBLE_AGENT_MODEL: "deepseek-flash" });
+      yield* Effect.gen(function* () {
+        const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const directory = yield* agentDirectory;
+        yield* fileSystem.makeDirectory(directory, { recursive: true });
+        yield* fileSystem.writeFileString(
+          path.join(directory, "chosen.json"),
+          JSON.stringify({ version: chosen, integrity: integrityOf(chosen), pin: "0.1.0" }),
+        );
+        const version = runs ?? INVINCIBLE_AGENT_VERSION;
+        expect(yield* catalog.inspect(settings())).toMatchObject({ status: "ready", version });
+        const resolved = yield* catalog.resolve(settings(), "/workspace").pipe(Effect.scoped);
+        expect(resolved.spawn.args).toEqual([yield* cliOf(version), "acp"]);
+        expect((yield* fileSystem.readDirectory(directory)).toSorted()).toEqual(
+          runs === null ? [INVINCIBLE_AGENT_VERSION] : [runs, "chosen.json"],
+        );
+      }).pipe(Effect.provide(catalogLayer(toolchain.environment)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("asks for a model, and for npm while the server has none to build it with", () =>
     Effect.gen(function* () {
       const toolchain = yield* makeToolchain();
