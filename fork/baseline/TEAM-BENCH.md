@@ -117,6 +117,10 @@ The bounds are the same for every arm:
 - `maxParts` is 4 and `rounds` 3.
 - **The balance's stop** per run is its budget and half again ($7.50 for the calibration's), where the baseline's is
   $1.50 a task.
+- **IA's cap a session** is the run's budget (X, or $5 for the calibration's arms): the `team` harness's launcher passes
+  it as `--max-budget-usd`, where `agent.sh` passes $1. B is one session, while A's and C's parts each have one of their
+  own, so a $1 cap would stop B at $1 of its budget. The workflow's spend check and the balance's stop stay the bounds
+  that bind. The other harnesses keep $1.
 
 ## Running it
 
