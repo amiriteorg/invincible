@@ -98,10 +98,13 @@ its own. A part's run:
 - runs the gate on the part's own tests, when the plan names a command for them. The gate's fix loop wakes the part's
   own thread. A part asks no person about its checks: when the fix attempts are spent, it ends failed with its failing
   output, and the team's fresh retry takes over.
-- checks the scope of the head it returns, after the gate's fixes. Files changed outside it go back to the agent once;
-  any still changed are then recorded for the integrator. When sending them back changes the head, the gate runs again
-  on the new head, so the head a part returns is always one its checks saw. Every routed fix (step 5) is checked the
-  same way.
+- reads its tree after the gate's fixes, and sends each problem back to the agent once:
+  - changes it left uncommitted, which its head doesn't hold, to commit; a tree still dirty ends the part failed;
+  - files changed outside its scope, to undo; any still changed are then recorded for the integrator.
+
+  Whenever the head has moved since its tests ran, for whatever reason, they run again, so the head a part returns is
+  always one its checks saw. Every routed fix (step 5) is checked the same way.
+
 - returns its branch, the head its checks saw, its thread, its notes, its usage and its state.
 
 A part that ends failed or broken gets one fresh retry: a new child run on the next agent in `agents` (the same one if
@@ -243,7 +246,8 @@ All of it is journaled, each with its `Schema`:
 
 - **Every effect is a step or an agent**, named for its part and round (`part/2/fix/1`), so a restart replays to where
   it was. The git steps can run again safely:
-  - a worktree that exists is checked, not made again;
+  - a worktree that exists is reused when it is the repository's, on its branch, at its base or past it and clean,
+    and refused otherwise;
   - a merge already done is skipped;
   - a merge left half done is aborted and done again.
 - **Each part has its own worktree and branch**, and the integration has one more. They live under

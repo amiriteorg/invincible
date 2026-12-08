@@ -19,6 +19,7 @@ import {
   partBrief,
   partFixBrief,
   planBrief,
+  commitBrief,
   planProblems,
   prBody,
   raiseBudget,
@@ -751,3 +752,15 @@ NodeTest.test("a spent budget asks to add as much again, which raises the budget
     partUsd: 4,
   });
 });
+
+NodeTest.test(
+  "a part that left changes uncommitted is told to commit its own and undo the rest",
+  () => {
+    const brief = commitBrief();
+    NodeAssert.match(brief, /changes you didn't commit/);
+    NodeAssert.match(
+      brief,
+      /Commit the ones that are your part's work and undo the rest; don't push/,
+    );
+  },
+);

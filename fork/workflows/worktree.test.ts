@@ -87,6 +87,47 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a worktree its step made before a restart is reused; anything else at its path is refused",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    try {
+      const base = git(project, "rev-parse", "HEAD");
+      const path = NodePath.join(root, "part");
+      const made = { project, path, branch: "team/run-part-1-1", commit: base };
+      await addWorktreeAt(made);
+      // The step runs again, as after a restart that came before it was journaled.
+      await addWorktreeAt(made);
+      NodeAssert.equal(git(path, "rev-parse", "HEAD"), base);
+      NodeAssert.equal(git(path, "rev-parse", "--abbrev-ref", "HEAD"), "team/run-part-1-1");
+      await NodeAssert.rejects(
+        addWorktreeAt({ ...made, branch: "team/run-part-1-2" }),
+        /isn't on team\/run-part-1-2/,
+      );
+      NodeFS.writeFileSync(NodePath.join(project, "later.ts"), "later\n");
+      git(project, "add", "later.ts");
+      git(project, "commit", "-qm", "later");
+      await NodeAssert.rejects(
+        addWorktreeAt({ ...made, commit: git(project, "rev-parse", "HEAD") }),
+        /isn't at .* or past it/,
+      );
+      const other = repository();
+      try {
+        await NodeAssert.rejects(
+          addWorktreeAt({ ...made, project: other.project }),
+          /isn't a worktree of/,
+        );
+      } finally {
+        other.cleanup();
+      }
+      NodeFS.writeFileSync(NodePath.join(path, "kept.ts"), "half checked out\n");
+      await NodeAssert.rejects(addWorktreeAt(made), /has changes/);
+    } finally {
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
   "the files changed since a commit name a rename's both paths, a deletion and an addition",
   async () => {
     const { root, project, git, cleanup } = repository();
@@ -107,31 +148,6 @@ NodeTest.test(
         "new.ts",
       ]);
       NodeAssert.deepEqual(await changedFiles({ path, base: git(path, "rev-parse", "HEAD") }), []);
-    } finally {
-      cleanup();
-    }
-  },
-);
-
-NodeTest.test(
-  "a worktree a restart finds made is taken as made; anything else at its path is refused",
-  async () => {
-    const { root, project, git, cleanup } = repository();
-    try {
-      const base = git(project, "rev-parse", "HEAD");
-      const path = NodePath.join(root, "part");
-      await addWorktreeAt({ project, path, branch: "team/run-part-1-1", commit: base });
-      await addWorktreeAt({ project, path, branch: "team/run-part-1-1", commit: base });
-      NodeAssert.equal(git(path, "rev-parse", "--abbrev-ref", "HEAD"), "team/run-part-1-1");
-      await NodeAssert.rejects(
-        addWorktreeAt({ project, path, branch: "team/run-part-1-2", commit: base }),
-        /is there already, on team\/run-part-1-1/,
-      );
-      NodeFS.writeFileSync(NodePath.join(path, "kept.ts"), "half checked out\n");
-      await NodeAssert.rejects(
-        addWorktreeAt({ project, path, branch: "team/run-part-1-1", commit: base }),
-        /is there already, with changes/,
-      );
     } finally {
       cleanup();
     }

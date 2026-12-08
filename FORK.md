@@ -342,9 +342,9 @@ All builds and tests run on Ultra as `invbuild` (`fork/sync-ultra.sh`), never on
   `WorkflowRuntime.make` over the workflow migrations `WorkflowRuntime.test.ts` lists, with stand-in agents and forge.
   Under Vitest a file's helper imports aren't versioned (the runtime's resolve hook, in `WorkflowRuntime.ts`, doesn't
   reach them there), so a test that restarts the runtime onto changed helpers loads them from a fresh folder. The
-  server itself reloads an edited helper that is an ES module, as the fork's all are: it watches the workflows folder
-  with its subfolders. Pointed at one file by `T3CODE_WORKFLOWS`, it watches that file's folder alone, so a helper's edit
-  waits for the next change there.
+  server itself reloads an edited helper that is an ES module imported statically, as the fork's all are: it watches
+  the workflows folder with its subfolders. Pointed at one file by `T3CODE_WORKFLOWS`, it watches that file's folder
+  alone, so a helper's edit waits for the next change there.
 - **The gate**: `fork/sync-ultra.sh --gate` runs it all for a clean commit, in a folder made new for it, and records
   `gate-out/<sha>/` there. `fork/release-ultra.sh` asks `fork/ultra/gate.sh` first and builds nothing for a commit without a
   whole gate (every suite on the list `tests.sh` wrote before it ran anything finished; none failed but where its failures

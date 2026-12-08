@@ -18,30 +18,54 @@ const git = (cwd, args, env = own()) =>
     ),
   );
 
-// A worktree its step made before a restart is taken as made: on the step's branch and clean, as git left it.
-// Anything else at its path is refused.
-const madeBefore = async (path, branch) => {
+// Whether git's answer is yes (0) or no (1); anything else is an error.
+const yes = (cwd, args) =>
+  new Promise((resolve, reject) =>
+    NodeChildProcess.execFile("git", args, { cwd, env: own() }, (error, _stdout, stderr) =>
+      error === null
+        ? resolve(true)
+        : error.code === 1
+          ? resolve(false)
+          : reject(new Error(`git ${args[0]}: ${(stderr || error.message).trim()}`)),
+    ),
+  );
+const commonDir = (cwd) =>
+  git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).then((dir) =>
+    NodeFS.realpathSync(dir),
+  );
+
+// A worktree its step made before a restart is reused: this repository's, on `branch`, at `commit` or past it, and
+// clean, as git leaves one it finished making. Anything else at `path` is refused.
+async function madeBefore({ project, path, branch, commit }) {
   if (!NodeFS.existsSync(path)) return false;
-  const on = await git(path, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => null);
-  if (on !== branch) {
-    throw new Error(`${path} is there already, ${on === null ? "not a worktree" : `on ${on}`}`);
+  const [theirs, ours] = await Promise.all([commonDir(path).catch(() => null), commonDir(project)]);
+  if (theirs !== ours)
+    throw new Error(`${path} is there already, and isn't a worktree of ${project}`);
+  if ((await git(path, ["rev-parse", "--abbrev-ref", "HEAD"])) !== branch) {
+    throw new Error(`${path} is there already, and isn't on ${branch}`);
+  }
+  if (!(await yes(path, ["merge-base", "--is-ancestor", commit, "HEAD"]))) {
+    throw new Error(`${path} is there already, and isn't at ${commit} or past it`);
   }
   if ((await git(path, ["status", "--porcelain"])) !== "") {
-    throw new Error(`${path} is there already, with changes`);
+    throw new Error(`${path} is there already, and has changes`);
   }
   return true;
-};
+}
 
-/** A new worktree at `path` on a new `branch`, from `origin`'s `base` as just fetched. */
+/** A new worktree at `path` on a new `branch`, from `origin`'s `base` as just fetched. Safe to run again, as below. */
 export async function addWorktree({ project, path, branch, base }) {
-  if (await madeBefore(path, branch)) return;
+  if (await madeBefore({ project, path, branch, commit: `origin/${base}` })) return;
   await git(project, ["fetch", "--quiet", "origin", base]);
   await git(project, ["worktree", "add", "--quiet", "-b", branch, path, `origin/${base}`]);
 }
 
-/** A new worktree at `path` on a new `branch`, from `commit`, which the repository has: a team part's base. */
+/**
+ * A new worktree at `path` on a new `branch`, from `commit`, which the repository has: a team part's base. Safe to run
+ * again: one its step made before a restart is reused.
+ */
 export async function addWorktreeAt({ project, path, branch, commit }) {
-  if (await madeBefore(path, branch)) return;
+  if (await madeBefore({ project, path, branch, commit })) return;
   await git(project, ["worktree", "add", "--quiet", "-b", branch, path, commit]);
 }
 
@@ -69,17 +93,6 @@ export function originOf(path) {
   return git(path, ["remote", "get-url", "origin"], environment());
 }
 
-// Whether git's answer is yes (0) or no (1); anything else is an error.
-const yes = (cwd, args) =>
-  new Promise((resolve, reject) =>
-    NodeChildProcess.execFile("git", args, { cwd, env: own() }, (error, _stdout, stderr) =>
-      error === null
-        ? resolve(true)
-        : error.code === 1
-          ? resolve(false)
-          : reject(new Error(`git ${args[0]}: ${(stderr || error.message).trim()}`)),
-    ),
-  );
 const contains = (path, commit) => yes(path, ["merge-base", "--is-ancestor", commit, "HEAD"]);
 const mergeOpen = (path) => yes(path, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
 const unmerged = async (path) =>
