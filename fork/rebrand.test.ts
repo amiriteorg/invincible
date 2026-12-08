@@ -159,8 +159,8 @@ const CHANGED: ReadonlyArray<readonly [string, string]> = [
     'withDescription("The linked server\'s id, from `invapp environment list`.")',
   ],
   [
-    'title={gt("Environment")}\n        inert={readOnly || instanceLocks?.x}',
-    'title={gt("Environment variables")}\n        inert={readOnly || instanceLocks?.x}',
+    "title={gt`Environment`}\n        inert={readOnly || instanceLocks?.x}",
+    "title={gt`Environment variables`}\n        inert={readOnly || instanceLocks?.x}",
   ],
   [
     '<T context="names an environment">Add an environment</T>',
@@ -276,12 +276,13 @@ NodeTest.test(
 NodeTest.test(
   'in every source, "server" and "agent" are only ever put into words: not a tag, a placeholder, code, a command, an address or a name',
   () => {
-    // What a line says besides its words, in order. (A string in a tag is words again.)
+    // What a line says besides its words, in order. (A string or a template in a tag is words again, and a gt, msg or
+    // part template is words: a code span in one is kept.)
     const KEPT = [
-      /<[^<>"]*>/g,
+      /<[^<>"`]*>/g,
       /\{[\w.$?!()]+[,}]/g,
       /\b[a-z-]+=(?:"[^"]*"|\{)/g,
-      /\\?`[^`"]*`/g,
+      /(?<!\b(?:gt|msg|part)(?:\([^()]*\))?)\\?`[^`"]*`/g,
       /\b[a-z]+:\/\/[^\s"'`)]+/g,
       /\b(?:invapp|git|gh|codex|claude|ssh|npx|wsl|tailscale)(?: [a-z][a-z-]*)+/g,
       /[\w$]*[a-z$_](?:Environment|Backend|Server|Provider|Agent)s?[\w$]*|\b(?:environment|backend|server|provider|agent)s?(?!-wide|-managed)[A-Z_$.:/?=[-][\w$]+/g,
