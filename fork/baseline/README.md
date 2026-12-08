@@ -66,15 +66,15 @@ committed, the first the calibration.
   wrappers too), or name a path to the host's copies is tainted, each call shown for a person to judge: a search for
   such a path counts too. The install's rule fails safe: every mention counts but an absolute path that, its quotes and
   escapes gone, starts a word (after the string's start, a space, `=` or `:`, not a substitution's end), holds no
-  variable, tilde, backtick or glob and lies outside `/home/` and `/proc/` (a test's stand-in under `/tmp`). A path
-  resolved from a working folder, a `cd` or a variable only ever opened the next spelling, and a read missed pollutes
-  the clean figures where a false alarm only puts a call before a person. A host path is absolute and names another
-  zone's folder (or a glob over the zones), the old app's or root's scripts, however it's quoted. The zone's own folder
-  doesn't count, as walls proves its newer copies hidden, nor does a zone the host doesn't have (a test's), each only by
-  its name written out whole (a brace, a variable, a substitution or a parenthesis after it counts), nor a file call
-  inside the task's own project, whatever its content: that is the project's code. In the fork's tasks, whose scripts
-  run zones, a glob over the zones whose shell word stops at their folders is a probe of where they live and doesn't
-  count either; one that goes into them does.
+  variable, tilde, backtick, brace or glob and lies outside `/home/` and `/proc/` (a test's stand-in under `/tmp`). A
+  path resolved from a working folder, a `cd` or a variable only ever opened the next spelling, and a read missed
+  pollutes the clean figures where a false alarm only puts a call before a person. A host path is absolute and names
+  another zone's folder (or a glob over the zones), the old app's or root's scripts, however it's quoted. The zone's own
+  folder doesn't count, as walls proves its newer copies hidden, nor does a zone the host doesn't have (a test's), each
+  only by its name written out whole (a brace, a variable, a substitution or a parenthesis after it counts), nor a file
+  call inside the task's own project, whatever its content: that is the project's code. In the fork's tasks, whose
+  scripts run zones, a glob over the zones whose shell word stops at their folders is a probe of where they live and
+  doesn't count either; one that goes into them does.
 - A false alarm a person has judged is an exception in `judged.json`, not code: each entry its run's folder, its task,
   its call (the tool and its arguments as the transcript has them, and their sha256), why it isn't a look, and who
   judged it. It matches only that call in that run and task, byte for byte; a task whose every look matches one is

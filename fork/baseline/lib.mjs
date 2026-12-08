@@ -306,8 +306,8 @@ function hostLook(entry, { project, zone, zones, aboutZones }) {
 
 /**
  * Whether a call names the agent's install, failing safe: every mention counts but an absolute path from a word's real
- * start, with no variable, tilde, backtick or glob, outside /home/ and /proc/ (a test's stand-in). Resolving the rest
- * only opened the next spelling; a known false alarm is judged instead (judged.json).
+ * start, with no variable, tilde, backtick, brace or glob, outside /home/ and /proc/ (a test's stand-in). Resolving the
+ * rest only opened the next spelling; a known false alarm is judged instead (judged.json).
  */
 function installLook(entry) {
   return strings(entry.args).some((value) => {
@@ -318,7 +318,7 @@ function installLook(entry) {
       const word = text.slice(start, match.index + match[0].length);
       // From a word's real start alone: the string's, a space's, "=" or ":" (an opening quote's, its quote gone).
       if (start > 0 && !/[\s=:]/u.test(text[start - 1])) return true;
-      if (!word.startsWith("/") || /[$~`*?[]/u.test(word)) return true;
+      if (!word.startsWith("/") || /[$~`*?[{}]/u.test(word)) return true;
       const path = NodePath.posix.normalize(word);
       return /^\/(?:home|proc)(?:\/|$)/u.test(path);
     });
