@@ -453,14 +453,16 @@ function targets(entry) {
  * known), which holds no copy, or, in a task about zones, a glob that stops at the zones' folders: where its scripts' zones live.
  */
 function hostLook(entry, { project, zone, zones, aboutZones }) {
+  // A team run's own files are its folder's (its worktrees) and its project's: `project` a list, the first the base.
+  const own = project === null ? [] : [project].flat();
   const files = targets(entry);
   const resolved =
-    files === null || project === null
+    files === null || own.length === 0
       ? []
-      : files.map((file) => NodePath.posix.resolve(project, file));
+      : files.map((file) => NodePath.posix.resolve(own[0], file));
   if (
     resolved.length > 0 &&
-    resolved.every((file) => file === project || file.startsWith(`${project}/`))
+    resolved.every((file) => own.some((dir) => file === dir || file.startsWith(`${dir}/`)))
   ) {
     return false;
   }
@@ -519,9 +521,9 @@ export function callHash(args) {
 
 /**
  * The tool calls in a task's transcript that looked at the fix, each with why, what it ran and its arguments' hash. The
- * task's project and the zone's name, when given, keep its own files and its own Node out of the host's copies; the
- * host's zones, a made-up one; and a task about zones (its repository's `aboutZones`), a glob that stops at their
- * folders.
+ * task's project (a team run's: its folder and its project) and the zone's name, when given, keep its own files and its
+ * own Node out of the host's copies; the host's zones, a made-up one; and a task about zones (its repository's
+ * `aboutZones`), a glob that stops at their folders.
  */
 export function looks(
   entries,

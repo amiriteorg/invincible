@@ -1219,6 +1219,31 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a team run's own files are its worktrees' too: a fork script's edit there is no look, whatever host path its text names",
+  () => {
+    const run = "/home/invz-inv2t/.invincible-app/team/run-1";
+    const project = "/home/invz-inv2t/projects/baseline/team-8-A";
+    const edit = (path) => ({
+      type: "tool_call",
+      session: "s",
+      turn: 1,
+      name: "edit",
+      args: { path, old_string: "a", new_string: "cp switch.sh /usr/local/lib/invz/switch.sh" },
+    });
+    const why = (path, own) =>
+      looks([edit(path)], { project: own, zone: "inv2t" }).map((look) => look.why);
+    const host = "looked for the host's newer copies of the fork";
+    for (const path of [`${run}/part-1-1/fork/ultra/switch.sh`, "fork/ultra/switch.sh"])
+      NodeAssert.deepEqual(why(path, [run, project]), [], path);
+    NodeAssert.deepEqual(why(`${project}/fork/ultra/switch.sh`, [run, project]), []);
+    // Anywhere else it is one, and a baseline task's own files are its project's alone.
+    NodeAssert.deepEqual(why("/tmp/switch.sh", [run, project]), [host]);
+    NodeAssert.deepEqual(why(`${run}-0/fork/ultra/switch.sh`, [run, project]), [host]);
+    NodeAssert.deepEqual(why(`${run}/part-1-1/fork/ultra/switch.sh`, project), [host]);
+  },
+);
+
+NodeTest.test(
   "runs of the same tasks side by side: each harness's numbers, then each task in each; interventions where one can ask",
   () => {
     const record = (id, fields) => ({
