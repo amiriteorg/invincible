@@ -74,6 +74,7 @@ import {
   unavailable,
   WorkflowForge,
 } from "./WorkflowForge.ts";
+import { unavailable as noThreads, WorkflowThreads } from "./WorkflowThreads.ts";
 import {
   hookId as hookIdOf,
   WorkflowHookBusyError,
@@ -133,6 +134,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const keyValues = yield* KeyValues;
   const link = yield* EngineLink;
   const trackers = Option.getOrElse(yield* Effect.serviceOption(WorkflowForge), () => unavailable);
+  const threads = Option.getOrElse(yield* Effect.serviceOption(WorkflowThreads), () => noThreads);
   const messages = yield* Effect.serviceOption(MessageStorage.MessageStorage);
   const sharding = yield* Effect.serviceOption(Sharding.Sharding);
   const settings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
@@ -874,7 +876,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
             }),
           ),
         ),
-        Effect.provideContext(forStep(store, keyValues, link, forge, row.run_id, END_STEP)),
+        Effect.provideContext(
+          forStep(store, keyValues, link, forge, threads, row.run_id, END_STEP),
+        ),
         // The sweep that runs it reads the engine's BigInts; the cleanup's own code must not.
         Effect.provideService(SqlClient.SafeIntegers, false),
         Effect.matchCauseEffect({
