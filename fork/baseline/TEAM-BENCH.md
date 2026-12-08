@@ -209,7 +209,9 @@ Per run:
   is held after the run instead. The report shows the plain pass and each run's spend against X beside it.
 - **Completed:** the run ended `tested` by itself; else its status (`failed`, `broken`), the question that ended it
   (`asked:<kind>`) or "over the cap". A run ended by a question is still scored: the hidden check takes its integration
-  branch's last commit, as any run's.
+  branch's last commit, as any run's. A part's work reaches that branch only once merged, so a run ended early can
+  leave some on its parts' branches, in any arm: unscored, and gone with the copy. The scoring stays: the integration
+  branch is what a run delivers.
 - **Wall time,** start to end, or to the cancel for a run the runner ended: the wait for it to stop is the runner's.
 - **Cost:**
   - the cost of record is the agents' own, as in the baseline: every thread's (the planner, the parts and their retries,
