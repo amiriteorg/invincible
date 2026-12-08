@@ -152,8 +152,38 @@ export async function listFiles(path) {
     .toSorted();
 }
 
-/** The worktree put back at `commit`, clean: for one an agent was told to leave as it was. */
-export async function resetTo({ path, commit }) {
-  await git(path, ["reset", "--hard", "--quiet", commit]);
+/**
+ * The worktree put back at `commit`, clean: for one an agent was told to leave as it was. With `branch`, on that branch
+ * again, moved to `commit`, so a turn that detached it or left on a branch of its own leaves nothing behind.
+ */
+export async function resetTo({ path, commit, branch }) {
+  if (branch === undefined) await git(path, ["reset", "--hard", "--quiet", commit]);
+  else await git(path, ["checkout", "--quiet", "--force", "-B", branch, commit]);
   await git(path, ["clean", "-fdq"]);
+}
+
+/** The branch the worktree has checked out, or null when its HEAD is detached. */
+export async function currentBranch(path) {
+  return (await yes(path, ["symbolic-ref", "--quiet", "HEAD"]))
+    ? git(path, ["symbolic-ref", "--quiet", "--short", "HEAD"])
+    : null;
+}
+
+/** The commit `branch` points at, or null when there is no such branch. */
+export async function branchHead({ path, branch }) {
+  return (await yes(path, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]))
+    ? git(path, ["rev-parse", `refs/heads/${branch}^{commit}`])
+    : null;
+}
+
+/**
+ * The worktree on `branch` at `commit`: the branch moved there and checked out, what the tree holds kept. For an agent's
+ * turn that left the worktree detached, or committed on a branch of its own. Whether it had to move anything.
+ */
+export async function attach({ path, branch, commit }) {
+  if ((await currentBranch(path)) === branch && (await branchHead({ path, branch })) === commit) {
+    return false;
+  }
+  await git(path, ["checkout", "--quiet", "-B", branch, commit]);
+  return true;
 }

@@ -129,6 +129,10 @@ In the integration worktree, the parts' branches are merged one at a time, in th
 - **After each of the integrator's turns** (the scaffold, a conflict, the wiring, a fix), its tree is read: changes it
   left uncommitted go back to it once to be committed, and left again, they end the run failed. A turn told to change
   nothing, the routing's or the review's, is put back at the head it was given.
+- **The branch holds what was checked.** A turn may leave a worktree detached, or on a branch of its own: after each
+  one, the run's branch (a part's, in its worktree) is put back on the head the turn left, and a turn told to change
+  nothing is put back on the branch too. Before "tested" is decided, and before a pull request is opened or pushed,
+  the run's branch is put at the commit the checks passed, and must hold it.
 - **The integration's head keeps every part.** Before each check and before delivery, it must still hold the parts'
   base, every part merged into it, and the integrator's own commits (the wiring, its fixes across parts): an
   integrator's reset could drop one, and its tests with it. A part dropped is merged again, once; the base or the

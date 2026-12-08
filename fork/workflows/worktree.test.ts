@@ -11,7 +11,10 @@ import * as NodeTest from "node:test";
 import {
   addWorktree,
   addWorktreeAt,
+  attach,
+  branchHead,
   changedFiles,
+  currentBranch,
   listFiles,
   mergeHead,
   mergeState,
@@ -303,6 +306,36 @@ NodeTest.test("a worktree put back at its commit loses what was changed in it", 
     cleanup();
   }
 });
+
+NodeTest.test(
+  "a worktree an agent left detached or on a branch of its own is put back on the run's branch",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    try {
+      const base = git(project, "rev-parse", "HEAD");
+      const path = NodePath.join(root, "integration");
+      await addWorktreeAt({ project, path, branch: "team/run", commit: base });
+      // Detached, with a change: put back at the commit, on the branch, clean.
+      git(path, "checkout", "-q", "--detach");
+      NodeFS.writeFileSync(NodePath.join(path, "kept.ts"), "edited\n");
+      await resetTo({ path, commit: base, branch: "team/run" });
+      NodeAssert.equal(await currentBranch(path), "team/run");
+      NodeAssert.equal(git(path, "status", "--porcelain", "--untracked-files=all"), "");
+      // Work committed on a branch of its own: the run's branch moved to it, and checked out.
+      git(path, "checkout", "-q", "-b", "scratch");
+      NodeFS.writeFileSync(NodePath.join(path, "work.ts"), "work\n");
+      git(path, "add", "work.ts");
+      git(path, "commit", "-qm", "work on a scratch branch");
+      const work = git(path, "rev-parse", "HEAD");
+      NodeAssert.equal(await branchHead({ path, branch: "team/run" }), base);
+      await attach({ path, branch: "team/run", commit: work });
+      NodeAssert.equal(await currentBranch(path), "team/run");
+      NodeAssert.equal(await branchHead({ path, branch: "team/run" }), work);
+    } finally {
+      cleanup();
+    }
+  },
+);
 
 NodeTest.test(
   "the commits a branch no longer holds are named: a part's merge a reset dropped",

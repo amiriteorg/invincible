@@ -19,7 +19,7 @@ import {
   spentOf,
   teamFolder,
 } from "./team.mjs";
-import { addWorktreeAt, changedFiles } from "./worktree.mjs";
+import { addWorktreeAt, attach, changedFiles } from "./worktree.mjs";
 
 const { workflow, step, agent, title, threads, ThreadUsage } = T3;
 
@@ -221,6 +221,8 @@ export default workflow(
         Effect.promise(async () => {
           const tree = await readTree(path);
           if (tree.head === null) throw new Error("the worktree has no commit");
+          // A turn may leave the worktree detached or on a branch of its own: the part's branch follows its head.
+          await attach({ path, branch, commit: tree.head });
           return {
             head: tree.head,
             clean: tree.clean,
