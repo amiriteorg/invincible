@@ -215,18 +215,23 @@ NodeTest.test(
       missingAtParent: [],
       brokenAtMerge: [],
       skippedAtMerge: [],
+      flaky: [],
       ...overrides,
     });
     const found = {
       "ia-45": lists({ failToPass: ["a"], passToPass: ["b"], brokenAtMerge: ["c"] }),
       "team-1": {
-        ...lists({ failToPass: ["x"], skippedAtMerge: ["x > on a Mac"] }),
+        ...lists({
+          failToPass: ["x"],
+          skippedAtMerge: ["x > on a Mac"],
+          flaky: ["z > now and then"],
+        }),
         reference: "c".repeat(40),
       },
       "team-2": { error: "at the parent, the check couldn't judge (exit 1: nft: not found)" },
       "team-3": { ...lists({ passToPass: ["y"] }), reference: "d".repeat(40) },
       "team-5": {
-        ...lists({ passToPass: ["y"], skippedAtMerge: ["y > GNU", "y > GNU too"] }),
+        ...lists({ passToPass: ["y"], skippedAtMerge: ["y > GNU", "y > GNU too"], flaky: ["z"] }),
         reference: "e".repeat(40),
       },
       "team-6": {
@@ -255,12 +260,13 @@ NodeTest.test(
     NodeAssert.equal(kept.excluded, undefined);
     NodeAssert.equal(kept.reference, "c".repeat(40));
     NodeAssert.deepEqual(kept.tests.failToPass, ["x"]);
+    NodeAssert.deepEqual(kept.tests.flaky, ["z > now and then"], "a group's flaky tests on record");
     NodeAssert.equal(judged.excluded, found["team-2"].error);
     NodeAssert.equal(empty.excluded, "no test fails at the parent and passes on the reference");
     NodeAssert.deepEqual(untouched, manifest.tasks[4]);
     NodeAssert.equal(
       skipped.excluded,
-      "no test fails at the parent and passes on the reference; 2 of its tests are skipped on the reference, walled",
+      "no test fails at the parent and passes on the reference; 2 of its tests are skipped on the reference, walled; 1 of its tests is flaky",
     );
     // A group whose union fails on the reference, walled, leaves the set (TEAM-BENCH.md, "Validation").
     NodeAssert.equal(
@@ -1390,6 +1396,7 @@ NodeTest.test(
       missingAtParent: ["t > new, missing there"],
       brokenAtMerge: ["t > broken"],
       skippedAtMerge: ["t > skipped at the merge"],
+      flaky: [],
     });
     // A group's change is a feature: a test it makes pass that its file couldn't load at the parent (missing there), or
     // that was skipped there, is one the feature makes pass, said apart too.
@@ -1400,6 +1407,77 @@ NodeTest.test(
       missingAtParent: ["t > new, missing there"],
       brokenAtMerge: ["t > broken"],
       skippedAtMerge: ["t > skipped at the merge"],
+      flaky: [],
+    });
+  },
+);
+
+NodeTest.test(
+  "a group's test counts only where its runs agree: a flaky one leaves the lists, said apart; a steady failure is the reference's",
+  () => {
+    const runs = (...each) => each.map((entries) => new Map(entries));
+    const parent = runs(
+      [
+        ["t > fixed", "fail"],
+        ["t > kept", "pass"],
+        ["t > flaky there", "fail"],
+        ["t > flaky at the reference", "fail"],
+        ["t > broken", "pass"],
+        ["t > half broken", "pass"],
+      ],
+      [
+        ["t > fixed", "fail"],
+        ["t > kept", "pass"],
+        ["t > flaky there", "pass"],
+        ["t > flaky at the reference", "fail"],
+        ["t > broken", "pass"],
+        ["t > half broken", "pass"],
+      ],
+      [
+        ["t > kept", "pass"],
+        ["t > flaky there", "fail"],
+        ["t > flaky at the reference", "fail"],
+        ["t > broken", "pass"],
+        ["t > half broken", "pass"],
+      ],
+    );
+    const reference = runs(
+      [
+        ["t > fixed", "pass"],
+        ["t > kept", "pass"],
+        ["t > flaky there", "pass"],
+        ["t > flaky at the reference", "pass"],
+        ["t > broken", "fail"],
+        ["t > half broken", "fail"],
+        ["t > new", "pass"],
+      ],
+      [
+        ["t > fixed", "pass"],
+        ["t > kept", "pass"],
+        ["t > flaky there", "pass"],
+        ["t > flaky at the reference", "fail"],
+        ["t > broken", "fail"],
+        ["t > half broken", "pass"],
+        ["t > new", "pass"],
+      ],
+      [
+        ["t > fixed", "pass"],
+        ["t > kept", "pass"],
+        ["t > flaky there", "pass"],
+        ["t > flaky at the reference", "pass"],
+        ["t > broken", "fail"],
+        ["t > half broken", "pass"],
+      ],
+    );
+    // "t > fixed" failed twice and was missing once at the parent: it never passed there, so a group's feature makes it pass.
+    NodeAssert.deepEqual(validationLists(parent, reference, { group: true }), {
+      failToPass: ["t > fixed"],
+      passToPass: ["t > kept"],
+      skippedAtParent: [],
+      missingAtParent: [],
+      brokenAtMerge: ["t > broken"],
+      skippedAtMerge: [],
+      flaky: ["t > flaky there", "t > flaky at the reference", "t > half broken", "t > new"],
     });
   },
 );

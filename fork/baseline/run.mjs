@@ -2648,20 +2648,35 @@ async function validate(out, options) {
         git(source, ["diff", "--binary", "--no-renames", task.parent, view.merge]),
         "fix",
       ).stdout;
+      // A group's check runs three times on each side: a test counts only where its runs agree (validationLists).
+      const times = reference === null ? 1 : 3;
       for (const [name, patch] of [
         ["parent", Buffer.alloc(0)],
         ["merge", fix],
       ]) {
         const tree = checkTree(source, view, patch, NodePath.join(out, `${task.id}.index`));
-        runs[name] = runCheck(source, view, tree, { node: options.node, packages, wall: WALL });
-        if (runs[name].results === null)
-          throw new Error(
-            `at the ${name}, the check couldn't judge (exit ${runs[name].code}: ${runs[name].said})`,
-          );
+        runs[name] = [];
+        for (let pass = 1; pass <= times; pass += 1) {
+          const checked = runCheck(source, view, tree, {
+            node: options.node,
+            packages,
+            wall: WALL,
+          });
+          if (checked.results === null)
+            throw new Error(
+              `at the ${name}, the check couldn't judge (run ${pass} of ${times}, exit ${checked.code}: ${checked.said})`,
+            );
+          runs[name].push(checked);
+        }
       }
       // The hidden tests' names are known only once they ran: a statement naming one gives the fix away.
       const named =
-        reference === null ? [] : testNameLeaks(task.statement, runs.merge.results.keys());
+        reference === null
+          ? []
+          : testNameLeaks(
+              task.statement,
+              runs.merge.flatMap((checked) => [...checked.results.keys()]),
+            );
       if (named.length > 0)
         throw new Error(
           `the statement holds a hidden test's name: ${named.slice(0, 3).join(" | ")}`,
@@ -2672,9 +2687,11 @@ async function validate(out, options) {
       write(NodePath.join(out, "validate.json"), found);
       continue;
     }
-    const lists = validationLists(runs.parent.results, runs.merge.results, {
-      group: reference !== null,
-    });
+    const lists = validationLists(
+      runs.parent.map((checked) => checked.results),
+      runs.merge.map((checked) => checked.results),
+      { group: reference !== null },
+    );
     found[task.id] = reference === null ? lists : { ...lists, reference: reference.tree };
     write(NodePath.join(out, "validate.json"), found);
     const hold =
@@ -2686,10 +2703,10 @@ async function validate(out, options) {
     console.log(
       `${task.id}: ${lists.failToPass.length} fixed (${fixed}), ${lists.passToPass.length} kept` +
         ` passing; ${lists.skippedAtParent.length} skipped and ${lists.missingAtParent.length} missing at the parent,` +
-        ` ${lists.brokenAtMerge.length} failing and ${lists.skippedAtMerge.length} skipped at the ${at};` +
-        ` the manifest's lists ` +
+        ` ${lists.brokenAtMerge.length} failing and ${lists.skippedAtMerge.length} skipped at the ${at},` +
+        ` ${lists.flaky.length} flaky (${runs.merge.length} runs a side); the manifest's lists ` +
         `${task.tests.failToPass.length === 0 ? "are a draft's" : hold ? "hold" : "DON'T HOLD"}` +
-        ` (check ${runs.merge.minutes.toFixed(1)} min)`,
+        ` (checks ${runs.merge.reduce((sum, checked) => sum + checked.minutes, 0).toFixed(1)} min at the ${at})`,
     );
   }
   if (options.write) {

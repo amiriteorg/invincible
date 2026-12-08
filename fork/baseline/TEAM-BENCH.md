@@ -84,12 +84,16 @@ each team run's plan did.
   is in `failToPass`, those missing or skipped at the parent too, and listed apart as well: a test file that can't load
   at the parent (new, or importing what the feature adds) reports one failure under its own name, so one pull
   request's rule, which leaves its tests out, would leave most of a feature unchecked;
+- it runs each side three times, and a test counts only where its runs agree: in `failToPass`, it never passes at the
+  parent and passes all three times on the reference. A test whose runs disagree is flaky: in neither list, the check
+  never asks it, and the manifest keeps it apart (`tests.flaky`);
 - it refuses a statement that holds a line of the reference's added code, or one of its hidden tests' names.
 
 It runs in the zone, walled, so it is a root step: a script for the orchestrator to read and run. A group whose union of
 tests can't run walled in the zone (one that needs nft, systemd, root or a VM) leaves the set there, with the reason in
-the manifest: tests that fail on the reference, or none that tells it from its parent, the reason counting those skipped
-on the reference. No task is swapped in after validation: the set is smaller instead.
+the manifest: tests that fail on the reference all three times, or none that tells it from its parent, the reason
+counting those skipped on the reference and those flaky. A flaky test alone doesn't take a group out. No task is
+swapped in after validation: the set is smaller instead.
 
 ## The arms
 
