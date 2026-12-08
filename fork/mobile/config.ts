@@ -69,6 +69,23 @@ interface Config {
   readonly extra?: Record<string, any>;
 }
 
+/**
+ * What the app's privacy manifest adds to the one Expo's template writes (React Native's reasons, which Expo merges this
+ * into): the app collects nothing and tracks no one, and its user defaults are an App Group's too, which the widgets and
+ * the share extension read (expo-widgets' WidgetsStorage, expo-sharing's SharingModule), not only the app's own.
+ */
+export const PRIVACY_MANIFEST = {
+  NSPrivacyTracking: false,
+  NSPrivacyTrackingDomains: [],
+  NSPrivacyCollectedDataTypes: [],
+  NSPrivacyAccessedAPITypes: [
+    {
+      NSPrivacyAccessedAPIType: "NSPrivacyAccessedAPICategoryUserDefaults",
+      NSPrivacyAccessedAPITypeReasons: ["CA92.1", "1C8F.1"],
+    },
+  ],
+} as const;
+
 /** Every image the app is given is drawn by fork/mobile/icons.mjs, here (as Expo resolves it, from apps/mobile). */
 export const ICON_DIR = "../../fork/mobile/icon/";
 const icon = (name: string) => `${ICON_DIR}${name}`;
@@ -136,6 +153,9 @@ function plugin(one: Plugin): Plugin {
           },
         },
       ];
+    // Nothing asks for Face ID, so the app doesn't say it may: the plugin's own sentence would ship otherwise.
+    case "expo-secure-store":
+      return [name, { ...options, faceIDPermission: false }];
     // Upstream's extra pods are for its sign-in's.
     case "expo-build-properties":
       return [name, { ...options, ios: { deploymentTarget: options?.ios?.deploymentTarget } }];
@@ -166,7 +186,14 @@ export function withFork<C extends Config>(upstream: C): C {
     ios: {
       ...ios,
       // The home screen's name. `name` stays the project's, its scheme's and the app's file's, which the builds go by.
-      infoPlist: { ...ios.infoPlist, CFBundleDisplayName: DISPLAY_NAME },
+      // App Store Connect's export question is answered here, the fork's own: HTTPS and the session's ES256 signatures
+      // (T3DpopKeys.swift) are the system's crypto, for authentication.
+      infoPlist: {
+        ...ios.infoPlist,
+        CFBundleDisplayName: DISPLAY_NAME,
+        ITSAppUsesNonExemptEncryption: false,
+      },
+      privacyManifests: PRIVACY_MANIFEST,
       bundleIdentifier: `${IOS_BUNDLE_ID}${suffix}`,
       buildNumber: buildNumber(),
       icon: { light: icon("light.png"), dark: icon("dark.png"), tinted: icon("tinted.png") },
