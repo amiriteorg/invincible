@@ -60,7 +60,7 @@ export function spentSoFar(name, team) {
 /**
  * Before a turn: what the run has spent, and the part whose threads' names start with `part`, if one is given. A turn
  * past a budget asks first. Adding raises the budget reached by what it was at `start` (the run's budget as it began),
- * and the turn goes ahead (true); giving up, or no answer, returns false.
+ * and the turn goes ahead; giving up, or no answer, stops it. It returns `{ go, asked }`: whether a person was asked.
  */
 export function spendCheck(name, { team, part, start }) {
   const { step, ask } = T3;
@@ -70,7 +70,7 @@ export function spendCheck(name, { team, part, start }) {
       total: read.total,
       part: read.part ?? undefined,
     });
-    if (reached === null) return true;
+    if (reached === null) return { go: true, asked: false };
     const adds = (reached.budget === "run" ? start.totalUsd : start.partUsd) ?? reached.budgetUsd;
     const answer = yield* ask(`${name}/ask`, {
       kind: "spend",
@@ -78,7 +78,7 @@ export function spendCheck(name, { team, part, start }) {
       choices: ["add", "give up"],
       timeout: "3 days",
     });
-    if (Option.isNone(answer) || answer.value.choice !== "add") return false;
+    if (Option.isNone(answer) || answer.value.choice !== "add") return { go: false, asked: true };
     yield* step(
       `${name}/add`,
       { returns: Schema.Boolean },
@@ -93,7 +93,7 @@ export function spendCheck(name, { team, part, start }) {
         true,
       ),
     );
-    return true;
+    return { go: true, asked: true };
   });
 }
 

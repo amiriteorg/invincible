@@ -550,3 +550,44 @@ export function raiseBudget(budget, reached, addUsd) {
     ? { ...budget, totalUsd: budget.totalUsd + addUsd }
     : { ...budget, partUsd: budget.partUsd + addUsd };
 }
+
+/**
+ * One run's line for the measurement (TEAM.md, "7. Deliver"): its outcome, its parts, the plan's quality, every question
+ * a person was asked in it and its parts' runs, its cost and its wall time.
+ */
+export function teamLine({
+  at,
+  run,
+  status,
+  reason,
+  pr,
+  split,
+  contracts,
+  parts,
+  scopeViolations,
+  conflicts,
+  routed,
+  rounds,
+  asks,
+  cost,
+  wallMs,
+}) {
+  const line = {
+    at,
+    run,
+    status,
+    reason,
+    pr,
+    split,
+    contracts,
+    parts,
+    scopeViolations,
+    conflicts,
+    routed,
+    rounds,
+    asks,
+    cost,
+    wallMs,
+  };
+  return `${JSON.stringify(line)}\n`;
+}

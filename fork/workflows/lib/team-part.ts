@@ -126,6 +126,8 @@ export const PartResult = Schema.Struct({
   /** The output's tail when its checks failed, for a retry to start from. */
   failing: Schema.String,
   reason: Schema.String,
+  /** The questions a person was asked in this run: its spend questions, as a part asks none about its checks. */
+  asks: Schema.Number,
 });
 
 const Scoped = Schema.Struct({
@@ -160,6 +162,7 @@ export default workflow(
     let outside: ReadonlyArray<string> = [];
     let usage: typeof ThreadUsage.Type | null = null;
     let turns = 0;
+    let asks = 0;
     // After each turn the title shows what the part has cost so far, never $0 for what can't be priced.
     const retitle = Effect.gen(function* () {
       turns += 1;
@@ -188,14 +191,21 @@ export default workflow(
         usage,
         failing,
         reason,
+        asks,
       });
     // Before each turn: the run's spend and this part's, both attempts', against their budgets.
     const mayStart = (name: string) =>
-      spendCheck(name, {
-        team: payload.team,
-        part: `part-${payload.index}-`,
-        start: payload.budget ?? {},
-      });
+      Effect.map(
+        spendCheck(name, {
+          team: payload.team,
+          part: `part-${payload.index}-`,
+          start: payload.budget ?? {},
+        }),
+        (spent: { go: boolean; asked: boolean }) => {
+          if (spent.asked) asks += 1;
+          return spent.go;
+        },
+      );
     // The part's own tests, when the plan names a command for them: the gate's fix loop wakes this part's thread, and
     // asks no person. Its attempts spent, the part ends failed, and the team's fresh retry takes over.
     const checks = (n: number) =>

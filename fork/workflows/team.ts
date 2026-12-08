@@ -34,6 +34,7 @@ import {
   scaffoldBrief,
   spentOf,
   teamBounds,
+  teamLine,
   teamFolder,
   teamReviewBrief,
   teamTitle,
@@ -122,6 +123,8 @@ const TeamResult = Schema.Struct({
 });
 
 const SPENT = "the budget is spent";
+// Each run's line for the measurement, beside the workflows folder: a change in it reloads them.
+const LOG = NodePath.join(import.meta.dirname, "..", "team.jsonl");
 // How many whole suites run at once on the zone, the team's runs together.
 const SUITES = { name: "team-checks", limit: 2 };
 type Result = typeof PartResult.Type;
@@ -161,6 +164,7 @@ export default workflow(
       }),
   },
   Effect.fn(function* (payload, run) {
+    const started = yield* step("started", { returns: Schema.Number }, Effect.sync(Date.now));
     const bounds = teamBounds(payload);
     const project = payload.project;
     const base = payload.base ?? "main";
@@ -231,7 +235,7 @@ export default workflow(
       Effect.gen(function* () {
         const total = yield* spentSoFar("cost", run.id);
         yield* title(teamTitle(payload.task, status, total));
-        return {
+        const result = {
           status,
           pr,
           branch,
@@ -253,9 +257,44 @@ export default workflow(
           cost: total,
           reason,
         };
+        yield* step.try(
+          "record",
+          { returns: Schema.Boolean },
+          Effect.sync(() => {
+            NodeFS.appendFileSync(
+              LOG,
+              teamLine({
+                at: new Date().toISOString(),
+                run: run.id,
+                status,
+                reason,
+                pr,
+                split,
+                contracts: plan.contracts.map((contract) => contract.name),
+                parts: result.parts,
+                scopeViolations: result.scopeViolations,
+                conflicts,
+                routed: result.routed,
+                rounds: round,
+                asks,
+                cost: total,
+                wallMs: Date.now() - started,
+              }),
+            );
+            return true;
+          }),
+        );
+        return result;
       });
     // Before each turn the team starts: the run's spend against its budget (lib/spend.mjs).
-    const mayStart = (name: string) => spendCheck(name, { team: run.id, start: bounds.budget });
+    const mayStart = (name: string) =>
+      Effect.map(
+        spendCheck(name, { team: run.id, start: bounds.budget }),
+        (spent: { go: boolean; asked: boolean }) => {
+          if (spent.asked) asks += 1;
+          return spent.go;
+        },
+      );
     // The integrator's turns, in one thread: its first opens with its role, the task and the plan.
     const integratorTurn = (
       name: string,
@@ -405,6 +444,7 @@ export default workflow(
             usage: null,
             failing: "",
             reason: `its run ended ${child.outcome}: ${child.reason ?? ""}`,
+            asks: 0,
           };
     const runPart = (index: number) =>
       Effect.gen(function* () {
@@ -454,6 +494,7 @@ export default workflow(
           }),
           { concurrency: "unbounded" },
         );
+        for (const { result } of fixed) asks += result.asks;
         for (const { index, result } of fixed) {
           const current = parts[index]!;
           // A fix whose run ended without a head or a thread keeps the part's last ones.
@@ -715,6 +756,8 @@ export default workflow(
         plan.parts.map((_, index) => runPart(index)),
         { concurrency: "unbounded" },
       );
+      // The questions the parts' runs asked are the run's too.
+      for (const part of parts) asks += part.result.asks + (part.first?.asks ?? 0);
       const stopped = parts.find((part) => part.result.state === "stopped");
       if (stopped !== undefined) return yield* finish("failed", SPENT);
       const lost = parts.find((part) => part.result.state !== "done");
