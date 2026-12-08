@@ -679,6 +679,7 @@ export const make = Effect.gen(function* () {
     readonly totals: UsageTokenTotals;
   }) {
     yield* ensureRates(false);
+    yield* refreshForUnlistedModels(new Set([input.model]));
     // Without the settings, an override can't be told from the table: no price rather than a wrong one.
     const settings = yield* Effect.option(settingsService.getSettings);
     if (Option.isNone(settings)) return null;
