@@ -143,7 +143,13 @@ const SUITES = { name: "team-checks", limit: 2 };
 type Result = typeof PartResult.Type;
 type ThreadRef = typeof Thread.Type;
 type Verdict = { status: string; reason: string; head: string | null; exit: number | null };
-type Tested = { verdict: Verdict; asks: number; tail: string; stopped: string | null };
+type Tested = {
+  verdict: Verdict;
+  asks: number;
+  tail: string;
+  stopped: string | null;
+  warnings: ReadonlyArray<string>;
+};
 type Seen = Record<string, ReadonlyArray<string>>;
 
 export default workflow(
@@ -213,6 +219,8 @@ export default workflow(
     const own = breaker({ cwd: integration, record: freshStall() });
     let views = 0;
     let asks = 0;
+    // Lines the run's gates and parts couldn't write: they leave how it ended as it was, but aren't silent.
+    const warnings: Array<string> = [];
     let round = 0;
     let conflicts = 0;
     let head: string | null = null;
@@ -305,7 +313,7 @@ export default workflow(
           scopeViolations: parts.filter((part) => part.result.outside.length > 0).length,
           cost: total,
           reason,
-          warnings: [] as Array<string>,
+          warnings: [...warnings],
         };
         // The measurement's line, in the server's home (TEAM.md, "7. Deliver"), whatever folder the definitions are in.
         const recorded = yield* step.try(
@@ -338,9 +346,10 @@ export default workflow(
         );
         // A line that can't be written (a full disk) leaves how the run ended as it was, but it isn't silent.
         if (recorded.outcome === "failed") {
-          const warning = `measurement row not written: ${recorded.reason}`;
-          result.warnings.push(warning);
-          yield* title(`${teamTitle(payload.task, status, total)} · ${warning}`);
+          result.warnings.push(`measurement row not written: ${recorded.reason}`);
+        }
+        if (result.warnings.length > 0) {
+          yield* title(`${teamTitle(payload.task, status, total)} · ${result.warnings.join("; ")}`);
         }
         return result;
       });
@@ -619,23 +628,27 @@ export default workflow(
       index: number,
       attempt: number,
       child: { outcome: string; value?: Result; reason?: string },
-    ): Result =>
-      child.outcome === "completed"
-        ? child.value!
-        : {
-            id: plan.parts[index]!.id,
-            state: "broken",
-            branch: "",
-            head: null,
-            thread: null,
-            agent: agentFor(agents, index + 1, attempt) ?? null,
-            notes: { summary: "", outOfScope: [], contractChanges: [] },
-            outside: [],
-            usage: null,
-            failing: "",
-            reason: `its run ended ${child.outcome}: ${child.reason ?? ""}`,
-            stall: freshStall(),
-          };
+    ): Result => {
+      if (child.outcome === "completed") {
+        warnings.push(...child.value!.warnings);
+        return child.value!;
+      }
+      return {
+        id: plan.parts[index]!.id,
+        state: "broken",
+        branch: "",
+        head: null,
+        thread: null,
+        agent: agentFor(agents, index + 1, attempt) ?? null,
+        notes: { summary: "", outOfScope: [], contractChanges: [] },
+        outside: [],
+        usage: null,
+        failing: "",
+        reason: `its run ended ${child.outcome}: ${child.reason ?? ""}`,
+        stall: freshStall(),
+        warnings: [],
+      };
+    };
     // A part's second attempt, on the next agent, from its first's state, notes and failing output.
     const retryPart = (index: number, first: Result) => {
       const retry = { state: first.state, notes: first.notes, failing: first.failing };
@@ -974,9 +987,10 @@ export default workflow(
           command: payload.command,
           timeoutMinutes: payload.timeoutMinutes,
         },
-        { runId: run.id, prefix: "gate/1/", beforeFix, pool: SUITES },
+        { runId: run.id, home: run.home, prefix: "gate/1/", beforeFix, pool: SUITES },
       );
       asks += tested.asks;
+      warnings.push(...tested.warnings);
       own.saw({ checks: failingOf(tested.verdict) });
       round = 1;
       checked.push({ verdict: tested.verdict, routed: {} });
@@ -1014,9 +1028,10 @@ export default workflow(
               command: payload.scaffoldCommand,
               timeoutMinutes: payload.timeoutMinutes,
             },
-            { runId: run.id, prefix: "scaffold/gate/", beforeFix },
+            { runId: run.id, home: run.home, prefix: "scaffold/gate/", beforeFix },
           );
           asks += tested.asks;
+          warnings.push(...tested.warnings);
           own.saw({ checks: failingOf(tested.verdict) });
           if (tested.stopped !== null) return yield* finish("failed", tested.stopped);
           if (tested.verdict.status !== "passed") {
@@ -1284,9 +1299,16 @@ export default workflow(
                   command: payload.command,
                   timeoutMinutes: payload.timeoutMinutes,
                 },
-                { runId: run.id, prefix: `deliver/gate/${at}/`, beforeFix, pool: SUITES },
+                {
+                  runId: run.id,
+                  home: run.home,
+                  prefix: `deliver/gate/${at}/`,
+                  beforeFix,
+                  pool: SUITES,
+                },
               );
               asks += tested.asks;
+              warnings.push(...tested.warnings);
               own.saw({ checks: failingOf(tested.verdict) });
               if (tested.verdict.status !== "passed") return tested.verdict;
               const kept = yield* step.try(

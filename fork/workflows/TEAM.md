@@ -208,8 +208,9 @@ Every run adds a line to `<T3 home>/team.jsonl`:
 - its questions, cost, wall time and outcome.
 
 `<T3 home>` is the home the server was configured with, which the workflows folder needn't be in (`T3CODE_WORKFLOWS`):
-the engine gives a run's body that home as `run.home`. A line that can't be written, as on a full disk, leaves how the
-run ended as it was, but says so: its result's `warnings` and its title read `measurement row not written: <reason>`.
+the engine gives a run's body that home as `run.home`. Its checks' lines go there too (`checks-gate.jsonl`, as the
+PR loop's do, beside its `pr-loop.jsonl`). A line that can't be written, as on a full disk, leaves how the run ended as
+it was, but says so: its result's `warnings` and its title read `measurement row not written: <reason>`.
 
 ## The data between the steps
 

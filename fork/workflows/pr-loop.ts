@@ -39,13 +39,15 @@ const LoopResult = Schema.Struct({
   rounds: Schema.Number,
   asks: Schema.Number,
   reason: Schema.String,
+  /** What went wrong beside the run, which leaves how it ended as it was: a measurement line not written. */
+  warnings: Schema.Array(Schema.String),
 });
 
 const Repository = Schema.Struct({ host: Schema.String, repository: Schema.String });
 
-// The T3 home holds the loop's worktrees and its line a run, beside the workflows folder: a change in it reloads them.
+// The loop's worktrees, beside the workflows folder, not in it: a change there reloads them. Its line a run goes in the
+// server's home (`run.home`).
 const HOME = NodePath.join(import.meta.dirname, "..");
-const LOG = NodePath.join(HOME, "pr-loop.jsonl");
 const worktreeOf = (runId: string) => NodePath.join(HOME, "loop", runId);
 
 export default workflow(
@@ -111,18 +113,28 @@ export default workflow(
         stall.goOn();
         return null;
       });
+    // Lines a run couldn't write: they leave how it ended as it was, but aren't silent.
+    const warnings: Array<string> = [];
     const finish = (status: typeof LoopResult.Type.status, reason: string) =>
       Effect.gen(function* () {
-        yield* step.try(
+        const recorded = yield* step.try(
           "record",
           { returns: Schema.Boolean },
           Effect.sync(() => {
+            if (run.home === undefined) throw new Error("the server names no home");
             const at = new Date().toISOString();
-            NodeFS.appendFileSync(LOG, loopLine({ at, run: run.id, status, pr, rounds, asks }));
+            const line = loopLine({ at, run: run.id, status, pr, rounds, asks });
+            NodeFS.appendFileSync(NodePath.join(run.home, "pr-loop.jsonl"), line);
             return true;
           }),
         );
-        return { status, pr, rounds, asks, reason };
+        if (recorded.outcome === "failed") {
+          warnings.push(`measurement row not written: ${recorded.reason}`);
+        }
+        if (warnings.length > 0) {
+          yield* title(`${loopTitle(payload.task)} · ${warnings.join("; ")}`);
+        }
+        return { status, pr, rounds, asks, reason, warnings };
       });
     // The commit the checks passed; a pull request takes no other.
     const checks = (n: number, thread: { threadId: string; environment?: string }) =>
@@ -137,6 +149,7 @@ export default workflow(
           },
           {
             runId: run.id,
+            home: run.home,
             prefix: `gate/${n}/`,
             beforeFix: (turn: string, verdict: { status: string; exit: number | null }) =>
               mayStart(turn, { checks: failingOf(verdict) }),
@@ -145,8 +158,10 @@ export default workflow(
         (gated: {
           verdict: { status: string; reason: string; head: string | null; exit: number | null };
           asks: number;
+          warnings: ReadonlyArray<string>;
         }) => {
           asks += gated.asks;
+          warnings.push(...gated.warnings);
           stall.saw({ checks: failingOf(gated.verdict) });
           return gated.verdict;
         },

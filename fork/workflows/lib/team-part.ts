@@ -148,6 +148,8 @@ export const PartResult = Schema.Struct({
   reason: Schema.String,
   /** Where its turns stand, for its next run on this attempt. */
   stall: StallRecord,
+  /** What went wrong beside it, which leaves how it ended as it was: its tests' line in checks-gate.jsonl not written. */
+  warnings: Schema.Array(Schema.String),
 });
 
 const Scoped = Schema.Struct({
@@ -181,6 +183,7 @@ export default workflow(
     let outside: ReadonlyArray<string> = [];
     let usage: typeof ThreadUsage.Type | null = null;
     let turns = 0;
+    const warnings: Array<string> = [];
     const stall = breaker({ cwd: path, record: payload.stall ?? freshStall() });
     // After each turn the title shows what the part has cost so far, never $0 for what can't be priced.
     const retitle = Effect.gen(function* () {
@@ -211,6 +214,7 @@ export default workflow(
         failing,
         reason,
         stall: stall.record,
+        warnings,
       });
     // Before each turn: the run's spend and this part's, both attempts', against their budgets, then the stall breaker
     // (TEAM.md, "Stalls"). A part asks no one: one that may not go on ends stopped or stalled, its branch and thread
@@ -240,6 +244,7 @@ export default workflow(
         },
         {
           runId: run.id,
+          home: run.home,
           prefix: `gate/${n}/`,
           ask: false,
           beforeFix: (turn: string, verdict: { status: string; exit: number | null }) =>
@@ -342,6 +347,7 @@ export default workflow(
       verdict: { status: string; reason: string; head: string | null; exit: number | null };
       tail: string;
       stopped: string | null;
+      warnings: ReadonlyArray<string>;
     };
     let tested: Tested | null = null;
     let runs = 0;
@@ -349,6 +355,7 @@ export default workflow(
       runs += 1;
       const ran: Tested = yield* checks(runs);
       tested = ran;
+      warnings.push(...ran.warnings);
       stall.saw({ checks: failingOf(ran.verdict) });
       yield* retitle;
       return ran;
