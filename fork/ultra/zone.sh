@@ -38,3 +38,14 @@ use_node() {
 }
 # Root's copies of the fork's scripts that every zone of the machine shares (fork/ultra/runner/setup.sh, fork/ultra/setup.sh).
 INVZ_LIB=/usr/local/lib/invz
+# A zone's nft rule file from its template (fork/ultra/invz-<rules>.nft), its name, port and loopback mark filled in. A zone
+# whose agents spend through a metering proxy on loopback (the review zone's, fork/ultra/review/) gets one line more in its
+# egress rule, that proxy's port, right after its own: the template names no such port, and other zones' rules stay as they were.
+zone_rules() {
+  local template=$1 mark=$2 meter=${3:-}
+  sed -e "s#@ZONE@#$INVAPP_ZONE#g" -e "s#@PORT@#$INVAPP_PORT#g" -e "s#@MARK@#$mark#g" "$template" |
+    awk -v own="    oifname \"lo\" ip daddr 127.0.0.1 tcp dport $INVAPP_PORT accept" -v meter="$meter" '
+      { print }
+      meter != "" && $0 == own { print "    oifname \"lo\" ip daddr 127.0.0.1 tcp dport " meter " accept"; added = 1 }
+      END { if (meter != "" && !added) exit 1 }'
+}

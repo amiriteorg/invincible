@@ -215,6 +215,57 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a zone that spends through a metering proxy lets that proxy's port through, right after its own; other zones' rules are as before",
+  () => {
+    const rules = (template: string, meter: string) => {
+      const run = NodeChildProcess.spawnSync(
+        "bash",
+        [
+          "-c",
+          '. "$1" && zone_rules "$2" 0x7a0003f3 "$3"',
+          "rules",
+          NodePath.join(import.meta.dirname, "zone.sh"),
+          NodePath.join(import.meta.dirname, template),
+          meter,
+        ],
+        {
+          encoding: "utf8",
+          env: { PATH: "/usr/bin:/bin", INVAPP_ZONE: "inv2r", INVAPP_PORT: "7492" },
+        },
+      );
+      NodeAssert.equal(run.status, 0, run.stderr);
+      return run.stdout;
+    };
+    const filled = (template: string) =>
+      NodeFS.readFileSync(NodePath.join(import.meta.dirname, template), "utf8")
+        .replaceAll("@ZONE@", "inv2r")
+        .replaceAll("@PORT@", "7492")
+        .replaceAll("@MARK@", "0x7a0003f3");
+    // Without a metering proxy: each template exactly, filled in.
+    for (const template of ["invz-egress.nft", "invz-loopback.nft"])
+      NodeAssert.equal(rules(template, ""), filled(template), template);
+    // With one: one line more, the proxy's port on loopback, right after the zone's own and before any refusal.
+    const metered = rules("invz-egress.nft", "8788");
+    const plain = filled("invz-egress.nft").split("\n");
+    const lines = metered.split("\n");
+    const own = lines.indexOf('    oifname "lo" ip daddr 127.0.0.1 tcp dport 7492 accept');
+    NodeAssert.ok(own > 0);
+    NodeAssert.equal(lines[own + 1], '    oifname "lo" ip daddr 127.0.0.1 tcp dport 8788 accept');
+    NodeAssert.deepEqual(
+      lines.filter((line) => !plain.includes(line)),
+      ['    oifname "lo" ip daddr 127.0.0.1 tcp dport 8788 accept'],
+    );
+    // setup.sh renders both rule files through it, the proxy's port in the egress rule alone, and keeps that port in the
+    // zone's folder for its later runs.
+    const setup = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "setup.sh"), "utf8");
+    NodeAssert.match(setup, /zone_rules "\$HERE\/invz-egress\.nft" "\$MARK" "\$METER"/);
+    NodeAssert.match(setup, /zone_rules "\$HERE\/invz-loopback\.nft" "\$MARK"(?! ")/);
+    NodeAssert.match(setup, /METER=\$\{INVAPP_METER_PORT:-\$\(cat "\$ZONE_ETC\/meter-port"/);
+    NodeAssert.match(setup, /printf '%s\\n' "\$METER" > "\$ZONE_ETC\/meter-port"/);
+  },
+);
+
+NodeTest.test(
   "a file that includes another is refused: the rules checked are the rules loaded",
   () => {
     const inner = NodePath.join(dir, "inner.nft");
