@@ -215,9 +215,10 @@ All of it is journaled, each with its `Schema`:
   - Spend is read with `threads.usage(thread)` in a step. It sums the tokens the server keeps for each of the
     thread's turns, and prices them, by the model each turn reports, with the rate table the server's usage page uses.
     No provider records a cost in the thread itself.
-  - **List price:** that table holds list prices, and a fixed override can't express an off-peak discount such as
-    DeepSeek's. So a cost is at list price, and may be up to 2× what's charged off-peak: an overestimate, the safe side
-    for a budget. The benchmark's dollar totals come from the account's balance, not from here.
+  - **List price:** a cost is at list price, or the settings' override where one is set. A fixed override can't
+    express an off-peak discount such as DeepSeek's, so at list price a cost may be up to 2× what's charged off-peak:
+    an overestimate, the safe side for a budget. The benchmark's dollar totals come from the account's balance, not
+    from here.
   - **Unpriced usage:** some tokens can't be priced. Examples are a model the table doesn't list, or tokens a turn
     reports without a model, such as a subagent's (`otherUsage`). They are counted as tokens and marked unpriced, and
     the spend bound doesn't cover them. A part with any unpriced usage shows its cost as unpriced, never as $0, in its
