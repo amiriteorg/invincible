@@ -159,7 +159,8 @@ log and gate holds, as the runner wrote them; no transcripts or patches), with a
   release or agent, or any change to the walls, `walls` again. Before each task the runner checks again that the release
   and the agent's files (their hash, read as the zone's user) are the ones `walls` checked, and that every rule walls
   wrote is in the live tables, each by its comment, a cgroup's naming a live one (`setup.sh` loads the zone's egress
-  table again without the baseline's rules); else the batch stops.
+  table again without the baseline's rules); else the batch stops. The rules are checked again after each task: gone
+  while it ran, they make it the runner's error, not the agent's, and stop the batch.
 - `walls` makes the filter and its resolver anew each time (a CA, its key gone once it has signed the filter's
   certificate; the zone's hosts file and `resolv.conf`; the containers, `invz-inv2t-filter` and `invz-inv2t-resolver`
   on a network of their own, their images by digest) and puts its rule into the zone's egress table, which the egress

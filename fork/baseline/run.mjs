@@ -2760,9 +2760,9 @@ async function run(out, options) {
               sandbox,
             });
       Object.assign(record, ran);
-      // A filter or resolver that died or started again while the task ran may have failed its fetches: the runner's
-      // error, not the agent's, and the batch stops.
-      const down = filterDown(filterAt) ?? resolverDown(resolverAt) ?? viewDrift();
+      // A filter or resolver that died or started again while the task ran, walls' rules a reload took out or the zone's
+      // view drifted, may have failed its fetches: the runner's error, not the agent's, and the batch stops.
+      const down = filterDown(filterAt) ?? resolverDown(resolverAt) ?? nftDrift() ?? viewDrift();
       if (down !== null)
         throw new BatchStop(
           `while ${task.id} ran: ${down}; the task is the runner's error, not the agent's`,
@@ -2869,7 +2869,7 @@ async function run(out, options) {
       }
       // A task that ran and threw: the filter and resolver as it ran, which a balance stop already set keeps its place.
       if (stop === null && NodeFS.existsSync(dispatched)) {
-        const down = filterDown(filterAt) ?? resolverDown(resolverAt) ?? viewDrift();
+        const down = filterDown(filterAt) ?? resolverDown(resolverAt) ?? nftDrift() ?? viewDrift();
         if (down !== null)
           stop = `while ${task.id} ran: ${down}; the task is the runner's error, not the agent's`;
       }
