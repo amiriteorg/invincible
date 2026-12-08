@@ -30,8 +30,8 @@ invapp workflow start team --key <key> --input '{"project":"/…","task":"…","
     the measurement says otherwise, that is IA, then Claude Code, where the zone has both.
   - **With no default set,** every part has the project's default agent.
 - `planner`, `integrator` and `reviewer`: their agents. Each is the project's default when left out.
-- `maxParts` (2 to 5, default 4), `rounds` (1 to 5, default 3), `review` (default off) and `budget`
-  (`{ totalUsd, partUsd? }`).
+- `maxParts` (1 to 5, default 4), `rounds` (1 to 5, default 3), `review` (default off) and `budget`
+  (`{ totalUsd, partUsd? }`). With `maxParts: 1`, there's no planner: the run is one part.
 - Two settings the measurement uses: `integration` (`"agent"`, or `"merge"` for a plain `git merge`) and `deliver`
   (`"pr"`, or `"branch"` to end at the tested branch). A plain merge takes `deliver: "branch"` only: it has nobody to
   open a pull request.
@@ -71,7 +71,8 @@ doesn't:
    more than one agent's sitting.
 
 One part runs the PR loop's steps through its libraries: the work brief, the gate and the delivery, with the first of
-`agents`, in the integration worktree.
+`agents`, in the integration worktree. With `maxParts: 1`, the run starts there, with no planner, and its spend
+checks, rounds, record and delivery are the same.
 
 ### 2. Scaffold
 
@@ -124,6 +125,12 @@ In the integration worktree, the parts' branches are merged one at a time, in th
 - **Wiring.** Then the integrator, in a thread of its own, wires the parts together: calls, registrations,
   configuration, documentation, and the stubs the parts implemented. It is told the task, the plan, each part's notes
   and the out-of-scope requests, and it commits.
+- **After each of the integrator's turns** (the scaffold, a conflict, the wiring, a fix), its tree is read: changes it
+  left uncommitted go back to it once to be committed, and left again, they end the run failed. A turn told to change
+  nothing, the routing's or the review's, is put back at the head it was given.
+- **The integration's head keeps every part.** Before each check and before delivery, it must still hold the parts'
+  base and every part merged into it: an integrator's reset could drop one, and its tests with it. A part dropped is
+  merged again, once; the base dropped, or a part dropped twice, ends the run failed.
 
 With `integration: "merge"`, there is no integrator: a conflict ends the run as failed, nothing is wired, and the
 checks run once, with nobody to route a failure to.
@@ -137,8 +144,12 @@ the team's rounds take their place. A failure is routed:
    a part, for a failure inside the part's scope or in a contract it provides, or the integration, for one across parts;
 2. each owning part's thread is woken in its own worktree with its failures, in a run of `team-part` of its own
    (`part/<i>/fix/<round>`), fixes them and commits; its scope is checked again, and the part is merged again;
-3. the integrator fixes the cross-cutting ones in the integration worktree;
+3. the integrator fixes the cross-cutting ones in the integration worktree. A routing that names no owner drops no
+   failure: the integration takes it, with the checks' output;
 4. then the gate runs again.
+
+Checks that pass on a tree holding changes, or whose commit moved, go back to the integrator to clean up, as the gate
+sends them, not to routing.
 
 This runs for up to `rounds` rounds.
 
@@ -150,8 +161,9 @@ This runs for up to `rounds` rounds.
 ### 6. Review (optional)
 
 With `review: true`, a fresh thread, ideally on another provider, reads the task, the plan and the combined diff
-(`<base>...<head>`). It returns its findings, with the blocking ones apart. Blocking findings are routed as failures
-are, and the gate runs again, within the same rounds. Review is off by default until the measurement shows whether it
+(`<base>...<head>`). It returns its findings, with the blocking ones apart. Its worktree is put back at the tested head
+after its turn. Blocking findings are routed as failures are, and the gate always runs once more on their fixes, past
+the last round if need be, before anyone is asked. Review is off by default until the measurement shows whether it
 pays.
 
 ### 7. Deliver
@@ -214,9 +226,9 @@ All of it is journaled, each with its `Schema`:
   - a budget spent;
   - the hand-over to merge.
 
-  A part asks no one about its checks: when its own checks' fix attempts are spent, it ends failed and the team's
-  fresh retry takes over; a second failure ends the run. The one question a part may ask is the spend one: a budget is
-  the team's bound, and asking there keeps the part's work.
+  A part asks no one. When its own checks' fix attempts are spent, it ends failed and the team's fresh retry takes
+  over; a second failure ends the run. When a budget is reached before one of its turns, it ends `stopped`, its branch
+  and thread kept, and the team asks.
 
   Push tells the phone of `checks` and `merge`; `conflict` and `spend` join them.
 
@@ -224,9 +236,13 @@ All of it is journaled, each with its `Schema`:
   start a turn past a budget. Instead it asks (kind `spend`) whether to add to the budget or give up.
   - The run's threads are listed in the workflow store under the run (`team/<run>/threads/`), each once its first turn
     has ended, and every check adds up all of them, so a part counts its siblings' too.
-  - Adding raises the budget reached by what it was at the start, for the rest of the run. Giving up ends the run
-    failed. A part's question is asked in its own run; a part where a person gives up ends `stopped`, and isn't
-    retried.
+  - Only the team asks. A part that a budget stops ends `stopped`; once the parts have ended, the team asks once for
+    all the stopped ones. Adding raises the budget reached by what it was at the start, for the rest of the run, and
+    the stopped parts go on: on their own threads where they had one, a routed fix given its failures again, as it may
+    have stopped before its turn; from their start where they had none. Giving up ends the run failed, and is kept in
+    the store, so any part still running stops before its next turn.
+  - Every question counts in the run's `asks`: the team's own, its gate's and its delivery's, the spend ones among
+    them.
   - A turn already running isn't stopped by the budget: its timeout bounds it, and so does the provider's own limit,
     where it has one (IA's budget a session, as the baseline set it).
   - Spend is read with `threads.usage(thread)` in a step. It sums the tokens the server keeps for each of the
@@ -281,8 +297,12 @@ All of it is journaled, each with its `Schema`:
 - **Contracts are fixed before the parts start.** A part that needs one changed says so, and the integrator changes it;
   the other parts aren't told while they run.
 - **Routing a failure is the integrator's judgment.** Only the next run of the checks tests it.
-- **A part's test command is the planner's.** It runs with the runner's permissions, as the agents' work does. The
-  integrated head is checked with the operator's `command`, so a part's own tests can't pass the team's gate alone.
+- **A part's test command is the planner's,** and runs as the server's user, as the agents' work does. The integrated
+  head is checked with the operator's `command`, so a part's own tests can't pass the team's gate alone.
+- **A checks timeout asks a person at once,** as the gate does: checks that can't finish are broken, not routed,
+  even when the code is the cause (a test that hangs).
+- **Parts aren't isolated from each other:** their worktrees are of one repository, under one user, so a part could
+  reach another's. Scopes, checked after each turn, are the guard, not the file system.
 - **After the pull request opens,** CI and review fixes are the integrator's, in the integration worktree, as the PR
   loop's agent makes them; they aren't routed to the parts.
 - **N agents, a planner and an integrator cost more than one agent.** The measurement decides where that pays.

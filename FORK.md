@@ -200,7 +200,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `apps/server/src/orchestration-v2/Adapters/AcpRegistryAdapterV2.test.ts`        | Its test: a turn's usage comes from the prompt reply of Invincible-agent, known by its initialize reply, and of GLM, known by its command, with the model each reports                                                                                                                                   |
 | `apps/server/src/os-jank.ts`                                                    | Home                                                                                                                                                                                                                                                                                                     |
 | `apps/server/src/ownPush/OwnPush.test.ts`                                       | Added: its test                                                                                                                                                                                                                                                                                          |
-| `apps/server/src/ownPush/OwnPush.ts`                                            | Added: the server's own push ([Push](#push)): the phones a paired session registers (`/api/push/devices`) are told of the questions a workflow asks of the kinds `checks` and `merge`, once each, through the zone's push sender; off where no socket is named                                           |
+| `apps/server/src/ownPush/OwnPush.ts`                                            | Added: the server's own push ([Push](#push)): the phones a paired session registers (`/api/push/devices`) are told of the questions a workflow asks of the kinds `checks`, `merge`, `conflict` and `spend`, once each, through the zone's push sender; off where no socket is named                      |
 | `apps/server/src/ownPush/sender.test.ts`                                        | Added: its test                                                                                                                                                                                                                                                                                          |
 | `apps/server/src/ownPush/sender.ts`                                             | Added: one line to the zone's push sender and one back, at the socket `T3CODE_PUSH_SOCKET` names (`INVAPP_PUSH_SOCKET` once built); no default                                                                                                                                                           |
 | `apps/server/src/project/AgentSessionScanner.ts`                                | Its own worktrees are left out of imports, as T3 Code's are                                                                                                                                                                                                                                              |
@@ -516,9 +516,10 @@ an agent there reaches that project and nothing else of the zone: not its databa
 
 ## Push
 
-A zone's server tells the owner's phone of the questions its workflows wait on, the PR loop's `checks` and `merge`, each
-once, as it is asked (`apps/server/src/ownPush/`). It does so through the zone's push sender (`fork/push/`), the one
-program that reads the owner's Apple key: the server has no key and speaks to no host of Apple's.
+A zone's server tells the owner's phone of the questions its workflows wait on, the PR loop's and the team's `checks`
+and `merge` and the team's `conflict` and `spend`, each once, as it is asked (`apps/server/src/ownPush/`). It does so
+through the zone's push sender (`fork/push/`), the one program that reads the owner's Apple key: the server has no key
+and speaks to no host of Apple's.
 
 - **The sender:** `fork/push/setup.sh`, as root, for each zone. The key (`AuthKey.p8` and `config.json`) goes into
   `/etc/invz-<zone>-push` by hand; without it the socket doesn't start and nothing is sent. The sender works out its zone's

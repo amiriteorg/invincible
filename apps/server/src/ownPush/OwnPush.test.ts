@@ -207,6 +207,32 @@ describe("own push", () => {
     }).pipe(Effect.provide(t.layer));
   });
 
+  it.effect(
+    "tells each phone of the team's questions too: a merge that conflicts and a budget spent",
+    () => {
+      const t = setup();
+      return Effect.gen(function* () {
+        const push = yield* t.service;
+        assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+        const result = yield* push.tell([
+          question({
+            name: "merge/ui/conflict/1",
+            kind: "conflict",
+            request: { title: "Merging part ui still conflicts after 3 tries, in README.md" },
+          }),
+          question({
+            name: "work/spend/ask",
+            kind: "spend",
+            request: {
+              title: "The run's budget is spent: $5.20 of $5.00. Add $5.00 more, or give up?",
+            },
+          }),
+        ]);
+        assert.deepEqual(result, { sent: 2, failed: 0 });
+      }).pipe(Effect.provide(t.layer));
+    },
+  );
+
   it.effect("names the question to Apple only where the phone's owner said yes", () => {
     const t = setup();
     return Effect.gen(function* () {

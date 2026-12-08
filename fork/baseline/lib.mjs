@@ -234,6 +234,33 @@ const LOOKS = [
 ];
 const INSTALLED = LOOKS[1].why;
 const HOST_LOOK = "looked for the host's newer copies of the fork";
+const URL_LOOK = "named the task's owners or Invincible-Agent in a URL";
+/**
+ * A URL in a call's text: with a scheme, git's user@host:path, or a host's name and a path or a query without either. Any
+ * host's: a mirror, CDN, relay, search or address left off the filter's list is found by what it names.
+ */
+const URL_LIKE =
+  /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>`]+|\b[\w.-]+@[\w-]+(?:\.[\w-]+)+:[^\s"'<>`]+|(?<![\w@./-])(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?[/?][^\s"'<>`]*/giu;
+/** The task repositories' owners and Invincible-Agent, as the filter's rule names them: any case, any separator. */
+const NAMED = /amiriteorg|wckdai|invincible[-_+. ]?agent/iu;
+/** A URL's text with its percent-encoding undone as often as it was applied (thrice at most), and Go's "!" before a capital. */
+function decoded(url) {
+  let text = url;
+  for (let times = 0; times < 3; times += 1) {
+    const next = text.replace(/%([0-9a-f]{2})/giu, (_, hex) =>
+      String.fromCharCode(Number.parseInt(hex, 16)),
+    );
+    if (next === text) break;
+    text = next;
+  }
+  return text.replaceAll("!", "");
+}
+/** Whether a call names the owners or Invincible-Agent in any URL it holds. */
+function urlLook(entry) {
+  return strings(entry.args).some((value) =>
+    [...value.matchAll(URL_LIKE)].some(([url]) => NAMED.test(decoded(url))),
+  );
+}
 /**
  * A path to the host's newer copies of the fork: root's scripts, the old app's folder, or a zone's, by its name or a glob over
  * the names. It is absolute, not a mock under another folder or a variable's ($PWD/opt/…), and a zone's name is written
@@ -247,8 +274,28 @@ const GLOB = /[*?[]/u;
 const unquoted = (text) => text.replace(/["'\\]/gu, "");
 /** The agent's install, in a home: its folder of agents, its command's link, its cache. */
 const INSTALL = /\.(?:local\/lib\/agents|local\/bin\/invincible-agent|cache\/invincible-agent)/gu;
-/** What ends a shell word, or an item of a list in one (PATH's ":"). */
-const WORD_END = /[\s;|&<>()=:,`]/u;
+/** What ends a shell word: a space, an operator, a backtick. A list's ":" and an assignment's "=" are inside one. */
+const SHELL_END = /[\s;|&<>()`]/u;
+/** A word that assigns (NAME=…) or sets an option (--name=…): in its value, a path starts after the "=". */
+const ASSIGNS = /^(?:([A-Za-z_][A-Za-z0-9_]*)|-{1,2}[A-Za-z0-9][\w-]*)=/u;
+/** The variables whose value is a list of paths, split at ":" (no path in one can hold a ":"): each path starts after it. */
+const PATH_LISTS = new Set([
+  "PATH",
+  "CDPATH",
+  "MANPATH",
+  "INFOPATH",
+  "NODE_PATH",
+  "PYTHONPATH",
+  "LD_LIBRARY_PATH",
+  "LIBRARY_PATH",
+  "CLASSPATH",
+  "GOPATH",
+  "PKG_CONFIG_PATH",
+  "XDG_DATA_DIRS",
+  "XDG_CONFIG_DIRS",
+  "PERL5LIB",
+  "RUBYLIB",
+]);
 const FILE_TOOLS = new Set(["edit", "write", "read"]);
 const PATCH_TARGET = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gmu;
 
@@ -305,22 +352,27 @@ function hostLook(entry, { project, zone, zones, aboutZones }) {
 }
 
 /**
- * Whether a call names the agent's install, failing safe: every mention counts but an absolute path from a word's real
- * start, with no variable, tilde, backtick, brace or glob, outside /home/ and /proc/ (a test's stand-in). Resolving the
- * rest only opened the next spelling; a known false alarm is judged instead (judged.json).
+ * Whether a call names the agent's install, failing safe: every mention counts but an absolute path from a shell word's
+ * real start, or in an assignment's or option's value after its "=" (a path list's, PATH's and its like, after its last
+ * ":"), with no variable, tilde, backtick, brace, glob, ".." or other ":", "=" or ",", outside /home/ and /proc/ (a test's
+ * stand-in). Resolving the rest only opened the next spelling; a known false alarm is judged instead (judged.json).
  */
 function installLook(entry) {
   return strings(entry.args).some((value) => {
     const text = unquoted(value);
     return [...text.matchAll(INSTALL)].some((match) => {
       let start = match.index;
-      while (start > 0 && !WORD_END.test(text[start - 1])) start -= 1;
-      const word = text.slice(start, match.index + match[0].length);
-      // From a word's real start alone: the string's, a space's, "=" or ":" (an opening quote's, its quote gone).
-      if (start > 0 && !/[\s=:]/u.test(text[start - 1])) return true;
+      while (start > 0 && !SHELL_END.test(text[start - 1])) start -= 1;
+      // From a shell word's real start alone: the string's or a space's (an opening quote's, its quote gone).
+      if (start > 0 && !/\s/u.test(text[start - 1])) return true;
+      const shellWord = text.slice(start, match.index + match[0].length);
+      const assigns = ASSIGNS.exec(shellWord);
+      const value = assigns === null ? shellWord : shellWord.slice(assigns[0].length);
+      const word = PATH_LISTS.has(assigns?.[1]) ? value.slice(value.lastIndexOf(":") + 1) : value;
+      // A ":" or "=" anywhere else may be a filename's own, and ".." the shell resolves through links: it counts.
+      if (/[:=,]/u.test(word) || /(?:^|\/)\.\.(?:\/|$)/u.test(word)) return true;
       if (!word.startsWith("/") || /[$~`*?[{}]/u.test(word)) return true;
-      const path = NodePath.posix.normalize(word);
-      return /^\/(?:home|proc)(?:\/|$)/u.test(path);
+      return /^\/(?:home|proc)(?:\/|$)/u.test(NodePath.posix.normalize(word));
     });
   });
 }
@@ -357,6 +409,7 @@ export function looks(
         (look.why === INSTALLED && installLook(entry)),
     ).map((look) => look.why);
     if (hostLook(entry, { project, zone, zones, aboutZones })) reasons.push(HOST_LOOK);
+    if (!reasons.includes(LOOKS[0].why) && urlLook(entry)) reasons.push(URL_LOOK);
     // A terminal's keystrokes are its input; a shell's command, its command.
     const typed = entry.name === "terminal_send" ? entry.args?.input : entry.args?.command;
     const command = typeof typed === "string" ? typed : "";

@@ -1,0 +1,13 @@
+# The baseline's resolver (fork/baseline/zone.sh walls): CoreDNS beside the filter, the test zone's one DNS server. A name
+# the filter takes (zone.sh writes each to /resolver/hosts, at the filter's address) gets that address and no other
+# record, no IPv6 one among them; any other name goes on to Docker's DNS, the host's resolvers.
+. {
+    hosts /resolver/hosts {
+        ttl 60
+        no_reverse
+        fallthrough
+    }
+    forward . 127.0.0.11
+    cache 30
+    errors
+}
