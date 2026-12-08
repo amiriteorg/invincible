@@ -241,6 +241,26 @@ export function teamPayload(task, arm, { project, budget, agent }) {
   };
 }
 
+/**
+ * A team batch's runs: each task's arms in the order its place in the manifest turns them to, so a batch of some tasks,
+ * or a resume, keeps every task's order. Each is named for its task and arm (`team-1-a`), with its task's fields.
+ */
+export function teamUnits(tasks, manifestTasks) {
+  return tasks.flatMap((task) =>
+    armOrder(
+      Math.max(
+        0,
+        manifestTasks.findIndex((one) => one.id === task.id),
+      ),
+    ).map((arm) => ({
+      ...task,
+      id: `${task.id}-${arm.toLowerCase()}`,
+      task: task.id,
+      arm,
+    })),
+  );
+}
+
 /** A team run's integration branch, as the workflow names it: its prefix and the run's short id (lib/loop.mjs). */
 export function teamBranch(runId) {
   return `team/${runId.slice(0, 12)}`;

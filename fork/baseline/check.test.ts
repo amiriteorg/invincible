@@ -60,6 +60,8 @@ import {
   taskTranscript,
   taskUnit,
   treeHash,
+  teamBudgetOf,
+  teamFolder,
   teamRun,
   wallsDrift,
   wallsExpected,
@@ -861,8 +863,11 @@ NodeTest.test(
       effect: "deny",
     });
     NodeAssert.equal(OPENCODE_SETTINGS.autoupdate, false);
-    // The key's variable is named, never given: the launch fills it in the zone, from the credential.
-    for (const name of HARNESSES.filter((harness) => harness !== "wrangler")) {
+    // The key's variable is named, never given: the launch fills it in the zone, from the credential. Wrangler and the
+    // team run through the zone's server, headless never.
+    for (const name of HARNESSES.filter(
+      (harness) => harness !== "wrangler" && harness !== "team",
+    )) {
       const command = harnessCommand(name, {
         agent: "/a",
         state: "/s",
@@ -2348,5 +2353,24 @@ NodeTest.test(
       slow.calls.filter((args) => args[1] === "cancel"),
       [["workflow", "cancel", "run-1", "--reason", "over the cap", "--json"]],
     );
+  },
+);
+
+NodeTest.test(
+  "a team batch's budget is the one zone.sh run recorded from the launcher, and a run's folder is the zone's team folder",
+  (t) => {
+    const out = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-team-"));
+    t.after(() => NodeFS.rmSync(out, { recursive: true, force: true }));
+    NodeAssert.throws(
+      () => teamBudgetOf(out),
+      /names no team budget: zone\.sh run --harness team/u,
+    );
+    write(NodePath.join(out, "meta.json"), { harness: "team", budget: "2.25" });
+    NodeAssert.equal(teamBudgetOf(out), 2.25);
+    for (const budget of ["9", "1.49", "", "lots"]) {
+      write(NodePath.join(out, "meta.json"), { harness: "team", budget });
+      NodeAssert.throws(() => teamBudgetOf(out), /names no team budget/u, budget);
+    }
+    NodeAssert.equal(teamFolder("run-1", "/home/z"), "/home/z/.invincible-app/team/run-1");
   },
 );

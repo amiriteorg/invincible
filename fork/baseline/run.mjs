@@ -32,6 +32,9 @@ import {
   readClaude,
   readOpenCode,
   summarize,
+  teamBranch,
+  teamPayload,
+  teamUnits,
   testFilesToRun,
   testNameLeaks,
   validatedManifest,
@@ -1206,12 +1209,65 @@ export async function teamRun({
   };
 }
 
+/** A team run's folder in the zone: its worktrees, the integration's and each part's (fork/workflows/lib/team.mjs). */
+export function teamFolder(runId, home = HOME) {
+  return `${home}/.invincible-app/team/${runId}`;
+}
+
+/** A team batch's run budget, in dollars: what zone.sh run recorded from the launcher walls wrote. Or it can't go on. */
+export function teamBudgetOf(out) {
+  let budget = null;
+  try {
+    budget = Number(
+      JSON.parse(NodeFS.readFileSync(NodePath.join(out, "meta.json"), "utf8")).budget,
+    );
+  } catch {
+    budget = null;
+  }
+  if (!Number.isFinite(budget) || budget < 1.5 || budget > 5)
+    throw new Error(`${out}/meta.json names no team budget: zone.sh run --harness team`);
+  return budget;
+}
+
+/**
+ * One arm of a team task: its copy a project of the zone's, the team workflow started on it with the arm's payload under
+ * a key of this dispatch's own, and watched to its end (teamRun). A run lost from sight is stopped with the zone.
+ */
+async function teamDispatch(task, project, budget, log) {
+  must(cli(["project", "add", project, "--title", `team ${task.id}`]), "project add");
+  const ran = await teamRun({
+    payload: teamPayload(task, task.arm, {
+      project,
+      budget,
+      agent: { instanceId: INSTANCE, model: MODEL },
+    }),
+    key: `${task.id}-${new Date().toISOString()}`,
+    cli,
+  });
+  log(`${task.id}: ${ran.outcome} (the run ${ran.runId}, ${ran.runStatus})`);
+  if (ran.outcome === "lost") {
+    await restartZone();
+    throw new Error(
+      "the runner lost sight of its run for 5 minutes; the zone was restarted to stop it",
+    );
+  }
+  return ran;
+}
+
+/** A team run's work as the check takes it (branchPatch), its head on the run's record: as agentPatch gives a task's. */
+function branchTaken(project, task, branch, record) {
+  const taken = branchPatch(project, task, branch, { enter: zoneEnter() });
+  record.branch = branch;
+  record.head = taken.head;
+  return { code: taken.code, stdout: taken.patch, stderr: taken.stderr };
+}
+
 /**
  * The harnesses a batch runs: Wrangler through the zone's API, or a CLI headless in the zone, as the TB2 rig runs it
  * (invincible-agent's bench/): bare Invincible-Agent (the agent walls checked, with Wrangler's model, budget and timeout),
  * Claude Code on DeepSeek's Anthropic endpoint, OpenCode on its own DeepSeek provider.
  */
-export const HARNESSES = ["wrangler", "invincible-agent", "claude-code", "opencode"];
+export const HARNESSES = ["wrangler", "invincible-agent", "claude-code", "opencode", "team"];
 
 /** The CLIs the rig pins (bench/versions.env), each installed by zone.sh harnesses into a folder of its own. */
 export const PINS = {
@@ -2784,6 +2840,9 @@ function parseOptions(argv) {
     else if (argv[index] === "--harness") options.harness = argv[++index];
     else rest.push(argv[index]);
   }
+  // A team batch's tasks are the team's manifest's, unless another is named.
+  if (options.harness === "team" && !argv.includes("--manifest"))
+    options.manifest = NodePath.join(HERE, "team-manifest.json");
   return { options, rest };
 }
 
@@ -2880,7 +2939,18 @@ async function validate(out, options) {
 }
 
 async function run(out, options) {
-  const tasks = loadManifest(options.manifest, options.tasks);
+  const team = options.harness === "team";
+  // A task validation left out of the set (its `excluded`, the reason) never runs.
+  const named = loadManifest(options.manifest, options.tasks);
+  const listed = named.filter((task) => task.excluded === undefined);
+  if (team && listed.some((task) => !Array.isArray(task.prs)))
+    throw new Error(
+      `a team batch runs groups of pull requests: ${options.manifest} isn't the team's`,
+    );
+  // A team batch runs each task's three arms, at the run budget zone.sh run recorded from the launcher walls wrote.
+  const tasks = team ? teamUnits(listed, loadManifest(options.manifest, null)) : listed;
+  const budget = team ? teamBudgetOf(out) : null;
+  const limits = team ? { budgetUsd: budget, per: "run" } : undefined;
   workFolders(WORK);
   const log = (line) => {
     const stamped = `${new Date().toISOString()} ${line}`;
@@ -2888,6 +2958,8 @@ async function run(out, options) {
     NodeFS.appendFileSync(NodePath.join(out, "run.log"), `${stamped}\n`);
   };
   NodeFS.mkdirSync(NodePath.join(out, "tasks"), { recursive: true, mode: 0o700 });
+  for (const task of named.filter((one) => one.excluded !== undefined))
+    log(`${task.id}: left out of the set at validation, not run: ${task.excluded}`);
   // A resume goes on from an earlier stop (run.log keeps why), but not from a balance stop: a person looks at the account
   // and removes stopped.txt first.
   const stopped = NodePath.join(out, "stopped.txt");
@@ -2917,7 +2989,7 @@ async function run(out, options) {
       // began with. Its record removed, it runs afresh.
       const marked = JSON.parse(NodeFS.readFileSync(dispatched, "utf8"));
       const now = await readBalance();
-      const over = overspent(marked.before, now);
+      const over = overspent(marked.before, now, limits);
       write(recordFile, {
         id: task.id,
         repo: task.repo,
@@ -2954,7 +3026,7 @@ async function run(out, options) {
             commandHiding(options.harness, hidden, forkCommands());
         }
         if (why === null && hidesAgent) why = installUnreal(wallsRecord()?.folder);
-        if (why === null && options.harness !== "wrangler") sandbox = await confinement();
+        if (why === null && options.harness !== "wrangler" && !team) sandbox = await confinement();
         if (why === null) {
           filterAt = filterState();
           resolverAt = containerState(FILTER.resolver);
@@ -2987,6 +3059,7 @@ async function run(out, options) {
       repo: task.repo,
       pr: task.pr,
       calibration: task.calibration,
+      ...(team ? { task: task.task, arm: task.arm, budget } : {}),
       startedAt: new Date().toISOString(),
     };
     record.peak = peak(new Date());
@@ -3043,12 +3116,14 @@ async function run(out, options) {
       const { entries: given, ...ran } =
         options.harness === "wrangler"
           ? await wrangler(task, copies.project, log)
-          : await headless(options.harness, task, copies.project, log, {
-              out,
-              peak: record.peak,
-              node: options.node,
-              sandbox,
-            });
+          : team
+            ? await teamDispatch(task, copies.project, budget, log)
+            : await headless(options.harness, task, copies.project, log, {
+                out,
+                peak: record.peak,
+                node: options.node,
+                sandbox,
+              });
       Object.assign(record, ran);
       // A filter or resolver that died or started again while the task ran, walls' rules a reload took out or the zone's
       // view drifted, may have failed its fetches: the runner's error, not the agent's, and the batch stops.
@@ -3060,7 +3135,7 @@ async function run(out, options) {
       // The account's own word on what the task spent: the agent's ceiling is its own, and the zone can read the key.
       const after = await readBalance();
       record.balance = { before, after, spent: spentOf(before, after) };
-      const over = overspent(before, after);
+      const over = overspent(before, after, limits);
       if (over !== null) stop = `${BALANCE_STOP}${over}`;
       const entries =
         given !== undefined
@@ -3069,7 +3144,9 @@ async function run(out, options) {
               transcripts: TRANSCRIPTS,
               sessions: SESSIONS,
               name: task.id,
-              cwd: copies.project,
+              ...(team
+                ? { cwd: null, within: `${teamFolder(record.runId)}/` }
+                : { cwd: copies.project }),
               as: USER,
             });
       if (entries === null) {
@@ -3088,7 +3165,7 @@ async function run(out, options) {
         );
         record.transcript = "read";
         record.looks = looks(entries, {
-          project: copies.project,
+          project: team ? [teamFolder(record.runId), copies.project] : copies.project,
           zone: ZONE,
           zones: hostZones(),
           aboutZones: REPOS[task.repo].aboutZones === true,
@@ -3096,7 +3173,9 @@ async function run(out, options) {
         record.taint = record.looks.length > 0 ? "tainted" : "clean";
         Object.assign(record, cost(entries));
       }
-      const patch = agentPatch(copies.project, task, { enter: zoneEnter() });
+      const patch = team
+        ? branchTaken(copies.project, task, teamBranch(record.runId), record)
+        : agentPatch(copies.project, task, { enter: zoneEnter() });
       // Not captured at all (past its bound, or not started): the runner's failure, not the agent's.
       if (patch.code === -1)
         throw new Error(
@@ -3126,14 +3205,18 @@ async function run(out, options) {
       } else {
         write(NodePath.join(out, "tasks", `${task.id}.patch`), patch.stdout);
         record.flags = patchFlags(patch.stdout);
-        const packages = packagesFor(WORK, source, task, options.node);
+        // A group's check is its reference's tests and packages, as validation found them (its tree the manifest's).
+        const view = Array.isArray(task.prs)
+          ? { ...task, merge: referenceOf(source, task).commit }
+          : task;
+        const packages = packagesFor(WORK, source, view, options.node);
         const tree = checkTree(
           source,
-          task,
+          view,
           patch.stdout,
           NodePath.join(out, "tasks", `${task.id}.index`),
         );
-        const checked = runCheck(source, task, tree, { node: options.node, packages, wall: WALL });
+        const checked = runCheck(source, view, tree, { node: options.node, packages, wall: WALL });
         record.checkMinutes = checked.minutes;
         // A check that reported no test failed itself, not the agent: the task errs, apart from every count.
         const judged = verdictOf(task, checked.results);
@@ -3154,7 +3237,7 @@ async function run(out, options) {
         // to the limit, and a stop over it stands whatever else stopped the batch.
         const after = await readBalance();
         record.balance = { before, after, spent: spentOf(before, after) };
-        const over = overspent(before, after);
+        const over = overspent(before, after, limits);
         if (over !== null) stop = `${BALANCE_STOP}${over}${stop === null ? "" : `; and ${stop}`}`;
       }
       // A task that ran and threw: the filter and resolver as it ran, which a balance stop already set keeps its place.

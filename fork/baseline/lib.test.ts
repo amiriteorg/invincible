@@ -32,6 +32,7 @@ import {
   statementLeaks,
   summarize,
   teamBranch,
+  teamUnits,
   teamPayload,
   testNameLeaks,
   validationLists,
@@ -1547,6 +1548,26 @@ NodeTest.test(
     NodeAssert.throws(() => payload("D"), /no arm D/u);
     // The integration branch the workflow names for a run: its prefix and the run's short id.
     NodeAssert.equal(teamBranch("0123456789abcdef0123"), "team/0123456789ab");
+    // A batch's runs: each task's arms, turned by its place in the manifest, so a batch of some tasks, or a resume, keeps
+    // every task's order; each run named for its task and arm, with its task's fields.
+    const tasks = [group({ id: "team-1" }), group({ id: "team-2", calibration: false })];
+    const runs = teamUnits(tasks, tasks);
+    NodeAssert.deepEqual(
+      runs.map((run) => [run.id, run.task, run.arm]),
+      [
+        ["team-1-a", "team-1", "A"],
+        ["team-1-b", "team-1", "B"],
+        ["team-1-c", "team-1", "C"],
+        ["team-2-b", "team-2", "B"],
+        ["team-2-c", "team-2", "C"],
+        ["team-2-a", "team-2", "A"],
+      ],
+    );
+    NodeAssert.deepEqual(runs[3].prs, tasks[1].prs);
+    NodeAssert.deepEqual(
+      teamUnits([tasks[1]], tasks).map((run) => run.id),
+      ["team-2-b", "team-2-c", "team-2-a"],
+    );
   },
 );
 
