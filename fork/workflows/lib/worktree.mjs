@@ -18,14 +18,30 @@ const git = (cwd, args, env = own()) =>
     ),
   );
 
+// A worktree its step made before a restart is taken as made: on the step's branch and clean, as git left it.
+// Anything else at its path is refused.
+const madeBefore = async (path, branch) => {
+  if (!NodeFS.existsSync(path)) return false;
+  const on = await git(path, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => null);
+  if (on !== branch) {
+    throw new Error(`${path} is there already, ${on === null ? "not a worktree" : `on ${on}`}`);
+  }
+  if ((await git(path, ["status", "--porcelain"])) !== "") {
+    throw new Error(`${path} is there already, with changes`);
+  }
+  return true;
+};
+
 /** A new worktree at `path` on a new `branch`, from `origin`'s `base` as just fetched. */
 export async function addWorktree({ project, path, branch, base }) {
+  if (await madeBefore(path, branch)) return;
   await git(project, ["fetch", "--quiet", "origin", base]);
   await git(project, ["worktree", "add", "--quiet", "-b", branch, path, `origin/${base}`]);
 }
 
 /** A new worktree at `path` on a new `branch`, from `commit`, which the repository has: a team part's base. */
 export async function addWorktreeAt({ project, path, branch, commit }) {
+  if (await madeBefore(path, branch)) return;
   await git(project, ["worktree", "add", "--quiet", "-b", branch, path, commit]);
 }
 

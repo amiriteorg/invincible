@@ -113,6 +113,31 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "a worktree a restart finds made is taken as made; anything else at its path is refused",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    try {
+      const base = git(project, "rev-parse", "HEAD");
+      const path = NodePath.join(root, "part");
+      await addWorktreeAt({ project, path, branch: "team/run-part-1-1", commit: base });
+      await addWorktreeAt({ project, path, branch: "team/run-part-1-1", commit: base });
+      NodeAssert.equal(git(path, "rev-parse", "--abbrev-ref", "HEAD"), "team/run-part-1-1");
+      await NodeAssert.rejects(
+        addWorktreeAt({ project, path, branch: "team/run-part-1-2", commit: base }),
+        /is there already, on team\/run-part-1-1/,
+      );
+      NodeFS.writeFileSync(NodePath.join(path, "kept.ts"), "half checked out\n");
+      await NodeAssert.rejects(
+        addWorktreeAt({ project, path, branch: "team/run-part-1-1", commit: base }),
+        /is there already, with changes/,
+      );
+    } finally {
+      cleanup();
+    }
+  },
+);
+
 // The integration worktree and a part's, from one base, each with a commit.
 const integration = async (change: { integration: string; part: string }) => {
   const made = repository();
