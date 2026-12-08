@@ -506,6 +506,8 @@ What App Review reads of the iPhone app, beside its metadata (`node --test fork/
 
 - **A privacy policy.** Settings › About › Legal opens `PRIVACY_POLICY_URL` (`fork/ids.ts`, `https://invincible.sh/privacy`),
   in a viewer that runs no JavaScript; App Store Connect names the same page.
+- **Only the permissions it asks for.** `withFork` gives `expo-secure-store` `faceIDPermission: false`: nothing in the app
+  asks for Face ID (the test looks), and the plugin's own sentence shipped in 202612050405 otherwise.
 
 ## A project's microVM
 

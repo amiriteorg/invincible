@@ -136,6 +136,9 @@ function plugin(one: Plugin): Plugin {
           },
         },
       ];
+    // Nothing asks for Face ID, so the app doesn't say it may: the plugin's own sentence would ship otherwise.
+    case "expo-secure-store":
+      return [name, { ...options, faceIDPermission: false }];
     // Upstream's extra pods are for its sign-in's.
     case "expo-build-properties":
       return [name, { ...options, ios: { deploymentTarget: options?.ios?.deploymentTarget } }];
