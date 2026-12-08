@@ -59,9 +59,12 @@ EGRESS_DROPIN_DIR=/etc/systemd/system/invz-$INVAPP_ZONE-egress.service.d
 # The system's CA bundle, which the zone's units see with the filter's CA in it.
 CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt
 quiet() { if pgrep -x Runner.Worker > /dev/null; then echo "a CI job runs: again in a quiet window" >&2; exit 1; fi; }
+# As the zone's user, outside its walls: git's and npm's config files are left out, since the zone's agents write its
+# home, and a ~/.gitconfig (an upload-pack hook) or ~/.npmrc of theirs would run their code here.
 as_zone() {
   (cd / && runuser -u "$ZONE_USER" -- env -i HOME="/home/$ZONE_USER" USER="$ZONE_USER" LANG=C.UTF-8 \
-    PATH="$ZONE_BASE/node/bin:/usr/bin:/bin" "$@") 8>&-
+    PATH="$ZONE_BASE/node/bin:/usr/bin:/bin" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    npm_config_userconfig=/dev/null "$@") 8>&-
 }
 # The one installed baseline agent, as "<folder> <commit>": exactly one folder invincible-agent-<12 hex>-baseline, its COMMIT
 # a full commit beginning with those 12, listed and read as the zone's user (root never follows the zone's paths). Anything

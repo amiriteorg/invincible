@@ -93,21 +93,29 @@ const WALL = [
     .flatMap((property) => ["-p", property]),
 ];
 
+/**
+ * A command as `as` runs it, from runuser: its file and arguments, a clean environment, the caller's variables in it. git
+ * reads none of its config but the repository's: the zone's agents write its home, and a ~/.gitconfig of theirs (an
+ * upload-pack hook, which git honours there) would run their code here, in the runner's cgroup, outside the zone's walls.
+ */
+export function asCommand(as, command, args, env = {}) {
+  const pairs = Object.entries(env).map(([key, value]) => `${key}=${value}`);
+  return [
+    "runuser",
+    ["-u", as, "--", "env", "-i", `HOME=/home/${as}`, `USER=${as}`, "LANG=C.UTF-8"]
+      .concat([
+        `PATH=${env.PATH ?? "/usr/bin:/bin"}`,
+        "GIT_CONFIG_GLOBAL=/dev/null",
+        "GIT_CONFIG_NOSYSTEM=1",
+        ...pairs.filter((pair) => !pair.startsWith("PATH=")),
+      ])
+      .concat([command, ...args]),
+  ];
+}
+
 /** A command's result; `as` runs it as that user, from /, with a clean environment. Never through a shell of ours. */
 export function exec(command, args, { input, as, cwd, env = {}, max = 1 << 30, timeout } = {}) {
-  const pairs = Object.entries(env).map(([key, value]) => `${key}=${value}`);
-  const [file, argv] =
-    as === undefined
-      ? [command, args]
-      : [
-          "runuser",
-          ["-u", as, "--", "env", "-i", `HOME=/home/${as}`, `USER=${as}`, "LANG=C.UTF-8"]
-            .concat([
-              `PATH=${env.PATH ?? "/usr/bin:/bin"}`,
-              ...pairs.filter((pair) => !pair.startsWith("PATH=")),
-            ])
-            .concat([command, ...args]),
-        ];
+  const [file, argv] = as === undefined ? [command, args] : asCommand(as, command, args, env);
   const result = NodeChildProcess.spawnSync(file, argv, {
     input,
     cwd: as === undefined ? cwd : "/",

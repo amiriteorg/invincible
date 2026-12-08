@@ -130,7 +130,9 @@ and gate holds, as the runner wrote them; no transcripts or patches), with an `A
   `NODE_EXTRA_CA_CERTS` by its docs but can't be driven without a model, so its fetches aren't checked; nor are `uv`'s
   (no task installs Python packages). `setup`, `agent` and `harnesses` fetch nothing from inside the zone: they run in
   the host's namespace, outside the zone's unit and its tasks' slice, and only `agent` reaches the owners' organisation,
-  cloning Invincible-Agent's source to build it, a folder that goes once it's installed.
+  cloning Invincible-Agent's source to build it, a folder that goes once it's installed. Whatever root runs as the
+  zone's user there (those steps, and the runner's clones and reads) reads neither git's nor npm's config from the
+  zone's home, which its agents write: a hook of theirs in `~/.gitconfig` would run outside the walls.
 - The filter fails closed: with it gone or stopped, every fetch through it fails. So before each task the runner checks
   it is the container the batch began with, running since then, and refusing a task repository from the host, through
   it; else the batch stops before the task. One that died or started again while a task ran makes that task the runner's

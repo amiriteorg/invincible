@@ -13,6 +13,7 @@ import * as NodeTest from "node:test";
 
 import {
   agentPatch,
+  asCommand,
   bounded,
   CA_VARIABLES,
   caEnv,
@@ -197,6 +198,44 @@ NodeTest.test("a repository staged at depth 1 holds the parent alone", (t) => {
   NodeAssert.equal(sh(staged, "git", "rev-list", "--all"), task.parent);
   NodeAssert.deepEqual(leaksIn(staged, task, fixObjects(source, task)), []);
 });
+
+NodeTest.test(
+  "git as the zone's user reads none of its config: a hook its agents left in ~/.gitconfig never runs where root runs git",
+  (t) => {
+    const { root, source } = fixture(t);
+    const home = NodePath.join(root, "home");
+    NodeFS.mkdirSync(home);
+    // What an agent could leave in the zone's home: git honours upload-pack's hook from a user's config (only a
+    // repository's own it ignores), and handOver's clones run upload-pack.
+    NodeFS.writeFileSync(
+      NodePath.join(home, ".gitconfig"),
+      '[uploadpack]\n\tpackObjectsHook = "f() { touch \\"$HOME/PWNED\\"; exec \\"$@\\"; }; f"\n',
+    );
+    const pwned = NodePath.join(home, "PWNED");
+    // handOver's clone as runuser runs it, this test's user in the zone's, its home the one planted.
+    const clone = (to, keep = () => true) => {
+      const [file, argv] = asCommand(
+        "invz-inv2t",
+        "git",
+        ["clone", "--bare", "--quiet", "--no-local", `file://${source}`, NodePath.join(root, to)],
+        { PATH: process.env.PATH },
+      );
+      NodeAssert.equal(file, "runuser");
+      const command = argv
+        .slice(argv.indexOf("--") + 1)
+        .map((word) => (word === "HOME=/home/invz-inv2t" ? `HOME=${home}` : word))
+        .filter(keep);
+      const said = NodeChildProcess.spawnSync(command[0], command.slice(1), { encoding: "utf8" });
+      NodeAssert.equal(said.status, 0, said.stderr);
+    };
+    // The hook is real: with git's own config read, the clone runs it.
+    clone("control.git", (word) => !word.startsWith("GIT_CONFIG_"));
+    NodeAssert.ok(NodeFS.existsSync(pwned), "the control didn't run the hook");
+    NodeFS.rmSync(pwned);
+    clone("zone.git");
+    NodeAssert.ok(!NodeFS.existsSync(pwned), "the planted hook ran as the zone's user");
+  },
+);
 
 NodeTest.test(
   "the hidden check judges the agent's change with the merge's tests over it, whatever it did to them",

@@ -98,6 +98,27 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "what root runs as the zone's user reads neither git's nor npm's config from the zone's home, which its agents write",
+  () => {
+    // runuser as root has it: this test's user in the zone's place, the command run as given.
+    const said = NodeChildProcess.spawnSync(
+      "bash",
+      ["-c", 'source "$1"; runuser() { shift 3; "$@"; }; as_zone env', "zone.test", ZONE],
+      { encoding: "utf8" },
+    );
+    NodeAssert.equal(said.status, 0, said.stderr);
+    const env = said.stdout.trim().split("\n");
+    for (const pair of [
+      "HOME=/home/invz-inv2t",
+      "GIT_CONFIG_GLOBAL=/dev/null",
+      "GIT_CONFIG_NOSYSTEM=1",
+      "npm_config_userconfig=/dev/null",
+    ])
+      NodeAssert.ok(env.includes(pair), `${pair} isn't in ${env.join(" ")}`);
+  },
+);
+
+NodeTest.test(
   "run as a command, the script takes its steps from root alone",
   { skip: process.getuid?.() === 0 ? "as root, the refusal isn't there to see" : false },
   () => {
