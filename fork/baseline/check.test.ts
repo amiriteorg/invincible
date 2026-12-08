@@ -1451,6 +1451,31 @@ NodeTest.test(
   },
 );
 
+/**
+ * Whether this host refuses a datagram to a loopback port of this test's own: true where it meets EPERM or EACCES, as under
+ * the Ultra gate's runner walls (fork/ultra/runner/walls.sh), false where it is sent, as on CI and a workstation. Anything
+ * else fails the test that asks.
+ */
+async function loopbackDatagramRefused() {
+  // A socket of its own to send to, so no server of a test reads the probe as its own traffic.
+  const target = NodeDgram.createSocket("udp4");
+  await new Promise((resolve) => target.bind(0, "127.0.0.1", resolve));
+  const met = await new Promise((resolve) => {
+    const socket = NodeDgram.createSocket("udp4");
+    socket.once("error", (error) => {
+      socket.close();
+      resolve(error.code);
+    });
+    socket.send(Buffer.from("probe"), target.address().port, "127.0.0.1", (error) => {
+      socket.close();
+      resolve(error ? error.code : "sent");
+    });
+  });
+  target.close();
+  NodeAssert.ok(["EPERM", "EACCES", "sent"].includes(met), `a loopback datagram met ${met}`);
+  return met !== "sent";
+}
+
 /** reach.mjs as walls runs it, its plan given: its lines and exit. Spawned, not spawnSync: this test's servers answer it. */
 function reach(plan, env = process.env) {
   const text = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "reach.mjs"), "utf8");
@@ -1501,19 +1526,7 @@ NodeTest.test(
     // What a datagram to a socket of this test's own meets here: sent, or refused on this host (EPERM, EACCES) where a
     // sandbox refuses loopback datagrams, as the Ultra gate's runner does (fork/ultra/runner/walls.sh). reach.mjs calls such
     // a refusal ok, which is right, so the UDP cases expect what this host does, as the multicast ones below do.
-    const localUdp = await new Promise((resolve) => {
-      const socket = NodeDgram.createSocket("udp4");
-      socket.once("error", (error) => {
-        socket.close();
-        resolve(error.code);
-      });
-      socket.send(Buffer.from("probe"), echo, "127.0.0.1", (error) => {
-        socket.close();
-        resolve(error ? error.code : "sent");
-      });
-    });
-    const udpRefused = localUdp === "EPERM" || localUdp === "EACCES";
-    NodeAssert.ok(udpRefused || localUdp === "sent", `a local datagram met ${localUdp}`);
+    const udpRefused = await loopbackDatagramRefused();
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-reach-"));
     t.after(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
     const file = NodePath.join(dir, "file");
@@ -1675,6 +1688,12 @@ NodeTest.test(
       "walled.invalid": { a: "172.31.243.2" },
       "loose.invalid": { a: "151.101.1.229", aaaa: "::1" },
     });
+    // The resolver checks ask this test's own DNS server, on a loopback UDP port: where this host refuses those datagrams
+    // (the Ultra gate's runner walls), no answer can be had, and the checks can't be tried here.
+    if (await loopbackDatagramRefused()) {
+      t.skip("loopback datagrams are refused on this host (the Ultra gate's runner walls): its DNS server is out of reach");
+      return;
+    }
     const says = "Blocked by this environment's network policy.";
     const web = await new Promise((resolve) => {
       const server = NodeHttp.createServer((request, response) => {
