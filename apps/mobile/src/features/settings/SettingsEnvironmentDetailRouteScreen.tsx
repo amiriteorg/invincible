@@ -45,6 +45,9 @@ import {
 } from "./environment-maintenance";
 import { environmentReleaseCheckAtom, releaseCheckValue } from "./environmentUpdateCheck";
 
+// The fork's: no release lookup (FORK.md). The phone's looked T3's releases up on GitHub, which the wording sends nowhere.
+const FORK_RELEASE_LOOKUP: boolean = false;
+
 export function SettingsEnvironmentDetailRouteScreen({
   route,
 }: StaticScreenProps<{
@@ -333,7 +336,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                       onPress={() => void tryOpenExternalUrl(supportUrl)}
                     />
                   ) : null}
-                  {updatesDenial ? null : (
+                  {updatesDenial || !FORK_RELEASE_LOOKUP ? null : (
                     <SettingsActionRow
                       icon="arrow.clockwise"
                       label={gt`Check for updates`}
