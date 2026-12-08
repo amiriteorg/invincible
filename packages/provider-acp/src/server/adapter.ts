@@ -412,6 +412,7 @@ export function acpPerTurnPromptUsage(
   hasSubagents: boolean,
   terminalStatus: OrchestrationV2ProviderTurn["status"],
   geminiUsage = false,
+  models: ReadonlyArray<string> = [],
 ): TurnTokenUsage {
   if (usage == null) {
     return { usageScope: "main_agent", usageStatus: "unavailable", hasSubagents };
@@ -441,6 +442,8 @@ export function acpPerTurnPromptUsage(
     ...(cachedInputTokens === undefined ? {} : { cachedInputTokens }),
     ...(cacheCreationTokens === undefined ? {} : { cacheCreationTokens }),
     ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
+    // Only beside counters: a turn without them has nothing showing its model worked.
+    ...(models.length === 0 ? {} : { models }),
   };
 }
 
@@ -2133,6 +2136,8 @@ interface ActiveAcpTurn {
   /** Completed when an update after dispatch matches `cancelAfterPromptStarts.isStart`. */
   readonly promptStarted: Deferred.Deferred<void, never>;
   promptUsage: EffectAcpSchema.Usage | undefined;
+  /** The models the agent reported its session on when the prompt went out and when the turn settled. */
+  readonly reportedModels: Set<string>;
   backgroundFinalizeGeneration: number;
   /** `replyEndsWithUsageUpdate`: output arrived and its closing `usage_update` has not. */
   replyOpen: boolean;
@@ -3033,6 +3038,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const activeInteractionMode = yield* Ref.make<ProviderInteractionMode | null>(null);
         // Mode values configureSession left the agent in; a later difference is the agent's own change.
         const configuredModes = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
+        // The agent's own word on its session's model: its model option, else its session model state.
+        const recordReportedModel = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
+          if (!reportsPerTurnPromptUsage || flavor.executedModel !== undefined) return;
+          const option = findModelConfigOption(yield* runtime.getConfigOptions);
+          const model =
+            option?.currentValue.trim() ||
+            (yield* Ref.get(activeSessionSetup))?.sessionSetupResult.models?.currentModelId.trim();
+          if (model) context.reportedModels.add(model);
+        });
         const readModes = Effect.gen(function* () {
           const modes = new Map<string, string>();
           let hasNativeSessionModeOption = false;
@@ -10387,6 +10401,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   context.subagents.size > 0,
                   status,
                   flavor.geminiPromptUsage,
+                  [...context.reportedModels],
                 ),
               }),
         });
@@ -10633,6 +10648,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             flavor.executedModel === undefined
               ? undefined
               : yield* flavor.executedModel(context.nativeThreadId);
+          yield* recordReportedModel(context);
           const settledTurn = providerTurnPayload(context, settledStatus, now);
           const turn: OrchestrationV2ProviderTurn =
             executedModel === undefined
@@ -11693,6 +11709,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               promptSentAt: null,
               promptStarted,
               promptUsage: undefined,
+              reportedModels: new Set(),
               backgroundFinalizeGeneration: 0,
               replyOpen: false,
               nativePromptId: undefined,
@@ -11878,6 +11895,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               dispatched: context.promptDispatched,
               released: context.foregroundIdle,
             };
+            yield* recordReportedModel(context);
             context.promptSentAt = yield* Clock.currentTimeMillis;
             if (promptInactivityTimeoutMillis !== undefined) {
               context.inactivityOutcomeCheck = checkPromptOutcome;
