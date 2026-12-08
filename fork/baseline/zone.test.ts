@@ -1198,6 +1198,8 @@ NodeTest.test(
           "WORK=$D/work TEARDOWN_OK=$D/work/teardown.ok SLICE=bp-test-nothing.slice",
           "lock() { :; }; zone_quiet() { :; }; nft() { :; }",
           'systemctl() { case "$1" in is-active) echo inactive; return 3 ;; esac; }',
+          // The host's unit files never touched: a removal there is logged, not run.
+          'rm() { case "$*" in *" /etc/systemd/"*) echo "rm $*" >> "$LOG" ;; *) command rm "$@" ;; esac; }',
           DOCKER,
           "teardown",
         ].join("\n"),
@@ -1218,6 +1220,7 @@ NodeTest.test(
       "docker rm -f invz-inv2t-filter (drop-in there)",
       "docker rm -f invz-inv2t-resolver (drop-in there)",
       "docker network rm invz-inv2t-filter-net (drop-in there)",
+      "rm -f /etc/systemd/system/bp-test-nothing.slice",
     ]);
     NodeAssert.ok(!NodeFS.existsSync(NodePath.join(dir, "dropin/baseline.conf")));
     // Another's, or Docker not answering: teardown stops there, the drop-ins kept and no teardown on record.
