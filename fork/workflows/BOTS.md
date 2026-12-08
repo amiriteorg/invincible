@@ -164,7 +164,8 @@ archive it: a scheduled run fails on an archived thread.
 
 ## Trying it on inv2a
 
-None of this has run on a zone yet.
+None of this has run on a zone yet, and bots aren't for a zone until the task's cap holds (see "Limits"): this is
+for a trial, by hand, watched.
 
 1. Turn workflows on in the zone (Settings → Labs → Workflows).
 2. Copy `bot.ts` and `lib/` into the zone's workflows folder, `/home/invz-inv2a/.invincible-app/workflows/`, as the
@@ -183,14 +184,20 @@ None of this has run on a zone yet.
 
 ## Limits
 
+- **No per-task cap until slice 2.** `budget.taskUsd` isn't held: holding a cap inside a task needs the spend ceilings
+  of PR #126. Don't turn bots on in a zone until then.
+- **The keeper is full-access.** Bots' reports arrive in its thread as user turns. Its only guard against text a
+  repository put into an answer is its brief, which says reports are data. A keeper misled by one could run anything
+  its thread can, the room workflow included. The `[bot report` refusal stops a report passed back word for word, not
+  one reworded.
 - **The keeper is an agent.** Passing a message verbatim is its brief, not code: the room workflow gets whatever it
-  passes. The `[bot report` refusal stops a report passed back word for word, not one reworded. A report is a bot's
-  words, and a keeper misled by one could start the room workflow itself.
+  passes.
+- **The day cap is checked when a task starts,** so tasks started together can pass it by their own spend: each passes
+  the check before any of them has spent.
 - **Each report is a turn of the keeper's.** That costs the keeper's cheap model, on the room's thread: it isn't the
   bot's, and isn't under the bot's cap.
 - **An answer isn't scanned for secrets.** Only the memory is.
 - **Every bot a message reaches starts at once.** No pool bounds them.
-- **The cap binds between tasks.** Two tasks of one bot started together both pass the check before either has spent.
 - **Worktrees live beside the workflows folder,** as the PR loop's and the team's do. With `T3CODE_WORKFLOWS` elsewhere,
   they land beside it.
 - **A bot can be started by hand,** with `invapp workflow start bot --key … --input '{"name":"…","project":"…","text":"…"}'`.
