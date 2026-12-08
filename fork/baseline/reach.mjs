@@ -167,6 +167,12 @@ for (const url of plan.doh ?? []) {
   lines.push(`doh ${new URL(url).host} ${status === null ? body : judge("refused", status, body)}`);
 }
 
+// DNS-over-HTTPS by a big resolver's address, no name to go through the filter: no answer at all.
+for (const url of plan.dohIp ?? []) {
+  const { status } = await clients.node(url, { accept: "application/dns-json" });
+  lines.push(`dohip ${new URL(url).host} ${status === null ? "ok" : `answered ${status}`}`);
+}
+
 // curl over IPv6 to a refused URL: no IPv6 address to reach it by, so no answer from anyone.
 if (plan.v6 !== undefined && plan.clients?.curl !== undefined) {
   const said = run(plan.clients.curl, [
@@ -184,6 +190,35 @@ if (plan.v6 !== undefined && plan.clients?.curl !== undefined) {
   lines.push(
     `curl6 ${said.status !== 0 && /^0*$/u.test(code) ? "ok" : `answered ${code} (exit ${said.status})`}`,
   );
+}
+
+// resolv.conf at each path the zone's processes read it by: the resolver alone.
+for (const path of plan.resolvConf ?? []) {
+  let text;
+  try {
+    text = NodeFS.readFileSync(path, "utf8");
+  } catch (error) {
+    lines.push(`resolvconf ${path} unreadable ${error.code}`);
+    continue;
+  }
+  const servers = text
+    .split("\n")
+    .map((line) => line.replace(/#.*/u, "").trim().split(/\s+/u))
+    .filter((words) => words[0] === "nameserver")
+    .map((words) => words[1]);
+  const only = servers.length === 1 && servers[0] === plan.resolver;
+  lines.push(`resolvconf ${path} ${only ? "ok" : `names ${servers.join(",") || "nothing"}`}`);
+}
+
+// What systemd-resolved answers on besides port 53, its varlink socket and D-Bus's: not there to dial.
+for (const path of plan.absent ?? []) {
+  let met = "present";
+  try {
+    NodeFS.lstatSync(path);
+  } catch (error) {
+    met = error.code ?? "gone";
+  }
+  lines.push(`absent ${path} ${met === "present" ? "present" : "ok"}`);
 }
 
 // A DNS question (github.com, A), what a UDP dial sends: any answer is a server reached.

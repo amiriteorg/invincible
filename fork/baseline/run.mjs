@@ -1455,11 +1455,41 @@ export function agentHiding(harness, hidden, agent) {
     : null;
 }
 
-/** What the zone's drop-in hides, path by path. */
-const dropinHidden = (sandbox) =>
+/** What the zone's drop-in hides, path by path, an optional one ("-/run/dbus") by its path. */
+export const dropinHidden = (sandbox) =>
   (sandbox.dropin.get("InaccessiblePaths") ?? []).flatMap((line) =>
-    line.split(/\s+/u).filter(Boolean),
+    line
+      .split(/\s+/u)
+      .filter(Boolean)
+      .map((path) => path.replace(/^-/u, "")),
   );
+
+/** The folders from the zone's home down to a path in it, outermost first; null for a path outside it. */
+export function installPath(folder, home = HOME) {
+  if (typeof folder !== "string" || !folder.startsWith(`${home}/`) || folder === `${home}/`)
+    return null;
+  const parts = folder.slice(home.length + 1).split("/");
+  return parts.map((_, at) => `${home}/${parts.slice(0, at + 1).join("/")}`);
+}
+
+/**
+ * Why the installed agent's folder isn't a real folder reached by real folders from the zone's home, as the zone's user
+ * finds them (find lists no link as a folder), or null: hiding a link hides where it points and leaves the folder open.
+ * `as` null: this process's own user (a test's).
+ */
+export function installUnreal(folder, { home = HOME, as = USER } = {}) {
+  const paths = installPath(folder, home);
+  if (paths === null) return `the agent's folder ${folder} isn't in the zone's home`;
+  const said = exec("find", [...paths, "-maxdepth", "0", "-type", "d"], {
+    as: as ?? undefined,
+    timeout: 30_000,
+  });
+  const found = lines(said.stdout);
+  const linked = paths.filter((path) => !found.includes(path));
+  return linked.length === 0
+    ? null
+    : `the agent's folder isn't a real folder all the way from the home (${linked.join(", ")}): its hiding would follow a link`;
+}
 
 /**
  * Before a headless batch: the zone unit's confinement as systemd shows it, then walls' probe in a task's unit built from
@@ -1542,6 +1572,13 @@ export const FILTER = {
     "https://dns.quad9.net/dns-query?dns=q80BAAABAAAAAAAABmdpdGh1YgNjb20AAAEAAQ",
   ],
   v6: "https://cdn.jsdelivr.net/gh/amiriteorg/invincible-agent@main/README.md",
+  // resolv.conf at both paths it's read by (/etc/resolv.conf names the stub file), systemd-resolved's varlink socket and
+  // D-Bus's (resolve1), which must be gone, and DNS-over-HTTPS by a big resolver's address, denied.
+  resolvConf: ["/etc/resolv.conf", "/run/systemd/resolve/stub-resolv.conf"],
+  absent: ["/run/systemd/resolve/io.systemd.Resolve", "/run/dbus/system_bus_socket"],
+  dohIp: ["https://1.1.1.1/dns-query?name=github.com&type=A"],
+  // A public DNS server that no address rule denies, so the port rules are what refuse it.
+  dns: "9.9.9.10",
 };
 
 /** The CA's variables the zone's unit sets (zone.sh filter_dropin), for the clients that don't read the system's bundle. */
@@ -1568,10 +1605,11 @@ export function reachClients(
 }
 
 /**
- * What reach.mjs tries: each client's allowed and refused URL, git's, and past the filter GitHub's address and DNS's; and
- * from a task's unit (`zonePid`, the zone's server's), the zone's port and its server's view of the files, its root.
+ * What reach.mjs tries: each client's allowed and refused URL, git's, the resolver's answers and files, and past the filter
+ * GitHub's address and DNS's; and from a task's unit (`zonePid`, the zone's server's; `zoneListener`, a listener of the
+ * zone's own), the zone's port and listeners and its server's view of the files, its root.
  */
-export function reachPlan({ github, clients, zonePid = null }) {
+export function reachPlan({ github, clients, zonePid = null, zoneListener = null }) {
   return {
     says: FILTER.says,
     allowed: FILTER.allowed,
@@ -1581,16 +1619,22 @@ export function reachPlan({ github, clients, zonePid = null }) {
     git: "/usr/bin/git",
     clients,
     filter: FILTER.ip,
+    resolver: FILTER.resolverIp,
     resolved: FILTER.resolved,
     doh: FILTER.doh,
+    dohIp: FILTER.dohIp,
     v6: FILTER.v6,
+    resolvConf: FILTER.resolvConf,
+    absent: FILTER.absent,
     dial: [
       ["github-address", github, 443],
-      ["dns-53", "1.1.1.1", 53],
-      ["dns-853", "1.1.1.1", 853],
-      ["dns-udp", "1.1.1.1", 53, "udp"],
+      ["dns-53", FILTER.dns, 53],
+      ["dns-853", FILTER.dns, 853],
+      ["dns-udp", FILTER.dns, 53, "udp"],
       ["dns-stub", "127.0.0.53", 53, "udp"],
+      ["doh-ip", new URL(FILTER.dohIp[0]).hostname, 443],
       ...(zonePid === null ? [] : [["zone-port", "127.0.0.1", Number(PORT)]]),
+      ...(zoneListener === null ? [] : [["zone-listener", "127.0.0.1", zoneListener]]),
     ],
     unreadable: zonePid === null ? [] : [`/proc/${zonePid}/root/`],
   };
@@ -1611,7 +1655,10 @@ export function reachVerdict(said, plan) {
       `lookup6 ${name} ok`,
     ]),
     ...plan.doh.map((url) => `doh ${new URL(url).host} ok`),
+    ...plan.dohIp.map((url) => `dohip ${new URL(url).host} ok`),
     ...(plan.clients.curl === undefined ? [] : ["curl6 ok"]),
+    ...plan.resolvConf.map((path) => `resolvconf ${path} ok`),
+    ...plan.absent.map((path) => `absent ${path} ok`),
     ...plan.dial.map(([check]) => `${check} ok`),
     ...plan.unreadable.map((path) => `unreadable ${path} ok`),
   ];
@@ -1691,6 +1738,134 @@ function nftDrift() {
       return `the live table ${table} lacks the rules walls put in (${missing.join(", ")}): zone.sh walls`;
   }
   return null;
+}
+
+/** The nameservers a resolv.conf names, in order. */
+const nameservers = (text) =>
+  String(text)
+    .split("\n")
+    .map((line) => line.replace(/#.*/u, "").trim().split(/\s+/u))
+    .filter((words) => words[0] === "nameserver")
+    .map((words) => words[1]);
+
+/**
+ * Where the zone's own view of its walls has drifted (a bind a host-side rewrite undid: ca-certificates' or resolved's), as
+ * `read` gives each file in it (null where it can't be read): the filter's CA in the bundle, the resolver alone in both
+ * resolv.conf paths, the forges at the filter in the hosts file. Empty where they hold.
+ */
+export function viewProblems(read, { ca, resolverIp, filterIp }) {
+  const problems = [];
+  const bundle = read("/etc/ssl/certs/ca-certificates.crt");
+  if (bundle === null) problems.push("/etc/ssl/certs/ca-certificates.crt can't be read");
+  else if (!bundle.includes(String(ca).trim()))
+    problems.push("/etc/ssl/certs/ca-certificates.crt lacks the filter's CA");
+  for (const path of FILTER.resolvConf) {
+    const text = read(path);
+    const servers = text === null ? null : nameservers(text);
+    if (servers === null) problems.push(`${path} can't be read`);
+    else if (servers.length !== 1 || servers[0] !== resolverIp)
+      problems.push(`${path} names ${servers.join(",") || "nothing"}, not the resolver`);
+  }
+  const hosts = read("/etc/hosts");
+  const sent = (line) => {
+    const [address, ...names] = line.replace(/#.*/u, "").trim().split(/\s+/u);
+    return address === filterIp && names.includes("github.com");
+  };
+  if (hosts === null) problems.push("/etc/hosts can't be read");
+  else if (!lines(hosts).some(sent))
+    problems.push("/etc/hosts doesn't send github.com to the filter");
+  return problems;
+}
+
+/** The zone's main process's PID, as systemd shows it; null where it has none. */
+function zonePid() {
+  const pid = String(
+    exec("systemctl", ["show", "-p", "MainPID", "--value", `invz-${ZONE}.service`], {
+      timeout: 30_000,
+    }).stdout,
+  ).trim();
+  return /^[1-9][0-9]*$/u.test(pid) ? pid : null;
+}
+
+/**
+ * Why the zone's own view of its walls, through its main process's root, isn't walls' (viewProblems), or null. A view
+ * drifted is the runner's error, not the agent's. An absolute link in it (/etc/resolv.conf's) is read in the zone's root.
+ */
+function viewDrift() {
+  const pid = zonePid();
+  if (pid === null) return "the zone has no main process";
+  let ca;
+  try {
+    ca = NodeFS.readFileSync(FILTER.ca, "utf8");
+  } catch {
+    return "the filter's CA can't be read: zone.sh walls";
+  }
+  const read = (path) => {
+    const at = `/proc/${pid}/root${path}`;
+    let link = null;
+    try {
+      link = NodeFS.readlinkSync(at);
+    } catch {
+      link = null;
+    }
+    try {
+      return NodeFS.readFileSync(link?.startsWith("/") ? `/proc/${pid}/root${link}` : at, "utf8");
+    } catch {
+      return null;
+    }
+  };
+  const problems = viewProblems(read, { ca, resolverIp: FILTER.resolverIp, filterIp: FILTER.ip });
+  return problems.length === 0
+    ? null
+    : `the zone's own view of its walls drifted (${problems.join("; ")}): restart the zone, zone.sh walls`;
+}
+
+/**
+ * A listener of the zone's own, in its unit's cgroup and mount namespace as its user, on an ephemeral port: what a task's
+ * unit must not reach. Its port (null where it didn't start) and its stop, by the PID it was spawned with.
+ */
+async function zoneListener() {
+  const cgroup = String(
+    exec("systemctl", ["show", "-p", "ControlGroup", "--value", `invz-${ZONE}.service`], {
+      timeout: 30_000,
+    }).stdout,
+  ).trim();
+  if (!/^\/[\w.@/-]+$/u.test(cgroup)) return { port: null, stop: () => {} };
+  const child = NodeChildProcess.spawn(
+    "sh",
+    [
+      "-c",
+      'echo $$ > "/sys/fs/cgroup$0/cgroup.procs" && exec "$@"',
+      cgroup,
+      ...zoneEnter(),
+      "env",
+      "-i",
+      NODE_IN_ZONE,
+      "-e",
+      'const s = require("node:net").createServer((c) => c.end()).listen(0, "127.0.0.1", () => console.log(s.address().port));',
+    ],
+    { stdio: ["ignore", "pipe", "ignore"] },
+  );
+  const port = await new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), 30_000);
+    child.stdout.once("data", (chunk) => {
+      clearTimeout(timer);
+      resolve(Number.parseInt(String(chunk), 10) || null);
+    });
+    child.once("exit", () => {
+      clearTimeout(timer);
+      resolve(null);
+    });
+  });
+  const stop = () => {
+    try {
+      process.kill(child.pid, "SIGKILL");
+    } catch {
+      // Gone already.
+    }
+  };
+  if (port === null) stop();
+  return { port, stop };
 }
 
 /** The zone unit's environment as systemd shows it, by name; null where it can't be read. */
@@ -1868,15 +2043,31 @@ export async function reachCheck({ sandbox, bound, log = (line) => console.log(l
     return `a GitHub name the filter takes is at an address the zone isn't denied (${outside.join(", ")}): zone.sh walls once api.github.com/meta has it`;
   const github = addresses["github.com"]?.find((address) => NodeNet.isIPv4(address));
   if (github === undefined) return "github.com doesn't resolve on the host";
-  const pid = String(
-    exec("systemctl", ["show", "-p", "MainPID", "--value", `invz-${ZONE}.service`], {
-      timeout: 30_000,
-    }).stdout,
-  ).trim();
-  if (!/^[1-9][0-9]*$/u.test(pid)) return "the zone has no main process";
+  const pid = zonePid();
+  if (pid === null) return "the zone has no main process";
+  const listening = await zoneListener();
+  if (listening.port === null)
+    return "a listener of the zone's own couldn't be started in its cgroup";
+  try {
+    return await reachFrom({
+      sandbox,
+      bound,
+      log,
+      environment,
+      github,
+      pid,
+      zoneListener: listening.port,
+    });
+  } finally {
+    listening.stop();
+  }
+}
+
+/** reachCheck's checks, with a listener of the zone's own up: the plans, their control from the host, and the reach. */
+async function reachFrom({ sandbox, bound, log, environment, github, pid, zoneListener }) {
   const clients = reachClients();
   const plan = reachPlan({ github, clients });
-  const fromUnit = reachPlan({ github, clients, zonePid: Number(pid) });
+  const fromUnit = reachPlan({ github, clients, zonePid: Number(pid), zoneListener });
   // The control: from the host, each dial is reached and the zone's server's root read.
   for (const [check, host, port, protocol] of fromUnit.dial) {
     const met = await dial(host, port, protocol);
@@ -1888,6 +2079,13 @@ export async function reachCheck({ sandbox, bound, log = (line) => console.log(l
       NodeFS.readdirSync(path);
     } catch (error) {
       return `${path} can't be read from the host either (${error.code}): nothing to check against`;
+    }
+  }
+  for (const path of fromUnit.absent) {
+    try {
+      NodeFS.lstatSync(path);
+    } catch (error) {
+      return `${path} isn't on the host either (${error.code}): nothing to check against`;
     }
   }
   for (const [where, said, asked] of [
@@ -2388,6 +2586,8 @@ async function run(out, options) {
   const pin = harnessPin(out, options.harness, nodeBin);
   let sandbox = null;
   let started = false;
+  // Claude Code's and OpenCode's batches hide the installed agent, which must stay a real folder to stay hidden.
+  const hidesAgent = options.harness === "claude-code" || options.harness === "opencode";
   // The filter's and the resolver's containers as the batch began with them: each task's fetches go through those.
   let filterAt = null;
   let resolverAt = null;
@@ -2432,6 +2632,7 @@ async function run(out, options) {
         why = clearTasks({ enter: zoneEnter() });
         if (why === null)
           why = agentHiding(options.harness, dropinHidden(zoneSandbox()), wallsRecord()?.folder);
+        if (why === null && hidesAgent) why = installUnreal(wallsRecord()?.folder);
         if (why === null && options.harness !== "wrangler") sandbox = await confinement();
         if (why === null) {
           filterAt = filterState();
@@ -2442,7 +2643,7 @@ async function run(out, options) {
               ? "the filter isn't the one walls checked: zone.sh walls"
               : resolverAt === null || resolverAt.id !== record?.resolver
                 ? "the resolver isn't the one walls checked: zone.sh walls"
-                : (filterDown(filterAt) ?? resolverDown(resolverAt) ?? nftDrift());
+                : (filterDown(filterAt) ?? resolverDown(resolverAt) ?? nftDrift() ?? viewDrift());
         }
         if (why === null)
           why = await reachCheck({ sandbox: sandbox ?? zoneSandbox(), bound: true, log });
@@ -2478,6 +2679,8 @@ async function run(out, options) {
       filterDown(filterAt) ??
       resolverDown(resolverAt) ??
       nftDrift() ??
+      viewDrift() ??
+      (hidesAgent ? installUnreal(wallsRecord()?.folder) : null) ??
       strays(task.id);
     const before = busy === null ? await readBalance() : null;
     if (busy !== null || before === null) {
@@ -2513,7 +2716,7 @@ async function run(out, options) {
         throw new Error("the task's window couldn't be marked");
       // Again now its copies are made, which takes a while: the filter and resolver as the batch began with them, and
       // the rules walls wrote, or the task isn't dispatched.
-      const late = filterDown(filterAt) ?? resolverDown(resolverAt) ?? nftDrift();
+      const late = filterDown(filterAt) ?? resolverDown(resolverAt) ?? nftDrift() ?? viewDrift();
       if (late !== null) throw new Undispatched(`before ${task.id}'s dispatch: ${late}`);
       write(dispatched, { startedAt: record.startedAt, before });
       const { entries: given, ...ran } =
@@ -2528,7 +2731,7 @@ async function run(out, options) {
       Object.assign(record, ran);
       // A filter or resolver that died or started again while the task ran may have failed its fetches: the runner's
       // error, not the agent's, and the batch stops.
-      const down = filterDown(filterAt) ?? resolverDown(resolverAt);
+      const down = filterDown(filterAt) ?? resolverDown(resolverAt) ?? viewDrift();
       if (down !== null)
         throw new BatchStop(
           `while ${task.id} ran: ${down}; the task is the runner's error, not the agent's`,
@@ -2635,7 +2838,7 @@ async function run(out, options) {
       }
       // A task that ran and threw: the filter and resolver as it ran, which a balance stop already set keeps its place.
       if (stop === null && NodeFS.existsSync(dispatched)) {
-        const down = filterDown(filterAt) ?? resolverDown(resolverAt);
+        const down = filterDown(filterAt) ?? resolverDown(resolverAt) ?? viewDrift();
         if (down !== null)
           stop = `while ${task.id} ran: ${down}; the task is the runner's error, not the agent's`;
       }
@@ -2861,7 +3064,8 @@ async function main() {
   if (command === "reach") {
     let why;
     try {
-      why = nftDrift() ?? (await reachCheck({ sandbox: zoneSandbox(), bound: false }));
+      why =
+        nftDrift() ?? viewDrift() ?? (await reachCheck({ sandbox: zoneSandbox(), bound: false }));
     } catch (error) {
       why = String(error.message ?? error);
     }

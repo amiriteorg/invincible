@@ -37,11 +37,10 @@ WALLS_OK=$ZONE_ETC/baseline/walls.ok
 TEARDOWN_OK=$WORK/teardown.ok
 # One step at a time, the runner's whole run among them: its unit holds this lock for as long as it runs.
 LOCK=/run/invz-baseline.lock
-# The slice a headless task's unit runs in (fork/baseline/run.mjs SLICE), its cgroup, and the loopback rule that lets its
-# units reach their own listeners as the zone's unit reaches its own: there before the zone starts, which loads the rule.
+# The slice a headless task's unit runs in (fork/baseline/run.mjs SLICE), and its cgroup: the baseline's own table marks
+# its loopback connections and lets them land on its own listeners alone. There before the zone starts, which loads it.
 SLICE=invz-$INVAPP_ZONE-baseline.slice
 SLICE_CGROUP=invz.slice/invz-$INVAPP_ZONE.slice/invz-$INVAPP_ZONE-baseline.slice
-LOOPBACK_RULE=$ZONE_ETC/baseline/loopback.nft
 # The baseline's own nft table: where the zone's agents run, what the zone's egress table doesn't wall by cgroup. It names the
 # tasks' slice's cgroup, so the zone's unit loads it as it starts, with the loopback rule; an egress reload leaves it.
 WALLED_RULE=$ZONE_ETC/baseline/walled.nft
@@ -58,6 +57,13 @@ FILTER_IP=172.31.243.2
 # The TB2 rig's nginx, by its digest: one a prune took comes back the same.
 FILTER_IMAGE=nginx:1.30.6-alpine@sha256:901e593c95dc85f5a729f5765516321366ef4ac401821431d408897e95287d0a
 FILTER_DIR=$ZONE_ETC/baseline/filter
+# The label a container or network of the baseline's carries (invz.baseline): the zone's name; a trial gives its own.
+BASELINE_LABEL=$INVAPP_ZONE
+# DNS-over-HTTPS by the big resolvers' well-known addresses (Cloudflare, Google, Quad9, OpenDNS): no name of theirs to go
+# through the filter, so refused to the zone by address. Others' are the README's residual.
+DOH_ADDRESSES="1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4 9.9.9.9 149.112.112.112 208.67.222.222 208.67.220.220 2606:4700:4700::1111"
+DOH_ADDRESSES+=" 2606:4700:4700::1001 2001:4860:4860::8888 2001:4860:4860::8844 2620:fe::fe 2620:fe::9 2620:119:35::35"
+DOH_ADDRESSES+=" 2620:119:53::53"
 # The baseline's resolver (filter/Corefile): CoreDNS beside the filter, the zone's one DNS server. A name the filter takes it
 # answers with the filter's address and nothing else, no IPv6 address to go around the filter by; any other name it asks of
 # Docker's DNS. run.mjs's FILTER has the same.
@@ -121,25 +127,32 @@ agent_hash() {
   "$ZONE_BASE/node/bin/node" "$HERE/run.mjs" tree-hash "$1" --node "$ZONE_BASE/node/bin" 8>&-
 }
 
-# The baseline slice's loopback rule from the zone's own (setup.sh's, in loopback_rule <the zone's loopback.nft>): the
-# zone's accept rule as it is, its unit's cgroup swapped for the slice's, put before the zone's reject. Refused where the
-# zone's rule isn't there just once.
-loopback_rule() {
+# The zone's loopback mark (setup.sh's, 0x7a and its uid), from its one loopback rule in its loopback.nft: refused where that
+# rule isn't there just once. zone_mark <the zone's loopback.nft>
+zone_mark() {
   local own="socket cgroupv2 level 2 \"system.slice/$ZONE_UNIT\" accept" found
   found=$(grep -F -- "$own" "$1" 2> /dev/null) || true
-  if [ "$(grep -c . <<< "$found")" != 1 ] || [[ ! $found =~ ^[[:space:]]*(iifname \"lo\" ct mark 0x[0-9a-f]+ ct state new )$own$ ]]; then
+  if [ "$(grep -c . <<< "$found")" != 1 ] || [[ ! $found =~ ^[[:space:]]*iifname\ \"lo\"\ ct\ mark\ (0x7a[0-9a-f]{6})\ ct\ state\ new\ $own$ ]]; then
     echo "not the zone's one loopback rule in $1" >&2
     return 1
   fi
-  printf '# fork/baseline/zone.sh walls: the loopback rule of the zone (%s), for its baseline slice.\n' "$1"
-  printf 'insert rule inet invz_%s_lo in %ssocket cgroupv2 level 3 "%s" accept\n' "$INVAPP_ZONE" "${BASH_REMATCH[1]}" "$SLICE_CGROUP"
+  printf '%s\n' "${BASH_REMATCH[1]}"
 }
 
-# The baseline's own table (walled_rule [<the zone unit's cgroup> <the tasks' slice's cgroup>]): where the zone's agents run,
-# DNS only through the resolver, the host's stub included; and its tasks' units never on the zone's own port, its server's
-# API. Each rule's comment is how the runner finds it in the live table (run.mjs rulesMissing).
+# The tasks' own loopback mark: the zone's with 0x7b for its 0x7a, no other zone's. task_mark <the zone's mark>
+task_mark() {
+  [[ ${1:-} =~ ^0x7a([0-9a-f]{6})$ ]] || { echo "not a zone's loopback mark: ${1:-none}" >&2; return 1; }
+  printf '0x7b%s\n' "${BASH_REMATCH[1]}"
+}
+
+# The baseline's own table (walled_rule <the zone unit's cgroup> <the tasks' slice's cgroup> <the tasks' mark>): where the
+# zone's agents run, DNS only through the resolver, the host's stub included; its tasks' units never on the zone's own port,
+# its server's API; and their loopback connections marked their own (after the zone's egress marks them the zone's), each
+# landing on a listener of theirs alone, never the zone unit's or anyone else's. Each rule's comment is how the runner
+# finds it in the live table (run.mjs rulesMissing).
 walled_rule() {
-  local zone=${1:-$ZONE_CGROUP} tasks=${2:-$SLICE_CGROUP} where cgroup match
+  local zone=$1 tasks=$2 mark=$3 where cgroup match
+  [[ $mark =~ ^0x7b[0-9a-f]{6}$ ]] || { echo "not the tasks' mark: $mark" >&2; return 1; }
   printf '# fork/baseline/zone.sh walls: the baseline'"'"'s own table, where the zone'"'"'s agents run.\n'
   printf 'table inet %s\ndelete table inet %s\ntable inet %s {\n' "$WALLED_TABLE" "$WALLED_TABLE" "$WALLED_TABLE"
   printf '  chain out {\n    type filter hook output priority 0; policy accept;\n'
@@ -150,6 +163,11 @@ walled_rule() {
     printf '    %s meta l4proto { tcp, udp } th dport { 53, 853 } reject comment "%s: no other DNS"\n' "$match" "$where"
   done
   printf '    %s oifname "lo" tcp dport %s reject with tcp reset comment "tasks: not the zone port"\n' "$match" "$INVAPP_PORT"
+  printf '  }\n  chain mark {\n    type filter hook output priority 10; policy accept;\n'
+  printf '    %s oifname "lo" tcp dport 32768-60999 ct state new ct mark set %s comment "tasks: their own mark"\n' "$match" "$mark"
+  printf '  }\n  chain in {\n    type filter hook input priority 0; policy accept;\n'
+  printf '    iifname "lo" ct mark %s ct state new %s accept comment "tasks: their own listeners"\n' "$mark" "$match"
+  printf '    iifname "lo" ct mark %s ct state new reject with tcp reset comment "tasks: no other listener"\n' "$mark"
   printf '  }\n}\n'
 }
 
@@ -270,13 +288,42 @@ resolver.resolve4(process.argv[2]).then((addresses) => console.log(addresses.joi
 # addresses the private ones in reach, and GitHub's published addresses out of it. filter_dropin <GitHub's, one a line>
 filter_dropin() {
   printf '# The forges by name through the baseline filter (fork/baseline/filter), its CA trusted by every client, and DNS\n'
-  printf '# from its resolver alone.\n'
-  printf 'BindReadOnlyPaths=%s:/etc/hosts %s:%s %s:/etc/resolv.conf\n' "$FILTER_DIR/hosts" "$FILTER_DIR/ca-bundle.crt" \
-    "$CA_BUNDLE" "$FILTER_DIR/resolv.conf"
+  printf '# from its resolver alone: systemd-resolved'"'"'s own folder (its varlink socket, the stub file /etc/resolv.conf names)\n'
+  printf '# an empty one holding the resolver'"'"'s as that stub file, where no rewrite of the host'"'"'s can undo it; D-Bus out of reach.\n'
+  printf 'TemporaryFileSystem=/run/systemd/resolve:ro\n'
+  printf 'BindReadOnlyPaths=%s:/etc/hosts %s:%s %s:/run/systemd/resolve/stub-resolv.conf\n' "$FILTER_DIR/hosts" \
+    "$FILTER_DIR/ca-bundle.crt" "$CA_BUNDLE" "$FILTER_DIR/resolv.conf"
+  printf 'InaccessiblePaths=-/run/dbus -/var/run/dbus\n'
   printf 'Environment=NODE_EXTRA_CA_CERTS=%s SSL_CERT_FILE=%s REQUESTS_CA_BUNDLE=%s\n' "$CA_BUNDLE" "$CA_BUNDLE" "$CA_BUNDLE"
-  printf '# GitHub by its published addresses (api.github.com/meta, as walls read it): only through the filter.\n'
+  printf '# GitHub by its published addresses (api.github.com/meta, as walls read it): only through the filter. DNS-over-HTTPS\n'
+  printf '# by the big resolvers'"'"' addresses: not at all.\n'
   printf 'IPAddressAllow=%s %s\n' "$FILTER_IP" "$RESOLVER_IP"
   printf 'IPAddressDeny=%s\n' "$(paste -sd ' ' "$1")"
+  printf 'IPAddressDeny=%s\n' "$DOH_ADDRESSES"
+}
+
+# Whether every folder from the zone's home down to a path in it is a real one, no link among them, looked at as the zone's
+# user: hiding a link would hide where it points and leave the path open. real_dirs <path> [<the zone's home>]
+real_dirs() {
+  local path=$1 home=${2:-/home/$ZONE_USER} part found segment segments=() expected=()
+  case "$path" in "$home"/?*) ;; *) echo "$path isn't in the zone's home" >&2; return 1 ;; esac
+  part=$home
+  IFS=/ read -r -a segments <<< "${path#"$home"/}"
+  for segment in "${segments[@]}"; do
+    part=$part/$segment
+    expected+=("$part")
+  done
+  found=$(as_zone find "${expected[@]}" -maxdepth 0 -type d 2> /dev/null) || true
+  [ "$found" = "$(printf '%s\n' "${expected[@]}")" ] \
+    || { echo "$path isn't a real folder all the way from the zone's home: a link on the way" >&2; return 1; }
+}
+
+# Whether the host's /etc/resolv.conf is systemd-resolved's stub file, which the zone's walls replace with the resolver's.
+# stub_resolv [<resolv.conf> <the stub file>]
+stub_resolv() {
+  local at=${1:-/etc/resolv.conf} stub=${2:-/run/systemd/resolve/stub-resolv.conf}
+  [ "$(readlink -f "$at")" = "$stub" ] \
+    || { echo "$at isn't systemd-resolved's stub file ($stub): the walls bind the resolver's there" >&2; return 1; }
 }
 
 # The filter's CA and certificate, new at each walls: the CA signs a certificate naming each host the filter takes, and its
@@ -316,7 +363,7 @@ owned() {
   local format='{{index .Labels "invz.baseline"}}' said
   [ "$1" = network ] || format='{{index .Config.Labels "invz.baseline"}}'
   if said=$(docker "$1" inspect -f "$format" "$2" 2>&1); then
-    if [ "$said" = "$INVAPP_ZONE" ]; then echo ours; else echo "another's"; fi
+    if [ "$said" = "$BASELINE_LABEL" ]; then echo ours; else echo "another's"; fi
   elif grep -qiE 'no such|not found' <<< "$said"; then
     echo none
   else
@@ -347,7 +394,7 @@ filter_up() {
   install -m 644 "$HERE/filter/nginx.conf" "$FILTER_DIR/nginx.conf"
   install -m 644 "$HERE/filter/Corefile" "$FILTER_DIR/Corefile"
   [ "$(owned network "$FILTER_NET")" = ours ] \
-    || docker network create --driver bridge --subnet "$FILTER_SUBNET" --label "invz.baseline=$INVAPP_ZONE" "$FILTER_NET" > /dev/null
+    || docker network create --driver bridge --subnet "$FILTER_SUBNET" --label "invz.baseline=$BASELINE_LABEL" "$FILTER_NET" > /dev/null
   for name in "$FILTER" "$RESOLVER"; do
     [ "$(owned container "$name")" = none ] || docker rm -f "$name" > /dev/null
   done
@@ -355,7 +402,7 @@ filter_up() {
   # its own user and give them its cache; no new privileges, few processes. Its egress is Docker's: no DOCKER-USER rule
   # walls it (README).
   docker run -d --name "$FILTER" --restart unless-stopped --network "$FILTER_NET" --ip "$FILTER_IP" \
-    --label "invz.baseline=$INVAPP_ZONE" --cpus 1 --memory 256m --pids-limit 256 --read-only \
+    --label "invz.baseline=$BASELINE_LABEL" --cpus 1 --memory 256m --pids-limit 256 --read-only \
     --tmpfs /var/cache/nginx:rw,noexec,nosuid,size=64m --tmpfs /var/run:rw,noexec,nosuid,size=1m \
     --cap-drop ALL --cap-add NET_BIND_SERVICE --cap-add SETUID --cap-add SETGID --cap-add CHOWN \
     --security-opt no-new-privileges \
@@ -364,7 +411,7 @@ filter_up() {
   # The resolver runs as the image's own user, its root read-only, no capability but the one its binary holds (port 53,
   # which the sysctl opens to any user anyway, as no new privilege is taken), no new privileges, few processes.
   docker run -d --name "$RESOLVER" --restart unless-stopped --network "$FILTER_NET" --ip "$RESOLVER_IP" \
-    --label "invz.baseline=$INVAPP_ZONE" --cpus 0.5 --memory 128m --pids-limit 256 --read-only \
+    --label "invz.baseline=$BASELINE_LABEL" --cpus 0.5 --memory 128m --pids-limit 256 --read-only \
     --cap-drop ALL --cap-add NET_BIND_SERVICE --security-opt no-new-privileges \
     --sysctl net.ipv4.ip_unprivileged_port_start=0 \
     -v "$FILTER_DIR/Corefile:/resolver/Corefile:ro" -v "$FILTER_DIR/resolver-hosts:/resolver/hosts:ro" \
@@ -556,6 +603,7 @@ walls() {
   esac
   quiet
   vm_off || exit 1
+  stub_resolv || exit 1
   hidden=$(agent_hidden "$harness")
   release=$(readlink -f "$ZONE_BASE/current")
   [ -f "$release/apps/server/dist/bin.mjs" ] || { echo "no release in $ZONE_BASE/current: fork/release-ultra.sh first" >&2; exit 1; }
@@ -590,23 +638,26 @@ walls() {
   install -d -m 711 "$WORK"
   local hide=("$release/fork" "$release/FORK.md" "$ZONE_BASE/agents-update.mjs" "$INVZ_LIB" "$LIB" "$WORK")
   # A Claude Code or OpenCode batch: the installed agent hidden from the zone's unit too, so that no process of the zone's
-  # shows it to a task's unit of the same user (its /proc/<pid>/root).
-  [ "$hidden" = no ] || hide+=("$agent")
+  # shows it to a task's unit of the same user (its /proc/<pid>/root); hidden as the real folder it must be.
+  if [ "$hidden" = yes ]; then
+    real_dirs "$agent" || exit 1
+    hide+=("$agent")
+  fi
   for path in "${hide[@]}"; do there "$path" || { echo "nothing to hide at $path: the walls would miss it" >&2; exit 1; }; done
-  # A headless task's unit runs in the baseline slice: made before the zone starts, which loads the rule naming its cgroup.
-  loopback_rule "$ZONE_ETC/loopback.nft" > "$LOOPBACK_RULE.new" || exit 1
-  /usr/local/sbin/invz-nft-load --validate "$LOOPBACK_RULE.new" > /dev/null || exit 1
-  mv "$LOOPBACK_RULE.new" "$LOOPBACK_RULE"
+  # A headless task's unit runs in the baseline slice: made before the zone starts, which loads the table naming its cgroup.
+  # Its loopback connections carry a mark of their own, from the zone's.
+  local mark
+  mark=$(task_mark "$(zone_mark "$ZONE_ETC/loopback.nft")") || exit 1
   printf '[Unit]\nDescription=Zone %s: its baseline headless tasks (fork/baseline/zone.sh)\n\n[Slice]\n' "$INVAPP_ZONE" \
     > "/etc/systemd/system/$SLICE"
-  walled_rule > "$WALLED_RULE.new"
+  walled_rule "$ZONE_CGROUP" "$SLICE_CGROUP" "$mark" > "$WALLED_RULE.new" || exit 1
   /usr/local/sbin/invz-nft-load --validate "$WALLED_RULE.new" > /dev/null || exit 1
   mv "$WALLED_RULE.new" "$WALLED_RULE"
   install -d -m 755 "$DROPIN_DIR"
   cat > "$DROPIN_DIR/.baseline.conf" << DROPIN
 # fork/baseline/zone.sh: the baseline's test zone alone. Its DeepSeek key, a credential only the zone's unit reads.
 [Unit]
-# Its headless tasks' slice, there before the zone starts: the loopback rule below names its cgroup.
+# Its headless tasks' slice, there before the zone starts: the baseline's own table below names its cgroup.
 Wants=$SLICE
 After=$SLICE
 [Service]
@@ -616,9 +667,8 @@ LoadCredential=deepseek:$KEY
 TemporaryFileSystem=/opt:ro
 BindReadOnlyPaths=$ZONE_BASE
 InaccessiblePaths=${hide[*]}
-# A headless task's unit reaches its own loopback listeners as the zone's unit reaches its own, and no other's; and the
-# baseline's own table: DNS through its resolver alone where the zone's agents run, and the zone's port not from its tasks.
-ExecStartPre=+/usr/local/sbin/invz-nft-load $LOOPBACK_RULE
+# The baseline's own table: DNS through its resolver alone where the zone's agents run; the zone's port not from its tasks,
+# whose loopback connections reach their own listeners alone, as the zone's unit reaches its own.
 ExecStartPre=+/usr/local/sbin/invz-nft-load $WALLED_RULE
 $(filter_dropin "$FILTER_DIR/ranges")
 DROPIN

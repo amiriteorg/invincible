@@ -400,7 +400,7 @@ NodeTest.test(
   "the baseline's own table: where the zone's agents run, DNS only through the resolver and the tasks never on the zone's port; the guard takes it",
   (t) => {
     const dir = folder(t);
-    const rule = zone(dir, "walled_rule");
+    const rule = zone(dir, 'walled_rule "$ZONE_CGROUP" "$SLICE_CGROUP" 0x7b0003f4');
     NodeAssert.equal(rule.code, 0, rule.err);
     const zoneUnit = 'socket cgroupv2 level 2 "system.slice/invz-inv2t.service"';
     const tasks = 'socket cgroupv2 level 3 "invz.slice/invz-inv2t.slice/invz-inv2t-baseline.slice"';
@@ -417,6 +417,17 @@ NodeTest.test(
         `    ${tasks} ip daddr 172.31.243.3 meta l4proto { tcp, udp } th dport 53 accept comment "tasks: the resolver"`,
         `    ${tasks} meta l4proto { tcp, udp } th dport { 53, 853 } reject comment "tasks: no other DNS"`,
         `    ${tasks} oifname "lo" tcp dport 7491 reject with tcp reset comment "tasks: not the zone port"`,
+        "  }",
+        // The tasks' loopback connections a mark of their own (after the zone's egress marks them as the zone's), and
+        // a marked one lands on a listener of the tasks' own alone: never the zone unit's, nor anyone else's.
+        "  chain mark {",
+        "    type filter hook output priority 10; policy accept;",
+        `    ${tasks} oifname "lo" tcp dport 32768-60999 ct state new ct mark set 0x7b0003f4 comment "tasks: their own mark"`,
+        "  }",
+        "  chain in {",
+        "    type filter hook input priority 0; policy accept;",
+        `    iifname "lo" ct mark 0x7b0003f4 ct state new ${tasks} accept comment "tasks: their own listeners"`,
+        '    iifname "lo" ct mark 0x7b0003f4 ct state new reject with tcp reset comment "tasks: no other listener"',
         "  }",
         "}",
         "",
@@ -436,7 +447,7 @@ NodeTest.test(
     // Another zone unit and slice (the trial's): each level as its path is deep.
     const other = zone(
       dir,
-      'walled_rule "$1" "$2"',
+      'walled_rule "$1" "$2" 0x7b000001',
       "system.slice/bpft-z1.service",
       "bpft.slice/bpft-z1.slice",
     ).out;
@@ -448,11 +459,16 @@ NodeTest.test(
       other,
       /socket cgroupv2 level 2 "bpft\.slice\/bpft-z1\.slice" oifname "lo" tcp dport 7491 /u,
     );
+    // The tasks' mark is the zone's with 0x7b for its 0x7a; anything else isn't a mark walls gives.
+    NodeAssert.deepEqual(zone(dir, "task_mark 0x7a0003f4").out, "0x7b0003f4\n");
+    for (const bad of ["0x7b0003f4", "0x7a03f4", "7a0003f4", ""])
+      NodeAssert.equal(zone(dir, 'task_mark "$1"', bad).code, 1, bad);
+    NodeAssert.equal(zone(dir, 'walled_rule "$ZONE_CGROUP" "$SLICE_CGROUP" 0x7a0003f4').code, 1);
   },
 );
 
 NodeTest.test(
-  "the baseline slice's loopback rule is the zone's own, its cgroup swapped, and the guard takes it; anything else is refused",
+  "the zone's loopback mark is read from its one loopback rule, and anything else is refused",
   (t) => {
     const { root } = agents(t, {});
     const template = NodeFS.readFileSync(
@@ -465,26 +481,18 @@ NodeTest.test(
       rendered,
       template.replaceAll("@ZONE@", "inv2t").replaceAll("@MARK@", "0x7a0003f4"),
     );
-    const said = zone(root, 'loopback_rule "$1"', rendered);
-    NodeAssert.equal(said.code, 0, said.err);
-    NodeAssert.equal(
-      said.out.split("\n")[1],
-      'insert rule inet invz_inv2t_lo in iifname "lo" ct mark 0x7a0003f4 ct state new socket cgroupv2 level 3 "invz.slice/invz-inv2t.slice/invz-inv2t-baseline.slice" accept',
-    );
-    const rule = NodePath.join(root, "baseline.nft");
-    NodeFS.writeFileSync(rule, said.out);
-    const guard = NodeChildProcess.spawnSync(
-      "bash",
-      [NodePath.join(import.meta.dirname, "../ultra/nft-load.sh"), "--validate", rule],
-      { encoding: "utf8" },
-    );
-    NodeAssert.equal(guard.status, 0, guard.stderr);
+    NodeAssert.deepEqual(zone(root, 'zone_mark "$1"', rendered), {
+      code: 0,
+      out: "0x7a0003f4\n",
+      err: "",
+    });
     for (const text of [
       "",
       `${NodeFS.readFileSync(rendered, "utf8")}\n${NodeFS.readFileSync(rendered, "utf8")}`,
+      template.replaceAll("@ZONE@", "inv2t").replaceAll("@MARK@", "0x7b0003f4"),
     ]) {
       NodeFS.writeFileSync(rendered, text);
-      NodeAssert.deepEqual(zone(root, 'loopback_rule "$1"', rendered), {
+      NodeAssert.deepEqual(zone(root, 'zone_mark "$1"', rendered), {
         code: 1,
         out: "",
         err: `not the zone's one loopback rule in ${rendered}\n`,
@@ -609,10 +617,16 @@ NodeTest.test(
         .split("\n")
         .filter((line) => !line.startsWith("#")),
       [
-        `BindReadOnlyPaths=/etc/invz-inv2t/baseline/filter/hosts:/etc/hosts /etc/invz-inv2t/baseline/filter/ca-bundle.crt:${bundle} /etc/invz-inv2t/baseline/filter/resolv.conf:/etc/resolv.conf`,
+        // systemd-resolved's own folder (its varlink socket, the stub file /etc/resolv.conf names) an empty one, the
+        // resolver's resolv.conf the stub file in it; D-Bus (resolve1) out of reach.
+        "TemporaryFileSystem=/run/systemd/resolve:ro",
+        `BindReadOnlyPaths=/etc/invz-inv2t/baseline/filter/hosts:/etc/hosts /etc/invz-inv2t/baseline/filter/ca-bundle.crt:${bundle} /etc/invz-inv2t/baseline/filter/resolv.conf:/run/systemd/resolve/stub-resolv.conf`,
+        "InaccessiblePaths=-/run/dbus -/var/run/dbus",
         `Environment=${CA_VARIABLES.map((name) => `${name}=${bundle}`).join(" ")}`,
         `IPAddressAllow=${FILTER.ip} ${FILTER.resolverIp}`,
         "IPAddressDeny=140.82.112.0/20 2a0a:a440::/29",
+        // DNS-over-HTTPS by the big resolvers' addresses, no name to go through the filter.
+        "IPAddressDeny=1.1.1.1 1.0.0.1 8.8.8.8 8.8.4.4 9.9.9.9 149.112.112.112 208.67.222.222 208.67.220.220 2606:4700:4700::1111 2606:4700:4700::1001 2001:4860:4860::8888 2001:4860:4860::8844 2620:fe::fe 2620:fe::9 2620:119:35::35 2620:119:53::53",
       ],
     );
     NodeAssert.deepEqual(
@@ -1039,5 +1053,71 @@ NodeTest.test(
         `teardown called itself done (${labels})`,
       );
     }
+  },
+);
+
+NodeTest.test(
+  "the installed agent's folder is hidden only where it's a real folder all the way from the home, looked at as the zone's user",
+  (t) => {
+    const home = folder(t);
+    const agent = NodePath.join(home, ".local/lib/agents/invincible-agent-b3274633487f-baseline");
+    NodeFS.mkdirSync(agent, { recursive: true });
+    NodeAssert.deepEqual(zone(home, 'real_dirs "$1" "$2"', agent, home), {
+      code: 0,
+      out: "",
+      err: "",
+    });
+    // A link anywhere on the way: hiding it would hide where it points, and leave the folder open.
+    const elsewhere = folder(t);
+    for (const linked of [
+      ".local",
+      ".local/lib/agents",
+      ".local/lib/agents/invincible-agent-b3274633487f-baseline",
+    ]) {
+      const at = NodePath.join(home, linked);
+      NodeFS.renameSync(at, NodePath.join(elsewhere, "moved"));
+      NodeFS.symlinkSync(NodePath.join(elsewhere, "moved"), at);
+      const said = zone(home, 'real_dirs "$1" "$2"', agent, home);
+      NodeAssert.equal(said.code, 1, linked);
+      NodeAssert.match(said.err, /isn't a real folder all the way from the zone's home/u, linked);
+      NodeFS.rmSync(at);
+      NodeFS.renameSync(NodePath.join(elsewhere, "moved"), at);
+    }
+    NodeAssert.equal(
+      zone(home, 'real_dirs "$1" "$2"', "/opt/elsewhere", home).code,
+      1,
+      "outside the home",
+    );
+    // The host's /etc/resolv.conf is systemd-resolved's stub file, which the zone's walls replace; anything else is refused.
+    const stub = NodePath.join(home, "stub-resolv.conf");
+    NodeFS.writeFileSync(stub, "nameserver 127.0.0.53\n");
+    const link = NodePath.join(home, "resolv.conf");
+    NodeFS.symlinkSync(stub, link);
+    // As readlink -f gives it: the stub file's real path (here /var is a link to /private/var).
+    const real = NodeFS.realpathSync(stub);
+    NodeAssert.equal(zone(home, 'stub_resolv "$1" "$2"', link, real).code, 0);
+    const plain = NodePath.join(home, "plain.conf");
+    NodeFS.writeFileSync(plain, "nameserver 1.1.1.1\n");
+    const refused = zone(home, 'stub_resolv "$1" "$2"', plain, real);
+    NodeAssert.equal(refused.code, 1);
+    NodeAssert.match(refused.err, /isn't systemd-resolved's stub file/u);
+  },
+);
+
+NodeTest.test(
+  "a container or network is the baseline's own by the label its steps give, a trial's its own",
+  (t) => {
+    const dir = folder(t);
+    const label = (value, name) =>
+      zone(
+        dir,
+        `LABELS=$1; BASELINE_LABEL=$2; ${DOCKER}; owned container "$3"`,
+        `bp-filter-trial=${name}`,
+        value,
+        "bp-filter-trial",
+      ).out;
+    NodeAssert.equal(label("trial-4242", "trial-4242"), "ours\n");
+    NodeAssert.equal(label("trial-4242", "inv2t"), "another's\n");
+    NodeAssert.equal(zone(dir, 'printf "%s\\n" "$BASELINE_LABEL"').out, "inv2t\n");
   },
 );

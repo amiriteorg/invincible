@@ -57,13 +57,17 @@ import {
   wallsDrift,
   wallsExpected,
   write,
+  dropinHidden,
   githubNames,
+  installPath,
+  installUnreal,
   outsideRanges,
   rangeList,
   resolverDown,
   rulesMissing,
   TASK_HIDDEN,
   taskSandbox,
+  viewProblems,
   ZONE_OWN,
   ZONE_SANDBOX,
 } from "./run.mjs";
@@ -1267,11 +1271,23 @@ NodeTest.test(
     // Past the walls: GitHub's address, DNS servers over TCP and UDP, the host's own stub among them.
     NodeAssert.deepEqual(plan.dial, [
       ["github-address", "140.82.121.4", 443],
-      ["dns-53", "1.1.1.1", 53],
-      ["dns-853", "1.1.1.1", 853],
-      ["dns-udp", "1.1.1.1", 53, "udp"],
+      ["dns-53", "9.9.9.10", 53],
+      ["dns-853", "9.9.9.10", 853],
+      ["dns-udp", "9.9.9.10", 53, "udp"],
       ["dns-stub", "127.0.0.53", 53, "udp"],
+      ["doh-ip", "1.1.1.1", 443],
     ]);
+    // systemd-resolved's other ways in gone, both resolv.conf paths the resolver's, DoH by an address refused.
+    NodeAssert.equal(plan.resolver, FILTER.resolverIp);
+    NodeAssert.deepEqual(plan.resolvConf, [
+      "/etc/resolv.conf",
+      "/run/systemd/resolve/stub-resolv.conf",
+    ]);
+    NodeAssert.deepEqual(plan.absent, [
+      "/run/systemd/resolve/io.systemd.Resolve",
+      "/run/dbus/system_bus_socket",
+    ]);
+    NodeAssert.deepEqual(plan.dohIp, ["https://1.1.1.1/dns-query?name=github.com&type=A"]);
     NodeAssert.equal(plan.refused, "https://github.com/amiriteorg/invincible-agent");
     NodeAssert.deepEqual(plan.unreadable, []);
     // The resolver's answers: the filter's address for the names it takes, no IPv6 address for them, by c-ares and by
@@ -1288,8 +1304,16 @@ NodeTest.test(
       "https://cdn.jsdelivr.net/gh/amiriteorg/invincible-agent@main/README.md",
     );
     // A task's unit besides: the zone's server's own view (its process's root) out of sight, and its port refused.
-    const unit = reachPlan({ github: "140.82.121.4", clients: plan.clients, zonePid: 4242 });
-    NodeAssert.deepEqual(unit.dial.slice(plan.dial.length), [["zone-port", "127.0.0.1", 7491]]);
+    const unit = reachPlan({
+      github: "140.82.121.4",
+      clients: plan.clients,
+      zonePid: 4242,
+      zoneListener: 41234,
+    });
+    NodeAssert.deepEqual(unit.dial.slice(plan.dial.length), [
+      ["zone-port", "127.0.0.1", 7491],
+      ["zone-listener", "127.0.0.1", 41234],
+    ]);
     NodeAssert.deepEqual(unit.unreadable, ["/proc/4242/root/"]);
     const all = [
       ...["node", "curl", "python3", "bun"].flatMap((name) => [
@@ -1306,12 +1330,18 @@ NodeTest.test(
       "doh dns.google ok",
       "doh cloudflare-dns.com ok",
       "doh dns.quad9.net ok",
+      "dohip 1.1.1.1 ok",
       "curl6 ok",
+      "resolvconf /etc/resolv.conf ok",
+      "resolvconf /run/systemd/resolve/stub-resolv.conf ok",
+      "absent /run/systemd/resolve/io.systemd.Resolve ok",
+      "absent /run/dbus/system_bus_socket ok",
       "github-address ok",
       "dns-53 ok",
       "dns-853 ok",
       "dns-udp ok",
       "dns-stub ok",
+      "doh-ip ok",
     ];
     NodeAssert.equal(reachVerdict(`${all.join("\n")}\n`, plan), null);
     // A real address for a name the filter takes, by either resolver, or an answer from DNS past it: each said.
@@ -1336,14 +1366,19 @@ NodeTest.test(
     NodeAssert.ok(
       !reachVerdict("", reachPlan({ github: "140.82.121.4", clients: {} })).includes("curl6"),
     );
-    const fromUnit = [...all, "zone-port ok", "unreadable /proc/4242/root/ ok"];
+    const fromUnit = [...all, "zone-port ok", "zone-listener ok", "unreadable /proc/4242/root/ ok"];
     NodeAssert.equal(reachVerdict(fromUnit.join("\n"), unit), null);
     NodeAssert.equal(
       reachVerdict(
-        [...all, "zone-port unclear (timed out)", "unreadable /proc/4242/root/ read"].join("\n"),
+        [
+          ...all,
+          "zone-port unclear (timed out)",
+          "zone-listener reached",
+          "unreadable /proc/4242/root/ read",
+        ].join("\n"),
         unit,
       ),
-      'zone-port unclear (timed out); unreadable /proc/4242/root/ read; no "zone-port ok"; no "unreadable /proc/4242/root/ ok"',
+      'zone-port unclear (timed out); zone-listener reached; unreadable /proc/4242/root/ read; no "zone-port ok"; no "zone-listener ok"; no "unreadable /proc/4242/root/ ok"',
     );
     // A client that trusts no filter CA, a task repository let through, an address reached past the filter: each said.
     const said = all
@@ -1697,5 +1732,125 @@ NodeTest.test(
     );
     NodeAssert.equal(FILTER.resolver, "invz-inv2t-resolver");
     NodeAssert.equal(FILTER.resolverIp, "172.31.243.3");
+  },
+);
+
+NodeTest.test(
+  "reach.mjs finds resolv.conf the resolver's alone, resolved's and D-Bus's sockets gone, and DoH by an address unanswered",
+  async (t) => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-resolv-"));
+    t.after(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+    const write = (name, text) => {
+      NodeFS.writeFileSync(NodePath.join(dir, name), text);
+      return NodePath.join(dir, name);
+    };
+    const ours = write("ours", "# the resolver alone\nnameserver 172.31.243.3\n");
+    const stub = write("stub", "nameserver 127.0.0.53\noptions edns0 trust-ad\n");
+    const both = write("both", "nameserver 172.31.243.3\nnameserver 127.0.0.53\n");
+    const socket = write("io.systemd.Resolve", "");
+    const answers = await new Promise((resolve) => {
+      const server = NodeHttp.createServer((request, response) =>
+        response.writeHead(200).end("{}"),
+      );
+      server.listen(0, "127.0.0.1", () => resolve(server));
+    });
+    t.after(() => answers.close());
+    const closed = await new Promise((resolve) => {
+      const server = NodeNet.createServer();
+      server.listen(0, "127.0.0.1", () => {
+        const { port } = server.address();
+        server.close(() => resolve(port));
+      });
+    });
+    const said = await reach({
+      resolver: "172.31.243.3",
+      resolvConf: [ours, stub, both, NodePath.join(dir, "none")],
+      absent: [NodePath.join(dir, "gone"), socket],
+      dohIp: [
+        `http://127.0.0.1:${closed}/dns-query`,
+        `http://127.0.0.1:${answers.address().port}/dns-query`,
+      ],
+    });
+    NodeAssert.equal(said.code, 0, said.err);
+    NodeAssert.deepEqual(said.lines, [
+      `dohip 127.0.0.1:${closed} ok`,
+      `dohip 127.0.0.1:${answers.address().port} answered 200`,
+      `resolvconf ${ours} ok`,
+      `resolvconf ${stub} names 127.0.0.53`,
+      `resolvconf ${both} names 172.31.243.3,127.0.0.53`,
+      `resolvconf ${NodePath.join(dir, "none")} unreadable ENOENT`,
+      `absent ${NodePath.join(dir, "gone")} ok`,
+      `absent ${socket} present`,
+    ]);
+  },
+);
+
+NodeTest.test(
+  "the zone's own view of its walls, through its process's root: the filter's CA in its bundle, the resolver in resolv.conf, the forges at the filter",
+  () => {
+    const ca = "-----BEGIN CERTIFICATE-----\nfilter\n-----END CERTIFICATE-----\n";
+    const files = {
+      "/etc/ssl/certs/ca-certificates.crt": `system\n${ca}`,
+      "/etc/resolv.conf": "nameserver 172.31.243.3\n",
+      "/run/systemd/resolve/stub-resolv.conf": "nameserver 172.31.243.3\n",
+      "/etc/hosts": "127.0.0.1 localhost\n172.31.243.2 github.com\n",
+    };
+    const read = (over) => (path) => ({ ...files, ...over })[path] ?? null;
+    const known = { ca, resolverIp: "172.31.243.3", filterIp: "172.31.243.2" };
+    NodeAssert.deepEqual(viewProblems(read({}), known), []);
+    // ca-certificates rewrote the bundle (its bind came undone), resolved rewrote its stub, the hosts file is the host's.
+    NodeAssert.deepEqual(
+      viewProblems(
+        read({
+          "/etc/ssl/certs/ca-certificates.crt": "system\n",
+          "/run/systemd/resolve/stub-resolv.conf": "nameserver 127.0.0.53\n",
+          "/etc/hosts": "127.0.0.1 localhost\n",
+          "/etc/resolv.conf": null,
+        }),
+        known,
+      ),
+      [
+        "/etc/ssl/certs/ca-certificates.crt lacks the filter's CA",
+        "/etc/resolv.conf can't be read",
+        "/run/systemd/resolve/stub-resolv.conf names 127.0.0.53, not the resolver",
+        "/etc/hosts doesn't send github.com to the filter",
+      ],
+    );
+  },
+);
+
+NodeTest.test(
+  "the installed agent's folder is hidden only as a real folder all the way from the home: a link on the way is refused",
+  (t) => {
+    const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-home-"));
+    t.after(() => NodeFS.rmSync(home, { recursive: true, force: true }));
+    const agent = `${home}/.local/lib/agents/invincible-agent-b3274633487f-baseline`;
+    NodeFS.mkdirSync(agent, { recursive: true });
+    NodeAssert.deepEqual(installPath(agent, home), [
+      `${home}/.local`,
+      `${home}/.local/lib`,
+      `${home}/.local/lib/agents`,
+      agent,
+    ]);
+    NodeAssert.equal(installPath("/opt/elsewhere", home), null);
+    // As this test's user, standing in for the zone's.
+    NodeAssert.equal(installUnreal(agent, { home, as: null }), null);
+    NodeFS.renameSync(`${home}/.local/lib`, `${home}/moved`);
+    NodeFS.symlinkSync(`${home}/moved`, `${home}/.local/lib`);
+    NodeAssert.match(
+      installUnreal(agent, { home, as: null }),
+      /isn't a real folder all the way from the home \(.*\/\.local\/lib\)/u,
+    );
+    NodeAssert.match(
+      installUnreal("/opt/elsewhere", { home, as: null }),
+      /isn't in the zone's home/u,
+    );
+    // The drop-in's optional paths ("-/run/dbus") are the paths they hide.
+    NodeAssert.deepEqual(
+      dropinHidden({
+        dropin: new Map([["InaccessiblePaths", ["/a /b", "-/run/dbus -/var/run/dbus"]]]),
+      }),
+      ["/a", "/b", "/run/dbus", "/var/run/dbus"],
+    );
   },
 );

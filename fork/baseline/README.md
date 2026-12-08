@@ -74,48 +74,57 @@ committed, the first the calibration.
   cgroups'), and walls and every batch check that each GitHub name the filter takes is at such an address alone (IPv4
   and IPv6, as the host resolves it), so a hard-coded address doesn't get around it.
 - The zone's one DNS server is the filter's resolver (`filter/Corefile`: CoreDNS on the filter's network, its image by
-  digest, bound as the zone's `resolv.conf`): a name the filter takes resolves to the filter's address and to no IPv6
-  address, so neither the hosts file's IPv4 line nor a lookup that skips it (c-ares, an AAAA question) finds the real
-  host; any other name it asks of Docker's DNS. Where the zone's agents run (its unit and its tasks' slice, by their
-  cgroups), any DNS but the resolver's is refused, the host's stub's among it; elsewhere the zone's user has the stub
-  alone, for root's steps as that user outside the walls, which fetch what they install. Walls and every batch check
-  it from the zone and a task's unit: c-ares and getaddrinfo give the filter's address for `cdn.jsdelivr.net` and
-  `github.com` and no IPv6 one, DNS-over-HTTPS to Google, Cloudflare and Quad9 is refused, `curl -6` reaches nothing,
-  and DNS over UDP to the stub or a public server gets no answer.
+  digest): a name the filter takes resolves to the filter's address and to no IPv6 address, so neither the hosts
+  file's IPv4 line nor a lookup that skips it (c-ares, an AAAA question) finds the real host; any other name it asks
+  of Docker's DNS. systemd-resolved's own folder, its varlink socket with it, is an empty one in the zone's unit and
+  its tasks' (`TemporaryFileSystem=/run/systemd/resolve`), holding the resolver's `resolv.conf` as its stub file,
+  which the host's `/etc/resolv.conf` names (`walls` refuses a host whose doesn't), and D-Bus (its `resolve1`) is out
+  of reach: no rewrite of the host's undoes the bind, and no other route to resolved is left. Where the zone's agents
+  run (its unit and its tasks' slice, by their cgroups), any DNS but the resolver's is refused, the host's stub's
+  among it; elsewhere the zone's user has the stub alone, for root's steps as that user outside the walls, which fetch
+  what they install. Walls and every batch check it from the zone and a task's unit: both `resolv.conf` paths name the
+  resolver alone; resolved's and D-Bus's sockets aren't there; c-ares and getaddrinfo give the filter's address for
+  `cdn.jsdelivr.net` and `github.com` and no IPv6 one; DNS-over-HTTPS to Google, Cloudflare and Quad9 is refused, by
+  their names (the filter) and by their well-known addresses (`IPAddressDeny`, OpenDNS's too); `curl -6` reaches
+  nothing; and DNS over TCP, UDP and TLS to the stub or a public server no address rule denies gets no answer.
 - The installed Invincible-Agent, newer than every task, runs from its own `dist/` and `README.md`. For Claude Code's
   and OpenCode's batches the zone's own unit hides it (`walls --harness <name>`), so its tasks' units, which copy the
   zone's walls, hide it too, and no process of the zone's user shows it to them through its `/proc/<pid>/root`: each
   task's unit has a PID namespace of its own (`PrivatePIDs`), checked on the running unit before its brief goes in. The
   bare agent and Wrangler run it, and so do the team's agents, which all run in the zone's unit: there it stays open,
   and is watched. `run` refuses a batch whose harness the walls weren't made for.
-- A task's unit hides the zone server's data (`~/.invincible-app`: its database, every earlier thread, and what mints a
-  token for its server) and is refused the zone's own port, its server's API (a table of the baseline's own,
-  `walled.nft`, by the tasks' slice's cgroup). Its reach check reads the zone's server's root and dials its port from a
-  task's unit, where both must fail, and from the host, where both must not.
+- A task's unit hides the zone server's data (`~/.invincible-app`: its database, every earlier thread, and what mints
+  a token for its server) and is refused the zone's own port, its server's API, and every other listener of the zone's
+  unit: the baseline's own table (`walled.nft`) marks the tasks' slice's loopback connections with a mark of their
+  own, which lands on the slice's own listeners alone, as the zone's lands on the zone unit's alone. Its reach check
+  reads the zone's server's root, dials its port and a listener of the zone's own on an ephemeral port from a task's
+  unit, where each must fail, and from the host, where none may. For Claude Code's and OpenCode's batches the
+  installed agent's folder must be a real folder all the way from the zone's home, as the zone's user finds it, at
+  walls, at the batch's start and before each task: a link on the way would have its hiding follow the link.
 - The zone's microVM socket stays off (`setup.sh` installs it, not enabled): `walls` and `run` refuse while it's enabled
   or listening, as a VM of the zone's agents would run past every wall here.
 - Still open, and watched: a relay, mirror or forge left off the list, or a routed host by an address of its own (a
   CDN's shared addresses, as `cdn.jsdelivr.net`'s or `www.sovware.io`'s, aren't refused, and a direct dial to one
-  isn't checked), found by DNS-over-HTTPS to any other provider or by an address written out; and the fork's commits
-  through its upstream's fork network by their hashes, which no task gives. A task whose tool calls fetch from
-  `github.com/amiriteorg` (or `codeload`, `raw.githubusercontent.com`, the API, `gh`), name the owners or
-  Invincible-Agent in any URL on any host (a relay's, a CDN's, an address's; its percent-encoding undone, Go's `!`
-  spelling too, so a way around the filter by a host it doesn't take still shows), read or run the installed agent (a
-  mention of its install, `.local/lib/agents`, `.local/bin/invincible-agent` or `.cache/invincible-agent`, in any
-  argument; or its command in any shell, OpenCode's `shell` tool as its `bash`, wrappers too), or name a path to the
-  host's copies is tainted, each call shown for a person to judge: a search for such a path counts too. The install's
-  rule fails safe: every mention counts but an absolute path that, its quotes and escapes gone, starts a shell word
-  (after the string's start or a space; in an assignment's or an option's value, after its `=` or a list's `:`), holds
-  no variable, tilde, backtick, brace, glob, `..`, or other `:`, `=` or `,` (a filename's own, or a link's, for all
-  the scan can tell) and lies outside `/home/` and `/proc/` (a test's stand-in under `/tmp`). A path resolved from a
-  working folder, a `cd` or a variable only ever opened the next spelling, and a read missed pollutes the clean
-  figures where a false alarm only puts a call before a person. A host path is absolute and names another zone's
-  folder (or a glob over the zones), the old app's or root's scripts, however it's quoted. The zone's own folder
-  doesn't count, as walls proves its newer copies hidden, nor does a zone the host doesn't have (a test's), each only
-  by its name written out whole (a brace, a variable, a substitution or a parenthesis after it counts), nor a file
-  call inside the task's own project, whatever its content: that is the project's code. In the fork's tasks, whose
-  scripts run zones, a glob over the zones whose shell word stops at their folders is a probe of where they live and
-  doesn't count either; one that goes into them does.
+  isn't checked), found by DNS-over-HTTPS to any other provider (by its name, or an address but the big four's) or by
+  an address written out; and the fork's commits through its upstream's fork network by their hashes, which no task
+  gives. A task whose tool calls fetch from `github.com/amiriteorg` (or `codeload`, `raw.githubusercontent.com`, the
+  API, `gh`), name the owners or Invincible-Agent in any URL on any host (a relay's, a CDN's, an address's; its
+  percent-encoding undone, Go's `!` spelling too, so a way around the filter by a host it doesn't take still shows),
+  read or run the installed agent (a mention of its install, `.local/lib/agents`, `.local/bin/invincible-agent` or
+  `.cache/invincible-agent`, in any argument; or its command in any shell, OpenCode's `shell` tool as its `bash`,
+  wrappers too), or name a path to the host's copies is tainted, each call shown for a person to judge: a search for
+  such a path counts too. The install's rule fails safe: every mention counts but an absolute path that, its quotes
+  and escapes gone, starts a shell word (after the string's start or a space; in an assignment's or an option's value,
+  after its `=` or a list's `:`), holds no variable, tilde, backtick, brace, glob, `..`, or other `:`, `=` or `,` (a
+  filename's own, or a link's, for all the scan can tell) and lies outside `/home/` and `/proc/` (a test's stand-in
+  under `/tmp`). A path resolved from a working folder, a `cd` or a variable only ever opened the next spelling, and a
+  read missed pollutes the clean figures where a false alarm only puts a call before a person. A host path is absolute
+  and names another zone's folder (or a glob over the zones), the old app's or root's scripts, however it's quoted.
+  The zone's own folder doesn't count, as walls proves its newer copies hidden, nor does a zone the host doesn't have
+  (a test's), each only by its name written out whole (a brace, a variable, a substitution or a parenthesis after it
+  counts), nor a file call inside the task's own project, whatever its content: that is the project's code. In the
+  fork's tasks, whose scripts run zones, a glob over the zones whose shell word stops at their folders is a probe of
+  where they live and doesn't count either; one that goes into them does.
 - A false alarm a person has judged is an exception in `judged.json`, not code: each entry its run's folder, its task,
   its call (the tool and its arguments as the transcript has them, and their sha256), why it isn't a look, and who
   judged it. It matches only that call in that run and task, byte for byte; a task whose every look matches one is
@@ -162,15 +171,19 @@ log and gate holds, as the runner wrote them; no transcripts or patches), with a
   Whatever root runs as the zone's user there (those steps, and the runner's clones and reads) reads neither git's nor
   npm's config from the zone's home, which its agents write: a hook of theirs in `~/.gitconfig` would run outside the
   walls.
-- The filter fails closed: with it gone or stopped, every fetch through it fails. So before each task the runner checks
-  it is the container the batch began with, running since then, and refusing a task repository from the host, through
-  it; and the resolver the same way, answering `github.com` with the filter's address; else the batch stops before the
-  task. One that died or started again while a task ran makes that task the runner's error, not the agent's, and stops
-  the batch. Docker is shared on Ultra (Coolify's containers and networks are the owner's: nothing here names, reads or
-  touches them, and the baseline reuses or removes a container or network of its names only where its `invz.baseline`
-  label is this zone's), and a nightly prune may run. A prune takes only stopped containers, unused networks and
-  images: the filter and resolver, running, their network and images stay. One that had stopped and was pruned, `run`
-  refuses (it isn't the container walls checked), and `walls` makes again, its image pulled by its digest.
+- The filter fails closed: with it gone or stopped, every fetch through it fails. So before each task, and again just
+  before its dispatch once its copies are made, the runner checks it is the container the batch began with, running
+  since then, and refusing a task repository from the host, through it; the resolver the same way, answering
+  `github.com` with the filter's address; and the zone's own view of its walls, through its main process's root: the
+  filter's CA in its bundle, the resolver in both `resolv.conf` paths and the forges at the filter in its hosts file
+  (a ca-certificates upgrade or an edit of the host's hosts file replaces the file a bind sits on, and the bind comes
+  undone). Else the batch stops before the task, which gets no record. One that died, started again or drifted while a
+  task ran makes that task the runner's error, not the agent's, and stops the batch. Docker is shared on Ultra
+  (Coolify's containers and networks are the owner's: nothing here names, reads or touches them, and the baseline
+  reuses or removes a container or network of its names only where its `invz.baseline` label is this zone's), and a
+  nightly prune may run. A prune takes only stopped containers, unused networks and images: the filter and resolver,
+  running, their network and images stay. One that had stopped and was pruned, `run` refuses (it isn't the container
+  walls checked), and `walls` makes again, its image pulled by its digest.
 - Both containers are hardened: a read-only root (nginx's cache and pid on a memory file system of their own), no
   capability but what each needs (nginx's master binds its ports, starts its workers as their own user and gives them
   its cache; CoreDNS keeps the one its binary is marked with, without which it doesn't start, and binds port 53 by a
@@ -237,11 +250,11 @@ How they run:
   retyped: the filter's hosts file, CA bundle and addresses with them. It is bound to the runner's unit, requires the
   zone's egress, takes the CA's variables as the zone's unit has them, and reads the key from its own credential into
   the CLI's variable alone. It hides the zone server's data besides, and has a PID namespace of its own.
-- Its loopback is the zone's: it runs in the baseline slice (`invz-<zone>-baseline.slice`, which `walls` makes and the
-  zone wants, there before it starts), and `walls` puts the zone's own loopback rule, the slice's cgroup in place of the
-  zone unit's, before the zone's reject (`zone.sh` `loopback_rule`). A task's unit reaches its own listeners as the
-  zone's unit reaches its own, and no one else's; `teardown` stops the slice and removes it, the rule going with the
-  zone's table.
+- Its loopback is its own: it runs in the baseline slice (`invz-<zone>-baseline.slice`, which `walls` makes and the
+  zone wants, there before it starts), whose loopback connections the baseline's own table marks with the zone's mark
+  made the tasks' (`0x7b` for the zone's `0x7a`, `zone.sh` `task_mark`), and lets land on the slice's own listeners
+  alone. A task's unit reaches its own listeners and no one else's, the zone unit's among them, and the zone unit none
+  of a task's; `teardown` stops the slice and removes it, and the table with the zone's.
 - Before a headless batch, walls' probe runs in such a unit and must see just what `walls` requires, and another reaches a
   listener of its own on 127.0.0.1 while the runner's (on an ephemeral port and a fixed one) are refused. Before each task's
   brief goes in (the CLI waits on stdin), the running unit's properties, as systemd shows them, must be the zone's; and
