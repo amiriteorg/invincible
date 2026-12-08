@@ -253,6 +253,8 @@ export default workflow(
       retry?: { readonly state: string; readonly notes: Result["notes"]; readonly failing: string };
       ceiling: number | null;
       who: string;
+      // What the threads it went on from, in new ones, used.
+      earlier?: ReadonlyArray<NonNullable<Result["usage"]>>;
     }> = [];
     // The spend ceilings (TEAM.md, "Spend"): why the parts went one at a time, if they did; the ceilings of the
     // integrator's thread and of the one part's (or none); whether a reviewer's thread is still to hold a share.
@@ -280,9 +282,13 @@ export default workflow(
         const spent = yield* spentSoFar(`cost/${views}`, run.id);
         yield* title(teamTitle(payload.task, now, spent));
       });
-    const costOf = (part: { result: Result; first?: Result }) =>
+    const costOf = (part: {
+      result: Result;
+      first?: Result;
+      earlier?: ReadonlyArray<NonNullable<Result["usage"]>>;
+    }) =>
       spentOf(
-        [part.first?.usage, part.result.usage].filter(
+        [part.first?.usage, ...(part.earlier ?? []), part.result.usage].filter(
           (usage): usage is NonNullable<typeof usage> => usage !== null && usage !== undefined,
         ),
       );
@@ -871,14 +877,23 @@ export default workflow(
         const freshOf = new Map(anew.map((index, at) => [index, fresh[at] ?? 0] as const));
         const went = yield* Effect.all(
           [...stopped, ...stalled].map((index) => resumePart(index, resumes, freshOf.get(index))),
-          { concurrency: "unbounded" },
+          { concurrency: ranOneByOne === null ? "unbounded" : 1 },
         );
         for (const { index, result } of went) {
           const current = parts[index]!;
           const share = freshOf.get(index);
           parts[index] = {
             ...current,
-            ...(share === undefined ? {} : { ceiling: share, who: whoOf(index) }),
+            ...(share === undefined
+              ? {}
+              : {
+                  ceiling: share,
+                  who: whoOf(index),
+                  earlier: [
+                    ...(current.earlier ?? []),
+                    ...(current.result.usage === null ? [] : [current.result.usage]),
+                  ],
+                }),
             result: {
               ...result,
               head: result.head ?? current.result.head,
@@ -920,7 +935,7 @@ export default workflow(
               (child) => ({ index, result: ended(index, current.attempt, child) }),
             );
           }),
-          { concurrency: "unbounded" },
+          { concurrency: ranOneByOne === null ? "unbounded" : 1 },
         );
         for (const { index, result } of fixed) {
           const current = parts[index]!;
@@ -1235,14 +1250,21 @@ export default workflow(
       yield* phase("parts");
       partsBegun = true;
       ranOneByOne = bounds.budget.totalUsd === undefined ? null : uncappedAgent(agents);
-      const shares =
-        ranOneByOne === null
+      // At once, the marked parts hold their ceilings together: each part's own agent says whether it holds one.
+      const marked = plan.parts.flatMap((_, index) =>
+        agentFor(agents, index + 1, 1)?.ceiling === true ? [index] : [],
+      );
+      const markedShares =
+        ranOneByOne === null && marked.length > 0
           ? yield* ceilingFor(
               "parts/ceilings",
-              plan.parts.map((_, index) => `part-${index + 1}-1`),
-              agents[0],
+              marked.map((index) => `part-${index + 1}-1`),
+              agentFor(agents, marked[0]! + 1, 1),
             )
-          : plan.parts.map(() => null);
+          : [];
+      const shares = plan.parts.map((_, index) =>
+        marked.includes(index) ? (markedShares[marked.indexOf(index)] ?? null) : null,
+      );
       parts = yield* Effect.all(
         plan.parts.map((_, index) => runPart(index, shares[index] ?? null)),
         { concurrency: ranOneByOne === null ? "unbounded" : 1 },
@@ -1260,16 +1282,25 @@ export default workflow(
             yield* retireCeiling(`part/${index + 1}/retire`, run.id, parts[index]!.who);
           }
         }
-        const shares = yield* ceilingFor(
-          "parts/retry/ceilings",
-          late.map((index) => `part-${index + 1}-2`),
-          agentFor(agents, late[0]! + 1, 2),
-        );
+        const marked = late.filter((index) => agentFor(agents, index + 1, 2)?.ceiling === true);
+        const lateShares =
+          marked.length === 0
+            ? []
+            : yield* ceilingFor(
+                "parts/retry/ceilings",
+                marked.map((index) => `part-${index + 1}-2`),
+                agentFor(agents, marked[0]! + 1, 2),
+              );
         const retried = yield* Effect.all(
-          late.map((index, at) =>
-            retryPart(index, parts[index]!.result, parts[index]!, shares[at] ?? null),
+          late.map((index) =>
+            retryPart(
+              index,
+              parts[index]!.result,
+              parts[index]!,
+              marked.includes(index) ? (lateShares[marked.indexOf(index)] ?? null) : null,
+            ),
           ),
-          { concurrency: "unbounded" },
+          { concurrency: ranOneByOne === null ? "unbounded" : 1 },
         );
         for (const [at, index] of late.entries())
           parts[index] = { ...parts[index]!, ...retried[at]! };

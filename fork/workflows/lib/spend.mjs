@@ -191,9 +191,12 @@ export function holdCeilings(name, team, whos, parties = whos.length) {
   return T3.within(`team-ceilings:${team}`, { limit: 1 }, hold);
 }
 
-/** `who`'s thread won't turn again: what its ceiling still holds goes back to what the budget leaves. */
+/**
+ * `who`'s thread won't turn again: what its ceiling still holds goes back to what the budget leaves. Under the holds' own
+ * lock, so a hold never reads usage from before a retirement with the ledger from after it.
+ */
 export function retireCeiling(name, team, who) {
-  return T3.step(
+  const retire = T3.step(
     name,
     { returns: Schema.Boolean },
     Effect.as(
@@ -206,6 +209,7 @@ export function retireCeiling(name, team, who) {
       true,
     ),
   );
+  return T3.within(`team-ceilings:${team}`, { limit: 1 }, retire);
 }
 
 /** What the run's threads spent past their ceilings, read as it ends: the lines for its result. */
