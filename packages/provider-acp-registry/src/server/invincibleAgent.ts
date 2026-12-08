@@ -1,22 +1,37 @@
 /**
- * Invincible-Agent beside the ACP Registry's agents (FORK.md, "How it differs"). npm installs the
- * version a release pins from the npm registry into a folder of its own, checked against the
- * tarball's integrity the release pins too; a release moves the pin. Its model and API key are
- * its own environment variables.
+ * Invincible-Agent beside the ACP Registry's agents (FORK.md, 11.): npm installs the version and
+ * tarball a release pins into a folder of its own. Its page updates it to npm's newest version,
+ * which the server then runs until a release moves the pin. Its keys are its environment's.
  */
-import type { AcpRegistrySearchAgent, AcpRegistrySearchResult } from "@t3tools/contracts";
+import {
+  ProviderDriverKind,
+  type AcpRegistrySearchAgent,
+  type AcpRegistrySearchResult,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
+import {
+  createProviderVersionAdvisory,
+  type ProviderMaintenanceCapabilities,
+} from "@t3tools/provider-core/server/maintenanceResolver";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSpawnCommand, SpawnExecutableResolution } from "@t3tools/shared/shell";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import type * as PlatformError from "effect/PlatformError";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -34,6 +49,16 @@ export const INVINCIBLE_AGENT_VERSION = "0.2.0";
  * matches no tarball, so every install refuses until the published one's integrity replaces it.
  */
 export const INVINCIBLE_AGENT_INTEGRITY = "sha512-TODO-at-publish";
+const DRIVER_KIND = ProviderDriverKind.make("acpRegistry");
+const NPM_LATEST_URL = `https://registry.npmjs.org/${PACKAGE_NAME}/latest`;
+const LATEST_TIMEOUT = "4 seconds";
+// As the server keeps other agents' latest versions: an hour once found, a minute after a miss.
+const LATEST_FOUND_TTL_MS = 60 * 60 * 1_000;
+const LATEST_MISSING_TTL_MS = 60 * 1_000;
+/** The version a server runs in place of its release's pin, in the agent's folder. */
+const CHOICE_FILE = "chosen.json";
+// A version also names its folder and npm's spec, so the registry's answer must be a plain one.
+const PLAIN_VERSION = /^\d+\.\d+\.\d+$/u;
 const REPOSITORY = "https://github.com/amiriteorg/invincible-agent";
 const NAME = "Invincible-Agent";
 const AUTHORS = ["amiriteorg"];
@@ -62,9 +87,29 @@ const SEARCH_AGENT: AcpRegistrySearchAgent = {
   integrity: "registry",
 };
 
+interface Release {
+  readonly version: string;
+  readonly integrity: string;
+}
+const PIN: Release = { version: INVINCIBLE_AGENT_VERSION, integrity: INVINCIBLE_AGENT_INTEGRITY };
+const isPlainRelease = (release: Release) =>
+  PLAIN_VERSION.test(release.version) && release.integrity.startsWith("sha512-");
+
 const Receipt = Schema.Struct({ version: Schema.String, integrity: Schema.String });
 const decodeReceipt = Schema.decodeUnknownOption(Schema.fromJsonString(Receipt));
 const encodeReceipt = Schema.encodeSync(Schema.fromJsonString(Receipt));
+// With the pin it was chosen over: a release that moves the pin starts its agents on the new one.
+const Choice = Schema.Struct({
+  version: Schema.String,
+  integrity: Schema.String,
+  pin: Schema.String,
+});
+const decodeChoice = Schema.decodeUnknownOption(Schema.fromJsonString(Choice));
+const encodeChoice = Schema.encodeSync(Schema.fromJsonString(Choice));
+const NpmLatest = Schema.Struct({
+  version: Schema.String,
+  dist: Schema.Struct({ integrity: Schema.String }),
+});
 const encodeLaunchIdentity = Schema.encodeSync(
   Schema.fromJsonString(
     Schema.Struct({ version: Schema.String, commandOverride: Schema.optionalKey(Schema.String) }),
@@ -99,6 +144,14 @@ function matches(query: string): boolean {
 const isInvincibleAgent = (settings: AcpRegistrySettings) =>
   settings.source !== "local" && settings.agentId.trim() === INVINCIBLE_AGENT_ID;
 
+/** What the driver takes from the catalog for an agent whose version the catalog manages. */
+export interface ManagedAgentVersion {
+  readonly maintenance: (options?: {
+    readonly fresh?: boolean;
+  }) => Effect.Effect<ProviderMaintenanceCapabilities>;
+  readonly withVersionAdvisory: (provider: ServerProvider) => Effect.Effect<ServerProvider>;
+}
+
 export interface InvincibleAgentOptions {
   readonly toolsDir: string;
   readonly fail: (
@@ -120,11 +173,18 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
   const hostEnvironment = yield* HostProcess.Environment;
   const executableResolver = yield* SpawnExecutableResolution;
   const { settings: hostSettings } = yield* ProviderHost.ProviderHost;
+  const httpClient = yield* HttpClient.HttpClient;
   const installPermit = yield* Semaphore.make(1);
+  // The versions running sessions started on, which no clean-up removes.
+  const leases = yield* Ref.make<ReadonlyArray<string>>([]);
+  const latestCache = yield* Ref.make<
+    { readonly at: number; readonly release: Option.Option<Release> } | undefined
+  >(undefined);
   const { fail } = options;
 
   const agentDirectory = path.join(options.toolsDir, INVINCIBLE_AGENT_ID);
-  const installRoot = path.join(agentDirectory, INVINCIBLE_AGENT_VERSION);
+  const choicePath = path.join(agentDirectory, CHOICE_FILE);
+  const installRoot = (release: Release) => path.join(agentDirectory, release.version);
   const packageRoot = (prefix: string) => path.join(prefix, "node_modules", PACKAGE_NAME);
   const cliPath = (prefix: string) => path.join(packageRoot(prefix), "dist", "cli.js");
 
@@ -182,25 +242,77 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
     );
   });
 
-  const isInstalled = Effect.gen(function* () {
-    const receipt = yield* fileSystem.readFileString(path.join(installRoot, "installed.json")).pipe(
-      Effect.map(decodeReceipt),
-      Effect.orElseSucceed(() => Option.none()),
-    );
+  const isInstalled = Effect.fn("InvincibleAgent.isInstalled")(function* (release: Release) {
+    const receipt = yield* fileSystem
+      .readFileString(path.join(installRoot(release), "installed.json"))
+      .pipe(
+        Effect.map(decodeReceipt),
+        Effect.orElseSucceed(() => Option.none()),
+      );
     if (
       Option.isNone(receipt) ||
-      receipt.value.version !== INVINCIBLE_AGENT_VERSION ||
-      receipt.value.integrity !== INVINCIBLE_AGENT_INTEGRITY
+      receipt.value.version !== release.version ||
+      receipt.value.integrity !== release.integrity
     ) {
       return false;
     }
-    return yield* fileSystem.exists(cliPath(installRoot)).pipe(Effect.orElseSucceed(() => false));
+    return yield* fileSystem
+      .exists(cliPath(installRoot(release)))
+      .pipe(Effect.orElseSucceed(() => false));
+  });
+
+  /** The version this server runs: one its agent's page chose over this release's pin, or the pin. */
+  const running = Effect.gen(function* () {
+    const choice = yield* fileSystem.readFileString(choicePath).pipe(
+      Effect.map(decodeChoice),
+      Effect.orElseSucceed(() => Option.none()),
+    );
+    if (
+      Option.isNone(choice) ||
+      choice.value.pin !== PIN.version ||
+      choice.value.version === PIN.version ||
+      !isPlainRelease(choice.value)
+    ) {
+      return PIN;
+    }
+    return { version: choice.value.version, integrity: choice.value.integrity };
+  });
+
+  // Each of these runs under the install permit.
+  const choose = (release: Release) =>
+    release.version === PIN.version
+      ? fileSystem.remove(choicePath, { force: true })
+      : fileSystem
+          .writeFileString(
+            `${choicePath}.tmp`,
+            `${encodeChoice({ ...release, pin: PIN.version })}\n`,
+          )
+          .pipe(Effect.andThen(fileSystem.rename(`${choicePath}.tmp`, choicePath)));
+  // What neither the pin, the version the server runs nor a running session needs: earlier
+  // releases' versions, a version updated past, and a choice a release's new pin overrode.
+  const removeUnused = Effect.gen(function* () {
+    const current = yield* running;
+    const kept = new Set([PIN.version, current.version, ...(yield* Ref.get(leases))]);
+    if (current.version !== PIN.version) kept.add(CHOICE_FILE);
+    const entries = yield* fileSystem
+      .readDirectory(agentDirectory)
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+    for (const entry of entries) {
+      // A dot entry is an install still in its staging folder, or a choice being written.
+      if (entry.startsWith(".") || entry.endsWith(".tmp") || kept.has(entry)) continue;
+      yield* fileSystem
+        .remove(path.join(agentDirectory, entry), { recursive: true, force: true })
+        .pipe(Effect.ignore);
+    }
   });
 
   // Installed in a folder of its own and moved into place whole, so a stopped install never looks
-  // installed; the tarball must be the pinned one, and its own --version must name the pin.
-  const install = Effect.fn("InvincibleAgent.install")(function* (environment: NodeJS.ProcessEnv) {
-    if (yield* isInstalled) return;
+  // installed; the tarball must be the one expected, and its own --version must name its version.
+  const install = Effect.fn("InvincibleAgent.install")(function* (
+    release: Release,
+    environment: NodeJS.ProcessEnv,
+  ) {
+    if (yield* isInstalled(release)) return;
     const npm = yield* resolveExecutable("npm", environment);
     if (npm === undefined) {
       return yield* fail(
@@ -237,7 +349,7 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
               "--no-fund",
               "--prefix",
               staging,
-              `${PACKAGE_NAME}@${INVINCIBLE_AGENT_VERSION}`,
+              `${PACKAGE_NAME}@${release.version}`,
             ],
             npmEnvironment,
             INSTALL_TIMEOUT,
@@ -245,7 +357,7 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
           if (installed.exitCode !== 0) {
             return yield* fail(
               "install_failed",
-              `npm could not install Invincible-Agent ${INVINCIBLE_AGENT_VERSION} (exit code ${installed.exitCode}): ${installed.stderr}`,
+              `npm could not install Invincible-Agent ${release.version} (exit code ${installed.exitCode}): ${installed.stderr}`,
             );
           }
           const manifest = yield* fileSystem
@@ -257,14 +369,14 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
           if (
             Option.isNone(manifest) ||
             manifest.value.name !== PACKAGE_NAME ||
-            manifest.value.version !== INVINCIBLE_AGENT_VERSION
+            manifest.value.version !== release.version
           ) {
             const found = Option.isSome(manifest)
               ? `${manifest.value.name} ${manifest.value.version}`
               : "no package";
             return yield* fail(
               "install_failed",
-              `npm installed ${found}, not ${PACKAGE_NAME} ${INVINCIBLE_AGENT_VERSION}.`,
+              `npm installed ${found}, not ${PACKAGE_NAME} ${release.version}.`,
             );
           }
           const lockfile = yield* fileSystem
@@ -276,10 +388,10 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
           const integrity = Option.isSome(lockfile)
             ? lockfile.value.packages[`node_modules/${PACKAGE_NAME}`]?.integrity
             : undefined;
-          if (integrity !== INVINCIBLE_AGENT_INTEGRITY) {
+          if (integrity !== release.integrity) {
             return yield* fail(
               "install_failed",
-              `npm installed ${PACKAGE_NAME} ${INVINCIBLE_AGENT_VERSION} from a tarball whose integrity is ${integrity ?? "unknown"}, not the pinned ${INVINCIBLE_AGENT_INTEGRITY}.`,
+              `npm installed ${PACKAGE_NAME} ${release.version} from a tarball whose integrity is ${integrity ?? "unknown"}, not ${release.integrity}.`,
             );
           }
           const reported = yield* run(
@@ -288,32 +400,138 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
             environment,
             VERSION_TIMEOUT,
           );
-          if (reported.exitCode !== 0 || reported.stdout !== INVINCIBLE_AGENT_VERSION) {
+          if (reported.exitCode !== 0 || reported.stdout !== release.version) {
             return yield* fail(
               "install_failed",
-              `The installed Invincible-Agent reports version "${reported.stdout}", not ${INVINCIBLE_AGENT_VERSION}: ${reported.stderr}`,
+              `The installed Invincible-Agent reports version "${reported.stdout}", not ${release.version}: ${reported.stderr}`,
             );
           }
           yield* fileSystem.writeFileString(
             path.join(staging, "installed.json"),
-            `${encodeReceipt({ version: INVINCIBLE_AGENT_VERSION, integrity: INVINCIBLE_AGENT_INTEGRITY })}\n`,
+            `${encodeReceipt(release)}\n`,
           );
           // A copy without a valid receipt is an install that stopped part way.
-          yield* fileSystem.remove(installRoot, { recursive: true, force: true });
-          yield* fileSystem.rename(staging, installRoot);
+          yield* fileSystem.remove(installRoot(release), { recursive: true, force: true });
+          yield* fileSystem.rename(staging, installRoot(release));
         }),
       (staging) => fileSystem.remove(staging, { recursive: true, force: true }).pipe(Effect.ignore),
     );
   });
-  const ensureInstalled = (environment: NodeJS.ProcessEnv) =>
+  const underInstallPermit = <A>(
+    effect: Effect.Effect<A, AcpRegistrySupport.AcpRegistryError | PlatformError.PlatformError>,
+  ) =>
     installPermit
-      .withPermits(1)(install(environment))
+      .withPermits(1)(effect)
       .pipe(
         Effect.catchTags({
           PlatformError: (cause) =>
             Effect.fail(fail("install_failed", "Could not install Invincible-Agent.", cause)),
         }),
       );
+  // Installed with the server's own variables: an agent's hold its keys.
+  const ensureInstalled = (release: Release) =>
+    underInstallPermit(install(release, hostEnvironment).pipe(Effect.andThen(removeUnused)));
+
+  const fetchLatest = Effect.gen(function* () {
+    const latest = yield* httpClient
+      .execute(
+        HttpClientRequest.get(NPM_LATEST_URL).pipe(
+          HttpClientRequest.setHeader("accept", "application/json"),
+        ),
+      )
+      .pipe(
+        Effect.flatMap(HttpClientResponse.filterStatusOk),
+        Effect.flatMap(HttpClientResponse.schemaBodyJson(NpmLatest)),
+        Effect.timeoutOption(LATEST_TIMEOUT),
+        Effect.orElseSucceed(() => Option.none()),
+      );
+    if (Option.isNone(latest)) return Option.none<Release>();
+    const release = { version: latest.value.version, integrity: latest.value.dist.integrity };
+    return isPlainRelease(release) ? Option.some(release) : Option.none<Release>();
+  });
+  /** npm's newest version, as the public registry's `latest` names it. */
+  const latest = Effect.fn("InvincibleAgent.latest")(function* (fresh: boolean) {
+    const now = yield* Clock.currentTimeMillis;
+    const cached = yield* Ref.get(latestCache);
+    if (
+      !fresh &&
+      cached !== undefined &&
+      now - cached.at <
+        (Option.isSome(cached.release) ? LATEST_FOUND_TTL_MS : LATEST_MISSING_TTL_MS)
+    ) {
+      return cached;
+    }
+    const found = { at: now, release: yield* fetchLatest };
+    yield* Ref.set(latestCache, found);
+    return found;
+  });
+
+  // The Update button: npm's newest version, which this server then runs in place of the pin.
+  const updateToLatest = Effect.fn("InvincibleAgent.updateToLatest")(function* (
+    onProgress: (message: string) => Effect.Effect<void>,
+  ) {
+    const found = (yield* latest(true)).release;
+    if (Option.isNone(found)) {
+      return yield* fail(
+        "registry_unavailable",
+        "Could not find Invincible-Agent's newest version on the npm registry. Check this server's network connection and try again.",
+      );
+    }
+    yield* onProgress(`Installing Invincible-Agent ${found.value.version}`);
+    yield* underInstallPermit(
+      install(found.value, hostEnvironment).pipe(
+        Effect.andThen(choose(found.value)),
+        Effect.andThen(removeUnused),
+      ),
+    );
+  });
+  const maintenance: ProviderMaintenanceCapabilities = {
+    provider: DRIVER_KIND,
+    packageName: null,
+    update: null,
+    lookupLatestVersion: latest(false).pipe(
+      Effect.map(({ release }) => (Option.isSome(release) ? release.value.version : null)),
+    ),
+    latestVersionCacheKey: NPM_LATEST_URL,
+    managedUpdate: { lockKey: INVINCIBLE_AGENT_ID, run: updateToLatest },
+  };
+  const withVersionAdvisory = Effect.fn("InvincibleAgent.withVersionAdvisory")(function* (
+    provider: ServerProvider,
+  ) {
+    if (!provider.installed || provider.version === null) return provider;
+    const checks = yield* hostSettings.get.pipe(
+      Effect.map((settings) => settings.enableProviderUpdateChecks),
+      Effect.orElseSucceed(() => true),
+    );
+    const found = checks ? yield* latest(false) : undefined;
+    return {
+      ...provider,
+      versionAdvisory: createProviderVersionAdvisory({
+        driver: provider.driver,
+        currentVersion: provider.version,
+        latestVersion:
+          found !== undefined && Option.isSome(found.release) ? found.release.value.version : null,
+        checkedAt:
+          found === undefined
+            ? provider.checkedAt
+            : DateTime.formatIso(DateTime.makeUnsafe(found.at)),
+        maintenanceCapabilities: maintenance,
+      }),
+    };
+  });
+  const managedVersion: NonNullable<
+    AcpRegistrySupport.AcpRegistryCatalog["Service"]["managedVersion"]
+  > = (settings) =>
+    // An executable override runs a copy of the user's own, which nothing here updates.
+    isInvincibleAgent(settings) && !settings.commandPath.trim()
+      ? {
+          maintenance: (options) =>
+            (options?.fresh ? Ref.set(latestCache, undefined) : Effect.void).pipe(
+              Effect.as(maintenance),
+            ),
+          withVersionAdvisory,
+        }
+      : catalog.managedVersion?.(settings);
 
   const search: AcpRegistrySupport.AcpRegistryCatalog["Service"]["search"] = Effect.fn(
     "InvincibleAgent.search",
@@ -329,17 +547,19 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
       Effect.map(others),
       Effect.orElseSucceed((): ReadonlyArray<AcpRegistrySearchAgent> => []),
     );
-    return { agents: [SEARCH_AGENT, ...listed].slice(0, input.limit ?? DEFAULT_SEARCH_LIMIT) };
+    const offered = { ...SEARCH_AGENT, version: (yield* running).version };
+    return { agents: [offered, ...listed].slice(0, input.limit ?? DEFAULT_SEARCH_LIMIT) };
   });
 
   const prepare: AcpRegistrySupport.AcpRegistryCatalog["Service"]["prepare"] = Effect.fn(
     "InvincibleAgent.prepare",
   )(function* (input) {
     if (input.agentId.trim() !== INVINCIBLE_AGENT_ID) return yield* catalog.prepare(input);
-    yield* ensureInstalled(hostEnvironment);
+    const release = yield* running;
+    yield* ensureInstalled(release);
     return {
       agentId: INVINCIBLE_AGENT_ID,
-      version: INVINCIBLE_AGENT_VERSION,
+      version: release.version,
       distribution: "npx" as const,
       prepared: true as const,
     };
@@ -352,12 +572,13 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
     const env = environment ?? hostEnvironment;
     yield* requireModel(env);
     const override = settings.commandPath.trim();
+    const release = yield* running;
     // The settings' executable override runs in place of the installed copy, as for any agent.
     // A copy not yet installed is installed with the server's own npm and node (as `resolve`
     // installs it), and runs on the agent's node.
     const runners: ReadonlyArray<readonly [string, NodeJS.ProcessEnv]> = override
       ? [[override, env]]
-      : (yield* isInstalled)
+      : (yield* isInstalled(release))
         ? [["node", env]]
         : [
             ["npm", hostEnvironment],
@@ -369,7 +590,7 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
         return {
           status: "missing_runner",
           agentId: INVINCIBLE_AGENT_ID,
-          version: INVINCIBLE_AGENT_VERSION,
+          version: release.version,
           distribution: "npx",
           runner,
         } as const;
@@ -378,10 +599,10 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
     return {
       status: "ready",
       agentId: INVINCIBLE_AGENT_ID,
-      version: override ? null : INVINCIBLE_AGENT_VERSION,
+      version: override ? null : release.version,
       distribution: "npx",
       launchIdentity: encodeLaunchIdentity({
-        version: INVINCIBLE_AGENT_VERSION,
+        version: release.version,
         ...(override ? { commandOverride: override } : {}),
       }),
       documentationUrl: REPOSITORY,
@@ -395,8 +616,20 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
     const env = environment ?? hostEnvironment;
     yield* requireModel(env);
     const override = settings.commandPath.trim();
-    // Installed with the server's own variables: the agent's hold its keys.
-    if (!override) yield* ensureInstalled(hostEnvironment);
+    // The session holds the version it starts on, so no update's clean-up removes it under it.
+    const release = override
+      ? undefined
+      : yield* Effect.acquireRelease(
+          installPermit.withPermits(1)(
+            running.pipe(Effect.tap((held) => Ref.update(leases, (all) => [...all, held.version]))),
+          ),
+          (held) =>
+            Ref.update(leases, (all) => {
+              const at = all.indexOf(held.version);
+              return all.filter((_, index) => index !== at);
+            }),
+        );
+    if (release) yield* ensureInstalled(release);
     const command = yield* resolveExecutable(override || "node", env);
     if (command === undefined) {
       return yield* fail(
@@ -410,7 +643,7 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
       distribution: "npx" as const,
       spawn: {
         command,
-        args: override ? ["acp"] : [cliPath(installRoot), "acp"],
+        args: release ? [cliPath(installRoot(release)), "acp"] : ["acp"],
         cwd,
         env,
       },
@@ -458,5 +691,6 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
     inspect,
     resolve,
     uninstallManagedBinary,
+    managedVersion,
   } satisfies AcpRegistrySupport.AcpRegistryCatalog["Service"];
 });

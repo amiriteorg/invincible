@@ -5,15 +5,18 @@ import {
   DEFAULT_SERVER_SETTINGS,
   ProviderDriverKind,
   ProviderInstanceId,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
@@ -108,9 +111,14 @@ const makeToolchain = Effect.fn("invincibleAgent.test.makeToolchain")(function* 
   };
 });
 
+/** The npm registry's answer for the package's latest version, as `/<name>/latest` gives it. */
+const npmLatest = (version: string) => () =>
+  Response.json({ name: "invincible-agent", version, dist: { integrity: integrityOf(version) } });
+
 function catalogLayer(
   environment: NodeJS.ProcessEnv,
   registry: () => Response = () => new Response(REGISTRY),
+  npm: () => Response = npmLatest(INVINCIBLE_AGENT_VERSION),
 ) {
   const platform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
   return AcpRegistrySupport.layerFromHost.pipe(
@@ -125,7 +133,14 @@ function catalogLayer(
         Layer.succeed(
           HttpClient.HttpClient,
           HttpClient.make((request) =>
-            Effect.succeed(HttpClientResponse.fromWeb(request, registry())),
+            Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                request.url === "https://registry.npmjs.org/invincible-agent/latest"
+                  ? npm()
+                  : registry(),
+              ),
+            ),
           ),
         ),
       ),
@@ -137,6 +152,44 @@ const agentDirectory = Effect.gen(function* () {
   const { paths } = yield* ProviderHost.ProviderHost;
   const path = yield* Path.Path;
   return path.join(paths.baseDir, "tools", INVINCIBLE_AGENT_ID);
+});
+
+const cliOf = (version: string) =>
+  Effect.gen(function* () {
+    const path = yield* Path.Path;
+    const directory = yield* agentDirectory;
+    return path.join(directory, version, "node_modules", "invincible-agent", "dist", "cli.js");
+  });
+
+/** What the driver publishes for a ready agent, which the catalog adds its version advisory to. */
+const readySnapshot = (version: string): ServerProvider => ({
+  instanceId: ProviderInstanceId.make("invincible"),
+  driver: ProviderDriverKind.make("acpRegistry"),
+  enabled: true,
+  installed: true,
+  version,
+  status: "ready",
+  auth: { status: "unknown" },
+  checkedAt: "2026-12-08T00:00:00.000Z",
+  models: [],
+  slashCommands: [],
+  skills: [],
+});
+
+/** Invincible-Agent's own version management, as the driver takes it from the catalog. */
+const managedVersion = Effect.gen(function* () {
+  const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
+  const managed = catalog.managedVersion?.(settings());
+  if (managed === undefined) return yield* Effect.die("Invincible-Agent manages no version");
+  return managed;
+});
+
+const update = Effect.gen(function* () {
+  const managed = yield* managedVersion;
+  const maintenance = yield* managed.maintenance({ fresh: true });
+  const progress: Array<string> = [];
+  yield* maintenance.managedUpdate!.run((line) => Effect.sync(() => progress.push(line)));
+  return progress;
 });
 
 describe("Invincible-Agent in a server's agent catalog", () => {
@@ -267,10 +320,16 @@ describe("Invincible-Agent in a server's agent catalog", () => {
         const fileSystem = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const directory = yield* agentDirectory;
-        // What a release before this one installed: a commit npm built from git.
+        // What releases before this one installed: a commit npm built from git, and a version
+        // chosen over that release's pin, which this release's pin replaces.
         const previous = path.join(directory, "0".repeat(40));
         yield* fileSystem.makeDirectory(previous, { recursive: true });
         yield* fileSystem.writeFileString(path.join(previous, "installed.json"), "{}");
+        yield* fileSystem.makeDirectory(path.join(directory, "0.1.5"), { recursive: true });
+        yield* fileSystem.writeFileString(
+          path.join(directory, "chosen.json"),
+          JSON.stringify({ version: "0.1.5", integrity: integrityOf("0.1.5"), pin: "0.1.0" }),
+        );
 
         expect(yield* catalog.inspect(settings())).toMatchObject({
           status: "ready",
@@ -288,6 +347,8 @@ describe("Invincible-Agent in a server's agent catalog", () => {
           ),
         );
         expect(yield* toolchain.npmCalls).toHaveLength(1);
+        // Nothing uses what the earlier releases left, so it goes once the new pin is in place.
+        expect(yield* fileSystem.readDirectory(directory)).toEqual([INVINCIBLE_AGENT_VERSION]);
       }).pipe(Effect.provide(catalogLayer(toolchain.environment)));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
@@ -401,6 +462,129 @@ describe("Invincible-Agent in a server's agent catalog", () => {
         });
         expect(yield* fileSystem.exists(directory)).toBe(false);
       }).pipe(Effect.provide(catalogLayer(toolchain.environment)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("offers npm's newest version, and Update installs it for the agent's next start", () =>
+    Effect.gen(function* () {
+      const toolchain = yield* makeToolchain({ INVINCIBLE_AGENT_MODEL: "deepseek-flash" });
+      yield* Effect.gen(function* () {
+        const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
+        const managed = yield* managedVersion;
+        const offered = yield* managed.withVersionAdvisory(readySnapshot(INVINCIBLE_AGENT_VERSION));
+        expect(offered.versionAdvisory).toMatchObject({
+          status: "behind_latest",
+          currentVersion: INVINCIBLE_AGENT_VERSION,
+          latestVersion: "0.3.0",
+          canUpdate: true,
+        });
+
+        expect(yield* update).toContain("Installing Invincible-Agent 0.3.0");
+        expect((yield* toolchain.npmCalls).at(-1)).toMatch(/ invincible-agent@0\.3\.0$/u);
+        expect(yield* catalog.inspect(settings())).toMatchObject({
+          status: "ready",
+          version: "0.3.0",
+        });
+        const resolved = yield* catalog.resolve(settings(), "/workspace").pipe(Effect.scoped);
+        expect(resolved.spawn.args).toEqual([yield* cliOf("0.3.0"), "acp"]);
+        const updated = yield* managed.withVersionAdvisory(readySnapshot("0.3.0"));
+        expect(updated.versionAdvisory).toMatchObject({
+          status: "current",
+          latestVersion: "0.3.0",
+        });
+        // Nothing installed the pin, which the agent no longer runs.
+        expect(yield* toolchain.npmCalls).toHaveLength(1);
+      }).pipe(Effect.provide(catalogLayer(toolchain.environment, undefined, npmLatest("0.3.0"))));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("offers no update while the npm registry can't be reached, and runs the pin", () =>
+    Effect.gen(function* () {
+      const toolchain = yield* makeToolchain({ INVINCIBLE_AGENT_MODEL: "deepseek-flash" });
+      yield* Effect.gen(function* () {
+        const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
+        const managed = yield* managedVersion;
+        const offered = yield* managed.withVersionAdvisory(readySnapshot(INVINCIBLE_AGENT_VERSION));
+        expect(offered.versionAdvisory).toMatchObject({ status: "unknown", latestVersion: null });
+
+        const failure = yield* Effect.flip(update);
+        expect(failure.message).toContain("npm registry");
+        const resolved = yield* catalog.resolve(settings(), "/workspace").pipe(Effect.scoped);
+        expect(resolved.spawn.args).toEqual([yield* cliOf(INVINCIBLE_AGENT_VERSION), "acp"]);
+        expect(yield* toolchain.npmCalls).toHaveLength(1);
+      }).pipe(
+        Effect.provide(
+          catalogLayer(
+            toolchain.environment,
+            undefined,
+            () => new Response("unavailable", { status: 503 }),
+          ),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each([
+    {
+      name: "a build of another version",
+      extra: { FAKE_IA_VERSION: "9.9.9" },
+      says: "9.9.9, not invincible-agent 0.3.0",
+    },
+    {
+      name: "a tarball other than the registry's",
+      extra: { FAKE_IA_INTEGRITY_0_3_0: "sha512-c29tZXRoaW5nIGVsc2U=" },
+      says: "sha512-c29tZXRoaW5nIGVsc2U=",
+    },
+  ])("refuses an update to $name, and keeps the version it ran", ({ extra, says }) =>
+    Effect.gen(function* () {
+      const toolchain = yield* makeToolchain({ INVINCIBLE_AGENT_MODEL: "m", ...extra });
+      yield* Effect.gen(function* () {
+        const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const failure = yield* Effect.flip(update);
+        expect(failure.message).toContain(says);
+        expect(yield* fileSystem.readDirectory(yield* agentDirectory)).toEqual([]);
+        expect(yield* catalog.inspect(settings())).toMatchObject({
+          version: INVINCIBLE_AGENT_VERSION,
+        });
+      }).pipe(Effect.provide(catalogLayer(toolchain.environment, undefined, npmLatest("0.3.0"))));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("removes a version once no agent runs it, and keeps one a session still runs", () =>
+    Effect.gen(function* () {
+      const toolchain = yield* makeToolchain({ INVINCIBLE_AGENT_MODEL: "deepseek-flash" });
+      let latest = "0.3.0";
+      yield* Effect.gen(function* () {
+        const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const directory = yield* agentDirectory;
+        const installed = fileSystem
+          .readDirectory(directory)
+          .pipe(Effect.map((entries) => entries.toSorted()));
+        yield* catalog.prepare({ agentId: INVINCIBLE_AGENT_ID });
+        yield* update;
+        expect(yield* installed).toEqual([INVINCIBLE_AGENT_VERSION, "0.3.0", "chosen.json"]);
+
+        // A session started on 0.3.0 runs while 0.4.0 replaces it.
+        const session = yield* Scope.make();
+        yield* catalog.resolve(settings(), "/workspace").pipe(Scope.provide(session));
+        latest = "0.4.0";
+        yield* update;
+        expect(yield* installed).toEqual([
+          INVINCIBLE_AGENT_VERSION,
+          "0.3.0",
+          "0.4.0",
+          "chosen.json",
+        ]);
+
+        yield* Scope.close(session, Exit.void);
+        yield* update;
+        // The pin stays for every agent to go back to.
+        expect(yield* installed).toEqual([INVINCIBLE_AGENT_VERSION, "0.4.0", "chosen.json"]);
+      }).pipe(
+        Effect.provide(catalogLayer(toolchain.environment, undefined, () => npmLatest(latest)())),
+      );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });
