@@ -1691,7 +1691,9 @@ NodeTest.test(
     // The resolver checks ask this test's own DNS server, on a loopback UDP port: where this host refuses those datagrams
     // (the Ultra gate's runner walls), no answer can be had, and the checks can't be tried here.
     if (await loopbackDatagramRefused()) {
-      t.skip("loopback datagrams are refused on this host (the Ultra gate's runner walls): its DNS server is out of reach");
+      t.skip(
+        "loopback datagrams are refused on this host (the Ultra gate's runner walls): its DNS server is out of reach",
+      );
       return;
     }
     const says = "Blocked by this environment's network policy.";
