@@ -420,6 +420,49 @@ export function agentPatch(project, task, { enter = [], timeout = 300_000 } = {}
   return exec(command[0], command.slice(1), { max: 512 << 20, timeout });
 }
 
+/**
+ * A team run's work as the hidden check takes it: its integration branch at its last commit against the parent, its
+ * committed work alone, read where the agents ran as the zone's user (as agentPatch). Its head, null for no branch (the
+ * parent is checked), and the patch. The repository's diff settings can't change its form: the agents write its config.
+ */
+export function branchPatch(project, task, branch, { enter = [], timeout = 300_000 } = {}) {
+  const script = [
+    'cd "$1" || exit 2',
+    'g() { git -c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.attributesFile=/dev/null -c diff.noprefix=false -c diff.mnemonicPrefix=false -c diff.relative=false "$@"; }',
+    'head=$(g rev-parse --verify --quiet "refs/heads/$3^{commit}") || { echo none; exit 0; }',
+    'echo "$head"',
+    'g diff --binary --no-color --no-ext-diff --no-textconv --no-renames "$2" "$head"',
+  ].join("\n");
+  const command = [
+    ...enter,
+    "env",
+    "-i",
+    "PATH=/usr/bin:/bin",
+    "LANG=C.UTF-8",
+    "HOME=/tmp",
+    "GIT_CONFIG_NOSYSTEM=1",
+    "GIT_CONFIG_GLOBAL=/dev/null",
+    "GIT_ATTR_NOSYSTEM=1",
+    "sh",
+    "-c",
+    script,
+    "patch",
+    project,
+    task.parent,
+    branch,
+  ];
+  const said = exec(command[0], command.slice(1), { max: 512 << 20, timeout });
+  const text = String(said.stdout);
+  const cut = text.indexOf("\n");
+  const first = cut < 0 ? text : text.slice(0, cut);
+  return {
+    code: said.code,
+    head: /^[0-9a-f]{40}$/u.test(first) ? first : null,
+    patch: cut < 0 ? "" : text.slice(cut + 1),
+    stderr: String(said.stderr),
+  };
+}
+
 /** The command that runs as the zone's user inside its unit's mount namespace, where its agents run. */
 function zoneEnter() {
   const read = (command, args) => String(exec(command, args, { timeout: 30_000 }).stdout).trim();
@@ -889,10 +932,14 @@ export function taskTranscript({
   sessions,
   name,
   cwd,
+  within,
   as,
   timeout = 120_000,
   max = TRANSCRIPT_MAX,
 }) {
+  // A team run's sessions work in its worktrees, each under the run's own folder: `within`, a folder's path ending in /.
+  if (within !== undefined && (typeof within !== "string" || !within.endsWith("/")))
+    throw new Error(`within: a folder, ending in /, not ${within}`);
   const marker = `${transcripts}/.window-${name}`;
   const newer = (dir, pattern) =>
     exec(
@@ -924,7 +971,8 @@ export function taskTranscript({
       meta = null;
     }
     if (meta === null || meta.id !== id) return null;
-    if (meta.cwd === cwd) ids.add(id);
+    if (meta.cwd === cwd || (within !== undefined && String(meta.cwd).startsWith(within)))
+      ids.add(id);
   }
   if (ids.size === 0) return null;
   const written = newer(transcripts, "*.jsonl");

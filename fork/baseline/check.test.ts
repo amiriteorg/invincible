@@ -14,6 +14,7 @@ import * as NodeTest from "node:test";
 
 import {
   agentHiding,
+  branchPatch,
   commandHiding,
   forkCommands,
   agentPatch,
@@ -520,6 +521,31 @@ NodeTest.test(
     ]);
     NodeAssert.equal(taskTranscript({ ...window, max: 100 }), null, "past the bound: unread");
 
+    // A team run's sessions work in its worktrees: each one under its own folder is its, another run's never.
+    const run = "/home/invz-inv2t/.invincible-app/team/run-1/";
+    const team = ["55555555-5555-4555-8555-555555555555", "66666666-6666-4666-8666-666666666666"];
+    const tenth = "77777777-7777-4777-8777-777777777777";
+    keep(team[0], `${run}integration`);
+    keep(team[1], `${run}part-1-1`);
+    keep(tenth, "/home/invz-inv2t/.invincible-app/team/run-10/integration");
+    NodeFS.writeFileSync(
+      NodePath.join(transcripts, "400-1796646234409000000.jsonl"),
+      lines(
+        entry(team[0], "usage", { cost_usd: 0.1 }),
+        entry(tenth, "usage", { cost_usd: 9 }),
+        entry(team[1], "usage", { cost_usd: 0.2 }),
+      ),
+    );
+    const teamWindow = { transcripts, sessions, name: "agent-6", cwd: null, within: run };
+    NodeAssert.deepEqual(taskTranscript(teamWindow), [
+      entry(team[0], "usage", { cost_usd: 0.1 }),
+      entry(team[1], "usage", { cost_usd: 0.2 }),
+    ]);
+    NodeAssert.throws(
+      () => taskTranscript({ ...teamWindow, within: run.slice(0, -1) }),
+      /a folder, ending in \//u,
+    );
+
     // A file in the window the launcher didn't name: the window can't be read whole.
     NodeFS.writeFileSync(
       NodePath.join(transcripts, "forged.jsonl"),
@@ -541,6 +567,42 @@ NodeTest.test(
     NodeAssert.deepEqual(NodeFS.readFileSync(file), Buffer.from([0, 1, 255]));
     NodeAssert.deepEqual(NodeFS.readdirSync(root), ["t1.json"]);
     NodeAssert.equal(NodeFS.statSync(file).mode & 0o777, 0o600);
+  },
+);
+
+NodeTest.test(
+  "a team run's work is its integration branch's last commit against the parent: committed work alone, or none",
+  (t) => {
+    const { root, source, task } = fixture(t);
+    const { project } = handOver(stage(source, task, NodePath.join(root, "stage.git")), task, {
+      mirror: NodePath.join(root, "zone/mirror.git"),
+      project: NodePath.join(root, "zone/project"),
+    });
+    const branch = "team/0123456789ab";
+    NodeAssert.deepEqual(branchPatch(project, task, branch), {
+      code: 0,
+      head: null,
+      patch: "",
+      stderr: "",
+    });
+    sh(project, "git", "switch", "--quiet", "-c", branch);
+    NodeFS.writeFileSync(NodePath.join(project, "lib/add.mjs"), ADD_FIXED);
+    sh(project, "git", "commit", "--quiet", "-am", "the team's fix");
+    const head = sh(project, "git", "rev-parse", "HEAD");
+    // Left uncommitted in the worktree, so not the run's result; and the agents' own config can't change the patch's form.
+    NodeFS.writeFileSync(NodePath.join(project, "lib/extra.mjs"), "export const left = 1;\n");
+    sh(project, "git", "config", "diff.noprefix", "true");
+    const taken = branchPatch(project, task, branch);
+    NodeAssert.equal(taken.code, 0, taken.stderr);
+    NodeAssert.equal(taken.head, head);
+    NodeAssert.match(taken.patch, /^diff --git a\/lib\/add\.mjs b\/lib\/add\.mjs$/mu);
+    NodeAssert.doesNotMatch(taken.patch, /extra/u);
+    const tree = checkTree(source, task, taken.patch, NodePath.join(root, "check.index"));
+    const checked = runCheck(source, task, tree, { node: NODE, packages: null, wall: [] });
+    NodeAssert.deepEqual(Object.fromEntries(checked.results), {
+      "lib/add.test.mjs > loads": "pass",
+      "lib/add.test.mjs > adds": "pass",
+    });
   },
 );
 
