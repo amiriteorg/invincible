@@ -84,7 +84,7 @@ each team run's plan did.
   is in `failToPass`, those missing or skipped at the parent too, and listed apart as well: a test file that can't load
   at the parent (new, or importing what the feature adds) reports one failure under its own name, so one pull
   request's rule, which leaves its tests out, would leave most of a feature unchecked;
-- it refuses a statement that holds a line of the reference's added code.
+- it refuses a statement that holds a line of the reference's added code, or one of its hidden tests' names.
 
 It runs in the zone, walled, so it is a root step: a script for the orchestrator to read and run. A group whose union of
 tests can't run walled in the zone (one that needs nft, systemd, root or a VM) leaves the set there, with the reason in

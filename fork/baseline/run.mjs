@@ -33,6 +33,7 @@ import {
   readOpenCode,
   summarize,
   testFilesToRun,
+  testNameLeaks,
   validatedManifest,
   validationLists,
   verdictOf,
@@ -2658,6 +2659,13 @@ async function validate(out, options) {
             `at the ${name}, the check couldn't judge (exit ${runs[name].code}: ${runs[name].said})`,
           );
       }
+      // The hidden tests' names are known only once they ran: a statement naming one gives the fix away.
+      const named =
+        reference === null ? [] : testNameLeaks(task.statement, runs.merge.results.keys());
+      if (named.length > 0)
+        throw new Error(
+          `the statement holds a hidden test's name: ${named.slice(0, 3).join(" | ")}`,
+        );
     } catch (error) {
       found[task.id] = { error: String(error.message ?? error).slice(0, 2000) };
       console.log(`${task.id}: NOT VALIDATED: ${found[task.id].error.slice(0, 300)}`);

@@ -29,6 +29,7 @@ import {
   patchFlags,
   statementLeaks,
   summarize,
+  testNameLeaks,
   validationLists,
   verdict,
   verdictOf,
@@ -173,6 +174,34 @@ NodeTest.test(
     NodeAssert.deepEqual(codeLeaks("End with return { commit: head, tree }; as it is.", added), [
       "return { commit: head, tree };",
     ]);
+  },
+);
+
+NodeTest.test(
+  "a statement holding a hidden test's own name gives the fix away, however cased or spaced; a suite's or a short one doesn't",
+  () => {
+    const ids = [
+      "test/mcp.test.ts > MCP tools as the agent's own > names them mcp__server__tool, within 64 characters, without clashes",
+      "test/mcp.test.ts > MCP tools as the agent's own > runs them",
+      "test/cli.test.ts > the command line > exits 2 on usage errors, before calling a model",
+    ];
+    NodeAssert.deepEqual(
+      testNameLeaks(
+        "Give MCP tools as the agent's own `mcpToolName` names: it runs them, and the command line exits 2 on usage errors.",
+        ids,
+      ),
+      [],
+    );
+    NodeAssert.deepEqual(
+      testNameLeaks(
+        "It Names them\nmcp__server__tool, within 64 characters, without clashes, and exits 2 on usage errors, before calling a model.",
+        ids,
+      ),
+      [
+        "names them mcp__server__tool, within 64 characters, without clashes",
+        "exits 2 on usage errors, before calling a model",
+      ],
+    );
   },
 );
 

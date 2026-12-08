@@ -66,6 +66,14 @@ export function codeLeaks(statement, added) {
   return [...new Set(whole.filter((line) => text.includes(line)))];
 }
 
+/** The hidden tests' own names (an id's last part, 16 characters or more) a statement holds, however cased or spaced. */
+export function testNameLeaks(statement, ids) {
+  const plain = (text) => String(text).toLowerCase().replace(/\s+/gu, " ").trim();
+  const text = plain(statement ?? "");
+  const names = [...new Set([...ids].map((id) => id.split(" > ").at(-1).trim()))];
+  return names.filter((name) => name.length >= 16 && text.includes(plain(name)));
+}
+
 /**
  * The manifest's problems, none when it can run: each task's commits, statement, hidden tests, and the order. Without
  * `lists`, a draft's: its tests' lists may be empty still, for fork/baseline/run.mjs validate --write to find.
