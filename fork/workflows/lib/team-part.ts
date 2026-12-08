@@ -105,7 +105,7 @@ const PartPayload = Schema.Struct({
   /**
    * For a fix the team routes to the part, done before: its failures, to the part's own thread in its worktree. With
    * `resume`, the part stopped when a budget was spent and a person added to it: its thread goes on where it left off,
-   * given a routed fix's failures again.
+   * given a routed fix's failures again, and its own tests' output (`failing`) when it stopped at their fix.
    */
   fix: Schema.optional(
     Schema.Struct({
@@ -113,6 +113,7 @@ const PartPayload = Schema.Struct({
       thread: Thread,
       failures: Schema.Array(Failure),
       resume: Schema.optional(Schema.Boolean),
+      failing: Schema.optional(Schema.String),
     }),
   ),
 });
@@ -150,7 +151,7 @@ const worktreeOf = (team: string, index: number, attempt: number) =>
 export default workflow(
   "team-part",
   {
-    version: 1,
+    version: 2,
     payload: PartPayload,
     returns: PartResult,
   },
@@ -281,7 +282,7 @@ export default workflow(
         thread: fix.thread,
         brief:
           fix.resume === true
-            ? resumeBrief({ failures: fix.failures })
+            ? resumeBrief({ failures: fix.failures, failing: fix.failing ?? "" })
             : partFixBrief({ failures: fix.failures }),
         returns: Notes,
         timeout: "2 hours",
