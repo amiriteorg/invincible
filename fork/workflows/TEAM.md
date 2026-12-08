@@ -212,10 +212,13 @@ All of it is journaled, each with its `Schema`:
   start a turn past a budget. Instead it asks (kind `spend`) whether to add to the budget or give up.
   - A turn already running isn't stopped by the budget: its timeout bounds it, and so does the provider's own limit,
     where it has one (IA's budget a session, as the baseline set it).
-  - Spend is read from the threads' usage, which the engine doesn't give a workflow today. One read is added,
-    `threads.usage(thread)` in a step. It sums the tokens the server already keeps for each of the thread's turns, and
-    prices them, by the model each turn reports, with the rate table the server's usage page uses. No provider records a
-    cost in the thread itself.
+  - Spend is read with `threads.usage(thread)` in a step. It sums the tokens the server keeps for each of the
+    thread's turns, and prices them, by the model each turn reports, with the rate table the server's usage page uses.
+    No provider records a cost in the thread itself.
+  - **List price:** a cost is at list price, or the settings' override where one is set. A fixed override can't
+    express an off-peak discount such as DeepSeek's, so at list price a cost may be up to 2× what's charged off-peak:
+    an overestimate, the safe side for a budget. The benchmark's dollar totals come from the account's balance, not
+    from here.
   - **Unpriced usage:** some tokens can't be priced. Examples are a model the table doesn't list, or tokens a turn
     reports without a model, such as a subagent's (`otherUsage`). They are counted as tokens and marked unpriced, and
     the spend bound doesn't cover them. A part with any unpriced usage shows its cost as unpriced, never as $0, in its
