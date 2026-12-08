@@ -177,7 +177,7 @@ NodeTest.test(
     );
     NodeAssert.ok(
       tunnel.includes(
-        'if [ "$(changed)" != "$before" ] || ! systemctl is-active --quiet "$TUNNEL_UNIT"; then systemctl restart "$TUNNEL_UNIT"; fi',
+        'after=$(changed)\nif [ "$after" != "$before" ] || ! systemctl is-active --quiet "$TUNNEL_UNIT"; then systemctl restart "$TUNNEL_UNIT"; fi',
       ),
     );
     NodeAssert.ok(tunnel.includes('"https://$REVIEW_HOST/.well-known/t3/environment"'));
@@ -749,50 +749,95 @@ NodeTest.test(
   },
 );
 
+// tunnel.sh's own fingerprint of the tunnel's rule and unit (its changed()), run as the step runs it (set -euo pipefail),
+// with what follows it given; its rule and unit in <dir>, and Ultra's sha256sum, or a Mac's shasum where there is none.
+const tunnelStep = (dir: string) => {
+  const step = read("tunnel.sh");
+  const fingerprint = step.slice(step.indexOf("changed()"), step.indexOf("before=$(changed)"));
+  const bin = NodePath.join(dir, "bin");
+  NodeFS.mkdirSync(bin);
+  if (!["/usr/bin/sha256sum", "/bin/sha256sum"].some((tool) => NodeFS.existsSync(tool)))
+    NodeFS.writeFileSync(NodePath.join(bin, "sha256sum"), '#!/bin/sh\nexec shasum -a 256 "$@"\n', {
+      mode: 0o755,
+    });
+  const run = (then: string) =>
+    NodeChildProcess.spawnSync(
+      "bash",
+      [
+        "-c",
+        `set -euo pipefail\nREVIEW_ETC="$1" UNIT_FILE="$2" TUNNEL_UNIT=invz-inv2r-tunnel.service\n${fingerprint}\n${then}`,
+        "tunnel",
+        dir,
+        NodePath.join(dir, "unit.service"),
+      ],
+      { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin` } },
+    );
+  return { step, bin, run };
+};
+
 NodeTest.test(
   "the tunnel's step installs it the first time, when neither its rule nor its unit is there yet",
   () => {
-    // tunnel.sh's own fingerprint of the tunnel's rule and unit, run as the step runs it (set -euo pipefail).
-    const step = read("tunnel.sh");
-    const fingerprint = step.slice(step.indexOf("changed()"), step.indexOf("before=$(changed)"));
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "review-tunnel-"));
-    // Ultra's sha256sum, or a Mac's shasum where there is none.
-    const bin = NodePath.join(dir, "bin");
-    NodeFS.mkdirSync(bin);
-    if (!["/usr/bin/sha256sum", "/bin/sha256sum"].some((tool) => NodeFS.existsSync(tool)))
-      NodeFS.writeFileSync(
-        NodePath.join(bin, "sha256sum"),
-        '#!/bin/sh\nexec shasum -a 256 "$@"\n',
-        {
-          mode: 0o755,
-        },
-      );
-    const run = () =>
-      NodeChildProcess.spawnSync(
-        "bash",
-        [
-          "-c",
-          `set -euo pipefail\nREVIEW_ETC="$1" UNIT_FILE="$2"\n${fingerprint}\nbefore=$(changed)\necho "$before"`,
-          "changed",
-          dir,
-          NodePath.join(dir, "unit.service"),
-        ],
-        { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin` } },
-      );
     try {
+      const { run } = tunnelStep(dir);
+      const fingerprint = () => run('before=$(changed)\necho "$before"');
       // Neither there: a fingerprint all the same, and the step goes on.
-      const fresh = run();
+      const fresh = fingerprint();
       NodeAssert.equal(fresh.status, 0, fresh.stderr);
       NodeAssert.notEqual(fresh.stdout.trim(), "");
       // Both there: another fingerprint, so a change is seen.
       NodeFS.writeFileSync(NodePath.join(dir, "tunnel.nft"), "rule\n");
       NodeFS.writeFileSync(NodePath.join(dir, "unit.service"), "unit\n");
-      const there = run();
+      const there = fingerprint();
       NodeAssert.equal(there.status, 0, there.stderr);
       NodeAssert.notEqual(there.stdout, fresh.stdout);
       // One there that can't be read: an error, never a fingerprint that hides it.
       NodeFS.chmodSync(NodePath.join(dir, "tunnel.nft"), 0o000);
-      NodeAssert.notEqual(run().status, 0);
+      NodeAssert.notEqual(fingerprint().status, 0);
+    } finally {
+      NodeFS.rmSync(NodePath.join(dir, "tunnel.nft"), { force: true });
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test(
+  "the tunnel's step stops, restarting nothing, when its rule can't be read at its second look",
+  () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "review-tunnel-"));
+    try {
+      const { step, bin, run } = tunnelStep(dir);
+      // Its restart, as the step decides it once the rule and unit are in place.
+      const enabled = 'systemctl enable "$TUNNEL_UNIT"\n';
+      const decided = step.slice(
+        step.indexOf(enabled) + enabled.length,
+        step.indexOf("\n", step.indexOf('systemctl restart "$TUNNEL_UNIT"')),
+      );
+      const calls = NodePath.join(dir, "calls");
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "systemctl"),
+        `#!/bin/sh\necho "systemctl $*" >> '${calls}'\n`,
+        { mode: 0o755 },
+      );
+      NodeFS.writeFileSync(NodePath.join(dir, "tunnel.nft"), "rule\n");
+      NodeFS.writeFileSync(NodePath.join(dir, "unit.service"), "unit\n");
+      const decide = (between: string) =>
+        run(`before=$(changed)\n${between}\n${decided}\necho went on`);
+      // Its unit changed between the two looks: restarted, and the step goes on.
+      const restarted = decide(`echo changed >> "$UNIT_FILE"`);
+      NodeAssert.equal(restarted.status, 0, restarted.stderr);
+      NodeAssert.match(restarted.stdout, /^went on$/m);
+      NodeAssert.match(
+        NodeFS.readFileSync(calls, "utf8"),
+        /^systemctl restart invz-inv2r-tunnel\.service$/m,
+      );
+      NodeFS.rmSync(calls);
+      // Its rule unreadable at the second look: the step stops there, and nothing is asked of systemd.
+      const stopped = decide(`chmod 000 "$REVIEW_ETC/tunnel.nft"`);
+      NodeAssert.notEqual(stopped.status, 0, stopped.stdout);
+      NodeAssert.doesNotMatch(stopped.stdout, /went on/);
+      NodeAssert.equal(NodeFS.existsSync(calls), false);
     } finally {
       NodeFS.rmSync(NodePath.join(dir, "tunnel.nft"), { force: true });
       NodeFS.rmSync(dir, { recursive: true, force: true });

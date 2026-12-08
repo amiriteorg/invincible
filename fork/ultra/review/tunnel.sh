@@ -79,7 +79,9 @@ chmod 644 "/etc/systemd/system/.$TUNNEL_UNIT"
 mv -f "/etc/systemd/system/.$TUNNEL_UNIT" "$UNIT_FILE"
 systemctl daemon-reload
 systemctl enable "$TUNNEL_UNIT"
-if [ "$(changed)" != "$before" ] || ! systemctl is-active --quiet "$TUNNEL_UNIT"; then systemctl restart "$TUNNEL_UNIT"; fi
+# Assigned first: set -e stops the step where this look fails, which a $(…) inside the test below would hide.
+after=$(changed)
+if [ "$after" != "$before" ] || ! systemctl is-active --quiet "$TUNNEL_UNIT"; then systemctl restart "$TUNNEL_UNIT"; fi
 systemctl is-active --quiet "$TUNNEL_UNIT" || { echo "$TUNNEL_UNIT didn't start: journalctl -u $TUNNEL_UNIT" >&2; exit 1; }
 
 # The hostname from here, out through Cloudflare and back in through the tunnel (a minute at most): its walls let it work.
