@@ -214,7 +214,8 @@ beside each plan.
 Each is a script, read before it runs, in a quiet window (none during the repeats):
 
 1. the zone's release with #99 and B's `maxParts: 1`, and walls for `team`;
-2. the validation, walled, writing the manifest's lists, committed before any run;
+2. the validation, walled, writing the manifest's lists, committed before any run; one cut short by its window goes
+   on in its folder in the next (`--out`), each group it recorded kept, only from the same validating files;
 3. the calibration task's three arms, at $5, from which X is set, for the orchestrator to look at;
 4. the batch, each run's fresh zone in its script, resuming where it stopped;
 5. the teardown, the zone's own data and IA's sessions folder put back.

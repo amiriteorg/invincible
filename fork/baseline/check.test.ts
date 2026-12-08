@@ -73,6 +73,8 @@ import {
   viewProblems,
   ZONE_OWN,
   ZONE_SANDBOX,
+  validationCode,
+  validationResume,
 } from "./run.mjs";
 import { cost, looks } from "./lib.mjs";
 
@@ -2146,5 +2148,37 @@ NodeTest.test(
       }),
       ["/a", "/b", "/run/dbus", "/var/run/dbus"],
     );
+  },
+);
+
+NodeTest.test(
+  "a validation cut short goes on in its folder, each group it recorded kept, only with the same validating files",
+  (t) => {
+    const out = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-validate-"));
+    t.after(() => NodeFS.rmSync(out, { recursive: true, force: true }));
+    // The validating files by their contents, the manifest among them: the same files, the same code.
+    const manifest = NodePath.join(out, "team-manifest.json");
+    NodeFS.writeFileSync(manifest, "{}");
+    const code = validationCode(manifest);
+    NodeAssert.match(code, /^[0-9a-f]{64}$/u);
+    NodeAssert.equal(validationCode(manifest), code);
+    NodeFS.writeFileSync(manifest, "{ }");
+    NodeAssert.notEqual(validationCode(manifest), code);
+    // A new folder: nothing recorded, the files it begins with noted.
+    NodeAssert.deepEqual(validationResume(out, code), {});
+    // Cut short after a group: the resume keeps it, an error's record too.
+    const recorded = {
+      "team-1": { failToPass: ["x"] },
+      "team-2": { error: "the check couldn't judge" },
+    };
+    write(NodePath.join(out, "validate.json"), recorded);
+    NodeAssert.deepEqual(validationResume(out, code), recorded);
+    // Other files than it began with, or none noted: refused, so no findings mix two versions.
+    NodeAssert.throws(
+      () => validationResume(out, "b".repeat(64)),
+      /began with other validating files: a new folder for this one/u,
+    );
+    NodeFS.rmSync(NodePath.join(out, "validate-meta.json"));
+    NodeAssert.throws(() => validationResume(out, code), /began with other validating files/u);
   },
 );
