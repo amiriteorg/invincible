@@ -357,8 +357,8 @@ workflow(
 
 const RoomOpenPayload = Schema.Struct({
   project: Project,
-  /** The keeper's agent: a cheap model does, as it only passes messages on. The project's default when left out. */
-  model: Schema.optional(Model),
+  /** The keeper's agent, named: a cheap model does, as it only passes messages on. The project's default could be Codex. */
+  model: Model,
   /** The command the keeper runs, a name or a path: `invapp` when left out, `invapp-<zone>` in a zone on Ultra. */
   command: Schema.optional(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9._/-]+$/))),
 });
@@ -369,7 +369,7 @@ workflow(
   { version: 1, payload: RoomOpenPayload, returns: Thread },
   Effect.fn(function* (payload) {
     yield* title(`Room: ${payload.project}`);
-    if (payload.model !== undefined && isCodex(payload.model)) {
+    if (isCodex(payload.model)) {
       return yield* stop("Codex isn't the keeper's agent: name another instance");
     }
     const open = yield* step(
@@ -388,7 +388,7 @@ workflow(
       project: payload.project,
       title: "Room",
       runtimeMode: "full-access",
-      ...(payload.model === undefined ? {} : { model: payload.model }),
+      model: payload.model,
       brief: keeperBrief({ project: payload.project, command: payload.command, end }),
       timeout: "30 minutes",
     });

@@ -55,8 +55,9 @@ A person opens a project's room once:
 invapp workflow start room-open --key room-open/web --input '{"project":"/…","model":{"instanceId":"…","model":"…"}}'
 ```
 
-`room-open` runs one agent step, titled "Room", with full access, the keeper's brief and `model`. That is a cheap model,
-since the keeper only passes messages on; left out, it's the project's default. Codex is refused here too. The run
+`room-open` runs one agent step, titled "Room", with full access, the keeper's brief and `model`, the keeper's agent as
+`{ instanceId, model, options? }`. A cheap model does, since the keeper only passes messages on. `model` must be given:
+the project's default could be Codex, which is refused here too, by its instance's id. The run
 stores `rooms/<project>` → the thread. A project has one room: `room-open` run again stops, and names the room's thread.
 To open another, delete `rooms/<project>` first.
 
