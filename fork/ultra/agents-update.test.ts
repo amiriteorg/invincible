@@ -21,6 +21,7 @@ import {
   BY_ITS_UNIT,
   PAUSED,
   status,
+  statusLine,
   update,
 } from "./agents-update.mjs";
 import * as Updater from "./agents-update.mjs";
@@ -398,6 +399,27 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "an agent whose link dangles is reported as running nothing, its proof no longer standing",
+  (t) => {
+    t.mock.method(console, "log", () => {});
+    const { home, binDir, npm, done } = homeWithClaude();
+    try {
+      NodeAssert.equal(update(claude, { home, npm }), true);
+      NodeAssert.equal(statusLine(claude, home), "claude: on 2.1.339, proven");
+      const link = NodePath.join(binDir, "claude");
+      NodeFS.rmSync(NodePath.resolve(binDir, NodeFS.readlinkSync(link)));
+      NodeAssert.equal(
+        statusLine(claude, home),
+        "claude: on nothing that answers, no proof on record",
+      );
+      NodeAssert.equal(statusLine(opencode, home), null);
+    } finally {
+      done();
+    }
+  },
+);
+
+NodeTest.test(
   "a new build that fails the proof the build before passes is switched back, never its reply said",
   (t) => {
     const log = t.mock.method(console, "log", () => {});
@@ -731,7 +753,11 @@ NodeTest.test("a way back tries every link, and names the ones it couldn't put b
 NodeTest.test(
   "a proof that fails when its way back fails too stays pending: the next run settles it before the build counts as current",
   (t) => {
-    for (const passes of [false, true]) {
+    for (const [passes, beforeFails] of [
+      [false, false],
+      [true, false],
+      [false, true],
+    ] as const) {
       const log = t.mock.method(console, "log", () => {});
       // Its first turn fails and leaves the links' folder read-only (the way back fails); the next passes where told.
       const { home, binDir, oldLink, npm, done } = homeWithOpenCode({
@@ -757,6 +783,12 @@ NodeTest.test(
         NodeAssert.equal(answer(NodePath.join(binDir, "opencode")), "opencode v2.4.6");
         NodeFS.chmodSync(binDir, 0o755);
         if (passes) NodeFS.writeFileSync(NodePath.join(home, ".local/passes"), "");
+        // The build before fails this time (a transient failure): no reason to keep a build already decided against.
+        if (beforeFails)
+          NodeFS.writeFileSync(
+            NodePath.resolve(binDir, oldLink),
+            '#!/bin/sh\n[ "$1" = --help ] && exit 1\necho "opencode v2.4.5"\n',
+          );
         // Not current unproved: the next run asks its proof again, and keeps the build only if it passes.
         // Settled, the run ends there for the agent, though npm names a newer version now: that, and its turn, are the next
         // run's (one proof turn an agent a run).

@@ -151,6 +151,16 @@ function judge(agent, fresh, before, { target, previous, reach = reachable }) {
   return { keep: true, state: `unproven: ${why}`, said: [...said, `kept unproven: ${why}`] };
 }
 
+/** A switch decided against whose way back didn't finish: its build stays only where it passes its proof now. */
+function rejudge(agent, fresh) {
+  const proved = proof(agent, fresh);
+  if (proved.skipped) return { keep: false, said: [`no proof (${proved.skipped})`] };
+  const said = [`proof ${proved.passed ? "passed" : "failed"} (${described(proved)})`];
+  if (proved.passed)
+    return { keep: true, state: proved.offline ? "proven offline" : "proven", said };
+  return { keep: false, said: [...said, "its switch was decided against already"] };
+}
+
 /** Where an agent's last proof is kept: the version it was of, and its state (proven, or unproven and why). */
 const proofFile = (agent, home) =>
   NodePath.join(home, ".local", "lib", "agents", `${agent.command}.proof`);
@@ -171,6 +181,27 @@ function keepProof(agent, home, version, state) {
 }
 
 /**
+ * Puts back the proof record a pending switch found, or none where it found none. One an earlier updater left doesn't say
+ * what it found: the record stays as it is.
+ */
+function restoreProof(agent, home, found) {
+  if (found === null) NodeFS.rmSync(proofFile(agent, home), { force: true });
+  else if (found !== undefined) keepProof(agent, home, found.version, found.state);
+}
+
+/** Writes a pending switch's record, each time by one rename. */
+function keepPending(pending, record) {
+  NodeFS.writeFileSync(`${pending}.new`, `${JSON.stringify(record)}\n`);
+  NodeFS.renameSync(`${pending}.new`, pending);
+}
+
+/** Puts a switch decided against back: marked so first, a way back that fails leaves it decided for the next run. */
+function goBack(pending, record, binDir) {
+  if (record.rejected !== true) keepPending(pending, { ...record, rejected: true });
+  restoreLinks(binDir, record.before);
+}
+
+/**
  * The agent as a run leaves it, one line for the zone's health check to read from the journal: the version its command
  * answers with, and its last proof's state where that was of this version.
  */
@@ -178,6 +209,14 @@ export function status(agent, home) {
   const version = answers(NodePath.join(home, ".local", "bin", agent.command));
   const kept = readProof(agent, home);
   return `on ${version ?? "nothing that answers"}, ${kept !== null && kept.version === version ? kept.state : "no proof on record"}`;
+}
+
+/** The status line of an agent installed here (a link that dangles too, as update() takes it), or null. */
+export function statusLine(agent, home) {
+  const live = NodePath.join(home, ".local", "bin", agent.command);
+  return NodeFS.existsSync(live) || isLink(live)
+    ? `${agent.command}: ${status(agent, home)}`
+    : null;
 }
 
 const RELEASE = /^(\d+)\.(\d+)\.(\d+)$/;
@@ -338,24 +377,28 @@ export function update(agent, { home, npm, cache, pause = "", reach = reachable 
   const pending = NodePath.join(home, ".local", "lib", "agents", `${agent.command}.proof-pending`);
   if (NodeFS.existsSync(pending)) {
     const left = JSON.parse(NodeFS.readFileSync(pending, "utf8"));
-    // As a switch is: every command it moved answers as the build, then the build's proof, judged as a switch's.
+    // As a switch is: every command it moved answers as the build, then the build's proof, judged as a switch's. One
+    // decided against already stays so unless its build passes its proof now, whatever the build before does this time.
     const answering = Object.keys(left.before).every(
       (name) => answers(NodePath.join(binDir, name)) === left.target,
     );
     const previous = left.before[agent.command] ?? null;
-    const judged = answering
-      ? judge(agent, live, previous === null ? null : NodePath.resolve(binDir, previous), {
-          target: left.target,
-          previous: "the build before",
-          reach,
-        })
-      : null;
+    const judged = !answering
+      ? null
+      : left.rejected === true
+        ? rejudge(agent, live)
+        : judge(agent, live, previous === null ? null : NodePath.resolve(binDir, previous), {
+            target: left.target,
+            previous: "the build before",
+            reach,
+          });
     const kept = judged?.keep === true;
     if (kept) {
       said(`${left.target}: the proof a run left pending: ${judged.said.join("; ")}`);
       if (judged.state !== null) keepProof(agent, home, left.target, judged.state);
     } else {
-      restoreLinks(binDir, left.before);
+      goBack(pending, left, binDir);
+      restoreProof(agent, home, left.proof);
       said(
         judged === null
           ? `${left.target}: not every command a switch to it moved answers as it; its links are back as they were`
@@ -469,8 +512,10 @@ export function update(agent, { home, npm, cache, pause = "", reach = reachable 
       return [name, isLink(link) ? NodeFS.readlinkSync(link) : null];
     }),
   );
-  NodeFS.writeFileSync(`${pending}.new`, `${JSON.stringify({ target, before })}\n`);
-  NodeFS.renameSync(`${pending}.new`, pending);
+  // With the proof record found here: the build's own replaces it just before the pending one goes, so a later run that
+  // puts the links back puts that back too.
+  const record = { target, before, proof: readProof(agent, home) };
+  keepPending(pending, record);
   try {
     switchLinks(binDir, targets, (link) => link.includes(`/node_modules/${agent.pkg}/`));
   } catch (error) {
@@ -486,7 +531,7 @@ export function update(agent, { home, npm, cache, pause = "", reach = reachable 
     (name) => answers(NodePath.join(binDir, name)) !== target,
   );
   if (silent.length > 0) {
-    restoreLinks(binDir, before);
+    goBack(pending, record, binDir);
     NodeFS.rmSync(pending);
     // Switched back: the folder goes unless a command still runs from it (each try makes a new one).
     if (!linksInto(binDir, agent.commands, dir))
@@ -505,7 +550,7 @@ export function update(agent, { home, npm, cache, pause = "", reach = reachable 
   );
   for (const line of judged.said) said(`${target}: ${line}`);
   if (!judged.keep) {
-    restoreLinks(binDir, before);
+    goBack(pending, record, binDir);
     NodeFS.rmSync(pending);
     if (!linksInto(binDir, agent.commands, dir))
       NodeFS.rmSync(dir, { recursive: true, force: true });
@@ -620,8 +665,8 @@ function main() {
         failed++;
       }
       // Where it stands now, for the zone's health check (zone-health.sh reads this line from the journal).
-      if (NodeFS.existsSync(NodePath.join(home, ".local", "bin", agent.command)))
-        console.log(`${agent.command}: ${status(agent, home)}`);
+      const line = statusLine(agent, home);
+      if (line !== null) console.log(line);
     }
     return failed === 0 ? 0 : 1;
   });
