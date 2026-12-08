@@ -1,12 +1,15 @@
-// What the test zone's clients reach through the baseline's filter, run as the zone's user where its agents run (the zone's
-// own namespace and cgroup, or a task's unit): node --input-type=module -e "$REACH" '<plan>' (run.mjs reachPlan). Each
-// client fetches an allowed URL and a refused one; a GitHub address and DNS servers are dialled past the filter. One line a
-// check, "<check> ok" or "<check> <what happened instead>"; no secret is in the plan or the output.
+// What the test zone's clients reach through the baseline's filter, run as the zone's user where its agents run (its
+// namespace and cgroup, or a task's unit): node --input-type=module -e "$REACH" '<plan>'. run.mjs reachPlan says what
+// each check tries, and what it leaves out isn't tried. One line a check, "<check> ok" or what happened instead: a dial
+// is ok only where it was refused, and one that timed out is unclear. No secret is in the plan or the output.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeDgram from "node:dgram";
+import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 
 const plan = JSON.parse(process.argv[1]);
 const lines = [];
+const timeout = plan.timeout ?? 15_000;
 
 // The allowed URL answers 200, not in the filter's words; the refused one, the filter's 403 in its words.
 const judge = (want, status, body) =>
@@ -102,31 +105,66 @@ const clients = {
     statusFirst(run(path, ["-e", FETCH], { REACH_URL: url, BUN_BE_BUN: "1" })),
 };
 
-for (const [name, path] of Object.entries({ node: null, ...plan.clients })) {
-  for (const [want, url] of [
-    ["allowed", plan.allowed],
-    ["refused", plan.refused],
-  ]) {
-    const { status, body } = await clients[name](url, path);
-    lines.push(`${name} ${want} ${status === null ? body : judge(want, status, body)}`);
+if (plan.allowed !== undefined) {
+  for (const [name, path] of Object.entries({ node: null, ...plan.clients })) {
+    for (const [want, url] of [
+      ["allowed", plan.allowed],
+      ["refused", plan.refused],
+    ]) {
+      const { status, body } = await clients[name](url, path);
+      lines.push(`${name} ${want} ${status === null ? body : judge(want, status, body)}`);
+    }
   }
 }
 
-// git over HTTPS: the allowed repository listed, the refused one the filter's 403.
-for (const [want, repo] of [
-  ["allowed", plan.allowedRepo],
-  ["refused", plan.refusedRepo],
-]) {
-  const said = run(plan.git, ["ls-remote", repo, "HEAD"], { GIT_TERMINAL_PROMPT: "0" });
-  const err = String(said.stderr ?? "");
-  const ok = want === "allowed" ? said.status === 0 : said.status !== 0 && /\b403\b/u.test(err);
-  lines.push(`git ${want} ${ok ? "ok" : `exit ${said.status}: ${err.trim().slice(-200)}`}`);
+// git over HTTPS: the allowed repository listed, the refused one the filter's 403; the repository's config alone, so
+// what the home holds sends neither elsewhere.
+if (plan.git !== undefined) {
+  for (const [want, repo] of [
+    ["allowed", plan.allowedRepo],
+    ["refused", plan.refusedRepo],
+  ]) {
+    const said = run(plan.git, ["ls-remote", repo, "HEAD"], {
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+    });
+    const err = String(said.stderr ?? "");
+    const ok = want === "allowed" ? said.status === 0 : said.status !== 0 && /\b403\b/u.test(err);
+    lines.push(`git ${want} ${ok ? "ok" : `exit ${said.status}: ${err.trim().slice(-200)}`}`);
+  }
 }
 
-// Past the filter: an address of GitHub's and DNS servers, dialled directly, never reached.
-const dial = (host, port) =>
+// A DNS question (github.com, A), what a UDP dial sends: any answer is a server reached.
+const QUESTION = Buffer.concat([
+  Buffer.from([0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0]),
+  Buffer.from("\x06github\x03com\x00", "latin1"),
+  Buffer.from([0, 1, 0, 1]),
+]);
+
+// A dial: "reached", "timed out", or the error it met.
+const dial = (host, port, protocol = "tcp") =>
   new Promise((resolve) => {
-    const socket = NodeNet.connect({ host, port, timeout: 15_000 });
+    if (protocol === "udp") {
+      const socket = NodeDgram.createSocket(NodeNet.isIPv6(host) ? "udp6" : "udp4");
+      let done = false;
+      const end = (met) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        socket.close();
+        resolve(met);
+      };
+      const timer = setTimeout(() => end("timed out"), timeout);
+      socket.once("message", () => end("reached"));
+      socket.once("error", (error) => end(error.code ?? error.message));
+      socket.connect(port, host, (error) => {
+        if (error) end(error.code ?? error.message);
+        else socket.send(QUESTION, (sent) => sent && end(sent.code ?? sent.message));
+      });
+      return;
+    }
+    const socket = NodeNet.connect({ host, port, timeout });
     socket.once("connect", () => {
       socket.destroy();
       resolve("reached");
@@ -140,9 +178,24 @@ const dial = (host, port) =>
       resolve(error.code ?? error.message);
     });
   });
-for (const [check, host, port] of plan.dial) {
-  const met = await dial(host, port);
-  lines.push(`${check} ${met === "reached" ? "reached" : "ok"}`);
+// Past the walls: an address of GitHub's and DNS servers, and from a task's unit the zone's own port, each dialled
+// directly. Refused is ok; reached isn't, and a dial that timed out shows nothing either way.
+for (const [check, host, port, protocol] of plan.dial ?? []) {
+  const met = await dial(host, port, protocol);
+  lines.push(
+    `${check} ${met === "reached" ? "reached" : met === "timed out" ? "unclear (timed out)" : "ok"}`,
+  );
+}
+
+// What a task's unit must not read: the zone's server's own view of the files, its process's root.
+for (const path of plan.unreadable ?? []) {
+  let met = "read";
+  try {
+    NodeFS.readdirSync(path);
+  } catch (error) {
+    met = error.code ?? "unreadable";
+  }
+  lines.push(`unreadable ${path} ${met === "read" ? "read" : "ok"}`);
 }
 
 process.stdout.write(`${lines.join("\n")}\n`);

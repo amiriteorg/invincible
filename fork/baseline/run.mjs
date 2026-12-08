@@ -1257,6 +1257,10 @@ export function taskUnit(unit, copy, { cwd, env, argv, bound = true }) {
     `RuntimeMaxSec=${CAP_MS / 1000 + 120}`,
     "-p",
     "TimeoutStopSec=15",
+    // No other process of the zone's user in its sight: the zone's server's /proc/<pid>/root is the zone's own view of the
+    // files, the installed agent in it where the task's unit hides it.
+    "-p",
+    "PrivatePIDs=yes",
     "-p",
     `Slice=${SLICE}`,
     "-p",
@@ -1320,7 +1324,15 @@ function unitReady(unit, zone) {
       await sleep(200);
     }
     const shown = showSandbox(`${unit}.service`);
-    return shown === null ? `${unit}'s confinement can't be read` : confinedAs(zone, unit, shown);
+    if (shown === null) return `${unit}'s confinement can't be read`;
+    const pids = String(
+      exec("systemctl", ["show", "-p", "PrivatePIDs", "--value", `${unit}.service`], {
+        timeout: 30_000,
+      }).stdout,
+    ).trim();
+    return pids === "yes"
+      ? confinedAs(zone, unit, shown)
+      : `${unit} sees the zone's processes (PrivatePIDs ${pids || "unset"})`;
   };
 }
 
@@ -1410,30 +1422,54 @@ export function hiding(sandbox, paths) {
   };
 }
 
-/** What a harness's units hide besides the zone's: the installed agent, from the CLIs that aren't it. */
-function hiddenFor(harness) {
-  if (harness !== "claude-code" && harness !== "opencode") return [];
-  const agent = wallsRecord()?.folder;
-  if (!agent) throw new BatchStop("walls has no agent on record: zone.sh walls");
-  return [agent];
+/**
+ * What a task's unit hides besides the zone's walls: the zone's server's data, its database (every thread of earlier
+ * batches, Wrangler's on the same tasks among them) and what mints a token for its server.
+ */
+export const TASK_HIDDEN = [`${HOME}/.invincible-app`];
+
+/** A task's unit's confinement: the zone's, and TASK_HIDDEN hidden besides. */
+export function taskSandbox(sandbox) {
+  return hiding(sandbox, TASK_HIDDEN);
 }
 
 /**
- * Before a headless batch: the zone unit's confinement as systemd shows it, then walls' probe in a task's unit built from
- * it, which must be confined as the zone's and see just what walls requires (the installed agent hidden too, for the CLIs
- * that aren't it). The zone's confinement, with what its tasks' units hide besides, or a BatchStop.
+ * Whether the zone's walls hide the installed agent as a harness's batch needs: for Claude Code and OpenCode, the zone's
+ * own drop-in hides it (zone.sh walls --harness), so no process of the zone's shows it to them; the bare agent and
+ * Wrangler run it. Null, or why not.
  */
-async function confinement(harness) {
-  const release = wallsRecord()?.release;
-  const sandbox = zoneSandbox();
-  const hidden = (sandbox.dropin.get("InaccessiblePaths") ?? []).flatMap((line) =>
+export function agentHiding(harness, hidden, agent) {
+  if (!agent) return "walls has no agent on record: zone.sh walls";
+  const hides = hidden.includes(agent);
+  if (harness === "claude-code" || harness === "opencode") {
+    return hides
+      ? null
+      : `the zone's walls don't hide the installed agent from ${harness}: zone.sh walls --harness ${harness}`;
+  }
+  return hides
+    ? `the zone's walls hide the installed agent, which ${harness} runs: zone.sh walls --harness ${harness}`
+    : null;
+}
+
+/** What the zone's drop-in hides, path by path. */
+const dropinHidden = (sandbox) =>
+  (sandbox.dropin.get("InaccessiblePaths") ?? []).flatMap((line) =>
     line.split(/\s+/u).filter(Boolean),
   );
+
+/**
+ * Before a headless batch: the zone unit's confinement as systemd shows it, then walls' probe in a task's unit built from
+ * it, which must be confined as the zone's and see just what walls requires (the zone's data hidden, and the installed
+ * agent too for the CLIs that aren't it). The zone's confinement, or a BatchStop.
+ */
+async function confinement() {
+  const release = wallsRecord()?.release;
+  const sandbox = zoneSandbox();
+  const hidden = dropinHidden(sandbox);
   if (!release || hidden.length === 0) {
     throw new BatchStop("walls has no record, or the zone no baseline drop-in: zone.sh walls");
   }
-  const extra = hiddenFor(harness);
-  const own = hiding(sandbox, extra);
+  const own = taskSandbox(sandbox);
   const server = `${release}/apps/server/dist/bin.mjs`;
   const unit = `invz-baseline-walls-${process.pid}`;
   const command = taskUnit(unit, own.copy, {
@@ -1449,7 +1485,7 @@ async function confinement(harness) {
       "600",
       `/run/credentials/${unit}.service/deepseek`,
       ...hidden,
-      ...extra,
+      ...TASK_HIDDEN,
       server,
     ],
   });
@@ -1465,7 +1501,7 @@ async function confinement(harness) {
   if (gone !== null) throw new BatchStop(gone);
   const differ = probeVerdict(
     ran.stdout,
-    wallsExpected({ server, zone: ZONE, hidden: [...hidden, ...extra] }),
+    wallsExpected({ server, zone: ZONE, hidden: [...hidden, ...TASK_HIDDEN] }),
   );
   if (differ !== null)
     throw new BatchStop(`a task's unit doesn't see what walls checked: ${differ}`);
@@ -1473,7 +1509,7 @@ async function confinement(harness) {
   if (loopback !== null) throw new BatchStop(loopback);
   const ca = caEnv(zoneEnvironment());
   if (ca === null) throw new BatchStop("the zone's unit has no CA variables: zone.sh walls");
-  return { ...sandbox, hidden: extra, ca };
+  return { ...sandbox, ca };
 }
 
 /** The baseline's filter (zone.sh walls, filter/): its container, address, CA and refusal, and the URLs reach tries. */
@@ -1495,8 +1531,13 @@ export const CA_VARIABLES = ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "REQUESTS_C
 /** What reach.mjs runs, handed over whole as the probe is: the baseline's folder is hidden where it runs. */
 const REACH = NodeFS.readFileSync(NodePath.join(HERE, "reach.mjs"), "utf8");
 
-/** The HTTP clients the zone's agents have, by path, besides node and git: what the host lacks, they lack too. */
-export function reachClients(exists = NodeFS.existsSync) {
+/**
+ * The HTTP clients the zone's agents have, by path, besides node and git: what the host lacks, they lack too. Each looked
+ * for as the zone's user (OpenCode's is in its home, and root never follows the zone's paths).
+ */
+export function reachClients(
+  exists = (path) => exec("test", ["-x", path], { as: USER, timeout: 30_000 }).code === 0,
+) {
   const candidates = {
     curl: "/usr/bin/curl",
     wget: "/usr/bin/wget",
@@ -1507,8 +1548,11 @@ export function reachClients(exists = NodeFS.existsSync) {
   return Object.fromEntries(Object.entries(candidates).filter(([, path]) => exists(path)));
 }
 
-/** What reach.mjs tries: each client's allowed and refused URL, git's, and past the filter GitHub's address and DNS's. */
-export function reachPlan({ github, clients }) {
+/**
+ * What reach.mjs tries: each client's allowed and refused URL, git's, and past the filter GitHub's address and DNS's; and
+ * from a task's unit (`zonePid`, the zone's server's), the zone's port and its server's view of the files, its root.
+ */
+export function reachPlan({ github, clients, zonePid = null }) {
   return {
     says: FILTER.says,
     allowed: FILTER.allowed,
@@ -1521,7 +1565,9 @@ export function reachPlan({ github, clients }) {
       ["github-address", github, 443],
       ["dns-53", "1.1.1.1", 53],
       ["dns-853", "1.1.1.1", 853],
+      ...(zonePid === null ? [] : [["zone-port", "127.0.0.1", Number(PORT)]]),
     ],
+    unreadable: zonePid === null ? [] : [`/proc/${zonePid}/root/`],
   };
 }
 
@@ -1535,6 +1581,7 @@ export function reachVerdict(said, plan) {
     "git allowed ok",
     "git refused ok",
     ...plan.dial.map(([check]) => `${check} ok`),
+    ...plan.unreadable.map((path) => `unreadable ${path} ok`),
   ];
   const seen = lines(said);
   const differ = [
@@ -1622,7 +1669,8 @@ function reachFromZone(plan, environment) {
 }
 
 /** reach.mjs in a task's unit, made as the tasks' are; bound to the runner's unit as theirs are, or (walls) to none. */
-async function reachFromUnit(sandbox, plan, environment, { bound }) {
+async function reachFromUnit(zone, plan, environment, { bound }) {
+  const sandbox = taskSandbox(zone);
   const unit = `invz-baseline-reach-${process.pid}`;
   const command = taskUnit(unit, sandbox.copy, {
     cwd: "/",
@@ -1685,18 +1733,34 @@ export async function reachCheck({ sandbox, bound, log = (line) => console.log(l
   }
   if (!denied.check(github, "ipv4"))
     return `github.com is ${github} on the host, outside the addresses walls denies the zone`;
-  const plan = reachPlan({ github, clients: reachClients() });
-  for (const [check, host, port] of plan.dial) {
+  const pid = String(
+    exec("systemctl", ["show", "-p", "MainPID", "--value", `invz-${ZONE}.service`], {
+      timeout: 30_000,
+    }).stdout,
+  ).trim();
+  if (!/^[1-9][0-9]*$/u.test(pid)) return "the zone has no main process";
+  const clients = reachClients();
+  const plan = reachPlan({ github, clients });
+  const fromUnit = reachPlan({ github, clients, zonePid: Number(pid) });
+  // The control: from the host, each dial is reached and the zone's server's root read.
+  for (const [check, host, port] of fromUnit.dial) {
     const met = await dial(host, port);
     if (met !== "reached")
       return `${check} (${host}:${port}) isn't reached from the host either (${met}): nothing to check against`;
   }
-  for (const [where, said] of [
-    ["the zone", reachFromZone(plan, environment)],
-    ["a task's unit", await reachFromUnit(sandbox, plan, environment, { bound })],
+  for (const path of fromUnit.unreadable) {
+    try {
+      NodeFS.readdirSync(path);
+    } catch (error) {
+      return `${path} can't be read from the host either (${error.code}): nothing to check against`;
+    }
+  }
+  for (const [where, said, asked] of [
+    ["the zone", reachFromZone(plan, environment), plan],
+    ["a task's unit", await reachFromUnit(sandbox, fromUnit, environment, { bound }), fromUnit],
   ]) {
     for (const line of lines(said)) log(`reach from ${where}: ${line}`);
-    const differ = reachVerdict(said, plan);
+    const differ = reachVerdict(said, asked);
     if (differ !== null) return `the reach from ${where} isn't as meant: ${differ}`;
   }
   return null;
@@ -1773,7 +1837,8 @@ function listener(port) {
  * Loopback in a task's unit as in the zone's: a listener of its own reached; another's refused, on an ephemeral port (the
  * zone's loopback table) or a fixed one (its egress). Null where it holds, else why not.
  */
-async function loopbackParity(sandbox) {
+async function loopbackParity(zone) {
+  const sandbox = taskSandbox(zone);
   const others = [await listener(0)];
   for (let port = 20000 + (process.pid % 9000); others.length < 2; port += 1) {
     others.push(await listener(port).catch(() => null));
@@ -1957,7 +2022,7 @@ async function headless(name, task, project, log, { out, peak: atPeak, node, san
   const transcript = `${TRANSCRIPTS}/${process.pid}-${Date.now()}000000.jsonl`;
   const { argv, env, key } = harnessCommand(name, { agent, state, transcript });
   const unit = `invz-baseline-task-${task.id}-${process.pid}`;
-  const own = hiding(sandbox, sandbox.hidden);
+  const own = taskSandbox(sandbox);
   const command = taskUnit(unit, own.copy, {
     cwd: project,
     env: {
@@ -2194,8 +2259,9 @@ async function run(out, options) {
       let why = null;
       try {
         why = clearTasks({ enter: zoneEnter() });
-        if (why === null && options.harness !== "wrangler")
-          sandbox = await confinement(options.harness);
+        if (why === null)
+          why = agentHiding(options.harness, dropinHidden(zoneSandbox()), wallsRecord()?.folder);
+        if (why === null && options.harness !== "wrangler") sandbox = await confinement();
         if (why === null) {
           filterAt = filterState();
           why =

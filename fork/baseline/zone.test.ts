@@ -300,6 +300,140 @@ NodeTest.test("run takes only a harness it knows, before it changes anything", (
   NodeAssert.deepEqual(NodeFS.readdirSync(root), ["agents"], "nothing ran there");
 });
 
+/** systemctl as the zone's microVM socket has it: is-enabled and is-active say what's given. */
+const VM = (enabled, active) =>
+  `systemctl() { case "$1" in is-enabled) echo ${enabled}; [ ${enabled} = enabled ] ;; is-active) echo ${active}; [ ${active} = active ] ;; *) return 0 ;; esac; }`;
+
+NodeTest.test(
+  "walls and run refuse while the zone's microVM socket is enabled or listening: its VMs would run past every wall",
+  (t) => {
+    const { root } = agents(t, {});
+    for (const [enabled, active] of [
+      ["disabled", "inactive"],
+      ["masked", "inactive"],
+      ["not-found", "inactive"],
+      ['""', "inactive"],
+      ["disabled", "failed"],
+    ])
+      NodeAssert.deepEqual(zone(root, `${VM(enabled, active)}; vm_off`), {
+        code: 0,
+        out: "",
+        err: "",
+      });
+    for (const [enabled, active, state] of [
+      ["enabled", "inactive", "enabled"],
+      ["static", "inactive", "static"],
+      ["disabled", "active", "active"],
+      ["disabled", "activating", "activating"],
+    ])
+      NodeAssert.deepEqual(zone(root, `${VM(enabled, active)}; vm_off`), {
+        code: 1,
+        out: "",
+        err: `invz-inv2t-vm.socket is ${state}: systemctl disable --now invz-inv2t-vm.socket first\n`,
+      });
+    // Each step refuses before it changes anything.
+    for (const step of ["walls", "run"])
+      NodeAssert.deepEqual(zone(root, `quiet() { :; }; ${VM("enabled", "active")}; ${step}`), {
+        code: 1,
+        out: "",
+        err: "invz-inv2t-vm.socket is enabled: systemctl disable --now invz-inv2t-vm.socket first\n",
+      });
+    NodeAssert.deepEqual(NodeFS.readdirSync(root), ["agents"], "nothing ran there");
+  },
+);
+
+NodeTest.test(
+  "walls takes the harness its batches run: the installed agent hidden from the zone's unit for the CLIs that aren't it, and on record",
+  (t) => {
+    const { root } = agents(t, {});
+    NodeAssert.deepEqual(zone(root, "quiet() { :; }; walls --harness codex"), {
+      code: 1,
+      out: "",
+      err: "--harness: wrangler, invincible-agent, claude-code or opencode\n",
+    });
+    NodeAssert.deepEqual(NodeFS.readdirSync(root), ["agents"], "nothing ran there");
+    for (const [harness, hidden] of [
+      ["wrangler", "no"],
+      ["invincible-agent", "no"],
+      ["claude-code", "yes"],
+      ["opencode", "yes"],
+    ])
+      NodeAssert.equal(zone(root, 'agent_hidden "$1"', harness).out, `${hidden}\n`, harness);
+    // What walls checked, as run compares it: whether the zone hides the agent among it.
+    const files = folder(t);
+    for (const name of ["dropin", "launcher", "walled", "egress", "rule"])
+      NodeFS.writeFileSync(NodePath.join(files, name), name);
+    const state = (hidden) =>
+      zone(
+        root,
+        'docker() { echo c0ffee; }; DROPIN_DIR=$1 LAUNCHER=$1/launcher WALLED_RULE=$1/walled EGRESS_RULE=$1/rule; FILTER_DIR=$1; cp "$1/dropin" "$1/baseline.conf"; EGRESS_DROPIN_DIR=$1; walls_state c r f h "$2"',
+        files,
+        hidden,
+      ).out;
+    NodeAssert.match(state("yes"), /^agent-hidden yes$/mu);
+    NodeAssert.match(state("no"), /^agent-hidden no$/mu);
+    NodeAssert.match(state("no"), /^walled [0-9a-f]{64}$/mu);
+    NodeAssert.notEqual(state("yes"), state("no"));
+  },
+);
+
+NodeTest.test(
+  "root never follows the zone's paths: one in its home is looked for as its user, root's own by root",
+  (t) => {
+    const { root } = agents(t, {});
+    const said = zone(
+      root,
+      'as_zone() { echo "as the zone: $*"; }; there "$1"; there "$2" || echo "root: no $2"',
+      "/home/invz-inv2t/.local/lib/agents/invincible-agent-b3274633487f-baseline",
+      "/opt/invz-test-nothing-here",
+    );
+    NodeAssert.deepEqual(said.out.split("\n"), [
+      "as the zone: test -e /home/invz-inv2t/.local/lib/agents/invincible-agent-b3274633487f-baseline",
+      "root: no /opt/invz-test-nothing-here",
+      "",
+    ]);
+  },
+);
+
+NodeTest.test(
+  "the baseline's own table: its tasks' units never on the zone's port, by their slice's cgroup; the guard takes it",
+  (t) => {
+    const dir = folder(t);
+    const rule = zone(dir, "walled_rule");
+    NodeAssert.equal(rule.code, 0, rule.err);
+    NodeAssert.deepEqual(
+      rule.out.split("\n").filter((line) => !line.startsWith("#")),
+      [
+        "table inet invz_inv2t_baseline",
+        "delete table inet invz_inv2t_baseline",
+        "table inet invz_inv2t_baseline {",
+        "  chain out {",
+        "    type filter hook output priority 0; policy accept;",
+        '    socket cgroupv2 level 3 "invz.slice/invz-inv2t.slice/invz-inv2t-baseline.slice" oifname "lo" tcp dport 7491 reject with tcp reset comment "tasks: not the zone port"',
+        "  }",
+        "}",
+        "",
+      ],
+    );
+    NodeFS.writeFileSync(NodePath.join(dir, "walled.nft"), rule.out);
+    const guard = NodeChildProcess.spawnSync(
+      "bash",
+      [
+        NodePath.join(import.meta.dirname, "..", "ultra", "nft-load.sh"),
+        "--validate",
+        NodePath.join(dir, "walled.nft"),
+      ],
+      { encoding: "utf8" },
+    );
+    NodeAssert.equal(guard.status, 0, guard.stderr);
+    // Another slice (the trial's): its level as its path is deep.
+    NodeAssert.match(
+      zone(dir, 'walled_rule "$1"', "bpft.slice/bpft-z1.slice").out,
+      /socket cgroupv2 level 2 "bpft\.slice\/bpft-z1\.slice" oifname "lo" tcp dport 7491 /u,
+    );
+  },
+);
+
 NodeTest.test(
   "the baseline slice's loopback rule is the zone's own, its cgroup swapped, and the guard takes it; anything else is refused",
   (t) => {

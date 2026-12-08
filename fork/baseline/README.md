@@ -71,10 +71,18 @@ committed, the first the calibration.
   `api.github.com/meta` publishes them when walls runs) the zone's unit and its tasks' units can't reach but through the
   filter (`IPAddressDeny`, their cgroups'), and DNS past the host's stub is refused, so neither a hard-coded address nor
   a resolver of one's own gets around it to GitHub.
-- The installed Invincible-Agent, newer than every task, runs from its own `dist/` and `README.md`. Claude Code's and
-  OpenCode's units hide it (`InaccessiblePaths`, checked before the batch by the probe and before each task by the
-  unit's properties). The bare agent and Wrangler run it, and so do the team's agents, which all run in the zone's unit:
-  there it stays open, and is watched.
+- The installed Invincible-Agent, newer than every task, runs from its own `dist/` and `README.md`. For Claude Code's
+  and OpenCode's batches the zone's own unit hides it (`walls --harness <name>`), so its tasks' units, which copy the
+  zone's walls, hide it too, and no process of the zone's user shows it to them through its `/proc/<pid>/root`: each
+  task's unit has a PID namespace of its own (`PrivatePIDs`), checked on the running unit before its brief goes in. The
+  bare agent and Wrangler run it, and so do the team's agents, which all run in the zone's unit: there it stays open,
+  and is watched. `run` refuses a batch whose harness the walls weren't made for.
+- A task's unit hides the zone server's data (`~/.invincible-app`: its database, every earlier thread, and what mints a
+  token for its server) and is refused the zone's own port, its server's API (a table of the baseline's own,
+  `walled.nft`, by the tasks' slice's cgroup). Its reach check reads the zone's server's root and dials its port from a
+  task's unit, where both must fail, and from the host, where both must not.
+- The zone's microVM socket stays off (`setup.sh` installs it, not enabled): `walls` and `run` refuse while it's enabled
+  or listening, as a VM of the zone's agents would run past every wall here.
 - Still open, and watched: another forge or mirror by an address of its own, or one of the routed hosts by
   DNS-over-HTTPS (`www.sovware.io` is behind a shared CDN, so its address isn't refused); and the fork's commits through
   its upstream's fork network by their hashes, which no task gives. A task whose tool calls fetch from
@@ -109,7 +117,8 @@ committed, the first the calibration.
 ## Running it
 
 `zone.sh`, as root on Ultra, a step at a time: `setup`, the release (`fork/release-ultra.sh`, from the workstation),
-`agent <commit>`, `key <file>`, `walls`, `run`; then `teardown`, and `purge` when the results are read. Each task's
+`agent <commit>`, `key <file>`, `walls --harness <name>`, `run --harness <name>`; then `teardown`, and `purge` when the
+results are read. Root never follows a path in the zone's home: what it looks for there, it looks for as the zone's user. Each task's
 record, patch and transcript, the snapshot, `metrics.py`'s text and `report.md` stay in
 `/var/lib/invz-baseline/runs/<utc>/`. A run worth keeping goes into `results/<utc>/` (its records, report, metrics, log
 and gate holds, as the runner wrote them; no transcripts or patches), with an `ANALYSIS.md`.
@@ -189,13 +198,15 @@ How they run:
   `zone.sh run --harness <name>`, into a run's folder of its own: one goes on only with the harness it began with, and
   before each task the CLI's files are checked against the ones the batch began with (`harness.json`). Updates are off.
 - One test zone serves all four, a batch at a time: rebuilding it per harness would change nothing a task sees (each gets
-  fresh copies and state), and `walls` checks the one zone once. Its server runs, idle.
+  fresh copies and state). `walls --harness <name>` makes its walls for one harness's batches (Claude Code's and
+  OpenCode's hide the installed agent from the zone's unit itself), and `run` takes only that harness. Its server runs,
+  idle.
 - Each task's CLI runs in a transient unit of its own, `invz-baseline-task-<id>-<pid>`, confined as the zone's unit by
   systemd itself: the zone unit's sandbox, walls, resources and credential, as `systemctl show` gives them (the names
   in `run.mjs`'s `ZONE_SANDBOX`, every other directive of the zone's unit named in `ZONE_OWN` with why not), never
   retyped: the filter's hosts file, CA bundle and addresses with them. It is bound to the runner's unit, requires the
   zone's egress, takes the CA's variables as the zone's unit has them, and reads the key from its own credential into
-  the CLI's variable alone. Claude Code's and OpenCode's units hide the installed agent besides.
+  the CLI's variable alone. It hides the zone server's data besides, and has a PID namespace of its own.
 - Its loopback is the zone's: it runs in the baseline slice (`invz-<zone>-baseline.slice`, which `walls` makes and the
   zone wants, there before it starts), and `walls` puts the zone's own loopback rule, the slice's cgroup in place of the
   zone unit's, before the zone's reject (`zone.sh` `loopback_rule`). A task's unit reaches its own listeners as the

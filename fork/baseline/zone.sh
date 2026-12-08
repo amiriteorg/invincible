@@ -9,10 +9,10 @@
 #                      zone's PATH, and its build folder (the whole source, every later fix) leaves the zone
 #   harnesses          the CLIs a comparison runs headless (run.mjs pins: the TB2 rig's), each installed as agent does
 #   key <file>         the DeepSeek key, from a root-only file, where only the zone's unit reads it (a credential)
-#   walls              the zone's instance and full access, its credential, and the host's newer copies of the fork hidden
-#                      from it; the forges by name through the baseline filter, and GitHub's addresses only through it;
-#                      checked from inside the zone's own mount namespace, and each client's reach from the zone and a
-#                      task's unit
+#   walls [--harness <name>]  the zone's instance and full access, its credential, and the host's newer copies of the fork
+#                      hidden from it (and the installed agent, for a Claude Code or OpenCode batch); the forges by name
+#                      through the baseline filter, and GitHub's addresses only through it; checked from inside the zone's
+#                      own mount namespace, and each client's reach from the zone and a task's unit
 #   run [--out <dir>] [--tasks a,b] [--harness <name>]  the runner as the transient unit invz-baseline (journalctl -u
 #                      invz-baseline -f); --out goes on in a run's folder, its recorded tasks skipped; --harness wrangler
 #                      (the default), invincible-agent, claude-code or opencode
@@ -41,6 +41,10 @@ LOCK=/run/invz-baseline.lock
 SLICE=invz-$INVAPP_ZONE-baseline.slice
 SLICE_CGROUP=invz.slice/invz-$INVAPP_ZONE.slice/invz-$INVAPP_ZONE-baseline.slice
 LOOPBACK_RULE=$ZONE_ETC/baseline/loopback.nft
+# The baseline's own nft table: where the zone's agents run, what the zone's egress table doesn't wall by cgroup. It names the
+# tasks' slice's cgroup, so the zone's unit loads it as it starts, with the loopback rule; an egress reload leaves it.
+WALLED_RULE=$ZONE_ETC/baseline/walled.nft
+WALLED_TABLE=invz_${INVAPP_ZONE}_baseline
 # What walls runs in the zone's mount namespace, as its user (fork/baseline/probe.sh, the runner's too).
 PROBE=$(cat "$HERE/probe.sh")
 # The baseline's filter (fork/baseline/filter; README, "No fix in reach"): nginx on a Docker network of its own, which the
@@ -120,6 +124,47 @@ loopback_rule() {
   fi
   printf '# fork/baseline/zone.sh walls: the loopback rule of the zone (%s), for its baseline slice.\n' "$1"
   printf 'insert rule inet invz_%s_lo in %ssocket cgroupv2 level 3 "%s" accept\n' "$INVAPP_ZONE" "${BASH_REMATCH[1]}" "$SLICE_CGROUP"
+}
+
+# The baseline's own table (walled_rule [<the tasks' slice's cgroup>]): its tasks' units never on the zone's own port, its
+# server's API. Each rule's comment is how the runner finds it in the live table (run.mjs).
+walled_rule() {
+  local tasks=${1:-$SLICE_CGROUP}
+  printf '# fork/baseline/zone.sh walls: the baseline'"'"'s own table, where the zone'"'"'s agents run.\n'
+  printf 'table inet %s\ndelete table inet %s\ntable inet %s {\n' "$WALLED_TABLE" "$WALLED_TABLE" "$WALLED_TABLE"
+  printf '  chain out {\n    type filter hook output priority 0; policy accept;\n'
+  printf '    socket cgroupv2 level %s "%s" oifname "lo" tcp dport %s reject with tcp reset comment "tasks: not the zone port"\n' \
+    "$(awk -F/ '{print NF}' <<< "$tasks")" "$tasks" "$INVAPP_PORT"
+  printf '  }\n}\n'
+}
+
+# Whether a harness's batch runs with the installed agent hidden from the zone's unit too: Claude Code's and OpenCode's,
+# whose units would otherwise see it through a process of the zone's (/proc/<pid>/root). yes or no.
+agent_hidden() {
+  case "$1" in claude-code | opencode) echo yes ;; *) echo no ;; esac
+}
+
+# Whether a path is there: one in the zone's home looked for as its user (root never follows the zone's paths), root's own
+# by root.
+there() {
+  case "$1" in "/home/$ZONE_USER"/*) as_zone test -e "$1" ;; *) [ -e "$1" ] ;; esac
+}
+
+# The zone's microVM socket off (setup.sh installs it, not enabled): a VM of its agents runs past every wall here.
+vm_off() {
+  local unit="invz-$INVAPP_ZONE-vm.socket" state
+  state=$(systemctl is-enabled "$unit" 2> /dev/null) || true
+  case "$state" in "" | disabled | masked | masked-runtime | not-found) ;; *)
+    echo "$unit is $state: systemctl disable --now $unit first" >&2
+    return 1
+    ;;
+  esac
+  state=$(systemctl is-active "$unit" 2> /dev/null) || true
+  case "$state" in "" | inactive | failed) ;; *)
+    echo "$unit is $state: systemctl disable --now $unit first" >&2
+    return 1
+    ;;
+  esac
 }
 
 # The hosts the zone's hosts file sends to the filter (filter/hosts, or the file given): each a lower-case name, or refused.
@@ -256,10 +301,12 @@ walls_verdict() {
 }
 
 # What walls checked: the drop-in and launcher as they are, the release it hid, the agent's commit, folder and files'
-# hash. walls_state <commit> <release> <folder> <hash>; the runner reads release, folder and agent before each task.
+# hash, and whether the zone hides the agent (its harness's). walls_state <commit> <release> <folder> <hash> <yes|no>; the
+# runner reads release, folder and agent before each task.
 walls_state() {
-  printf 'dropin %s\nlauncher %s\nrelease %s\ncommit %s\nfolder %s\nagent %s\n' \
-    "$(sha256sum < "$DROPIN_DIR/baseline.conf" | cut -d' ' -f1)" "$(sha256sum < "$LAUNCHER" | cut -d' ' -f1)" "$2" "$1" "$3" "$4"
+  printf 'dropin %s\nlauncher %s\nrelease %s\ncommit %s\nfolder %s\nagent %s\nagent-hidden %s\nwalled %s\n' \
+    "$(sha256sum < "$DROPIN_DIR/baseline.conf" | cut -d' ' -f1)" "$(sha256sum < "$LAUNCHER" | cut -d' ' -f1)" "$2" "$1" "$3" "$4" \
+    "$5" "$(hash_of "$WALLED_RULE")"
   # The filter walls made: its container, CA and config, GitHub's addresses as walls read them, and the egress rule.
   printf 'filter %s\nca %s\nconf %s\nranges %s\negress %s\n' \
     "$(docker inspect -f '{{.Id}}' "$FILTER" 2> /dev/null || echo none)" "$(hash_of "$FILTER_DIR/ca.crt")" \
@@ -391,8 +438,15 @@ key() {
 }
 
 walls() {
+  local harness=wrangler release agent commit pid seen path hidden
+  case "${1:-}" in "") ;; --harness) harness=${2:-} ;; *) echo "walls [--harness <name>]" >&2; exit 1 ;; esac
+  case "$harness" in
+    wrangler | invincible-agent | claude-code | opencode) ;;
+    *) echo "--harness: wrangler, invincible-agent, claude-code or opencode" >&2; exit 1 ;;
+  esac
   quiet
-  local release agent commit pid seen path
+  vm_off || exit 1
+  hidden=$(agent_hidden "$harness")
   release=$(readlink -f "$ZONE_BASE/current")
   [ -f "$release/apps/server/dist/bin.mjs" ] || { echo "no release in $ZONE_BASE/current: fork/release-ultra.sh first" >&2; exit 1; }
   [ -s "$KEY" ] || { echo "no key: zone.sh key <file> first" >&2; exit 1; }
@@ -423,13 +477,19 @@ walls() {
   install -d -m 755 "$LIB"
   install -d -m 711 "$WORK"
   local hide=("$release/fork" "$release/FORK.md" "$ZONE_BASE/agents-update.mjs" "$INVZ_LIB" "$LIB" "$WORK")
-  for path in "${hide[@]}"; do [ -e "$path" ] || { echo "nothing to hide at $path: the walls would miss it" >&2; exit 1; }; done
+  # A Claude Code or OpenCode batch: the installed agent hidden from the zone's unit too, so that no process of the zone's
+  # shows it to a task's unit of the same user (its /proc/<pid>/root).
+  [ "$hidden" = no ] || hide+=("$agent")
+  for path in "${hide[@]}"; do there "$path" || { echo "nothing to hide at $path: the walls would miss it" >&2; exit 1; }; done
   # A headless task's unit runs in the baseline slice: made before the zone starts, which loads the rule naming its cgroup.
   loopback_rule "$ZONE_ETC/loopback.nft" > "$LOOPBACK_RULE.new" || exit 1
   /usr/local/sbin/invz-nft-load --validate "$LOOPBACK_RULE.new" > /dev/null || exit 1
   mv "$LOOPBACK_RULE.new" "$LOOPBACK_RULE"
   printf '[Unit]\nDescription=Zone %s: its baseline headless tasks (fork/baseline/zone.sh)\n\n[Slice]\n' "$INVAPP_ZONE" \
     > "/etc/systemd/system/$SLICE"
+  walled_rule > "$WALLED_RULE.new"
+  /usr/local/sbin/invz-nft-load --validate "$WALLED_RULE.new" > /dev/null || exit 1
+  mv "$WALLED_RULE.new" "$WALLED_RULE"
   install -d -m 755 "$DROPIN_DIR"
   cat > "$DROPIN_DIR/.baseline.conf" << DROPIN
 # fork/baseline/zone.sh: the baseline's test zone alone. Its DeepSeek key, a credential only the zone's unit reads.
@@ -444,8 +504,10 @@ LoadCredential=deepseek:$KEY
 TemporaryFileSystem=/opt:ro
 BindReadOnlyPaths=$ZONE_BASE
 InaccessiblePaths=${hide[*]}
-# A headless task's unit reaches its own loopback listeners as the zone's unit reaches its own, and no other's.
+# A headless task's unit reaches its own loopback listeners as the zone's unit reaches its own, and no other's; never the
+# zone's own port.
 ExecStartPre=+/usr/local/sbin/invz-nft-load $LOOPBACK_RULE
+ExecStartPre=+/usr/local/sbin/invz-nft-load $WALLED_RULE
 $(filter_dropin "$FILTER_DIR/ranges")
 DROPIN
   mv "$DROPIN_DIR/.baseline.conf" "$DROPIN_DIR/baseline.conf"
@@ -491,9 +553,9 @@ PY
   # The release hidden is the one read at the start: one switched in since would be another, and unchecked.
   local hash
   hash=$(agent_hash "$agent") || { echo "the agent's files can't be hashed" >&2; exit 1; }
-  walls_state "$commit" "$release" "$agent" "$hash" > "$WALLS_OK.new"
+  walls_state "$commit" "$release" "$agent" "$hash" "$hidden" > "$WALLS_OK.new"
   mv "$WALLS_OK.new" "$WALLS_OK"
-  echo "walls in place for $commit; the filter refuses the task repositories to the zone's clients"
+  echo "walls in place for $commit and $harness's batches; the filter refuses the task repositories to the zone's clients"
 }
 
 run() {
@@ -509,12 +571,14 @@ run() {
     claude-code | opencode) version=$("$ZONE_BASE/node/bin/node" "$HERE/run.mjs" pins | awk -v h="$harness" '$1 == h {print $3}') ;;
     *) echo "--harness: wrangler, invincible-agent, claude-code or opencode" >&2; exit 1 ;;
   esac
+  vm_off || exit 1
   rm -f "$TEARDOWN_OK"
   read -r agent commit <<< "$(agent_dir)" || { echo "zone.sh agent <commit> first" >&2; exit 1; }
-  # Only on what walls checked last, and passed: its drop-in, launcher, release and agent, as they are now.
+  # Only on what walls checked last, and passed: its drop-in, launcher, release and agent, as they are now, for this
+  # harness's batch.
   [ -f "$DROPIN_DIR/baseline.conf" ] && [ -f "$LAUNCHER" ] && [ -d "$LIB" ] && [ -f "$WALLS_OK" ] \
-    && [ "$(walls_state "$commit" "$(readlink -f "$ZONE_BASE/current")" "$agent" "$(agent_hash "$agent")")" = "$(cat "$WALLS_OK")" ] \
-    || { echo "the walls weren't checked as they are now (another drop-in, launcher, release or agent): zone.sh walls" >&2; exit 1; }
+    && [ "$(walls_state "$commit" "$(readlink -f "$ZONE_BASE/current")" "$agent" "$(agent_hash "$agent")" "$(agent_hidden "$harness")")" = "$(cat "$WALLS_OK")" ] \
+    || { echo "the walls weren't checked as they are now, for $harness (another drop-in, launcher, release or agent): zone.sh walls --harness $harness" >&2; exit 1; }
   # Into $LIB, never in its place: the zone's unit hides the folder it saw at its start, and a new one would be in reach.
   rm -rf "$LIB/fork.new"
   install -d -m 755 "$LIB/fork.new/workflows"
@@ -594,6 +658,7 @@ teardown() {
   rm -rf "$ZONE_ETC/baseline" "$LAUNCHER" "$LIB"
   nft delete table inet "invz_$INVAPP_ZONE" 2> /dev/null || true
   nft delete table inet "invz_${INVAPP_ZONE}_lo" 2> /dev/null || true
+  nft delete table inet "$WALLED_TABLE" 2> /dev/null || true
   systemctl daemon-reload
   install -d -m 711 "$WORK"
   date -u +%Y-%m-%dT%H:%M:%SZ > "$TEARDOWN_OK"

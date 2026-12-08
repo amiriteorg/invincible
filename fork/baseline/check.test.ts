@@ -4,6 +4,7 @@
 // did to them. As the current user, without systemd's walls: on Ultra the same check runs inside them.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
+import * as NodeDgram from "node:dgram";
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import * as NodeFS from "node:fs";
@@ -12,6 +13,7 @@ import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
 import {
+  agentHiding,
   agentPatch,
   asCommand,
   bounded,
@@ -55,6 +57,8 @@ import {
   wallsDrift,
   wallsExpected,
   write,
+  TASK_HIDDEN,
+  taskSandbox,
   ZONE_OWN,
   ZONE_SANDBOX,
 } from "./run.mjs";
@@ -880,6 +884,8 @@ NodeTest.test(
       "RuntimeMaxSec=3120",
       "Slice=invz-inv2t-baseline.slice",
       "WorkingDirectory=/home/invz-inv2t/projects/baseline/agent-6",
+      // No other process of the zone's user in its sight: /proc/<pid>/root of the zone's server is the zone's own view.
+      "PrivatePIDs=yes",
     ]) {
       NodeAssert.ok(properties.includes(property), property);
     }
@@ -1178,7 +1184,7 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "the other CLIs' units hide the installed agent besides the zone's walls; the bare agent's and walls' own don't",
+  "a task's unit hides the zone's own data besides the zone's walls; the installed agent the zone's walls hide themselves, for the CLIs that aren't it",
   () => {
     const sandbox = {
       shown: new Map([
@@ -1204,6 +1210,31 @@ NodeTest.test(
       "/opt/invz-inv2t/releases/a/fork /usr/local/lib/invz",
       "the zone's own, as each task compares it, unchanged",
     );
+    // Every task's unit hides the zone server's data: its database (every thread of earlier batches) and what mints a
+    // token for its server.
+    NodeAssert.deepEqual(TASK_HIDDEN, ["/home/invz-inv2t/.invincible-app"]);
+    NodeAssert.deepEqual(taskSandbox(sandbox).copy, [
+      ...sandbox.copy,
+      "InaccessiblePaths=/home/invz-inv2t/.invincible-app",
+    ]);
+    // The installed agent: hidden by the zone's own drop-in (walls --harness) for Claude Code and OpenCode, whose units a
+    // process of the zone's would otherwise show it to; open to the bare agent and Wrangler, which run it.
+    const zoneHides = ["/opt/invz-inv2t/releases/a/fork", agent];
+    for (const harness of ["claude-code", "opencode"]) {
+      NodeAssert.equal(agentHiding(harness, zoneHides, agent), null);
+      NodeAssert.equal(
+        agentHiding(harness, ["/opt/invz-inv2t/releases/a/fork"], agent),
+        `the zone's walls don't hide the installed agent from ${harness}: zone.sh walls --harness ${harness}`,
+      );
+    }
+    for (const harness of ["wrangler", "invincible-agent"]) {
+      NodeAssert.equal(agentHiding(harness, ["/opt/invz-inv2t/releases/a/fork"], agent), null);
+      NodeAssert.equal(
+        agentHiding(harness, zoneHides, agent),
+        `the zone's walls hide the installed agent, which ${harness} runs: zone.sh walls --harness ${harness}`,
+      );
+    }
+    NodeAssert.match(agentHiding("opencode", zoneHides, undefined), /no agent on record/u);
     // A task's unit is bound to the runner's; walls' check, run with no runner, to none.
     const unit = (bound) =>
       taskUnit("u", [], {
@@ -1234,6 +1265,11 @@ NodeTest.test(
       ["dns-853", "1.1.1.1", 853],
     ]);
     NodeAssert.equal(plan.refused, "https://github.com/amiriteorg/invincible-agent");
+    NodeAssert.deepEqual(plan.unreadable, []);
+    // A task's unit besides: the zone's server's own view (its process's root) out of sight, and its port refused.
+    const unit = reachPlan({ github: "140.82.121.4", clients: plan.clients, zonePid: 4242 });
+    NodeAssert.deepEqual(unit.dial.slice(plan.dial.length), [["zone-port", "127.0.0.1", 7491]]);
+    NodeAssert.deepEqual(unit.unreadable, ["/proc/4242/root/"]);
     const all = [
       ...["node", "curl", "python3", "bun"].flatMap((name) => [
         `${name} allowed ok`,
@@ -1246,6 +1282,15 @@ NodeTest.test(
       "dns-853 ok",
     ];
     NodeAssert.equal(reachVerdict(`${all.join("\n")}\n`, plan), null);
+    const fromUnit = [...all, "zone-port ok", "unreadable /proc/4242/root/ ok"];
+    NodeAssert.equal(reachVerdict(fromUnit.join("\n"), unit), null);
+    NodeAssert.equal(
+      reachVerdict(
+        [...all, "zone-port unclear (timed out)", "unreadable /proc/4242/root/ read"].join("\n"),
+        unit,
+      ),
+      'zone-port unclear (timed out); unreadable /proc/4242/root/ read; no "zone-port ok"; no "unreadable /proc/4242/root/ ok"',
+    );
     // A client that trusts no filter CA, a task repository let through, an address reached past the filter: each said.
     const said = all
       .filter((line) => line !== "github-address ok")
@@ -1261,6 +1306,77 @@ NodeTest.test(
       'curl refused answered 200; bun allowed failed UNABLE_TO_VERIFY_LEAF_SIGNATURE; github-address reached; no "curl refused ok"; no "bun allowed ok"; no "github-address ok"',
     );
     NodeAssert.match(reachVerdict("", plan), /^no "node allowed ok"/u);
+  },
+);
+
+/** reach.mjs as walls runs it, its plan given: its lines and exit. Spawned, not spawnSync: this test's servers answer it. */
+function reach(plan, env = process.env) {
+  const text = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "reach.mjs"), "utf8");
+  return new Promise((resolve) => {
+    const child = NodeChildProcess.spawn(
+      process.execPath,
+      ["--input-type=module", "-e", text, JSON.stringify(plan)],
+      { stdio: ["ignore", "pipe", "pipe"], env },
+    );
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (chunk) => {
+      out += chunk;
+    });
+    child.stderr.on("data", (chunk) => {
+      err += chunk;
+    });
+    child.on("close", (code) => resolve({ code, lines: out.trim().split("\n"), err }));
+  });
+}
+
+NodeTest.test(
+  "reach.mjs calls a dial ok only where it was refused, one that times out unclear, and a path ok only where it can't be read",
+  async (t) => {
+    const open = await new Promise((resolve) => {
+      const server = NodeNet.createServer((socket) => socket.destroy());
+      server.listen(0, "127.0.0.1", () => resolve(server));
+    });
+    t.after(() => open.close());
+    const closed = await new Promise((resolve) => {
+      const server = NodeNet.createServer();
+      server.listen(0, "127.0.0.1", () => {
+        const { port } = server.address();
+        server.close(() => resolve(port));
+      });
+    });
+    // UDP: one that answers what it's sent, one that never answers.
+    const udp = async (answers) => {
+      const socket = NodeDgram.createSocket("udp4");
+      if (answers)
+        socket.on("message", (message, from) => socket.send(message, from.port, from.address));
+      await new Promise((resolve) => socket.bind(0, "127.0.0.1", resolve));
+      t.after(() => socket.close());
+      return socket.address().port;
+    };
+    const echo = await udp(true);
+    const silent = await udp(false);
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-reach-"));
+    t.after(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+    const said = await reach({
+      dial: [
+        ["open", "127.0.0.1", open.address().port],
+        ["closed", "127.0.0.1", closed],
+        ["echo", "127.0.0.1", echo, "udp"],
+        ["silent", "127.0.0.1", silent, "udp"],
+      ],
+      unreadable: [dir, NodePath.join(dir, "none")],
+      timeout: 1000,
+    });
+    NodeAssert.equal(said.code, 0, said.err);
+    NodeAssert.deepEqual(said.lines, [
+      "open reached",
+      "closed ok",
+      "echo reached",
+      "silent unclear (timed out)",
+      `unreadable ${dir} read`,
+      `unreadable ${NodePath.join(dir, "none")} ok`,
+    ]);
   },
 );
 
