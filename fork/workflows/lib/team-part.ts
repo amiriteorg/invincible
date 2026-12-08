@@ -116,7 +116,6 @@ export default workflow(
     version: 1,
     payload: PartPayload,
     returns: PartResult,
-    asks: { checks: "Checks that failed or couldn't run" },
   },
   Effect.fn(function* (payload, run) {
     const { part, agent: model } = payload;
@@ -156,7 +155,8 @@ export default workflow(
         failing,
         reason,
       });
-    // The part's own tests, when the plan names a command for them: the gate's fix loop wakes this part's thread.
+    // The part's own tests, when the plan names a command for them: the gate's fix loop wakes this part's thread, and
+    // asks no person. Its attempts spent, the part ends failed, and the team's fresh retry takes over.
     const checks = (n: number) =>
       gate(
         {
@@ -165,7 +165,7 @@ export default workflow(
           command: part.tests.command!,
           timeoutMinutes: payload.timeoutMinutes,
         },
-        { runId: run.id, prefix: `gate/${n}/` },
+        { runId: run.id, prefix: `gate/${n}/`, ask: false },
       );
     // The head and the files it changed since the base that are outside the part's scope.
     const scoped = (name: string) =>
