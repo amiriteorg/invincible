@@ -337,6 +337,12 @@ All builds and tests run on Ultra as `invbuild` (`fork/sync-ultra.sh`), never on
   minutes at most, then they run anyway, and `quiet.log` says so); nothing is run again. They run four test files at a time
   (`TESTS_WEB_WORKERS`), as upstream's CI does on its 4-vCPU runners: Vitest's default for Ultra's 32 threads slowed their
   clicks past the timing a test holds them to.
+- **Fork workflows** (`fork/workflows/*.ts`) load at runtime and are never type-checked, so a change to one is proven in
+  the real engine by a test that isn't committed: it copies them into a temporary `workflows` folder and runs
+  `WorkflowRuntime.make` over the workflow migrations `WorkflowRuntime.test.ts` lists, with stand-in agents and forge.
+  Under Vitest a file's helper imports aren't versioned (the runtime's resolve hook, in `WorkflowRuntime.ts`, doesn't
+  reach them there), so a test that restarts the runtime onto changed helpers loads them from a fresh folder. The
+  server itself reloads an edited helper.
 - **The gate**: `fork/sync-ultra.sh --gate` runs it all for a clean commit, in a folder made new for it, and records
   `gate-out/<sha>/` there. `fork/release-ultra.sh` asks `fork/ultra/gate.sh` first and builds nothing for a commit without a
   whole gate (every suite on the list `tests.sh` wrote before it ran anything finished; none failed but where its failures
