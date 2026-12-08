@@ -1,4 +1,4 @@
-// The team workflow (fork/workflows/TEAM.md): one task split across 2 to 5 agents working at once, each in a worktree
+// The team workflow (fork/workflows/TEAM.md): one task split across up to 5 agents working at once, each in a worktree
 // of its own, their work merged into one branch, tested whole and delivered. Install it with lib/ in the workflows
 // folder; `project` is the repository's root. A person starts one with a full-access session and a new key:
 //   invapp workflow start team --key <key> --input '{"project":"/…","task":"…","command":"vp run check"}'
@@ -155,25 +155,33 @@ export default workflow(
     onEnd: (payload, end) =>
       Effect.gen(function* () {
         const folder = teamFolder(end.id);
-        // Each worktree on its own: one git won't remove is deleted and pruned, and the store is cleared whatever.
-        const removed = yield* Effect.result(
-          Effect.tryPromise({
-            try: async () => {
-              if (!NodeFS.existsSync(folder)) return;
-              for (const name of NodeFS.readdirSync(folder)) {
-                const path = NodePath.join(folder, name);
-                await removeWorktree({ project: payload.project, path }).catch(() =>
-                  NodeFS.rmSync(path, { recursive: true, force: true }),
-                );
-              }
-              NodeFS.rmSync(folder, { recursive: true, force: true });
-              await pruneWorktrees(payload.project);
-            },
-            catch: (error) => String(error),
-          }),
-        );
-        yield* Effect.mapError(clearTeam(end.id), String);
-        if (removed._tag === "Failure") return yield* Effect.fail(removed.failure);
+        // Each worktree on its own, and the store cleared whatever: cleanup never fails a run, it says what it left.
+        const left = yield* Effect.promise(async () => {
+          const left: Array<string> = [];
+          const gone = (path: string) => {
+            try {
+              NodeFS.rmSync(path, { recursive: true, force: true });
+            } catch {
+              left.push(path);
+            }
+          };
+          let names: Array<string> = [];
+          try {
+            names = NodeFS.existsSync(folder) ? NodeFS.readdirSync(folder) : [];
+          } catch {
+            left.push(folder);
+          }
+          for (const name of names) {
+            const path = NodePath.join(folder, name);
+            await removeWorktree({ project: payload.project, path }).catch(() => gone(path));
+          }
+          gone(folder);
+          await pruneWorktrees(payload.project).catch(() => left.push("git worktree prune"));
+          return left;
+        });
+        const cleared = yield* Effect.result(clearTeam(end.id));
+        if (cleared._tag === "Failure") left.push(`the store's entries under team/${end.id}/`);
+        if (left.length > 0) yield* Effect.logWarning(`team ${end.id} left: ${left.join(", ")}`);
       }),
   },
   Effect.fn(function* (payload, run) {
@@ -195,20 +203,23 @@ export default workflow(
     let pr: string | null = null;
     let split = false;
     let plan: typeof Plan.Type = { split: false, reason: "", contracts: [], parts: [] };
-    // The parts as they stand: each one's latest run, its first attempt's when it was retried, its rounds, and the
-    // failures its last routed fix was sent.
+    // The parts as they stand: each one's latest run, its first attempt's when it was retried, its rounds, the
+    // failures its last routed fix was sent, and the context its retry was given.
     let parts: Array<{
       result: Result;
       first?: Result;
       attempt: number;
       rounds: number;
       fixing?: ReadonlyArray<typeof Failure.Type>;
+      retry?: { readonly state: string; readonly notes: Result["notes"]; readonly failing: string };
     }> = [];
     const merges: Array<{ part: string; conflicted: ReadonlyArray<string>; resolved: boolean }> =
       [];
     const checked: Array<{ verdict: Verdict; routed: Record<string, number> }> = [];
-    // Each part's head as last merged into the integration, which its branch must still hold.
+    // Each part's head as last merged into the integration, which its branch must still hold, and the integrator's
+    // own commits it must keep: the wiring and its fixes across parts.
     const merged = new Map<number, string>();
+    const integrations: Array<string> = [];
     const routedBy = new Map<string, number>();
     let wiring = "";
     let review = "";
@@ -345,7 +356,8 @@ export default workflow(
         return turn;
       });
     // After an integrator's turn: what it left uncommitted goes back once to be committed; left again, the run fails.
-    const committed = (name: string) =>
+    // With `keeps`, its head is one the integration must keep from then on.
+    const committed = (name: string, keeps = false) =>
       Effect.gen(function* () {
         for (let n = 1; ; n += 1) {
           const tree = yield* step.try(
@@ -356,7 +368,10 @@ export default workflow(
           if (tree.outcome === "failed") {
             return `the integration's tree couldn't be read: ${tree.reason}`;
           }
-          if (tree.value.clean) return null;
+          if (tree.value.clean) {
+            if (keeps && tree.value.head !== null) integrations.push(tree.value.head);
+            return null;
+          }
           if (n > 1) return "the integrator left changes it didn't commit";
           if (!(yield* mayStart(`${name}/commit/spend`))) return SPENT;
           const back = yield* integratorTurn(`${name}/commit`, integratorCommitBrief(), {
@@ -476,7 +491,10 @@ export default workflow(
             `${name}/${n}`,
             { returns: Schema.Array(Schema.String) },
             Effect.promise(() =>
-              missingFrom({ path: integration, commits: [partsBase, ...merged.values()] }),
+              missingFrom({
+                path: integration,
+                commits: [partsBase, ...merged.values(), ...integrations],
+              }),
             ),
           );
           if (missing.outcome === "failed") {
@@ -484,6 +502,9 @@ export default workflow(
           }
           if (missing.value.length === 0) return null;
           if (missing.value.includes(partsBase)) return "the integration dropped the parts' base";
+          if (missing.value.some((commit) => integrations.includes(commit))) {
+            return "the integration dropped the integrator's own work";
+          }
           if (n > 1) return "the integration dropped a part's work again";
           for (const [index, partHead] of merged) {
             if (!missing.value.includes(partHead)) continue;
@@ -530,6 +551,14 @@ export default workflow(
             failing: "",
             reason: `its run ended ${child.outcome}: ${child.reason ?? ""}`,
           };
+    // A part's second attempt, on the next agent, from its first's state, notes and failing output.
+    const retryPart = (index: number, first: Result) => {
+      const retry = { state: first.state, notes: first.notes, failing: first.failing };
+      return Effect.map(
+        invoke(`part/${index + 1}/retry`, teamPart, { ...partPayload(index, 2), retry }),
+        (retried) => ({ result: ended(index, 2, retried), first, attempt: 2, rounds: 1, retry }),
+      );
+    };
     const runPart = (index: number) =>
       Effect.gen(function* () {
         const first = ended(
@@ -540,11 +569,7 @@ export default workflow(
         if (first.state === "done" || first.state === "stopped") {
           return { result: first, attempt: 1, rounds: 1 };
         }
-        const retried = yield* invoke(`part/${index + 1}/retry`, teamPart, {
-          ...partPayload(index, 2),
-          retry: { state: first.state, notes: first.notes, failing: first.failing },
-        });
-        return { result: ended(index, 2, retried), first, attempt: 2, rounds: 1 };
+        return yield* retryPart(index, first);
       });
     // A part a budget stopped goes on once a person adds to it: on its own thread, or from its start when it had none.
     const resumePart = (index: number, k: number) => {
@@ -554,9 +579,18 @@ export default workflow(
         invoke(`part/${index + 1}/resume/${k}`, teamPart, {
           ...partPayload(index, current.attempt),
           ...(current.result.agent === null ? {} : { agent: current.result.agent }),
+          ...(current.retry === undefined ? {} : { retry: current.retry }),
           ...(thread === null
             ? {}
-            : { fix: { round: k, thread, failures: current.fixing ?? [], resume: true } }),
+            : {
+                fix: {
+                  round: k,
+                  thread,
+                  failures: current.fixing ?? [],
+                  failing: current.result.failing,
+                  resume: true,
+                },
+              }),
         }),
         (child) => ({ index, result: ended(index, current.attempt, child) }),
       );
@@ -565,6 +599,9 @@ export default workflow(
     // can't go on, if it can't.
     let resumes = 0;
     const settle = Effect.gen(function* () {
+      // Budgets that read as not reached though parts stopped on them: a usage read that failed. The parts go on once
+      // so; stopped again and still unread, the run ends rather than going round.
+      let unasked = 0;
       for (;;) {
         const stopped = parts.flatMap((part, index) =>
           part.result.state === "stopped" ? [index] : [],
@@ -572,7 +609,10 @@ export default workflow(
         if (stopped.length === 0) return null;
         resumes += 1;
         const prefixes = stopped.map((index) => `part-${index + 1}-`);
+        const before = asks;
         if (!(yield* mayStart(`parts/spend/${resumes}`, prefixes))) return SPENT;
+        unasked = asks === before ? unasked + 1 : 0;
+        if (unasked > 1) return "parts stopped on their budget again while it read as not reached";
         const resumed = yield* Effect.all(
           stopped.map((index) => resumePart(index, resumes)),
           { concurrency: "unbounded" },
@@ -653,7 +693,7 @@ export default workflow(
           );
           if (turn.outcome === "failed")
             return `the integrator couldn't take the fix: ${turn.reason}`;
-          const why = yield* committed(`route/${n}/integration`);
+          const why = yield* committed(`route/${n}/integration`, true);
           if (why !== null) return why;
         }
         return null;
@@ -674,6 +714,9 @@ export default workflow(
         "broken",
         'a plain merge has no integrator to deliver a pull request: pass deliver "branch"',
       );
+    }
+    if (payload.maxParts !== undefined && payload.maxParts < 1) {
+      return yield* finish("broken", "maxParts is 1 to 5, 1 being one part with no planner");
     }
     const stored = yield* step(
       "agents",
@@ -895,11 +938,25 @@ export default workflow(
       );
       const settled = yield* settle;
       if (settled !== null) return yield* finish("failed", settled);
+      // A first attempt a budget stopped, then failed once resumed, gets the retry runPart would have given it.
+      const late = parts.flatMap((part, index) =>
+        part.attempt === 1 && part.result.state !== "done" ? [index] : [],
+      );
+      if (late.length > 0) {
+        const retried = yield* Effect.all(
+          late.map((index) => retryPart(index, parts[index]!.result)),
+          { concurrency: "unbounded" },
+        );
+        for (const [at, index] of late.entries())
+          parts[index] = { ...parts[index]!, ...retried[at]! };
+        const again = yield* settle;
+        if (again !== null) return yield* finish("failed", again);
+      }
       const lost = parts.find((part) => part.result.state !== "done");
       if (lost !== undefined) {
         return yield* finish(
           "failed",
-          `part ${lost.result.id} ended ${lost.result.state}${lost.attempt === 2 ? " twice" : ""}: ${lost.result.reason}`,
+          `part ${lost.result.id} ended ${lost.result.state} twice: ${lost.result.reason}`,
         );
       }
 
@@ -926,7 +983,7 @@ export default workflow(
           return yield* finish("broken", `the integrator couldn't wire the parts: ${wired.reason}`);
         }
         wiring = (wired.value as { summary: string }).summary;
-        const kept = yield* committed("wire");
+        const kept = yield* committed("wire", true);
         if (kept !== null) return yield* finish("failed", kept);
       }
 
@@ -934,6 +991,13 @@ export default workflow(
       let reviewed = !payload.review || mode === "merge";
       for (let batch = 1; head === null; batch += 1) {
         let last: Verdict | null = null;
+        // A clean-up or fixes routed in the last round are checked once more before anyone is asked: once a batch.
+        let extended = false;
+        const lastRound = (n: number) => {
+          if (n < bounds.rounds || extended) return n;
+          extended = true;
+          return n - 1;
+        };
         for (let n = 1; n <= bounds.rounds && head === null; n += 1) {
           round += 1;
           yield* phase(`checks, round ${round}`);
@@ -1005,6 +1069,7 @@ export default workflow(
             }
             const kept = yield* committed(`check/${round}/clean`);
             if (kept !== null) return yield* finish("failed", kept);
+            n = lastRound(n);
             continue;
           }
           if (!(yield* mayStart(`route/${round}/spend`))) return yield* finish("failed", SPENT);
@@ -1043,6 +1108,7 @@ export default workflow(
             named.length > 0 ? undefined : ran.tail,
           );
           if (why !== null) return yield* finish("failed", why);
+          n = lastRound(n);
         }
         if (head !== null) break;
         asks += 1;
@@ -1087,21 +1153,45 @@ export default workflow(
         body: prBody(record(total)),
       },
       {
+        // Each change the delivery makes: every part held, then the gate, whose own fixes can drop a part. One dropped
+        // there is merged again and the gate runs again, once; dropped again, the delivery ends failed.
         checks: (n: number) =>
           Effect.gen(function* () {
-            const lost = yield* held(`deliver/held/${n}`);
-            if (lost !== null) return { status: "failed", reason: lost, head: null };
-            const tested: Tested = yield* gate(
-              {
-                thread,
-                cwd: integration,
-                command: payload.command,
-                timeoutMinutes: payload.timeoutMinutes,
-              },
-              { runId: run.id, prefix: `deliver/gate/${n}/`, beforeFix: mayStart, pool: SUITES },
-            );
-            asks += tested.asks;
-            return tested.verdict;
+            for (const again of [false, true]) {
+              const at = again ? `${n}/again` : `${n}`;
+              const lost = yield* held(`deliver/held/${at}`);
+              if (lost !== null) return { status: "failed", reason: lost, head: null };
+              const tested: Tested = yield* gate(
+                {
+                  thread,
+                  cwd: integration,
+                  command: payload.command,
+                  timeoutMinutes: payload.timeoutMinutes,
+                },
+                { runId: run.id, prefix: `deliver/gate/${at}/`, beforeFix: mayStart, pool: SUITES },
+              );
+              asks += tested.asks;
+              if (tested.verdict.status !== "passed") return tested.verdict;
+              const kept = yield* step.try(
+                `deliver/kept/${at}`,
+                { returns: Schema.Array(Schema.String) },
+                Effect.promise(() =>
+                  missingFrom({
+                    path: integration,
+                    commits: [partsBase, ...merged.values(), ...integrations],
+                  }),
+                ),
+              );
+              if (kept.outcome === "failed") {
+                return { status: "broken", reason: kept.reason, head: null };
+              }
+              if (kept.value.length === 0) return tested.verdict;
+            }
+            return {
+              status: "failed",
+              reason: "the delivery's fixes dropped a part's work again",
+              head: null,
+            };
           }),
         beforeTurn: mayStart,
       },

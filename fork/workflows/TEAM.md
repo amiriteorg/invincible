@@ -31,7 +31,7 @@ invapp workflow start team --key <key> --input '{"project":"/…","task":"…","
   - **With no default set,** every part has the project's default agent.
 - `planner`, `integrator` and `reviewer`: their agents. Each is the project's default when left out.
 - `maxParts` (1 to 5, default 4), `rounds` (1 to 5, default 3), `review` (default off) and `budget`
-  (`{ totalUsd, partUsd? }`). With `maxParts: 1`, there's no planner: the run is one part.
+  (`{ totalUsd, partUsd? }`). With `maxParts: 1`, there's no planner: the run is one part. Less than 1 is refused.
 - Two settings the measurement uses: `integration` (`"agent"`, or `"merge"` for a plain `git merge`) and `deliver`
   (`"pr"`, or `"branch"` to end at the tested branch). A plain merge takes `deliver: "branch"` only: it has nobody to
   open a pull request.
@@ -110,8 +110,9 @@ its own. A part's run:
 
 A part that ends failed or broken gets one fresh retry: a new child run on the next agent in `agents` (the same one if
 it is the only one), under its own names, from the parts' base, with the failed attempt's notes and failing output as
-context. A second failure ends the run, without integrating: every part is needed. Both attempts are in the run's
-record and the pull request's body.
+context. A first attempt a budget stopped gets that retry too, when it fails once it has gone on. A second failure
+ends the run, without integrating: every part is needed. Both attempts are in the run's record and the pull request's
+body.
 
 ### 4. Integrate
 
@@ -129,8 +130,11 @@ In the integration worktree, the parts' branches are merged one at a time, in th
   left uncommitted go back to it once to be committed, and left again, they end the run failed. A turn told to change
   nothing, the routing's or the review's, is put back at the head it was given.
 - **The integration's head keeps every part.** Before each check and before delivery, it must still hold the parts'
-  base and every part merged into it: an integrator's reset could drop one, and its tests with it. A part dropped is
-  merged again, once; the base dropped, or a part dropped twice, ends the run failed.
+  base, every part merged into it, and the integrator's own commits (the wiring, its fixes across parts): an
+  integrator's reset could drop one, and its tests with it. A part dropped is merged again, once; the base or the
+  integrator's own work dropped, or a part dropped twice, ends the run failed. The delivery's gate runs fix turns of
+  its own, so its passing head is checked the same way: a part dropped there is merged again and the gate runs again,
+  once.
 
 With `integration: "merge"`, there is no integrator: a conflict ends the run as failed, nothing is wired, and the
 checks run once, with nobody to route a failure to.
@@ -151,7 +155,8 @@ the team's rounds take their place. A failure is routed:
 Checks that pass on a tree holding changes, or whose commit moved, go back to the integrator to clean up, as the gate
 sends them, not to routing.
 
-This runs for up to `rounds` rounds.
+This runs for up to `rounds` rounds. A clean-up, or fixes routed, in the last round get one more round, once, so that
+nobody is asked about checks that never ran on them; the review's fixes always do.
 
 - **Checks that still fail** become a question to a person, as the gate asks (kind `checks`): retry, for another
   `rounds`, or give up. Giving up ends the run failed, and its branches stay.
@@ -239,7 +244,9 @@ All of it is journaled, each with its `Schema`:
   - Only the team asks. A part that a budget stops ends `stopped`; once the parts have ended, the team asks once for
     all the stopped ones. Adding raises the budget reached by what it was at the start, for the rest of the run, and
     the stopped parts go on: on their own threads where they had one, a routed fix given its failures again, as it may
-    have stopped before its turn; from their start where they had none. Giving up ends the run failed.
+    have stopped before its turn, and one stopped at its own tests' fix given their output; from their start where
+    they had none, with a retry's context. Giving up ends the run failed. Parts that stop again with the budget read as
+    not reached, a usage read that failed, go on once so; a second time, the run ends failed rather than going round.
   - Every question counts in the run's `asks`: the team's own, its gate's and its delivery's, the spend ones among
     them.
   - A turn already running isn't stopped by the budget: its timeout bounds it, and so does the provider's own limit,
@@ -267,6 +274,8 @@ All of it is journaled, each with its `Schema`:
   - a merge left half done is aborted and done again.
 - **Each part has its own worktree and branch**, and the integration has one more. They live under
   `<T3 home>/team/<run>/` and go when the run ends (`onEnd`); the branches stay. Cancelling the run cancels its parts.
+  Cleanup never fails the run: what it can't remove, it names in the server's log, and the store's entries go
+  whatever.
 - **Checks** keep the gate's lock per worktree, and a pool (`team-checks`, 2) bounds how many suites run at once on the
   zone. A cancel frees both places, the worktree's lock and the pool's, before the cancelled command has exited. For that
   long, a run started at once on the same worktree can overlap it, and the zone can run more suites than the pool's
@@ -313,6 +322,9 @@ All of it is journaled, each with its `Schema`:
 - **Any run may continue any thread:** the engine checks no thread's owner, which a routed fix relies on to continue a
   part's thread from a run of its own. Restricting that is the engine's to decide, not the team's.
 - **One repository and one base.** All the agents run on the zone, so its machine bounds N.
+- **A base rewritten under a run fails it loudly.** If `<base>` is force-pushed while a run works, even a one-part run,
+  its head no longer holds the base it started from, and it ends failed ("the integration dropped the parts' base")
+  rather than delivering on a history that changed under it.
 
 ## Measuring it
 

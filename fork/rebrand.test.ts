@@ -56,6 +56,7 @@ const CHANGED: ReadonlyArray<readonly [string, string]> = [
   ["Run `t3 pair` on the host", "Run `invapp pair` on the host"],
   ["env.T3CODE_HOME", "env.INVAPP_HOME"],
   ["t3code://pair?x", "invapp://pair?x"],
+  ["\\x1b[1;36mt3code\\x1b[0m", "\\x1b[1;36minvapp\\x1b[0m"],
   ['"t3code:themes:v1"', '"invapp:themes:v1"'],
   ["mcp__t3-code__t3_thread_read", "mcp__invincible__inv_thread_read"],
   ["https://ingest.t3.codes", "https://unset.invalid"],
@@ -248,6 +249,29 @@ for (const text of [
   NodeTest.test(`leaves code that names a type T: ${JSON.stringify(text)}`, () =>
     NodeAssert.equal(rebrand(text), text),
   );
+
+NodeTest.test(
+  "a build keeps the global a workflow file reads T3, as the fork's workflows read it",
+  () => {
+    const root = NodePath.join(import.meta.dirname, "..");
+    for (const [file, text] of [
+      // Where the server gives it to each file it loads, and the file the editor's New file starts from.
+      ["apps/server/src/workflows/WorkflowRuntime.ts", "T3: { ...t3, workflow },"],
+      ["apps/web/src/components/workflows/WorkflowDefinitionEditor.tsx", "} = T3;"],
+    ] as const) {
+      const path = NodePath.join(root, file);
+      const source = NodeFS.readFileSync(path, "utf8");
+      NodeAssert.ok(source.includes(text), `${file} no longer says ${text}`);
+      NodeAssert.ok(rebrand(source, path).includes(text), `a build of ${file} renames ${text}`);
+    }
+    for (const file of ["checks-gate.ts", "pr-loop.ts", "lib/team-part.ts"])
+      NodeAssert.match(
+        NodeFS.readFileSync(NodePath.join(root, "fork/workflows", file), "utf8"),
+        /\} = T3;/,
+        file,
+      );
+  },
+);
 
 NodeTest.test(
   'in every source, "server" and "agent" are only ever put into words: not a tag, a placeholder, code, a command, an address or a name',
@@ -781,6 +805,37 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "no page says the app collects usage data, nor links T3 Code's privacy policy: this one collects none",
+  () => {
+    const read = (file: string) =>
+      NodeFS.readFileSync(NodePath.join(import.meta.dirname, "..", file), "utf8");
+    const welcome = read("apps/web/src/components/onboarding/WelcomePage.tsx");
+    const about = read("apps/web/src/components/settings/SettingsPanels.tsx");
+    const search = read("apps/web/src/components/settings/settingsSearch.ts");
+    for (const source of [welcome, about, search])
+      NodeAssert.match(source, /^const FORK_USAGE_NOTICE: boolean = false;$/m);
+    // The welcome page's notice, About's privacy row and its settings search entry, each behind the guard alone.
+    NodeAssert.deepEqual(
+      welcome.match(/.*<TelemetryNotice .*/g)?.map((line) => line.trim()),
+      ["{FORK_USAGE_NOTICE && <TelemetryNotice environmentId={environmentId} />}"],
+    );
+    NodeAssert.equal(about.match(/setting\("privacy-policy"\)/g)?.length, 1);
+    NodeAssert.match(
+      about,
+      /\{FORK_USAGE_NOTICE && \(\s*<SettingsRow\s+\{\.\.\.setting\("privacy-policy"\)\}/,
+    );
+    const filter = search.slice(
+      search.indexOf("export function filterAvailableSettingsSearchItems("),
+    );
+    NodeAssert.ok(
+      filter
+        .slice(0, filter.indexOf("\nexport function "))
+        .includes('(FORK_USAGE_NOTICE || item.id !== "privacy-policy")'),
+    );
+  },
+);
+
+NodeTest.test(
   "no T3 Code profile is taken over by what is built: its names are the fork's own there",
   () => {
     const read = (file: string) =>
@@ -812,3 +867,17 @@ NodeTest.test(
     }
   },
 );
+
+NodeTest.test("the font preview's terminal prompt says the fork's name in what is built", () => {
+  const file = NodePath.join(
+    import.meta.dirname,
+    "..",
+    "apps/web/src/components/settings/SettingsFontPreviews.tsx",
+  );
+  const prompt = /const TERMINAL_PROMPT =\s*"[^"]*";/.exec(
+    rebrand(NodeFS.readFileSync(file, "utf8"), file),
+  )?.[0];
+  NodeAssert.ok(prompt, "SettingsFontPreviews.tsx no longer has its TERMINAL_PROMPT");
+  NodeAssert.doesNotMatch(prompt, /t3code/);
+  NodeAssert.match(prompt, new RegExp(`m${SCHEME}\\\\x1b`));
+});

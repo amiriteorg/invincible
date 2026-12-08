@@ -144,9 +144,10 @@ function AgentSections({
     provider.versionAdvisory?.canInstallVersion === true &&
     !updating;
   const canUpdate = provider !== undefined && enabled && canUpdateEnvironmentProvider(provider);
-  // Missing, and the server can't fetch it itself: it is installed on the server by hand.
+  // Missing, and the server can't fetch it itself: it is installed on the server by hand. The server doesn't probe an
+  // agent that is turned off, so one reads as not installed then.
   const installElsewhere =
-    provider !== undefined && !provider.installed && !provider.setup?.canInstall;
+    provider !== undefined && enabled && !provider.installed && !provider.setup?.canInstall;
 
   function toggle(value: boolean) {
     setAsked(value);

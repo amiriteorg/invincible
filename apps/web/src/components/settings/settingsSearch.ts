@@ -17,6 +17,9 @@ import type { MessageResolver } from "../../i18n/messages";
 import { commandLabel } from "./KeybindingsSettings.logic";
 import type { ResolvedSettingsScope } from "./settingsScope";
 
+/** This fork collects no product usage data, and T3 Code's privacy policy isn't this app's (FORK.md). */
+const FORK_USAGE_NOTICE: boolean = false;
+
 export type SettingsPath =
   | "/settings/projects"
   | "/settings/general"
@@ -1791,7 +1794,8 @@ export function filterAvailableSettingsSearchItems(
       (!item.agentFeedbackOnly || availability.hasAgentFeedbackEnvironment === true) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&
       (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true) &&
-      (!item.mcpGatewayOnly || availability.hasMcpGatewayEnvironment === true),
+      (!item.mcpGatewayOnly || availability.hasMcpGatewayEnvironment === true) &&
+      (FORK_USAGE_NOTICE || item.id !== "privacy-policy"),
   );
 }
 
