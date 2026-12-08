@@ -24,6 +24,8 @@ case "$METER" in "") ;; *[!0-9]* | 0*) echo "INVAPP_METER_PORT: a port, not $MET
 if [ -n "$METER" ]; then
   [ "$METER" -ge 1024 ] && [ "$METER" -le 32767 ] && [ "$METER" != "$INVAPP_PORT" ] && [ "$METER" != 7480 ] \
     || { echo "INVAPP_METER_PORT: 1024-32767, below the ephemeral ports, and neither the zone's port nor 7480" >&2; exit 1; }
+  taken=$(meter_port_taken "$METER")
+  [ -z "$taken" ] || { echo "INVAPP_METER_PORT: $METER is taken: $taken's port" >&2; exit 1; }
 fi
 NODE=v26.14.0 SUM=9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1
 for u in invbuild invrelease; do id "$u" > /dev/null 2>&1 || { echo "no $u: the machine's builders first" >&2; exit 1; }; done
@@ -33,6 +35,34 @@ command -v age > /dev/null || { echo "no age here: apt-get install age first (th
 id "$ZONE_USER" > /dev/null 2>&1 || useradd --create-home --shell /bin/bash --user-group --comment "Invincible zone $INVAPP_ZONE" "$ZONE_USER"
 [ "$(id -Gn "$ZONE_USER")" = "$ZONE_USER" ] || { echo "$ZONE_USER is in another group: $(id -Gn "$ZONE_USER")" >&2; exit 1; }
 chmod 700 "/home/$ZONE_USER"
+# A zone's user runs nothing on its own schedule (its timers are root's) and never logs in: no cron or at jobs, and no SSH,
+# whatever a thread writes in its home (~/.ssh/authorized_keys). One sshd drop-in for every zone's group, checked whole by
+# sshd before it reloads. at.deny only where at is installed.
+for deny in /etc/cron.deny /etc/at.deny; do
+  [ "$deny" = /etc/cron.deny ] || command -v at > /dev/null || continue
+  [ -f "$deny" ] || install -m 644 /dev/null "$deny"
+  grep -qxF "$ZONE_USER" "$deny" || printf '%s\n' "$ZONE_USER" >> "$deny"
+done
+SSHD_ZONES=/etc/ssh/sshd_config.d/01-invz-zones.conf
+if [ -d /etc/ssh/sshd_config.d ]; then
+  wrote=
+  if ! grep -qx 'DenyGroups invz-\*' "$SSHD_ZONES" 2> /dev/null; then
+    printf '%s\n' "# Zones' users (fork/ultra/setup.sh): no SSH login, whatever a zone's thread writes in its home." \
+      'DenyGroups invz-*' > "$SSHD_ZONES.new"
+    chmod 644 "$SSHD_ZONES.new"
+    mv -f "$SSHD_ZONES.new" "$SSHD_ZONES"
+    wrote=1
+  fi
+  if ! sshd -t; then
+    [ -z "$wrote" ] || rm -f "$SSHD_ZONES"
+    echo "sshd's config doesn't check${wrote:+ with $SSHD_ZONES (removed again)}: nothing reloaded" >&2
+    exit 1
+  fi
+  effective=$(sshd -T)
+  grep -qx 'denygroups invz-\*' <<< "$effective" \
+    || { echo "sshd doesn't deny invz-* (a DenyGroups read before $SSHD_ZONES takes its place)" >&2; exit 1; }
+  if [ -n "$wrote" ] && systemctl is-active --quiet ssh.service; then systemctl reload ssh.service; fi
+fi
 
 install -d -m 755 "$ZONE_BASE" "$ZONE_BASE/releases" "$ZONE_ETC"
 if [ ! -x "$ZONE_BASE/node-$NODE/bin/node" ]; then
@@ -108,7 +138,13 @@ for unit in backup.service backup.timer backup-drill.service backup-drill.timer;
   mv "/etc/systemd/system/.invz-$INVAPP_ZONE-$unit" "/etc/systemd/system/invz-$INVAPP_ZONE-$unit"
 done
 systemctl daemon-reload
-systemctl enable --now "invz-$INVAPP_ZONE-backup.timer" "invz-$INVAPP_ZONE-backup-drill.timer"
+# A zone whose data never leaves the machine (the review zone's: fork/ultra/review/extras.sh) has root's
+# $ZONE_ETC/offsite-off: its timers stay off however often this runs again, and backup.sh honours it too.
+if [ -e "$ZONE_ETC/offsite-off" ]; then
+  systemctl disable --now "invz-$INVAPP_ZONE-backup.timer" "invz-$INVAPP_ZONE-backup-drill.timer"
+else
+  systemctl enable --now "invz-$INVAPP_ZONE-backup.timer" "invz-$INVAPP_ZONE-backup-drill.timer"
+fi
 [ -z "$PUBLIC" ] || printf '%s\n' "$PUBLIC" > "$ZONE_ETC/public-url"
 # The zone's microVM broker (fork/ultra/vm/broker.py, root's, beside the supervisor its VMs mount) and its socket and
 # service, installed and not enabled: the owner enables invz-<zone>-vm.socket once a project's agents can run in a VM. The

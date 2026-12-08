@@ -41,11 +41,26 @@ INVZ_LIB=/usr/local/lib/invz
 # A zone's nft rule file from its template (fork/ultra/invz-<rules>.nft), its name, port and loopback mark filled in. A zone
 # whose agents spend through a metering proxy on loopback (the review zone's, fork/ultra/review/) gets one line more in its
 # egress rule, that proxy's port, right after its own: the template names no such port, and other zones' rules stay as they were.
+# Those connections carry the zone's meter mark (meter_mark), and the proxy's own rule lets them land only on its unit.
 zone_rules() {
   local template=$1 mark=$2 meter=${3:-}
   sed -e "s#@ZONE@#$INVAPP_ZONE#g" -e "s#@PORT@#$INVAPP_PORT#g" -e "s#@MARK@#$mark#g" "$template" |
-    awk -v own="    oifname \"lo\" ip daddr 127.0.0.1 tcp dport $INVAPP_PORT accept" -v meter="$meter" '
+    awk -v own="    oifname \"lo\" ip daddr 127.0.0.1 tcp dport $INVAPP_PORT accept" -v meter="$meter" \
+      -v metermark="$(meter_mark "$mark")" '
       { print }
-      meter != "" && $0 == own { print "    oifname \"lo\" ip daddr 127.0.0.1 tcp dport " meter " accept"; added = 1 }
+      meter != "" && $0 == own {
+        print "    oifname \"lo\" ip daddr 127.0.0.1 tcp dport " meter " ct mark set " metermark " accept"; added = 1
+      }
       END { if (meter != "" && !added) exit 1 }'
+}
+# A zone's connections to its metering proxy: 0x7b and the 24 bits of uid its loopback mark (0x7a…) holds, its own too.
+meter_mark() { printf '0x7b%s' "${1#0x7a}"; }
+# Whose port a metering proxy's would be (setup.sh's INVAPP_METER_PORT): another zone's, as its health unit (under $2)
+# names it, or the rig's own metering proxy's (invmeter, 8787). Nothing where it is free.
+meter_port_taken() { # <port> [units folder]
+  {
+    sed -n 's#^ExecStart=/usr/local/lib/invz/zone-health\.sh \([a-z0-9]*\) \([0-9]*\)$#zone \1 \2#p' \
+      "${2:-/etc/systemd/system}"/invz-*-health.service 2> /dev/null
+    echo "rig invmeter 8787"
+  } | awk -v own="$INVAPP_ZONE" -v port="$1" '!found && $2 != own && $3 == port { print $1 " " $2; found = 1 }'
 }

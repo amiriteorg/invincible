@@ -11,15 +11,15 @@
 #   /var/lib/invmeter-review;
 # - its config, root's (/etc/invmeter-review/meter.json, 0640 root:invmeter-review): port 8788 on loopback, DeepSeek
 #   alone (deepseek-flash) with the review's key, and a day cap of $2 over everything it serves;
-# - invmeter-review.service: the key by LoadCredential from root's file, never copied; the rig's sandbox;
+# - invmeter-review.service: the key by LoadCredential from root's file, never copied; the rig's sandbox, and no private,
+#   Tailscale, link-local or ULA address; the zone's connections land on its listener alone (invz-review-meter-lo.nft);
 # - the run's opener, meter-run.mjs, root's, with invz-inv2r-meter-run.service and its timer. After each start of the
 #   proxy, which ends every open run, and every 10 minutes, it opens the review's run where none is: $20 less what the
 #   review has spent, at most $2 a UTC day, DeepSeek only. Its token goes to /etc/invz-inv2r/meter-token (0640
 #   root:invz-inv2r), which the zone's agent reads at each start.
 # It (re)starts the proxy and checks the run's token is there. Run again, it restarts the proxy: the open run ends, and
-# one opens with what is left. A run with a day cap opens only where the day's spend leaves a whole day's cap free, so
-# after a UTC day's first spend a restart leaves the review without a run till 00:00 UTC: run it again before that
-# spend.
+# one opens at once with what is left: of the review's $20, and of the UTC day's $2 (the proxy counts what the run's name
+# spent that day). Only a day spent past its cap holds the run back, till 00:00 UTC.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=fork/ultra/review/vars.sh
@@ -82,6 +82,14 @@ CONFIG
 chown root:invmeter-review "$config"
 chmod 0640 "$config"
 mv -f "$config" /etc/invmeter-review/meter.json
+
+# Where the zone's connections to it may land: on its own unit's listener alone (invz-review-meter-lo.nft), by the mark the
+# zone's egress rule gives them (fork/ultra/zone.sh's meter_mark: 0x7b and the zone's uid). Checked by the guard here; the
+# proxy's unit loads it at each start, when the cgroup it names is there (so nft itself can't check it now).
+METER_MARK=$(printf '0x7b%06x' "$(id -u "$REVIEW_USER")")
+sed -e "s#@ZONE@#$REVIEW_ZONE#g" -e "s#@METERMARK@#$METER_MARK#g" "$HERE/invz-review-meter-lo.nft" > "$REVIEW_ETC/.meter-lo.nft"
+/usr/local/sbin/invz-nft-load --validate "$REVIEW_ETC/.meter-lo.nft"
+mv -f "$REVIEW_ETC/.meter-lo.nft" "$REVIEW_ETC/meter-lo.nft"
 
 # The units, from their files here, filled in.
 RUN_UNIT=invz-$REVIEW_ZONE-meter-run

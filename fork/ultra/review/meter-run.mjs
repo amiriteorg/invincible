@@ -1,7 +1,8 @@
-// Opens the App Review's run on its metering proxy where none is open (as root, by meter.sh's units), its cap the
-// review's total less all the proxy's ledger has spent, and writes its token for the zone's agent: 0640 root:<gid>, by
-// one rename, never printed. Where no run opens, the token file goes. After a restart on a UTC day with spend, the proxy
-// holds a day-capped run back till 00:00 UTC; the timer's next go after that opens it.
+// Opens the App Review's run on its metering proxy where none is open (as root, by meter.sh's units): its cap the
+// review's total less all the ledger has spent; its token for the zone's agent 0640 root:<gid>, by one rename, never
+// printed, and gone where no run opens. Only a day spent past its cap holds a reopened run back, till 00:00 UTC (the
+// timer opens it then). A run whose token was lost is ended by the proxy's restart, the one way to end it without it.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
@@ -81,6 +82,25 @@ async function openRuns(socket) {
   }
 }
 
+/** The ledger's text, never through a link or from anything but a file (the proxy's user owns its folder). */
+function readLedger(path) {
+  let fd;
+  try {
+    const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = NodeFS.constants;
+    fd = NodeFS.openSync(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  } catch (error) {
+    if (error?.code === "ENOENT") return "";
+    if (error?.code === "ELOOP") throw new Error(`${path} is a link: not read`, { cause: error });
+    throw error;
+  }
+  try {
+    if (!NodeFS.fstatSync(fd).isFile()) throw new Error(`${path} isn't a file: not read`);
+    return NodeFS.readFileSync(fd, "utf8");
+  } finally {
+    NodeFS.closeSync(fd);
+  }
+}
+
 /** The token into a new file, the zone's group's to read and no one else's, put in place by one rename. */
 function keepToken(file, token, gid) {
   const fresh = `${file}.new`;
@@ -91,15 +111,18 @@ function keepToken(file, token, gid) {
   NodeFS.renameSync(fresh, file);
 }
 
+/** Ends every open run by restarting the proxy, without waiting: its start runs this again, and that opens the run. */
+const restartProxy = (unit) =>
+  NodeChildProcess.execFileSync("systemctl", ["--no-block", "restart", unit], { stdio: "inherit" });
+
 /** Opens the run where none is; 0 when there's nothing more to do (opened, open already, or refused for now). */
-export async function main(args) {
+export async function main(args, { restart = restartProxy } = {}) {
   const { values } = NodeUtil.parseArgs({
     args,
     options: Object.fromEntries(
-      ["control", "ledger", "token", "gid", "run", "total-usd", "day-usd"].map((name) => [
-        name,
-        { type: "string" },
-      ]),
+      ["control", "ledger", "token", "gid", "run", "total-usd", "day-usd", "proxy-unit"].map(
+        (name) => [name, { type: "string" }],
+      ),
     ),
   });
   const total = Number(values["total-usd"]);
@@ -110,21 +133,30 @@ export async function main(args) {
     !values.ledger ||
     !values.token ||
     !values.run ||
+    !values["proxy-unit"] ||
     !(total > 0) ||
     !(day > 0) ||
     !Number.isInteger(gid) ||
     gid < 0
   ) {
     console.error(
-      "meter-run.mjs --control <socket> --ledger <file> --token <file> --gid <n> --run <name> --total-usd <n> --day-usd <n>",
+      "meter-run.mjs --control <socket> --ledger <file> --token <file> --gid <n> --run <name> --total-usd <n> --day-usd <n> --proxy-unit <unit>",
     );
     return 2;
   }
-  const runs = await openRuns(values.control);
-  if (runs.some((run) => run.run === values.run)) return 0;
-  const spent = NodeFS.existsSync(values.ledger)
-    ? spentUsd(NodeFS.readFileSync(values.ledger, "utf8"))
-    : 0;
+  const isOpen = async () => (await openRuns(values.control)).some((run) => run.run === values.run);
+  const lost = (why) => {
+    console.log(
+      `${values.run}: ${why}: ${values["proxy-unit"]} restarts to end it, and the run opens again`,
+    );
+    restart(values["proxy-unit"]);
+    return 0;
+  };
+  if (await isOpen())
+    return NodeFS.existsSync(values.token)
+      ? 0
+      : lost(`open, and its token isn't in ${values.token}`);
+  const spent = spentUsd(readLedger(values.ledger));
   const left = Math.floor((total - spent) * 1e6) / 1e6;
   const none = (why) => {
     NodeFS.rmSync(values.token, { force: true });
@@ -132,12 +164,21 @@ export async function main(args) {
     return 0;
   };
   if (left < 0.01) return none(`$${spent.toFixed(2)} of its $${total} spent: no run opened`);
-  const { status, reply } = await control(values.control, "POST", "/runs", {
-    run: values.run,
-    capUsd: left,
-    dayCapUsd: day,
-    upstreams: UPSTREAMS,
-  });
+  // An ended run's token goes first, so a token file stands only beside the run it opened.
+  NodeFS.rmSync(values.token, { force: true });
+  let answer;
+  try {
+    answer = await control(values.control, "POST", "/runs", {
+      run: values.run,
+      capUsd: left,
+      dayCapUsd: day,
+      upstreams: UPSTREAMS,
+    });
+  } catch (error) {
+    if (await isOpen()) return lost("opened, but its token never came back");
+    throw error;
+  }
+  const { status, reply } = answer;
   if (status === 402)
     return none(
       `the proxy won't open it today (${reply.error}): no run till 00:00 UTC, when the timer's next go opens it`,
@@ -146,7 +187,25 @@ export async function main(args) {
     console.error(`${values.run}: the proxy answered ${status} (${reply.error ?? "no token"})`);
     return 1;
   }
-  keepToken(values.token, reply.token, gid);
+  try {
+    keepToken(values.token, reply.token, gid);
+  } catch (error) {
+    // No run stays open without its token where the agent reads it (a full disk, say): closed again by that token, and
+    // the next go opens another. One that won't close is ended by the proxy's restart on that next go.
+    const shut = await control(
+      values.control,
+      "DELETE",
+      `/runs/${encodeURIComponent(reply.token)}`,
+    ).then(
+      ({ status }) => status === 200,
+      () => false,
+    );
+    const why = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `its token couldn't be kept in ${values.token} (${why}): ${shut ? "the run is closed again" : "the run couldn't be closed, and the next go restarts the proxy to end it"}`,
+      { cause: error },
+    );
+  }
   console.log(
     `${values.run}: opened, $${left.toFixed(2)} left of $${total}, at most $${day} a UTC day; its token in ${values.token}`,
   );

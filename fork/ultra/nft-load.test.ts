@@ -244,16 +244,19 @@ NodeTest.test(
     // Without a metering proxy: each template exactly, filled in.
     for (const template of ["invz-egress.nft", "invz-loopback.nft"])
       NodeAssert.equal(rules(template, ""), filled(template), template);
-    // With one: one line more, the proxy's port on loopback, right after the zone's own and before any refusal.
+    // With one: one line more, the proxy's port on loopback, right after the zone's own and before any refusal. Its
+    // connections carry the zone's meter mark (0x7b, the zone's uid), which the proxy's own rule lands on its unit alone.
     const metered = rules("invz-egress.nft", "8788");
     const plain = filled("invz-egress.nft").split("\n");
     const lines = metered.split("\n");
     const own = lines.indexOf('    oifname "lo" ip daddr 127.0.0.1 tcp dport 7492 accept');
+    const meterLine =
+      '    oifname "lo" ip daddr 127.0.0.1 tcp dport 8788 ct mark set 0x7b0003f3 accept';
     NodeAssert.ok(own > 0);
-    NodeAssert.equal(lines[own + 1], '    oifname "lo" ip daddr 127.0.0.1 tcp dport 8788 accept');
+    NodeAssert.equal(lines[own + 1], meterLine);
     NodeAssert.deepEqual(
       lines.filter((line) => !plain.includes(line)),
-      ['    oifname "lo" ip daddr 127.0.0.1 tcp dport 8788 accept'],
+      [meterLine],
     );
     // setup.sh renders both rule files through it, the proxy's port in the egress rule alone, and keeps that port in the
     // zone's folder for its later runs.
@@ -264,6 +267,54 @@ NodeTest.test(
     NodeAssert.match(setup, /printf '%s\\n' "\$METER" > "\$ZONE_ETC\/meter-port"/);
   },
 );
+
+NodeTest.test("a metering proxy's port may be no other zone's and not the rig's proxy's", () => {
+  const units = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "units-"));
+  try {
+    // Each zone's health unit names its port, as setup.sh writes it.
+    for (const [zone, port] of [
+      ["inv2a", "7490"],
+      ["inv2t", "7491"],
+      ["inv2r", "7492"],
+    ])
+      NodeFS.writeFileSync(
+        NodePath.join(units, `invz-${zone}-health.service`),
+        `[Service]\nExecStart=/usr/local/lib/invz/zone-health.sh ${zone} ${port}\n`,
+      );
+    const taken = (port: string) => {
+      const run = NodeChildProcess.spawnSync(
+        "bash",
+        [
+          "-c",
+          // As setup.sh runs it: an early end of the pipe would stop it here.
+          'set -euo pipefail; . "$1" && meter_port_taken "$2" "$3"',
+          "taken",
+          NodePath.join(import.meta.dirname, "zone.sh"),
+          port,
+          units,
+        ],
+        {
+          encoding: "utf8",
+          env: { PATH: "/usr/bin:/bin", INVAPP_ZONE: "inv2r", INVAPP_PORT: "7492" },
+        },
+      );
+      NodeAssert.equal(run.status, 0, run.stderr);
+      return run.stdout.trim();
+    };
+    NodeAssert.equal(taken("7490"), "zone inv2a");
+    NodeAssert.equal(taken("7491"), "zone inv2t");
+    NodeAssert.equal(taken("8787"), "rig invmeter");
+    // Its own zone's port is setup.sh's own check; a port no one serves is free.
+    NodeAssert.equal(taken("7492"), "");
+    NodeAssert.equal(taken("8788"), "");
+    NodeAssert.match(
+      NodeFS.readFileSync(NodePath.join(import.meta.dirname, "setup.sh"), "utf8"),
+      /taken=\$\(meter_port_taken "\$METER"\)\n {2}\[ -z "\$taken" \] \|\| \{ echo "INVAPP_METER_PORT: \$METER is taken/,
+    );
+  } finally {
+    NodeFS.rmSync(units, { recursive: true, force: true });
+  }
+});
 
 NodeTest.test(
   "a file that includes another is refused: the rules checked are the rules loaded",

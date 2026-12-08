@@ -1,7 +1,9 @@
 # The App Review zone's tunnel (fork/ultra/review/tunnel.sh fills @ZONE@, @USER@, @VERSION@ and @TOKEN@): cloudflared,
 # pinned and checked by its sum, carrying the review hostname's requests from Cloudflare to zone @ZONE@'s server on
-# loopback. It only dials out: no port opens on Ultra. Its token comes from root's file by LoadCredential, never on its
-# command line; its egress is invz-review-tunnel.nft's. A tunnel that stops for good tells the owner.
+# loopback. It only dials out, to Cloudflare's tunnel edge: its metrics listener (always there, on loopback) takes no
+# connection, nor does any other socket of its (invz-review-tunnel.nft). Its token comes from root's file by
+# LoadCredential, never on its command line. It makes no unix socket (a static Go build: DNS without libc), sees no
+# Tailscale socket, and reaches no private, Tailscale, link-local or ULA address. A tunnel that stops for good tells the owner.
 [Unit]
 Description=Zone @ZONE@'s tunnel: the App Review hostname to its server
 Wants=network-online.target
@@ -37,7 +39,9 @@ LockPersonality=yes
 RemoveIPC=yes
 CapabilityBoundingSet=
 AmbientCapabilities=
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK
+InaccessiblePaths=-/run/tailscale
+IPAddressDeny=10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10
 SystemCallArchitectures=native
 
 [Install]

@@ -138,7 +138,15 @@ while True:
 function world() {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-backup-"));
   const at = (...parts: string[]) => NodePath.join(root, ...parts);
-  for (const dir of ["opt/releases", "userdata/secrets", "backups", "bucket", "creds", "bin"])
+  for (const dir of [
+    "opt/releases",
+    "userdata/secrets",
+    "backups",
+    "bucket",
+    "creds",
+    "bin",
+    "etc",
+  ])
     NodeFS.mkdirSync(at(dir), { recursive: true });
   NodeFS.mkdirSync(at("opt/releases", LIVE));
   NodeFS.symlinkSync(`releases/${LIVE}`, at("opt/current"));
@@ -168,7 +176,7 @@ function world() {
     const script = [
       NodeFS.readFileSync(NodePath.join(ULTRA, "zone.sh"), "utf8"),
       `ZONE_BASE='${at("opt")}' ZONE_DATA='${at("userdata")}' ZONE_BACKUPS='${at("backups")}' INVZ_LIB='${ULTRA}'`,
-      `ZONE_LOCK='${at("zone.lock")}' ZONE_STARTED='${at("started")}'`,
+      `ZONE_LOCK='${at("zone.lock")}' ZONE_STARTED='${at("started")}' ZONE_ETC='${at("etc")}'`,
       NodeFS.readFileSync(NodePath.join(ULTRA, "backup.sh"), "utf8"),
     ].join("\n");
     return NodeChildProcess.spawnSync("bash", ["-s", "--", mode], {
@@ -474,6 +482,44 @@ for (const [why, spoil, said] of [
       w.done();
     }
   });
+
+NodeTest.test(
+  "a zone whose data stays on the machine is neither backed up nor drilled, and its objects can be listed, never deleted",
+  () => {
+    const w = world();
+    try {
+      NodeAssert.equal(w.run("run").status, 0);
+      const [put] = w.objects();
+      const listed = w.run("list");
+      NodeAssert.equal(listed.status, 0, listed.stderr);
+      NodeAssert.match(
+        listed.stdout,
+        /^zone t1: 1 object\(s\) of it in the bucket, none deleted here:\n/,
+      );
+      NodeAssert.ok(listed.stdout.includes(`\n${put} `), listed.stdout);
+      // Root's marker (the review zone's): nothing is put or read back, and the bucket isn't asked.
+      NodeFS.writeFileSync(w.at("etc/offsite-off"), "");
+      const asked = w.requests().length;
+      for (const mode of ["run", "drill"]) {
+        const off = w.run(mode);
+        NodeAssert.equal(off.status, 0, off.stderr);
+        NodeAssert.match(
+          off.stdout,
+          new RegExp(`keeps its data on this machine \\(.*offsite-off\\): no ${mode}`),
+        );
+      }
+      NodeAssert.equal(w.requests().length, asked);
+      NodeAssert.deepEqual(w.objects(), [put]);
+      // A teardown still lists what is left there; deleting is a step of its own.
+      NodeAssert.equal(w.run("list").status, 0);
+      NodeAssert.ok(
+        w.requests().every((request) => request.method === "GET" || request.method === "PUT"),
+      );
+    } finally {
+      w.done();
+    }
+  },
+);
 
 NodeTest.test("the drill takes no object this machine didn't put, nor any without its log", () => {
   const w = world();

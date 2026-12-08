@@ -17,5 +17,5 @@ case "$count" in [1-9]) ;; *) echo "pair.sh [count]: 1 to 9 codes, not $count" >
 [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://$REVIEW_HOST/.well-known/t3/environment" || true)" = 200 ] \
   || { echo "https://$REVIEW_HOST doesn't answer from here: tunnel.sh, and the tunnel's hostname, first" >&2; exit 1; }
 for n in $(seq 1 "$count"); do
-  "/usr/local/bin/invapp-$REVIEW_ZONE" auth pairing create --ttl 30d --label "app-review-$n" --base-url "https://$REVIEW_HOST"
+  setsid --wait "/usr/local/bin/invapp-$REVIEW_ZONE" auth pairing create --ttl 30d --label "app-review-$n" --base-url "https://$REVIEW_HOST"
 done

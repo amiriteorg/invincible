@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # extras.sh: what makes zone inv2r the App Review zone, on top of what setup.sh makes every zone. As root on Ultra, after
-# setup.sh (with INVAPP_METER_PORT), the zone's first release, agent.sh and meter.sh: `bash fork/ultra/review/extras.sh`.
+# setup.sh (with INVAPP_METER_PORT), home.sh, the zone's first release, agent.sh and meter.sh:
+# `bash fork/ultra/review/extras.sh`.
 #
 # It puts in, and leaves the zone running with:
 # - /etc/invz-inv2r/hosts, bound over the zone's /etc/hosts: api.deepseek.com is the metering proxy on loopback, so
 #   Invincible-Agent's DeepSeek choices (images, its reasoning profile) hold while its requests go through the proxy;
-# - a drop-in on the zone's unit: that hosts file, a zone small beside the rig (4 GiB, two CPUs, a low weight), and at
-#   boot a start after the proxy's run opens;
-# - the zone's agents updater paused and its timer off (a fixed zone through review), and its offsite backups off (no
-#   reviewer's data leaves Ultra); its health timer stays on, so the owner hears if it goes down;
+# - a drop-in on the zone's unit: that hosts file; a zone small beside the rig (4 GiB, two CPUs, a low weight); no new
+#   namespaces and no mounts (its one agent, Invincible-Agent, uses no bubblewrap); its home's own file system required
+#   (home.sh); and at boot a start after the proxy's run opens;
+# - the zone's agents updater paused and its timer off (a fixed zone through review), and its offsite backups off for
+#   good (no reviewer's data leaves Ultra): root's $REVIEW_ETC/offsite-off, which setup.sh and backup.sh honour; its
+#   health timer stays on, so the owner hears if it goes down;
 # - /etc/invz-inv2r/review-agent.sh, root's: the agent's launcher, which reads the run's token at each start;
 # - the zone's settings, as its user: the launcher as its one agent, the built-in Codex and Claude off, guest links,
 #   linked servers, the MCP gateway, workflows and prompt suggestions off (fork/ultra/zone-policy.json's inv2r).
@@ -29,6 +32,7 @@ fi
 agent="$REVIEW_HOME/.local/lib/agents/invincible-agent-${IA_COMMIT:0:12}-review"
 [ "$(as_zone cat "$agent/COMMIT" 2> /dev/null)" = "$IA_COMMIT" ] || { echo "no agent at $IA_COMMIT: agent.sh first" >&2; exit 1; }
 [ -s "$METER_TOKEN" ] || { echo "no run token in $METER_TOKEN: meter.sh first (README.md)" >&2; exit 1; }
+mountpoint -q "$REVIEW_HOME" || { echo "$REVIEW_HOME isn't on its own file system: home.sh first (README.md)" >&2; exit 1; }
 
 # api.deepseek.com is the proxy, on loopback; every other name the zone resolves by DNS, as before.
 umask 022
@@ -59,22 +63,29 @@ install -d -m 755 "/etc/systemd/system/$REVIEW_UNIT.d"
 tmp=$(mktemp "/etc/systemd/system/$REVIEW_UNIT.d/.review.conf.XXXXXX")
 cat > "$tmp" << DROPIN
 # The App Review zone (fork/ultra/review/extras.sh): a small zone beside the rig, api.deepseek.com its metering proxy.
-# Started with the proxy (at boot), it waits for the run's token, so no agent of its starts on an ended run's.
+# Started with the proxy (at boot), it waits for the run's token, so no agent of its starts on an ended run's. Its home is
+# a file system of its own (home.sh): without it the zone doesn't start.
 [Unit]
 After=invmeter-review.service invz-$REVIEW_ZONE-meter-run.service
+RequiresMountsFor=$REVIEW_HOME
 [Service]
 MemoryMax=4G
 CPUQuota=200%
 CPUWeight=10
 TasksMax=1024
 BindReadOnlyPaths=$REVIEW_ETC/hosts:/etc/hosts
+# Its one agent, Invincible-Agent, needs no sandbox of bubblewrap's: no namespaces, and the zone unit's @mount taken back.
+RestrictNamespaces=yes
+SystemCallFilter=~@mount
 DROPIN
 chmod 644 "$tmp"
 mv -f "$tmp" "/etc/systemd/system/$REVIEW_UNIT.d/review.conf"
 
 # A fixed zone through review: its agents updater paused (agents-update.mjs reads this) and its timer off; and nothing of a
-# reviewer's offsite: its backups' timers off. Its health timer stays.
+# reviewer's offsite: its backups' timers off, and root's marker that keeps them off when setup.sh runs again (backup.sh
+# honours it too). Its health timer stays.
 touch "$REVIEW_ETC/agents-paused"
+install -m 644 /dev/null "$REVIEW_ETC/offsite-off"
 systemctl disable --now "invz-$REVIEW_ZONE-agents.timer" "invz-$REVIEW_ZONE-backup.timer" \
   "invz-$REVIEW_ZONE-backup-drill.timer"
 

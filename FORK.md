@@ -305,7 +305,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `fork/ultra/metrics.py`, `fork/ultra/metrics.test.ts`                                                                                                                                                                                                       | The unattended loop's numbers from a snapshot of a zone's database, its metadata alone; aggregates only                           |
 | `fork/ultra/vm/` (`broker.py`, `sv.py`, `invz-vm.socket`, `invz-vm@.service`, `invz-vm.slice`, `vm.conf.example`, `broker.test.ts`)                                                                                                                         | A project in a Kata microVM of its own: the zone's root broker that starts it and runs commands there, and their supervisor in it |
 | `fork/ultra/zone-policy.json`, `fork/ultra/zone-drift.py`, `fork/ultra/zone-drift.test.ts`                                                                                                                                                                  | A zone's settings as code: its policy, and a check that reports where the zone drifts from it                                     |
-| `fork/ultra/review/` (`README.md`, `vars.sh`, `{agent,meter,extras,demo,tunnel,pair,teardown}.sh`, `meter-run.mjs`, `invmeter-review.service`, `invz-review-meter-run.{service,timer}`, `invz-review-tunnel.{nft,service}`, `review.test.ts`)               | The App Review zone, inv2r: one agent with hard caps, a demo project, a tunnel to review.invincible.sh, and its teardown          |
+| `fork/ultra/review/` (`README.md`, `vars.sh`, `{home,agent,meter,extras,demo,tunnel,pair,teardown}.sh`, `meter-run.mjs`, `invmeter-review.service`, `invz-review-*.{nft,service,timer,mount}`, `review.test.ts`)                                            | The App Review zone, inv2r: one agent with hard caps, a demo project, a tunnel to review.invincible.sh, and its teardown          |
 | `fork/ultra/invz-unit.test.ts`                                                                                                                                                                                                                              | A zone's unit keeps its confinement                                                                                               |
 | `fork/ci-changes.test.ts`                                                                                                                                                                                                                                   | Upstream's CI skips the fork's own files, but not those its apps import                                                           |
 | `fork/workflows/checks-gate.ts`, `fork/workflows/lib/` (`checks.mjs`, `run-checks.mjs`, `gate.mjs`), `fork/workflows/checks.test.ts`                                                                                                                        | The checks gate, a Workflow: the repository's own checks before an agent's work is done, a bounded fix loop                       |
@@ -383,6 +383,8 @@ All builds and tests run on Ultra as `invbuild` (`fork/sync-ultra.sh`), never on
   `fork/ultra/nft-load.sh`, which refuses one that could match root, a system account, nothing or a whole slice. The zone's
   unit holds no capabilities and keeps the kernel, devices and all but systemd's service syscalls (and the mount family
   bubblewrap needs) out of reach (`systemd-analyze security` 2.4); `fork/ultra/agent-proof.sh` shows an agent still works there.
+  Its user has no cron or at job and no SSH login, whatever a thread writes in its home: `fork/ultra/setup.sh` puts it in
+  `/etc/cron.deny` (and `/etc/at.deny` where at is installed) and keeps an sshd drop-in that denies every zone's group.
 - **A zone's data.** Before `current` moves, `fork/ultra/switch.sh` (release.sh's) snapshots the zone's database with
   SQLite's online backup API, as the zone's user, checked whole by nobody (`PRAGMA integrity_check`), into
   `/var/backups/invz-<zone>/<live-sha12>-<utc>.sqlite` (root's, 0600; the 5 newest stay, rotated once `current` has
@@ -407,7 +409,8 @@ All builds and tests run on Ultra as `invbuild` (`fork/sync-ultra.sh`), never on
   identity is kept off Ultra, put at a key of its own in a
   bucket that keeps every object 30 days and ends it after 90 (nothing on Ultra deletes or overwrites one); a drill reads the
   newest back after it (one this machine put, by its `offsite.log`; its age, size, sha256 and age header). Either failing
-  alerts the owner. A copy opens where the
+  alerts the owner. A zone whose data stays on the machine (root's `/etc/invz-<zone>/offsite-off`, the review zone's) has
+  neither, however often setup runs. A copy opens where the
   identity is: `age -d -i <identity> <object> | python3 -I fork/ultra/userdata.py verify` checks it whole (the database's
   integrity, its threads and migration as made), and reads all of it to do so; a second
   `age -d -i <identity> <object> | tar -xzf -` then gives `statev2.sqlite`, `secrets/` and `settings.json`.

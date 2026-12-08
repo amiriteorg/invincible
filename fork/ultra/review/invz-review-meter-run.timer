@@ -1,5 +1,6 @@
 # Runs zone @ZONE@'s run opener every 10 minutes (fork/ultra/review/meter.sh fills @ZONE@): a run the proxy held back
-# for the rest of a UTC day opens just after 00:00 UTC, and one a restart of the proxy ended opens again.
+# for the rest of a UTC day spent past its cap opens just after 00:00 UTC, and one a restart of the proxy ended opens
+# again.
 [Unit]
 Description=Opens the App Review's metered run where none is open, every 10 minutes
 

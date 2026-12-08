@@ -1,6 +1,7 @@
 # Opens the App Review's run on its metering proxy where none is open (fork/ultra/review/meter.sh fills @ZONE@, @GID@,
 # @RUN@, @TOTAL@ and @DAY@): after each start of the proxy, which wants it, and every 10 minutes by its timer. As root:
-# it reads the proxy's ledger and control socket, and writes the run's token for zone @ZONE@'s agent (meter-run.mjs).
+# it reads the proxy's ledger (never through a link) and control socket, and writes the run's token for zone @ZONE@'s
+# agent (meter-run.mjs): the zone's folder is all it may write. It may restart the proxy, to end a run whose token it lost.
 [Unit]
 Description=Opens the App Review's metered run where none is open
 After=invmeter-review.service
@@ -8,7 +9,9 @@ Requisite=invmeter-review.service
 
 [Service]
 Type=oneshot
-ExecStart=/opt/invmeter-review/bin/node /opt/invmeter-review/meter-run.mjs --control /run/invmeter-review/control.sock --ledger /var/lib/invmeter-review/ledger.jsonl --token /etc/invz-@ZONE@/meter-token --gid @GID@ --run @RUN@ --total-usd @TOTAL@ --day-usd @DAY@
+ExecStart=/opt/invmeter-review/bin/node /opt/invmeter-review/meter-run.mjs --control /run/invmeter-review/control.sock --ledger /var/lib/invmeter-review/ledger.jsonl --token /etc/invz-@ZONE@/meter-token --gid @GID@ --run @RUN@ --total-usd @TOTAL@ --day-usd @DAY@ --proxy-unit invmeter-review.service
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/invz-@ZONE@

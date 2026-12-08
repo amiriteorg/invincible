@@ -4,9 +4,10 @@
 #
 # As fork/baseline/zone.sh's agent step does it: a clone of the repository at that commit, its packages installed with their
 # scripts off, built, packed, and installed from the pack into a folder of its own (~/.local/lib/agents/invincible-agent-
-# <12 hex>-review), its packages' signatures checked, the commit in COMMIT, and its --version run once. The build folder,
-# which holds the agent's whole source and history, goes however this ends, and so does a half-made install. It needs the
-# zone's egress (GitHub and npm). Nothing of root's runs the agent's code: everything here is the zone's user's.
+# <12 hex>-review), its packages' signatures checked, the commit in COMMIT, and its --version run once. The new copy is made
+# and checked beside the live one, which goes only then, by renames: a build that fails leaves the agent that works. The
+# build folder, which holds the agent's whole source and history, goes however this ends, and so does a half-made copy. It
+# needs the zone's egress (GitHub and npm). Nothing of root's runs the agent's code: everything here is the zone's user's.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=fork/ultra/review/vars.sh
@@ -19,9 +20,9 @@ id "$REVIEW_USER" > /dev/null 2>&1 || { echo "no $REVIEW_USER: setup.sh first (R
 build="$REVIEW_HOME/.cache/invincible-agent/build-${IA_COMMIT:0:12}-review"
 dir="$REVIEW_HOME/.local/lib/agents/invincible-agent-${IA_COMMIT:0:12}-review"
 as_zone sh -euc '
-  build=$1 dir=$2 commit=$3 repo=$4
-  trap '"'"'said=$?; rm -rf "$build"; [ "$said" = 0 ] || rm -rf "$dir"'"'"' EXIT
-  rm -rf "$build" "$HOME"/.local/lib/agents/invincible-agent-*-review
+  build=$1 dir=$2 commit=$3 repo=$4 next=$2.next
+  trap '"'"'rm -rf "$build" "$next"'"'"' EXIT
+  rm -rf "$build" "$next"
   git clone --quiet "$repo" "$build/src"
   git -C "$build/src" -c advice.detachedHead=false checkout --quiet "$commit"
   [ "$(git -C "$build/src" rev-parse HEAD)" = "$commit" ]
@@ -31,12 +32,22 @@ as_zone sh -euc '
   npm run build
   npm pack --silent --ignore-scripts --pack-destination "$build" > /dev/null
   set -- "$build"/invincible-agent-*.tgz
-  mkdir -p "$dir"
-  cd "$dir"
+  mkdir -p "$next"
+  cd "$next"
   printf "{\"private\":true,\"dependencies\":{\"invincible-agent\":\"file:%s\"}}\n" "$1" > package.json
   npm install --ignore-scripts --no-audit --no-fund
   npm audit signatures
   printf "%s\n" "$commit" > COMMIT
+  node "$next/node_modules/invincible-agent/dist/cli.js" --version
+  # Made and checked: the live copy goes now, by renames, and so do the copies of other commits.
+  cd /
+  rm -rf "$dir.old"
+  if [ -e "$dir" ]; then mv "$dir" "$dir.old"; fi
+  mv "$next" "$dir"
+  rm -rf "$dir.old"
+  for other in "$HOME"/.local/lib/agents/invincible-agent-*-review; do
+    [ "$other" = "$dir" ] || rm -rf "$other"
+  done
   node "$dir/node_modules/invincible-agent/dist/cli.js" --version
 ' agent "$build" "$dir" "$IA_COMMIT" "$IA_REPO"
 echo "installed $dir; next: meter.sh (README.md)"

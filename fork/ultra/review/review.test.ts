@@ -37,6 +37,22 @@ function vars(...names: string[]): Record<string, string> {
   );
 }
 
+/** The guard's own check of a rule file (fork/ultra/nft-load.sh --validate), as the steps run it before loading one. */
+function guarded(rules: string) {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "review-rule-"));
+  try {
+    NodeFS.writeFileSync(NodePath.join(dir, "rules.nft"), rules);
+    const run = NodeChildProcess.spawnSync(
+      "bash",
+      [NodePath.join(ULTRA, "nft-load.sh"), "--validate", NodePath.join(dir, "rules.nft")],
+      { encoding: "utf8" },
+    );
+    NodeAssert.equal(run.status, 0, run.stderr);
+  } finally {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /** A heredoc's body in a step, from its opening line's marker to the line that closes it (indented or not). */
 function heredoc(file: string, opening: string, marker: string): string {
   const text = read(file);
@@ -60,6 +76,9 @@ NodeTest.test(
       "CLOUDFLARED_SHA256",
       "METER_TOKEN",
       "TUNNEL_USER",
+      "REVIEW_HOME",
+      "REVIEW_HOME_MOUNT",
+      "REVIEW_HOME_SIZE",
     );
     NodeAssert.match(v.IA_COMMIT!, /^[0-9a-f]{40}$/);
     NodeAssert.match(v.METER_COMMIT!, /^[0-9a-f]{40}$/);
@@ -75,11 +94,17 @@ NodeTest.test(
     NodeAssert.notEqual(v.METER_PORT, v.REVIEW_PORT);
     NodeAssert.equal(v.METER_TOKEN, "/etc/invz-inv2r/meter-token");
     NodeAssert.equal(v.TUNNEL_USER, "invz-review-tunnel");
+    // The home's mount unit, named as systemd escapes its path (home.sh checks so on Ultra too), and its size.
+    NodeAssert.equal(
+      v.REVIEW_HOME_MOUNT,
+      `${v.REVIEW_HOME!.slice(1).replaceAll("-", "\\x2d").replaceAll("/", "-")}.mount`,
+    );
+    NodeAssert.match(v.REVIEW_HOME_SIZE!, /^[1-9][0-9]*G$/);
   },
 );
 
 NodeTest.test(
-  "the tunnel reaches Cloudflare, the zone's port on loopback and DNS alone, and takes its token by credential",
+  "the tunnel reaches Cloudflare's tunnel edge, DNS and the zone's own server alone, takes no connection, and its token by credential",
   () => {
     const fill = (file: string) =>
       read(file)
@@ -87,49 +112,75 @@ NodeTest.test(
         .replaceAll("@USER@", "invz-review-tunnel")
         .replaceAll("@PORT@", "7492")
         .replaceAll("@VERSION@", "2026.12.0")
-        .replaceAll("@TOKEN@", "/root/invz-review/tunnel-token");
+        .replaceAll("@TOKEN@", "/root/invz-review/tunnel-token")
+        .replaceAll("@TUNNELMARK@", "0x7a0003f4");
     const rules = fill("invz-review-tunnel.nft");
+    const lo = fill("invz-review-tunnel-lo.nft");
     const unit = fill("invz-review-tunnel.service");
-    for (const text of [rules, unit]) NodeAssert.doesNotMatch(text, /@[A-Z]+@/);
-    // Its egress: matched by its user; on loopback the zone's port and DNS, then a refusal; the zones' refused ranges.
+    for (const text of [rules, lo, unit]) NodeAssert.doesNotMatch(text, /@[A-Z]+@/);
+    // Out, matched by its user: what it may reach, in order, and then a refusal of everything else.
     NodeAssert.match(rules, /meta skuid "invz-review-tunnel" goto confined/);
-    const loopback = rules.split("\n").filter((line) => line.includes('oifname "lo"'));
-    NodeAssert.deepEqual(
-      loopback.map((line) => line.trim()),
-      [
-        'ip daddr 127.0.0.53 oifname "lo" meta l4proto { tcp, udp } th dport 53 accept',
-        'oifname "lo" ip daddr 127.0.0.1 tcp dport 7492 accept',
-        'oifname "lo" reject',
-      ],
-    );
-    const refused = (text: string) =>
-      [...text.matchAll(/^\s*(ip6? daddr \{[^}]+\} reject.*)$/gm)].map(([, line]) => line);
-    NodeAssert.deepEqual(refused(rules), refused(read("../invz-egress.nft")));
-    // Its unit: the guard loads its egress first; the token is a credential, read from a file, never an argument.
+    const confined = rules
+      .slice(rules.indexOf("chain confined {"), rules.indexOf("chain in {"))
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "" && line !== "}" && !line.startsWith("chain"));
+    NodeAssert.deepEqual(confined, [
+      "ct state established,related accept",
+      'ip daddr 127.0.0.53 oifname "lo" meta l4proto { tcp, udp } th dport 53 accept',
+      'oifname "lo" ip daddr 127.0.0.1 tcp dport 7492 ct mark set 0x7a0003f4 accept',
+      "ip daddr { 198.41.192.0/24, 198.41.200.0/24 } meta l4proto { tcp, udp } th dport 7844 accept",
+      "ip6 daddr { 2606:4700:a0::/48, 2606:4700:a8::/48 } meta l4proto { tcp, udp } th dport 7844 accept",
+      "reject",
+    ]);
+    // In: no new connection lands on any socket of the tunnel's, its metrics listener among them.
     NodeAssert.match(
-      unit,
-      /^ExecStartPre=\+\/usr\/local\/sbin\/invz-nft-load \/etc\/invz-inv2r\/tunnel\.nft$/m,
+      rules,
+      /^ {4}ct state new socket cgroupv2 level 2 "system\.slice\/invz-inv2r-tunnel\.service" reject$/m,
     );
-    NodeAssert.match(unit, /^LoadCredential=tunnel-token:\/root\/invz-review\/tunnel-token$/m);
+    // What it carries in lands on the zone's own server alone, by its mark; the guard loads that rule.
     NodeAssert.match(
-      unit,
-      /^ExecStart=\/opt\/invz-review-tunnel\/cloudflared-2026\.12\.0 tunnel --no-autoupdate run --token-file %d\/tunnel-token$/m,
+      lo,
+      /^ {4}iifname "lo" ct mark 0x7a0003f4 ct state new socket cgroupv2 level 2 "system\.slice\/invz-inv2r\.service" accept$/m,
     );
+    NodeAssert.match(
+      lo,
+      /^ {4}iifname "lo" ct mark 0x7a0003f4 ct state new reject with tcp reset$/m,
+    );
+    guarded(lo);
+    // Its unit: the guard loads its rule first; the token is a credential, read from a file, never an argument; no unix
+    // socket, no Tailscale socket, no private, Tailscale, link-local or ULA address.
     for (const line of [
+      "ExecStartPre=+/usr/local/sbin/invz-nft-load /etc/invz-inv2r/tunnel.nft",
+      "LoadCredential=tunnel-token:/root/invz-review/tunnel-token",
+      "ExecStart=/opt/invz-review-tunnel/cloudflared-2026.12.0 tunnel --no-autoupdate run --token-file %d/tunnel-token",
       "User=invz-review-tunnel",
       "NoNewPrivileges=yes",
       "ProtectSystem=strict",
       "ProtectHome=yes",
       "CapabilityBoundingSet=",
       "OnFailure=sovware-alert@%n.service",
+      "RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK",
+      "InaccessiblePaths=-/run/tailscale",
+      "IPAddressDeny=10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10",
     ])
       NodeAssert.ok(unit.split("\n").includes(line), line);
-    // The step checks the binary's sum before installing it, and again before starting what's installed.
+    // The step: the binary's sum checked before it's installed; the zone's own unit loads the rule for what the tunnel
+    // carries in at each start; a changed rule or unit restarts the tunnel; and the hostname must answer through it.
     const tunnel = read("tunnel.sh");
     NodeAssert.ok(
       tunnel.indexOf("sha256sum --check --quiet") <
         tunnel.indexOf('install -o root -g root -m 755 "$tmp/cloudflared"'),
     );
+    NodeAssert.ok(
+      tunnel.includes('"ExecStartPre=+/usr/local/sbin/invz-nft-load $REVIEW_ETC/tunnel-lo.nft"'),
+    );
+    NodeAssert.ok(
+      tunnel.includes(
+        'if [ "$(changed)" != "$before" ] || ! systemctl is-active --quiet "$TUNNEL_UNIT"; then systemctl restart "$TUNNEL_UNIT"; fi',
+      ),
+    );
+    NodeAssert.ok(tunnel.includes('"https://$REVIEW_HOST/.well-known/t3/environment"'));
   },
 );
 
@@ -167,7 +218,19 @@ NodeTest.test(
         .replaceAll("@GID@", "1234")
         .replaceAll("@RUN@", "app-review")
         .replaceAll("@TOTAL@", "20")
-        .replaceAll("@DAY@", "2");
+        .replaceAll("@DAY@", "2")
+        .replaceAll("@METERMARK@", "0x7b0003f3");
+    // The zone's connections to it, marked by the zone's egress rule, land on its unit's listener alone.
+    const meterLo = fill("invz-review-meter-lo.nft");
+    NodeAssert.match(
+      meterLo,
+      /^ {4}iifname "lo" ct mark 0x7b0003f3 ct state new socket cgroupv2 level 2 "system\.slice\/invmeter-review\.service" accept$/m,
+    );
+    NodeAssert.match(
+      meterLo,
+      /^ {4}iifname "lo" ct mark 0x7b0003f3 ct state new reject with tcp reset$/m,
+    );
+    guarded(meterLo);
     const proxy = fill("invmeter-review.service").split("\n");
     const opener = fill("invz-review-meter-run.service").split("\n");
     const timer = fill("invz-review-meter-run.timer").split("\n");
@@ -177,7 +240,9 @@ NodeTest.test(
       "User=invmeter-review",
       "LoadCredential=deepseek:/root/invz-review/deepseek",
       "Wants=network-online.target invz-inv2r-meter-run.service",
+      "ExecStartPre=+/usr/local/sbin/invz-nft-load /etc/invz-inv2r/meter-lo.nft",
       "ExecStart=/opt/invmeter-review/bin/node /opt/invmeter-review/app/bench/meter/proxy.ts --config /etc/invmeter-review/meter.json",
+      "IPAddressDeny=10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10",
       "NoNewPrivileges=yes",
       "ProtectSystem=strict",
       "CapabilityBoundingSet=",
@@ -187,7 +252,9 @@ NodeTest.test(
     for (const line of [
       "After=invmeter-review.service",
       "Requisite=invmeter-review.service",
-      "ExecStart=/opt/invmeter-review/bin/node /opt/invmeter-review/meter-run.mjs --control /run/invmeter-review/control.sock --ledger /var/lib/invmeter-review/ledger.jsonl --token /etc/invz-inv2r/meter-token --gid 1234 --run app-review --total-usd 20 --day-usd 2",
+      "ExecStart=/opt/invmeter-review/bin/node /opt/invmeter-review/meter-run.mjs --control /run/invmeter-review/control.sock --ledger /var/lib/invmeter-review/ledger.jsonl --token /etc/invz-inv2r/meter-token --gid 1234 --run app-review --total-usd 20 --day-usd 2 --proxy-unit invmeter-review.service",
+      "ProtectSystem=strict",
+      "ReadWritePaths=/etc/invz-inv2r",
     ])
       NodeAssert.ok(opener.includes(line), line);
     NodeAssert.ok(timer.includes("OnCalendar=*-*-* *:00/10:30 UTC"));
@@ -210,11 +277,26 @@ NodeTest.test(
     // The proxy's control socket as the opener uses it: its open runs, and its answer to an open.
     let runs: { run: string }[] = [];
     let answer = { status: 200, reply: { token: "meter-fresh" } as unknown };
+    // Where the reply to an open is lost: the run opens all the same, and the connection drops.
+    let lostReply = false;
     const asked: unknown[] = [];
+    const closed: string[] = [];
     const server = NodeHttp.createServer((request, response) => {
       let body = "";
       request.on("data", (chunk) => (body += chunk));
       request.on("end", () => {
+        if (request.method === "DELETE") {
+          closed.push(decodeURIComponent((request.url ?? "").replace(/^\/runs\//, "")));
+          runs = [];
+          response.writeHead(200, { "content-type": "application/json" });
+          response.end(JSON.stringify({ run: "app-review", spentUsd: 0, requests: 0 }));
+          return;
+        }
+        if (request.method === "POST" && lostReply) {
+          runs = [{ run: "app-review" }];
+          request.socket.destroy();
+          return;
+        }
         if (request.method === "POST") asked.push(JSON.parse(body));
         const [status, reply] =
           request.method === "POST" ? [answer.status, answer.reply] : [200, { runs }];
@@ -240,7 +322,12 @@ NodeTest.test(
       "20",
       "--day-usd",
       "2",
+      "--proxy-unit",
+      "invmeter-review.service",
     ];
+    // The proxy's restart, as the opener asks systemd for it.
+    const restarted: string[] = [];
+    const hooks = { restart: (unit: string) => void restarted.push(unit) };
     const entry = (fields: object) =>
       `${JSON.stringify({ t: "2026-12-08T10:00:00.000Z", day: "2026-12-08", month: "2026-12", ...fields })}\n`;
     try {
@@ -256,7 +343,7 @@ NodeTest.test(
       );
       NodeAssert.equal(spentUsd(NodeFS.readFileSync(ledger, "utf8")), 2);
       // None open: one opens with the $18 left, its token the zone's group's to read and no one else's, never said.
-      NodeAssert.equal(await openRun(args), 0);
+      NodeAssert.equal(await openRun(args, hooks), 0);
       NodeAssert.deepEqual(asked, [
         { run: "app-review", capUsd: 18, dayCapUsd: 2, upstreams: ["deepseek"] },
       ]);
@@ -266,22 +353,63 @@ NodeTest.test(
       NodeAssert.ok(!said.mock.calls.some((call) => String(call.arguments[0]).includes("fresh")));
       // Open already: nothing asked, its token as it was.
       runs = [{ run: "app-review" }];
-      NodeAssert.equal(await openRun(args), 0);
+      NodeAssert.equal(await openRun(args, hooks), 0);
       NodeAssert.equal(asked.length, 1);
       NodeAssert.equal(NodeFS.readFileSync(token, "utf8"), "meter-fresh\n");
-      // Ended by a restart on a day with spend: the proxy holds the run back till 00:00 UTC, and the old token goes.
+      // Ended by a restart on a day spent past its cap: the proxy holds the run back till 00:00 UTC, and the old token goes.
       runs = [];
       answer = { status: 402, reply: { error: "the day's cap can't hold that run" } };
-      NodeAssert.equal(await openRun(args), 0);
+      NodeAssert.equal(await openRun(args, hooks), 0);
       NodeAssert.equal(NodeFS.existsSync(token), false);
       NodeAssert.match(String(said.mock.calls.at(-1)?.arguments[0]), /no run till 00:00 UTC/);
+      NodeAssert.deepEqual(restarted, []);
+      // Open, and its token not here (lost): only the proxy's restart ends a run without it, and its start opens it again.
+      runs = [{ run: "app-review" }];
+      NodeAssert.equal(await openRun(args, hooks), 0);
+      NodeAssert.deepEqual(restarted, ["invmeter-review.service"]);
+      // An open whose reply never came back, the run open all the same: ended the same way. An ended run's token goes
+      // before each open, so none stays beside a run it didn't open.
+      runs = [];
+      answer = { status: 200, reply: { token: "meter-fresh" } };
+      lostReply = true;
+      NodeFS.writeFileSync(token, "meter-stale\n");
+      NodeAssert.equal(await openRun(args, hooks), 0);
+      NodeAssert.deepEqual(restarted, ["invmeter-review.service", "invmeter-review.service"]);
+      NodeAssert.equal(NodeFS.existsSync(token), false);
+      lostReply = false;
+      // The ledger is the proxy's user's file: never read through a link.
+      runs = [];
+      const link = NodePath.join(dir, "ledger-link.jsonl");
+      NodeFS.symlinkSync(ledger, link);
+      await NodeAssert.rejects(
+        openRun(
+          args.map((arg) => (arg === ledger ? link : arg)),
+          hooks,
+        ),
+        /ledger-link\.jsonl is a link: not read/,
+      );
+      // A token that can't be kept where the agent reads it (a full disk, say): the run just opened is closed again, so
+      // none stays open without it, and the next go opens another.
+      NodeFS.rmSync(link);
+      NodeFS.chmodSync(dir, 0o500);
+      try {
+        await NodeAssert.rejects(
+          openRun(args, hooks),
+          /its token couldn't be kept .*: the run is closed again/,
+        );
+      } finally {
+        NodeFS.chmodSync(dir, 0o700);
+      }
+      NodeAssert.deepEqual(closed, ["meter-fresh"]);
+      NodeAssert.deepEqual(runs, []);
       // The review's $20 spent: nothing is asked of the proxy.
       NodeFS.appendFileSync(
         ledger,
         entry({ kind: "spend", id: "c", run: "app-review", upstream: "deepseek", usd: 18 }),
       );
-      NodeAssert.equal(await openRun(args), 0);
-      NodeAssert.equal(asked.length, 2);
+      const opens = asked.length;
+      NodeAssert.equal(await openRun(args, hooks), 0);
+      NodeAssert.equal(asked.length, opens);
     } finally {
       server.closeAllConnections();
       server.close();
@@ -438,13 +566,25 @@ NodeTest.test(
       "invmeter-review.service",
       '"invz-$REVIEW_ZONE-meter-run.service"',
       '"invz-$REVIEW_ZONE-meter-run.timer"',
+      '"$REVIEW_HOME_MOUNT"',
     ])
       NodeAssert.ok(teardown.includes(own), own);
+    // The accounts are locked and expired, their cron and at jobs gone, before any unit stops; the bucket is listed,
+    // never asked to delete.
+    NodeAssert.ok(
+      teardown.indexOf('usermod --lock --expiredate 1 "$user"') <
+        teardown.indexOf('systemctl disable --now "$unit"'),
+    );
+    NodeAssert.ok(teardown.includes('crontab -r -u "$user"'));
+    NodeAssert.ok(teardown.includes("/usr/local/lib/invz/backup.sh list"));
+    NodeAssert.doesNotMatch(teardown, /DELETE|backup\.sh (run|drill)/);
     // The tables, as their templates name them.
     for (const [file, table] of [
       ["../invz-egress.nft", '"invz_$REVIEW_ZONE"'],
       ["../invz-loopback.nft", '"invz_${REVIEW_ZONE}_lo"'],
       ["invz-review-tunnel.nft", '"invz_${REVIEW_ZONE}_tunnel"'],
+      ["invz-review-tunnel-lo.nft", '"invz_${REVIEW_ZONE}_tunnel_lo"'],
+      ["invz-review-meter-lo.nft", '"invz_${REVIEW_ZONE}_meter"'],
     ] as const) {
       NodeAssert.match(
         read(file),
@@ -465,5 +605,118 @@ NodeTest.test(
       env: { PATH: "/usr/bin:/bin" },
     });
     NodeAssert.notEqual(refused.status, 0);
+  },
+);
+
+NodeTest.test(
+  "the review zone runs with no namespaces or mounts, on its home's own file system, and keeps its data on Ultra",
+  () => {
+    const dropin = heredoc("extras.sh", 'cat > "$tmp" << DROPIN', "DROPIN").split("\n");
+    for (const line of [
+      "After=invmeter-review.service invz-$REVIEW_ZONE-meter-run.service",
+      "RequiresMountsFor=$REVIEW_HOME",
+      "RestrictNamespaces=yes",
+      "SystemCallFilter=~@mount",
+    ])
+      NodeAssert.ok(dropin.includes(line), line);
+    const extras = read("extras.sh");
+    NodeAssert.ok(extras.includes('mountpoint -q "$REVIEW_HOME" || { echo'));
+    // Root's marker, which keeps the backups off when setup.sh runs again (backup.test.ts shows backup.sh honours it).
+    NodeAssert.ok(extras.includes('install -m 644 /dev/null "$REVIEW_ETC/offsite-off"'));
+    const setup = NodeFS.readFileSync(NodePath.join(ULTRA, "setup.sh"), "utf8");
+    NodeAssert.ok(
+      setup.includes(
+        'if [ -e "$ZONE_ETC/offsite-off" ]; then\n  systemctl disable --now "invz-$INVAPP_ZONE-backup.timer" "invz-$INVAPP_ZONE-backup-drill.timer"\nelse\n  systemctl enable --now',
+      ),
+    );
+    // The mount unit home.sh installs: the image over the home, with no devices and no set-uid programs.
+    const mount = read("invz-review-home.mount")
+      .replaceAll("@IMAGE@", "/var/lib/invz-review/home.img")
+      .replaceAll("@HOME@", "/home/invz-inv2r")
+      .split("\n");
+    for (const line of [
+      "What=/var/lib/invz-review/home.img",
+      "Where=/home/invz-inv2r",
+      "Type=ext4",
+      "Options=loop,nodev,nosuid",
+      "WantedBy=local-fs.target",
+    ])
+      NodeAssert.ok(mount.includes(line), line);
+  },
+);
+
+NodeTest.test(
+  "what root's steps run as the zone's user runs in a session of its own, with no terminal of root's",
+  () => {
+    NodeAssert.ok(read("vars.sh").includes('(cd / && setsid --wait runuser -u "$REVIEW_USER" --'));
+    for (const file of NodeFS.readdirSync(HERE).filter((name) => name.endsWith(".sh")))
+      for (const line of read(file).split("\n")) {
+        if (line.trimStart().startsWith("#")) continue;
+        if (/\brunuser\b|"\/usr\/local\/bin\/invapp-\$REVIEW_ZONE" [a-z]/.test(line))
+          NodeAssert.ok(line.includes("setsid --wait"), `${file}: ${line}`);
+      }
+  },
+);
+
+NodeTest.test("a new agent is made and checked beside the live one, which goes only then", () => {
+  const agent = read("agent.sh");
+  NodeAssert.ok(!agent.includes('rm -rf "$build" "$HOME"/.local/lib/agents'));
+  const checked = agent.indexOf("npm audit signatures");
+  const swapped = agent.indexOf('if [ -e "$dir" ]; then mv "$dir" "$dir.old"; fi');
+  NodeAssert.ok(checked > 0 && swapped > checked);
+  NodeAssert.ok(agent.includes(`trap '"'"'rm -rf "$build" "$next"'"'"' EXIT`));
+});
+
+NodeTest.test(
+  "a teardown whose copy of the review's ledger fails stops before it removes anything",
+  () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "review-teardown-"));
+    try {
+      // Root, with none of the review's users there: each command the teardown runs is written down, and the copy fails.
+      const bin = NodePath.join(dir, "bin");
+      NodeFS.mkdirSync(bin);
+      const stub = (name: string, body: string) =>
+        NodeFS.writeFileSync(
+          NodePath.join(bin, name),
+          `#!/bin/sh\necho "${name} $*" >> "${dir}/calls"\n${body}\n`,
+          { mode: 0o755 },
+        );
+      stub("id", '[ "$*" = -u ] && { echo 0; exit 0; }; exit 1');
+      stub("install", "exit 1");
+      stub("mountpoint", "exit 1");
+      for (const name of [
+        "rm",
+        "nft",
+        "systemctl",
+        "usermod",
+        "userdel",
+        "crontab",
+        "atq",
+        "pgrep",
+      ])
+        stub(name, "exit 0");
+      const ledger = NodePath.join(dir, "ledger.jsonl");
+      NodeFS.writeFileSync(ledger, '{"kind":"spend","usd":1}\n');
+      const ran = NodeChildProcess.spawnSync(
+        "bash",
+        [NodePath.join(HERE, "teardown.sh"), "--remove"],
+        {
+          encoding: "utf8",
+          env: { PATH: `${bin}:/usr/bin:/bin`, INVZ_REVIEW_LEDGER: ledger, INVZ_REVIEW_KEPT: dir },
+        },
+      );
+      NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+      NodeAssert.match(
+        ran.stderr,
+        /the review's ledger couldn't be kept in .*: nothing is removed/,
+      );
+      NodeAssert.doesNotMatch(
+        NodeFS.readFileSync(NodePath.join(dir, "calls"), "utf8"),
+        /^(rm|nft|userdel) /m,
+      );
+      NodeAssert.ok(NodeFS.existsSync(ledger));
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
   },
 );

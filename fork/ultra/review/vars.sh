@@ -24,10 +24,11 @@ TUNNEL_TOKEN_FILE=$REVIEW_KEYS/tunnel-token
 # Invincible-Agent at this commit: the zone's agent (agent.sh).
 IA_COMMIT=df762119f6e962d58510d8a823d145101f9bd5fc
 IA_REPO=https://github.com/amiriteorg/invincible-agent.git
-# The metering proxy's code (meter.sh): Invincible-Agent's at this commit, the first with a run's own day cap, and each of
-# its three files' sha256 there (sha256sum --check's form).
-METER_COMMIT=2af58b594c18c751a88a75eaaa2638e211933801
-METER_SUMS="1fdd7589af629afaffe1ba88a25a5703d80846741b9be26152e7c65643ee6035  bench/meter/proxy.ts
+# The metering proxy's code (meter.sh): Invincible-Agent's at this commit, where a run has a day cap of its own (its #92)
+# and reopens after a restart with what is left of its day (its #96), and each of its three files' sha256 there
+# (sha256sum --check's form).
+METER_COMMIT=db7403e70dbadce422f1beace8ec2726179aa7fc
+METER_SUMS="50109d74e90f7ad50dbf2e202c346e551e25a8c8aa95eaba62e981985e38be8b  bench/meter/proxy.ts
 03a7b2684913526b7e9bc448af00df3a739bb61b8f8382b987cd7352c621b8a1  src/providers/models.ts
 7ee1c6038f2e9784f3f2cc532efefd49d397b86fcffa932f824443ec92db893a  src/providers/credentials.ts"
 # The review's one run on it: one token for the whole review, reopened after each start of the proxy (which ends it).
@@ -38,9 +39,15 @@ CLOUDFLARED_SHA256=55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba
 TUNNEL_USER=invz-review-tunnel
 TUNNEL_DIR=/opt/invz-review-tunnel
 TUNNEL_UNIT=invz-$REVIEW_ZONE-tunnel.service
+# The zone's home, a file system of its own at that size (home.sh): what reviewers and the agent write can't fill Ultra's.
+# Its mount unit's name is the home's path as systemd escapes it (home.sh checks so).
+REVIEW_HOME_SIZE=20G
+REVIEW_HOME_IMAGE=/var/lib/invz-review/home.img
+REVIEW_HOME_MOUNT='home-invz\x2dinv2r.mount'
 # Runs a command as the zone's user, from /, with a clean environment: no config of the zone's own (git's, npm's) is read.
+# In a session of its own (setsid), with no terminal of root's to push input into.
 as_zone() {
-  (cd / && runuser -u "$REVIEW_USER" -- env -i HOME="$REVIEW_HOME" USER="$REVIEW_USER" LANG=C.UTF-8 \
+  (cd / && setsid --wait runuser -u "$REVIEW_USER" -- env -i HOME="$REVIEW_HOME" USER="$REVIEW_USER" LANG=C.UTF-8 \
     PATH="$REVIEW_BASE/node/bin:/usr/bin:/bin" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
     npm_config_userconfig=/dev/null "$@")
 }

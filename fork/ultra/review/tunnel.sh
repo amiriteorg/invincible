@@ -6,11 +6,15 @@
 # - cloudflared at vars.sh's CLOUDFLARED_VERSION, downloaded and checked against CLOUDFLARED_SHA256 before anything runs
 #   it, installed root's in /opt/invz-review-tunnel;
 # - its own user, invz-review-tunnel (no home, no login; a regular uid, which the nft guard requires);
-# - its egress (invz-review-tunnel.nft): Cloudflare's edge, the zone's port on loopback, DNS; nothing else of loopback or of
-#   a private network, whatever the tunnel's dashboard config names;
-# - its unit (invz-review-tunnel.service), enabled and started: the token by LoadCredential, never on a command line.
+# - its rule (invz-review-tunnel.nft): out, Cloudflare's tunnel edge on 7844, DNS, and the zone's port on loopback, marked;
+#   in, no connection to any socket of its (its metrics listener among them, which cloudflared can't turn off);
+# - the zone's rule for what the tunnel carries in (invz-review-tunnel-lo.nft): the marked connections land on the zone's
+#   server alone, loaded by the zone's own unit at each start (a drop-in, tunnel.conf) and here at once;
+# - its unit (invz-review-tunnel.service), enabled: the token by LoadCredential, never on a command line; started, or
+#   restarted where its rule or its unit (cloudflared's version with it) changed;
+# - then the hostname asked from here, through Cloudflare and back through the tunnel: it answers, or this says so.
 # The tunnel is remotely managed: its one public hostname, review.invincible.sh, routes to http://127.0.0.1:7492 in its
-# Cloudflare dashboard, with no Access policy. No port opens on Ultra.
+# Cloudflare dashboard, with no Access policy.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=fork/ultra/review/vars.sh
@@ -34,24 +38,49 @@ if [ ! -x "$binary" ]; then
 fi
 echo "$CLOUDFLARED_SHA256  $binary" | sha256sum --check --quiet
 
-# Its user: a regular uid, since the guard loads no rule that matches a system account.
+# Its user: a regular uid, since the guard loads no rule that matches a system account. Its connections to the zone's
+# port carry its own mark, as a zone's do (0x7a and its uid).
 id "$TUNNEL_USER" > /dev/null 2>&1 || useradd --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin \
   --user-group --comment "Zone $REVIEW_ZONE's tunnel" "$TUNNEL_USER"
 [ "$(id -u "$TUNNEL_USER")" -ge 1000 ] || { echo "$TUNNEL_USER is a system account: the guard won't load its rule" >&2; exit 1; }
+TUNNEL_MARK=$(printf '0x7a%06x' "$(id -u "$TUNNEL_USER")")
+UNIT_FILE=/etc/systemd/system/$TUNNEL_UNIT
+changed() { cat "$REVIEW_ETC/tunnel.nft" "$UNIT_FILE" 2> /dev/null | sha256sum; }
+before=$(changed)
 
-# Its egress, checked by the guard and by nft before it takes the place of the rule its unit loads.
-sed -e "s#@ZONE@#$REVIEW_ZONE#g" -e "s#@USER@#$TUNNEL_USER#g" -e "s#@PORT@#$REVIEW_PORT#g" \
-  "$HERE/invz-review-tunnel.nft" > "$REVIEW_ETC/.tunnel.nft"
-/usr/local/sbin/invz-nft-load --validate "$REVIEW_ETC/.tunnel.nft"
-nft -c -f "$REVIEW_ETC/.tunnel.nft"
-mv -f "$REVIEW_ETC/.tunnel.nft" "$REVIEW_ETC/tunnel.nft"
+# Its rule and the zone's, checked by the guard before they take the places their units load them from. Each names a
+# unit's cgroup, there only while that unit runs, so nft itself checks them as they load.
+fill() {
+  sed -e "s#@ZONE@#$REVIEW_ZONE#g" -e "s#@USER@#$TUNNEL_USER#g" -e "s#@PORT@#$REVIEW_PORT#g" \
+    -e "s#@TUNNELMARK@#$TUNNEL_MARK#g" "$HERE/$1" > "$REVIEW_ETC/.$2"
+  /usr/local/sbin/invz-nft-load --validate "$REVIEW_ETC/.$2"
+  mv -f "$REVIEW_ETC/.$2" "$REVIEW_ETC/$2"
+}
+fill invz-review-tunnel.nft tunnel.nft
+fill invz-review-tunnel-lo.nft tunnel-lo.nft
+install -d -m 755 "/etc/systemd/system/$REVIEW_UNIT.d"
+printf '%s\n' "# What the App Review zone's tunnel carries in lands on this unit's server alone (fork/ultra/review/tunnel.sh)." \
+  '[Service]' "ExecStartPre=+/usr/local/sbin/invz-nft-load $REVIEW_ETC/tunnel-lo.nft" \
+  > "/etc/systemd/system/$REVIEW_UNIT.d/.tunnel.conf"
+chmod 644 "/etc/systemd/system/$REVIEW_UNIT.d/.tunnel.conf"
+mv -f "/etc/systemd/system/$REVIEW_UNIT.d/.tunnel.conf" "/etc/systemd/system/$REVIEW_UNIT.d/tunnel.conf"
+if systemctl is-active --quiet "$REVIEW_UNIT"; then /usr/local/sbin/invz-nft-load "$REVIEW_ETC/tunnel-lo.nft"; fi
 
-# Its unit, from the template here.
+# Its unit, from the template here: started, or restarted where it or its rule changed.
 sed -e "s#@ZONE@#$REVIEW_ZONE#g" -e "s#@USER@#$TUNNEL_USER#g" -e "s#@VERSION@#$CLOUDFLARED_VERSION#g" \
   -e "s#@TOKEN@#$TUNNEL_TOKEN_FILE#g" "$HERE/invz-review-tunnel.service" > "/etc/systemd/system/.$TUNNEL_UNIT"
 chmod 644 "/etc/systemd/system/.$TUNNEL_UNIT"
-mv -f "/etc/systemd/system/.$TUNNEL_UNIT" "/etc/systemd/system/$TUNNEL_UNIT"
+mv -f "/etc/systemd/system/.$TUNNEL_UNIT" "$UNIT_FILE"
 systemctl daemon-reload
-systemctl enable --now "$TUNNEL_UNIT"
+systemctl enable "$TUNNEL_UNIT"
+if [ "$(changed)" != "$before" ] || ! systemctl is-active --quiet "$TUNNEL_UNIT"; then systemctl restart "$TUNNEL_UNIT"; fi
 systemctl is-active --quiet "$TUNNEL_UNIT" || { echo "$TUNNEL_UNIT didn't start: journalctl -u $TUNNEL_UNIT" >&2; exit 1; }
-echo "the tunnel runs ($TUNNEL_UNIT); from outside: curl -s https://$REVIEW_HOST/.well-known/t3/environment"
+
+# The hostname from here, out through Cloudflare and back in through the tunnel (a minute at most): its walls let it work.
+for _ in $(seq 1 30); do
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "https://$REVIEW_HOST/.well-known/t3/environment" || true)
+  [ "$code" = 200 ] && break
+  sleep 2
+done
+[ "$code" = 200 ] || { echo "https://$REVIEW_HOST answered ${code:-nothing}, not 200: journalctl -u $TUNNEL_UNIT" >&2; exit 1; }
+echo "the tunnel runs ($TUNNEL_UNIT), and https://$REVIEW_HOST answers through it"

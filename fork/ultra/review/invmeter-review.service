@@ -15,6 +15,9 @@ OnFailure=sovware-alert@%n.service
 Type=simple
 User=invmeter-review
 Group=invmeter-review
+# The zone's connections to it land on this unit's listener alone (invz-review-meter-lo.nft): loaded at each start, since
+# the rule names this unit's cgroup, new each time. As root (+), through the guard.
+ExecStartPre=+/usr/local/sbin/invz-nft-load /etc/invz-@ZONE@/meter-lo.nft
 ExecStart=/opt/invmeter-review/bin/node /opt/invmeter-review/app/bench/meter/proxy.ts --config /etc/invmeter-review/meter.json
 # The key, read by systemd from root's own file; the proxy sees it only in $CREDENTIALS_DIRECTORY.
 LoadCredential=deepseek:@KEY@
@@ -47,6 +50,8 @@ RemoveIPC=yes
 CapabilityBoundingSet=
 AmbientCapabilities=
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# DeepSeek is on the internet: no private, Tailscale, link-local or ULA address, whatever it is asked to reach.
+IPAddressDeny=10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10
 SystemCallArchitectures=native
 
 [Install]

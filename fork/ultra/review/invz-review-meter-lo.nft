@@ -1,0 +1,14 @@
+# Which listener zone @ZONE@'s connections to its metering proxy may land on: root's own, /etc/invz-@ZONE@/meter-lo.nft
+# (fork/ultra/review/meter.sh fills @ZONE@ and @METERMARK@), loaded through the guard (/usr/local/sbin/invz-nft-load) by
+# invmeter-review.service before the proxy starts, when its cgroup, new at each start, is there to name. The zone's
+# egress rule marks them @METERMARK@ (fork/ultra/zone.sh): they land on the proxy's own listener, never on one another
+# user put on its port while the proxy was down, so no run's token reaches anyone else.
+table inet invz_@ZONE@_meter
+delete table inet invz_@ZONE@_meter
+table inet invz_@ZONE@_meter {
+  chain in {
+    type filter hook input priority 0; policy accept;
+    iifname "lo" ct mark @METERMARK@ ct state new socket cgroupv2 level 2 "system.slice/invmeter-review.service" accept
+    iifname "lo" ct mark @METERMARK@ ct state new reject with tcp reset
+  }
+}

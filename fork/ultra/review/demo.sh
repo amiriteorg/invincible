@@ -75,8 +75,9 @@ EOF
     git -c user.name="App Review" -c user.email=review@invalid commit --quiet -m "A to-do list module and its tests"
   ' demo "$demo"
 fi
-# A project of the zone's server, once: the zone's command runs as its user, and refuses a path it has already.
-if ! added=$("/usr/local/bin/invapp-$REVIEW_ZONE" project add "$demo" --title "Demo" 2>&1); then
+# A project of the zone's server, once: the zone's command runs as its user (in a session of its own, as as_zone runs
+# things), and refuses a path it has already.
+if ! added=$(setsid --wait "/usr/local/bin/invapp-$REVIEW_ZONE" project add "$demo" --title "Demo" 2>&1); then
   grep -qF "An active project already exists for '$demo'" <<< "$added" || { echo "$added" >&2; exit 1; }
 fi
 echo "the demo project is in $demo; next: tunnel.sh (README.md)"
