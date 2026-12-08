@@ -268,9 +268,10 @@ NodeTest.test(
     );
     const autolinking = JSON.parse(out).expo.autolinking;
     NodeAssert.ok(autolinking.android?.exclude?.includes("expo-observe"));
+    // The iPhone's exclusions are appstore.test.ts's.
     NodeAssert.deepEqual(
-      { ...autolinking, android: undefined },
-      { ...JSON.parse(text).expo.autolinking, android: undefined },
+      { ...autolinking, android: undefined, ios: undefined },
+      { ...JSON.parse(text).expo.autolinking, android: undefined, ios: undefined },
     );
     NodeAssert.ok(
       NodeFS.readFileSync(

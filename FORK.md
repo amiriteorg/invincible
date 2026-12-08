@@ -40,7 +40,8 @@ latest seldom meets an edit of ours.
    Clerk, relay, Expo updates or project, associated domains, app links or traces) and its Metro config take the wording
    and stand-ins for T3's account, updates, observation and push packages (`fork/mobile/metro.cjs`, `stubs/`); its Android
    build links no Expo observation either (`expo-observe`, whose manager throws with no Expo project, before the app is
-   registered). Every image the app is given is the I-beam `fork/mobile/icons.mjs` draws into `fork/mobile/icon/`: the
+   registered), and its iPhone build neither that (`expo-observe`, `expo-app-metrics`) nor Clerk's native SDK
+   (`@clerk/expo-native-components`). Every image the app is given is the I-beam `fork/mobile/icons.mjs` draws into `fork/mobile/icon/`: the
    iPhone's icon (light, dark, tinted); Android's, as legacy icon, adaptive icon (the iPhone's ink-on-white proportions
    inside the 66 dp safe zone, a white ground, a monochrome layer for themed icons) and launcher shortcuts'; Android's
    splash (the bare I-beam in the page's ink, as the existing app's was; the iPhone's launch stays bare, as its was); and
@@ -125,7 +126,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 
 ## Upstream files edited
 
-136 files, one row each; `fork/upstream-merge.sh` fails where this table and the edits differ.
+138 files, one row each; `fork/upstream-merge.sh` fails where this table and the edits differ.
 
 | File                                                                            | Why                                                                                                                                                                                                                                                                                                      |
 | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -156,7 +157,9 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `apps/mobile/src/features/agent-awareness/remoteRegistration.test.ts`           | Its tests: a registration that fails part-way leaves no record a later one could match, and no Live Activity is armed with no relay                                                                                                                                                                      |
 | `apps/mobile/src/features/agent-awareness/remoteRegistration.ts`                | With no relay, the phone registers all the same: the servers it is connected to stand in for one (`src/fork/ownRelay.ts`). A registration that fails part-way keeps no record, and with no relay to end it no Live Activity is armed                                                                     |
 | `apps/mobile/src/features/cloud/managedRelayLayer.ts`                           | The relay client's device requests go to the phone's own servers where there is no relay (`src/fork/ownRelay.ts`)                                                                                                                                                                                        |
+| `apps/mobile/src/features/settings/OutdatedServerUpdateSection.tsx`             | An outdated server's section offers no Check for updates (`FORK_RELEASE_LOOKUP`): it looked T3's releases up on GitHub, which the wording sends nowhere                                                                                                                                                  |
 | `apps/mobile/src/features/settings/ReadAloudSection.tsx`                        | Read aloud offers no environment's own model and no Word timing (`FORK_LOCAL_READ_ALOUD`): both download upstream's audio.cpp, which is `unset.invalid` here                                                                                                                                             |
+| `apps/mobile/src/features/settings/SettingsEnvironmentDetailRouteScreen.tsx`    | A server's page offers no Check for updates (`FORK_RELEASE_LOOKUP`): it looked T3's releases up on GitHub, which the wording sends nowhere                                                                                                                                                               |
 | `apps/mobile/src/features/settings/SettingsProviderAccountsRouteScreen.tsx`     | Each server's agents (switch, page, Add agent) above its sign-in rows; the section ends in a row to its API keys and secrets                                                                                                                                                                             |
 | `apps/mobile/src/features/settings/SettingsRouteScreen.tsx`                     | With no relay, an iPhone's Settings list has Notifications too, where its own servers' push is turned on (`src/fork/OwnPushSettings.tsx`)                                                                                                                                                                |
 | `apps/mobile/src/features/settings/agents/AgentRows.tsx`                        | Added: a server's agents on the phone's Providers page, each with its switch and its page, and Add agent                                                                                                                                                                                                 |
@@ -514,6 +517,13 @@ What App Review reads of the iPhone app, beside its metadata (`node --test fork/
   (`1C8F.1`) beside the app's own (`CA92.1`).
 - **Its own export answer.** `withFork` sets `ITSAppUsesNonExemptEncryption` to false: HTTPS and CryptoKit's P-256 signing
   of its sessions' proofs are the system's crypto, for authentication (the test looks for any other).
+- **No SDK that says it collects.** The iPhone links neither ClerkExpo (with Clerk's iOS SDK) nor ExpoObserve and
+  ExpoAppMetrics (`prepare.mjs` excludes them from Expo's autolinking), whose own manifests declare names, emails,
+  locations, crash and usage data. Their JavaScript is a stand-in, and expo-image asks for ExpoObserve only if it is there.
+- **The extensions' own manifests.** React Native's aggregation writes the app's manifest alone, so `fork/mobile/plugin.cjs`
+  puts one in each extension, in its own target's resources (`fork/mobile/privacy.cjs`): the widgets' App Group defaults
+  (`1C8F.1`); the share extension's, and its folders' creation dates in the App Group's container (`C617.1`). Where Expo is
+  installed, the test reads both extensions' code for the APIs Apple asks reasons for.
 
 ## A project's microVM
 
