@@ -14,6 +14,8 @@ import * as NodeTest from "node:test";
 
 import {
   agentHiding,
+  putBack,
+  setAside,
   branchPatch,
   commandHiding,
   forkCommands,
@@ -64,6 +66,7 @@ import {
   teamFolder,
   teamRun,
   wallsDrift,
+  zoneSettings,
   wallsExpected,
   write,
   dropinHidden,
@@ -2372,5 +2375,74 @@ NodeTest.test(
       NodeAssert.throws(() => teamBudgetOf(out), /names no team budget/u, budget);
     }
     NodeAssert.equal(teamFolder("run-1", "/home/z"), "/home/z/.invincible-app/team/run-1");
+  },
+);
+
+NodeTest.test(
+  "a fresh zone's settings are walls' keys alone, read from the zone's own; nothing else of its data comes along",
+  () => {
+    const instance = {
+      driver: "acpRegistry",
+      displayName: "Invincible-Agent (baseline)",
+      enabled: true,
+      config: {
+        source: "local",
+        commandPath: "/etc/invz-inv2t/baseline-agent.sh",
+        commandArgs: [],
+      },
+    };
+    const original = {
+      defaultRuntimeMode: "full-access",
+      continueThreadsAfterServerUpdate: false,
+      providerInstances: { "invincible-baseline": instance, claudeAgent: { driver: "claude" } },
+      projectSettingsOverrides: { "/p": {} },
+      theme: "dark",
+    };
+    NodeAssert.deepEqual(zoneSettings(JSON.stringify(original)), {
+      defaultRuntimeMode: "full-access",
+      continueThreadsAfterServerUpdate: false,
+      providerInstances: { "invincible-baseline": instance },
+    });
+    for (const broken of [
+      "not json",
+      JSON.stringify({ ...original, providerInstances: {} }),
+      JSON.stringify({ ...original, defaultRuntimeMode: "auto" }),
+    ])
+      NodeAssert.throws(
+        () => zoneSettings(broken),
+        /walls hasn't set the zone up: zone\.sh walls/u,
+      );
+  },
+);
+
+NodeTest.test(
+  "the zone's data goes aside by rename alone, and back only where nothing has taken its place",
+  (t) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-aside-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const home = NodePath.join(root, "home");
+    const data = NodePath.join(home, ".invincible-app");
+    const sessions = NodePath.join(home, "baseline/sessions");
+    NodeFS.mkdirSync(NodePath.join(data, "userdata"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(data, "userdata/settings.json"), "{}");
+    NodeFS.mkdirSync(sessions, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(sessions, "s.json"), "1");
+    const into = NodePath.join(root, "run/zone-before");
+    NodeAssert.deepEqual(setAside(into, [data, sessions]), [data, sessions]);
+    NodeAssert.equal(NodeFS.existsSync(data), false);
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(into, "1/userdata/settings.json"), "utf8"),
+      "{}",
+    );
+    NodeAssert.equal(NodeFS.statSync(into).mode & 0o777, 0o700);
+    // Nothing there is nothing moved; a fresh zone's data in the way stops the way back, which then moves nothing.
+    NodeAssert.deepEqual(setAside(NodePath.join(root, "run/empty"), [data, sessions]), []);
+    NodeFS.mkdirSync(data);
+    NodeAssert.throws(() => putBack(into, [data, sessions]), /is in the way/u);
+    NodeAssert.equal(NodeFS.existsSync(NodePath.join(into, "2/s.json")), true, "nothing moved");
+    NodeFS.rmdirSync(data);
+    NodeAssert.deepEqual(putBack(into, [data, sessions]), [data, sessions]);
+    NodeAssert.equal(NodeFS.readFileSync(NodePath.join(sessions, "s.json"), "utf8"), "1");
+    NodeAssert.deepEqual(NodeFS.readdirSync(into), []);
   },
 );

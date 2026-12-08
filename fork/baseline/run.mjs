@@ -1265,6 +1265,78 @@ function branchTaken(project, task, branch, record) {
 }
 
 /**
+ * A fresh zone's settings: of the zone's own, the keys walls sets alone (zone.sh walls), its instance among them; or why
+ * there are none.
+ */
+export function zoneSettings(text) {
+  let settings = null;
+  try {
+    settings = JSON.parse(text);
+  } catch {
+    settings = null;
+  }
+  const instance = settings?.providerInstances?.[INSTANCE];
+  if (
+    settings?.defaultRuntimeMode !== "full-access" ||
+    settings?.continueThreadsAfterServerUpdate !== false ||
+    typeof instance !== "object" ||
+    instance === null
+  )
+    throw new Error("walls hasn't set the zone up: zone.sh walls");
+  return {
+    defaultRuntimeMode: "full-access",
+    continueThreadsAfterServerUpdate: false,
+    providerInstances: { [INSTANCE]: instance },
+  };
+}
+
+const present = (path) => {
+  try {
+    NodeFS.lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The zone's data set aside into `into` (root's, 700), each path renamed in under its place in the list (1, 2, …): never
+ * copied, so a link stays a link, and a move across filesystems fails rather than follow anything. The paths moved.
+ */
+export function setAside(into, paths) {
+  NodeFS.mkdirSync(into, { recursive: true, mode: 0o700 });
+  NodeFS.chmodSync(into, 0o700);
+  const moved = [];
+  paths.forEach((path, index) => {
+    if (!present(path)) return;
+    NodeFS.renameSync(path, NodePath.join(into, String(index + 1)));
+    moved.push(path);
+  });
+  return moved;
+}
+
+/**
+ * The zone's data set aside, put back in its places by rename: refused, nothing moved, where anything has taken one. A
+ * place's folder isn't made: root makes nothing in the zone's home.
+ */
+export function putBack(from, paths) {
+  const places = paths.map((path, index) => ({
+    path,
+    aside: NodePath.join(from, String(index + 1)),
+  }));
+  for (const { path, aside } of places)
+    if (present(aside) && present(path))
+      throw new Error(`${path} is in the way: the zone's data stays aside in ${from}`);
+  const moved = [];
+  for (const { path, aside } of places) {
+    if (!present(aside)) continue;
+    NodeFS.renameSync(aside, path);
+    moved.push(path);
+  }
+  return moved;
+}
+
+/**
  * The harnesses a batch runs: Wrangler through the zone's API, or a CLI headless in the zone, as the TB2 rig runs it
  * (invincible-agent's bench/): bare Invincible-Agent (the agent walls checked, with Wrangler's model, budget and timeout),
  * Claude Code on DeepSeek's Anthropic endpoint, OpenCode on its own DeepSeek provider.
