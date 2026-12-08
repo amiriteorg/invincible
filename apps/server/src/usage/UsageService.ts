@@ -13,6 +13,7 @@ import {
   type UsageSource,
   type UsagePricing,
   UsageSummary,
+  type UsageTokenTotals,
   type UsageSummaryInput,
   UsageReadError,
 } from "@t3tools/contracts";
@@ -61,6 +62,7 @@ import {
   createOverrideRateTable,
   isUnlistedModel,
   parseRateTable,
+  priceUsage,
   type RateTable,
 } from "./usagePricing.ts";
 import { piLaunchSessionDir } from "@t3tools/provider-pi/server/usage";
@@ -303,6 +305,11 @@ export class UsageService extends Context.Service<
   {
     readonly readSummary: (input: UsageSummaryInput) => Effect.Effect<UsageSummary, UsageReadError>;
     readonly refreshRates: Effect.Effect<UsagePricing>;
+    /** Tokens priced by their model, as this page prices a transcript's; null where no rate is known. */
+    readonly priceTokens: (input: {
+      readonly model: string;
+      readonly totals: UsageTokenTotals;
+    }) => Effect.Effect<number | null>;
   }
 >()("t3/usage/UsageService") {}
 
@@ -666,6 +673,22 @@ export const make = Effect.gen(function* () {
     Effect.map(pricing),
     Effect.withSpan("UsageService.refreshRates"),
   );
+
+  const priceTokens = Effect.fn("UsageService.priceTokens")(function* (input: {
+    readonly model: string;
+    readonly totals: UsageTokenTotals;
+  }) {
+    yield* ensureRates(false);
+    // Without the settings, an override can't be told from the table: no price rather than a wrong one.
+    const settings = yield* Effect.option(settingsService.getSettings);
+    if (Option.isNone(settings)) return null;
+    const priced = priceUsage(
+      rates,
+      { model: input.model, totals: input.totals, speed: "standard", reportedCostUsd: null },
+      createOverrideRateTable(settings.value.usagePriceOverrides),
+    );
+    return priced.costSource === "unpriced" ? null : priced.costUsd;
+  });
 
   const readSettings = settingsService.getSettings.pipe(
     Effect.catchCause(
@@ -2388,7 +2411,7 @@ export const make = Effect.gen(function* () {
     return summary;
   });
 
-  return { readSummary, refreshRates, awaitPersisted } as const;
+  return { readSummary, refreshRates, priceTokens, awaitPersisted } as const;
 });
 
 const encodeRevisionPayload = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));

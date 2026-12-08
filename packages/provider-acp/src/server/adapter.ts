@@ -814,7 +814,7 @@ export interface AcpAdapterV2Flavor {
    * The agent's PromptResponse.usage counters read per-turn. The ACP spec
    * leaves usage semantics open, so this stays unset until proven live.
    */
-  readonly reportsPerTurnPromptUsage?: boolean;
+  readonly reportsPerTurnPromptUsage?: AcpNegotiatedFlag;
   /** Antigravity 1.5+ usage: inputTokens leaves out cachedReadTokens, while outputTokens already includes thoughtTokens. */
   readonly geminiPromptUsage?: boolean;
   /**
@@ -2926,6 +2926,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         let followsAgentWorkState = false;
         let postSettleContinuationEnabled = false;
         let defersFinalizeForBackgroundWork = false;
+        let reportsPerTurnPromptUsage = false;
         let agentWork: Extract<
           EffectAcpSchema.SessionUpdate,
           { sessionUpdate: "state_update" }
@@ -3015,6 +3016,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             readNegotiatedFlag(flavor.enablePostSettleContinuation, setup.initializeResult);
           defersFinalizeForBackgroundWork = readNegotiatedFlag(
             flavor.deferFinalizeForBackgroundWork,
+            setup.initializeResult,
+          );
+          reportsPerTurnPromptUsage = readNegotiatedFlag(
+            flavor.reportsPerTurnPromptUsage,
             setup.initializeResult,
           );
           agentWork = null;
@@ -11201,7 +11206,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             // response must not flip a settled turn.
             Effect.tap((result) =>
               Effect.suspend(() => {
-                if (flavor.reportsPerTurnPromptUsage === true && !context.finalized) {
+                if (reportsPerTurnPromptUsage && !context.finalized) {
                   context.promptUsage = addAcpUsage(context.promptUsage, result.usage);
                 }
                 return superseded()

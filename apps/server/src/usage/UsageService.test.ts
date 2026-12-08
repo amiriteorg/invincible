@@ -1151,6 +1151,62 @@ describe("UsageService", () => {
       }),
   );
 
+  it.effect(
+    "prices a turn's tokens by its model, overrides first, and leaves an unlisted one unpriced",
+    () =>
+      Effect.gen(function* () {
+        const { settings, home } = yield* setup;
+        const totals = {
+          uncachedInputTokens: 1_000_000,
+          cachedInputTokens: 1_000_000,
+          cacheCreationTokens: 0,
+          outputTokens: 1_000_000,
+          reasoningTokens: 0,
+        };
+        yield* Effect.gen(function* () {
+          const service = yield* UsageService.make;
+          // $2 input, $0.20 cached and $4 output a million.
+          assert.closeTo(
+            (yield* service.priceTokens({ model: "priced-model", totals })) ?? NaN,
+            6.2,
+            1e-9,
+          );
+          assert.isNull(yield* service.priceTokens({ model: "unlisted-model", totals }));
+          yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
+            usagePriceOverrides: {
+              "unlisted-model": {
+                inputCostPerMillionTokens: 1,
+                outputCostPerMillionTokens: 3,
+                cacheReadCostPerMillionTokens: 0.1,
+                cacheWriteCostPerMillionTokens: 1,
+              },
+            },
+          });
+          assert.closeTo(
+            (yield* service.priceTokens({ model: "unlisted-model", totals })) ?? NaN,
+            4.1,
+            1e-9,
+          );
+        }).pipe(
+          Effect.provide(
+            layerService({
+              prefix: "usage-service-price-tokens",
+              home,
+              settings,
+              ratesDocument: {
+                "priced-model": {
+                  input_cost_per_token: 0.000002,
+                  output_cost_per_token: 0.000004,
+                  cache_read_input_token_cost: 0.0000002,
+                  cache_creation_input_token_cost: 0.0000002,
+                },
+              },
+            }),
+          ),
+        );
+      }),
+  );
+
   it.effect("returns other providers' usage while Muse home discovery is still pending", () =>
     Effect.gen(function* () {
       const { transcript, settings, home } = yield* setup;
