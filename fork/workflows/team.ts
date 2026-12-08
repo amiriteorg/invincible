@@ -36,6 +36,7 @@ import {
   scaffoldBrief,
   spentOf,
   teamBounds,
+  teamLine,
   teamFolder,
   teamReviewBrief,
   teamTitle,
@@ -127,6 +128,8 @@ const TeamResult = Schema.Struct({
   scopeViolations: Schema.Number,
   cost: Spent,
   reason: Schema.String,
+  /** What went wrong beside the run, which leaves how it ended as it was: a measurement line not written. */
+  warnings: Schema.Array(Schema.String),
 });
 
 const SPENT = "the budget is spent";
@@ -185,6 +188,7 @@ export default workflow(
       }),
   },
   Effect.fn(function* (payload, run) {
+    const started = yield* step("started", { returns: Schema.Number }, Effect.sync(Date.now));
     const bounds = teamBounds(payload);
     const project = payload.project;
     const base = payload.base ?? "main";
@@ -267,7 +271,7 @@ export default workflow(
       Effect.gen(function* () {
         const total = yield* spentSoFar("cost", run.id);
         yield* title(teamTitle(payload.task, status, total));
-        return {
+        const result = {
           status,
           pr,
           branch,
@@ -288,7 +292,44 @@ export default workflow(
           scopeViolations: parts.filter((part) => part.result.outside.length > 0).length,
           cost: total,
           reason,
+          warnings: [] as Array<string>,
         };
+        // The measurement's line, in the server's home (TEAM.md, "7. Deliver"), whatever folder the definitions are in.
+        const recorded = yield* step.try(
+          "record",
+          { returns: Schema.Boolean },
+          Effect.sync(() => {
+            if (run.home === undefined) throw new Error("the server names no home");
+            NodeFS.appendFileSync(
+              NodePath.join(run.home, "team.jsonl"),
+              teamLine({
+                at: new Date().toISOString(),
+                run: run.id,
+                status,
+                reason,
+                pr,
+                split,
+                contracts: plan.contracts.map((contract) => contract.name),
+                parts: result.parts,
+                scopeViolations: result.scopeViolations,
+                conflicts,
+                routed: result.routed,
+                rounds: round,
+                asks,
+                cost: total,
+                wallMs: Date.now() - started,
+              }),
+            );
+            return true;
+          }),
+        );
+        // A line that can't be written (a full disk) leaves how the run ended as it was, but it isn't silent.
+        if (recorded.outcome === "failed") {
+          const warning = `measurement row not written: ${recorded.reason}`;
+          result.warnings.push(warning);
+          yield* title(`${teamTitle(payload.task, status, total)} · ${warning}`);
+        }
+        return result;
       });
     // Before each turn the team starts, and before stopped parts go on: the run's spend, and theirs, against their
     // budgets (lib/spend.mjs). Only the team asks; each question it asks counts.

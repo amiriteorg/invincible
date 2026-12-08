@@ -207,6 +207,10 @@ Every run adds a line to `<T3 home>/team.jsonl`:
 
 - its questions, cost, wall time and outcome.
 
+`<T3 home>` is the home the server was configured with, which the workflows folder needn't be in (`T3CODE_WORKFLOWS`):
+the engine gives a run's body that home as `run.home`. A line that can't be written, as on a full disk, leaves how the
+run ended as it was, but says so: its result's `warnings` and its title read `measurement row not written: <reason>`.
+
 ## The data between the steps
 
 All of it is journaled, each with its `Schema`:
@@ -220,8 +224,8 @@ All of it is journaled, each with its `Schema`:
 - **Routing:** `{ failures: [{ owner, summary, files }] }`.
 - **Verdict:** the gate's `ChecksResult`.
 - **Result:** `{ status, pr, branch, head, split, parts: [{ id, state, attempts, rounds, agent, cost }], rounds, asks,
-  conflicts, routed: [{ owner, failures }], scopeViolations, cost, reason }`. Its status is `ready` (a pull request
-  handed over), `tested` (the branch, with `deliver: "branch"`), `failed`, `broken` or `closed`.
+  conflicts, routed: [{ owner, failures }], scopeViolations, cost, reason, warnings }`. Its status is `ready` (a pull
+  request handed over), `tested` (the branch, with `deliver: "branch"`), `failed`, `broken` or `closed`.
 
 ## Visibility, questions and spend
 
