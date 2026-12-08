@@ -281,6 +281,8 @@ All of it is journaled, each with its `Schema`:
 - **Contracts are fixed before the parts start.** A part that needs one changed says so, and the integrator changes it;
   the other parts aren't told while they run.
 - **Routing a failure is the integrator's judgment.** Only the next run of the checks tests it.
+- **A part's test command is the planner's.** It runs with the runner's permissions, as the agents' work does. The
+  integrated head is checked with the operator's `command`, so a part's own tests can't pass the team's gate alone.
 - **After the pull request opens,** CI and review fixes are the integrator's, in the integration worktree, as the PR
   loop's agent makes them; they aren't routed to the parts.
 - **N agents, a planner and an integrator cost more than one agent.** The measurement decides where that pays.
