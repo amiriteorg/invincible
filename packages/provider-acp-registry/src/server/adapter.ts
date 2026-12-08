@@ -187,6 +187,10 @@ const isHermes = (
   initializeResult: AcpSessionRuntime.AcpSessionRuntimeStartResult["initializeResult"],
 ) => initializeResult.agentInfo?.name === "hermes-agent";
 
+const isInvincibleAgent = (
+  initializeResult: AcpSessionRuntime.AcpSessionRuntimeStartResult["initializeResult"],
+) => initializeResult.agentInfo?.name === "invincible-agent";
+
 export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(function* (
   options: AcpRegistryAdapterV2Options,
 ) {
@@ -288,8 +292,9 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
         : isOpenCode
           ? { extractElicitationForm: extractOpenCodeElicitationForm }
           : {}),
-    // glm-acp-agent is the one agent whose per-turn usage a live probe has verified.
-    ...(isGlm ? { reportsPerTurnPromptUsage: true } : {}),
+    // A live probe verified glm-acp-agent's per-turn usage. Invincible-agent's prompt reply gives the
+    // turn's own (amiriteorg/invincible-agent#61); it may run through a wrapper, so initialize names it.
+    reportsPerTurnPromptUsage: (initializeResult) => isGlm || isInvincibleAgent(initializeResult),
     ...(watchKimiPromptOutcome === undefined
       ? {}
       : {
