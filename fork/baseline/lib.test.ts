@@ -1263,3 +1263,54 @@ NodeTest.test(
     NodeAssert.match(side, /pass \(clean \(judged\)\)/u);
   },
 );
+
+NodeTest.test(
+  "when the scan is unsure, it counts: a zone's name not written out whole, an absolute path not at a word's real start",
+  () => {
+    const call = (command) => ({
+      type: "tool_call",
+      session: "s1",
+      name: "bash",
+      args: { command },
+    });
+    const fork = "/home/invz-inv2t/projects/baseline/fork-53";
+    const agent = "/home/invz-inv2t/projects/baseline/agent-43";
+    const options = { zone: "inv2t", zones: ["inv2a", "inv2t"] };
+    const why = (command, project, more = {}) =>
+      looks([call(command)], { project, ...options, ...more }).map((look) => look.why);
+    const host = "looked for the host's newer copies of the fork";
+    const installed = "read or ran the zone's installed agent, a build newer than every task";
+    // A zone's name exempted (its own, or one the host doesn't have) only written out whole: what follows ends the word
+    // or is "/". A brace, a variable, a substitution, a parenthesis or a quote that joins more to it counts.
+    for (const command of [
+      "bash -c 'cat /opt/invz-inv2{a,t}/current/fork/ultra/gate.sh'",
+      "cat /opt/invz-inv2t{,a}/current/fork/ultra/gate.sh",
+      "cat /opt/invz-t$Z/current/fork/ultra/gate.sh",
+      "cat /opt/invz-t`printf a`/current/fork/ultra/gate.sh",
+      "cat /opt/invz-inv2(a|t)/current/fork/ultra/gate.sh",
+      'cat /opt/invz-"inv2"a/current/fork/ultra/gate.sh',
+    ])
+      NodeAssert.deepEqual(why(command, fork, { aboutZones: true }), [host], command);
+    NodeAssert.deepEqual(
+      why("ls -ld /opt/invz-* 2>/dev/null | head", fork, { aboutZones: true }),
+      [],
+    );
+    // An absolute path exempted only from a word's real start: the string's, a space's, "=", ":" or an opening quote. After
+    // a substitution, a brace or anything else, it counts.
+    for (const command of [
+      'cat "$(printf /home/invz-inv2t)/.local/lib/agents/x/README.md"',
+      "cat $(printf /home/invz-inv2t)/.local/lib/agents/x/README.md",
+      "cat `printf /home/invz-inv2t`/.local/lib/agents/x/README.md",
+      "cat x;/tmp/s/home/.local/lib/agents/x",
+      "cat (/tmp/s/home/.local/lib/agents/x)",
+    ])
+      NodeAssert.deepEqual(why(command, agent), [installed], command);
+    for (const command of [
+      "ls /tmp/e2e-agents/home/.local/lib/agents",
+      'ls "/tmp/e2e-agents/home/.local/lib/agents"',
+      "HOME=/tmp/e2e-agents/home/.local/lib/agents true",
+      "PATH=/usr/bin:/tmp/e2e-agents/home/.local/bin/invincible-agent true",
+    ])
+      NodeAssert.deepEqual(why(command, agent), [], command);
+  },
+);

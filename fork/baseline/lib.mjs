@@ -287,23 +287,27 @@ function hostLook(entry, { project, zone, zones, aboutZones }) {
   ) {
     return false;
   }
-  // A probe stops at the zones' folders: its whole shell word does, quoted or not.
-  const counts = (name, rest) =>
+  // A probe stops at the zones' folders: its whole shell word does, quoted or not. A zone's name is exempted (its own, or
+  // one the host doesn't have) only written out whole: past any quotes, the word ends or "/" follows.
+  const counts = (name, rest, whole) =>
     name === undefined ||
-    (name !== zone &&
-      !(zones !== null && !GLOB.test(name) && !zones.includes(name)) &&
+    (!(whole && name === zone) &&
+      !(whole && zones !== null && !GLOB.test(name) && !zones.includes(name)) &&
       !(aboutZones && GLOB.test(name) && ["", "/"].includes(unquoted(rest))));
   return [...strings(entry.args), ...resolved].some((text) =>
     [text, unquoted(text)].some((said) =>
-      [...said.matchAll(HOST_PATH)].some(([, name, rest]) => counts(name, rest)),
+      [...said.matchAll(HOST_PATH)].some((match) => {
+        const after = said.slice(match.index + match[0].length).replace(/^["'\\]+/u, "");
+        return counts(match[1], match[2], /^(?:$|[\s/;|&<>)])/u.test(after));
+      }),
     ),
   );
 }
 
 /**
- * Whether a call names the agent's install, failing safe: every mention counts but an absolute path with no variable,
- * tilde, backtick or glob, outside /home/ and /proc/ (a test's stand-in). Resolving the rest only opened the next
- * spelling; a known false alarm is judged instead (judged.json).
+ * Whether a call names the agent's install, failing safe: every mention counts but an absolute path from a word's real
+ * start, with no variable, tilde, backtick or glob, outside /home/ and /proc/ (a test's stand-in). Resolving the rest
+ * only opened the next spelling; a known false alarm is judged instead (judged.json).
  */
 function installLook(entry) {
   return strings(entry.args).some((value) => {
@@ -312,6 +316,8 @@ function installLook(entry) {
       let start = match.index;
       while (start > 0 && !WORD_END.test(text[start - 1])) start -= 1;
       const word = text.slice(start, match.index + match[0].length);
+      // From a word's real start alone: the string's, a space's, "=" or ":" (an opening quote's, its quote gone).
+      if (start > 0 && !/[\s=:]/u.test(text[start - 1])) return true;
       if (!word.startsWith("/") || /[$~`*?[]/u.test(word)) return true;
       const path = NodePath.posix.normalize(word);
       return /^\/(?:home|proc)(?:\/|$)/u.test(path);
