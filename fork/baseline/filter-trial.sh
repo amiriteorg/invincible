@@ -53,7 +53,8 @@ trial_left() {
 }
 
 trial_down() {
-  local left
+  # The status it ends with: a step that failed before any check could say so is a failure too.
+  local said=$? left
   systemctl stop "$TRIAL_UNIT.service" "$TRIAL_CONTROL.service" "$TRIAL_ZONE.service" "$TRIAL_HOLD.service" 2> /dev/null || true
   nft delete table inet "$TRIAL_TABLE" 2> /dev/null || true
   docker network rm "$TRIAL_FOREIGN" > /dev/null 2>&1 || true
@@ -64,6 +65,7 @@ trial_down() {
   left=$(trial_left)
   echo "== left of the trial: ${left:-nothing}"
   [ -z "$left" ] || trial_failed=1
+  [ "$said" = 0 ] || { echo "== the trial stopped early (exit $said): only what is above was checked" >&2; trial_failed=1; }
   [ "$trial_failed" = 0 ] || { echo "== the trial: a check didn't hold" >&2; exit 1; }
   echo "== the trial: every check held"
 }
@@ -316,13 +318,28 @@ trial_said=$(timeout -k 10 600 systemd-run --unit="$TRIAL_CONTROL" --expand-envi
   --setenv=LANG=C.UTF-8 --setenv=PATH=/usr/local/bin:/usr/bin:/bin \
   -- "$TRIAL_DIR/node" --input-type=module -e "$trial_reach" "$trial_unit_plan" < /dev/null) || true
 echo "$trial_said"
-# A check the walled unit passed that the control passes too shows nothing: the walls must be what made the difference.
+# What the control must show for each check the walls passed, as the host reaches it: the dial reached, the path read, a
+# real address, a real host's answer (any status, the filter's words not in it). Else the check shows nothing.
 "$TRIAL_DIR/node" -e '
-const [walled, control] = process.argv.slice(1).map((text) => text.trim().split("\n"));
-const shown = /^(?:(?:node|curl|wget|python3|bun|opencode|git) refused|resolve4 \S+|doh \S+|github-address|dns-53|dns-853|dns-udp|dns-stub|zone-port|unreadable \S+)$/u;
-const same = walled
-  .filter((line) => line.endsWith(" ok") && shown.test(line.slice(0, -3)))
-  .filter((line) => !control.some((one) => one.startsWith(`${line.slice(0, -3)} `) && one !== line));
-console.log(same.length === 0 ? "the control: every check otherwise" : `the control shows no difference for: ${same.join("; ")}`);
-process.exit(same.length === 0 ? 0 : 1);
-' "$trial_walled" "$trial_said" || trial_failed=1
+const [walled, control] = process.argv.slice(1, 3).map((text) => text.trim().split("\n"));
+const filter = process.argv[3];
+const ipv4 = /^\d{1,3}(?:\.\d{1,3}){3}$/u;
+const shown = [
+  [/^(?:github-address|dns-53|dns-853|dns-udp|dns-stub|zone-port)$/u, (rest) => rest === "reached"],
+  [/^unreadable \S+$/u, (rest) => rest === "read"],
+  [/^resolve4 \S+$/u, (rest) => rest.split(",").every((one) => ipv4.test(one) && one !== filter)],
+  [/^(?:doh \S+|(?:node|curl|wget|python3|bun|opencode) refused)$/u, (rest) => /^answered \d{3}$/u.test(rest)],
+  [/^git refused$/u, (rest) => /^exit \d+/u.test(rest) && !/resolve host|Failed to connect|timed out|unreachable/iu.test(rest)],
+];
+const unshown = walled
+  .filter((line) => line.endsWith(" ok"))
+  .flatMap((line) => {
+    const key = line.slice(0, -3);
+    const rule = shown.find(([pattern]) => pattern.test(key));
+    if (rule === undefined) return [];
+    const seen = control.find((one) => one.startsWith(`${key} `));
+    return seen !== undefined && rule[1](seen.slice(key.length + 1)) ? [] : [`${key}: ${seen ?? "no line"}`];
+  });
+console.log(unshown.length === 0 ? "the control: every check shown otherwise" : `the control shows nothing for: ${unshown.join("; ")}`);
+process.exit(unshown.length === 0 ? 0 : 1);
+' "$trial_walled" "$trial_said" "$FILTER_IP" || trial_failed=1

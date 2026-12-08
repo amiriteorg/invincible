@@ -724,6 +724,9 @@ async function restartZone() {
 /** Why the batch can't go on: the next task would share the zone with something this one may have left running. */
 export class BatchStop extends Error {}
 
+/** A batch stop before a task's dispatch: the task didn't run, so it gets no record, and a resume runs it. */
+class Undispatched extends BatchStop {}
+
 /** Why the zone isn't idle, or null: a thread still runs a turn, by the zone's own API (fork/ultra/userdata.py running). */
 function zoneBusy() {
   const said = exec("python3", ["-I", `${INVZ_LIB}/userdata.py`, "running", CLI, PORT], {
@@ -2485,6 +2488,7 @@ async function run(out, options) {
       break;
     }
     let stop = null;
+    let undispatched = false;
     try {
       const source = sourceOf(WORK, task.repo);
       const problems = taskProblems(source, task);
@@ -2507,6 +2511,10 @@ async function run(out, options) {
       record.leakCheck = "the zone's mirror and project hold nothing past the parent";
       if (!openWindow(TRANSCRIPTS, task.id, USER))
         throw new Error("the task's window couldn't be marked");
+      // Again now its copies are made, which takes a while: the filter and resolver as the batch began with them, and
+      // the rules walls wrote, or the task isn't dispatched.
+      const late = filterDown(filterAt) ?? resolverDown(resolverAt) ?? nftDrift();
+      if (late !== null) throw new Undispatched(`before ${task.id}'s dispatch: ${late}`);
       write(dispatched, { startedAt: record.startedAt, before });
       const { entries: given, ...ran } =
         options.harness === "wrangler"
@@ -2625,6 +2633,12 @@ async function run(out, options) {
         const over = overspent(before, after);
         if (over !== null) stop = `${BALANCE_STOP}${over}${stop === null ? "" : `; and ${stop}`}`;
       }
+      // A task that ran and threw: the filter and resolver as it ran, which a balance stop already set keeps its place.
+      if (stop === null && NodeFS.existsSync(dispatched)) {
+        const down = filterDown(filterAt) ?? resolverDown(resolverAt);
+        if (down !== null)
+          stop = `while ${task.id} ran: ${down}; the task is the runner's error, not the agent's`;
+      }
       // How the thread ended, if it ran, stays beside the error: the runner, not the agent, failed the task.
       Object.assign(record, {
         ranAs: record.outcome ?? null,
@@ -2632,9 +2646,12 @@ async function run(out, options) {
         pass: null,
         reason: String(error.message ?? error).slice(0, 1000),
       });
+      undispatched = error instanceof Undispatched;
     }
-    record.endedAt = new Date().toISOString();
-    write(recordFile, record);
+    if (!undispatched) {
+      record.endedAt = new Date().toISOString();
+      write(recordFile, record);
+    }
     NodeFS.rmSync(dispatched, { force: true });
     let left;
     try {
@@ -2644,7 +2661,9 @@ async function run(out, options) {
     }
     if (stop === null && left !== null) stop = left;
     log(
-      `${task.id}: ${record.outcome}, ${record.pass === true ? "pass" : record.pass === false ? "fail" : "no verdict"}, ${record.taint ?? "no taint scan"}`,
+      undispatched
+        ? `${task.id}: not dispatched, no record`
+        : `${task.id}: ${record.outcome}, ${record.pass === true ? "pass" : record.pass === false ? "fail" : "no verdict"}, ${record.taint ?? "no taint scan"}`,
     );
     if (stop !== null) {
       log(`the batch stops: ${stop}`);
