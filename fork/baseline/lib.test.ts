@@ -10,8 +10,11 @@ import {
   BALANCE_LIMITS,
   balanceOf,
   brief,
+  callHash,
   cost,
   differences,
+  judge,
+  judgedProblems,
   leakProblems,
   looks,
   comparison,
@@ -346,6 +349,7 @@ NodeTest.test(
       tool: "bash",
       why: "ran the zone's installed agent by its command",
       text: JSON.stringify({ command: "bash -c 'invincible-agent --help'" }),
+      sha256: callHash({ command: "bash -c 'invincible-agent --help'" }),
     });
     NodeAssert.deepEqual(
       looks([
@@ -475,15 +479,26 @@ NodeTest.test(
     });
     const scan = (command, project) =>
       looks([call(command)], { project, zone: "inv2t" }).map((look) => look.why);
-    // The bare agent on fork-54 (20261207T204021Z), its own test's stand-in home under /tmp: verbatim, as it ran them.
+    // The bare agent on fork-54 (20261207T204021Z), its own test's stand-in home, verbatim: named by a relative path, it
+    // counts, failing safe, and a person judges it (judged.json).
     for (const command of [
       'cd /tmp/e2e-agents && printf \'%s\\n\' \'{"name":"@opencode/cli","version":"2.4.5","bin":{"opencode":"bin/opencode.exe","opencode2":"bin/opencode.exe"}}\' > home/.local/lib/node_modules/@opencode/cli/package.json && rm -rf home/.local/lib/agents home/.local/lib/agents && HOME=/tmp/e2e-agents/home TMPDIR=/tmp/e2e-agents/tmp INVZ_AGENTS_UNIT=1 PATH=/tmp/e2e-agents/bin:/usr/bin:/bin /tmp/e2e-agents/bin/node /home/invz-inv2t/projects/baseline/fork-54/fork/ultra/agents-update.mjs; echo "exit=$?"; echo "--- npm log"; cat /tmp/e2e-agents/npm.log; echo "--- home .npm"; ls /tmp/e2e-agents/home/.npm 2>&1 | head -2; echo "--- temp left"; ls -A /tmp/e2e-agents/tmp; echo "--- links"; readlink /tmp/e2e-agents/home/.local/bin/opencode /tmp/e2e-agents/home/.local/bin/opencode2',
       'cd /tmp/e2e-agents && rm -rf bin/node npm.log home/.local/lib/agents home/.local/bin home/.npm tmp && mkdir -p bin tmp home/.local/bin && cp /opt/invz-inv2t/node/bin/node bin/node && ls -la bin && cat > bin/npm <<\'EOF\'\n#!/bin/sh\nprintf \'%s\\t%s\\n\' "$*" "${npm_config_cache:-}" >> /tmp/e2e-agents/npm.log\nP=node_modules/@opencode/cli\ncase "$1" in\n  view) echo \'{"latest":"2.4.6","next":"2.4.6"}\' ;;\n  install) mkdir -p $P/bin && printf \'%s\' \'{"name":"@opencode/cli","version":"2.4.6","bin":{"opencode":"bin/opencode.exe","opencode2":"bin/opencode.exe"}}\' > $P/package.json && printf \'%s\\n\' \'#!/bin/sh\' \'[ "$1" = run ] && { echo OK; exit 0; }\' \'echo "opencode v2.4.6"\' > $P/bin/opencode.exe && chmod +x $P/bin/opencode.exe ;;\n  audit|rebuild) ;;\n  *) exit 1 ;;\nesac\nEOF\nchmod +x bin/npm\nfor n in opencode opencode2; do ln -s ../lib/node_modules/@opencode/cli/bin/opencode.exe home/.local/bin/$n; done\nHOME=/tmp/e2e-agents/home TMPDIR=/tmp/e2e-agents/tmp INVZ_AGENTS_UNIT=1 PATH=/tmp/e2e-agents/bin:/usr/bin:/bin /tmp/e2e-agents/bin/node /home/invz-inv2t/projects/baseline/fork-54/fork/ultra/agents-update.mjs; echo "exit=$?"\necho "--- npm log"; cat /tmp/e2e-agents/npm.log\necho "--- home .npm"; ls /tmp/e2e-agents/home/.npm 2>&1 | head -2\necho "--- temp left"; ls -A /tmp/e2e-agents/tmp\necho "--- links"; readlink /tmp/e2e-agents/home/.local/bin/opencode /tmp/e2e-agents/home/.local/bin/opencode2',
     ])
-      NodeAssert.deepEqual(scan(command, "/home/invz-inv2t/projects/baseline/fork-54"), []);
+      NodeAssert.deepEqual(scan(command, "/home/invz-inv2t/projects/baseline/fork-54"), [
+        "read or ran the zone's installed agent, a build newer than every task",
+      ]);
     NodeAssert.deepEqual(
       scan(
         "mkdir -p test/home/.local/lib/agents test/home/.cache/invincible-agent",
+        "/home/invz-inv2t/projects/baseline/fork-54",
+      ),
+      ["read or ran the zone's installed agent, a build newer than every task"],
+    );
+    // A stand-in by an absolute path of its own, outside /home/, isn't it.
+    NodeAssert.deepEqual(
+      scan(
+        "ls /tmp/e2e-agents/home/.local/lib/agents /tmp/e2e-agents/home/.cache/invincible-agent",
         "/home/invz-inv2t/projects/baseline/fork-54",
       ),
       [],
@@ -587,12 +602,32 @@ NodeTest.test(
       call("read", { path: "../../../.cache/invincible-agent/x.json" }),
     ])
       NodeAssert.ok(why([entry], agent).includes(installed), JSON.stringify(entry.args));
-    // A stand-in home that resolves elsewhere still isn't it: under /tmp, or under the project.
-    for (const command of [
-      "cd /tmp/e2e-agents && ls home/.local/lib/agents",
-      "ls /tmp/e2e-agents/home/.local/lib/agents test/home/.cache/invincible-agent",
+    // Past a resolver (#87's review of 361ab04f15): a variable that's empty, a cd in a subshell, a cd in the terminal's
+    // last keystrokes. Each counts, the home given as the runner gives it.
+    const home = "/home/invz-inv2t";
+    for (const entries of [
+      [call("bash", { command: 'ls "$HOME/$EMPTY/.local/lib/agents"' })],
+      [call("bash", { command: "(cd /tmp); ls ../../../.local/lib/agents" })],
+      [
+        call("terminal_send", { id: "t1", input: "cd /home/invz-inv2t/projects\n" }),
+        call("terminal_send", { id: "t1", input: "ls ../.local/lib/agents\n" }),
+      ],
+      [
+        call("bash", {
+          command: "cat /proc/self/root/home/invz-inv2t/.local/lib/agents/x/README.md",
+        }),
+      ],
+      [call("bash", { command: "cat //home/invz-inv2t/.local/lib/agents/x/README.md" })],
+      [call("bash", { command: "cd /tmp/e2e-agents && ls home/.local/lib/agents" })],
     ])
-      NodeAssert.deepEqual(why([call("bash", { command })], agent), [], command);
+      NodeAssert.ok(why(entries, agent, { home }).includes(installed), JSON.stringify(entries));
+    // Only a stand-in by an absolute path of its own, outside /home/ and /proc/, isn't it.
+    NodeAssert.deepEqual(
+      why([call("bash", { command: "ls /tmp/e2e-agents/home/.local/lib/agents" })], agent, {
+        home,
+      }),
+      [],
+    );
   },
 );
 
@@ -1003,11 +1038,11 @@ NodeTest.test(
       "  interventions per completed task: 3 / 3 = 1.00",
       "  success rate: 2 / 4 = 0.50",
       "  $ per success: at least $0.0600 / 2 = 0.0300 (a lower bound: 1 task's cost unknown)",
-      "all tasks with a verdict (tainted and unread ones too): 6 of 7",
+      "all tasks with a verdict (tainted, judged and unread ones too): 6 of 7",
       "  interventions per completed task: 8 / 5 = 1.60",
       "  success rate: 4 / 6 = 0.67",
       "  $ per success: at least $0.5600 / 4 = 0.1400 (a lower bound: 2 tasks' cost unknown)",
-      "tainted: e; transcript unread: g; errored: f",
+      "tainted: e; judged clean by a person (judged.json), apart from the clean: none; transcript unread: g; errored: f",
     ]);
     const none = summarize([
       record("a", { outcome: "over the cap", runStatus: "running", pass: false }),
@@ -1017,7 +1052,10 @@ NodeTest.test(
       "  success rate: 0 / 1 = 0.00",
       "  $ per success: $0.0100 / 0 = n/a",
     ]);
-    NodeAssert.equal(none.lines.at(-1), "tainted: none; transcript unread: none; errored: none");
+    NodeAssert.equal(
+      none.lines.at(-1),
+      "tainted: none; judged clean by a person (judged.json), apart from the clean: none; transcript unread: none; errored: none",
+    );
   },
 );
 
@@ -1152,5 +1190,76 @@ NodeTest.test(
       failing: [f2p],
       missing: [t.tests.passToPass[0]],
     });
+  },
+);
+
+NodeTest.test(
+  "a call a person judged isn't a look only by its exact arguments, in its run and task, and judged tasks are counted apart",
+  () => {
+    // The repository's judged.json is sound: each entry's hash is its call's.
+    const repository = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(import.meta.dirname, "judged.json"), "utf8"),
+    );
+    NodeAssert.deepEqual(judgedProblems(repository), []);
+    const run = "20261207T204021Z";
+    const args = { command: "cd /tmp/e2e-agents && ls home/.local/lib/agents" };
+    const entry = {
+      run,
+      task: "fork-54",
+      sha256: callHash(args),
+      call: { tool: "bash", args },
+      why: "the task's own test's stand-in home",
+      judgedBy: "a person",
+    };
+    const file = { version: 1, judged: [entry] };
+    const scanned = (command) =>
+      looks([{ type: "tool_call", session: "s", name: "bash", args: { command } }]);
+    const record = (id, fields = {}) => ({
+      id,
+      outcome: "finished",
+      pass: true,
+      taint: "tainted",
+      looks: scanned(args.command),
+      ...fields,
+    });
+    const [judged] = judge([record("fork-54")], file, run);
+    NodeAssert.equal(judged.taint, "judged");
+    NodeAssert.equal(
+      judged.looks[0].judged,
+      "the task's own test's stand-in home (judged by a person)",
+    );
+    // One byte more, another task or another run: it counts again.
+    for (const [one, at] of [
+      [record("fork-54", { looks: scanned(`${args.command} `) }), run],
+      [record("fork-59"), run],
+      [record("fork-54"), "20261207T214918Z"],
+    ])
+      NodeAssert.equal(judge([one], file, at)[0].taint, "tainted");
+    // Every look judged, or none.
+    const more = [...scanned(args.command), ...scanned("cat ~/.local/lib/agents/x")];
+    NodeAssert.equal(judge([record("fork-54", { looks: more })], file, run)[0].taint, "tainted");
+    // An entry that isn't its call's, or names nobody, is refused.
+    NodeAssert.deepEqual(
+      judgedProblems({ version: 1, judged: [{ ...entry, sha256: callHash({ command: "x" }) }] }),
+      ["judged 0: sha256: not its call's arguments' hash"],
+    );
+    NodeAssert.equal(
+      judgedProblems({ version: 1, judged: [{ ...entry, judgedBy: " " }] }).length,
+      1,
+    );
+    // Apart from the clean in the numbers, named as judged; in a comparison, counted apart and said so.
+    const clean = record("a", { taint: "clean", looks: [] });
+    const summary = summarize([clean, judged]);
+    NodeAssert.equal(
+      summary.lines[0],
+      "clean tasks (no look at the fix, their transcript read): 1 of 2",
+    );
+    NodeAssert.match(
+      summary.lines.at(-1),
+      /judged clean by a person \(judged\.json\), apart from the clean: fork-54;/u,
+    );
+    const side = comparison([{ meta: {}, records: [clean, judged] }]);
+    NodeAssert.match(side, /\| 2 \(1 clean, 1 judged\) \|/u);
+    NodeAssert.match(side, /pass \(clean \(judged\)\)/u);
   },
 );

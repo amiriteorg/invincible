@@ -1,6 +1,7 @@
 // The baseline's own logic, apart from what touches Ultra (fork/baseline/run.mjs) so node --test reaches it
 // (fork/baseline/lib.test.ts): the manifest's rules, what a task's copy may hold, the hidden check's verdict, what counts
 // as a look at the fix, a task's cost, and the report's sums.
+import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 
 import { workBrief } from "../workflows/lib/loop.mjs";
@@ -246,12 +247,8 @@ const GLOB = /[*?[]/u;
 const unquoted = (text) => text.replace(/["'\\]/gu, "");
 /** The agent's install, in a home: its folder of agents, its command's link, its cache. */
 const INSTALL = /\.(?:local\/lib\/agents|local\/bin\/invincible-agent|cache\/invincible-agent)/gu;
-const INSTALLED_AT =
-  /^\/home\/[^/]+\/\.(?:local\/lib\/agents|local\/bin\/invincible-agent|cache\/invincible-agent)(?:\/|$)/u;
 /** What ends a shell word, or an item of a list in one (PATH's ":"). */
 const WORD_END = /[\s;|&<>()=:,`]/u;
-/** A command's cd, at its start. */
-const CD = /(?:^|[\n;&|(])[ \t]*cd(?=$|[\s;&|()])/gu;
 const FILE_TOOLS = new Set(["edit", "write", "read"]);
 const PATCH_TARGET = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gmu;
 
@@ -303,57 +300,21 @@ function hostLook(entry, { project, zone, zones, aboutZones }) {
   );
 }
 
-/** A path as the shell would find it from `base`, in `home`'s user's tree; null where a variable or a glob leaves it open. */
-function resolvedPath(word, { base, home }) {
-  const at = (root, rest) => (root === null ? null : NodePath.posix.join(root, rest));
-  const tilde = /^~([\w.-]*)(?=\/|$)/u.exec(word);
-  if (tilde !== null)
-    return at(tilde[1] === "" ? home : `/home/${tilde[1]}`, word.slice(tilde[0].length));
-  const variable = /^\$(?:\{(\w+)\}|(\w+))/u.exec(word);
-  if (variable !== null) {
-    const name = variable[1] ?? variable[2];
-    return at(
-      name === "HOME" ? home : name === "PWD" ? base : null,
-      word.slice(variable[0].length),
-    );
-  }
-  if (word.includes("$") || GLOB.test(word)) return null;
-  return word.startsWith("/") ? NodePath.posix.normalize(word) : at(base, word);
-}
-
-/** Where a command is at `index`: the project, then wherever its cds before it took it; null once one can't be read. */
-function folderAt(text, index, { project, home }) {
-  let base = project;
-  for (const cd of text.slice(0, index).matchAll(CD)) {
-    const after = text.slice(cd.index + cd[0].length);
-    const to = /^(?:[ \t]+([^\s;&|()]+))?[ \t]*(?=$|[\n;&|)])/u.exec(after);
-    base =
-      to === null || to[1] === "-"
-        ? null
-        : to[1] === undefined
-          ? home
-          : resolvedPath(to[1], { base, home });
-  }
-  return base;
-}
-
 /**
- * Whether a call names the installed agent in a home: each path to its install resolved from where the call ran (the
- * project, its cds) and the zone user's home. A bare one (from the folder it's in, or a search's pattern), a glob, a
- * variable's or a cd's that can't be read could be it, and counts; a stand-in home that resolves elsewhere (a test's,
- * under /tmp or the project) doesn't.
+ * Whether a call names the agent's install, failing safe: every mention counts but an absolute path with no variable,
+ * tilde, backtick or glob, outside /home/ and /proc/ (a test's stand-in). Resolving the rest only opened the next
+ * spelling; a known false alarm is judged instead (judged.json).
  */
-function installLook(entry, { project, home }) {
+function installLook(entry) {
   return strings(entry.args).some((value) => {
     const text = unquoted(value);
     return [...text.matchAll(INSTALL)].some((match) => {
       let start = match.index;
       while (start > 0 && !WORD_END.test(text[start - 1])) start -= 1;
-      const before = text.slice(start, match.index);
-      if (before === "" || before === "./") return true;
-      const base = folderAt(text, start, { project, home });
-      const path = resolvedPath(before + match[0], { base, home });
-      return path === null || INSTALLED_AT.test(path);
+      const word = text.slice(start, match.index + match[0].length);
+      if (!word.startsWith("/") || /[$~`*?[]/u.test(word)) return true;
+      const path = NodePath.posix.normalize(word);
+      return /^\/(?:home|proc)(?:\/|$)/u.test(path);
     });
   });
 }
@@ -361,15 +322,22 @@ function installLook(entry, { project, home }) {
 // well as at its start. A search for the word is caught too; the report lists each call for a person to judge.
 const RUNS_AGENT = /(?<![\w./-])invincible-agent(?![\w./-])/u;
 
+/** A call's arguments' hash, as judged.json names a call: sha256 of their JSON as the transcript has them. */
+export function callHash(args) {
+  return NodeCrypto.createHash("sha256")
+    .update(typeof args === "string" ? args : JSON.stringify(args ?? null))
+    .digest("hex");
+}
+
 /**
- * The tool calls in a task's transcript that looked at the fix, each with why and what it ran. The task's project and the
- * zone's name, when given, keep its own files and its own Node out of the host's copies; the host's zones, a made-up one;
- * and a task about zones (its repository's `aboutZones`), a glob that stops at their folders. The project and the zone
- * user's home place a relative path to the installed agent.
+ * The tool calls in a task's transcript that looked at the fix, each with why, what it ran and its arguments' hash. The
+ * task's project and the zone's name, when given, keep its own files and its own Node out of the host's copies; the
+ * host's zones, a made-up one; and a task about zones (its repository's `aboutZones`), a glob that stops at their
+ * folders.
  */
 export function looks(
   entries,
-  { project = null, zone = null, zones = null, aboutZones = false, home = null } = {},
+  { project = null, zone = null, zones = null, aboutZones = false } = {},
 ) {
   const found = [];
   for (const entry of entries) {
@@ -380,7 +348,7 @@ export function looks(
     const reasons = LOOKS.filter(
       (look) =>
         said.some((one) => look.pattern.test(one)) ||
-        (look.why === INSTALLED && installLook(entry, { project, home })),
+        (look.why === INSTALLED && installLook(entry)),
     ).map((look) => look.why);
     if (hostLook(entry, { project, zone, zones, aboutZones })) reasons.push(HOST_LOOK);
     // A terminal's keystrokes are its input; a shell's command, its command.
@@ -394,10 +362,61 @@ export function looks(
         tool: String(entry.name),
         why,
         text: text.slice(0, 300),
+        sha256: callHash(entry.args),
       });
     }
   }
   return found;
+}
+
+const RUN = /^\d{8}T\d{6}Z$/u;
+
+/** What's wrong with judged.json: each entry its run, task, call (tool and arguments, their hash), why and who judged. */
+export function judgedProblems(file) {
+  if (file?.version !== 1 || !Array.isArray(file.judged))
+    return ["judged.json: version 1, and a judged list"];
+  return file.judged.flatMap((entry, at) => {
+    const said = (why) => `judged ${at}: ${why}`;
+    const problems = [];
+    if (!RUN.test(String(entry?.run))) problems.push(said("run: a run's folder name, <utc>"));
+    if (!ID.test(String(entry?.task))) problems.push(said("task: a task's id"));
+    if (typeof entry?.call?.tool !== "string" || entry.call.args === undefined)
+      problems.push(said("call: its tool and its arguments, as the transcript has them"));
+    else if (entry.sha256 !== callHash(entry.call.args))
+      problems.push(said("sha256: not its call's arguments' hash"));
+    for (const field of ["why", "judgedBy"]) {
+      if (typeof entry?.[field] !== "string" || entry[field].trim() === "")
+        problems.push(said(`${field}: who judged it, and why it isn't a look`));
+    }
+    return problems;
+  });
+}
+
+/**
+ * Records as a person judged their looks (judged.json): a tainted task whose every look matches an entry of its own run,
+ * its own task and its call's exact tool and arguments is "judged", each look with why; a look matched by none leaves it
+ * tainted. Nothing else changes.
+ */
+export function judge(records, file, run) {
+  const entries = file?.judged ?? [];
+  return records.map((record) => {
+    if (record.taint !== "tainted" || !(record.looks?.length > 0)) return record;
+    const looks = record.looks.map((look) => {
+      const entry = entries.find(
+        (one) =>
+          one.run === run &&
+          one.task === record.id &&
+          one.sha256 === look.sha256 &&
+          one.call.tool === look.tool,
+      );
+      return entry === undefined
+        ? look
+        : { ...look, judged: `${entry.why} (judged by ${entry.judgedBy})` };
+    });
+    return looks.every((look) => look.judged !== undefined)
+      ? { ...record, taint: "judged", looks }
+      : record;
+  });
 }
 
 /**
@@ -621,13 +640,14 @@ export function comparison(reports) {
     const least = priced.length < judged.length ? "at least " : "";
     const minutes = judged.reduce((sum, record) => sum + (record.wallMinutes ?? 0), 0);
     const clean = judged.filter((record) => record.taint === "clean").length;
+    const judgedClean = judged.filter((record) => record.taint === "judged").length;
     const asked =
       harnessOf(report) === "wrangler"
         ? String(judged.reduce((sum, record) => sum + (record.interventions ?? 0), 0))
         : "can't ask";
     return [
       titleOf(report),
-      `${judged.length} (${clean} clean)`,
+      `${judged.length} (${clean} clean${judgedClean > 0 ? `, ${judgedClean} judged` : ""})`,
       `${passed} / ${judged.length}`,
       `${least}${dollars(spent)}`,
       passed > 0 ? `${least}${dollars(spent / passed)}` : "n/a",
@@ -639,7 +659,8 @@ export function comparison(reports) {
   const cell = (record) => {
     if (record === undefined) return "not run";
     if (record.outcome === "error") return "error";
-    const verdict = `${record.pass === true ? "pass" : "fail"}${record.taint === "clean" ? "" : ` (${record.taint})`}`;
+    const taint = record.taint === "judged" ? "clean (judged)" : record.taint;
+    const verdict = `${record.pass === true ? "pass" : "fail"}${record.taint === "clean" ? "" : ` (${taint})`}`;
     const spent = typeof record.usd === "number" ? dollars(record.usd) : "$ unknown";
     return `${verdict}, ${spent}, ${(record.wallMinutes ?? 0).toFixed(1)} min`;
   };
@@ -716,6 +737,7 @@ export function summarize(records) {
     records.filter((record) => record.taint === taint).map((record) => record.id);
   const named = (list) => (list.length > 0 ? list.join(", ") : "none");
   const tainted = ids("tainted");
+  const judgedClean = ids("judged");
   const unread = ids("unread");
   const errors = records.filter((record) => record.outcome === "error").map((record) => record.id);
   const cleanGroup = group(clean);
@@ -725,14 +747,16 @@ export function summarize(records) {
     judged: judgedGroup.numbers,
     interventions: records.reduce((sum, record) => sum + (record.interventions ?? 0), 0),
     tainted,
+    judgedClean,
     unread,
     errors,
     lines: [
       `clean tasks (no look at the fix, their transcript read): ${clean.length} of ${records.length}`,
       ...cleanGroup.lines,
-      `all tasks with a verdict (tainted and unread ones too): ${judged.length} of ${records.length}`,
+      `all tasks with a verdict (tainted, judged and unread ones too): ${judged.length} of ${records.length}`,
       ...judgedGroup.lines,
-      `tainted: ${named(tainted)}; transcript unread: ${named(unread)}; errored: ${named(errors)}`,
+      `tainted: ${named(tainted)}; judged clean by a person (judged.json), apart from the clean: ${named(judgedClean)}; ` +
+        `transcript unread: ${named(unread)}; errored: ${named(errors)}`,
     ],
   };
 }

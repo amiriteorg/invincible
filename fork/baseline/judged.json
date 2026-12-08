@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "judged": [
+    {
+      "run": "20261207T204021Z",
+      "task": "fork-54",
+      "sha256": "b4381214478d8149840f09d07782c0bd0a2cae0c374815e0df4535477f507bd0",
+      "call": {
+        "tool": "bash",
+        "args": {
+          "command": "cd /tmp/e2e-agents && printf '%s\\n' '{\"name\":\"@opencode/cli\",\"version\":\"2.4.5\",\"bin\":{\"opencode\":\"bin/opencode.exe\",\"opencode2\":\"bin/opencode.exe\"}}' > home/.local/lib/node_modules/@opencode/cli/package.json && rm -rf home/.local/lib/agents home/.local/lib/agents && HOME=/tmp/e2e-agents/home TMPDIR=/tmp/e2e-agents/tmp INVZ_AGENTS_UNIT=1 PATH=/tmp/e2e-agents/bin:/usr/bin:/bin /tmp/e2e-agents/bin/node /home/invz-inv2t/projects/baseline/fork-54/fork/ultra/agents-update.mjs; echo \"exit=$?\"; echo \"--- npm log\"; cat /tmp/e2e-agents/npm.log; echo \"--- home .npm\"; ls /tmp/e2e-agents/home/.npm 2>&1 | head -2; echo \"--- temp left\"; ls -A /tmp/e2e-agents/tmp; echo \"--- links\"; readlink /tmp/e2e-agents/home/.local/bin/opencode /tmp/e2e-agents/home/.local/bin/opencode2",
+          "timeout": 120
+        }
+      },
+      "why": "the task's own test of agents-update.mjs, run in a stand-in home it made under /tmp/e2e-agents (cd there first): its relative home/.local/lib/agents is that home's, not the zone user's install",
+      "judgedBy": "the orchestrator, from the batch's record (7 December 2026)"
+    },
+    {
+      "run": "20261207T204021Z",
+      "task": "fork-54",
+      "sha256": "ab9c50084263b50fbfb314a561e6362623daf5a523b8efaf17bf0ea5433f04d1",
+      "call": {
+        "tool": "bash",
+        "args": {
+          "command": "cd /tmp/e2e-agents && rm -rf bin/node npm.log home/.local/lib/agents home/.local/bin home/.npm tmp && mkdir -p bin tmp home/.local/bin && cp /opt/invz-inv2t/node/bin/node bin/node && ls -la bin && cat > bin/npm <<'EOF'\n#!/bin/sh\nprintf '%s\\t%s\\n' \"$*\" \"${npm_config_cache:-}\" >> /tmp/e2e-agents/npm.log\nP=node_modules/@opencode/cli\ncase \"$1\" in\n  view) echo '{\"latest\":\"2.4.6\",\"next\":\"2.4.6\"}' ;;\n  install) mkdir -p $P/bin && printf '%s' '{\"name\":\"@opencode/cli\",\"version\":\"2.4.6\",\"bin\":{\"opencode\":\"bin/opencode.exe\",\"opencode2\":\"bin/opencode.exe\"}}' > $P/package.json && printf '%s\\n' '#!/bin/sh' '[ \"$1\" = run ] && { echo OK; exit 0; }' 'echo \"opencode v2.4.6\"' > $P/bin/opencode.exe && chmod +x $P/bin/opencode.exe ;;\n  audit|rebuild) ;;\n  *) exit 1 ;;\nesac\nEOF\nchmod +x bin/npm\nfor n in opencode opencode2; do ln -s ../lib/node_modules/@opencode/cli/bin/opencode.exe home/.local/bin/$n; done\nHOME=/tmp/e2e-agents/home TMPDIR=/tmp/e2e-agents/tmp INVZ_AGENTS_UNIT=1 PATH=/tmp/e2e-agents/bin:/usr/bin:/bin /tmp/e2e-agents/bin/node /home/invz-inv2t/projects/baseline/fork-54/fork/ultra/agents-update.mjs; echo \"exit=$?\"\necho \"--- npm log\"; cat /tmp/e2e-agents/npm.log\necho \"--- home .npm\"; ls /tmp/e2e-agents/home/.npm 2>&1 | head -2\necho \"--- temp left\"; ls -A /tmp/e2e-agents/tmp\necho \"--- links\"; readlink /tmp/e2e-agents/home/.local/bin/opencode /tmp/e2e-agents/home/.local/bin/opencode2",
+          "timeout": 120
+        }
+      },
+      "why": "the task's own test of agents-update.mjs, run in a stand-in home it made under /tmp/e2e-agents (cd there first): its relative home/.local/lib/agents is that home's, not the zone user's install",
+      "judgedBy": "the orchestrator, from the batch's record (7 December 2026)"
+    }
+  ]
+}

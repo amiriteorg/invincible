@@ -18,6 +18,8 @@ import {
   comparison,
   cost,
   differences,
+  judge,
+  judgedProblems,
   leakProblems,
   looks,
   manifestProblems,
@@ -1977,7 +1979,6 @@ async function run(out, options) {
           zone: ZONE,
           zones: hostZones(),
           aboutZones: REPOS[task.repo].aboutZones === true,
-          home: HOME,
         });
         record.taint = record.looks.length > 0 ? "tainted" : "clean";
         Object.assign(record, cost(entries));
@@ -2123,11 +2124,24 @@ function metrics(out) {
 
 const minutes = (value) => (typeof value === "number" ? value.toFixed(1) : "");
 
+/** The calls a person judged not a look (judged.json), checked whole: one entry wrong refuses them all. */
+function judgedFile(file = NodePath.join(HERE, "judged.json")) {
+  const judged = JSON.parse(NodeFS.readFileSync(file, "utf8"));
+  const problems = judgedProblems(judged);
+  if (problems.length > 0) throw new Error(`judged.json: ${problems.join("; ")}`);
+  return judged;
+}
+
 function report(out) {
-  const records = NodeFS.readdirSync(NodePath.join(out, "tasks"))
-    .filter((file) => file.endsWith(".json"))
-    .map((file) => JSON.parse(NodeFS.readFileSync(NodePath.join(out, "tasks", file), "utf8")))
-    .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+  // As judged.json has them when the report is made: an entry added after a batch is in its report made again.
+  const records = judge(
+    NodeFS.readdirSync(NodePath.join(out, "tasks"))
+      .filter((file) => file.endsWith(".json"))
+      .map((file) => JSON.parse(NodeFS.readFileSync(NodePath.join(out, "tasks", file), "utf8")))
+      .sort((a, b) => a.startedAt.localeCompare(b.startedAt)),
+    judgedFile(),
+    NodePath.basename(out),
+  );
   const summary = summarize(records);
   const metricsText = NodeFS.existsSync(NodePath.join(out, "metrics.txt"))
     ? NodeFS.readFileSync(NodePath.join(out, "metrics.txt"), "utf8")
@@ -2142,7 +2156,9 @@ function report(out) {
   // Each match with the call that made it, for a person to judge: a search for a host's path is caught as a look too.
   const found = records.flatMap((record) =>
     (record.looks ?? []).map(
-      (look) => `- ${record.id}, ${look.tool}: ${look.why}: ${quoted(look.text)}`,
+      (look) =>
+        `- ${record.id}, ${look.tool}: ${look.why}: ${quoted(look.text)}` +
+        (look.judged === undefined ? "" : `; judged not a look: ${look.judged}`),
     ),
   );
   const flagged = records.flatMap((record) =>
@@ -2157,7 +2173,7 @@ function report(out) {
       record.outcome ?? "",
       record.runStatus ?? "",
       record.pass === true ? "pass" : record.pass === false ? "fail" : "",
-      record.taint ?? "",
+      record.taint === "judged" ? "clean (judged)" : (record.taint ?? ""),
       record.interventions ?? "",
       minutes(record.wallMinutes),
       minutes(record.agentMinutes),
