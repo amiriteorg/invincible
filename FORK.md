@@ -508,6 +508,11 @@ What App Review reads of the iPhone app, beside its metadata (`node --test fork/
   in a viewer that runs no JavaScript; App Store Connect names the same page.
 - **Only the permissions it asks for.** `withFork` gives `expo-secure-store` `faceIDPermission: false`: nothing in the app
   asks for Face ID (the test looks), and the plugin's own sentence shipped in 202612050405 otherwise.
+- **A privacy manifest that collects nothing.** `PRIVACY_MANIFEST` (`fork/mobile/config.ts`), merged by Expo into its
+  template's: no tracking, no data collected, and user defaults for the App Group the widgets and the share extension read
+  (`1C8F.1`) beside the app's own (`CA92.1`).
+- **Its own export answer.** `withFork` sets `ITSAppUsesNonExemptEncryption` to false: HTTPS and CryptoKit's P-256 signing
+  of its sessions' proofs are the system's crypto, for authentication (the test looks for any other).
 
 ## A project's microVM
 

@@ -1,6 +1,6 @@
 // Run: node --test fork/mobile/appstore.test.ts
-// What App Review reads of the phone app, held where it can be without a Mac: the privacy policy it links, and the
-// permissions it says it may ask for.
+// What App Review reads of the phone app, held where it can be without a Mac: the privacy policy it links, the
+// permissions it says it may ask for, its privacy manifest and its answer on encryption.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
@@ -10,7 +10,7 @@ import * as NodeTest from "node:test";
 import * as NodeURL from "node:url";
 
 import { PRIVACY_POLICY_URL } from "../ids.ts";
-import { withFork } from "./config.ts";
+import { PRIVACY_MANIFEST, withFork } from "./config.ts";
 
 const ROOT = NodePath.resolve(import.meta.dirname, "../..");
 const require = NodeModule.createRequire(import.meta.url);
@@ -84,6 +84,50 @@ NodeTest.test("the app says it may use Face ID nowhere, and nothing in it asks f
   );
   NodeAssert.deepEqual(
     asks.map(([file]) => file),
+    [],
+  );
+});
+
+NodeTest.test(
+  "the app's privacy manifest says it collects nothing, and that its user defaults are its App Group's too",
+  () => {
+    const config = withFork({ ios: { infoPlist: {} }, extra: { appVariant: "production" } }) as any;
+    NodeAssert.equal(config.ios.privacyManifests, PRIVACY_MANIFEST);
+    NodeAssert.equal(PRIVACY_MANIFEST.NSPrivacyTracking, false);
+    NodeAssert.deepEqual(PRIVACY_MANIFEST.NSPrivacyTrackingDomains, []);
+    NodeAssert.deepEqual(PRIVACY_MANIFEST.NSPrivacyCollectedDataTypes, []);
+    NodeAssert.deepEqual(PRIVACY_MANIFEST.NSPrivacyAccessedAPITypes, [
+      {
+        NSPrivacyAccessedAPIType: "NSPrivacyAccessedAPICategoryUserDefaults",
+        NSPrivacyAccessedAPITypeReasons: ["CA92.1", "1C8F.1"],
+      },
+    ]);
+    // The App Group is upstream's, which the widgets and the share extension share with the app (1C8F.1).
+    const upstream = NodeFS.readFileSync(NodePath.join(ROOT, "apps/mobile/app.config.ts"), "utf8");
+    NodeAssert.match(upstream, /groupIdentifier: `group\.\$\{iosBundleIdentifier\}`/);
+    NodeAssert.match(upstream, /appGroupId: `group\.\$\{iosBundleIdentifier\}`/);
+    // Upstream sets no manifest of its own for withFork to drop.
+    NodeAssert.doesNotMatch(upstream, /privacyManifests/);
+  },
+);
+
+NodeTest.test("the app answers App Store Connect's export question itself: no non-exempt encryption", () => {
+  for (const variant of ["production", "preview"])
+    NodeAssert.equal(
+      (withFork({ ios: { infoPlist: {} }, extra: { appVariant: variant } }) as any).ios.infoPlist
+        .ITSAppUsesNonExemptEncryption,
+      false,
+    );
+  // The crypto in the app's own native code is CryptoKit's P-256 signing, for its sessions' proofs; nothing else
+  // shipped encrypts with its own code.
+  const sources = shippedSources();
+  NodeAssert.ok(sources.some(([, text]) => text.includes("P256.Signing.PrivateKey")));
+  const own = sources.filter(([file, text]) =>
+    /\.(swift|mm?)$/.test(file) &&
+    /CommonCrypto|CCCrypt|SecKeyCreateEncryptedData|AES\.GCM|ChaChaPoly|SymmetricKey/.test(text),
+  );
+  NodeAssert.deepEqual(
+    own.map(([file]) => file),
     [],
   );
 });
