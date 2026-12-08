@@ -113,10 +113,11 @@ latest seldom meets an edit of ours.
     (`chosen.json` in its folder): a release never downgrades it. While it runs another version, its page offers Back
     to the release's version (`releaseVersion` in its version advisory, which only the fork sets; the web's and the
     phone's button, in English until translated). A version no agent runs, and no running session started on, is
-    removed. Its model, endpoint and API key
-    are its environment variables (`INVINCIBLE_AGENT_MODEL`, `INVINCIBLE_AGENT_BASE_URL`, a key such as
-    `DEEPSEEK_API_KEY` kept as a secret), set with the agent's keys (7.); without a model it says what to set, and an
-    agent whose settings choose another distribution than npm's (`binary`, `uvx`) is refused before anything installs.
+    removed. Its model, endpoint and API key are its environment variables (`INVINCIBLE_AGENT_MODEL`; a key kept as a
+    secret: `DEEPSEEK_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, or `INVINCIBLE_AGENT_API_KEY` with
+    `INVINCIBLE_AGENT_BASE_URL` for any OpenAI-compatible endpoint), set with the agent's keys (7.); without a model
+    it says what to set, and an agent whose settings choose another distribution than npm's (`binary`, `uvx`) is
+    refused before anything installs.
 
 |                                        | T3 Code                                | Invincible (inv2)                                |
 | -------------------------------------- | -------------------------------------- | ------------------------------------------------ |

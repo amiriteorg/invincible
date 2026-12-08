@@ -403,7 +403,17 @@ describe("Invincible-Agent in a server's agent catalog", () => {
         const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
         const unconfigured = yield* Effect.flip(catalog.inspect(settings()));
         expect(unconfigured.reason).toBe("agent_not_configured");
-        expect(unconfigured.detail).toContain("INVINCIBLE_AGENT_MODEL");
+        // The variables Invincible-Agent 0.2.0 reads: its model, and one key per kind of endpoint.
+        for (const variable of [
+          "INVINCIBLE_AGENT_MODEL",
+          "DEEPSEEK_API_KEY",
+          "ANTHROPIC_API_KEY",
+          "GEMINI_API_KEY",
+          "INVINCIBLE_AGENT_API_KEY",
+          "INVINCIBLE_AGENT_BASE_URL",
+        ]) {
+          expect(unconfigured.detail).toContain(variable);
+        }
         const unstarted = yield* Effect.flip(
           catalog.resolve(settings(), "/workspace").pipe(Effect.scoped),
         );

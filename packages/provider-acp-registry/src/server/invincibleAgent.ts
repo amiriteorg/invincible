@@ -198,7 +198,7 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
       : Effect.fail(
           fail(
             "agent_not_configured",
-            `Invincible-Agent needs a model: set ${MODEL_VARIABLE} in this agent's environment variables, and its API key (DEEPSEEK_API_KEY, ANTHROPIC_API_KEY and the like) as a secret. An OpenAI-compatible endpoint also needs INVINCIBLE_AGENT_BASE_URL.`,
+            `Invincible-Agent needs a model: set ${MODEL_VARIABLE} in this agent's environment variables. Add its endpoint's API key as a secret: DEEPSEEK_API_KEY, ANTHROPIC_API_KEY or GEMINI_API_KEY, or INVINCIBLE_AGENT_API_KEY with INVINCIBLE_AGENT_BASE_URL for any OpenAI-compatible endpoint.`,
           ),
         );
 
