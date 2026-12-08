@@ -3,8 +3,9 @@
 # person who has read this version: from a root-owned copy of its commit, `bash fork/baseline/team-validate.sh`. For each
 # task of team-manifest.json, run.mjs validate applies its pull requests' changes in order onto its parent in the runner's
 # own clone of the repository (referenceOf), refuses a statement holding the reference's code, and runs its hidden check
-# walled (WALL: a dynamic user, no network) on the parent and on the reference. It writes <out>/manifest.json, the manifest
-# as found (each task's lists and reference tree, or why it left the set), and <out>/validate.json, for a person to read
+# walled (WALL: a dynamic user, no network) on the parent and on the reference, three times each: a test counts only where
+# its runs agree, a flaky one kept apart. It writes <out>/manifest.json, the manifest as found (each task's lists, flaky
+# tests and reference tree, or why it left the set), and <out>/validate.json, for a person to read
 # and commit. No zone runs or is touched: it writes the runner's work folder (/var/lib/invz-baseline: clones, packages)
 # and its own <out> alone.
 set -euo pipefail
