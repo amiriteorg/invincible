@@ -98,7 +98,8 @@ committed, the first the calibration.
   unit: the baseline's own table (`walled.nft`) marks the tasks' slice's loopback connections with a mark of their
   own, which lands on the slice's own listeners alone, as the zone's lands on the zone unit's alone. Its reach check
   reads the zone's server's root, dials its port and a listener of the zone's own on an ephemeral port from a task's
-  unit, where each must fail, and from the host, where none may. For Claude Code's and OpenCode's batches the
+  unit, where each must fail, and from the host, where none may; and the task's unit must reach a listener of its own
+  on 127.0.0.1 and on `::1`, as its tests do (#84's batch lost that). For Claude Code's and OpenCode's batches the
   installed agent's folder must be a real folder all the way from the zone's home, as the zone's user finds it, at
   walls, at the batch's start and before each task: a link on the way would have its hiding follow the link.
 - The zone's microVM socket stays off (`setup.sh` installs it, not enabled): `walls` and `run` refuse while it's enabled

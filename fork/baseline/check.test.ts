@@ -1316,6 +1316,9 @@ NodeTest.test(
       ["zone-listener", "127.0.0.1", 41234],
     ]);
     NodeAssert.deepEqual(unit.unreadable, ["/proc/4242/root/"]);
+    // And its own listeners in reach, on each loopback address, as a task's tests need them: the zone's mark aside.
+    NodeAssert.deepEqual(unit.ownListener, ["127.0.0.1", "::1"]);
+    NodeAssert.deepEqual(plan.ownListener, []);
     const all = [
       ...["node", "curl", "python3", "bun"].flatMap((name) => [
         `${name} allowed ok`,
@@ -1386,7 +1389,14 @@ NodeTest.test(
     NodeAssert.ok(
       !reachVerdict("", reachPlan({ github: "140.82.121.4", clients: {} })).includes("curl6"),
     );
-    const fromUnit = [...all, "zone-port ok", "zone-listener ok", "unreadable /proc/4242/root/ ok"];
+    const own = ["own-listener 127.0.0.1 ok", "own-listener ::1 ok"];
+    const fromUnit = [
+      ...all,
+      "zone-port ok",
+      "zone-listener ok",
+      ...own,
+      "unreadable /proc/4242/root/ ok",
+    ];
     NodeAssert.equal(reachVerdict(fromUnit.join("\n"), unit), null);
     NodeAssert.equal(
       reachVerdict(
@@ -1394,11 +1404,22 @@ NodeTest.test(
           ...all,
           "zone-port unclear (timed out)",
           "zone-listener reached",
+          ...own,
           "unreadable /proc/4242/root/ read",
         ].join("\n"),
         unit,
       ),
       'zone-port unclear (timed out); zone-listener reached; unreadable /proc/4242/root/ read; no "zone-port ok"; no "zone-listener ok"; no "unreadable /proc/4242/root/ ok"',
+    );
+    // A listener of its own out of reach (a mark that lands on no listener of the task's): its own tests would fail.
+    NodeAssert.equal(
+      reachVerdict(
+        fromUnit
+          .map((line) => (line === own[1] ? "own-listener ::1 ECONNREFUSED" : line))
+          .join("\n"),
+        unit,
+      ),
+      'own-listener ::1 ECONNREFUSED; no "own-listener ::1 ok"',
     );
     // A client that trusts no filter CA, a task repository let through, an address reached past the filter: each said.
     const said = all
@@ -1490,6 +1511,8 @@ NodeTest.test(
         ["broadcast", "255.255.255.255", 9, "udp"],
         ["multicast", "224.0.0.1", 9],
       ],
+      // Its own listeners: reached on each loopback address; one it can't listen on (no address of this host's) isn't.
+      ownListener: ["127.0.0.1", "::1", "192.0.2.1"],
       unreadable: [dir, NodePath.join(dir, "none"), file],
       timeout: 1000,
     });
@@ -1504,6 +1527,9 @@ NodeTest.test(
         ENETUNREACH: "multicast ok",
         EAFNOSUPPORT: "multicast unclear (EAFNOSUPPORT)",
       }[multicast] ?? `multicast met ${multicast}, neither Linux's word nor macOS's`,
+      "own-listener 127.0.0.1 ok",
+      "own-listener ::1 ok",
+      "own-listener 192.0.2.1 unlistened (EADDRNOTAVAIL)",
       `unreadable ${dir} read`,
       `unreadable ${NodePath.join(dir, "none")} ok`,
       `unreadable ${file} unclear (ENOTDIR)`,

@@ -6,12 +6,14 @@
 # ephemeral port as the zone's user, walled by the zone's drop-in lines, filter_dropin's) and the baseline's own table
 # loaded through the guard. Then reach.mjs from the stand-in zone's namespace and cgroup, and from a unit walled as a
 # task's (as the zone's user, in a slice of its own, with PIDs of its own and the zone's data hidden), where the zone's
-# port and listener, its process's root and its data, resolved's sockets and DoH must be out of reach; and the same
-# unwalled, the control, where each of those must come out otherwise. OpenCode's binary it reads as the zone's user from
-# the folder its last batch pinned: that batch's harness.json in /var/lib/invz-baseline/runs, which the runner writes as an
-# OpenCode batch starts. On a zone that has run none, the trial stops there, before any check, and says why. Whenever it
-# ends it takes down what it made, each only where it carries this run's label or mark, and its last lines list what of
-# it is left: nothing. It exits 1 if any check didn't hold.
+# port and listener, its process's root and its data, resolved's sockets and DoH must be out of reach, and its own
+# listeners on 127.0.0.1 and ::1 in reach; and the same unwalled, the control, where each of those out of reach must
+# come out otherwise (its own listeners are in reach there too, so the control leaves them out). OpenCode's binary it
+# reads as the zone's user from the folder its last batch pinned: that batch's harness.json in
+# /var/lib/invz-baseline/runs, which the runner writes as an OpenCode batch starts. On a zone that has run none, the
+# trial stops there, before any check, and says why. Whenever it ends it takes down what it made, each only where it
+# carries this run's label or mark, and its last lines list what of it is left: nothing. It exits 1 if any check didn't
+# hold.
 #
 # Not tried here: the zone's per-user egress table (fork/ultra/invz-egress.nft, `meta skuid`), which the stand-in zone and
 # the task's unit don't get, so the trial's control can run as the zone's user unwalled. Its rules (the private networks

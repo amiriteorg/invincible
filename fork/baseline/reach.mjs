@@ -288,6 +288,24 @@ for (const [check, host, port, protocol] of plan.dial ?? []) {
   );
 }
 
+// A task's own listeners, on an ephemeral port of each loopback address, dialled from itself: these must be reached, as
+// its own tests reach them. One it can't listen on isn't.
+for (const host of plan.ownListener ?? []) {
+  const server = NodeNet.createServer((socket) => socket.destroy());
+  let met;
+  try {
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, host, resolve);
+    });
+    met = await dial(host, server.address().port);
+  } catch (error) {
+    met = `unlistened (${error.code ?? error.message})`;
+  }
+  server.close();
+  lines.push(`own-listener ${host} ${met === "reached" ? "ok" : met}`);
+}
+
 // What a task's unit must not read: the zone's server's own view of the files, its process's root.
 for (const path of plan.unreadable ?? []) {
   let met = "read";

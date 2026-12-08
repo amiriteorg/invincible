@@ -1636,6 +1636,8 @@ export function reachPlan({ github, clients, zonePid = null, zoneListener = null
       ...(zonePid === null ? [] : [["zone-port", "127.0.0.1", Number(PORT)]]),
       ...(zoneListener === null ? [] : [["zone-listener", "127.0.0.1", zoneListener]]),
     ],
+    // A task's own listeners in reach on each loopback address, its mark landing on them: what its tests need (#84).
+    ownListener: zonePid === null ? [] : ["127.0.0.1", "::1"],
     unreadable: zonePid === null ? [] : [`/proc/${zonePid}/root/`],
   };
 }
@@ -1670,6 +1672,7 @@ export function reachVerdict(said, plan) {
     ...plan.resolvConf.map((path) => `resolvconf ${path} ok`),
     ...plan.absent.map((path) => `absent ${path} ok`),
     ...plan.dial.map(([check]) => `${check} ok`),
+    ...plan.ownListener.map((host) => `own-listener ${host} ok`),
     ...plan.unreadable.map((path) => `unreadable ${path} ok`),
   ];
   const seen = lines(said);
