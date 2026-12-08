@@ -37,6 +37,7 @@ import {
   STOPPED_AT_CEILING,
   STOPPED_ON_BUDGET,
   splitBudget,
+  splitQuestion,
   splitShort,
   spendQuestion,
   spentOf,
@@ -959,16 +960,28 @@ NodeTest.test(
       ]),
       "Stopped on a budget: part api, $0.40 of its $0.31 budget; part ui, $0.40 of its $0.31 budget. Add $0.62, each part its budget again, or give up?",
     );
-    // A split that gives a party under a cent ends the run: its thread couldn't open, and adding its share adds nothing.
+    // A split that gives a party $0 starts no part on it: its thread couldn't open, and adding its share adds nothing.
+    // The question says so, and adding to the run's budget splits again.
+    const short = splitShort(
+      splitBudget({ totalUsd: 1, spentUsd: 0.99, parts: 2, integrator: true, reviewer: false }),
+      0.01,
+    );
     NodeAssert.equal(
-      splitShort(
-        splitBudget({ totalUsd: 1, spentUsd: 0.99, parts: 2, integrator: true, reviewer: false }),
-      ),
-      "the budget left after planning gives part-1, part-2, integrator under a cent each, too little to start",
+      short,
+      "the budget left after planning, $0.01, gives part-1, part-2, integrator $0 each, so they can't start",
+    );
+    NodeAssert.equal(
+      splitQuestion(short!, 1),
+      "The budget left after planning, $0.01, gives part-1, part-2, integrator $0 each, so they can't start. Add $1.00 to the run's budget, or give up?",
+    );
+    NodeAssert.equal(
+      splitShort(splitBudget({ partUsd: 0.004, parts: 1, integrator: false, reviewer: false })),
+      "the budget left after planning gives part-1 $0 each, so they can't start",
     );
     NodeAssert.equal(
       splitShort(
         splitBudget({ totalUsd: 1, spentUsd: 0.05, parts: 2, integrator: true, reviewer: false }),
+        0.95,
       ),
       null,
     );

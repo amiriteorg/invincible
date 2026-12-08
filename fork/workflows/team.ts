@@ -13,6 +13,7 @@ import { branchName, repositoryOf, workBrief } from "./lib/loop.mjs";
 import { appendOnce } from "./lib/record.mjs";
 import { readTree } from "./lib/run-checks.mjs";
 import {
+  addForSplit,
   budgetNow,
   ceilingsPassed,
   clearTeam,
@@ -1070,19 +1071,36 @@ export default workflow(
     // Each party's budget, fixed here (TEAM.md, "Spend"): the parts, the integrator and the reviewer share what the
     // planner left. What one leaves unspent stays its own.
     if (budgeted) {
-      // The budget as it stands: an answer to add while planning raised it.
-      const now = yield* budgetNow("split/spent", run.id);
-      const shares = splitBudget({
-        totalUsd: now.budget.totalUsd,
-        spentUsd: now.total.pricedUsd,
-        partUsd: now.budget.partUsd,
-        parts: split ? plan.parts.length : 1,
-        integrator: split,
-        reviewer: split && payload.review === true && mode !== "merge",
-      });
-      const short = splitShort(shares);
-      if (short !== null) return yield* finish("failed", short);
-      if (shares !== null) yield* setShares("split", run.id, shares);
+      // The budget as it stands: an answer to add while planning raised it. A split that gives a party $0 starts no
+      // part on it: the team asks to add to the run's budget and splits again, or the run ends.
+      for (let round = 1; ; round += 1) {
+        const now = yield* budgetNow(round === 1 ? "split/spent" : `split/${round}/spent`, run.id);
+        const { totalUsd, partUsd } = now.budget;
+        const shares = splitBudget({
+          totalUsd,
+          spentUsd: now.total.pricedUsd,
+          partUsd,
+          parts: split ? plan.parts.length : 1,
+          integrator: split,
+          reviewer: split && payload.review === true && mode !== "merge",
+        });
+        const short = splitShort(
+          shares,
+          totalUsd === undefined ? undefined : totalUsd - now.total.pricedUsd,
+        );
+        if (short === null) {
+          if (shares !== null) yield* setShares("split", run.id, shares);
+          break;
+        }
+        if (bounds.budget.totalUsd === undefined) return yield* finish("failed", short);
+        asks += 1;
+        const more = yield* addForSplit(`split/${round}`, {
+          team: run.id,
+          start: bounds.budget,
+          why: short,
+        });
+        if (!more) return yield* finish("failed", short);
+      }
     }
 
     let thread: ThreadRef;

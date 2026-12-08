@@ -9,6 +9,7 @@ import {
   raiseBudget,
   spendQuestion,
   spentOf,
+  splitQuestion,
 } from "./team.mjs";
 
 const Thread = Schema.Struct({
@@ -132,38 +133,54 @@ export function spendRead(name, { team, part }) {
  * `{ go, asked }`.
  */
 export function spendCheck(name, { team, start }) {
-  const { step, ask } = T3;
   return Effect.gen(function* () {
-    const read = yield* step(name, { returns: Read }, readSpend(team));
+    const read = yield* T3.step(name, { returns: Read }, readSpend(team));
     const reached = reachedOf(read);
     if (reached === null) return { go: true, asked: false };
     const adds = start.totalUsd ?? reached.budgetUsd;
-    const answer = yield* ask(`${name}/ask`, {
+    const go = yield* askToRaise(name, { team, title: spendQuestion(reached, adds), adds });
+    return { go, asked: true };
+  });
+}
+
+/**
+ * The team's look at a split that gives a party $0 (`why`, team.mjs `splitShort`): no part starts on it. It asks a
+ * person once whether to add what the run's budget was at `start`, to split again. Whether to.
+ */
+export function addForSplit(name, { team, start, why }) {
+  return askToRaise(name, {
+    team,
+    title: splitQuestion(why, start.totalUsd),
+    adds: start.totalUsd,
+  });
+}
+
+// Asks a person once, `title` saying why; adding raises the run's budget by `adds` in one write that names this step,
+// so a replay applies it once. Whether to go on.
+const askToRaise = (name, { team, title, adds }) =>
+  Effect.gen(function* () {
+    const answer = yield* T3.ask(`${name}/ask`, {
       kind: "spend",
-      title: spendQuestion(reached, adds),
+      title,
       choices: ["add", "give up"],
       timeout: "3 days",
     });
-    if (Option.isNone(answer) || answer.value.choice !== "add") return { go: false, asked: true };
+    if (Option.isNone(answer) || answer.value.choice !== "add") return false;
     const key = `${name}/add`;
-    yield* step(
+    yield* T3.step(
       key,
       { returns: Schema.Boolean },
       Effect.as(
         budgetOf(team).update((current) => {
-          const budget = Option.getOrElse(current, () => read.budget);
+          const budget = Option.getOrElse(current, () => ({}));
           if (budget.applied?.includes(key)) return budget;
-          return {
-            ...raiseBudget(budget, reached.budget, adds),
-            applied: [...(budget.applied ?? []), key],
-          };
+          return { ...raiseBudget(budget, "run", adds), applied: [...(budget.applied ?? []), key] };
         }),
         true,
       ),
     );
-    return { go: true, asked: true };
+    return true;
   });
-}
 
 /** Each party's budget, fixed at the split (team.mjs `splitBudget`): a replay keeps what was set. */
 export function setShares(name, team, shares) {

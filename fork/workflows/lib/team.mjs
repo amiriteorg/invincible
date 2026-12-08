@@ -675,13 +675,19 @@ export function ceilingQuestion(why, stopped) {
 }
 
 /**
- * Why the run can't go on past the split (`splitBudget`'s `shares`): a party whose share is under a cent can't open a
- * thread, and adding its share again would add nothing. Null when every party has at least a cent.
+ * Why no part starts on a split (`splitBudget`'s `shares`, `leftUsd` what the run's budget left after planning): a
+ * party whose share is $0 can't open a thread, and adding its share again would add nothing. Null when none is $0.
  */
-export function splitShort(shares) {
+export function splitShort(shares, leftUsd) {
   const short = Object.entries(shares ?? {}).flatMap(([party, usd]) => (usd < 0.01 ? [party] : []));
   if (short.length === 0) return null;
-  return `the budget left after planning gives ${short.join(", ")} under a cent each, too little to start`;
+  const left = leftUsd === undefined ? "" : `, ${dollars(Math.max(0, leftUsd))},`;
+  return `the budget left after planning${left} gives ${short.join(", ")} $0 each, so they can't start`;
+}
+
+/** The question for a split `splitShort` stopped (`why`): adding `addUsd` to the run's budget splits it again. */
+export function splitQuestion(why, addUsd) {
+  return `${why.charAt(0).toUpperCase()}${why.slice(1)}. Add ${dollars(addUsd)} to the run's budget, or give up?`;
 }
 
 /**
