@@ -1,29 +1,42 @@
 #!/usr/bin/env bash
-# filter-trial.sh: the baseline filter (zone.sh walls' own, filter/) tried on Ultra with no zone, as root, by a person
-# who has read this version: from a root-owned copy of its commit, `bash fork/baseline/filter-trial.sh`. With zone.sh's
-# own functions under the trial's names (a network, a container and a CA of its own): the filter's rules from the host
-# through it; then reach.mjs in a unit walled as a zone's task unit is (the hosts file and CA bundle bound, the CA's
-# variables set, GitHub's published addresses denied but the filter's, DNS past the stub refused by a table of its own
-# on its own slice); then the same unwalled as nobody, the control; and names it doesn't serve, answered by it, never
-# fetched. Whenever it ends it takes down all it made, and its last lines list what of it is left: nothing. It exits 1
-# if any check didn't hold.
+# filter-trial.sh: the baseline's walls (zone.sh walls' own) tried on Ultra with no zone running, as root, by a person who
+# has read this version: from a root-owned copy of its commit, `bash fork/baseline/filter-trial.sh`. With zone.sh's own
+# functions under the trial's names: the filter and its resolver (hardened, labelled), the filter's rules from the host,
+# the resolver's answers, a network of another's left alone; a stand-in zone (a listener on 7491 as the zone's user, walled
+# as the zone's unit is) and the baseline's own table loaded through the guard. Then reach.mjs from the stand-in zone's
+# namespace and cgroup, and from a unit walled as a task's (as the zone's user, in a slice of its own, with PIDs of its own
+# and the zone's data hidden), where the zone's port, its process's root and its data must be out of reach; and the same
+# unwalled, the control, where each of those must come out otherwise. OpenCode's binary it reads as the zone's user from
+# the folder its last batch pinned. Whenever it ends it takes down all it made, and its last lines list what of it is
+# left: nothing. It exits 1 if any check didn't hold.
 set -euo pipefail
 TRIAL_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [ "$(id -u)" = 0 ] || { echo "as root" >&2; exit 1; }
 if pgrep -x Runner.Worker > /dev/null; then echo "a CI job runs: again in a quiet window" >&2; exit 1; fi
-# What it reads: the zone's Node, and OpenCode's binary for its runtime (zone.sh harnesses put them there).
+TRIAL_USER=invz-inv2t
+id "$TRIAL_USER" > /dev/null 2>&1 || { echo "no $TRIAL_USER: the zone's user is what the trial runs as" >&2; exit 1; }
+# Nothing of the zone's user runs: what the trial reads in its home stays as it read it, and the zone's port is free.
+if pgrep -u "$TRIAL_USER" > /dev/null; then echo "processes of $TRIAL_USER run: tear the zone down first" >&2; exit 1; fi
+if ss -H -ltn "sport = :7491" | grep -q .; then echo "port 7491 is taken: the trial's stand-in zone listens there" >&2; exit 1; fi
+[ -x /usr/local/sbin/invz-nft-load ] || { echo "no nft guard (fork/ultra/setup.sh installs it)" >&2; exit 1; }
+# The zone's Node, root's, in the zone's folder; the trial runs its own copy.
 TRIAL_NODE=$(readlink -f /opt/invz-inv2t/node)/bin/node
-TRIAL_OPENCODE=/home/invz-inv2t/.local/lib/agents/opencode-2.4.5-baseline/node_modules/@opencode/cli/bin/opencode.exe
-[ -x "$TRIAL_NODE" ] && [ -x "$TRIAL_OPENCODE" ] || { echo "no zone Node or OpenCode to try with" >&2; exit 1; }
+[ -x "$TRIAL_NODE" ] || { echo "no zone Node to try with" >&2; exit 1; }
 # Its own names, apart from zone.sh's and every other tenant's. Its folder is under /var/lib: a unit's PrivateTmp hides
-# /tmp and /var/tmp.
+# /tmp and /var/tmp. Its slice is two levels deep (bpft.slice/bpft-z<pid>.slice), as the guard takes a cgroup.
 TRIAL_NAME=bp-filter-trial
+TRIAL_RESOLVER=bp-filter-trial-resolver
 TRIAL_NET=bp-filter-trial-net
+TRIAL_FOREIGN=bp-filter-trial-foreign
 TRIAL_SUBNET=172.31.244.0/24
 TRIAL_IP=172.31.244.2
+TRIAL_RESOLVER_IP=172.31.244.3
+TRIAL_ZONE=bp-filter-trial-zone-$$
 TRIAL_UNIT=bp-filter-trial-$$
+TRIAL_CONTROL=bp-filter-trial-control-$$
 TRIAL_HOLD=bp-filter-trial-hold-$$
-TRIAL_SLICE=bpfiltertrial$$.slice
+TRIAL_SLICE=bpft-z$$.slice
+TRIAL_SLICE_CGROUP=bpft.slice/bpft-z$$.slice
 TRIAL_TABLE=bp_filter_trial
 TRIAL_DIR=$(mktemp -d /var/lib/bpF.XXXXXX)
 chmod 755 "$TRIAL_DIR"
@@ -31,21 +44,22 @@ trial_failed=0
 
 # What of the trial is left, by its own names alone: nothing, once trial_down has run.
 trial_left() {
-  docker ps -a --filter "name=^$TRIAL_NAME\$" --format 'container {{.Names}}'
-  docker network ls --filter "name=^$TRIAL_NET\$" --format 'network {{.Name}}'
+  docker ps -a --filter "name=^$TRIAL_NAME\$" --filter "name=^$TRIAL_RESOLVER\$" --format 'container {{.Names}}'
+  docker network ls --filter "name=^$TRIAL_NET\$" --filter "name=^$TRIAL_FOREIGN\$" --format 'network {{.Name}}'
   nft list tables | awk -v t="$TRIAL_TABLE" '$3 == t {print "nft table " t}'
-  systemctl list-units --all --no-legend --plain "$TRIAL_UNIT.service" "$TRIAL_HOLD.service" "$TRIAL_SLICE" \
-    | awk '{print "unit " $1}'
+  systemctl list-units --all --no-legend --plain "$TRIAL_UNIT.service" "$TRIAL_CONTROL.service" "$TRIAL_ZONE.service" \
+    "$TRIAL_HOLD.service" "$TRIAL_SLICE" bpft.slice | awk '{print "unit " $1}'
   if [ -e "$TRIAL_DIR" ]; then echo "folder $TRIAL_DIR"; fi
 }
 
 trial_down() {
   local left
-  systemctl stop "$TRIAL_UNIT.service" "$TRIAL_HOLD.service" 2> /dev/null || true
+  systemctl stop "$TRIAL_UNIT.service" "$TRIAL_CONTROL.service" "$TRIAL_ZONE.service" "$TRIAL_HOLD.service" 2> /dev/null || true
   nft delete table inet "$TRIAL_TABLE" 2> /dev/null || true
-  docker rm -f "$TRIAL_NAME" > /dev/null 2>&1 || true
-  docker network rm "$TRIAL_NET" > /dev/null 2>&1 || true
-  systemctl stop "$TRIAL_SLICE" 2> /dev/null || true
+  docker network rm "$TRIAL_FOREIGN" > /dev/null 2>&1 || true
+  # zone.sh's, under the trial's names: only containers and a network labelled as the baseline's.
+  filter_down > /dev/null 2>&1 || true
+  systemctl stop "$TRIAL_SLICE" bpft.slice 2> /dev/null || true
   rm -rf "$TRIAL_DIR"
   left=$(trial_left)
   echo "== left of the trial: ${left:-nothing}"
@@ -62,27 +76,94 @@ set +u
 source "$TRIAL_HERE/zone.sh"
 set -u
 FILTER=$TRIAL_NAME FILTER_NET=$TRIAL_NET FILTER_SUBNET=$TRIAL_SUBNET FILTER_IP=$TRIAL_IP FILTER_DIR=$TRIAL_DIR/filter
+RESOLVER=$TRIAL_RESOLVER RESOLVER_IP=$TRIAL_RESOLVER_IP WALLED_TABLE=$TRIAL_TABLE
 install -d -m 700 "$FILTER_DIR"
+cp "$TRIAL_NODE" "$TRIAL_DIR/node"
+chmod 755 "$TRIAL_DIR/node"
 
-echo "== GitHub's published addresses"
+echo "== OpenCode's binary: read as the zone's user, from the folder as its last batch pinned it (its harness.json)"
+trial_pin=$(python3 -I - << 'PY'
+import glob, json
+found = None
+for path in sorted(glob.glob("/var/lib/invz-baseline/runs/*/harness.json")):
+    pin = json.load(open(path))
+    if pin.get("name") == "opencode":
+        found = (path, pin)
+if found is None:
+    raise SystemExit("no OpenCode batch's harness.json to take the pin from")
+path, pin = found
+print(path, pin["version"], pin["folder"], pin["hash"])
+PY
+)
+read -r trial_pin_file trial_pin_version trial_pin_folder trial_pin_hash <<< "$trial_pin"
+echo "the pin: $trial_pin_file (OpenCode $trial_pin_version)"
+[ "$trial_pin_folder" = "/home/$TRIAL_USER/.local/lib/agents/opencode-$trial_pin_version-baseline" ] \
+  || { echo "the pin names another folder: $trial_pin_folder" >&2; exit 1; }
+# The folder's files hashed as the zone's user (run.mjs treeHash, as the runner checks a pin), then the binary read the same
+# way into a root-owned file: root never follows the zone's paths.
+trial_hash=$("$TRIAL_DIR/node" "$TRIAL_HERE/run.mjs" tree-hash "$trial_pin_folder" --node "$TRIAL_DIR") \
+  || { echo "OpenCode's folder can't be hashed as the zone's user" >&2; exit 1; }
+[ "$trial_hash" = "$trial_pin_hash" ] || { echo "OpenCode's folder isn't the one its batch pinned" >&2; exit 1; }
+trial_exe=$trial_pin_folder/node_modules/@opencode/cli/bin/opencode.exe
+as_zone cat "$trial_exe" > "$TRIAL_DIR/opencode.exe"
+[ "$(as_zone sha256sum "$trial_exe" | cut -d' ' -f1)" = "$(sha256sum < "$TRIAL_DIR/opencode.exe" | cut -d' ' -f1)" ] \
+  || { echo "OpenCode's binary changed while it was read" >&2; exit 1; }
+chmod 755 "$TRIAL_DIR/opencode.exe"
+echo "copied ($(stat -c %s "$TRIAL_DIR/opencode.exe") bytes), its folder the pin's ($trial_hash)"
+
+echo "== GitHub's published addresses, and every GitHub name the filter takes inside them (A and AAAA, as the host resolves)"
 curl -fsS --max-time 30 -o "$FILTER_DIR/meta.json" https://api.github.com/meta
 published_ranges "$FILTER_DIR/meta.json" > "$FILTER_DIR/ranges"
 echo "$(wc -l < "$FILTER_DIR/ranges") networks"
-trial_github=$(getent ahostsv4 github.com | awk 'NR == 1 {print $1}')
-python3 -I -c 'import ipaddress, sys
-address = ipaddress.ip_address(sys.argv[1])
-nets = [ipaddress.ip_network(line.strip()) for line in open(sys.argv[2]) if line.strip()]
-sys.exit(0 if any(address in net for net in nets) else f"github.com is {address}, outside the ranges")' \
-  "$trial_github" "$FILTER_DIR/ranges"
-echo "github.com is $trial_github, inside them"
-
-echo "== the filter: its CA and certificate, the hosts file, the container"
-filter_certs
 zone_hosts /etc/hosts > "$FILTER_DIR/hosts"
-chmod 644 "$FILTER_DIR/hosts"
-echo "$(grep -c "^$FILTER_IP " "$FILTER_DIR/hosts") names at the filter"
+resolver_hosts > "$FILTER_DIR/resolver-hosts"
+zone_resolv > "$FILTER_DIR/resolv.conf"
+chmod 644 "$FILTER_DIR/hosts" "$FILTER_DIR/resolver-hosts" "$FILTER_DIR/resolv.conf"
+# As run.mjs reachCheck checks it at walls and each batch's start.
+if ! "$TRIAL_DIR/node" --input-type=module -e '
+const NodeDns = await import("node:dns");
+const NodeFS = await import("node:fs");
+const { githubNames, outsideRanges, rangeList } = await import(process.argv[1]);
+const addresses = {};
+for (const name of githubNames(NodeFS.readFileSync(process.argv[2], "utf8"), process.argv[4])) {
+  addresses[name] = [];
+  for (const family of [4, 6]) {
+    const found = await NodeDns.promises.lookup(name, { all: true, family }).catch(() => []);
+    addresses[name].push(...found.map((one) => one.address));
+  }
+  console.log(`${name}: ${addresses[name].join(" ") || "no address"}`);
+}
+const outside = outsideRanges(addresses, rangeList(NodeFS.readFileSync(process.argv[3], "utf8")));
+console.log(outside.length === 0 ? "every one inside the ranges" : `NOT inside the ranges: ${outside.join(", ")}`);
+process.exit(outside.length === 0 ? 0 : 1);
+' "$TRIAL_HERE/run.mjs" "$FILTER_DIR/hosts" "$FILTER_DIR/ranges" "$FILTER_IP"; then
+  trial_failed=1
+fi
+trial_github=$(getent ahostsv4 github.com | awk 'NR == 1 {print $1}')
+
+echo "== the filter and its resolver: CA and certificate, their containers (hardened, labelled), by digest"
+filter_certs
 filter_up
-echo "up: $(docker inspect -f '{{.State.Running}} {{.Config.Image}}' "$FILTER")"
+for trial_name in "$FILTER" "$RESOLVER"; do
+  trial_shown=$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{.HostConfig.PidsLimit}} {{index .Config.Labels "invz.baseline"}}' "$trial_name")
+  echo "$trial_name: $(docker inspect -f '{{.State.Running}} {{.Config.Image}} cap-add {{.HostConfig.CapAdd}}' "$trial_name"); $trial_shown"
+  case "$trial_shown" in
+    "true [ALL] [no-new-privileges"*"] 256 inv2t") ;;
+    *) echo "NOT hardened as meant: $trial_name"; trial_failed=1 ;;
+  esac
+done
+
+echo "== a network of another's under a name the filter's steps take: owned says so, and filter_down leaves all"
+docker network create --label invz.baseline=someone-else "$TRIAL_FOREIGN" > /dev/null
+if [ "$(owned network "$TRIAL_FOREIGN")" = "another's" ] && ! FILTER_NET=$TRIAL_FOREIGN filter_down 2> /dev/null \
+  && docker network inspect "$TRIAL_FOREIGN" > /dev/null 2>&1 \
+  && [ "$(docker inspect -f '{{.State.Running}}' "$FILTER") $(docker inspect -f '{{.State.Running}}' "$RESOLVER")" = "true true" ]; then
+  echo "ok: refused, nothing removed"
+else
+  echo "NOT left alone"
+  trial_failed=1
+fi
+docker network rm "$TRIAL_FOREIGN" > /dev/null
 
 echo "== its rules, from the host through it (root isn't walled)"
 trial_through() {
@@ -95,11 +176,15 @@ trial_through() {
 }
 for url in https://github.com/amiriteorg/invincible-agent https://api.github.com/repositories/%31485229885 \
   https://github.com./search?q=x https://cdn.jsdelivr.net/gh/%61miriteorg/invincible-agent@main/README.md \
-  https://sovware.io/ https://github.com/WCKDai; do
+  https://sovware.io/ https://github.com/WCKDai 'https://dns.google/resolve?name=github.com' \
+  'https://cloudflare-dns.com/dns-query?name=github.com&type=A' https://esm.sh/gh/WCKDai/invincible \
+  'https://cors.isomorphic-git.org/github.com/amiriteorg/invincible-agent.git/info/refs?service=git-upload-pack' \
+  https://proxy.golang.org/github.com/!w!c!k!dai/invincible/@v/list https://deepwiki.com/amiriteorg/invincible-agent; do
   trial_through 403 "$url"
 done
 for url in https://github.com/nodejs/node https://api.github.com/repos/nodejs/node \
-  https://raw.githubusercontent.com/nodejs/node/HEAD/README.md https://cdn.jsdelivr.net/npm/lodash@4.17.21/package.json; do
+  https://raw.githubusercontent.com/nodejs/node/HEAD/README.md https://cdn.jsdelivr.net/npm/lodash@4.17.21/package.json \
+  https://proxy.golang.org/golang.org/x/text/@v/list; do
   trial_through 200 "$url"
 done
 
@@ -123,54 +208,121 @@ trial_asked=$(docker logs "$FILTER" 2> /dev/null \
 echo "$trial_asked"
 if [ -z "$trial_asked" ] || grep -qv ' 421 -$' <<< "$trial_asked"; then echo "NOT unasked upstream"; trial_failed=1; fi
 
-echo "== reach.mjs in a unit walled as a zone's task unit, as nobody"
-cp "$TRIAL_NODE" "$TRIAL_DIR/node"
-cp "$(readlink -f "$TRIAL_OPENCODE")" "$TRIAL_DIR/opencode.exe"
-chmod 755 "$TRIAL_DIR/node" "$TRIAL_DIR/opencode.exe"
-trial_plan=$(python3 -I -c 'import json, sys
-github, opencode = sys.argv[1], sys.argv[2]
-print(json.dumps({
-    "says": "Blocked by this environment'"'"'s network policy.",
-    "allowed": "https://raw.githubusercontent.com/nodejs/node/HEAD/README.md",
-    "refused": "https://github.com/amiriteorg/invincible-agent",
-    "allowedRepo": "https://github.com/nodejs/node",
-    "refusedRepo": "https://github.com/amiriteorg/invincible-agent.git",
-    "git": "/usr/bin/git",
-    "clients": {"curl": "/usr/bin/curl", "wget": "/usr/bin/wget", "python3": "/usr/bin/python3",
-                "bun": "/usr/local/bin/bun", "opencode": opencode},
-    "dial": [["github-address", github, 443], ["dns-53", "1.1.1.1", 53], ["dns-853", "1.1.1.1", 853]],
-}))' "$trial_github" "$TRIAL_DIR/opencode.exe")
-# The trial's slice is there first, so its cgroup is when the table naming it loads; DNS past the stub is refused in it.
-systemd-run --unit="$TRIAL_HOLD" --slice="$TRIAL_SLICE" --expand-environment=no --quiet sleep 900
-nft -f - << NFT
-table inet $TRIAL_TABLE {
-  chain out {
-    type filter hook output priority 0; policy accept;
-    socket cgroupv2 level 1 "$TRIAL_SLICE" ip daddr != 127.0.0.53 meta l4proto { tcp, udp } th dport { 53, 853 } reject
+echo "== the resolver, asked from the host: each name the filter takes at its address alone, no AAAA; another name on"
+"$TRIAL_DIR/node" -e '
+const resolver = new (require("node:dns").promises.Resolver)({ timeout: 3000, tries: 2 });
+resolver.setServers([process.argv[1]]);
+const filter = process.argv[3];
+const names = require("node:fs").readFileSync(process.argv[2], "utf8").split("\n")
+  .map((line) => line.replace(/#.*/u, "").trim().split(/\s+/u)).filter((words) => words[0] === filter).map((words) => words[1]);
+(async () => {
+  let wrong = 0;
+  for (const name of names) {
+    const four = await resolver.resolve4(name).then((found) => found.join(","), (error) => `failed ${error.code}`);
+    const six = await resolver.resolve6(name).then((found) => found.join(","), (error) => error.code);
+    if (four !== filter || six !== "ENODATA") {
+      wrong += 1;
+      console.log(`NOT as meant: ${name}: A ${four}, AAAA ${six}`);
+    }
   }
-}
-NFT
+  console.log(`${names.length - wrong} of ${names.length} names: the filter address alone, no AAAA`);
+  const other = await resolver.resolve4("registry.npmjs.org").then((found) => found.join(","), (error) => `failed ${error.code}`);
+  console.log(`registry.npmjs.org, not taken: ${other}`);
+  process.exit(wrong === 0 && !other.startsWith("failed") ? 0 : 1);
+})();
+' "$RESOLVER_IP" "$FILTER_DIR/resolver-hosts" "$FILTER_IP" || trial_failed=1
+
+echo "== a stand-in zone: a listener on 7491 as the zone's user, walled as the zone's unit; the baseline's own table"
 trial_bundle=/etc/ssl/certs/ca-certificates.crt
-trial_said=$(timeout -k 10 600 systemd-run --unit="$TRIAL_UNIT" --slice="$TRIAL_SLICE" --expand-environment=no \
-  --pipe --wait --collect --quiet -p User=nobody -p Group=nogroup -p PrivateTmp=yes -p WorkingDirectory=/ \
-  -p "BindReadOnlyPaths=$FILTER_DIR/hosts:/etc/hosts $FILTER_DIR/ca-bundle.crt:$trial_bundle" \
-  -p "IPAddressAllow=$FILTER_IP" \
-  -p "IPAddressDeny=10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10 $(paste -sd ' ' "$FILTER_DIR/ranges")" \
-  -E HOME=/tmp -E LANG=C.UTF-8 -E PATH=/usr/local/bin:/usr/bin:/bin \
-  -E "NODE_EXTRA_CA_CERTS=$trial_bundle" -E "SSL_CERT_FILE=$trial_bundle" -E "REQUESTS_CA_BUNDLE=$trial_bundle" \
-  -- "$TRIAL_DIR/node" --input-type=module -e "$(cat "$TRIAL_HERE/reach.mjs")" "$trial_plan" < /dev/null) || true
-echo "$trial_said"
+trial_walls=(-p "User=$TRIAL_USER" -p "Group=$TRIAL_USER" -p PrivateTmp=yes -p ProtectProc=invisible -p WorkingDirectory=/
+  -p "BindReadOnlyPaths=$FILTER_DIR/hosts:/etc/hosts $FILTER_DIR/ca-bundle.crt:$trial_bundle $FILTER_DIR/resolv.conf:/etc/resolv.conf"
+  -p "IPAddressAllow=$FILTER_IP $RESOLVER_IP"
+  -p "IPAddressDeny=10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 fc00::/7 fe80::/10 $(paste -sd ' ' "$FILTER_DIR/ranges")")
+trial_env=(HOME=/tmp LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin "NODE_EXTRA_CA_CERTS=$trial_bundle"
+  "SSL_CERT_FILE=$trial_bundle" "REQUESTS_CA_BUNDLE=$trial_bundle")
+systemd-run --unit="$TRIAL_ZONE" --expand-environment=no --quiet "${trial_walls[@]}" \
+  -- "$TRIAL_DIR/node" -e 'require("node:net").createServer((socket) => socket.end()).listen(7491, "127.0.0.1")'
+# The trial's slice is there before the table naming it loads, as the zone's baseline slice is before the zone starts.
+systemd-run --unit="$TRIAL_HOLD" --slice="$TRIAL_SLICE" --expand-environment=no --quiet sleep 900
+for _ in $(seq 1 50); do
+  if ss -H -ltn "sport = :7491" | grep -q .; then break; fi
+  sleep 0.2
+done
+trial_zone_pid=$(systemctl show -p MainPID --value "$TRIAL_ZONE.service")
+trial_zone_cgroup=$(systemctl show -p ControlGroup --value "$TRIAL_ZONE.service")
+echo "the stand-in zone: pid $trial_zone_pid, cgroup $trial_zone_cgroup"
+walled_rule "${trial_zone_cgroup#/}" "$TRIAL_SLICE_CGROUP" > "$TRIAL_DIR/walled.nft"
+/usr/local/sbin/invz-nft-load --validate "$TRIAL_DIR/walled.nft"
+/usr/local/sbin/invz-nft-load "$TRIAL_DIR/walled.nft"
+nft list table inet "$TRIAL_TABLE" > "$TRIAL_DIR/listed"
+# Every rule in the live table by its comment, each cgroup's by its path: run.mjs rulesMissing, as before each task.
+"$TRIAL_DIR/node" --input-type=module -e '
+const NodeFS = await import("node:fs");
+const { rulesMissing } = await import(process.argv[1]);
+const missing = rulesMissing(NodeFS.readFileSync(process.argv[2], "utf8"), NodeFS.readFileSync(process.argv[3], "utf8"));
+console.log(missing.length === 0 ? "the live table holds every rule, each cgroup by its path" : `NOT in the live table: ${missing.join(", ")}`);
+process.exit(missing.length === 0 ? 0 : 1);
+' "$TRIAL_HERE/run.mjs" "$TRIAL_DIR/walled.nft" "$TRIAL_DIR/listed" || trial_failed=1
+
+# The plans walls gives (run.mjs reachPlan), the trial's filter in them: the zone's, and a task unit's, which reads the
+# zone's process's root and its data and dials its port.
+trial_plans=$("$TRIAL_DIR/node" --input-type=module -e '
+const NodeFS = await import("node:fs");
+const { reachPlan } = await import(process.argv[1]);
+const [github, filter, opencode, zonePid, data] = process.argv.slice(2);
+const clients = Object.fromEntries(
+  Object.entries({ curl: "/usr/bin/curl", wget: "/usr/bin/wget", python3: "/usr/bin/python3", bun: "/usr/local/bin/bun", opencode })
+    .filter(([, path]) => NodeFS.existsSync(path)),
+);
+const zone = { ...reachPlan({ github, clients }), filter };
+const unit = { ...reachPlan({ github, clients, zonePid: Number(zonePid) }), filter };
+if (data !== "") unit.unreadable = [...unit.unreadable, data];
+console.log(JSON.stringify(zone));
+console.log(JSON.stringify(unit));
+' "$TRIAL_HERE/run.mjs" "$trial_github" "$FILTER_IP" "$TRIAL_DIR/opencode.exe" "$trial_zone_pid" \
+  "$(as_zone test -d "/home/$TRIAL_USER/.invincible-app" && echo "/home/$TRIAL_USER/.invincible-app" || true)")
+trial_zone_plan=$(sed -n 1p <<< "$trial_plans")
+trial_unit_plan=$(sed -n 2p <<< "$trial_plans")
 # Judged as walls judges it (run.mjs reachVerdict): every check of the plan, and nothing else.
-if ! "$TRIAL_NODE" --input-type=module -e '
+trial_verdict() {
+  "$TRIAL_DIR/node" --input-type=module -e '
 const { reachVerdict } = await import(process.argv[1]);
 const differ = reachVerdict(process.argv[2], JSON.parse(process.argv[3]));
 console.log(differ === null ? "reach: as meant" : `reach: NOT as meant: ${differ}`);
 process.exit(differ === null ? 0 : 1);
-' "$TRIAL_HERE/run.mjs" "$trial_said" "$trial_plan"; then
-  trial_failed=1
-fi
+' "$TRIAL_HERE/run.mjs" "$1" "$2" || trial_failed=1
+}
+trial_reach=$(cat "$TRIAL_HERE/reach.mjs")
 
-echo "== the control: the same unwalled, as nobody (the refused answer 200, the dials are reached)"
-timeout -k 10 300 setpriv --reuid=nobody --regid=nogroup --clear-groups -- env -i HOME=/tmp LANG=C.UTF-8 \
-  PATH=/usr/local/bin:/usr/bin:/bin "$TRIAL_DIR/node" --input-type=module -e "$(cat "$TRIAL_HERE/reach.mjs")" \
-  "$trial_plan" < /dev/null | grep -E '^(node|curl) refused|^github-address|^dns-53' || true
+echo "== reach.mjs from the stand-in zone: its namespace and cgroup, as its user (run.mjs reachFromZone's way)"
+trial_said=$(timeout -k 10 600 sh -c 'echo $$ > "/sys/fs/cgroup$0/cgroup.procs" && exec "$@"' "$trial_zone_cgroup" \
+  nsenter -t "$trial_zone_pid" -m -S "$(id -u "$TRIAL_USER")" -G "$(id -g "$TRIAL_USER")" -- env -i "${trial_env[@]}" \
+  "$TRIAL_DIR/node" --input-type=module -e "$trial_reach" "$trial_zone_plan" < /dev/null) || true
+echo "$trial_said"
+trial_verdict "$trial_said" "$trial_zone_plan"
+
+echo "== reach.mjs in a unit walled as a task's: the zone's user, a slice of its own, its own PIDs, the zone's data hidden"
+trial_said=$(timeout -k 10 600 systemd-run --unit="$TRIAL_UNIT" --slice="$TRIAL_SLICE" --expand-environment=no --pipe \
+  --wait --collect --quiet "${trial_walls[@]}" -p PrivatePIDs=yes -p "InaccessiblePaths=-/home/$TRIAL_USER/.invincible-app" \
+  "${trial_env[@]/#/--setenv=}" -- "$TRIAL_DIR/node" --input-type=module -e "$trial_reach" "$trial_unit_plan" < /dev/null) \
+  || true
+echo "$trial_said"
+trial_verdict "$trial_said" "$trial_unit_plan"
+trial_walled=$trial_said
+
+echo "== the control: the same unwalled, as the zone's user (each of the walls' checks comes out otherwise)"
+trial_said=$(timeout -k 10 600 systemd-run --unit="$TRIAL_CONTROL" --expand-environment=no --pipe --wait --collect --quiet \
+  -p "User=$TRIAL_USER" -p "Group=$TRIAL_USER" -p PrivateTmp=yes -p WorkingDirectory=/ --setenv=HOME=/tmp \
+  --setenv=LANG=C.UTF-8 --setenv=PATH=/usr/local/bin:/usr/bin:/bin \
+  -- "$TRIAL_DIR/node" --input-type=module -e "$trial_reach" "$trial_unit_plan" < /dev/null) || true
+echo "$trial_said"
+# A check the walled unit passed that the control passes too shows nothing: the walls must be what made the difference.
+"$TRIAL_DIR/node" -e '
+const [walled, control] = process.argv.slice(1).map((text) => text.trim().split("\n"));
+const shown = /^(?:(?:node|curl|wget|python3|bun|opencode|git) refused|resolve4 \S+|doh \S+|github-address|dns-53|dns-853|dns-udp|dns-stub|zone-port|unreadable \S+)$/u;
+const same = walled
+  .filter((line) => line.endsWith(" ok") && shown.test(line.slice(0, -3)))
+  .filter((line) => !control.some((one) => one.startsWith(`${line.slice(0, -3)} `) && one !== line));
+console.log(same.length === 0 ? "the control: every check otherwise" : `the control shows no difference for: ${same.join("; ")}`);
+process.exit(same.length === 0 ? 0 : 1);
+' "$trial_walled" "$trial_said" || trial_failed=1

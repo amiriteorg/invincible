@@ -1668,6 +1668,11 @@ NodeTest.test(
       ),
       ["github.com 20.27.177.113", "raw.githubusercontent.com 2a04:4e42::133"],
     );
+    // An IPv4 address as a lookup for IPv6 may give it (macOS's getaddrinfo maps it): judged as the IPv4 address it is.
+    NodeAssert.deepEqual(
+      outsideRanges({ "github.com": ["::ffff:140.82.121.4", "::FFFF:20.27.177.113"] }, ranges),
+      ["github.com ::FFFF:20.27.177.113"],
+    );
   },
 );
 
