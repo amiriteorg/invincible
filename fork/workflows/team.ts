@@ -456,11 +456,15 @@ export default workflow(
         );
         for (const { index, result } of fixed) {
           const current = parts[index]!;
-          // A fix that ended without a head keeps the part's last one.
+          // A fix whose run ended without a head or a thread keeps the part's last ones.
           parts[index] = {
             ...current,
             rounds: current.rounds + 1,
-            result: { ...result, head: result.head ?? current.result.head },
+            result: {
+              ...result,
+              head: result.head ?? current.result.head,
+              thread: result.thread ?? current.result.thread,
+            },
           };
           if (result.state === "stopped") return SPENT;
         }
