@@ -40,7 +40,8 @@ latest seldom meets an edit of ours.
    Clerk, relay, Expo updates or project, associated domains, app links or traces) and its Metro config take the wording
    and stand-ins for T3's account, updates, observation and push packages (`fork/mobile/metro.cjs`, `stubs/`); its Android
    build links no Expo observation either (`expo-observe`, whose manager throws with no Expo project, before the app is
-   registered). Every image the app is given is the I-beam `fork/mobile/icons.mjs` draws into `fork/mobile/icon/`: the
+   registered), and its iPhone build neither that (`expo-observe`, `expo-app-metrics`) nor Clerk's native SDK
+   (`@clerk/expo-native-components`). Every image the app is given is the I-beam `fork/mobile/icons.mjs` draws into `fork/mobile/icon/`: the
    iPhone's icon (light, dark, tinted); Android's, as legacy icon, adaptive icon (the iPhone's ink-on-white proportions
    inside the 66 dp safe zone, a white ground, a monochrome layer for themed icons) and launcher shortcuts'; Android's
    splash (the bare I-beam in the page's ink, as the existing app's was; the iPhone's launch stays bare, as its was); and
@@ -164,7 +165,9 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `apps/mobile/src/features/agent-awareness/remoteRegistration.test.ts`           | Its tests: a registration that fails part-way leaves no record a later one could match, and no Live Activity is armed with no relay                                                                                                                                                                      |
 | `apps/mobile/src/features/agent-awareness/remoteRegistration.ts`                | With no relay, the phone registers all the same: the servers it is connected to stand in for one (`src/fork/ownRelay.ts`). A registration that fails part-way keeps no record, and with no relay to end it no Live Activity is armed                                                                     |
 | `apps/mobile/src/features/cloud/managedRelayLayer.ts`                           | The relay client's device requests go to the phone's own servers where there is no relay (`src/fork/ownRelay.ts`)                                                                                                                                                                                        |
+| `apps/mobile/src/features/settings/OutdatedServerUpdateSection.tsx`             | An outdated server's section offers no Check for updates (`FORK_RELEASE_LOOKUP`): it looked T3's releases up on GitHub, which the wording sends nowhere                                                                                                                                                  |
 | `apps/mobile/src/features/settings/ReadAloudSection.tsx`                        | Read aloud offers no environment's own model and no Word timing (`FORK_LOCAL_READ_ALOUD`): both download upstream's audio.cpp, which is `unset.invalid` here                                                                                                                                             |
+| `apps/mobile/src/features/settings/SettingsEnvironmentDetailRouteScreen.tsx`    | A server's page offers no Check for updates (`FORK_RELEASE_LOOKUP`): it looked T3's releases up on GitHub, which the wording sends nowhere                                                                                                                                                               |
 | `apps/mobile/src/features/settings/SettingsProviderAccountsRouteScreen.tsx`     | Each server's agents (switch, page, Add agent) above its sign-in rows; the section ends in a row to its API keys and secrets                                                                                                                                                                             |
 | `apps/mobile/src/features/settings/SettingsRouteScreen.tsx`                     | With no relay, an iPhone's Settings list has Notifications too, where its own servers' push is turned on (`src/fork/OwnPushSettings.tsx`)                                                                                                                                                                |
 | `apps/mobile/src/features/settings/agents/AgentRows.tsx`                        | Added: a server's agents on the phone's Providers page, each with its switch and its page, and Add agent                                                                                                                                                                                                 |
@@ -185,6 +188,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `apps/mobile/src/features/settings/keys/routes.ts`                              | Added: the keys screens' routes, spread into the root stack's                                                                                                                                                                                                                                            |
 | `apps/mobile/src/features/settings/keys/secret-providers.test.ts`               | Added: the tests of `secret-providers.ts`                                                                                                                                                                                                                                                                |
 | `apps/mobile/src/features/settings/keys/secret-providers.ts`                    | Added: the 1Password and Bitwarden forms' checks and the settings entries they save, as the web's do                                                                                                                                                                                                     |
+| `apps/mobile/src/features/settings/lib/legal-document-url.ts`                   | About's Legal row opens the fork's privacy policy (`PRIVACY_POLICY_URL` in `fork/ids.ts`), which App Review asks the app to link: T3's site is `unset.invalid` in a build, where the row loaded nothing                                                                                                  |
 | `apps/mobile/src/fork/OwnPushSettings.tsx`                                      | Added: Settings › Notifications with no relay: notifications on or off, and question titles, off until turned on ([Push](#push))                                                                                                                                                                         |
 | `apps/mobile/src/fork/ownPush.test.ts`                                          | Added: its test                                                                                                                                                                                                                                                                                          |
 | `apps/mobile/src/fork/ownPush.ts`                                               | Added: registers an iPhone with each server it is connected to, again when those, their sessions or the titles' switch change, and the first time the app opens on a new day                                                                                                                             |
@@ -512,6 +516,25 @@ The mini's one-time setup (4 Dec): CocoaPods and JDK 17 from Homebrew, the Andro
 whose password is in `~/.invincible-ios/keychain-pass` (0600). The keychain is in the user's search list and locks after an
 idle hour. It holds an Apple Development certificate, made through App Store Connect's API from a key generated on the mini
 (the key never left it), and Apple's WWDR G3 intermediate.
+
+What App Review reads of the iPhone app, beside its metadata (`node --test fork/mobile/appstore.test.ts`):
+
+- **A privacy policy.** Settings › About › Legal opens `PRIVACY_POLICY_URL` (`fork/ids.ts`, `https://invincible.sh/privacy`),
+  in a viewer that runs no JavaScript; App Store Connect names the same page.
+- **Only the permissions it asks for.** `withFork` gives `expo-secure-store` `faceIDPermission: false`: nothing in the app
+  asks for Face ID (the test looks), and the plugin's own sentence shipped in 202612050405 otherwise.
+- **A privacy manifest that collects nothing.** `PRIVACY_MANIFEST` (`fork/mobile/config.ts`), merged by Expo into its
+  template's: no tracking, no data collected, and user defaults for the App Group the widgets and the share extension read
+  (`1C8F.1`) beside the app's own (`CA92.1`).
+- **Its own export answer.** `withFork` sets `ITSAppUsesNonExemptEncryption` to false: HTTPS and CryptoKit's P-256 signing
+  of its sessions' proofs are the system's crypto, for authentication (the test looks for any other).
+- **No SDK that says it collects.** The iPhone links neither ClerkExpo (with Clerk's iOS SDK) nor ExpoObserve and
+  ExpoAppMetrics (`prepare.mjs` excludes them from Expo's autolinking), whose own manifests declare names, emails,
+  locations, crash and usage data. Their JavaScript is a stand-in, and expo-image asks for ExpoObserve only if it is there.
+- **The extensions' own manifests.** React Native's aggregation writes the app's manifest alone, so `fork/mobile/plugin.cjs`
+  puts one in each extension, in its own target's resources (`fork/mobile/privacy.cjs`): the widgets' App Group defaults
+  (`1C8F.1`); the share extension's, and its folders' creation dates in the App Group's container (`C617.1`). Where Expo is
+  installed, the test reads both extensions' code for the APIs Apple asks reasons for.
 
 ## A project's microVM
 

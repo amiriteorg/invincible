@@ -34,6 +34,14 @@ export const EDITS = [
     from: '    "autolinking": {\n',
     to: '    "autolinking": {\n      "android": { "exclude": ["expo-observe"] },\n',
   },
+  // Nor does the iPhone link the native halves of T3's account service (ClerkExpo, with Clerk's iOS SDK) and of Expo's
+  // observation (ExpoObserve, and ExpoAppMetrics, which only it depends on), whose JavaScript are stand-ins: their privacy
+  // manifests say they collect what this app never does, and expo-image would report to a linked ExpoObserve itself.
+  {
+    file: "apps/mobile/package.json",
+    from: '          "react-native-pdf-jsi"\n        ]',
+    to: '          "react-native-pdf-jsi",\n          "@clerk/expo-native-components",\n          "expo-observe",\n          "expo-app-metrics"\n        ]',
+  },
   // A clipboard entry's label is the app's name as it is shown; a sentence, or the folder saved photos and videos are
   // kept in, says the product's word.
   naming(COMPOSER, 'ClipData.newPlainText("T3 Code", text)', DISPLAY_NAME),

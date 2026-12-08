@@ -8,12 +8,14 @@ const {
   withEntitlementsPlist,
   withInfoPlist,
   withStringsXml,
+  withXcodeProject,
 } = require(
   require.resolve("expo/config-plugins", {
     paths: [path.resolve(__dirname, "../../apps/mobile")],
   }),
 );
 const { DISPLAY_NAME } = require("../ids.ts");
+const { EXTENSION_PRIVACY, privacyManifestXml } = require("./privacy.cjs");
 
 /** Android's launcher shows `app_name`, which Expo takes from `name`: the shown name (fork/ids.ts), `name` the project's. */
 function withLauncherName(config) {
@@ -82,7 +84,66 @@ function withWidgetMark(config) {
   ]);
 }
 
+// Each extension's privacy manifest, added to its own target's resources phase by hand (xcode's helpers would put the
+// share extension's in the app's), with its own file reference and a resources phase for the widgets, which have none.
+// An Xcode project mod, so it runs after the dangerous mods that make the extensions' folders.
+function withExtensionPrivacy(config) {
+  return withXcodeProject(config, (cfg) => {
+    const project = cfg.modResults;
+    const objects = project.hash.project.objects;
+    const unquoted = (value) => String(value ?? "").replace(/^"|"$/g, "");
+    const { firstProject } = project.getFirstProject();
+    const mainGroup = project.getPBXGroupByKey(firstProject.mainGroup);
+    const name = "PrivacyInfo.xcprivacy";
+    for (const [target, reasons] of Object.entries(EXTENSION_PRIVACY)) {
+      const uuid = Object.keys(objects.PBXNativeTarget).find(
+        (key) =>
+          !key.endsWith("_comment") && unquoted(objects.PBXNativeTarget[key].name) === target,
+      );
+      const group = mainGroup.children
+        .map(({ value }) => objects.PBXGroup[value])
+        .find((one) => one && unquoted(one.path) === target);
+      if (!uuid || !group)
+        throw new Error(`no ${target} target and group for its privacy manifest`);
+      const folder = path.join(cfg.modRequest.platformProjectRoot, target);
+      fs.mkdirSync(folder, { recursive: true });
+      fs.writeFileSync(path.join(folder, name), privacyManifestXml(reasons));
+      if (group.children.some(({ comment }) => comment === name)) continue;
+      objects.PBXResourcesBuildPhase ??= {};
+      let phase = objects.PBXNativeTarget[uuid].buildPhases
+        .map(({ value }) => objects.PBXResourcesBuildPhase[value])
+        .find(Boolean);
+      if (!phase) {
+        const phaseId = project.generateUuid();
+        phase = {
+          isa: "PBXResourcesBuildPhase",
+          buildActionMask: 2147483647,
+          files: [],
+          runOnlyForDeploymentPostprocessing: 0,
+        };
+        objects.PBXResourcesBuildPhase[phaseId] = phase;
+        objects.PBXResourcesBuildPhase[`${phaseId}_comment`] = "Resources";
+        objects.PBXNativeTarget[uuid].buildPhases.push({ value: phaseId, comment: "Resources" });
+      }
+      const fileRef = project.generateUuid();
+      const buildFile = project.generateUuid();
+      objects.PBXFileReference[fileRef] = {
+        isa: "PBXFileReference",
+        lastKnownFileType: "text.xml",
+        path: name,
+        sourceTree: '"<group>"',
+      };
+      objects.PBXFileReference[`${fileRef}_comment`] = name;
+      objects.PBXBuildFile[buildFile] = { isa: "PBXBuildFile", fileRef, fileRef_comment: name };
+      objects.PBXBuildFile[`${buildFile}_comment`] = `${name} in Resources`;
+      phase.files.push({ value: buildFile, comment: `${name} in Resources` });
+      group.children.push({ value: fileRef, comment: name });
+    }
+    return cfg;
+  });
+}
+
 module.exports = (config) => {
   const own = withLauncherName(withProductionPush(withoutDeveloperKeys(config)));
-  return own.extra?.noGroup ? own : withWidgetMark(withOneShareScheme(own));
+  return own.extra?.noGroup ? own : withExtensionPrivacy(withWidgetMark(withOneShareScheme(own)));
 };
