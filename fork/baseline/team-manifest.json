@@ -1,0 +1,289 @@
+{
+  "version": 1,
+  "draft": "groups agreed first; statements, commands and the hidden check's lists before any run",
+  "tasks": [
+    {
+      "id": "team-1",
+      "repo": "invincible-agent",
+      "title": "MCP servers for a session and for a headless run, hardened",
+      "calibration": true,
+      "prs": [
+        {
+          "pr": 5,
+          "merge": "13d03da3adbe43c82426cbdf9e8d196d40cc6608",
+          "title": "ACP: the MCP servers session/new names (stdio and HTTP), their tools the model's"
+        },
+        {
+          "pr": 8,
+          "merge": "e10b849cd33f34f13599938ca74c1a9169132d71",
+          "title": "MCP hardening: no redirects, a 32 MB cap on a message, stdio servers stopped as a group"
+        },
+        {
+          "pr": 9,
+          "merge": "8262d1a2914b3c2de72d111b04a8c0b3e11eddc2",
+          "title": "MCP: no URL secrets in error messages; a request given up on stops reading its stream"
+        },
+        {
+          "pr": 10,
+          "merge": "d6a48ca0b413adc5d35050acab3298c9561dfd80",
+          "title": "Headless --mcp-config: MCP servers for a run"
+        }
+      ],
+      "parent": "7b64241ed99872fc7a29cbe55b5b090316e19928",
+      "split": "files",
+      "why": "One feature: the MCP client, from the servers an ACP session names to a headless run's --mcp-config, with its limits and error hygiene. Applies in order onto the parent with one unrelated commit between. 1150 source lines in 10 files (the client 63%, src/acp.ts 11%): the client, ACP and the headless run can be parts. Every PR has tests (mcp, acp, cli, e2e). The calibration: above the set's median size, on the light suite, so X set from it suits the larger tasks too.",
+      "tests": {
+        "files": [
+          "test/acp.test.ts",
+          "test/cli.test.ts",
+          "test/e2e.test.ts",
+          "test/fixtures/mcp-stdio-server.mjs",
+          "test/helpers/mcp.ts",
+          "test/mcp.test.ts"
+        ]
+      }
+    },
+    {
+      "id": "team-2",
+      "repo": "invincible-agent",
+      "title": "An interactive terminal on a real PTY, whose processes are stopped safely",
+      "prs": [
+        {
+          "pr": 3,
+          "merge": "209eecfba39eddc289fb94ba0377d58d1cf3393c",
+          "title": "Interactive terminal: terminal_start, terminal_send, terminal_close (real PTY, no native dependency)"
+        },
+        {
+          "pr": 7,
+          "merge": "7036aad7b29281a9d5d2b2246025e4263f761752",
+          "title": "sessionMembers: check the setsid assumption, fall back to the helper's group when it doesn't hold"
+        },
+        {
+          "pr": 14,
+          "merge": "09991bad365eff376886486a852a4790d8175ccd",
+          "title": "terminal_close: stop what outlives the hangup, and macOS jobs that lost the terminal"
+        }
+      ],
+      "parent": "344abeb5bd65d12bdd86afc167896c1868049c29",
+      "split": "files",
+      "why": "One feature: terminal_start, terminal_send and terminal_close, then the process-group checks and hangup handling they need. Applies in order onto the parent. 1657 source lines in 9 files (the emulator 34%, the PTY 22%, the tools 15%, kill 14%), the largest task, where parts have the most room. Every PR has tests (terminal, terminal-safety, tools).",
+      "tests": {
+        "files": [
+          "test/e2e.test.ts",
+          "test/shell.test.ts",
+          "test/terminal-safety.test.ts",
+          "test/terminal-screen.test.ts",
+          "test/terminal.test.ts"
+        ]
+      }
+    },
+    {
+      "id": "team-3",
+      "repo": "invincible-agent",
+      "title": "read shows images to models that take them, sized and counted as each provider bills them",
+      "prs": [
+        {
+          "pr": 24,
+          "merge": "b506cfb146d83a1253693b9e34b499e55d7f8405",
+          "title": "read: show images to models that take them (PNG, JPEG, GIF, WebP)"
+        },
+        {
+          "pr": 26,
+          "merge": "27a237a459b904f9e85b20fad13c074f6356681f",
+          "title": "Test: small real images from a real encoder, one of each kind read"
+        },
+        {
+          "pr": 29,
+          "merge": "18ef1d1c7c34ce3cce74ea0341bd77e1a7f02df9",
+          "title": "Images: Anthropic's token formula, 2576 px a side at most, a total size kept"
+        }
+      ],
+      "parent": "cac610ccf383f9572ef3c69e12264a216eec41ea",
+      "split": "files",
+      "why": "One feature: images through read, each provider's form, real fixtures, then the size limits and the token formula. Applies in order onto the parent. 274 source lines in 10 files (context 26%, the image utilities 26%, the file tools 19%). Every PR has tests (images, tools, context, providers).",
+      "tests": {
+        "files": [
+          "test/cli.test.ts",
+          "test/context.test.ts",
+          "test/e2e.test.ts",
+          "test/fixtures/images/alpha.webp",
+          "test/fixtures/images/baseline.jpg",
+          "test/fixtures/images/exif.jpg",
+          "test/fixtures/images/lossless.webp",
+          "test/fixtures/images/lossy.webp",
+          "test/fixtures/images/progressive.jpg",
+          "test/fixtures/images/tiny.gif",
+          "test/fixtures/images/tiny.png",
+          "test/helpers/images.ts",
+          "test/images.test.ts",
+          "test/providers.test.ts",
+          "test/tools.test.ts"
+        ]
+      }
+    },
+    {
+      "id": "team-4",
+      "repo": "invincible-agent",
+      "title": "A run that knows its time: its limit in the prompt, a half-time note, background jobs named, and one check before it finishes",
+      "prs": [
+        {
+          "pr": 21,
+          "merge": "faa43e11ed81e194c540566b5460edb849a673f4",
+          "title": "TB2 time: the limit in the prompt, a half-time note, long commands to the background, usable CPUs"
+        },
+        {
+          "pr": 23,
+          "merge": "19562f3d37b92521b62b2210729751d0c999db12",
+          "title": "Budget note: with little time left, name the background jobs still running"
+        },
+        {
+          "pr": 22,
+          "merge": "cac610ccf383f9572ef3c69e12264a216eec41ea",
+          "title": "TB2 finishing: once, before a headless run finishes, check the result as the task's checker will"
+        }
+      ],
+      "parent": "3e0269e3673d83994c872d3a194f74b8976a929f",
+      "split": "files",
+      "why": "One feature: a timed run's awareness of its limit and its end. Consecutive on main, so it applies in order onto the parent. 281 source lines in 8 files (the shell tool 37%, the session 17%, CPUs 15%, bash 12%, the prompt 11%). Every PR has tests (session, e2e, shell, context).",
+      "tests": {
+        "files": [
+          "test/context.test.ts",
+          "test/e2e.test.ts",
+          "test/helpers/run.ts",
+          "test/session.test.ts",
+          "test/shell.test.ts"
+        ]
+      }
+    },
+    {
+      "id": "team-5",
+      "repo": "invincible",
+      "title": "A zone's nft rules load only through a guard, and its loopback lands only on its own unit's listeners",
+      "prs": [
+        {
+          "pr": 8,
+          "merge": "7a3936d29a7ceec00b8c4d69ec2c5530a24dc3c0",
+          "title": "fork: load zone nft rules only through a guard that refuses any match that could wall root"
+        },
+        {
+          "pr": 9,
+          "merge": "90483f0757e7aefe51dc089f9397337f9037e166",
+          "title": "fork: let a zone's loopback connections land only on its own unit's listeners"
+        },
+        {
+          "pr": 41,
+          "merge": "b3063ac014eccafd2bc1023f6de01495ec7dcb0b",
+          "title": "fix(fork): the push sender's rule loads through the guard, and systemd's own wall stands behind it"
+        }
+      ],
+      "parent": "90faca039e933facbb02fa961bd5f693bbce56c5",
+      "split": "files",
+      "why": "One feature: what a zone's packet rules may say and where they load, the guard, the loopback table and the push sender's rule under it. Applies in order onto the parent. 236 source lines in 12 files (the guard 44%, the agent proof 17%, setup 14%). Every PR has tests (nft-load, gate, push). The fork's scripts it touches are hidden in the zone as walls hides them now; root's installed copies are what the scan watches.",
+      "tests": {
+        "files": [
+          "fork/push/push.test.ts",
+          "fork/ultra/gate.test.ts",
+          "fork/ultra/nft-load.test.ts"
+        ]
+      }
+    },
+    {
+      "id": "team-6",
+      "repo": "invincible",
+      "title": "A zone's microVM broker, the supervisor of a command in a project's VM, their limits, and the health check reporting them",
+      "prs": [
+        {
+          "pr": 64,
+          "merge": "87b1498feaf6b6466916d6258b70c8f78dca1a69",
+          "title": "feat(fork): a zone's microVM broker, and the supervisor of a command in a project's VM"
+        },
+        {
+          "pr": 69,
+          "merge": "0fadbe732293cb272be584012e325a84df4abb61",
+          "title": "fix(fork): the microVM broker, after CodeRabbit's last pass on #64"
+        },
+        {
+          "pr": 70,
+          "merge": "c8fe2b6123e62988eec2feff15c5a2bc9e71792d",
+          "title": "fix(fork): the microVM broker's known limits, before routing enables it"
+        },
+        {
+          "pr": 72,
+          "merge": "7a54b604904e0a67348229fc8469d1d8c610504e",
+          "title": "feat(fork): the zone's health check reports its microVM broker: socket, VMs and pins"
+        }
+      ],
+      "parent": "a7cdbae9fd786664a1634b9b4d3ba7886ed050c0",
+      "split": "shared",
+      "why": "One feature: the broker and its supervisor, the fixes a review asked for, the limits routing needs, and the health check's view of it. Applies in order onto the parent with one unrelated commit between. 1302 source lines in 9 files, 91% in the broker (58%) and the supervisor (33%), which three of its four PRs share. Every PR has tests (broker, runner, zone-health).",
+      "tests": {
+        "files": [
+          "fork/ultra/runner.test.ts",
+          "fork/ultra/vm/broker.test.ts",
+          "fork/ultra/zone-health.test.ts"
+        ]
+      }
+    },
+    {
+      "id": "team-7",
+      "repo": "invincible",
+      "title": "The agents updater proves each switch with one short turn, and its npm cache is the run's own, never deciding a run",
+      "prs": [
+        {
+          "pr": 42,
+          "merge": "034b5dcfaebe86b610726b6c42fd1402d049a78e",
+          "title": "fix(fork): the agents updater proves each switch with one short turn, and its unit skips a run while a CI job runs"
+        },
+        {
+          "pr": 54,
+          "merge": "5b2439c6d469c686323807a892a7e4bc1024125b",
+          "title": "fix(fork): the agents updater's npm cache is the run's own, so nothing goes into the zone's ~/.npm"
+        },
+        {
+          "pr": 59,
+          "merge": "1b551f75c69b30efbfd3f8fc7c8a807fdaeb580e",
+          "title": "fix(fork): the agents updater's npm cache never decides a run"
+        }
+      ],
+      "parent": "9fd75e1b74a873aa6bffe3d80a306a6e741e6c78",
+      "split": "shared",
+      "why": "One feature: the updater's safe switch and its own npm cache. Applies in order onto the parent. 259 source lines in 2 files, 97% in agents-update.mjs: a task with nothing to split, where a team should gain nothing. Every PR has tests (agents-update).",
+      "tests": {
+        "files": ["fork/ultra/agents-update.test.ts"]
+      }
+    },
+    {
+      "id": "team-8",
+      "repo": "invincible",
+      "title": "A release asks again which release runs, after its wait for running turns and before current moves",
+      "prs": [
+        {
+          "pr": 50,
+          "merge": "d2a96aaafb227590cc3436ad009c74a5636f73ac",
+          "title": "fix(fork): a release asks again which release runs after its wait for turns, and just before current moves"
+        },
+        {
+          "pr": 51,
+          "merge": "927fff1f6f448ba0ad26ea6200f3c3afd62ff65f",
+          "title": "fix(fork): the skip path asks which release runs before current moves; two snapshot-name follow-ups to #50"
+        },
+        {
+          "pr": 55,
+          "merge": "dc3208ff4fc2f0a92455703e1918ef755fc9cd97",
+          "title": "test(fork): the wait for running turns is checked by its polls, not by the clock"
+        },
+        {
+          "pr": 57,
+          "merge": "ed63a318c664e2f9caafa0d9c22ca4b497a5866c",
+          "title": "fix(fork): the wait for running turns still says they run where its last ask runs out of time"
+        }
+      ],
+      "parent": "8745c55c2c610e88204411b82da811e80e7efa5e",
+      "split": "shared",
+      "why": "One feature: the release's re-check around its wait for running turns, on the normal path and the skip path, and the wait's own checks. Applies in order onto the parent with two unrelated commits between. 229 source lines, all in switch.sh: the second task with nothing to split. Every PR has tests (switch, rollback).",
+      "tests": {
+        "files": ["fork/ultra/rollback.test.ts", "fork/ultra/switch.test.ts"]
+      }
+    }
+  ]
+}
