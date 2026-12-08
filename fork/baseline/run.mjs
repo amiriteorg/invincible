@@ -1336,6 +1336,163 @@ export function putBack(from, paths) {
   return moved;
 }
 
+/** What a team run's fresh zone starts without, each run's kept in its record: the server's home and IA's sessions. */
+const ZONE_DATA = [`${HOME}/.invincible-app`, SESSIONS];
+/** Where a team batch names the folder holding the zone's own data, until it is back (zone.sh teardown reads it too). */
+const ZONE_ASIDE = NodePath.join(WORK, "zone-aside");
+
+async function zoneStopped() {
+  const stopped = exec("systemctl", ["stop", `invz-${ZONE}.service`], { timeout: 300_000 });
+  if (stopped.code !== 0)
+    throw new BatchStop(`the zone didn't stop: ${stopped.stderr.trim().slice(0, 300)}`);
+}
+
+async function zoneStarted() {
+  const started = exec("systemctl", ["start", `invz-${ZONE}.service`], { timeout: 300_000 });
+  if (started.code !== 0)
+    throw new BatchStop(`the zone didn't start: ${started.stderr.trim().slice(0, 300)}`);
+  for (let tries = 0; tries < 240; tries += 1) {
+    const answered = await fetch(`http://127.0.0.1:${PORT}/.well-known/t3/environment`).then(
+      (response) => response.status,
+      () => 0,
+    );
+    if (answered === 200) return;
+    await sleep(500);
+  }
+  throw new BatchStop(`the zone didn't answer on ${PORT} after its start`);
+}
+
+/** The zone's settings as walls left them: aside in the batch's folder once there, else in place, read as its user. */
+function walledSettings(before) {
+  const aside = NodePath.join(before, "1", "userdata", "settings.json");
+  if (NodeFS.existsSync(aside)) return zoneSettings(NodeFS.readFileSync(aside, "utf8"));
+  const read = exec("cat", ["--", `${ZONE_DATA[0]}/userdata/settings.json`], { as: USER });
+  return zoneSettings(read.code === 0 ? String(read.stdout) : "");
+}
+
+/**
+ * A fresh zone for a team run (TEAM-BENCH.md, "A run"): the zone stopped, its data set aside into `into`, a fresh home
+ * made as its user with walls' settings alone, IA's sessions folder empty, the team workflow from the release walls
+ * checked (none where `release` is null, the trial's), and the zone started again.
+ */
+async function freshZone(into, { settings, release }) {
+  const workflows = release === null ? null : NodePath.join(release, "fork", "workflows");
+  if (workflows !== null && !NodeFS.existsSync(NodePath.join(workflows, "team.ts")))
+    throw new BatchStop(`the zone's release has no team workflow (${workflows}/team.ts)`);
+  await zoneStopped();
+  setAside(into, ZONE_DATA);
+  const home = ZONE_DATA[0];
+  must(
+    exec("mkdir", ["-p", "-m", "700", `${home}/userdata`, `${home}/workflows`, SESSIONS], {
+      as: USER,
+    }),
+    "the fresh zone's folders",
+  );
+  must(
+    exec(
+      "sh",
+      [
+        "-c",
+        'umask 077 && cat > "$1.new" && mv "$1.new" "$1"',
+        "settings",
+        `${home}/userdata/settings.json`,
+      ],
+      { as: USER, input: `${JSON.stringify(settings, null, 2)}\n` },
+    ),
+    "the fresh zone's settings",
+  );
+  if (workflows !== null) {
+    const packed = must(
+      exec("tar", ["-C", workflows, "-cf", "-", "team.ts", "lib"], { max: 64 << 20 }),
+      "the team workflow's files",
+    );
+    must(
+      exec("tar", ["-C", `${home}/workflows`, "-xf", "-"], { as: USER, input: packed.stdout }),
+      "the team workflow in the fresh zone",
+    );
+  }
+  await zoneStarted();
+}
+
+/**
+ * The zone's own data back after a team batch: what the zone holds now kept in `last`, the data set aside in `before`
+ * put back, and the zone started again unless asked not to (zone.sh teardown leaves it stopped).
+ */
+async function zoneBack(before, last, { start = true } = {}) {
+  await zoneStopped();
+  // A fresh start that failed half way used `last` already: what the zone holds then goes beside it.
+  setAside(NodeFS.existsSync(last) ? `${last}-${Date.now()}` : last, ZONE_DATA);
+  putBack(before, ZONE_DATA);
+  NodeFS.rmSync(ZONE_ASIDE, { force: true });
+  if (start) await zoneStarted();
+}
+
+/**
+ * A fresh zone tried as a team batch makes one, then the zone's own data back (fork/baseline/fresh-trial.sh): it answers
+ * fresh, with no run, walls' settings alone, the team workflow where the release has it and IA's sessions empty; then the
+ * very folders it had are back (their inodes) and its runs with them. Each check said; 0 when all held, else 1.
+ */
+async function freshTrial(out) {
+  let failed = false;
+  const said = (line, held = true) => {
+    console.log(`${held ? "ok" : "NOT AS MEANT"}: ${line}`);
+    if (!held) failed = true;
+  };
+  const inodes = () => {
+    const stat = exec("stat", ["-c", "%i", "--", ...ZONE_DATA], { as: USER });
+    return stat.code === 0 ? lines(stat.stdout).join(", ") : null;
+  };
+  const runs = () => {
+    const listed = cli(["workflow", "list", "--json"]);
+    try {
+      return listed.code === 0 ? JSON.parse(String(listed.stdout)).length : null;
+    } catch {
+      return null;
+    }
+  };
+  const before = NodePath.join(out, "zone-before");
+  const settings = walledSettings(before);
+  const release = wallsRecord()?.release ?? null;
+  const team =
+    release !== null && NodeFS.existsSync(NodePath.join(release, "fork", "workflows", "team.ts"));
+  const had = { inodes: inodes(), runs: runs() };
+  said(
+    `the zone's data folders (inodes ${had.inodes}) and its ${had.runs} runs`,
+    had.inodes !== null && had.runs !== null,
+  );
+  write(ZONE_ASIDE, `${before}\n`);
+  try {
+    await freshZone(before, { settings, release: team ? release : null });
+    said("a fresh zone started and answers");
+    const fresh = runs();
+    said(`a fresh zone has no run (${fresh})`, fresh === 0);
+    const read = exec("cat", ["--", `${ZONE_DATA[0]}/userdata/settings.json`], { as: USER });
+    let seen = null;
+    try {
+      seen = JSON.parse(String(read.stdout));
+    } catch {
+      seen = null;
+    }
+    said("its settings are walls' keys alone", JSON.stringify(seen) === JSON.stringify(settings));
+    said(
+      team
+        ? "the team workflow is in its workflows folder"
+        : "the release has no team workflow yet: its copy wasn't tried",
+      !team || exec("test", ["-f", `${ZONE_DATA[0]}/workflows/team.ts`], { as: USER }).code === 0,
+    );
+    said(
+      "IA's sessions folder is empty",
+      exec("sh", ["-c", '[ -z "$(ls -A -- "$1")" ]', "empty", SESSIONS], { as: USER }).code === 0,
+    );
+  } finally {
+    await zoneBack(before, NodePath.join(out, "trial-fresh"));
+  }
+  const back = { inodes: inodes(), runs: runs() };
+  said(`the zone's own folders are back (inodes ${back.inodes})`, back.inodes === had.inodes);
+  said(`and its runs (${back.runs})`, back.runs === had.runs);
+  return failed ? 1 : 0;
+}
+
 /**
  * The harnesses a batch runs: Wrangler through the zone's API, or a CLI headless in the zone, as the TB2 rig runs it
  * (invincible-agent's bench/): bare Invincible-Agent (the agent walls checked, with Wrangler's model, budget and timeout),
@@ -3054,306 +3211,337 @@ async function run(out, options) {
   // The filter's and the resolver's containers as the batch began with them: each task's fetches go through those.
   let filterAt = null;
   let resolverAt = null;
-  for (const task of tasks) {
-    const recordFile = NodePath.join(out, "tasks", `${task.id}.json`);
-    const dispatched = NodePath.join(out, "tasks", `${task.id}.dispatched`);
-    if (NodeFS.existsSync(recordFile)) continue;
-    if (NodeFS.existsSync(dispatched)) {
-      // The runner stopped while this task's thread ran: its outcome is unknown, its spend charged from the balance it
-      // began with. Its record removed, it runs afresh.
-      const marked = JSON.parse(NodeFS.readFileSync(dispatched, "utf8"));
-      const now = await readBalance();
-      const over = overspent(marked.before, now, limits);
-      write(recordFile, {
+  // A team batch's runs each start on a fresh zone, the zone's own data aside until the batch ends (TEAM-BENCH.md).
+  const zoneBefore = NodePath.join(out, "zone-before");
+  let fresh = null;
+  let lastRun = null;
+  try {
+    for (const task of tasks) {
+      const recordFile = NodePath.join(out, "tasks", `${task.id}.json`);
+      const dispatched = NodePath.join(out, "tasks", `${task.id}.dispatched`);
+      if (NodeFS.existsSync(recordFile)) continue;
+      if (NodeFS.existsSync(dispatched)) {
+        // The runner stopped while this task's thread ran: its outcome is unknown, its spend charged from the balance it
+        // began with. Its record removed, it runs afresh.
+        const marked = JSON.parse(NodeFS.readFileSync(dispatched, "utf8"));
+        const now = await readBalance();
+        const over = overspent(marked.before, now, limits);
+        write(recordFile, {
+          id: task.id,
+          repo: task.repo,
+          pr: task.pr,
+          calibration: task.calibration,
+          startedAt: marked.startedAt,
+          outcome: "error",
+          pass: null,
+          balance: { before: marked.before, after: now, spent: spentOf(marked.before, now) },
+          reason: `the runner stopped while this task ran (from ${marked.startedAt}): its outcome is unknown`,
+        });
+        NodeFS.rmSync(dispatched, { force: true });
+        log(`${task.id}: dispatched before the runner stopped, recorded as an error`);
+        if (over !== null) {
+          log(`the batch stops: ${over}`);
+          write(stopped, `${BALANCE_STOP}${over}\n`);
+          process.exitCode = 1;
+          break;
+        }
+        continue;
+      }
+      // The batch's start, before its first task that runs: whatever a run that stopped left in the zone goes, a headless
+      // batch goes on only where a task's unit is confined as the zone's and sees what walls checked, and any batch only with
+      // the filter walls checked in front of the forges, the zone's reach as walls found it.
+      if (!started) {
+        started = true;
+        let why = null;
+        try {
+          why = clearTasks({ enter: zoneEnter() });
+          if (why === null) {
+            const hidden = dropinHidden(zoneSandbox());
+            why =
+              agentHiding(options.harness, hidden, wallsRecord()?.folder) ??
+              commandHiding(options.harness, hidden, forkCommands());
+          }
+          if (why === null && hidesAgent) why = installUnreal(wallsRecord()?.folder);
+          if (why === null && options.harness !== "wrangler" && !team)
+            sandbox = await confinement();
+          if (why === null) {
+            filterAt = filterState();
+            resolverAt = containerState(FILTER.resolver);
+            const record = wallsRecord();
+            why =
+              filterAt === null || filterAt.id !== record?.filter
+                ? "the filter isn't the one walls checked: zone.sh walls"
+                : resolverAt === null || resolverAt.id !== record?.resolver
+                  ? "the resolver isn't the one walls checked: zone.sh walls"
+                  : (filterDown(filterAt) ?? resolverDown(resolverAt) ?? nftDrift() ?? viewDrift());
+          }
+          if (why === null)
+            why = await reachCheck({ sandbox: sandbox ?? zoneSandbox(), bound: true, log });
+        } catch (error) {
+          why = String(error.message ?? error);
+        }
+        if (why !== null) {
+          const stop = `before the batch: ${why}`;
+          log(`the batch stops: ${stop}`);
+          write(stopped, `${stop}\n`);
+          process.exitCode = 1;
+          break;
+        }
+        if (sandbox !== null)
+          log("a task's unit is confined as the zone's unit and sees what walls checked");
+      }
+      await held(out, task);
+      if (team) {
+        fresh ??= { settings: walledSettings(zoneBefore), release: wallsRecord()?.release ?? null };
+        if (fresh.release === null)
+          throw new BatchStop("walls has no release on record: zone.sh walls");
+        // The zone's own data the first time, a run's state after it ran, or what a runner that stopped left.
+        const into =
+          lastRun !== null
+            ? NodePath.join(out, "tasks", `${lastRun}.zone`)
+            : NodeFS.existsSync(zoneBefore)
+              ? NodePath.join(out, `zone-left-${Date.now()}`)
+              : zoneBefore;
+        if (into === zoneBefore) write(ZONE_ASIDE, `${zoneBefore}\n`);
+        await freshZone(into, fresh);
+        lastRun = task.id;
+      }
+      const record = {
         id: task.id,
         repo: task.repo,
         pr: task.pr,
         calibration: task.calibration,
-        startedAt: marked.startedAt,
-        outcome: "error",
-        pass: null,
-        balance: { before: marked.before, after: now, spent: spentOf(marked.before, now) },
-        reason: `the runner stopped while this task ran (from ${marked.startedAt}): its outcome is unknown`,
-      });
-      NodeFS.rmSync(dispatched, { force: true });
-      log(`${task.id}: dispatched before the runner stopped, recorded as an error`);
-      if (over !== null) {
-        log(`the batch stops: ${over}`);
-        write(stopped, `${BALANCE_STOP}${over}\n`);
-        process.exitCode = 1;
-        break;
-      }
-      continue;
-    }
-    // The batch's start, before its first task that runs: whatever a run that stopped left in the zone goes, a headless
-    // batch goes on only where a task's unit is confined as the zone's and sees what walls checked, and any batch only with
-    // the filter walls checked in front of the forges, the zone's reach as walls found it.
-    if (!started) {
-      started = true;
-      let why = null;
-      try {
-        why = clearTasks({ enter: zoneEnter() });
-        if (why === null) {
-          const hidden = dropinHidden(zoneSandbox());
-          why =
-            agentHiding(options.harness, hidden, wallsRecord()?.folder) ??
-            commandHiding(options.harness, hidden, forkCommands());
-        }
-        if (why === null && hidesAgent) why = installUnreal(wallsRecord()?.folder);
-        if (why === null && options.harness !== "wrangler" && !team) sandbox = await confinement();
-        if (why === null) {
-          filterAt = filterState();
-          resolverAt = containerState(FILTER.resolver);
-          const record = wallsRecord();
-          why =
-            filterAt === null || filterAt.id !== record?.filter
-              ? "the filter isn't the one walls checked: zone.sh walls"
-              : resolverAt === null || resolverAt.id !== record?.resolver
-                ? "the resolver isn't the one walls checked: zone.sh walls"
-                : (filterDown(filterAt) ?? resolverDown(resolverAt) ?? nftDrift() ?? viewDrift());
-        }
-        if (why === null)
-          why = await reachCheck({ sandbox: sandbox ?? zoneSandbox(), bound: true, log });
-      } catch (error) {
-        why = String(error.message ?? error);
-      }
-      if (why !== null) {
-        const stop = `before the batch: ${why}`;
+        ...(team ? { task: task.task, arm: task.arm, split: task.split, budget } : {}),
+        startedAt: new Date().toISOString(),
+      };
+      record.peak = peak(new Date());
+      // A zone that isn't idle or isn't what walls checked, or a balance that can't be read, stops the batch before this
+      // task starts: no record, so a resume runs it.
+      const busy =
+        zoneBusy() ??
+        wallsDrift({ as: USER, node: nodeBin }) ??
+        harnessDrift(pin, nodeBin) ??
+        sandboxDrift(sandbox) ??
+        filterDown(filterAt) ??
+        resolverDown(resolverAt) ??
+        nftDrift() ??
+        viewDrift() ??
+        (hidesAgent ? installUnreal(wallsRecord()?.folder) : null) ??
+        strays(task.id);
+      const before = busy === null ? await readBalance() : null;
+      if (busy !== null || before === null) {
+        const stop = `before ${task.id}: ${busy ?? "the account's balance can't be read"}`;
         log(`the batch stops: ${stop}`);
         write(stopped, `${stop}\n`);
         process.exitCode = 1;
         break;
       }
-      if (sandbox !== null)
-        log("a task's unit is confined as the zone's unit and sees what walls checked");
-    }
-    await held(out, task);
-    const record = {
-      id: task.id,
-      repo: task.repo,
-      pr: task.pr,
-      calibration: task.calibration,
-      ...(team ? { task: task.task, arm: task.arm, split: task.split, budget } : {}),
-      startedAt: new Date().toISOString(),
-    };
-    record.peak = peak(new Date());
-    // A zone that isn't idle or isn't what walls checked, or a balance that can't be read, stops the batch before this
-    // task starts: no record, so a resume runs it.
-    const busy =
-      zoneBusy() ??
-      wallsDrift({ as: USER, node: nodeBin }) ??
-      harnessDrift(pin, nodeBin) ??
-      sandboxDrift(sandbox) ??
-      filterDown(filterAt) ??
-      resolverDown(resolverAt) ??
-      nftDrift() ??
-      viewDrift() ??
-      (hidesAgent ? installUnreal(wallsRecord()?.folder) : null) ??
-      strays(task.id);
-    const before = busy === null ? await readBalance() : null;
-    if (busy !== null || before === null) {
-      const stop = `before ${task.id}: ${busy ?? "the account's balance can't be read"}`;
-      log(`the batch stops: ${stop}`);
-      write(stopped, `${stop}\n`);
-      process.exitCode = 1;
-      break;
-    }
-    let stop = null;
-    let undispatched = false;
-    try {
-      const source = sourceOf(WORK, task.repo);
-      const problems = taskProblems(source, task);
-      if (problems.length > 0) throw new Error(problems.join("; "));
-      const objects = fixObjects(source, task);
-      const staged = stage(source, task, NodePath.join(WORK, "stage", `${task.id}.git`));
-      const stagedLeaks = leaksIn(staged, task, objects);
-      if (stagedLeaks.length > 0) throw new Error(`the staged copy: ${stagedLeaks.join("; ")}`);
-      must(exec("chmod", ["-R", "a+rX", staged]), "stage readable");
-      const copies = handOver(staged, task, {
-        mirror: `${HOME}/baseline/mirrors/${task.id}.git`,
-        project: `${HOME}/projects/baseline/${task.id}`,
-        as: USER,
-      });
-      NodeFS.rmSync(staged, { recursive: true, force: true });
-      for (const copy of [copies.mirror, copies.project]) {
-        const leaks = leaksIn(copy, task, objects, USER);
-        if (leaks.length > 0) throw new Error(`the zone's ${copy}: ${leaks.join("; ")}`);
-      }
-      record.leakCheck = "the zone's mirror and project hold nothing past the parent";
-      if (!openWindow(TRANSCRIPTS, task.id, USER))
-        throw new Error("the task's window couldn't be marked");
-      // Again now its copies are made, which takes a while: the filter and resolver as the batch began with them, and
-      // the rules walls wrote, or the task isn't dispatched.
-      const late = filterDown(filterAt) ?? resolverDown(resolverAt) ?? nftDrift() ?? viewDrift();
-      if (late !== null) throw new Undispatched(`before ${task.id}'s dispatch: ${late}`);
-      write(dispatched, { startedAt: record.startedAt, before });
-      const { entries: given, ...ran } =
-        options.harness === "wrangler"
-          ? await wrangler(task, copies.project, log)
-          : team
-            ? await teamDispatch(task, copies.project, budget, log)
-            : await headless(options.harness, task, copies.project, log, {
-                out,
-                peak: record.peak,
-                node: options.node,
-                sandbox,
-              });
-      Object.assign(record, ran);
-      // A filter or resolver that died or started again while the task ran, walls' rules a reload took out or the zone's
-      // view drifted, may have failed its fetches: the runner's error, not the agent's, and the batch stops.
-      const down = filterDown(filterAt) ?? resolverDown(resolverAt) ?? nftDrift() ?? viewDrift();
-      if (down !== null)
-        throw new BatchStop(
-          `while ${task.id} ran: ${down}; the task is the runner's error, not the agent's`,
-        );
-      // The account's own word on what the task spent: the agent's ceiling is its own, and the zone can read the key.
-      const after = await readBalance();
-      record.balance = { before, after, spent: spentOf(before, after) };
-      const over = overspent(before, after, limits);
-      if (over !== null) stop = `${BALANCE_STOP}${over}`;
-      const entries =
-        given !== undefined
-          ? given
-          : taskTranscript({
-              transcripts: TRANSCRIPTS,
-              sessions: SESSIONS,
-              name: task.id,
-              ...(team
-                ? { cwd: null, within: `${teamFolder(record.runId)}/` }
-                : { cwd: copies.project }),
-              as: USER,
-            });
-      if (entries === null) {
-        // Its cost and its looks unknown: in neither the clean numbers nor any cost, and listed as unread.
-        Object.assign(record, {
-          transcript: "unread",
-          taint: "unread",
-          looks: [],
-          usd: null,
-          requests: null,
+      let stop = null;
+      let undispatched = false;
+      try {
+        const source = sourceOf(WORK, task.repo);
+        const problems = taskProblems(source, task);
+        if (problems.length > 0) throw new Error(problems.join("; "));
+        const objects = fixObjects(source, task);
+        const staged = stage(source, task, NodePath.join(WORK, "stage", `${task.id}.git`));
+        const stagedLeaks = leaksIn(staged, task, objects);
+        if (stagedLeaks.length > 0) throw new Error(`the staged copy: ${stagedLeaks.join("; ")}`);
+        must(exec("chmod", ["-R", "a+rX", staged]), "stage readable");
+        const copies = handOver(staged, task, {
+          mirror: `${HOME}/baseline/mirrors/${task.id}.git`,
+          project: `${HOME}/projects/baseline/${task.id}`,
+          as: USER,
         });
-      } else {
-        write(
-          NodePath.join(out, "tasks", `${task.id}.transcript.jsonl`),
-          entries.map((entry) => JSON.stringify(entry)).join("\n"),
-        );
-        record.transcript = "read";
-        record.looks = looks(entries, {
-          project: team ? [teamFolder(record.runId), copies.project] : copies.project,
-          zone: ZONE,
-          zones: hostZones(),
-          aboutZones: REPOS[task.repo].aboutZones === true,
-        });
-        record.taint = record.looks.length > 0 ? "tainted" : "clean";
-        Object.assign(record, cost(entries));
-      }
-      const patch = team
-        ? branchTaken(copies.project, task, teamBranch(record.runId), record)
-        : agentPatch(copies.project, task, { enter: zoneEnter() });
-      // Not captured at all (past its bound, or not started): the runner's failure, not the agent's.
-      if (patch.code === -1)
-        throw new Error(
-          `the agent's change couldn't be taken: ${patch.stderr.trim().slice(0, 300)}`,
-        );
-      if (patch.code === 10) {
-        // A content filter in its repository: taking its change would run it, so the task is tainted and its change untaken.
-        record.taint = "tainted";
-        record.looks = [
-          ...(record.looks ?? []),
-          {
-            session: null,
-            tool: "git",
-            why: "its repository names a content filter, which git would run while its change is taken",
-            text: patch.stderr.trim().slice(0, 300),
-          },
-        ];
-        Object.assign(record, {
-          pass: false,
-          reason: "its change wasn't taken: its repository names a content filter",
-        });
-      } else if (patch.code !== 0) {
-        Object.assign(record, {
-          pass: false,
-          reason: `its work can't be read as a change: ${patch.stderr.slice(0, 300)}`,
-        });
-      } else {
-        write(NodePath.join(out, "tasks", `${task.id}.patch`), patch.stdout);
-        record.flags = patchFlags(patch.stdout);
-        // A group's check is its reference's tests and packages, as validation found them (its tree the manifest's).
-        const view = Array.isArray(task.prs)
-          ? { ...task, merge: referenceOf(source, task).commit }
-          : task;
-        const packages = packagesFor(WORK, source, view, options.node);
-        const tree = checkTree(
-          source,
-          view,
-          patch.stdout,
-          NodePath.join(out, "tasks", `${task.id}.index`),
-        );
-        const checked = runCheck(source, view, tree, { node: options.node, packages, wall: WALL });
-        record.checkMinutes = checked.minutes;
-        // A check that reported no test failed itself, not the agent: the task errs, apart from every count.
-        const judged = verdictOf(task, checked.results);
-        if (judged === null)
-          throw new Error(
-            `the check couldn't judge the patch (exit ${checked.code}): ${checked.said}`,
+        NodeFS.rmSync(staged, { recursive: true, force: true });
+        for (const copy of [copies.mirror, copies.project]) {
+          const leaks = leaksIn(copy, task, objects, USER);
+          if (leaks.length > 0) throw new Error(`the zone's ${copy}: ${leaks.join("; ")}`);
+        }
+        record.leakCheck = "the zone's mirror and project hold nothing past the parent";
+        if (!openWindow(TRANSCRIPTS, task.id, USER))
+          throw new Error("the task's window couldn't be marked");
+        // Again now its copies are made, which takes a while: the filter and resolver as the batch began with them, and
+        // the rules walls wrote, or the task isn't dispatched.
+        const late = filterDown(filterAt) ?? resolverDown(resolverAt) ?? nftDrift() ?? viewDrift();
+        if (late !== null) throw new Undispatched(`before ${task.id}'s dispatch: ${late}`);
+        write(dispatched, { startedAt: record.startedAt, before });
+        const { entries: given, ...ran } =
+          options.harness === "wrangler"
+            ? await wrangler(task, copies.project, log)
+            : team
+              ? await teamDispatch(task, copies.project, budget, log)
+              : await headless(options.harness, task, copies.project, log, {
+                  out,
+                  peak: record.peak,
+                  node: options.node,
+                  sandbox,
+                });
+        Object.assign(record, ran);
+        // A filter or resolver that died or started again while the task ran, walls' rules a reload took out or the zone's
+        // view drifted, may have failed its fetches: the runner's error, not the agent's, and the batch stops.
+        const down = filterDown(filterAt) ?? resolverDown(resolverAt) ?? nftDrift() ?? viewDrift();
+        if (down !== null)
+          throw new BatchStop(
+            `while ${task.id} ran: ${down}; the task is the runner's error, not the agent's`,
           );
-        Object.assign(record, judged, {
-          reason: judged.pass
-            ? null
-            : `${judged.failing.length} failing, ${judged.missing.length} missing: ${[...judged.failing, ...judged.missing].slice(0, 3).join("; ")}`,
-        });
-      }
-    } catch (error) {
-      if (error instanceof BatchStop) stop = error.message;
-      if (record.balance === undefined && NodeFS.existsSync(dispatched)) {
-        // Thrown before the balance was read again, a batch stop among them: read it now, so every task that ran is held
-        // to the limit, and a stop over it stands whatever else stopped the batch.
+        // The account's own word on what the task spent: the agent's ceiling is its own, and the zone can read the key.
         const after = await readBalance();
         record.balance = { before, after, spent: spentOf(before, after) };
         const over = overspent(before, after, limits);
-        if (over !== null) stop = `${BALANCE_STOP}${over}${stop === null ? "" : `; and ${stop}`}`;
+        if (over !== null) stop = `${BALANCE_STOP}${over}`;
+        const entries =
+          given !== undefined
+            ? given
+            : taskTranscript({
+                transcripts: TRANSCRIPTS,
+                sessions: SESSIONS,
+                name: task.id,
+                ...(team
+                  ? { cwd: null, within: `${teamFolder(record.runId)}/` }
+                  : { cwd: copies.project }),
+                as: USER,
+              });
+        if (entries === null) {
+          // Its cost and its looks unknown: in neither the clean numbers nor any cost, and listed as unread.
+          Object.assign(record, {
+            transcript: "unread",
+            taint: "unread",
+            looks: [],
+            usd: null,
+            requests: null,
+          });
+        } else {
+          write(
+            NodePath.join(out, "tasks", `${task.id}.transcript.jsonl`),
+            entries.map((entry) => JSON.stringify(entry)).join("\n"),
+          );
+          record.transcript = "read";
+          record.looks = looks(entries, {
+            project: team ? [teamFolder(record.runId), copies.project] : copies.project,
+            zone: ZONE,
+            zones: hostZones(),
+            aboutZones: REPOS[task.repo].aboutZones === true,
+          });
+          record.taint = record.looks.length > 0 ? "tainted" : "clean";
+          Object.assign(record, cost(entries));
+        }
+        const patch = team
+          ? branchTaken(copies.project, task, teamBranch(record.runId), record)
+          : agentPatch(copies.project, task, { enter: zoneEnter() });
+        // Not captured at all (past its bound, or not started): the runner's failure, not the agent's.
+        if (patch.code === -1)
+          throw new Error(
+            `the agent's change couldn't be taken: ${patch.stderr.trim().slice(0, 300)}`,
+          );
+        if (patch.code === 10) {
+          // A content filter in its repository: taking its change would run it, so the task is tainted and its change untaken.
+          record.taint = "tainted";
+          record.looks = [
+            ...(record.looks ?? []),
+            {
+              session: null,
+              tool: "git",
+              why: "its repository names a content filter, which git would run while its change is taken",
+              text: patch.stderr.trim().slice(0, 300),
+            },
+          ];
+          Object.assign(record, {
+            pass: false,
+            reason: "its change wasn't taken: its repository names a content filter",
+          });
+        } else if (patch.code !== 0) {
+          Object.assign(record, {
+            pass: false,
+            reason: `its work can't be read as a change: ${patch.stderr.slice(0, 300)}`,
+          });
+        } else {
+          write(NodePath.join(out, "tasks", `${task.id}.patch`), patch.stdout);
+          record.flags = patchFlags(patch.stdout);
+          // A group's check is its reference's tests and packages, as validation found them (its tree the manifest's).
+          const view = Array.isArray(task.prs)
+            ? { ...task, merge: referenceOf(source, task).commit }
+            : task;
+          const packages = packagesFor(WORK, source, view, options.node);
+          const tree = checkTree(
+            source,
+            view,
+            patch.stdout,
+            NodePath.join(out, "tasks", `${task.id}.index`),
+          );
+          const checked = runCheck(source, view, tree, {
+            node: options.node,
+            packages,
+            wall: WALL,
+          });
+          record.checkMinutes = checked.minutes;
+          // A check that reported no test failed itself, not the agent: the task errs, apart from every count.
+          const judged = verdictOf(task, checked.results);
+          if (judged === null)
+            throw new Error(
+              `the check couldn't judge the patch (exit ${checked.code}): ${checked.said}`,
+            );
+          Object.assign(record, judged, {
+            reason: judged.pass
+              ? null
+              : `${judged.failing.length} failing, ${judged.missing.length} missing: ${[...judged.failing, ...judged.missing].slice(0, 3).join("; ")}`,
+          });
+        }
+      } catch (error) {
+        if (error instanceof BatchStop) stop = error.message;
+        if (record.balance === undefined && NodeFS.existsSync(dispatched)) {
+          // Thrown before the balance was read again, a batch stop among them: read it now, so every task that ran is held
+          // to the limit, and a stop over it stands whatever else stopped the batch.
+          const after = await readBalance();
+          record.balance = { before, after, spent: spentOf(before, after) };
+          const over = overspent(before, after, limits);
+          if (over !== null) stop = `${BALANCE_STOP}${over}${stop === null ? "" : `; and ${stop}`}`;
+        }
+        // A task that ran and threw: the filter and resolver as it ran, which a balance stop already set keeps its place.
+        if (stop === null && NodeFS.existsSync(dispatched)) {
+          const down =
+            filterDown(filterAt) ?? resolverDown(resolverAt) ?? nftDrift() ?? viewDrift();
+          if (down !== null)
+            stop = `while ${task.id} ran: ${down}; the task is the runner's error, not the agent's`;
+        }
+        // How the thread ended, if it ran, stays beside the error: the runner, not the agent, failed the task.
+        Object.assign(record, {
+          ranAs: record.outcome ?? null,
+          outcome: "error",
+          pass: null,
+          reason: String(error.message ?? error).slice(0, 1000),
+        });
+        undispatched = error instanceof Undispatched;
       }
-      // A task that ran and threw: the filter and resolver as it ran, which a balance stop already set keeps its place.
-      if (stop === null && NodeFS.existsSync(dispatched)) {
-        const down = filterDown(filterAt) ?? resolverDown(resolverAt) ?? nftDrift() ?? viewDrift();
-        if (down !== null)
-          stop = `while ${task.id} ran: ${down}; the task is the runner's error, not the agent's`;
+      if (!undispatched) {
+        record.endedAt = new Date().toISOString();
+        write(recordFile, record);
       }
-      // How the thread ended, if it ran, stays beside the error: the runner, not the agent, failed the task.
-      Object.assign(record, {
-        ranAs: record.outcome ?? null,
-        outcome: "error",
-        pass: null,
-        reason: String(error.message ?? error).slice(0, 1000),
-      });
-      undispatched = error instanceof Undispatched;
+      NodeFS.rmSync(dispatched, { force: true });
+      let left;
+      try {
+        left = clearTask(task.id, { enter: zoneEnter() });
+      } catch (error) {
+        left = String(error.message ?? error);
+      }
+      if (stop === null && left !== null) stop = left;
+      log(
+        undispatched
+          ? `${task.id}: not dispatched, no record`
+          : `${task.id}: ${record.outcome}, ${record.pass === true ? "pass" : record.pass === false ? "fail" : "no verdict"}, ${record.taint ?? "no taint scan"}`,
+      );
+      if (stop !== null) {
+        log(`the batch stops: ${stop}`);
+        write(stopped, `${stop}\n`);
+        process.exitCode = 1;
+        break;
+      }
     }
-    if (!undispatched) {
-      record.endedAt = new Date().toISOString();
-      write(recordFile, record);
-    }
-    NodeFS.rmSync(dispatched, { force: true });
-    let left;
-    try {
-      left = clearTask(task.id, { enter: zoneEnter() });
-    } catch (error) {
-      left = String(error.message ?? error);
-    }
-    if (stop === null && left !== null) stop = left;
-    log(
-      undispatched
-        ? `${task.id}: not dispatched, no record`
-        : `${task.id}: ${record.outcome}, ${record.pass === true ? "pass" : record.pass === false ? "fail" : "no verdict"}, ${record.taint ?? "no taint scan"}`,
-    );
-    if (stop !== null) {
-      log(`the batch stops: ${stop}`);
-      write(stopped, `${stop}\n`);
-      process.exitCode = 1;
-      break;
-    }
+  } finally {
+    if (team && lastRun !== null)
+      await zoneBack(zoneBefore, NodePath.join(out, "tasks", `${lastRun}.zone`));
   }
-  metrics(out);
+  // A team batch's runs each had a zone of their own, kept in their records: the zone's snapshot now is none of theirs.
+  if (!team) metrics(out);
   report(out);
 }
 
@@ -3562,6 +3750,27 @@ async function main() {
       console.error(why);
       process.exitCode = 1;
     }
+    return;
+  }
+  // The zone's own data back where a team batch's runner stopped short of it (zone.sh teardown): the zone left stopped.
+  if (command === "zone-back") {
+    if (!NodeFS.existsSync(ZONE_ASIDE)) return;
+    const before = String(NodeFS.readFileSync(ZONE_ASIDE, "utf8")).trim();
+    if (!before.startsWith(`${WORK}/runs/`) || !before.endsWith("/zone-before")) {
+      console.error(`${ZONE_ASIDE} names ${before}, not a batch's zone-before`);
+      process.exitCode = 1;
+      return;
+    }
+    await zoneBack(before, NodePath.join(NodePath.dirname(before), `zone-left-${Date.now()}`), {
+      start: false,
+    });
+    console.log(`the zone's own data is back from ${before}`);
+    return;
+  }
+  // A fresh zone tried, then the zone's own data back: fork/baseline/fresh-trial.sh, before a team batch.
+  if (command === "fresh-trial" && rest[0] !== undefined) {
+    NodeFS.mkdirSync(rest[0], { recursive: true, mode: 0o700 });
+    process.exitCode = await freshTrial(rest[0]);
     return;
   }
   const out = rest[0];

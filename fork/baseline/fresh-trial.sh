@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# fresh-trial.sh: the team benchmark's fresh zone tried on the test zone before its first batch (fork/baseline/TEAM-BENCH.md,
+# "A run"), as root on Ultra by a person who has read this version: from a root-owned copy of its commit, `bash
+# fork/baseline/fresh-trial.sh`, in a quiet window. run.mjs fresh-trial stops the zone, renames its data
+# (~/.invincible-app) and IA's sessions folder aside into <out>/zone-before (root's, 700), starts it fresh (walls'
+# settings alone, no run, empty sessions, the team workflow where the release has it) and looks; then it keeps the fresh
+# state in <out>/trial-fresh, puts the zone's own data back by rename and starts it again: the very folders it had (their
+# inodes) and its runs. Each check is said; it exits 0 when all held. It writes nothing outside the zone's home but <out>.
+set -euo pipefail
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+[ "$(id -u)" = 0 ] || { echo "as root" >&2; exit 1; }
+if pgrep -x Runner.Worker > /dev/null; then echo "a CI job runs: again in a quiet window" >&2; exit 1; fi
+NODE_HOME=$(readlink -f /opt/invz-inv2t/node)
+[ -x "$NODE_HOME/bin/node" ] || { echo "no zone Node at /opt/invz-inv2t/node" >&2; exit 1; }
+[ ! -e /var/lib/invz-baseline/zone-aside ] \
+  || { echo "a team batch's zone data is aside already: its batch, or zone.sh teardown, puts it back first" >&2; exit 1; }
+OUT=/var/lib/invz-baseline/fresh-trial/$(date -u +%Y%m%dT%H%M%SZ)
+install -d -m 700 /var/lib/invz-baseline/fresh-trial "$OUT"
+echo "== the fresh zone tried, into $OUT"
+# The runner's lock, held while the zone's data moves (no batch or zone.sh step runs meanwhile); flock -o keeps it from
+# what the trial starts.
+flock -o -w 60 /run/invz-baseline.lock "$NODE_HOME/bin/node" "$HERE/run.mjs" fresh-trial "$OUT" \
+  || { echo "== the trial didn't hold: its lines above; the zone's data, if aside, in $OUT/zone-before" >&2; exit 1; }
+echo "== held: the zone's own data is back; the fresh zone's state is in $OUT/trial-fresh"

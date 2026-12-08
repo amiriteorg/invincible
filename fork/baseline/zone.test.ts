@@ -1382,3 +1382,59 @@ NodeTest.test(
     NodeAssert.equal(zone(dir, 'printf "%s\\n" "$BASELINE_LABEL"').out, "inv2t\n");
   },
 );
+
+NodeTest.test(
+  "teardown puts back the zone's own data a team batch's runner left aside, before anything goes, or removes nothing",
+  (t) => {
+    const dir = folder(t);
+    const log = NodePath.join(dir, "log");
+    NodeFS.mkdirSync(NodePath.join(dir, "zb/node/bin"), { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(dir, "zb/node/bin/node"),
+      '#!/bin/sh\necho "node $*" >> "$LOG"\nexit "$BACK"\n',
+      { mode: 0o755 },
+    );
+    const teardown = (back) => {
+      for (const sub of ["dropin", "egress", "etc/baseline", "lib", "work"])
+        NodeFS.mkdirSync(NodePath.join(dir, sub), { recursive: true });
+      for (const file of ["dropin/baseline.conf", "egress/baseline.conf"])
+        NodeFS.writeFileSync(NodePath.join(dir, file), "x");
+      NodeFS.writeFileSync(
+        NodePath.join(dir, "work/zone-aside"),
+        "/var/lib/invz-baseline/runs/x/zone-before\n",
+      );
+      NodeFS.rmSync(log, { force: true });
+      const said = zone(
+        dir,
+        [
+          "LOG=$1 D=$2 BACK=$3; export LOG BACK",
+          "DROPIN_DIR=$D/dropin EGRESS_DROPIN_DIR=$D/egress ZONE_ETC=$D/etc LAUNCHER=$D/launcher LIB=$D/lib",
+          "WORK=$D/work TEARDOWN_OK=$D/work/teardown.ok SLICE=bp-test-nothing.slice ZONE_BASE=$D/zb",
+          "lock() { :; }; zone_quiet() { :; }; nft() { :; }; filter_down() { :; }",
+          'systemctl() { case "$1" in is-active) echo inactive; return 3 ;; disable) echo "systemctl $*" >> "$LOG" ;; esac; }',
+          'rm() { case "$*" in *" /etc/systemd/"*) echo "rm $*" >> "$LOG" ;; *) command rm "$@" ;; esac; }',
+          "teardown",
+        ].join("\n"),
+        log,
+        dir,
+        back,
+      );
+      return {
+        ...said,
+        calls: NodeFS.existsSync(log) ? NodeFS.readFileSync(log, "utf8").trim().split("\n") : [],
+      };
+    };
+    const done = teardown("0");
+    NodeAssert.equal(done.code, 0, done.err);
+    NodeAssert.match(done.calls[0], /^node \S+\/run\.mjs zone-back$/u);
+    NodeAssert.match(done.calls[1], /^systemctl disable --now invz-\S+\.service$/u);
+    const failed = teardown("1");
+    NodeAssert.equal(failed.code, 1);
+    NodeAssert.match(failed.err, /the zone's own data couldn't be put back: nothing is removed/u);
+    NodeAssert.equal(failed.calls.length, 1, "nothing after the way back");
+    NodeAssert.ok(
+      NodeFS.existsSync(NodePath.join(dir, "dropin/baseline.conf")),
+      "the drop-in went",
+    );
+  },
+);

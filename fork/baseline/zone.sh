@@ -897,6 +897,12 @@ teardown() {
   fi
   # The runner held the lock; with it stopped, this step takes it, waiting for one still running.
   lock 60
+  # A team batch's runner that stopped short of putting the zone's own data back (its mark in $WORK): back first, the zone
+  # left stopped.
+  if [ -e "$WORK/zone-aside" ]; then
+    "$ZONE_BASE/node/bin/node" "$HERE/run.mjs" zone-back 8>&- \
+      || { echo "the zone's own data couldn't be put back: nothing is removed" >&2; exit 1; }
+  fi
   systemctl disable --now "$ZONE_UNIT"
   for unit in invz-baseline.service "$ZONE_UNIT"; do
     state=$(systemctl is-active "$unit" 2> /dev/null || true)

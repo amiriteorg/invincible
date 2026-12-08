@@ -219,11 +219,13 @@ beside each plan.
 
 Each is a script, read before it runs, in a quiet window (none during the repeats):
 
-1. the zone's release with #99 and B's `maxParts: 1`, and walls for `team`;
-2. the validation, walled, writing the manifest's lists, committed before any run;
-3. the calibration task's three arms, at $5, from which X is set, for the orchestrator to look at;
-4. the batch, each run's fresh zone in its script, resuming where it stopped;
-5. the teardown, the zone's own data and IA's sessions folder put back.
+1. the zone's release with #99 (B's `maxParts: 1` is in it), and `zone.sh walls --harness team --budget 5`;
+2. the validation, walled, writing the manifest's lists, committed before any run (`team-validate.sh`);
+3. the fresh zone tried once (`fresh-trial.sh`): the zone's own data aside, a fresh zone, the same folders back;
+4. the calibration task's three arms, at $5 (`zone.sh run --harness team --tasks team-1`), from which X is set, for the
+   orchestrator to look at;
+5. `zone.sh walls --harness team --budget <X>`, then the batch, each run on a fresh zone, resuming where it stopped;
+6. the teardown, the zone's own data and IA's sessions folder put back where a runner stopped short of it.
 
 ## Limits
 
