@@ -198,18 +198,23 @@ export function setShares(name, team, shares) {
 }
 
 /**
- * What `party`'s budget leaves, all its threads' spend taken off, in whole cents down: a new thread's ceiling. Before
- * the split (the planner), the run's budget less what the run has spent. Null without a budget for it.
+ * What `party`'s budget leaves, all its threads' spend taken off, and no more than the run's budget leaves, in whole
+ * cents down: a new thread's ceiling. Before the split (the planner), what the run's budget leaves. Null without a
+ * budget for it.
  */
 export function leftFor(name, { team, party }) {
   return T3.step(
     name,
     { returns: Schema.NullOr(Schema.Number) },
     Effect.map(readUsed(team), ({ budget, used }) => {
+      const run =
+        budget.totalUsd === undefined
+          ? Number.POSITIVE_INFINITY
+          : budget.totalUsd - spentOf(used.map((one) => one.usage)).pricedUsd;
       const share = budget.shares?.[party];
-      if (share !== undefined) return cents(share - spentBy(used, party).pricedUsd);
+      if (share !== undefined) return cents(Math.min(share - spentBy(used, party).pricedUsd, run));
       if (budget.shares !== undefined || budget.totalUsd === undefined) return null;
-      return cents(budget.totalUsd - spentOf(used.map((one) => one.usage)).pricedUsd);
+      return cents(run);
     }),
   );
 }
@@ -252,23 +257,35 @@ export function raiseShares(name, { team, stopped, why }) {
     const read = yield* step(
       name,
       {
-        returns: Schema.Array(
-          Schema.Struct({ spent: Spent, shareUsd: Schema.Number, addUsd: Schema.Number }),
-        ),
+        returns: Schema.Struct({
+          parts: Schema.Array(
+            Schema.Struct({ spent: Spent, shareUsd: Schema.Number, addUsd: Schema.Number }),
+          ),
+          // The run's spend against its budget when that budget is spent too: the question names it.
+          run: Schema.NullOr(Schema.Struct({ spent: Spent, budgetUsd: Schema.Number })),
+        }),
       },
-      Effect.map(readUsed(team), ({ budget, used }) =>
-        stopped.map(({ party }) => ({
-          spent: spentBy(used, party),
-          shareUsd: budget.shares?.[party] ?? 0,
-          addUsd: budget.start?.[party] ?? 0,
-        })),
-      ),
+      Effect.map(readUsed(team), ({ budget, used }) => {
+        const total = spentOf(used.map((one) => one.usage));
+        return {
+          parts: stopped.map(({ party }) => ({
+            spent: spentBy(used, party),
+            shareUsd: budget.shares?.[party] ?? 0,
+            addUsd: budget.start?.[party] ?? 0,
+          })),
+          run:
+            budgetReached(budget, { total }) === null
+              ? null
+              : { spent: total, budgetUsd: budget.totalUsd },
+        };
+      }),
     );
     const answer = yield* ask(`${name}/ask`, {
       kind: "spend",
       title: ceilingQuestion(
         why,
-        stopped.map((one, at) => ({ id: one.id, ...read[at] })),
+        stopped.map((one, at) => ({ id: one.id, ...read.parts[at] })),
+        read.run,
       ),
       choices: ["add", "give up"],
       timeout: "3 days",

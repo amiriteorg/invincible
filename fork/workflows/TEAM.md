@@ -255,8 +255,8 @@ All of it is journaled, each with its `Schema`:
     has ended, and every check adds up all of them, so a part counts its siblings' too.
   - Only the team asks. Before a turn of its own, a reached run budget asks, and adding raises it by what it was at the
     start. A part that a budget stops ends `stopped`; once the parts have ended, the team asks once for all the stopped
-    ones, with each one's spend against its budget ("Stopped on a budget: …"). Adding gives each its budget from the
-    split again, and the run's budget as much in all, the sum the question says. The stopped parts go on: on their own
+    ones, with each one's spend against its budget ("Stopped on a budget: …"), the run's first when it is spent too.
+    Adding gives each its budget from the split again, and the run's budget as much in all, the sum the question says. The stopped parts go on: on their own
     threads where they had one, a routed fix given its failures again, as it may have stopped before its turn, and one
     stopped at its own tests' fix given their output; from their start where they had none, with a retry's context.
     Giving up ends the run failed.
@@ -275,8 +275,9 @@ All of it is journaled, each with its `Schema`:
       asks once whether to add what the run's budget was at the start, saying so, and splits again; giving up ends the
       run. The planner, before the split, has the run's whole budget.
       A thread's ceiling is what its party's budget leaves when the thread starts, all the party's threads' spend taken
-      off, so a part's retry or new thread can't take a sibling's money. Nothing is held or given back between
-      parties: what one doesn't spend stays its own.
+      off, so a part's retry or new thread can't take a sibling's money; and no more than what the run's budget leaves,
+      as a part on an unmarked agent can spend past its own. Nothing is held or given back between parties: what one
+      doesn't spend stays its own.
     - Under a run budget, the parts go at once only when every part agent is marked. Otherwise they go one at a time,
       and so do their resumes, routed fixes and retries; the result's `spendNotes` says why ("parts ran one at a time:
       <agent> has no spend ceiling"). Parts on the project's default agent count as unmarked.

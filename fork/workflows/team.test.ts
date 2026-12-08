@@ -960,6 +960,15 @@ NodeTest.test(
       ]),
       "Stopped on a budget: part api, $0.40 of its $0.31 budget; part ui, $0.40 of its $0.31 budget. Add $0.62, each part its budget again, or give up?",
     );
+    // A part the run's budget stopped while under its own: the question names the run's budget first.
+    NodeAssert.equal(
+      ceilingQuestion(
+        STOPPED_ON_BUDGET,
+        [{ id: "ui", spent: spent(0), shareUsd: 0.31, addUsd: 0.31 }],
+        { spent: spent(1.05), budgetUsd: 1 },
+      ),
+      "Stopped on a budget: the run, $1.05 of its $1.00 budget; part ui, $0.00 of its $0.31 budget. Add $0.31, each part its budget again, or give up?",
+    );
     // A split that gives a party $0 starts no part on it: its thread couldn't open, and adding its share adds nothing.
     // The question says so, and adding to the run's budget splits again.
     const short = splitShort(

@@ -661,15 +661,19 @@ export const STOPPED_ON_BUDGET = "Stopped on a budget";
 
 /**
  * The question for parts that stopped (`{ id, spent, shareUsd, addUsd }`, `shareUsd` each one's budget), opening with
- * `why`: adding gives each its budget from the split again, `addUsd`, the sum it says.
+ * `why`, and naming the run's budget first when `run` (`{ spent, budgetUsd }`) says it is spent too: adding gives each
+ * part its budget from the split again, `addUsd`, the sum it says.
  */
-export function ceilingQuestion(why, stopped) {
-  const each = stopped
-    .map(
+export function ceilingQuestion(why, stopped, run = null) {
+  const each = [
+    ...(run === null
+      ? []
+      : [`the run, ${costLabel(run.spent)} of its ${dollars(run.budgetUsd)} budget`]),
+    ...stopped.map(
       ({ id, spent, shareUsd }) =>
         `part ${id}, ${costLabel(spent)} of its ${dollars(shareUsd)} budget`,
-    )
-    .join("; ");
+    ),
+  ].join("; ");
   const more = stopped.reduce((sum, one) => sum + one.addUsd, 0);
   return `${why}: ${each}. Add ${dollars(more)}, each part its budget again, or give up?`;
 }
