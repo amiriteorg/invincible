@@ -2326,6 +2326,119 @@ describe("AcpRegistryAdapterV2", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  // Recorded from invincible-agent 0.1.0 (amiriteorg/invincible-agent#61) over a fake model: its initialize
+  // and prompt replies as it sent them. GLM, known by its command, and another agent get the same frames.
+  const wrapper = { source: "local", commandPath: "node", commandArgs: ["agent-wrapper.mjs"] };
+  const counted = {
+    usageScope: "main_agent",
+    usageStatus: "complete",
+    hasSubagents: false,
+    inputTokens: 4000,
+    outputTokens: 150,
+    cachedInputTokens: 1400,
+    cacheCreationTokens: 0,
+    reasoningTokens: 30,
+  };
+  it.effect.each([
+    { agent: "invincible-agent", launch: wrapper, usage: counted },
+    {
+      agent: "glm-acp-agent",
+      launch: { source: "local", commandPath: "glm-acp-agent", commandArgs: [] },
+      usage: counted,
+    },
+    {
+      agent: "another-agent",
+      launch: wrapper,
+      usage: { usageScope: "main_agent", usageStatus: "unavailable", hasSubagents: false },
+    },
+  ])(
+    "takes a turn's usage from its prompt reply only from agents known to give it ($agent)",
+    (case_) =>
+      Effect.gen(function* () {
+        const sessionId = "eca579c4-cc36-4d9c-90b5-d6f873d05c24";
+        const update = (sessionUpdate: Record<string, unknown>) =>
+          claudeFrames.update(sessionId, sessionUpdate);
+        const session = yield* openClaudeReplaySession(
+          [
+            {
+              type: "expect_outbound",
+              frame: { kind: "request", method: "initialize", params: "<any>" },
+            },
+            {
+              type: "emit_inbound",
+              frame: {
+                kind: "response",
+                method: "initialize",
+                result: {
+                  protocolVersion: 1,
+                  agentCapabilities: {
+                    loadSession: true,
+                    promptCapabilities: { image: false, audio: false, embeddedContext: true },
+                    mcpCapabilities: { http: true, sse: false },
+                    sessionCapabilities: { close: {}, list: {}, delete: {}, resume: {} },
+                    _meta: { "invincible-agent/maxBudgetUsd": true },
+                  },
+                  agentInfo: { name: case_.agent, title: "Invincible-agent", version: "0.1.0" },
+                  authMethods: [],
+                },
+              },
+            },
+            {
+              type: "expect_outbound",
+              frame: { kind: "request", method: "session/new", params: "<any>" },
+            },
+            {
+              type: "emit_inbound",
+              frame: { kind: "response", method: "session/new", result: { sessionId } },
+            },
+            {
+              type: "expect_outbound",
+              frame: { kind: "request", method: "session/prompt", params: "<any>" },
+            },
+            update({ sessionUpdate: "usage_update", used: 1100, size: 128000 }),
+            update({
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Done." },
+            }),
+            update({ sessionUpdate: "usage_update", used: 3050, size: 128000 }),
+            {
+              type: "emit_inbound",
+              frame: {
+                kind: "response",
+                method: "session/prompt",
+                result: {
+                  stopReason: "end_turn",
+                  usage: {
+                    totalTokens: 4150,
+                    inputTokens: 4000,
+                    outputTokens: 150,
+                    thoughtTokens: 30,
+                    cachedReadTokens: 1400,
+                    cachedWriteTokens: 0,
+                  },
+                },
+              },
+            },
+          ],
+          undefined,
+          false,
+          case_.launch,
+        );
+        yield* session.runtime.startTurn(session.turnInput(1));
+        const seen = yield* session.until((event) => event.type === "turn.terminal");
+        const completed = seen.findLast(
+          (event) =>
+            event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+        );
+        assert.deepEqual(
+          completed?.type === "provider_turn.updated"
+            ? completed.providerTurn.turnTokenUsage
+            : null,
+          case_.usage,
+        );
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   // Copilot flattens MCP titles and reports kind "read" for MCP calls and glob ("other" for rg);
   // its native tool.execution_start event carries the real identity.
   it.effect.each(["glob"])("keeps Copilot's MCP and %s identity", (toolName) =>
