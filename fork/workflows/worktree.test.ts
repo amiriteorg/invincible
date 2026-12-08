@@ -19,6 +19,8 @@ import {
   mergeHead,
   mergeState,
   missingFrom,
+  removeEmptyBranch,
+  removeWorktree,
   resetTo,
 } from "./lib/worktree.mjs";
 
@@ -347,6 +349,43 @@ NodeTest.test(
       NodeAssert.deepEqual(await missingFrom({ path, commits: [before, head] }), []);
       git(path, "reset", "-q", "--hard", before);
       NodeAssert.deepEqual(await missingFrom({ path, commits: [before, head] }), [head]);
+    } finally {
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
+  "a task's branch goes once its worktree has, when it holds no commit origin's branches don't",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    try {
+      const origin = NodePath.join(root, "origin.git");
+      git(root, "clone", "-q", "--bare", project, origin);
+      git(project, "remote", "add", "origin", origin);
+      const task = async (branch: string, commit: boolean) => {
+        const path = NodePath.join(root, branch.replaceAll("/", "-"));
+        await addWorktree({ project, path, branch, base: "main" });
+        if (commit) {
+          NodeFS.writeFileSync(NodePath.join(path, "work.ts"), "work\n");
+          git(path, "add", "work.ts");
+          git(path, "commit", "-qm", "a bot's commit");
+        }
+        await removeWorktree({ project, path });
+        return removeEmptyBranch({ project, branch });
+      };
+      NodeAssert.equal(await task("bot/docs/aaaaaaaaaaaa", false), true);
+      NodeAssert.equal(git(project, "branch", "--list", "bot/docs/aaaaaaaaaaaa"), "");
+      NodeAssert.equal(await task("bot/docs/bbbbbbbbbbbb", true), false);
+      NodeAssert.match(
+        git(project, "branch", "--list", "bot/docs/bbbbbbbbbbbb"),
+        /bot\/docs\/bbbbbbbbbbbb/,
+      );
+      // Again, as onEnd run twice: nothing to remove.
+      NodeAssert.equal(
+        await removeEmptyBranch({ project, branch: "bot/docs/aaaaaaaaaaaa" }),
+        false,
+      );
     } finally {
       cleanup();
     }

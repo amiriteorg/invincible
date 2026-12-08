@@ -100,6 +100,25 @@ export async function removeWorktree({ project, path }) {
   await git(project, ["worktree", "remove", "--force", path]);
 }
 
+/**
+ * `branch` deleted when it holds no commit of its own: none that origin's branches, as last fetched, don't hold. For a
+ * task that only answered (BOTS.md), once its worktree has gone. Whether it went.
+ */
+export async function removeEmptyBranch({ project, branch }) {
+  const ref = `refs/heads/${branch}`;
+  if (!(await yes(project, ["rev-parse", "--verify", "--quiet", ref]))) return false;
+  const holders = await git(project, [
+    "for-each-ref",
+    "--contains",
+    ref,
+    "--format=%(refname)",
+    "refs/remotes/origin/",
+  ]);
+  if (holders === "") return false;
+  await git(project, ["branch", "--quiet", "-D", branch]);
+  return true;
+}
+
 /** The repository's records of worktrees whose folders are gone, dropped. */
 export async function pruneWorktrees(project) {
   await git(project, ["worktree", "prune"]);
