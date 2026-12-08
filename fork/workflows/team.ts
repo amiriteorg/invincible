@@ -561,8 +561,8 @@ export default workflow(
         (child) => ({ index, result: ended(index, current.attempt, child) }),
       );
     };
-    // The parts a budget stopped: the team asks once for all of them, then they go on, or the run is given up,
-    // which the parts still running read. Why the run can't go on, if it can't.
+    // The parts a budget stopped: the team asks once for all of them, then they go on, or the run fails. Why the run
+    // can't go on, if it can't.
     let resumes = 0;
     const settle = Effect.gen(function* () {
       for (;;) {

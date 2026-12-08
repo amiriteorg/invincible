@@ -16,12 +16,10 @@ const Read = Schema.Struct({
   total: Spent,
   parts: Schema.Array(Spent),
   budget: Budget,
-  givenUp: Schema.Boolean,
 });
 
 const under = (team) => `team/${team}/`;
 const budgetOf = (team) => T3.store.entry(`${under(team)}budget`, Budget);
-const givenUpOf = (team) => T3.store.entry(`${under(team)}given-up`, Schema.Boolean);
 // A thread nothing can read is counted as unpriced, never as $0.
 const UNREAD = { pricedUsd: 0, costUsd: null };
 
@@ -39,12 +37,11 @@ export function listThread(name, team, who, thread) {
   );
 }
 
-// What the run's listed threads have used, each part's whose threads' names start with one of `parts`, the budget, and
-// whether a person gave the run up; for inside a step.
+// What the run's listed threads have used, each part's whose threads' names start with one of `parts`, and the
+// budget; for inside a step.
 const readSpend = (team, parts = []) =>
   Effect.gen(function* () {
     const budget = Option.getOrElse(yield* budgetOf(team).get, () => ({}));
-    const givenUp = Option.getOrElse(yield* givenUpOf(team).get, () => false);
     const listed = yield* T3.store.entries(`${under(team)}threads/`, Thread);
     const used = yield* Effect.forEach(listed, ({ key, value }) =>
       T3.threads.usage(value).pipe(
@@ -58,7 +55,6 @@ const readSpend = (team, parts = []) =>
         spentOf(used.filter((one) => one.who.startsWith(part)).map((one) => one.usage)),
       ),
       budget,
-      givenUp,
     };
   });
 
@@ -78,19 +74,19 @@ export function spentSoFar(name, team) {
 
 /**
  * A part's look before a turn: whether it may start, with neither the run's budget nor its own (its threads' names
- * start with `part`) reached, and the run not given up. It asks no one: a part that may not go on stops.
+ * start with `part`) reached. It asks no one: a part that may not go on stops.
  */
 export function spendRead(name, { team, part }) {
   return Effect.map(
     T3.step(name, { returns: Read }, readSpend(team, [part])),
-    (read) => !read.givenUp && reachedOf(read) === null,
+    (read) => reachedOf(read) === null,
   );
 }
 
 /**
  * The team's look before a turn, and before it goes on with stopped parts: the run's budget, and those of `parts` (the
  * stopped parts' thread prefixes). Reached, it asks a person once: adding raises the budget reached by what it was at
- * `start`; giving up, or no answer, gives the run up, which the parts still running read. It returns `{ go, asked }`.
+ * `start`; giving up, or no answer, stops the run. It returns `{ go, asked }`.
  */
 export function spendCheck(name, { team, parts = [], start }) {
   const { step, ask } = T3;
@@ -105,14 +101,7 @@ export function spendCheck(name, { team, parts = [], start }) {
       choices: ["add", "give up"],
       timeout: "3 days",
     });
-    if (Option.isNone(answer) || answer.value.choice !== "add") {
-      yield* step(
-        `${name}/give-up`,
-        { returns: Schema.Boolean },
-        Effect.as(givenUpOf(team).set(true), true),
-      );
-      return { go: false, asked: true };
-    }
+    if (Option.isNone(answer) || answer.value.choice !== "add") return { go: false, asked: true };
     yield* step(
       `${name}/add`,
       { returns: Schema.Boolean },
