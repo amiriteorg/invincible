@@ -244,6 +244,8 @@ export const ServerProviderVersionAdvisory = Schema.Struct({
   canInstallVersion: Schema.optionalKey(Schema.Boolean),
   checkedAt: Schema.NullOr(IsoDateTime),
   message: Schema.NullOr(TrimmedNonEmptyString),
+  /** The version the server's release installs, set while the agent runs another one. */
+  releaseVersion: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type ServerProviderVersionAdvisory = typeof ServerProviderVersionAdvisory.Type;
 

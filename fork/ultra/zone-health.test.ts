@@ -48,6 +48,8 @@ if (name === "nft") {
   process.exit(state.tables.includes(args[3]) ? 0 : 1);
 }
 if (name === "curl") { process.stdout.write(next("http")); process.exit(0); }
+// The agents updater's journal, as journalctl -o cat prints it.
+if (name === "journalctl") { for (const line of state.agents ?? []) console.log(line); process.exit(0); }
 process.exit(99);
 `;
 
@@ -63,10 +65,20 @@ function check(state: {
   vms?: { running: string[]; all: string[] } | "fails";
   vmConf?: string;
   mounts?: string[];
+  agents?: string[];
 }) {
   const stub = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "zone-health-"));
   try {
-    for (const name of ["systemctl", "nft", "curl", "sleep", "flock", "timeout", "docker"])
+    for (const name of [
+      "systemctl",
+      "nft",
+      "curl",
+      "sleep",
+      "flock",
+      "timeout",
+      "docker",
+      "journalctl",
+    ])
       NodeFS.writeFileSync(NodePath.join(stub, name), STAND_IN, { mode: 0o755 });
     NodeFS.writeFileSync(
       NodePath.join(stub, "state.json"),
@@ -271,12 +283,14 @@ NodeTest.test("the zone's lock is root's alone, an older one tightened", () => {
 NodeTest.test(
   "each look reports the zone's microVM broker: its socket, its VMs and their pins, and none of it fails the check",
   () => {
+    // The report's VMs line (the agents' follows it).
+    const vms = (out: string) => out.split("\n").find((line) => line.startsWith("zone t1: VMs: "));
     // Nothing of the broker installed yet: no socket unit, no VM, no pin.
     const none = check({});
     NodeAssert.equal(none.code, 0);
     NodeAssert.equal(
-      none.out,
-      "zone t1: VMs: socket not installed (inactive); 0 running, 0 in all; 0 pins\n",
+      vms(none.out),
+      "zone t1: VMs: socket not installed (inactive); 0 running, 0 in all; 0 pins",
     );
     // In use: the pins under the broker's state folder are counted, not the folder's own mount, nor another zone's.
     const used = check({
@@ -303,8 +317,8 @@ NodeTest.test(
       "docker ps -aq --filter label=invz.zone=t1",
     ]);
     NodeAssert.equal(
-      used.out,
-      "zone t1: VMs: socket enabled (active); 2 running, 3 in all; 4 pins\n",
+      vms(used.out),
+      "zone t1: VMs: socket enabled (active); 2 running, 3 in all; 4 pins",
     );
     // vm.conf's state folder, where it names one, read as the broker reads it: the value stripped, CRLF or trailing spaces
     // and all, and the last setting the one that counts.
@@ -315,7 +329,7 @@ NodeTest.test(
       "state = /run/elsewhere\n  state =   /var/lib/invz-vm/t1 \t\n",
     ]) {
       const moved = check({ vmConf, mounts: ["/var/lib/invz-vm/t1/0123456789ab/project"] });
-      NodeAssert.match(moved.out, /; 1 pins\n$/, JSON.stringify(vmConf));
+      NodeAssert.match(vms(moved.out) ?? "", /; 1 pins$/, JSON.stringify(vmConf));
     }
     // Docker that doesn't answer is reported, and alerts no one; a zone's own problem still does, the report beside it.
     const blind = check({ vms: "fails" });
@@ -325,5 +339,38 @@ NodeTest.test(
     NodeAssert.equal(down.code, 1);
     NodeAssert.match(down.said, /answered 502/);
     NodeAssert.match(down.out, /^zone t1: VMs: /);
+  },
+);
+
+NodeTest.test(
+  "each look says where the zone's agents stand, by their updater's last word on each: never a problem",
+  () => {
+    const said = check({
+      agents: [
+        "claude: on 2.1.337, no proof on record",
+        "claude: 2.1.339: proof failed (haiku, 0.1 s, a reply of 33 bytes)",
+        "claude: 2.1.339: kept unproven: not signed in",
+        "opencode: 2.4.6: proof passed (offline: its --help, 0.4 s)",
+        "opencode: on 2.4.6, proven offline",
+        "claude: on 2.1.339, unproven: not signed in",
+        // Not a status line of the updater's: never read.
+        "codex: on 9.9.9, proven",
+        "claude: on 2.1.339, proven\u001b[2J",
+      ],
+    });
+    NodeAssert.equal(said.code, 0);
+    NodeAssert.equal(said.said, "");
+    NodeAssert.ok(
+      said.out
+        .split("\n")
+        .includes(
+          "zone t1: agents: claude on 2.1.339, unproven: not signed in; opencode on 2.4.6, proven offline",
+        ),
+      said.out,
+    );
+    // An updater that has said nothing yet: said so.
+    NodeAssert.ok(
+      check({ agents: [] }).out.split("\n").includes("zone t1: agents: no word from their updater"),
+    );
   },
 );

@@ -3,9 +3,11 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   AcpRegistryOperationError,
   DEFAULT_SERVER_SETTINGS,
+  ProviderDriverKind,
   ProviderInstanceId,
   type ServerProvider,
 } from "@t3tools/contracts";
+import { makeManualOnlyProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
@@ -33,6 +35,10 @@ import {
 import { normalizeAcpRegistryLiveConfiguration } from "./probe.ts";
 
 const decodeSettings = Schema.decodeSync(AcpRegistrySettings);
+const MAINTENANCE_UPDATED_BY_CATALOG = makeManualOnlyProviderMaintenanceCapabilities({
+  provider: ProviderDriverKind.make("acpRegistry"),
+  packageName: null,
+});
 const identity = {
   instanceId: ProviderInstanceId.make("acpRegistry_test"),
   displayName: "Test ACP",
@@ -810,6 +816,74 @@ it.layer(driverLayer, { excludeTestServices: true })("AcpRegistryDriver", (it) =
         "model-a:effort,model-b:effort",
       );
     }),
+  );
+
+  it.effect(
+    "takes the maintenance and version advisory of an agent the catalog updates itself",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "acp-driver-" });
+        const agentPath = path.join(directory, "agent.mjs");
+        const modelsPath = path.join(directory, "models.json");
+        yield* fileSystem.writeFileString(agentPath, fakeAgentSource);
+        yield* fileSystem.writeFileString(modelsPath, JSON.stringify(["model-a", "model-b"]));
+        const maintenance = {
+          ...MAINTENANCE_UPDATED_BY_CATALOG,
+          managedUpdate: { lockKey: "test-agent", run: () => Effect.void },
+        };
+
+        const instance = yield* AcpRegistryDriver.create({
+          instanceId: identity.instanceId,
+          displayName: identity.displayName,
+          enabled: true,
+          environment: [],
+          config: decodeSettings({ agentId: "test-agent" }),
+        }).pipe(
+          Effect.provideService(AcpRegistrySupport.AcpRegistryCatalog, {
+            ...catalogWithInspection({
+              status: "ready",
+              agentId: "test-agent",
+              version: "1.0.0",
+              distribution: "npx",
+            }),
+            resolve: () =>
+              Effect.succeed({
+                distribution: "npx" as const,
+                spawn: { command: process.execPath, args: [agentPath, modelsPath] },
+              }),
+            managedVersion: () => ({
+              maintenance: () => Effect.succeed(maintenance),
+              withVersionAdvisory: (provider) =>
+                Effect.succeed({
+                  ...provider,
+                  versionAdvisory: {
+                    status: "behind_latest" as const,
+                    currentVersion: provider.version,
+                    latestVersion: "1.1.0",
+                    updateCommand: null,
+                    canUpdate: true,
+                    checkedAt: provider.checkedAt,
+                    message: null,
+                  },
+                }),
+            }),
+          }),
+        );
+        expect(yield* instance.snapshot.resolveMaintenance()).toBe(maintenance);
+        const advised = yield* instance.snapshot.streamChanges.pipe(
+          Stream.filter((snapshot) => snapshot.versionAdvisory?.latestVersion === "1.1.0"),
+          Stream.runHead,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        yield* instance.snapshot.refresh;
+        expect(Option.getOrUndefined(yield* Fiber.join(advised))?.versionAdvisory).toMatchObject({
+          status: "behind_latest",
+          currentVersion: "1.0.0",
+          canUpdate: true,
+        });
+      }),
   );
 
   const makePerModelEffortAgent = Effect.fn("makePerModelEffortAgent")(function* (
