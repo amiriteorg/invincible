@@ -884,13 +884,9 @@ NodeTest.test("the font preview's terminal prompt says the fork's name in what i
 });
 
 const ROOT = NodePath.join(import.meta.dirname, "..");
-// The sources a build rewrites, as the tree holds them.
+// The sources a build rewrites, as the tree holds them: in a checkout, or in a copy with no git.
 const builtSources = () =>
-  NodeChildProcess.execFileSync("git", ["ls-files", "apps", "packages"], {
-    cwd: ROOT,
-    encoding: "utf8",
-  })
-    .split("\n")
+  sources(ROOT)
     .filter((file) => file !== "" && isRebranded(NodePath.join(ROOT, file)))
     .map((file) => {
       const path = NodePath.join(ROOT, file);
@@ -915,26 +911,33 @@ NodeTest.test("the tree's own templates get the words, each of these in one at l
 });
 
 // TypeScript's own parser, not the scanner rebrand.ts finds templates with: apps/marketing is the package that lists it.
-const ts = NodeModule.createRequire(NodePath.join(ROOT, "apps", "marketing", "package.json"))(
-  "typescript",
-);
-const TEMPLATE_TEXT = new Set([
-  ts.SyntaxKind.TemplateHead,
-  ts.SyntaxKind.TemplateMiddle,
-  ts.SyntaxKind.TemplateTail,
-  ts.SyntaxKind.NoSubstitutionTemplateLiteral,
-]);
+// A run with nothing installed, as the upstream sync's, has none.
+const typescript = (): any => {
+  try {
+    return NodeModule.createRequire(NodePath.join(ROOT, "apps", "marketing", "package.json"))(
+      "typescript",
+    );
+  } catch {
+    return undefined;
+  }
+};
 // What rebrand.ts's PROSE reads as text when it's a call's first argument, as a template's text is.
 const PROSE_CALLS = new Set(["gt", "msg", "withDescription", "withShortDescription", "Error"]);
-const isText = (node: any): boolean =>
-  TEMPLATE_TEXT.has(node.kind) ||
-  (ts.isStringLiteral(node) &&
-    ts.isCallExpression(node.parent) &&
-    node.parent.arguments[0] === node &&
-    ts.isIdentifier(node.parent.expression) &&
-    PROSE_CALLS.has(node.parent.expression.text));
 // Each `${…}` of a source's templates, in order, as its code: their text, and the text nested in them, left out.
-const placeholdersOf = (file: string, text: string): Array<string> => {
+const placeholdersOf = (ts: any, file: string, text: string): Array<string> => {
+  const textKinds = new Set([
+    ts.SyntaxKind.TemplateHead,
+    ts.SyntaxKind.TemplateMiddle,
+    ts.SyntaxKind.TemplateTail,
+    ts.SyntaxKind.NoSubstitutionTemplateLiteral,
+  ]);
+  const isText = (node: any): boolean =>
+    textKinds.has(node.kind) ||
+    (ts.isStringLiteral(node) &&
+      ts.isCallExpression(node.parent) &&
+      node.parent.arguments[0] === node &&
+      ts.isIdentifier(node.parent.expression) &&
+      PROSE_CALLS.has(node.parent.expression.text));
   const kind = file.endsWith(".tsx")
     ? ts.ScriptKind.TSX
     : file.endsWith(".jsx")
@@ -968,7 +971,13 @@ const placeholdersOf = (file: string, text: string): Array<string> => {
 
 NodeTest.test(
   "the words leave each template's placeholders as they were, in order, as TypeScript reads them",
-  () => {
+  (t) => {
+    const ts = typescript();
+    if (ts === undefined) {
+      return t.skip(
+        "TypeScript isn't installed here, as in the upstream sync, which runs on Node alone",
+      );
+    }
     let read = 0;
     for (const one of builtSources()) {
       if (!/\.[cm]?[jt]sx?$/.test(one.file)) continue;
@@ -977,8 +986,8 @@ NodeTest.test(
       if (after === before) continue;
       read += 1;
       NodeAssert.deepEqual(
-        placeholdersOf(one.file, after),
-        placeholdersOf(one.file, before),
+        placeholdersOf(ts, one.file, after),
+        placeholdersOf(ts, one.file, before),
         one.file,
       );
     }
