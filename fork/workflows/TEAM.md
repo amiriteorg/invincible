@@ -31,7 +31,8 @@ invapp workflow start team --key <key> --input '{"project":"/…","task":"…","
   - **With no default set,** every part has the project's default agent.
 - `planner`, `integrator` and `reviewer`: their agents. Each is the project's default when left out.
 - `maxParts` (1 to 5, default 4), `rounds` (1 to 5, default 3), `review` (default off) and `budget`
-  (`{ totalUsd, partUsd? }`). With `maxParts: 1`, there's no planner: the run is one part. Less than 1 is refused.
+  (`{ totalUsd, partUsd? }`). With `maxParts: 1`, there's no planner: the run is one part. Less than 1 is refused, and
+  so is a `partUsd` under $0.01, which no part could open a thread on.
 - Two settings the measurement uses: `integration` (`"agent"`, or `"merge"` for a plain `git merge`) and `deliver`
   (`"pr"`, or `"branch"` to end at the tested branch). A plain merge takes `deliver: "branch"` only: it has nobody to
   open a pull request.
@@ -277,7 +278,9 @@ All of it is journaled, each with its `Schema`:
       A thread's ceiling is what its party's budget leaves when the thread starts, all the party's threads' spend taken
       off, so a part's retry or new thread can't take a sibling's money; and no more than what the run's budget leaves,
       as a part on an unmarked agent can spend past its own. Nothing is held or given back between parties: what one
-      doesn't spend stays its own.
+      doesn't spend stays its own. A party whose spend includes usage that can't be priced or read has it taken as
+      everything it had before a person last added: its new thread holds only what was added since, and before an add
+      it doesn't open, so the person sees the unknown spend in the question first.
     - Under a run budget, the parts go at once only when every part agent is marked. Otherwise they go one at a time,
       and so do their resumes, routed fixes and retries; the result's `spendNotes` says why ("parts ran one at a time:
       <agent> has no spend ceiling"). Parts on the project's default agent count as unmarked.

@@ -6,6 +6,7 @@ import * as NodeTest from "node:test";
 
 import {
   agentFor,
+  budgetProblem,
   budgetReached,
   byOwner,
   cents,
@@ -109,6 +110,16 @@ NodeTest.test(
     );
     // One part is the team with no planner.
     NodeAssert.equal(teamBounds({ maxParts: 1 }).maxParts, 1);
+    // A part's budget under a cent is refused: no answer to add could give a part a cent.
+    NodeAssert.equal(
+      budgetProblem(teamBounds({ budget: { totalUsd: 1, partUsd: 0.004 } }).budget),
+      "budget.partUsd is under a cent: a part couldn't open a thread on it; give at least $0.01",
+    );
+    NodeAssert.equal(
+      budgetProblem(teamBounds({ budget: { totalUsd: 1, partUsd: 0.01 } }).budget),
+      null,
+    );
+    NodeAssert.equal(budgetProblem(teamBounds({ budget: { totalUsd: 1 } }).budget), null);
   },
 );
 

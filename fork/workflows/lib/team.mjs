@@ -22,6 +22,16 @@ export function teamBounds(payload) {
   };
 }
 
+/**
+ * Why a budget (`teamBounds`'s) can't run, or null: a part's under a cent could never open a thread, and no answer to
+ * add could give it one, as a part's budget is no more than `partUsd`.
+ */
+export function budgetProblem(budget) {
+  return budget.partUsd !== undefined && budget.partUsd < 0.01
+    ? "budget.partUsd is under a cent: a part couldn't open a thread on it; give at least $0.01"
+    : null;
+}
+
 /** Whether `file`, a path from the repository's root, is in `scope`: a file it names, or one under a folder it names. */
 export function inScope(file, scope) {
   return scope.some((entry) => (entry.endsWith("/") ? file.startsWith(entry) : file === entry));

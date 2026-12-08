@@ -199,8 +199,9 @@ export function setShares(name, team, shares) {
 
 /**
  * What `party`'s budget leaves, all its threads' spend taken off, and no more than the run's budget leaves, in whole
- * cents down: a new thread's ceiling. Before the split (the planner), what the run's budget leaves. Null without a
- * budget for it.
+ * cents down: a new thread's ceiling. Spend that can't be priced or read is taken as all the party had before a person
+ * last added: its new thread holds only what was added since, and nothing before an add. Before the split (the
+ * planner), what the run's budget leaves. Null without a budget for it.
  */
 export function leftFor(name, { team, party }) {
   return T3.step(
@@ -212,7 +213,13 @@ export function leftFor(name, { team, party }) {
           ? Number.POSITIVE_INFINITY
           : budget.totalUsd - spentOf(used.map((one) => one.usage)).pricedUsd;
       const share = budget.shares?.[party];
-      if (share !== undefined) return cents(Math.min(share - spentBy(used, party).pricedUsd, run));
+      if (share !== undefined) {
+        const spent = spentBy(used, party);
+        const start = budget.start?.[party] ?? share;
+        const known = share - spent.pricedUsd;
+        const left = spent.unpriced ? Math.min(known, share > start ? start : 0) : known;
+        return cents(Math.min(left, run));
+      }
       if (budget.shares !== undefined || budget.totalUsd === undefined) return null;
       return cents(run);
     }),
