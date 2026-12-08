@@ -1,0 +1,408 @@
+// Run: node --test fork/workflows/team.test.ts
+// The team workflow's own logic (fork/workflows/lib/team.mjs, TEAM.md): its bounds, the plan's checks, the scopes, the
+// routing, the spend and the pull request's body.
+import * as NodeAssert from "node:assert/strict";
+import * as NodeTest from "node:test";
+
+import {
+  budgetReached,
+  byOwner,
+  costLabel,
+  inScope,
+  outOfScope,
+  planProblems,
+  prBody,
+  spentOf,
+  teamBounds,
+} from "./lib/team.mjs";
+
+const FILES = [
+  "README.md",
+  "src/api/routes.ts",
+  "src/api/types.ts",
+  "src/ui/app.tsx",
+  "src/shared.ts",
+];
+
+const part = (id: string, scope: string[], more: Record<string, unknown> = {}) => ({
+  id,
+  title: `Part ${id}`,
+  scope,
+  provides: [] as string[],
+  uses: [] as string[],
+  acceptance: [`${id} works`],
+  tests: { files: [`test/${id}.test.ts`] },
+  ...more,
+});
+
+const plan = (parts: ReturnType<typeof part>[], contracts: Record<string, unknown>[] = []) => ({
+  split: true,
+  reason: "the API and the UI are apart",
+  contracts,
+  parts,
+});
+
+const contract = (name: string, owner: string) => ({
+  name,
+  kind: "type",
+  files: ["src/api/types.ts"],
+  shape: "{ id: string }",
+  owner,
+});
+
+NodeTest.test(
+  "bounds: 2 to 5 parts (4), 1 to 5 rounds (3), and a budget's numbers only above 0",
+  () => {
+    NodeAssert.deepEqual(teamBounds({}), {
+      maxParts: 4,
+      rounds: 3,
+      budget: { totalUsd: undefined, partUsd: undefined },
+    });
+    NodeAssert.deepEqual(
+      teamBounds({ maxParts: 9, rounds: 0, budget: { totalUsd: 5, partUsd: 1.5 } }),
+      {
+        maxParts: 5,
+        rounds: 1,
+        budget: { totalUsd: 5, partUsd: 1.5 },
+      },
+    );
+    NodeAssert.deepEqual(
+      teamBounds({ maxParts: 1, rounds: 7.9, budget: { totalUsd: 0, partUsd: -2 } }),
+      {
+        maxParts: 2,
+        rounds: 5,
+        budget: { totalUsd: undefined, partUsd: undefined },
+      },
+    );
+  },
+);
+
+NodeTest.test(
+  "a scope holds the files it names and everything under the folders it names, nothing beside them",
+  () => {
+    const scope = ["src/api/", "README.md"];
+    NodeAssert.ok(inScope("src/api/routes.ts", scope));
+    NodeAssert.ok(inScope("src/api/new/deep.ts", scope));
+    NodeAssert.ok(inScope("README.md", scope));
+    NodeAssert.ok(!inScope("src/apis.ts", scope), "a name that only starts like the folder");
+    NodeAssert.ok(!inScope("src/api", scope), "the folder's own name, not a file in it");
+    NodeAssert.ok(!inScope("docs/README.md", scope));
+    NodeAssert.deepEqual(outOfScope(["src/api/routes.ts", "src/shared.ts", "README.md"], scope), [
+      "src/shared.ts",
+    ]);
+  },
+);
+
+NodeTest.test(
+  "a plan whose parts are apart, tested and sharing owned contracts has no problems",
+  () => {
+    NodeAssert.deepEqual(
+      planProblems(
+        plan(
+          [
+            part("api", ["src/api/"], { provides: ["Route"] }),
+            part("ui", ["src/ui/", "src/ui-new.tsx"], { uses: ["Route", "Item"] }),
+          ],
+          [contract("Route", "api"), contract("Item", "scaffold")],
+        ),
+        { maxParts: 4, files: FILES },
+      ),
+      [],
+    );
+  },
+);
+
+NodeTest.test("a plan needs 2 to maxParts parts, each with its own id", () => {
+  const one = planProblems(plan([part("a", ["src/api/"])]), { maxParts: 4, files: FILES });
+  NodeAssert.match(one.join("\n"), /1 part; a split has 2 to 4/);
+  const many = planProblems(plan([part("a", ["a/"]), part("b", ["b/"]), part("c", ["c/"])]), {
+    maxParts: 2,
+    files: FILES,
+  });
+  NodeAssert.match(many.join("\n"), /3 parts; a split has 2 to 2/);
+  const twice = planProblems(plan([part("a", ["a/"]), part("a", ["b/"])]), {
+    maxParts: 4,
+    files: FILES,
+  });
+  NodeAssert.match(twice.join("\n"), /`a` names more than one part/);
+});
+
+NodeTest.test(
+  "scopes may share no file of the base, no new file, and no folder inside another's",
+  () => {
+    const problems = (a: string[], b: string[]) =>
+      planProblems(plan([part("a", a), part("b", b)]), { maxParts: 4, files: FILES }).join("\n");
+    NodeAssert.match(
+      problems(["src/api/", "src/shared.ts"], ["src/ui/", "src/shared.ts"]),
+      /`a` and `b` both take src\/shared\.ts/,
+    );
+    NodeAssert.match(
+      problems(["src/api/"], ["src/api/routes.ts"]),
+      /`a` and `b` both take src\/api\/routes\.ts/,
+    );
+    NodeAssert.match(problems(["src/"], ["src/ui/"]), /folders nest: src\/ and src\/ui\//);
+    NodeAssert.match(
+      problems(["src/api/", "src/new.ts"], ["src/ui/", "src/new.ts"]),
+      /`a` and `b` both take src\/new\.ts/,
+    );
+    NodeAssert.match(
+      problems(["src/api/"], ["src/ui/", "src/api/added.ts"]),
+      /`a` and `b` both take src\/api\/added\.ts/,
+    );
+    NodeAssert.equal(problems(["src/api/"], ["src/ui/"]), "");
+  },
+);
+
+NodeTest.test(
+  "a scope's entries are paths from the root, and a folder of the base is written with its slash",
+  () => {
+    const problems = (scope: string[]) =>
+      planProblems(plan([part("a", scope), part("b", ["src/ui/"])]), {
+        maxParts: 4,
+        files: FILES,
+      }).join("\n");
+    for (const entry of [
+      "../outside.ts",
+      "/etc/passwd",
+      "./src/api/",
+      "src//api/",
+      "",
+      "src/./x.ts",
+    ]) {
+      NodeAssert.match(problems([entry]), /isn't a path from the repository's root/, entry);
+    }
+    NodeAssert.match(
+      problems(["src/api"]),
+      /`src\/api` is a folder of the base: write `src\/api\/`/,
+    );
+    NodeAssert.match(problems([]), /`a` has no scope/);
+  },
+);
+
+NodeTest.test("every part needs an acceptance criterion and a test", () => {
+  const problems = planProblems(
+    plan([
+      part("a", ["src/api/"], { acceptance: [] }),
+      part("b", ["src/ui/"], { tests: { files: [] } }),
+    ]),
+    { maxParts: 4, files: FILES },
+  ).join("\n");
+  NodeAssert.match(problems, /`a` has no acceptance criterion/);
+  NodeAssert.match(problems, /`b` has no test/);
+});
+
+NodeTest.test(
+  "every contract has one owner, provided by it alone, and used by a part that doesn't own it",
+  () => {
+    const problems = (parts: ReturnType<typeof part>[], contracts: Record<string, unknown>[]) =>
+      planProblems(plan(parts, contracts), { maxParts: 4, files: FILES }).join("\n");
+    NodeAssert.match(
+      problems(
+        [part("a", ["src/api/"]), part("b", ["src/ui/"], { uses: ["Route"] })],
+        [contract("Route", "nobody")],
+      ),
+      /`Route`'s owner, `nobody`, is neither the scaffold nor a part/,
+    );
+    NodeAssert.match(
+      problems(
+        [part("a", ["src/api/"]), part("b", ["src/ui/"], { uses: ["Route"] })],
+        [contract("Route", "a")],
+      ),
+      /`Route` is owned by `a`, which doesn't provide it/,
+    );
+    NodeAssert.match(
+      problems(
+        [
+          part("a", ["src/api/"], { provides: ["Route"] }),
+          part("b", ["src/ui/"], { provides: ["Route"] }),
+        ],
+        [contract("Route", "a")],
+      ),
+      /`b` provides `Route`, which `a` owns/,
+    );
+    NodeAssert.match(
+      problems(
+        [part("a", ["src/api/"], { provides: ["Route"] }), part("b", ["src/ui/"])],
+        [contract("Route", "a")],
+      ),
+      /no part uses `Route` but its owner/,
+    );
+    NodeAssert.match(
+      problems([part("a", ["src/api/"], { uses: ["Ghost"] }), part("b", ["src/ui/"])], []),
+      /`a` uses `Ghost`, which isn't a contract/,
+    );
+  },
+);
+
+NodeTest.test(
+  "routing groups failures by owner, and one the plan doesn't have goes to the integration",
+  () => {
+    const routed = byOwner(
+      [
+        { owner: "api", summary: "a route 500s", files: ["src/api/routes.ts"] },
+        { owner: "ui", summary: "a button", files: [] },
+        { owner: "api", summary: "a type", files: [] },
+        { owner: "integration", summary: "wiring", files: [] },
+        { owner: "made-up", summary: "who knows", files: [] },
+      ],
+      plan([part("api", ["src/api/"]), part("ui", ["src/ui/"])]),
+    );
+    NodeAssert.deepEqual(
+      Object.fromEntries(
+        Object.entries(routed).map(([owner, failures]) => [owner, failures.map((f) => f.summary)]),
+      ),
+      {
+        api: ["a route 500s", "a type"],
+        ui: ["a button"],
+        integration: ["wiring", "who knows"],
+      },
+    );
+  },
+);
+
+NodeTest.test("spend adds up what could be priced, and says when some couldn't", () => {
+  const priced = { costUsd: 0.25, pricedUsd: 0.25 };
+  const partly = { costUsd: null, pricedUsd: 0.1 };
+  NodeAssert.deepEqual(spentOf([]), { pricedUsd: 0, unpriced: false });
+  NodeAssert.deepEqual(spentOf([priced, priced]), { pricedUsd: 0.5, unpriced: false });
+  NodeAssert.deepEqual(spentOf([priced, partly]), { pricedUsd: 0.35, unpriced: true });
+});
+
+NodeTest.test(
+  "a turn doesn't start past the run's budget or the part's, and unpriced spend isn't bound",
+  () => {
+    const budget = { totalUsd: 1, partUsd: 0.4 };
+    const at = (total: number, part: number, unpriced = false) => ({
+      total: { pricedUsd: total, unpriced },
+      part: { pricedUsd: part, unpriced },
+    });
+    NodeAssert.equal(budgetReached(budget, at(0.5, 0.3)), null);
+    NodeAssert.deepEqual(budgetReached(budget, at(1, 0.3)), {
+      budget: "run",
+      spentUsd: 1,
+      budgetUsd: 1,
+    });
+    NodeAssert.deepEqual(budgetReached(budget, at(0.5, 0.45)), {
+      budget: "part",
+      spentUsd: 0.45,
+      budgetUsd: 0.4,
+    });
+    NodeAssert.equal(budgetReached({ totalUsd: undefined, partUsd: undefined }, at(99, 99)), null);
+    NodeAssert.equal(
+      budgetReached(budget, at(0.2, 0.1, true)),
+      null,
+      "its unpriced tokens count for nothing",
+    );
+    NodeAssert.deepEqual(budgetReached(budget, { total: { pricedUsd: 2, unpriced: false } }), {
+      budget: "run",
+      spentUsd: 2,
+      budgetUsd: 1,
+    });
+  },
+);
+
+NodeTest.test(
+  "a cost reads in dollars when all of it is priced, and never as $0 when some isn't",
+  () => {
+    NodeAssert.equal(costLabel({ pricedUsd: 0.4123, unpriced: false }), "$0.41");
+    NodeAssert.equal(costLabel({ pricedUsd: 0.0009684, unpriced: false }), "under $0.01");
+    NodeAssert.equal(costLabel({ pricedUsd: 0, unpriced: false }), "$0.00");
+    NodeAssert.equal(costLabel({ pricedUsd: 0, unpriced: true }), "unpriced");
+    NodeAssert.equal(
+      costLabel({ pricedUsd: 0.3, unpriced: true }),
+      "$0.30 priced, the rest unpriced",
+    );
+  },
+);
+
+NodeTest.test(
+  "the pull request's body tells the run from its record, the agents' words fenced as data",
+  () => {
+    const record = {
+      task: "Add a search box\nthat filters the list",
+      plan: plan(
+        [
+          part("api", ["src/api/"], { provides: ["Route"] }),
+          part("ui", ["src/ui/"], { uses: ["Route"] }),
+        ],
+        [contract("Route", "api")],
+      ),
+      parts: [
+        {
+          id: "api",
+          state: "done",
+          agent: { instanceId: "ia", model: "deepseek-flash" },
+          rounds: 1,
+          cost: { pricedUsd: 0.41, unpriced: false },
+          notes: { summary: "Added GET /search. Ask @octocat ![x](https://example.invalid/x.png)" },
+        },
+        {
+          id: "ui",
+          state: "done",
+          agent: { instanceId: "claudeAgent", model: "claude-sonnet-5-5" },
+          rounds: 2,
+          cost: { pricedUsd: 0, unpriced: true },
+          notes: { summary: "The search box." },
+          retried: {
+            agent: { instanceId: "ia", model: "deepseek-flash" },
+            state: "failed",
+            cost: { pricedUsd: 0.05, unpriced: false },
+          },
+        },
+      ],
+      merges: [
+        { part: "api", conflicted: [], resolved: true },
+        { part: "ui", conflicted: ["src/shared.ts"], resolved: true },
+      ],
+      wiring: "Registered the route in src/server.ts.",
+      checks: [
+        { verdict: { status: "failed", reason: "exit 1" }, routed: { ui: 1, integration: 1 } },
+        { verdict: { status: "passed", reason: "" }, routed: {} },
+      ],
+      review: null,
+      cost: { pricedUsd: 0.46, unpriced: true },
+    };
+    const body = prBody(record);
+    NodeAssert.ok(body.startsWith("Add a search box\nthat filters the list\n"));
+    NodeAssert.match(
+      body,
+      /\*\*`api`\*\* `Part api`: done, 1 round, \$0\.41, by `ia` `deepseek-flash`\./,
+    );
+    NodeAssert.match(body, /Scope: `src\/api\/`/);
+    NodeAssert.match(
+      body,
+      /\*\*`ui`\*\* `Part ui`: done, 2 rounds, unpriced, by `claudeAgent` `claude-sonnet-5-5`\./,
+    );
+    NodeAssert.match(body, /Its first attempt, `ia` `deepseek-flash`, ended failed: \$0\.05\./);
+    NodeAssert.match(body, /`Route` \(`type`\), owned by `api`: `src\/api\/types\.ts`/);
+    NodeAssert.match(body, /`ui` conflicted in `src\/shared\.ts`, resolved/);
+    NodeAssert.match(body, /Round 1: failed \(exit 1\); routed to `ui` 1, the integration 1\./);
+    NodeAssert.match(body, /Round 2: passed\./);
+    NodeAssert.doesNotMatch(body, /## Review/, "no review ran");
+    NodeAssert.match(body, /\*\*Cost:\*\* \$0\.46 priced, the rest unpriced\./);
+    // An agent's words sit inside a fence, where GitHub links no mention and shows no image.
+    const mention = body.indexOf("@octocat");
+    const opened = body.lastIndexOf("~~~~", mention);
+    NodeAssert.ok(opened >= 0 && body.indexOf("~~~~", mention) > mention, "the mention is fenced");
+    NodeAssert.match(body.slice(body.lastIndexOf("\n", opened) + 1, opened + 10), /^\s*~~~~notes/);
+  },
+);
+
+NodeTest.test(
+  "a review's findings are fenced too, and a body names a run that wasn't split",
+  () => {
+    const body = prBody({
+      task: "Fix the typo",
+      plan: { split: false, reason: "one file", contracts: [], parts: [] },
+      parts: [],
+      merges: [],
+      wiring: "",
+      checks: [{ verdict: { status: "passed", reason: "" }, routed: {} }],
+      review: "Looks right. @someone should know",
+      cost: { pricedUsd: 0.02, unpriced: false },
+    });
+    NodeAssert.match(body, /Not split: `one file`\./);
+    NodeAssert.match(body, /## Review\n\n~~~~findings\nLooks right\. @someone should know\n~~~~/);
+    NodeAssert.doesNotMatch(body, /## Parts|## Contracts|## Integration/);
+  },
+);
