@@ -7,7 +7,7 @@ import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { expect, it, vi } from "vite-plus/test";
-import { cdp, page, userEvent } from "vite-plus/test/browser";
+import { cdp, commands, page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
@@ -504,13 +504,24 @@ it("a mounted thread view lets go of the thread structures it has replaced", asy
   }
   // The thread keeps its latest structure, and the timeline may remember the one before it.
   // Pending work can hold an old structure briefly on a slow machine, so collect until it settles.
-  await vi.waitFor(async () => {
-    await cdp().send("HeapProfiler.collectGarbage");
-    const kept = shown
-      .slice(0, -2)
-      .flatMap((structure, round) => (structure.deref() ? [round] : []));
-    expect(kept).toEqual([]);
-  });
+  await vi
+    .waitFor(async () => {
+      await cdp().send("HeapProfiler.collectGarbage");
+      const kept = shown
+        .slice(0, -2)
+        .flatMap((structure, round) => (structure.deref() ? [round] : []));
+      expect(kept).toEqual([]);
+    })
+    .catch(async (error: unknown) => {
+      // Diagnostic only, the wait and its assertion as they were: a kept structure's holders, in the failure.
+      Object.assign(globalThis, { __keptThreadStructures: shown.slice(0, -2) });
+      const report = await commands
+        .heapRetainers("__keptThreadStructures")
+        .catch((cause: unknown) => `no heap report: ${String(cause)}`)
+        .finally(() => Reflect.deleteProperty(globalThis, "__keptThreadStructures"));
+      if (error instanceof Error) error.message += `\n\n${report}`;
+      throw error;
+    });
 });
 
 it("/side sends the draft's attachments and context, and keeps them when it does not start", async () => {

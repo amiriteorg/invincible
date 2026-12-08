@@ -11,6 +11,11 @@ declare module "vite-plus/test/browser" {
     pointerDown: () => Promise<void>;
     /** Defined in vite.config.ts. Releases the primary button. */
     pointerUp: () => Promise<void>;
+    /**
+     * Defined in vite.config.ts. What still holds the targets of the WeakRefs in the array at globalThis[marker], from
+     * a heap snapshot (test/heapRetainers.ts).
+     */
+    heapRetainers: (marker: string) => Promise<string>;
   }
 }
 

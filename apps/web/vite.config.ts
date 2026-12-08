@@ -18,6 +18,7 @@ import { cliTestFiles } from "../../scripts/lib/cli-test-files";
 import { loadRepoEnv } from "../../scripts/lib/public-config";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version";
 import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses";
+import { heapRetainers } from "./test/heapRetainers";
 import { rebrandPlugin } from "../../fork/rebrand";
 import { tailwindPlugins } from "./vite/tailwind";
 import { warmBundledDevPlugin } from "./vite/warmBundledDev";
@@ -175,6 +176,10 @@ const browserTestProject = {
         pointerUp: async ({ page }) => {
           await page.mouse.up();
         },
+        // A failure's diagnostic: what holds the objects a test still finds alive, from a heap snapshot read here in
+        // Node, off the heap it measures.
+        heapRetainers: async ({ page, context }, marker: string) =>
+          heapRetainers(await context.newCDPSession(page), marker),
       },
     },
   },
