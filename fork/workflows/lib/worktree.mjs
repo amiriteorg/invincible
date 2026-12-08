@@ -1,6 +1,6 @@
-// The PR loop's worktree (fork/workflows/pr-loop.ts): made from the base for one run, removed when the run ends; its
-// branch stays. This is the loop's own git, not the repository's code, so it keeps the server's credentials; only git's
-// location variables go, which would point git at another repository than the project's.
+// The workflows' worktrees (pr-loop.ts, and the team's: TEAM.md): made for one run, removed when it ends; the branches
+// stay. The team's merges are made here too. This is the workflows' own git, not the repository's code, so it keeps
+// the server's credentials; only git's location variables go, which would point git at another repository.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 
@@ -51,4 +51,63 @@ export async function removeWorktree({ project, path }) {
 /** The address the worktree's `origin` names, read as the checks gate reads git: none of the server's secrets. */
 export function originOf(path) {
   return git(path, ["remote", "get-url", "origin"], environment());
+}
+
+// Whether git's answer is yes (0) or no (1); anything else is an error.
+const yes = (cwd, args) =>
+  new Promise((resolve, reject) =>
+    NodeChildProcess.execFile("git", args, { cwd, env: own() }, (error, _stdout, stderr) =>
+      error === null
+        ? resolve(true)
+        : error.code === 1
+          ? resolve(false)
+          : reject(new Error(`git ${args[0]}: ${(stderr || error.message).trim()}`)),
+    ),
+  );
+const contains = (path, commit) => yes(path, ["merge-base", "--is-ancestor", commit, "HEAD"]);
+const mergeOpen = (path) => yes(path, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
+const unmerged = async (path) =>
+  (await git(path, ["diff", "--name-only", "--diff-filter=U", "-z"]))
+    .split("\0")
+    .filter((file) => file !== "")
+    .toSorted();
+
+/**
+ * `head` merged into the worktree's branch with `--no-ff`, safe to run again: a head already merged is left as it is,
+ * and a merge left half done is aborted and made again. A conflict leaves the merge open and returns its files.
+ */
+export async function mergeHead({ path, head, message }) {
+  if (await contains(path, head)) return { conflicted: [] };
+  if (await mergeOpen(path)) await git(path, ["merge", "--abort"]);
+  try {
+    await git(path, ["merge", "--no-ff", "--no-edit", "-m", message, head]);
+    return { conflicted: [] };
+  } catch (error) {
+    const conflicted = await unmerged(path);
+    if (conflicted.length === 0) throw error;
+    return { conflicted };
+  }
+}
+
+/** Where a merge stands, as after the integrator's turn: still open, files still unmerged, and whether `head` is in. */
+export async function mergeState({ path, head }) {
+  return {
+    open: await mergeOpen(path),
+    unmerged: await unmerged(path),
+    merged: await contains(path, head),
+  };
+}
+
+/** The files of the worktree's commit, sorted. */
+export async function listFiles(path) {
+  return (await git(path, ["ls-tree", "-r", "--name-only", "-z", "HEAD"], environment()))
+    .split("\0")
+    .filter((file) => file !== "")
+    .toSorted();
+}
+
+/** The worktree put back at `commit`, clean: for one an agent was told to leave as it was. */
+export async function resetTo({ path, commit }) {
+  await git(path, ["reset", "--hard", "--quiet", commit]);
+  await git(path, ["clean", "-fdq"]);
 }

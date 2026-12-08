@@ -89,10 +89,18 @@ export function workBrief({ task, branch, base }) {
   ].join("\n");
 }
 
-/** After the checks passed: push that commit and open the pull request. */
-export function openBrief({ branch, base, head }) {
+/** After the checks passed: push that commit and open the pull request, with the workflow's `body` if it gives one. */
+export function openBrief({ branch, base, head, body }) {
   return [
     `The checks passed on ${head}. Push the branch ${branch} as it is and open a pull request into ${base} with pull_request_create. Change no file first.`,
+    ...(body === undefined
+      ? []
+      : [
+          "Give it a short title of your own, and as its body exactly the text between the fences, without them:",
+          "",
+          fenced("body", body.trimEnd()),
+          "",
+        ]),
     "Reply with the pull request's URL.",
   ].join("\n");
 }

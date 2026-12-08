@@ -14,13 +14,14 @@ const WebAddress = Schema.String.check(
 );
 
 /**
- * Delivers `head`, which the checks passed, from `branch` into `base`. `thread`'s agent pushes and opens the pull
- * request, which must be in `origin`, then takes its CI failures and its reviews; `checks(n)` checks each change before
- * it is pushed. It returns how it ended, the pull request, the rounds and the questions it asked.
+ * Delivers `head`, which the checks passed, from `branch` into `base`: `thread`'s agent pushes and opens the pull
+ * request in `origin`, with `body` if given, then takes its CI and reviews, `checks(n)` checking each change first.
+ * `beforeTurn(name)`, if given, says before each turn whether it may start (the team's spend): false ends it failed.
+ * It returns how it ended, the pull request, the rounds and the questions it asked.
  */
 export function deliver(
-  { project, branch, base, head, thread, origin, reviewWaitMinutes },
-  { checks },
+  { project, branch, base, head, thread, origin, reviewWaitMinutes, body },
+  { checks, beforeTurn },
 ) {
   const { step, agent, ask, subject, sleep, pullRequests } = T3;
   return Effect.gen(function* () {
@@ -29,6 +30,9 @@ export function deliver(
     let asks = 0;
     let at = head;
     const end = (status, reason) => ({ status, pr, rounds, asks, reason });
+    const spent = (name) =>
+      beforeTurn === undefined ? Effect.succeed(false) : Effect.map(beforeTurn(name), (go) => !go);
+    const SPENT = "the budget is spent";
     const own = (name, checked) =>
       step.try(
         name,
@@ -38,9 +42,10 @@ export function deliver(
         ),
       );
 
+    if (yield* spent("open/spend")) return end("failed", SPENT);
     const opened = yield* agent.try("open", {
       thread,
-      brief: openBrief({ branch, base, head: at }),
+      brief: openBrief({ branch, base, head: at, body }),
       returns: Schema.Struct({ url: WebAddress }),
       timeout: "1 hour",
     });
@@ -75,6 +80,7 @@ export function deliver(
           { returns: Schema.Array(Schema.String) },
           Effect.map(pullRequests.read({ project, url: pr }), failingChecks),
         );
+        if (yield* spent(`ci/${rounds}/fix/spend`)) return end("failed", SPENT);
         const fixed = yield* agent.try(`ci/${rounds}/fix`, {
           thread,
           brief: ciBrief({ url: pr, failing: failing.outcome === "done" ? failing.value : [] }),
@@ -86,6 +92,7 @@ export function deliver(
         changed = true;
       } else {
         yield* sleep(`review/${rounds}/wait`, `${reviewWaitMinutes} minutes`);
+        if (yield* spent(`review/${rounds}/spend`)) return end("failed", SPENT);
         const reviewed = yield* agent.try(`review/${rounds}`, {
           thread,
           brief: reviewBrief({ url: pr }),
@@ -104,6 +111,7 @@ export function deliver(
       const verdict = yield* checks(rounds + 1);
       if (verdict.status !== "passed") return end(verdict.status, verdict.reason);
       at = verdict.head;
+      if (yield* spent(`push/${rounds}/spend`)) return end("failed", SPENT);
       const pushed = yield* agent.try(`push/${rounds}`, {
         thread,
         brief: pushBrief({ branch, head: at }),

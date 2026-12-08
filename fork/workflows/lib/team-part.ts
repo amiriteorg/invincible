@@ -1,16 +1,18 @@
-// A team's part (fork/workflows/TEAM.md, "3. Parts"): one agent's part of a team's task, in a worktree of its own made
-// from the parts' base, checked by its own tests and its scope, and its branch, head, thread, notes and usage returned.
-// team.ts invokes one a part. Its worktree stays for the fixes routed to it later; the team removes its worktrees.
-// It is in lib/ because a file defines every workflow it imports: beside team.ts, it would be defined twice.
+// A team's part (fork/workflows/TEAM.md, "3. Parts"): one agent's part of a team's task, in a worktree of its own from
+// the parts' base, checked by its own tests and its scope; or a fix the team routes to it, in that worktree. team.ts
+// invokes it and removes its worktrees. It is in lib/ because a file defines every workflow it imports: beside team.ts,
+// it would be defined twice.
 import * as NodePath from "node:path";
 
 import { gate } from "./gate.mjs";
 import { readTree } from "./run-checks.mjs";
+import { listThread, spendCheck } from "./spend.mjs";
 import {
   costLabel,
   outOfScope,
   partBranch,
   partBrief,
+  partFixBrief,
   scopeBrief,
   spentOf,
   teamFolder,
@@ -19,7 +21,7 @@ import { addWorktreeAt, changedFiles } from "./worktree.mjs";
 
 const { workflow, step, agent, title, threads, ThreadUsage } = T3;
 
-const Model = Schema.Struct({
+export const Model = Schema.Struct({
   instanceId: Schema.String,
   model: Schema.String,
   options: Schema.optional(
@@ -32,7 +34,7 @@ const Model = Schema.Struct({
   ),
 });
 
-const Contract = Schema.Struct({
+export const Contract = Schema.Struct({
   name: Schema.String,
   kind: Schema.String,
   files: Schema.Array(Schema.String),
@@ -40,7 +42,7 @@ const Contract = Schema.Struct({
   owner: Schema.String,
 });
 
-const Part = Schema.Struct({
+export const Part = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
   scope: Schema.Array(Schema.String),
@@ -53,16 +55,33 @@ const Part = Schema.Struct({
   }),
 });
 
-const Notes = Schema.Struct({
+export const Notes = Schema.Struct({
   summary: Schema.String,
   outOfScope: Schema.Array(Schema.String),
   contractChanges: Schema.Array(Schema.String),
 });
 
+export const Thread = Schema.Struct({
+  threadId: Schema.String,
+  environment: Schema.optional(Schema.String),
+});
+
+/** A failure the team's checks found, with its owner: a part's id, or `integration`. */
+export const Failure = Schema.Struct({
+  owner: Schema.String,
+  summary: Schema.String,
+  files: Schema.Array(Schema.String),
+});
+
+export const Budget = Schema.Struct({
+  totalUsd: Schema.optional(Schema.Number),
+  partUsd: Schema.optional(Schema.Number),
+});
+
 const PartPayload = Schema.Struct({
   /** The repository's root folder, a project of this server. */
   project: Schema.String.check(Schema.isPattern(/^\//)),
-  /** The team's run: it names the part's worktree and branch. */
+  /** The team's run: it names the part's worktree and branch, and keeps the run's spend. */
   team: Schema.String,
   index: Schema.Number,
   of: Schema.Number,
@@ -74,38 +93,43 @@ const PartPayload = Schema.Struct({
   /** The parts' base: the scaffold's commit, or the base's. */
   base: Schema.String,
   branchPrefix: Schema.optional(Schema.String),
-  agent: Model,
+  /** Left out, the part has the project's default agent. */
+  agent: Schema.optional(Model),
   timeoutMinutes: Schema.optional(Schema.Number),
+  /** The run's budget as it began: what an answer to add gives a budget reached. */
+  budget: Schema.optional(Budget),
   /** For a retry: how the first attempt ended, its notes and its failing output. */
   retry: Schema.optional(
     Schema.Struct({ state: Schema.String, notes: Notes, failing: Schema.String }),
   ),
+  /** For a fix the team routes to the part, done before: its failures, to the part's own thread in its worktree. */
+  fix: Schema.optional(
+    Schema.Struct({ round: Schema.Number, thread: Thread, failures: Schema.Array(Failure) }),
+  ),
 });
 
-const Thread = Schema.Struct({
-  threadId: Schema.String,
-  environment: Schema.optional(Schema.String),
-});
-
-const PartResult = Schema.Struct({
+export const PartResult = Schema.Struct({
   id: Schema.String,
-  state: Schema.Literals(["done", "failed", "broken"]),
+  /** `stopped`: a person gave up at a spend question, so the team neither retries it nor asks again. */
+  state: Schema.Literals(["done", "failed", "broken", "stopped"]),
   branch: Schema.String,
   /** The commit its checks saw, or the one it returned when it names no checks; null when it made none. */
   head: Schema.NullOr(Schema.String),
   thread: Schema.NullOr(Thread),
-  agent: Model,
+  /** Null for the project's default agent. */
+  agent: Schema.NullOr(Model),
   notes: Notes,
   /** Files still changed outside its scope after it was sent back once: for the integrator. */
   outside: Schema.Array(Schema.String),
   usage: Schema.NullOr(ThreadUsage),
-  rounds: Schema.Number,
   /** The output's tail when its checks failed, for a retry to start from. */
   failing: Schema.String,
   reason: Schema.String,
 });
 
 const Scoped = Schema.Struct({ head: Schema.String, outside: Schema.Array(Schema.String) });
+
+const SPENT = "the budget is spent";
 
 const worktreeOf = (team: string, index: number, attempt: number) =>
   NodePath.join(teamFolder(team), `part-${index}-${attempt}`);
@@ -116,16 +140,17 @@ export default workflow(
     version: 1,
     payload: PartPayload,
     returns: PartResult,
-    asks: { checks: "Checks that failed or couldn't run" },
+    asks: { checks: "Checks that failed or couldn't run", spend: "Budgets spent" },
   },
   Effect.fn(function* (payload, run) {
-    const { part, agent: model } = payload;
+    const { part, agent: model, fix } = payload;
     const branch = partBranch(payload.branchPrefix, payload.team, payload.index, payload.attempt);
     const path = worktreeOf(payload.team, payload.index, payload.attempt);
-    const named = `Team part ${payload.index}/${payload.of}: ${part.title} · ${model.model}`;
+    const by = model?.model ?? "default agent";
+    const named = `Team part ${payload.index}/${payload.of}: ${part.title} · ${by}${fix === undefined ? "" : ` · fix ${fix.round}`}`;
     yield* title(named);
     let notes: typeof Notes.Type = { summary: "", outOfScope: [], contractChanges: [] };
-    let thread: typeof Thread.Type | null = null;
+    let thread: typeof Thread.Type | null = fix?.thread ?? null;
     let head: string | null = null;
     let outside: ReadonlyArray<string> = [];
     let usage: typeof ThreadUsage.Type | null = null;
@@ -141,20 +166,30 @@ export default workflow(
       if (read.outcome === "done") usage = read.value;
       yield* title(`${named} · ${usage === null ? "unpriced" : costLabel(spentOf([usage]))}`);
     });
-    const end = (state: "done" | "failed" | "broken", reason: string, failing = "") =>
+    const end = (
+      state: typeof PartResult.Type.state,
+      reason: string,
+      failing = "",
+    ): Effect.Effect<typeof PartResult.Type> =>
       Effect.succeed({
         id: part.id,
         state,
         branch,
         head,
         thread,
-        agent: model,
+        agent: model ?? null,
         notes,
         outside,
         usage,
-        rounds: 1,
         failing,
         reason,
+      });
+    // Before each turn: the run's spend and this part's, both attempts', against their budgets.
+    const mayStart = (name: string) =>
+      spendCheck(name, {
+        team: payload.team,
+        part: `part-${payload.index}-`,
+        start: payload.budget ?? {},
       });
     // The part's own tests, when the plan names a command for them: the gate's fix loop wakes this part's thread.
     const checks = (n: number) =>
@@ -165,7 +200,18 @@ export default workflow(
           command: part.tests.command!,
           timeoutMinutes: payload.timeoutMinutes,
         },
-        { runId: run.id, prefix: `gate/${n}/` },
+        { runId: run.id, prefix: `gate/${n}/`, beforeFix: mayStart },
+      );
+    type Tested = {
+      verdict: { status: string; reason: string };
+      tail: string;
+      stopped: boolean;
+    };
+    const failed = (tested: Tested) =>
+      end(
+        tested.stopped ? "stopped" : tested.verdict.status === "broken" ? "broken" : "failed",
+        tested.verdict.reason,
+        tested.tail,
       );
     // The head and the files it changed since the base that are outside the part's scope.
     const scoped = (name: string) =>
@@ -182,56 +228,70 @@ export default workflow(
         }),
       );
 
-    const made = yield* step.try(
-      "worktree",
-      { returns: Schema.Boolean },
-      Effect.promise(() =>
-        addWorktreeAt({ project: payload.project, path, branch, commit: payload.base }).then(
-          () => true,
+    if (fix === undefined) {
+      const made = yield* step.try(
+        "worktree",
+        { returns: Schema.Boolean },
+        Effect.promise(() =>
+          addWorktreeAt({ project: payload.project, path, branch, commit: payload.base }).then(
+            () => true,
+          ),
         ),
-      ),
-    );
-    if (made.outcome === "failed") {
-      return yield* end("broken", `the worktree couldn't be made: ${made.reason}`);
-    }
-    const work = yield* agent.try("work", {
-      project: payload.project,
-      workspace: { type: "existing_worktree", worktreePath: path, branch },
-      model,
-      brief: partBrief({
-        task: payload.task,
-        part,
-        contracts: payload.contracts,
-        branch,
-        base: payload.base,
-        retry: payload.retry,
-      }),
-      returns: Notes,
-      timeout: `${payload.timeoutMinutes ?? 240} minutes`,
-    });
-    if (work.outcome === "failed") {
-      // A turn that ran and failed still cost what it used.
+      );
+      if (made.outcome === "failed") {
+        return yield* end("broken", `the worktree couldn't be made: ${made.reason}`);
+      }
+      if (!(yield* mayStart("work/spend"))) return yield* end("stopped", SPENT);
+      const work = yield* agent.try("work", {
+        project: payload.project,
+        workspace: { type: "existing_worktree", worktreePath: path, branch },
+        ...(model === undefined ? {} : { model }),
+        brief: partBrief({
+          task: payload.task,
+          part,
+          contracts: payload.contracts,
+          branch,
+          base: payload.base,
+          retry: payload.retry,
+        }),
+        returns: Notes,
+        timeout: `${payload.timeoutMinutes ?? 240} minutes`,
+      });
+      // Listed for the run's spend, even when the turn failed: it still cost what it used.
       if (work.thread !== undefined) {
         thread = work.thread;
-        yield* retitle;
+        yield* listThread(
+          "thread",
+          payload.team,
+          `part-${payload.index}-${payload.attempt}`,
+          thread,
+        );
       }
-      return yield* end("broken", `the agent couldn't take the part: ${work.reason}`);
+      if (work.outcome === "failed") {
+        if (thread !== null) yield* retitle;
+        return yield* end("broken", `the agent couldn't take the part: ${work.reason}`);
+      }
+      notes = work.value;
+    } else {
+      if (!(yield* mayStart("fix/spend"))) return yield* end("stopped", SPENT);
+      const fixed = yield* agent.try("fix", {
+        thread: fix.thread,
+        brief: partFixBrief({ failures: fix.failures }),
+        returns: Notes,
+        timeout: "2 hours",
+      });
+      if (fixed.outcome === "failed") {
+        yield* retitle;
+        return yield* end("broken", `the agent couldn't take the fix: ${fixed.reason}`);
+      }
+      notes = fixed.value;
     }
-    thread = work.thread;
-    notes = work.value;
     yield* retitle;
 
     if (part.tests.command !== undefined) {
-      const tested: { verdict: { status: string; reason: string }; tail: string } =
-        yield* checks(1);
+      const tested: Tested = yield* checks(1);
       yield* retitle;
-      if (tested.verdict.status !== "passed") {
-        return yield* end(
-          tested.verdict.status === "broken" ? "broken" : "failed",
-          tested.verdict.reason,
-          tested.tail,
-        );
-      }
+      if (tested.verdict.status !== "passed") return yield* failed(tested);
     }
     // Files changed outside the scope go back to the agent once; any still changed are recorded for the integrator.
     let scope = yield* scoped("scope/1");
@@ -239,6 +299,7 @@ export default workflow(
       return yield* end("broken", `the part's changes couldn't be read: ${scope.reason}`);
     }
     if (scope.value.outside.length > 0) {
+      if (!(yield* mayStart("scope/spend"))) return yield* end("stopped", SPENT);
       const back = yield* agent.try("scope", {
         thread: thread!,
         brief: scopeBrief({ files: scope.value.outside, scope: part.scope }),
@@ -259,16 +320,9 @@ export default workflow(
       // A head the scope moved is checked again, so the head a part returns is one its checks saw; what the
       // checks' fixes change is read once more, and recorded.
       if (scope.value.head !== before && part.tests.command !== undefined) {
-        const tested: { verdict: { status: string; reason: string }; tail: string } =
-          yield* checks(2);
+        const tested: Tested = yield* checks(2);
         yield* retitle;
-        if (tested.verdict.status !== "passed") {
-          return yield* end(
-            tested.verdict.status === "broken" ? "broken" : "failed",
-            tested.verdict.reason,
-            tested.tail,
-          );
-        }
+        if (tested.verdict.status !== "passed") return yield* failed(tested);
         scope = yield* scoped("scope/3");
         if (scope.outcome === "failed") {
           return yield* end("broken", `the part's changes couldn't be read: ${scope.reason}`);

@@ -1,7 +1,7 @@
-# The team workflow: one task, several agents, one tested result (design only)
+# The team workflow: one task, several agents, one tested result
 
-Nothing here is built yet. The team workflow splits one task across 2 to 5 agents working in parallel, each in its own
-worktree. It merges their work into one branch, tests that branch whole, and delivers it as one pull request.
+The team workflow splits one task across 2 to 5 agents working in parallel, each in its own worktree. It merges their
+work into one branch, tests that branch whole, and delivers it as one pull request.
 
 On a task one agent can hold, one agent does as well alone. In the 7 December baseline, Wrangler with IA passed 13 of 15
 tasks, bare IA 14 and Claude Code 14. The team is for tasks that split: what it adds is the planning, the integration
@@ -33,7 +33,8 @@ invapp workflow start team --key <key> --input '{"project":"/…","task":"…","
 - `maxParts` (2 to 5, default 4), `rounds` (1 to 5, default 3), `review` (default off) and `budget`
   (`{ totalUsd, partUsd? }`).
 - Two settings the measurement uses: `integration` (`"agent"`, or `"merge"` for a plain `git merge`) and `deliver`
-  (`"pr"`, or `"branch"` to end at the tested branch).
+  (`"pr"`, or `"branch"` to end at the tested branch). A plain merge takes `deliver: "branch"` only: it has nobody to
+  open a pull request.
 
 ### 1. Plan
 
@@ -129,8 +130,8 @@ the team's rounds take their place. A failure is routed:
 
 1. the integrator reads the failing output, fenced as data, against the plan, and returns each failure's owner. That is
    a part, for a failure inside the part's scope or in a contract it provides, or the integration, for one across parts;
-2. each owning part's thread is woken in its own worktree with its failures, fixes them and commits; its scope is
-   checked again, and the part is merged again;
+2. each owning part's thread is woken in its own worktree with its failures, in a run of `team-part` of its own
+   (`part/<i>/fix/<round>`), fixes them and commits; its scope is checked again, and the part is merged again;
 3. the integrator fixes the cross-cutting ones in the integration worktree;
 4. then the gate runs again.
 
@@ -186,14 +187,15 @@ All of it is journaled, each with its `Schema`:
 
 - **Plan:** `{ split, reason, contracts: [{ name, kind, files, shape, owner }], parts: [{ id, title, scope, provides,
   uses, acceptance, tests: { files, command? } }] }`.
-- **Part:** `{ id, state, branch, head, thread, agent, notes: { summary, outOfScope, contractChanges }, usage,
-  rounds, retried }`, where `retried` holds the failed attempt, if there was one: its agent, state, notes, usage and
-  failing output, the retry's context.
+- **Part:** `{ id, state, branch, head, thread, agent, notes: { summary, outOfScope, contractChanges }, outside,
+  usage, failing, reason }`. Its state is `done`, `failed`, `broken`, or `stopped` when a person gave up at a spend
+  question. The team's record keeps each part's rounds and, for a part retried, the attempt that failed.
 - **Merge:** `{ part, head, conflicted: [file], resolved }`.
 - **Routing:** `{ failures: [{ owner, summary, files }] }`.
 - **Verdict:** the gate's `ChecksResult`.
-- **Result:** `{ status, pr, branch, head, parts, rounds, asks, conflicts, routed: { byOwner }, scopeViolations,
-  cost: { total, byPart }, reason }`.
+- **Result:** `{ status, pr, branch, head, split, parts: [{ id, state, attempts, rounds, agent, cost }], rounds, asks,
+  conflicts, routed: [{ owner, failures }], scopeViolations, cost, reason }`. Its status is `ready` (a pull request
+  handed over), `tested` (the branch, with `deliver: "branch"`), `failed`, `broken` or `closed`.
 
 ## Visibility, questions and spend
 
@@ -211,6 +213,11 @@ All of it is journaled, each with its `Schema`:
 
 - **Spend.** Before every turn it starts, the workflow adds up what each part and the whole run have spent, and doesn't
   start a turn past a budget. Instead it asks (kind `spend`) whether to add to the budget or give up.
+  - The run's threads are listed in the workflow store under the run (`team/<run>/threads/`), each once its first turn
+    has ended, and every check adds up all of them, so a part counts its siblings' too.
+  - Adding raises the budget reached by what it was at the start, for the rest of the run. Giving up ends the run
+    failed. A part's question is asked in its own run; a part where a person gives up ends `stopped`, and isn't
+    retried.
   - A turn already running isn't stopped by the budget: its timeout bounds it, and so does the provider's own limit,
     where it has one (IA's budget a session, as the baseline set it).
   - Spend is read with `threads.usage(thread)` in a step. It sums the tokens the server keeps for each of the
@@ -251,8 +258,9 @@ All of it is journaled, each with its `Schema`:
   - the engine's `invoke`, `agent`, `ask` and `within`.
 - **New:**
   - `team.ts` and `lib/team-part.ts`;
-  - `lib/team.mjs`, the logic `node --test` reaches: the plan's checks, the scopes, the routing, the budgets and the
-    pull request's body;
+  - `lib/team.mjs`, the logic `node --test` reaches: the plan's checks, the scopes, the routing, the budgets, the
+    briefs and the pull request's body;
+  - `lib/spend.mjs`, the spend checks, and a hook before each turn in the gate and the delivery that runs them;
   - the engine's thread-usage read;
   - push's two question kinds.
 
