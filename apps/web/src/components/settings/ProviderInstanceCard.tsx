@@ -10,6 +10,7 @@ import {
   LayersIcon,
   PlusIcon,
   Trash2Icon,
+  Undo2Icon,
   XIcon,
   LockIcon,
   LockOpenIcon,
@@ -773,6 +774,8 @@ interface ProviderInstanceCardProps {
   readonly onModelOrderChange: (next: ReadonlyArray<string>) => void;
   readonly onRunUpdate?: (() => void) | undefined;
   readonly onInstallRecommended?: (() => void) | undefined;
+  /** Installs the version the server's release pins in place of the one the agent runs. */
+  readonly onRunReleaseVersion?: (() => void) | undefined;
   readonly isUpdating?: boolean | undefined;
   readonly onAcceptUrlAuth?: ((action: AcpRegistryUrlAuthAction) => void) | undefined;
   readonly environmentId?: EnvironmentId | undefined;
@@ -844,6 +847,7 @@ export function ProviderInstanceCard({
   onModelOrderChange,
   onRunUpdate,
   onInstallRecommended,
+  onRunReleaseVersion,
   isUpdating = false,
   onAcceptUrlAuth,
   environmentId,
@@ -899,6 +903,7 @@ export function ProviderInstanceCard({
     !isUpdating && (updateState?.status === "failed" || updateState?.status === "unchanged")
       ? updateState.message
       : null;
+  const releaseVersion = enabled ? liveProvider?.versionAdvisory?.releaseVersion : undefined;
   const restartNotice =
     enabled && !isUpdating && liveProvider ? getProviderRestartNotice(liveProvider) : null;
   const hasCompatibilityWarning =
@@ -1357,6 +1362,33 @@ export function ProviderInstanceCard({
             stretch={false}
             onRun={onRunVersionAction}
           />
+        </div>
+      ) : null}
+      {releaseVersion && onRunReleaseVersion ? (
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            className="w-fit"
+            disabled={isUpdating}
+            onClick={onRunReleaseVersion}
+          >
+            {isUpdating ? <Spinner /> : <Undo2Icon />}
+            {/* oxlint-disable-next-line t3code/no-untranslated-copy -- the fork's words, in English until it translates them (FORK.md) */}
+            {`Back to the release's version (${getProviderVersionLabel(releaseVersion)})`}
+          </Button>
+          {(versionAdvisory && onRunVersionAction) || !(updateProgress || updateProblem) ? null : (
+            <p
+              aria-live="polite"
+              className={cn(
+                "text-xs leading-snug [overflow-wrap:anywhere]",
+                updateProblem ? "text-warning" : "text-muted-foreground",
+              )}
+            >
+              {updateProgress ?? updateProblem}
+            </p>
+          )}
         </div>
       ) : null}
       {urlAuthAction && onAcceptUrlAuth ? (
