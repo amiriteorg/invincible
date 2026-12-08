@@ -23,6 +23,9 @@ import {
   releaseCheckValue,
 } from "./environmentUpdateCheck";
 
+// The fork's: no release lookup (FORK.md). The phone's looked T3's releases up on GitHub, which the wording sends nowhere.
+const FORK_RELEASE_LOOKUP: boolean = false;
+
 export function OutdatedServerUpdateSection({
   environmentId,
   label,
@@ -101,13 +104,15 @@ export function OutdatedServerUpdateSection({
           </Text>
         ) : null}
       </View>
-      <SettingsActionRow
-        icon="arrow.clockwise"
-        label={gt`Check for updates`}
-        disabled={busy}
-        loading={checking}
-        onPress={check}
-      />
+      {FORK_RELEASE_LOOKUP && (
+        <SettingsActionRow
+          icon="arrow.clockwise"
+          label={gt`Check for updates`}
+          disabled={busy}
+          loading={checking}
+          onPress={check}
+        />
+      )}
       {release?.targetVersion ? (
         <SettingsActionRow
           icon="arrow.up.circle"

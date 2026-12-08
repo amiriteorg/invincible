@@ -1,4 +1,5 @@
-const DEFAULT_MARKETING_SITE_URL = "https://t3.codes";
+// The fork's site (fork/ids.ts): a build turns T3's into unset.invalid, where Legal loaded nothing.
+const DEFAULT_MARKETING_SITE_URL = "https://invincible.sh";
 
 function resolveMarketingSiteUrl(override: string | undefined): URL {
   try {
@@ -25,7 +26,8 @@ function marketingSiteDocumentUrl(path: string): string {
 const PRIVACY_POLICY_URL = marketingSiteDocumentUrl("privacy-policy");
 const SECURITY_POLICY_URL = marketingSiteDocumentUrl("security-policy");
 const TERMS_OF_SERVICE_URL = marketingSiteDocumentUrl("terms-of-service");
-export const LEGAL_URL = marketingSiteDocumentUrl("legal");
+// Legal opens the fork's privacy policy, which App Review asks the app to link (fork/ids.ts PRIVACY_POLICY_URL).
+export const LEGAL_URL = marketingSiteDocumentUrl("privacy");
 
 const ALLOWED_LEGAL_DOCUMENT_URLS = [
   LEGAL_URL,
