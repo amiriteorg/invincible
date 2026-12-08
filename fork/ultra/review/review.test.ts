@@ -642,6 +642,12 @@ NodeTest.test(
       "WantedBy=local-fs.target",
     ])
       NodeAssert.ok(mount.includes(line), line);
+    // The image takes all its blocks up front, and keeps them: a full disk later can't break the cap.
+    const home = read("home.sh");
+    NodeAssert.ok(home.includes('fallocate -l "$REVIEW_HOME_SIZE" "$REVIEW_HOME_IMAGE.new"'));
+    NodeAssert.ok(home.includes("mkfs.ext4 -q -F -m 0 -E nodiscard"));
+    NodeAssert.ok(home.includes("stat -c '%b * %B'"));
+    NodeAssert.ok(!/\btruncate\b/.test(home));
   },
 );
 

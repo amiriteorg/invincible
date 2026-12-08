@@ -5,7 +5,10 @@
 #
 # Ultra's /home is its root file system: ext4 on LVM, with neither the quota nor the project feature (turning one on needs
 # the file system unmounted) and no room left in its volume group (vgs, 8 Dec 2026). So the cap is a file:
-# - an ext4 image, root's and sparse (/var/lib/invz-review/home.img), with no blocks kept back for root;
+# - an ext4 image, root's (/var/lib/invz-review/home.img), with no blocks kept back for root, and every block taken up
+#   front, so a full disk later can't break the cap: fallocate, then mkfs with nodiscard (a discard punches a file's
+#   blocks out again), checked. Ubuntu's weekly fstrim trims what /etc/fstab lists, and this mount isn't there. It's made
+#   only where the disk keeps ten times its size free;
 # - what the home holds, copied in whole (owners, modes, links) and compared with the original before anything moves;
 # - invz-review-home.mount over the zone's home (loop, nodev, nosuid), enabled, which the zone's unit requires (extras.sh);
 # - the old folder kept aside till the image is mounted there and is the zone's user's, then removed. A mount that fails
@@ -37,8 +40,13 @@ fi
 
 umask 077
 install -d -o root -g root -m 700 "$(dirname "$REVIEW_HOME_IMAGE")"
-truncate -s "$REVIEW_HOME_SIZE" "$REVIEW_HOME_IMAGE.new"
-mkfs.ext4 -q -F -m 0 -L invz-review-home "$REVIEW_HOME_IMAGE.new"
+size=$((${REVIEW_HOME_SIZE%G} * 1024 * 1024 * 1024))
+free=$(df -B1 --output=avail "$(dirname "$REVIEW_HOME_IMAGE")" | tail -1 | tr -d ' ')
+[ "$free" -ge $((10 * size)) ] || { echo "$REVIEW_HOME_SIZE would be more than a tenth of the $free bytes free here" >&2; exit 1; }
+fallocate -l "$REVIEW_HOME_SIZE" "$REVIEW_HOME_IMAGE.new"
+mkfs.ext4 -q -F -m 0 -E nodiscard -L invz-review-home "$REVIEW_HOME_IMAGE.new"
+[ $(($(stat -c '%b * %B' "$REVIEW_HOME_IMAGE.new"))) -ge "$size" ] \
+  || { rm -f "$REVIEW_HOME_IMAGE.new"; echo "the image's blocks aren't all taken: nothing made" >&2; exit 1; }
 mv "$REVIEW_HOME_IMAGE.new" "$REVIEW_HOME_IMAGE"
 
 # The home copied in and compared: names, kinds, owners and modes, then contents (links as links).
