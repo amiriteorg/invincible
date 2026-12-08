@@ -673,54 +673,76 @@ NodeTest.test("a new agent is made and checked beside the live one, which goes o
   NodeAssert.ok(agent.includes(`trap '"'"'rm -rf "$build" "$next"'"'"' EXIT`));
 });
 
+// teardown.sh as root, with none of the review's users there and its ledger at <dir>/ledger.jsonl: every command it
+// runs is a stub that writes its call down in <dir>/calls and exits 0 (the home not mounted), but those given.
+const teardownStubbed = (dir: string, stubs: Record<string, string>) => {
+  const bin = NodePath.join(dir, "bin");
+  NodeFS.mkdirSync(bin);
+  const bodies: Record<string, string> = {
+    id: '[ "$*" = -u ] && { echo 0; exit 0; }; exit 1',
+    mountpoint: "exit 1",
+    ...stubs,
+  };
+  for (const name of [
+    "install",
+    "rm",
+    "nft",
+    "systemctl",
+    "usermod",
+    "userdel",
+    "crontab",
+    "atq",
+    "pgrep",
+  ])
+    bodies[name] ??= "exit 0";
+  for (const [name, body] of Object.entries(bodies))
+    NodeFS.writeFileSync(
+      NodePath.join(bin, name),
+      `#!/bin/sh\necho "${name} $*" >> "${dir}/calls"\n${body}\n`,
+      { mode: 0o755 },
+    );
+  const ran = NodeChildProcess.spawnSync("bash", [NodePath.join(HERE, "teardown.sh"), "--remove"], {
+    encoding: "utf8",
+    env: {
+      PATH: `${bin}:/usr/bin:/bin`,
+      INVZ_REVIEW_LEDGER: NodePath.join(dir, "ledger.jsonl"),
+      INVZ_REVIEW_KEPT: dir,
+    },
+  });
+  return { ran, calls: NodeFS.readFileSync(NodePath.join(dir, "calls"), "utf8") };
+};
+
 NodeTest.test(
   "a teardown whose copy of the review's ledger fails stops before it removes anything",
   () => {
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "review-teardown-"));
     try {
-      // Root, with none of the review's users there: each command the teardown runs is written down, and the copy fails.
-      const bin = NodePath.join(dir, "bin");
-      NodeFS.mkdirSync(bin);
-      const stub = (name: string, body: string) =>
-        NodeFS.writeFileSync(
-          NodePath.join(bin, name),
-          `#!/bin/sh\necho "${name} $*" >> "${dir}/calls"\n${body}\n`,
-          { mode: 0o755 },
-        );
-      stub("id", '[ "$*" = -u ] && { echo 0; exit 0; }; exit 1');
-      stub("install", "exit 1");
-      stub("mountpoint", "exit 1");
-      for (const name of [
-        "rm",
-        "nft",
-        "systemctl",
-        "usermod",
-        "userdel",
-        "crontab",
-        "atq",
-        "pgrep",
-      ])
-        stub(name, "exit 0");
       const ledger = NodePath.join(dir, "ledger.jsonl");
       NodeFS.writeFileSync(ledger, '{"kind":"spend","usd":1}\n');
-      const ran = NodeChildProcess.spawnSync(
-        "bash",
-        [NodePath.join(HERE, "teardown.sh"), "--remove"],
-        {
-          encoding: "utf8",
-          env: { PATH: `${bin}:/usr/bin:/bin`, INVZ_REVIEW_LEDGER: ledger, INVZ_REVIEW_KEPT: dir },
-        },
-      );
+      const { ran, calls } = teardownStubbed(dir, { install: "exit 1" });
       NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
       NodeAssert.match(
         ran.stderr,
         /the review's ledger couldn't be kept in .*: nothing is removed/,
       );
-      NodeAssert.doesNotMatch(
-        NodeFS.readFileSync(NodePath.join(dir, "calls"), "utf8"),
-        /^(rm|nft|userdel) /m,
-      );
+      NodeAssert.doesNotMatch(calls, /^(rm|nft|userdel) /m);
       NodeAssert.ok(NodeFS.existsSync(ledger));
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test(
+  "a teardown that finds the zone's home still mounted stops before it removes anything: run again, it stops the mount",
+  () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "review-teardown-"));
+    try {
+      // The home's mount didn't stop with its unit: its unit's file, and every other, stays for the teardown run again.
+      const { ran, calls } = teardownStubbed(dir, { mountpoint: "exit 0" });
+      NodeAssert.equal(ran.status, 1, ran.stdout + ran.stderr);
+      NodeAssert.match(ran.stderr, /is still mounted: nothing more is removed/);
+      NodeAssert.doesNotMatch(calls, /^(rm|nft|userdel) /m);
     } finally {
       NodeFS.rmSync(dir, { recursive: true, force: true });
     }

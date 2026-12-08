@@ -53,6 +53,8 @@ for user in "${USERS[@]}"; do
     exit 1
   fi
 done
+# Its home's mount stopped with them, checked while that mount's unit is still there: a teardown run again stops it again.
+mountpoint -q "$REVIEW_HOME" && { echo "$REVIEW_HOME is still mounted: nothing more is removed" >&2; exit 1; }
 
 # What the review spent, kept before anything is removed: a copy that fails stops here, the ledger where it was.
 ledger=${INVZ_REVIEW_LEDGER:-/var/lib/invmeter-review/ledger.jsonl}
@@ -83,7 +85,6 @@ done
 rm -f "/etc/systemd/system/.$REVIEW_UNIT.new"
 systemctl daemon-reload
 systemctl reset-failed 2> /dev/null
-mountpoint -q "$REVIEW_HOME" && { echo "$REVIEW_HOME is still mounted: nothing more is removed" >&2; exit 1; }
 rm -rf "$REVIEW_ETC" "$REVIEW_BASE" "/var/backups/invz-$REVIEW_ZONE" "/usr/local/bin/invapp-$REVIEW_ZONE" \
   "/run/invz-$REVIEW_ZONE.lock" "/run/invz-$REVIEW_ZONE.started" "$TUNNEL_DIR" /opt/invmeter-review /etc/invmeter-review \
   /var/lib/invmeter-review "$REVIEW_KEYS" "$(dirname "$REVIEW_HOME_IMAGE")"
