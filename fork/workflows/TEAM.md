@@ -278,7 +278,8 @@ All of it is journaled, each with its `Schema`:
 
 - **Stalls.** After the spend, before every turn, the workflow looks at the worker's worktree: a worker that has gone 3
   turns in a row without progress, or a run past its time (`capMinutes`, 240 from its start), stalls. `capMinutes` is
-  taken in whole minutes, 1 to 1440, so no run goes past 24 hours before it asks.
+  taken in whole minutes, 1 to 1440 (24 hours), and a value outside that range is held to its nearer end. The time is
+  checked before each turn, so a turn already running when it passes finishes first, bounded by its own timeout.
   - **Progress** is judged on the whole git tree: a commit whose tree the worker hasn't had before, or a change in
     what its checks fail (their exit, or the CI checks failing). Restoring one file while changing another makes a new
     tree, so it's progress; returning to any earlier tree isn't. A check that now passes is progress, and a check's
@@ -294,8 +295,8 @@ All of it is journaled, each with its `Schema`:
   - **Upgrading:** the breaker's steps came with `team` 2, `team-part` 3 and `pr-loop` 2. A run of an earlier version
     still going when they're installed doesn't resume, and when they come with a restart (a deploy) its cleanup doesn't
     run either: a server's first load has no list of unfinished runs, so it installs only the new versions, and the
-    run's worktrees stay until they're removed by hand. End or cancel team and PR-loop runs, and let their cleanup
-    finish, before deploying them.
+    run's worktrees, and a team's entries in the workflow store, stay until they're removed by hand. End or cancel
+    team and PR-loop runs, and let their cleanup finish, before deploying them.
 
 ## Crash-safety and isolation
 
