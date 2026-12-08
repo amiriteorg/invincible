@@ -25,7 +25,7 @@ export const ThreadUsage = Schema.Struct({
   incompleteTurns: Schema.Number,
   /** What the turns cost, in dollars: null unless every turn is complete and every token priced. */
   costUsd: Schema.NullOr(Schema.Number),
-  /** What the priced tokens cost, in dollars: a lower bound when `costUsd` is null. */
+  /** What the priced tokens cost, in dollars: an estimate, not a floor; a long-context tier can overprice it. */
   pricedUsd: Schema.Number,
   /** Tokens nothing prices: a model without a rate, or usage reported with no model. */
   unpricedTokens: Schema.Number,

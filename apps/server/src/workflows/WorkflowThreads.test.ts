@@ -96,7 +96,7 @@ it.effect(
 );
 
 it.effect(
-  "never reads usage it couldn't see or price as $0, but keeps what it priced as a floor",
+  "never reads usage it couldn't see or price as $0, and keeps what it could price apart",
   () =>
     Effect.gen(function* () {
       const seen = turn({ model: "priced", turnTokenUsage: used(30, 1) });

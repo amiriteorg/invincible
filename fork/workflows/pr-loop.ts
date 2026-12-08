@@ -5,23 +5,12 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { deliver } from "./lib/deliver.mjs";
 import { gate } from "./lib/gate.mjs";
-import {
-  branchName,
-  ciBrief,
-  failingChecks,
-  loopLine,
-  loopTitle,
-  openBrief,
-  prRefusal,
-  pushBrief,
-  repositoryOf,
-  reviewBrief,
-  workBrief,
-} from "./lib/loop.mjs";
+import { branchName, loopLine, loopTitle, repositoryOf, workBrief } from "./lib/loop.mjs";
 import { addWorktree, originOf, removeWorktree } from "./lib/worktree.mjs";
 
-const { workflow, step, agent, ask, title, subject, sleep, pullRequests } = T3;
+const { workflow, step, agent, title } = T3;
 
 const LoopPayload = Schema.Struct({
   /** The repository's root folder, a project of this server; its remote is `origin`. */
@@ -47,19 +36,8 @@ const LoopResult = Schema.Struct({
   reason: Schema.String,
 });
 
-// The run's subject and the host take only a web address: any other answer goes back to the agent, then ends the run.
-const WebAddress = Schema.String.check(
-  Schema.makeFilter(
-    (url: string) => URL.canParse(url) && /^https?:$/u.test(new URL(url).protocol),
-    {
-      expected: "the pull request's web address",
-    },
-  ),
-);
-
 const Repository = Schema.Struct({ host: Schema.String, repository: Schema.String });
 
-const ROUNDS = 3;
 // The T3 home holds the loop's worktrees and its line a run, beside the workflows folder: a change in it reloads them.
 const HOME = NodePath.join(import.meta.dirname, "..");
 const LOG = NodePath.join(HOME, "pr-loop.jsonl");
@@ -145,14 +123,6 @@ export default workflow(
     if (origin.outcome === "failed") {
       return yield* finish("broken", `origin can't be read: ${origin.reason}`);
     }
-    const own = (name: string, head: string) =>
-      step.try(
-        name,
-        { returns: Schema.NullOr(Schema.String) },
-        Effect.map(pullRequests.read({ project, url: pr! }), (detail) =>
-          prRefusal(detail, { branch, head, origin: origin.value }),
-        ),
-      );
     const work = yield* agent.try("work", {
       project,
       workspace: { type: "existing_worktree", worktreePath: path, branch },
@@ -164,105 +134,30 @@ export default workflow(
       return yield* finish("broken", `the agent couldn't take the task: ${work.reason}`);
     }
     const thread = work.thread;
-    let verdict = yield* checks(1, thread);
+    const verdict = yield* checks(1, thread);
     if (verdict.status !== "passed")
       return yield* finish(verdict.status as "failed", verdict.reason);
-    let head = verdict.head!;
-
-    const opened = yield* agent.try("open", {
-      thread,
-      brief: openBrief({ branch, base, head }),
-      returns: Schema.Struct({ url: WebAddress }),
-      timeout: "1 hour",
-    });
-    if (opened.outcome === "failed") {
-      return yield* finish("broken", `the agent couldn't open the pull request: ${opened.reason}`);
-    }
-    pr = opened.value.url;
-    yield* subject(pr);
-    const opening = yield* own("open/check", head);
-    if (opening.outcome === "failed") {
-      return yield* finish("broken", `the pull request couldn't be read: ${opening.reason}`);
-    }
-    if (opening.value !== null) return yield* finish("failed", opening.value);
-
-    // CI, then reviews: each change the agent makes passes the checks, and is pushed as that commit, before the next.
-    for (rounds = 1; ; rounds += 1) {
-      const standing = yield* pullRequests.wait(
-        `ci/${rounds}`,
-        { project, url: pr },
-        { until: "checks", timeout: "3 hours" },
-      );
-      if (Option.isNone(standing)) {
-        return yield* finish("failed", "the pull request's checks didn't finish in 3 hours");
-      }
-      if (standing.value.state !== "open") {
-        return yield* finish("closed", `the pull request was ${standing.value.state}`);
-      }
-      let changed: boolean;
-      if (standing.value.checks === "failing") {
-        const failing = yield* step.try(
-          `ci/${rounds}/failing`,
-          { returns: Schema.Array(Schema.String) },
-          Effect.map(pullRequests.read({ project, url: pr }), failingChecks),
-        );
-        const fixed = yield* agent.try(`ci/${rounds}/fix`, {
-          thread,
-          brief: ciBrief({ url: pr, failing: failing.outcome === "done" ? failing.value : [] }),
-          timeout: "2 hours",
-        });
-        if (fixed.outcome === "failed") {
-          return yield* finish("broken", `the agent couldn't take the CI fix: ${fixed.reason}`);
-        }
-        changed = true;
-      } else {
-        yield* sleep(`review/${rounds}/wait`, `${payload.reviewWaitMinutes ?? 10} minutes`);
-        const reviewed = yield* agent.try(`review/${rounds}`, {
-          thread,
-          brief: reviewBrief({ url: pr }),
-          returns: Schema.Struct({ changed: Schema.Boolean }),
-          timeout: "2 hours",
-        });
-        if (reviewed.outcome === "failed") {
-          return yield* finish("broken", `the agent couldn't take the review: ${reviewed.reason}`);
-        }
-        changed = reviewed.value.changed;
-      }
-      if (!changed) break;
-      if (rounds === ROUNDS) {
-        return yield* finish(
-          "failed",
-          `the pull request still needed changes after ${ROUNDS} rounds`,
-        );
-      }
-      verdict = yield* checks(rounds + 1, thread);
-      if (verdict.status !== "passed")
-        return yield* finish(verdict.status as "failed", verdict.reason);
-      head = verdict.head!;
-      const pushed = yield* agent.try(`push/${rounds}`, {
+    const delivered: {
+      status: typeof LoopResult.Type.status;
+      pr: string | null;
+      rounds: number;
+      asks: number;
+      reason: string;
+    } = yield* deliver(
+      {
+        project,
+        branch,
+        base,
+        head: verdict.head!,
         thread,
-        brief: pushBrief({ branch, head }),
-        timeout: "1 hour",
-      });
-      if (pushed.outcome === "failed") {
-        return yield* finish("broken", `the agent couldn't push: ${pushed.reason}`);
-      }
-      const pushing = yield* own(`push/${rounds}/check`, head);
-      if (pushing.outcome === "failed") {
-        return yield* finish("broken", `the pull request couldn't be read: ${pushing.reason}`);
-      }
-      if (pushing.value !== null) return yield* finish("failed", pushing.value);
-    }
-
-    // v1 stops here: a person merges. The question hands it over, and counts as the run's last intervention.
-    asks += 1;
-    yield* ask("ready", {
-      kind: "merge",
-      title: `Ready for you to merge: ${pr}`,
-      choices: ["leave it to you"],
-      links: [{ label: "Pull request", url: pr }],
-      timeout: "30 days",
-    });
-    return yield* finish("ready", "");
+        origin: origin.value,
+        reviewWaitMinutes: payload.reviewWaitMinutes ?? 10,
+      },
+      { checks: (n: number) => checks(n, thread) },
+    );
+    pr = delivered.pr;
+    rounds = delivered.rounds;
+    asks += delivered.asks;
+    return yield* finish(delivered.status, delivered.reason);
   }),
 );
