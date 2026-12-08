@@ -90,7 +90,10 @@ import * as LaunchedChild from "../../process/launchedChild.ts";
 import * as ProviderProcesses from "../../process/providerProcesses.ts";
 import * as SpawnWorker from "../../process/SpawnWorker.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { applyClaudePromptEffortPrefix } from "@t3tools/shared/model";
+import {
+  applyClaudePromptEffortPrefix,
+  getModelSelectionStringOptionValue,
+} from "@t3tools/shared/model";
 import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import {
@@ -2689,6 +2692,12 @@ const subagentDeviceInstructions: HookCallback = () =>
     },
   });
 
+// A spend ceiling in USD, set on the thread's model by a workflow (the fork's team): Claude's budget.
+function spendCeilingUsd(selection: ModelSelection): number | undefined {
+  const usd = Number(getModelSelectionStringOptionValue(selection, "spendCeilingUsd"));
+  return Number.isFinite(usd) && usd > 0 ? usd : undefined;
+}
+
 export function makeClaudeQueryOptions(input: {
   readonly modelSelection: ModelSelection;
   readonly modelCatalog?: ClaudeModelCatalog;
@@ -2723,6 +2732,7 @@ export function makeClaudeQueryOptions(input: {
   readonly toolSearchOverride?: "true";
 }): ClaudeAgentSdkQueryOptions {
   const compiledSelection = compileClaudeModelSelection(input.modelSelection, input.modelCatalog);
+  const maxBudgetUsd = spendCeilingUsd(input.modelSelection);
   const {
     // claudeLaunchArgDirectories reads every --add-dir into additionalDirectories.
     "add-dir": _launchArgAddDir,
@@ -2824,6 +2834,7 @@ export function makeClaudeQueryOptions(input: {
         : (input.permissionMode ?? "default")),
     includePartialMessages: true,
     promptSuggestions: input.promptSuggestions === true,
+    ...(maxBudgetUsd === undefined ? {} : { maxBudgetUsd }),
     ...(compiledSelection.effort === undefined
       ? {}
       : {
