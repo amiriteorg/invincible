@@ -396,28 +396,33 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
       if (input.agentId.trim() !== INVINCIBLE_AGENT_ID) {
         return catalog.uninstallManagedBinary(input);
       }
+      const kept = { agentId: INVINCIBLE_AGENT_ID, removed: false };
       return hostSettings
-        .withSnapshot((settings) =>
-          installPermit.withPermits(1)(
-            Effect.gen(function* () {
-              const referenced = Object.values(settings.providerInstances).some((instance) => {
-                const config = instance.config;
-                return (
-                  instance.driver === "acpRegistry" &&
-                  typeof config === "object" &&
-                  config !== null &&
-                  (config as Record<string, unknown>).source !== "local" &&
-                  String((config as Record<string, unknown>).agentId ?? "").trim() ===
-                    INVINCIBLE_AGENT_ID
-                );
-              });
-              if (referenced) return { agentId: INVINCIBLE_AGENT_ID, removed: false };
-              const existed = yield* fileSystem.exists(agentDirectory);
-              if (existed) yield* fileSystem.remove(agentDirectory, { recursive: true });
-              return { agentId: INVINCIBLE_AGENT_ID, removed: existed };
-            }),
-          ),
-        )
+        .withSnapshot((settings) => {
+          const referenced = Object.values(settings.providerInstances).some((instance) => {
+            const config = instance.config;
+            return (
+              instance.driver === "acpRegistry" &&
+              typeof config === "object" &&
+              config !== null &&
+              (config as Record<string, unknown>).source !== "local" &&
+              String((config as Record<string, unknown>).agentId ?? "").trim() ===
+                INVINCIBLE_AGENT_ID
+            );
+          });
+          if (referenced) return Effect.succeed(kept);
+          // An install under way is someone preparing it: left alone, so nothing here waits on npm
+          // while it holds the server's settings.
+          return installPermit
+            .withPermitsIfAvailable(1)(
+              Effect.gen(function* () {
+                const existed = yield* fileSystem.exists(agentDirectory);
+                if (existed) yield* fileSystem.remove(agentDirectory, { recursive: true });
+                return { agentId: INVINCIBLE_AGENT_ID, removed: existed };
+              }),
+            )
+            .pipe(Effect.map(Option.getOrElse(() => kept)));
+        })
         .pipe(
           Effect.mapError((cause) =>
             fail("install_failed", "Could not remove Invincible-Agent's install.", cause),

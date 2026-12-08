@@ -1,3 +1,6 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- the stand-in npm is a subprocess, and expect.poll reads its log as it runs.
+import * as NodeFS from "node:fs";
+
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
@@ -10,6 +13,7 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -45,6 +49,7 @@ const REGISTRY = JSON.stringify({
 const FAKE_NPM = `#!/bin/sh
 printf '%s\\n' "$*" >> "$FAKE_NPM_LOG"
 env > "$FAKE_NPM_LOG.env"
+[ -z "$FAKE_NPM_SLEEP" ] || sleep "$FAKE_NPM_SLEEP"
 [ "$1" = install ] || exit 64
 prefix= previous=
 for arg in "$@"; do [ "$previous" = --prefix ] && prefix=$arg; previous=$arg; done
@@ -333,6 +338,38 @@ describe("Invincible-Agent in a server's agent catalog", () => {
         expect(yield* fileSystem.readDirectory(directory)).toEqual([]);
       }).pipe(Effect.provide(catalogLayer(toolchain.environment)));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  // Live: the install is a subprocess (the stand-in npm, sleeping), which the removal must not wait on.
+  it.live(
+    "leaves an install under way alone, and never waits on it while holding the settings",
+    () =>
+      Effect.gen(function* () {
+        const toolchain = yield* makeToolchain({ FAKE_NPM_SLEEP: "3" });
+        yield* Effect.gen(function* () {
+          const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const directory = yield* agentDirectory;
+          const preparing = yield* Effect.forkChild(
+            catalog.prepare({ agentId: INVINCIBLE_AGENT_ID }),
+          );
+          // npm has started (its call is in the log) and sleeps: the install holds its permit.
+          yield* Effect.promise(() =>
+            expect
+              .poll(() => NodeFS.readFileSync(toolchain.log, "utf8").trim().length)
+              .toBeGreaterThan(0),
+          );
+          // Waiting on the install would end it, then delete it: `removed: true`.
+          expect(yield* catalog.uninstallManagedBinary({ agentId: INVINCIBLE_AGENT_ID })).toEqual({
+            agentId: INVINCIBLE_AGENT_ID,
+            removed: false,
+          });
+          yield* Fiber.join(preparing);
+          const receipt = path.join(directory, INVINCIBLE_AGENT_COMMIT, "installed.json");
+          expect(yield* fileSystem.exists(receipt)).toBe(true);
+        }).pipe(Effect.provide(catalogLayer(toolchain.environment)));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect("is removed only when no agent on the server uses it", () =>
