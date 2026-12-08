@@ -1,10 +1,6 @@
-// The widgets' and the share extension's own privacy manifests, which fork/mobile/plugin.cjs puts in each extension. React
-// Native's aggregation writes the app's alone (its application targets), so each extension declares the required-reason
-// APIs its own code calls, and no more (NSPrivacyAccessedAPIType's reference):
-// - ExpoWidgetsTarget: expo-widgets' WidgetsStorage keeps the widgets' data in the App Group's user defaults (1C8F.1).
-// - expo-sharing-extension: ShareIntoViewController hands what is shared to the app in the App Group's user defaults
-//   (1C8F.1), and ShareIntoFileStore reads its folders' creation dates in the App Group's container to clear the day-old
-//   ones (C617.1).
+// The widgets' and the share extension's own privacy manifests (plugin.cjs adds them): React Native writes only the app's.
+// Widgets: App Group user defaults (1C8F.1). Share extension: App Group user defaults (1C8F.1) and the creation dates
+// of its folders in the App Group container, to clear day-old ones (C617.1).
 
 const EXTENSION_PRIVACY = {
   ExpoWidgetsTarget: { NSPrivacyAccessedAPICategoryUserDefaults: ["1C8F.1"] },

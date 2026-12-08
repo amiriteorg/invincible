@@ -84,13 +84,9 @@ function withWidgetMark(config) {
   ]);
 }
 
-/**
- * Each extension's own privacy manifest (privacy.cjs), in its folder and in its own target's resources phase, by hand:
- * the xcode package's helpers put a file in the first phase called "Resources" when the target's isn't (the share
- * extension's is "Embed Foundation Extensions"), which is the app's. A file reference of its own (Xcode 27.2 refuses one two
- * groups share), and a resources phase where the target has none (the widgets'). An Xcode project mod: it runs after the
- * dangerous mods that make and wipe the extensions' folders.
- */
+// Each extension's privacy manifest, added to its own target's resources phase by hand (xcode's helpers would put the
+// share extension's in the app's), with its own file reference and a resources phase for the widgets, which have none.
+// An Xcode project mod, so it runs after the dangerous mods that make the extensions' folders.
 function withExtensionPrivacy(config) {
   return withXcodeProject(config, (cfg) => {
     const project = cfg.modResults;
