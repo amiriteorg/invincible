@@ -493,12 +493,12 @@ walls_verdict() {
 }
 
 # What walls checked: the drop-in and launcher as they are, the release it hid, the agent's commit, folder and files'
-# hash, and whether the zone hides the agent (its harness's). walls_state <commit> <release> <folder> <hash> <yes|no>; the
-# runner reads release, folder and agent before each task.
+# hash, the harness it was checked for and whether the zone hides the agent (that harness's). walls_state <commit>
+# <release> <folder> <hash> <harness>; the runner reads release, folder and agent before each task.
 walls_state() {
-  printf 'dropin %s\nlauncher %s\nrelease %s\ncommit %s\nfolder %s\nagent %s\nagent-hidden %s\nwalled %s\n' \
+  printf 'dropin %s\nlauncher %s\nrelease %s\ncommit %s\nfolder %s\nagent %s\nharness %s\nagent-hidden %s\nwalled %s\n' \
     "$(sha256sum < "$DROPIN_DIR/baseline.conf" | cut -d' ' -f1)" "$(sha256sum < "$LAUNCHER" | cut -d' ' -f1)" "$2" "$1" "$3" "$4" \
-    "$5" "$(hash_of "$WALLED_RULE")"
+    "$5" "$(agent_hidden "$5")" "$(hash_of "$WALLED_RULE")"
   # The filter and resolver walls made: their containers, the CA and their configs, GitHub's addresses as walls read them,
   # and the egress rule.
   printf 'filter %s\nresolver %s\nca %s\nconf %s\ncorefile %s\nranges %s\negress %s\n' \
@@ -754,7 +754,7 @@ PY
   # The release hidden is the one read at the start: one switched in since would be another, and unchecked.
   local hash
   hash=$(agent_hash "$agent") || { echo "the agent's files can't be hashed" >&2; exit 1; }
-  walls_state "$commit" "$release" "$agent" "$hash" "$hidden" > "$WALLS_OK.new"
+  walls_state "$commit" "$release" "$agent" "$hash" "$harness" > "$WALLS_OK.new"
   mv "$WALLS_OK.new" "$WALLS_OK"
   echo "walls in place for $commit and $harness's batches; the filter refuses the task repositories to the zone's clients"
 }
@@ -778,8 +778,8 @@ run() {
   # Only on what walls checked last, and passed: its drop-in, launcher, release and agent, as they are now, for this
   # harness's batch.
   [ -f "$DROPIN_DIR/baseline.conf" ] && [ -f "$LAUNCHER" ] && [ -d "$LIB" ] && [ -f "$WALLS_OK" ] \
-    && [ "$(walls_state "$commit" "$(readlink -f "$ZONE_BASE/current")" "$agent" "$(agent_hash "$agent")" "$(agent_hidden "$harness")")" = "$(cat "$WALLS_OK")" ] \
-    || { echo "the walls weren't checked as they are now, for $harness (another drop-in, launcher, release or agent): zone.sh walls --harness $harness" >&2; exit 1; }
+    && [ "$(walls_state "$commit" "$(readlink -f "$ZONE_BASE/current")" "$agent" "$(agent_hash "$agent")" "$harness")" = "$(cat "$WALLS_OK")" ] \
+    || { echo "the walls weren't checked as they are now, for $harness (another harness, drop-in, launcher, release or agent): zone.sh walls --harness $harness" >&2; exit 1; }
   # Into $LIB, never in its place: the zone's unit hides the folder it saw at its start, and a new one would be in reach.
   rm -rf "$LIB/fork.new"
   install -d -m 755 "$LIB/fork.new/workflows"

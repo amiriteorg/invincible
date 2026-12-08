@@ -360,21 +360,25 @@ NodeTest.test(
       ["opencode", "yes"],
     ])
       NodeAssert.equal(zone(root, 'agent_hidden "$1"', harness).out, `${hidden}\n`, harness);
-    // What walls checked, as run compares it: whether the zone hides the agent among it.
+    // What walls checked, as run compares it: the harness it was checked for, and whether the zone hides the agent.
     const files = folder(t);
     for (const name of ["dropin", "launcher", "walled", "egress", "rule"])
       NodeFS.writeFileSync(NodePath.join(files, name), name);
-    const state = (hidden) =>
+    const state = (harness) =>
       zone(
         root,
         'docker() { echo c0ffee; }; DROPIN_DIR=$1 LAUNCHER=$1/launcher WALLED_RULE=$1/walled EGRESS_RULE=$1/rule; FILTER_DIR=$1; cp "$1/dropin" "$1/baseline.conf"; EGRESS_DROPIN_DIR=$1; walls_state c r f h "$2"',
         files,
-        hidden,
+        harness,
       ).out;
-    NodeAssert.match(state("yes"), /^agent-hidden yes$/mu);
-    NodeAssert.match(state("no"), /^agent-hidden no$/mu);
-    NodeAssert.match(state("no"), /^walled [0-9a-f]{64}$/mu);
-    NodeAssert.notEqual(state("yes"), state("no"));
+    NodeAssert.match(state("claude-code"), /^agent-hidden yes$/mu);
+    NodeAssert.match(state("claude-code"), /^harness claude-code$/mu);
+    NodeAssert.match(state("wrangler"), /^agent-hidden no$/mu);
+    NodeAssert.match(state("wrangler"), /^walled [0-9a-f]{64}$/mu);
+    NodeAssert.notEqual(state("claude-code"), state("wrangler"));
+    // Two harnesses that both hide the agent are still two: run for one refuses walls checked for the other.
+    NodeAssert.notEqual(state("claude-code"), state("opencode"));
+    NodeAssert.notEqual(state("wrangler"), state("invincible-agent"));
   },
 );
 
