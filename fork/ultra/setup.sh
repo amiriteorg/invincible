@@ -43,26 +43,7 @@ for deny in /etc/cron.deny /etc/at.deny; do
   [ -f "$deny" ] || install -m 644 /dev/null "$deny"
   grep -qxF "$ZONE_USER" "$deny" || printf '%s\n' "$ZONE_USER" >> "$deny"
 done
-SSHD_ZONES=/etc/ssh/sshd_config.d/01-invz-zones.conf
-if [ -d /etc/ssh/sshd_config.d ]; then
-  wrote=
-  if ! grep -qx 'DenyGroups invz-\*' "$SSHD_ZONES" 2> /dev/null; then
-    printf '%s\n' "# Zones' users (fork/ultra/setup.sh): no SSH login, whatever a zone's thread writes in its home." \
-      'DenyGroups invz-*' > "$SSHD_ZONES.new"
-    chmod 644 "$SSHD_ZONES.new"
-    mv -f "$SSHD_ZONES.new" "$SSHD_ZONES"
-    wrote=1
-  fi
-  if ! sshd -t; then
-    [ -z "$wrote" ] || rm -f "$SSHD_ZONES"
-    echo "sshd's config doesn't check${wrote:+ with $SSHD_ZONES (removed again)}: nothing reloaded" >&2
-    exit 1
-  fi
-  effective=$(sshd -T)
-  grep -qx 'denygroups invz-\*' <<< "$effective" \
-    || { echo "sshd doesn't deny invz-* (a DenyGroups read before $SSHD_ZONES takes its place)" >&2; exit 1; }
-  if [ -n "$wrote" ] && systemctl is-active --quiet ssh.service; then systemctl reload ssh.service; fi
-fi
+sshd_deny_zones
 
 install -d -m 755 "$ZONE_BASE" "$ZONE_BASE/releases" "$ZONE_ETC"
 if [ ! -x "$ZONE_BASE/node-$NODE/bin/node" ]; then

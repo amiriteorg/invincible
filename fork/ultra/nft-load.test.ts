@@ -317,6 +317,102 @@ NodeTest.test("a metering proxy's port may be no other zone's and not the rig's 
 });
 
 NodeTest.test(
+  "every zone's group is kept from SSH logins, and sshd loads the drop-in whenever its check passes",
+  () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "sshd-zones-"));
+    try {
+      // sshd and systemctl stood in for: each call written down; sshd -T says what its files make it deny.
+      const bin = NodePath.join(dir, "bin");
+      const dropins = NodePath.join(dir, "sshd_config.d");
+      NodeFS.mkdirSync(bin);
+      NodeFS.mkdirSync(dropins);
+      const file = NodePath.join(dropins, "01-invz-zones.conf");
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "sshd"),
+        [
+          "#!/bin/sh",
+          'echo "sshd $*" >> "$STUB/calls"',
+          'case "$1" in',
+          '  -t) [ -e "$STUB/refuse" ] && exit 1; exit 0 ;;',
+          '  -T) [ -e "$STUB/shadowed" ] || ! grep -qx "DenyGroups invz-\\*" "$DROPINS/01-invz-zones.conf" 2> /dev/null || echo "denygroups invz-*"; echo "port 22"; exit 0 ;;',
+          "esac",
+          "exit 2",
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "systemctl"),
+        '#!/bin/sh\necho "systemctl $*" >> "$STUB/calls"\nexit 0\n',
+        { mode: 0o755 },
+      );
+      const calls = () => {
+        const at = NodePath.join(dir, "calls");
+        const said = NodeFS.existsSync(at) ? NodeFS.readFileSync(at, "utf8") : "";
+        NodeFS.rmSync(at, { force: true });
+        return said.split("\n").filter(Boolean);
+      };
+      const deny = () =>
+        NodeChildProcess.spawnSync(
+          "bash",
+          [
+            "-c",
+            'set -euo pipefail; . "$1" && sshd_deny_zones "$2"',
+            "deny",
+            NodePath.join(import.meta.dirname, "zone.sh"),
+            dropins,
+          ],
+          {
+            encoding: "utf8",
+            env: {
+              PATH: `${bin}:/usr/bin:/bin`,
+              INVAPP_ZONE: "inv2r",
+              INVAPP_PORT: "7492",
+              STUB: dir,
+              DROPINS: dropins,
+            },
+          },
+        );
+      const reload = "systemctl reload ssh.service";
+      // Not there: written, checked whole, loaded, and the policy read back.
+      NodeAssert.equal(deny().status, 0);
+      NodeAssert.match(NodeFS.readFileSync(file, "utf8"), /^DenyGroups invz-\*$/m);
+      NodeAssert.ok(calls().includes(reload));
+      // There already, from a run that stopped between its write and its reload: loaded all the same.
+      NodeAssert.equal(deny().status, 0);
+      const again = calls();
+      NodeAssert.ok(again.includes(reload), again.join("\n"));
+      // Read back after the reload, so what is checked is what is loaded.
+      NodeAssert.ok(again.indexOf(reload) < again.lastIndexOf("sshd -T"), again.join("\n"));
+      // A config sshd refuses, with a drop-in this run wrote: the drop-in goes again, and nothing is loaded.
+      NodeFS.rmSync(file);
+      NodeFS.writeFileSync(NodePath.join(dir, "refuse"), "");
+      const refused = deny();
+      NodeAssert.equal(refused.status, 1);
+      NodeAssert.match(
+        refused.stderr,
+        /doesn't check with .*01-invz-zones\.conf \(removed again\): nothing reloaded/,
+      );
+      NodeAssert.equal(NodeFS.existsSync(file), false);
+      NodeAssert.ok(!calls().includes(reload));
+      // A DenyGroups sshd reads before the drop-in's: said so, the policy not taken.
+      NodeFS.rmSync(NodePath.join(dir, "refuse"));
+      NodeFS.writeFileSync(NodePath.join(dir, "shadowed"), "");
+      const shadowed = deny();
+      NodeAssert.equal(shadowed.status, 1);
+      NodeAssert.match(shadowed.stderr, /sshd doesn't deny invz-\*/);
+      // setup.sh runs it for every zone.
+      NodeAssert.match(
+        NodeFS.readFileSync(NodePath.join(import.meta.dirname, "setup.sh"), "utf8"),
+        /^sshd_deny_zones$/m,
+      );
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test(
   "a file that includes another is refused: the rules checked are the rules loaded",
   () => {
     const inner = NodePath.join(dir, "inner.nft");

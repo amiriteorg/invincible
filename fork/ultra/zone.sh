@@ -53,6 +53,31 @@ zone_rules() {
       }
       END { if (meter != "" && !added) exit 1 }'
 }
+# Every zone's user kept from SSH logins (setup.sh): one sshd drop-in in $1 (sshd's drop-in folder) for every zone's
+# group, checked whole by sshd. A machine with no such folder has no sshd to keep them from.
+sshd_deny_zones() { # [drop-in folder]
+  local dir=${1:-/etc/ssh/sshd_config.d} file wrote='' effective
+  [ -d "$dir" ] || return 0
+  file=$dir/01-invz-zones.conf
+  if ! grep -qx 'DenyGroups invz-\*' "$file" 2> /dev/null; then
+    printf '%s\n' "# Zones' users (fork/ultra/setup.sh): no SSH login, whatever a zone's thread writes in its home." \
+      'DenyGroups invz-*' > "$file.new"
+    chmod 644 "$file.new"
+    mv -f "$file.new" "$file"
+    wrote=1
+  fi
+  if ! sshd -t; then
+    [ -z "$wrote" ] || rm -f "$file"
+    echo "sshd's config doesn't check${wrote:+ with $file (removed again)}: nothing reloaded" >&2
+    return 1
+  fi
+  # Loaded whenever it checks, not only after this run's write (a run that stopped before its reload left it unloaded),
+  # then read back as sshd now reads its files.
+  if systemctl is-active --quiet ssh.service; then systemctl reload ssh.service; fi
+  effective=$(sshd -T)
+  grep -qx 'denygroups invz-\*' <<< "$effective" \
+    || { echo "sshd doesn't deny invz-* (a DenyGroups read before $file takes its place)" >&2; return 1; }
+}
 # A zone's connections to its metering proxy: 0x7b and the 24 bits of uid its loopback mark (0x7a…) holds, its own too.
 meter_mark() { printf '0x7b%s' "${1#0x7a}"; }
 # Whose port a metering proxy's would be (setup.sh's INVAPP_METER_PORT): another zone's, as its health unit (under $2)
