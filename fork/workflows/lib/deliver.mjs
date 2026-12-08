@@ -17,7 +17,7 @@ const WebAddress = Schema.String.check(
  * Delivers `head`, which the checks passed, from `branch` into `base`: `thread`'s agent pushes and opens the pull
  * request in `origin`, with `body` if given, then takes its CI and reviews, `checks(n)` checking each change first.
  * `beforeTurn(name)`, if given, says before each turn whether it may start (the team's spend): false ends it failed.
- * It returns how it ended, the pull request, the rounds and the questions it asked.
+ * It returns how it ended, the pull request, the head last tested, the rounds and the questions it asked.
  */
 export function deliver(
   { project, branch, base, head, thread, origin, reviewWaitMinutes, body },
@@ -29,7 +29,7 @@ export function deliver(
     let rounds = 0;
     let asks = 0;
     let at = head;
-    const end = (status, reason) => ({ status, pr, rounds, asks, reason });
+    const end = (status, reason) => ({ status, pr, head: at, rounds, asks, reason });
     const spent = (name) =>
       beforeTurn === undefined ? Effect.succeed(false) : Effect.map(beforeTurn(name), (go) => !go);
     const SPENT = "the budget is spent";
