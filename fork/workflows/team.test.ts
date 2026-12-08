@@ -128,6 +128,18 @@ NodeTest.test("a plan needs 2 to maxParts parts, each with its own id", () => {
 });
 
 NodeTest.test(
+  "no part takes the scaffold's or the integration's name, which own contracts and failures",
+  () => {
+    const problems = planProblems(
+      plan([part("scaffold", ["src/api/"]), part("integration", ["src/ui/"])]),
+      { maxParts: 4, files: FILES },
+    ).join("\n");
+    NodeAssert.match(problems, /`scaffold` is the scaffold's name; a part needs another/);
+    NodeAssert.match(problems, /`integration` is the integration's name; a part needs another/);
+  },
+);
+
+NodeTest.test(
   "scopes may share no file of the base, no new file, and no folder inside another's",
   () => {
     const problems = (a: string[], b: string[]) =>
@@ -259,6 +271,25 @@ NodeTest.test(
     );
   },
 );
+
+NodeTest.test("a part's id routes as a plain name, even one every object has", () => {
+  const routed = byOwner(
+    [
+      { owner: "constructor", summary: "built wrong", files: [] },
+      { owner: "__proto__", summary: "chained wrong", files: [] },
+      { owner: "toString", summary: "no such part", files: [] },
+    ],
+    plan([part("constructor", ["src/api/"]), part("__proto__", ["src/ui/"])]),
+  );
+  NodeAssert.deepEqual(
+    Object.entries(routed).map(([owner, failures]) => [owner, failures.map((f) => f.summary)]),
+    [
+      ["constructor", ["built wrong"]],
+      ["__proto__", ["chained wrong"]],
+      ["integration", ["no such part"]],
+    ],
+  );
+});
 
 NodeTest.test("spend adds up what could be priced, and says when some couldn't", () => {
   const priced = { costUsd: 0.25, pricedUsd: 0.25 };

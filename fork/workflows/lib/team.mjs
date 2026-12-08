@@ -55,6 +55,9 @@ export function planProblems(plan, { maxParts, files }) {
   for (const part of parts) {
     if (ids.has(part.id)) problems.push(`\`${part.id}\` names more than one part`);
     ids.add(part.id);
+    if (part.id === "scaffold" || part.id === "integration") {
+      problems.push(`\`${part.id}\` is the ${part.id}'s name; a part needs another`);
+    }
     if (part.scope.length === 0) problems.push(`\`${part.id}\` has no scope`);
     for (const entry of part.scope) {
       if (!rooted(entry)) problems.push(`\`${entry}\` isn't a path from the repository's root`);
@@ -134,7 +137,8 @@ export function planProblems(plan, { maxParts, files }) {
  */
 export function byOwner(failures, plan) {
   const ids = new Set(plan.parts.map((part) => part.id));
-  const owned = {};
+  // No inherited names: a part may be called `constructor`.
+  const owned = Object.create(null);
   for (const failure of failures) {
     const owner = ids.has(failure.owner) ? failure.owner : "integration";
     (owned[owner] ??= []).push(failure);
