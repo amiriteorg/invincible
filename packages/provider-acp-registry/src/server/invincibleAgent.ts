@@ -485,6 +485,22 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
       ),
     );
   });
+  // Back to the release's version: the only version a client may name.
+  const backToPin = Effect.fn("InvincibleAgent.backToPin")(function* (
+    version: string,
+    onProgress: (message: string) => Effect.Effect<void>,
+  ) {
+    if (version !== PIN.version) {
+      return yield* fail(
+        "install_failed",
+        `Invincible-Agent goes back only to the version this server's release installs, ${PIN.version}.`,
+      );
+    }
+    yield* onProgress(`Installing Invincible-Agent ${PIN.version}`);
+    yield* underInstallPermit(
+      install(PIN, hostEnvironment).pipe(Effect.andThen(choose(PIN)), Effect.andThen(removeUnused)),
+    );
+  });
   const maintenance: ProviderMaintenanceCapabilities = {
     provider: DRIVER_KIND,
     packageName: null,
@@ -493,7 +509,7 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
       Effect.map(({ release }) => (Option.isSome(release) ? release.value.version : null)),
     ),
     latestVersionCacheKey: NPM_LATEST_URL,
-    managedUpdate: { lockKey: INVINCIBLE_AGENT_ID, run: updateToLatest },
+    managedUpdate: { lockKey: INVINCIBLE_AGENT_ID, run: updateToLatest, installVersion: backToPin },
   };
   const withVersionAdvisory = Effect.fn("InvincibleAgent.withVersionAdvisory")(function* (
     provider: ServerProvider,
@@ -504,19 +520,21 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
       Effect.orElseSucceed(() => true),
     );
     const found = checks ? yield* latest(false) : undefined;
+    const advisory = createProviderVersionAdvisory({
+      driver: provider.driver,
+      currentVersion: provider.version,
+      latestVersion:
+        found !== undefined && Option.isSome(found.release) ? found.release.value.version : null,
+      checkedAt:
+        found === undefined
+          ? provider.checkedAt
+          : DateTime.formatIso(DateTime.makeUnsafe(found.at)),
+      maintenanceCapabilities: maintenance,
+    });
     return {
       ...provider,
-      versionAdvisory: createProviderVersionAdvisory({
-        driver: provider.driver,
-        currentVersion: provider.version,
-        latestVersion:
-          found !== undefined && Option.isSome(found.release) ? found.release.value.version : null,
-        checkedAt:
-          found === undefined
-            ? provider.checkedAt
-            : DateTime.formatIso(DateTime.makeUnsafe(found.at)),
-        maintenanceCapabilities: maintenance,
-      }),
+      versionAdvisory:
+        provider.version === PIN.version ? advisory : { ...advisory, releaseVersion: PIN.version },
     };
   });
   const managedVersion: NonNullable<

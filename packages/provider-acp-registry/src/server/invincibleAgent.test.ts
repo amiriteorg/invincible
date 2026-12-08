@@ -5,7 +5,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   ProviderDriverKind,
   ProviderInstanceId,
-  type ServerProvider,
+  ServerProvider,
 } from "@t3tools/contracts";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
@@ -33,6 +33,10 @@ import {
 // asked for, records the tarball's integrity as npm does, and whose CLI prints that version.
 
 const decodeSettings = Schema.decodeSync(AcpRegistrySettings);
+// As a client receives it: what the wire's schema doesn't name never arrives.
+const encodeProvider = Schema.encodeSync(ServerProvider);
+const decodeProvider = Schema.decodeSync(ServerProvider);
+const overTheWire = (provider: ServerProvider) => decodeProvider(encodeProvider(provider));
 const REGISTRY = JSON.stringify({
   version: "1.0.0",
   agents: [
@@ -585,6 +589,40 @@ describe("Invincible-Agent in a server's agent catalog", () => {
       }).pipe(
         Effect.provide(catalogLayer(toolchain.environment, undefined, () => npmLatest(latest)())),
       );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("goes back to the release's version, which its page offers while it runs another", () =>
+    Effect.gen(function* () {
+      const toolchain = yield* makeToolchain({ INVINCIBLE_AGENT_MODEL: "deepseek-flash" });
+      yield* Effect.gen(function* () {
+        const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const managed = yield* managedVersion;
+        const atPin = yield* managed.withVersionAdvisory(readySnapshot(INVINCIBLE_AGENT_VERSION));
+        expect(overTheWire(atPin).versionAdvisory).not.toHaveProperty("releaseVersion");
+        yield* update;
+        const updated = yield* managed.withVersionAdvisory(readySnapshot("0.3.0"));
+        expect(overTheWire(updated).versionAdvisory).toMatchObject({
+          status: "current",
+          releaseVersion: INVINCIBLE_AGENT_VERSION,
+        });
+
+        const { managedUpdate } = yield* managed.maintenance();
+        const refused = yield* Effect.flip(
+          managedUpdate!.installVersion!("0.3.0", () => Effect.void),
+        );
+        expect(refused.message).toContain(INVINCIBLE_AGENT_VERSION);
+        yield* managedUpdate!.installVersion!(INVINCIBLE_AGENT_VERSION, () => Effect.void);
+        expect(yield* catalog.inspect(settings())).toMatchObject({
+          version: INVINCIBLE_AGENT_VERSION,
+        });
+        const resolved = yield* catalog.resolve(settings(), "/workspace").pipe(Effect.scoped);
+        expect(resolved.spawn.args).toEqual([yield* cliOf(INVINCIBLE_AGENT_VERSION), "acp"]);
+        expect(yield* fileSystem.readDirectory(yield* agentDirectory)).toEqual([
+          INVINCIBLE_AGENT_VERSION,
+        ]);
+      }).pipe(Effect.provide(catalogLayer(toolchain.environment, undefined, npmLatest("0.3.0"))));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });
