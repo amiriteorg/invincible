@@ -5,7 +5,8 @@
 # It puts in, and leaves the zone running with:
 # - /etc/invz-inv2r/hosts, bound over the zone's /etc/hosts: api.deepseek.com is the metering proxy on loopback, so
 #   Invincible-Agent's DeepSeek choices (images, its reasoning profile) hold while its requests go through the proxy;
-# - a drop-in on the zone's unit: that hosts file, and a zone small beside the rig (4 GiB, two CPUs, a low weight);
+# - a drop-in on the zone's unit: that hosts file, a zone small beside the rig (4 GiB, two CPUs, a low weight), and at
+#   boot a start after the proxy's run opens;
 # - the zone's agents updater paused and its timer off (a fixed zone through review), and its offsite backups off (no
 #   reviewer's data leaves Ultra); its health timer stays on, so the owner hears if it goes down;
 # - /etc/invz-inv2r/review-agent.sh, root's: the agent's launcher, which reads the run's token at each start;
@@ -58,6 +59,9 @@ install -d -m 755 "/etc/systemd/system/$REVIEW_UNIT.d"
 tmp=$(mktemp "/etc/systemd/system/$REVIEW_UNIT.d/.review.conf.XXXXXX")
 cat > "$tmp" << DROPIN
 # The App Review zone (fork/ultra/review/extras.sh): a small zone beside the rig, api.deepseek.com its metering proxy.
+# Started with the proxy (at boot), it waits for the run's token, so no agent of its starts on an ended run's.
+[Unit]
+After=invmeter-review.service invz-$REVIEW_ZONE-meter-run.service
 [Service]
 MemoryMax=4G
 CPUQuota=200%

@@ -10,7 +10,10 @@ and none of the owner's sign-ins or keys. It goes on the owner's word once the a
   100-second idle close never comes.
 - **The agent** is Invincible-Agent with DeepSeek's deepseek-flash, `--max-budget-usd 0.25` a session. Its requests go
   through a metering proxy of the review's own, which holds the review's DeepSeek key and the caps: $2 a day, $20 in
-  all. The zone holds only the proxy run's token.
+  all. The zone holds only the proxy run's token: one run, one token for the whole review.
+- **A restart of the proxy** ends its run. Its opener opens the next one with what is left, at once, unless something
+  was spent that UTC day: a run with a day cap opens only where a whole day's cap is free, so then it opens at 00:00
+  UTC. A restart before the day's first spend costs the review nothing.
 - **The zone** has inv2a's walls (the internet, no private, Tailscale or container network, no other zone), runs small
   beside the rig, keeps its agents and release fixed through review, and sends nothing offsite. Guest links, linked
   servers, the MCP gateway, workflows and prompt suggestions are off (`fork/ultra/zone-policy.json`).
@@ -28,7 +31,8 @@ Each is a root script, read before it runs, outside the TB2 repeats. From a root
 3. The zone's first release, main's (`fork/sync-ultra.sh --gate`, then `fork/release-ultra.sh` with `INVAPP_ZONE=inv2r
    INVAPP_PORT=7492`). It is never listed in `/etc/invz-deploy.zones`, so CI doesn't deploy to it.
 4. `bash fork/ultra/review/agent.sh`: Invincible-Agent built into the zone at the pinned commit.
-5. `bash fork/ultra/review/meter.sh`: the review's metering proxy and its run.
+5. `bash fork/ultra/review/meter.sh`: the review's metering proxy, Invincible-Agent's at a pinned commit with its files
+   checked by their sums, and its run: $20 less what the review has spent, at most $2 a UTC day.
 6. `bash fork/ultra/review/extras.sh`: the agent's launcher and the zone's review settings, the zone restarted.
 7. `bash fork/ultra/review/demo.sh`: the demo project.
 8. `bash fork/ultra/review/tunnel.sh`: the tunnel. From outside, `https://review.invincible.sh/.well-known/t3/environment`

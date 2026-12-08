@@ -4,9 +4,12 @@
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
+
+import { main as openRun, spentUsd } from "./meter-run.mjs";
 
 const HERE = import.meta.dirname;
 const ULTRA = NodePath.join(HERE, "..");
@@ -18,7 +21,7 @@ function vars(...names: string[]): Record<string, string> {
     "bash",
     [
       "-c",
-      `. "$1"; shift; for name; do printf '%s=%s\\n' "$name" "\${!name}"; done`,
+      `. "$1"; shift; for name; do printf '%s=%s\\0' "$name" "\${!name}"; done`,
       "vars",
       NodePath.join(HERE, "vars.sh"),
       ...names,
@@ -28,8 +31,8 @@ function vars(...names: string[]): Record<string, string> {
   NodeAssert.equal(run.status, 0, run.stderr);
   return Object.fromEntries(
     run.stdout
-      .trim()
-      .split("\n")
+      .split("\0")
+      .filter(Boolean)
       .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]),
   );
 }
@@ -52,12 +55,20 @@ NodeTest.test(
       "REVIEW_PORT",
       "METER_PORT",
       "IA_COMMIT",
+      "METER_COMMIT",
+      "METER_SUMS",
       "CLOUDFLARED_SHA256",
       "METER_TOKEN",
       "TUNNEL_USER",
     );
     NodeAssert.match(v.IA_COMMIT!, /^[0-9a-f]{40}$/);
+    NodeAssert.match(v.METER_COMMIT!, /^[0-9a-f]{40}$/);
     NodeAssert.match(v.CLOUDFLARED_SHA256!, /^[0-9a-f]{64}$/);
+    // The proxy's three files, each with a whole sum, in sha256sum --check's form.
+    NodeAssert.deepEqual(
+      v.METER_SUMS!.split("\n").map((line) => line.replace(/^[0-9a-f]{64} {2}/, "")),
+      ["bench/meter/proxy.ts", "src/providers/models.ts", "src/providers/credentials.ts"],
+    );
     for (const port of [v.REVIEW_PORT!, v.METER_PORT!]) {
       NodeAssert.ok(Number(port) >= 1024 && Number(port) <= 32767, port);
     }
@@ -119,6 +130,163 @@ NodeTest.test(
       tunnel.indexOf("sha256sum --check --quiet") <
         tunnel.indexOf('install -o root -g root -m 755 "$tmp/cloudflared"'),
     );
+  },
+);
+
+NodeTest.test(
+  "the review's proxy holds DeepSeek alone under a $2 day, takes its key by credential, and each start reopens its run",
+  () => {
+    const body = heredoc("meter.sh", 'cat > "$config" << CONFIG', "CONFIG");
+    const config = NodeChildProcess.spawnSync(
+      "bash",
+      ["-c", `. "$1"; cat << CONFIG\n${body}CONFIG\n`, "config", NodePath.join(HERE, "vars.sh")],
+      { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } },
+    );
+    NodeAssert.equal(config.status, 0, config.stderr);
+    NodeAssert.deepEqual(JSON.parse(config.stdout), {
+      listen: ["127.0.0.1:8788"],
+      control: "/run/invmeter-review/control.sock",
+      stateDir: "/var/lib/invmeter-review",
+      dayCapUsd: 2,
+      maxInFlight: 8,
+      hardened: true,
+      upstreams: {
+        deepseek: {
+          baseUrl: "https://api.deepseek.com",
+          format: "openai",
+          credential: "deepseek",
+          models: ["deepseek-flash"],
+          imageTokens: 0,
+        },
+      },
+    });
+    const fill = (file: string) =>
+      read(file)
+        .replaceAll("@ZONE@", "inv2r")
+        .replaceAll("@KEY@", "/root/invz-review/deepseek")
+        .replaceAll("@GID@", "1234")
+        .replaceAll("@RUN@", "app-review")
+        .replaceAll("@TOTAL@", "20")
+        .replaceAll("@DAY@", "2");
+    const proxy = fill("invmeter-review.service").split("\n");
+    const opener = fill("invz-review-meter-run.service").split("\n");
+    const timer = fill("invz-review-meter-run.timer").split("\n");
+    for (const lines of [proxy, opener, timer])
+      NodeAssert.ok(!lines.some((line) => /@[A-Z]+@/.test(line)));
+    for (const line of [
+      "User=invmeter-review",
+      "LoadCredential=deepseek:/root/invz-review/deepseek",
+      "Wants=network-online.target invz-inv2r-meter-run.service",
+      "ExecStart=/opt/invmeter-review/bin/node /opt/invmeter-review/app/bench/meter/proxy.ts --config /etc/invmeter-review/meter.json",
+      "NoNewPrivileges=yes",
+      "ProtectSystem=strict",
+      "CapabilityBoundingSet=",
+      "OnFailure=sovware-alert@%n.service",
+    ])
+      NodeAssert.ok(proxy.includes(line), line);
+    for (const line of [
+      "After=invmeter-review.service",
+      "Requisite=invmeter-review.service",
+      "ExecStart=/opt/invmeter-review/bin/node /opt/invmeter-review/meter-run.mjs --control /run/invmeter-review/control.sock --ledger /var/lib/invmeter-review/ledger.jsonl --token /etc/invz-inv2r/meter-token --gid 1234 --run app-review --total-usd 20 --day-usd 2",
+    ])
+      NodeAssert.ok(opener.includes(line), line);
+    NodeAssert.ok(timer.includes("OnCalendar=*-*-* *:00/10:30 UTC"));
+    // The step checks the proxy's files against their sums before it installs any of them.
+    const meter = read("meter.sh");
+    NodeAssert.ok(
+      meter.indexOf("sha256sum --check --quiet") <
+        meter.indexOf('install -o root -g root -m 0644 "$tmp/$file"'),
+    );
+  },
+);
+
+NodeTest.test(
+  "the run opens once with what is left of the review's $20, and no token stays where no run is open",
+  async (t) => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "review-meter-"));
+    const socket = NodePath.join(dir, "control.sock");
+    const ledger = NodePath.join(dir, "ledger.jsonl");
+    const token = NodePath.join(dir, "meter-token");
+    // The proxy's control socket as the opener uses it: its open runs, and its answer to an open.
+    let runs: { run: string }[] = [];
+    let answer = { status: 200, reply: { token: "meter-fresh" } as unknown };
+    const asked: unknown[] = [];
+    const server = NodeHttp.createServer((request, response) => {
+      let body = "";
+      request.on("data", (chunk) => (body += chunk));
+      request.on("end", () => {
+        if (request.method === "POST") asked.push(JSON.parse(body));
+        const [status, reply] =
+          request.method === "POST" ? [answer.status, answer.reply] : [200, { runs }];
+        response.writeHead(status, { "content-type": "application/json" });
+        response.end(JSON.stringify(reply));
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(socket, resolve));
+    const said = t.mock.method(console, "log", () => {});
+    const gid = process.getgid!();
+    const args = [
+      "--control",
+      socket,
+      "--ledger",
+      ledger,
+      "--token",
+      token,
+      "--gid",
+      String(gid),
+      "--run",
+      "app-review",
+      "--total-usd",
+      "20",
+      "--day-usd",
+      "2",
+    ];
+    const entry = (fields: object) =>
+      `${JSON.stringify({ t: "2026-12-08T10:00:00.000Z", day: "2026-12-08", month: "2026-12", ...fields })}\n`;
+    try {
+      // Spent so far: a request's cost, and a reservation that never settled, in full. A torn line counts nothing.
+      NodeFS.writeFileSync(
+        ledger,
+        entry({ kind: "open", run: "app-review", usd: 20, dayUsd: 2 }) +
+          entry({ kind: "reserve", id: "a", run: "app-review", upstream: "deepseek", usd: 0.5 }) +
+          entry({ kind: "spend", id: "a", run: "app-review", upstream: "deepseek", usd: 1.25 }) +
+          entry({ kind: "reserve", id: "b", run: "app-review", upstream: "deepseek", usd: 0.75 }) +
+          entry({ kind: "close", run: "app-review", usd: 1.25 }) +
+          '{"kind": "spend", "usd": 9\n',
+      );
+      NodeAssert.equal(spentUsd(NodeFS.readFileSync(ledger, "utf8")), 2);
+      // None open: one opens with the $18 left, its token the zone's group's to read and no one else's, never said.
+      NodeAssert.equal(await openRun(args), 0);
+      NodeAssert.deepEqual(asked, [
+        { run: "app-review", capUsd: 18, dayCapUsd: 2, upstreams: ["deepseek"] },
+      ]);
+      NodeAssert.equal(NodeFS.readFileSync(token, "utf8"), "meter-fresh\n");
+      NodeAssert.equal(NodeFS.statSync(token).mode & 0o777, 0o640);
+      NodeAssert.equal(NodeFS.statSync(token).gid, gid);
+      NodeAssert.ok(!said.mock.calls.some((call) => String(call.arguments[0]).includes("fresh")));
+      // Open already: nothing asked, its token as it was.
+      runs = [{ run: "app-review" }];
+      NodeAssert.equal(await openRun(args), 0);
+      NodeAssert.equal(asked.length, 1);
+      NodeAssert.equal(NodeFS.readFileSync(token, "utf8"), "meter-fresh\n");
+      // Ended by a restart on a day with spend: the proxy holds the run back till 00:00 UTC, and the old token goes.
+      runs = [];
+      answer = { status: 402, reply: { error: "the day's cap can't hold that run" } };
+      NodeAssert.equal(await openRun(args), 0);
+      NodeAssert.equal(NodeFS.existsSync(token), false);
+      NodeAssert.match(String(said.mock.calls.at(-1)?.arguments[0]), /no run till 00:00 UTC/);
+      // The review's $20 spent: nothing is asked of the proxy.
+      NodeFS.appendFileSync(
+        ledger,
+        entry({ kind: "spend", id: "c", run: "app-review", upstream: "deepseek", usd: 18 }),
+      );
+      NodeAssert.equal(await openRun(args), 0);
+      NodeAssert.equal(asked.length, 2);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
   },
 );
 
@@ -265,7 +433,12 @@ NodeTest.test(
           : `"invz-$REVIEW_ZONE-${template.replace(/^invz-/, "")}"`;
       NodeAssert.ok(teardown.includes(named), `${template}: ${named}`);
     }
-    for (const own of ["$TUNNEL_UNIT", "invmeter-review.service"])
+    for (const own of [
+      "$TUNNEL_UNIT",
+      "invmeter-review.service",
+      '"invz-$REVIEW_ZONE-meter-run.service"',
+      '"invz-$REVIEW_ZONE-meter-run.timer"',
+    ])
       NodeAssert.ok(teardown.includes(own), own);
     // The tables, as their templates name them.
     for (const [file, table] of [

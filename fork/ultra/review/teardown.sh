@@ -48,7 +48,9 @@ if [ -f "$ledger" ]; then
   install -m 600 -o root -g root "$ledger" "$kept" && echo "the review's ledger is kept in $kept"
 fi
 
-for unit in "${ZONE_UNITS[@]}"; do rm -rf "/etc/systemd/system/$unit" "/etc/systemd/system/$unit.d"; done
+for unit in "${ZONE_UNITS[@]}"; do
+  rm -rf "/etc/systemd/system/$unit" "/etc/systemd/system/$unit.d" "/etc/systemd/system/.$unit"
+done
 rm -f "/etc/systemd/system/.$REVIEW_UNIT.new"
 systemctl daemon-reload
 systemctl reset-failed 2> /dev/null

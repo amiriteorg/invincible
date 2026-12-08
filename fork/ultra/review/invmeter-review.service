@@ -1,0 +1,53 @@
+# The App Review zone's metering proxy (fork/ultra/review/meter.sh fills @ZONE@ and @KEY@): Invincible-Agent's
+# bench/meter/proxy.ts, run as its install-ultra.sh runs the rig's, under names of its own. It holds the review's
+# DeepSeek key, from root's file by LoadCredential, and the review's caps; zone @ZONE@'s agent holds only its run's
+# token. A start ends every open run, so each start pulls in the run's opener (invz-@ZONE@-meter-run.service), whose
+# timer catches any start that doesn't. A proxy that keeps failing tells the owner.
+[Unit]
+Description=The App Review zone's metering proxy (zone @ZONE@'s DeepSeek, capped)
+After=network-online.target
+Wants=network-online.target invz-@ZONE@-meter-run.service
+StartLimitIntervalSec=10min
+StartLimitBurst=5
+OnFailure=sovware-alert@%n.service
+
+[Service]
+Type=simple
+User=invmeter-review
+Group=invmeter-review
+ExecStart=/opt/invmeter-review/bin/node /opt/invmeter-review/app/bench/meter/proxy.ts --config /etc/invmeter-review/meter.json
+# The key, read by systemd from root's own file; the proxy sees it only in $CREDENTIALS_DIRECTORY.
+LoadCredential=deepseek:@KEY@
+# /run/invmeter-review (the control socket: root and invmeter-review only) and /var/lib/invmeter-review (its ledger).
+RuntimeDirectory=invmeter-review
+RuntimeDirectoryMode=0700
+StateDirectory=invmeter-review
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/invmeter-review
+UMask=0077
+Restart=on-failure
+RestartSec=30
+MemoryMax=1G
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RemoveIPC=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
