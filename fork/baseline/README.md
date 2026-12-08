@@ -164,11 +164,17 @@ and gate holds, as the runner wrote them; no transcripts or patches), with an `A
   it is the container the batch began with, running since then, and refusing a task repository from the host, through
   it; and the resolver the same way, answering `github.com` with the filter's address; else the batch stops before the
   task. One that died or started again while a task ran makes that task the runner's error, not the agent's, and stops
-  the batch. Docker is shared on Ultra (Coolify's containers and networks are the
-  owner's: nothing here names, reads or touches them), and a nightly prune may run. A prune takes only stopped
-  containers, unused networks and images: the filter and resolver, running, their network and images stay. One that had
-  stopped and was pruned, `run` refuses (it isn't the container walls checked), and `walls` makes again, its image
-  pulled by its digest.
+  the batch. Docker is shared on Ultra (Coolify's containers and networks are the owner's: nothing here names, reads or
+  touches them, and the baseline reuses or removes a container or network of its names only where its `invz.baseline`
+  label is this zone's), and a nightly prune may run. A prune takes only stopped containers, unused networks and
+  images: the filter and resolver, running, their network and images stay. One that had stopped and was pruned, `run`
+  refuses (it isn't the container walls checked), and `walls` makes again, its image pulled by its digest.
+- Both containers are hardened: a read-only root (nginx's cache and pid on a memory file system of their own), no
+  capability but what each needs (nginx's master binds its ports, starts its workers as their own user and gives them
+  its cache; CoreDNS keeps the one its binary is marked with, without which it doesn't start, and binds port 53 by a
+  sysctl that opens it to any user), no new privileges, at most 256 processes. Still open: their
+  own egress, which is Docker's (no `DOCKER-USER` rule walls it), so a filter or resolver taken over from the zone could
+  reach whatever the host's containers can.
 - A run's folder goes on (`run --out`) only with the agent its tasks began with. A task whose thread was running when the
   runner stopped is recorded as an error then, its spend charged from the balance it began with; remove its record to run
   it afresh.
@@ -183,7 +189,8 @@ and gate holds, as the runner wrote them; no transcripts or patches), with an `A
   `userdata/provider-processes` and `userdata/attachments` (keep `settings.json`, `server-owner.sqlite`, `secrets` and
   `environment-id`); then start it and run `walls`. The baseline's own state, the runner clears itself.
 - `teardown` stops the runner first and waits for it, then the zone; it lifts the zone's egress rules only once nothing
-  of the zone's user runs, and removes nothing until then; the filter, its container and network go with the drop-ins.
+  of the zone's user runs, and removes nothing until then. The filter, its resolver and their network go before the
+  drop-ins, each only if its label is the baseline's; one that isn't stops the teardown there, the drop-ins kept.
   `purge` needs a teardown that finished, and stops, saying so, if the zone's user can't be removed.
 
 `run.mjs` is what `zone.sh run` starts:

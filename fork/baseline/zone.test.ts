@@ -844,3 +844,172 @@ NodeTest.test(
     ]);
   },
 );
+
+/**
+ * docker as the filter's steps meet it: `inspect` shows each name's label from LABELS ("name=label ..."; a name not there
+ * is none), and every other call is logged to $LOG with whether the drop-in is still there.
+ */
+const DOCKER = `docker() {
+  local name=\${*: -1} entry
+  case "$1 $2" in
+    "container inspect" | "network inspect")
+      for entry in $LABELS; do [ "\${entry%%=*}" = "$name" ] && { echo "\${entry#*=}"; return 0; }; done
+      return 1 ;;
+  esac
+  if [ -e "\${DROPIN_DIR:-/nonexistent}/baseline.conf" ]; then echo "docker $* (drop-in there)" >> "$LOG"; else echo "docker $* (drop-in gone)" >> "$LOG"; fi
+}`;
+
+NodeTest.test(
+  "the filter's containers and network are reused or removed only where their label is this zone's; another's is left, and refused",
+  (t) => {
+    const dir = folder(t);
+    const log = NodePath.join(dir, "log");
+    const run = (labels, script) => {
+      NodeFS.rmSync(log, { force: true });
+      const said = zone(
+        dir,
+        `LOG=$1 LABELS=$2 FILTER_DIR=$3; install() { :; }; resolver_answers() { echo "$FILTER_IP"; }; ${DOCKER}; ${script}`,
+        log,
+        labels,
+        dir,
+      );
+      return {
+        ...said,
+        calls: NodeFS.existsSync(log) ? NodeFS.readFileSync(log, "utf8").trim().split("\n") : [],
+      };
+    };
+    const ours = "invz-inv2t-filter-net=inv2t invz-inv2t-filter=inv2t invz-inv2t-resolver=inv2t";
+    NodeAssert.deepEqual(
+      ["invz-inv2t-filter", "invz-inv2t-filter-net", "nothing-here"].map(
+        (name) =>
+          zone(
+            dir,
+            `LABELS=$1; ${DOCKER}; owned ${name.endsWith("-net") ? "network" : "container"} "$2"`,
+            ours,
+            name,
+          ).out,
+      ),
+      ["ours\n", "ours\n", "none\n"],
+    );
+    NodeAssert.equal(
+      zone(
+        dir,
+        `LABELS=$1; ${DOCKER}; owned container invz-inv2t-filter`,
+        "invz-inv2t-filter=coolify",
+      ).out,
+      "another's\n",
+    );
+    // Up: its own taken down and made again, hardened.
+    const up = run(ours, "filter_up");
+    NodeAssert.equal(up.code, 0, up.err);
+    const calls = up.calls.map((line) => line.replace(/ \(drop-in (there|gone)\)$/u, ""));
+    NodeAssert.deepEqual(calls.slice(0, 2), [
+      "docker rm -f invz-inv2t-filter",
+      "docker rm -f invz-inv2t-resolver",
+    ]);
+    const filter = calls.find((line) => line.startsWith("docker run -d --name invz-inv2t-filter "));
+    const resolver = calls.find((line) =>
+      line.startsWith("docker run -d --name invz-inv2t-resolver "),
+    );
+    for (const flag of [
+      "--read-only",
+      "--tmpfs /var/cache/nginx:rw,noexec,nosuid,size=64m",
+      "--tmpfs /var/run:rw,noexec,nosuid,size=1m",
+      "--cap-drop ALL",
+      "--security-opt no-new-privileges",
+      "--pids-limit 256",
+      "--label invz.baseline=inv2t",
+    ])
+      NodeAssert.ok(filter.includes(` ${flag} `), `the filter lacks ${flag}`);
+    NodeAssert.deepEqual(
+      [...filter.matchAll(/--cap-add (\S+)/gu)].map((match) => match[1]),
+      ["NET_BIND_SERVICE", "SETUID", "SETGID", "CHOWN"],
+    );
+    for (const flag of [
+      "--read-only",
+      "--cap-drop ALL",
+      "--security-opt no-new-privileges",
+      "--pids-limit 256",
+      "--label invz.baseline=inv2t",
+    ])
+      NodeAssert.ok(resolver.includes(` ${flag} `), `the resolver lacks ${flag}`);
+    NodeAssert.deepEqual(
+      [...resolver.matchAll(/--cap-add (\S+)/gu)].map((match) => match[1]),
+      ["NET_BIND_SERVICE"],
+    );
+    // A network or container of the name that isn't the baseline's: refused, nothing run or removed.
+    for (const labels of [
+      "invz-inv2t-filter-net=coolify invz-inv2t-filter=inv2t",
+      "invz-inv2t-filter-net=inv2t invz-inv2t-filter=inv2t invz-inv2t-resolver=",
+    ]) {
+      const refused = run(labels, "filter_up");
+      NodeAssert.equal(refused.code, 1, labels);
+      NodeAssert.match(refused.err, /isn't the baseline's: nothing is changed/u);
+      NodeAssert.deepEqual(refused.calls, [], labels);
+    }
+    // Down: its own removed, none there nothing to do, another's left and refused.
+    NodeAssert.deepEqual(
+      run(ours, "filter_down").calls.map((line) => line.replace(/ \(drop-in (there|gone)\)$/u, "")),
+      [
+        "docker rm -f invz-inv2t-filter",
+        "docker rm -f invz-inv2t-resolver",
+        "docker network rm invz-inv2t-filter-net",
+      ],
+    );
+    NodeAssert.deepEqual(run("", "filter_down"), { code: 0, out: "", err: "", calls: [] });
+    const left = run("invz-inv2t-filter-net=inv2t invz-inv2t-filter=someone-else", "filter_down");
+    NodeAssert.equal(left.code, 1);
+    NodeAssert.deepEqual(left.calls, []);
+  },
+);
+
+NodeTest.test(
+  "teardown takes the filter down before the zone's drop-ins go, and stops, the drop-ins kept, where the filter isn't the baseline's",
+  (t) => {
+    const dir = folder(t);
+    const log = NodePath.join(dir, "log");
+    const teardown = (labels) => {
+      for (const sub of ["dropin", "egress", "etc/baseline", "lib", "work"])
+        NodeFS.mkdirSync(NodePath.join(dir, sub), { recursive: true });
+      for (const file of ["dropin/baseline.conf", "egress/baseline.conf"])
+        NodeFS.writeFileSync(NodePath.join(dir, file), "x");
+      NodeFS.rmSync(log, { force: true });
+      const said = zone(
+        dir,
+        [
+          "LOG=$1 LABELS=$2 D=$3",
+          "DROPIN_DIR=$D/dropin EGRESS_DROPIN_DIR=$D/egress ZONE_ETC=$D/etc LAUNCHER=$D/launcher LIB=$D/lib",
+          "WORK=$D/work TEARDOWN_OK=$D/work/teardown.ok SLICE=bp-test-nothing.slice",
+          "lock() { :; }; zone_quiet() { :; }; nft() { :; }",
+          'systemctl() { case "$1" in is-active) echo inactive; return 3 ;; esac; }',
+          DOCKER,
+          "teardown",
+        ].join("\n"),
+        log,
+        labels,
+        dir,
+      );
+      return {
+        ...said,
+        calls: NodeFS.existsSync(log) ? NodeFS.readFileSync(log, "utf8").trim().split("\n") : [],
+      };
+    };
+    const done = teardown(
+      "invz-inv2t-filter-net=inv2t invz-inv2t-filter=inv2t invz-inv2t-resolver=inv2t",
+    );
+    NodeAssert.equal(done.code, 0, done.err);
+    NodeAssert.deepEqual(done.calls, [
+      "docker rm -f invz-inv2t-filter (drop-in there)",
+      "docker rm -f invz-inv2t-resolver (drop-in there)",
+      "docker network rm invz-inv2t-filter-net (drop-in there)",
+    ]);
+    NodeAssert.ok(!NodeFS.existsSync(NodePath.join(dir, "dropin/baseline.conf")));
+    const stopped = teardown("invz-inv2t-filter-net=inv2t invz-inv2t-filter=someone-else");
+    NodeAssert.equal(stopped.code, 1);
+    NodeAssert.match(stopped.err, /nothing else is removed/u);
+    NodeAssert.ok(
+      NodeFS.existsSync(NodePath.join(dir, "dropin/baseline.conf")),
+      "the drop-in went",
+    );
+  },
+);

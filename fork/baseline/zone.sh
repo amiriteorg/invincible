@@ -308,16 +308,50 @@ filter_certs() {
   chmod 644 "$FILTER_DIR/ca-bundle.crt"
 }
 
-# The filter, made anew at each walls: its network if a prune or a teardown took it, its container in place of any before,
-# its config and certificate from the filter's folder. It names nothing of Docker's other tenants and looks at none.
+# Whether a container or network of this name is the baseline's own, by its label (invz.baseline, this zone): "ours",
+# "none" where Docker has no such one, or "another's", which is never reused or removed. owned container|network <name>
+owned() {
+  local label
+  if [ "$1" = container ]; then
+    label=$(docker container inspect -f '{{index .Config.Labels "invz.baseline"}}' "$2" 2> /dev/null) || { echo none; return 0; }
+  else
+    label=$(docker network inspect -f '{{index .Labels "invz.baseline"}}' "$2" 2> /dev/null) || { echo none; return 0; }
+  fi
+  if [ "$label" = "$INVAPP_ZONE" ]; then echo ours; else echo "another's"; fi
+}
+
+# The filter and its resolver, made anew at each walls: their network if a prune or a teardown took it, each container in
+# place of the one before, their configs from the filter's folder; refused, with nothing changed, where a network or
+# container of their names isn't the baseline's own. Nothing else of Docker's is named or looked at.
 filter_up() {
+  local name tries
+  case "$(owned network "$FILTER_NET")" in ours | none) ;; *)
+    echo "the network $FILTER_NET isn't the baseline's: nothing is changed" >&2
+    return 1
+    ;;
+  esac
+  for name in "$FILTER" "$RESOLVER"; do
+    case "$(owned container "$name")" in ours | none) ;; *)
+      echo "the container $name isn't the baseline's: nothing is changed" >&2
+      return 1
+      ;;
+    esac
+  done
   install -m 644 "$HERE/filter/nginx.conf" "$FILTER_DIR/nginx.conf"
   install -m 644 "$HERE/filter/Corefile" "$FILTER_DIR/Corefile"
-  docker network inspect "$FILTER_NET" > /dev/null 2>&1 \
+  [ "$(owned network "$FILTER_NET")" = ours ] \
     || docker network create --driver bridge --subnet "$FILTER_SUBNET" --label "invz.baseline=$INVAPP_ZONE" "$FILTER_NET" > /dev/null
-  docker rm -f "$FILTER" "$RESOLVER" > /dev/null 2>&1 || true
+  for name in "$FILTER" "$RESOLVER"; do
+    [ "$(owned container "$name")" = none ] || docker rm -f "$name" > /dev/null
+  done
+  # nginx's root read-only but its cache and pid; no capability but its master's, to bind its ports, start its workers as
+  # its own user and give them its cache; no new privileges, few processes. Its egress is Docker's: no DOCKER-USER rule
+  # walls it (README).
   docker run -d --name "$FILTER" --restart unless-stopped --network "$FILTER_NET" --ip "$FILTER_IP" \
-    --label "invz.baseline=$INVAPP_ZONE" --cpus 1 --memory 256m \
+    --label "invz.baseline=$INVAPP_ZONE" --cpus 1 --memory 256m --pids-limit 256 --read-only \
+    --tmpfs /var/cache/nginx:rw,noexec,nosuid,size=64m --tmpfs /var/run:rw,noexec,nosuid,size=1m \
+    --cap-drop ALL --cap-add NET_BIND_SERVICE --cap-add SETUID --cap-add SETGID --cap-add CHOWN \
+    --security-opt no-new-privileges \
     -v "$FILTER_DIR/nginx.conf:/etc/nginx/nginx.conf:ro" -v "$FILTER_DIR/server.crt:/filter/server.crt:ro" \
     -v "$FILTER_DIR/server.key:/filter/server.key:ro" "$FILTER_IMAGE" > /dev/null
   # The resolver runs as the image's own user, its root read-only, no capability but the one its binary holds (port 53,
@@ -328,7 +362,6 @@ filter_up() {
     --sysctl net.ipv4.ip_unprivileged_port_start=0 \
     -v "$FILTER_DIR/Corefile:/resolver/Corefile:ro" -v "$FILTER_DIR/resolver-hosts:/resolver/hosts:ro" \
     "$RESOLVER_IMAGE" -conf /resolver/Corefile > /dev/null
-  local tries
   for tries in $(seq 1 20); do
     docker exec "$FILTER" nginx -t > /dev/null 2>&1 && [ "$(resolver_answers github.com)" = "$FILTER_IP" ] && return 0
     sleep 1
@@ -337,9 +370,26 @@ filter_up() {
   return 1
 }
 
+# The filter, its resolver and their network gone, each only where it's the baseline's own: where one of their names is
+# another's, nothing is removed and it says so (1).
 filter_down() {
-  docker rm -f "$FILTER" "$RESOLVER" > /dev/null 2>&1 || true
-  docker network rm "$FILTER_NET" > /dev/null 2>&1 || true
+  local name
+  for name in "$FILTER" "$RESOLVER"; do
+    case "$(owned container "$name")" in ours | none) ;; *)
+      echo "the container $name isn't the baseline's: it's left, and so is the rest" >&2
+      return 1
+      ;;
+    esac
+  done
+  case "$(owned network "$FILTER_NET")" in ours | none) ;; *)
+    echo "the network $FILTER_NET isn't the baseline's: it's left, and so is the rest" >&2
+    return 1
+    ;;
+  esac
+  for name in "$FILTER" "$RESOLVER"; do
+    [ "$(owned container "$name")" != ours ] || docker rm -f "$name" > /dev/null
+  done
+  [ "$(owned network "$FILTER_NET")" != ours ] || docker network rm "$FILTER_NET" > /dev/null
 }
 
 # Whether what the probe saw is the walls as meant: each path hidden, the server readable, the zone's own folder alone in
@@ -706,9 +756,10 @@ teardown() {
   systemctl disable --now "invz-$INVAPP_ZONE-egress.service"
   state=$(systemctl is-active "invz-$INVAPP_ZONE-egress.service" 2> /dev/null || true)
   case "$state" in inactive | failed) ;; *) echo "the egress unit is $state: nothing else is removed" >&2; exit 1 ;; esac
+  # The filter before the drop-ins: one that isn't the baseline's stops the teardown with the zone's walls still written.
+  filter_down || { echo "nothing else is removed" >&2; exit 1; }
   rm -f "$DROPIN_DIR/baseline.conf" "$EGRESS_DROPIN_DIR/baseline.conf"
   rmdir "$DROPIN_DIR" "$EGRESS_DROPIN_DIR" 2> /dev/null || true
-  filter_down
   systemctl stop "$SLICE" 2> /dev/null || true
   rm -f "/etc/systemd/system/$SLICE"
   rm -rf "$ZONE_ETC/baseline" "$LAUNCHER" "$LIB"
