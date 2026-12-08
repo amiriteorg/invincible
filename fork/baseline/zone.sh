@@ -170,10 +170,10 @@ walled_rule() {
   for where in zone tasks; do
     if [ "$where" = zone ]; then cgroup=$zone; else cgroup=$tasks; fi
     match=$(printf 'socket cgroupv2 level %s "%s"' "$(awk -F/ '{print NF}' <<< "$cgroup")" "$cgroup")
-    printf '    %s ip daddr @denied4 meta l4proto tcp reject with tcp reset comment "%s: GitHub and DoH addresses, TCP"\n' "$match" "$where"
-    printf '    %s ip daddr @denied4 reject with icmpx admin-prohibited comment "%s: GitHub and DoH addresses"\n' "$match" "$where"
-    printf '    %s ip6 daddr @denied6 meta l4proto tcp reject with tcp reset comment "%s: GitHub and DoH IPv6 addresses, TCP"\n' "$match" "$where"
-    printf '    %s ip6 daddr @denied6 reject with icmpx admin-prohibited comment "%s: GitHub and DoH IPv6 addresses"\n' "$match" "$where"
+    printf '    %s ip daddr @denied4 meta l4proto tcp counter reject with tcp reset comment "%s: GitHub and DoH addresses, TCP"\n' "$match" "$where"
+    printf '    %s ip daddr @denied4 counter reject with icmpx admin-prohibited comment "%s: GitHub and DoH addresses"\n' "$match" "$where"
+    printf '    %s ip6 daddr @denied6 meta l4proto tcp counter reject with tcp reset comment "%s: GitHub and DoH IPv6 addresses, TCP"\n' "$match" "$where"
+    printf '    %s ip6 daddr @denied6 counter reject with icmpx admin-prohibited comment "%s: GitHub and DoH IPv6 addresses"\n' "$match" "$where"
   done
   for where in zone tasks; do
     if [ "$where" = zone ]; then cgroup=$zone; else cgroup=$tasks; fi

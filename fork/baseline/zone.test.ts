@@ -512,10 +512,10 @@ NodeTest.test(
     // GitHub's ranges and the DoH resolvers' addresses refused at once, a TCP reset or an ICMP unreachable, before any
     // accept: the drop-in's IPAddressDeny only drops them, and a dial would wait out its timeout.
     const denied = (match, where) => [
-      `    ${match} ip daddr @denied4 meta l4proto tcp reject with tcp reset comment "${where}: GitHub and DoH addresses, TCP"`,
-      `    ${match} ip daddr @denied4 reject with icmpx admin-prohibited comment "${where}: GitHub and DoH addresses"`,
-      `    ${match} ip6 daddr @denied6 meta l4proto tcp reject with tcp reset comment "${where}: GitHub and DoH IPv6 addresses, TCP"`,
-      `    ${match} ip6 daddr @denied6 reject with icmpx admin-prohibited comment "${where}: GitHub and DoH IPv6 addresses"`,
+      `    ${match} ip daddr @denied4 meta l4proto tcp counter reject with tcp reset comment "${where}: GitHub and DoH addresses, TCP"`,
+      `    ${match} ip daddr @denied4 counter reject with icmpx admin-prohibited comment "${where}: GitHub and DoH addresses"`,
+      `    ${match} ip6 daddr @denied6 meta l4proto tcp counter reject with tcp reset comment "${where}: GitHub and DoH IPv6 addresses, TCP"`,
+      `    ${match} ip6 daddr @denied6 counter reject with icmpx admin-prohibited comment "${where}: GitHub and DoH IPv6 addresses"`,
     ];
     NodeAssert.deepEqual(
       rule.out.split("\n").filter((line) => !line.startsWith("#")),

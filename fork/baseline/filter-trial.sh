@@ -382,6 +382,13 @@ echo "$trial_said"
 trial_verdict "$trial_said" "$trial_unit_plan"
 trial_walled=$trial_said
 
+# The four rejects of GitHub's and DoH's addresses, counted once both walled runs are done: told, not judged. Each that a
+# walled dial met counts, whatever its reset or ICMP met on the way back in (IPAddressDeny drops it there).
+echo "== the rejects of GitHub's and DoH's addresses, as counted after the walled runs"
+trial_listed=$(nft list table inet "$TRIAL_TABLE")
+grep -F 'GitHub and DoH' <<< "$trial_listed" \
+  | sed -E 's/.*(counter packets [0-9]+ bytes [0-9]+).*comment "([^"]+)".*/\2: \1/' || echo "none of them listed"
+
 echo "== the control: the same unwalled, as the zone's user (each of the walls' checks comes out otherwise)"
 trial_said=$(timeout -k 10 600 systemd-run --unit="$TRIAL_CONTROL" --description="$TRIAL_MARK" --expand-environment=no \
   --pipe --wait --collect --quiet \
