@@ -119,7 +119,7 @@ const PartPayload = Schema.Struct({
 
 export const PartResult = Schema.Struct({
   id: Schema.String,
-  /** `stopped`: a budget reached, or the run given up, before a turn; its branch and thread are kept for the team. */
+  /** `stopped`: a budget reached before a turn; its branch and thread are kept for the team. */
   state: Schema.Literals(["done", "failed", "broken", "stopped"]),
   branch: Schema.String,
   /** The commit its checks saw, or the one it returned when it names no checks; null when it made none. */

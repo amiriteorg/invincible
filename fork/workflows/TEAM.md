@@ -239,8 +239,7 @@ All of it is journaled, each with its `Schema`:
   - Only the team asks. A part that a budget stops ends `stopped`; once the parts have ended, the team asks once for
     all the stopped ones. Adding raises the budget reached by what it was at the start, for the rest of the run, and
     the stopped parts go on: on their own threads where they had one, a routed fix given its failures again, as it may
-    have stopped before its turn; from their start where they had none. Giving up ends the run failed, and is kept in
-    the store, so any part still running stops before its next turn.
+    have stopped before its turn; from their start where they had none. Giving up ends the run failed.
   - Every question counts in the run's `asks`: the team's own, its gate's and its delivery's, the spend ones among
     them.
   - A turn already running isn't stopped by the budget: its timeout bounds it, and so does the provider's own limit,
