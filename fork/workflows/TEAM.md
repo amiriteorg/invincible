@@ -215,10 +215,11 @@ All of it is journaled, each with its `Schema`:
   - Spend is read with `threads.usage(thread)` in a step. It sums the tokens the server keeps for each of the
     thread's turns, and prices them, by the model each turn reports, with the rate table the server's usage page uses.
     No provider records a cost in the thread itself.
-  - **List price:** a cost is at list price, or the settings' override where one is set. A fixed override can't
-    express an off-peak discount such as DeepSeek's, so at list price a cost may be up to 2× what's charged off-peak:
-    an overestimate, the safe side for a budget. The benchmark's dollar totals come from the account's balance, not
-    from here.
+  - **List price:** a cost is at list price, or the settings' override where one is set. An override applies only
+    when it names the model a turn reports: `threads.usage` doesn't follow the settings' model mappings, as the Usage
+    page does. A fixed override can't express an off-peak discount such as DeepSeek's, so at list price a cost may be
+    up to 2× what's charged off-peak: an overestimate, the safe side for a budget. The benchmark's dollar totals come
+    from the account's balance, not from here.
   - **Unpriced usage:** some tokens can't be priced. Examples are a model the table doesn't list, or tokens a turn
     reports without a model, such as a subagent's (`otherUsage`). They are counted as tokens and marked unpriced, and
     the spend bound doesn't cover them. A part with any unpriced usage shows its cost as unpriced, never as $0, in its
@@ -234,7 +235,9 @@ All of it is journaled, each with its `Schema`:
 - **Each part has its own worktree and branch**, and the integration has one more. They live under
   `<T3 home>/team/<run>/` and go when the run ends (`onEnd`); the branches stay. Cancelling the run cancels its parts.
 - **Checks** keep the gate's lock per worktree, and a pool (`team-checks`, 2) bounds how many suites run at once on the
-  zone.
+  zone. A cancel frees both places, the worktree's lock and the pool's, before the cancelled command has exited. For that
+  long, a run started at once on the same worktree can overlap it, and the zone can run more suites than the pool's
+  bound. Each team run checks in worktrees of its own, which keeps the first out of its path.
 
 ## What is reused, and what is new
 
