@@ -100,6 +100,14 @@ latest seldom meets an edit of ours.
     ships its strings past the wording: `fork/mobile/prepare.mjs` rewords the known ones in a copy that is built, and stops
     if one isn't there, or if the native code still names T3 anywhere, comments too, outside the allowlist in
     `fork/mobile/check-native.mjs`. App Store Connect's name for the iPhone app is the owner's, set there.
+11. **Invincible-Agent is an agent a server installs.** Every server's agent catalog offers it beside the ACP Registry's
+    agents (`packages/provider-acp-registry/src/server/invincibleAgent.ts`), so the web's and the phone's Add agent list it,
+    install it and remove it as they do the registry's. It is on neither the registry nor npm, so npm builds the commit
+    that file pins from GitHub, over HTTPS, into a folder of its own among the server's tools, and the copy's own
+    `--version` must name the pinned version. A release moves the pin, and each of its agents takes the new commit at its
+    next start. Its model, endpoint and API key are its environment variables (`INVINCIBLE_AGENT_MODEL`,
+    `INVINCIBLE_AGENT_BASE_URL`, a key such as `DEEPSEEK_API_KEY` kept as a secret), set with the agent's keys (7.); without
+    a model it says what to set.
 
 |                                        | T3 Code                                | Invincible (inv2)                                |
 | -------------------------------------- | -------------------------------------- | ------------------------------------------------ |
@@ -126,7 +134,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 
 ## Upstream files edited
 
-138 files, one row each; `fork/upstream-merge.sh` fails where this table and the edits differ.
+141 files, one row each; `fork/upstream-merge.sh` fails where this table and the edits differ.
 
 | File                                                                            | Why                                                                                                                                                                                                                                                                                                      |
 | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -245,7 +253,10 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `apps/web/tsconfig.json`                                                        | Lists the fork files it imports (a composite project)                                                                                                                                                                                                                                                    |
 | `apps/web/vite.config.ts`                                                       | The wording in its build                                                                                                                                                                                                                                                                                 |
 | `docs/user/source-control.md`                                                   | Where a GitHub pull request opens; `t3code.pullRequestRepository`, the list that refuses one anywhere else, and what it doesn't stop                                                                                                                                                                     |
+| `packages/provider-acp-registry/src/server/AcpRegistrySupport.ts`               | The catalog a server builds answers Invincible-Agent's id itself (`invincibleAgent.ts`, 11.)                                                                                                                                                                                                             |
 | `packages/provider-acp-registry/src/server/adapter.ts`                          | Invincible-agent's prompt reply gives its turn's usage: the agent is known by the name its initialize reply gives, as it may run through a wrapper                                                                                                                                                       |
+| `packages/provider-acp-registry/src/server/invincibleAgent.test.ts`             | Added: its test, through the catalog a server builds, with a stand-in npm: listed, installed once, started with the agent's variables, a new pin taken, a wrong build refused, removed only when unused                                                                                                  |
+| `packages/provider-acp-registry/src/server/invincibleAgent.ts`                  | Added: Invincible-Agent beside the ACP Registry's agents: listed, built by npm from its pinned commit, started in ACP with the agent's environment, removed (11.)                                                                                                                                        |
 | `packages/provider-acp/src/server/adapter.ts`                                   | An agent's initialize reply can decide whether its prompt reply's usage is read as the turn's; such a turn keeps every model the agent reports while it runs                                                                                                                                             |
 | `packages/secret-provider-bitwarden/package.json`                               | Added: Bitwarden Secrets Manager as a secret provider (the `bws` CLI, a machine account's access token)                                                                                                                                                                                                  |
 | `packages/secret-provider-bitwarden/src/server/driver.test.ts`                  | Added: its test, with a stand-in `bws`                                                                                                                                                                                                                                                                   |
