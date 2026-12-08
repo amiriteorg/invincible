@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# filter-trial.sh: the baseline filter (zone.sh walls' own, filter/) tried on Ultra with no zone, as root, by a person who
-# has read this version: from a root-owned copy of its commit, `bash fork/baseline/filter-trial.sh`. With zone.sh's own
-# functions under the trial's names (a network, a container and a CA of its own): the filter's rules from the host through
-# it; then reach.mjs in a unit walled as a zone's task unit is (the hosts file and CA bundle bound, the CA's variables set,
-# GitHub's published addresses denied but the filter's, DNS past the stub refused by a table of its own on its own slice);
-# then the same unwalled, the control. Whenever it ends it takes down all it made, and its last lines list what of it is
-# left: nothing. It exits 1 if any check didn't hold.
+# filter-trial.sh: the baseline filter (zone.sh walls' own, filter/) tried on Ultra with no zone, as root, by a person
+# who has read this version: from a root-owned copy of its commit, `bash fork/baseline/filter-trial.sh`. With zone.sh's
+# own functions under the trial's names (a network, a container and a CA of its own): the filter's rules from the host
+# through it; then reach.mjs in a unit walled as a zone's task unit is (the hosts file and CA bundle bound, the CA's
+# variables set, GitHub's published addresses denied but the filter's, DNS past the stub refused by a table of its own
+# on its own slice); then the same unwalled as nobody, the control; and names it doesn't serve, answered by it, never
+# fetched. Whenever it ends it takes down all it made, and its last lines list what of it is left: nothing. It exits 1
+# if any check didn't hold.
 set -euo pipefail
 TRIAL_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [ "$(id -u)" = 0 ] || { echo "as root" >&2; exit 1; }
@@ -102,6 +103,26 @@ for url in https://github.com/nodejs/node https://api.github.com/repos/nodejs/no
   trial_through 200 "$url"
 done
 
+echo "== a name it doesn't serve, through it: answered 421, no upstream asked"
+trial_unknown() {
+  local label=$1 code
+  shift
+  code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 30 "$@" || true)
+  if [ "$code" = 421 ]; then echo "ok 421 $label"; else echo "NOT 421: $code $label"; trial_failed=1; fi
+}
+trial_unknown "Host: trial-unknown.example (SNI github.com)" --resolve "github.com:443:$FILTER_IP" \
+  -H "Host: trial-unknown.example" https://github.com/
+trial_unknown "Host: 10.0.0.1 (SNI github.com)" --resolve "github.com:443:$FILTER_IP" -H "Host: 10.0.0.1" \
+  https://github.com/
+trial_unknown "SNI and Host trial-unknown.example" --resolve "trial-unknown.example:443:$FILTER_IP" \
+  https://trial-unknown.example/
+# Its own log of them: each answered there, its upstream "-" (log_format baseline: time, status, flags, method, $host,
+# $uri, $upstream_addr).
+trial_asked=$(docker logs "$FILTER" 2> /dev/null \
+  | awk '$5 == "trial-unknown.example" || $5 == "10.0.0.1" {print $2, $NF}' | sort | uniq -c)
+echo "$trial_asked"
+if [ -z "$trial_asked" ] || grep -qv ' 421 -$' <<< "$trial_asked"; then echo "NOT unasked upstream"; trial_failed=1; fi
+
 echo "== reach.mjs in a unit walled as a zone's task unit, as nobody"
 cp "$TRIAL_NODE" "$TRIAL_DIR/node"
 cp "$(readlink -f "$TRIAL_OPENCODE")" "$TRIAL_DIR/opencode.exe"
@@ -149,6 +170,7 @@ process.exit(differ === null ? 0 : 1);
   trial_failed=1
 fi
 
-echo "== the control: the same unwalled, as root (the refused answer 200, the dials are reached)"
-timeout -k 10 300 "$TRIAL_DIR/node" --input-type=module -e "$(cat "$TRIAL_HERE/reach.mjs")" "$trial_plan" < /dev/null \
-  | grep -E '^(node|curl) refused|^github-address|^dns-53' || true
+echo "== the control: the same unwalled, as nobody (the refused answer 200, the dials are reached)"
+timeout -k 10 300 setpriv --reuid=nobody --regid=nogroup --clear-groups -- env -i HOME=/tmp LANG=C.UTF-8 \
+  PATH=/usr/local/bin:/usr/bin:/bin "$TRIAL_DIR/node" --input-type=module -e "$(cat "$TRIAL_HERE/reach.mjs")" \
+  "$trial_plan" < /dev/null | grep -E '^(node|curl) refused|^github-address|^dns-53' || true

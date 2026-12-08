@@ -65,10 +65,12 @@ committed, the first the calibration.
   that every client trusts (the zone's CA bundle is the system's with it in, bound over the system's, and
   `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` name it). The filter refuses whatever reaches the
   owners' organisations, `amiriteorg` and `WCKDai` (by name in any spelling, by their ids on the API), GitHub's search,
-  their forge, code search and archives, and any URL naming Invincible-Agent; everything else it passes through.
-  GitHub's own addresses (the web's, the API's and git's, as `api.github.com/meta` publishes them when walls runs) the
-  zone's unit and its tasks' units can't reach but through the filter (`IPAddressDeny`, their cgroups'), and DNS past
-  the host's stub is refused, so neither a hard-coded address nor a resolver of one's own gets around it to GitHub.
+  their forge, code search and archives, and any URL naming Invincible-Agent; everything else on those names it passes
+  through. Any other name, an address among them, it answers itself (421) and fetches nothing, so it's no proxy to the
+  tailnet or this host's own services past the zone's walls. GitHub's own addresses (the web's, the API's and git's, as
+  `api.github.com/meta` publishes them when walls runs) the zone's unit and its tasks' units can't reach but through the
+  filter (`IPAddressDeny`, their cgroups'), and DNS past the host's stub is refused, so neither a hard-coded address nor
+  a resolver of one's own gets around it to GitHub.
 - The installed Invincible-Agent, newer than every task, runs from its own `dist/` and `README.md`. Claude Code's and
   OpenCode's units hide it (`InaccessiblePaths`, checked before the batch by the probe and before each task by the
   unit's properties). The bare agent and Wrangler run it, and so do the team's agents, which all run in the zone's unit:

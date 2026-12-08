@@ -470,6 +470,42 @@ NodeTest.test(
     );
     NodeAssert.equal(maps.baseline_path.key, "$host$uri");
     NodeAssert.equal(maps.baseline_name.key, "$host$request_uri");
+    // It proxies the names the zone's hosts file sends it and no other: any other Host, an address among them, is
+    // answered by the filter, before any upstream is asked (it's no proxy to the tailnet or the host's own services).
+    NodeAssert.equal(maps.baseline_known.key, "$host");
+    const known = (host) => maps.baseline_known.rules.some((rule) => rule.test(host));
+    const listed = NodeFS.readFileSync(FILTER_HOSTS, "utf8")
+      .split("\n")
+      .map((line) => line.replace(/#.*/u, "").trim())
+      .filter(Boolean);
+    NodeAssert.deepEqual(
+      maps.baseline_known.rules.map((rule) => rule.source),
+      listed.map((host) => `^${host.replaceAll(".", "\\.")}\\.?$`),
+      "one rule a name of filter/hosts, in its order",
+    );
+    for (const host of ["github.com", "GitHub.com", "github.com.", "api.github.com", "sovware.io"])
+      NodeAssert.ok(known(host), host);
+    for (const host of [
+      "evil.example",
+      "ultra.tailnet-name.ts.net",
+      "10.0.0.1",
+      "127.0.0.1",
+      "[::1]",
+      "github.com.evil.example",
+      "xgithub.com",
+      "github.com..",
+      "_",
+      "",
+    ])
+      NodeAssert.ok(!known(host), `${host} would be proxied`);
+    const server = conf.slice(conf.indexOf("    server {"));
+    NodeAssert.ok(
+      server.indexOf("if ($baseline_known = 0)") > 0 &&
+        server.indexOf("if ($baseline_known = 0)") < server.indexOf("proxy_pass"),
+      "an unknown Host is answered before any upstream",
+    );
+    NodeAssert.ok(conf.includes(`return 421 "${FILTER.says}\\n";`));
+    NodeAssert.ok(conf.includes("$upstream_addr"), "its log says whether an upstream was asked");
     // As nginx keys them: $uri the path as the host reads it (percent-encoding undone, dots and slashes resolved), and
     // $request_uri the path and query as sent.
     const refused = (url) => {
