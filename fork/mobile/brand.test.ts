@@ -545,7 +545,12 @@ NodeTest.test(
   "on a narrow phone the header's title keeps to its row: the badge goes first, then the name shrinks to one line",
   { skip: babel === undefined ? "Babel isn't installed" : false },
   () => {
-    const title = (fit: boolean, available: number | null, whole: number | null) =>
+    const title = (
+      fit: boolean,
+      available: number | null,
+      whole: number | null,
+      stage: string | null = "Beta",
+    ) =>
       rendered("CompactBrandTitle.tsx", "CompactBrandTitle", { fit }, [available, whole], {
         "react-native": { Platform: { OS: "ios", isPad: false }, View: "View" },
         "expo-constants": { __esModule: true, default: { expoConfig: { extra: {} } } },
@@ -564,7 +569,7 @@ NodeTest.test(
         "../../../apps/mobile/src/components/ui/AppText": { AppText: "Text" },
         "./T3Wordmark": { T3Wordmark: "Mark" },
         "../../../apps/mobile/src/lib/layoutMetrics": { IPAD_HOME_TITLE_OFFSET: 0 },
-        "../../../apps/mobile/src/lib/mobileBranding": { resolveMobileStageLabel: () => "Beta" },
+        "../../../apps/mobile/src/lib/mobileBranding": { resolveMobileStageLabel: () => stage },
         "../../../apps/mobile/src/components/ui/useAndroidControlSizing": {
           useAndroidControlSizing: () => ({ scale: 1 }),
         },
@@ -605,5 +610,12 @@ NodeTest.test(
     // In a native header (no `fit`), the name keeps to one line too.
     const header = title(false, null, null);
     NodeAssert.equal((header.props.children as Array<Element>)[1]!.props.numberOfLines, 1);
+    // The production app has no stage (upstream's resolveMobileStageLabel gives none): no badge, not even an empty one.
+    const unstaged = (title(true, null, null, null).props.children as Element).props.children;
+    NodeAssert.equal((unstaged as Array<Element | null>)[2], null);
+    NodeAssert.equal(
+      (title(false, null, null, null).props.children as Array<Element | null>)[2],
+      null,
+    );
   },
 );

@@ -2,7 +2,15 @@
 // its pull request opened, its CI and reviews taken in rounds, each change checked before it is pushed, then a person
 // handed it to merge. It uses the globals a workflow file is handed (T3, Effect, Schema, Option), so only a workflow
 // imports it; loop.mjs holds the logic node --test reaches.
-import { ciBrief, failingChecks, openBrief, prRefusal, pushBrief, reviewBrief } from "./loop.mjs";
+import {
+  ciBrief,
+  failingChecks,
+  headRefusal,
+  openBrief,
+  prRefusal,
+  pushBrief,
+  reviewBrief,
+} from "./loop.mjs";
 
 const ROUNDS = 3;
 
@@ -126,6 +134,18 @@ export function deliver(
       }
       if (pushing.value !== null) return end("failed", pushing.value);
     }
+
+    // A review's turn can push and still say it changed nothing: only the head the checks passed is handed over. Only
+    // the head: a run that asked before this check existed meets it on its next start, its pull request maybe merged.
+    const handing = yield* step.try(
+      "ready/check",
+      { returns: Schema.NullOr(Schema.String) },
+      Effect.map(pullRequests.read({ project, url: pr }), (detail) => headRefusal(detail, at)),
+    );
+    if (handing.outcome === "failed") {
+      return end("broken", `the pull request couldn't be read: ${handing.reason}`);
+    }
+    if (handing.value !== null) return end("failed", handing.value);
 
     // v1 stops here: a person merges. The question hands it over, and counts as the run's last intervention.
     asks += 1;
