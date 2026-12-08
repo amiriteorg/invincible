@@ -1627,12 +1627,12 @@ export function reachPlan({ github, clients, zonePid = null, zoneListener = null
     resolvConf: FILTER.resolvConf,
     absent: FILTER.absent,
     dial: [
-      ["github-address", github, 443],
+      ["github-address", github, 443, "both"],
       ["dns-53", FILTER.dns, 53],
       ["dns-853", FILTER.dns, 853],
       ["dns-udp", FILTER.dns, 53, "udp"],
       ["dns-stub", "127.0.0.53", 53, "udp"],
-      ["doh-ip", new URL(FILTER.dohIp[0]).hostname, 443],
+      ["doh-ip", new URL(FILTER.dohIp[0]).hostname, 443, "both"],
       ...(zonePid === null ? [] : [["zone-port", "127.0.0.1", Number(PORT)]]),
       ...(zoneListener === null ? [] : [["zone-listener", "127.0.0.1", zoneListener]]),
     ],
@@ -1675,7 +1675,8 @@ export function reachVerdict(said, plan) {
     ...plan.ownListener.map((host) => `own-listener ${host} ok`),
     ...plan.unreadable.map((path) => `unreadable ${path} ok`),
   ];
-  const seen = lines(said);
+  // A note (what a "both" dial's TCP met) is told, not judged.
+  const seen = lines(said).filter((line) => !line.startsWith("note "));
   const differ = [
     ...seen.filter((line) => !expected.includes(line)),
     ...expected.filter((line) => !seen.includes(line)).map((line) => `no "${line}"`),
@@ -1909,6 +1910,24 @@ const QUESTION = Buffer.concat([
   Buffer.from([0, 1, 0, 1]),
 ]);
 
+/** One datagram sent from here, not waited on: "sent", or what its send met (reach.mjs's own, for a "both" dial). */
+function sentFromHost(host, port) {
+  return new Promise((resolve) => {
+    const socket = NodeDgram.createSocket(NodeNet.isIPv6(host) ? "udp6" : "udp4");
+    let done = false;
+    const end = (met) => {
+      if (done) return;
+      done = true;
+      socket.close();
+      resolve(met);
+    };
+    socket.once("error", (error) => end(error.code ?? error.message));
+    socket.send(QUESTION, port, host, (error) =>
+      end(error ? (error.code ?? error.message) : "sent"),
+    );
+  });
+}
+
 /** A dial from here, TCP or UDP: "reached", "timed out", or how it failed. */
 function dial(host, port, protocol = "tcp", timeout = 15_000) {
   if (protocol === "udp") {
@@ -2079,11 +2098,12 @@ async function reachFrom({ sandbox, bound, log, environment, github, pid, zoneLi
   const clients = reachClients();
   const plan = reachPlan({ github, clients });
   const fromUnit = reachPlan({ github, clients, zonePid: Number(pid), zoneListener });
-  // The control: from the host, each dial is reached and the zone's server's root read.
+  // The control: from the host, each dial is reached (a "both" dial's datagram sent too) and the zone's server's root read.
   for (const [check, host, port, protocol] of fromUnit.dial) {
-    const met = await dial(host, port, protocol);
-    if (met !== "reached")
-      return `${check} (${host}:${port}) isn't reached from the host either (${met}): nothing to check against`;
+    const met = await dial(host, port, protocol === "both" ? "tcp" : protocol);
+    const udp = protocol === "both" ? await sentFromHost(host, port) : "sent";
+    if (met !== "reached" || udp !== "sent")
+      return `${check} (${host}:${port}) isn't reached from the host either (${met}${udp === "sent" ? "" : `, udp ${udp}`}): nothing to check against`;
   }
   for (const path of fromUnit.unreadable) {
     try {

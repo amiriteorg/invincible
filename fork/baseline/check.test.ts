@@ -1270,13 +1270,15 @@ NodeTest.test(
     });
     NodeAssert.deepEqual(Object.keys(plan.clients), ["curl", "python3", "bun"]);
     // Past the walls: GitHub's address, DNS servers over TCP and UDP, the host's own stub among them.
+    // GitHub's address and DoH's by a datagram as well ("both"): refused at once to its send, where the TCP dial's reset
+    // is lost to IPAddressDeny on its way in.
     NodeAssert.deepEqual(plan.dial, [
-      ["github-address", "140.82.121.4", 443],
+      ["github-address", "140.82.121.4", 443, "both"],
       ["dns-53", "9.9.9.10", 53],
       ["dns-853", "9.9.9.10", 853],
       ["dns-udp", "9.9.9.10", 53, "udp"],
       ["dns-stub", "127.0.0.53", 53, "udp"],
-      ["doh-ip", "1.1.1.1", 443],
+      ["doh-ip", "1.1.1.1", 443, "both"],
     ]);
     // systemd-resolved's other ways in gone, both resolv.conf paths the resolver's, DoH by an address refused.
     NodeAssert.equal(plan.resolver, FILTER.resolverIp);
@@ -1348,6 +1350,16 @@ NodeTest.test(
       "doh-ip ok",
     ];
     NodeAssert.equal(reachVerdict(`${all.join("\n")}\n`, plan), null);
+    // What a TCP dial met where a datagram decides: told, not judged.
+    NodeAssert.equal(
+      reachVerdict(
+        [...all, "note github-address tcp: dropped (no reply)", "note doh-ip tcp: refused"].join(
+          "\n",
+        ),
+        plan,
+      ),
+      null,
+    );
     // Every line ok from a run that then failed, ran over its cap or over its output's bound: not its word.
     const ran = {
       code: 0,
@@ -1491,14 +1503,20 @@ NodeTest.test(
     const file = NodePath.join(dir, "file");
     NodeFS.writeFileSync(file, "");
     // What this host's kernel says to a TCP dial to a multicast address, before any packet leaves it.
-    const multicast = await new Promise((resolve) => {
-      const socket = NodeNet.connect({ host: "224.0.0.1", port: 9 });
-      socket.once("connect", () => {
-        socket.destroy();
-        resolve("reached");
+    const kernel = (host) =>
+      new Promise((resolve) => {
+        const socket = NodeNet.connect({ host, port: 9 });
+        socket.once("connect", () => {
+          socket.destroy();
+          resolve("reached");
+        });
+        socket.once("error", (error) => resolve(error.code));
       });
-      socket.once("error", (error) => resolve(error.code));
-    });
+    const multicast = await kernel("224.0.0.1");
+    // And to the broadcast address, as a "both" dial's TCP is told.
+    const broadcastTcp = { ENETUNREACH: "refused", EAFNOSUPPORT: "EAFNOSUPPORT" }[
+      await kernel("255.255.255.255")
+    ];
     const said = await reach({
       dial: [
         ["open", "127.0.0.1", open.address().port],
@@ -1510,6 +1528,11 @@ NodeTest.test(
         // macOS, which no refusal gives.
         ["broadcast", "255.255.255.255", 9, "udp"],
         ["multicast", "224.0.0.1", 9],
+        // A datagram decides ("both"): its send refused here (EACCES) is ok whatever TCP met, which is only told; a
+        // datagram sent is ok nowhere, reached only with TCP reached too.
+        ["broadcast-both", "255.255.255.255", 9, "both"],
+        ["open-both", "127.0.0.1", open.address().port, "both"],
+        ["closed-both", "127.0.0.1", closed, "both"],
       ],
       // Its own listeners: reached on each loopback address; one it can't listen on (no address of this host's) isn't.
       ownListener: ["127.0.0.1", "::1", "192.0.2.1"],
@@ -1527,6 +1550,12 @@ NodeTest.test(
         ENETUNREACH: "multicast ok",
         EAFNOSUPPORT: "multicast unclear (EAFNOSUPPORT)",
       }[multicast] ?? `multicast met ${multicast}, neither Linux's word nor macOS's`,
+      "broadcast-both ok",
+      `note broadcast-both tcp: ${broadcastTcp ?? "neither Linux's word nor macOS's"}`,
+      "open-both reached",
+      "note open-both tcp: reached",
+      "closed-both unclear (udp sent, tcp ECONNREFUSED)",
+      "note closed-both tcp: refused",
       "own-listener 127.0.0.1 ok",
       "own-listener ::1 ok",
       "own-listener 192.0.2.1 unlistened (EADDRNOTAVAIL)",

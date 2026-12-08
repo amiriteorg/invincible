@@ -72,9 +72,11 @@ committed, the first the calibration.
   zone's walls. GitHub's own addresses (the web's, the API's and git's, as `api.github.com/meta` publishes them when
   walls runs) the zone's unit and its tasks' units can't reach but through the filter, and walls and every batch check
   that each GitHub name the filter takes is at such an address alone (IPv4 and IPv6, as the host resolves it), so a
-  hard-coded address doesn't get around it. The baseline's own table refuses them where the zone's agents run, a TCP
-  reset or an ICMP unreachable at once, as it does the DoH resolvers' addresses (sets of its own, filled at walls); the
-  drop-in's `IPAddressDeny` stays behind it, but only drops, and a dial it alone stopped would wait out its timeout.
+  hard-coded address doesn't get around it. The baseline's own table refuses them where the zone's agents run, as it
+  does the DoH resolvers' addresses (sets of its own, filled at walls), so nothing to them leaves the host, and the
+  drop-in's `IPAddressDeny` holds them too. A datagram's send is refused at once. A TCP dial isn't: the reset the table
+  answers with comes from the very address `IPAddressDeny` holds, which drops it on its way in, so an agent that dials
+  GitHub's address by IP hangs until its TCP timeout. By a name, it goes through the filter at once.
 - The zone's one DNS server is the filter's resolver (`filter/Corefile`: CoreDNS on the filter's network, its image by
   digest): a name the filter takes resolves to the filter's address and to no IPv6 address, so neither the hosts
   file's IPv4 line nor a lookup that skips it (c-ares, an AAAA question) finds the real host; any other name it asks
@@ -167,7 +169,9 @@ log and gate holds, as the runner wrote them; no transcripts or patches), with a
   through the filter and is refused a task repository in the filter's words, the resolver answers as above, and
   GitHub's address and DNS servers past it aren't reached, where from the host they are. A dial is checked refused (a
   reject or a reset, an address rule's drop, an ICMP unreachable), and a path gone or shut; one that timed out or met
-  any other error fails the check as unclear. Every batch checks the same before its first task. Claude Code's
+  any other error fails the check as unclear. GitHub's address and DoH's by an address are checked by a datagram,
+  whose send is refused at once (EPERM, EACCES; from the host it's sent, and TCP connects); what their TCP dial met is
+  told beside it, not judged. Every batch checks the same before its first task. Claude Code's
   runtime takes `NODE_EXTRA_CA_CERTS` by its docs but can't be driven without a model, so its fetches aren't checked;
   nor are `uv`'s (no task installs Python packages). `setup`, `agent` and `harnesses` fetch nothing from inside the
   zone: they run in the host's namespace, outside the zone's unit and its tasks' slice, and only `agent` reaches the

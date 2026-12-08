@@ -281,7 +281,37 @@ const REFUSED = new Set([
   "EHOSTUNREACH",
   "ENETUNREACH",
 ]);
+// One datagram, sent and not waited on: "sent", or what its send met. Refused on this host (a drop in OUTPUT, an address
+// rule's), its send says so at once: EPERM or EACCES, which no slow network gives.
+const sent = (host, port) =>
+  new Promise((resolve) => {
+    const socket = NodeDgram.createSocket(NodeNet.isIPv6(host) ? "udp6" : "udp4");
+    let done = false;
+    const end = (met) => {
+      if (done) return;
+      done = true;
+      socket.close();
+      resolve(met);
+    };
+    socket.once("error", (error) => end(error.code ?? error.message));
+    socket.send(QUESTION, port, host, (error) =>
+      end(error ? (error.code ?? error.message) : "sent"),
+    );
+  });
+const SENT_REFUSED = new Set(["EPERM", "EACCES"]);
+
 for (const [check, host, port, protocol] of plan.dial ?? []) {
+  if (protocol === "both") {
+    // A datagram decides: a TCP dial's reset comes back from the address IPAddressDeny holds, which drops it on its way
+    // in, so TCP waits out its timeout. What TCP met is told, not judged.
+    const udp = await sent(host, port);
+    const tcp = await dial(host, port, "tcp");
+    lines.push(
+      `${check} ${SENT_REFUSED.has(udp) ? "ok" : udp !== "sent" ? `unclear (udp ${udp})` : tcp === "reached" ? "reached" : `unclear (udp sent, tcp ${tcp})`}`,
+      `note ${check} tcp: ${tcp === "reached" ? "reached" : REFUSED.has(tcp) ? "refused" : tcp === "timed out" ? "dropped (no reply)" : tcp}`,
+    );
+    continue;
+  }
   const met = await dial(host, port, protocol);
   lines.push(
     `${check} ${met === "reached" ? "reached" : REFUSED.has(met) ? "ok" : `unclear (${met})`}`,
