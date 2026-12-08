@@ -250,6 +250,29 @@ for (const text of [
   );
 
 NodeTest.test(
+  "a build keeps the global a workflow file reads T3, as the fork's workflows read it",
+  () => {
+    const root = NodePath.join(import.meta.dirname, "..");
+    for (const [file, text] of [
+      // Where the server gives it to each file it loads, and the file the editor's New file starts from.
+      ["apps/server/src/workflows/WorkflowRuntime.ts", "T3: { ...t3, workflow },"],
+      ["apps/web/src/components/workflows/WorkflowDefinitionEditor.tsx", "} = T3;"],
+    ] as const) {
+      const path = NodePath.join(root, file);
+      const source = NodeFS.readFileSync(path, "utf8");
+      NodeAssert.ok(source.includes(text), `${file} no longer says ${text}`);
+      NodeAssert.ok(rebrand(source, path).includes(text), `a build of ${file} renames ${text}`);
+    }
+    for (const file of ["checks-gate.ts", "pr-loop.ts", "lib/team-part.ts"])
+      NodeAssert.match(
+        NodeFS.readFileSync(NodePath.join(root, "fork/workflows", file), "utf8"),
+        /\} = T3;/,
+        file,
+      );
+  },
+);
+
+NodeTest.test(
   'in every source, "server" and "agent" are only ever put into words: not a tag, a placeholder, code, a command, an address or a name',
   () => {
     // What a line says besides its words, in order. (A string in a tag is words again.)
