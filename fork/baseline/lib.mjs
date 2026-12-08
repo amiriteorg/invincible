@@ -211,6 +211,41 @@ function groupLeftOut({ failToPass, brokenAtMerge, skippedAtMerge }) {
   return `no test fails at the parent and passes on the reference${skipped}`;
 }
 
+/** The team benchmark's arms (TEAM-BENCH.md, "The arms"): A the team, B the team workflow as one part, C a plain merge. */
+export const ARMS = ["A", "B", "C"];
+
+/** A task's arms in the order they run, turned by its place (ABC, BCA, CAB, …): the time of day falls on all alike. */
+export function armOrder(index) {
+  return ARMS.map((_, at) => ARMS[(index + at) % ARMS.length]);
+}
+
+/** The team workflow's input for one arm of a task: every bound the same for all three, the shape the arm's own. */
+export function teamPayload(task, arm, { project, budget, agent }) {
+  if (!ARMS.includes(arm)) throw new Error(`no arm ${arm}: one of ${ARMS.join(", ")}`);
+  return {
+    project,
+    task: task.statement,
+    command: task.command,
+    base: "main",
+    branchPrefix: "team",
+    agents: [agent],
+    planner: agent,
+    integrator: agent,
+    maxParts: arm === "B" ? 1 : 4,
+    rounds: 3,
+    review: false,
+    budget: { totalUsd: budget },
+    integration: arm === "C" ? "merge" : "agent",
+    deliver: "branch",
+    timeoutMinutes: 90,
+  };
+}
+
+/** A team run's integration branch, as the workflow names it: its prefix and the run's short id (lib/loop.mjs). */
+export function teamBranch(runId) {
+  return `team/${runId.slice(0, 12)}`;
+}
+
 /** The branch a task's agent works on, and what it is told: the PR loop's own brief around the statement. */
 export function branchOf(task) {
   return `baseline/${task.id}`;
@@ -989,15 +1024,18 @@ export function balanceOf(reply) {
 
 const units = (micros) => (micros / 1_000_000).toFixed(2);
 
-/** Why one task's spend from the balance stops the batch, or null: unread on either side, another currency, past the limit. */
-export function overspent(before, after) {
+/**
+ * Why one task's spend from the balance stops the batch, or null: unread on either side, another currency, past the limit.
+ * A team run's limit is its budget and half again, as a task's is its $1 and half again.
+ */
+export function overspent(before, after, { budgetUsd = 1, per = "task" } = {}) {
   if (before === null || after === null) {
-    return "the account's balance couldn't be read, so a task's spend can't be held";
+    return `the account's balance couldn't be read, so a ${per}'s spend can't be held`;
   }
   if (before.currency !== after.currency) return "the account's balance came in another currency";
   const spent = before.micros - after.micros;
-  const limit = BALANCE_LIMITS[before.currency];
+  const limit = Math.round(BALANCE_LIMITS[before.currency] * budgetUsd);
   return spent > limit
-    ? `the account's balance fell by ${units(spent)} ${before.currency} in one task, past its ${units(limit)} limit`
+    ? `the account's balance fell by ${units(spent)} ${before.currency} in one ${per}, past its ${units(limit)} limit`
     : null;
 }

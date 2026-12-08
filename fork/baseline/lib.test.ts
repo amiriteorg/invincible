@@ -7,6 +7,8 @@ import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
 import {
+  ARMS,
+  armOrder,
   BALANCE_LIMITS,
   balanceOf,
   brief,
@@ -29,6 +31,8 @@ import {
   patchFlags,
   statementLeaks,
   summarize,
+  teamBranch,
+  teamPayload,
   testNameLeaks,
   validationLists,
   verdict,
@@ -1469,6 +1473,55 @@ NodeTest.test(
       overspent(at("USD", 10_000_000), at("CNY", 70_000_000)),
       "the account's balance came in another currency",
     );
+    // A team run's stop is its budget and half again: $7.50 for the calibration's $5 (TEAM-BENCH.md, "The bounds").
+    const run = { budgetUsd: 5, per: "run" };
+    NodeAssert.equal(overspent(at("USD", 10_000_000), at("USD", 2_500_000), run), null);
+    NodeAssert.equal(
+      overspent(at("USD", 10_000_000), at("USD", 2_490_000), run),
+      "the account's balance fell by 7.51 USD in one run, past its 7.50 limit",
+    );
+    NodeAssert.equal(
+      overspent(at("CNY", 100_000_000), at("CNY", 70_000_000), { budgetUsd: 2.25, per: "run" }),
+      "the account's balance fell by 30.00 CNY in one run, past its 23.63 limit",
+    );
+  },
+);
+
+NodeTest.test(
+  "a team task's three arms take the same bounds and differ in their shape alone, in an order that turns by task",
+  () => {
+    NodeAssert.deepEqual(ARMS, ["A", "B", "C"]);
+    NodeAssert.deepEqual([0, 1, 2, 3].map(armOrder), [
+      ["A", "B", "C"],
+      ["B", "C", "A"],
+      ["C", "A", "B"],
+      ["A", "B", "C"],
+    ]);
+    const agent = { instanceId: "invincible-baseline", model: "deepseek-flash" };
+    const one = { ...group(), statement: STATEMENT, command: "npm test" };
+    const shared = {
+      project: "/home/invz-inv2t/projects/baseline/team-1",
+      task: STATEMENT,
+      command: "npm test",
+      base: "main",
+      branchPrefix: "team",
+      agents: [agent],
+      planner: agent,
+      integrator: agent,
+      rounds: 3,
+      review: false,
+      budget: { totalUsd: 2.25 },
+      deliver: "branch",
+      timeoutMinutes: 90,
+    };
+    const payload = (arm) =>
+      teamPayload(one, arm, { project: shared.project, budget: 2.25, agent });
+    NodeAssert.deepEqual(payload("A"), { ...shared, maxParts: 4, integration: "agent" });
+    NodeAssert.deepEqual(payload("B"), { ...shared, maxParts: 1, integration: "agent" });
+    NodeAssert.deepEqual(payload("C"), { ...shared, maxParts: 4, integration: "merge" });
+    NodeAssert.throws(() => payload("D"), /no arm D/u);
+    // The integration branch the workflow names for a run: its prefix and the run's short id.
+    NodeAssert.equal(teamBranch("0123456789abcdef0123"), "team/0123456789ab");
   },
 );
 
