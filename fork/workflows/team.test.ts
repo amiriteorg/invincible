@@ -8,6 +8,8 @@ import {
   agentFor,
   budgetReached,
   byOwner,
+  ceilingQuestion,
+  ceilingStop,
   conflictBrief,
   costLabel,
   inScope,
@@ -15,10 +17,12 @@ import {
   integratorCommitBrief,
   integratorIntro,
   isCodex,
+  modelFor,
   outOfScope,
   partBranch,
   partBrief,
   partFixBrief,
+  pastCeilings,
   planBrief,
   commitBrief,
   planProblems,
@@ -29,12 +33,14 @@ import {
   routeBrief,
   scaffoldBrief,
   scopeBrief,
+  shareOf,
   spendQuestion,
   spentOf,
   teamBounds,
   teamLine,
   teamReviewBrief,
   teamTitle,
+  uncappedAgent,
   wiringBrief,
 } from "./lib/team.mjs";
 
@@ -857,6 +863,93 @@ NodeTest.test(
     NodeAssert.doesNotMatch(
       integrationFixBrief({ failures: [{ owner: "integration", summary: "x", files: [] }] }),
       /~~~~output/,
+    );
+  },
+);
+
+NodeTest.test(
+  "a thread's spend ceiling: the model it goes on, its share, what was spent past it, who has none",
+  () => {
+    const ia = {
+      instanceId: "ia",
+      model: "deepseek",
+      ceiling: true,
+      options: [{ id: "effort", value: "high" }],
+    };
+    NodeAssert.deepEqual(modelFor(ia), {
+      instanceId: "ia",
+      model: "deepseek",
+      options: [{ id: "effort", value: "high" }],
+    });
+    NodeAssert.deepEqual(modelFor(ia, 1.5).options, [
+      { id: "effort", value: "high" },
+      { id: "spendCeilingUsd", value: "1.50" },
+    ]);
+    NodeAssert.deepEqual(
+      modelFor({ ...ia, options: [{ id: "spendCeilingUsd", value: "9.00" }] }, 0.25).options,
+      [{ id: "spendCeilingUsd", value: "0.25" }],
+    );
+    const spent = (pricedUsd: number, unpriced = false) => ({ pricedUsd, unpriced });
+    // $10 with $1 spent: a live $3 ceiling with $1 of it spent holds $2, a retired one nothing; three share $7.
+    NodeAssert.equal(
+      shareOf({
+        totalUsd: 10,
+        spent: spent(1),
+        ceilings: [
+          { usd: 3, live: true, spent: spent(1) },
+          { usd: 5, live: false, spent: spent(0) },
+        ],
+        parties: 3,
+      }),
+      2.33,
+    );
+    NodeAssert.equal(
+      shareOf({
+        totalUsd: 10,
+        spent: spent(1),
+        ceilings: [{ usd: 3, live: true, spent: spent(1, true) }],
+        parties: 1,
+      }),
+      6,
+      "a ceiling whose spend isn't priced is held whole",
+    );
+    NodeAssert.equal(shareOf({ totalUsd: 1.15, spent: spent(0), ceilings: [], parties: 1 }), 1.15);
+    NodeAssert.equal(shareOf({ totalUsd: 1, spent: spent(2), ceilings: [], parties: 2 }), 0);
+    NodeAssert.equal(
+      shareOf({ totalUsd: undefined, spent: spent(0), ceilings: [], parties: 2 }),
+      null,
+    );
+    NodeAssert.deepEqual(
+      pastCeilings([
+        { who: "part-1-1", usd: 1, spent: spent(1.2) },
+        { who: "planner", usd: 1, spent: spent(0.5) },
+        { who: "part-2-1", usd: 1, spent: spent(3, true) },
+      ]),
+      ["part-1-1 spent $0.20 past its ceiling of $1.00"],
+    );
+    NodeAssert.equal(uncappedAgent([ia, { ...ia, instanceId: "claude", model: "opus" }]), null);
+    NodeAssert.equal(
+      uncappedAgent([ia, { instanceId: "codex", model: "gpt-5" }]),
+      "parts ran one at a time: codex gpt-5 has no spend ceiling",
+    );
+    NodeAssert.equal(
+      uncappedAgent([]),
+      "parts ran one at a time: the project's default agent has no spend ceiling",
+    );
+    NodeAssert.equal(
+      ceilingStop(spent(0.47), 0.47),
+      "stopped at its spend ceiling, or a turn failed: $0.47 of its $0.47 share",
+    );
+    NodeAssert.equal(
+      ceilingQuestion(
+        [
+          { id: "api", spent: spent(0.47), ceilingUsd: 0.47 },
+          { id: "ui", spent: spent(0.1, true), ceilingUsd: 0.47 },
+        ],
+        1,
+        "run",
+      ),
+      "Stopped at a spend ceiling, or a turn failed: part api, $0.47 of its $0.47 share; part ui, $0.10 priced, the rest unpriced of its $0.47 share. Add $1.00 to the run's budget, or give up?",
     );
   },
 );

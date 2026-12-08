@@ -261,8 +261,39 @@ All of it is journaled, each with its `Schema`:
     not reached, a usage read that failed, go on once so; a second time, the run ends failed rather than going round.
   - Every question counts in the run's `asks`: the team's own, its gate's and its delivery's, the spend ones among
     them.
-  - A turn already running isn't stopped by the budget: its timeout bounds it, and so does the provider's own limit,
-    where it has one (IA's budget a session, as the baseline set it).
+  - A turn already running isn't stopped by a check between turns: its timeout bounds it, and on a thread with a
+    ceiling, the ceiling.
+  - **Ceilings.** Under a budget, a thread whose agent is marked `ceiling: true` (on `agents`, `planner`, `integrator`
+    or `reviewer`: Claude, or invincible-agent through ACP) starts with a spend ceiling, which its turns can't spend
+    past while they run.
+    - A ceiling is what the budget leaves less what the threads that may still turn hold, split evenly among the threads
+      starting together and those still to come (the integrator's and the reviewer's). The planner holds all of it, and
+      gives back what it didn't spend once its plan is taken. Parts at once hold even shares. An integrator that opens
+      before the parts, for the scaffold, holds a share beside theirs; one that opens after them, and the reviewer, hold
+      what's left. A part's thread holds no more than its own budget leaves, either.
+    - Under a run budget, the parts go at once only when every part agent is marked. Otherwise they go one at a time,
+      each holding an even share of what's left among those still to run, and the result's `spendNotes` says why
+      ("parts ran one at a time: <agent> has no spend ceiling"). Parts on the project's default agent count as unmarked.
+    - It travels as a model option, `spendCeilingUsd`, set as the thread starts: in USD as a string, as an option's
+      value is a string or a boolean. Only marked agents get it, as Cursor passes every option to its SDK.
+      ClaudeAdapterV2 makes it the SDK's `maxBudgetUsd`, and provider-acp sends it with each prompt in
+      invincible-agent's `_meta["invincible-agent/maxBudgetUsd"]`. No other adapter reads it.
+    - A turn on such a thread isn't tried again when it dies (`retry: false`). A new thread would start its ceiling
+      afresh, and so might the same one: Claude's count starts with each query, and the adapter opens a new query once
+      one has ended, as after a budget stop (inferred, not tested).
+    - A part whose turn fails on such a thread stops, its worktree kept. Spend can't tell invincible-agent's ceiling stop
+      from a crash: it ends short of the ceiling, starting no request that could cross it. Telling them apart by the
+      failure's code would need one more upstream file. The team asks once for such parts, with each one's spend
+      against its share ("Stopped at a spend ceiling, or a turn failed: …"). Adding raises the run's budget by what it
+      was at the start (each part's, where only parts have one), and each part goes on in a new thread of its
+      worktree, holding a fresh share. A crash costs a question, never money spent unasked.
+    - A team turn that fails on such a thread (the planner's, the integrator's, the reviewer's, the delivery's) ends
+      the run as that turn's failure always has.
+    - **Trade-offs.** A ceiling is fixed when its thread starts, so what a thread doesn't spend stays held while it may
+      turn again: a part's thread holds its share until the run ends, as a routed fix continues it, and what one part
+      leaves isn't another's. Claude stops after the request that crosses its ceiling, so it can spend up to one
+      request past it; `spendNotes` says by how much ("part-1-1 spent $0.02 past its ceiling of $0.32"). Claude's count
+      also starts again with a new query, as after a server restart.
   - Spend is read with `threads.usage(thread)` in a step. It sums the tokens the server keeps for each of the
     thread's turns, and prices them, by the model each turn reports, with the rate table the server's usage page uses.
     No provider records a cost in the thread itself.
@@ -293,8 +324,8 @@ All of it is journaled, each with its `Schema`:
     go on, on their own threads, told where they stood. Giving up, no answer, or a second stall ends the run failed.
   - **The PR loop** (`pr-loop.ts`) has the same breaker for its agent, and asks the same way.
   - A person's retry of checks or of a conflict counts nothing as progress: an agent that still makes none stalls.
-  - **Upgrading:** the breaker's steps came with `team` 2, `team-part` 3 and `pr-loop` 2. A run of an earlier version
-    still going when they're installed doesn't resume, and when they come with a restart (a deploy) its cleanup doesn't
+  - **Upgrading:** the breaker's steps came with `team` 2, `team-part` 3 and `pr-loop` 2, and the ceilings with `team`
+    3 and `team-part` 4. A run of an earlier version still going when they're installed doesn't resume, and when they come with a restart (a deploy) its cleanup doesn't
     run either: a server's first load has no list of unfinished runs, so it installs only the new versions, and the
     run's worktrees, and a team's entries in the workflow store, stay until they're removed by hand. End or cancel
     team and PR-loop runs, and let their cleanup finish, before deploying them.
@@ -350,8 +381,8 @@ All of it is journaled, each with its `Schema`:
 - **After the pull request opens,** CI and review fixes are the integrator's, in the integration worktree, as the PR
   loop's agent makes them; they aren't routed to the parts.
 - **N agents, a planner and an integrator cost more than one agent.** The measurement decides where that pays.
-- **Spend binds between turns, not inside one, and only where turns can be priced.** A part whose model the rate table
-  doesn't list, or whose provider reports no tokens, is bounded by its time. A stall binds between turns too: a turn
+- **Spend binds between turns, inside one only on a thread with a ceiling, and only where turns can be priced.** A part
+  whose model the rate table doesn't list, or whose provider reports no tokens, is bounded by its time. A stall binds between turns too: a turn
   running past the run's time ends at its own timeout.
 - **Codex is kept out by its instance's id, at best effort:** an instance whose id starts with `codex` is refused, since
   a workflow can't read an instance's driver; one named otherwise isn't caught, so zones that don't enable Codex are

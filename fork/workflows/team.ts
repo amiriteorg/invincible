@@ -12,7 +12,17 @@ import { checkOnce, gate } from "./lib/gate.mjs";
 import { branchName, repositoryOf, workBrief } from "./lib/loop.mjs";
 import { appendOnce } from "./lib/record.mjs";
 import { readTree } from "./lib/run-checks.mjs";
-import { clearTeam, listThread, setBudget, spendCheck, spentSoFar } from "./lib/spend.mjs";
+import {
+  ceilingAsk,
+  ceilingsPassed,
+  clearTeam,
+  holdCeilings,
+  listThread,
+  retireCeiling,
+  setBudget,
+  spendCheck,
+  spentSoFar,
+} from "./lib/spend.mjs";
 import { capOf, failingOf, freshStall, resumed, stallQuestion } from "./lib/stall.mjs";
 import teamPart, {
   Budget,
@@ -32,6 +42,7 @@ import {
   integratorCommitBrief,
   integratorIntro,
   isCodex,
+  modelFor,
   planBrief,
   planProblems,
   prBody,
@@ -44,6 +55,7 @@ import {
   teamFolder,
   teamReviewBrief,
   teamTitle,
+  uncappedAgent,
   wiringBrief,
 } from "./lib/team.mjs";
 import {
@@ -136,6 +148,8 @@ const TeamResult = Schema.Struct({
   reason: Schema.String,
   /** What went wrong beside the run, which leaves how it ended as it was: a measurement line not written. */
   warnings: Schema.Array(Schema.String),
+  /** How its budget held across its threads (TEAM.md, "Spend"): parts run one at a time, ceilings spent past. */
+  spendNotes: Schema.Array(Schema.String),
 });
 
 const SPENT = "the budget is spent";
@@ -156,7 +170,7 @@ type Seen = Record<string, ReadonlyArray<string>>;
 export default workflow(
   "team",
   {
-    version: 2,
+    version: 3,
     payload: TeamPayload,
     returns: TeamResult,
     asks: {
@@ -237,7 +251,16 @@ export default workflow(
       rounds: number;
       fixing?: ReadonlyArray<typeof Failure.Type>;
       retry?: { readonly state: string; readonly notes: Result["notes"]; readonly failing: string };
+      ceiling: number | null;
+      who: string;
     }> = [];
+    // The spend ceilings (TEAM.md, "Spend"): why the parts went one at a time, if they did; the ceilings of the
+    // integrator's thread and of the one part's (or none); whether a reviewer's thread is still to hold a share.
+    let ranOneByOne: string | null = null;
+    let partsBegun = false;
+    let integratorCap: number | null = null;
+    let workCap: number | null = null;
+    let reviewDue = false;
     const merges: Array<{ part: string; conflicted: ReadonlyArray<string>; resolved: boolean }> =
       [];
     const checked: Array<{ verdict: Verdict; routed: Record<string, number> }> = [];
@@ -315,6 +338,10 @@ export default workflow(
           cost: total,
           reason,
           warnings: [...warnings],
+          spendNotes: [
+            ...(ranOneByOne === null ? [] : [ranOneByOne]),
+            ...(budgeted ? yield* ceilingsPassed("ceilings", run.id) : []),
+          ],
         };
         // The measurement's line, in the server's home (TEAM.md, "7. Deliver"), whatever folder the definitions are in.
         const recorded = yield* step.try(
@@ -394,6 +421,30 @@ export default workflow(
     // The gates' fixes: what the checks failed goes to the breaker with the turn.
     const beforeFix = (turn: string, verdict: Verdict) =>
       mayStart(turn, { checks: failingOf(verdict) });
+    // A new thread's spend ceiling (TEAM.md, "Spend"), held for `whos` when the run has a budget and their agent holds
+    // ceilings, each a share of what's left beside the threads still to come (the integrator's, the reviewer's); or null.
+    const budgeted = bounds.budget.totalUsd !== undefined || bounds.budget.partUsd !== undefined;
+    const ceilingFor = (
+      name: string,
+      whos: ReadonlyArray<string>,
+      model: typeof Model.Type | undefined,
+      parties = whos.length,
+    ): Effect.Effect<ReadonlyArray<number | null>> =>
+      Effect.suspend(() => {
+        if (!budgeted || model?.ceiling !== true) return Effect.succeed(whos.map(() => null));
+        const integratorDue =
+          split &&
+          integrator === null &&
+          payload.integrator?.ceiling === true &&
+          !whos.includes("integrator");
+        const reviewerDue = reviewDue && !whos.includes("reviewer");
+        return holdCeilings(
+          name,
+          run.id,
+          whos,
+          parties + (integratorDue ? 1 : 0) + (reviewerDue ? 1 : 0),
+        );
+      });
     // The integrator's turns, in one thread: its first opens with its role, the task and the plan.
     const integratorTurn = (
       name: string,
@@ -402,17 +453,32 @@ export default workflow(
     ) =>
       Effect.gen(function* () {
         const first = integrator === null;
+        if (first) {
+          // Opened before the parts, as for the scaffold, its thread holds a share beside theirs.
+          integratorCap =
+            (yield* ceilingFor(
+              `${name}/ceiling`,
+              ["integrator"],
+              payload.integrator,
+              partsBegun ? 1 : plan.parts.length + 1,
+            ))[0] ?? null;
+          if (integratorCap === 0) return { outcome: "failed" as const, reason: SPENT };
+        }
+        const once = integratorCap === null ? {} : { retry: false };
         const turn = yield* agent.try(
           name,
           first
             ? {
                 project,
                 workspace,
-                ...(payload.integrator === undefined ? {} : { model: payload.integrator }),
+                ...(payload.integrator === undefined
+                  ? {}
+                  : { model: modelFor(payload.integrator, integratorCap ?? undefined) }),
+                ...once,
                 brief: `${integratorIntro({ task: payload.task, plan, branch })}\n\n${brief}`,
                 ...options,
               }
-            : { thread: integrator!, brief, ...options },
+            : { thread: integrator!, brief, ...once, ...options },
         );
         if (first && turn.thread !== undefined) {
           integrator = turn.thread;
@@ -608,7 +674,7 @@ export default workflow(
             : null,
       );
     // A part's run, given to `invoke`: its first attempt, and a retry on the next agent when that one fails.
-    const partPayload = (index: number, attempt: number) => {
+    const partPayload = (index: number, attempt: number, ceilingUsd: number | null = null) => {
       const agentOf = agentFor(agents, index + 1, attempt);
       return {
         project,
@@ -622,6 +688,7 @@ export default workflow(
         base: partsBase,
         ...(payload.branchPrefix === undefined ? {} : { branchPrefix: payload.branchPrefix }),
         ...(agentOf === undefined ? {} : { agent: agentOf }),
+        ...(ceilingUsd === null ? {} : { ceilingUsd }),
         ...(payload.timeoutMinutes === undefined ? {} : { timeoutMinutes: payload.timeoutMinutes }),
         clock: { deadline, cap },
       };
@@ -651,44 +718,87 @@ export default workflow(
         warnings: [],
       };
     };
-    // A part's second attempt, on the next agent, from its first's state, notes and failing output.
-    const retryPart = (index: number, first: Result) => {
-      const retry = { state: first.state, notes: first.notes, failing: first.failing };
-      return Effect.map(
-        invoke(`part/${index + 1}/retry`, teamPart, { ...partPayload(index, 2), retry }),
-        (retried) => ({ result: ended(index, 2, retried), first, attempt: 2, rounds: 1, retry }),
-      );
-    };
-    const runPart = (index: number) =>
+    // A part's second attempt, on the next agent, from its first's state, notes and failing output. Its first thread's
+    // ceiling is given back, and the new one holds a share of what's left.
+    // `share`, when given, was held with other retries starting together.
+    const retryPart = (
+      index: number,
+      first: Result,
+      current: { readonly ceiling: number | null; readonly who: string },
+      share?: number | null,
+    ) =>
       Effect.gen(function* () {
+        const retry = { state: first.state, notes: first.notes, failing: first.failing };
+        const who = `part-${index + 1}-2`;
+        if (current.ceiling !== null && share === undefined) {
+          yield* retireCeiling(`part/${index + 1}/retire`, run.id, current.who);
+        }
+        const ceiling =
+          share !== undefined
+            ? share
+            : ((yield* ceilingFor(
+                `part/${index + 1}/retry/ceiling`,
+                [who],
+                agentFor(agents, index + 1, 2),
+              ))[0] ?? null);
+        const retried = yield* invoke(`part/${index + 1}/retry`, teamPart, {
+          ...partPayload(index, 2, ceiling),
+          retry,
+        });
+        return {
+          result: ended(index, 2, retried),
+          first,
+          attempt: 2,
+          rounds: 1,
+          retry,
+          ceiling,
+          who,
+        };
+      });
+    // `share`: its thread's ceiling, held with its siblings'. One at a time, each holds an even share of what's left as
+    // it starts, among the parts still to run.
+    const runPart = (index: number, share: number | null) =>
+      Effect.gen(function* () {
+        const who = `part-${index + 1}-1`;
+        const ceiling =
+          ranOneByOne === null
+            ? share
+            : ((yield* ceilingFor(
+                `part/${index + 1}/ceiling`,
+                [who],
+                agentFor(agents, index + 1, 1),
+                plan.parts.length - index,
+              ))[0] ?? null);
         const first = ended(
           index,
           1,
-          yield* invoke(`part/${index + 1}`, teamPart, partPayload(index, 1)),
+          yield* invoke(`part/${index + 1}`, teamPart, partPayload(index, 1, ceiling)),
         );
         if (first.state === "done" || first.state === "stopped" || first.state === "stalled") {
-          return { result: first, attempt: 1, rounds: 1 };
+          return { result: first, attempt: 1, rounds: 1, ceiling, who };
         }
-        return yield* retryPart(index, first);
+        return yield* retryPart(index, first, { ceiling, who });
       });
     // A part a budget stopped goes on once a person adds to it, and one that stalled once a person says to go on, its
-    // turns counted from none: on its own thread, or from its start when it had none.
-    const resumePart = (index: number, k: number) => {
+    // turns counted from none: on its own thread, or from its start when it had none. One stopped on a thread with a
+    // spend ceiling goes on in a new thread of its worktree, holding `fresh`.
+    const resumePart = (index: number, k: number, fresh?: number) => {
       const current = parts[index]!;
-      const thread = current.result.thread;
+      const anew = fresh !== undefined;
+      const thread = anew ? null : current.result.thread;
       const stalled = current.result.state === "stalled";
       return Effect.map(
         invoke(`part/${index + 1}/resume/${k}`, teamPart, {
-          ...partPayload(index, current.attempt),
+          ...partPayload(index, current.attempt, anew ? fresh : current.ceiling),
           ...(current.result.agent === null ? {} : { agent: current.result.agent }),
           ...(current.retry === undefined ? {} : { retry: current.retry }),
           stall: stalled ? resumed(current.result.stall) : current.result.stall,
-          ...(thread === null
+          ...(thread === null && !anew
             ? {}
             : {
                 fix: {
                   round: k,
-                  thread,
+                  ...(thread === null ? {} : { thread }),
                   failures: current.fixing ?? [],
                   failing: current.result.failing,
                   resume: true,
@@ -720,22 +830,55 @@ export default workflow(
           const why = yield* stallAsk(`parts/stall/${resumes}`, lines);
           if (why !== null) return why;
         }
-        if (stopped.length > 0) {
-          const prefixes = stopped.map((index) => `part-${index + 1}-`);
+        // Parts on threads with spend ceilings, which a failed turn stopped: a person sees each one's spend against its
+        // share, once (TEAM.md, "Spend"). The others' budgets are read as before.
+        const anew = stopped.filter((index) => parts[index]!.ceiling !== null);
+        const plain = stopped.filter((index) => parts[index]!.ceiling === null);
+        if (anew.length > 0) {
+          asks += 1;
+          const go = yield* ceilingAsk(`parts/ceiling/${resumes}`, {
+            team: run.id,
+            stopped: anew.map((index) => ({
+              id: plan.parts[index]!.id,
+              who: parts[index]!.who,
+              ceilingUsd: parts[index]!.ceiling!,
+            })),
+            start: bounds.budget,
+          });
+          if (!go) return SPENT;
+        }
+        if (plain.length > 0) {
+          const prefixes = plain.map((index) => `part-${index + 1}-`);
           const before = asks;
           if (!(yield* spendGo(`parts/spend/${resumes}`, prefixes))) return SPENT;
           unasked = asks === before ? unasked + 1 : 0;
           if (unasked > 1)
             return "parts stopped on their budget again while it read as not reached";
         }
+        // They go on in new threads, each holding a fresh share of what the budget leaves; their old ones are retired.
+        for (const index of anew) {
+          yield* retireCeiling(`parts/retire/${resumes}/${index + 1}`, run.id, parts[index]!.who);
+        }
+        const whoOf = (index: number) => `part-${index + 1}-${parts[index]!.attempt}-${resumes}`;
+        const fresh =
+          anew.length === 0
+            ? []
+            : yield* ceilingFor(
+                `parts/ceilings/${resumes}`,
+                anew.map(whoOf),
+                parts[anew[0]!]!.result.agent ?? undefined,
+              );
+        const freshOf = new Map(anew.map((index, at) => [index, fresh[at] ?? 0] as const));
         const went = yield* Effect.all(
-          [...stopped, ...stalled].map((index) => resumePart(index, resumes)),
+          [...stopped, ...stalled].map((index) => resumePart(index, resumes, freshOf.get(index))),
           { concurrency: "unbounded" },
         );
         for (const { index, result } of went) {
           const current = parts[index]!;
+          const share = freshOf.get(index);
           parts[index] = {
             ...current,
+            ...(share === undefined ? {} : { ceiling: share, who: whoOf(index) }),
             result: {
               ...result,
               head: result.head ?? current.result.head,
@@ -769,7 +912,7 @@ export default workflow(
             const current = parts[index]!;
             return Effect.map(
               invoke(`part/${index + 1}/fix/${n}`, teamPart, {
-                ...partPayload(index, current.attempt),
+                ...partPayload(index, current.attempt, current.ceiling),
                 ...(current.result.agent === null ? {} : { agent: current.result.agent }),
                 stall: current.result.stall,
                 fix: { round: n, thread: current.result.thread!, failures: owned[owner]! },
@@ -903,15 +1046,21 @@ export default workflow(
         }),
       );
     // With `maxParts` 1 there's no planner: the run is one part.
+    let plannerCap: number | null = null;
     if (bounds.maxParts === 1) {
       plan = { split: false, reason: "maxParts is 1", contracts: [], parts: [] };
     } else {
       const notPlanned = yield* mayStart("plan");
       if (notPlanned !== null) return yield* finish("failed", notPlanned);
+      plannerCap = (yield* ceilingFor("plan/ceiling", ["planner"], payload.planner))[0] ?? null;
+      if (plannerCap === 0) return yield* finish("failed", SPENT);
       const planned = yield* agent.try("plan", {
         project,
         workspace,
-        ...(payload.planner === undefined ? {} : { model: payload.planner }),
+        ...(payload.planner === undefined
+          ? {}
+          : { model: modelFor(payload.planner, plannerCap ?? undefined) }),
+        ...(plannerCap === null ? {} : { retry: false }),
         brief: planBrief({ task: payload.task, maxParts: bounds.maxParts, base: baseCommit }),
         returns: Plan,
         timeout: "1 hour",
@@ -934,6 +1083,7 @@ export default workflow(
         if (notReplanned !== null) return yield* finish("failed", notReplanned);
         const again = yield* agent.try("plan/2", {
           thread: planned.thread,
+          ...(plannerCap === null ? {} : { retry: false }),
           brief: replanBrief({ problems }),
           returns: Plan,
           timeout: "1 hour",
@@ -961,18 +1111,27 @@ export default workflow(
         };
       }
     }
+    if (plannerCap !== null) yield* retireCeiling("plan/retire", run.id, "planner");
+    reviewDue =
+      split && payload.review === true && mode !== "merge" && payload.reviewer?.ceiling === true;
 
     let thread: ThreadRef;
+    // Whether the thread that delivers holds a ceiling, so its turns aren't tried again on another.
+    let threadCapped = false;
     if (!split) {
       // One part runs the PR loop's steps through its libraries, with the first agent, in the integration worktree.
       yield* phase("one part");
       const who = agentFor(agents, 1, 1);
       const notWorked = yield* mayStart("work");
       if (notWorked !== null) return yield* finish("failed", notWorked);
+      workCap = (yield* ceilingFor("work/ceiling", ["part-1-1"], who))[0] ?? null;
+      if (workCap === 0) return yield* finish("failed", SPENT);
+      threadCapped = workCap !== null;
       const work = yield* agent.try("work", {
         project,
         workspace,
-        ...(who === undefined ? {} : { model: who }),
+        ...(who === undefined ? {} : { model: modelFor(who, workCap ?? undefined) }),
+        ...(workCap === null ? {} : { retry: false }),
         brief: workBrief({ task: payload.task, branch, base }),
         timeout,
       });
@@ -989,7 +1148,14 @@ export default workflow(
           command: payload.command,
           timeoutMinutes: payload.timeoutMinutes,
         },
-        { runId: run.id, home: run.home, prefix: "gate/1/", beforeFix, pool: SUITES },
+        {
+          runId: run.id,
+          home: run.home,
+          prefix: "gate/1/",
+          beforeFix,
+          pool: SUITES,
+          ...(workCap === null ? {} : { retry: false }),
+        },
       );
       asks += tested.asks;
       warnings.push(...tested.warnings);
@@ -1030,7 +1196,13 @@ export default workflow(
               command: payload.scaffoldCommand,
               timeoutMinutes: payload.timeoutMinutes,
             },
-            { runId: run.id, home: run.home, prefix: "scaffold/gate/", beforeFix },
+            {
+              runId: run.id,
+              home: run.home,
+              prefix: "scaffold/gate/",
+              beforeFix,
+              ...(integratorCap === null ? {} : { retry: false }),
+            },
           );
           asks += tested.asks;
           warnings.push(...tested.warnings);
@@ -1058,11 +1230,22 @@ export default workflow(
         }
       }
 
-      // 3. Parts, all at once, each a run of its own.
+      // 3. Parts, all at once, each a run of its own; under a run budget, one at a time when an agent of theirs holds
+      // no spend ceiling (TEAM.md, "Spend").
       yield* phase("parts");
+      partsBegun = true;
+      ranOneByOne = bounds.budget.totalUsd === undefined ? null : uncappedAgent(agents);
+      const shares =
+        ranOneByOne === null
+          ? yield* ceilingFor(
+              "parts/ceilings",
+              plan.parts.map((_, index) => `part-${index + 1}-1`),
+              agents[0],
+            )
+          : plan.parts.map(() => null);
       parts = yield* Effect.all(
-        plan.parts.map((_, index) => runPart(index)),
-        { concurrency: "unbounded" },
+        plan.parts.map((_, index) => runPart(index, shares[index] ?? null)),
+        { concurrency: ranOneByOne === null ? "unbounded" : 1 },
       );
       const settled = yield* settle;
       if (settled !== null) return yield* finish("failed", settled);
@@ -1071,8 +1254,21 @@ export default workflow(
         part.attempt === 1 && part.result.state !== "done" ? [index] : [],
       );
       if (late.length > 0) {
+        // Their threads given back, they hold their shares together, so the first doesn't take all that's left.
+        for (const index of late) {
+          if (parts[index]!.ceiling !== null) {
+            yield* retireCeiling(`part/${index + 1}/retire`, run.id, parts[index]!.who);
+          }
+        }
+        const shares = yield* ceilingFor(
+          "parts/retry/ceilings",
+          late.map((index) => `part-${index + 1}-2`),
+          agentFor(agents, late[0]! + 1, 2),
+        );
         const retried = yield* Effect.all(
-          late.map((index) => retryPart(index, parts[index]!.result)),
+          late.map((index, at) =>
+            retryPart(index, parts[index]!.result, parts[index]!, shares[at] ?? null),
+          ),
           { concurrency: "unbounded" },
         );
         for (const [at, index] of late.entries())
@@ -1147,10 +1343,17 @@ export default workflow(
             yield* phase("review");
             const notReviewed = yield* mayStart("review");
             if (notReviewed !== null) return yield* finish("failed", notReviewed);
+            const reviewCap =
+              (yield* ceilingFor("review/ceiling", ["reviewer"], payload.reviewer))[0] ?? null;
+            reviewDue = false;
+            if (reviewCap === 0) return yield* finish("failed", SPENT);
             const read = yield* agent.try("review", {
               project,
               workspace,
-              ...(payload.reviewer === undefined ? {} : { model: payload.reviewer }),
+              ...(payload.reviewer === undefined
+                ? {}
+                : { model: modelFor(payload.reviewer, reviewCap ?? undefined) }),
+              ...(reviewCap === null ? {} : { retry: false }),
               brief: teamReviewBrief({
                 task: payload.task,
                 plan,
@@ -1162,6 +1365,7 @@ export default workflow(
             });
             if (read.thread !== undefined)
               yield* listThread("review/thread", run.id, "reviewer", read.thread);
+            if (reviewCap !== null) yield* retireCeiling("review/retire", run.id, "reviewer");
             const reset = yield* putBack("review/reset", ran.verdict.head!);
             if (reset.outcome === "failed") {
               return yield* finish("broken", `the worktree couldn't be put back: ${reset.reason}`);
@@ -1257,6 +1461,7 @@ export default workflow(
         }
       }
       thread = integrator ?? parts[0]!.result.thread!;
+      threadCapped = integrator !== null ? integratorCap !== null : parts[0]!.ceiling !== null;
     }
 
     // 7. Deliver: the tested branch, or its pull request with the run's record as its body.
@@ -1307,6 +1512,7 @@ export default workflow(
                   prefix: `deliver/gate/${at}/`,
                   beforeFix,
                   pool: SUITES,
+                  ...(threadCapped ? { retry: false } : {}),
                 },
               );
               asks += tested.asks;
@@ -1339,6 +1545,7 @@ export default workflow(
             };
           }),
         beforeTurn: mayStart,
+        ...(threadCapped ? { retry: false } : {}),
       },
     );
     pr = delivered.pr;

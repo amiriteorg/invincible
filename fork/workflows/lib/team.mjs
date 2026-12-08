@@ -597,6 +597,81 @@ export function raiseBudget(budget, reached, addUsd) {
     : { ...budget, partUsd: budget.partUsd + addUsd };
 }
 
+/** The model option a thread's spend ceiling travels in, read by Claude's and ACP's adapters (TEAM.md, "Spend"). */
+export const CEILING_OPTION = "spendCeilingUsd";
+
+/** `model` as an agent step takes it: without the team's `ceiling` flag, and holding `usd` as its ceiling if given. */
+export function modelFor(model, usd) {
+  const { ceiling: _flag, ...plain } = model;
+  if (usd === undefined) return plain;
+  const options = (plain.options ?? []).filter((option) => option.id !== CEILING_OPTION);
+  return { ...plain, options: [...options, { id: CEILING_OPTION, value: usd.toFixed(2) }] };
+}
+
+/**
+ * What each of `parties` threads starting together may spend: the run's budget less what its threads spent and what
+ * the live ceilings still hold, split evenly, in whole cents down. A ceiling whose thread's spend isn't all priced is
+ * held whole. Null without a run budget.
+ */
+export function shareOf({ totalUsd, spent, ceilings, parties }) {
+  if (totalUsd === undefined) return null;
+  const held = ceilings.reduce(
+    (sum, one) =>
+      one.live ? sum + Math.max(0, one.usd - (one.spent.unpriced ? 0 : one.spent.pricedUsd)) : sum,
+    0,
+  );
+  return Math.max(
+    0,
+    Math.floor(((totalUsd - spent.pricedUsd - held) / parties) * 100 + 1e-9) / 100,
+  );
+}
+
+/** The ceilings threads spent past (Claude stops after the request that crosses one), as the result says them. */
+export function pastCeilings(ceilings) {
+  return ceilings.flatMap((one) =>
+    !one.spent.unpriced && one.spent.pricedUsd > one.usd
+      ? [
+          `${one.who} spent ${dollars(one.spent.pricedUsd - one.usd)} past its ceiling of ${dollars(one.usd)}`,
+        ]
+      : [],
+  );
+}
+
+/**
+ * Why a part whose thread held a spend ceiling stopped: a turn of it ended failed. Its spend can't say whether at the
+ * ceiling, as invincible-agent stops short of it, or for something else (TEAM.md, "Spend").
+ */
+export function ceilingStop(spent, ceilingUsd) {
+  return `stopped at its spend ceiling, or a turn failed: ${costLabel(spent)} of its ${dollars(ceilingUsd)} share`;
+}
+
+/**
+ * The question for parts `ceilingStop` ended (`{ id, spent, ceilingUsd }`): adding gives `whose` budget, the run's or each
+ * part's, `addUsd` more, and the parts go on in new threads.
+ */
+export function ceilingQuestion(stopped, addUsd, whose) {
+  const each = stopped
+    .map(
+      ({ id, spent, ceilingUsd }) =>
+        `part ${id}, ${costLabel(spent)} of its ${dollars(ceilingUsd)} share`,
+    )
+    .join("; ");
+  const budget = whose === "run" ? "the run's budget" : "each part's budget";
+  return `Stopped at a spend ceiling, or a turn failed: ${each}. Add ${dollars(addUsd)} to ${budget}, or give up?`;
+}
+
+/**
+ * Why a run's parts go one at a time under its budget: an agent of theirs, the project's default among them when the
+ * list is empty, holds no spend ceiling. Null when all of them do.
+ */
+export function uncappedAgent(agents) {
+  const uncapped = agents.length === 0 ? null : agents.find((agent) => agent.ceiling !== true);
+  if (uncapped === undefined) return null;
+  const name =
+    uncapped === null ? "the project's default agent" : `${uncapped.instanceId} ${uncapped.model}`;
+  return `parts ran one at a time: ${name} has no spend ceiling`;
+}
+
 /**
  * One run's line for the measurement (TEAM.md, "7. Deliver"): its outcome, its parts, the plan's quality, every question
  * a person was asked in it, its cost and its wall time.

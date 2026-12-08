@@ -1,7 +1,15 @@
 // The team's spend (TEAM.md, "Spend"): before each turn the team or one of its parts starts, what every thread of the
 // run has used is added up, and no turn starts past a budget. The run's threads are listed in the workflow store, so a
 // part counts its siblings' too. Only the team asks a person; a part stops. Only a workflow imports it (its globals).
-import { budgetReached, raiseBudget, spendQuestion, spentOf } from "./team.mjs";
+import {
+  budgetReached,
+  ceilingQuestion,
+  pastCeilings,
+  raiseBudget,
+  shareOf,
+  spendQuestion,
+  spentOf,
+} from "./team.mjs";
 
 const Thread = Schema.Struct({
   threadId: Schema.String,
@@ -37,9 +45,8 @@ export function listThread(name, team, who, thread) {
   );
 }
 
-// What the run's listed threads have used, each part's whose threads' names start with one of `parts`, and the
-// budget; for inside a step.
-const readSpend = (team, parts = []) =>
+// The budget, and what each of the run's listed threads has used; for inside a step.
+const readUsed = (team) =>
   Effect.gen(function* () {
     const budget = Option.getOrElse(yield* budgetOf(team).get, () => ({}));
     const listed = yield* T3.store.entries(`${under(team)}threads/`, Thread);
@@ -49,6 +56,14 @@ const readSpend = (team, parts = []) =>
         Effect.map((usage) => ({ who: key.slice(`${under(team)}threads/`.length), usage })),
       ),
     );
+    return { budget, used };
+  });
+
+// What the run's listed threads have used, each part's whose threads' names start with one of `parts`, and the
+// budget; for inside a step.
+const readSpend = (team, parts = []) =>
+  Effect.gen(function* () {
+    const { budget, used } = yield* readUsed(team);
     return {
       total: spentOf(used.map((one) => one.usage)),
       parts: parts.map((part) =>
@@ -117,6 +132,140 @@ export function spendCheck(name, { team, parts = [], start }) {
       ),
     );
     return { go: true, asked: true };
+  });
+}
+
+// A thread's spend ceiling (TEAM.md, "Spend"), kept while the run goes on: `live` while its thread may turn again.
+const Ceiling = Schema.Struct({ usd: Schema.Number, live: Schema.Boolean });
+const ceilingAt = (team, who) => T3.store.entry(`${under(team)}ceilings/${who}`, Ceiling);
+// Each ceiling, with what its thread has spent: one not listed yet has spent nothing.
+const readCeilings = (team, used) =>
+  Effect.map(T3.store.entries(`${under(team)}ceilings/`, Ceiling), (entries) =>
+    entries.map(({ key, value }) => {
+      const who = key.slice(`${under(team)}ceilings/`.length);
+      const spent = spentOf(used.filter((one) => one.who === who).map((one) => one.usage));
+      return { who, ...value, spent };
+    }),
+  );
+
+/**
+ * Ceilings for `whos`, threads about to start together: each a share of what the run's budget leaves, split `parties`
+ * ways (team.mjs `shareOf`), and a part's (`part-<n>-…`) at most what its own leaves. One at a time, so two never share
+ * out the same money. Each in USD, 0 when nothing is left, null without a budget.
+ */
+export function holdCeilings(name, team, whos, parties = whos.length) {
+  const hold = T3.step(
+    name,
+    { returns: Schema.Array(Schema.NullOr(Schema.Number)) },
+    Effect.gen(function* () {
+      const { budget, used } = yield* readUsed(team);
+      const total = spentOf(used.map((one) => one.usage));
+      const ceilings = yield* readCeilings(team, used);
+      const share = shareOf({
+        totalUsd: budget.totalUsd,
+        spent: total,
+        ceilings,
+        parties,
+      });
+      const held = [];
+      for (const who of whos) {
+        const part = /^part-\d+-/.exec(who)?.[0];
+        const own =
+          part === undefined || budget.partUsd === undefined
+            ? null
+            : shareOf({
+                totalUsd: budget.partUsd,
+                spent: spentOf(
+                  used.filter((one) => one.who.startsWith(part)).map((one) => one.usage),
+                ),
+                ceilings: [],
+                parties: 1,
+              });
+        const usd = share === null ? own : own === null ? share : Math.min(share, own);
+        if (usd !== null && usd > 0) yield* ceilingAt(team, who).set({ usd, live: true });
+        held.push(usd);
+      }
+      return held;
+    }),
+  );
+  return T3.within(`team-ceilings:${team}`, { limit: 1 }, hold);
+}
+
+/** `who`'s thread won't turn again: what its ceiling still holds goes back to what the budget leaves. */
+export function retireCeiling(name, team, who) {
+  return T3.step(
+    name,
+    { returns: Schema.Boolean },
+    Effect.as(
+      ceilingAt(team, who).update((current) =>
+        Option.match(current, {
+          onNone: () => undefined,
+          onSome: (one) => ({ ...one, live: false }),
+        }),
+      ),
+      true,
+    ),
+  );
+}
+
+/** What the run's threads spent past their ceilings, read as it ends: the lines for its result. */
+export function ceilingsPassed(name, team) {
+  return T3.step(
+    name,
+    { returns: Schema.Array(Schema.String) },
+    Effect.gen(function* () {
+      const { used } = yield* readUsed(team);
+      return pastCeilings(yield* readCeilings(team, used));
+    }),
+  );
+}
+
+/**
+ * The team's look at parts a failed turn stopped on threads with spend ceilings (`stopped`: `{ id, who, ceilingUsd }`,
+ * `who` naming the thread): it asks a person once, with each one's spend against its share. Adding raises the run's
+ * budget by what it was at `start`, or each part's when only parts have one; giving up, or no answer, stops the run. It
+ * returns whether to go on.
+ */
+export function ceilingAsk(name, { team, stopped, start }) {
+  const { step, ask } = T3;
+  return Effect.gen(function* () {
+    const spent = yield* step(
+      name,
+      { returns: Schema.Array(Spent) },
+      Effect.map(readUsed(team), ({ used }) =>
+        stopped.map(({ who }) =>
+          spentOf(used.filter((one) => one.who === who).map((one) => one.usage)),
+        ),
+      ),
+    );
+    const whose = start.totalUsd !== undefined ? "run" : "part";
+    const adds = (whose === "run" ? start.totalUsd : start.partUsd) ?? 0;
+    const answer = yield* ask(`${name}/ask`, {
+      kind: "spend",
+      title: ceilingQuestion(
+        stopped.map((one, at) => ({ id: one.id, spent: spent[at], ceilingUsd: one.ceilingUsd })),
+        adds,
+        whose,
+      ),
+      choices: ["add", "give up"],
+      timeout: "3 days",
+    });
+    if (Option.isNone(answer) || answer.value.choice !== "add") return false;
+    yield* step(
+      `${name}/add`,
+      { returns: Schema.Boolean },
+      Effect.as(
+        budgetOf(team).update((current) =>
+          raiseBudget(
+            Option.getOrElse(current, () => start),
+            whose,
+            adds,
+          ),
+        ),
+        true,
+      ),
+    );
+    return true;
   });
 }
 

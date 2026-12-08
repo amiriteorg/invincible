@@ -24,14 +24,15 @@ const WebAddress = Schema.String.check(
 /**
  * Delivers `head`, which the checks passed, from `branch` into `base`: `thread`'s agent pushes and opens the pull
  * request in `origin`, with `body` if given, then takes its CI and reviews, `checks(n)` checking each change first.
- * `beforeTurn(turn, seen)`, if given, may refuse a turn by saying why, ending it failed; `seen` is what CI just failed.
- * It returns how it ended, the pull request, the head last tested, the rounds and the questions it asked.
+ * `beforeTurn(turn, seen)` may refuse a turn, saying why; `seen` is what CI just failed. `retry` is for every turn. It
+ * returns how it ended, the pull request, the head last tested, the rounds and the questions it asked.
  */
 export function deliver(
   { project, branch, base, head, thread, origin, reviewWaitMinutes, body },
-  { checks, beforeTurn },
+  { checks, beforeTurn, retry },
 ) {
   const { step, agent, ask, subject, sleep, pullRequests } = T3;
+  const once = retry === false ? { retry: false } : {};
   return Effect.gen(function* () {
     let pr = null;
     let rounds = 0;
@@ -53,6 +54,7 @@ export function deliver(
     if (notOpened !== null) return end("failed", notOpened);
     const opened = yield* agent.try("open", {
       thread,
+      ...once,
       brief: openBrief({ branch, base, head: at, body }),
       returns: Schema.Struct({ url: WebAddress }),
       timeout: "1 hour",
@@ -95,6 +97,7 @@ export function deliver(
         if (notFixed !== null) return end("failed", notFixed);
         const fixed = yield* agent.try(`ci/${rounds}/fix`, {
           thread,
+          ...once,
           brief: ciBrief({ url: pr, failing: failing.outcome === "done" ? failing.value : [] }),
           timeout: "2 hours",
         });
@@ -108,6 +111,7 @@ export function deliver(
         if (notReviewed !== null) return end("failed", notReviewed);
         const reviewed = yield* agent.try(`review/${rounds}`, {
           thread,
+          ...once,
           brief: reviewBrief({ url: pr }),
           returns: Schema.Struct({ changed: Schema.Boolean }),
           timeout: "2 hours",
@@ -128,6 +132,7 @@ export function deliver(
       if (notPushed !== null) return end("failed", notPushed);
       const pushed = yield* agent.try(`push/${rounds}`, {
         thread,
+        ...once,
         brief: pushBrief({ branch, head: at }),
         timeout: "1 hour",
       });
