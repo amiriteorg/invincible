@@ -140,13 +140,13 @@ export function planProblems(plan, { maxParts, files }) {
  */
 export function byOwner(failures, plan) {
   const ids = new Set(plan.parts.map((part) => part.id));
-  // No inherited names: a part may be called `constructor`.
-  const owned = Object.create(null);
+  // Grouped in a Map, as a part may be called `constructor`; given back as a plain object, each id an own key.
+  const owned = new Map();
   for (const failure of failures) {
     const owner = ids.has(failure.owner) ? failure.owner : "integration";
-    (owned[owner] ??= []).push(failure);
+    owned.set(owner, [...(owned.get(owner) ?? []), failure]);
   }
-  return owned;
+  return Object.fromEntries(owned);
 }
 
 /** What some threads' usage cost: the sum of what could be priced, and whether any of it couldn't. */

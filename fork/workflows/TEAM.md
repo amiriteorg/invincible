@@ -95,7 +95,8 @@ its own. A part's run:
   - it commits and doesn't push;
   - a change it needs outside its scope, or to a contract it doesn't own, it doesn't make: it writes it in its notes.
 - runs the gate on the part's own tests, when the plan names a command for them. The gate's fix loop wakes the part's
-  own thread, and its question asks a person as it always does.
+  own thread. A part asks no person: when the fix attempts are spent, it ends failed with its failing output, and the
+  team's fresh retry takes over.
 - checks the scope of the head it returns, after the gate's fixes. Files changed outside it go back to the agent once;
   any still changed are then recorded for the integrator. When sending them back changes the head, the gate runs again
   on the new head, so the head a part returns is always one its checks saw. Every routed fix (step 5) is checked the
@@ -208,6 +209,9 @@ All of it is journaled, each with its `Schema`:
   - a conflict not resolved;
   - a budget spent;
   - the hand-over to merge.
+
+  A part asks no one: when its own checks' fix attempts are spent, it ends failed and the team's fresh retry takes
+  over; a second failure ends the run.
 
   Push tells the phone of `checks` and `merge`; `conflict` and `spend` join them.
 

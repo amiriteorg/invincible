@@ -140,7 +140,7 @@ export default workflow(
     version: 1,
     payload: PartPayload,
     returns: PartResult,
-    asks: { checks: "Checks that failed or couldn't run", spend: "Budgets spent" },
+    asks: { spend: "Budgets spent" },
   },
   Effect.fn(function* (payload, run) {
     const { part, agent: model, fix } = payload;
@@ -191,7 +191,8 @@ export default workflow(
         part: `part-${payload.index}-`,
         start: payload.budget ?? {},
       });
-    // The part's own tests, when the plan names a command for them: the gate's fix loop wakes this part's thread.
+    // The part's own tests, when the plan names a command for them: the gate's fix loop wakes this part's thread, and
+    // asks no person. Its attempts spent, the part ends failed, and the team's fresh retry takes over.
     const checks = (n: number) =>
       gate(
         {
@@ -200,7 +201,7 @@ export default workflow(
           command: part.tests.command!,
           timeoutMinutes: payload.timeoutMinutes,
         },
-        { runId: run.id, prefix: `gate/${n}/`, beforeFix: mayStart },
+        { runId: run.id, prefix: `gate/${n}/`, ask: false, beforeFix: mayStart },
       );
     type Tested = {
       verdict: { status: string; reason: string };

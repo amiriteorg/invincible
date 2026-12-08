@@ -123,12 +123,12 @@ export function checkOnce(payload, { prefix = "", pool } = {}) {
 
 /**
  * The gate's rounds for `payload` (`thread`, `cwd`, `command`; optional `name`, `attempts`, `timeoutMinutes`): the
- * checks, the agent's fixes, a person's retry or give-up, then a line in the log. `prefix` keeps step names apart,
- * `pool` is as `checkOnce` takes it, and `beforeFix(name)`, if given, may refuse a fix, which stops the gate failed.
- * It returns the verdict, how many questions it asked, the last run's output tail and whether it was stopped.
+ * checks, fixes, a person's retry or give-up, a line in the log. `prefix` keeps step names apart; `pool` is as
+ * `checkOnce` takes it; `ask: false` leaves a failure to the caller, asking no one; `beforeFix(name)` may refuse a fix,
+ * which stops the gate failed. It returns the verdict, its questions, the last output's tail and whether it stopped.
  */
-export function gate(payload, { runId, prefix = "", beforeFix, pool }) {
-  const { step, agent, ask } = T3;
+export function gate(payload, { runId, prefix = "", ask = true, beforeFix, pool }) {
+  const { step, agent } = T3;
   return Effect.gen(function* () {
     const { attempts, timeoutMs, name } = bounds(payload);
     let tried = 0;
@@ -136,6 +136,7 @@ export function gate(payload, { runId, prefix = "", beforeFix, pool }) {
     let asked = 0;
     let tail = "";
     let stopped = false;
+    let fixRefused = false;
     let verdict = {
       status: "failed",
       attempts: 0,
@@ -194,13 +195,20 @@ export function gate(payload, { runId, prefix = "", beforeFix, pool }) {
             ...verdict,
             reason: `${verdict.reason}; the agent couldn't take the fix: ${fixed.reason}`,
           };
+          fixRefused = true;
           break;
         }
       }
       if (verdict.status === "passed" || stopped) break;
+      if (!ask) {
+        if (verdict.status === "failed" && !fixRefused) {
+          verdict = { ...verdict, reason: `fix attempts spent: ${verdict.reason}` };
+        }
+        break;
+      }
       // Never done on checks that failed or couldn't run: a person says whether to go again.
       asked += 1;
-      const answer = yield* ask(`${prefix}after/${round}`, {
+      const answer = yield* T3.ask(`${prefix}after/${round}`, {
         kind: "checks",
         title:
           verdict.status === "broken"

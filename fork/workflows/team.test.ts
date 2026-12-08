@@ -299,6 +299,12 @@ NodeTest.test("a part's id routes as a plain name, even one every object has", (
     ],
     plan([part("constructor", ["src/api/"]), part("__proto__", ["src/ui/"])]),
   );
+  NodeAssert.equal(
+    Object.getPrototypeOf(routed),
+    Object.prototype,
+    "a plain object for its callers",
+  );
+  NodeAssert.ok(Object.hasOwn(routed, "__proto__"), "every id an own key");
   NodeAssert.deepEqual(
     Object.entries(routed).map(([owner, failures]) => [owner, failures.map((f) => f.summary)]),
     [
