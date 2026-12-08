@@ -45,7 +45,13 @@ id "$TUNNEL_USER" > /dev/null 2>&1 || useradd --no-create-home --home-dir /nonex
 [ "$(id -u "$TUNNEL_USER")" -ge 1000 ] || { echo "$TUNNEL_USER is a system account: the guard won't load its rule" >&2; exit 1; }
 TUNNEL_MARK=$(printf '0x7a%06x' "$(id -u "$TUNNEL_USER")")
 UNIT_FILE=/etc/systemd/system/$TUNNEL_UNIT
-changed() { cat "$REVIEW_ETC/tunnel.nft" "$UNIT_FILE" 2> /dev/null | sha256sum; }
+# Its rule and unit as they are: one not there yet (the first install) counts as absent, one that can't be read stops this.
+changed() {
+  local file
+  for file in "$REVIEW_ETC/tunnel.nft" "$UNIT_FILE"; do
+    if [ -e "$file" ]; then sha256sum < "$file" || exit 1; else echo "absent $file"; fi
+  done | sha256sum
+}
 before=$(changed)
 
 # Its rule and the zone's, checked by the guard before they take the places their units load them from. Each names a

@@ -726,3 +726,54 @@ NodeTest.test(
     }
   },
 );
+
+NodeTest.test(
+  "the tunnel's step installs it the first time, when neither its rule nor its unit is there yet",
+  () => {
+    // tunnel.sh's own fingerprint of the tunnel's rule and unit, run as the step runs it (set -euo pipefail).
+    const step = read("tunnel.sh");
+    const fingerprint = step.slice(step.indexOf("changed()"), step.indexOf("before=$(changed)"));
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "review-tunnel-"));
+    // Ultra's sha256sum, or a Mac's shasum where there is none.
+    const bin = NodePath.join(dir, "bin");
+    NodeFS.mkdirSync(bin);
+    if (!["/usr/bin/sha256sum", "/bin/sha256sum"].some((tool) => NodeFS.existsSync(tool)))
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "sha256sum"),
+        '#!/bin/sh\nexec shasum -a 256 "$@"\n',
+        {
+          mode: 0o755,
+        },
+      );
+    const run = () =>
+      NodeChildProcess.spawnSync(
+        "bash",
+        [
+          "-c",
+          `set -euo pipefail\nREVIEW_ETC="$1" UNIT_FILE="$2"\n${fingerprint}\nbefore=$(changed)\necho "$before"`,
+          "changed",
+          dir,
+          NodePath.join(dir, "unit.service"),
+        ],
+        { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin` } },
+      );
+    try {
+      // Neither there: a fingerprint all the same, and the step goes on.
+      const fresh = run();
+      NodeAssert.equal(fresh.status, 0, fresh.stderr);
+      NodeAssert.notEqual(fresh.stdout.trim(), "");
+      // Both there: another fingerprint, so a change is seen.
+      NodeFS.writeFileSync(NodePath.join(dir, "tunnel.nft"), "rule\n");
+      NodeFS.writeFileSync(NodePath.join(dir, "unit.service"), "unit\n");
+      const there = run();
+      NodeAssert.equal(there.status, 0, there.stderr);
+      NodeAssert.notEqual(there.stdout, fresh.stdout);
+      // One there that can't be read: an error, never a fingerprint that hides it.
+      NodeFS.chmodSync(NodePath.join(dir, "tunnel.nft"), 0o000);
+      NodeAssert.notEqual(run().status, 0);
+    } finally {
+      NodeFS.rmSync(NodePath.join(dir, "tunnel.nft"), { force: true });
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
