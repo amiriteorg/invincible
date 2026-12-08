@@ -234,7 +234,8 @@ All of it is journaled, each with its `Schema`:
 
 - **Every effect is a step or an agent**, named for its part and round (`part/2/fix/1`), so a restart replays to where
   it was. The git steps can run again safely:
-  - a worktree that exists is checked, not made again;
+  - a worktree that exists is reused when it is the repository's, on its branch, at its base or past it and clean,
+    and refused otherwise;
   - a merge already done is skipped;
   - a merge left half done is aborted and done again.
 - **Each part has its own worktree and branch**, and the integration has one more. They live under
