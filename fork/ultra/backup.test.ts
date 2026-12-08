@@ -521,6 +521,33 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "a backup under way when the marker is placed puts nothing it snapshotted after it: its snapshot is discarded",
+  () => {
+    const w = world();
+    try {
+      // The marker placed after the run's first look (while it waited on a release, say), as its snapshot starts.
+      NodeFS.writeFileSync(
+        w.at("bin", "runuser"),
+        `#!/usr/bin/env bash\necho "runuser $*" >> "$CALLS"\n: > '${w.at("etc/offsite-off")}'\nwhile [ "$1" != -- ]; do shift; done; shift; exec "$@"\n`,
+      );
+      const ran = w.run("run");
+      NodeAssert.equal(ran.status, 0, ran.stdout + ran.stderr);
+      NodeAssert.match(NodeFS.readFileSync(w.at("calls"), "utf8"), /^runuser -u invz-t1 /m);
+      NodeAssert.deepEqual(w.objects(), []);
+      NodeAssert.deepEqual(w.requests(), []);
+      // Neither the encrypted snapshot nor a line in offsite.log is left.
+      NodeAssert.deepEqual(NodeFS.readdirSync(w.at("backups")), []);
+      NodeAssert.match(
+        ran.stdout,
+        /keeps its data on this machine \(.*offsite-off\): placed during this run, its snapshot discarded and nothing put/,
+      );
+    } finally {
+      w.done();
+    }
+  },
+);
+
 NodeTest.test("the drill takes no object this machine didn't put, nor any without its log", () => {
   const w = world();
   try {

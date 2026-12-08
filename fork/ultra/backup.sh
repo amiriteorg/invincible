@@ -12,7 +12,8 @@
 #          takes the identity: fork/ultra/userdata.py verify, elsewhere.
 #   list   the zone's objects in the bucket, a key and a size a line, for a teardown to say what is left there; nothing is
 #          deleted (deleting is a root step of its own).
-# A zone whose data stays on this machine (root's $ZONE_ETC/offsite-off, the review zone's) is neither backed up nor drilled.
+# A zone whose data stays on this machine (root's $ZONE_ETC/offsite-off, the review zone's) is neither backed up nor drilled,
+# and a run under way when the marker is placed puts nothing it took after.
 # The bucket's key never reaches an argument list or the log: curl reads it on its stdin (-K -). No request waits on the
 # bucket for more than 10 minutes (--max-time), and a backup waits for a release going in 25 at most: its unit's 60 hold both.
 set -euo pipefail
@@ -21,10 +22,11 @@ set -euo pipefail
 [ -n "${ZONE_BASE:-}" ] || . "$(dirname "$0")/zone.sh"
 MODE=${1:-}
 case "$MODE" in run | drill | list) ;; *) echo "usage: backup.sh run|drill|list" >&2; exit 2 ;; esac
-if [ "$MODE" != list ] && [ -e "$ZONE_ETC/offsite-off" ]; then
-  echo "zone $INVAPP_ZONE keeps its data on this machine ($ZONE_ETC/offsite-off): no $MODE"
-  exit 0
-fi
+offsite_off() { # <what is left undone>
+  [ -e "$ZONE_ETC/offsite-off" ] || return 1
+  echo "zone $INVAPP_ZONE keeps its data on this machine ($ZONE_ETC/offsite-off): $1"
+}
+if [ "$MODE" != list ] && offsite_off "no $MODE"; then exit 0; fi
 CREDS=${CREDENTIALS_DIRECTORY:?no credentials: its unit loads the bucket key and the recipient (LoadCredential=)}
 PREFIX=invz-$INVAPP_ZONE
 fail() { echo "backup of zone $INVAPP_ZONE: $*" >&2; exit 1; }
@@ -93,6 +95,9 @@ run() {
     fail "its data couldn't be packed and encrypted"
   # Packed and encrypted to a file of its own: the hashing and the upload, minutes on a slow bucket, need no lock.
   exec 9<&-
+  # The marker looked at again once the snapshot is taken: a run that passed the first look before it was placed (it
+  # waited on a release, say) may hold what came after it. So what is put was always taken before the marker.
+  if offsite_off "placed during this run, its snapshot discarded and nothing put"; then exit 0; fi
   sum=$(sha256 "$OUT")
   size=$(wc -c < "$OUT" | tr -d ' ')
   # The bucket checks the body against its sha256 (x-amz-content-sha256, which the signature covers); the drill reads
