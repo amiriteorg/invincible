@@ -134,7 +134,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 
 ## Upstream files edited
 
-138 files, one row each; `fork/upstream-merge.sh` fails where this table and the edits differ.
+141 files, one row each; `fork/upstream-merge.sh` fails where this table and the edits differ.
 
 | File                                                                            | Why                                                                                                                                                                                                                                                                                                      |
 | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
