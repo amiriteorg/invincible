@@ -1240,7 +1240,10 @@ export async function teamRun({
       else if (at >= deadline) outcome = "over the cap";
     }
   }
+  // A cancelled run's time ends at its cancel: the wait for it to end is the runner's.
+  let cancelledAt = null;
   if (outcome !== "finished" && outcome !== "lost") {
+    cancelledAt = now();
     cli(["workflow", "cancel", runId, "--reason", outcome, "--json"]);
     for (let tries = 0; tries < 8 && !RUN_ENDED.has(last.status); tries += 1) {
       const shown = cli(["workflow", "show", runId, "--json"]);
@@ -1262,7 +1265,9 @@ export async function teamRun({
       steps.filter((step) => step.result?.conflicted?.length > 0).length,
       asked.filter((question) => question.kind === "conflict").length,
     ),
-    wallMinutes: (now() - begun) / 60_000,
+    // Whether the run ended: one that didn't still has agents at work, stopped before its work is read (teamDispatch).
+    ended: RUN_ENDED.has(last.status),
+    wallMinutes: ((cancelledAt ?? now()) - begun) / 60_000,
   };
 }
 
@@ -1310,12 +1315,24 @@ async function teamDispatch(
       "the runner lost sight of its run for 5 minutes; the zone was restarted to stop it",
     );
   }
+  // Its agents may still write its branch and transcripts: they stop with the zone, which the next run starts fresh. A
+  // restart would replay the run (TEAM.md, "Crash-safety and isolation").
+  if (!ran.ended) {
+    await ZONE_UNIT.stop();
+    log(`${task.id}: the run didn't end at its cancel; the zone stopped before its work is read`);
+  }
   return ran;
 }
 
+/** As the zone's user from the host, for a zone the runner stopped: its namespace went with its main process. */
+const ZONE_USER = ["runuser", "-u", USER, "--"];
+
+/** Where a run's work is read and its folders cleared: in the zone's namespace, or as its user where it was stopped. */
+const zoneSide = (record) => (record.ended === false ? ZONE_USER : zoneEnter());
+
 /** A team run's work as the check takes it (branchPatch), its head on the run's record: as agentPatch gives a task's. */
 function branchTaken(project, task, branch, record) {
-  const taken = branchPatch(project, task, branch, { enter: zoneEnter() });
+  const taken = branchPatch(project, task, branch, { enter: zoneSide(record) });
   record.branch = branch;
   record.head = taken.head;
   return { code: taken.code, stdout: taken.patch, stderr: taken.stderr };
@@ -3602,8 +3619,13 @@ async function run(out, options) {
                 });
         Object.assign(record, ran);
         // A filter or resolver that died or started again while the task ran, walls' rules a reload took out or the zone's
-        // view drifted, may have failed its fetches: the runner's error, not the agent's, and the batch stops.
-        const down = filterDown(filterAt) ?? resolverDown(resolverAt) ?? nftDrift() ?? viewDrift();
+        // view drifted, may have failed its fetches: the runner's error, not the agent's, and the batch stops. A zone the
+        // runner stopped has no view; the next run's is checked before it starts.
+        const down =
+          filterDown(filterAt) ??
+          resolverDown(resolverAt) ??
+          nftDrift() ??
+          (record.ended === false ? null : viewDrift());
         if (down !== null)
           throw new BatchStop(
             `while ${task.id} ran: ${down}; the task is the runner's error, not the agent's`,
@@ -3728,7 +3750,10 @@ async function run(out, options) {
         // A task that ran and threw: the filter and resolver as it ran, which a balance stop already set keeps its place.
         if (stop === null && NodeFS.existsSync(dispatched)) {
           const down =
-            filterDown(filterAt) ?? resolverDown(resolverAt) ?? nftDrift() ?? viewDrift();
+            filterDown(filterAt) ??
+            resolverDown(resolverAt) ??
+            nftDrift() ??
+            (record.ended === false ? null : viewDrift());
           if (down !== null)
             stop = `while ${task.id} ran: ${down}; the task is the runner's error, not the agent's`;
         }
@@ -3751,7 +3776,7 @@ async function run(out, options) {
       NodeFS.rmSync(dispatched, { force: true });
       let left;
       try {
-        left = clearTask(task.id, { enter: zoneEnter() });
+        left = clearTask(task.id, { enter: zoneSide(record) });
       } catch (error) {
         left = String(error.message ?? error);
       }

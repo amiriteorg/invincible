@@ -2262,7 +2262,7 @@ NodeTest.test(
  * The zone's workflow CLI as a team run meets it, played by a script: `asks` is the look at which a question of the run
  * appears (its kind), `ends` the look at which the run completes; `other` a question of another run, from the first look;
  * `part` the look at which a question of the run's part appears; `pending` and `clears` the looks at which a request in
- * one of its threads appears and goes.
+ * one of its threads appears and goes; `settles` how many looks after its cancel the run takes to end (Infinity: never).
  */
 function fakeZone({
   asks = null,
@@ -2272,10 +2272,12 @@ function fakeZone({
   part = null,
   pending = null,
   clears = null,
+  settles = 0,
 }) {
   const calls = [];
   let looks = 0;
   let status = "running";
+  let cancelledAt = null;
   const answer = (value) => ({ code: 0, stdout: JSON.stringify(value), stderr: "" });
   const run = () => ({ runId: "run-1", workflow: "team", title: "t", status, result: null });
   // The run's journal: a part merged clean, and one whose merge conflicted.
@@ -2303,6 +2305,7 @@ function fakeZone({
     if (verb === "show") {
       looks += 1;
       if (ends !== null && looks >= ends && status === "running") status = "completed";
+      if (status === "cancelling" && looks - cancelledAt >= settles) status = "cancelled";
       return answer({ run: run(), steps });
     }
     if (verb === "questions") {
@@ -2316,7 +2319,8 @@ function fakeZone({
       return answer({ questions });
     }
     if (verb === "cancel") {
-      status = "cancelled";
+      status = settles === 0 ? "cancelled" : "cancelling";
+      cancelledAt = looks;
       return answer({ run: run(), steps: [] });
     }
     return { code: 2, stdout: "", stderr: `no ${verb}` };
@@ -2390,6 +2394,43 @@ NodeTest.test(
       slow.calls.filter((args) => args[1] === "cancel"),
       [["workflow", "cancel", "run-1", "--reason", "over the cap", "--json"]],
     );
+  },
+);
+
+NodeTest.test(
+  "a cancelled team run's wall time stops at its cancel, and whether it then ended is said before its work is read",
+  async () => {
+    let clock = 0;
+    const watch = (zone) =>
+      teamRun({
+        payload: { project: "/p", task: "t" },
+        key: "team-1-A-1",
+        cli: zone.cli,
+        lookMs: 15_000,
+        capMs: 90 * 60_000,
+        sleep: async (ms) => {
+          clock += ms;
+        },
+        now: () => clock,
+      });
+    // Its question at the third look, its end two looks after the cancel: waited for, not timed.
+    const settling = await watch(fakeZone({ asks: 3, kind: "checks", settles: 2 }));
+    NodeAssert.equal(settling.outcome, "asked:checks");
+    NodeAssert.equal(settling.runStatus, "cancelled");
+    NodeAssert.equal(settling.ended, true);
+    NodeAssert.equal(settling.wallMinutes, (3 * 15_000) / 60_000);
+    NodeAssert.ok(clock > 3 * 15_000, "the runner waited for its end");
+    // One that never ends is said to be still going, for the runner to stop the zone's agents before it reads.
+    clock = 0;
+    const stuck = await watch(fakeZone({ asks: 3, kind: "checks", settles: Infinity }));
+    NodeAssert.equal(stuck.runStatus, "cancelling");
+    NodeAssert.equal(stuck.ended, false);
+    NodeAssert.equal(stuck.wallMinutes, (3 * 15_000) / 60_000);
+    // One that ends by itself: its wall time to the look that saw it end.
+    clock = 0;
+    const finished = await watch(fakeZone({ ends: 4 }));
+    NodeAssert.equal(finished.ended, true);
+    NodeAssert.equal(finished.wallMinutes, (4 * 15_000) / 60_000);
   },
 );
 

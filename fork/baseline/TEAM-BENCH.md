@@ -175,7 +175,9 @@ A run:
    too ("over the cap"). The workflow itself keeps its wait for a person, for real use; the runner answers nothing, in
    every arm alike.
 5. **The result:** the run's result and its steps (the plan, the merges, the routings), from `workflow show`. The
-   harness reads the run itself and needs no `team.jsonl` line.
+   harness reads the run itself and needs no `team.jsonl` line. A run it cancelled is read once it has ended; one that
+   hasn't 2 minutes on still has agents at work, which stop with the zone first (the next run's is fresh anyway: a
+   restart would replay the run).
 6. **The hidden check,** walled, on the integration branch at its last commit, whatever the run's status.
 7. **The scan,** over every thread of the run.
 8. **The copy goes,** with its branches.
@@ -208,7 +210,7 @@ Per run:
 - **Completed:** the run ended `tested` by itself; else its status (`failed`, `broken`), the question that ended it
   (`asked:<kind>`) or "over the cap". A run ended by a question is still scored: the hidden check takes its integration
   branch's last commit, as any run's.
-- **Wall time,** start to end.
+- **Wall time,** start to end, or to the cancel for a run the runner ended: the wait for it to stop is the runner's.
 - **Cost:**
   - the cost of record is the agents' own, as in the baseline: every thread's (the planner, the parts and their retries,
     the integrator), from their transcripts;
