@@ -8,6 +8,7 @@ import * as NodeTest from "node:test";
 
 import {
   ARMS,
+  HARNESS_TITLES,
   armOrder,
   BALANCE_LIMITS,
   balanceOf,
@@ -34,6 +35,8 @@ import {
   teamBranch,
   teamUnits,
   teamPayload,
+  teamSummary,
+  teamTable,
   testNameLeaks,
   validationLists,
   verdict,
@@ -1722,5 +1725,127 @@ NodeTest.test(
       "npm install --prefix=/tmp/e2e-agents/home/.local/lib/agents/x",
     ])
       NodeAssert.deepEqual(why(command, agent), [], command);
+  },
+);
+
+NodeTest.test(
+  "a team batch's numbers per arm: completed is tested, each question an intervention request, the calibration apart",
+  () => {
+    const run = (id, arm, fields) => ({
+      id: `${id}-${arm.toLowerCase()}`,
+      task: id,
+      arm,
+      calibration: id === "team-1",
+      outcome: "finished",
+      result: { status: "tested", conflicts: 0 },
+      pass: true,
+      taint: "clean",
+      interventions: 0,
+      wallMinutes: 30,
+      usd: 1,
+      ...fields,
+    });
+    const records = [
+      run("team-1", "A", {}),
+      run("team-1", "B", { pass: false, outcome: "asked:checks", interventions: 1 }),
+      run("team-1", "C", {}),
+      run("team-2", "A", { wallMinutes: 40, usd: 2, result: { status: "tested", conflicts: 2 } }),
+      run("team-2", "B", { pass: false, outcome: "asked:budget", interventions: 1, usd: 3 }),
+      run("team-2", "C", { pass: false, result: { status: "failed", conflicts: 1 }, usd: null }),
+      run("team-3", "A", { wallMinutes: 50, taint: "tainted" }),
+      run("team-3", "B", { outcome: "error", pass: null }),
+      run("team-3", "C", { pass: false, outcome: "over the cap", result: null }),
+    ];
+    const { numbers, lines } = teamSummary(records);
+    NodeAssert.deepEqual(numbers["batch/all/A"], {
+      runs: 2,
+      passed: 2,
+      completed: 2,
+      interventions: 0,
+      wallMinutes: 45,
+      spent: 3,
+      unpriced: 0,
+      conflicts: 2,
+    });
+    // An errored run is in no count; a question is one intervention request, and its run isn't completed.
+    NodeAssert.deepEqual(numbers["batch/all/B"], {
+      runs: 1,
+      passed: 0,
+      completed: 0,
+      interventions: 1,
+      wallMinutes: 30,
+      spent: 3,
+      unpriced: 0,
+      conflicts: 0,
+    });
+    // A run that finished but failed isn't completed; one whose cost is unknown is counted apart.
+    NodeAssert.deepEqual(numbers["batch/all/C"], {
+      runs: 2,
+      passed: 0,
+      completed: 0,
+      interventions: 0,
+      wallMinutes: 30,
+      spent: 1,
+      unpriced: 1,
+      conflicts: 1,
+    });
+    NodeAssert.equal(
+      numbers["batch/clean/A"].runs,
+      1,
+      "the tainted run is in all, not in the clean",
+    );
+    NodeAssert.equal(numbers["calibration/all/B"].interventions, 1);
+    NodeAssert.equal(numbers["calibration/all/A"].runs, 1);
+    NodeAssert.ok(lines.includes("the calibration's runs, apart from the batch's:"));
+    NodeAssert.ok(
+      lines.some((line) =>
+        line.includes(
+          "A: success 2 / 2 = 1.00; completed 2 / 2 = 1.00; intervention requests 0, per completed task 0 / 2 = 0.00",
+        ),
+      ),
+      lines.join("\n"),
+    );
+    NodeAssert.ok(
+      lines.some((line) =>
+        line.includes(
+          "B: success 0 / 1 = 0.00; completed 0 / 1 = 0.00; intervention requests 1, per completed task 1 / 0 = n/a",
+        ),
+      ),
+      lines.join("\n"),
+    );
+  },
+);
+
+NodeTest.test(
+  "a team report sets each task's three arms side by side, the split expected beside each plan's",
+  () => {
+    const run = (arm, fields) => ({
+      id: `team-2-${arm.toLowerCase()}`,
+      task: "team-2",
+      arm,
+      split: "files",
+      pass: true,
+      outcome: "finished",
+      usd: 1.5,
+      wallMinutes: 42,
+      result: { status: "tested", split: true, parts: [{}, {}, {}] },
+      ...fields,
+    });
+    NodeAssert.deepEqual(
+      teamTable([
+        run("B", { result: { status: "tested", split: false, parts: [{}] } }),
+        run("A", {}),
+        run("C", { pass: false, outcome: "asked:conflict", usd: null, result: null }),
+      ]),
+      [
+        "| Task | Split expected | A | B | C |",
+        "|---|---|---|---|---|",
+        "| team-2 | files | pass · finished · $1.5000 · 42.0 min · split, 3 parts | pass · finished · $1.5000 · 42.0 min · one part | fail · asked:conflict · $? · 42.0 min |",
+      ],
+    );
+    NodeAssert.equal(
+      HARNESS_TITLES.team,
+      "the team benchmark (three arms through the team workflow)",
+    );
   },
 );

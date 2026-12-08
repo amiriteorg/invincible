@@ -833,6 +833,7 @@ export const HARNESS_TITLES = {
   "invincible-agent": "Invincible-Agent, bare (headless, -p)",
   "claude-code": "Claude Code (headless, --print)",
   opencode: "OpenCode (headless, run)",
+  team: "the team benchmark (three arms through the team workflow)",
 };
 
 /**
@@ -970,6 +971,110 @@ export function summarize(records) {
         `transcript unread: ${named(unread)}; errored: ${named(errors)}`,
     ],
   };
+}
+
+/** One arm's numbers in a team batch: completed is ended `tested` by itself, each question an intervention request. */
+function armNumbers(runs) {
+  const priced = runs.filter((run) => typeof run.usd === "number");
+  const walls = runs
+    .map((run) => run.wallMinutes)
+    .filter((minutes) => typeof minutes === "number")
+    .sort((a, b) => a - b);
+  const middle = Math.floor(walls.length / 2);
+  return {
+    runs: runs.length,
+    passed: runs.filter((run) => run.pass === true).length,
+    completed: runs.filter((run) => run.outcome === "finished" && run.result?.status === "tested")
+      .length,
+    interventions: runs.reduce((sum, run) => sum + (run.interventions ?? 0), 0),
+    wallMinutes:
+      walls.length === 0
+        ? null
+        : walls.length % 2 === 1
+          ? walls[middle]
+          : (walls[middle - 1] + walls[middle]) / 2,
+    spent: Math.round(priced.reduce((sum, run) => sum + run.usd, 0) * 1e6) / 1e6,
+    unpriced: runs.length - priced.length,
+    conflicts: runs.reduce((sum, run) => sum + (run.result?.conflicts ?? 0), 0),
+  };
+}
+
+/**
+ * A team batch's numbers per arm (TEAM-BENCH.md, "What is counted"): the calibration's runs apart from the batch's, each
+ * for its clean runs and for all with a verdict (an errored run in neither). Per arm: success and completion, intervention
+ * requests in all and per completed task, the median wall time, $ per task and per success, and conflicts.
+ */
+export function teamSummary(records) {
+  const numbers = {};
+  const lines = [];
+  const parts = [
+    ["calibration", "the calibration's runs, apart from the batch's:"],
+    ["batch", "the batch's runs:"],
+  ];
+  for (const [part, title] of parts) {
+    const chosen = records.filter((run) => (run.calibration === true) === (part === "calibration"));
+    if (chosen.length === 0) continue;
+    lines.push(title);
+    const judged = chosen.filter((run) => run.outcome !== "error");
+    const kinds = [
+      [
+        "clean",
+        "clean runs (no look at the fix, their transcript read)",
+        judged.filter((run) => run.taint === "clean"),
+      ],
+      ["all", "all runs with a verdict (tainted, judged and unread ones too)", judged],
+    ];
+    for (const [which, said, kept] of kinds) {
+      lines.push(`  ${said}: ${kept.length} of ${chosen.length}`);
+      for (const arm of ARMS) {
+        const n = armNumbers(kept.filter((run) => run.arm === arm));
+        numbers[`${part}/${which}/${arm}`] = n;
+        const spent = dollars(n.spent);
+        const atLeast = n.unpriced === 0 ? "" : "at least ";
+        lines.push(
+          `    ${arm}: success ${ratio(n.passed, n.runs, n.passed, 2)}; completed ${ratio(n.completed, n.runs, n.completed, 2)}; ` +
+            `intervention requests ${n.interventions}, per completed task ${ratio(n.interventions, n.completed, n.interventions, 2)}; ` +
+            `median wall ${n.wallMinutes === null ? "n/a" : `${n.wallMinutes.toFixed(1)} min`}; ` +
+            `$ per task ${atLeast}${ratio(n.spent, n.runs, spent, 4)}; $ per success ${atLeast}${ratio(n.spent, n.passed, spent, 4)}; ` +
+            `conflicts ${n.conflicts}` +
+            (n.unpriced === 0
+              ? ""
+              : ` (${n.unpriced} ${n.unpriced === 1 ? "run's" : "runs'"} cost unknown)`),
+        );
+      }
+    }
+  }
+  return { numbers, lines };
+}
+
+/** Each task's three arms side by side (TEAM-BENCH.md, "What is counted"), the selector's split beside each plan's. */
+export function teamTable(records) {
+  const cell = (run) =>
+    run === undefined
+      ? ""
+      : [
+          run.pass === true ? "pass" : run.pass === false ? "fail" : "error",
+          run.outcome ?? "",
+          typeof run.usd === "number" ? dollars(run.usd) : "$?",
+          typeof run.wallMinutes === "number" ? `${run.wallMinutes.toFixed(1)} min` : "",
+          run.result?.split === true
+            ? `split, ${run.result.parts?.length ?? 0} parts`
+            : run.result?.split === false
+              ? "one part"
+              : "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+  return [
+    "| Task | Split expected | A | B | C |",
+    "|---|---|---|---|---|",
+    ...[...new Set(records.map((run) => run.task))].map((task) => {
+      const runs = records.filter((run) => run.task === task);
+      const title = `${task}${runs[0].calibration === true ? " (calibration)" : ""}`;
+      const arms = ARMS.map((arm) => cell(runs.find((run) => run.arm === arm)));
+      return `| ${title} | ${runs[0].split ?? ""} | ${arms.join(" | ")} |`;
+    }),
+  ];
 }
 
 /**

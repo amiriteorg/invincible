@@ -34,6 +34,8 @@ import {
   summarize,
   teamBranch,
   teamPayload,
+  teamSummary,
+  teamTable,
   teamUnits,
   testFilesToRun,
   testNameLeaks,
@@ -3059,7 +3061,7 @@ async function run(out, options) {
       repo: task.repo,
       pr: task.pr,
       calibration: task.calibration,
-      ...(team ? { task: task.task, arm: task.arm, budget } : {}),
+      ...(team ? { task: task.task, arm: task.arm, split: task.split, budget } : {}),
       startedAt: new Date().toISOString(),
     };
     record.peak = peak(new Date());
@@ -3356,6 +3358,9 @@ function report(out) {
   const meta = NodeFS.existsSync(NodePath.join(out, "meta.json"))
     ? JSON.parse(NodeFS.readFileSync(NodePath.join(out, "meta.json"), "utf8"))
     : {};
+  // A team batch's numbers are per arm, its completed runs those that ended tested (TEAM-BENCH.md, "What is counted").
+  const teamBatch = meta.harness === "team";
+  const teamNumbers = teamBatch ? teamSummary(records) : null;
   const gate = NodeFS.existsSync(NodePath.join(out, "gate.jsonl"))
     ? lines(NodeFS.readFileSync(NodePath.join(out, "gate.jsonl"))).length
     : 0;
@@ -3396,7 +3401,9 @@ function report(out) {
     `# Baseline: ${HARNESS_TITLES[meta.harness ?? "wrangler"]}, ${meta.date ?? new Date().toISOString()}`,
     "",
     `- Zone ${ZONE}; agent ${meta.agent ?? "(see meta.json)"}; model ${MODEL}${(meta.harness ?? "wrangler") === "wrangler" ? ` on instance ${INSTANCE}` : ""}; runtime mode as each task ran (below)`,
-    `- Per task: a ${WAIT_MS / 60_000}-minute wait on a person stops it ("needed a person"); ${CAP_MS / 60_000} minutes in all stop it ("over the cap")`,
+    teamBatch
+      ? `- Per run: the team's own question ends it at once ("asked:<kind>"), still scored; ${TEAM_CAP_MS / 60_000} minutes in all stop it ("over the cap"); its budget $${meta.budget}, IA's cap a session and the workflow's in all`
+      : `- Per task: a ${WAIT_MS / 60_000}-minute wait on a person stops it ("needed a person"); ${CAP_MS / 60_000} minutes in all stop it ("over the cap")`,
     `- Runtime modes seen: ${[...new Set(records.map((record) => record.runtimeMode).filter(Boolean))].join(", ") || "none"}`,
     `- Egress: ${meta.egress ?? "not recorded"}`,
     `- CI gate: ${gate} hold${gate === 1 ? "" : "s"} of 30 s before a task's start`,
@@ -3409,9 +3416,10 @@ function report(out) {
     "## Overall",
     "",
     "```",
-    ...summary.lines,
+    ...(teamBatch ? teamNumbers.lines : summary.lines),
     "```",
     "",
+    ...(teamBatch ? ["## Each task's arms", "", ...teamTable(records), ""] : []),
     "## Looks at the fix",
     "",
     ...(found.length > 0 ? found : ["- none"]),
@@ -3432,7 +3440,12 @@ function report(out) {
     "",
   ].join("\n");
   write(NodePath.join(out, "report.md"), text);
-  write(NodePath.join(out, "report.json"), { meta, summary, records });
+  write(NodePath.join(out, "report.json"), {
+    meta,
+    summary,
+    ...(teamBatch ? { team: teamNumbers.numbers } : {}),
+    records,
+  });
   console.log(text);
 }
 
