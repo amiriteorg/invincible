@@ -13,6 +13,7 @@ import { branchName, repositoryOf, workBrief } from "./lib/loop.mjs";
 import { appendOnce } from "./lib/record.mjs";
 import { readTree } from "./lib/run-checks.mjs";
 import {
+  budgetNow,
   ceilingsPassed,
   clearTeam,
   leftFor,
@@ -50,8 +51,11 @@ import {
   replanBrief,
   routeBrief,
   scaffoldBrief,
+  STOPPED_AT_CEILING,
+  STOPPED_ON_BUDGET,
   spentOf,
   splitBudget,
+  splitShort,
   teamBounds,
   teamLine,
   teamFolder,
@@ -389,11 +393,11 @@ export default workflow(
         }
         return result;
       });
-    // Before each turn the team starts, and before stopped parts go on: the run's spend, and theirs, against their
-    // budgets (lib/spend.mjs). Only the team asks; each question it asks counts.
-    const spendGo = (name: string, stopped: ReadonlyArray<string> = []) =>
+    // Before each turn the team starts: the run's spend against its budget (lib/spend.mjs). Only the team asks; each
+    // question it asks counts.
+    const spendGo = (name: string) =>
       Effect.map(
-        spendCheck(name, { team: run.id, parts: stopped, start: bounds.budget }),
+        spendCheck(name, { team: run.id, start: bounds.budget }),
         (spent: { go: boolean; asked: boolean }) => {
           if (spent.asked) asks += 1;
           return spent.go;
@@ -770,9 +774,6 @@ export default workflow(
     // run fails. Why the run can't go on, if it can't.
     let resumes = 0;
     const settle = Effect.gen(function* () {
-      // Budgets that read as not reached though parts stopped on them: a usage read that failed. The parts go on once
-      // so; stopped again and still unread, the run ends rather than going round.
-      let unasked = 0;
       for (;;) {
         const inState = (state: string) =>
           parts.flatMap((part, index) => (part.result.state === state ? [index] : []));
@@ -787,29 +788,28 @@ export default workflow(
           const why = yield* stallAsk(`parts/stall/${resumes}`, lines);
           if (why !== null) return why;
         }
-        // Parts whose thread held a ceiling, which a failed turn stopped (TEAM.md, "Spend"): a person sees each one's
-        // spend against its budget, once. Adding gives each its budget again, to go on in a new thread.
+        // Parts a failed turn stopped on a thread with a ceiling, and parts a budget stopped (TEAM.md, "Spend"): a person
+        // sees each one's spend against its budget, once for each kind. Adding gives each its budget again, the sum the
+        // question says; one whose thread held a ceiling goes on in a new thread.
         const capped = stopped.filter((index) => parts[index]!.ceiling !== null);
         const plain = stopped.filter((index) => parts[index]!.ceiling === null);
-        if (capped.length > 0) {
-          asks += 1;
-          const go = yield* raiseShares(`parts/ceiling/${resumes}`, {
+        const raise = (kind: string, which: ReadonlyArray<number>, why: string) =>
+          raiseShares(`parts/${kind}/${resumes}`, {
             team: run.id,
-            stopped: capped.map((index) => ({
+            why,
+            stopped: which.map((index) => ({
               id: plan.parts[index]!.id,
               party: `part-${index + 1}`,
             })),
           });
-          if (!go) return SPENT;
+        if (capped.length > 0) {
+          asks += 1;
+          if (!(yield* raise("ceiling", capped, STOPPED_AT_CEILING))) return SPENT;
           for (const index of capped) parts[index] = { ...parts[index]!, anew: true };
         }
         if (plain.length > 0) {
-          const prefixes = plain.map((index) => `part-${index + 1}-`);
-          const before = asks;
-          if (!(yield* spendGo(`parts/spend/${resumes}`, prefixes))) return SPENT;
-          unasked = asks === before ? unasked + 1 : 0;
-          if (unasked > 1)
-            return "parts stopped on their budget again while it read as not reached";
+          asks += 1;
+          if (!(yield* raise("spend", plain, STOPPED_ON_BUDGET))) return SPENT;
         }
         const went = yield* Effect.all(
           [...stopped, ...stalled].map((index) => resumePart(index, resumes)),
@@ -818,7 +818,7 @@ export default workflow(
         for (const { index, result } of went) {
           const current = parts[index]!;
           // A new thread opened: the old one's use is kept, and the part continues the new one. One that didn't open
-          // (it stalled first) leaves the part to go on in a new thread still.
+          // (it stalled or stopped first) leaves the part on its old thread and that thread's use, due a new one still.
           const opened = current.anew === true && result.thread !== null;
           parts[index] = {
             ...current,
@@ -836,6 +836,7 @@ export default workflow(
               ...result,
               head: result.head ?? current.result.head,
               thread: result.thread ?? current.result.thread,
+              usage: result.thread === null ? current.result.usage : result.usage,
             },
           };
         }
@@ -877,7 +878,7 @@ export default workflow(
         );
         for (const { index, result } of fixed) {
           const current = parts[index]!;
-          // A fix whose run ended without a head or a thread keeps the part's last ones.
+          // A fix whose run ended without a head or a thread keeps the part's last ones, and that thread's use.
           parts[index] = {
             ...current,
             rounds: current.rounds + 1,
@@ -886,6 +887,7 @@ export default workflow(
               ...result,
               head: result.head ?? current.result.head,
               thread: result.thread ?? current.result.thread,
+              usage: result.thread === null ? current.result.usage : result.usage,
             },
           };
         }
@@ -1068,15 +1070,18 @@ export default workflow(
     // Each party's budget, fixed here (TEAM.md, "Spend"): the parts, the integrator and the reviewer share what the
     // planner left. What one leaves unspent stays its own.
     if (budgeted) {
-      const spentByPlanner = yield* spentSoFar("split/spent", run.id);
+      // The budget as it stands: an answer to add while planning raised it.
+      const now = yield* budgetNow("split/spent", run.id);
       const shares = splitBudget({
-        totalUsd: bounds.budget.totalUsd,
-        spentUsd: spentByPlanner.pricedUsd,
-        partUsd: bounds.budget.partUsd,
+        totalUsd: now.budget.totalUsd,
+        spentUsd: now.total.pricedUsd,
+        partUsd: now.budget.partUsd,
         parts: split ? plan.parts.length : 1,
         integrator: split,
         reviewer: split && payload.review === true && mode !== "merge",
       });
+      const short = splitShort(shares);
+      if (short !== null) return yield* finish("failed", short);
       if (shares !== null) yield* setShares("split", run.id, shares);
     }
 

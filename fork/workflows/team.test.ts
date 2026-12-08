@@ -34,7 +34,10 @@ import {
   routeBrief,
   scaffoldBrief,
   scopeBrief,
+  STOPPED_AT_CEILING,
+  STOPPED_ON_BUDGET,
   splitBudget,
+  splitShort,
   spendQuestion,
   spentOf,
   teamBounds,
@@ -942,11 +945,33 @@ NodeTest.test(
       "stopped at its spend ceiling, or a turn failed: $0.47 of its $0.47 ceiling",
     );
     NodeAssert.equal(
-      ceilingQuestion([
+      ceilingQuestion(STOPPED_AT_CEILING, [
         { id: "api", spent: spent(0.31), shareUsd: 0.31, addUsd: 0.31 },
         { id: "ui", spent: spent(0.1, true), shareUsd: 0.31, addUsd: 0.31 },
       ]),
       "Stopped at a spend ceiling, or a turn failed: part api, $0.31 of its $0.31 budget; part ui, $0.10 priced, the rest unpriced of its $0.31 budget. Add $0.62, each part its budget again, or give up?",
     );
+    // Parts a budget stopped: the sum the question says is what adding gives them, each its budget from the split.
+    NodeAssert.equal(
+      ceilingQuestion(STOPPED_ON_BUDGET, [
+        { id: "api", spent: spent(0.4), shareUsd: 0.31, addUsd: 0.31 },
+        { id: "ui", spent: spent(0.4), shareUsd: 0.31, addUsd: 0.31 },
+      ]),
+      "Stopped on a budget: part api, $0.40 of its $0.31 budget; part ui, $0.40 of its $0.31 budget. Add $0.62, each part its budget again, or give up?",
+    );
+    // A split that gives a party under a cent ends the run: its thread couldn't open, and adding its share adds nothing.
+    NodeAssert.equal(
+      splitShort(
+        splitBudget({ totalUsd: 1, spentUsd: 0.99, parts: 2, integrator: true, reviewer: false }),
+      ),
+      "the budget left after planning gives part-1, part-2, integrator under a cent each, too little to start",
+    );
+    NodeAssert.equal(
+      splitShort(
+        splitBudget({ totalUsd: 1, spentUsd: 0.05, parts: 2, integrator: true, reviewer: false }),
+      ),
+      null,
+    );
+    NodeAssert.equal(splitShort(null), null);
   },
 );

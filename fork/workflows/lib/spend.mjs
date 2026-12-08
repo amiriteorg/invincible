@@ -107,7 +107,12 @@ const reachedOf = (read, prefixes = []) => {
 
 /** What every thread of the run has spent so far, read in a step: for its title and its result. */
 export function spentSoFar(name, team) {
-  return Effect.map(T3.step(name, { returns: Read }, readSpend(team)), (read) => read.total);
+  return Effect.map(budgetNow(name, team), (read) => read.total);
+}
+
+/** What every thread of the run has spent, and the budget as it stands, raised by any answer to add: for the split. */
+export function budgetNow(name, team) {
+  return T3.step(name, { returns: Read }, readSpend(team));
 }
 
 /**
@@ -122,17 +127,17 @@ export function spendRead(name, { team, part }) {
 }
 
 /**
- * The team's look before a turn, and before it goes on with stopped parts: the run's budget, and those of `parts` (the
- * stopped parts' thread prefixes). Reached, it asks a person once: adding raises the budget reached by what it was at
- * `start`; giving up, or no answer, stops the run. It returns `{ go, asked }`.
+ * The team's look before a turn of its own: the run's budget. Reached, it asks a person once: adding raises it by what it
+ * was at `start`; giving up, or no answer, stops the run. Parts a budget stopped go to `raiseShares`. It returns
+ * `{ go, asked }`.
  */
-export function spendCheck(name, { team, parts = [], start }) {
+export function spendCheck(name, { team, start }) {
   const { step, ask } = T3;
   return Effect.gen(function* () {
-    const read = yield* step(name, { returns: Read }, readSpend(team, parts));
-    const reached = reachedOf(read, parts);
+    const read = yield* step(name, { returns: Read }, readSpend(team));
+    const reached = reachedOf(read);
     if (reached === null) return { go: true, asked: false };
-    const adds = (reached.budget === "run" ? start.totalUsd : start.partUsd) ?? reached.budgetUsd;
+    const adds = start.totalUsd ?? reached.budgetUsd;
     const answer = yield* ask(`${name}/ask`, {
       kind: "spend",
       title: spendQuestion(reached, adds),
@@ -148,21 +153,10 @@ export function spendCheck(name, { team, parts = [], start }) {
         budgetOf(team).update((current) => {
           const budget = Option.getOrElse(current, () => read.budget);
           if (budget.applied?.includes(key)) return budget;
-          const applied = [...(budget.applied ?? []), key];
-          if (reached.budget !== "part" || budget.shares === undefined) {
-            return { ...raiseBudget(budget, reached.budget, adds), applied };
-          }
-          // Each stopped part's share grows by what it was at the split, and the run's budget as much in all.
-          const shares = { ...budget.shares };
-          let added = 0;
-          for (const prefix of parts) {
-            const party = prefix.replace(/-$/, "");
-            const more = budget.start?.[party] ?? adds;
-            shares[party] = (shares[party] ?? 0) + more;
-            added += more;
-          }
-          const run = budget.totalUsd === undefined ? {} : { totalUsd: budget.totalUsd + added };
-          return { ...budget, shares, ...run, applied };
+          return {
+            ...raiseBudget(budget, reached.budget, adds),
+            applied: [...(budget.applied ?? []), key],
+          };
         }),
         true,
       ),
@@ -230,11 +224,12 @@ export function ceilingsPassed(name, team) {
 }
 
 /**
- * The team's look at parts a failed turn stopped on threads with ceilings (`stopped`: `{ id, party }`): it asks a person
- * once, with each one's spend against its budget. Adding gives each its budget from the split again, and the run's
- * budget as much in all, in one write that names this step, so a replay applies it once. Whether to go on.
+ * The team's look at parts that stopped (`stopped`: `{ id, party }`), on a budget or a ceiling, as `why` says: it asks a
+ * person once, with each one's spend against its budget and what adding gives. Adding gives each its budget from the
+ * split again, and the run's budget as much in all, in one write that names this step, so a replay applies it once.
+ * Whether to go on.
  */
-export function raiseShares(name, { team, stopped }) {
+export function raiseShares(name, { team, stopped, why }) {
   const { step, ask } = T3;
   return Effect.gen(function* () {
     const read = yield* step(
@@ -254,7 +249,10 @@ export function raiseShares(name, { team, stopped }) {
     );
     const answer = yield* ask(`${name}/ask`, {
       kind: "spend",
-      title: ceilingQuestion(stopped.map((one, at) => ({ id: one.id, ...read[at] }))),
+      title: ceilingQuestion(
+        why,
+        stopped.map((one, at) => ({ id: one.id, ...read[at] })),
+      ),
       choices: ["add", "give up"],
       timeout: "3 days",
     });

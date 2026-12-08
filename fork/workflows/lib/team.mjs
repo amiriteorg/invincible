@@ -655,11 +655,15 @@ export function ceilingStop(spent, ceilingUsd) {
   return `stopped at its spend ceiling, or a turn failed: ${costLabel(spent)} of its ${dollars(ceilingUsd)} ceiling`;
 }
 
+/** The opening of the question for parts `ceilingStop` ended, and for parts a budget stopped. */
+export const STOPPED_AT_CEILING = "Stopped at a spend ceiling, or a turn failed";
+export const STOPPED_ON_BUDGET = "Stopped on a budget";
+
 /**
- * The question for parts `ceilingStop` ended (`{ id, spent, shareUsd, addUsd }`, `shareUsd` each one's budget): adding
- * gives each its budget from the split again, `addUsd`, and they go on in new threads.
+ * The question for parts that stopped (`{ id, spent, shareUsd, addUsd }`, `shareUsd` each one's budget), opening with
+ * `why`: adding gives each its budget from the split again, `addUsd`, the sum it says.
  */
-export function ceilingQuestion(stopped) {
+export function ceilingQuestion(why, stopped) {
   const each = stopped
     .map(
       ({ id, spent, shareUsd }) =>
@@ -667,7 +671,17 @@ export function ceilingQuestion(stopped) {
     )
     .join("; ");
   const more = stopped.reduce((sum, one) => sum + one.addUsd, 0);
-  return `Stopped at a spend ceiling, or a turn failed: ${each}. Add ${dollars(more)}, each part its budget again, or give up?`;
+  return `${why}: ${each}. Add ${dollars(more)}, each part its budget again, or give up?`;
+}
+
+/**
+ * Why the run can't go on past the split (`splitBudget`'s `shares`): a party whose share is under a cent can't open a
+ * thread, and adding its share again would add nothing. Null when every party has at least a cent.
+ */
+export function splitShort(shares) {
+  const short = Object.entries(shares ?? {}).flatMap(([party, usd]) => (usd < 0.01 ? [party] : []));
+  if (short.length === 0) return null;
+  return `the budget left after planning gives ${short.join(", ")} under a cent each, too little to start`;
 }
 
 /**

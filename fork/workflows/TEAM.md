@@ -253,12 +253,13 @@ All of it is journaled, each with its `Schema`:
   start a turn past a budget. Instead it asks (kind `spend`) whether to add to the budget or give up.
   - The run's threads are listed in the workflow store under the run (`team/<run>/threads/`), each once its first turn
     has ended, and every check adds up all of them, so a part counts its siblings' too.
-  - Only the team asks. A part that a budget stops ends `stopped`; once the parts have ended, the team asks once for
-    all the stopped ones. Adding raises the budget reached by what it was at the start, for the rest of the run, and
-    the stopped parts go on: on their own threads where they had one, a routed fix given its failures again, as it may
-    have stopped before its turn, and one stopped at its own tests' fix given their output; from their start where
-    they had none, with a retry's context. Giving up ends the run failed. Parts that stop again with the budget read as
-    not reached, a usage read that failed, go on once so; a second time, the run ends failed rather than going round.
+  - Only the team asks. Before a turn of its own, a reached run budget asks, and adding raises it by what it was at the
+    start. A part that a budget stops ends `stopped`; once the parts have ended, the team asks once for all the stopped
+    ones, with each one's spend against its budget ("Stopped on a budget: …"). Adding gives each its budget from the
+    split again, and the run's budget as much in all, the sum the question says. The stopped parts go on: on their own
+    threads where they had one, a routed fix given its failures again, as it may have stopped before its turn, and one
+    stopped at its own tests' fix given their output; from their start where they had none, with a retry's context.
+    Giving up ends the run failed.
   - Every question counts in the run's `asks`: the team's own, its gate's and its delivery's, the spend ones among
     them.
   - A turn already running isn't stopped by a check between turns: its timeout bounds it, and on a thread with a
@@ -268,10 +269,12 @@ All of it is journaled, each with its `Schema`:
     past while they run.
     - **Each party has a budget, fixed at the split.** Once the plan is taken, what the run's budget leaves after the
       planner is split evenly among the parts, the integrator and the reviewer (when the run reviews); a part's is no
-      more than `partUsd`. With only `partUsd`, each part has that. The planner, before the split, has the run's whole
-      budget. A thread's ceiling is what its party's budget leaves when the thread starts, all the party's threads'
-      spend taken off, so a part's retry or new thread can't take a sibling's money. Nothing is held or given back
-      between parties: what one doesn't spend stays its own.
+      more than `partUsd`. With only `partUsd`, each part has that. The budget is read as it stands then, with what a
+      person added while planning. A split that gives a party under a cent ends the run there: its thread couldn't
+      open, and adding its share again would add nothing. The planner, before the split, has the run's whole budget.
+      A thread's ceiling is what its party's budget leaves when the thread starts, all the party's threads' spend taken
+      off, so a part's retry or new thread can't take a sibling's money. Nothing is held or given back between
+      parties: what one doesn't spend stays its own.
     - Under a run budget, the parts go at once only when every part agent is marked. Otherwise they go one at a time,
       and so do their resumes, routed fixes and retries; the result's `spendNotes` says why ("parts ran one at a time:
       <agent> has no spend ceiling"). Parts on the project's default agent count as unmarked.
