@@ -455,6 +455,7 @@ const control = [
         timeout: Schema.optional(Schema.Literal("1 minute")),
         /** Says which thread the first agent's failure came back with. */
         thread: Schema.optional(Schema.Boolean),
+        retry: Schema.optional(Schema.Boolean),
       }),
       returns: Schema.String,
     },
@@ -466,6 +467,7 @@ const control = [
           project: payload.project,
           returns: output,
           ...(payload.timeout === undefined ? {} : { timeout: payload.timeout }),
+          ...(payload.retry === undefined ? {} : { retry: payload.retry }),
         });
         if (first.outcome === "done") return first.value.head;
         const second = yield* agent.try("second", {
@@ -3464,6 +3466,23 @@ it.effect("a workflow can take an agent's failure as an answer and go on", () =>
             ["second", "completed"],
           ],
         );
+
+        // Asked not to, the step doesn't try a turn that died again: the second agent goes next.
+        const unretried = yield* workflows.start(
+          "fallback",
+          { project: "p1", retry: false },
+          { idempotencyKey: "unretried" },
+        );
+        yield* agents.started(unretried.runId, "first/0");
+        yield* agents.end(unretried.runId, "first/0", { ending: "failed", detail: "failed" });
+        const next = yield* Effect.raceFirst(
+          Effect.as(agents.started(unretried.runId, "second/0"), "second/0"),
+          Effect.as(agents.started(unretried.runId, "first/1"), "first/1"),
+        );
+        assert.equal(next, "second/0");
+        yield* agents.end(unretried.runId, "second/0", { output: { head: "pqr" } });
+        const second = yield* workflows.waitFor(unretried.runId, status("completed", "paused"));
+        assert.equal(second.result, "pqr after: the agent's turn was cut short: failed");
 
         // An agent that cannot be started at all is an answer too.
         const lost = yield* workflows.start(
