@@ -206,6 +206,9 @@ for a trial, by hand, watched.
   one reworded.
 - **The keeper is an agent.** Passing a message verbatim is its brief, not code: the room workflow gets whatever it
   passes.
+- **A task's spend is counted from its last thread when it ends; a cancelled task's, or a failed attempt's before a
+  retry, isn't counted until slice 2.** Slice 2 counts the day's spend from every thread a run made, as #126's
+  `readUsed` lists a team's.
 - **The day cap is checked when a task starts,** so tasks started together can pass it by their own spend: each passes
   the check before any of them has spent.
 - **Each report is a turn of the keeper's.** That costs the keeper's cheap model, on the room's thread: it isn't the
