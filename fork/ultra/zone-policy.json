@@ -14,5 +14,18 @@
     "git": {
       "invapp.pullRequestRepository": ["amiriteorg/*", "wckdboy/*", "WCKDai/*"]
     }
+  },
+  "inv2r": {
+    "settings": {
+      "defaultRuntimeMode": "full-access",
+      "workflowsEnabled": false,
+      "guestSharingEnabled": false,
+      "linkedEnvironmentsEnabled": false,
+      "promptSuggestionsEnabled": false,
+      "mcpGatewayEnabled": false
+    },
+    "unit": {
+      "INVAPP_FEATURE_FLAGS": ["secret_providers"]
+    }
   }
 }
