@@ -1356,8 +1356,8 @@ function branchTaken(project, task, branch, record) {
 }
 
 /**
- * A fresh zone's settings: of the zone's own, the keys walls sets alone (zone.sh walls), its instance among them; or why
- * there are none.
+ * A fresh zone's settings: of the zone's own, the keys walls sets for the team alone (zone.sh walls --harness team), its
+ * instance and workflows enabled among them; or why there are none.
  */
 export function zoneSettings(text) {
   let settings = null;
@@ -1370,15 +1370,28 @@ export function zoneSettings(text) {
   if (
     settings?.defaultRuntimeMode !== "full-access" ||
     settings?.continueThreadsAfterServerUpdate !== false ||
+    settings?.workflowsEnabled !== true ||
     typeof instance !== "object" ||
     instance === null
   )
-    throw new Error("walls hasn't set the zone up: zone.sh walls");
+    throw new Error("walls hasn't set the zone up: zone.sh walls --harness team --budget <usd>");
   return {
     defaultRuntimeMode: "full-access",
     continueThreadsAfterServerUpdate: false,
+    workflowsEnabled: true,
     providerInstances: { [INSTANCE]: instance },
   };
+}
+
+/** Whether a fresh zone's settings.json carries everything walls set for the team (full access, no auto-resume, workflows enabled, walls' instance). */
+export function freshSettingsHold(seen, settings) {
+  return (
+    seen?.defaultRuntimeMode === "full-access" &&
+    seen?.continueThreadsAfterServerUpdate === false &&
+    seen?.workflowsEnabled === true &&
+    seen?.providerInstances?.[INSTANCE]?.config?.commandPath ===
+      settings?.providerInstances?.[INSTANCE]?.config?.commandPath
+  );
 }
 
 /** The dry run's agent (fork/baseline/fake-agent.mjs): it spends nothing, and every arm's agents are it. */
@@ -1689,12 +1702,9 @@ export async function freshTrial(out, options, { unit = ZONE_UNIT, say = console
     } catch {
       seen = null;
     }
-    const instance = seen?.providerInstances?.[INSTANCE];
     said(
-      `its settings carry walls' instance, full access and no thread taken up again (instances: ${Object.keys(seen?.providerInstances ?? {}).join(", ") || "none"})`,
-      seen?.defaultRuntimeMode === "full-access" &&
-        seen?.continueThreadsAfterServerUpdate === false &&
-        instance?.config?.commandPath === settings.providerInstances[INSTANCE].config?.commandPath,
+      `its settings carry walls' instance, full access, workflows enabled and no thread taken up again (instances: ${Object.keys(seen?.providerInstances ?? {}).join(", ") || "none"})`,
+      freshSettingsHold(seen, settings),
     );
     said(
       team

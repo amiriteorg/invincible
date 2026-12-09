@@ -552,6 +552,32 @@ $(filter_dropin "$ranges")
 DROPIN
 }
 
+# The zone's settings.json for walls: full access, no thread taken up again on restart, the baseline agent instance, and
+# workflows enabled only for the team harness (the others run threads or headless tasks, never workflows).
+# zone_settings <settings.json> <launcher> <harness>
+zone_settings() {
+  as_zone python3 -I - "$1" "$2" "$3" << 'PY'
+import json, os, sys
+path, launcher, harness = sys.argv[1], sys.argv[2], sys.argv[3]
+os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+settings = json.load(open(path)) if os.path.exists(path) else {}
+settings["defaultRuntimeMode"] = "full-access"
+settings["continueThreadsAfterServerUpdate"] = False
+settings["workflowsEnabled"] = harness == "team"
+for overrides in settings.get("projectSettingsOverrides", {}).values():
+    overrides.pop("continueThreadsAfterServerUpdate", None)
+settings.setdefault("providerInstances", {})["invincible-baseline"] = {
+    "driver": "acpRegistry",
+    "displayName": "Invincible-Agent (baseline)",
+    "enabled": True,
+    "config": {"source": "local", "commandPath": launcher, "commandArgs": [], "customModels": ["deepseek-flash"]},
+}
+with open(path + ".new", "w") as out:
+    json.dump(settings, out, indent=2)
+os.replace(path + ".new", path)
+PY
+}
+
 # Whether what the probe saw is the walls as meant: each path hidden, the server readable, the zone's own folder alone in
 # /opt, its current release alone in releases/, nothing found elsewhere, the scan whole, the key in reach. The differences go to stderr.
 walls_verdict() {
@@ -784,25 +810,8 @@ walls() {
   zone_dropin "$release" "$FILTER_DIR/ranges" "${hide[@]}" > "$DROPIN_DIR/.baseline.conf"
   mv "$DROPIN_DIR/.baseline.conf" "$DROPIN_DIR/baseline.conf"
   as_zone mkdir -p "/home/$ZONE_USER/baseline/transcripts" "/home/$ZONE_USER/baseline/sessions"
-  # Full access; and a restart, the runner's only stop, never takes a run up again.
-  as_zone python3 -I - "$ZONE_DATA/settings.json" "$LAUNCHER" << 'PY'
-import json, os, sys
-path, launcher = sys.argv[1], sys.argv[2]
-settings = json.load(open(path)) if os.path.exists(path) else {}
-settings["defaultRuntimeMode"] = "full-access"
-settings["continueThreadsAfterServerUpdate"] = False
-for overrides in settings.get("projectSettingsOverrides", {}).values():
-    overrides.pop("continueThreadsAfterServerUpdate", None)
-settings.setdefault("providerInstances", {})["invincible-baseline"] = {
-    "driver": "acpRegistry",
-    "displayName": "Invincible-Agent (baseline)",
-    "enabled": True,
-    "config": {"source": "local", "commandPath": launcher, "commandArgs": [], "customModels": ["deepseek-flash"]},
-}
-with open(path + ".new", "w") as out:
-    json.dump(settings, out, indent=2)
-os.replace(path + ".new", path)
-PY
+  # Full access; a restart, the runner's only stop, never takes a run up again; workflows on for the team harness alone.
+  zone_settings "$ZONE_DATA/settings.json" "$LAUNCHER" "$harness"
   systemctl daemon-reload
   # Stopped first: the zone's egress table goes while its unit restarts, and comes back with the filter's rule in it.
   systemctl stop "$ZONE_UNIT"

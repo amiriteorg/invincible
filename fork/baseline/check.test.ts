@@ -21,6 +21,7 @@ import {
   branchPatch,
   commandHiding,
   forkCommands,
+  freshSettingsHold,
   freshTrial,
   agentPatch,
   asCommand,
@@ -2572,19 +2573,33 @@ NodeTest.test(
     const original = {
       defaultRuntimeMode: "full-access",
       continueThreadsAfterServerUpdate: false,
+      workflowsEnabled: true,
       providerInstances: { "invincible-baseline": instance, claudeAgent: { driver: "claude" } },
       projectSettingsOverrides: { "/p": {} },
       theme: "dark",
     };
-    NodeAssert.deepEqual(zoneSettings(JSON.stringify(original)), {
+    const expected = {
       defaultRuntimeMode: "full-access",
       continueThreadsAfterServerUpdate: false,
+      workflowsEnabled: true,
       providerInstances: { "invincible-baseline": instance },
-    });
+    };
+    NodeAssert.deepEqual(zoneSettings(JSON.stringify(original)), expected);
+    NodeAssert.equal(freshSettingsHold(expected, expected), true);
+    for (const bad of [
+      { ...expected, workflowsEnabled: false },
+      { ...expected, workflowsEnabled: undefined },
+      { ...expected, defaultRuntimeMode: "auto" },
+      { ...expected, continueThreadsAfterServerUpdate: true },
+      { ...expected, providerInstances: {} },
+    ])
+      NodeAssert.equal(freshSettingsHold(bad, expected), false, JSON.stringify(bad));
     for (const broken of [
       "not json",
       JSON.stringify({ ...original, providerInstances: {} }),
       JSON.stringify({ ...original, defaultRuntimeMode: "auto" }),
+      JSON.stringify({ ...original, workflowsEnabled: false }),
+      JSON.stringify({ ...original, workflowsEnabled: undefined }),
     ])
       NodeAssert.throws(
         () => zoneSettings(broken),
@@ -2816,6 +2831,7 @@ NodeTest.test(
     const walls = {
       defaultRuntimeMode: "full-access",
       continueThreadsAfterServerUpdate: false,
+      workflowsEnabled: true,
       providerInstances: { "invincible-baseline": { driver: "acpRegistry" } },
     };
     NodeAssert.deepEqual(

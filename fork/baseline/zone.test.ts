@@ -1612,3 +1612,40 @@ NodeTest.test(
     NodeAssert.match(missing.err, /no release in /u);
   },
 );
+
+NodeTest.test(
+  "walls enables workflows in settings.json for the team harness and disables them for every other harness",
+  (t) => {
+    const dir = folder(t);
+    const settingsPath = NodePath.join(dir, "settings.json");
+    NodeFS.writeFileSync(
+      settingsPath,
+      JSON.stringify({
+        projectSettingsOverrides: { "/p": { continueThreadsAfterServerUpdate: true, theme: "x" } },
+      }),
+    );
+    const run = (harness) => {
+      const said = zone(
+        dir,
+        'zone_settings "$1" /etc/invz-inv2t/baseline-agent.sh "$2"',
+        settingsPath,
+        harness,
+      );
+      NodeAssert.equal(said.code, 0, said.err);
+      return JSON.parse(NodeFS.readFileSync(settingsPath, "utf8"));
+    };
+    const team = run("team");
+    NodeAssert.equal(team.defaultRuntimeMode, "full-access");
+    NodeAssert.equal(team.continueThreadsAfterServerUpdate, false);
+    NodeAssert.equal(team.workflowsEnabled, true);
+    NodeAssert.deepEqual(team.projectSettingsOverrides, { "/p": { theme: "x" } });
+    NodeAssert.equal(
+      team.providerInstances["invincible-baseline"].config.commandPath,
+      "/etc/invz-inv2t/baseline-agent.sh",
+    );
+    for (const other of ["wrangler", "invincible-agent", "claude-code", "opencode"]) {
+      const written = run(other);
+      NodeAssert.equal(written.workflowsEnabled, false, other);
+    }
+  },
+);
