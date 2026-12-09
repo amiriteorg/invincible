@@ -26,6 +26,7 @@ import {
   openerBrief,
   parseStop,
   prBrief,
+  projectBotTag,
   projectTag,
   readBot,
   releaseClaim,
@@ -227,6 +228,7 @@ const bot = workflow(
     const name = payload.name;
     yield* title(botTitle(name, payload.text));
     // The record and canonical project tag are read once in a step so replay never touches the filesystem.
+    // `projectTag` stays optional so in-flight v2 runs that journaled `{ bot, problems, room }` before this change still decode.
     const read = yield* step(
       "record",
       {
@@ -234,7 +236,7 @@ const bot = workflow(
           bot: Schema.NullOr(Bot),
           problems: Schema.Array(Schema.String),
           room: Schema.NullOr(Thread),
-          projectTag: Schema.String,
+          projectTag: Schema.optional(Schema.String),
         }),
       },
       Effect.gen(function* () {
@@ -243,7 +245,13 @@ const bot = workflow(
         return { ...readBot(name, raw), room, projectTag: projectTag(payload.project) };
       }),
     );
-    yield* tags(["bot", `bot:${name}`, read.projectTag]);
+    yield* tags([
+      "bot",
+      `bot:${name}`,
+      ...(read.projectTag === undefined
+        ? []
+        : [read.projectTag, projectBotTag(read.projectTag, name)]),
+    ]);
     const report = (text: string) =>
       read.room === null
         ? Effect.succeed(false)
@@ -562,44 +570,60 @@ workflow(
           );
     const stopCommand = parseStop(payload.text, read.roster);
     if (stopCommand !== null) {
-      const outcome =
+      const found =
         stopCommand.kind === "usage" || (!stopCommand.all && stopCommand.names.length === 0)
-          ? {
-              stopped: [] as Array<typeof RoomRun.Type>,
-              failed: [] as Array<typeof StopFailure.Type>,
-              truncated: false,
-            }
+          ? { targets: [] as Array<typeof RoomRun.Type>, truncated: false }
           : yield* step(
-              "stop",
+              "stop/find",
               {
                 returns: Schema.Struct({
-                  stopped: Schema.Array(RoomRun),
-                  failed: Schema.Array(StopFailure),
+                  targets: Schema.Array(RoomRun),
                   truncated: Schema.Boolean,
                 }),
               },
               Effect.gen(function* () {
                 const project = projectTag(payload.project);
-                // Query active statuses explicitly so completed run history never crowds active runs out of the 500-row cap.
+                // Query active statuses explicitly with project-scoped tags so neither completed history nor other projects crowd the 500-row cap.
                 const queryTags = stopCommand.all
                   ? [project]
-                  : stopCommand.names.map((name: string) => `bot:${name}`);
+                  : stopCommand.names.map((name: string) => projectBotTag(project, name));
                 let truncated = false;
-                const found = [];
+                const listed = [];
                 for (const tag of queryTags) {
                   for (const status of ACTIVE_STATUSES) {
                     const batch = yield* runs({ workflow: bot, status, tag });
                     if (batch.length >= RUNS_QUERY_LIMIT) truncated = true;
-                    found.push(...batch);
+                    listed.push(...batch);
                   }
                 }
-                const targets = selectRunsToStop({
-                  runs: found,
-                  project,
-                  target: stopCommand,
-                });
-                const results = yield* Effect.forEach(
-                  targets,
+                return {
+                  targets: selectRunsToStop({
+                    runs: listed,
+                    project,
+                    target: stopCommand,
+                  }),
+                  truncated,
+                };
+              }),
+            );
+      // Cancel in a separate journaled step over the snapshot from `stop/find` so a retry never sweeps replacement runs.
+      const cancelled =
+        found.targets.length === 0
+          ? {
+              stopped: [] as Array<typeof RoomRun.Type>,
+              failed: [] as Array<typeof StopFailure.Type>,
+            }
+          : yield* step(
+              "stop/cancel",
+              {
+                returns: Schema.Struct({
+                  stopped: Schema.Array(RoomRun),
+                  failed: Schema.Array(StopFailure),
+                }),
+              },
+              Effect.map(
+                Effect.forEach(
+                  found.targets,
                   (target: { name: string; runId: string }) =>
                     cancel(target.runId, "stopped from the room").pipe(
                       Effect.as({ ok: true as const, ...target }),
@@ -612,8 +636,8 @@ workflow(
                       ),
                     ),
                   { concurrency: 4 },
-                );
-                return {
+                ),
+                (results) => ({
                   stopped: results
                     .filter((entry: { ok: boolean }) => entry.ok)
                     .map(({ name, runId }: { name: string; runId: string }) => ({ name, runId })),
@@ -630,20 +654,19 @@ workflow(
                         reason: string;
                       }) => ({ name, runId, reason }),
                     ),
-                  truncated,
-                };
-              }),
+                }),
+              ),
             );
       const reported = yield* postRoom(
         stopNotice({
           ...stopCommand,
           roster: read.roster,
-          stopped: outcome.stopped,
-          failed: outcome.failed,
-          truncated: outcome.truncated,
+          stopped: cancelled.stopped,
+          failed: cancelled.failed,
+          truncated: found.truncated,
         }),
       );
-      return { started: [], stopped: outcome.stopped, unknown: stopCommand.unknown, reported };
+      return { started: [], stopped: cancelled.stopped, unknown: stopCommand.unknown, reported };
     }
     const said = addressed(payload.text, read.roster);
     const started = yield* step(

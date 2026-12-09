@@ -25,6 +25,7 @@ const STOP_ALL = /^stop\s+@?all[.!]?$/iu;
 const STOP_TARGETS =
   /^stop\s+(@[A-Za-z][A-Za-z0-9-]*(?:(?:\s*,\s*|\s+)@[A-Za-z][A-Za-z0-9-]*)*)[.!]?$/iu;
 const PROJECT_TAG_PREFIX = "project:";
+const PROJECT_TAG = /^project:[0-9a-f]{12}$/u;
 const BOT_TAG_PREFIX = "bot:";
 const ACTIVE_STATUSES = new Set(["running", "waiting", "paused"]);
 const DEFAULT_BUDGET = { taskUsd: 1, dayUsd: 5 };
@@ -249,6 +250,15 @@ export function projectTag(project) {
 }
 
 /**
+ * Combined project+bot tag (`project:<12-hex>/<name>`) so named `stop @name` queries apply project and bot scoping
+ * inside SQLite before the engine's 500-row limit.
+ */
+export function projectBotTag(project, name) {
+  const base = PROJECT_TAG.test(project) ? project : projectTag(project);
+  return `${base}/${name}`;
+}
+
+/**
  * Parses an explicit single-line room stop command (`stop @name`, `stop @a @b`, `stop @all` / `stop all`, or bare
  * `stop`). Returns null for ordinary prose, multiline messages, or bot reports so normal tasks route untouched.
  */
@@ -291,9 +301,7 @@ export function selectRunsToStop({ runs, project, target }) {
     seen.add(run.id);
     if (run.endedAt !== null || !ACTIVE_STATUSES.has(run.status)) continue;
     const tags = Array.isArray(run.tags) ? run.tags : [];
-    const runProject = tags.find(
-      (tag) => typeof tag === "string" && tag.startsWith(PROJECT_TAG_PREFIX),
-    );
+    const runProject = tags.find((tag) => typeof tag === "string" && PROJECT_TAG.test(tag));
     if (runProject !== project) continue;
     const botName = tags
       .find((tag) => typeof tag === "string" && tag.startsWith(BOT_TAG_PREFIX))
@@ -332,8 +340,13 @@ export function stopNotice({
     );
   }
   if (truncated) {
+    const repeat = all
+      ? "stop @all"
+      : names.length > 0
+        ? `stop ${names.map((name) => `@${name}`).join(" ")}`
+        : "stop @all";
     parts.push(
-      "the 500-row query limit was reached, so more active runs may remain; send stop again",
+      `the 500-row query limit was reached, so more active runs may remain; send ${repeat} again`,
     );
   }
   if (failed.length > 0) {
