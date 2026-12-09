@@ -14,6 +14,7 @@ import {
   applyMemory,
   botBranch,
   botBrief,
+  botPrRefusal,
   botTitle,
   capNote,
   claimRoom,
@@ -925,3 +926,33 @@ NodeTest.test("a claim without a thread is no room to the room's readers", () =>
     environment: "e",
   });
 });
+
+NodeTest.test(
+  "a bot refuses a pull request targeting another base branch than its configured base",
+  () => {
+    const origin = { host: "github.com", repository: "acme/web" };
+    const expected = {
+      branch: "bot/docs/2421476cbdeb",
+      base: "main",
+      head: "a".repeat(40),
+      origin,
+    };
+    const ok = {
+      url: "https://github.com/acme/web/pull/12",
+      repository: "acme/web",
+      headBranch: expected.branch,
+      baseBranch: "main",
+      headSha: expected.head,
+      state: "open",
+    };
+    NodeAssert.equal(botPrRefusal(ok, expected), null);
+    NodeAssert.match(
+      botPrRefusal({ ...ok, baseBranch: "release" }, expected) ?? "",
+      /targets release, not main/,
+    );
+    NodeAssert.match(
+      botPrRefusal({ ...ok, headBranch: "other" }, expected) ?? "",
+      /branch is other/,
+    );
+  },
+);

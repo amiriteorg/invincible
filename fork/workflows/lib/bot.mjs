@@ -5,6 +5,7 @@
 import * as NodeCrypto from "node:crypto";
 
 import { fenced } from "./checks.mjs";
+import { prRefusal } from "./loop.mjs";
 import { cents, costLabel, isCodex } from "./team.mjs";
 
 // A name ends in a letter or a digit: a mention drops a trailing dash, so `@docs-` names docs.
@@ -424,6 +425,19 @@ export function prBrief({ name, branch, base, head, answer }) {
     "Change no file and push nothing more. Add no label, reviewer or comment, and never merge it: a person does.",
     "Reply with the pull request's URL.",
   ].join("\n");
+}
+
+/**
+ * Why a bot won't take this pull request as its task's delivery: another repository, branch, head or state than pushed
+ * (`prRefusal`), or another base branch than the bot's configured `base`. Null if it matches.
+ */
+export function botPrRefusal(detail, { branch, base, head, origin }) {
+  const wrong = prRefusal(detail, { branch, head, origin });
+  if (wrong !== null) return wrong;
+  if (detail.baseBranch !== base) {
+    return `the pull request targets ${detail.baseBranch}, not ${base}`;
+  }
+  return null;
 }
 
 /**

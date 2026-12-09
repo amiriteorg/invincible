@@ -443,6 +443,24 @@ NodeTest.test(
       NodeAssert.equal(onOrigin(own), moved);
 
       await NodeAssert.rejects(pushBranch({ project, branch: "bot/docs/none" }), /no branch/);
+
+      // Configured push.followTags and repository pre-push hooks never push tags or run under the server's push.
+      const clean = "bot/docs/cccccccccccc";
+      const cleanPath = NodePath.join(root, "c");
+      await addWorktree({ project, path: cleanPath, branch: clean, base: "main", track: false });
+      const cleanHead = commit(cleanPath, "clean.ts");
+      git(cleanPath, "tag", "-a", "v-local-bot-tag", "-m", "must stay local", cleanHead);
+      git(project, "config", "push.followTags", "true");
+      const hookMarker = NodePath.join(root, "pre-push-ran");
+      const hook = NodePath.join(project, ".git", "hooks", "pre-push");
+      NodeFS.mkdirSync(NodePath.dirname(hook), { recursive: true });
+      NodeFS.writeFileSync(hook, `#!/bin/sh\necho ran > ${JSON.stringify(hookMarker)}\nexit 1\n`, {
+        mode: 0o755,
+      });
+      NodeAssert.equal(await pushBranch({ project, branch: clean }), cleanHead);
+      NodeAssert.equal(onOrigin(clean), cleanHead);
+      NodeAssert.equal(git(origin, "tag", "-l"), "", "annotated tags are never pushed");
+      NodeAssert.equal(NodeFS.existsSync(hookMarker), false, "pre-push hook never runs");
     } finally {
       cleanup();
     }

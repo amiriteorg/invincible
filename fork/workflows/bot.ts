@@ -11,6 +11,7 @@ import {
   applyMemory,
   botBranch,
   botBrief,
+  botPrRefusal,
   botTitle,
   capNote,
   claimRoom,
@@ -34,7 +35,7 @@ import {
   settleRoom,
   taskCeiling,
 } from "./lib/bot.mjs";
-import { prRefusal, repositoryOf } from "./lib/loop.mjs";
+import { repositoryOf } from "./lib/loop.mjs";
 import { ceilingStop, isCodex, modelFor, spentOf } from "./lib/team.mjs";
 import {
   addWorktree,
@@ -475,7 +476,7 @@ const bot = workflow(
           "open/check",
           { returns: Schema.NullOr(Schema.String) },
           Effect.map(pullRequests.read({ project: own.project, url }), (detail) =>
-            prRefusal(detail, { branch, head, origin: origin! }),
+            botPrRefusal(detail, { branch, base: own.base, head, origin: origin! }),
           ),
         );
         pr =
