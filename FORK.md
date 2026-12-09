@@ -359,9 +359,11 @@ actions and scripts they run, the rest) against the list of those a person has r
 then put its line there), runs the fork's own tests (the wording's rules against upstream's new source, the
 source defaults, the test renames, the gate, signing, the phone config), and, with `INVAPP_BUILD_HOST`, builds on that
 machine and looks through the build with `fork/check-dist.mjs`. Then `fork/sync-ultra.sh --gate`. Before a sync with a new
-upstream commit lands, run `INVAPP_BUILD_HOST=root@<host> fork/sync-ultra.sh --baseline` from a clean tree of it: what fails
-there is upstream's own on Ultra, and a failure the gate would meet that isn't in `fork/ultra/known-failing.txt` yet goes
-there first, with why (9 Dec 2026: #143 merged without it, and the gate stopped its deploy on two upstream tests that fail in
+upstream commit lands, run `INVAPP_BUILD_HOST=root@<host> fork/sync-ultra.sh --baseline` from a clean checkout of the sync
+branch (it finds the upstream commit itself, the merge base with `upstream/main`, and lays the fork's `fork/` over it). A test
+of upstream's that fails there is upstream's own on Ultra, and one the gate would meet that isn't in
+`fork/ultra/known-failing.txt` yet goes there first, with why. The baseline's `fork` suite runs the fork's own tests against
+upstream's tree, so its failures are never upstream's and are never listed (9 Dec 2026: #143 merged without it, and the gate stopped its deploy on two upstream tests that fail in
 the shards' sandbox; #144 listed them). On GitHub, `.github/workflows/upstream-sync.yml` does the merge once a day and opens it as
 a pull request: a clean one whose required checks pass lands by itself; a conflict, or a merge whose fork checks failed,
 waits for a person. A sync branch carries upstream's workflows, new ones included, and its checks run them before anyone
