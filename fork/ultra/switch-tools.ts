@@ -24,7 +24,9 @@ function isExecutableFile(file: string): boolean {
 }
 
 function candidates(names: readonly string[], pathEnv: string): string[] {
-  const dirs = pathEnv.split(NodePath.delimiter).filter(Boolean);
+  // Absolute folders only: "." or any relative entry names whatever folder the probe runs in, so a file of that name
+  // there would be taken for the host's tool.
+  const dirs = pathEnv.split(NodePath.delimiter).filter((dir) => NodePath.isAbsolute(dir));
   const found: string[] = [];
   const seen = new Set<string>();
   for (const name of names) {
