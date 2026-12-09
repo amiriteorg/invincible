@@ -24,7 +24,10 @@ import {
   memoryOf,
   newTerminator,
   openerBrief,
+  parseStop,
   prBrief,
+  projectBotTag,
+  projectTag,
   readBot,
   releaseClaim,
   reportLine,
@@ -32,7 +35,9 @@ import {
   roomReport,
   roomThread,
   rosterOf,
+  selectRunsToStop,
   settleRoom,
+  stopNotice,
   taskCeiling,
 } from "./lib/bot.mjs";
 import { repositoryOf } from "./lib/loop.mjs";
@@ -56,6 +61,8 @@ const {
   tags,
   stop,
   start,
+  runs,
+  cancel,
   store,
   threads,
   subject,
@@ -220,8 +227,8 @@ const bot = workflow(
   Effect.fn(function* (payload, run) {
     const name = payload.name;
     yield* title(botTitle(name, payload.text));
-    yield* tags(["bot", `bot:${name}`]);
-    // The record is read once, as the task starts: an edit to it reaches the next task.
+    // The record and canonical project tag are read once in a step so replay never touches the filesystem.
+    // `projectTag` stays optional so in-flight v2 runs that journaled `{ bot, problems, room }` before this change still decode.
     const read = yield* step(
       "record",
       {
@@ -229,14 +236,22 @@ const bot = workflow(
           bot: Schema.NullOr(Bot),
           problems: Schema.Array(Schema.String),
           room: Schema.NullOr(Thread),
+          projectTag: Schema.optional(Schema.String),
         }),
       },
       Effect.gen(function* () {
         const raw = Option.getOrNull(yield* store.entry(botKey(name), Schema.Unknown).get);
         const room = roomThread(Option.getOrNull(yield* roomEntry(payload.project).get));
-        return { ...readBot(name, raw), room };
+        return { ...readBot(name, raw), room, projectTag: projectTag(payload.project) };
       }),
     );
+    yield* tags([
+      "bot",
+      `bot:${name}`,
+      ...(read.projectTag === undefined
+        ? []
+        : [read.projectTag, projectBotTag(read.projectTag, name)]),
+    ]);
     const report = (text: string) =>
       read.room === null
         ? Effect.succeed(false)
@@ -502,17 +517,26 @@ const bot = workflow(
   }),
 );
 
+const ACTIVE_STATUSES = ["running", "waiting", "paused"] as const;
+const RUNS_QUERY_LIMIT = 500;
 const RoomPayload = Schema.Struct({ project: Project, text: Text });
+const RoomRun = Schema.Struct({ name: Schema.String, runId: Schema.String });
+const StopFailure = Schema.Struct({
+  name: Schema.String,
+  runId: Schema.String,
+  reason: Schema.String,
+});
 const RoomResult = Schema.Struct({
-  started: Schema.Array(Schema.Struct({ name: Schema.String, runId: Schema.String })),
+  started: Schema.Array(RoomRun),
+  stopped: Schema.Array(RoomRun),
   unknown: Schema.Array(Schema.String),
   reported: Schema.Boolean,
 });
 
-/** One message of the room: the bots it reaches each start a task, keyed by this run and the bot's name. */
+/** One message of the room: stops matching active bots on a stop command, or starts each bot the message reaches. */
 workflow(
   "room",
-  { version: 1, payload: RoomPayload, returns: RoomResult },
+  { version: 2, payload: RoomPayload, returns: RoomResult },
   Effect.fn(function* (payload, run) {
     yield* title(`Room: ${payload.text.trim().split("\n")[0].trim().slice(0, 60)}`);
     yield* tags(["room"]);
@@ -533,11 +557,122 @@ workflow(
         return { room, roster: rosterOf(entries, payload.project) };
       }),
     );
+    const postRoom = (text: string) =>
+      read.room === null
+        ? Effect.succeed(false)
+        : Effect.map(
+            agent.try("report", {
+              thread: read.room,
+              brief: roomReport({ text, runId: run.id }),
+              timeout: "30 minutes",
+            }),
+            (posted: { outcome: string }) => posted.outcome === "done",
+          );
+    const stopCommand = parseStop(payload.text, read.roster);
+    if (stopCommand !== null) {
+      const found =
+        stopCommand.kind === "usage" || (!stopCommand.all && stopCommand.names.length === 0)
+          ? { targets: [] as Array<typeof RoomRun.Type>, truncated: false }
+          : yield* step(
+              "stop/find",
+              {
+                returns: Schema.Struct({
+                  targets: Schema.Array(RoomRun),
+                  truncated: Schema.Boolean,
+                }),
+              },
+              Effect.gen(function* () {
+                const project = projectTag(payload.project);
+                // Query active statuses explicitly with project-scoped tags so neither completed history nor other projects crowd the 500-row cap.
+                const queryTags = stopCommand.all
+                  ? [project]
+                  : stopCommand.names.map((name: string) => projectBotTag(project, name));
+                let truncated = false;
+                const listed = [];
+                for (const tag of queryTags) {
+                  for (const status of ACTIVE_STATUSES) {
+                    const batch = yield* runs({ workflow: bot, status, tag });
+                    if (batch.length >= RUNS_QUERY_LIMIT) truncated = true;
+                    listed.push(...batch);
+                  }
+                }
+                return {
+                  targets: selectRunsToStop({
+                    runs: listed,
+                    project,
+                    target: stopCommand,
+                  }),
+                  truncated,
+                };
+              }),
+            );
+      // Cancel in a separate journaled step over the snapshot from `stop/find` so a retry never sweeps replacement runs.
+      const cancelled =
+        found.targets.length === 0
+          ? {
+              stopped: [] as Array<typeof RoomRun.Type>,
+              failed: [] as Array<typeof StopFailure.Type>,
+            }
+          : yield* step(
+              "stop/cancel",
+              {
+                returns: Schema.Struct({
+                  stopped: Schema.Array(RoomRun),
+                  failed: Schema.Array(StopFailure),
+                }),
+              },
+              Effect.map(
+                Effect.forEach(
+                  found.targets,
+                  (target: { name: string; runId: string }) =>
+                    cancel(target.runId, "stopped from the room").pipe(
+                      Effect.as({ ok: true as const, ...target }),
+                      Effect.catch((error: unknown) =>
+                        Effect.succeed({
+                          ok: false as const,
+                          ...target,
+                          reason: error instanceof Error ? error.message : String(error),
+                        }),
+                      ),
+                    ),
+                  { concurrency: 4 },
+                ),
+                (results) => ({
+                  stopped: results
+                    .filter((entry: { ok: boolean }) => entry.ok)
+                    .map(({ name, runId }: { name: string; runId: string }) => ({ name, runId })),
+                  failed: results
+                    .filter((entry: { ok: boolean }) => !entry.ok)
+                    .map(
+                      ({
+                        name,
+                        runId,
+                        reason,
+                      }: {
+                        name: string;
+                        runId: string;
+                        reason: string;
+                      }) => ({ name, runId, reason }),
+                    ),
+                }),
+              ),
+            );
+      const reported = yield* postRoom(
+        stopNotice({
+          ...stopCommand,
+          roster: read.roster,
+          stopped: cancelled.stopped,
+          failed: cancelled.failed,
+          truncated: found.truncated,
+        }),
+      );
+      return { started: [], stopped: cancelled.stopped, unknown: stopCommand.unknown, reported };
+    }
     const said = addressed(payload.text, read.roster);
     const started = yield* step(
       "start",
       {
-        returns: Schema.Array(Schema.Struct({ name: Schema.String, runId: Schema.String })),
+        returns: Schema.Array(RoomRun),
       },
       Effect.forEach(said.names, (name: string) =>
         Effect.map(
@@ -551,16 +686,8 @@ workflow(
       ),
     );
     const notice = roomNotice({ names: said.names, unknown: said.unknown, roster: read.roster });
-    let reported = false;
-    if (notice !== null && read.room !== null) {
-      const posted = yield* agent.try("report", {
-        thread: read.room,
-        brief: roomReport({ text: notice, runId: run.id }),
-        timeout: "30 minutes",
-      });
-      reported = posted.outcome === "done";
-    }
-    return { started, unknown: said.unknown, reported };
+    const reported = notice === null ? false : yield* postRoom(notice);
+    return { started, stopped: [], unknown: said.unknown, reported };
   }),
 );
 

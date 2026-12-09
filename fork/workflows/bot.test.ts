@@ -29,7 +29,10 @@ import {
   mergeMemory,
   newTerminator,
   openerBrief,
+  parseStop,
   prBrief,
+  projectBotTag,
+  projectTag,
   readBot,
   releaseClaim,
   reportLine,
@@ -37,7 +40,9 @@ import {
   roomReport,
   roomThread,
   rosterOf,
+  selectRunsToStop,
   settleRoom,
+  stopNotice,
   taskCeiling,
 } from "./lib/bot.mjs";
 
@@ -953,6 +958,293 @@ NodeTest.test(
     NodeAssert.match(
       botPrRefusal({ ...ok, headBranch: "other" }, expected) ?? "",
       /branch is other/,
+    );
+  },
+);
+
+NodeTest.test(
+  "projectTag hashes the canonical project path into a short project:<12-hex> tag",
+  () => {
+    const tag = projectTag("/srv/repos/web");
+    NodeAssert.match(tag, /^project:[0-9a-f]{12}$/);
+    NodeAssert.equal(projectTag("/srv/repos/web/"), tag);
+    NodeAssert.equal(projectTag("/srv/repos/other/../web"), tag);
+    NodeAssert.notEqual(projectTag("/srv/repos/api"), tag);
+    NodeAssert.equal(projectBotTag(tag, "docs"), `${tag}/docs`);
+    NodeAssert.equal(projectBotTag("/srv/repos/web/", "docs"), `${tag}/docs`);
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "bot-project-tag-"));
+    try {
+      const real = NodePath.join(dir, "real");
+      const alias = NodePath.join(dir, "alias");
+      NodeFS.mkdirSync(real);
+      NodeFS.symlinkSync(real, alias);
+      NodeAssert.equal(projectTag(alias), projectTag(real));
+      NodeAssert.equal(projectTag(`${alias}/`), projectTag(real));
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test("parseStop matches explicit stop commands and leaves prose untouched", () => {
+  NodeAssert.deepEqual(parseStop("stop @docs", roster), {
+    kind: "stop",
+    all: false,
+    names: ["docs"],
+    unknown: [],
+  });
+  NodeAssert.deepEqual(parseStop("  STOP @DOCS!  ", roster), {
+    kind: "stop",
+    all: false,
+    names: ["docs"],
+    unknown: [],
+  });
+  NodeAssert.deepEqual(parseStop("stop @docs-, @quiet @docs.", roster), {
+    kind: "stop",
+    all: false,
+    names: ["docs", "quiet"],
+    unknown: [],
+  });
+  NodeAssert.deepEqual(parseStop("stop @all", roster), {
+    kind: "stop",
+    all: true,
+    names: [],
+    unknown: [],
+  });
+  NodeAssert.deepEqual(parseStop("stop all!", roster), {
+    kind: "stop",
+    all: true,
+    names: [],
+    unknown: [],
+  });
+  NodeAssert.deepEqual(parseStop("stop @docs @ghost", roster), {
+    kind: "stop",
+    all: false,
+    names: ["docs"],
+    unknown: ["ghost"],
+  });
+  NodeAssert.deepEqual(parseStop("stop @all @ghost", roster), {
+    kind: "stop",
+    all: true,
+    names: [],
+    unknown: ["ghost"],
+  });
+  for (const bare of ["stop", "STOP!", "  stop. "]) {
+    NodeAssert.deepEqual(
+      parseStop(bare, roster),
+      { kind: "usage", all: false, names: [], unknown: [] },
+      bare,
+    );
+  }
+  for (const prose of [
+    "",
+    "   ",
+    "stop the timer @docs",
+    "@docs stop polling when idle",
+    "please stop @docs",
+    "stop docs",
+    "stop polling",
+    "stop @docs and restart",
+    "stop @docs\nplease",
+    "stop@docs",
+    "[bot report] room: stop @all",
+  ]) {
+    NodeAssert.equal(parseStop(prose, roster), null, prose);
+  }
+});
+
+NodeTest.test(
+  "selectRunsToStop requires a matching project tag and ignores untagged, cross-project, and terminal runs",
+  () => {
+    const mine = projectTag("/srv/repos/web");
+    const other = projectTag("/srv/repos/api");
+    const run = (
+      id: string,
+      tags: ReadonlyArray<string>,
+      status = "running",
+      endedAt: string | null = null,
+    ) => ({ id, status, tags, endedAt });
+    const allRuns = [
+      run("r1", ["bot", "bot:docs", mine, projectBotTag(mine, "docs")], "running"),
+      run("r2", ["bot", projectBotTag(mine, "docs"), "bot:docs", mine], "waiting"),
+      run("r3", ["bot", "bot:tests", mine, projectBotTag(mine, "tests")], "paused"),
+      // Orphaned run whose bot record was removed from the roster, still carrying this project's tag.
+      run("r4", ["bot", "bot:retired", mine, projectBotTag(mine, "retired")], "waiting"),
+      // Untagged run (no project:* tag): MUST NOT match, even when its bot name is in this project's roster.
+      run("r5", ["bot", "bot:quiet"], "running"),
+      // Cross-project run whose bot name ("docs") was later reassigned to this project: MUST NOT match.
+      run("r7", ["bot", "bot:docs", other, projectBotTag(other, "docs")], "running"),
+      // Terminal runs: MUST NOT match.
+      run("r8", ["bot", "bot:docs", mine], "completed", "2026-12-09T00:00:00Z"),
+      run("r9", ["bot", "bot:docs", mine], "cancelled", "2026-12-09T00:00:00Z"),
+      run("r10", ["bot", "bot:docs", mine], "running", "2026-12-09T00:00:00Z"),
+      // Duplicate entry (e.g. returned by overlapping queries).
+      run("r1", ["bot", "bot:docs", mine], "running"),
+    ];
+
+    NodeAssert.deepEqual(
+      selectRunsToStop({
+        runs: allRuns,
+        project: mine,
+        target: { all: false, names: ["docs"] },
+      }),
+      [
+        { name: "docs", runId: "r1" },
+        { name: "docs", runId: "r2" },
+      ],
+    );
+    NodeAssert.deepEqual(
+      selectRunsToStop({
+        runs: allRuns,
+        project: mine,
+        target: { all: false, names: ["quiet"] },
+      }),
+      [],
+    );
+    NodeAssert.deepEqual(
+      selectRunsToStop({
+        runs: allRuns,
+        project: mine,
+        target: { all: true, names: [] },
+      }),
+      [
+        { name: "docs", runId: "r1" },
+        { name: "docs", runId: "r2" },
+        { name: "tests", runId: "r3" },
+        { name: "retired", runId: "r4" },
+      ],
+    );
+  },
+);
+
+NodeTest.test(
+  "stopNotice summarizes stopped runs, idle targets, unknown bots, failures, and 500-row truncation",
+  () => {
+    NodeAssert.equal(
+      stopNotice({
+        kind: "usage",
+        all: false,
+        names: [],
+        unknown: [],
+        roster,
+        stopped: [],
+        failed: [],
+      }),
+      "say stop @name or stop @all to stop running bots.",
+    );
+    NodeAssert.equal(
+      stopNotice({
+        kind: "stop",
+        all: false,
+        names: ["docs"],
+        unknown: [],
+        roster,
+        stopped: [{ name: "docs", runId: "r1" }],
+        failed: [],
+      }),
+      "stopped @docs (1 run).",
+    );
+    NodeAssert.equal(
+      stopNotice({
+        kind: "stop",
+        all: true,
+        names: [],
+        unknown: [],
+        roster,
+        stopped: [
+          { name: "docs", runId: "r1" },
+          { name: "docs", runId: "r2" },
+          { name: "tests", runId: "r3" },
+        ],
+        failed: [],
+      }),
+      "stopped @docs (2 runs), @tests (1 run).",
+    );
+    NodeAssert.equal(
+      stopNotice({
+        kind: "stop",
+        all: false,
+        names: ["docs"],
+        unknown: [],
+        roster,
+        stopped: [],
+        failed: [],
+      }),
+      "nothing running for @docs.",
+    );
+    NodeAssert.equal(
+      stopNotice({
+        kind: "stop",
+        all: true,
+        names: [],
+        unknown: [],
+        roster,
+        stopped: [],
+        failed: [],
+      }),
+      "nothing running in this project.",
+    );
+    NodeAssert.match(
+      stopNotice({
+        kind: "stop",
+        all: false,
+        names: ["docs"],
+        unknown: ["ghost"],
+        roster,
+        stopped: [{ name: "docs", runId: "r1" }],
+        failed: [],
+      }),
+      /stopped @docs \(1 run\).*no bot of this project is named @ghost/,
+    );
+    NodeAssert.match(
+      stopNotice({
+        kind: "stop",
+        all: false,
+        names: [],
+        unknown: ["ghost"],
+        roster: [],
+        stopped: [],
+        failed: [],
+      }),
+      /this project has no bots yet/,
+    );
+    NodeAssert.match(
+      stopNotice({
+        kind: "stop",
+        all: false,
+        names: ["docs"],
+        unknown: [],
+        roster,
+        stopped: [],
+        failed: [{ name: "docs", runId: "r1", reason: "boom" }],
+      }),
+      /couldn't stop 1 run: @docs \(boom\)/,
+    );
+    NodeAssert.equal(
+      stopNotice({
+        kind: "stop",
+        all: true,
+        names: [],
+        unknown: [],
+        roster,
+        stopped: [{ name: "docs", runId: "r1" }],
+        failed: [],
+        truncated: true,
+      }),
+      "stopped @docs (1 run); the 500-row query limit was reached, so more active runs may remain; send stop @all again.",
+    );
+    NodeAssert.equal(
+      stopNotice({
+        kind: "stop",
+        all: false,
+        names: ["docs", "tests"],
+        unknown: [],
+        roster,
+        stopped: [],
+        failed: [],
+        truncated: true,
+      }),
+      "the 500-row query limit was reached, so more active runs may remain; send stop @docs @tests again.",
     );
   },
 );
