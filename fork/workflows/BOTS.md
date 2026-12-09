@@ -97,13 +97,26 @@ who a message is for, and never answers or does one itself.
 
 ## A message
 
-The `room` workflow decides who a message reaches, in plain code (`addressed`):
+The `room` workflow (version 2) decides what a message does, in plain code:
 
-- `@name` reaches the named bots, those that don't listen too. Case doesn't matter, and an address such as
-  `me@example.com` names nobody.
-- `@all`, or no mention, reaches every bot of the project that listens.
-- A name the project has no bot for is reported back to the room. The message still reaches the bots it did name.
 - A message that begins `[bot report` is refused: the run stops and starts nothing, so reports can't loop.
+- A single-line stop command (`parseStop`) stops matching active runs (`running`, `waiting` or `paused`) of this project
+  instead of starting bots:
+  - `stop @name` (or several, such as `stop @docs @tests`) cancels active runs of those bots of this project.
+  - `stop @all` or `stop all` cancels every active bot run of this project.
+  - Bare `stop` posts a usage hint (`say stop @name or stop @all to stop running bots.`) rather than waking bots that
+    listen.
+  - Ordinary prose (`stop the timer @docs`, `@docs stop polling`) and multiline messages are not stop commands and route
+    normally.
+  - Each matched run is cancelled with `T3.cancel`, which interrupts its running agent turn, withdraws open questions,
+    and runs `bot`'s `onEnd` to count spend and clean up its worktree and empty branch. Runs tagged for another project
+    are never cancelled, even if a bot name was reassigned. The room posts one summary report: `[bot report] room: … · <run link>`.
+  - From the CLI, the same cancel is `invapp workflow list --status running` / `invapp workflow cancel <runId>`.
+- Otherwise `addressed` decides who the message reaches:
+  - `@name` reaches the named bots, those that don't listen too. Case doesn't matter, and an address such as
+    `me@example.com` names nobody.
+  - `@all`, or no mention, reaches every bot of the project that listens.
+  - A name the project has no bot for is reported back to the room. The message still reaches the bots it did name.
 
 It starts one `bot` run for each bot reached, keyed `<room run>/<name>`, so a step run again starts no second. When the
 message named a bot that isn't there, or reached nobody, it tells the room: `[bot report] room: … · <run link>`.
@@ -112,7 +125,8 @@ message named a bot that isn't there, or reached nobody, it tells the room: `[bo
 
 The `bot` workflow, version 2:
 
-1. It titles itself `@name: <the message's first line>` and tags itself `bot` and `bot:<name>`.
+1. It titles itself `@name: <the message's first line>` and tags itself `bot`, `bot:<name>`, and `project:<12-hex>` (a
+   short SHA-256 of the canonicalized project path so room `stop` stays scoped to one project).
 2. It reads the record once, with the room's thread, and journals it. A record refused, or one of another project, ends
    the run `refused`, and the room is told why.
 3. It checks the day's cap (see "Spend"), and sets the task's spend ceiling.

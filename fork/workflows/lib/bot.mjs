@@ -3,6 +3,8 @@
 // day's cap and its task's ceiling, and what its report says of a code task's delivery. The workflow loader skips
 // folders, so nothing here loads as a workflow.
 import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 
 import { fenced } from "./checks.mjs";
 import { prRefusal } from "./loop.mjs";
@@ -18,6 +20,13 @@ const BASE = /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/u;
 // A mention: an @ that no word, address or path runs into, and the name after it.
 const MENTION = /(?<![\p{L}\p{N}_.@/+-])@([A-Za-z][A-Za-z0-9-]*)/gu;
 const REPORT = /^\s*\[bot report/iu;
+const BARE_STOP = /^stop[.!]?$/iu;
+const STOP_ALL = /^stop\s+@?all[.!]?$/iu;
+const STOP_TARGETS =
+  /^stop\s+(@[A-Za-z][A-Za-z0-9-]*(?:(?:\s*,\s*|\s+)@[A-Za-z][A-Za-z0-9-]*)*)[.!]?$/iu;
+const PROJECT_TAG_PREFIX = "project:";
+const BOT_TAG_PREFIX = "bot:";
+const ACTIVE_STATUSES = new Set(["running", "waiting", "paused"]);
 const DEFAULT_BUDGET = { taskUsd: 1, dayUsd: 5 };
 const DELIVER = new Set(["answer", "branch", "pr"]);
 // What a record gives as taskUsd to run its tasks with no cap of their own (BOTS.md, "Spend").
@@ -221,6 +230,126 @@ export function roomNotice({ names, unknown, roster }) {
   }
   if (names.length === 0) return `no bot listens without being named: name one of ${listed}.`;
   return null;
+}
+
+/**
+ * Short, canonical project tag (`project:<12-hex-sha256>`) shared by a project's bots so room `stop` stays scoped to
+ * one project without exposing host paths or splitting on trailing slashes or symlinked aliases.
+ */
+export function projectTag(project) {
+  const resolved = NodePath.resolve(project);
+  let canonical = resolved;
+  try {
+    canonical = NodeFS.realpathSync.native(resolved);
+  } catch {
+    // Non-existent paths (e.g. synthetic test paths) fall back to NodePath.resolve.
+  }
+  const hash = NodeCrypto.createHash("sha256").update(canonical).digest("hex").slice(0, 12);
+  return `${PROJECT_TAG_PREFIX}${hash}`;
+}
+
+/**
+ * Parses an explicit single-line room stop command (`stop @name`, `stop @a @b`, `stop @all` / `stop all`, or bare
+ * `stop`). Returns null for ordinary prose, multiline messages, or bot reports so normal tasks route untouched.
+ */
+export function parseStop(text, roster) {
+  if (typeof text !== "string" || isReport(text)) return null;
+  const trimmed = text.trim();
+  if (trimmed === "" || trimmed.includes("\n") || trimmed.includes("\r")) return null;
+  if (BARE_STOP.test(trimmed)) return { kind: "usage", all: false, names: [], unknown: [] };
+  if (STOP_ALL.test(trimmed)) return { kind: "stop", all: true, names: [], unknown: [] };
+  const match = STOP_TARGETS.exec(trimmed);
+  if (match === null) return null;
+  const known = new Set(
+    roster.filter((bot) => nameProblem(bot.name) === null).map((bot) => bot.name),
+  );
+  const mentioned = mentionsOf(match[1]);
+  const all = mentioned.includes("all");
+  const names = [];
+  const unknown = [];
+  for (const name of mentioned) {
+    if (name === "all") continue;
+    if (known.has(name)) {
+      if (!all && !names.includes(name)) names.push(name);
+    } else if (!unknown.includes(name)) {
+      unknown.push(name);
+    }
+  }
+  return { kind: "stop", all, names, unknown };
+}
+
+/**
+ * Picks active bot runs that belong to `project` and match `target`. Runs tagged with another `project:*` tag are
+ * never matched, even if their bot name is in this project's `roster`; legacy v2 runs with no `project:*` tag match
+ * only when their `bot:<name>` is in `roster`.
+ */
+export function selectRunsToStop({ runs, project, roster, target }) {
+  const rosterNames = new Set(
+    roster.filter((bot) => nameProblem(bot.name) === null).map((bot) => bot.name),
+  );
+  const targetNames = new Set(target.names);
+  const seen = new Set();
+  const matched = [];
+  for (const run of runs) {
+    if (seen.has(run.id)) continue;
+    seen.add(run.id);
+    if (run.endedAt !== null || !ACTIVE_STATUSES.has(run.status)) continue;
+    const tags = Array.isArray(run.tags) ? run.tags : [];
+    const botName = tags
+      .find((tag) => typeof tag === "string" && tag.startsWith(BOT_TAG_PREFIX))
+      ?.slice(BOT_TAG_PREFIX.length);
+    const runProject = tags.find(
+      (tag) => typeof tag === "string" && tag.startsWith(PROJECT_TAG_PREFIX),
+    );
+    if (runProject !== undefined) {
+      if (runProject !== project) continue;
+    } else if (botName === undefined || !rosterNames.has(botName)) {
+      continue;
+    }
+    if (!target.all && (botName === undefined || !targetNames.has(botName))) continue;
+    matched.push({ name: botName ?? "bot", runId: run.id });
+  }
+  return matched;
+}
+
+/** Single-line room report summarizing a stop command: stopped counts, idle targets, unknown bots, or failures. */
+export function stopNotice({ kind, all, names, unknown, roster, stopped, failed = [] }) {
+  if (kind === "usage") return "say stop @name or stop @all to stop running bots.";
+  const parts = [];
+  if (stopped.length > 0) {
+    const counts = new Map();
+    for (const entry of stopped) counts.set(entry.name, (counts.get(entry.name) ?? 0) + 1);
+    const summary = [...counts].map(
+      ([name, count]) => `@${name} (${count} ${count === 1 ? "run" : "runs"})`,
+    );
+    parts.push(`stopped ${summary.join(", ")}`);
+  } else if (failed.length === 0 && (all || names.length > 0)) {
+    parts.push(
+      all
+        ? "nothing running in this project"
+        : `nothing running for ${names.map((name) => `@${name}`).join(", ")}`,
+    );
+  }
+  if (failed.length > 0) {
+    parts.push(
+      `couldn't stop ${failed.length} ${failed.length === 1 ? "run" : "runs"}: ${failed
+        .map((entry) => `@${entry.name} (${entry.reason})`)
+        .join(", ")}`,
+    );
+  }
+  if (unknown.length > 0) {
+    if (roster.length === 0) {
+      parts.push(
+        "this project has no bots yet: a bot is its record, bots/<name>, in the workflow store",
+      );
+    } else {
+      const listed = roster.map((bot) => `@${bot.name}`).join(", ");
+      parts.push(
+        `no bot of this project is named ${unknown.map((name) => `@${name}`).join(", ")}: its bots are ${listed}`,
+      );
+    }
+  }
+  return `${parts.join("; ")}.`;
 }
 
 /** The run's name in lists: the bot, and the task's first line, cut short. */
