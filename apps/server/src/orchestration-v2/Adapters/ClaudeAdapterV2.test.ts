@@ -306,6 +306,26 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
     assert.isUndefined(options.extraArgs?.["dangerously-skip-permissions"]);
   });
 
+  it("gives a workflow's spend ceiling on the thread's model to Claude as its budget", () => {
+    const budgetOf = (value?: string) =>
+      ClaudeAdapterV2.makeClaudeQueryOptions({
+        modelSelection: {
+          ...CLAUDE_TEST_MODEL_SELECTION,
+          options: [
+            ...(CLAUDE_TEST_MODEL_SELECTION.options ?? []),
+            ...(value === undefined ? [] : [{ id: "spendCeilingUsd", value }]),
+          ],
+        },
+        nativeThreadId: "native-spend-ceiling",
+        resume: false,
+        cwd: "/workspace",
+      }).maxBudgetUsd;
+    assert.equal(budgetOf("1.25"), 1.25);
+    assert.isUndefined(budgetOf());
+    assert.isUndefined(budgetOf("none"));
+    assert.isUndefined(budgetOf("0"));
+  });
+
   it("passes the thread's other folders and every --add-dir and --plugin-dir launch directory to Claude", () => {
     const options = ClaudeAdapterV2.makeClaudeQueryOptions({
       modelSelection: CLAUDE_TEST_MODEL_SELECTION,
