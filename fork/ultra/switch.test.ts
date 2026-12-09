@@ -1,44 +1,31 @@
 // Run: node --test fork/ultra/switch.test.ts
 // A zone's release goes live (fork/ultra/switch.sh, as release.sh runs it) in folders here: the database's snapshot is in
 // place before current moves, one that isn't whole (or kept) stops the release, five stay; current and the two others placed
-// most recently stay. Root's commands are stood in for; GNU's ln and mv (gln, gmv on a Mac) and Bash 5 do the moving.
+// most recently stay. Root's commands are stood in for; host ln (-sfnT, -f), mv (-T), timeout and Bash 5+ do the moving.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
+import {
+  findSwitchTools,
+  supportsBash,
+  supportsLn,
+  supportsMv,
+  supportsTimeout,
+  switchToolsSkip,
+} from "./switch-tools.ts";
 
 const ULTRA = import.meta.dirname;
-/** A command's whole path, found before the stand-ins are on PATH: a stand-in named ln must never run itself. */
+/** A command's whole path, found before the stand-ins are on PATH: a stand-in named date must never run itself. */
 const which = (command: string) =>
   NodeChildProcess.spawnSync("sh", ["-c", `command -v ${command}`], {
     encoding: "utf8",
   }).stdout.trim();
-const gnuTool = (tool: string) =>
-  [tool, `g${tool}`]
-    .map(which)
-    .find(
-      (path) =>
-        path.startsWith("/") &&
-        NodeChildProcess.spawnSync(path, ["--version"], { encoding: "utf8" }).stdout?.includes(
-          "GNU",
-        ),
-    ) ?? null;
-/** GNU's ln and mv, which switch.sh's moves need (-T), by their whole paths; null where there are none. */
-const GNU = (["ln", "mv"] as const).map(gnuTool);
-/** A Bash of 5 or more (switch.sh reads EPOCHREALTIME), as Ultra has; a Mac's own is 3.2. */
-const BASH = ["bash", "/opt/homebrew/bin/bash", "/usr/local/bin/bash", "/bin/bash"].find(
-  (bash) =>
-    Number(
-      NodeChildProcess.spawnSync(bash, ["-c", "echo ${BASH_VERSINFO[0]}"], { encoding: "utf8" })
-        .stdout,
-    ) >= 5,
-);
-const gnu =
-  GNU.every((tool) => tool !== null) && BASH !== undefined
-    ? {}
-    : { skip: "no GNU ln and mv, or no Bash 5, here (on a Mac: brew install coreutils bash)" };
+/** Host ln (-sfnT, -f), mv (-T), timeout (exit 124), and Bash 5+ (EPOCHREALTIME), probed by behavior. */
+const TOOLS = findSwitchTools();
+const host = switchToolsSkip(TOOLS);
 
 const sha = (n: number) => `${String(n).repeat(12).slice(0, 12)}${"0".repeat(28)}`;
 const A = sha(1);
@@ -113,9 +100,10 @@ const STUBS: Readonly<Record<string, string>> = {
     'if [ "${*: -1}" = "$CURRENT" ]; then n=$(ls "$STATE" | grep -c "^at-move" || true); ls "$BACKUPS" > "$STATE/at-move-$n" 2> /dev/null || true; fi',
     'case "$1" in *.sqlite.new) [ ! -e "$STATE/keeping-fails" ] || exit 1 ;; esac',
     'case "${*: -1}" in */history.incomplete) [ ! -e "$STATE/marking-fails" ] || exit 1 ;; esac',
-    'exec "$GNU_MV" "$@"',
+    'exec "$TOOL_MV" "$@"',
   ].join("\n"),
-  ln: 'exec "$GNU_LN" "$@"',
+  ln: 'exec "$TOOL_LN" "$@"',
+  timeout: 'exec "$TOOL_TIMEOUT" "$@"',
 };
 
 /**
@@ -179,7 +167,7 @@ function zone(options: {
       "set -euo pipefail",
       'switch_to "$@"',
     ].join("\n");
-    const ran = NodeChildProcess.spawnSync(BASH ?? "bash", ["-s", "--", ...args], {
+    const ran = NodeChildProcess.spawnSync(TOOLS.bash ?? "bash", ["-s", "--", ...args], {
       input: script,
       encoding: "utf8",
       env: {
@@ -191,8 +179,9 @@ function zone(options: {
         STATE: state,
         BACKUPS: backups,
         CURRENT: NodePath.join(base, "current"),
-        GNU_LN: GNU[0] ?? "ln",
-        GNU_MV: GNU[1] ?? "mv",
+        TOOL_LN: TOOLS.ln ?? "/bin/false",
+        TOOL_MV: TOOLS.mv ?? "/bin/false",
+        TOOL_TIMEOUT: TOOLS.timeout ?? "/bin/false",
       },
     });
     const calls = NodeFS.existsSync(NodePath.join(state, "calls"))
@@ -231,7 +220,7 @@ const SNAPSHOT_OF_A = new RegExp(`^${A.slice(0, 12)}-\\d{8}T\\d{6}Z\\.sqlite$`);
 
 NodeTest.test(
   "the database's snapshot is in place, whole and root's alone, before current moves",
-  gnu,
+  host,
   () => {
     const z = zone({ releases: [A, B], current: A, answers: [B] });
     try {
@@ -281,7 +270,7 @@ for (const [why, setUp] of [
       NodeFS.writeFileSync(NodePath.join(z.data, "statev2.sqlite"), "not a database\n"),
   ],
 ] as const)
-  NodeTest.test(`a database that ${why} stops the release before current moves`, gnu, () => {
+  NodeTest.test(`a database that ${why} stops the release before current moves`, host, () => {
     const z = zone({ releases: [A, B], current: A, answers: [B], threads: null });
     try {
       setUp(z);
@@ -301,7 +290,7 @@ for (const [why, setUp] of [
 
 NodeTest.test(
   "a refused release leaves the zone's unit as it was, byte for byte, and drops the one it brought",
-  gnu,
+  host,
   () => {
     const z = zone({ releases: [A, B], current: A, answers: [B], threads: null });
     try {
@@ -319,7 +308,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a release past its gate puts its unit in place; one that doesn't answer puts the one before back",
-  gnu,
+  host,
   () => {
     const z = zone({ releases: [A, B, sha(3)], current: A, answers: [A, B] });
     try {
@@ -338,7 +327,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("a release with no unit staged for it is refused before anything moves", gnu, () => {
+NodeTest.test("a release with no unit staged for it is refused before anything moves", host, () => {
   const z = zone({ releases: [A, B], current: A, answers: [B], staged: false });
   try {
     const unit = NodeFS.readFileSync(z.unit);
@@ -356,7 +345,7 @@ NodeTest.test("a release with no unit staged for it is refused before anything m
 
 NodeTest.test(
   "a restart that fails or doesn't answer puts the unit before back, onto the same release too, which starts again",
-  gnu,
+  host,
   () => {
     for (const how of ["fails", "doesn't answer"] as const) {
       const z = zone({ releases: [A], current: A, answers: how === "fails" ? [A] : [] });
@@ -388,7 +377,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a release whose process was replaced, before it answered or as its watch ended, isn't live",
-  gnu,
+  host,
   () => {
     for (const at of ["1", "2"]) {
       const z = zone({ releases: [A, B], current: A, answers: [A, B] });
@@ -413,7 +402,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a release that didn't finish leaves the unit the zone ran under to go back to, not its own",
-  gnu,
+  host,
   () => {
     const z = zone({ releases: [A, B], current: A, answers: [A] });
     try {
@@ -437,7 +426,7 @@ NodeTest.test(
 
 NodeTest.test(
   "the unit before stays beside the zone's till a release answers, and goes then",
-  gnu,
+  host,
   () => {
     const z = zone({ releases: [A, B], current: A, answers: [B] });
     try {
@@ -454,7 +443,7 @@ NodeTest.test(
 
 NodeTest.test(
   "current moves only with a restart: switch_to takes no --no-start, release.sh --candidate alone",
-  gnu,
+  host,
   () => {
     const z = zone({ releases: [A, B], current: A, answers: [A, B] });
     try {
@@ -669,7 +658,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("the zone's Node switches under the zone's lock, by one rename", gnu, async () => {
+NodeTest.test("the zone's Node switches under the zone's lock, by one rename", host, async () => {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-node-"));
   const at = (...parts: string[]) => NodePath.join(dir, ...parts);
   let release: NodeChildProcess.ChildProcess | undefined;
@@ -679,10 +668,10 @@ NodeTest.test("the zone's Node switches under the zone's lock, by one rename", g
     for (const one of ["base/node-v1", "base/node-v2", "bin"])
       NodeFS.mkdirSync(at(one), { recursive: true });
     NodeFS.symlinkSync("node-v1", at("base/node"));
-    NodeFS.writeFileSync(at("bin/ln"), `#!/usr/bin/env bash\nexec '${GNU[0]}' "$@"\n`, {
+    NodeFS.writeFileSync(at("bin/ln"), '#!/usr/bin/env bash\nexec "$TOOL_LN" "$@"\n', {
       mode: 0o755,
     });
-    NodeFS.writeFileSync(at("bin/mv"), `#!/usr/bin/env bash\nexec '${GNU[1]}' "$@"\n`, {
+    NodeFS.writeFileSync(at("bin/mv"), '#!/usr/bin/env bash\nexec "$TOOL_MV" "$@"\n', {
       mode: 0o755,
     });
     // flock as util-linux's, that says when it waits.
@@ -706,13 +695,19 @@ NodeTest.test("the zone's Node switches under the zone's lock, by one rename", g
     await new Promise<void>((resolve) => release!.stdout!.once("data", () => resolve()));
     // Already the Node asked for (setup.sh run again for its rules, say): nothing waits for the release, nothing moves.
     same = NodeChildProcess.spawn(
-      BASH ?? "bash",
+      TOOLS.bash ?? "bash",
       [
         "-c",
         `. '${NodePath.join(ULTRA, "zone.sh")}'; ZONE_BASE='${at("base")}' ZONE_LOCK='${at("zone.lock")}'; use_node v1`,
       ],
       {
-        env: { PATH: `${at("bin")}:${process.env.PATH}`, INVAPP_ZONE: "t1", INVAPP_PORT: "7400" },
+        env: {
+          PATH: `${at("bin")}:${process.env.PATH}`,
+          INVAPP_ZONE: "t1",
+          INVAPP_PORT: "7400",
+          TOOL_LN: TOOLS.ln ?? "/bin/false",
+          TOOL_MV: TOOLS.mv ?? "/bin/false",
+        },
         stdio: ["ignore", "pipe", "ignore"],
       },
     );
@@ -726,13 +721,19 @@ NodeTest.test("the zone's Node switches under the zone's lock, by one rename", g
     NodeAssert.equal(NodeFS.readlinkSync(at("base/node")), "node-v1");
     // Another Node waits for it.
     switching = NodeChildProcess.spawn(
-      BASH ?? "bash",
+      TOOLS.bash ?? "bash",
       [
         "-c",
         `. '${NodePath.join(ULTRA, "zone.sh")}'; ZONE_BASE='${at("base")}' ZONE_LOCK='${at("zone.lock")}'; use_node v2`,
       ],
       {
-        env: { PATH: `${at("bin")}:${process.env.PATH}`, INVAPP_ZONE: "t1", INVAPP_PORT: "7400" },
+        env: {
+          PATH: `${at("bin")}:${process.env.PATH}`,
+          INVAPP_ZONE: "t1",
+          INVAPP_PORT: "7400",
+          TOOL_LN: TOOLS.ln ?? "/bin/false",
+          TOOL_MV: TOOLS.mv ?? "/bin/false",
+        },
         stdio: ["ignore", "pipe", "ignore"],
       },
     );
@@ -759,7 +760,7 @@ NodeTest.test("the zone's Node switches under the zone's lock, by one rename", g
   }
 });
 
-NodeTest.test("the five newest snapshots stay", gnu, () => {
+NodeTest.test("the five newest snapshots stay", host, () => {
   const z = zone({ releases: [A, B], current: A, answers: [B] });
   try {
     NodeFS.mkdirSync(z.backups);
@@ -784,7 +785,7 @@ NodeTest.test("the five newest snapshots stay", gnu, () => {
   }
 });
 
-NodeTest.test("a snapshot that can't be set aside goes, and says so", gnu, () => {
+NodeTest.test("a snapshot that can't be set aside goes, and says so", host, () => {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-set-aside-"));
   try {
     const snapshot = NodePath.join(dir, `${A.slice(0, 12)}-20261206T120000Z.sqlite`);
@@ -793,7 +794,7 @@ NodeTest.test("a snapshot that can't be set aside goes, and says so", gnu, () =>
     NodeFS.mkdirSync(NodePath.join(dir, "bin"));
     NodeFS.writeFileSync(NodePath.join(dir, "bin", "mv"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     const ran = NodeChildProcess.spawnSync(
-      BASH ?? "bash",
+      TOOLS.bash ?? "bash",
       ["-c", `. '${NodePath.join(ULTRA, "switch.sh")}'; set_aside '${snapshot}'`],
       {
         encoding: "utf8",
@@ -807,7 +808,7 @@ NodeTest.test("a snapshot that can't be set aside goes, and says so", gnu, () =>
   }
 });
 
-NodeTest.test("the five newest snapshots set aside stay too, and older ones go", gnu, () => {
+NodeTest.test("the five newest snapshots set aside stay too, and older ones go", host, () => {
   const z = zone({ releases: [A, B], current: A, answers: [B] });
   try {
     NodeFS.mkdirSync(z.backups);
@@ -835,7 +836,7 @@ NodeTest.test("the five newest snapshots set aside stay too, and older ones go",
 
 NodeTest.test(
   "a zone's first release, with no live release and no database yet, needs no snapshot",
-  gnu,
+  host,
   () => {
     const z = zone({ releases: [A, B], answers: [B], threads: null });
     try {
@@ -849,7 +850,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("a zone with a live release and no database refuses the release", gnu, () => {
+NodeTest.test("a zone with a live release and no database refuses the release", host, () => {
   const z = zone({ releases: [A, B], current: A, answers: [B], threads: null });
   try {
     const ran = z.run(B);
@@ -865,7 +866,7 @@ NodeTest.test("a zone with a live release and no database refuses the release", 
   }
 });
 
-NodeTest.test("a snapshot that can't be kept stops the release before current moves", gnu, () => {
+NodeTest.test("a snapshot that can't be kept stops the release before current moves", host, () => {
   const z = zone({ releases: [A, B], current: A, answers: [B] });
   try {
     NodeFS.writeFileSync(NodePath.join(z.state, "keeping-fails"), "");
@@ -882,7 +883,7 @@ NodeTest.test("a snapshot that can't be kept stops the release before current mo
 
 NodeTest.test(
   "once a release answers, current and the two others placed most recently stay, whatever their folders' times",
-  gnu,
+  host,
   () => {
     const releases = [1, 2, 3, 4, 5, 6].map(sha);
     // Placed 1, 3, 2, 4, the folders' times saying otherwise; 6 was staged and never placed (a candidate).
@@ -910,7 +911,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("a release gone back from stays, to go forward to again", gnu, () => {
+NodeTest.test("a release gone back from stays, to go forward to again", host, () => {
   const C = sha(3);
   const D = sha(4);
   const z = zone({ releases: [A, B, C], current: C, placed: [A, B, C], answers: [A, B, C] });
@@ -933,7 +934,7 @@ NodeTest.test("a release gone back from stays, to go forward to again", gnu, () 
 
 NodeTest.test(
   "releases placed back and forth never push an older one out of the history",
-  gnu,
+  host,
   () => {
     const C = sha(3);
     const D = sha(4);
@@ -965,7 +966,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a history that can't be written stops pruning, release after release, and says so",
-  gnu,
+  host,
   () => {
     const Z = sha(9);
     const C = sha(3);
@@ -1021,7 +1022,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a history that can't be marked before current moves refuses the move, and the zone stays as it was",
-  gnu,
+  host,
   () => {
     const z = zone({ releases: [A, B], current: A, placed: [A], answers: [A, B] });
     try {
@@ -1048,7 +1049,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a placing whose line and mark both can't be written after current moved still stops pruning",
-  gnu,
+  host,
   () => {
     const Z = sha(9);
     const C = sha(3);
@@ -1079,7 +1080,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a mark a placing cut short left behind becomes history.incomplete, and nothing is pruned",
-  gnu,
+  host,
   () => {
     const Z = sha(9);
     const C = sha(3);
@@ -1104,7 +1105,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("with no history yet, the newest folders stay beside current", gnu, () => {
+NodeTest.test("with no history yet, the newest folders stay beside current", host, () => {
   const releases = [1, 2, 3, 4, 5, 6].map(sha);
   const z = zone({ releases, current: releases[3], answers: [releases[4]!] });
   try {
@@ -1118,7 +1119,7 @@ NodeTest.test("with no history yet, the newest folders stay beside current", gnu
 
 NodeTest.test(
   "a release that doesn't answer goes back to the one before, and nothing is pruned",
-  gnu,
+  host,
   () => {
     const releases = [1, 2, 3, 4].map(sha);
     const z = zone({ releases, current: releases[2], answers: [releases[2]!] });
@@ -1148,3 +1149,201 @@ NodeTest.test("release.sh puts a release live through switch.sh, after its check
       `${caller} sends switch.sh between zone.sh and release.sh`,
     );
 });
+
+NodeTest.test("feature probes reject fake-GNU stubs lacking -T and broken timeout/bash", () => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-tools-bad-"));
+  try {
+    const writeBin = (subdir: string, name: string, body: string) => {
+      const folder = NodePath.join(dir, subdir);
+      NodeFS.mkdirSync(folder, { recursive: true });
+      const file = NodePath.join(folder, name);
+      NodeFS.writeFileSync(file, body, { mode: 0o755 });
+      return file;
+    };
+    // Claims "GNU" on --version, yet fails on -T.
+    const fakeGnuDir = NodePath.join(dir, "fake-gnu");
+    const lnRejectsT = writeBin(
+      "fake-gnu",
+      "ln",
+      '#!/bin/sh\nif [ "$1" = --version ]; then echo "ln (GNU coreutils) 9.4"; exit 0; fi\nexit 1\n',
+    );
+    const mvRejectsT = writeBin(
+      "fake-gnu",
+      "mv",
+      '#!/bin/sh\nif [ "$1" = --version ]; then echo "mv (GNU coreutils) 9.4"; exit 0; fi\nexit 1\n',
+    );
+    const badTimeout = writeBin(
+      "fake-gnu",
+      "timeout",
+      `#!/bin/sh\nif [ "$1" = --version ]; then echo "timeout (GNU coreutils) 9.4"; exit 0; fi\nshift\nexec "$@"\n`,
+    );
+    const oldBash = writeBin(
+      "fake-gnu",
+      "bash",
+      '#!/bin/sh\nif [ "$1" = --version ]; then echo "GNU bash, version 3.2.57"; exit 0; fi\necho "3 "\n',
+    );
+    NodeAssert.equal(supportsLn(lnRejectsT), false);
+    NodeAssert.equal(supportsMv(mvRejectsT), false);
+    NodeAssert.equal(supportsTimeout(badTimeout), false);
+    NodeAssert.equal(supportsBash(oldBash), false);
+    const missing = findSwitchTools({ path: fakeGnuDir, extraBash: [] });
+    NodeAssert.deepEqual(missing, { ln: null, mv: null, timeout: null, bash: null });
+    NodeAssert.match(
+      switchToolsSkip(missing).skip ?? "",
+      /missing ln \(-sfnT, -f\), mv \(-T\), timeout \(exit 124\), bash \(>= 5, EPOCHREALTIME\)/,
+    );
+
+    // Silently ignores -T (exits 0 while putting links/files inside a directory instead of refusing or replacing).
+    const lnIgnoresT = writeBin(
+      "ignores-t",
+      "ln",
+      `#!/bin/sh\nexec '${process.execPath}' -e '
+const fs = require("node:fs"), path = require("node:path");
+const [flag, target, dest] = process.argv.slice(1);
+if (flag === "-f") { fs.rmSync(dest, { force: true }); fs.linkSync(target, dest); process.exit(0); }
+const st = fs.lstatSync(dest);
+if (st.isDirectory()) { fs.symlinkSync(target, path.join(dest, path.basename(target))); process.exit(0); }
+fs.rmSync(dest, { force: true }); fs.symlinkSync(target, dest);
+' "$@"\n`,
+    );
+    const mvIgnoresT = writeBin(
+      "ignores-t",
+      "mv",
+      `#!/bin/sh\nexec '${process.execPath}' -e '
+const fs = require("node:fs"), path = require("node:path");
+const args = process.argv.slice(1).filter((a) => a !== "-T" && a !== "-f");
+const [src, dest] = args;
+if (fs.existsSync(dest) && fs.statSync(dest).isDirectory()) {
+  fs.renameSync(src, path.join(dest, path.basename(src)));
+} else {
+  fs.renameSync(src, dest);
+}
+' "$@"\n`,
+    );
+    const timeoutWrongCode = writeBin(
+      "ignores-t",
+      "timeout",
+      `#!/bin/sh\nif [ "$1" = 0.1 ]; then exit 1; fi\nshift\nexec "$@"\n`,
+    );
+    NodeAssert.equal(supportsLn(lnIgnoresT), false);
+    NodeAssert.equal(supportsMv(mvIgnoresT), false);
+    NodeAssert.equal(supportsTimeout(timeoutWrongCode), false);
+  } finally {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+NodeTest.test(
+  "feature probes accept uutils-style tools on PATH, skip stubs lacking -T, and gate switch/rollback tests",
+  host,
+  () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-tools-uutils-"));
+    try {
+      const uutilsBin = NodePath.join(dir, "uutils");
+      const brokenFirstBin = NodePath.join(dir, "broken-first");
+      const noLnTDir = NodePath.join(dir, "no-ln-t");
+      const noMvTDir = NodePath.join(dir, "no-mv-t");
+      for (const one of [uutilsBin, brokenFirstBin, noLnTDir, noMvTDir]) NodeFS.mkdirSync(one);
+
+      const wrapUutils = (folder: string, name: string, target: string) =>
+        NodeFS.writeFileSync(
+          NodePath.join(folder, name),
+          `#!/bin/sh\nif [ "$1" = --version ]; then echo "${name} (uutils coreutils) 0.10.0"; exit 0; fi\nexec '${target}' "$@"\n`,
+          { mode: 0o755 },
+        );
+      const writeNoT = (folder: string, name: string) =>
+        NodeFS.writeFileSync(
+          NodePath.join(folder, name),
+          `#!/bin/sh\nif [ "$1" = --version ]; then echo "${name} (GNU coreutils) 9.4"; exit 0; fi\nexit 1\n`,
+          { mode: 0o755 },
+        );
+
+      wrapUutils(uutilsBin, "ln", TOOLS.ln!);
+      wrapUutils(uutilsBin, "mv", TOOLS.mv!);
+      wrapUutils(uutilsBin, "timeout", TOOLS.timeout!);
+      NodeFS.symlinkSync(TOOLS.bash!, NodePath.join(uutilsBin, "bash"));
+      NodeFS.symlinkSync(process.execPath, NodePath.join(uutilsBin, "node"));
+      const python3 = which("python3");
+      if (python3.startsWith("/")) NodeFS.symlinkSync(python3, NodePath.join(uutilsBin, "python3"));
+
+      // Accepts uutils-style wrappers (zero "GNU" in --version).
+      const found = findSwitchTools({ path: uutilsBin, extraBash: [] });
+      NodeAssert.deepEqual(found, {
+        ln: NodePath.join(uutilsBin, "ln"),
+        mv: NodePath.join(uutilsBin, "mv"),
+        timeout: NodePath.join(uutilsBin, "timeout"),
+        bash: NodePath.join(uutilsBin, "bash"),
+      });
+      NodeAssert.deepEqual(switchToolsSkip(found), {});
+
+      // Skips a stub lacking -T earlier on PATH and picks the working uutils wrapper after it.
+      writeNoT(brokenFirstBin, "ln");
+      writeNoT(brokenFirstBin, "mv");
+      const fallback = findSwitchTools({
+        path: `${brokenFirstBin}${NodePath.delimiter}${uutilsBin}`,
+        extraBash: [],
+      });
+      NodeAssert.deepEqual(fallback, found);
+
+      const runSub = (file: string, pattern: string, pathEnv: string) => {
+        const env: NodeJS.ProcessEnv = { ...process.env, PATH: pathEnv };
+        delete env.NODE_TEST_CONTEXT;
+        return NodeChildProcess.spawnSync(
+          process.execPath,
+          [
+            "--test",
+            "--test-reporter=spec",
+            `--test-name-pattern=${pattern}`,
+            NodePath.join(ULTRA, file),
+          ],
+          { encoding: "utf8", env },
+        );
+      };
+
+      // Both switch.test.ts and rollback.test.ts run and pass under a uutils-only PATH (no gln/gmv, no GNU --version).
+      const uutilsPath = `${uutilsBin}:/usr/bin:/bin`;
+      const swPass = runSub("switch.test.ts", "^the five newest snapshots stay$", uutilsPath);
+      NodeAssert.equal(swPass.status, 0, swPass.stdout + swPass.stderr);
+      NodeAssert.match(swPass.stdout, /ℹ pass 1\b/u, swPass.stdout);
+      NodeAssert.match(swPass.stdout, /ℹ skipped 0\b/u, swPass.stdout);
+
+      const rbPass = runSub(
+        "rollback.test.ts",
+        "^no rollback where the release before has no snapshot to put back or compare$",
+        uutilsPath,
+      );
+      NodeAssert.equal(rbPass.status, 0, rbPass.stdout + rbPass.stderr);
+      NodeAssert.match(rbPass.stdout, /ℹ pass 1\b/u, rbPass.stdout);
+      NodeAssert.match(rbPass.stdout, /ℹ skipped 0\b/u, rbPass.stdout);
+
+      // With a fake-GNU stub lacking -T as the only ln or mv on PATH, tests skip cleanly with the missing feature named.
+      writeNoT(noLnTDir, "ln");
+      wrapUutils(noLnTDir, "mv", TOOLS.mv!);
+      wrapUutils(noLnTDir, "timeout", TOOLS.timeout!);
+      NodeFS.symlinkSync(TOOLS.bash!, NodePath.join(noLnTDir, "bash"));
+      NodeFS.symlinkSync("/bin/sh", NodePath.join(noLnTDir, "sh"));
+      const swSkip = runSub("switch.test.ts", "^the five newest snapshots stay$", noLnTDir);
+      NodeAssert.equal(swSkip.status, 0, swSkip.stdout + swSkip.stderr);
+      NodeAssert.match(swSkip.stdout, /ℹ pass 0\b/u, swSkip.stdout);
+      NodeAssert.match(swSkip.stdout, /ℹ skipped 1\b/u, swSkip.stdout);
+      NodeAssert.match(swSkip.stdout, /missing ln \(-sfnT, -f\)/u, swSkip.stdout);
+
+      wrapUutils(noMvTDir, "ln", TOOLS.ln!);
+      writeNoT(noMvTDir, "mv");
+      wrapUutils(noMvTDir, "timeout", TOOLS.timeout!);
+      NodeFS.symlinkSync(TOOLS.bash!, NodePath.join(noMvTDir, "bash"));
+      NodeFS.symlinkSync("/bin/sh", NodePath.join(noMvTDir, "sh"));
+      const rbSkip = runSub(
+        "rollback.test.ts",
+        "^no rollback where the release before has no snapshot to put back or compare$",
+        noMvTDir,
+      );
+      NodeAssert.equal(rbSkip.status, 0, rbSkip.stdout + rbSkip.stderr);
+      NodeAssert.match(rbSkip.stdout, /ℹ pass 0\b/u, rbSkip.stdout);
+      NodeAssert.match(rbSkip.stdout, /ℹ skipped 1\b/u, rbSkip.stdout);
+      NodeAssert.match(rbSkip.stdout, /missing mv \(-T\)/u, rbSkip.stdout);
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
