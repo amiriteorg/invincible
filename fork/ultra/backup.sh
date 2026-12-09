@@ -10,6 +10,10 @@
 #   drill  the zone's newest object comes back whole: listed, one this machine put (its key and sha256 in offsite.log), at
 #          most 36 hours old, downloaded, its size and sha256 what was put, an age file to an X25519 recipient. Opening it
 #          takes the identity: fork/ultra/userdata.py verify, elsewhere.
+#   list   the zone's objects in the bucket, a key and a size a line, for a teardown to say what is left there; nothing is
+#          deleted (deleting is a root step of its own).
+# A zone whose data stays on this machine (root's $ZONE_ETC/offsite-off, the review zone's) is neither backed up nor drilled,
+# and a run under way when the marker is placed puts nothing it took after.
 # The bucket's key never reaches an argument list or the log: curl reads it on its stdin (-K -). No request waits on the
 # bucket for more than 10 minutes (--max-time), and a backup waits for a release going in 25 at most: its unit's 60 hold both.
 set -euo pipefail
@@ -17,7 +21,12 @@ set -euo pipefail
 # shellcheck source=fork/ultra/zone.sh
 [ -n "${ZONE_BASE:-}" ] || . "$(dirname "$0")/zone.sh"
 MODE=${1:-}
-case "$MODE" in run | drill) ;; *) echo "usage: backup.sh run|drill" >&2; exit 2 ;; esac
+case "$MODE" in run | drill | list) ;; *) echo "usage: backup.sh run|drill|list" >&2; exit 2 ;; esac
+offsite_off() { # <what is left undone>
+  [ -e "$ZONE_ETC/offsite-off" ] || return 1
+  echo "zone $INVAPP_ZONE keeps its data on this machine ($ZONE_ETC/offsite-off): $1"
+}
+if [ "$MODE" != list ] && offsite_off "no $MODE"; then exit 0; fi
 CREDS=${CREDENTIALS_DIRECTORY:?no credentials: its unit loads the bucket key and the recipient (LoadCredential=)}
 PREFIX=invz-$INVAPP_ZONE
 fail() { echo "backup of zone $INVAPP_ZONE: $*" >&2; exit 1; }
@@ -86,6 +95,9 @@ run() {
     fail "its data couldn't be packed and encrypted"
   # Packed and encrypted to a file of its own: the hashing and the upload, minutes on a slow bucket, need no lock.
   exec 9<&-
+  # The marker looked at again once the snapshot is taken: a run that passed the first look before it was placed (it
+  # waited on a release, say) may hold what came after it. So what is put was always taken before the marker.
+  if offsite_off "placed during this run, its snapshot discarded and nothing put"; then exit 0; fi
   sum=$(sha256 "$OUT")
   size=$(wc -c < "$OUT" | tr -d ' ')
   # The bucket checks the body against its sha256 (x-amz-content-sha256, which the signature covers); the drill reads
@@ -97,22 +109,41 @@ run() {
   echo "put $key: $size bytes, sha256 $sum"
 }
 
-drill() {
-  local xml body headers status list newest key listed stamp ago size sum said logged
-  # In a folder of its own, a global for the trap that removes it when the script ends.
-  TEMP=$(mktemp -d)
-  trap 'rm -rf "$TEMP"' EXIT
-  xml=$TEMP/list.xml body=$TEMP/object headers=$TEMP/headers
+# The zone's objects in the bucket, "<key> <size>" a line: one page, which a zone's 90 days of backups fit in. In $TEMP.
+objects() {
+  local xml=$TEMP/list.xml status
   status=$(S3_BODY=$xml s3 GET "?list-type=2&prefix=$PREFIX%2F&max-keys=1000") || true
   [ "$status" = 200 ] || fail "the bucket answered ${status:-nothing} to listing $PREFIX/"
-  list=$(python3 -I -c 'import sys, xml.etree.ElementTree as ET
+  python3 -I -c 'import sys, xml.etree.ElementTree as ET
 ns = {"s": "http://s3.amazonaws.com/doc/2006-03-01/"}
 root = ET.parse(sys.argv[1]).getroot()
 if root.findtext("s:IsTruncated", default="false", namespaces=ns) == "true":
-    sys.exit("more than a page of objects: the drill reads one")
+    sys.exit("more than a page of objects: one is read")
 for one in root.findall("s:Contents", ns):
-    print(one.findtext("s:Key", namespaces=ns), one.findtext("s:Size", namespaces=ns))' "$xml") ||
+    print(one.findtext("s:Key", namespaces=ns), one.findtext("s:Size", namespaces=ns))' "$xml" ||
     fail "the bucket's list of $PREFIX/ couldn't be read"
+}
+
+list() {
+  local found
+  TEMP=$(mktemp -d)
+  trap 'rm -rf "$TEMP"' EXIT
+  found=$(objects)
+  if [ -z "$found" ]; then
+    echo "zone $INVAPP_ZONE: nothing of it in the bucket"
+  else
+    echo "zone $INVAPP_ZONE: $(wc -l <<< "$found" | tr -d ' ') object(s) of it in the bucket, none deleted here:"
+    printf '%s\n' "$found"
+  fi
+}
+
+drill() {
+  local body headers status list newest key listed stamp ago size sum said logged
+  # In a folder of its own, a global for the trap that removes it when the script ends.
+  TEMP=$(mktemp -d)
+  trap 'rm -rf "$TEMP"' EXIT
+  body=$TEMP/object headers=$TEMP/headers
+  list=$(objects)
   # The newest is the last by name, which holds its time.
   newest=$(printf '%s\n' "$list" |
     grep -E "^$PREFIX/[0-9]{4}/[0-9]{2}/[0-9]{2}/userdata-[0-9]{8}T[0-9]{6}Z\.tar\.gz\.age [0-9]+$" | LC_ALL=C sort | tail -1 || true)

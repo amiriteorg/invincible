@@ -38,3 +38,54 @@ use_node() {
 }
 # Root's copies of the fork's scripts that every zone of the machine shares (fork/ultra/runner/setup.sh, fork/ultra/setup.sh).
 INVZ_LIB=/usr/local/lib/invz
+# A zone's nft rule file from its template (fork/ultra/invz-<rules>.nft), its name, port and loopback mark filled in. A zone
+# whose agents spend through a metering proxy on loopback (the review zone's, fork/ultra/review/) gets one line more in its
+# egress rule, that proxy's port, right after its own: the template names no such port, and other zones' rules stay as they were.
+# Those connections carry the zone's meter mark (meter_mark), and the proxy's own rule lets them land only on its unit.
+zone_rules() {
+  local template=$1 mark=$2 meter=${3:-}
+  sed -e "s#@ZONE@#$INVAPP_ZONE#g" -e "s#@PORT@#$INVAPP_PORT#g" -e "s#@MARK@#$mark#g" "$template" |
+    awk -v own="    oifname \"lo\" ip daddr 127.0.0.1 tcp dport $INVAPP_PORT accept" -v meter="$meter" \
+      -v metermark="$(meter_mark "$mark")" '
+      { print }
+      meter != "" && $0 == own {
+        print "    oifname \"lo\" ip daddr 127.0.0.1 tcp dport " meter " ct mark set " metermark " accept"; added = 1
+      }
+      END { if (meter != "" && !added) exit 1 }'
+}
+# Every zone's user kept from SSH logins (setup.sh): one sshd drop-in in $1 (sshd's drop-in folder) for every zone's
+# group, checked whole by sshd. A machine with no such folder has no sshd to keep them from.
+sshd_deny_zones() { # [drop-in folder]
+  local dir=${1:-/etc/ssh/sshd_config.d} file wrote='' effective
+  [ -d "$dir" ] || return 0
+  file=$dir/01-invz-zones.conf
+  if ! grep -qx 'DenyGroups invz-\*' "$file" 2> /dev/null; then
+    printf '%s\n' "# Zones' users (fork/ultra/setup.sh): no SSH login, whatever a zone's thread writes in its home." \
+      'DenyGroups invz-*' > "$file.new"
+    chmod 644 "$file.new"
+    mv -f "$file.new" "$file"
+    wrote=1
+  fi
+  if ! sshd -t; then
+    [ -z "$wrote" ] || rm -f "$file"
+    echo "sshd's config doesn't check${wrote:+ with $file (removed again)}: nothing reloaded" >&2
+    return 1
+  fi
+  # Loaded whenever it checks, not only after this run's write (a run that stopped before its reload left it unloaded),
+  # then read back as sshd now reads its files.
+  if systemctl is-active --quiet ssh.service; then systemctl reload ssh.service; fi
+  effective=$(sshd -T)
+  grep -qx 'denygroups invz-\*' <<< "$effective" \
+    || { echo "sshd doesn't deny invz-* (a DenyGroups read before $file takes its place)" >&2; return 1; }
+}
+# A zone's connections to its metering proxy: 0x7b and the 24 bits of uid its loopback mark (0x7a…) holds, its own too.
+meter_mark() { printf '0x7b%s' "${1#0x7a}"; }
+# Whose port a metering proxy's would be (setup.sh's INVAPP_METER_PORT): another zone's, as its health unit (under $2)
+# names it, or the rig's own metering proxy's (invmeter, 8787). Nothing where it is free.
+meter_port_taken() { # <port> [units folder]
+  {
+    sed -n 's#^ExecStart=/usr/local/lib/invz/zone-health\.sh \([a-z0-9]*\) \([0-9]*\)$#zone \1 \2#p' \
+      "${2:-/etc/systemd/system}"/invz-*-health.service 2> /dev/null
+    echo "rig invmeter 8787"
+  } | awk -v own="$INVAPP_ZONE" -v port="$1" '!found && $2 != own && $3 == port { print $1 " " $2; found = 1 }'
+}

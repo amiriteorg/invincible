@@ -30,6 +30,13 @@ if (name === "systemctl" && (args[1] ?? "").endsWith("-vm.socket")) {
   if (s) console.log(s);
   process.exit(s === "enabled" || s === "active" ? 0 : 1);
 }
+// The zone's tunnel, where it has one: active as the test says, and its stop is only written down.
+if (name === "systemctl" && (args[1] ?? "").endsWith("-tunnel.service")) {
+  if (args[0] !== "is-active") process.exit(0);
+  const s = state.tunnel ?? "inactive";
+  console.log(s);
+  process.exit(s === "active" ? 0 : 3);
+}
 if (name === "timeout") process.exit(require("node:child_process").spawnSync(args[1], args.slice(2), { stdio: "inherit" }).status ?? 1);
 if (name === "docker") {
   if (state.vms === "fails") process.exit(1);
@@ -65,6 +72,10 @@ function check(state: {
   vms?: { running: string[]; all: string[] } | "fails";
   vmConf?: string;
   mounts?: string[];
+  /** A tunnel of the zone's (its rule in the zone's folder), active or not. */
+  tunnel?: "active" | "inactive";
+  /** A metering proxy the zone's agents spend through (the rule for its connections in the zone's folder). */
+  meter?: boolean;
   agents?: string[];
 }) {
   const stub = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "zone-health-"));
@@ -100,6 +111,9 @@ function check(state: {
     );
     if (state.vmConf !== undefined)
       NodeFS.writeFileSync(NodePath.join(stub, "vm.conf"), state.vmConf);
+    NodeFS.mkdirSync(NodePath.join(stub, "etc"));
+    if (state.tunnel) NodeFS.writeFileSync(NodePath.join(stub, "etc", "tunnel.nft"), "");
+    if (state.meter) NodeFS.writeFileSync(NodePath.join(stub, "etc", "meter-lo.nft"), "");
     const ran = NodeChildProcess.spawnSync("bash", [SCRIPT, "t1", "7400"], {
       encoding: "utf8",
       env: {
@@ -108,6 +122,7 @@ function check(state: {
         INVZ_LOCK: NodePath.join(stub, "lock"),
         INVZ_MOUNTINFO: NodePath.join(stub, "mountinfo"),
         INVZ_VM_CONF: NodePath.join(stub, "vm.conf"),
+        INVZ_ETC: NodePath.join(stub, "etc"),
       },
     });
     const calls = NodeFS.existsSync(NodePath.join(stub, "calls"))
@@ -119,6 +134,7 @@ function check(state: {
       out: ran.stdout,
       calls,
       stopped: calls.includes("systemctl stop invz-t1.service"),
+      tunnelStopped: calls.includes("systemctl stop invz-t1-tunnel.service"),
       looked: calls.includes("systemctl is-active"),
     };
   } finally {
@@ -191,6 +207,52 @@ NodeTest.test(
       NodeAssert.match(said, new RegExp(`table inet ${gone} is gone`));
       NodeAssert.match(said, /stopped invz-t1\.service \(fail closed\)/);
     }
+  },
+);
+
+NodeTest.test(
+  "a zone's tunnel without one of its tables while it runs is stopped, and that's a problem; the zone goes on",
+  () => {
+    for (const gone of ["invz_t1_tunnel", "invz_t1_tunnel_lo"]) {
+      const tables = ["invz_t1", "invz_t1_lo", "invz_t1_tunnel", "invz_t1_tunnel_lo"].filter(
+        (table) => table !== gone,
+      );
+      const { code, said, stopped, tunnelStopped } = check({ tunnel: "active", tables });
+      NodeAssert.equal(code, 1);
+      NodeAssert.ok(tunnelStopped, gone);
+      NodeAssert.equal(stopped, false);
+      NodeAssert.match(said, new RegExp(`table inet ${gone} is gone`));
+      NodeAssert.match(said, /stopped invz-t1-tunnel\.service \(fail closed\)/);
+    }
+  },
+);
+
+NodeTest.test(
+  "a tunnel behind both of its tables, or one that isn't running, is left as it is",
+  () => {
+    const both = ["invz_t1", "invz_t1_lo", "invz_t1_tunnel", "invz_t1_tunnel_lo"];
+    for (const [tunnel, tables] of [
+      ["active", both],
+      ["inactive", ["invz_t1", "invz_t1_lo"]],
+    ] as const) {
+      const { code, tunnelStopped } = check({ tunnel, tables: [...tables] });
+      NodeAssert.equal(code, 0, tunnel);
+      NodeAssert.equal(tunnelStopped, false);
+    }
+  },
+);
+
+NodeTest.test(
+  "the rule that lands a zone's connections to its metering proxy on that proxy alone is a wall: gone, the zone stops",
+  () => {
+    NodeAssert.equal(
+      check({ meter: true, tables: ["invz_t1", "invz_t1_lo", "invz_t1_meter"] }).code,
+      0,
+    );
+    const { code, said, stopped } = check({ meter: true, tables: ["invz_t1", "invz_t1_lo"] });
+    NodeAssert.equal(code, 1);
+    NodeAssert.ok(stopped);
+    NodeAssert.match(said, /table inet invz_t1_meter is gone/);
   },
 );
 
