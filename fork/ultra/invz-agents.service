@@ -8,7 +8,8 @@ After=network-online.target invz-@ZONE@-egress.service
 Requires=invz-@ZONE@-egress.service
 # Tailscale's socket folder is there before this starts, so InaccessiblePaths= below hides it (a missing path is skipped).
 After=tailscaled.service
-# A run that fails (an update, or a proof turn that switched an agent back) tells the owner.
+# A run that fails tells the owner (an update, or a switch back with nothing to show the build before works). One that
+# holds a newer build back, having seen the build before pass what it failed, doesn't: the health line says so, and why.
 OnFailure=sovware-alert@%n.service
 
 [Service]
