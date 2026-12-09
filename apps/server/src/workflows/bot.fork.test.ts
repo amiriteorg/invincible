@@ -1,0 +1,302 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, describe, it } from "@effect/vitest";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import type * as Schema from "effect/Schema";
+
+import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
+import WorkflowSkippedRunsMigration from "../persistence/Migrations/113_WorkflowSkippedRuns.ts";
+import WorkflowRunTagsMigration from "../persistence/Migrations/115_WorkflowRunTags.ts";
+import WorkflowMailSenderMigration from "../persistence/Migrations/117_WorkflowMailSender.ts";
+import WorkflowPoolsMigration from "../persistence/Migrations/118_WorkflowPools.ts";
+import WorkflowRunSubjectMigration from "../persistence/Migrations/119_WorkflowRunSubject.ts";
+import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_WorkflowOpenedRunReceipts.ts";
+import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_WorkflowRunTagIndex.ts";
+import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_WorkflowRunResultPreviews.ts";
+import { WorkflowAgents } from "./WorkflowAgents.ts";
+import * as WorkflowEngine from "./WorkflowEngine.ts";
+import { WorkflowHome } from "./WorkflowHome.ts";
+import * as WorkflowRuntime from "./WorkflowRuntime.ts";
+import { type ThreadUsage, WorkflowThreads } from "./WorkflowThreads.ts";
+import * as Workflows from "./Workflows.ts";
+
+const WORKFLOWS_SRC = NodePath.resolve(import.meta.dirname, "../../../../fork/workflows");
+
+function git(cwd: string, args: ReadonlyArray<string>) {
+  const result = NodeChildProcess.spawnSync("git", args, { cwd, encoding: "utf8" });
+  if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`);
+}
+
+function makeRepo(baseDir: string) {
+  const bare = NodePath.join(baseDir, "origin.git");
+  const work = NodePath.join(baseDir, "repo");
+  NodeFS.mkdirSync(bare, { recursive: true });
+  NodeFS.mkdirSync(work, { recursive: true });
+  git(bare, ["init", "--bare", "-b", "main"]);
+  git(work, ["init", "-b", "main"]);
+  git(work, ["config", "user.name", "Test"]);
+  git(work, ["config", "user.email", "test@example.com"]);
+  NodeFS.writeFileSync(NodePath.join(work, "README.md"), "# test\n");
+  git(work, ["add", "README.md"]);
+  git(work, ["commit", "-m", "init"]);
+  git(work, ["remote", "add", "origin", bare]);
+  git(work, ["push", "-u", "origin", "main"]);
+  return NodeFS.realpathSync.native(work);
+}
+
+function makeUsage(
+  pricedUsd: number,
+  options: { readonly costUsd?: number | null; readonly unpricedTokens?: number } = {},
+): ThreadUsage {
+  const unpricedTokens = options.unpricedTokens ?? 0;
+  return {
+    turns: 1,
+    inputTokens: 100,
+    cachedInputTokens: 0,
+    cacheCreationTokens: 0,
+    outputTokens: 50,
+    reasoningTokens: 0,
+    incompleteTurns: 0,
+    costUsd: options.costUsd === undefined ? pricedUsd : options.costUsd,
+    pricedUsd,
+    unpricedTokens,
+  };
+}
+
+const setup = Effect.fn("botForkTest.setup")(function* (usageByThread: Map<string, ThreadUsage>) {
+  const tmp = yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      NodeFS.realpathSync.native(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "bot-budget-gate-")),
+      ),
+    ),
+    (dir) => Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true })),
+  );
+  const project = makeRepo(tmp);
+  const home = NodePath.join(tmp, "home");
+  const workflowsDir = NodePath.join(home, "workflows");
+  NodeFS.mkdirSync(workflowsDir, { recursive: true });
+  NodeFS.copyFileSync(
+    NodePath.join(WORKFLOWS_SRC, "bot.ts"),
+    NodePath.join(workflowsDir, "bot.ts"),
+  );
+  NodeFS.cpSync(NodePath.join(WORKFLOWS_SRC, "lib"), NodePath.join(workflowsDir, "lib"), {
+    recursive: true,
+  });
+
+  const database = NodeSqliteClient.layer({ filename: NodePath.join(home, "state.sqlite") });
+  yield* Effect.provide(
+    Effect.andThen(WorkflowsMigration, WorkflowSkippedRunsMigration).pipe(
+      Effect.andThen(WorkflowRunTagsMigration),
+      Effect.andThen(WorkflowMailSenderMigration),
+      Effect.andThen(WorkflowPoolsMigration),
+      Effect.andThen(WorkflowRunSubjectMigration),
+      Effect.andThen(WorkflowOpenedRunReceiptsMigration),
+      Effect.andThen(WorkflowRunTagIndexMigration),
+      Effect.andThen(WorkflowRunResultPreviewsMigration),
+    ),
+    database,
+  );
+
+  let turnSeq = 0;
+  const workSteps: Array<{
+    readonly runId: string;
+    readonly step: string;
+    readonly threadId: string;
+  }> = [];
+  const outputs = new Map<string, Schema.Json>();
+
+  const fakeAgents = WorkflowAgents.of({
+    start: (input) =>
+      Effect.sync(() => {
+        turnSeq += 1;
+        const threadId = input.thread ?? `thread-${turnSeq}`;
+        const turnId = `turn-${turnSeq}`;
+        if (input.origin.workflow === "bot" && input.origin.step.startsWith("work/")) {
+          workSteps.push({ runId: input.origin.runId, step: input.origin.step, threadId });
+          outputs.set(
+            turnId,
+            input.origin.step === "work/0"
+              ? {
+                  answer: "",
+                  remember: [],
+                  forget: [],
+                  question: { text: "Should we target v1 or v2?", choices: ["v1", "v2"] },
+                  handoff: null,
+                }
+              : {
+                  answer: "Updated for v2.",
+                  remember: [],
+                  forget: [],
+                  question: null,
+                  handoff: null,
+                },
+          );
+        }
+        return { threadId, turnId };
+      }),
+    result: (turn) =>
+      Effect.sync(() => {
+        const output = outputs.get(turn.turnId);
+        return output === undefined
+          ? { ending: "completed" as const, detail: "", reply: "ready" }
+          : { ending: "completed" as const, detail: "", reply: "ok", output };
+      }),
+    interrupt: () => Effect.succeed("stopped" as const),
+  });
+
+  const fakeThreads = WorkflowThreads.of({
+    usage: (threadId) => Effect.succeed(usageByThread.get(threadId) ?? makeUsage(0.4)),
+  });
+
+  const made = WorkflowRuntime.make(
+    Effect.succeed((definitions) =>
+      WorkflowEngine.layer(definitions).pipe(
+        Layer.provide(Layer.succeed(WorkflowAgents, fakeAgents)),
+        Layer.provide(Layer.succeed(WorkflowThreads, fakeThreads)),
+        Layer.provide(Layer.succeed(WorkflowHome, { dir: home })),
+        Layer.provide(database),
+        Layer.provide(NodeCrypto.layer),
+      ),
+    ),
+    workflowsDir,
+    Effect.succeed(true),
+  );
+
+  return { project, workSteps, runtime: Layer.effectContext(made) };
+});
+
+describe("bot follow-up budget gate", () => {
+  it.live(
+    "stops before work/1 when spend reaches the task ceiling or is unpriced, and continues below cap",
+    () =>
+      Effect.gen(function* () {
+        const usageByThread = new Map<string, ThreadUsage>();
+        const { project, workSteps, runtime } = yield* setup(usageByThread);
+
+        yield* Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const makeBot = (name: string) =>
+            workflows.storeSet(`bots/${name}`, {
+              project,
+              agent: { instanceId: "claudeAgent", model: "claude-haiku-4-5", ceiling: true },
+              instructions: "Keep docs accurate.",
+              budget: { taskUsd: 1, dayUsd: 50 },
+            });
+          yield* makeBot("docs-capped");
+          yield* makeBot("docs-unpriced");
+          yield* makeBot("docs-under");
+
+          const startAndWaitForAsk = (name: string, key: string, text: string) =>
+            Effect.gen(function* () {
+              const { runId } = yield* workflows.start(
+                "bot",
+                { name, project, text },
+                { idempotencyKey: key },
+              );
+              const waiting = yield* workflows.waitFor(
+                runId,
+                (run) =>
+                  (run.status === "waiting" &&
+                    run.detail !== null &&
+                    !run.detail.startsWith("queue ") &&
+                    !run.detail.startsWith("agent ")) ||
+                  run.endedAt !== null ||
+                  run.status === "paused",
+              );
+              assert.equal(waiting.status, "waiting");
+              assert.include(["ask/0", "ask ask/0"], waiting.detail);
+              const firstTurn = workSteps.find((s) => s.runId === runId && s.step === "work/0");
+              assert.isDefined(firstTurn);
+              return { runId, threadId: firstTurn.threadId };
+            });
+
+          // 1. Exhausted ceiling before owner answers -> stops before work/1.
+          const exhausted = yield* startAndWaitForAsk(
+            "docs-capped",
+            "ceiling-exhausted",
+            "update docs",
+          );
+          usageByThread.set(exhausted.threadId, makeUsage(1.0));
+          yield* workflows.answer(exhausted.runId, "ask/0", { choice: "v2" });
+          const exhaustedEnd = yield* workflows.waitFor(
+            exhausted.runId,
+            (run) => run.endedAt !== null,
+          );
+          const exhaustedResult = exhaustedEnd.result as {
+            readonly status: string;
+            readonly reason: string;
+            readonly questions: number;
+          };
+          assert.equal(exhaustedResult.status, "stopped");
+          assert.match(exhaustedResult.reason, /at its spend ceiling before the next turn/);
+          assert.equal(exhaustedResult.questions, 1);
+          assert.deepEqual(
+            workSteps.filter((s) => s.runId === exhausted.runId).map((s) => s.step),
+            ["work/0"],
+          );
+
+          // 2. Unpriced spend before owner answers -> stops before work/1.
+          const unpriced = yield* startAndWaitForAsk(
+            "docs-unpriced",
+            "ceiling-unpriced",
+            "update docs again",
+          );
+          usageByThread.set(
+            unpriced.threadId,
+            makeUsage(0.2, { costUsd: null, unpricedTokens: 100 }),
+          );
+          yield* workflows.answer(unpriced.runId, "ask/0", { choice: "v2" });
+          const unpricedEnd = yield* workflows.waitFor(
+            unpriced.runId,
+            (run) => run.endedAt !== null,
+          );
+          const unpricedResult = unpricedEnd.result as {
+            readonly status: string;
+            readonly reason: string;
+          };
+          assert.equal(unpricedResult.status, "stopped");
+          assert.match(unpricedResult.reason, /spend before the next turn is unknown/);
+          assert.deepEqual(
+            workSteps.filter((s) => s.runId === unpriced.runId).map((s) => s.step),
+            ["work/0"],
+          );
+
+          // 3. Priced below-cap control -> runs work/1 on the exact same thread and answers.
+          const underCap = yield* startAndWaitForAsk(
+            "docs-under",
+            "ceiling-below-cap",
+            "update docs under cap",
+          );
+          usageByThread.set(underCap.threadId, makeUsage(0.4));
+          yield* workflows.answer(underCap.runId, "ask/0", { choice: "v2" });
+          const underCapEnd = yield* workflows.waitFor(
+            underCap.runId,
+            (run) => run.endedAt !== null,
+          );
+          const underCapResult = underCapEnd.result as {
+            readonly status: string;
+            readonly answer: string;
+            readonly questions: number;
+          };
+          assert.equal(underCapResult.status, "answered");
+          assert.equal(underCapResult.answer, "Updated for v2.");
+          assert.equal(underCapResult.questions, 1);
+          const underCapSteps = workSteps.filter((s) => s.runId === underCap.runId);
+          assert.deepEqual(
+            underCapSteps.map((s) => s.step),
+            ["work/0", "work/1"],
+          );
+          assert.equal(underCapSteps[0]!.threadId, underCapSteps[1]!.threadId);
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+});

@@ -127,13 +127,14 @@ message named a bot that isn't there, or reached nobody, it tells the room: `[bo
 
 ## A task
 
-The `bot` workflow, version 2:
+The `bot` workflow, version 3:
 
-1. It titles itself `@name: <the message's first line>`, reads the record, room thread, and canonical project tag once
-   in a journaled step (`record`), and tags itself `bot`, `bot:<name>`, `project:<12-hex>` (a short SHA-256 of the
-   canonicalized project path), and `project:<12-hex>/<name>` so both `stop @all` and `stop @name` stay project-scoped
-   before the 500-row query limit.
-2. A record refused, or one of another project, ends the run `refused`, and the room is told why.
+1. It titles itself `@name: <the message's first line>` (or `@name (from @sender): …` for a hand-off), reads the
+   record, reachable same-project peers, room thread, and canonical project tag once in a journaled step (`record`),
+   and tags itself `bot`, `bot:<name>`, `project:<12-hex>` (a short SHA-256 of the canonicalized project path), and
+   `project:<12-hex>/<name>` so both `stop @all` and `stop @name` stay project-scoped before the 500-row query limit.
+2. A record refused, one of another project, or a hand-off payload past `MAX_HOPS` (2) or forming a cycle ends the run
+   `refused`, and the room is told why.
 3. It checks the day's cap (see "Spend"), and sets the task's spend ceiling.
 4. It adds a worktree at `<home>/bots/<run>`, on `bot/<name>/<run12>`, from `origin/<base>` as just fetched. The step is
    safe to repeat after a restart: the worktree lib reuses a worktree its step made, as the PR loop's does. `<home>` is
@@ -145,25 +146,41 @@ The `bot` workflow, version 2:
    names, before any agent runs; one that names none ends the run `failed`.
 5. It opens the task's thread with a short turn, `thread`, in that worktree, with the bot's agent and its ceiling on
    the model: the agent replies `ready`. The thread is listed in the store before the work starts (see "Spend").
-6. It runs `work` on that thread, with a 2-hour timeout. The brief carries the instructions, the memory fenced as data,
-   the message, what its `deliver` lets it do, and its ceiling. The agent returns `{ answer, remember, forget }`.
+6. It runs `work/0` (and up to 2 follow-up rounds `work/1`, `work/2`) on that same thread and worktree, each with a
+   2-hour timeout. The brief carries the instructions, the memory fenced as data, the message (fenced as untrusted data
+   when handed off from another bot, plus any workflow-verified branch/PR ref from the sender), reachable peers, what
+   its `deliver` lets it do, and its ceiling. The agent returns `{ answer, remember, forget, question, handoff }`.
+   - **Questions (`ask/0`, `ask/1`, kind `question`):** When `question.text` is non-blank and fewer than 2 questions
+     have been asked, the workflow ignores `answer`/`remember`/`forget`/`handoff` for that turn and calls `T3.ask`
+     (pushing to the owner's phone, 3-day timeout, up to 3 suggested choices plus free-text `reply` and `stop`).
+     Answering resumes on the same thread and worktree after a `budget/<n>` check that stops the run cleanly if
+     cumulative thread usage is unpriced or leaves under `$0.01` of the task ceiling. Choosing `stop` or leaving the
+     question unanswered ends the run `stopped`, counts spend once, reports to the room, and lets `onEnd` clean up the
+     worktree. At round 2, any further `question` is ignored (or stops cleanly if `answer` is blank).
 7. It merges `remember` and `forget` into the memory.
 8. For `"branch"` and `"pr"`, it delivers (see "Deliver").
-9. It adds the task's spend to its day, and reports into the room, continuing the room's thread:
-   `[bot report] @name: <answer> · /workflows?run=<run>`. Where the work went, a task with no cap of its own, and what
-   the memory dropped or refused come before the link. An answer past 4,000 characters is cut, and says the whole one
-   is in the run.
-10. However it ends, a cancel too, `onEnd` adds the listed thread's spend to its day if the body didn't, and takes it
+9. **Hand-offs (`handoff/check`, `handoff/start`):** When `handoff` is non-null, `planHandoff` normalizes `to` and
+   deterministically enforces delivery success, `MAX_HOPS = 2`, self/cycle guards, and the 4,000-character text cap.
+   `handoff/check` verifies `bots/<to>` belongs to the same project (`listen: false` allowed), and `handoff/start`
+   starts a detached `bot` run keyed `<run>/handoff/<to>` with `{ from, hop: hop + 1, chain, ref? }`. The recipient
+   enforces its own day/task caps, opens its own worktree from `origin/<base>`, and reports independently; a refused or
+   failed hand-off is noted in the sender's report without failing the sender's completed answer.
+10. It adds the task's spend to its day, and reports into the room, continuing the room's thread:
+    `[bot report] @name: <answer> · /workflows?run=<run>`. Hand-off lineage, delivery outcome, hand-off link/refusal,
+    a task with no cap of its own, and what the memory dropped or refused come before the link. An answer past 4,000
+    characters is cut, and says the whole one is in the run.
+11. However it ends, a cancel too, `onEnd` adds the listed thread's spend to its day if the body didn't, and takes it
     off the list. Then it removes the worktree, and deletes the branch when it holds no commit that origin's branches
     don't: an answer's, an empty one, and one pushed whole. A branch with commits origin hasn't stays, for a person to
     look at. Cleanup never fails the run: what it can't remove, it names in the server's log.
 
-Its result is `{ status, answer, reason, cost, ceiling, memory, branch, pr, reported }`. The status is `answered`,
-`refused`, `stopped` (a person stopped it at the cap) or `failed` (no worktree, a turn that failed, or a delivery that
-didn't happen). `branch` is the branch pushed and `pr` the pull request opened, each null when there's none.
+Its result is `{ status, answer, reason, cost, ceiling, memory, branch, pr, questions, handoff, reported }`. The status
+is `answered`, `refused`, `stopped` (a person stopped it at the cap or question, a question timed out, or the ceiling
+was spent before a follow-up turn) or `failed` (no worktree, a turn that failed, or a delivery that didn't happen).
+`branch` is the branch pushed and `pr` the pull request opened, each null when there's none.
 
-**Upgrading:** slice 1's `bot` version 1 isn't kept. It never ran on a zone; a version 1 run still going when version 2
-is installed would not resume.
+**Upgrading:** earlier `bot` versions (1 and 2) aren't kept. Bots haven't run on a zone yet; finish or cancel any
+in-flight run before installing version 3.
 
 ## Deliver
 
@@ -283,7 +300,10 @@ None of this has run on a zone yet: this is for a trial, by hand, watched, with 
   with their caps; Antigravity bots can't hold one, and run only with `"taskUsd": "none"`. Whether they may is open,
   for the owner.
 - **Claude Code can pass its ceiling** by one request, and its count starts again with a new query: a server restart
-  mid-task can let a task spend up to its cap again (inferred, not tested).
+  mid-task, or a follow-up `work/<n>` turn after a clarifying question (since continuing a thread reuses the thread's
+  original `maxBudgetUsd` on a fresh SDK query), can let a Claude Code task spend up to its cap again within that
+  follow-up turn (inferred, not tested). Between question rounds, `budget/<n>` checks cumulative `threads.usage(thread)`
+  and stops before starting a follow-up turn once the ceiling is reached or unknown.
 - **The task's thread opens with a turn** that only replies `ready`, so its spend can be counted from `onEnd`: it costs
   one short turn of the bot's model. A run cancelled during that turn, before the thread is listed, isn't counted. A
   cancelled run's usage is read as `onEnd` runs, so a turn still ending then may count short.

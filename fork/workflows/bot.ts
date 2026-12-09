@@ -14,22 +14,34 @@ import {
   botPrRefusal,
   botTitle,
   capNote,
+  ceilingLeft,
+  ceilingReachedReason,
   claimRoom,
   dayOf,
   dayQuestion,
   dayReached,
   deliveryNote,
+  effectiveChain,
+  handoffNote,
+  handoffTargetProblem,
   keeperBrief,
+  MAX_HOPS,
+  MAX_QUESTIONS,
   memoryNotes,
   memoryOf,
   newTerminator,
+  normalizeQuestion,
   openerBrief,
   parseStop,
+  peersOf,
+  planHandoff,
   prBrief,
   projectBotTag,
   projectTag,
+  questionAsk,
   readBot,
   releaseClaim,
+  replyBrief,
   reportLine,
   roomNotice,
   roomReport,
@@ -39,6 +51,7 @@ import {
   settleRoom,
   stopNotice,
   taskCeiling,
+  validateHandoffPayload,
 } from "./lib/bot.mjs";
 import { repositoryOf } from "./lib/loop.mjs";
 import { ceilingStop, isCodex, modelFor, spentOf } from "./lib/team.mjs";
@@ -121,10 +134,20 @@ const Merged = Schema.Struct({
   dropped: Schema.Array(Schema.String),
   refused: Schema.Array(Schema.String),
 });
+const Question = Schema.Struct({
+  text: Schema.String,
+  choices: Schema.Array(Schema.String),
+});
+const Handoff = Schema.Struct({
+  to: Schema.String,
+  text: Schema.String,
+});
 const Work = Schema.Struct({
   answer: Schema.String,
   remember: Schema.Array(Schema.String),
   forget: Schema.Array(Schema.String),
+  question: Schema.NullOr(Question),
+  handoff: Schema.NullOr(Handoff),
 });
 const Repository = Schema.Struct({ host: Schema.String, repository: Schema.String });
 // The run's subject and the host take only a web address, as the PR loop's delivery has it.
@@ -133,8 +156,29 @@ const WebAddress = Schema.String.check(
     expected: "the pull request's web address",
   }),
 );
+const BotName = Schema.String.check(Schema.isPattern(/^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/));
+const BranchName = Schema.String.check(
+  Schema.makeFilter(
+    (branch) =>
+      /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/u.test(branch) &&
+      !branch.includes("..") &&
+      !branch.includes("//") &&
+      !branch.endsWith("/") &&
+      !branch.endsWith(".lock"),
+    { expected: "a valid git branch name" },
+  ),
+);
 const Project = Schema.String.check(Schema.isPattern(/^\//));
 const Text = Schema.String.check(Schema.isPattern(/\S/));
+const HandoffRef = Schema.Struct({
+  branch: Schema.optional(BranchName),
+  pr: Schema.optional(WebAddress),
+});
+const HandoffResult = Schema.Struct({
+  to: Schema.NullOr(Schema.String),
+  runId: Schema.NullOr(Schema.String),
+  refused: Schema.NullOr(Schema.String),
+});
 
 const roomKey = (project: string) => `rooms/${project}`;
 // A room's thread, or while its room-open run opens it, that run's claim (`{ claimedBy }`): read it with roomThread.
@@ -162,9 +206,13 @@ const countSpent = (name: string, runId: string, listed: typeof Listed.Type) =>
   });
 
 const BotPayload = Schema.Struct({
-  name: Schema.String.check(Schema.isPattern(/^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/)),
+  name: BotName,
   project: Project,
   text: Text,
+  from: Schema.optional(BotName),
+  hop: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  chain: Schema.optional(Schema.Array(BotName)),
+  ref: Schema.optional(HandoffRef),
 });
 const BotResult = Schema.Struct({
   status: Schema.Literals(["answered", "refused", "stopped", "failed"]),
@@ -178,6 +226,10 @@ const BotResult = Schema.Struct({
   /** The branch pushed to origin, and the pull request opened from it. */
   branch: Schema.NullOr(Schema.String),
   pr: Schema.NullOr(Schema.String),
+  /** How many clarifying questions this task asked the owner. */
+  questions: Schema.Number,
+  /** Hand-off started or refused at the end of the task; null when none was requested. */
+  handoff: Schema.NullOr(HandoffResult),
   /** Whether its report reached the room. */
   reported: Schema.Boolean,
 });
@@ -189,10 +241,13 @@ type Opened = { url: string } | { failed: string };
 const bot = workflow(
   "bot",
   {
-    version: 2,
+    version: 3,
     payload: BotPayload,
     returns: BotResult,
-    asks: { spend: "Bots at their day's cap" },
+    asks: {
+      spend: "Bots at their day's cap",
+      question: "Bots asking a question",
+    },
     // However the run ends, a cancel too, its thread's spend goes to its day once. Then its worktree goes, and its
     // branch with it when origin holds all of it. Cleanup never fails the run: what it can't remove, it names in the
     // server's log.
@@ -226,9 +281,11 @@ const bot = workflow(
   },
   Effect.fn(function* (payload, run) {
     const name = payload.name;
-    yield* title(botTitle(name, payload.text));
-    // The record and canonical project tag are read once in a step so replay never touches the filesystem.
-    // `projectTag` stays optional so in-flight v2 runs that journaled `{ bot, problems, room }` before this change still decode.
+    const hop = payload.hop ?? 0;
+    const chain = effectiveChain({ from: payload.from, chain: payload.chain ?? [] });
+    const fromNote = payload.from === undefined ? null : `Handed off from @${payload.from}.`;
+    yield* title(botTitle(name, payload.text, payload.from));
+    // The record, peers, and canonical project tag are read once in a step so replay never touches the filesystem.
     const read = yield* step(
       "record",
       {
@@ -236,22 +293,23 @@ const bot = workflow(
           bot: Schema.NullOr(Bot),
           problems: Schema.Array(Schema.String),
           room: Schema.NullOr(Thread),
-          projectTag: Schema.optional(Schema.String),
+          projectTag: Schema.String,
+          peers: Schema.Array(Schema.String),
         }),
       },
       Effect.gen(function* () {
         const raw = Option.getOrNull(yield* store.entry(botKey(name), Schema.Unknown).get);
         const room = roomThread(Option.getOrNull(yield* roomEntry(payload.project).get));
-        return { ...readBot(name, raw), room, projectTag: projectTag(payload.project) };
+        const entries = yield* store.entries("bots/", Schema.Unknown);
+        return {
+          ...readBot(name, raw),
+          room,
+          projectTag: projectTag(payload.project),
+          peers: peersOf(entries, payload.project, name, chain),
+        };
       }),
     );
-    yield* tags([
-      "bot",
-      `bot:${name}`,
-      ...(read.projectTag === undefined
-        ? []
-        : [read.projectTag, projectBotTag(read.projectTag, name)]),
-    ]);
+    yield* tags(["bot", `bot:${name}`, read.projectTag, projectBotTag(read.projectTag, name)]);
     const report = (text: string) =>
       read.room === null
         ? Effect.succeed(false)
@@ -277,6 +335,8 @@ const bot = workflow(
         notes?: ReadonlyArray<string | null>;
         branch?: string | null;
         pr?: string | null;
+        questions?: number;
+        handoff?: typeof HandoffResult.Type | null;
       } = {},
     ) =>
       Effect.gen(function* () {
@@ -299,17 +359,21 @@ const bot = workflow(
           memory,
           branch: more.branch ?? null,
           pr: more.pr ?? null,
+          questions: more.questions ?? 0,
+          handoff: more.handoff ?? null,
           reported,
         };
       });
 
     const own = read.bot;
-    if (own === null) return yield* finish("refused", read.problems.join("; "));
+    if (own === null)
+      return yield* finish("refused", read.problems.join("; "), { notes: [fromNote] });
     if (own.project !== payload.project) {
-      return yield* finish(
-        "refused",
-        `@${name} is a bot of ${own.project}, not of ${payload.project}`,
-      );
+      return yield* finish("refused", `@${name} belongs to another project`, { notes: [fromNote] });
+    }
+    const lineageProblem = validateHandoffPayload({ name, from: payload.from, hop, chain });
+    if (lineageProblem !== null) {
+      return yield* finish("refused", lineageProblem, { notes: [fromNote] });
     }
 
     // The day's cap (BOTS.md, "Spend"): at or past it, or not known to be under it, the bot asks and waits.
@@ -329,7 +393,9 @@ const bot = workflow(
         choices: ["go on", "stop"],
       });
       if (Option.isNone(answer) || answer.value.choice !== "go on") {
-        return yield* finish("stopped", "a person stopped it at its day's cap");
+        return yield* finish("stopped", "a person stopped it at its day's cap", {
+          notes: [fromNote],
+        });
       }
     }
     // The task's cap, held inside the task by its agent (BOTS.md, "Agents and the task's cap").
@@ -358,7 +424,7 @@ const bot = workflow(
     );
     if (made.outcome === "failed") {
       return yield* finish("failed", `the worktree couldn't be made: ${made.reason}`, {
-        notes: [noCap],
+        notes: [fromNote, noCap],
       });
     }
     // The repository origin names, read before any agent runs: a pull request anywhere else isn't the task's.
@@ -375,7 +441,7 @@ const bot = workflow(
       );
       if (named.outcome === "failed") {
         return yield* finish("failed", `origin can't be read for a pull request: ${named.reason}`, {
-          notes: [noCap],
+          notes: [fromNote, noCap],
         });
       }
       origin = named.value;
@@ -396,7 +462,7 @@ const bot = workflow(
       workspace: { type: "existing_worktree", worktreePath: path, branch },
       model: modelFor(own.agent, ceiling ?? undefined),
       retry: false,
-      title: botTitle(name, payload.text),
+      title: botTitle(name, payload.text, payload.from),
       brief: openerBrief(name),
       timeout: "10 minutes",
     });
@@ -411,38 +477,116 @@ const bot = workflow(
     }
     if (opened.outcome === "failed") {
       return yield* finish("failed", `the agent couldn't take the task: ${opened.reason}`, {
-        notes: [noCap],
+        notes: [fromNote, noCap],
       });
     }
-    // Its turns go on in that thread: a turn that dies is tried again there, unless the thread holds a ceiling, whose
-    // count a new query could start afresh (TEAM.md, "Spend").
-    const thread = opened.thread;
-    const work = yield* agent.try("work", {
-      thread,
-      ...capped,
-      brief: botBrief({ bot: own, memory, text: payload.text, branch, ceiling }),
-      returns: Work,
-      timeout: "2 hours",
-    });
     // Why a turn failed: on a thread with a ceiling, maybe at it (an agent stopped there fails its turn), with its spend.
     const failedTurn = (reason: string) =>
       Effect.map(counted, (spent) =>
         ceiling === null || spent === null ? reason : `${ceilingStop(spent, ceiling)} (${reason})`,
       );
-    if (work.outcome === "failed") {
-      return yield* finish(
-        "failed",
-        yield* failedTurn(`the agent couldn't take the task: ${work.reason}`),
-        { notes: [noCap] },
-      );
+    // Its turns go on in that thread, with up to MAX_QUESTIONS clarifying rounds pushed to the owner via T3.ask.
+    const thread = opened.thread;
+    let questionsAsked = 0;
+    let limitNote: string | null = null;
+    let finalWork: typeof Work.Type | null = null;
+    let nextBrief = botBrief({
+      bot: own,
+      memory,
+      text: payload.text,
+      branch,
+      ceiling,
+      from: payload.from ?? null,
+      ref: payload.ref ?? null,
+      peers: read.peers,
+      canHandoff: hop < MAX_HOPS && read.peers.length > 0,
+      hop,
+      maxQuestions: MAX_QUESTIONS,
+    });
+    for (let round = 0; round <= MAX_QUESTIONS; round += 1) {
+      if (round > 0 && ceiling !== null) {
+        const soFar = yield* step(
+          `budget/${round}`,
+          { returns: Spent },
+          Effect.map(threads.usage(thread).pipe(Effect.orElseSucceed(() => UNREAD)), (used) =>
+            spentOf([used]),
+          ),
+        );
+        if (ceilingLeft({ ceiling, spent: soFar }) === 0) {
+          return yield* finish("stopped", ceilingReachedReason({ ceiling, spent: soFar }), {
+            notes: [fromNote, noCap],
+            questions: questionsAsked,
+          });
+        }
+      }
+      const turn = yield* agent.try(`work/${round}`, {
+        thread,
+        ...capped,
+        brief: nextBrief,
+        returns: Work,
+        timeout: "2 hours",
+      });
+      if (turn.outcome === "failed") {
+        return yield* finish(
+          "failed",
+          yield* failedTurn(`the agent couldn't take the task: ${turn.reason}`),
+          { notes: [fromNote, noCap], questions: questionsAsked },
+        );
+      }
+      const pendingQuestion = normalizeQuestion(turn.value.question);
+      // Precedence: while round < MAX_QUESTIONS, ask and ignore answer/remember/forget/handoff; at MAX_QUESTIONS, finish cleanly.
+      if (pendingQuestion === null || round >= MAX_QUESTIONS) {
+        if (pendingQuestion !== null && turn.value.answer.trim() === "") {
+          return yield* finish(
+            "stopped",
+            `reached the maximum of ${MAX_QUESTIONS} questions without an answer`,
+            { notes: [fromNote, noCap], questions: questionsAsked },
+          );
+        }
+        if (pendingQuestion !== null) {
+          limitNote = `Reached the ${MAX_QUESTIONS}-question limit; ignored a further question.`;
+        }
+        finalWork = turn.value;
+        break;
+      }
+      const prompt = questionAsk({ name, task: payload.text, question: pendingQuestion });
+      const reply = yield* ask(`ask/${round}`, {
+        kind: "question",
+        title: prompt.title,
+        data: prompt.data,
+        choices: prompt.choices,
+        timeout: "3 days",
+      });
+      questionsAsked += 1;
+      if (Option.isNone(reply)) {
+        return yield* finish("stopped", "the question went unanswered", {
+          notes: [fromNote, noCap],
+          questions: questionsAsked,
+        });
+      }
+      if (reply.value.choice === "stop") {
+        const detail = reply.value.reason?.trim();
+        return yield* finish(
+          "stopped",
+          detail ? `a person stopped it: ${detail}` : "a person stopped it",
+          { notes: [fromNote, noCap], questions: questionsAsked },
+        );
+      }
+      nextBrief = replyBrief({
+        question: pendingQuestion.text,
+        choice: reply.value.choice,
+        reason: reply.value.reason,
+        remaining: MAX_QUESTIONS - questionsAsked,
+      });
     }
+    const work = finalWork!;
 
     const merged = yield* step(
       "remember",
       { returns: Merged },
       Effect.gen(function* () {
         // Applied once for the run: a step run again finds its run among those the memory applied (BOTS.md, "Memory").
-        const task = { run: run.id, remember: work.value.remember, forget: work.value.forget };
+        const task = { run: run.id, remember: work.remember, forget: work.forget };
         let done = applyMemory(null, { ...task, remember: [] });
         yield* store
           .entry(memoryKey(name), Schema.Unknown)
@@ -458,62 +602,137 @@ const bot = workflow(
         };
       }),
     );
-    if (own.deliver === "answer") {
-      return yield* finish("answered", "", {
-        answer: work.value.answer,
-        memory: merged,
-        notes: [noCap],
-      });
+
+    let delivery: string | null = null;
+    let deliveryFailed = false;
+    let deliveredBranch: string | null = null;
+    let deliveredPr: string | null = null;
+    if (own.deliver !== "answer") {
+      // A code task (BOTS.md, "Deliver"): the agent has ended, and the workflow pushes its branch, never forced, when it
+      // holds a commit of its own. Nothing else is written outside the worktree, and nothing is ever merged.
+      const push = yield* step.try(
+        "push",
+        { returns: Schema.NullOr(Schema.String) },
+        Effect.promise(() => pushBranch({ project: own.project, branch })),
+      );
+      const pushed: Pushed =
+        push.outcome === "done" ? { head: push.value } : { failed: push.reason };
+      let pr: Opened | undefined;
+      if (own.deliver === "pr" && "head" in pushed && pushed.head !== null) {
+        const head = pushed.head;
+        // Opened as the PR loop's agent opens one, on the task's thread, with pull_request_create; then checked.
+        const asked = yield* agent.try("open", {
+          thread,
+          ...capped,
+          brief: prBrief({ name, branch, base: own.base, head, answer: work.answer }),
+          returns: Schema.Struct({ url: WebAddress }),
+          timeout: "1 hour",
+        });
+        if (asked.outcome === "failed") {
+          pr = { failed: yield* failedTurn(`the agent couldn't open it: ${asked.reason}`) };
+        } else {
+          const url = asked.value.url;
+          const checked = yield* step.try(
+            "open/check",
+            { returns: Schema.NullOr(Schema.String) },
+            Effect.map(pullRequests.read({ project: own.project, url }), (detail) =>
+              botPrRefusal(detail, { branch, base: own.base, head, origin: origin! }),
+            ),
+          );
+          pr =
+            checked.outcome === "failed"
+              ? { failed: `${url} couldn't be read: ${checked.reason}` }
+              : checked.value !== null
+                ? { failed: `${url} isn't the task's: ${checked.value}` }
+                : { url };
+          if ("url" in pr) yield* subject(pr.url);
+        }
+      }
+      delivery = deliveryNote({ deliver: own.deliver, branch, base: own.base, pushed, opened: pr });
+      deliveryFailed = "failed" in pushed || (pr !== undefined && "failed" in pr);
+      deliveredBranch = "head" in pushed && pushed.head !== null ? branch : null;
+      deliveredPr = pr !== undefined && "url" in pr ? pr.url : null;
     }
 
-    // A code task (BOTS.md, "Deliver"): the agent has ended, and the workflow pushes its branch, never forced, when it
-    // holds a commit of its own. Nothing else is written outside the worktree, and nothing is ever merged.
-    const push = yield* step.try(
-      "push",
-      { returns: Schema.NullOr(Schema.String) },
-      Effect.promise(() => pushBranch({ project: own.project, branch })),
-    );
-    const pushed: Pushed = push.outcome === "done" ? { head: push.value } : { failed: push.reason };
-    let pr: Opened | undefined;
-    if (own.deliver === "pr" && "head" in pushed && pushed.head !== null) {
-      const head = pushed.head;
-      // Opened as the PR loop's agent opens one, on the task's thread, with pull_request_create; then checked.
-      const asked = yield* agent.try("open", {
-        thread,
-        ...capped,
-        brief: prBrief({ name, branch, base: own.base, head, answer: work.value.answer }),
-        returns: Schema.Struct({ url: WebAddress }),
-        timeout: "1 hour",
-      });
-      if (asked.outcome === "failed") {
-        pr = { failed: yield* failedTurn(`the agent couldn't open it: ${asked.reason}`) };
-      } else {
-        const url = asked.value.url;
-        const checked = yield* step.try(
-          "open/check",
-          { returns: Schema.NullOr(Schema.String) },
-          Effect.map(pullRequests.read({ project: own.project, url }), (detail) =>
-            botPrRefusal(detail, { branch, base: own.base, head, origin: origin! }),
-          ),
-        );
-        pr =
-          checked.outcome === "failed"
-            ? { failed: `${url} couldn't be read: ${checked.reason}` }
-            : checked.value !== null
-              ? { failed: `${url} isn't the task's: ${checked.value}` }
-              : { url };
-        if ("url" in pr) yield* subject(pr.url);
-      }
-    }
-    const note = deliveryNote({ deliver: own.deliver, branch, base: own.base, pushed, opened: pr });
-    const failed = "failed" in pushed || (pr !== undefined && "failed" in pr);
-    return yield* finish(failed ? "failed" : "answered", failed ? (note ?? "") : "", {
-      answer: work.value.answer,
-      memory: merged,
-      notes: [note, noCap],
-      branch: "head" in pushed && pushed.head !== null ? branch : null,
-      pr: pr !== undefined && "url" in pr ? pr.url : null,
+    const planned = planHandoff({
+      name,
+      from: payload.from,
+      hop,
+      chain,
+      handoff: work.handoff,
+      deliveryFailed,
     });
+    let handoffOutcome: typeof HandoffResult.Type | null = null;
+    if (planned.action === "refused") {
+      handoffOutcome = { to: planned.to, runId: null, refused: planned.reason };
+    } else if (planned.action === "start") {
+      const ref =
+        deliveredBranch === null && deliveredPr === null
+          ? undefined
+          : {
+              ...(deliveredBranch === null ? {} : { branch: deliveredBranch }),
+              ...(deliveredPr === null ? {} : { pr: deliveredPr }),
+            };
+      // Validate the target record in its own step before starting the child run so a crash after `start` replays idempotently.
+      const targetProblem = yield* step(
+        "handoff/check",
+        { returns: Schema.NullOr(Schema.String) },
+        Effect.map(store.entry(botKey(planned.to), Schema.Unknown).get, (rawTarget) =>
+          handoffTargetProblem({
+            to: planned.to,
+            raw: Option.getOrNull(rawTarget),
+            project: own.project,
+          }),
+        ),
+      );
+      handoffOutcome =
+        targetProblem !== null
+          ? { to: planned.to, runId: null, refused: targetProblem }
+          : yield* step(
+              "handoff/start",
+              { returns: HandoffResult },
+              start(
+                bot,
+                {
+                  name: planned.to,
+                  project: own.project,
+                  text: planned.text,
+                  from: name,
+                  hop: planned.nextHop,
+                  chain: planned.nextChain,
+                  ...(ref === undefined ? {} : { ref }),
+                },
+                { key: `${run.id}/handoff/${planned.to}` },
+              ).pipe(
+                Effect.map((begun: { runId: string }) => ({
+                  to: planned.to,
+                  runId: begun.runId,
+                  refused: null,
+                })),
+                Effect.catch((error: unknown) =>
+                  Effect.succeed({
+                    to: planned.to,
+                    runId: null,
+                    refused: `couldn't start @${planned.to}: ${error instanceof Error ? error.message : String(error)}`,
+                  }),
+                ),
+              ),
+            );
+    }
+
+    return yield* finish(
+      deliveryFailed ? "failed" : "answered",
+      deliveryFailed ? (delivery ?? "") : "",
+      {
+        answer: work.answer,
+        memory: merged,
+        notes: [fromNote, delivery, handoffNote(handoffOutcome), limitNote, noCap],
+        branch: deliveredBranch,
+        pr: deliveredPr,
+        questions: questionsAsked,
+        handoff: handoffOutcome,
+      },
+    );
   }),
 );
 
