@@ -2,11 +2,14 @@
 # zone-health.sh <zone> <port>: run as root every 5 minutes by invz-<zone>-health.timer. Exits 1, and its unit's OnFailure=
 # tells the owner, when an enabled zone isn't serving or a table of its walls is gone while it runs; a missing table also
 # stops the zone, failing closed: its agents would otherwise reach what the table kept from them. A disabled zone: exit 0.
+# A zone's tunnel (the review zone's, fork/ultra/review/) has tables of its own: one gone while it runs stops the tunnel.
 # Each look at an enabled zone also says, on stdout, what its microVM broker has going and where its agents stand: reports,
 # never a problem.
 set -uo pipefail
 ZONE=${1:?zone} PORT=${2:?port}
 UNIT=invz-$ZONE.service
+TUNNEL=invz-$ZONE-tunnel.service
+ETC=${INVZ_ETC:-/etc/invz-$ZONE}
 # The release's own wait for an answer is 120 tries 0.25 s apart (fork/ultra/release.sh): this waits longer, so a slow but
 # healthy start never alerts (zone-health.test.ts holds the two together).
 TRIES=12 INTERVAL=5
@@ -32,6 +35,10 @@ gone() {
   for table in "invz_$ZONE" "invz_${ZONE}_lo"; do
     nft list table inet "$table" > /dev/null 2>&1 || missing+=("$table")
   done
+  # The rule that lets its connections to its metering proxy land on that proxy's unit alone (fork/ultra/review/).
+  if [ -e "$ETC/meter-lo.nft" ]; then
+    nft list table inet "invz_${ZONE}_meter" > /dev/null 2>&1 || missing+=("invz_${ZONE}_meter")
+  fi
   printf '%s\n' "${missing[@]}"
 }
 if [ "$state" = active ]; then
@@ -52,6 +59,21 @@ if [ "$state" = active ]; then
   fi
 elif [ "$release" = no ]; then
   problems+=("$UNIT is $state")
+fi
+# The zone's tunnel, where it has one (its rule in $ETC), behind its egress table and the zone's rule for what it carries in.
+tunnel_gone() {
+  local table
+  for table in "invz_${ZONE}_tunnel" "invz_${ZONE}_tunnel_lo"; do
+    nft list table inet "$table" > /dev/null 2>&1 || echo "$table"
+  done
+}
+if [ -e "$ETC/tunnel.nft" ] && [ "$(systemctl is-active "$TUNNEL" 2> /dev/null)" = active ]; then
+  missing=$(tunnel_gone)
+  [ -z "$missing" ] || { sleep 2; missing=$(tunnel_gone); }
+  if [ -n "$missing" ]; then
+    while read -r table; do problems+=("table inet $table is gone"); done <<< "$missing"
+    systemctl stop "$TUNNEL" && problems+=("stopped $TUNNEL (fail closed)")
+  fi
 fi
 # What the zone's microVM broker has going (fork/ultra/vm), on stdout and never a problem: its socket unit, the zone's VMs
 # by Docker's label, and the pins under its state folder (vm.conf's, else its default) in the host's mount table.
