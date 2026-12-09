@@ -50,7 +50,7 @@ export const AGENT_BUDGET_MS =
   STEP_MS.scripts +
   2 * STEP_MS.proof +
   STEP_MS.reach +
-  (5 + Math.max(...AGENTS.map((agent) => agent.commands.length))) * STEP_MS.version;
+  (5 + 2 * Math.max(...AGENTS.map((agent) => agent.commands.length))) * STEP_MS.version;
 
 /**
  * What proves an agent a switch changed: a turn on its cheapest model, asked for OK, within STEP_MS.proof, its provider
@@ -204,6 +204,38 @@ function keepProof(agent, home, version, state) {
 function restoreProof(agent, home, found) {
   if (found === null) NodeFS.rmSync(proofFile(agent, home), { force: true });
   else if (found !== undefined) keepProof(agent, home, found.version, found.state);
+}
+
+/**
+ * Where a version held back is remembered: the rejected version, the installed version that passed what it failed, and
+ * why. Later runs skip reinstalling it until npm names another version, the installed build changes, or this file goes.
+ */
+const heldFile = (agent, home) =>
+  NodePath.join(home, ".local", "lib", "agents", `${agent.command}.held`);
+
+function readHeld(agent, home) {
+  try {
+    const kept = JSON.parse(NodeFS.readFileSync(heldFile(agent, home), "utf8"));
+    return typeof kept?.version === "string" &&
+      typeof kept?.on === "string" &&
+      typeof kept?.reason === "string" &&
+      /^[\x20-\x7e]+$/.test(kept.reason)
+      ? kept
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function keepHeld(agent, home, version, on, reason) {
+  const file = heldFile(agent, home);
+  NodeFS.mkdirSync(NodePath.dirname(file), { recursive: true });
+  NodeFS.writeFileSync(`${file}.new`, `${JSON.stringify({ version, on, reason })}\n`);
+  NodeFS.renameSync(`${file}.new`, file);
+}
+
+function clearHeld(agent, home) {
+  NodeFS.rmSync(heldFile(agent, home), { force: true });
 }
 
 /** Writes a pending switch's record, each time by one rename. */
@@ -437,6 +469,7 @@ export function update(agent, { home, npm, cache, pause = "", reach = reachable 
     if (kept) {
       said(`${left.target}: the proof a run left pending: ${judged.said.join("; ")}`);
       if (judged.state !== null) keepProof(agent, home, left.target, judged.state);
+      clearHeld(agent, home);
     } else {
       goBack(pending, left, binDir);
       restoreProof(agent, home, left.proof);
@@ -449,11 +482,23 @@ export function update(agent, { home, npm, cache, pause = "", reach = reachable 
     NodeFS.rmSync(pending);
     // Settled, the agent's run ends here: a newer version is the next run's.
     if (kept) return true;
-    // Held back only where this run saw the build before pass: otherwise nothing shows it works, and the run fails.
+    // Held back only where this run saw the build before pass and its declared, linked commands all answer: otherwise
+    // nothing shows the restored install is whole, and the run fails.
     const back = judged?.held === undefined ? null : answers(live);
-    if (back === null) return false;
+    if (
+      back === null ||
+      !companionsAnswer(
+        binDir,
+        linkedCompanions(agent, binDir, live).map((one) => one.name),
+        back,
+        said,
+      )
+    ) {
+      return false;
+    }
     // Its proof passed just now, as an uninterrupted run's way back records it; else the record found stays.
     if (judged.previousState !== undefined) keepProof(agent, home, back, judged.previousState);
+    keepHeld(agent, home, left.target, back, judged.held);
     return `held back from ${left.target} (${judged.held})`;
   }
   const installed = answers(live);
@@ -474,16 +519,26 @@ export function update(agent, { home, npm, cache, pause = "", reach = reachable 
     return view.code === 0 && installed !== null;
   }
   if (installed !== null && !newer(target, installed)) {
+    clearHeld(agent, home);
     const { moved, declared } = alongside(agent, binDir, live, installed);
     said(
       `${installed}, current (newest: ${target})${moved.length > 0 ? `; ${moved.join(", ")} brought to it` : ""}`,
     );
     // The other commands its package declares are checked too: the main one answering says nothing of them. One it no
     // longer declares keeps the version it had.
-    const silent = declared.filter((name) => answers(NodePath.join(binDir, name)) !== installed);
-    if (silent.length > 0) said(`${silent.join(", ")} did not answer as ${installed}`);
+    const ok = companionsAnswer(binDir, declared, installed, said);
     proveAgain(agent, home, live, installed, said);
-    return silent.length === 0;
+    return ok;
+  }
+  const remembered = installed === null ? null : readHeld(agent, home);
+  if (remembered !== null && remembered.version === target && remembered.on === installed) {
+    const { moved, declared } = alongside(agent, binDir, live, installed);
+    said(
+      `${installed}, holding back ${target} (${remembered.reason})${moved.length > 0 ? `; ${moved.join(", ")} brought to it` : ""}`,
+    );
+    const ok = companionsAnswer(binDir, declared, installed, said);
+    proveAgain(agent, home, live, installed, said);
+    return ok ? `held back from ${target} (${remembered.reason})` : false;
   }
   // A new folder, never the live one (a repair can take the version that's linked): installed with scripts off, its
   // signatures checked on that very tree, then its scripts.
@@ -597,17 +652,61 @@ export function update(agent, { home, npm, cache, pause = "", reach = reachable 
     if (!linksInto(binDir, agent.commands, dir))
       NodeFS.rmSync(dir, { recursive: true, force: true });
     said(`back to ${installed ?? "what was there"}`);
-    // The build before passed what the newer one failed and answers again: the newer build is held back, and the status
-    // line says why. The run hasn't failed.
-    if (installed === null || answers(live) !== installed) return false;
+    // The build before passed what the newer one failed, and every declared, linked command of it answers again: the
+    // newer build is held back and remembered, and the status line says why. The run hasn't failed.
+    if (
+      installed === null ||
+      answers(live) !== installed ||
+      !companionsAnswer(
+        binDir,
+        linkedCompanions(agent, binDir, live).map((one) => one.name),
+        installed,
+        said,
+      )
+    ) {
+      return false;
+    }
     if (judged.previousState !== undefined) keepProof(agent, home, installed, judged.previousState);
+    keepHeld(agent, home, target, installed, judged.held);
     return `held back from ${target} (${judged.held})`;
   }
   if (judged.state !== null) keepProof(agent, home, target, judged.state);
+  clearHeld(agent, home);
   NodeFS.rmSync(pending);
   said(`${installed ?? "not answering"} -> ${target}`);
   prune(agent, binDir, dir, before[agent.command]);
   return true;
+}
+
+/**
+ * The other commands of `agent` that `live`'s own package declares and that are links in `binDir`, with each link's
+ * target in that package. Empty when no other command of `agent` is linked, or `live` isn't a link into its package.
+ */
+function linkedCompanions(agent, binDir, live) {
+  const linked = agent.commands.filter(
+    (name) => name !== agent.command && isLink(NodePath.join(binDir, name)),
+  );
+  if (linked.length === 0 || !isLink(live)) return [];
+  const marker = `${NodePath.sep}node_modules${NodePath.sep}${agent.pkg}${NodePath.sep}`;
+  const runs = NodePath.resolve(binDir, NodeFS.readlinkSync(live));
+  const at = runs.indexOf(marker);
+  if (at < 0) return [];
+  const pkgDir = runs.slice(0, at + marker.length - 1);
+  const manifest = JSON.parse(NodeFS.readFileSync(NodePath.join(pkgDir, "package.json"), "utf8"));
+  const bins = typeof manifest.bin === "object" && manifest.bin !== null ? manifest.bin : {};
+  const found = [];
+  for (const [name, file] of Object.entries(bins)) {
+    if (typeof file !== "string" || !linked.includes(name)) continue;
+    found.push({ name, wanted: NodePath.relative(binDir, NodePath.join(pkgDir, file)) });
+  }
+  return found;
+}
+
+/** Checks that each declared, linked companion answers as `version`, naming any that don't. */
+function companionsAnswer(binDir, declared, version, said) {
+  const silent = declared.filter((name) => answers(NodePath.join(binDir, name)) !== version);
+  if (silent.length > 0) said(`${silent.join(", ")} did not answer as ${version}`);
+  return silent.length === 0;
 }
 
 /**
@@ -616,22 +715,11 @@ export function update(agent, { home, npm, cache, pause = "", reach = reachable 
  * the agent's that the package declares and are links here.
  */
 function alongside(agent, binDir, live, version) {
-  const marker = `${NodePath.sep}node_modules${NodePath.sep}${agent.pkg}${NodePath.sep}`;
-  if (!isLink(live)) return { moved: [], declared: [] };
-  const runs = NodePath.resolve(binDir, NodeFS.readlinkSync(live));
-  const at = runs.indexOf(marker);
-  if (at < 0) return { moved: [], declared: [] };
-  const pkgDir = runs.slice(0, at + marker.length - 1);
-  const manifest = JSON.parse(NodeFS.readFileSync(NodePath.join(pkgDir, "package.json"), "utf8"));
+  const found = linkedCompanions(agent, binDir, live);
+  const declared = found.map((one) => one.name);
   const targets = {};
-  const declared = [];
-  const bins = typeof manifest.bin === "object" && manifest.bin !== null ? manifest.bin : {};
-  for (const [name, file] of Object.entries(bins)) {
-    const link = NodePath.join(binDir, name);
-    if (name === agent.command || !agent.commands.includes(name) || !isLink(link)) continue;
-    declared.push(name);
-    const wanted = NodePath.relative(binDir, NodePath.join(pkgDir, file));
-    if (NodeFS.readlinkSync(link) !== wanted) targets[name] = wanted;
+  for (const { name, wanted } of found) {
+    if (NodeFS.readlinkSync(NodePath.join(binDir, name)) !== wanted) targets[name] = wanted;
   }
   if (Object.keys(targets).length === 0) return { moved: [], declared };
   const before = switchLinks(binDir, targets, (link) =>
