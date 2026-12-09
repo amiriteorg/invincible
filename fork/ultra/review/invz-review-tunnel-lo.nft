@@ -1,0 +1,14 @@
+# Which listener the App Review zone's tunnel may carry requests to: root's own, /etc/invz-@ZONE@/tunnel-lo.nft
+# (fork/ultra/review/tunnel.sh fills @ZONE@ and @TUNNELMARK@), loaded through the guard by the zone's own unit before its
+# server starts (a drop-in, tunnel.conf), when the cgroup it names, new at each start, is there. The tunnel's egress rule
+# marks its connections to the zone's port @TUNNELMARK@ (invz-review-tunnel.nft): they land on the zone's server alone,
+# never on a listener another user put on that port while the zone was down.
+table inet invz_@ZONE@_tunnel_lo
+delete table inet invz_@ZONE@_tunnel_lo
+table inet invz_@ZONE@_tunnel_lo {
+  chain in {
+    type filter hook input priority 0; policy accept;
+    iifname "lo" ct mark @TUNNELMARK@ ct state new socket cgroupv2 level 2 "system.slice/invz-@ZONE@.service" accept
+    iifname "lo" ct mark @TUNNELMARK@ ct state new reject with tcp reset
+  }
+}

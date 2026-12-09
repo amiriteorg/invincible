@@ -3,10 +3,15 @@
 // and native strings leave T3 out. A line it looks for that isn't there once, or native code still naming T3, stops it.
 // usage: node fork/mobile/prepare.mjs
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 
 import { DISPLAY_NAME, PRODUCT } from "../ids.ts";
+import { rekeyCatalog, rekeyMapFor } from "../rebrand.ts";
 import { leftIn, readInside } from "./check-native.mjs";
+
+const require = NodeModule.createRequire(import.meta.url);
+const { phoneCatalogRename, phoneWords, phoneWordsKeepingMeaning } = require("./words.cjs");
 
 const ROOT = NodePath.resolve(import.meta.dirname, "../..");
 const COMPOSER =
@@ -33,6 +38,14 @@ export const EDITS = [
     file: "apps/mobile/package.json",
     from: '    "autolinking": {\n',
     to: '    "autolinking": {\n      "android": { "exclude": ["expo-observe"] },\n',
+  },
+  // Nor does the iPhone link the native halves of T3's account service (ClerkExpo, with Clerk's iOS SDK) and of Expo's
+  // observation (ExpoObserve, and ExpoAppMetrics, which only it depends on), whose JavaScript are stand-ins: their privacy
+  // manifests say they collect what this app never does, and expo-image would report to a linked ExpoObserve itself.
+  {
+    file: "apps/mobile/package.json",
+    from: '          "react-native-pdf-jsi"\n        ]',
+    to: '          "react-native-pdf-jsi",\n          "@clerk/expo-native-components",\n          "expo-observe",\n          "expo-app-metrics"\n        ]',
   },
   // A clipboard entry's label is the app's name as it is shown; a sentence, or the folder saved photos and videos are
   // kept in, says the product's word.
@@ -67,15 +80,40 @@ export const EDITS = [
 /** The phone's translations, which Metro bundles as JSON, past the wording's Babel step (fork/mobile/transformer.cjs). */
 export const TRANSLATIONS = "apps/mobile/src/i18n/translations";
 
-/**
- * A translation without its texts that name T3. Each translates an English text the wording changed, so its hash is no
- * longer asked for and it is never shown; where one were, the fork's English would be.
- */
+/** Drops entries that still name T3; used for `en.json` and as a fallback guard. */
 export function withoutT3(text) {
   const kept = Object.entries(JSON.parse(text)).filter(
     ([, value]) => !/\bT3/.test(JSON.stringify(value)),
   );
   return `${JSON.stringify(Object.fromEntries(kept), null, 2)}\n`;
+}
+
+/**
+ * Re-keys every non-English phone catalog to the hashes produced after `phoneWords`, cleans brand names, prunes dead
+ * keys, and drops any entry still mentioning T3; `en.json` drops T3 entries as before.
+ */
+export async function preparedTranslations(root, read) {
+  const map = await rekeyMapFor(NodePath.join(root, "apps/mobile"), {
+    reword: phoneWords,
+    withoutRewritten: phoneWordsKeepingMeaning,
+  });
+  return NodeFS.readdirSync(NodePath.join(root, TRANSLATIONS))
+    .filter((name) => name.endsWith(".json"))
+    .map((name) => {
+      const rel = NodePath.join(TRANSLATIONS, name);
+      const text = read(rel);
+      return [
+        rel,
+        name === "en.json"
+          ? withoutT3(text)
+          : rekeyCatalog(text, map, {
+              id: NodePath.join(root, rel),
+              rename: phoneCatalogRename,
+              dropAllT3: true,
+              pretty: true,
+            }),
+      ];
+    });
 }
 
 export function prepared(text, { file, from, to }) {
@@ -147,12 +185,7 @@ if (import.meta.main) {
   };
   const files = preparedFiles(read);
   // The translations are made before anything is written too, and the native code is checked as it will be built.
-  const translations = NodeFS.readdirSync(NodePath.join(ROOT, TRANSLATIONS))
-    .filter((name) => name.endsWith(".json"))
-    .map((name) => [
-      NodePath.join(TRANSLATIONS, name),
-      withoutT3(read(NodePath.join(TRANSLATIONS, name))),
-    ]);
+  const translations = await preparedTranslations(ROOT, read);
   const left = leftIn(ROOT, files);
   if (left.length > 0) {
     console.error(

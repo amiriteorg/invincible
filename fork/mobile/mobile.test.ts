@@ -268,9 +268,10 @@ NodeTest.test(
     );
     const autolinking = JSON.parse(out).expo.autolinking;
     NodeAssert.ok(autolinking.android?.exclude?.includes("expo-observe"));
+    // The iPhone's exclusions are appstore.test.ts's.
     NodeAssert.deepEqual(
-      { ...autolinking, android: undefined },
-      { ...JSON.parse(text).expo.autolinking, android: undefined },
+      { ...autolinking, android: undefined, ios: undefined },
+      { ...JSON.parse(text).expo.autolinking, android: undefined, ios: undefined },
     );
     NodeAssert.ok(
       NodeFS.readFileSync(
@@ -461,3 +462,46 @@ NodeTest.test("T3's account, updates, observation and push service have stand-in
   );
   NodeAssert.equal(standInFor("/x/src/a.ts", "./getExpoPushTokenAsync"), undefined);
 });
+
+NodeTest.test(
+  "prepare.mjs re-keys mobile translations, preserves existing keys, drops residual T3, and keeps Spanish/Polish intact",
+  async (t) => {
+    const gtPkg = NodePath.join(ROOT, "apps", "mobile", "node_modules", "gt", "package.json");
+    if (!NodeFS.existsSync(gtPkg)) {
+      return t.skip("gt isn't installed here, as in the upstream sync, which runs on Node alone");
+    }
+    const prep = (await import("./prepare.mjs")) as Record<string, unknown>;
+    const preparedTranslations = prep.preparedTranslations as
+      | ((
+          root: string,
+          read: (file: string) => string,
+        ) => Promise<Array<readonly [string, string]>>)
+      | undefined;
+    NodeAssert.equal(
+      typeof preparedTranslations,
+      "function",
+      "prepare.mjs must export preparedTranslations",
+    );
+    const read = (file: string) => NodeFS.readFileSync(NodePath.join(ROOT, file), "utf8");
+    const entries = await preparedTranslations!(ROOT, read);
+    const byName = new Map(entries.map(([file, text]) => [NodePath.basename(file), text]));
+    const de = JSON.parse(byName.get("de.json")!) as Record<string, unknown>;
+    // Reworded mobile keys restored
+    NodeAssert.equal(de["802889e7ba3cc07d"], "Umgebungen verwalten");
+    NodeAssert.equal(de["03bc8a7318d5c286"], undefined, "dead old key pruned");
+    NodeAssert.equal(de["613fe02481d0de04"], "Umgebung entfernen");
+    NodeAssert.equal(de["c799e4f42463451c"], undefined, "dead old key pruned");
+    // Existing target key "Server" preserved; dead "Environment" pruned
+    NodeAssert.equal(de["c147bd28217fd690"], "Server");
+    NodeAssert.equal(de["276c164b589875ce"], undefined);
+    // Meaning-changed REWRITTEN_COPY excluded
+    NodeAssert.equal(de["684c6b4c51431f02"], undefined);
+    // Zero residual /\bT3/ in any prepared mobile catalog (preserves withoutT3 invariant)
+    for (const [name, text] of byName) {
+      NodeAssert.doesNotMatch(text, /\bT3/, `${name} still carries T3`);
+    }
+    // Spanish/Polish never corrupted by English a->an rule
+    NodeAssert.doesNotMatch(byName.get("es.json")!, /\b[Aa]n Invincible\b/);
+    NodeAssert.doesNotMatch(byName.get("pl.json")!, /działan Invincible|\b[Aa]n Invincible\b/);
+  },
+);

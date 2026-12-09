@@ -92,7 +92,8 @@ each team run's plan did.
 It runs in the zone, walled, so it is a root step: a script for the orchestrator to read and run. A group whose union of
 tests can't run walled in the zone (one that needs nft, systemd, root or a VM) leaves the set there, with the reason in
 the manifest: tests that fail on the reference all three times, or none that tells it from its parent, the reason
-counting those skipped on the reference and those flaky. A flaky test alone doesn't take a group out. No task is
+counting those skipped on the reference and those flaky. So does one whose check ran past its 15-minute limit on
+either side, whose lists can't be told from part of its tests. A flaky test alone doesn't take a group out. No task is
 swapped in after validation: the set is smaller instead.
 
 ## The arms
@@ -247,7 +248,8 @@ over the batch's runs, the calibration's apart.
 Each is a script, read before it runs, in a quiet window (none during the repeats):
 
 1. the validation, walled, writing the manifest's lists, committed before any run (`team-validate.sh`); it needs no
-   zone;
+   zone; one cut short by its window goes on in its folder in the next (`--out`), each group it recorded kept, only from
+   the same validating files;
 2. `zone.sh walls --harness team --budget 5`, which starts inv2t inside the team's walls;
 3. the fresh zone tried once (`fresh-trial.sh`) on the zone as step 2 left it: it starts nothing (a stopped zone, or
    another harness's walls, it refuses before anything moves) and leaves the zone as it found it. The zone's home

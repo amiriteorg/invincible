@@ -279,6 +279,18 @@ const LOCK = NodePath.join(HERE, "signing-lock.pl");
 const held = (lock: string) =>
   NodeChildProcess.spawnSync("perl", [LOCK, lock, "true"]).status === 75;
 /**
+ * Whether the signing lock is let go once its holders are gone, waited for: macOS frees a dead holder's flock a moment
+ * after its parent sees it exit (up to a few hundred ms under load). Taken without LOCK_NB, then let go by LOCK_UN, not by
+ * this exit, so the next step finds it free. A lock nothing lets go hangs here, to the suite's ceiling.
+ */
+const freed = (lock: string) =>
+  NodeChildProcess.spawnSync("perl", [
+    "-MFcntl=:flock",
+    "-e",
+    'open(my $f, ">>", shift) or exit 2; exit(flock($f, LOCK_EX) && flock($f, LOCK_UN) ? 0 : 1)',
+    lock,
+  ]).status === 0;
+/**
  * Another signing step: a shell holding the lock, and a child of it (its signing) that the lock goes to as well. The shell
  * prints the child's pid only once it holds the lock (signing-lock.pl takes it before running the shell), and ends when
  * the child does (`wait`): `exited` is the step gone whole. The child runs until it is killed, however long a test takes.
@@ -352,7 +364,7 @@ NodeTest.test(
     });
     NodeAssert.notEqual(run.status, 0);
     NodeAssert.match(run.stderr, /run ios-prepare first/);
-    NodeAssert.ok(!held(run.lock));
+    NodeAssert.ok(freed(run.lock));
   },
 );
 
@@ -365,10 +377,10 @@ NodeTest.test(
       before: async (lock) => {
         const killed = await holder(lock);
         NodeFS.mkdirSync(NodePath.join(NodePath.dirname(lock), "asc.left"));
-        // Its signing killed outright: the shell's `wait` ends with it, and the shell after. Both gone, the lock is free.
+        // Its signing killed outright: the shell's `wait` ends with it, and the shell after. Both gone, the lock goes.
         process.kill(killed.child, "SIGKILL");
         await killed.exited;
-        NodeAssert.ok(!held(lock));
+        NodeAssert.ok(freed(lock));
       },
     });
     NodeAssert.match(run.stderr, /run ios-prepare first/);

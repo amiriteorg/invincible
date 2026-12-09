@@ -38,6 +38,7 @@ import { engineTag, text, type WorkflowDefinition } from "./workflow.ts";
 import type * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
 import * as WorkflowForge from "./WorkflowForge.ts";
+import * as WorkflowHome from "./WorkflowHome.ts";
 import * as WorkflowThreads from "./WorkflowThreads.ts";
 import * as Workflows from "./Workflows.ts";
 
@@ -1080,6 +1081,7 @@ export const layer = Layer.effectContext(
               .pipe(
                 Layer.provide(WorkflowAgentThreads.layer),
                 Layer.provide(WorkflowThreads.layer),
+                Layer.provide(WorkflowHome.layer),
                 Layer.provide(forge),
               ),
         ),

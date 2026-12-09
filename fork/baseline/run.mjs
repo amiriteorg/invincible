@@ -625,6 +625,14 @@ export function framed(stdout) {
 }
 
 /** A task's hidden check: git archive's tar of the check tree into check.py, behind `wall` (none in tests). */
+/**
+ * Whether a check's tests ran past check.py's time limit, by the line it says then: what they reported by then counts
+ * for a run's verdict, but a group's lists can't be told from part of its tests.
+ */
+export function ranPastLimit(said) {
+  return /^check: the tests ran past \d+ s;/mu.test(said);
+}
+
 export function runCheck(source, task, tree, { node, packages, wall }) {
   const command = [
     ...wall,
@@ -3354,10 +3362,54 @@ export function loadManifest(file, only, { lists = true, calibration = true } = 
   return tasks;
 }
 
+/** The files that decide a validation's findings, by their contents: the runner, its check and the manifest. */
+export function validationCode(manifest) {
+  const hash = NodeCrypto.createHash("sha256");
+  for (const file of [
+    ...["run.mjs", "lib.mjs", "check.py", "reporter.mjs"].map((name) => NodePath.join(HERE, name)),
+    manifest,
+  ])
+    hash
+      .update(`${NodePath.basename(file)}\0`)
+      .update(NodeFS.readFileSync(file))
+      .update("\0");
+  return hash.digest("hex");
+}
+
+/**
+ * What a validation into `out` goes on from: each group validate.json already records, where the folder began with the
+ * same validating files (a copy of a commit may have no .git to name it by); none in a new folder, whose files are noted.
+ * Another's is refused, so no findings mix two versions.
+ */
+export function validationResume(out, code) {
+  const meta = NodePath.join(out, "validate-meta.json");
+  const recorded = NodePath.join(out, "validate.json");
+  if (!NodeFS.existsSync(recorded)) {
+    write(meta, { code });
+    return {};
+  }
+  let began = null;
+  try {
+    began = JSON.parse(NodeFS.readFileSync(meta, "utf8")).code ?? null;
+  } catch {
+    began = null;
+  }
+  if (began !== code)
+    throw new Error(
+      `${out} began with other validating files: a new folder for this one (${began ?? "none noted"}, not ${code})`,
+    );
+  return JSON.parse(NodeFS.readFileSync(recorded, "utf8"));
+}
+
 async function validate(out, options) {
-  const found = {};
+  const found = validationResume(out, validationCode(options.manifest));
   workFolders(WORK);
   for (const task of loadManifest(options.manifest, options.tasks, { lists: !options.write })) {
+    // A validation cut short (its window's end) goes on: each group it recorded stays as found.
+    if (found[task.id] !== undefined) {
+      console.log(`${task.id}: recorded in ${out}/validate.json before, not run again`);
+      continue;
+    }
     await held(out, task);
     const runs = {};
     let reference = null;
@@ -3400,6 +3452,11 @@ async function validate(out, options) {
           if (checked.results === null)
             throw new Error(
               `at the ${name}, the check couldn't judge (run ${pass} of ${times}, exit ${checked.code}: ${checked.said})`,
+            );
+          // A group's run cut at the limit reported part of its tests: the group leaves the set, its lists untold.
+          if (reference !== null && ranPastLimit(checked.said))
+            throw new Error(
+              `at the ${name}, the tests ran past the check's time limit (run ${pass} of ${times}): its lists can't be told from part of them`,
             );
           runs[name].push(checked);
         }

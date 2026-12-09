@@ -71,11 +71,17 @@ export function prRefusal(detail, { branch, head, origin }) {
   if (detail.headBranch !== branch) {
     return `the pull request's branch is ${detail.headBranch}, not the loop's ${branch}`;
   }
-  if (detail.headSha !== head) {
-    return `the pull request's head is ${detail.headSha ?? "not given"}, not ${head}, the commit the checks passed`;
-  }
+  const moved = headRefusal(detail, head);
+  if (moved !== null) return moved;
   if (detail.state !== "open") return `the pull request is ${detail.state}`;
   return null;
+}
+
+/** Why the pull request isn't at `head`, the commit the checks passed, whatever its state; null if it is. */
+export function headRefusal(detail, head) {
+  return detail.headSha === head
+    ? null
+    : `the pull request's head is ${detail.headSha ?? "not given"}, not ${head}, the commit the checks passed`;
 }
 
 /** The task, for the agent's first turn. It commits but neither pushes nor opens a pull request: the checks come first. */
@@ -89,10 +95,18 @@ export function workBrief({ task, branch, base }) {
   ].join("\n");
 }
 
-/** After the checks passed: push that commit and open the pull request. */
-export function openBrief({ branch, base, head }) {
+/** After the checks passed: push that commit and open the pull request, with the workflow's `body` if it gives one. */
+export function openBrief({ branch, base, head, body }) {
   return [
     `The checks passed on ${head}. Push the branch ${branch} as it is and open a pull request into ${base} with pull_request_create. Change no file first.`,
+    ...(body === undefined
+      ? []
+      : [
+          "Give it a short title of your own, and as its body exactly the text between the fences, without them:",
+          "",
+          fenced("body", body.trimEnd()),
+          "",
+        ]),
     "Reply with the pull request's URL.",
   ].join("\n");
 }

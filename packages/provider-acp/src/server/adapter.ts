@@ -43,7 +43,11 @@ import { AgentScope, AgentScopeThreadId } from "@t3tools/shared/AgentScope";
 import { parseGrepOutput } from "@t3tools/shared/grepOutput";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
-import { modelSelectionsEqual, trimMessageText } from "@t3tools/shared/model";
+import {
+  getModelSelectionStringOptionValue,
+  modelSelectionsEqual,
+  trimMessageText,
+} from "@t3tools/shared/model";
 import { looksLikeInterimNarration } from "@t3tools/shared/orchestrationV2Timeline";
 import { type SelfInvocation, selfInvocationArgs } from "@t3tools/shared/nodeRuntime";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
@@ -1426,6 +1430,16 @@ function makeProviderThread(input: {
     createdAt: input.now,
     updatedAt: input.now,
   };
+}
+
+// A spend ceiling in USD, set on the thread's model by a workflow (the fork's team). It goes with each prompt in
+// invincible-agent's `_meta` key, which other agents ignore, and never as a session config option.
+const SPEND_CEILING_OPTION_ID = "spendCeilingUsd";
+function spendCeilingMeta(
+  selection: ModelSelection,
+): { readonly [key: string]: number } | undefined {
+  const usd = Number(getModelSelectionStringOptionValue(selection, SPEND_CEILING_OPTION_ID));
+  return Number.isFinite(usd) && usd > 0 ? { "invincible-agent/maxBudgetUsd": usd } : undefined;
 }
 
 /** Stop reasons where the agent ended without finishing. ACP asks clients to show refusals. */
@@ -10133,6 +10147,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const optionSelections = [...explicitSelections, ...implicitSelections].flatMap(
             (selection) => {
               if (flavor.ownedModelOptionIds?.includes(selection.id) === true) return [];
+              if (selection.id === SPEND_CEILING_OPTION_ID) return [];
               if (!withinCeiling(selection)) return [];
               return [
                 selection.value === ACP_EMPTY_OPTION_VALUE
@@ -11923,6 +11938,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 promptDispatched,
               ).pipe(Effect.forkIn(sessionScope));
             }
+            const ceilingMeta = spendCeilingMeta(turnInput.modelSelection);
             const compactSession = isCompactionMessage(turnInput.message)
               ? flavor.compactSession
               : undefined;
@@ -11942,7 +11958,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 compactSession === undefined
                   ? sendPromptWhenIdle(
                       context,
-                      () => runtime.prompt({ prompt: promptParts!.prompt }, promptOptions),
+                      () =>
+                        runtime.prompt(
+                          {
+                            prompt: promptParts!.prompt,
+                            ...(ceilingMeta === undefined ? {} : { _meta: ceilingMeta }),
+                          },
+                          promptOptions,
+                        ),
                       superseded,
                     )
                   : Deferred.succeed(context.promptDispatched, undefined).pipe(

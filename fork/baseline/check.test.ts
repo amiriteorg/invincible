@@ -88,6 +88,9 @@ import {
   viewProblems,
   ZONE_OWN,
   ZONE_SANDBOX,
+  ranPastLimit,
+  validationCode,
+  validationResume,
 } from "./run.mjs";
 import { cost, looks } from "./lib.mjs";
 
@@ -2463,6 +2466,38 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a validation cut short goes on in its folder, each group it recorded kept, only with the same validating files",
+  (t) => {
+    const out = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-validate-"));
+    t.after(() => NodeFS.rmSync(out, { recursive: true, force: true }));
+    // The validating files by their contents, the manifest among them: the same files, the same code.
+    const manifest = NodePath.join(out, "team-manifest.json");
+    NodeFS.writeFileSync(manifest, "{}");
+    const code = validationCode(manifest);
+    NodeAssert.match(code, /^[0-9a-f]{64}$/u);
+    NodeAssert.equal(validationCode(manifest), code);
+    NodeFS.writeFileSync(manifest, "{ }");
+    NodeAssert.notEqual(validationCode(manifest), code);
+    // A new folder: nothing recorded, the files it begins with noted.
+    NodeAssert.deepEqual(validationResume(out, code), {});
+    // Cut short after a group: the resume keeps it, an error's record too.
+    const recorded = {
+      "team-1": { failToPass: ["x"] },
+      "team-2": { error: "the check couldn't judge" },
+    };
+    write(NodePath.join(out, "validate.json"), recorded);
+    NodeAssert.deepEqual(validationResume(out, code), recorded);
+    // Other files than it began with, or none noted: refused, so no findings mix two versions.
+    NodeAssert.throws(
+      () => validationResume(out, "b".repeat(64)),
+      /began with other validating files: a new folder for this one/u,
+    );
+    NodeFS.rmSync(NodePath.join(out, "validate-meta.json"));
+    NodeAssert.throws(() => validationResume(out, code), /began with other validating files/u);
+  },
+);
+
+NodeTest.test(
   "a team batch leaves its calibration out unless it is named; a validation keeps it",
   () => {
     const file = NodePath.join(import.meta.dirname, "team-manifest.json");
@@ -2899,5 +2934,20 @@ NodeTest.test(
     NodeAssert.equal(NodeFS.readFileSync(at(".invincible-app/own.txt"), "utf8"), "the zone's own");
     NodeAssert.equal(NodeFS.readFileSync(at(".bashrc"), "utf8"), "its own");
     NodeAssert.equal(NodeFS.readFileSync(NodePath.join(kept, "1/fresh.txt"), "utf8"), "fresh");
+  },
+);
+
+NodeTest.test(
+  "a check cut at its time limit says so, in check.py's own words, for a group's validation to leave it out",
+  () => {
+    // The line check.py prints when its tests run past RUN_LIMIT, as its source writes it.
+    const source = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "check.py"), "utf8");
+    const written = /print\(f"(check: the tests ran past \{RUN_LIMIT\} s;[^"]*)"/u.exec(source);
+    NodeAssert.notEqual(written, null, "check.py says when its tests ran past its limit");
+    const said = written[1].replace("{RUN_LIMIT}", "900");
+    NodeAssert.equal(ranPastLimit(said), true);
+    NodeAssert.equal(ranPastLimit(`walls: something\n${said}`), true);
+    NodeAssert.equal(ranPastLimit(""), false);
+    NodeAssert.equal(ranPastLimit("check: the agent's change doesn't apply to the parent"), false);
   },
 );

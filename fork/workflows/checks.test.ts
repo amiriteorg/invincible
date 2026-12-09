@@ -85,29 +85,34 @@ NodeTest.test("the agent's brief carries the output's tail as fenced data", () =
   NodeAssert.equal(brief.split(fence).length, 3);
 });
 
-NodeTest.test("each run leaves one line: what it was, never its output", () => {
-  const line = runLine({
-    at: "2026-12-06T21:00:00.000Z",
-    run: "run-1",
-    name: "vp",
-    status: "failed",
-    attempts: 3,
-    exit: 1,
-    durationMs: 1234,
-    head: "0cc0abe7bdcd361ad734e33393454b6b509da582",
-  });
-  NodeAssert.ok(line.endsWith("\n"));
-  NodeAssert.deepEqual(JSON.parse(line), {
-    at: "2026-12-06T21:00:00.000Z",
-    run: "run-1",
-    name: "vp",
-    status: "failed",
-    attempts: 3,
-    exit: 1,
-    durationMs: 1234,
-    head: "0cc0abe7bdcd361ad734e33393454b6b509da582",
-  });
-});
+NodeTest.test(
+  "each run leaves one line: what it was, never its output, and the key it is written once by",
+  () => {
+    const line = runLine({
+      at: "2026-12-06T21:00:00.000Z",
+      run: "run-1",
+      key: "run-1/gate/2/",
+      name: "vp",
+      status: "failed",
+      attempts: 3,
+      exit: 1,
+      durationMs: 1234,
+      head: "0cc0abe7bdcd361ad734e33393454b6b509da582",
+    });
+    NodeAssert.ok(line.endsWith("\n"));
+    NodeAssert.deepEqual(JSON.parse(line), {
+      at: "2026-12-06T21:00:00.000Z",
+      run: "run-1",
+      key: "run-1/gate/2/",
+      name: "vp",
+      status: "failed",
+      attempts: 3,
+      exit: 1,
+      durationMs: 1234,
+      head: "0cc0abe7bdcd361ad734e33393454b6b509da582",
+    });
+  },
+);
 
 // A pass counts only for the commit it checked, on a tree that held nothing beside it.
 NodeTest.test(

@@ -215,6 +215,204 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a zone that spends through a metering proxy lets that proxy's port through, right after its own; other zones' rules are as before",
+  () => {
+    const rules = (template: string, meter: string) => {
+      const run = NodeChildProcess.spawnSync(
+        "bash",
+        [
+          "-c",
+          '. "$1" && zone_rules "$2" 0x7a0003f3 "$3"',
+          "rules",
+          NodePath.join(import.meta.dirname, "zone.sh"),
+          NodePath.join(import.meta.dirname, template),
+          meter,
+        ],
+        {
+          encoding: "utf8",
+          env: { PATH: "/usr/bin:/bin", INVAPP_ZONE: "inv2r", INVAPP_PORT: "7492" },
+        },
+      );
+      NodeAssert.equal(run.status, 0, run.stderr);
+      return run.stdout;
+    };
+    const filled = (template: string) =>
+      NodeFS.readFileSync(NodePath.join(import.meta.dirname, template), "utf8")
+        .replaceAll("@ZONE@", "inv2r")
+        .replaceAll("@PORT@", "7492")
+        .replaceAll("@MARK@", "0x7a0003f3");
+    // Without a metering proxy: each template exactly, filled in.
+    for (const template of ["invz-egress.nft", "invz-loopback.nft"])
+      NodeAssert.equal(rules(template, ""), filled(template), template);
+    // With one: one line more, the proxy's port on loopback, right after the zone's own and before any refusal. Its
+    // connections carry the zone's meter mark (0x7b, the zone's uid), which the proxy's own rule lands on its unit alone.
+    const metered = rules("invz-egress.nft", "8788");
+    const plain = filled("invz-egress.nft").split("\n");
+    const lines = metered.split("\n");
+    const own = lines.indexOf('    oifname "lo" ip daddr 127.0.0.1 tcp dport 7492 accept');
+    const meterLine =
+      '    oifname "lo" ip daddr 127.0.0.1 tcp dport 8788 ct mark set 0x7b0003f3 accept';
+    NodeAssert.ok(own > 0);
+    NodeAssert.equal(lines[own + 1], meterLine);
+    NodeAssert.deepEqual(
+      lines.filter((line) => !plain.includes(line)),
+      [meterLine],
+    );
+    // setup.sh renders both rule files through it, the proxy's port in the egress rule alone, and keeps that port in the
+    // zone's folder for its later runs.
+    const setup = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "setup.sh"), "utf8");
+    NodeAssert.match(setup, /zone_rules "\$HERE\/invz-egress\.nft" "\$MARK" "\$METER"/);
+    NodeAssert.match(setup, /zone_rules "\$HERE\/invz-loopback\.nft" "\$MARK"(?! ")/);
+    NodeAssert.match(setup, /METER=\$\{INVAPP_METER_PORT:-\$\(cat "\$ZONE_ETC\/meter-port"/);
+    NodeAssert.match(setup, /printf '%s\\n' "\$METER" > "\$ZONE_ETC\/meter-port"/);
+  },
+);
+
+NodeTest.test("a metering proxy's port may be no other zone's and not the rig's proxy's", () => {
+  const units = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "units-"));
+  try {
+    // Each zone's health unit names its port, as setup.sh writes it.
+    for (const [zone, port] of [
+      ["inv2a", "7490"],
+      ["inv2t", "7491"],
+      ["inv2r", "7492"],
+    ])
+      NodeFS.writeFileSync(
+        NodePath.join(units, `invz-${zone}-health.service`),
+        `[Service]\nExecStart=/usr/local/lib/invz/zone-health.sh ${zone} ${port}\n`,
+      );
+    const taken = (port: string) => {
+      const run = NodeChildProcess.spawnSync(
+        "bash",
+        [
+          "-c",
+          // As setup.sh runs it: an early end of the pipe would stop it here.
+          'set -euo pipefail; . "$1" && meter_port_taken "$2" "$3"',
+          "taken",
+          NodePath.join(import.meta.dirname, "zone.sh"),
+          port,
+          units,
+        ],
+        {
+          encoding: "utf8",
+          env: { PATH: "/usr/bin:/bin", INVAPP_ZONE: "inv2r", INVAPP_PORT: "7492" },
+        },
+      );
+      NodeAssert.equal(run.status, 0, run.stderr);
+      return run.stdout.trim();
+    };
+    NodeAssert.equal(taken("7490"), "zone inv2a");
+    NodeAssert.equal(taken("7491"), "zone inv2t");
+    NodeAssert.equal(taken("8787"), "rig invmeter");
+    // Its own zone's port is setup.sh's own check; a port no one serves is free.
+    NodeAssert.equal(taken("7492"), "");
+    NodeAssert.equal(taken("8788"), "");
+    NodeAssert.match(
+      NodeFS.readFileSync(NodePath.join(import.meta.dirname, "setup.sh"), "utf8"),
+      /taken=\$\(meter_port_taken "\$METER"\)\n {2}\[ -z "\$taken" \] \|\| \{ echo "INVAPP_METER_PORT: \$METER is taken/,
+    );
+  } finally {
+    NodeFS.rmSync(units, { recursive: true, force: true });
+  }
+});
+
+NodeTest.test(
+  "every zone's group is kept from SSH logins, and sshd loads the drop-in whenever its check passes",
+  () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "sshd-zones-"));
+    try {
+      // sshd and systemctl stood in for: each call written down; sshd -T says what its files make it deny.
+      const bin = NodePath.join(dir, "bin");
+      const dropins = NodePath.join(dir, "sshd_config.d");
+      NodeFS.mkdirSync(bin);
+      NodeFS.mkdirSync(dropins);
+      const file = NodePath.join(dropins, "01-invz-zones.conf");
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "sshd"),
+        [
+          "#!/bin/sh",
+          'echo "sshd $*" >> "$STUB/calls"',
+          'case "$1" in',
+          '  -t) [ -e "$STUB/refuse" ] && exit 1; exit 0 ;;',
+          '  -T) [ -e "$STUB/shadowed" ] || ! grep -qx "DenyGroups invz-\\*" "$DROPINS/01-invz-zones.conf" 2> /dev/null || echo "denygroups invz-*"; echo "port 22"; exit 0 ;;',
+          "esac",
+          "exit 2",
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "systemctl"),
+        '#!/bin/sh\necho "systemctl $*" >> "$STUB/calls"\nexit 0\n',
+        { mode: 0o755 },
+      );
+      const calls = () => {
+        const at = NodePath.join(dir, "calls");
+        const said = NodeFS.existsSync(at) ? NodeFS.readFileSync(at, "utf8") : "";
+        NodeFS.rmSync(at, { force: true });
+        return said.split("\n").filter(Boolean);
+      };
+      const deny = () =>
+        NodeChildProcess.spawnSync(
+          "bash",
+          [
+            "-c",
+            'set -euo pipefail; . "$1" && sshd_deny_zones "$2"',
+            "deny",
+            NodePath.join(import.meta.dirname, "zone.sh"),
+            dropins,
+          ],
+          {
+            encoding: "utf8",
+            env: {
+              PATH: `${bin}:/usr/bin:/bin`,
+              INVAPP_ZONE: "inv2r",
+              INVAPP_PORT: "7492",
+              STUB: dir,
+              DROPINS: dropins,
+            },
+          },
+        );
+      const reload = "systemctl reload ssh.service";
+      // Not there: written, checked whole, loaded, and the policy read back.
+      NodeAssert.equal(deny().status, 0);
+      NodeAssert.match(NodeFS.readFileSync(file, "utf8"), /^DenyGroups invz-\*$/m);
+      NodeAssert.ok(calls().includes(reload));
+      // There already, from a run that stopped between its write and its reload: loaded all the same.
+      NodeAssert.equal(deny().status, 0);
+      const again = calls();
+      NodeAssert.ok(again.includes(reload), again.join("\n"));
+      // Read back after the reload, so what is checked is what is loaded.
+      NodeAssert.ok(again.indexOf(reload) < again.lastIndexOf("sshd -T"), again.join("\n"));
+      // A config sshd refuses, with a drop-in this run wrote: the drop-in goes again, and nothing is loaded.
+      NodeFS.rmSync(file);
+      NodeFS.writeFileSync(NodePath.join(dir, "refuse"), "");
+      const refused = deny();
+      NodeAssert.equal(refused.status, 1);
+      NodeAssert.match(
+        refused.stderr,
+        /doesn't check with .*01-invz-zones\.conf \(removed again\): nothing reloaded/,
+      );
+      NodeAssert.equal(NodeFS.existsSync(file), false);
+      NodeAssert.ok(!calls().includes(reload));
+      // A DenyGroups sshd reads before the drop-in's: said so, the policy not taken.
+      NodeFS.rmSync(NodePath.join(dir, "refuse"));
+      NodeFS.writeFileSync(NodePath.join(dir, "shadowed"), "");
+      const shadowed = deny();
+      NodeAssert.equal(shadowed.status, 1);
+      NodeAssert.match(shadowed.stderr, /sshd doesn't deny invz-\*/);
+      // setup.sh runs it for every zone.
+      NodeAssert.match(
+        NodeFS.readFileSync(NodePath.join(import.meta.dirname, "setup.sh"), "utf8"),
+        /^sshd_deny_zones$/m,
+      );
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test(
   "a file that includes another is refused: the rules checked are the rules loaded",
   () => {
     const inner = NodePath.join(dir, "inner.nft");

@@ -88,6 +88,11 @@ NodeTest.test(
       NodeFS.readFileSync(NodePath.join(import.meta.dirname, "manifest.json"), "utf8"),
     );
     NodeAssert.deepEqual(manifestProblems(shipped), []);
+    const teamShipped = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(import.meta.dirname, "team-manifest.json"), "utf8"),
+    );
+    NodeAssert.equal("draft" in teamShipped, false);
+    NodeAssert.deepEqual(manifestProblems(teamShipped), []);
   },
 );
 

@@ -2,7 +2,15 @@
 // its pull request opened, its CI and reviews taken in rounds, each change checked before it is pushed, then a person
 // handed it to merge. It uses the globals a workflow file is handed (T3, Effect, Schema, Option), so only a workflow
 // imports it; loop.mjs holds the logic node --test reaches.
-import { ciBrief, failingChecks, openBrief, prRefusal, pushBrief, reviewBrief } from "./loop.mjs";
+import {
+  ciBrief,
+  failingChecks,
+  headRefusal,
+  openBrief,
+  prRefusal,
+  pushBrief,
+  reviewBrief,
+} from "./loop.mjs";
 
 const ROUNDS = 3;
 
@@ -14,21 +22,25 @@ const WebAddress = Schema.String.check(
 );
 
 /**
- * Delivers `head`, which the checks passed, from `branch` into `base`. `thread`'s agent pushes and opens the pull
- * request, which must be in `origin`, then takes its CI failures and its reviews; `checks(n)` checks each change before
- * it is pushed. It returns how it ended, the pull request, the rounds and the questions it asked.
+ * Delivers `head`, which the checks passed, from `branch` into `base`: `thread`'s agent pushes and opens the pull
+ * request in `origin`, with `body` if given, then takes its CI and reviews, `checks(n)` checking each change first.
+ * `beforeTurn(turn, seen)` may refuse a turn, saying why; `seen` is what CI just failed. `retry` is for every turn. It
+ * returns how it ended, the pull request, the head last tested, the rounds and the questions it asked.
  */
 export function deliver(
-  { project, branch, base, head, thread, origin, reviewWaitMinutes },
-  { checks },
+  { project, branch, base, head, thread, origin, reviewWaitMinutes, body },
+  { checks, beforeTurn, retry },
 ) {
   const { step, agent, ask, subject, sleep, pullRequests } = T3;
+  const once = retry === false ? { retry: false } : {};
   return Effect.gen(function* () {
     let pr = null;
     let rounds = 0;
     let asks = 0;
     let at = head;
-    const end = (status, reason) => ({ status, pr, rounds, asks, reason });
+    const end = (status, reason) => ({ status, pr, head: at, rounds, asks, reason });
+    const refusal = (turn, seen) =>
+      beforeTurn === undefined ? Effect.succeed(null) : beforeTurn(turn, seen);
     const own = (name, checked) =>
       step.try(
         name,
@@ -38,9 +50,12 @@ export function deliver(
         ),
       );
 
+    const notOpened = yield* refusal("open");
+    if (notOpened !== null) return end("failed", notOpened);
     const opened = yield* agent.try("open", {
       thread,
-      brief: openBrief({ branch, base, head: at }),
+      ...once,
+      brief: openBrief({ branch, base, head: at, body }),
       returns: Schema.Struct({ url: WebAddress }),
       timeout: "1 hour",
     });
@@ -75,8 +90,14 @@ export function deliver(
           { returns: Schema.Array(Schema.String) },
           Effect.map(pullRequests.read({ project, url: pr }), failingChecks),
         );
+        const notFixed = yield* refusal(
+          `ci/${rounds}/fix`,
+          failing.outcome === "done" ? { ci: failing.value } : undefined,
+        );
+        if (notFixed !== null) return end("failed", notFixed);
         const fixed = yield* agent.try(`ci/${rounds}/fix`, {
           thread,
+          ...once,
           brief: ciBrief({ url: pr, failing: failing.outcome === "done" ? failing.value : [] }),
           timeout: "2 hours",
         });
@@ -86,8 +107,11 @@ export function deliver(
         changed = true;
       } else {
         yield* sleep(`review/${rounds}/wait`, `${reviewWaitMinutes} minutes`);
+        const notReviewed = yield* refusal(`review/${rounds}`, { ci: [] });
+        if (notReviewed !== null) return end("failed", notReviewed);
         const reviewed = yield* agent.try(`review/${rounds}`, {
           thread,
+          ...once,
           brief: reviewBrief({ url: pr }),
           returns: Schema.Struct({ changed: Schema.Boolean }),
           timeout: "2 hours",
@@ -104,8 +128,11 @@ export function deliver(
       const verdict = yield* checks(rounds + 1);
       if (verdict.status !== "passed") return end(verdict.status, verdict.reason);
       at = verdict.head;
+      const notPushed = yield* refusal(`push/${rounds}`);
+      if (notPushed !== null) return end("failed", notPushed);
       const pushed = yield* agent.try(`push/${rounds}`, {
         thread,
+        ...once,
         brief: pushBrief({ branch, head: at }),
         timeout: "1 hour",
       });
@@ -118,6 +145,18 @@ export function deliver(
       }
       if (pushing.value !== null) return end("failed", pushing.value);
     }
+
+    // A review's turn can push and still say it changed nothing: only the head the checks passed is handed over. Only
+    // the head: a run that asked before this check existed meets it on its next start, its pull request maybe merged.
+    const handing = yield* step.try(
+      "ready/check",
+      { returns: Schema.NullOr(Schema.String) },
+      Effect.map(pullRequests.read({ project, url: pr }), (detail) => headRefusal(detail, at)),
+    );
+    if (handing.outcome === "failed") {
+      return end("broken", `the pull request couldn't be read: ${handing.reason}`);
+    }
+    if (handing.value !== null) return end("failed", handing.value);
 
     // v1 stops here: a person merges. The question hands it over, and counts as the run's last intervention.
     asks += 1;
