@@ -23,8 +23,9 @@ one feature, replayed from the parent of the first, as the baseline replays one:
 - **The statement** names the interfaces their tests call, not the code, as the baseline's statements do, for the
   feature as a whole. It doesn't say how to split it.
 - **Nothing of the later history is in reach:** the copy holds the parent's history alone, behind the baseline's walls.
-- **The hidden check** is the union of the pull requests' tests: their test files at the last one's merge, the tests the
-  combined change makes pass (`failToPass`) and those it keeps passing (`passToPass`).
+- **The hidden check** is the union of the pull requests' tests: their test files as the reference has them (the last
+  merge's may hold tests of what came between), the tests the combined change makes pass (`failToPass`) and those it
+  keeps passing (`passToPass`).
 
 A group of pull requests qualifies when:
 
@@ -61,7 +62,7 @@ committed before the batch starts, and the selector changes no task after seeing
       ],
       "parent": "the first merge's first parent",
       "statement": "…",
-      "command": "the repository's whole suite: the team's command, and B's",
+      "command": "the team's check, and B's: Invincible-Agent's whole suite, or a fork task's own test files",
       "tests": { "files": ["…"], "failToPass": ["…"], "passToPass": ["…"] },
       "split": "files"
     }
@@ -78,13 +79,22 @@ each team run's plan did.
 
 - it builds the reference by applying each pull request's change (its merge against its first parent) in order onto
   `parent`, and refuses a group whose changes don't apply, or whose union fails on the reference;
-- it runs the hidden check walled on the parent and on the reference, as for one pull request, and writes `failToPass`
-  and `passToPass`; a test missing or skipped at the parent is listed apart;
-- it refuses a statement that holds a line of the reference's added code.
+- it runs the hidden check walled on the parent and on the reference, as for one pull request: the files named as tests
+  run, the helpers and fixtures among them laid over the tree. Every test the reference passes and the parent doesn't
+  is in `failToPass`, those missing or skipped at the parent too, and listed apart as well: a test file that can't load
+  at the parent (new, or importing what the feature adds) reports one failure under its own name, so one pull
+  request's rule, which leaves its tests out, would leave most of a feature unchecked;
+- it runs each side three times, and a test counts only where its runs agree: in `failToPass`, it never passes at the
+  parent and passes all three times on the reference. A test whose runs disagree is flaky: in neither list, the check
+  never asks it, and the manifest keeps it apart (`tests.flaky`);
+- it refuses a statement that holds a line of the reference's added code, or one of its hidden tests' names.
 
 It runs in the zone, walled, so it is a root step: a script for the orchestrator to read and run. A group whose union of
 tests can't run walled in the zone (one that needs nft, systemd, root or a VM) leaves the set there, with the reason in
-the manifest. No task is swapped in after validation: the set is smaller instead.
+the manifest: tests that fail on the reference all three times, or none that tells it from its parent, the reason
+counting those skipped on the reference and those flaky. So does one whose check ran past its 15-minute limit on
+either side, whose lists can't be told from part of its tests. A flaky test alone doesn't take a group out. No task is
+swapped in after validation: the set is smaller instead.
 
 ## The arms
 
@@ -205,7 +215,8 @@ beside each plan.
 Each is a script, read before it runs, in a quiet window (none during the repeats):
 
 1. the zone's release with #99 and B's `maxParts: 1`, and walls for `team`;
-2. the validation, walled, writing the manifest's lists, committed before any run;
+2. the validation, walled, writing the manifest's lists, committed before any run; one cut short by its window goes
+   on in its folder in the next (`--out`), each group it recorded kept, only from the same validating files;
 3. the calibration task's three arms, at $5, from which X is set, for the orchestrator to look at;
 4. the batch, each run's fresh zone in its script, resuming where it stopped;
 5. the teardown, the zone's own data and IA's sessions folder put back.

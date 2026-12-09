@@ -49,6 +49,8 @@ import {
   runCheck,
   stage,
   taskProblems,
+  referenceOf,
+  addedCode,
   openWindow,
   ownTranscript,
   readBalance,
@@ -71,6 +73,9 @@ import {
   viewProblems,
   ZONE_OWN,
   ZONE_SANDBOX,
+  ranPastLimit,
+  validationCode,
+  validationResume,
 } from "./run.mjs";
 import { cost, looks } from "./lib.mjs";
 
@@ -203,6 +208,149 @@ NodeTest.test(
         "lib/add.test.mjs as the fix left it (<id>) is in reach",
       ],
     );
+  },
+);
+
+NodeTest.test(
+  "a group's reference is its pull requests' changes applied in order onto the parent, without what came between them",
+  (t) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-group-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const work = NodePath.join(root, "work");
+    NodeFS.mkdirSync(NodePath.join(work, "test"), { recursive: true });
+    sh(work, "git", "init", "--quiet", "--initial-branch=main");
+    const commit = (files, message, date) => {
+      for (const [file, text] of Object.entries(files))
+        NodeFS.writeFileSync(NodePath.join(work, file), text);
+      sh(work, "git", "add", "-A");
+      sh(
+        work,
+        "env",
+        `GIT_COMMITTER_DATE=${date}`,
+        `GIT_AUTHOR_DATE=${date}`,
+        "git",
+        "commit",
+        "--quiet",
+        "-m",
+        message,
+      );
+      return sh(work, "git", "rev-parse", "HEAD");
+    };
+    const parent = commit({ "a.txt": "one\n", "b.txt": "one\n" }, "parent", "2026-12-06T02:00:00Z");
+    const first = commit({ "a.txt": "one\ntwo\n" }, "#1", "2026-12-06T03:00:00Z");
+    const between = commit({ "c.txt": "unrelated\n" }, "between", "2026-12-06T04:00:00Z");
+    const second = commit(
+      {
+        "b.txt": "one\nthe second change's own line\n",
+        "test/b.test.ts": "a test's line, long enough to count\n",
+      },
+      "#2",
+      "2026-12-06T05:00:00Z",
+    );
+    const needs = commit(
+      { "c.txt": "unrelated\nchanged\n" },
+      "#3, which needs what came between",
+      "2026-12-06T06:00:00Z",
+    );
+    const source = NodePath.join(root, "source.git");
+    sh(root, "git", "clone", "--quiet", "--bare", work, source);
+    const group = {
+      repo: "invincible-agent",
+      parent,
+      parentTime: "2026-12-06T02:00:00Z",
+      prs: [
+        { pr: 1, merge: first },
+        { pr: 2, merge: second },
+      ],
+    };
+    const { commit: reference, tree } = referenceOf(source, group);
+    const read = (path) =>
+      NodeChildProcess.spawnSync("git", ["-C", source, "show", `${reference}:${path}`], {
+        encoding: "utf8",
+      });
+    NodeAssert.equal(read("a.txt").stdout, "one\ntwo\n");
+    NodeAssert.equal(read("b.txt").stdout, "one\nthe second change's own line\n");
+    NodeAssert.notEqual(read("c.txt").status, 0, "what came between isn't in the reference");
+    NodeAssert.notEqual(between, reference);
+    // The manifest's tree, when it has one, is the one built; and a change that needs what came between doesn't apply.
+    NodeAssert.equal(referenceOf(source, { ...group, reference: tree }).tree, tree);
+    NodeAssert.throws(
+      () => referenceOf(source, { ...group, reference: "0".repeat(40) }),
+      /not the manifest's/u,
+    );
+    NodeAssert.throws(
+      () => referenceOf(source, { ...group, prs: [...group.prs, { pr: 3, merge: needs }] }),
+      /#3 doesn't apply in order onto the parent/u,
+    );
+    // A group's parent is its first merge's first parent; what the reference adds outside its tests is what a statement
+    // mustn't hold.
+    NodeAssert.deepEqual(taskProblems(source, group), []);
+    NodeAssert.deepEqual(taskProblems(source, { ...group, parent: first }), [
+      "the parent isn't the first pull request's merge's first parent",
+      "parentTime is 2026-12-06T02:00:00Z, the parent's 2026-12-06T03:00:00Z",
+    ]);
+    NodeAssert.deepEqual(
+      taskProblems(source, { ...group, prs: [...group.prs, { pr: 9, merge: "9".repeat(40) }] }),
+      [`the merge ${"9".repeat(40)} isn't in invincible-agent`],
+    );
+    NodeAssert.deepEqual(addedCode(source, parent, reference, /^test\//u), [
+      "two",
+      "the second change's own line",
+    ]);
+  },
+);
+
+NodeTest.test(
+  "the hidden check lays a task's helpers and fixtures over the tree, and runs its test files alone",
+  (t) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-support-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const work = NodePath.join(root, "work");
+    NodeFS.mkdirSync(NodePath.join(work, "lib"), { recursive: true });
+    sh(work, "git", "init", "--quiet", "--initial-branch=main");
+    const commit = (files, message) => {
+      for (const [file, text] of Object.entries(files))
+        NodeFS.writeFileSync(NodePath.join(work, file), text);
+      sh(work, "git", "add", "-A");
+      sh(work, "git", "commit", "--quiet", "-m", message);
+      return sh(work, "git", "rev-parse", "HEAD");
+    };
+    const parent = commit({ "lib/add.mjs": ADD_BROKEN, "lib/add.test.mjs": TEST_BEFORE }, "parent");
+    const merge = commit(
+      {
+        "lib/add.mjs": ADD_FIXED,
+        "lib/add.test.mjs":
+          'import assert from "node:assert/strict";\nimport * as NodeFS from "node:fs";\nimport { test } from "node:test";\n' +
+          'import { add } from "./add.mjs";\nimport { numbers } from "./numbers.mjs";\n' +
+          'test("adds the fixture\'s numbers", () => {\n' +
+          '  const [a, b, sum] = numbers(NodeFS.readFileSync(new URL("./cases.txt", import.meta.url), "utf8"));\n' +
+          "  assert.equal(add(a, b), sum);\n});\n",
+        "lib/numbers.mjs": 'export const numbers = (text) => text.trim().split(" ").map(Number);\n',
+        "lib/cases.txt": "2 3 5\n",
+      },
+      "the feature, its helper and its fixture",
+    );
+    const source = NodePath.join(root, "source.git");
+    sh(root, "git", "clone", "--quiet", "--bare", work, source);
+    const task = {
+      id: "team-1",
+      repo: "invincible-agent",
+      parent,
+      merge,
+      tests: {
+        files: ["lib/add.test.mjs", "lib/numbers.mjs", "lib/cases.txt"],
+        failToPass: ["lib/add.test.mjs > adds the fixture's numbers"],
+        passToPass: [],
+      },
+    };
+    // The agent's change is the code alone: the helper and the fixture reach the tree as hidden files, and aren't run.
+    const patch = sh(source, "git", "diff", parent, merge, "--", "lib/add.mjs");
+    const tree = checkTree(source, task, `${patch}\n`, NodePath.join(root, "check.index"));
+    const checked = runCheck(source, task, tree, { node: NODE, packages: null, wall: [] });
+    NodeAssert.notEqual(checked.results, null, checked.said);
+    NodeAssert.deepEqual(Object.fromEntries(checked.results), {
+      "lib/add.test.mjs > adds the fixture's numbers": "pass",
+    });
   },
 );
 
@@ -2001,5 +2149,52 @@ NodeTest.test(
       }),
       ["/a", "/b", "/run/dbus", "/var/run/dbus"],
     );
+  },
+);
+
+NodeTest.test(
+  "a validation cut short goes on in its folder, each group it recorded kept, only with the same validating files",
+  (t) => {
+    const out = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-validate-"));
+    t.after(() => NodeFS.rmSync(out, { recursive: true, force: true }));
+    // The validating files by their contents, the manifest among them: the same files, the same code.
+    const manifest = NodePath.join(out, "team-manifest.json");
+    NodeFS.writeFileSync(manifest, "{}");
+    const code = validationCode(manifest);
+    NodeAssert.match(code, /^[0-9a-f]{64}$/u);
+    NodeAssert.equal(validationCode(manifest), code);
+    NodeFS.writeFileSync(manifest, "{ }");
+    NodeAssert.notEqual(validationCode(manifest), code);
+    // A new folder: nothing recorded, the files it begins with noted.
+    NodeAssert.deepEqual(validationResume(out, code), {});
+    // Cut short after a group: the resume keeps it, an error's record too.
+    const recorded = {
+      "team-1": { failToPass: ["x"] },
+      "team-2": { error: "the check couldn't judge" },
+    };
+    write(NodePath.join(out, "validate.json"), recorded);
+    NodeAssert.deepEqual(validationResume(out, code), recorded);
+    // Other files than it began with, or none noted: refused, so no findings mix two versions.
+    NodeAssert.throws(
+      () => validationResume(out, "b".repeat(64)),
+      /began with other validating files: a new folder for this one/u,
+    );
+    NodeFS.rmSync(NodePath.join(out, "validate-meta.json"));
+    NodeAssert.throws(() => validationResume(out, code), /began with other validating files/u);
+  },
+);
+
+NodeTest.test(
+  "a check cut at its time limit says so, in check.py's own words, for a group's validation to leave it out",
+  () => {
+    // The line check.py prints when its tests run past RUN_LIMIT, as its source writes it.
+    const source = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "check.py"), "utf8");
+    const written = /print\(f"(check: the tests ran past \{RUN_LIMIT\} s;[^"]*)"/u.exec(source);
+    NodeAssert.notEqual(written, null, "check.py says when its tests ran past its limit");
+    const said = written[1].replace("{RUN_LIMIT}", "900");
+    NodeAssert.equal(ranPastLimit(said), true);
+    NodeAssert.equal(ranPastLimit(`walls: something\n${said}`), true);
+    NodeAssert.equal(ranPastLimit(""), false);
+    NodeAssert.equal(ranPastLimit("check: the agent's change doesn't apply to the parent"), false);
   },
 );

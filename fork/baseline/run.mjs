@@ -17,6 +17,7 @@ import {
   HARNESS_TITLES,
   branchOf,
   brief,
+  codeLeaks,
   comparison,
   cost,
   differences,
@@ -31,6 +32,9 @@ import {
   readClaude,
   readOpenCode,
   summarize,
+  testFilesToRun,
+  testNameLeaks,
+  validatedManifest,
   validationLists,
   verdictOf,
 } from "./lib.mjs";
@@ -181,11 +185,20 @@ export function sourceOf(work, repo) {
 
 /** Whether a task's commits are what the manifest says: the merge's first parent, and the parent's time. */
 export function taskProblems(source, task) {
-  const parents = git(source, ["rev-list", "--parents", "-n", "1", task.merge]);
-  if (parents.code !== 0) return [`the merge ${task.merge} isn't in ${task.repo}`];
+  // A group's parent is its first pull request's merge's first parent; each of its merges must be there.
+  const merges = Array.isArray(task.prs) ? task.prs.map((one) => one.merge) : [task.merge];
+  const missing = merges.filter(
+    (merge) => git(source, ["cat-file", "-e", `${merge}^{commit}`]).code !== 0,
+  );
+  if (missing.length > 0) return missing.map((merge) => `the merge ${merge} isn't in ${task.repo}`);
+  const parents = git(source, ["rev-list", "--parents", "-n", "1", merges[0]]);
   const problems = [];
   if (lines(parents.stdout)[0]?.split(" ")[1] !== task.parent)
-    problems.push("the parent isn't the merge's first parent");
+    problems.push(
+      Array.isArray(task.prs)
+        ? "the parent isn't the first pull request's merge's first parent"
+        : "the parent isn't the merge's first parent",
+    );
   const time = Number(
     String(must(git(source, ["show", "-s", "--format=%ct", task.parent]), "parent time").stdout),
   );
@@ -193,6 +206,69 @@ export function taskProblems(source, task) {
   if (iso !== task.parentTime)
     problems.push(`parentTime is ${task.parentTime}, the parent's ${iso}`);
   return problems;
+}
+
+/** The identity and time a reference's commits carry: its tree alone is what a run checks. */
+const REFERENCE_AUTHOR = {
+  GIT_AUTHOR_NAME: "team reference",
+  GIT_AUTHOR_EMAIL: "reference@localhost",
+  GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z",
+  GIT_COMMITTER_NAME: "team reference",
+  GIT_COMMITTER_EMAIL: "reference@localhost",
+  GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z",
+};
+
+/**
+ * A group's reference (TEAM-BENCH.md): each of its pull requests' changes, its merge against its first parent, applied in
+ * order onto the task's parent, in the source alone (git merge-tree). Its commit and tree; a change that doesn't apply
+ * onto what came before it, or a tree that isn't the manifest's `reference`, throws.
+ */
+export function referenceOf(source, task) {
+  let head = task.parent;
+  for (const { pr, merge } of task.prs) {
+    const merged = git(source, [
+      "merge-tree",
+      "--write-tree",
+      "--no-messages",
+      `--merge-base=${merge}^1`,
+      head,
+      merge,
+    ]);
+    const tree = lines(merged.stdout)[0] ?? "";
+    if (merged.code !== 0 || !/^[0-9a-f]{40}$/u.test(tree))
+      throw new Error(
+        `#${pr} doesn't apply in order onto the parent (merge-tree exit ${merged.code})`,
+      );
+    head = String(
+      must(
+        git(source, ["commit-tree", tree, "-p", head, "-m", `team reference: #${pr}`], {
+          env: REFERENCE_AUTHOR,
+        }),
+        `the reference's #${pr}`,
+      ).stdout,
+    ).trim();
+  }
+  const tree = String(
+    must(git(source, ["rev-parse", `${head}^{tree}`]), "the reference's tree").stdout,
+  ).trim();
+  if (task.reference !== undefined && task.reference !== tree)
+    throw new Error(`the reference's tree is ${tree}, not the manifest's ${task.reference}`);
+  return { commit: head, tree };
+}
+
+/** The lines a change adds outside its tests, `from` to `to`: what a statement mustn't hold (lib.mjs codeLeaks). */
+export function addedCode(source, from, to, tests) {
+  const diff = String(
+    must(git(source, ["diff", "--no-renames", "--unified=0", from, to]), "the reference's diff")
+      .stdout,
+  );
+  const added = [];
+  let counted = false;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("+++ ")) counted = !tests.test(line.replace(/^\+\+\+ (?:b\/)?/u, ""));
+    else if (counted && line.startsWith("+")) added.push(line.slice(1));
+  }
+  return added;
 }
 
 /**
@@ -486,6 +562,14 @@ export function framed(stdout) {
 }
 
 /** A task's hidden check: git archive's tar of the check tree into check.py, behind `wall` (none in tests). */
+/**
+ * Whether a check's tests ran past check.py's time limit, by the line it says then: what they reported by then counts
+ * for a run's verdict, but a group's lists can't be told from part of its tests.
+ */
+export function ranPastLimit(said) {
+  return /^check: the tests ran past \d+ s;/mu.test(said);
+}
+
 export function runCheck(source, task, tree, { node, packages, wall }) {
   const command = [
     ...wall,
@@ -494,7 +578,7 @@ export function runCheck(source, task, tree, { node, packages, wall }) {
     NodePath.join(HERE, "check.py"),
     node,
     packages ?? "-",
-    ...task.tests.files,
+    ...testFilesToRun(task.tests.files),
   ];
   const quoted = command.map((word) => `'${word.replaceAll("'", "'\\''")}'`).join(" ");
   const started = Date.now();
@@ -2543,54 +2627,151 @@ function loadManifest(file, only, { lists = true } = {}) {
   return tasks;
 }
 
+/** The files that decide a validation's findings, by their contents: the runner, its check and the manifest. */
+export function validationCode(manifest) {
+  const hash = NodeCrypto.createHash("sha256");
+  for (const file of [
+    ...["run.mjs", "lib.mjs", "check.py", "reporter.mjs"].map((name) => NodePath.join(HERE, name)),
+    manifest,
+  ])
+    hash
+      .update(`${NodePath.basename(file)}\0`)
+      .update(NodeFS.readFileSync(file))
+      .update("\0");
+  return hash.digest("hex");
+}
+
+/**
+ * What a validation into `out` goes on from: each group validate.json already records, where the folder began with the
+ * same validating files (a copy of a commit may have no .git to name it by); none in a new folder, whose files are noted.
+ * Another's is refused, so no findings mix two versions.
+ */
+export function validationResume(out, code) {
+  const meta = NodePath.join(out, "validate-meta.json");
+  const recorded = NodePath.join(out, "validate.json");
+  if (!NodeFS.existsSync(recorded)) {
+    write(meta, { code });
+    return {};
+  }
+  let began = null;
+  try {
+    began = JSON.parse(NodeFS.readFileSync(meta, "utf8")).code ?? null;
+  } catch {
+    began = null;
+  }
+  if (began !== code)
+    throw new Error(
+      `${out} began with other validating files: a new folder for this one (${began ?? "none noted"}, not ${code})`,
+    );
+  return JSON.parse(NodeFS.readFileSync(recorded, "utf8"));
+}
+
 async function validate(out, options) {
-  const found = {};
+  const found = validationResume(out, validationCode(options.manifest));
   workFolders(WORK);
   for (const task of loadManifest(options.manifest, options.tasks, { lists: !options.write })) {
+    // A validation cut short (its window's end) goes on: each group it recorded stays as found.
+    if (found[task.id] !== undefined) {
+      console.log(`${task.id}: recorded in ${out}/validate.json before, not run again`);
+      continue;
+    }
     await held(out, task);
     const runs = {};
+    let reference = null;
     try {
       // Each step is the task's own: one that can't be set up or checked is a finding about it, and the rest go on.
       const source = sourceOf(WORK, task.repo);
       const problems = taskProblems(source, task);
       if (problems.length > 0) throw new Error(problems.join("; "));
-      const packages = packagesFor(WORK, source, task, options.node);
+      // A group's fix is its reference: the commit its test files and packages are read at, as a merge's are.
+      let view = task;
+      if (Array.isArray(task.prs)) {
+        reference = referenceOf(source, task);
+        view = { ...task, merge: reference.commit };
+        const added = addedCode(source, task.parent, reference.commit, REPOS[task.repo].tests);
+        const leaks = codeLeaks(task.statement, added);
+        if (leaks.length > 0)
+          throw new Error(
+            `the statement holds the reference's code: ${leaks.slice(0, 3).join(" | ")}`,
+          );
+      }
+      const packages = packagesFor(WORK, source, view, options.node);
       const fix = must(
-        git(source, ["diff", "--binary", "--no-renames", task.parent, task.merge]),
+        git(source, ["diff", "--binary", "--no-renames", task.parent, view.merge]),
         "fix",
       ).stdout;
+      // A group's check runs three times on each side: a test counts only where its runs agree (validationLists).
+      const times = reference === null ? 1 : 3;
       for (const [name, patch] of [
         ["parent", Buffer.alloc(0)],
         ["merge", fix],
       ]) {
-        const tree = checkTree(source, task, patch, NodePath.join(out, `${task.id}.index`));
-        runs[name] = runCheck(source, task, tree, { node: options.node, packages, wall: WALL });
-        if (runs[name].results === null)
-          throw new Error(
-            `at the ${name}, the check couldn't judge (exit ${runs[name].code}: ${runs[name].said})`,
-          );
+        const tree = checkTree(source, view, patch, NodePath.join(out, `${task.id}.index`));
+        runs[name] = [];
+        for (let pass = 1; pass <= times; pass += 1) {
+          const checked = runCheck(source, view, tree, {
+            node: options.node,
+            packages,
+            wall: WALL,
+          });
+          if (checked.results === null)
+            throw new Error(
+              `at the ${name}, the check couldn't judge (run ${pass} of ${times}, exit ${checked.code}: ${checked.said})`,
+            );
+          // A group's run cut at the limit reported part of its tests: the group leaves the set, its lists untold.
+          if (reference !== null && ranPastLimit(checked.said))
+            throw new Error(
+              `at the ${name}, the tests ran past the check's time limit (run ${pass} of ${times}): its lists can't be told from part of them`,
+            );
+          runs[name].push(checked);
+        }
       }
+      // The hidden tests' names are known only once they ran: a statement naming one gives the fix away.
+      const named =
+        reference === null
+          ? []
+          : testNameLeaks(
+              task.statement,
+              runs.merge.flatMap((checked) => [...checked.results.keys()]),
+            );
+      if (named.length > 0)
+        throw new Error(
+          `the statement holds a hidden test's name: ${named.slice(0, 3).join(" | ")}`,
+        );
     } catch (error) {
       found[task.id] = { error: String(error.message ?? error).slice(0, 2000) };
       console.log(`${task.id}: NOT VALIDATED: ${found[task.id].error.slice(0, 300)}`);
       write(NodePath.join(out, "validate.json"), found);
       continue;
     }
-    const lists = validationLists(runs.parent.results, runs.merge.results);
-    found[task.id] = lists;
+    const lists = validationLists(
+      runs.parent.map((checked) => checked.results),
+      runs.merge.map((checked) => checked.results),
+      { group: reference !== null },
+    );
+    found[task.id] = reference === null ? lists : { ...lists, reference: reference.tree };
     write(NodePath.join(out, "validate.json"), found);
     const hold =
       task.tests.failToPass.every((id) => lists.failToPass.includes(id)) &&
       task.tests.passToPass.every((id) => lists.passToPass.includes(id));
+    const fixed =
+      reference === null ? "seen failing at the parent" : "a group's: not passing at the parent";
+    const at = reference === null ? "merge" : "reference";
     console.log(
-      `${task.id}: ${lists.failToPass.length} fixed (seen failing at the parent), ${lists.passToPass.length} kept` +
+      `${task.id}: ${lists.failToPass.length} fixed (${fixed}), ${lists.passToPass.length} kept` +
         ` passing; ${lists.skippedAtParent.length} skipped and ${lists.missingAtParent.length} missing at the parent,` +
-        ` ${lists.brokenAtMerge.length} failing at the merge; the manifest's lists ` +
+        ` ${lists.brokenAtMerge.length} failing and ${lists.skippedAtMerge.length} skipped at the ${at},` +
+        ` ${lists.flaky.length} flaky (${runs.merge.length} runs a side); the manifest's lists ` +
         `${task.tests.failToPass.length === 0 ? "are a draft's" : hold ? "hold" : "DON'T HOLD"}` +
-        ` (check ${runs.merge.minutes.toFixed(1)} min)`,
+        ` (checks ${runs.merge.reduce((sum, checked) => sum + checked.minutes, 0).toFixed(1)} min at the ${at})`,
     );
   }
-  if (options.write) console.log(JSON.stringify(found, null, 2));
+  if (options.write) {
+    console.log(JSON.stringify(found, null, 2));
+    // The manifest as found, beside the findings, for a person to read and commit: lists, references, groups left out.
+    const manifest = JSON.parse(NodeFS.readFileSync(options.manifest, "utf8"));
+    write(NodePath.join(out, "manifest.json"), validatedManifest(manifest, found));
+  }
 }
 
 async function run(out, options) {
