@@ -540,6 +540,16 @@ export function ceilingReachedReason({ ceiling, spent }) {
   return `at its spend ceiling before the next turn: ${costLabel(spent)} of its ${usd(ceiling)} ceiling`;
 }
 
+/** Normalizes a hand-off lineage chain so `from` is always included when present, preventing return cycles. */
+export function effectiveChain({ from = undefined, chain = [] }) {
+  const visited = [];
+  for (const member of chain) {
+    if (nonBlank(member) && !visited.includes(member)) visited.push(member);
+  }
+  if (nonBlank(from) && !visited.includes(from)) visited.push(from);
+  return visited;
+}
+
 /** Defensive entry guard for a `bot` payload's hand-off lineage: returns a refusal reason or null. */
 export function validateHandoffPayload({ name, from = undefined, hop = 0, chain = [] }) {
   if (!Number.isInteger(hop) || hop < 0) return `invalid hand-off depth ${JSON.stringify(hop)}`;
@@ -547,8 +557,7 @@ export function validateHandoffPayload({ name, from = undefined, hop = 0, chain 
   if (hop > 0 && !nonBlank(from)) return `hand-off at depth ${hop} must name its sender`;
   if (nonBlank(from) && hop === 0) return `hand-off from @${from} must have hop >= 1`;
   if (from !== undefined && from === name) return `@${name} can't hand off to itself`;
-  const visited = [...chain];
-  if (from !== undefined && !visited.includes(from)) visited.push(from);
+  const visited = effectiveChain({ from, chain });
   if (visited.includes(name)) {
     return `hand-off cycle: ${[...visited, name].map((bot) => `@${bot}`).join(" → ")}`;
   }
@@ -559,7 +568,14 @@ export function validateHandoffPayload({ name, from = undefined, hop = 0, chain 
  * Evaluates a bot's structured `handoff` output after delivery: enforces target normalization, delivery success,
  * `MAX_HOPS`, self/cycle guards, and text cap (4,000 chars). Returns `{ action: "none" | "refused" | "start", ... }`.
  */
-export function planHandoff({ name, hop = 0, chain = [], handoff, deliveryFailed = false }) {
+export function planHandoff({
+  name,
+  from = undefined,
+  hop = 0,
+  chain = [],
+  handoff,
+  deliveryFailed = false,
+}) {
   if (handoff === null || handoff === undefined) return { action: "none" };
   const rawTo = typeof handoff.to === "string" ? handoff.to.trim() : "";
   if (rawTo === "") return { action: "refused", to: null, reason: "no target bot was named" };
@@ -581,7 +597,7 @@ export function planHandoff({ name, hop = 0, chain = [], handoff, deliveryFailed
       reason: `hand-off to @${to} refused: reached the maximum hand-off depth (${MAX_HOPS})`,
     };
   }
-  const visited = [...chain];
+  const visited = effectiveChain({ from, chain });
   if (!visited.includes(name)) visited.push(name);
   if (to === name) {
     return { action: "refused", to, reason: `@${name} can't hand off to itself` };

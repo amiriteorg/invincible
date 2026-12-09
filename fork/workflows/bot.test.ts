@@ -24,6 +24,7 @@ import {
   dayQuestion,
   dayReached,
   deliveryNote,
+  effectiveChain,
   HANDOFF_CHARS,
   handoffNote,
   handoffTargetProblem,
@@ -1518,6 +1519,21 @@ NodeTest.test(
       { key: "bots/ops", value: record({ project: "/srv/repos/other" }) },
     ];
     NodeAssert.deepEqual(peersOf(entries, PROJECT, "code", ["triage"]), ["docs"]);
+    // A payload with `from` and an omitted `chain` still retains the sender across peers and return-handoff checks.
+    const fromOnlyChain = effectiveChain({ from: "code", chain: [] });
+    NodeAssert.deepEqual(fromOnlyChain, ["code"]);
+    NodeAssert.deepEqual(peersOf(entries, PROJECT, "docs", fromOnlyChain), ["triage"]);
+    NodeAssert.match(
+      planHandoff({
+        name: "docs",
+        from: "code",
+        hop: 1,
+        chain: [],
+        handoff: { to: "code", text: "Back to sender" },
+        deliveryFailed: false,
+      }).reason ?? "",
+      /hand-off cycle/,
+    );
     NodeAssert.equal(handoffNote(null), null);
     NodeAssert.equal(
       handoffNote({ to: "docs", runId: RUN, refused: null }),

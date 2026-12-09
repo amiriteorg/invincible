@@ -21,6 +21,7 @@ import {
   dayQuestion,
   dayReached,
   deliveryNote,
+  effectiveChain,
   handoffNote,
   handoffTargetProblem,
   keeperBrief,
@@ -281,7 +282,7 @@ const bot = workflow(
   Effect.fn(function* (payload, run) {
     const name = payload.name;
     const hop = payload.hop ?? 0;
-    const chain = payload.chain ?? [];
+    const chain = effectiveChain({ from: payload.from, chain: payload.chain ?? [] });
     const fromNote = payload.from === undefined ? null : `Handed off from @${payload.from}.`;
     yield* title(botTitle(name, payload.text, payload.from));
     // The record, peers, and canonical project tag are read once in a step so replay never touches the filesystem.
@@ -368,11 +369,7 @@ const bot = workflow(
     if (own === null)
       return yield* finish("refused", read.problems.join("; "), { notes: [fromNote] });
     if (own.project !== payload.project) {
-      return yield* finish(
-        "refused",
-        `@${name} is a bot of ${own.project}, not of ${payload.project}`,
-        { notes: [fromNote] },
-      );
+      return yield* finish("refused", `@${name} belongs to another project`, { notes: [fromNote] });
     }
     const lineageProblem = validateHandoffPayload({ name, from: payload.from, hop, chain });
     if (lineageProblem !== null) {
@@ -659,6 +656,7 @@ const bot = workflow(
 
     const planned = planHandoff({
       name,
+      from: payload.from,
       hop,
       chain,
       handoff: work.handoff,
