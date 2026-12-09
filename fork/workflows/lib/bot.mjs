@@ -1,10 +1,10 @@
 // The bots' own logic (fork/workflows/BOTS.md), apart from their workflows (fork/workflows/bot.ts) so node --test
-// reaches it (fork/workflows/bot.test.ts): who a room message reaches, a bot's record, its brief, its memory and its
-// day's cap. The workflow loader skips folders, so nothing here loads as a workflow.
+// reaches it (fork/workflows/bot.test.ts): who a room message reaches, a bot's record, its brief, its memory, its
+// day's cap and its task's ceiling. The workflow loader skips folders, so nothing here loads as a workflow.
 import * as NodeCrypto from "node:crypto";
 
 import { fenced } from "./checks.mjs";
-import { costLabel, isCodex } from "./team.mjs";
+import { cents, costLabel, isCodex } from "./team.mjs";
 
 const NAME = /^[a-z][a-z0-9-]{0,31}$/u;
 const RESERVED = new Set(["all"]);
@@ -16,6 +16,8 @@ const BASE = /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/u;
 const MENTION = /(?<![\p{L}\p{N}_.@/+-])@([A-Za-z][A-Za-z0-9-]*)/gu;
 const REPORT = /^\s*\[bot report/iu;
 const DEFAULT_BUDGET = { taskUsd: 1, dayUsd: 5 };
+// What a record gives as taskUsd to run its tasks with no cap of their own (BOTS.md, "Spend").
+const NO_CAP = "none";
 const MEMORY_LINES = 50;
 const LINE_CHARS = 200;
 const REMEMBER_LINES = 5;
@@ -25,7 +27,8 @@ const usd = (amount) => costLabel({ pricedUsd: amount, unpriced: false });
 const firstLine = (text) => text.trim().split("\n")[0].trim();
 const cut = (text, chars) => (text.length > chars ? `${text.slice(0, chars - 1)}…` : text);
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
-const positive = (value) => typeof value === "number" && Number.isFinite(value) && value > 0;
+// An amount a ceiling can hold: a ceiling under a cent is $0.00, which the adapters read as none.
+const dollars = (value) => typeof value === "number" && Number.isFinite(value) && cents(value) > 0;
 const nonBlank = (value) => typeof value === "string" && value.trim() !== "";
 
 /** Why `name` can't be a bot's, or null. */
@@ -60,12 +63,26 @@ function agentProblems(agent) {
       "Codex isn't one of the bots' agents: name an Invincible-Agent, Claude Code or Antigravity instance",
     );
   }
+  if (agent.ceiling !== undefined && typeof agent.ceiling !== "boolean") {
+    problems.push(
+      "agent's ceiling is true or false: whether it holds a spend ceiling, as Claude Code and Invincible-Agent do",
+    );
+  }
+  // Antigravity is sent the ceiling and ignores it (BOTS.md, "Agents and the task's cap"): by its instance's id, as
+  // Codex is kept out.
+  if (agent.ceiling === true && isAntigravity(agent)) {
+    problems.push(
+      'Antigravity holds no spend ceiling: it ignores the one sent. Leave out "ceiling", and run it with "budget": { "taskUsd": "none" }',
+    );
+  }
   for (const key of Object.keys(agent)) {
-    if (!["instanceId", "model", "options"].includes(key))
+    if (!["instanceId", "model", "options", "ceiling"].includes(key))
       problems.push(`agent has no field ${key}`);
   }
   return problems;
 }
+
+const isAntigravity = (agent) => agent.instanceId.toLowerCase().startsWith("antigravity");
 
 /**
  * The bot `name`'s record (`bots/<name>` in the workflow store), checked, with its defaults: `{ bot, problems }`, the bot
@@ -103,8 +120,19 @@ export function readBot(name, raw) {
   else {
     for (const key of Object.keys(budget)) {
       if (key !== "taskUsd" && key !== "dayUsd") problems.push(`budget has no field ${key}`);
-      else if (!positive(budget[key]))
-        problems.push(`budget's ${key} is a number of dollars above 0`);
+      else if (key === "taskUsd" && budget[key] === NO_CAP) continue;
+      else if (!dollars(budget[key])) {
+        problems.push(
+          `budget's ${key} is a number of dollars, $0.01 or more${key === "taskUsd" ? ', or "none"' : ""}`,
+        );
+      }
+    }
+    // The task's cap is held inside the task only by an agent that holds a spend ceiling; the record says whether its
+    // does, as a workflow sees no more of an agent than its instance's id.
+    if (isObject(raw.agent) && raw.agent.ceiling !== true && budget.taskUsd !== NO_CAP) {
+      problems.push(
+        `@${name}'s agent isn't marked as holding a spend ceiling, so its task's cap can't be held: give it "ceiling": true if it is Claude Code or Invincible-Agent, or give the record "budget": { "taskUsd": "none" } to run its tasks with no cap of their own`,
+      );
     }
   }
   if (raw.listen !== undefined && typeof raw.listen !== "boolean") {
@@ -330,12 +358,31 @@ export function dayOf(ms) {
 
 /**
  * The day's cap a task would start past, or null. Some of the day's spend unpriced is unknown, never $0: it can't be
- * shown to be under the cap, so it reaches it.
+ * shown to be under the cap, so it reaches it. Less than a cent left reaches it too: no ceiling can hold that.
  */
 export function dayReached(spent, dayUsd) {
   if (spent === null || spent === undefined) return null;
-  if (spent.pricedUsd < dayUsd && !spent.unpriced) return null;
+  if (cents(dayUsd - spent.pricedUsd) > 0 && !spent.unpriced) return null;
   return { spentUsd: spent.pricedUsd, dayUsd, unknown: spent.unpriced };
+}
+
+/**
+ * The spend ceiling a task's thread starts with (BOTS.md, "Spend"), in whole cents down: its `taskUsd`, or what the
+ * day's cap leaves when that is less. A day at its cap, or whose spend is unknown, asked a person first, and a task
+ * they let go on has its own cap alone. Null for a record that runs its tasks with no cap of their own.
+ */
+export function taskCeiling({ budget, spent }) {
+  if (budget.taskUsd === NO_CAP) return null;
+  const own = cents(budget.taskUsd);
+  if (dayReached(spent, budget.dayUsd) !== null) return own;
+  return Math.min(own, cents(budget.dayUsd - (spent?.pricedUsd ?? 0)));
+}
+
+/** What a task's report says of a record that runs its tasks with no cap of their own, or null. */
+export function capNote(budget) {
+  return budget.taskUsd === NO_CAP
+    ? 'No per-task cap: the bot\'s record says "taskUsd": "none".'
+    : null;
 }
 
 /** The day's spend with a task's added: once, by its run, so a step run again adds nothing. */

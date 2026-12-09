@@ -14,6 +14,7 @@ import {
   botBranch,
   botBrief,
   botTitle,
+  capNote,
   dayOf,
   dayQuestion,
   dayReached,
@@ -27,11 +28,13 @@ import {
   roomNotice,
   roomReport,
   rosterOf,
+  taskCeiling,
 } from "./lib/bot.mjs";
 
 const RUN = "2421476cbdeb84a8c0a2562e1be9f643";
 const PROJECT = "/srv/repos/web";
-const CLAUDE = { instanceId: "claudeAgent", model: "claude-haiku-4-5" };
+// Marked as holding a spend ceiling, as a bot's agent must be unless its record runs with no task cap.
+const CLAUDE = { instanceId: "claudeAgent", model: "claude-haiku-4-5", ceiling: true };
 // A room's own heredoc terminator, as room-open makes one.
 const END = "ROOM_MESSAGE_0123456789abcdef";
 
@@ -179,7 +182,9 @@ NodeTest.test("a bot whose agent is Codex is refused, by its instance's id", () 
     NodeAssert.equal(read.bot, null, instanceId);
     NodeAssert.match(read.problems.join("\n"), /Codex/, instanceId);
   }
-  NodeAssert.ok(readBot("docs", record({ agent: { instanceId: "ia", model: "x" } })).bot);
+  NodeAssert.ok(
+    readBot("docs", record({ agent: { instanceId: "ia", model: "x", ceiling: true } })).bot,
+  );
 });
 
 NodeTest.test("a record's defaults: main, answer, $1 a task, $5 a day, listening", () => {
@@ -210,6 +215,108 @@ NodeTest.test("a record's defaults: main, answer, $1 a task, $5 a day, listening
   NodeAssert.deepEqual(own?.budget, { taskUsd: 1, dayUsd: 12.5 });
   NodeAssert.equal(own?.listen, false);
   NodeAssert.deepEqual(own?.agent.options, [{ id: "reasoningEffort", value: "high" }]);
+});
+
+NodeTest.test(
+  "a record's agent says it holds a spend ceiling, or the record runs its tasks with no cap of their own",
+  () => {
+    const plain = { instanceId: "claudeAgent", model: "claude-haiku-4-5" };
+    const unmarked = readBot("docs", record({ agent: plain }));
+    NodeAssert.equal(unmarked.bot, null);
+    NodeAssert.match(unmarked.problems.join("\n"), /"ceiling": true/);
+    NodeAssert.match(unmarked.problems.join("\n"), /"taskUsd": "none"/);
+    // Said explicitly, a task runs with no cap of its own; the day's cap stays.
+    NodeAssert.deepEqual(
+      readBot("docs", record({ agent: plain, budget: { taskUsd: "none" } })).bot?.budget,
+      { taskUsd: "none", dayUsd: 5 },
+    );
+    NodeAssert.deepEqual(readBot("docs", record()).bot?.agent, CLAUDE);
+    const problems = (more: Record<string, unknown>) =>
+      readBot("docs", record(more)).problems.join("\n");
+    NodeAssert.match(problems({ agent: { ...plain, ceiling: "yes" } }), /ceiling is true or false/);
+    NodeAssert.match(problems({ budget: { taskUsd: "None" } }), /taskUsd/);
+    NodeAssert.match(problems({ budget: { dayUsd: "none" } }), /dayUsd/);
+  },
+);
+
+NodeTest.test("an Antigravity agent marked as holding a ceiling is refused: it holds none", () => {
+  for (const instanceId of ["antigravity", "Antigravity-work"]) {
+    const marked = readBot(
+      "docs",
+      record({ agent: { instanceId, model: "gemini-3-pro", ceiling: true } }),
+    );
+    NodeAssert.equal(marked.bot, null, instanceId);
+    NodeAssert.match(marked.problems.join("\n"), /Antigravity holds no spend ceiling/, instanceId);
+  }
+  const uncapped = readBot(
+    "docs",
+    record({
+      agent: { instanceId: "antigravity", model: "gemini-3-pro" },
+      budget: { taskUsd: "none" },
+    }),
+  );
+  NodeAssert.deepEqual(uncapped.problems, []);
+});
+
+NodeTest.test(
+  "a budget's amounts are a cent or more: a ceiling under one would hold nothing",
+  () => {
+    const problems = (budget: Record<string, unknown>) =>
+      readBot("docs", record({ budget })).problems.join("\n");
+    NodeAssert.match(problems({ taskUsd: 0.004 }), /taskUsd/);
+    NodeAssert.match(problems({ dayUsd: 0.009 }), /dayUsd/);
+    NodeAssert.equal(problems({ taskUsd: 0.01, dayUsd: 0.01 }), "");
+  },
+);
+
+NodeTest.test(
+  "a task's ceiling is its taskUsd, or what the day's cap leaves when that is less",
+  () => {
+    const budget = { taskUsd: 1, dayUsd: 5 };
+    const day = (pricedUsd: number, unpriced = false) => ({ pricedUsd, unpriced, runs: ["a"] });
+    NodeAssert.equal(taskCeiling({ budget, spent: null }), 1);
+    NodeAssert.equal(taskCeiling({ budget: { taskUsd: 2, dayUsd: 1.5 }, spent: null }), 1.5);
+    NodeAssert.equal(taskCeiling({ budget, spent: day(3) }), 1);
+    NodeAssert.equal(taskCeiling({ budget, spent: day(4.6) }), 0.4);
+    // In whole cents, down.
+    NodeAssert.equal(taskCeiling({ budget, spent: day(4.567) }), 0.43);
+    NodeAssert.equal(taskCeiling({ budget: { taskUsd: 0.339, dayUsd: 5 }, spent: null }), 0.33);
+    NodeAssert.equal(taskCeiling({ budget: { taskUsd: "none", dayUsd: 5 }, spent: day(1) }), null);
+  },
+);
+
+NodeTest.test("a day whose spend is unknown gives no ceiling above taskUsd", () => {
+  const unknown = (pricedUsd: number) => ({ pricedUsd, unpriced: true, runs: ["a"] });
+  for (const pricedUsd of [0, 0.4, 4.9, 6]) {
+    const ceiling = taskCeiling({ budget: { taskUsd: 1, dayUsd: 5 }, spent: unknown(pricedUsd) });
+    NodeAssert.ok(ceiling !== null && ceiling > 0 && ceiling <= 1, `${pricedUsd}: ${ceiling}`);
+  }
+  NodeAssert.equal(taskCeiling({ budget: { taskUsd: 0.5, dayUsd: 5 }, spent: unknown(0.4) }), 0.5);
+});
+
+NodeTest.test("at the day's cap, a task a person let go on has its own cap alone, never $0", () => {
+  const budget = { taskUsd: 1, dayUsd: 5 };
+  for (const pricedUsd of [5, 7.5]) {
+    NodeAssert.equal(
+      taskCeiling({ budget, spent: { pricedUsd, unpriced: false, runs: ["a"] } }),
+      1,
+    );
+  }
+});
+
+NodeTest.test("less than a cent left of the day's cap reaches it", () => {
+  const day = (pricedUsd: number) => ({ pricedUsd, unpriced: false, runs: ["a"] });
+  NodeAssert.notEqual(dayReached(day(4.995), 5), null);
+  NodeAssert.equal(dayReached(day(4.99), 5), null);
+  NodeAssert.equal(taskCeiling({ budget: { taskUsd: 1, dayUsd: 5 }, spent: day(4.99) }), 0.01);
+});
+
+NodeTest.test("a task with no cap of its own says so in its report", () => {
+  NodeAssert.equal(capNote({ taskUsd: 1, dayUsd: 5 }), null);
+  NodeAssert.match(
+    capNote({ taskUsd: "none", dayUsd: 5 }) ?? "",
+    /No per-task cap: .*"taskUsd": "none"/,
+  );
 });
 
 NodeTest.test(
