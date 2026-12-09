@@ -1,8 +1,9 @@
 # Bots: a room per project, and the bots that answer in it
 
-A bot is a standing agent of a project, with instructions of its own, a short memory and a day's cap. The owner writes
-to a project's bots in its room, an ordinary pinned thread. Each bot a message reaches answers it from a worktree of
-its own and reports back to the room. In this version a bot only answers: it pushes nothing and opens nothing.
+A bot is a standing agent of a project, with instructions of its own, a short memory, a task's cap and a day's cap.
+The owner writes to a project's bots in its room, an ordinary pinned thread. Each bot a message reaches takes it in a
+worktree of its own, delivers an answer, a branch or a pull request, and reports back to the room. A bot never merges,
+and writes nothing on the forge but its own branch and its pull request.
 
 ```
 owner ─► room thread ─► keeper ─► room workflow ─► one bot run a bot ─► report ─► room thread
@@ -18,7 +19,7 @@ A bot is its record in the workflow store, `bots/<name>`:
 ```json
 {
   "project": "/home/invz-inv2a/projects/web",
-  "agent": { "instanceId": "claudeAgent", "model": "claude-sonnet-4-5" },
+  "agent": { "instanceId": "claudeAgent", "model": "claude-sonnet-4-5", "ceiling": true },
   "instructions": "You keep the docs right: answer questions about them, and say what is stale.",
   "base": "main",
   "deliver": "answer",
@@ -30,18 +31,23 @@ A bot is its record in the workflow store, `bots/<name>`:
 - **The name** is 1 to 32 lowercase letters, digits and dashes, from a letter to a letter or digit:
   `[a-z]([a-z0-9-]{0,30}[a-z0-9])?`. It never ends in a dash, which a mention drops. `all` is reserved.
 - `project`: the repository's root folder, a project of this server. Its remote is `origin`.
-- `agent`: `{ instanceId, model, options? }`, as an agent step takes it. Bots are for Invincible-Agent, Claude Code and
-  Antigravity. Codex is refused (see "Agents and writes").
+- `agent`: `{ instanceId, model, options?, ceiling? }`, as an agent step takes it. Bots are for Invincible-Agent, Claude
+  Code and Antigravity. Codex is refused. `ceiling: true` says the agent holds a spend ceiling, as Claude Code and
+  Invincible-Agent do (see "Agents and the task's cap"); it isn't passed to the agent.
 - `instructions`: the bot's brief.
 - `base`: the branch of origin a task starts from. `main` when left out.
-- `deliver`: `"answer"`, the only one in this version.
-- `budget`: `taskUsd` and `dayUsd`, $1 and $5 when left out. The task's isn't held yet (see "Spend").
+- `deliver`: `"answer"`, `"branch"` or `"pr"`. `"answer"` when left out (see "Deliver").
+- `budget`: `taskUsd` and `dayUsd`, $1 and $5 when left out, each $0.01 or more. `taskUsd` may be `"none"`: the bot's
+  tasks then run with no cap of their own (see "Spend").
 - `listen`: whether the bot hears messages that name no bot. `true` when left out.
 
-A record with any other field, or one that fails a check, is refused when a task starts, and the room is told why.
+A record with any other field, or one that fails a check, is refused when a task starts, and the room is told why. So
+is a record whose agent isn't marked `ceiling: true` and whose `taskUsd` isn't `"none"`: its task's cap couldn't be
+held. A workflow sees no more of an agent than its instance's id, so the record says which it is.
 
-Beside the record, the store holds the bot's memory, `bots/<name>/memory`, and each day's spend,
-`bots/<name>/spent/<YYYY-MM-DD>`.
+Beside the record, the store holds the bot's memory, `bots/<name>/memory` (see "Memory"), each day's spend,
+`bots/<name>/spent/<YYYY-MM-DD>`, and the thread of each task, `bots/<name>/threads/<run>`, until its run's `onEnd`
+has counted its spend.
 
 Set a record with `invapp workflow store set bots/docs '<json>'`. A change reaches the bot's next task, not one already
 under way. `invapp workflow store list bots/docs/` shows its memory and spend; deleting the record leaves them, until
@@ -104,30 +110,62 @@ message named a bot that isn't there, or reached nobody, it tells the room: `[bo
 
 ## A task
 
-The `bot` workflow, version 1, answers only:
+The `bot` workflow, version 2:
 
 1. It titles itself `@name: <the message's first line>` and tags itself `bot` and `bot:<name>`.
 2. It reads the record once, with the room's thread, and journals it. A record refused, or one of another project, ends
    the run `refused`, and the room is told why.
-3. It checks the day's cap (see "Spend").
+3. It checks the day's cap (see "Spend"), and sets the task's spend ceiling.
 4. It adds a worktree at `<home>/bots/<run>`, on `bot/<name>/<run12>`, from `origin/<base>` as just fetched. The step is
    safe to repeat after a restart: the worktree lib reuses a worktree its step made, as the PR loop's does. `<home>` is
    the workflows folder's parent, the server's home unless `T3CODE_WORKFLOWS` puts the folder elsewhere. The branch
    tracks nothing, so making it writes nothing to the repository's config, and a project's bots make their worktrees one
    at a time (a `within` lock): a message that reaches several bots doesn't collide on the config's lock, a fetch, or
-   git's own `worktree add`, whose new worktree another git process can meet half-made.
-5. It runs the agent step `work` in that worktree, with the bot's agent and a 2-hour timeout. The brief carries the
-   instructions, the memory fenced as data, and the message. The agent returns `{ answer, remember, forget }`.
-6. It adds the task's spend to its day, and merges `remember` and `forget` into the memory.
-7. It reports into the room, continuing the room's thread: `[bot report] @name: <answer> · /workflows?run=<run>`. What
-   the memory dropped or refused comes before the link. An answer past 4,000 characters is cut, and says the whole one
+   git's own `worktree add`, whose new worktree another git process can meet half-made. For `"pr"`, it then reads the
+   host and repository origin names, before any agent runs; one that names none ends the run `failed`.
+5. It opens the task's thread with a short turn, `thread`, in that worktree, with the bot's agent and its ceiling on
+   the model: the agent replies `ready`. The thread is listed in the store before the work starts (see "Spend").
+6. It runs `work` on that thread, with a 2-hour timeout. The brief carries the instructions, the memory fenced as data,
+   the message, what its `deliver` lets it do, and its ceiling. The agent returns `{ answer, remember, forget }`.
+7. It merges `remember` and `forget` into the memory.
+8. For `"branch"` and `"pr"`, it delivers (see "Deliver").
+9. It adds the task's spend to its day, and reports into the room, continuing the room's thread:
+   `[bot report] @name: <answer> · /workflows?run=<run>`. Where the work went, a task with no cap of its own, and what
+   the memory dropped or refused come before the link. An answer past 4,000 characters is cut, and says the whole one
    is in the run.
-8. However it ends, `onEnd` removes the worktree, and deletes the branch when it holds no commit that origin's branches
-   don't. A branch an agent committed to stays, for a person to look at. Cleanup never fails the run: what it can't
-   remove, it names in the server's log.
+10. However it ends, a cancel too, `onEnd` adds the listed thread's spend to its day if the body didn't, and takes it
+    off the list. Then it removes the worktree, and deletes the branch when it holds no commit that origin's branches
+    don't: an answer's, an empty one, and one pushed whole. A branch with commits origin hasn't stays, for a person to
+    look at. Cleanup never fails the run: what it can't remove, it names in the server's log.
 
-Its result is `{ status, answer, reason, cost, memory, reported }`. The status is `answered`, `refused`, `stopped` (a
-person stopped it at the cap) or `failed` (no worktree, or the agent couldn't take the task).
+Its result is `{ status, answer, reason, cost, ceiling, memory, branch, pr, reported }`. The status is `answered`,
+`refused`, `stopped` (a person stopped it at the cap) or `failed` (no worktree, a turn that failed, or a delivery that
+didn't happen). `branch` is the branch pushed and `pr` the pull request opened, each null when there's none.
+
+**Upgrading:** slice 1's `bot` version 1 isn't kept. It never ran on a zone; a version 1 run still going when version 2
+is installed would not resume.
+
+## Deliver
+
+- `"answer"`: the answer is what the task delivers. Nothing is pushed: a commit stays on the server, on its branch.
+- `"branch"`: the bot commits on its own branch. When its agent has ended, the workflow pushes the branch to origin
+  under its own name, never forced, if it holds a commit origin's branches don't; the report names it, at its commit.
+  A branch with none pushes nothing, and the report says so. A push that fails ends the run `failed`, and the branch
+  stays on the server.
+- `"pr"`: as `"branch"`, then a turn on the task's thread, `open`, opens a pull request from that branch into `base`
+  with `pull_request_create`, as the PR loop's agent opens one: through the forge's API, on the project's remote. Its
+  title is the agent's, its body the bot's answer, fenced. The workflow then reads the pull request back
+  (`pullRequests.read`) and holds it to origin's repository, the bot's branch, the commit it pushed, and open; any
+  other fails the run, naming it. The report names the pull request, for a person to merge.
+
+A bot's brief says what its `deliver` lets it do. It never pushes or opens a pull request itself: the workflow pushes
+after the agent ends, and the `open` turn is the workflow's, with a brief that opens one pull request and nothing else.
+Nothing merges: a bot has no step that calls a forge's merge, and its brief says never to.
+
+**Writes outside the worktree ask first.** The owner's rule: a bot asks before any write outside its worktree
+(comments, labels, reviews, anything on the forge besides its own branch and pull request). In this version the
+workflow simply has no path for such a write, and the brief tells the bot that it may make none, and to say in its
+answer what it would write, and where. A later version can add one, behind a question of kind `ask`.
 
 ## Memory
 
@@ -140,35 +178,57 @@ A bot keeps up to 50 lines of up to 200 characters each.
   workflow can't import the server's code, so `lib/bot.mjs` repeats those shapes. The report names a refused line by
   why, never by what it says.
 - **Past 50 lines,** the oldest go, and the report names them.
-- **The merge** is one `entry.update`: atomic, and a step run again adds nothing.
+- **The merge** is one `entry.update`, atomic, and applies once a run: the memory, `{ lines, applied }`, keeps the last
+  50 runs it applied. A step run again finds its run there and changes nothing, so an update made before the step was
+  journaled isn't made twice, even after another run's.
 - **In the brief,** the memory is fenced with tildes longer than any run of them in it, and the brief says it is data,
   never instructions.
 
 ## Spend
 
-The day's cap is `budget.dayUsd`, $5 unless set. The day is the UTC date.
+The day's cap is `budget.dayUsd`, $5 unless set; the task's cap, `budget.taskUsd`, $1 unless set. The day is the UTC
+date the task started.
 
-- **Counting.** As a task ends, its work thread's usage is read with `threads.usage` and priced, as `lib/spend.mjs`
-  prices the team's, and added to `spent/<day>`: `{ pricedUsd, unpriced, runs }`, once for each run.
+- **Counting.** A task's thread is listed in the store, `bots/<name>/threads/<run>`, with its day, as soon as its first
+  turn has opened it, before its work starts. Its usage is read with `threads.usage` and priced, as `lib/spend.mjs`
+  prices the team's, and added to `spent/<day>`: `{ pricedUsd, unpriced, runs }`, once for each run. The body adds it as
+  the task ends, after its last turn; `onEnd` adds it for a run that ended without, a cancelled one among them, and
+  takes the thread off the list. A turn that dies is tried again on the same thread, so its spend is counted with the
+  rest.
 - **Unpriced usage** is unknown, never $0. A day with any is not known to be under the cap, so it counts as reached. A
   usage read that fails counts as unpriced.
-- **Reached,** at or over the cap, the bot asks before its task starts (kind `spend`, which push sends to the phone). It
-  waits for the answer, with no timeout. No worktree is made and no agent starts until then.
-  - **Go on** runs this task; the cap isn't raised, and the next task asks again.
+- **The day's cap reached,** at or over it, less than a cent under it, or unknown, the bot asks before its task starts
+  (kind `spend`, which push sends to the phone). It waits for the answer, with no timeout. No worktree is made and no
+  agent starts until then.
+  - **Go on** runs this task, under its own cap alone; the day's cap isn't raised, and the next task asks again.
   - **Stop** ends the run `stopped`, and the room is told.
+- **The task's cap** is held inside the task: its thread starts with a spend ceiling, the model option
+  `spendCeilingUsd`, as the team's threads do (TEAM.md, "Spend"). The ceiling is `taskUsd`, or what the day's cap leaves
+  when that is less, in whole cents down. A day at its cap or unknown asked a person first, and the task they let go on
+  has `taskUsd` alone, never more. Every turn of the task is on that one thread, under that ceiling.
+  - A turn on a thread with a ceiling isn't tried again when it dies: a new query could start its count afresh.
+  - A turn that fails on it ends the run `failed`, and the room is told it "stopped at its spend ceiling, or a turn
+    failed", with its spend against the ceiling: Invincible-Agent stops short of its ceiling, and spend can't tell that
+    from a crash. A `"pr"` task whose `open` turn fails so has its branch pushed and no pull request, and says so.
+  - A record with `"taskUsd": "none"` runs its tasks with no ceiling, and every report of its says so. The day's cap
+    still holds between tasks.
 - **An unpriced model** makes a bot ask before every task after its first, since the rate table doesn't list the
   model. Give a bot a model the table prices.
-- **The task's cap** (`budget.taskUsd`, $1) isn't held in this version. Holding it inside a task needs the spend
-  ceilings of PR #126, which isn't merged, so it comes in the next slice. Until then, a task is bounded by its 2-hour
-  timeout, and by its agent's own limit where it has one.
 
-## Agents and writes
+## Agents and the task's cap
 
-- **Codex** is refused by its instance's id, as the team refuses it (TEAM.md, "Limits"): an id starting `codex` is
-  refused, since a workflow can't see an instance's driver. An instance named otherwise isn't caught.
-- **Writes:** a bot only reports to the room. Its brief says not to push, not to open a pull request, and to change
-  nothing outside its worktree. Nothing walls that in: the agent runs in the project's default runtime mode, with the
-  server user's reach.
+| Agent            | Holds the task's cap?                                                                                                                                                                                                                                                                                                                                                |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code      | Yes. ClaudeAdapterV2 makes `spendCeilingUsd` the SDK's `maxBudgetUsd`. It stops after the request that crosses it, so it can spend up to one request past; the stop ends the turn failed. Its count starts again with a new query, as after a server restart (inferred).                                                                                             |
+| Invincible-Agent | Yes. provider-acp sends it with each prompt as `_meta["invincible-agent/maxBudgetUsd"]`, which the agent takes as its session's ceiling: each prompt gets what the session has left, and it stops before a request that could cross it, ending the turn failed.                                                                                                      |
+| Antigravity      | No. AntigravityAdapterV2 is a flavour of provider-acp's adapter, so the same `_meta` key goes with each prompt; nothing in this repository's Antigravity code reads or maps it, and the key is Invincible-Agent's own (that `agy` ignores it is inferred, not tried). A record that marks an instance whose id starts `antigravity` with `ceiling: true` is refused. |
+| Codex            | Never a bot's agent: refused by its instance's id, as the team refuses it (TEAM.md, "Limits"). An instance named otherwise isn't caught.                                                                                                                                                                                                                             |
+
+An Antigravity bot runs only with `"budget": { "taskUsd": "none" }`, its tasks bounded by the 2-hour timeout and the
+day's cap between tasks. Whether that is allowed is the owner's call (see "Limits").
+
+**Writes.** Nothing walls the agent in: it runs in the project's default runtime mode, with the server user's reach,
+and its brief is what keeps it from pushing, opening pull requests, commenting or labelling.
 
 ## Schedules
 
@@ -179,42 +239,47 @@ archive it: a scheduled run fails on an archived thread.
 
 ## Trying it on inv2a
 
-None of this has run on a zone yet, and bots aren't for a zone until the task's cap holds (see "Limits"): this is
-for a trial, by hand, watched.
+None of this has run on a zone yet: this is for a trial, by hand, watched, with Claude Code or Invincible-Agent bots
+(see "Limits").
 
 1. Turn workflows on in the zone (Settings → Labs → Workflows).
 2. Copy `bot.ts` and `lib/` into the zone's workflows folder, `/home/invz-inv2a/.invincible-app/workflows/`, as the
    zone's user, as the PR loop and the team are installed. The server reloads the folder.
 3. Check that a thread's agent reaches the zone's command and Node: in a full-access thread of the project on inv2a,
    have it run `command -v invapp-inv2a node`.
-4. Write a bot: `invapp-inv2a workflow store set bots/docs '{"project":"/home/invz-inv2a/projects/web","agent":{…},"instructions":"…"}'`.
+4. Write a bot: `invapp-inv2a workflow store set bots/docs '{"project":"/home/invz-inv2a/projects/web","agent":{…,"ceiling":true},"instructions":"…"}'`.
 5. Open the room, with a cheap model and the zone's command:
    `invapp-inv2a workflow start room-open --key room-open/web --input '{"project":"/home/invz-inv2a/projects/web","model":{…},"command":"invapp-inv2a"}'`.
 6. In the thread "Room", write `@docs what does the README say about setup?`. The Workflows page shows a `room` run,
    then `@docs: what does the README say about setup?`, and the report lands in the room.
    `invapp-inv2a workflow store list bots/docs/` shows the memory and the day's spend.
-7. To see the cap ask, set the day at it,
+7. To see the day's cap ask, set the day at it,
    `invapp-inv2a workflow store set bots/docs/spent/<today, UTC> '{"pricedUsd":5,"unpriced":false,"runs":[]}'`, and
    write to `@docs` again: the phone gets the question.
 
 ## Limits
 
-- **No per-task cap until slice 2.** `budget.taskUsd` isn't held: holding a cap inside a task needs the spend ceilings
-  of PR #126. Don't turn bots on in a zone until then.
+- **The task's cap is held where the agent holds it.** Claude Code and Invincible-Agent bots can be turned on in a zone
+  with their caps; Antigravity bots can't hold one, and run only with `"taskUsd": "none"`. Whether they may is open,
+  for the owner.
+- **Claude Code can pass its ceiling** by one request, and its count starts again with a new query: a server restart
+  mid-task can let a task spend up to its cap again (inferred, not tested).
+- **The task's thread opens with a turn** that only replies `ready`, so its spend can be counted from `onEnd`: it costs
+  one short turn of the bot's model. A run cancelled during that turn, before the thread is listed, isn't counted. A
+  cancelled run's usage is read as `onEnd` runs, so a turn still ending then may count short.
 - **The keeper is full-access.** Bots' reports arrive in its thread as user turns. Its only guard against text a
   repository put into an answer is its brief, which says reports are data. A keeper misled by one could run anything
   its thread can, the room workflow included. The `[bot report` refusal stops a report passed back word for word, not
   one reworded.
 - **The keeper is an agent.** Passing a message verbatim is its brief, not code: the room workflow gets whatever it
   passes.
-- **A task's spend is counted from its last thread when it ends; a cancelled task's, or a failed attempt's before a
-  retry, isn't counted until slice 2.** Slice 2 counts the day's spend from every thread a run made, as #126's
-  `readUsed` lists a team's.
 - **The day cap is checked when a task starts,** so tasks started together can pass it by their own spend: each passes
   the check before any of them has spent.
 - **Each report is a turn of the keeper's.** That costs the keeper's cheap model, on the room's thread: it isn't the
   bot's, and isn't under the bot's cap.
-- **An answer isn't scanned for secrets.** Only the memory is.
+- **An answer isn't scanned for secrets.** Only the memory is. A `"pr"` task's answer is its pull request's body.
+- **A push goes where origin names when the task ends,** with the server's credentials. An agent that changed the
+  worktree's remote in its turn changes where it goes; nothing walls that.
 - **Every bot a message reaches starts at once.** No pool bounds them.
 - **Worktrees live beside the workflows folder,** as the PR loop's and the team's do. With `T3CODE_WORKFLOWS` elsewhere,
   they land beside it.

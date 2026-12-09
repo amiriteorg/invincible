@@ -1,10 +1,12 @@
 // The bots' own logic (fork/workflows/BOTS.md), apart from their workflows (fork/workflows/bot.ts) so node --test
-// reaches it (fork/workflows/bot.test.ts): who a room message reaches, a bot's record, its brief, its memory and its
-// day's cap. The workflow loader skips folders, so nothing here loads as a workflow.
+// reaches it (fork/workflows/bot.test.ts): who a room message reaches, a bot's record, its brief, its memory, its
+// day's cap and its task's ceiling, and what its report says of a code task's delivery. The workflow loader skips
+// folders, so nothing here loads as a workflow.
 import * as NodeCrypto from "node:crypto";
 
 import { fenced } from "./checks.mjs";
-import { costLabel, isCodex } from "./team.mjs";
+import { prRefusal } from "./loop.mjs";
+import { cents, costLabel, isCodex } from "./team.mjs";
 
 // A name ends in a letter or a digit: a mention drops a trailing dash, so `@docs-` names docs.
 const NAME = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/u;
@@ -17,16 +19,22 @@ const BASE = /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/u;
 const MENTION = /(?<![\p{L}\p{N}_.@/+-])@([A-Za-z][A-Za-z0-9-]*)/gu;
 const REPORT = /^\s*\[bot report/iu;
 const DEFAULT_BUDGET = { taskUsd: 1, dayUsd: 5 };
+const DELIVER = new Set(["answer", "branch", "pr"]);
+// What a record gives as taskUsd to run its tasks with no cap of their own (BOTS.md, "Spend").
+const NO_CAP = "none";
 const MEMORY_LINES = 50;
 const LINE_CHARS = 200;
 const REMEMBER_LINES = 5;
+// The runs whose merge the memory keeps, so a step run again applies nothing twice.
+const APPLIED_RUNS = 50;
 const ANSWER_CHARS = 4000;
 
 const usd = (amount) => costLabel({ pricedUsd: amount, unpriced: false });
 const firstLine = (text) => text.trim().split("\n")[0].trim();
 const cut = (text, chars) => (text.length > chars ? `${text.slice(0, chars - 1)}…` : text);
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
-const positive = (value) => typeof value === "number" && Number.isFinite(value) && value > 0;
+// An amount a ceiling can hold: a ceiling under a cent is $0.00, which the adapters read as none.
+const dollars = (value) => typeof value === "number" && Number.isFinite(value) && cents(value) > 0;
 const nonBlank = (value) => typeof value === "string" && value.trim() !== "";
 
 /** Why `name` can't be a bot's, or null. */
@@ -61,12 +69,26 @@ function agentProblems(agent) {
       "Codex isn't one of the bots' agents: name an Invincible-Agent, Claude Code or Antigravity instance",
     );
   }
+  if (agent.ceiling !== undefined && typeof agent.ceiling !== "boolean") {
+    problems.push(
+      "agent's ceiling is true or false: whether it holds a spend ceiling, as Claude Code and Invincible-Agent do",
+    );
+  }
+  // Antigravity is sent the ceiling and ignores it (BOTS.md, "Agents and the task's cap"): by its instance's id, as
+  // Codex is kept out.
+  if (agent.ceiling === true && isAntigravity(agent)) {
+    problems.push(
+      'Antigravity holds no spend ceiling: it ignores the one sent. Leave out "ceiling", and run it with "budget": { "taskUsd": "none" }',
+    );
+  }
   for (const key of Object.keys(agent)) {
-    if (!["instanceId", "model", "options"].includes(key))
+    if (!["instanceId", "model", "options", "ceiling"].includes(key))
       problems.push(`agent has no field ${key}`);
   }
   return problems;
 }
+
+const isAntigravity = (agent) => agent.instanceId.toLowerCase().startsWith("antigravity");
 
 /**
  * The bot `name`'s record (`bots/<name>` in the workflow store), checked, with its defaults: `{ bot, problems }`, the bot
@@ -96,16 +118,27 @@ export function readBot(name, raw) {
   ) {
     problems.push(`base is a branch of origin: not ${JSON.stringify(raw.base)}`);
   }
-  if (raw.deliver !== undefined && raw.deliver !== "answer") {
-    problems.push('deliver is "answer" in this version: a bot only reports to the room');
+  if (raw.deliver !== undefined && !DELIVER.has(raw.deliver)) {
+    problems.push(`deliver is "answer", "branch" or "pr": not ${JSON.stringify(raw.deliver)}`);
   }
   const budget = raw.budget ?? {};
   if (!isObject(budget)) problems.push("budget is { taskUsd?, dayUsd? }");
   else {
     for (const key of Object.keys(budget)) {
       if (key !== "taskUsd" && key !== "dayUsd") problems.push(`budget has no field ${key}`);
-      else if (!positive(budget[key]))
-        problems.push(`budget's ${key} is a number of dollars above 0`);
+      else if (key === "taskUsd" && budget[key] === NO_CAP) continue;
+      else if (!dollars(budget[key])) {
+        problems.push(
+          `budget's ${key} is a number of dollars, $0.01 or more${key === "taskUsd" ? ', or "none"' : ""}`,
+        );
+      }
+    }
+    // The task's cap is held inside the task only by an agent that holds a spend ceiling; the record says whether its
+    // does, as a workflow sees no more of an agent than its instance's id.
+    if (isObject(raw.agent) && raw.agent.ceiling !== true && budget.taskUsd !== NO_CAP) {
+      problems.push(
+        `@${name}'s agent isn't marked as holding a spend ceiling, so its task's cap can't be held: give it "ceiling": true if it is Claude Code or Invincible-Agent, or give the record "budget": { "taskUsd": "none" } to run its tasks with no cap of their own`,
+      );
     }
   }
   if (raw.listen !== undefined && typeof raw.listen !== "boolean") {
@@ -119,7 +152,7 @@ export function readBot(name, raw) {
       agent: raw.agent,
       instructions: raw.instructions,
       base,
-      deliver: "answer",
+      deliver: raw.deliver ?? "answer",
       budget: { ...DEFAULT_BUDGET, ...budget },
       listen: raw.listen ?? true,
     },
@@ -200,8 +233,21 @@ export function botBranch(name, runId) {
   return `bot/${name}/${runId.slice(0, 12)}`;
 }
 
-/** The bot's brief: its instructions, its memory fenced as data, and the task as the room passed it. */
-export function botBrief({ bot, memory, text, branch }) {
+// What each `deliver` lets the bot do with its work, and what the workflow does with it after (BOTS.md, "Deliver").
+const DELIVERS = {
+  answer: () =>
+    "Don't push and don't open a pull request: your answer is what this task delivers, reported to the room, and nothing you commit leaves this server.",
+  branch: () =>
+    "Commit your work on this branch as you go. Don't push and don't open a pull request: when you end, the workflow pushes this branch to origin if it holds commits of its own, and the room is told.",
+  pr: (base) =>
+    `Commit your work on this branch as you go. Don't push and don't open a pull request yourself: when you end, the workflow pushes this branch to origin if it holds commits of its own, then asks you to open a pull request from it into ${base}.`,
+};
+
+/**
+ * The bot's brief: its instructions, its memory fenced as data, the task as the room passed it, what its `deliver`
+ * lets it do, and its spend ceiling (null: none).
+ */
+export function botBrief({ bot, memory, text, branch, ceiling = null }) {
   return [
     `You are @${bot.name}, a bot of this repository. Your instructions, from the owner:`,
     "",
@@ -219,7 +265,12 @@ export function botBrief({ bot, memory, text, branch }) {
     "",
     text.trim(),
     "",
-    `You are in a worktree of your own, on the branch ${branch}, from ${bot.base}. Don't push, don't open a pull request, and change nothing outside this worktree: in this version a bot only answers, and your answer is reported to the room.`,
+    `You are in a worktree of your own, on the branch ${branch}, from ${bot.base}. ${DELIVERS[bot.deliver](bot.base)}`,
+    "",
+    "Write nothing outside this worktree: no comment, label, review, issue or message, on the forge or anywhere else, and no other branch, repository or folder. The owner is asked before any such write, and this task has no way to ask: if one is needed, say in your answer what you would write, and where. Never merge anything.",
+    ...(ceiling === null
+      ? []
+      : ["", `This task has a spend ceiling of ${usd(ceiling)}: past it, your turn stops.`]),
     "",
     "When you're done, return:",
     "- `answer`: what you'd tell the owner, in plain words, short;",
@@ -290,6 +341,37 @@ export function mergeMemory(current, { remember, forget }) {
   return { memory, added, forgotten, dropped, refused };
 }
 
+const strings = (value) =>
+  Array.isArray(value) ? value.filter((one) => typeof one === "string") : [];
+
+/** A bot's memory as the store keeps it, `{ lines, applied }`: an older list of lines is its lines, applied by none. */
+export function memoryOf(raw) {
+  if (Array.isArray(raw)) return { lines: strings(raw), applied: [] };
+  if (!isObject(raw)) return { lines: [], applied: [] };
+  return { lines: strings(raw.lines), applied: strings(raw.applied) };
+}
+
+/**
+ * Run `run`'s `remember` and `forget` merged into the stored memory once (`mergeMemory`): the memory keeps the last 50
+ * runs applied, so a step run again, whose update may have been made before it was journaled, changes nothing even
+ * after another run's. `next` is what to store; a replay's `added`, `forgotten` and `dropped` are empty.
+ */
+export function applyMemory(stored, { run, remember, forget }) {
+  const memory = memoryOf(stored);
+  if (memory.applied.includes(run)) {
+    const { refused } = mergeMemory([], { remember, forget: [] });
+    return { next: memory, added: [], forgotten: [], dropped: [], refused };
+  }
+  const done = mergeMemory(memory.lines, { remember, forget });
+  return {
+    next: { lines: done.memory, applied: [...memory.applied, run].slice(-APPLIED_RUNS) },
+    added: done.added,
+    forgotten: done.forgotten,
+    dropped: done.dropped,
+    refused: done.refused,
+  };
+}
+
 /** What the report says of the memory's merge: the lines its cap dropped, and why lines were refused. */
 export function memoryNotes({ dropped, refused }) {
   const notes = [];
@@ -319,6 +401,63 @@ export function reportLine({ name, answer, runId, notes = [] }) {
   return `[bot report] @${name}: ${kept}${noted} · ${runLink(runId)}`;
 }
 
+/**
+ * The first turn of a task's thread, which only opens it: the workflow lists the thread before the work starts, so its
+ * spend is counted however the run ends (BOTS.md, "Spend").
+ */
+export function openerBrief(name) {
+  return `You are @${name}, a bot of this repository. Your task comes in the next message: until then, do nothing, and reply only "ready".`;
+}
+
+/**
+ * After a "pr" task's branch is pushed, the turn that opens its pull request, on the task's thread, as the PR loop's
+ * agent opens one: from the branch into `base`, its body the bot's answer fenced, nothing else written.
+ */
+export function prBrief({ name, branch, base, head, answer }) {
+  return [
+    `The workflow pushed your branch ${branch} to origin, at ${head}. Open a pull request from it into ${base} with pull_request_create (head ${branch}, base ${base}): a short title of your own, and as its body exactly the text between the fences, without them:`,
+    "",
+    fenced(
+      "body",
+      `${answer.trim()}\n\nOpened by @${name}, a bot of this project, from a task in its room.`,
+    ),
+    "",
+    "Change no file and push nothing more. Add no label, reviewer or comment, and never merge it: a person does.",
+    "Reply with the pull request's URL.",
+  ].join("\n");
+}
+
+/**
+ * Why a bot won't take this pull request as its task's delivery: another repository, branch, head or state than pushed
+ * (`prRefusal`), or another base branch than the bot's configured `base`. Null if it matches.
+ */
+export function botPrRefusal(detail, { branch, base, head, origin }) {
+  const wrong = prRefusal(detail, { branch, head, origin });
+  if (wrong !== null) return wrong;
+  if (detail.baseBranch !== base) {
+    return `the pull request targets ${detail.baseBranch}, not ${base}`;
+  }
+  return null;
+}
+
+/**
+ * What a code task's report says of its delivery, or null for an answer. `pushed` is `{ head }`, the commit pushed (null:
+ * the branch held none of its own), or `{ failed }`; `opened`, for a "pr", is `{ url }` or `{ failed }`.
+ */
+export function deliveryNote({ deliver, branch, base, pushed, opened }) {
+  if (deliver === "answer") return null;
+  if ("failed" in pushed) {
+    return `Its branch ${branch} couldn't be pushed: ${pushed.failed}. It stays on this server.`;
+  }
+  if (pushed.head === null) {
+    return `Its branch held no commit of its own: nothing was pushed${deliver === "pr" ? ", and no pull request was opened" : ""}.`;
+  }
+  const at = `Pushed ${branch} to origin, at ${pushed.head.slice(0, 12)}`;
+  if (deliver === "branch") return `${at}.`;
+  if ("failed" in opened) return `${at}; no pull request was opened: ${opened.failed}.`;
+  return `${at}, and opened ${opened.url} into ${base}, for a person to merge.`;
+}
+
 /** The room workflow's own report into the room. */
 export function roomReport({ text, runId }) {
   return `[bot report] room: ${text} · ${runLink(runId)}`;
@@ -331,12 +470,31 @@ export function dayOf(ms) {
 
 /**
  * The day's cap a task would start past, or null. Some of the day's spend unpriced is unknown, never $0: it can't be
- * shown to be under the cap, so it reaches it.
+ * shown to be under the cap, so it reaches it. Less than a cent left reaches it too: no ceiling can hold that.
  */
 export function dayReached(spent, dayUsd) {
   if (spent === null || spent === undefined) return null;
-  if (spent.pricedUsd < dayUsd && !spent.unpriced) return null;
+  if (cents(dayUsd - spent.pricedUsd) > 0 && !spent.unpriced) return null;
   return { spentUsd: spent.pricedUsd, dayUsd, unknown: spent.unpriced };
+}
+
+/**
+ * The spend ceiling a task's thread starts with (BOTS.md, "Spend"), in whole cents down: its `taskUsd`, or what the
+ * day's cap leaves when that is less. A day at its cap, or whose spend is unknown, asked a person first, and a task
+ * they let go on has its own cap alone. Null for a record that runs its tasks with no cap of their own.
+ */
+export function taskCeiling({ budget, spent }) {
+  if (budget.taskUsd === NO_CAP) return null;
+  const own = cents(budget.taskUsd);
+  if (dayReached(spent, budget.dayUsd) !== null) return own;
+  return Math.min(own, cents(budget.dayUsd - (spent?.pricedUsd ?? 0)));
+}
+
+/** What a task's report says of a record that runs its tasks with no cap of their own, or null. */
+export function capNote(budget) {
+  return budget.taskUsd === NO_CAP
+    ? 'No per-task cap: the bot\'s record says "taskUsd": "none".'
+    : null;
 }
 
 /** The day's spend with a task's added: once, by its run, so a step run again adds nothing. */
