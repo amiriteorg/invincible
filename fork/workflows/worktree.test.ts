@@ -391,3 +391,35 @@ NodeTest.test(
     }
   },
 );
+
+NodeTest.test(
+  "untracked worktrees from origin write nothing to the repository's config, so several made at once all are",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    try {
+      const origin = NodePath.join(root, "origin.git");
+      git(root, "clone", "-q", "--bare", project, origin);
+      git(project, "remote", "add", "origin", origin);
+      const failed: Array<string> = [];
+      for (let round = 0; round < 10; round++) {
+        const made = await Promise.allSettled(
+          ["a", "b", "c"].map((bot) =>
+            addWorktree({
+              project,
+              path: NodePath.join(root, `${bot}-${round}`),
+              branch: `bot/${bot}/${round}`,
+              base: "main",
+              track: false,
+            }),
+          ),
+        );
+        for (const one of made) if (one.status === "rejected") failed.push(String(one.reason));
+      }
+      NodeAssert.deepEqual(failed, []);
+      // A tracked branch's upstream is a section of the config, which two worktrees made at once both write.
+      NodeAssert.throws(() => git(project, "config", "--get-regexp", "^branch\\.bot/"));
+    } finally {
+      cleanup();
+    }
+  },
+);

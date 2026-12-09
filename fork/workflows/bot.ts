@@ -31,7 +31,7 @@ import {
 import { isCodex, spentOf } from "./lib/team.mjs";
 import { addWorktree, pruneWorktrees, removeEmptyBranch, removeWorktree } from "./lib/worktree.mjs";
 
-const { workflow, step, agent, ask, title, tags, stop, start, store, threads } = T3;
+const { workflow, step, agent, ask, title, tags, stop, start, store, threads, within } = T3;
 
 const Thread = Schema.Struct({
   threadId: Schema.String,
@@ -222,11 +222,19 @@ const bot = workflow(
 
     const branch = botBranch(name, run.id);
     const path = botFolder(run.id);
-    const made = yield* step.try(
-      "worktree",
-      { returns: Schema.Boolean },
-      Effect.promise(() =>
-        addWorktree({ project: own.project, path, branch, base: own.base }).then(() => true),
+    // A message reaching several bots makes their worktrees at once: untracked, no branch writes the repository's
+    // config, whose lock two of them would collide on; and one at a time a project, so their fetches don't race.
+    const made = yield* within(
+      `bot-worktrees:${own.project}`,
+      { limit: 1 },
+      step.try(
+        "worktree",
+        { returns: Schema.Boolean },
+        Effect.promise(() =>
+          addWorktree({ project: own.project, path, branch, base: own.base, track: false }).then(
+            () => true,
+          ),
+        ),
       ),
     );
     if (made.outcome === "failed") {
