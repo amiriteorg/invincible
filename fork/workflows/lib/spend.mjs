@@ -22,11 +22,14 @@ const Budget = Schema.Struct({
   // Each party's budget (TEAM.md, "Spend"), fixed at the split: as set (`start`), and as adding raised it (`shares`).
   shares: Schema.optional(Schema.Record(Schema.String, Schema.Number)),
   start: Schema.optional(Schema.Record(Schema.String, Schema.Number)),
-  // Each party's spend when a person last added to its budget: what was priced, and its threads that couldn't be.
+  // Each party's spend when a person last added to its budget: each thread's priced, and its threads that couldn't be.
   added: Schema.optional(
     Schema.Record(
       Schema.String,
-      Schema.Struct({ pricedUsd: Schema.Number, unpriced: Schema.Array(Schema.String) }),
+      Schema.Struct({
+        threads: Schema.Record(Schema.String, Schema.Number),
+        unpriced: Schema.Array(Schema.String),
+      }),
     ),
   ),
   // The steps whose raise is in it, each applied once though its step run again.
@@ -202,14 +205,17 @@ export function setShares(name, team, shares) {
 }
 
 // What a person's last add to `party`'s budget has left when some of its spend can't be priced or read: what the add
-// gave, less what was priced since. Nothing before an add, or once a thread that could be read then, or opened since,
-// can't be: it may have spent all of it.
+// gave, less each thread's priced rise since (one's fall never offsets another's). Nothing before an add, or once a
+// thread that could be read then, or opened since, can't be: it may have spent all of it.
 const addLeft = (budget, party, mine) => {
   const at = budget.added?.[party];
   if (at === undefined) return 0;
   if (mine.some((one) => one.usage.costUsd === null && !at.unpriced.includes(one.who))) return 0;
-  const since = spentOf(mine.map((one) => one.usage)).pricedUsd - at.pricedUsd;
-  return (budget.start?.[party] ?? 0) - Math.max(0, since);
+  const since = mine.reduce(
+    (sum, one) => sum + Math.max(0, one.usage.pricedUsd - (at.threads[one.who] ?? 0)),
+    0,
+  );
+  return (budget.start?.[party] ?? 0) - since;
 };
 
 /**
@@ -331,7 +337,7 @@ export function raiseShares(name, { team, stopped, why }) {
             sum += more;
             const mine = threadsOf(used, party);
             added[party] = {
-              pricedUsd: spentOf(mine.map((one) => one.usage)).pricedUsd,
+              threads: Object.fromEntries(mine.map((one) => [one.who, one.usage.pricedUsd])),
               unpriced: mine.flatMap((one) => (one.usage.costUsd === null ? [one.who] : [])),
             };
           }
