@@ -420,7 +420,7 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "a new build that fails the proof the build before passes is switched back, never its reply said",
+  "a new build that fails the proof the build before passes is held back, the build before proven, never its reply said",
   (t) => {
     const log = t.mock.method(console, "log", () => {});
     const { home, binDir, oldLink, npm, turns, done } = homeWithClaude(
@@ -428,9 +428,15 @@ NodeTest.test(
       { reply: "no, not today", code: 1 },
     );
     try {
-      NodeAssert.equal(update(claude, { home, npm, reach: () => true }), false);
+      NodeAssert.equal(
+        update(claude, { home, npm, reach: () => true }),
+        "held back from 2.1.339 (it failed its proof, which 2.1.337 passes)",
+      );
       NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(binDir, "claude")), oldLink);
-      NodeAssert.deepEqual(NodeFS.readdirSync(NodePath.join(home, ".local/lib/agents")), []);
+      // The new build's folder gone; the build before's proof record there.
+      NodeAssert.deepEqual(NodeFS.readdirSync(NodePath.join(home, ".local/lib/agents")), [
+        "claude.proof",
+      ]);
       const said = log.mock.calls.map((call) => String(call.arguments[0]));
       for (const line of [
         /^claude: 2\.1\.339: proof failed \(haiku, [\d.]+ s, a reply of 13 bytes\)$/,
@@ -447,6 +453,74 @@ NodeTest.test(
         turns().map((turn) => turn.split(" ")[0]),
         ["2.1.339", "2.1.337"],
       );
+      // The build before passed the same proof just now: proven.
+      NodeAssert.equal(status(claude, home), "on 2.1.337, proven");
+    } finally {
+      done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a run whose newer build is held back passes, its status line saying why; a run npm fails still fails",
+  (t) => {
+    const log = t.mock.method(console, "log", () => {});
+    const { home, npm, done } = homeWithClaude({}, { reply: "no, not today", code: 1 });
+    try {
+      const env = { [BY_ITS_UNIT]: "1" };
+      // The build before still works: no alert, and the zone's health line says what was held back.
+      NodeAssert.equal(Updater.main({ env, home, npm, reach: () => true }), 0);
+      const said = log.mock.calls.map((call) => String(call.arguments[0]));
+      NodeAssert.ok(
+        said.includes(
+          "claude: on 2.1.337, proven, held back from 2.1.339 (it failed its proof, which 2.1.337 passes)",
+        ),
+        said.join("\n"),
+      );
+      // npm down: nothing can be checked, and the run fails.
+      const down = NodePath.join(home, "npm-down");
+      NodeFS.writeFileSync(down, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      NodeAssert.equal(Updater.main({ env, home, npm: down, reach: () => true }), 1);
+    } finally {
+      done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a switch a run left pending, failing what the build before passes, is held back next run, the build before proven",
+  (t) => {
+    t.mock.method(console, "log", () => {});
+    const { home, binDir, oldLink, npm, done } = homeWithClaude(
+      {},
+      { reply: "no, not today", code: 1 },
+    );
+    try {
+      // A run cut short after its switch: 2.1.339's folder and link in place, its proof pending, no proof on record.
+      const pkg = NodePath.join(
+        home,
+        ".local/lib/agents/claude-2.1.339-cut/node_modules/@anthropic-ai/claude-code",
+      );
+      NodeFS.mkdirSync(pkg, { recursive: true });
+      NodeFS.copyFileSync(NodePath.join(home, "stand-in"), NodePath.join(pkg, "cli.js"));
+      NodeFS.chmodSync(NodePath.join(pkg, "cli.js"), 0o755);
+      NodeFS.rmSync(NodePath.join(binDir, "claude"));
+      NodeFS.symlinkSync(
+        NodePath.relative(binDir, NodePath.join(pkg, "cli.js")),
+        NodePath.join(binDir, "claude"),
+      );
+      NodeFS.writeFileSync(
+        NodePath.join(home, ".local/lib/agents/claude.proof-pending"),
+        JSON.stringify({ target: "2.1.339", before: { claude: oldLink }, proof: null }),
+      );
+      const held = update(claude, { home, npm, reach: () => true });
+      NodeAssert.equal(
+        held,
+        "held back from 2.1.339 (it failed its proof, which the build before passes)",
+      );
+      NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(binDir, "claude")), oldLink);
+      // The build before passed its proof in this run: proven, as a run not cut short records it.
+      NodeAssert.equal(statusLine(claude, home, held), `claude: on 2.1.337, proven, ${held}`);
     } finally {
       done();
     }
@@ -538,7 +612,7 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "neither able to prove by a turn, a build that fails its offline self-test where the one before passes it goes back",
+  "neither able to prove by a turn, a build that fails its offline self-test where the one before passes it is held back",
   (t) => {
     t.mock.method(console, "log", () => {});
     const { home, binDir, oldLink, npm, done } = homeWithClaude(notSignedIn, {
@@ -546,7 +620,10 @@ NodeTest.test(
       help: 1,
     });
     try {
-      NodeAssert.equal(update(claude, { home, npm, reach: () => true }), false);
+      NodeAssert.equal(
+        update(claude, { home, npm, reach: () => true }),
+        "held back from 2.1.339 (it failed its offline self-test, which 2.1.337 passes)",
+      );
       NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(binDir, "claude")), oldLink);
       NodeAssert.equal(status(claude, home), "on 2.1.337, no proof on record");
     } finally {
