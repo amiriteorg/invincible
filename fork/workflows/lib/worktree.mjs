@@ -133,6 +133,43 @@ export async function removeEmptyBranch({ project, branch }) {
   return true;
 }
 
+/**
+ * `branch` pushed to origin under its own name when it holds a commit of its own, one origin's other branches, as last
+ * fetched, don't: a code task's delivery (BOTS.md). Never forced, never follows tags, and skips repository push hooks.
+ * The commit pushed, or null when there was nothing to push. Run again after a push, it pushes the same commit again,
+ * which changes nothing.
+ */
+export async function pushBranch({ project, branch }) {
+  const ref = `refs/heads/${branch}`;
+  if (!(await yes(project, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]))) {
+    throw new Error(`there is no branch ${branch}`);
+  }
+  const head = await git(project, ["rev-parse", `${ref}^{commit}`]);
+  const holders = (
+    await git(project, [
+      "for-each-ref",
+      "--contains",
+      head,
+      "--format=%(refname)",
+      "refs/remotes/origin/",
+    ])
+  )
+    .split("\n")
+    .filter((one) => one !== "" && one !== `refs/remotes/origin/${branch}`);
+  if (holders.length > 0) return null;
+  await git(project, [
+    "-c",
+    "core.hooksPath=/dev/null",
+    "push",
+    "--quiet",
+    "--no-verify",
+    "--no-follow-tags",
+    "origin",
+    `${ref}:${ref}`,
+  ]);
+  return head;
+}
+
 /** The repository's records of worktrees whose folders are gone, dropped. */
 export async function pruneWorktrees(project) {
   await git(project, ["worktree", "prune"]);
