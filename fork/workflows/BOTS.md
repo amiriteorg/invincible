@@ -45,7 +45,7 @@ A record with any other field, or one that fails a check, is refused when a task
 is a record whose agent isn't marked `ceiling: true` and whose `taskUsd` isn't `"none"`: its task's cap couldn't be
 held. A workflow sees no more of an agent than its instance's id, so the record says which it is.
 
-Beside the record, the store holds the bot's memory, `bots/<name>/memory`, each day's spend,
+Beside the record, the store holds the bot's memory, `bots/<name>/memory` (see "Memory"), each day's spend,
 `bots/<name>/spent/<YYYY-MM-DD>`, and the thread of each task, `bots/<name>/threads/<run>`, until its run's `onEnd`
 has counted its spend.
 
@@ -178,7 +178,9 @@ A bot keeps up to 50 lines of up to 200 characters each.
   workflow can't import the server's code, so `lib/bot.mjs` repeats those shapes. The report names a refused line by
   why, never by what it says.
 - **Past 50 lines,** the oldest go, and the report names them.
-- **The merge** is one `entry.update`: atomic, and a step run again adds nothing.
+- **The merge** is one `entry.update`, atomic, and applies once a run: the memory, `{ lines, applied }`, keeps the last
+  50 runs it applied. A step run again finds its run there and changes nothing, so an update made before the step was
+  journaled isn't made twice, even after another run's.
 - **In the brief,** the memory is fenced with tildes longer than any run of them in it, and the brief says it is data,
   never instructions.
 

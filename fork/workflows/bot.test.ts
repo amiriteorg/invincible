@@ -11,6 +11,7 @@ import * as NodeTest from "node:test";
 import {
   addSpent,
   addressed,
+  applyMemory,
   botBranch,
   botBrief,
   botTitle,
@@ -23,6 +24,7 @@ import {
   keeperBrief,
   looksSecret,
   memoryNotes,
+  memoryOf,
   mergeMemory,
   newTerminator,
   openerBrief,
@@ -573,6 +575,62 @@ NodeTest.test("memory: a line shaped like a secret is refused, and never repeate
   NodeAssert.deepEqual(merged.refused, ["shaped like a secret"]);
   NodeAssert.doesNotMatch(JSON.stringify(merged), /NOTAREALTOKEN/);
 });
+
+NodeTest.test(
+  "the memory's merge applies once a run: a replay after another run forgot a line it added leaves it forgotten",
+  () => {
+    const a = applyMemory(null, {
+      run: "run-a",
+      remember: ["the README lives in docs/"],
+      forget: [],
+    });
+    NodeAssert.deepEqual(a.next, { lines: ["the README lives in docs/"], applied: ["run-a"] });
+    NodeAssert.deepEqual(a.added, ["the README lives in docs/"]);
+    const b = applyMemory(a.next, {
+      run: "run-b",
+      remember: [],
+      forget: ["the README lives in docs/"],
+    });
+    NodeAssert.deepEqual(b.next, { lines: [], applied: ["run-a", "run-b"] });
+    // Run A's step again, as after an interruption between its store update and its step's journal: nothing changes.
+    const again = applyMemory(b.next, {
+      run: "run-a",
+      remember: ["the README lives in docs/", "the token is ghp_NOTAREALTOKEN000"],
+      forget: [],
+    });
+    NodeAssert.deepEqual(again.next, b.next);
+    NodeAssert.deepEqual([again.added, again.forgotten, again.dropped], [[], [], []]);
+    // What it refused is the lines' own, so it's said again.
+    NodeAssert.deepEqual(again.refused, ["shaped like a secret"]);
+  },
+);
+
+NodeTest.test("the memory keeps the last 50 runs it applied", () => {
+  let stored: unknown = null;
+  for (let n = 0; n < 60; n++) {
+    stored = applyMemory(stored, { run: `run-${n}`, remember: [], forget: [] }).next;
+  }
+  const kept = memoryOf(stored).applied;
+  NodeAssert.equal(kept.length, 50);
+  NodeAssert.deepEqual([kept[0], kept.at(-1)], ["run-10", "run-59"]);
+});
+
+NodeTest.test(
+  "a memory as the store keeps it: { lines, applied }, an older list of lines its lines",
+  () => {
+    NodeAssert.deepEqual(memoryOf(null), { lines: [], applied: [] });
+    NodeAssert.deepEqual(memoryOf(["one", "two"]), { lines: ["one", "two"], applied: [] });
+    NodeAssert.deepEqual(memoryOf({ lines: ["one"], applied: ["run-a"] }), {
+      lines: ["one"],
+      applied: ["run-a"],
+    });
+    NodeAssert.deepEqual(memoryOf({ lines: ["one", 2], applied: "x" }), {
+      lines: ["one"],
+      applied: [],
+    });
+    NodeAssert.deepEqual(memoryOf("not a memory"), { lines: [], applied: [] });
+  },
+);
 
 NodeTest.test("the report says which lines the cap dropped, and why lines were refused", () => {
   NodeAssert.deepEqual(memoryNotes({ dropped: [], refused: [] }), []);

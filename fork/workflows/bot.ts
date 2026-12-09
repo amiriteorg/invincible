@@ -8,6 +8,7 @@ import * as NodePath from "node:path";
 import {
   addSpent,
   addressed,
+  applyMemory,
   botBranch,
   botBrief,
   botTitle,
@@ -19,7 +20,7 @@ import {
   deliveryNote,
   keeperBrief,
   memoryNotes,
-  mergeMemory,
+  memoryOf,
   newTerminator,
   openerBrief,
   prBrief,
@@ -363,8 +364,9 @@ const bot = workflow(
     const memory = yield* step(
       "memory",
       { returns: Memory },
-      Effect.map(store.entry(memoryKey(name), Memory).get, (kept) =>
-        Option.getOrElse(kept, () => []),
+      Effect.map(
+        store.entry(memoryKey(name), Schema.Unknown).get,
+        (kept) => memoryOf(Option.getOrNull(kept)).lines,
       ),
     );
 
@@ -420,15 +422,14 @@ const bot = workflow(
       "remember",
       { returns: Merged },
       Effect.gen(function* () {
-        let done = mergeMemory([], { remember: [], forget: [] });
+        // Applied once for the run: a step run again finds its run among those the memory applied (BOTS.md, "Memory").
+        const task = { run: run.id, remember: work.value.remember, forget: work.value.forget };
+        let done = applyMemory(null, { ...task, remember: [] });
         yield* store
-          .entry(memoryKey(name), Memory)
-          .update((current: Option.Option<Array<string>>) => {
-            done = mergeMemory(
-              Option.getOrElse(current, () => []),
-              work.value,
-            );
-            return done.memory;
+          .entry(memoryKey(name), Schema.Unknown)
+          .update((current: Option.Option<unknown>) => {
+            done = applyMemory(Option.getOrNull(current), task);
+            return done.next;
           });
         return {
           added: done.added.length,

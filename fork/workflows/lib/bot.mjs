@@ -24,6 +24,8 @@ const NO_CAP = "none";
 const MEMORY_LINES = 50;
 const LINE_CHARS = 200;
 const REMEMBER_LINES = 5;
+// The runs whose merge the memory keeps, so a step run again applies nothing twice.
+const APPLIED_RUNS = 50;
 const ANSWER_CHARS = 4000;
 
 const usd = (amount) => costLabel({ pricedUsd: amount, unpriced: false });
@@ -336,6 +338,37 @@ export function mergeMemory(current, { remember, forget }) {
   }
   const dropped = memory.splice(0, Math.max(0, memory.length - MEMORY_LINES));
   return { memory, added, forgotten, dropped, refused };
+}
+
+const strings = (value) =>
+  Array.isArray(value) ? value.filter((one) => typeof one === "string") : [];
+
+/** A bot's memory as the store keeps it, `{ lines, applied }`: an older list of lines is its lines, applied by none. */
+export function memoryOf(raw) {
+  if (Array.isArray(raw)) return { lines: strings(raw), applied: [] };
+  if (!isObject(raw)) return { lines: [], applied: [] };
+  return { lines: strings(raw.lines), applied: strings(raw.applied) };
+}
+
+/**
+ * Run `run`'s `remember` and `forget` merged into the stored memory once (`mergeMemory`): the memory keeps the last 50
+ * runs applied, so a step run again, whose update may have been made before it was journaled, changes nothing even
+ * after another run's. `next` is what to store; a replay's `added`, `forgotten` and `dropped` are empty.
+ */
+export function applyMemory(stored, { run, remember, forget }) {
+  const memory = memoryOf(stored);
+  if (memory.applied.includes(run)) {
+    const { refused } = mergeMemory([], { remember, forget: [] });
+    return { next: memory, added: [], forgotten: [], dropped: [], refused };
+  }
+  const done = mergeMemory(memory.lines, { remember, forget });
+  return {
+    next: { lines: done.memory, applied: [...memory.applied, run].slice(-APPLIED_RUNS) },
+    added: done.added,
+    forgotten: done.forgotten,
+    dropped: done.dropped,
+    refused: done.refused,
+  };
 }
 
 /** What the report says of the memory's merge: the lines its cap dropped, and why lines were refused. */
