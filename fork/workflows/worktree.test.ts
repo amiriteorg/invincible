@@ -19,6 +19,7 @@ import {
   mergeHead,
   mergeState,
   missingFrom,
+  pushBranch,
   removeEmptyBranch,
   removeWorktree,
   resetTo,
@@ -394,6 +395,80 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a task's branch is pushed to origin when it holds a commit of its own, again safely, and never forced",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    try {
+      const origin = NodePath.join(root, "origin.git");
+      git(root, "clone", "-q", "--bare", project, origin);
+      git(project, "remote", "add", "origin", origin);
+      const onOrigin = (branch: string) =>
+        git(origin, "for-each-ref", "--format=%(objectname)", `refs/heads/${branch}`);
+      const commit = (path: string, file: string) => {
+        NodeFS.writeFileSync(NodePath.join(path, file), `${file}\n`);
+        git(path, "add", file);
+        git(path, "commit", "-qm", `a bot's ${file}`);
+        return git(path, "rev-parse", "HEAD");
+      };
+
+      // No commit of its own: nothing is pushed.
+      const empty = "bot/docs/aaaaaaaaaaaa";
+      await addWorktree({
+        project,
+        path: NodePath.join(root, "a"),
+        branch: empty,
+        base: "main",
+        track: false,
+      });
+      NodeAssert.equal(await pushBranch({ project, branch: empty }), null);
+      NodeAssert.equal(onOrigin(empty), "");
+
+      // A commit of its own: pushed under the branch's own name, and the step run again pushes it again, harmlessly.
+      const own = "bot/docs/bbbbbbbbbbbb";
+      const path = NodePath.join(root, "b");
+      await addWorktree({ project, path, branch: own, base: "main", track: false });
+      const head = commit(path, "work.ts");
+      NodeAssert.equal(await pushBranch({ project, branch: own }), head);
+      NodeAssert.equal(onOrigin(own), head);
+      NodeAssert.equal(await pushBranch({ project, branch: own }), head);
+      NodeAssert.equal(onOrigin(own), head);
+      NodeAssert.equal(onOrigin("main"), git(project, "rev-parse", "main"), "main is as it was");
+
+      // Someone else moved origin's branch: the push is refused, never forced over theirs.
+      const theirs = NodePath.join(root, "theirs");
+      git(root, "clone", "-q", "-b", own, origin, theirs);
+      const moved = commit(theirs, "theirs.ts");
+      git(theirs, "push", "-q", "origin", own);
+      commit(path, "more.ts");
+      await NodeAssert.rejects(pushBranch({ project, branch: own }), /git push/);
+      NodeAssert.equal(onOrigin(own), moved);
+
+      await NodeAssert.rejects(pushBranch({ project, branch: "bot/docs/none" }), /no branch/);
+
+      // Configured push.followTags and repository pre-push hooks never push tags or run under the server's push.
+      const clean = "bot/docs/cccccccccccc";
+      const cleanPath = NodePath.join(root, "c");
+      await addWorktree({ project, path: cleanPath, branch: clean, base: "main", track: false });
+      const cleanHead = commit(cleanPath, "clean.ts");
+      git(cleanPath, "tag", "-a", "v-local-bot-tag", "-m", "must stay local", cleanHead);
+      git(project, "config", "push.followTags", "true");
+      const hookMarker = NodePath.join(root, "pre-push-ran");
+      const hook = NodePath.join(project, ".git", "hooks", "pre-push");
+      NodeFS.mkdirSync(NodePath.dirname(hook), { recursive: true });
+      NodeFS.writeFileSync(hook, `#!/bin/sh\necho ran > ${JSON.stringify(hookMarker)}\nexit 1\n`, {
+        mode: 0o755,
+      });
+      NodeAssert.equal(await pushBranch({ project, branch: clean }), cleanHead);
+      NodeAssert.equal(onOrigin(clean), cleanHead);
+      NodeAssert.equal(git(origin, "tag", "-l"), "", "annotated tags are never pushed");
+      NodeAssert.equal(NodeFS.existsSync(hookMarker), false, "pre-push hook never runs");
+    } finally {
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
   "untracked worktrees from origin write nothing to the repository's config, made one at a time as a project's bots make them",
   async () => {
     const { root, project, git, cleanup } = repository();
@@ -433,5 +508,21 @@ NodeTest.test(
     NodeAssert.equal(worktreePool("repos/app"), `worktrees:${NodePath.resolve("repos/app")}`);
     NodeAssert.equal(worktreePool("./repos/app/"), worktreePool(NodePath.resolve("repos/app")));
     NodeAssert.notEqual(worktreePool("/repos/app"), worktreePool("/repos/other"));
+
+    // A symlinked alias resolves to the same physical project pool as its target.
+    const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "worktree-pool-"));
+    try {
+      const real = NodePath.join(tmp, "app");
+      const other = NodePath.join(tmp, "other");
+      const alias = NodePath.join(tmp, "alias");
+      NodeFS.mkdirSync(real);
+      NodeFS.mkdirSync(other);
+      NodeFS.symlinkSync(real, alias);
+      NodeAssert.equal(worktreePool(alias), worktreePool(real));
+      NodeAssert.equal(worktreePool(`${alias}/`), worktreePool(real));
+      NodeAssert.notEqual(worktreePool(alias), worktreePool(other));
+    } finally {
+      NodeFS.rmSync(tmp, { recursive: true, force: true });
+    }
   },
 );

@@ -10,9 +10,17 @@ import { GIT_LOCATION, environment } from "./run-checks.mjs";
 /**
  * The pool every workflow makes a project's worktrees in, one at a time (`within(worktreePool(project), { limit: 1 },
  * …)`): the bots, the PR loop and the team, its parts too. git's `worktree add` fills a new worktree's admin files after
- * making them, and another git process of the repository reading them meanwhile fails on its empty commondir.
+ * making them, and another git process of the repository reading them meanwhile fails on its empty commondir. Existing
+ * directories are canonicalized via `realpathSync.native` so symlinked aliases share one pool.
  */
-export const worktreePool = (project) => `worktrees:${NodePath.resolve(project)}`;
+export function worktreePool(project) {
+  const resolved = NodePath.resolve(project);
+  try {
+    return `worktrees:${NodeFS.realpathSync.native(resolved)}`;
+  } catch {
+    return `worktrees:${resolved}`;
+  }
+}
 
 const own = () =>
   Object.fromEntries(Object.entries(process.env).filter(([name]) => !GIT_LOCATION.has(name)));
@@ -139,6 +147,43 @@ export async function removeEmptyBranch({ project, branch }) {
   if (holders === "") return false;
   await git(project, ["branch", "--quiet", "-D", branch]);
   return true;
+}
+
+/**
+ * `branch` pushed to origin under its own name when it holds a commit of its own, one origin's other branches, as last
+ * fetched, don't: a code task's delivery (BOTS.md). Never forced, never follows tags, and skips repository push hooks.
+ * The commit pushed, or null when there was nothing to push. Run again after a push, it pushes the same commit again,
+ * which changes nothing.
+ */
+export async function pushBranch({ project, branch }) {
+  const ref = `refs/heads/${branch}`;
+  if (!(await yes(project, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]))) {
+    throw new Error(`there is no branch ${branch}`);
+  }
+  const head = await git(project, ["rev-parse", `${ref}^{commit}`]);
+  const holders = (
+    await git(project, [
+      "for-each-ref",
+      "--contains",
+      head,
+      "--format=%(refname)",
+      "refs/remotes/origin/",
+    ])
+  )
+    .split("\n")
+    .filter((one) => one !== "" && one !== `refs/remotes/origin/${branch}`);
+  if (holders.length > 0) return null;
+  await git(project, [
+    "-c",
+    "core.hooksPath=/dev/null",
+    "push",
+    "--quiet",
+    "--no-verify",
+    "--no-follow-tags",
+    "origin",
+    `${ref}:${ref}`,
+  ]);
+  return head;
 }
 
 /** The repository's records of worktrees whose folders are gone, dropped. */

@@ -1,6 +1,6 @@
-// The bots (fork/workflows/BOTS.md): a project's room, a thread whose keeper passes the owner's messages on; the room
-// workflow, which decides in plain code which bots a message reaches; and the bot, which answers one in a worktree of
-// its own and reports to the room. Install it with lib/ in the workflows folder. A person opens a project's room once:
+// The bots (fork/workflows/BOTS.md), installed with lib/: a project's room, whose keeper passes messages on; the room
+// workflow, which decides in plain code which bots a message reaches; and the bot, which takes one in a worktree of
+// its own, under its task's ceiling, delivers an answer, a branch or a pull request, and reports. A room opens once:
 //   invapp workflow start room-open --key room-open/<n> --input '{"project":"/…","model":{"instanceId":"…","model":"…"}}'
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -8,17 +8,23 @@ import * as NodePath from "node:path";
 import {
   addSpent,
   addressed,
+  applyMemory,
   botBranch,
   botBrief,
+  botPrRefusal,
   botTitle,
+  capNote,
   claimRoom,
   dayOf,
   dayQuestion,
   dayReached,
+  deliveryNote,
   keeperBrief,
   memoryNotes,
-  mergeMemory,
+  memoryOf,
   newTerminator,
+  openerBrief,
+  prBrief,
   readBot,
   releaseClaim,
   reportLine,
@@ -27,42 +33,70 @@ import {
   roomThread,
   rosterOf,
   settleRoom,
+  taskCeiling,
 } from "./lib/bot.mjs";
-import { isCodex, spentOf } from "./lib/team.mjs";
+import { repositoryOf } from "./lib/loop.mjs";
+import { ceilingStop, isCodex, modelFor, spentOf } from "./lib/team.mjs";
 import {
   addWorktree,
+  originOf,
   pruneWorktrees,
+  pushBranch,
   removeEmptyBranch,
   removeWorktree,
   worktreePool,
 } from "./lib/worktree.mjs";
 
-const { workflow, step, agent, ask, title, tags, stop, start, store, threads, within } = T3;
+const {
+  workflow,
+  step,
+  agent,
+  ask,
+  title,
+  tags,
+  stop,
+  start,
+  store,
+  threads,
+  subject,
+  pullRequests,
+  within,
+} = T3;
 
 const Thread = Schema.Struct({
   threadId: Schema.String,
   environment: Schema.optional(Schema.String),
 });
+const Options = Schema.optional(
+  Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      value: Schema.Union([Schema.String, Schema.Number, Schema.Boolean]),
+    }),
+  ),
+);
 const Model = Schema.Struct({
   instanceId: Schema.String,
   model: Schema.String,
-  options: Schema.optional(
-    Schema.Array(
-      Schema.Struct({
-        id: Schema.String,
-        value: Schema.Union([Schema.String, Schema.Number, Schema.Boolean]),
-      }),
-    ),
-  ),
+  options: Options,
 });
 const Bot = Schema.Struct({
   name: Schema.String,
   project: Schema.String,
-  agent: Model,
+  // `ceiling`: whether the agent holds a spend ceiling (BOTS.md, "Agents and the task's cap").
+  agent: Schema.Struct({
+    instanceId: Schema.String,
+    model: Schema.String,
+    options: Options,
+    ceiling: Schema.optional(Schema.Boolean),
+  }),
   instructions: Schema.String,
   base: Schema.String,
-  deliver: Schema.Literal("answer"),
-  budget: Schema.Struct({ taskUsd: Schema.Number, dayUsd: Schema.Number }),
+  deliver: Schema.Literals(["answer", "branch", "pr"]),
+  budget: Schema.Struct({
+    taskUsd: Schema.Union([Schema.Number, Schema.Literal("none")]),
+    dayUsd: Schema.Number,
+  }),
   listen: Schema.Boolean,
 });
 const Spent = Schema.Struct({ pricedUsd: Schema.Number, unpriced: Schema.Boolean });
@@ -71,6 +105,8 @@ const Day = Schema.Struct({
   unpriced: Schema.Boolean,
   runs: Schema.Array(Schema.String),
 });
+// A task's thread, listed with the day its spend goes to, from before its work starts until onEnd has counted it.
+const Listed = Schema.Struct({ day: Schema.String, thread: Thread });
 const Memory = Schema.Array(Schema.String);
 const Merged = Schema.Struct({
   added: Schema.Number,
@@ -83,6 +119,13 @@ const Work = Schema.Struct({
   remember: Schema.Array(Schema.String),
   forget: Schema.Array(Schema.String),
 });
+const Repository = Schema.Struct({ host: Schema.String, repository: Schema.String });
+// The run's subject and the host take only a web address, as the PR loop's delivery has it.
+const WebAddress = Schema.String.check(
+  Schema.makeFilter((url) => URL.canParse(url) && /^https?:$/u.test(new URL(url).protocol), {
+    expected: "the pull request's web address",
+  }),
+);
 const Project = Schema.String.check(Schema.isPattern(/^\//));
 const Text = Schema.String.check(Schema.isPattern(/\S/));
 
@@ -92,10 +135,24 @@ const roomEntry = (project: string) => store.entry(roomKey(project), Schema.Unkn
 const botKey = (name: string) => `bots/${name}`;
 const memoryKey = (name: string) => `bots/${name}/memory`;
 const dayKey = (name: string, day: string) => `bots/${name}/spent/${day}`;
+const listedKey = (name: string, runId: string) => `bots/${name}/threads/${runId}`;
 // A task's worktree, beside the workflows folder as the PR loop's and the team's are: in the home, by default.
 const botFolder = (runId: string) => NodePath.join(import.meta.dirname, "..", "bots", runId);
 // A thread whose usage can't be read is counted as unpriced, never as $0.
 const UNREAD = { pricedUsd: 0, costUsd: null };
+
+/** What the listed thread has spent, added to its day once for the run: from the body as it ends, or from onEnd. */
+const countSpent = (name: string, runId: string, listed: typeof Listed.Type) =>
+  Effect.gen(function* () {
+    const used = yield* threads.usage(listed.thread).pipe(Effect.orElseSucceed(() => UNREAD));
+    const spent = spentOf([used]);
+    yield* store
+      .entry(dayKey(name, listed.day), Day)
+      .update((current: Option.Option<typeof Day.Type>) =>
+        addSpent(Option.getOrNull(current), { run: runId, spent }),
+      );
+    return spent;
+  });
 
 const BotPayload = Schema.Struct({
   name: Schema.String.check(Schema.isPattern(/^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/)),
@@ -108,24 +165,38 @@ const BotResult = Schema.Struct({
   reason: Schema.String,
   /** What the task's thread cost: unpriced usage marked so, never $0. */
   cost: Schema.NullOr(Spent),
+  /** The spend ceiling its thread held; null for none. */
+  ceiling: Schema.NullOr(Schema.Number),
   memory: Schema.NullOr(Merged),
+  /** The branch pushed to origin, and the pull request opened from it. */
+  branch: Schema.NullOr(Schema.String),
+  pr: Schema.NullOr(Schema.String),
   /** Whether its report reached the room. */
   reported: Schema.Boolean,
 });
 type Status = typeof BotResult.Type.status;
+type Pushed = { head: string | null } | { failed: string };
+type Opened = { url: string } | { failed: string };
 
-/** One task of one bot: answered in a worktree of its own, from origin's base, and reported to the room. */
+/** One task of one bot: in a worktree of its own, from origin's base, under its spend ceiling, reported to the room. */
 const bot = workflow(
   "bot",
   {
-    version: 1,
+    version: 2,
     payload: BotPayload,
     returns: BotResult,
     asks: { spend: "Bots at their day's cap" },
-    // However the run ends, its worktree goes, and its branch with it when it holds no commit of its own. Cleanup never
-    // fails the run: what it can't remove, it names in the server's log.
+    // However the run ends, a cancel too, its thread's spend goes to its day once. Then its worktree goes, and its
+    // branch with it when origin holds all of it. Cleanup never fails the run: what it can't remove, it names in the
+    // server's log.
     onEnd: (payload, end) =>
       Effect.gen(function* () {
+        const listed = store.entry(listedKey(payload.name, end.id), Listed);
+        const thread = Option.getOrNull(yield* listed.get);
+        if (thread !== null) {
+          yield* countSpent(payload.name, end.id, thread);
+          yield* listed.delete;
+        }
         const left = yield* Effect.promise(async () => {
           const left: Array<string> = [];
           const path = botFolder(end.id);
@@ -173,27 +244,48 @@ const bot = workflow(
             agent.try("report", { thread: read.room, brief: text, timeout: "30 minutes" }),
             (posted: { outcome: string }) => posted.outcome === "done",
           );
+    // The task's thread once listed, and what it spent once counted: once, after its last turn.
+    let listed: typeof Listed.Type | null = null;
+    let cost: typeof Spent.Type | null = null;
+    let ceiling: number | null = null;
+    const counted = Effect.gen(function* () {
+      if (listed === null || cost !== null) return cost;
+      cost = yield* step("spent", { returns: Spent }, countSpent(name, run.id, listed));
+      return cost;
+    });
     const finish = (
       status: Status,
       reason: string,
       more: {
         answer?: string;
-        cost?: typeof Spent.Type | null;
         memory?: typeof Merged.Type | null;
+        notes?: ReadonlyArray<string | null>;
+        branch?: string | null;
+        pr?: string | null;
       } = {},
     ) =>
       Effect.gen(function* () {
+        yield* counted;
         const answer = more.answer ?? null;
         const memory = more.memory ?? null;
+        const notes = [
+          ...(more.notes ?? []).filter((note): note is string => note !== null),
+          ...(memory === null ? [] : memoryNotes(memory)),
+        ];
         const reported = yield* report(
-          reportLine({
-            name,
-            answer: answer ?? `${status}: ${reason}`,
-            runId: run.id,
-            notes: memory === null ? [] : memoryNotes(memory),
-          }),
+          reportLine({ name, answer: answer ?? `${status}: ${reason}`, runId: run.id, notes }),
         );
-        return { status, answer, reason, cost: more.cost ?? null, memory, reported };
+        return {
+          status,
+          answer,
+          reason,
+          cost,
+          ceiling,
+          memory,
+          branch: more.branch ?? null,
+          pr: more.pr ?? null,
+          reported,
+        };
       });
 
     const own = read.bot;
@@ -225,6 +317,10 @@ const bot = workflow(
         return yield* finish("stopped", "a person stopped it at its day's cap");
       }
     }
+    // The task's cap, held inside the task by its agent (BOTS.md, "Agents and the task's cap").
+    ceiling = taskCeiling({ budget: own.budget, spent: today.spent });
+    const capped = ceiling === null ? {} : { retry: false };
+    const noCap = capNote(own.budget);
 
     const branch = botBranch(name, run.id);
     const path = botFolder(run.id);
@@ -246,62 +342,98 @@ const bot = workflow(
       ),
     );
     if (made.outcome === "failed") {
-      return yield* finish("failed", `the worktree couldn't be made: ${made.reason}`);
+      return yield* finish("failed", `the worktree couldn't be made: ${made.reason}`, {
+        notes: [noCap],
+      });
+    }
+    // The repository origin names, read before any agent runs: a pull request anywhere else isn't the task's.
+    let origin: typeof Repository.Type | null = null;
+    if (own.deliver === "pr") {
+      const named = yield* step.try(
+        "origin",
+        { returns: Repository },
+        Effect.promise(async () => {
+          const named = repositoryOf(await originOf(path));
+          if (named === null) throw new Error("its address names no repository on a host");
+          return named;
+        }),
+      );
+      if (named.outcome === "failed") {
+        return yield* finish("failed", `origin can't be read for a pull request: ${named.reason}`, {
+          notes: [noCap],
+        });
+      }
+      origin = named.value;
     }
     const memory = yield* step(
       "memory",
       { returns: Memory },
-      Effect.map(store.entry(memoryKey(name), Memory).get, (kept) =>
-        Option.getOrElse(kept, () => []),
+      Effect.map(
+        store.entry(memoryKey(name), Schema.Unknown).get,
+        (kept) => memoryOf(Option.getOrNull(kept)).lines,
       ),
     );
-    const work = yield* agent.try("work", {
+
+    // The task's thread opens with a short turn, and is listed before its work starts, so its spend reaches the day
+    // however the run ends, a cancel included (onEnd). It is tried once: a retry would be a thread nothing lists.
+    const opened = yield* agent.try("thread", {
       project: own.project,
       workspace: { type: "existing_worktree", worktreePath: path, branch },
-      model: own.agent,
+      model: modelFor(own.agent, ceiling ?? undefined),
+      retry: false,
       title: botTitle(name, payload.text),
-      brief: botBrief({ bot: own, memory, text: payload.text, branch }),
+      brief: openerBrief(name),
+      timeout: "10 minutes",
+    });
+    if (opened.thread !== undefined) {
+      const thread = { day: today.day, thread: opened.thread };
+      yield* step(
+        "thread/listed",
+        { returns: Schema.Boolean },
+        Effect.as(store.entry(listedKey(name, run.id), Listed).set(thread), true),
+      );
+      listed = thread;
+    }
+    if (opened.outcome === "failed") {
+      return yield* finish("failed", `the agent couldn't take the task: ${opened.reason}`, {
+        notes: [noCap],
+      });
+    }
+    // Its turns go on in that thread: a turn that dies is tried again there, unless the thread holds a ceiling, whose
+    // count a new query could start afresh (TEAM.md, "Spend").
+    const thread = opened.thread;
+    const work = yield* agent.try("work", {
+      thread,
+      ...capped,
+      brief: botBrief({ bot: own, memory, text: payload.text, branch, ceiling }),
       returns: Work,
       timeout: "2 hours",
     });
-
-    // What the task cost goes to its day as soon as it's known, whether it answered or not.
-    const cost =
-      work.thread === undefined
-        ? null
-        : yield* step(
-            "spent",
-            { returns: Spent },
-            Effect.gen(function* () {
-              const used = yield* threads
-                .usage(work.thread)
-                .pipe(Effect.orElseSucceed(() => UNREAD));
-              const spent = spentOf([used]);
-              yield* store
-                .entry(dayKey(name, dayOf(Date.now())), Day)
-                .update((current: Option.Option<typeof Day.Type>) =>
-                  addSpent(Option.getOrNull(current), { run: run.id, spent }),
-                );
-              return spent;
-            }),
-          );
+    // Why a turn failed: on a thread with a ceiling, maybe at it (an agent stopped there fails its turn), with its spend.
+    const failedTurn = (reason: string) =>
+      Effect.map(counted, (spent) =>
+        ceiling === null || spent === null ? reason : `${ceilingStop(spent, ceiling)} (${reason})`,
+      );
     if (work.outcome === "failed") {
-      return yield* finish("failed", `the agent couldn't take the task: ${work.reason}`, { cost });
+      return yield* finish(
+        "failed",
+        yield* failedTurn(`the agent couldn't take the task: ${work.reason}`),
+        { notes: [noCap] },
+      );
     }
 
     const merged = yield* step(
       "remember",
       { returns: Merged },
       Effect.gen(function* () {
-        let done = mergeMemory([], { remember: [], forget: [] });
+        // Applied once for the run: a step run again finds its run among those the memory applied (BOTS.md, "Memory").
+        const task = { run: run.id, remember: work.value.remember, forget: work.value.forget };
+        let done = applyMemory(null, { ...task, remember: [] });
         yield* store
-          .entry(memoryKey(name), Memory)
-          .update((current: Option.Option<Array<string>>) => {
-            done = mergeMemory(
-              Option.getOrElse(current, () => []),
-              work.value,
-            );
-            return done.memory;
+          .entry(memoryKey(name), Schema.Unknown)
+          .update((current: Option.Option<unknown>) => {
+            done = applyMemory(Option.getOrNull(current), task);
+            return done.next;
           });
         return {
           added: done.added.length,
@@ -311,7 +443,62 @@ const bot = workflow(
         };
       }),
     );
-    return yield* finish("answered", "", { answer: work.value.answer, cost, memory: merged });
+    if (own.deliver === "answer") {
+      return yield* finish("answered", "", {
+        answer: work.value.answer,
+        memory: merged,
+        notes: [noCap],
+      });
+    }
+
+    // A code task (BOTS.md, "Deliver"): the agent has ended, and the workflow pushes its branch, never forced, when it
+    // holds a commit of its own. Nothing else is written outside the worktree, and nothing is ever merged.
+    const push = yield* step.try(
+      "push",
+      { returns: Schema.NullOr(Schema.String) },
+      Effect.promise(() => pushBranch({ project: own.project, branch })),
+    );
+    const pushed: Pushed = push.outcome === "done" ? { head: push.value } : { failed: push.reason };
+    let pr: Opened | undefined;
+    if (own.deliver === "pr" && "head" in pushed && pushed.head !== null) {
+      const head = pushed.head;
+      // Opened as the PR loop's agent opens one, on the task's thread, with pull_request_create; then checked.
+      const asked = yield* agent.try("open", {
+        thread,
+        ...capped,
+        brief: prBrief({ name, branch, base: own.base, head, answer: work.value.answer }),
+        returns: Schema.Struct({ url: WebAddress }),
+        timeout: "1 hour",
+      });
+      if (asked.outcome === "failed") {
+        pr = { failed: yield* failedTurn(`the agent couldn't open it: ${asked.reason}`) };
+      } else {
+        const url = asked.value.url;
+        const checked = yield* step.try(
+          "open/check",
+          { returns: Schema.NullOr(Schema.String) },
+          Effect.map(pullRequests.read({ project: own.project, url }), (detail) =>
+            botPrRefusal(detail, { branch, base: own.base, head, origin: origin! }),
+          ),
+        );
+        pr =
+          checked.outcome === "failed"
+            ? { failed: `${url} couldn't be read: ${checked.reason}` }
+            : checked.value !== null
+              ? { failed: `${url} isn't the task's: ${checked.value}` }
+              : { url };
+        if ("url" in pr) yield* subject(pr.url);
+      }
+    }
+    const note = deliveryNote({ deliver: own.deliver, branch, base: own.base, pushed, opened: pr });
+    const failed = "failed" in pushed || (pr !== undefined && "failed" in pr);
+    return yield* finish(failed ? "failed" : "answered", failed ? (note ?? "") : "", {
+      answer: work.value.answer,
+      memory: merged,
+      notes: [note, noCap],
+      branch: "head" in pushed && pushed.head !== null ? branch : null,
+      pr: pr !== undefined && "url" in pr ? pr.url : null,
+    });
   }),
 );
 

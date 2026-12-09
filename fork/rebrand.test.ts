@@ -159,8 +159,8 @@ const CHANGED: ReadonlyArray<readonly [string, string]> = [
     'withDescription("The linked server\'s id, from `invapp environment list`.")',
   ],
   [
-    'title={gt("Environment")}\n        inert={readOnly || instanceLocks?.x}',
-    'title={gt("Environment variables")}\n        inert={readOnly || instanceLocks?.x}',
+    "title={gt`Environment`}\n        inert={readOnly || instanceLocks?.x}",
+    "title={gt`Environment variables`}\n        inert={readOnly || instanceLocks?.x}",
   ],
   [
     '<T context="names an environment">Add an environment</T>',
@@ -276,12 +276,13 @@ NodeTest.test(
 NodeTest.test(
   'in every source, "server" and "agent" are only ever put into words: not a tag, a placeholder, code, a command, an address or a name',
   () => {
-    // What a line says besides its words, in order. (A string in a tag is words again.)
+    // What a line says besides its words, in order. (A string or a template in a tag is words again, and a gt, msg or
+    // part template is words: a code span in one is kept.)
     const KEPT = [
-      /<[^<>"]*>/g,
+      /<[^<>"`]*>/g,
       /\{[\w.$?!()]+[,}]/g,
       /\b[a-z-]+=(?:"[^"]*"|\{)/g,
-      /\\?`[^`"]*`/g,
+      /(?<!\b(?:gt|msg|part)(?:\([^()]*\))?)\\?`[^`"]*`/g,
       /\b[a-z]+:\/\/[^\s"'`)]+/g,
       /\b(?:invapp|git|gh|codex|claude|ssh|npx|wsl|tailscale)(?: [a-z][a-z-]*)+/g,
       /[\w$]*[a-z$_](?:Environment|Backend|Server|Provider|Agent)s?[\w$]*|\b(?:environment|backend|server|provider|agent)s?(?!-wide|-managed)[A-Z_$.:/?=[-][\w$]+/g,
@@ -337,7 +338,7 @@ NodeTest.test(
       null,
       2,
     );
-    const out = plugin.transform(json, "/r/apps/server/package.json");
+    const out = plugin.transform.handler(json, "/r/apps/server/package.json");
     NodeAssert.ok(out, "upstream's address is rewritten in our own package.json");
     const parsed = JSON.parse(out.code);
     NodeAssert.equal(parsed.repository.url, `https://${NOWHERE}`);
@@ -353,12 +354,12 @@ NodeTest.test(
     );
     NodeAssert.doesNotMatch(out.code, /pingdotgg/);
     NodeAssert.equal(
-      plugin.transform(json, "/r/node_modules/.pnpm/t3/package.json"),
+      plugin.transform.handler(json, "/r/node_modules/.pnpm/t3/package.json"),
       null,
       "a dependency's stays",
     );
     NodeAssert.equal(
-      plugin.transform(json, "/r/fork/x/package.json"),
+      plugin.transform.handler(json, "/r/fork/x/package.json"),
       null,
       "the fork's own stays",
     );
@@ -519,6 +520,42 @@ NodeTest.test(
       plugin.transformIndexHtml.handler("<title>T3 Code (Beta)</title>"),
       `<title>${DISPLAY_NAME} (Beta)</title>`,
     );
+  },
+);
+
+NodeTest.test(
+  "the web build words a message before GT's compiler hashes it, as the phone's does",
+  () => {
+    // GT's compiler is a transform of order "pre", which runs before every plain one, and makes gt`…` a call whose text
+    // the words no longer find. Ours is "pre" too, and listed before it.
+    NodeAssert.equal(rebrandPlugin().transform.order, "pre");
+    const config = NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "..", "apps", "web", "vite.config.ts"),
+      "utf8",
+    );
+    const ours = config.indexOf("rebrandPlugin()");
+    NodeAssert.ok(
+      ours !== -1 && ours < config.indexOf("gtCompiler()"),
+      "the rebrand is listed before GT's compiler",
+    );
+  },
+);
+
+NodeTest.test(
+  "the product takes the article its name begins with: an Invincible, not a Invincible",
+  () => {
+    NodeAssert.equal(
+      rebrand("A T3 Code server is already running."),
+      `An ${PRODUCT} server is already running.`,
+    );
+    NodeAssert.equal(rebrand("is not a T3 Code policy key"), `is not an ${PRODUCT} policy key`);
+    NodeAssert.equal(
+      rebrand("not running inside a T3 thread."),
+      `not running inside an ${PRODUCT} thread.`,
+    );
+    NodeAssert.equal(rebrand("Investigate a T3 Code problem"), `Investigate an ${PRODUCT} problem`);
+    // A word that merely ends in "a" keeps what follows.
+    NodeAssert.equal(rebrand("via T3 Code"), `via ${PRODUCT}`);
   },
 );
 
@@ -881,3 +918,115 @@ NodeTest.test("the font preview's terminal prompt says the fork's name in what i
   NodeAssert.doesNotMatch(prompt, /t3code/);
   NodeAssert.match(prompt, new RegExp(`m${SCHEME}\\\\x1b`));
 });
+
+const ROOT = NodePath.join(import.meta.dirname, "..");
+// The sources a build rewrites, as the tree holds them: in a checkout, or in a copy with no git.
+const builtSources = () =>
+  sources(ROOT)
+    .filter((file) => file !== "" && isRebranded(NodePath.join(ROOT, file)))
+    .map((file) => {
+      const path = NodePath.join(ROOT, file);
+      return { file, path, text: NodeFS.readFileSync(path, "utf8") };
+    });
+
+NodeTest.test("the tree's own templates get the words, each of these in one at least", () => {
+  const sources = builtSources();
+  for (const [upstream, built] of [
+    ["gt`Environments`", "gt`Servers`"],
+    ["gt`All providers`", "gt`All agents`"],
+    ["gt`Add environment`", "gt`Add server`"],
+    ["?? gt`This environment` }} has no", "?? gt`This server` }} has no"],
+  ] as const) {
+    const holding = sources.filter((one) => one.text.includes(upstream));
+    NodeAssert.ok(holding.length > 0, `no source holds ${upstream}`);
+    for (const one of holding) {
+      const out = rebrand(one.text, one.path);
+      NodeAssert.ok(out.includes(built) && !out.includes(upstream), `${one.file}: ${upstream}`);
+    }
+  }
+});
+
+// TypeScript's own parser, not the scanner rebrand.ts finds templates with: apps/marketing is the package that lists it.
+// A run with nothing installed, as the upstream sync's, has none.
+const typescript = (): any => {
+  try {
+    return NodeModule.createRequire(NodePath.join(ROOT, "apps", "marketing", "package.json"))(
+      "typescript",
+    );
+  } catch {
+    return undefined;
+  }
+};
+// What rebrand.ts's PROSE reads as text when it's a call's first argument, as a template's text is.
+const PROSE_CALLS = new Set(["gt", "msg", "withDescription", "withShortDescription", "Error"]);
+// Each `${…}` of a source's templates, in order, as its code: their text, and the text nested in them, left out.
+const placeholdersOf = (ts: any, file: string, text: string): Array<string> => {
+  const textKinds = new Set([
+    ts.SyntaxKind.TemplateHead,
+    ts.SyntaxKind.TemplateMiddle,
+    ts.SyntaxKind.TemplateTail,
+    ts.SyntaxKind.NoSubstitutionTemplateLiteral,
+  ]);
+  const isText = (node: any): boolean =>
+    textKinds.has(node.kind) ||
+    (ts.isStringLiteral(node) &&
+      ts.isCallExpression(node.parent) &&
+      node.parent.arguments[0] === node &&
+      ts.isIdentifier(node.parent.expression) &&
+      PROSE_CALLS.has(node.parent.expression.text));
+  const kind = file.endsWith(".tsx")
+    ? ts.ScriptKind.TSX
+    : file.endsWith(".jsx")
+      ? ts.ScriptKind.JSX
+      : /\.[cm]?js$/.test(file)
+        ? ts.ScriptKind.JS
+        : ts.ScriptKind.TS;
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind);
+  const code = (node: any): string => {
+    if (isText(node)) return "`…`";
+    let out = "";
+    let at = node.getStart(source);
+    const cut = (child: any): void => {
+      if (!isText(child)) return void ts.forEachChild(child, cut);
+      out += `${text.slice(at, child.getStart(source))}\`…\``;
+      at = child.getEnd();
+    };
+    ts.forEachChild(node, cut);
+    return out + text.slice(at, node.getEnd());
+  };
+  const found: Array<string> = [];
+  const walk = (node: any): void => {
+    if (ts.isTemplateExpression(node)) {
+      for (const span of node.templateSpans) found.push(code(span.expression));
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(source);
+  return found;
+};
+
+NodeTest.test(
+  "the words leave each template's placeholders as they were, in order, as TypeScript reads them",
+  (t) => {
+    const ts = typescript();
+    if (ts === undefined) {
+      return t.skip(
+        "TypeScript isn't installed here, as in the upstream sync, which runs on Node alone",
+      );
+    }
+    let read = 0;
+    for (const one of builtSources()) {
+      if (!/\.[cm]?[jt]sx?$/.test(one.file)) continue;
+      const before = renamed(one.text, one.path);
+      const after = rebrand(one.text, one.path);
+      if (after === before) continue;
+      read += 1;
+      NodeAssert.deepEqual(
+        placeholdersOf(ts, one.file, after),
+        placeholdersOf(ts, one.file, before),
+        one.file,
+      );
+    }
+    NodeAssert.ok(read > 0);
+  },
+);
