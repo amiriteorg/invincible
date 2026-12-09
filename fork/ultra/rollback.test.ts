@@ -10,37 +10,17 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeTest from "node:test";
+import { findSwitchTools, switchToolsSkip } from "./switch-tools.ts";
 
 const ULTRA = import.meta.dirname;
-/** A command's whole path, found before the stand-ins are on PATH: a stand-in named ln must never run itself. */
+/** A command's whole path, found before the stand-ins are on PATH: a stand-in named date must never run itself. */
 const which = (command: string) =>
   NodeChildProcess.spawnSync("sh", ["-c", `command -v ${command}`], {
     encoding: "utf8",
   }).stdout.trim();
-const gnuTool = (tool: string) =>
-  [tool, `g${tool}`]
-    .map(which)
-    .find(
-      (path) =>
-        path.startsWith("/") &&
-        NodeChildProcess.spawnSync(path, ["--version"], { encoding: "utf8" }).stdout?.includes(
-          "GNU",
-        ),
-    ) ?? null;
-/** GNU's ln and mv, which switch.sh's moves need (-T), by their whole paths; null where there are none. */
-const GNU = (["ln", "mv"] as const).map(gnuTool);
-/** A Bash of 5 or more (switch.sh reads EPOCHREALTIME), as Ultra has; a Mac's own is 3.2. */
-const BASH = ["bash", "/opt/homebrew/bin/bash", "/usr/local/bin/bash", "/bin/bash"].find(
-  (bash) =>
-    Number(
-      NodeChildProcess.spawnSync(bash, ["-c", "echo ${BASH_VERSINFO[0]}"], { encoding: "utf8" })
-        .stdout,
-    ) >= 5,
-);
-const gnu =
-  GNU.every((tool) => tool !== null) && BASH !== undefined
-    ? {}
-    : { skip: "no GNU ln and mv, or no Bash 5, here (on a Mac: brew install coreutils bash)" };
+/** Host ln (-sfnT, -f), mv (-T), timeout (exit 124), and Bash 5+ (EPOCHREALTIME), probed by behavior. */
+const TOOLS = findSwitchTools();
+const host = switchToolsSkip(TOOLS);
 const sha = (n: number) => `${String(n).repeat(12)}${"0".repeat(28)}`;
 // What of a zone still ran once its test had stopped it: each of its processes names the zone's folder.
 const outlived: string[] = [];
@@ -263,11 +243,12 @@ async function zone(releases: Readonly<Record<string, Behaviour>>) {
     // systemd-run [options] <command...>: the command, here; where told, systemd starts (or restarts) the zone's server first.
     "systemd-run":
       '#!/usr/bin/env bash\n[ ! -e "$STATE/start-at-run" ] || { rm -f "$STATE/start-at-run"; systemctl start invz-t1.service; }\n[ ! -e "$STATE/restart-at-run" ] || { rm -f "$STATE/restart-at-run"; systemctl restart invz-t1.service; }\nwhile [ $# -gt 0 ]; do case $1 in -p) shift 2 ;; -*) shift ;; *) break ;; esac; done; exec "$@"\n',
-    ln: `#!/usr/bin/env bash\n[ "$1" != -f ] || [ ! -e "$STATE/link-fails" ] || exit 1\nexec '${GNU[0] ?? "/bin/false"}' "$@"\n`,
+    ln: '#!/usr/bin/env bash\n[ "$1" != -f ] || [ ! -e "$STATE/link-fails" ] || exit 1\nexec "$TOOL_LN" "$@"\n',
     // date as the zone's names ask it: a second of its own each time (a snapshot's name is its second), as on a machine
     // slower than a test. Anything else, the real date.
     date: `#!/usr/bin/env bash\n[ "$*" = "-u +%Y%m%dT%H%M%SZ" ] || exec '${which("date")}' "$@"\nn=$(($(cat "$STATE/clock" 2> /dev/null || echo 0) + 1)); echo "$n" > "$STATE/clock"\nprintf '20261206T%06dZ\\n' "$n"\n`,
-    mv: `#!/usr/bin/env bash\nexec '${GNU[1] ?? "/bin/false"}' "$@"\n`,
+    mv: '#!/usr/bin/env bash\nexec "$TOOL_MV" "$@"\n',
+    timeout: '#!/usr/bin/env bash\nexec "$TOOL_TIMEOUT" "$@"\n',
   };
   for (const [name, body] of Object.entries(stubs))
     NodeFS.writeFileSync(at("bin", name), body, { mode: 0o755 });
@@ -285,7 +266,7 @@ async function zone(releases: Readonly<Record<string, Behaviour>>) {
       "set -euo pipefail",
       commands,
     ].join("\n");
-    return NodeChildProcess.spawnSync(BASH ?? "bash", ["-s"], {
+    return NodeChildProcess.spawnSync(TOOLS.bash ?? "bash", ["-s"], {
       input: script,
       encoding: "utf8",
       env: {
@@ -298,6 +279,9 @@ async function zone(releases: Readonly<Record<string, Behaviour>>) {
         CALLS: at("state/calls"),
         CURRENT: at("opt/current"),
         SUPERVISOR: at("supervisor.cjs"),
+        TOOL_LN: TOOLS.ln ?? "/bin/false",
+        TOOL_MV: TOOLS.mv ?? "/bin/false",
+        TOOL_TIMEOUT: TOOLS.timeout ?? "/bin/false",
         ...env,
       },
     });
@@ -358,7 +342,7 @@ async function zone(releases: Readonly<Record<string, Behaviour>>) {
 
 NodeTest.test(
   "a release that answers, then exits after 10 s, goes back by itself, its snapshot put back where it migrated the database",
-  gnu,
+  host,
   async () => {
     const z = await zone({
       [A]: {},
@@ -400,7 +384,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a release that goes back without having migrated the database leaves it as it is, with what it wrote",
-  gnu,
+  host,
   async () => {
     const z = await zone({ [A]: {}, [B]: { writes: "written-under-B", exitAfterMs: 3_000 } });
     try {
@@ -421,7 +405,7 @@ NodeTest.test(
 
 NodeTest.test(
   "invz-rollback puts the release before back, and its snapshot where the live one migrated the database",
-  gnu,
+  host,
   async () => {
     const z = await zone({ [A]: {}, [B]: { migrates: 131 } });
     try {
@@ -451,7 +435,7 @@ NodeTest.test(
 
 NodeTest.test(
   "no rollback where the release before has no snapshot to put back or compare",
-  gnu,
+  host,
   async () => {
     const z = await zone({ [A]: {}, [B]: {} });
     try {
@@ -474,7 +458,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a release that runs the same server byte for byte isn't restarted; one that changes it, or its node, is",
-  gnu,
+  host,
   async () => {
     const z = await zone({ [A]: {}, [B]: {} });
     try {
@@ -531,7 +515,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a restart waits for the turns under way, asking the zone's own API",
-  gnu,
+  host,
   async () => {
     const z = await zone({ [A]: { busy: 2 }, [B]: { writes: "a change" } });
     try {
@@ -575,7 +559,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("the wait for running turns ends, and says so", gnu, async () => {
+NodeTest.test("the wait for running turns ends, and says so", host, async () => {
   const z = await zone({ [A]: { busy: true }, [B]: { writes: "a change" } });
   try {
     z.live(A);
@@ -595,7 +579,7 @@ NodeTest.test("the wait for running turns ends, and says so", gnu, async () => {
 
 NodeTest.test(
   "a rollback never goes back to a release that failed, or one a rollback left",
-  gnu,
+  host,
   async () => {
     const C = sha(3);
     const D = sha(4);
@@ -632,7 +616,7 @@ NodeTest.test(
 
 NodeTest.test(
   "going back clears the start limit a crash-looping release spent, and the release before starts",
-  gnu,
+  host,
   async () => {
     const z = await zone({ [A]: {} });
     try {
@@ -658,7 +642,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a rollback waits for the turns under way; --now goes back at once",
-  gnu,
+  host,
   async () => {
     for (const now of [false, true]) {
       const z = await zone({ [A]: {}, [B]: { busy: 2 } });
@@ -686,7 +670,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a rollback goes only to a release the history says was live, never to one only staged",
-  gnu,
+  host,
   async () => {
     const C = sha(3);
     const z = await zone({ [A]: {} });
@@ -727,7 +711,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a server that doesn't stop is left as it is, the database and current with it",
-  gnu,
+  host,
   async () => {
     const z = await zone({ [A]: {}, [B]: { migrates: 131 } });
     try {
@@ -754,7 +738,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a release whose server is the same but whose dependencies aren't (the lockfile) is restarted",
-  gnu,
+  host,
   async () => {
     const z = await zone({ [A]: {}, [B]: {} });
     try {
@@ -781,7 +765,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("the wait for running turns asks nothing once its time is up", gnu, async () => {
+NodeTest.test("the wait for running turns asks nothing once its time is up", host, async () => {
   const z = await zone({ [A]: { busy: true }, [B]: { writes: "a change" } });
   try {
     z.live(A);
@@ -806,7 +790,7 @@ NodeTest.test("the wait for running turns asks nothing once its time is up", gnu
   }
 });
 
-NodeTest.test("the wait for running turns counts the time its asks take", gnu, async () => {
+NodeTest.test("the wait for running turns counts the time its asks take", host, async () => {
   const z = await zone({ [A]: { busy: true }, [B]: { writes: "a change" } });
   try {
     z.live(A);
@@ -825,7 +809,7 @@ NodeTest.test("the wait for running turns counts the time its asks take", gnu, a
 
 NodeTest.test(
   "a release placed with no restart has a snapshot of its own name, for a rollback to it",
-  gnu,
+  host,
   async () => {
     const C = sha(3);
     const z = await zone({ [A]: {}, [B]: {}, [C]: { writes: "written-under-C" } });
@@ -856,7 +840,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a zone whose history says nothing went live never goes back to a release it says was gone back from",
-  gnu,
+  host,
   async () => {
     const C = sha(3);
     const z = await zone({ [A]: {}, [B]: {}, [C]: {} });
@@ -881,7 +865,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a snapshot that can't be named for the release it is too stops the release before current moves",
-  gnu,
+  host,
   async () => {
     const z = await zone({ [A]: {}, [B]: {} });
     try {
@@ -916,7 +900,7 @@ NodeTest.test(
 
 NodeTest.test(
   "after a placing cut short, with no start record, which release runs isn't guessed",
-  gnu,
+  host,
   async () => {
     const C = sha(3);
     const z = await zone({ [A]: {}, [B]: {}, [C]: {} });
@@ -944,7 +928,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a switch cut short after current moved, before its restart, leaves the next one knowing the release before runs",
-  gnu,
+  host,
   async () => {
     const C = sha(3);
     const z = await zone({ [A]: {}, [B]: {}, [C]: {} });
@@ -980,7 +964,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a server systemd starts again while a release waits for turns runs current's release: the release snapshots it and goes back to it",
-  gnu,
+  host,
   async () => {
     const C = sha(3);
     // A and B the same server, a turn running at the first ask; C another, which answers and exits within its watch.
@@ -1012,7 +996,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a server down as a switch begins, started again before current moves, is recorded before current moves",
-  gnu,
+  host,
   async () => {
     const C = sha(3);
     const z = await zone({ [A]: {}, [B]: {}, [C]: {} });
@@ -1050,7 +1034,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a server systemd starts again from current while the snapshot is taken stops the release, nothing moved",
-  gnu,
+  host,
   async () => {
     const C = sha(3);
     const z = await zone({ [A]: {}, [B]: {}, [C]: { writes: "written-under-C" } });
@@ -1106,7 +1090,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a release current names that never passed its watch isn't taken for what runs: a person decides",
-  gnu,
+  host,
   async () => {
     const C = sha(3);
     const z = await zone({ [A]: {}, [B]: {}, [C]: { exitAfterMs: 2000 } });
@@ -1133,7 +1117,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a release current names that never passed its watch, started while the snapshot is taken, stops the release and sets the snapshot aside",
-  gnu,
+  host,
   async () => {
     const C = sha(3);
     const z = await zone({ [A]: {}, [B]: {}, [C]: { writes: "written-under-C" } });
@@ -1169,7 +1153,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a snapshot, or its link, whose name is taken already in the same second stops the release and leaves every file as it was",
-  gnu,
+  host,
   async () => {
     const [C, D] = [sha(3), sha(4)];
     // B and D the same server as A (their restarts are skipped), C a change (a restart).
@@ -1221,7 +1205,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a release whose restart is skipped stops before current moves when systemd starts current's unverified release during its snapshot",
-  gnu,
+  host,
   async () => {
     const C = sha(3);
     // C is A again byte for byte (a revert of B): its restart is skipped.
@@ -1262,7 +1246,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a snapshot whose link finds its name taken is set aside, and the file of that name stays as it was, on either path",
-  gnu,
+  host,
   async () => {
     const [C, D] = [sha(3), sha(4)];
     const second = "20000101T000001Z";
@@ -1317,7 +1301,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a rollback whose snapshot finds its name taken takes it again the next second, and puts the database back",
-  gnu,
+  host,
   async () => {
     const z = await zone({ [A]: {}, [B]: { migrates: 131 } });
     try {
@@ -1365,7 +1349,7 @@ NodeTest.test(
 
 NodeTest.test(
   "two refusals in one second keep both snapshots set aside, the second under a number of its own",
-  gnu,
+  host,
   async () => {
     const C = sha(3);
     const second = "20000101T000001Z";
@@ -1403,7 +1387,7 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("no rollback while the zone's history may miss an event", gnu, async () => {
+NodeTest.test("no rollback while the zone's history may miss an event", host, async () => {
   const z = await zone({ [A]: {}, [B]: {} });
   try {
     z.live(A);
@@ -1426,7 +1410,7 @@ NodeTest.test("no rollback while the zone's history may miss an event", gnu, asy
 
 NodeTest.test(
   "a zone that ran #33's switch: its first release here keeps the one before to go back to",
-  gnu,
+  host,
   async () => {
     const z = await zone({ [A]: {}, [B]: { writes: "under B" } });
     try {
@@ -1445,7 +1429,7 @@ NodeTest.test(
 
 NodeTest.test(
   "inv2a as it is today (one placed line, two releases from before it): a rollback goes to the release placed before",
-  gnu,
+  host,
   async () => {
     const [afa, b506, c653] = [
       "afa107a1475527282fc44e3f4b70710358fa4f0a",
@@ -1479,7 +1463,7 @@ NodeTest.test(
 
 NodeTest.test(
   "after a restart was skipped, a rollback finds the database as the skipped release left it",
-  gnu,
+  host,
   async () => {
     const C = sha(3);
     const z = await zone({ [A]: {}, [B]: {} });
@@ -1506,7 +1490,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a start while the unit waits to start its server again replaces the supervisor that waits",
-  gnu,
+  host,
   async () => {
     const z = await zone({ [A]: {} });
     // A supervisor whose server went down, waiting out its restart: alive, and the unit's MainPID 0.
