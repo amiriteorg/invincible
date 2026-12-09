@@ -22,13 +22,18 @@ systemctl is-active --quiet invz-inv2t.service \
   || { echo "the zone is stopped: zone.sh walls --harness team --budget 5 first, which starts it inside its walls" >&2; exit 1; }
 grep -qx 'harness team' /etc/invz-inv2t/baseline/walls.ok 2> /dev/null \
   || { echo "walls weren't last checked for the team: zone.sh walls --harness team --budget 5 first" >&2; exit 1; }
-[ ! -e /var/lib/invz-baseline/zone-aside ] \
+WORK=/var/lib/invz-baseline
+[ ! -e "$WORK/zone-aside" ] \
   || { echo "a team batch's zone data is aside already: its batch, or zone.sh teardown, puts it back first" >&2; exit 1; }
-OUT=/var/lib/invz-baseline/fresh-trial/$(date -u +%Y%m%dT%H%M%SZ)
-install -d -m 700 /var/lib/invz-baseline/fresh-trial "$OUT"
+[ "$(systemctl is-active invz-baseline.service 2> /dev/null || true)" = inactive ] \
+  || { echo "invz-baseline.service is already running: wait for it or zone.sh teardown first" >&2; exit 1; }
+OUT=$WORK/fresh-trial/$(date -u +%Y%m%dT%H%M%SZ)
+install -d -m 700 "$WORK/fresh-trial" "$OUT"
 echo "== the fresh zone tried, into $OUT"
-# The runner's lock, held while the zone's data moves (no batch or zone.sh step runs meanwhile); flock -o keeps it from
-# what the trial starts.
-flock -o -w 60 /run/invz-baseline.lock "$NODE_HOME/bin/node" "$HERE/run.mjs" fresh-trial "$OUT" \
+# As the runner's unit (zone.sh run's own), so the dry run's bound task units (BindsTo=invz-baseline.service) exercise the
+# real lifecycle: same environment, waits for its exit, and holds the runner's lock (flock -o keeps it from what the trial
+# starts).
+systemd-run --unit=invz-baseline --wait --pipe --collect --quiet -E HOME=/root -E BASELINE_WORK="$WORK" -- \
+  flock -o -w 60 /run/invz-baseline.lock "$NODE_HOME/bin/node" "$HERE/run.mjs" fresh-trial "$OUT" \
   || { echo "== the trial didn't hold: its lines above; the zone's data, if aside, in $OUT/zone-before" >&2; exit 1; }
 echo "== held: the zone's own data is back; the fresh zone's state is in $OUT/trial-fresh"

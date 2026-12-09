@@ -8,9 +8,10 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
-import { CA_VARIABLES, FILTER } from "./run.mjs";
+import { CA_VARIABLES, FILTER, taskUnit } from "./run.mjs";
 
 const ZONE = NodePath.join(import.meta.dirname, "zone.sh");
+const FRESH_TRIAL = NodePath.join(import.meta.dirname, "fresh-trial.sh");
 const FILTER_HOSTS = NodePath.join(import.meta.dirname, "filter", "hosts");
 const NGINX = NodePath.join(import.meta.dirname, "filter", "nginx.conf");
 const COREFILE = NodePath.join(import.meta.dirname, "filter", "Corefile");
@@ -1647,5 +1648,131 @@ NodeTest.test(
       const written = run(other);
       NodeAssert.equal(written.workflowsEnabled, false, other);
     }
+  },
+);
+
+NodeTest.test(
+  "fresh-trial.sh runs run.mjs as the invz-baseline unit that bound task units require, keeping flock, env and exit code",
+  {
+    skip: NodeFS.existsSync("/var/lib/invz-baseline/zone-aside")
+      ? "a live team batch holds zone-aside on this host"
+      : false,
+  },
+  (t) => {
+    const dir = folder(t);
+    const bin = NodePath.join(dir, "bin");
+    const nodeHome = NodePath.join(dir, "node");
+    const log = NodePath.join(dir, "calls.log");
+    NodeFS.mkdirSync(bin, { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(nodeHome, "bin"), { recursive: true });
+    const putBin = (file, body) =>
+      NodeFS.writeFileSync(file, `#!/bin/sh\n${body}`, { mode: 0o755 });
+    putBin(NodePath.join(bin, "id"), "echo 0\n");
+    putBin(NodePath.join(bin, "pgrep"), "exit 1\n");
+    putBin(NodePath.join(bin, "readlink"), `echo "${nodeHome}"\n`);
+    putBin(
+      NodePath.join(bin, "systemctl"),
+      'if [ "$1" = is-active ] && [ "$2" = --quiet ] && [ "$3" = invz-inv2t.service ]; then exit 0; fi\n' +
+        'if [ "$1" = is-active ] && [ "$2" = invz-baseline.service ]; then echo "${RUNNER_STATE:-inactive}"; [ "${RUNNER_STATE:-inactive}" = active ]; exit $?; fi\n' +
+        "exit 1\n",
+    );
+    putBin(NodePath.join(bin, "grep"), "exit 0\n");
+    putBin(NodePath.join(bin, "install"), 'echo "install $*" >> "$LOG"\n');
+    putBin(
+      NodePath.join(bin, "systemd-run"),
+      'echo "systemd-run $*" >> "$LOG"\n' +
+        "while [ $# -gt 0 ]; do\n" +
+        '  case "$1" in\n' +
+        "    --) shift; break ;;\n" +
+        '    -E) export "$2"; shift 2 ;;\n' +
+        "    -*) shift ;;\n" +
+        "    *) break ;;\n" +
+        "  esac\n" +
+        "done\n" +
+        'exec "$@"\n',
+    );
+    putBin(
+      NodePath.join(bin, "flock"),
+      'echo "flock $*" >> "$LOG"\n' +
+        "while [ $# -gt 0 ]; do\n" +
+        '  case "$1" in\n' +
+        "    -w) shift 2 ;;\n" +
+        "    -*) shift ;;\n" +
+        "    *) shift; break ;;\n" +
+        "  esac\n" +
+        "done\n" +
+        'exec "$@"\n',
+    );
+    putBin(
+      NodePath.join(nodeHome, "bin/node"),
+      'echo "node HOME=$HOME BASELINE_WORK=$BASELINE_WORK $*" >> "$LOG"\nexit "${TRIAL_EXIT:-0}"\n',
+    );
+    // The unit name taskUnit(..., { bound: true }) binds to must match what fresh-trial.sh starts.
+    const boundProp = taskUnit("invz-baseline-reach-1", [], {
+      cwd: "/",
+      env: {},
+      argv: ["true"],
+    }).find((arg) => arg.startsWith("BindsTo="));
+    NodeAssert.equal(boundProp, "BindsTo=invz-baseline.service");
+    const runnerUnit = boundProp.slice("BindsTo=".length).replace(/\.service$/u, "");
+    const runTrial = (extraEnv = {}) => {
+      NodeFS.rmSync(log, { force: true });
+      const said = NodeChildProcess.spawnSync("bash", [FRESH_TRIAL], {
+        cwd: dir,
+        encoding: "utf8",
+        env: {
+          PATH: `${bin}:/usr/bin:/bin`,
+          LOG: log,
+          HOME: "/home/caller",
+          ...extraEnv,
+        },
+      });
+      const calls = NodeFS.existsSync(log)
+        ? NodeFS.readFileSync(log, "utf8").trim().split("\n")
+        : [];
+      return { code: said.status, out: said.stdout, err: said.stderr, calls };
+    };
+    const ok = runTrial({ TRIAL_EXIT: "0" });
+    NodeAssert.equal(ok.code, 0, ok.err);
+    NodeAssert.match(ok.out, /== held: the zone's own data is back/u);
+    const sdLine = ok.calls.find((line) => line.startsWith("systemd-run "));
+    NodeAssert.ok(
+      sdLine,
+      `fresh-trial.sh must start the runner via systemd-run --unit=${runnerUnit}, got:\n${ok.calls.join("\n")}`,
+    );
+    for (const flag of [
+      `--unit=${runnerUnit}`,
+      "--wait",
+      "--pipe",
+      "--collect",
+      "--quiet",
+      "-E HOME=/root",
+      "-E BASELINE_WORK=/var/lib/invz-baseline",
+    ]) {
+      NodeAssert.ok(sdLine.includes(` ${flag} `), `systemd-run lacks ${flag}: ${sdLine}`);
+    }
+    const flockLine = ok.calls.find((line) => line.startsWith("flock "));
+    NodeAssert.ok(
+      flockLine?.startsWith("flock -o -w 60 /run/invz-baseline.lock "),
+      `flock line: ${flockLine}`,
+    );
+    const nodeLine = ok.calls.find((line) => line.startsWith("node "));
+    NodeAssert.match(
+      nodeLine ?? "",
+      new RegExp(
+        `^node HOME=/root BASELINE_WORK=/var/lib/invz-baseline ${NodePath.join(import.meta.dirname, "run.mjs").replaceAll(".", "\\.")} fresh-trial /var/lib/invz-baseline/fresh-trial/\\d{8}T\\d{6}Z$`,
+        "u",
+      ),
+    );
+    // Non-zero exit from run.mjs propagates through systemd-run --wait and fails fresh-trial.sh.
+    const failed = runTrial({ TRIAL_EXIT: "1" });
+    NodeAssert.equal(failed.code, 1);
+    NodeAssert.match(failed.err, /== the trial didn't hold/u);
+    NodeAssert.ok(failed.calls.some((line) => line.startsWith("systemd-run ")));
+    // An already-active invz-baseline.service is refused before making $OUT or invoking systemd-run.
+    const busy = runTrial({ RUNNER_STATE: "active" });
+    NodeAssert.equal(busy.code, 1);
+    NodeAssert.match(busy.err, /invz-baseline\.service is already running/u);
+    NodeAssert.deepEqual(busy.calls, []);
   },
 );
