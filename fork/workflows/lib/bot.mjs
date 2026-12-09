@@ -1,6 +1,7 @@
 // The bots' own logic (fork/workflows/BOTS.md), apart from their workflows (fork/workflows/bot.ts) so node --test
 // reaches it (fork/workflows/bot.test.ts): who a room message reaches, a bot's record, its brief, its memory, its
-// day's cap and its task's ceiling. The workflow loader skips folders, so nothing here loads as a workflow.
+// day's cap and its task's ceiling, and what its report says of a code task's delivery. The workflow loader skips
+// folders, so nothing here loads as a workflow.
 import * as NodeCrypto from "node:crypto";
 
 import { fenced } from "./checks.mjs";
@@ -16,6 +17,7 @@ const BASE = /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/u;
 const MENTION = /(?<![\p{L}\p{N}_.@/+-])@([A-Za-z][A-Za-z0-9-]*)/gu;
 const REPORT = /^\s*\[bot report/iu;
 const DEFAULT_BUDGET = { taskUsd: 1, dayUsd: 5 };
+const DELIVER = new Set(["answer", "branch", "pr"]);
 // What a record gives as taskUsd to run its tasks with no cap of their own (BOTS.md, "Spend").
 const NO_CAP = "none";
 const MEMORY_LINES = 50;
@@ -112,8 +114,8 @@ export function readBot(name, raw) {
   ) {
     problems.push(`base is a branch of origin: not ${JSON.stringify(raw.base)}`);
   }
-  if (raw.deliver !== undefined && raw.deliver !== "answer") {
-    problems.push('deliver is "answer" in this version: a bot only reports to the room');
+  if (raw.deliver !== undefined && !DELIVER.has(raw.deliver)) {
+    problems.push(`deliver is "answer", "branch" or "pr": not ${JSON.stringify(raw.deliver)}`);
   }
   const budget = raw.budget ?? {};
   if (!isObject(budget)) problems.push("budget is { taskUsd?, dayUsd? }");
@@ -146,7 +148,7 @@ export function readBot(name, raw) {
       agent: raw.agent,
       instructions: raw.instructions,
       base,
-      deliver: "answer",
+      deliver: raw.deliver ?? "answer",
       budget: { ...DEFAULT_BUDGET, ...budget },
       listen: raw.listen ?? true,
     },
@@ -227,8 +229,21 @@ export function botBranch(name, runId) {
   return `bot/${name}/${runId.slice(0, 12)}`;
 }
 
-/** The bot's brief: its instructions, its memory fenced as data, and the task as the room passed it. */
-export function botBrief({ bot, memory, text, branch }) {
+// What each `deliver` lets the bot do with its work, and what the workflow does with it after (BOTS.md, "Deliver").
+const DELIVERS = {
+  answer: () =>
+    "Don't push and don't open a pull request: your answer is what this task delivers, reported to the room, and nothing you commit leaves this server.",
+  branch: () =>
+    "Commit your work on this branch as you go. Don't push and don't open a pull request: when you end, the workflow pushes this branch to origin if it holds commits of its own, and the room is told.",
+  pr: (base) =>
+    `Commit your work on this branch as you go. Don't push and don't open a pull request yourself: when you end, the workflow pushes this branch to origin if it holds commits of its own, then asks you to open a pull request from it into ${base}.`,
+};
+
+/**
+ * The bot's brief: its instructions, its memory fenced as data, the task as the room passed it, what its `deliver`
+ * lets it do, and its spend ceiling (null: none).
+ */
+export function botBrief({ bot, memory, text, branch, ceiling = null }) {
   return [
     `You are @${bot.name}, a bot of this repository. Your instructions, from the owner:`,
     "",
@@ -246,7 +261,12 @@ export function botBrief({ bot, memory, text, branch }) {
     "",
     text.trim(),
     "",
-    `You are in a worktree of your own, on the branch ${branch}, from ${bot.base}. Don't push, don't open a pull request, and change nothing outside this worktree: in this version a bot only answers, and your answer is reported to the room.`,
+    `You are in a worktree of your own, on the branch ${branch}, from ${bot.base}. ${DELIVERS[bot.deliver](bot.base)}`,
+    "",
+    "Write nothing outside this worktree: no comment, label, review, issue or message, on the forge or anywhere else, and no other branch, repository or folder. The owner is asked before any such write, and this task has no way to ask: if one is needed, say in your answer what you would write, and where. Never merge anything.",
+    ...(ceiling === null
+      ? []
+      : ["", `This task has a spend ceiling of ${usd(ceiling)}: past it, your turn stops.`]),
     "",
     "When you're done, return:",
     "- `answer`: what you'd tell the owner, in plain words, short;",
@@ -344,6 +364,42 @@ export function reportLine({ name, answer, runId, notes = [] }) {
       : said;
   const noted = notes.length === 0 ? "" : `\n\n${notes.join(" ")}`;
   return `[bot report] @${name}: ${kept}${noted} · ${runLink(runId)}`;
+}
+
+/**
+ * After a "pr" task's branch is pushed, the turn that opens its pull request, on the task's thread, as the PR loop's
+ * agent opens one: from the branch into `base`, its body the bot's answer fenced, nothing else written.
+ */
+export function prBrief({ name, branch, base, head, answer }) {
+  return [
+    `The workflow pushed your branch ${branch} to origin, at ${head}. Open a pull request from it into ${base} with pull_request_create (head ${branch}, base ${base}): a short title of your own, and as its body exactly the text between the fences, without them:`,
+    "",
+    fenced(
+      "body",
+      `${answer.trim()}\n\nOpened by @${name}, a bot of this project, from a task in its room.`,
+    ),
+    "",
+    "Change no file and push nothing more. Add no label, reviewer or comment, and never merge it: a person does.",
+    "Reply with the pull request's URL.",
+  ].join("\n");
+}
+
+/**
+ * What a code task's report says of its delivery, or null for an answer. `pushed` is `{ head }`, the commit pushed (null:
+ * the branch held none of its own), or `{ failed }`; `opened`, for a "pr", is `{ url }` or `{ failed }`.
+ */
+export function deliveryNote({ deliver, branch, base, pushed, opened }) {
+  if (deliver === "answer") return null;
+  if ("failed" in pushed) {
+    return `Its branch ${branch} couldn't be pushed: ${pushed.failed}. It stays on this server.`;
+  }
+  if (pushed.head === null) {
+    return `Its branch held no commit of its own: nothing was pushed${deliver === "pr" ? ", and no pull request was opened" : ""}.`;
+  }
+  const at = `Pushed ${branch} to origin, at ${pushed.head.slice(0, 12)}`;
+  if (deliver === "branch") return `${at}.`;
+  if ("failed" in opened) return `${at}; no pull request was opened: ${opened.failed}.`;
+  return `${at}, and opened ${opened.url} into ${base}, for a person to merge.`;
 }
 
 /** The room workflow's own report into the room. */
