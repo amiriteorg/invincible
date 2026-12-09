@@ -125,6 +125,8 @@ export function manifestProblems(manifest, { lists = true } = {}) {
       if (!SHA.test(task?.merge ?? "")) say("merge: a full commit id, 40 lowercase hex digits");
       if (SHA.test(task?.parent ?? "") && task.parent === task.merge)
         say("parent and merge are one commit");
+      if (task?.excluded !== undefined)
+        say("excluded: only a group of pull requests can be excluded");
     }
     // The order is the parents' order in time: nothing an earlier task leaves in the zone comes after a later one's parent.
     // A group's run starts on a fresh zone, which nothing earlier left anything in.
@@ -152,10 +154,9 @@ export function manifestProblems(manifest, { lists = true } = {}) {
     }
     const failToPass = task?.tests?.failToPass;
     const passToPass = task?.tests?.passToPass;
-    if (
-      !Array.isArray(failToPass) ||
-      (lists && failToPass.length === 0 && task.excluded === undefined)
-    ) {
+    // Only a group validation explicitly left out (with a non-empty reason) may omit failToPass; single-PR tasks always run.
+    const excluded = group && typeof task?.excluded === "string" && task.excluded.trim() !== "";
+    if (!Array.isArray(failToPass) || (lists && failToPass.length === 0 && !excluded)) {
       say("tests.failToPass: none, so nothing would tell the fix from the parent");
     }
     if (!Array.isArray(passToPass)) say("tests.passToPass: a list, empty for none");
