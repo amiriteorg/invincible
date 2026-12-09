@@ -560,6 +560,34 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "the English a-to-an rule never corrupts non-English translation catalogs (Spanish, Polish)",
+  () => {
+    const root = NodePath.join(import.meta.dirname, "..");
+    const esPath = NodePath.join(root, "apps/web/src/i18n/translations/es.json");
+    const plPath = NodePath.join(root, "apps/web/src/i18n/translations/pl.json");
+    const esBuilt = rebrand(NodeFS.readFileSync(esPath, "utf8"), esPath);
+    const plBuilt = rebrand(NodeFS.readFileSync(plPath, "utf8"), plPath);
+    NodeAssert.doesNotMatch(esBuilt, /\b[Aa]n Invincible\b/);
+    NodeAssert.match(esBuilt, /Concede a Invincible acceso total al disco/);
+    NodeAssert.doesNotMatch(plBuilt, /działan Invincible|\b[Aa]n Invincible\b/);
+    NodeAssert.match(plBuilt, /działa Invincible/);
+    NodeAssert.match(plBuilt, /, a Invincible się z niego wylogowuje/);
+    // Applies across mobile and desktop non-English catalogs too.
+    for (const rel of [
+      "apps/mobile/src/i18n/translations/es.json",
+      "apps/desktop/src/i18n/translations/es.json",
+    ]) {
+      const full = NodePath.join(root, rel);
+      NodeAssert.doesNotMatch(
+        rebrand(NodeFS.readFileSync(full, "utf8"), full),
+        /\b[Aa]n Invincible\b/,
+        rel,
+      );
+    }
+  },
+);
+
+NodeTest.test(
   "the web app's page and the name its tabs are titled with are the app's as it is shown, and only they",
   () => {
     const root = NodePath.join(import.meta.dirname, "..");
@@ -1028,5 +1056,147 @@ NodeTest.test(
       );
     }
     NodeAssert.ok(read > 0);
+  },
+);
+
+NodeTest.test(
+  "rekeyCatalog preserves existing keys, keeps live splits, prunes dead old keys, and drops residual T3",
+  async () => {
+    const mod = (await import("./rebrand.ts")) as Record<string, unknown>;
+    const rekeyCatalog = mod.rekeyCatalog as
+      | ((
+          text: string,
+          map: {
+            readonly pairs: ReadonlyMap<string, string>;
+            readonly deadOlds: ReadonlySet<string>;
+          },
+          options?: {
+            readonly id?: string;
+            readonly dropAllT3?: boolean;
+            readonly pretty?: boolean;
+          },
+        ) => string)
+      | undefined;
+    NodeAssert.equal(typeof rekeyCatalog, "function", "rekeyCatalog must be exported");
+    const input = JSON.stringify({
+      // Normal reworded key: dead old -> new
+      old_env: "Umgebung entfernen",
+      // Existing target key must never be overwritten; dead old gets pruned
+      old_server: "Umgebung",
+      new_server: "Server",
+      // Split key: old is NOT in deadOlds, so both old and new stay
+      split_old: "Anbieter hinzufügen",
+      // Cleanly renamed T3 entry: re-keyed cleanly
+      t3_clean: "T3 Code konnte nicht gestartet werden",
+      // Residual T3 after brand rules: dropped on re-key (not copied to new hash)
+      t3_residual: "Dieses T3-Home ist nicht verfügbar",
+      // Spanish preposition "a" before T3 Code must stay "a Invincible", never "an Invincible"
+      es_prep: "Concede a T3 Code acceso",
+      // Unchanged entry stays
+      untouched: "Abbrechen",
+    });
+    const map = {
+      pairs: new Map([
+        ["new_env", "old_env"],
+        ["new_server", "old_server"],
+        ["split_new", "split_old"],
+        ["t3_clean_new", "t3_clean"],
+        ["t3_residual_new", "t3_residual"],
+        ["es_prep_new", "es_prep"],
+      ]),
+      deadOlds: new Set(["old_env", "old_server", "t3_clean", "t3_residual", "es_prep"]),
+    };
+    const out = JSON.parse(
+      rekeyCatalog!(input, map, { id: "/r/apps/web/src/i18n/translations/es.json" }),
+    ) as Record<string, string>;
+    NodeAssert.equal(out.new_env, "Umgebung entfernen");
+    NodeAssert.equal(out.old_env, undefined, "dead old key is pruned");
+    NodeAssert.equal(out.new_server, "Server", "existing target key is never overwritten");
+    NodeAssert.equal(out.old_server, undefined, "dead old key behind existing target is pruned");
+    NodeAssert.equal(out.split_old, "Anbieter hinzufügen", "live split old key stays");
+    NodeAssert.equal(out.split_new, "Anbieter hinzufügen", "live split new key added");
+    NodeAssert.equal(out.t3_clean_new, "Invincible konnte nicht gestartet werden");
+    NodeAssert.equal(out.t3_clean, undefined);
+    NodeAssert.equal(out.t3_residual_new, undefined, "residual T3 entry is dropped");
+    NodeAssert.equal(out.t3_residual, undefined, "dead residual T3 old key is pruned");
+    NodeAssert.equal(out.es_prep_new, "Concede a Invincible acceso");
+    NodeAssert.equal(out.untouched, "Abbrechen");
+  },
+);
+
+NodeTest.test(
+  "rekeyMapFor fails loudly when gt's internal extractor modules are missing",
+  async () => {
+    const mod = (await import("./rebrand.ts")) as Record<string, unknown>;
+    const rekeyMapFor = mod.rekeyMapFor as
+      | ((appDir: string) => Promise<{ readonly pairs: ReadonlyMap<string, string> }>)
+      | undefined;
+    NodeAssert.equal(typeof rekeyMapFor, "function", "rekeyMapFor must be exported");
+    const fakeApp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rekey-missing-gt-"));
+    try {
+      NodeFS.mkdirSync(NodePath.join(fakeApp, "node_modules", "gt"), { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(fakeApp, "node_modules", "gt", "package.json"),
+        JSON.stringify({ name: "gt", version: "0.0.0-broken" }),
+      );
+      await NodeAssert.rejects(
+        () => rekeyMapFor!(fakeApp),
+        /gt|extractor|ENOENT|Cannot find/i,
+        "broken gt install must fail loudly, never return an empty map",
+      );
+    } finally {
+      NodeFS.rmSync(fakeApp, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test(
+  "rebrandPlugin re-keys web and desktop catalogs at build time without touching source catalogs",
+  async (t) => {
+    const gtPkg = NodePath.join(ROOT, "apps", "web", "node_modules", "gt", "package.json");
+    if (!NodeFS.existsSync(gtPkg)) {
+      return t.skip("gt isn't installed here, as in the upstream sync, which runs on Node alone");
+    }
+    const plugin = rebrandPlugin();
+    // Web German catalog
+    const webDePath = NodePath.join(ROOT, "apps/web/src/i18n/translations/de.json");
+    const webDeRaw = NodeFS.readFileSync(webDePath, "utf8");
+    const webResult = (await plugin.transform.handler(webDeRaw, webDePath)) as {
+      code: string;
+    } | null;
+    NodeAssert.ok(webResult, "web de.json must be transformed");
+    const webDe = JSON.parse(webResult.code) as Record<string, unknown>;
+    // Split key: "Add provider" stays live AND "Add agent" is restored
+    NodeAssert.equal(webDe["df0b1926f0b24578"], "Anbieter hinzufügen");
+    NodeAssert.equal(webDe["6270a9c7b8e33d4b"], "Anbieter hinzufügen");
+    // Existing target key "Server" keeps upstream's "Server"; dead "Environment" key is pruned
+    NodeAssert.equal(webDe["c147bd28217fd690"], "Server");
+    NodeAssert.equal(webDe["276c164b589875ce"], undefined);
+    // Home link moved from 18600b36873c0a35 to 56ca83d7e00799fe with DISPLAY_NAME
+    NodeAssert.equal(webDe["56ca83d7e00799fe"], `${DISPLAY_NAME}-Startseite`);
+    NodeAssert.equal(webDe["18600b36873c0a35"], undefined);
+    // Meaning-changed REWRITTEN_COPY instructions are NOT re-keyed
+    NodeAssert.equal(webDe["684c6b4c51431f02"], undefined, "pairing instruction rewrite excluded");
+    NodeAssert.equal(webDe["b8202934a70c3f04"], undefined, "dead pairing old key pruned");
+    NodeAssert.equal(webDe["797e1de9bb2deae5"], undefined, "phone setup removal rewrite excluded");
+    NodeAssert.equal(webDe["f21837892a7c1322"], undefined, "dead phone setup old key pruned");
+    // Residual T3 entry ("T3-Connect-Anmeldung") is NOT re-keyed and its dead old key is pruned
+    NodeAssert.equal(webDe["b3772ecbf8a53977"], undefined, "residual T3-Connect-Anmeldung dropped");
+    NodeAssert.equal(webDe["7ada273df5553bca"], undefined, "dead T3-Connect old key pruned");
+
+    // Desktop German catalog
+    const deskDePath = NodePath.join(ROOT, "apps/desktop/src/i18n/translations/de.json");
+    const deskDeRaw = NodeFS.readFileSync(deskDePath, "utf8");
+    const deskResult = (await plugin.transform.handler(deskDeRaw, deskDePath)) as {
+      code: string;
+    } | null;
+    NodeAssert.ok(deskResult, "desktop de.json must be transformed");
+    const deskDe = JSON.parse(deskResult.code) as Record<string, unknown>;
+    // "T3 Code failed to start" -> "Invincible failed to start"
+    NodeAssert.equal(deskDe["c762352ecc198ee2"], "Invincible konnte nicht gestartet werden");
+    NodeAssert.equal(deskDe["eb8939d7f18bd058"], undefined, "dead old desktop key pruned");
+    // "This T3 home is unavailable" has residual "T3-Home" -> dropped
+    NodeAssert.equal(deskDe["ece34fdca0133f31"], undefined, "residual T3-Home dropped");
+    NodeAssert.equal(deskDe["eb7a98801da6a8d7"], undefined, "dead T3-Home old key pruned");
   },
 );

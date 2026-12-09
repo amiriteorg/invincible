@@ -2,8 +2,10 @@
 // sees, what could collide with a T3 Code on the same machine (variables, scheme, service and storage names), and every host
 // T3 runs, sent to `.invalid`, which never resolves. Where data lives is edited in the source too.
 
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- build configs load this before any Effect runtime.
+// @effect-diagnostics nodeBuiltinImport:off -- build configs load this before any Effect runtime.
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
+import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
 import { CLI, DESKTOP_ID, DISPLAY_NAME, ENV_PREFIX, NOWHERE, PRODUCT, SCHEME } from "./ids.ts";
@@ -37,6 +39,24 @@ const ADDRESSES: ReadonlyArray<readonly [RegExp, string]> = [
   [/github\.com\/pingdotgg\/audio\.cpp/g, NOWHERE],
   [/pingdotgg\/audio\.cpp/g, `${NOWHERE}/audio.cpp`],
 ];
+
+/** Bespoke copy rewrites whose meaning changed; excluded from translation re-keying so old copy never resurfaces. */
+const REWRITTEN_COPY = new Set<readonly [RegExp, string]>();
+const rewritten = (pattern: RegExp, to: string): readonly [RegExp, string] => {
+  const rule: readonly [RegExp, string] = [pattern, to];
+  REWRITTEN_COPY.add(rule);
+  return rule;
+};
+
+/** English-only article adjustment; skipped on non-English catalogs where "a" is a preposition or word ending. */
+const ARTICLE_RULE: readonly [RegExp, string] = [
+  new RegExp(`\\b([Aa]) (?=${/^[AEIOU]/.test(PRODUCT) ? PRODUCT : "(?!)"}\\b)`, "g"),
+  "$1n ",
+];
+
+/** Non-English committed GT catalogs, where English grammar and prose rules must not run. */
+const NON_ENGLISH_CATALOG =
+  /[\\/]apps[\\/](?:web|mobile|desktop)[\\/]src[\\/]i18n[\\/]translations[\\/](?!en\.json$)[^\\/]+\.json$/;
 
 /** In order: hosts and ids first (they contain the shorter names), then names, then what is left of "T3". */
 export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
@@ -89,14 +109,14 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/resolveCommandPath\("t3"\)/g, `resolveCommandPath("${CLI}")`],
 
   // Pairing: a code, in the same word everywhere, and what to do about one that isn't taken.
-  [
+  rewritten(
     /(["`])Pair another environment to this client\.\1/g,
     `$1Run ${CLI} pair on the server, then paste the link it prints, or type its address and code.$1`,
-  ],
-  [
+  ),
+  rewritten(
     /(["`])Invalid pairing token\. Check the token and try again\.\1/g,
     `$1That pairing code is wrong, already used or expired. Make a new one with ${CLI} pair on the server.$1`,
-  ],
+  ),
   [
     /(["`])Enter a pairing token to (continue|start a session with this environment)\.\1/g,
     "$1Enter a pairing code to $2.$1",
@@ -111,16 +131,19 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
     "accepts one-time pairing codes. Pairing links can open this page directly, or you can paste the code here.",
   ],
   [/one-time pairing tokens are both accepted/g, "one-time pairing codes are both accepted"],
-  [/(["`])(?:Could not add backend|Failed to add backend\.)\1/g, "$1Couldn't connect$1"],
+  rewritten(/(["`])(?:Could not add backend|Failed to add backend\.)\1/g, "$1Couldn't connect$1"),
   [/(["`])Backend added\1/g, "$1Connected$1"],
-  [/(["`])Add the backend at ([^"`?]+)\?\1/g, "$1Connect to $2?$1"],
-  [/\bAdd this backend\?/g, "Connect to this server?"],
-  [/\bThis link adds a backend to this browser\./g, "This link connects this browser to a server."],
+  rewritten(/(["`])Add the backend at ([^"`?]+)\?\1/g, "$1Connect to $2?$1"),
+  rewritten(/\bAdd this backend\?/g, "Connect to this server?"),
+  rewritten(
+    /\bThis link adds a backend to this browser\./g,
+    "This link connects this browser to a server.",
+  ),
   [/(?<=[>"`])Add backend(?=[<"`])/g, "Connect"],
   [/\bbackend\.example\.com\b/g, "server.example.com"],
   [/\bgt`Add Environment`/g, "gt`Add server`"],
-  [/(["`])Enter a backend (?:host|URL)\.\1/g, "$1Enter the server's address.$1"],
-  [/(["`])Backend URL is invalid\.\1/g, "$1That address isn't one.$1"],
+  rewritten(/(["`])Enter a backend (?:host|URL)\.\1/g, "$1Enter the server's address.$1"),
+  rewritten(/(["`])Backend URL is invalid\.\1/g, "$1That address isn't one.$1"),
   // "Update this environment's T3 Code server": the server is the environment, so it is named once.
   [
     /\b([Tt]h(?:is|e)) environment's (\$\{\{ product: "T3 Code" \}\}|T3 Code) server\b/g,
@@ -137,37 +160,37 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/msg\("(?=link peer another machine|add pair backend host)/g, 'msg("linked environments '],
 
   // What the fork leaves out, and what a sign-in needs.
-  [/run `(?:t3|invapp) up`, or re-run with --tailscale\./g, "re-run with --tailscale."],
-  [/re-run with --tailscale or use T3 Connect\./g, "re-run with --tailscale."],
-  [
+  rewritten(/run `(?:t3|invapp) up`, or re-run with --tailscale\./g, "re-run with --tailscale."),
+  rewritten(/re-run with --tailscale or use T3 Connect\./g, "re-run with --tailscale."),
+  rewritten(
     /See your agents, import projects, and set up your phone\./g,
     "See your agents and import projects.",
-  ],
-  [
+  ),
+  rewritten(
     /Claude could not authenticate\. For subscription login, run \\`claude auth login\\` on this environment's machine\$\{configuration\}, then start a new thread\. For API-key authentication, check this instance's configured credentials\./g,
     "Claude's sign-in was refused. Sign in again (claude auth login${configuration}) and send your message again, or start a new thread if that fails. With an API key, check this agent's settings.",
-  ],
-  [
+  ),
+  rewritten(
     /Claude Code is not authenticated\. Run `claude auth login` and try again\./g,
     "Claude isn't signed in. Sign in with claude auth login.",
-  ],
-  [
+  ),
+  rewritten(
     /Codex CLI is not authenticated\. Run `codex login` and try again\./g,
     "Codex isn't signed in. Sign in with codex login.",
-  ],
-  [
+  ),
+  rewritten(
     /Claude Agent CLI \(`claude`\) was not found on PATH\./g,
     "Claude Code isn't installed, or not on the PATH.",
-  ],
-  [
+  ),
+  rewritten(
     /Could not start Codex CLI \(\\`(\$\{codexSettings\.binaryPath\})\\`\)\./g,
     "Could not start Codex ($1).",
-  ],
-  [/\bRetrying provider \(/g, "Trying again ("],
-  [/\bProvider recovered \(([^()"]+) retries\)/g, "Went on after $1 tries"],
-  [/\bProvider error after (\$\{\{[^}]*\}\}|\S+) retries/g, "Stopped after $1 tries"],
-  [/\bProvider retry stopped \(/g, "Stopped trying ("],
-  [/(["`])Provider error\1/g, "$1Something went wrong$1"],
+  ),
+  rewritten(/\bRetrying provider \(/g, "Trying again ("),
+  rewritten(/\bProvider recovered \(([^()"]+) retries\)/g, "Went on after $1 tries"),
+  rewritten(/\bProvider error after (\$\{\{[^}]*\}\}|\S+) retries/g, "Stopped after $1 tries"),
+  rewritten(/\bProvider retry stopped \(/g, "Stopped trying ("),
+  rewritten(/(["`])Provider error\1/g, "$1Something went wrong$1"),
 
   // The brand where upstream draws it, its mark and then "Code": the I-beam (STAND_INS) and the name as it is shown, which
   // the home link it makes is called by. The mark says nothing beside the name. GT's compiler turns the link's label into a
@@ -200,7 +223,7 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
     PRODUCT,
   ],
   // Upstream's "a T3 Code server" is said "an" before a product whose name begins with a vowel.
-  [new RegExp(`\\b([Aa]) (?=${/^[AEIOU]/.test(PRODUCT) ? PRODUCT : "(?!)"}\\b)`, "g"), "$1n "],
+  ARTICLE_RULE,
   // The title a tab or window gets for a server on another stage: from the name shown, not the desktop app's baseName,
   // which Electron and its Keychain item are named by.
   [
@@ -385,18 +408,27 @@ function templates(code: string, wordsAt: ReturnType<typeof wordsOf>): string {
   return out + code.slice(done);
 }
 
-/** The names alone (RULES, and the app's as it is shown where DISPLAYED): what `rebrand` does before it puts words. */
-export function renamed(text: string, id?: string): string {
+function applyNames(text: string, id: string | undefined, skipRewritten: boolean): string {
+  const file = id === undefined ? undefined : id.split("?")[0]!;
+  const nonEnglish = file !== undefined && NON_ENGLISH_CATALOG.test(file);
   let out =
-    id !== undefined && DISPLAYED.test(id.split("?")[0]!)
-      ? text.replace(PRODUCT_NAME, DISPLAY_NAME)
-      : text;
-  for (const [pattern, replacement] of RULES) out = out.replace(pattern, replacement);
+    file !== undefined && DISPLAYED.test(file) ? text.replace(PRODUCT_NAME, DISPLAY_NAME) : text;
+  for (const rule of RULES) {
+    if (nonEnglish && rule === ARTICLE_RULE) continue;
+    if (skipRewritten && REWRITTEN_COPY.has(rule)) continue;
+    out = out.replace(rule[0], rule[1]);
+  }
   return out;
 }
 
-export function rebrand(text: string, id?: string): string {
-  const out = renamed(text, id);
+/** The names alone (RULES, and the app's as it is shown where DISPLAYED): what `rebrand` does before it puts words. */
+export function renamed(text: string, id?: string): string {
+  return applyNames(text, id, false);
+}
+
+function applyRebrand(text: string, id: string | undefined, skipRewritten: boolean): string {
+  const out = applyNames(text, id, skipRewritten);
+  if (id !== undefined && NON_ENGLISH_CATALOG.test(id.split("?")[0]!)) return out;
   const wordsAt = wordsOf(id);
   const said = out.replace(PROSE, (found: string, at: number) => {
     const words = wordsAt([
@@ -411,6 +443,15 @@ export function rebrand(text: string, id?: string): string {
       : words(found);
   });
   return templates(said, wordsAt);
+}
+
+export function rebrand(text: string, id?: string): string {
+  return applyRebrand(text, id, false);
+}
+
+/** `rebrand` without bespoke meaning-changed rewrites, so re-keying can spot and exclude them structurally. */
+export function rebrandKeepingMeaning(text: string, id?: string): string {
+  return applyRebrand(text, id, true);
 }
 
 const OWN_SOURCE = /[\\/](?:apps|packages)[\\/].*\.(?:[cm]?[jt]sx?|css|json|html)$/;
@@ -464,7 +505,265 @@ function standIn(
   return NodeFS.readFileSync(path, "utf8");
 }
 
+export interface RekeyMap {
+  /** Reworded message hash (`newHash`) -> upstream catalog key (`oldHash`), excluding existing keys and bespoke rewrites. */
+  readonly pairs: ReadonlyMap<string, string>;
+  /** Upstream keys replaced by rewording and no longer emitted by any site in the built app. */
+  readonly deadOlds: ReadonlySet<string>;
+}
+
+interface ExtractedMessage {
+  readonly metadata: { readonly hash?: string };
+}
+
+interface GtExtractor {
+  readonly parse: (
+    code: string,
+    options: { readonly sourceType: string; readonly plugins: ReadonlyArray<unknown> },
+  ) => unknown;
+  readonly matchFiles: (cwd: string, patterns: ReadonlyArray<string>) => ReadonlyArray<string>;
+  readonly getSourceParserPlugins: (file: string) => ReadonlyArray<unknown>;
+  readonly getPathsAndAliases: (
+    ast: unknown,
+    pkgs: ReadonlyArray<string>,
+  ) => {
+    readonly importAliases: Record<string, string>;
+    readonly translationComponentPaths: ReadonlyArray<{
+      readonly localName: string;
+      readonly originalName: string;
+      readonly path: unknown;
+    }>;
+  };
+  readonly parseTranslationComponent: (args: Record<string, unknown>) => void;
+  readonly resetScanCaches: () => void;
+  readonly extractMessageTrees: (
+    ast: unknown,
+    pkgs: ReadonlyArray<string>,
+    config: Record<string, unknown>,
+    output: Record<string, unknown>,
+    helperFollower: unknown,
+  ) => Promise<void>;
+  readonly createHelperFollower: (
+    options: Record<string, unknown>,
+    skipped: Array<string>,
+  ) => unknown;
+  readonly calculateHashes: (updates: Array<ExtractedMessage>) => Promise<void>;
+  readonly GT_LIBRARIES_UPSTREAM: Readonly<Record<string, ReadonlyArray<string>>>;
+  readonly REACT_LIBRARIES: ReadonlyArray<string>;
+}
+
+const GT_IMPORT = /["'](?:gt-react|gt-react-native|gt-i18n|generaltranslation)/;
+const CONDITIONAL_WORD = /provider|environment|backend|\bT3\b/i;
+
+/** Loads GT's own CLI extractor from `appDir`'s installed `gt` package; fails loudly if its layout moves. */
+async function loadGtExtractor(appDir: string): Promise<GtExtractor> {
+  const pkgPath = NodePath.join(appDir, "node_modules", "gt", "package.json");
+  let gtDir: string;
+  try {
+    gtDir = NodePath.dirname(NodeFS.realpathSync(pkgPath));
+  } catch (cause) {
+    throw new Error(`rekey: gt is not installed under ${appDir}`, { cause });
+  }
+  const load = async (rel: string): Promise<Record<string, unknown>> => {
+    const full = NodePath.join(gtDir, "dist", rel);
+    if (!NodeFS.existsSync(full)) {
+      throw new Error(`rekey: gt extractor module missing at ${full} (gt layout changed?)`);
+    }
+    return (await import(NodeURL.pathToFileURL(full).href)) as Record<string, unknown>;
+  };
+  const [matchMod, pluginsMod, aliasesMod, jsxMod, treesMod, followerMod, postMod, libsMod] =
+    await Promise.all([
+      load("fs/matchFiles.js"),
+      load("react/jsx/utils/sourceParserPlugins.js"),
+      load("react/jsx/utils/getPathsAndAliases.js"),
+      load("react/jsx/utils/jsxParsing/parseJsx.js"),
+      load("react/jsx/utils/stringParsing/extractMessageTrees/index.js"),
+      load("react/jsx/utils/stringParsing/extractMessageTrees/followHelpers.js"),
+      load("extraction/postProcess.js"),
+      load("types/libraries.js"),
+    ]);
+  const req = NodeModule.createRequire(NodePath.join(gtDir, "package.json"));
+  const babelParser = req("@babel/parser") as { readonly parse?: GtExtractor["parse"] };
+  const extractor = {
+    parse: babelParser.parse,
+    matchFiles: matchMod.matchFiles,
+    getSourceParserPlugins: pluginsMod.getSourceParserPlugins,
+    getPathsAndAliases: aliasesMod.getPathsAndAliases,
+    parseTranslationComponent: jsxMod.parseTranslationComponent,
+    resetScanCaches: jsxMod.resetScanCaches,
+    extractMessageTrees: treesMod.extractMessageTrees,
+    createHelperFollower: followerMod.createHelperFollower,
+    calculateHashes: postMod.calculateHashes,
+    GT_LIBRARIES_UPSTREAM: libsMod.GT_LIBRARIES_UPSTREAM,
+    REACT_LIBRARIES: libsMod.REACT_LIBRARIES,
+  };
+  for (const [name, value] of Object.entries(extractor)) {
+    if (value === undefined) {
+      throw new Error(`rekey: gt extractor export '${name}' is missing in ${gtDir}`);
+    }
+  }
+  return extractor as GtExtractor;
+}
+
+function detectGtLibrary(appDir: string): string {
+  const pkg = JSON.parse(NodeFS.readFileSync(NodePath.join(appDir, "package.json"), "utf8")) as {
+    readonly dependencies?: Readonly<Record<string, string>>;
+  };
+  const deps = pkg.dependencies ?? {};
+  for (const name of ["gt-react", "gt-react-native", "gt-i18n"]) {
+    if (Object.hasOwn(deps, name)) return name;
+  }
+  throw new Error(`rekey: no GT runtime library found in ${appDir}/package.json`);
+}
+
+/**
+ * Computes the build-time hash map (`newHash -> oldHash`) and pruned dead keys for one GT app by running GT's own
+ * extractor before and after `reword` on each GT-importing source file that changes.
+ */
+export async function rekeyMapFor(
+  appDir: string,
+  options?: {
+    readonly reword?: (text: string, file?: string) => string;
+    readonly withoutRewritten?: (text: string, file?: string) => string;
+  },
+): Promise<RekeyMap> {
+  const gt = await loadGtExtractor(appDir);
+  const reword = options?.reword ?? rebrand;
+  const withoutRewritten = options?.withoutRewritten ?? rebrandKeepingMeaning;
+  const config = JSON.parse(
+    NodeFS.readFileSync(NodePath.join(appDir, "gt.config.json"), "utf8"),
+  ) as { readonly src: ReadonlyArray<string> };
+  const en = JSON.parse(
+    NodeFS.readFileSync(NodePath.join(appDir, "src/i18n/translations/en.json"), "utf8"),
+  ) as Readonly<Record<string, unknown>>;
+  const pkg = detectGtLibrary(appDir);
+  const pkgs = gt.GT_LIBRARIES_UPSTREAM[pkg];
+  if (pkgs === undefined) throw new Error(`rekey: unknown GT library '${pkg}'`);
+  const isReact = gt.REACT_LIBRARIES.includes(pkg);
+
+  const extract = async (file: string, code: string): Promise<Array<ExtractedMessage>> => {
+    gt.resetScanCaches();
+    const ast = gt.parse(code, { sourceType: "module", plugins: gt.getSourceParserPlugins(file) });
+    const { importAliases, translationComponentPaths } = gt.getPathsAndAliases(ast, pkgs);
+    const updates: Array<ExtractedMessage> = [];
+    const output = { updates, errors: [], warnings: new Set<string>() };
+    await gt.extractMessageTrees(
+      ast,
+      pkgs,
+      { file, includeSourceCodeContext: false, skippedMessagesAreErrors: false },
+      output,
+      gt.createHelperFollower({}, []),
+    );
+    if (isReact) {
+      for (const { localName, originalName, path } of translationComponentPaths) {
+        gt.parseTranslationComponent({
+          originalName,
+          localName,
+          path,
+          updates,
+          config: {
+            importAliases,
+            parsingOptions: {},
+            pkgs,
+            file,
+            includeSourceCodeContext: false,
+            autoderive: false,
+          },
+          output: {
+            errors: [],
+            warnings: new Set<string>(),
+            unwrappedExpressions: [],
+            skippedFiles: [],
+          },
+        });
+      }
+    }
+    await gt.calculateHashes(updates);
+    return updates;
+  };
+
+  const pairs = new Map<string, string>();
+  const changedOlds = new Set<string>();
+  const liveAfter = new Set<string>();
+  const unchangedCandidates: Array<readonly [string, string]> = [];
+
+  for (const file of gt.matchFiles(appDir, config.src)) {
+    const before = NodeFS.readFileSync(file, "utf8");
+    if (!GT_IMPORT.test(before)) continue;
+    const after = reword(before, file);
+    if (after === before) {
+      if (CONDITIONAL_WORD.test(before)) unchangedCandidates.push([file, before]);
+      continue;
+    }
+    const beforeUpdates = await extract(file, before);
+    const afterUpdates = await extract(file, after);
+    if (beforeUpdates.length !== afterUpdates.length) {
+      throw new Error(
+        `rekey: ${file} message count changed (${beforeUpdates.length} -> ${afterUpdates.length})`,
+      );
+    }
+    const kept = withoutRewritten(before, file);
+    const keptUpdates = kept === after ? null : await extract(file, kept);
+    if (keptUpdates !== null && keptUpdates.length !== afterUpdates.length) {
+      throw new Error(
+        `rekey: ${file} non-rewritten message count changed (${keptUpdates.length} -> ${afterUpdates.length})`,
+      );
+    }
+    for (let index = 0; index < beforeUpdates.length; index += 1) {
+      const oldHash = beforeUpdates[index]!.metadata.hash;
+      const newHash = afterUpdates[index]!.metadata.hash;
+      if (!oldHash || !newHash) continue;
+      liveAfter.add(newHash);
+      if (oldHash === newHash) continue;
+      changedOlds.add(oldHash);
+      if (keptUpdates !== null && keptUpdates[index]!.metadata.hash !== newHash) continue;
+      if (!Object.hasOwn(en, newHash) && !pairs.has(newHash)) pairs.set(newHash, oldHash);
+    }
+  }
+
+  for (const [file, code] of unchangedCandidates) {
+    for (const one of await extract(file, code)) {
+      if (one.metadata.hash) liveAfter.add(one.metadata.hash);
+    }
+  }
+
+  const deadOlds = new Set([...changedOlds].filter((hash) => !liveAfter.has(hash)));
+  return { pairs, deadOlds };
+}
+
+/**
+ * Re-keys one non-English GT catalog JSON: applies brand/host/command rules (skipping English a->an), prunes dead
+ * upstream keys, preserves existing target keys, and drops any re-keyed entry still carrying `T3`.
+ */
+export function rekeyCatalog(
+  text: string,
+  map: RekeyMap,
+  options?: {
+    readonly id?: string;
+    readonly rename?: (text: string, id?: string) => string;
+    readonly dropAllT3?: boolean;
+    readonly pretty?: boolean;
+  },
+): string {
+  const renamedText = (options?.rename ?? renamed)(text, options?.id);
+  const catalog = JSON.parse(renamedText) as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(catalog)) {
+    if (map.deadOlds.has(key)) continue;
+    if (options?.dropAllT3 === true && /\bT3/.test(JSON.stringify(value))) continue;
+    out[key] = value;
+  }
+  for (const [newHash, oldHash] of map.pairs) {
+    if (Object.hasOwn(catalog, newHash) || !Object.hasOwn(catalog, oldHash)) continue;
+    const value = catalog[oldHash];
+    if (/\bT3/.test(JSON.stringify(value))) continue;
+    out[newHash] = value;
+  }
+  return options?.pretty === true ? `${JSON.stringify(out, null, 2)}\n` : JSON.stringify(out);
+}
+
 export function rebrandPlugin() {
+  const maps = new Map<string, Promise<RekeyMap>>();
   return {
     name: "invincible:rebrand",
     enforce: "pre" as const,
@@ -481,6 +780,19 @@ export function rebrandPlugin() {
           return out === code ? null : { code: out, map: null };
         }
         if (!isRebranded(id)) return null;
+        const file = id.split("?")[0]!;
+        if (NON_ENGLISH_CATALOG.test(file)) {
+          const appDir = file.replace(/[\\/]src[\\/]i18n[\\/]translations[\\/][^\\/]+$/, "");
+          let pending = maps.get(appDir);
+          if (pending === undefined) {
+            pending = rekeyMapFor(appDir);
+            maps.set(appDir, pending);
+          }
+          return pending.then((map) => ({
+            code: rekeyCatalog(code, map, { id: file }),
+            map: null,
+          }));
+        }
         const out = rebrand(code, id);
         return out === code ? null : { code: out, map: null };
       },
