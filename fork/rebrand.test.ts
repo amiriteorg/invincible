@@ -59,6 +59,7 @@ const CHANGED: ReadonlyArray<readonly [string, string]> = [
   ["\\x1b[1;36mt3code\\x1b[0m", "\\x1b[1;36minvapp\\x1b[0m"],
   ['"t3code:themes:v1"', '"invapp:themes:v1"'],
   ["mcp__t3-code__t3_thread_read", "mcp__invincible__inv_thread_read"],
+  ["mcp__t3-code__t3_mcp_servers_read", "mcp__invincible__inv_mcp_servers_read"],
   ["https://ingest.t3.codes", "https://unset.invalid"],
   ["https://nightly.app.t3.codes/x", "https://unset.invalid/x"],
   ["https://t3.chat/settings", "https://unset.invalid/settings"],
@@ -1313,3 +1314,47 @@ NodeTest.test(
     }
   },
 );
+
+NodeTest.test("every t3_* MCP tool and presentation entry rebrands to inv_*", () => {
+  const toolkitsRoot = NodePath.join(ROOT, "apps/server/src/mcp/toolkits");
+  const declaredTools: Array<{ readonly file: string; readonly name: string }> = [];
+  const walk = (dir: string) => {
+    for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
+      const at = NodePath.join(dir, entry.name);
+      if (entry.isDirectory()) walk(at);
+      else if (entry.name.endsWith(".ts") && !entry.name.includes(".test.")) {
+        const source = NodeFS.readFileSync(at, "utf8");
+        for (const match of source.matchAll(/Tool\.make\("(t3_[a-z0-9_]+)"/g)) {
+          declaredTools.push({ file: at, name: match[1]! });
+        }
+      }
+    }
+  };
+  walk(toolkitsRoot);
+  NodeAssert.ok(declaredTools.length > 0, "expected t3_* tools under apps/server/src/mcp/toolkits");
+  for (const { file, name } of declaredTools) {
+    NodeAssert.equal(
+      rebrand(name, file),
+      `inv_${name.slice(3)}`,
+      `MCP tool ${name} in ${NodePath.relative(ROOT, file)} must rebrand to inv_*`,
+    );
+  }
+
+  const presentationPath = NodePath.join(ROOT, "packages/shared/src/t3McpToolPresentation.ts");
+  const presentationSource = NodeFS.readFileSync(presentationPath, "utf8");
+  const tableMatch = /const T3_MCP_TOOLS[\s\S]*?export const T3_MCP_TOOL_NAMES/.exec(
+    presentationSource,
+  );
+  NodeAssert.ok(tableMatch, "T3_MCP_TOOLS table must exist");
+  const presentedTools = [...tableMatch[0].matchAll(/^\s+(t3_[a-z0-9_]+):/gm)].map(
+    (match) => match[1]!,
+  );
+  NodeAssert.ok(presentedTools.length > 0, "expected t3_* entries in T3_MCP_TOOLS");
+  for (const name of presentedTools) {
+    NodeAssert.equal(
+      rebrand(name, presentationPath),
+      `inv_${name.slice(3)}`,
+      `T3_MCP_TOOLS key ${name} must rebrand to inv_*`,
+    );
+  }
+});
