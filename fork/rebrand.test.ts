@@ -17,7 +17,7 @@ import {
   SCHEME,
   SERVER_PORT,
 } from "./ids.ts";
-import { isRebranded, rebrand, rebrandPlugin, renamed } from "./rebrand.ts";
+import { isRebranded, isServerStatusFile, rebrand, rebrandPlugin, renamed } from "./rebrand.ts";
 
 /** The repository's own sources under apps/ and packages/: git's list, or, in a copy with no git (a build folder), a walk. */
 function sources(root: string): ReadonlyArray<string> {
@@ -276,30 +276,36 @@ NodeTest.test(
 NodeTest.test(
   'in every source, "server" and "agent" are only ever put into words: not a tag, a placeholder, code, a command, an address or a name',
   () => {
-    // What a line says besides its words, in order. (A string or a template in a tag is words again, and a gt, msg or
-    // part template is words: a code span in one is kept.)
-    const KEPT = [
+    // What a line says besides its words, in order. (A string or a template in a tag is words again, a gt, msg or
+    // part template is words, and a server-status template literal is words: any code span inside one is kept.)
+    const KEPT_COMMON = [
       /<[^<>"`]*>/g,
       /\{[\w.$?!()]+[,}]/g,
       /\b[a-z-]+=(?:"[^"]*"|\{)/g,
-      /(?<!\b(?:gt|msg|part)(?:\([^()]*\))?)\\?`[^`"]*`/g,
       /\b[a-z]+:\/\/[^\s"'`)]+/g,
       /\b(?:invapp|git|gh|codex|claude|ssh|npx|wsl|tailscale)(?: [a-z][a-z-]*)+/g,
       /[\w$]*[a-z$_](?:Environment|Backend|Server|Provider|Agent)s?[\w$]*|\b(?:environment|backend|server|provider|agent)s?(?!-wide|-managed)[A-Z_$.:/?=[-][\w$]+/g,
       /\b(?:environment|backend) variables?\b/gi,
     ];
+    const KEPT_BACKTICK = /(?<!\b(?:gt|msg|part)(?:\([^()]*\))?)\\?`[^`"]*`/g;
+    const KEPT_SERVER_CODE_SPAN = /\\`[^`"]*\\`|(?<="[^"\n]*)`[^`"]*`(?=[^"\n]*")/g;
     const root = NodePath.join(import.meta.dirname, "..");
     let lines = 0;
     for (const file of sources(root)) {
       if (file === "" || !isRebranded(`/${file}`)) continue;
-      const source = NodeFS.readFileSync(NodePath.join(root, file), "utf8");
-      const before = renamed(source, NodePath.join(root, file)).split("\n");
-      const after = rebrand(source, NodePath.join(root, file)).split("\n");
+      const fullPath = NodePath.join(root, file);
+      const source = NodeFS.readFileSync(fullPath, "utf8");
+      const before = renamed(source, fullPath).split("\n");
+      const after = rebrand(source, fullPath).split("\n");
+      const keptPatterns = [
+        ...KEPT_COMMON,
+        isServerStatusFile(fullPath) ? KEPT_SERVER_CODE_SPAN : KEPT_BACKTICK,
+      ];
       NodeAssert.equal(after.length, before.length, file);
       for (const [index, line] of before.entries()) {
         if (line === after[index]) continue;
         lines += 1;
-        for (const kept of KEPT)
+        for (const kept of keptPatterns)
           NodeAssert.deepEqual(
             after[index]!.match(kept) ?? [],
             line.match(kept) ?? [],
@@ -1198,5 +1204,112 @@ NodeTest.test(
     // "This T3 home is unavailable" has residual "T3-Home" -> dropped
     NodeAssert.equal(deskDe["ece34fdca0133f31"], undefined, "residual T3-Home dropped");
     NodeAssert.equal(deskDe["eb7a98801da6a8d7"], undefined, "dead T3-Home old key pruned");
+  },
+);
+
+NodeTest.test(
+  "server-side status wording applies only to scoped server/provider files, keeps renamed() clean, and preserves guards",
+  () => {
+    const serverFile = "/r/apps/server/src/provider/CodexProvider.ts";
+    const providerPkgFile = "/r/packages/provider-core/src/server/failure.ts";
+
+    // Scoping: server/provider status modules match; prompts, logs, MCP, client sources, and non-English catalogs do not.
+    for (const included of [
+      serverFile,
+      "/r/apps/server/src/textGeneration/TextGeneration.ts",
+      "/r/apps/server/src/usage/UsageService.ts",
+      "/r/apps/server/src/ws.ts",
+      "/r/apps/server/src/orchestration-v2/Orchestrator.ts",
+      providerPkgFile,
+      "/r/packages/provider-cursor/src/server/status.ts",
+    ]) {
+      NodeAssert.equal(isServerStatusFile(included), true, included);
+    }
+    for (const excluded of [
+      "/r/packages/provider-core/src/server/orchestrationInstructions.ts",
+      "/r/apps/server/src/provider/EventNdjsonLogger.ts",
+      "/r/apps/server/src/provider/providerStatusCache.ts",
+      "/r/apps/server/src/mcp/toolkits/environment/tools.ts",
+      "/r/apps/server/src/mcpApps/McpSignIn.ts",
+      "/r/apps/web/src/components/Foo.tsx",
+      "/r/apps/mobile/src/Foo.tsx",
+      "/r/apps/desktop/src/main.ts",
+      "/r/apps/web/src/i18n/translations/de.json",
+    ]) {
+      NodeAssert.equal(isServerStatusFile(excluded), false, excluded);
+    }
+
+    // renamed() leaves server status copy untouched so repo-wide KEPT and AST placeholder checks audit every change.
+    const codexSignIn =
+      '"Codex CLI is not signed in. Sign in from Codex\'s provider settings, or run `codex login`."';
+    NodeAssert.equal(renamed(codexSignIn, serverFile), codexSignIn);
+    NodeAssert.equal(
+      rebrand(codexSignIn, serverFile),
+      '"Codex CLI is not signed in. Sign in from Codex\'s agent settings, or run `codex login`."',
+    );
+
+    // Representative Tier A + Tier B rewrites.
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      [
+        '"Check Settings → Providers → Codex → Binary path."',
+        '"Check Settings → Agents → Codex → Binary path."',
+      ],
+      [
+        '"Install it in this environment\'s provider settings."',
+        '"Install it in this server\'s agent settings."',
+      ],
+      [
+        '"Run brew update on this environment\'s host, then refresh provider status."',
+        '"Run brew update on this server, then refresh agent status."',
+      ],
+      [
+        '"Check this environment\'s server logs for startup errors."',
+        '"Check this server\'s logs for startup errors."',
+      ],
+      [
+        '"The login terminal runs on this environment. Detect on the next provider refresh."',
+        '"The login terminal runs on this server. Detect on the next agent refresh."',
+      ],
+      [
+        '"The provider needs you to sign in. Sign in from its provider settings."',
+        '"The agent needs you to sign in. Sign in from its agent settings."',
+      ],
+      [
+        '"This provider version is incompatible. Use another provider."',
+        '"This agent version is incompatible. Use another agent."',
+      ],
+      ['"Provider sign-in changed."', '"Agent sign-in changed."'],
+    ];
+    for (const [input, expected] of cases) {
+      NodeAssert.equal(renamed(input, providerPkgFile), input);
+      NodeAssert.equal(rebrand(input, providerPkgFile), expected);
+    }
+
+    // Negative guards: non-agent providers, exact-tested strings, logs, env vars, prompts, and client files stay intact.
+    const unchanged: ReadonlyArray<readonly [string, string]> = [
+      [serverFile, '"Could not read the management key from its secret provider."'],
+      [serverFile, '"Connected, but it did not report any connected upstream providers."'],
+      [serverFile, '"The model provider failed the request (HTTP 500)."'],
+      [serverFile, '"Provider updated."'],
+      [serverFile, '"provider status cache identity mismatch, ignoring"'],
+      [serverFile, 'Effect.logWarning("Provider version verification failed", {})'],
+      [serverFile, '"Set KEY under environment variables."'],
+      [
+        "/r/packages/provider-core/src/server/orchestrationInstructions.ts",
+        '"Use your native tool when the child uses your provider. Linked environments."',
+      ],
+      [
+        "/r/apps/server/src/mcpApps/McpSignIn.ts",
+        "\"docs isn't one of this environment's servers.\"",
+      ],
+      [
+        "/r/apps/web/src/components/Foo.tsx",
+        'const note = "Check provider settings in Settings → Providers";',
+      ],
+      ["/r/apps/web/src/i18n/translations/de.json", '{"k":"provider settings"}'],
+    ];
+    for (const [file, sample] of unchanged) {
+      NodeAssert.equal(rebrand(sample, file), sample, `${file}: ${sample}`);
+    }
   },
 );
