@@ -24,6 +24,7 @@ import {
   memoryNotes,
   mergeMemory,
   newTerminator,
+  openerBrief,
   prBrief,
   readBot,
   reportLine,
@@ -363,6 +364,13 @@ NodeTest.test(
     NodeAssert.doesNotMatch(brief("pr", null), /ceiling/);
   },
 );
+
+NodeTest.test("the task's thread opens with a turn that does nothing but say it's ready", () => {
+  const brief = openerBrief("docs");
+  NodeAssert.match(brief, /You are @docs/);
+  NodeAssert.match(brief, /Your task comes in the next message/);
+  NodeAssert.match(brief, /do nothing, and reply only "ready"/);
+});
 
 NodeTest.test(
   "the pull request's brief: from the pushed branch into base, the body fenced, nothing else written",

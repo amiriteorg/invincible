@@ -367,6 +367,14 @@ export function reportLine({ name, answer, runId, notes = [] }) {
 }
 
 /**
+ * The first turn of a task's thread, which only opens it: the workflow lists the thread before the work starts, so its
+ * spend is counted however the run ends (BOTS.md, "Spend").
+ */
+export function openerBrief(name) {
+  return `You are @${name}, a bot of this repository. Your task comes in the next message: until then, do nothing, and reply only "ready".`;
+}
+
+/**
  * After a "pr" task's branch is pushed, the turn that opens its pull request, on the task's thread, as the PR loop's
  * agent opens one: from the branch into `base`, its body the bot's answer fenced, nothing else written.
  */

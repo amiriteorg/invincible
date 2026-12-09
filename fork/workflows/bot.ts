@@ -20,6 +20,7 @@ import {
   memoryNotes,
   mergeMemory,
   newTerminator,
+  openerBrief,
   prBrief,
   readBot,
   reportLine,
@@ -96,7 +97,7 @@ const Day = Schema.Struct({
   unpriced: Schema.Boolean,
   runs: Schema.Array(Schema.String),
 });
-// A task's thread, with the day its spend goes to.
+// A task's thread, listed with the day its spend goes to, from before its work starts until onEnd has counted it.
 const Listed = Schema.Struct({ day: Schema.String, thread: Thread });
 const Memory = Schema.Array(Schema.String);
 const Merged = Schema.Struct({
@@ -124,12 +125,13 @@ const roomKey = (project: string) => `rooms/${project}`;
 const botKey = (name: string) => `bots/${name}`;
 const memoryKey = (name: string) => `bots/${name}/memory`;
 const dayKey = (name: string, day: string) => `bots/${name}/spent/${day}`;
+const listedKey = (name: string, runId: string) => `bots/${name}/threads/${runId}`;
 // A task's worktree, beside the workflows folder as the PR loop's and the team's are: in the home, by default.
 const botFolder = (runId: string) => NodePath.join(import.meta.dirname, "..", "bots", runId);
 // A thread whose usage can't be read is counted as unpriced, never as $0.
 const UNREAD = { pricedUsd: 0, costUsd: null };
 
-/** What the task's thread has spent, added to its day once for the run. */
+/** What the listed thread has spent, added to its day once for the run: from the body as it ends, or from onEnd. */
 const countSpent = (name: string, runId: string, listed: typeof Listed.Type) =>
   Effect.gen(function* () {
     const used = yield* threads.usage(listed.thread).pipe(Effect.orElseSucceed(() => UNREAD));
@@ -174,10 +176,17 @@ const bot = workflow(
     payload: BotPayload,
     returns: BotResult,
     asks: { spend: "Bots at their day's cap" },
-    // However the run ends, its worktree goes, and its branch with it when origin holds all of it. Cleanup never fails
-    // the run: what it can't remove, it names in the server's log.
+    // However the run ends, a cancel too, its thread's spend goes to its day once. Then its worktree goes, and its
+    // branch with it when origin holds all of it. Cleanup never fails the run: what it can't remove, it names in the
+    // server's log.
     onEnd: (payload, end) =>
       Effect.gen(function* () {
+        const listed = store.entry(listedKey(payload.name, end.id), Listed);
+        const thread = Option.getOrNull(yield* listed.get);
+        if (thread !== null) {
+          yield* countSpent(payload.name, end.id, thread);
+          yield* listed.delete;
+        }
         const left = yield* Effect.promise(async () => {
           const left: Array<string> = [];
           const path = botFolder(end.id);
@@ -225,7 +234,7 @@ const bot = workflow(
             agent.try("report", { thread: read.room, brief: text, timeout: "30 minutes" }),
             (posted: { outcome: string }) => posted.outcome === "done",
           );
-    // The task's thread once known, and what it spent once counted: once, after its last turn.
+    // The task's thread once listed, and what it spent once counted: once, after its last turn.
     let listed: typeof Listed.Type | null = null;
     let cost: typeof Spent.Type | null = null;
     let ceiling: number | null = null;
@@ -344,20 +353,41 @@ const bot = workflow(
       ),
     );
 
-    // A turn that dies is tried again on a thread of its own, unless the thread holds a ceiling, whose count a new
-    // query could start afresh (TEAM.md, "Spend").
-    const work = yield* agent.try("work", {
+    // The task's thread opens with a short turn, and is listed before its work starts, so its spend reaches the day
+    // however the run ends, a cancel included (onEnd). It is tried once: a retry would be a thread nothing lists.
+    const opened = yield* agent.try("thread", {
       project: own.project,
       workspace: { type: "existing_worktree", worktreePath: path, branch },
       model: modelFor(own.agent, ceiling ?? undefined),
-      ...capped,
+      retry: false,
       title: botTitle(name, payload.text),
+      brief: openerBrief(name),
+      timeout: "10 minutes",
+    });
+    if (opened.thread !== undefined) {
+      const thread = { day: today.day, thread: opened.thread };
+      yield* step(
+        "thread/listed",
+        { returns: Schema.Boolean },
+        Effect.as(store.entry(listedKey(name, run.id), Listed).set(thread), true),
+      );
+      listed = thread;
+    }
+    if (opened.outcome === "failed") {
+      return yield* finish("failed", `the agent couldn't take the task: ${opened.reason}`, {
+        notes: [noCap],
+      });
+    }
+    // Its turns go on in that thread: a turn that dies is tried again there, unless the thread holds a ceiling, whose
+    // count a new query could start afresh (TEAM.md, "Spend").
+    const thread = opened.thread;
+    const work = yield* agent.try("work", {
+      thread,
+      ...capped,
       brief: botBrief({ bot: own, memory, text: payload.text, branch, ceiling }),
       returns: Work,
       timeout: "2 hours",
     });
-    if (work.thread !== undefined) listed = { day: today.day, thread: work.thread };
-    const thread = work.thread;
     // Why a turn failed: on a thread with a ceiling, maybe at it (an agent stopped there fails its turn), with its spend.
     const failedTurn = (reason: string) =>
       Effect.map(counted, (spent) =>
