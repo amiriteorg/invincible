@@ -55,8 +55,9 @@ async function madeBefore({ project, path, branch, commit }) {
 
 /**
  * A new worktree at `path` on a new `branch`, from `origin`'s `base` as just fetched. Safe to run again, as below. With
- * `track: false` the branch has no upstream, which git would write to the repository's config: worktrees made at once
- * then don't collide on its lock (a bot's, BOTS.md).
+ * `track: false` the branch has no upstream, which git would write to the repository's config (a bot's, BOTS.md). A
+ * repository's worktrees are made one at a time: git's `worktree add` fills a new worktree's admin files after making
+ * them, and another git process reading them meanwhile fails ("failed to read .../commondir").
  */
 export async function addWorktree({ project, path, branch, base, track = true }) {
   if (await madeBefore({ project, path, branch, commit: `origin/${base}` })) return;

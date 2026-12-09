@@ -22,6 +22,16 @@ const Budget = Schema.Struct({
   // Each party's budget (TEAM.md, "Spend"), fixed at the split: as set (`start`), and as adding raised it (`shares`).
   shares: Schema.optional(Schema.Record(Schema.String, Schema.Number)),
   start: Schema.optional(Schema.Record(Schema.String, Schema.Number)),
+  // Each party's spend when a person last added to its budget: each thread's priced, and its threads that couldn't be.
+  added: Schema.optional(
+    Schema.Record(
+      Schema.String,
+      Schema.Struct({
+        threads: Schema.Record(Schema.String, Schema.Number),
+        unpriced: Schema.Array(Schema.String),
+      }),
+    ),
+  ),
   // The steps whose raise is in it, each applied once though its step run again.
   applied: Schema.optional(Schema.Array(Schema.String)),
 });
@@ -79,13 +89,10 @@ const readSpend = (team, parts = []) =>
     };
   });
 
-// What `party`'s threads have used: `part-2` is every `part-2-…` thread.
-const spentBy = (used, party) =>
-  spentOf(
-    used
-      .filter((one) => one.who === party || one.who.startsWith(`${party}-`))
-      .map((one) => one.usage),
-  );
+// `party`'s threads, and what they have used: `part-2` is every `part-2-…` thread.
+const threadsOf = (used, party) =>
+  used.filter((one) => one.who === party || one.who.startsWith(`${party}-`));
+const spentBy = (used, party) => spentOf(threadsOf(used, party).map((one) => one.usage));
 
 // A part's own budget, its thread names' `prefix` (`part-2-`): its share from the split, else `partUsd`.
 const partBudget = (budget, prefix) => {
@@ -197,19 +204,45 @@ export function setShares(name, team, shares) {
   );
 }
 
+// What a person's last add to `party`'s budget has left when some of its spend can't be priced or read: what the add
+// gave, less each thread's priced rise since (one's fall never offsets another's). Nothing before an add, or once a
+// thread that could be read then, or opened since, can't be: it may have spent all of it.
+const addLeft = (budget, party, mine) => {
+  const at = budget.added?.[party];
+  if (at === undefined) return 0;
+  if (mine.some((one) => one.usage.costUsd === null && !at.unpriced.includes(one.who))) return 0;
+  const since = mine.reduce(
+    (sum, one) => sum + Math.max(0, one.usage.pricedUsd - (at.threads[one.who] ?? 0)),
+    0,
+  );
+  return (budget.start?.[party] ?? 0) - since;
+};
+
 /**
- * What `party`'s budget leaves, all its threads' spend taken off, in whole cents down: a new thread's ceiling. Before
- * the split (the planner), the run's budget less what the run has spent. Null without a budget for it.
+ * What `party`'s budget leaves, all its threads' spend taken off, and no more than the run's budget leaves, in whole
+ * cents down: a new thread's ceiling. Spend that can't be priced or read is taken as all the party had before a person
+ * last added: its new threads hold what that add has left, and nothing before an add. Before the split (the planner),
+ * what the run's budget leaves. Null without a budget for it.
  */
 export function leftFor(name, { team, party }) {
   return T3.step(
     name,
     { returns: Schema.NullOr(Schema.Number) },
     Effect.map(readUsed(team), ({ budget, used }) => {
+      const run =
+        budget.totalUsd === undefined
+          ? Number.POSITIVE_INFINITY
+          : budget.totalUsd - spentOf(used.map((one) => one.usage)).pricedUsd;
       const share = budget.shares?.[party];
-      if (share !== undefined) return cents(share - spentBy(used, party).pricedUsd);
+      if (share !== undefined) {
+        const mine = threadsOf(used, party);
+        const spent = spentOf(mine.map((one) => one.usage));
+        const known = share - spent.pricedUsd;
+        const left = spent.unpriced ? Math.min(known, addLeft(budget, party, mine)) : known;
+        return cents(Math.min(left, run));
+      }
       if (budget.shares !== undefined || budget.totalUsd === undefined) return null;
-      return cents(budget.totalUsd - spentOf(used.map((one) => one.usage)).pricedUsd);
+      return cents(run);
     }),
   );
 }
@@ -243,8 +276,8 @@ export function ceilingsPassed(name, team) {
 /**
  * The team's look at parts that stopped (`stopped`: `{ id, party }`), on a budget or a ceiling, as `why` says: it asks a
  * person once, with each one's spend against its budget and what adding gives. Adding gives each its budget from the
- * split again, and the run's budget as much in all, in one write that names this step, so a replay applies it once.
- * Whether to go on.
+ * split again, and the run's budget as much in all, keeping each one's spend then (for `leftFor`), in one write that
+ * names this step, so a replay applies it once. Whether to go on.
  */
 export function raiseShares(name, { team, stopped, why }) {
   const { step, ask } = T3;
@@ -252,23 +285,35 @@ export function raiseShares(name, { team, stopped, why }) {
     const read = yield* step(
       name,
       {
-        returns: Schema.Array(
-          Schema.Struct({ spent: Spent, shareUsd: Schema.Number, addUsd: Schema.Number }),
-        ),
+        returns: Schema.Struct({
+          parts: Schema.Array(
+            Schema.Struct({ spent: Spent, shareUsd: Schema.Number, addUsd: Schema.Number }),
+          ),
+          // The run's spend against its budget when that budget is spent too: the question names it.
+          run: Schema.NullOr(Schema.Struct({ spent: Spent, budgetUsd: Schema.Number })),
+        }),
       },
-      Effect.map(readUsed(team), ({ budget, used }) =>
-        stopped.map(({ party }) => ({
-          spent: spentBy(used, party),
-          shareUsd: budget.shares?.[party] ?? 0,
-          addUsd: budget.start?.[party] ?? 0,
-        })),
-      ),
+      Effect.map(readUsed(team), ({ budget, used }) => {
+        const total = spentOf(used.map((one) => one.usage));
+        return {
+          parts: stopped.map(({ party }) => ({
+            spent: spentBy(used, party),
+            shareUsd: budget.shares?.[party] ?? 0,
+            addUsd: budget.start?.[party] ?? 0,
+          })),
+          run:
+            budgetReached(budget, { total }) === null
+              ? null
+              : { spent: total, budgetUsd: budget.totalUsd },
+        };
+      }),
     );
     const answer = yield* ask(`${name}/ask`, {
       kind: "spend",
       title: ceilingQuestion(
         why,
-        stopped.map((one, at) => ({ id: one.id, ...read[at] })),
+        stopped.map((one, at) => ({ id: one.id, ...read.parts[at] })),
+        read.run,
       ),
       choices: ["add", "give up"],
       timeout: "3 days",
@@ -278,26 +323,34 @@ export function raiseShares(name, { team, stopped, why }) {
     yield* step(
       key,
       { returns: Schema.Boolean },
-      Effect.as(
-        budgetOf(team).update((current) => {
+      Effect.gen(function* () {
+        const { used } = yield* readUsed(team);
+        yield* budgetOf(team).update((current) => {
           const budget = Option.getOrElse(current, () => ({}));
           if (budget.applied?.includes(key)) return budget;
           const shares = { ...budget.shares };
-          let added = 0;
+          const added = { ...budget.added };
+          let sum = 0;
           for (const { party } of stopped) {
             const more = budget.start?.[party] ?? 0;
             shares[party] = (shares[party] ?? 0) + more;
-            added += more;
+            sum += more;
+            const mine = threadsOf(used, party);
+            added[party] = {
+              threads: Object.fromEntries(mine.map((one) => [one.who, one.usage.pricedUsd])),
+              unpriced: mine.flatMap((one) => (one.usage.costUsd === null ? [one.who] : [])),
+            };
           }
           return {
             ...budget,
             shares,
-            ...(budget.totalUsd === undefined ? {} : { totalUsd: budget.totalUsd + added }),
+            added,
+            ...(budget.totalUsd === undefined ? {} : { totalUsd: budget.totalUsd + sum }),
             applied: [...(budget.applied ?? []), key],
           };
-        }),
-        true,
-      ),
+        });
+        return true;
+      }),
     );
     return true;
   });

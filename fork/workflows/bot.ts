@@ -323,7 +323,8 @@ const bot = workflow(
     const branch = botBranch(name, run.id);
     const path = botFolder(run.id);
     // A message reaching several bots makes their worktrees at once: untracked, no branch writes the repository's
-    // config, whose lock two of them would collide on; and one at a time a project, so their fetches don't race.
+    // config, whose lock two of them would collide on; and one at a time a project, so neither their fetches nor git's
+    // `worktree add` (which another git process can meet half-made) race.
     const made = yield* within(
       `bot-worktrees:${own.project}`,
       { limit: 1 },

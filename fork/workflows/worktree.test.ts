@@ -450,30 +450,26 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "untracked worktrees from origin write nothing to the repository's config, so several made at once all are",
+  "untracked worktrees from origin write nothing to the repository's config, made one at a time as a project's bots make them",
   async () => {
     const { root, project, git, cleanup } = repository();
     try {
       const origin = NodePath.join(root, "origin.git");
       git(root, "clone", "-q", "--bare", project, origin);
       git(project, "remote", "add", "origin", origin);
-      const failed: Array<string> = [];
-      for (let round = 0; round < 10; round++) {
-        const made = await Promise.allSettled(
-          ["a", "b", "c"].map((bot) =>
-            addWorktree({
-              project,
-              path: NodePath.join(root, `${bot}-${round}`),
-              branch: `bot/${bot}/${round}`,
-              base: "main",
-              track: false,
-            }),
-          ),
-        );
-        for (const one of made) if (one.status === "rejected") failed.push(String(one.reason));
-      }
-      NodeAssert.deepEqual(failed, []);
-      // A tracked branch's upstream is a section of the config, which two worktrees made at once both write.
+      // One at a time, as bot.ts's `within` makes them: git's `worktree add` fills a new worktree's admin files after
+      // making them, and a git process reading them meanwhile (another add, a fetch) fails on its empty commondir.
+      for (const bot of ["a", "b", "c"])
+        await addWorktree({
+          project,
+          path: NodePath.join(root, bot),
+          branch: `bot/${bot}`,
+          base: "main",
+          track: false,
+        });
+      for (const bot of ["a", "b", "c"])
+        NodeAssert.equal(git(NodePath.join(root, bot), "branch", "--show-current"), `bot/${bot}`);
+      // A tracked branch's upstream is a section of the config, which every bot's worktree would write.
       NodeAssert.throws(() => git(project, "config", "--get-regexp", "^branch\\.bot/"));
     } finally {
       cleanup();

@@ -22,6 +22,23 @@ export function teamBounds(payload) {
   };
 }
 
+/**
+ * Why a budget, as the payload gives it (before `teamBounds` drops what isn't above 0), can't run, or null: $0 or less
+ * isn't no budget, which is the field left out; and a part's under a cent could never open a thread, as no answer to
+ * add could give it one, a part's budget being no more than `partUsd`.
+ */
+export function budgetProblem(budget = {}) {
+  for (const field of ["totalUsd", "partUsd"]) {
+    const usd = budget[field];
+    if (usd !== undefined && !(usd > 0)) {
+      return `budget.${field} is ${usd}: give more than $0, or leave it out for no budget`;
+    }
+  }
+  return budget.partUsd !== undefined && budget.partUsd < 0.01
+    ? "budget.partUsd is under a cent: a part couldn't open a thread on it; give at least $0.01"
+    : null;
+}
+
 /** Whether `file`, a path from the repository's root, is in `scope`: a file it names, or one under a folder it names. */
 export function inScope(file, scope) {
   return scope.some((entry) => (entry.endsWith("/") ? file.startsWith(entry) : file === entry));
@@ -661,15 +678,19 @@ export const STOPPED_ON_BUDGET = "Stopped on a budget";
 
 /**
  * The question for parts that stopped (`{ id, spent, shareUsd, addUsd }`, `shareUsd` each one's budget), opening with
- * `why`: adding gives each its budget from the split again, `addUsd`, the sum it says.
+ * `why`, and naming the run's budget first when `run` (`{ spent, budgetUsd }`) says it is spent too: adding gives each
+ * part its budget from the split again, `addUsd`, the sum it says.
  */
-export function ceilingQuestion(why, stopped) {
-  const each = stopped
-    .map(
+export function ceilingQuestion(why, stopped, run = null) {
+  const each = [
+    ...(run === null
+      ? []
+      : [`the run, ${costLabel(run.spent)} of its ${dollars(run.budgetUsd)} budget`]),
+    ...stopped.map(
       ({ id, spent, shareUsd }) =>
         `part ${id}, ${costLabel(spent)} of its ${dollars(shareUsd)} budget`,
-    )
-    .join("; ");
+    ),
+  ].join("; ");
   const more = stopped.reduce((sum, one) => sum + one.addUsd, 0);
   return `${why}: ${each}. Add ${dollars(more)}, each part its budget again, or give up?`;
 }

@@ -120,9 +120,9 @@ The `bot` workflow, version 2:
    safe to repeat after a restart: the worktree lib reuses a worktree its step made, as the PR loop's does. `<home>` is
    the workflows folder's parent, the server's home unless `T3CODE_WORKFLOWS` puts the folder elsewhere. The branch
    tracks nothing, so making it writes nothing to the repository's config, and a project's bots make their worktrees one
-   at a time (a `within` lock): a message that reaches several bots doesn't collide on the config's lock or a fetch. For
-   `"pr"`, it then reads the host and repository origin names, before any agent runs; one that names none ends the run
-   `failed`.
+   at a time (a `within` lock): a message that reaches several bots doesn't collide on the config's lock, a fetch, or
+   git's own `worktree add`, whose new worktree another git process can meet half-made. For `"pr"`, it then reads the
+   host and repository origin names, before any agent runs; one that names none ends the run `failed`.
 5. It opens the task's thread with a short turn, `thread`, in that worktree, with the bot's agent and its ceiling on
    the model: the agent replies `ready`. The thread is listed in the store before the work starts (see "Spend").
 6. It runs `work` on that thread, with a 2-hour timeout. The brief carries the instructions, the memory fenced as data,

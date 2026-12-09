@@ -6,6 +6,7 @@ import * as NodeTest from "node:test";
 
 import {
   agentFor,
+  budgetProblem,
   budgetReached,
   byOwner,
   cents,
@@ -109,6 +110,23 @@ NodeTest.test(
     );
     // One part is the team with no planner.
     NodeAssert.equal(teamBounds({ maxParts: 1 }).maxParts, 1);
+    // The budget as given: a part's under a cent is refused, as no answer to add could give a part a cent, and $0 or
+    // less isn't taken as no budget. A field left out is none.
+    NodeAssert.equal(
+      budgetProblem({ totalUsd: 1, partUsd: 0.004 }),
+      "budget.partUsd is under a cent: a part couldn't open a thread on it; give at least $0.01",
+    );
+    NodeAssert.equal(
+      budgetProblem({ partUsd: 0 }),
+      "budget.partUsd is 0: give more than $0, or leave it out for no budget",
+    );
+    NodeAssert.equal(
+      budgetProblem({ totalUsd: -1, partUsd: 0.5 }),
+      "budget.totalUsd is -1: give more than $0, or leave it out for no budget",
+    );
+    NodeAssert.equal(budgetProblem({ totalUsd: 1, partUsd: 0.01 }), null);
+    NodeAssert.equal(budgetProblem({ totalUsd: 1 }), null);
+    NodeAssert.equal(budgetProblem(undefined), null);
   },
 );
 
@@ -959,6 +977,15 @@ NodeTest.test(
         { id: "ui", spent: spent(0.4), shareUsd: 0.31, addUsd: 0.31 },
       ]),
       "Stopped on a budget: part api, $0.40 of its $0.31 budget; part ui, $0.40 of its $0.31 budget. Add $0.62, each part its budget again, or give up?",
+    );
+    // A part the run's budget stopped while under its own: the question names the run's budget first.
+    NodeAssert.equal(
+      ceilingQuestion(
+        STOPPED_ON_BUDGET,
+        [{ id: "ui", spent: spent(0), shareUsd: 0.31, addUsd: 0.31 }],
+        { spent: spent(1.05), budgetUsd: 1 },
+      ),
+      "Stopped on a budget: the run, $1.05 of its $1.00 budget; part ui, $0.00 of its $0.31 budget. Add $0.31, each part its budget again, or give up?",
     );
     // A split that gives a party $0 starts no part on it: its thread couldn't open, and adding its share adds nothing.
     // The question says so, and adding to the run's budget splits again.
