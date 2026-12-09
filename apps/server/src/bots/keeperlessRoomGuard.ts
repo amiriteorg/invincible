@@ -13,11 +13,18 @@ const ROOMS_PREFIX = "rooms/";
 const ROOMS_END = prefixUpperBound(ROOMS_PREFIX);
 const decodeRoomJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
+export class KeeperlessRoomGuardError extends Schema.TaggedError<KeeperlessRoomGuardError>()(
+  "KeeperlessRoomGuardError",
+  { reason: Schema.String },
+) {}
+
 export class KeeperlessRoomGuard extends Context.Service<
   KeeperlessRoomGuard,
   {
     /** True when `threadId` is registered in `workflow_store` as a keeper-less bot room (`keeper: false`). */
-    readonly isKeeperlessRoom: (threadId: ThreadId) => Effect.Effect<boolean>;
+    readonly isKeeperlessRoom: (
+      threadId: ThreadId,
+    ) => Effect.Effect<boolean, KeeperlessRoomGuardError>;
   }
 >()("t3/bots/keeperlessRoomGuard") {}
 
@@ -33,7 +40,14 @@ const make = Effect.gen(function* () {
         sql`key >= ${ROOMS_PREFIX}`,
         ...(ROOMS_END === null ? [] : [sql`key < ${ROOMS_END}`]),
       ])}
-    `.pipe(Effect.orElseSucceed(() => []));
+    `.pipe(
+      Effect.mapError(
+        (error) =>
+          new KeeperlessRoomGuardError({
+            reason: `Could not verify whether thread ${threadId} is a keeper-less bot room: ${String(error)}`,
+          }),
+      ),
+    );
     for (const row of rows) {
       const parsed = decodeRoomJson(row.value_json);
       if (Option.isNone(parsed)) continue;
@@ -49,3 +63,13 @@ const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(KeeperlessRoomGuard, make);
+
+/** Unit-test layer for isolated ThreadManagementService tests that have no workflow_store table. */
+export const layerAllowAll = Layer.succeed(
+  KeeperlessRoomGuard,
+  KeeperlessRoomGuard.of({
+    isKeeperlessRoom: Effect.fn("KeeperlessRoomGuard.isKeeperlessRoom")(function () {
+      return Effect.succeed(false);
+    }),
+  }),
+);

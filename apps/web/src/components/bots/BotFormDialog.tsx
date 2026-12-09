@@ -10,12 +10,19 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { BotDeliver, BotRecord, EnvironmentId, ServerProvider } from "@t3tools/contracts";
+import {
+  AuthSourceControlWriteScope,
+  type BotDeliver,
+  type BotRecord,
+  type EnvironmentId,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { InfoIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { serverEnvironment } from "../../state/server";
+import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
@@ -123,6 +130,7 @@ export function BotFormDialog({
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const canWriteSourceControl = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
   const setBot = useAtomCommand(serverEnvironment.setBot);
 
   const selectedProvider = providers.find(
@@ -163,6 +171,15 @@ export function BotFormDialog({
     const built = botDraftToRecordInput(draft, project, selectedProvider);
     if (!built.ok) {
       setError(built.error);
+      return;
+    }
+    if (
+      !canWriteSourceControl &&
+      (built.record.deliver === "branch" || built.record.deliver === "pr")
+    ) {
+      setError(
+        "Source-control write permission is required to save bots that push branches or open pull requests.",
+      );
       return;
     }
     setSaving(true);
@@ -324,11 +341,17 @@ export function BotFormDialog({
                     <SelectValue>{deliverOption.label}</SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
-                    {DELIVER_OPTIONS.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
+                    {DELIVER_OPTIONS.map((option) => {
+                      const requiresWrite = option.value === "branch" || option.value === "pr";
+                      const disabled = requiresWrite && !canWriteSourceControl;
+                      return (
+                        <SelectItem key={option.value} value={option.value} disabled={disabled}>
+                          {disabled
+                            ? `${option.label} (requires source-control write)`
+                            : option.label}
+                        </SelectItem>
+                      );
+                    })}
                   </SelectPopup>
                 </Select>
               </FormField>

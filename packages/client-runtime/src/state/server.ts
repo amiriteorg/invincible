@@ -2202,7 +2202,6 @@ export function createServerEnvironmentAtoms<R, E>(
               (run) =>
                 run.workflow === "bot" || run.workflow === "room" || run.workflow === "room-open",
             )
-            .slice(0, 20)
             .map((run) => `${run.runId}:${run.status}:${run.endedAt ?? ""}`)
             .join("|");
           return `${live.definition?.revision ?? 0}:${activeSignature}`;

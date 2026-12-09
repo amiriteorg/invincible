@@ -1,4 +1,5 @@
 import {
+  BOT_MESSAGE_MAX_CHARS,
   type BotActiveRun,
   type BotListItem,
   type BotRecord,
@@ -16,11 +17,13 @@ import {
   type BotsSetInput,
   type BotsSetResult,
   CommandId,
+  isBotReportText,
   type ModelSelection,
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
+import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import * as Context from "effect/Context";
@@ -33,6 +36,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import {
   addressed,
+  agentDriverProblems,
   claimRoom,
   dayOf,
   dayReached,
@@ -43,6 +47,7 @@ import {
   roomThread,
   rosterOf,
   settleRoom,
+  STALE_RPC_CLAIM_MS,
 } from "../../../../fork/workflows/lib/bot.mjs";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -128,7 +133,10 @@ function toStoredRecord(bot: BotRecord): Record<string, unknown> {
   };
 }
 
-function toContractRoom(entry: unknown): {
+function toContractRoom(
+  entry: unknown,
+  nowMs?: number,
+): {
   readonly room: BotRoom | null;
   readonly claimedBy: string | null;
 } {
@@ -147,7 +155,14 @@ function toContractRoom(entry: unknown): {
     isRecord(entry) && typeof entry.claimedBy === "string" && entry.claimedBy.trim() !== ""
       ? entry.claimedBy
       : null;
-  return { room: null, claimedBy };
+  const staleRpc =
+    claimedBy !== null &&
+    nowMs !== undefined &&
+    claimedBy.startsWith("rpc:") &&
+    (!isRecord(entry) ||
+      typeof entry.claimedAt !== "number" ||
+      nowMs - entry.claimedAt >= STALE_RPC_CLAIM_MS);
+  return { room: null, claimedBy: staleRpc ? null : claimedBy };
 }
 
 function workflowNameOf(tag: string): string {
@@ -218,22 +233,69 @@ const make = Effect.gen(function* () {
 
   const roomKey = (project: string) => `rooms/${project}`;
   const botKey = (name: string) => `bots/${name}`;
+  const botMemoryKey = (name: string) => `bots/${name}/memory`;
 
-  const resolveNonCodexModel = Effect.fn("BotsService.resolveNonCodexModel")(function* (
-    project: string,
+  const resolveRegisteredProject = Effect.fn("BotsService.resolveRegisteredProject")(function* (
+    rawProject: string,
   ) {
-    const foundProject = yield* projects
-      .getByWorkspaceRoot(project)
+    const found = yield* projects
+      .getByWorkspaceRoot(rawProject)
       .pipe(
         Effect.mapError(
-          () => new BotsRequestError({ message: `Could not look up project ${project}.` }),
+          () => new BotsRequestError({ message: `Could not look up project ${rawProject}.` }),
         ),
       );
-    if (Option.isNone(foundProject)) {
+    if (Option.isNone(found)) {
       return yield* new BotsRequestError({
-        message: `No project is registered at ${project}.`,
+        message: `No project is registered at ${rawProject}.`,
       });
     }
+    return found.value;
+  });
+
+  const resolveCanonicalProjectPath = Effect.fn("BotsService.resolveCanonicalProjectPath")(
+    function* (rawProject: string) {
+      const found = yield* projects
+        .getByWorkspaceRoot(rawProject)
+        .pipe(
+          Effect.mapError(
+            () => new BotsRequestError({ message: `Could not look up project ${rawProject}.` }),
+          ),
+        );
+      return Option.isSome(found)
+        ? found.value.workspaceRoot
+        : normalizeProjectPathForComparison(rawProject);
+    },
+  );
+
+  const resolveProviderDriver = Effect.fn("BotsService.resolveProviderDriver")(function* (
+    instanceId: string,
+  ) {
+    const allProviders = yield* providers.getProviders.pipe(
+      Effect.mapError(
+        () => new BotsRequestError({ message: "Could not read configured providers." }),
+      ),
+    );
+    const match = allProviders.find((provider) => String(provider.instanceId) === instanceId);
+    if (match === undefined) return null;
+    let acpAgentId: string | null = null;
+    if (match.driver === "acpRegistry") {
+      const currentSettings = yield* settings.getSettings.pipe(
+        Effect.mapError(() => new BotsRequestError({ message: "Could not read server settings." })),
+      );
+      const entry = currentSettings.providerInstances[match.instanceId];
+      const config = entry?.config;
+      if (isRecord(config) && config.source !== "local" && typeof config.agentId === "string") {
+        const trimmed = config.agentId.trim();
+        acpAgentId = trimmed.length > 0 ? trimmed : null;
+      }
+    }
+    return { driver: match.driver, acpAgentId };
+  });
+
+  const resolveNonCodexModel = Effect.fn("BotsService.resolveNonCodexModel")(function* (
+    foundProject: Effect.Success<ReturnType<typeof resolveRegisteredProject>>,
+  ) {
     const currentSettings = yield* settings.getSettings.pipe(
       Effect.mapError(() => new BotsRequestError({ message: "Could not read server settings." })),
     );
@@ -244,15 +306,15 @@ const make = Effect.gen(function* () {
     );
     const resolved = resolveProjectSettings(
       currentSettings,
-      foundProject.value.id,
-      foundProject.value,
+      foundProject.id,
+      foundProject,
     ).settings;
     const preferred = resolveNewThreadModelSelection({
       defaultSelection: resolved.defaultModelSelection,
       fallbackSelection: resolved.fallbackModelSelection,
       providers: nonCodexProviders,
       settings: resolved,
-      projectId: foundProject.value.id,
+      projectId: foundProject.id,
       now: DateTime.toEpochMillis(yield* DateTime.now),
     }).selection;
     const fallbackProvider = nonCodexProviders.find(
@@ -271,13 +333,16 @@ const make = Effect.gen(function* () {
               instanceId: ProviderInstanceId.make("claudeAgent"),
               model: "claude-sonnet-4-5",
             };
-    return { projectId: foundProject.value.id, modelSelection };
+    return { projectId: foundProject.id, modelSelection };
   });
 
   const list: BotsService["Service"]["list"] = Effect.fn("BotsService.list")(function* (input) {
     const now = yield* DateTime.now;
-    const day = dayOf(DateTime.toEpochMillis(now));
-    const tag = projectTag(input.project);
+    const nowMs = DateTime.toEpochMillis(now);
+    const day = dayOf(nowMs);
+    const canonicalProject = yield* resolveCanonicalProjectPath(input.project);
+    const comparableProject = normalizeProjectPathForComparison(canonicalProject);
+    const tag = projectTag(canonicalProject);
     const currentSettings = yield* settings.getSettings.pipe(
       Effect.mapError(() => new BotsRequestError({ message: "Could not read server settings." })),
     );
@@ -294,8 +359,8 @@ const make = Effect.gen(function* () {
       botWorkflowRegistered = registered.has("bot");
     }
 
-    const roomRaw = parseJson(yield* kvGet(roomKey(input.project)));
-    const { room, claimedBy } = toContractRoom(roomRaw);
+    const roomRaw = parseJson(yield* kvGet(roomKey(canonicalProject)));
+    const { room, claimedBy } = toContractRoom(roomRaw, nowMs);
     const entries = yield* kvListBots();
 
     const spentByName = new Map<string, BotSpentDay>();
@@ -304,7 +369,11 @@ const make = Effect.gen(function* () {
       const recordMatch = BOT_RECORD_KEY.exec(entry.key);
       if (recordMatch !== null) {
         const botName = recordMatch[1]!;
-        if (isRecord(entry.value) && entry.value.project === input.project) {
+        if (
+          isRecord(entry.value) &&
+          typeof entry.value.project === "string" &&
+          normalizeProjectPathForComparison(entry.value.project) === comparableProject
+        ) {
           rawBots.push({ name: botName, value: entry.value });
         }
         continue;
@@ -357,7 +426,7 @@ const make = Effect.gen(function* () {
     });
 
     return {
-      project: input.project,
+      project: canonicalProject,
       projectTag: tag,
       workflowsEnabled,
       roomWorkflowRegistered,
@@ -370,11 +439,18 @@ const make = Effect.gen(function* () {
   });
 
   const set: BotsService["Service"]["set"] = Effect.fn("BotsService.set")(function* (input) {
-    const parsed = readBot(input.name, input.record);
+    const project = yield* resolveRegisteredProject(input.record.project);
+    const parsed = readBot(input.name, { ...input.record, project: project.workspaceRoot });
     if (parsed.bot === null) {
       return yield* new BotsRequestError({ message: parsed.problems.join("; ") });
     }
+    const provider = yield* resolveProviderDriver(parsed.bot.agent.instanceId);
+    const driverProblems = agentDriverProblems(parsed.bot, provider);
+    if (driverProblems.length > 0) {
+      return yield* new BotsRequestError({ message: driverProblems.join("; ") });
+    }
     const normalized = toContractBotRecord(parsed.bot);
+    const comparableProject = normalizeProjectPathForComparison(normalized.project);
     const key = botKey(normalized.name);
     const conflict = yield* withStoreTransaction(
       Effect.gen(function* () {
@@ -382,7 +458,7 @@ const make = Effect.gen(function* () {
         if (
           isRecord(existing) &&
           typeof existing.project === "string" &&
-          existing.project !== normalized.project
+          normalizeProjectPathForComparison(existing.project) !== comparableProject
         ) {
           return `@${normalized.name} belongs to another project`;
         }
@@ -398,6 +474,8 @@ const make = Effect.gen(function* () {
 
   const remove: BotsService["Service"]["delete"] = Effect.fn("BotsService.delete")(
     function* (input) {
+      const project = yield* resolveRegisteredProject(input.project);
+      const comparableProject = normalizeProjectPathForComparison(project.workspaceRoot);
       const key = botKey(input.name);
       const outcome = yield* withStoreTransaction(
         Effect.gen(function* () {
@@ -407,11 +485,13 @@ const make = Effect.gen(function* () {
           if (
             isRecord(existing) &&
             typeof existing.project === "string" &&
-            existing.project !== input.project
+            normalizeProjectPathForComparison(existing.project) !== comparableProject
           ) {
             return { deleted: false, conflict: `@${input.name} belongs to another project` };
           }
           yield* kvDelete(key);
+          // Clear learned memory on delete so a recreated bot starts clean, while preserving spent/* daily caps.
+          yield* kvDelete(botMemoryKey(input.name));
           return { deleted: true, conflict: null as string | null };
         }),
       );
@@ -424,14 +504,16 @@ const make = Effect.gen(function* () {
 
   const openRoom: BotsService["Service"]["openRoom"] = Effect.fn("BotsService.openRoom")(
     function* (input) {
-      const { projectId, modelSelection } = yield* resolveNonCodexModel(input.project);
+      const project = yield* resolveRegisteredProject(input.project);
+      const { projectId, modelSelection } = yield* resolveNonCodexModel(project);
       const claimId = `rpc:${yield* nextUuid()}`;
-      const key = roomKey(input.project);
+      const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+      const key = roomKey(project.workspaceRoot);
 
       const claimed = yield* withStoreTransaction(
         Effect.gen(function* () {
           const current = parseJson(yield* kvGet(key));
-          const result = claimRoom(current, claimId);
+          const result = claimRoom(current, claimId, { nowMs });
           if (result.go) yield* kvSet(key, result.next);
           return result;
         }),
@@ -449,79 +531,108 @@ const make = Effect.gen(function* () {
           if (next === undefined) yield* kvDelete(key);
           else yield* kvSet(key, next);
         }),
-      );
+      ).pipe(Effect.ignore);
 
-      const threadId = ThreadId.make(`bot-room:${yield* nextUuid()}`);
-      const createCommandId = CommandId.make(`bot-room-create:${yield* nextUuid()}`);
-      const pinCommandId = CommandId.make(`bot-room-pin:${yield* nextUuid()}`);
+      const cleanupThread = (targetThreadId: ThreadId) =>
+        threads
+          .dispatch({
+            type: "thread.delete",
+            commandId: CommandId.make(`bot-room-cleanup:${targetThreadId}`),
+            threadId: targetThreadId,
+            onlyIfUnused: true,
+          })
+          .pipe(Effect.ignore);
 
-      const cleanupThread = threads
-        .dispatch({
-          type: "thread.delete",
-          commandId: CommandId.make(`bot-room-cleanup:${yield* nextUuid()}`),
-          threadId,
-          onlyIfUnused: true,
-        })
-        .pipe(Effect.ignore);
+      let settled = false;
+      let createdThreadId: ThreadId | null = null;
 
-      const createAndPin = Effect.gen(function* () {
-        yield* threads.dispatch({
-          type: "thread.create",
-          commandId: createCommandId,
-          threadId,
-          projectId,
-          title: "Room",
-          titleRenamed: true,
-          modelSelection,
-          runtimeMode: "approval-required",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-          createdBy: "system",
-          creationSource: "server",
-        });
-        yield* threads.dispatch({
-          type: "thread.pin",
-          commandId: pinCommandId,
-          threadId,
-        });
+      return yield* Effect.gen(function* () {
+        const threadId = ThreadId.make(`bot-room:${yield* nextUuid()}`);
+        const createCommandId = CommandId.make(`bot-room-create:${yield* nextUuid()}`);
+        const pinCommandId = CommandId.make(`bot-room-pin:${yield* nextUuid()}`);
+
+        createdThreadId = threadId;
+        yield* Effect.gen(function* () {
+          yield* threads.dispatch({
+            type: "thread.create",
+            commandId: createCommandId,
+            threadId,
+            projectId,
+            title: "Room",
+            titleRenamed: true,
+            modelSelection,
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "system",
+            creationSource: "server",
+          });
+          yield* threads.dispatch({
+            type: "thread.pin",
+            commandId: pinCommandId,
+            threadId,
+          });
+        }).pipe(
+          Effect.mapError(
+            (error) =>
+              new BotsRequestError({
+                message: `Could not create and pin the room thread: ${error.message}`,
+              }),
+          ),
+        );
+
+        const settleResult = yield* withStoreTransaction(
+          Effect.gen(function* () {
+            const current = parseJson(yield* kvGet(key));
+            const result = settleRoom(current, claimId, { threadId, keeper: false });
+            if (result.ours) {
+              yield* kvSet(key, result.next);
+              settled = true;
+            }
+            return result;
+          }),
+        );
+        if (!settleResult.ours) {
+          return yield* new BotsRequestError({
+            message: `Another room took ${key} while this one opened.`,
+          });
+        }
+
+        return { room: { threadId, keeper: false } };
       }).pipe(
-        Effect.mapError(
-          (error) =>
-            new BotsRequestError({
-              message: `Could not create and pin the room thread: ${error.message}`,
-            }),
+        Effect.ensuring(
+          Effect.suspend(() =>
+            settled
+              ? Effect.void
+              : Effect.all(
+                  [
+                    createdThreadId !== null ? cleanupThread(createdThreadId) : Effect.void,
+                    release,
+                  ],
+                  { discard: true },
+                ),
+          ),
         ),
       );
-
-      const created = yield* createAndPin.pipe(
-        Effect.onError(() => Effect.all([cleanupThread, release], { discard: true })),
-      );
-      void created;
-
-      const settled = yield* withStoreTransaction(
-        Effect.gen(function* () {
-          const current = parseJson(yield* kvGet(key));
-          const result = settleRoom(current, claimId, { threadId, keeper: false });
-          if (result.ours) yield* kvSet(key, result.next);
-          return result;
-        }),
-      );
-      if (!settled.ours) {
-        yield* cleanupThread;
-        return yield* new BotsRequestError({
-          message: `Another room took ${key} while this one opened.`,
-        });
-      }
-
-      return { room: { threadId, keeper: false } };
     },
   );
 
   const send: BotsService["Service"]["send"] = Effect.fn("BotsService.send")(function* (input) {
+    const project = yield* resolveRegisteredProject(input.project);
     const text = input.text.trim();
     if (text === "") {
       return yield* new BotsRequestError({ message: "Message text cannot be blank." });
+    }
+    if (input.text.length > BOT_MESSAGE_MAX_CHARS) {
+      return yield* new BotsRequestError({
+        message: `Message text cannot exceed ${BOT_MESSAGE_MAX_CHARS} characters.`,
+      });
+    }
+    if (isBotReportText(input.text)) {
+      return yield* new BotsRequestError({
+        message: "Messages starting with [bot report are reserved for bot reports.",
+      });
     }
     const check = addressed(text, []);
     if (check.refused !== null) {
@@ -547,35 +658,51 @@ const make = Effect.gen(function* () {
     }
 
     const entries = yield* kvListBots();
-    const roster = rosterOf(entries, input.project);
-    const kind = parseStop(text, roster) !== null ? ("stop" as const) : ("message" as const);
+    const roster = rosterOf(entries, project.workspaceRoot);
+    const kind = parseStop(text, roster)?.kind ?? ("message" as const);
     const idempotencyKey = input.idempotencyKey?.trim() || `room-${yield* nextUuid()}`;
 
-    // Post the owner's message before starting `room` so it always precedes fast room/bot reports.
-    const roomRaw = parseJson(yield* kvGet(roomKey(input.project)));
+    const assertIdempotencyMatches = Effect.fnUntraced(function* () {
+      const existing = yield* sql<{ readonly input_json: string }>`
+        SELECT input_json FROM workflow_runs
+        WHERE workflow = 'room' AND idempotency_key = ${idempotencyKey}
+        LIMIT 1
+      `.pipe(Effect.orDie);
+      const row = existing[0];
+      if (row === undefined) return;
+      const previous = parseJson(row.input_json);
+      if (
+        !isRecord(previous) ||
+        previous.project !== project.workspaceRoot ||
+        previous.text !== input.text
+      ) {
+        return yield* new BotsRequestError({
+          message: "Idempotency key was already used for a different room message.",
+        });
+      }
+    });
+
+    yield* assertIdempotencyMatches();
+
+    // Start `room` before recording the owner message so a failed start leaves no orphan room post.
+    const started = yield* workflows
+      .start("room", { project: project.workspaceRoot, text: input.text }, { idempotencyKey })
+      .pipe(Effect.mapError((error) => new BotsRequestError({ message: error.message })));
+
+    yield* assertIdempotencyMatches();
+
+    const roomRaw = parseJson(yield* kvGet(roomKey(project.workspaceRoot)));
     const { room } = toContractRoom(roomRaw);
-    if (room !== null && !room.keeper) {
+    if (room !== null && room.environment === undefined) {
       yield* workflowThreads
         .post({
           threadId: room.threadId,
-          key: `${idempotencyKey}/owner`,
-          text: input.text,
+          key: `${started.runId}/owner`,
+          text: `${input.text} · /workflows?run=${started.runId}`,
           role: "user",
         })
-        .pipe(
-          Effect.catch((error) =>
-            Effect.logWarning("Could not post owner message to keeper-less bot room", {
-              threadId: room.threadId,
-              idempotencyKey,
-              reason: error.reason,
-            }),
-          ),
-        );
+        .pipe(Effect.mapError((error) => new BotsRequestError({ message: error.reason })));
     }
-
-    const started = yield* workflows
-      .start("room", { project: input.project, text: input.text }, { idempotencyKey })
-      .pipe(Effect.mapError((error) => new BotsRequestError({ message: error.message })));
 
     return { runId: started.runId, kind };
   });

@@ -8,6 +8,7 @@ import * as NodePath from "node:path";
 import {
   addSpent,
   addressed,
+  agentDriverProblems,
   applyMemory,
   botBranch,
   botBrief,
@@ -25,6 +26,7 @@ import {
   handoffNote,
   handoffTargetProblem,
   keeperBrief,
+  keeperDriverProblem,
   MAX_HOPS,
   MAX_QUESTIONS,
   memoryNotes,
@@ -169,7 +171,9 @@ const BranchName = Schema.String.check(
     { expected: "a valid git branch name" },
   ),
 );
-const Project = Schema.String.check(Schema.isPattern(/^\//));
+const Project = Schema.String.check(
+  Schema.isPattern(/^(?:\/|[A-Za-z]:[/\\]|\\\\[^\\/]+[/\\][^\\/]+)/u),
+);
 const Text = Schema.String.check(Schema.isPattern(/\S/));
 const HandoffRef = Schema.Struct({
   branch: Schema.optional(BranchName),
@@ -302,8 +306,26 @@ const bot = workflow(
         const raw = Option.getOrNull(yield* store.entry(botKey(name), Schema.Unknown).get);
         const room = roomThread(Option.getOrNull(yield* roomEntry(payload.project).get));
         const entries = yield* store.entries("bots/", Schema.Unknown);
+        const parsed = readBot(name, raw);
+        let botRecord = parsed.bot;
+        const problems = [...parsed.problems];
+        if (botRecord !== null && typeof threads.provider === "function") {
+          const checked = yield* threads.provider(botRecord.agent.instanceId).pipe(
+            Effect.map((provider) => agentDriverProblems(botRecord!, provider)),
+            Effect.catch((error: unknown) =>
+              Effect.succeed([
+                `Could not verify agent instance ${JSON.stringify(botRecord!.agent.instanceId)}: ${error instanceof Error ? error.message : String(error)}`,
+              ]),
+            ),
+          );
+          if (checked.length > 0) {
+            problems.push(...checked);
+            botRecord = null;
+          }
+        }
         return {
-          ...readBot(name, raw),
+          bot: botRecord,
+          problems,
           room,
           projectTag: projectTag(payload.project),
           peers: peersOf(entries, payload.project, name, chain),
@@ -974,14 +996,32 @@ workflow(
     if (isCodex(payload.model)) {
       return yield* stop("Codex isn't the keeper's agent: name another instance");
     }
+    const keeperProblem = yield* step(
+      "provider",
+      { returns: Schema.NullOr(Schema.String) },
+      typeof threads.provider === "function"
+        ? threads.provider(payload.model.instanceId).pipe(
+            Effect.map((provider) => keeperDriverProblem(payload.model.instanceId, provider)),
+            Effect.catch((error: unknown) =>
+              Effect.succeed(
+                `Could not verify keeper agent instance ${JSON.stringify(payload.model.instanceId)}: ${error instanceof Error ? error.message : String(error)}`,
+              ),
+            ),
+          )
+        : Effect.succeed(null),
+    );
+    if (keeperProblem !== null) {
+      return yield* stop(keeperProblem);
+    }
     // One room a project: the run claims its entry in one store update, only where nothing is, before any keeper starts.
     const claim = yield* step(
       "claim",
       { returns: Schema.Struct({ go: Schema.Boolean, held: Schema.NullOr(Schema.String) }) },
       Effect.gen(function* () {
         let said = { go: false, held: null as string | null };
+        const nowMs = Date.now();
         yield* roomEntry(payload.project).update((current: Option.Option<unknown>) => {
-          const claimed = claimRoom(Option.getOrNull(current), run.id);
+          const claimed = claimRoom(Option.getOrNull(current), run.id, { nowMs });
           said = { go: claimed.go, held: claimed.held };
           return claimed.next;
         });

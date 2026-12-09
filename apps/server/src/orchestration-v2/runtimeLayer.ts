@@ -333,6 +333,8 @@ const layerWorkflowsProvided = WorkflowRuntime.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       layerEventSink,
+      ProjectionStore.layer,
+      TurnItemPositionStore.layer,
       layerThreadLaunchProvided,
       layerThreadManagementProvided,
       ThreadIssueService.layer.pipe(Layer.provide(layerOrchestratorProvided)),
@@ -346,7 +348,14 @@ const layerBotsProvided = BotsService.layer.pipe(
     Layer.mergeAll(
       layerWorkflowsProvided,
       WorkflowThreads.layer.pipe(
-        Layer.provide(Layer.merge(layerThreadManagementProvided, layerEventSink)),
+        Layer.provide(
+          Layer.mergeAll(
+            layerThreadManagementProvided,
+            layerEventSink,
+            ProjectionStore.layer,
+            TurnItemPositionStore.layer,
+          ),
+        ),
       ),
       layerThreadManagementProvided,
     ).pipe(Layer.provideMerge(layerProjectService)),

@@ -5,10 +5,19 @@ import { WorkflowRunStatus } from "./workflow.ts";
 
 const BOT_NAME_PATTERN = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/u;
 const BOT_BASE_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/u;
+const BOT_ABSOLUTE_PATH = /^(?:\/|[A-Za-z]:[/\\]|\\\\[^\\/]+[/\\][^\\/]+)/u;
 const BOT_REPORT_PREFIX = /^\s*\[bot report/iu;
+const BOT_ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF]/gu;
+
+export const BOT_MESSAGE_MAX_CHARS = 16_000;
+
+/** Shared [bot report loop-guard matcher: NFKC-normalized with zero-width characters stripped. */
+export function isBotReportText(text: string): boolean {
+  return BOT_REPORT_PREFIX.test(text.normalize("NFKC").replace(BOT_ZERO_WIDTH, ""));
+}
 
 export const BotProjectPath = Schema.String.check(
-  Schema.makeFilter((value) => value.startsWith("/"), {
+  Schema.makeFilter((value) => BOT_ABSOLUTE_PATH.test(value), {
     expected: "an absolute project path",
   }),
 );
@@ -190,9 +199,13 @@ export const BotsOpenRoomResult = Schema.Struct({
 export type BotsOpenRoomResult = typeof BotsOpenRoomResult.Type;
 
 export const BotRoomMessageText = Schema.String.check(
-  Schema.makeFilter((value) => value.trim() !== "" && !BOT_REPORT_PREFIX.test(value), {
-    expected: "a non-blank message that does not start with [bot report",
-  }),
+  Schema.makeFilter(
+    (value) =>
+      value.length <= BOT_MESSAGE_MAX_CHARS && value.trim() !== "" && !isBotReportText(value),
+    {
+      expected: `a non-blank message up to ${BOT_MESSAGE_MAX_CHARS} characters that does not start with [bot report`,
+    },
+  ),
 );
 export type BotRoomMessageText = typeof BotRoomMessageText.Type;
 
@@ -205,7 +218,7 @@ export type BotsSendInput = typeof BotsSendInput.Type;
 
 export const BotsSendResult = Schema.Struct({
   runId: Schema.String,
-  kind: Schema.Literals(["message", "stop"]),
+  kind: Schema.Literals(["message", "stop", "usage"]),
 });
 export type BotsSendResult = typeof BotsSendResult.Type;
 

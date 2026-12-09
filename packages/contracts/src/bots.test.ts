@@ -7,14 +7,16 @@ import {
   BotsListInput,
   BotsOpenRoomInput,
   BotsSendInput,
+  BotsSendResult,
   BotsSetInput,
 } from "./bots.ts";
 import { clientRpcRequiredScopes } from "./clientRpcPermissions.ts";
-import { AuthOrchestrationOperateScope } from "./auth.ts";
+import { AuthOrchestrationOperateScope, AuthSourceControlWriteScope } from "./auth.ts";
 import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
 
 const decodeSet = Schema.decodeUnknownExit(BotsSetInput);
 const decodeSend = Schema.decodeExit(BotsSendInput);
+const decodeSendResult = Schema.decodeUnknownExit(BotsSendResult);
 const decodeList = Schema.decodeExit(BotsListInput);
 const decodeDelete = Schema.decodeExit(BotsDeleteInput);
 const decodeOpenRoom = Schema.decodeExit(BotsOpenRoomInput);
@@ -117,11 +119,24 @@ describe("Bots RPC contracts", () => {
     expect(Exit.isFailure(decode({ project: "/repos/web", text: "  [BOT REPORT] room: hi" }))).toBe(
       true,
     );
+    expect(
+      Exit.isFailure(decode({ project: "/repos/web", text: "\u200B[bot report] @docs: hi" })),
+    ).toBe(true);
+    expect(
+      Exit.isFailure(decode({ project: "/repos/web", text: "［bot report］ @docs: hi" })),
+    ).toBe(true);
+    expect(Exit.isFailure(decode({ project: "/repos/web", text: "a".repeat(16_001) }))).toBe(true);
+    expect(Exit.isSuccess(decode({ project: "/repos/web", text: "a".repeat(16_000) }))).toBe(true);
     expect(Exit.isFailure(decode({ project: "relative/path", text: "hello" }))).toBe(true);
+    expect(Exit.isSuccess(decodeSendResult({ runId: "run-1", kind: "usage" }))).toBe(true);
   });
 
   it("validates BotsListInput, BotsDeleteInput, and BotsOpenRoomInput", () => {
     expect(Exit.isSuccess(decodeList({ project: "/repos/web" }))).toBe(true);
+    expect(Exit.isSuccess(decodeList({ project: "C:\\repos\\web" }))).toBe(true);
+    expect(Exit.isSuccess(decodeList({ project: "C:/repos/web" }))).toBe(true);
+    expect(Exit.isSuccess(decodeList({ project: "\\\\wsl$\\Ubuntu\\repos\\web" }))).toBe(true);
+    expect(Exit.isFailure(decodeList({ project: "C:repos\\web" }))).toBe(true);
     expect(Exit.isFailure(decodeList({ project: "web" }))).toBe(true);
     expect(Exit.isSuccess(decodeDelete({ project: "/repos/web", name: "docs" }))).toBe(true);
     expect(Exit.isFailure(decodeDelete({ project: "/repos/web", name: "all" }))).toBe(true);
@@ -141,12 +156,40 @@ describe("Bots RPC contracts", () => {
     }
     expect(clientRpcRequiredScopes(WS_METHODS.botsList, {})).toEqual([]);
     for (const writeMethod of [
-      WS_METHODS.botsSet,
       WS_METHODS.botsDelete,
       WS_METHODS.botsOpenRoom,
       WS_METHODS.botsSend,
     ]) {
       expect(clientRpcRequiredScopes(writeMethod, {})).toEqual([AuthOrchestrationOperateScope]);
     }
+    const baseSet = {
+      name: "docs",
+      record: {
+        project: "/repos/web",
+        agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true },
+        instructions: "Keep docs right.",
+      },
+    };
+    expect(clientRpcRequiredScopes(WS_METHODS.botsSet, baseSet)).toEqual([
+      AuthOrchestrationOperateScope,
+    ]);
+    expect(
+      clientRpcRequiredScopes(WS_METHODS.botsSet, {
+        ...baseSet,
+        record: { ...baseSet.record, deliver: "answer" },
+      }),
+    ).toEqual([AuthOrchestrationOperateScope]);
+    expect(
+      clientRpcRequiredScopes(WS_METHODS.botsSet, {
+        ...baseSet,
+        record: { ...baseSet.record, deliver: "branch" },
+      }),
+    ).toEqual([AuthOrchestrationOperateScope, AuthSourceControlWriteScope]);
+    expect(
+      clientRpcRequiredScopes(WS_METHODS.botsSet, {
+        ...baseSet,
+        record: { ...baseSet.record, deliver: "pr" },
+      }),
+    ).toEqual([AuthOrchestrationOperateScope, AuthSourceControlWriteScope]);
   });
 });

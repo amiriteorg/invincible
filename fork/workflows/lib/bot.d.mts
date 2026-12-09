@@ -78,10 +78,25 @@ export interface RoomSettleResult {
   readonly ours: boolean;
 }
 
+export interface ResolvedBotProvider {
+  readonly driver: string;
+  readonly acpAgentId?: string | null | undefined;
+}
+
 export const MAX_QUESTIONS: number;
 export const MAX_HOPS: number;
 export const HANDOFF_CHARS: number;
+export const STALE_RPC_CLAIM_MS: number;
 
+export function isBotReport(text: string): boolean;
+export function agentDriverProblems(
+  bot: BotRecord,
+  provider: ResolvedBotProvider | null | undefined,
+): Array<string>;
+export function keeperDriverProblem(
+  instanceId: string,
+  provider: ResolvedBotProvider | null | undefined,
+): string | null;
 export function readBot(name: unknown, raw: unknown): ReadBotResult;
 export function rosterOf(
   entries: ReadonlyArray<{ readonly key: string; readonly value: unknown }>,
@@ -97,7 +112,11 @@ export function dayReached(
   dayUsd: number,
 ): DayReachedResult | null;
 export function roomThread(entry: unknown): RoomThreadRecord | null;
-export function claimRoom(current: unknown, runId: string): RoomClaimResult;
+export function claimRoom(
+  current: unknown,
+  runId: string,
+  options?: { readonly nowMs?: number; readonly staleAfterMs?: number },
+): RoomClaimResult;
 export function settleRoom(
   current: unknown,
   runId: string,

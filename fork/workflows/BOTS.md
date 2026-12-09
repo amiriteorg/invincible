@@ -45,28 +45,35 @@ A bot is its record in the workflow store, `bots/<name>`:
   tasks then run with no cap of their own (see "Spend").
 - `listen`: whether the bot hears messages that name no bot. `true` when left out.
 
-A record with any other field, or one that fails a check, is refused when a task starts, and the room is told why. So
-is a record whose agent isn't marked `ceiling: true` and whose `taskUsd` isn't `"none"`: its task's cap couldn't be
-held. A workflow sees no more of an agent than its instance's id, so the record says which it is.
+A record with any other field, or one that fails a check, is refused when a task starts (and when saved via `bots.set`),
+and the room is told why. Both `bots.set` and task start (`threads.provider`) resolve the agent's driver through
+`ProviderRegistry` rather than relying on the instance's user-chosen name: Codex is always refused, Antigravity requires
+`"taskUsd": "none"` (no `ceiling: true`), `ceiling: true` is accepted only for Claude Code and managed Invincible-Agent
+instances, and unknown instances are refused.
 
 Beside the record, the store holds the bot's memory, `bots/<name>/memory` (see "Memory"), each day's spend,
 `bots/<name>/spent/<YYYY-MM-DD>`, and the thread of each task, `bots/<name>/threads/<run>`, until its run's `onEnd`
 has counted its spend.
 
-Set a record with `invapp workflow store set bots/docs '<json>'`. A change reaches the bot's next task, not one already
-under way. `invapp workflow store list bots/docs/` shows its memory and spend; deleting the record leaves them, until
-they're deleted too.
+Set a record with the Bots panel (`bots.set`, which requires `source-control:write` in addition to
+`orchestration:operate` when `deliver` is `"branch"` or `"pr"`) or `invapp workflow store set bots/docs '<json>'`. A
+change reaches the bot's next task, not one already under way. Deleting a bot via `bots.delete` removes both
+`bots/<name>` and `bots/<name>/memory` while keeping `bots/<name>/spent/*` so delete-and-recreate cannot reset the daily
+cap. `invapp workflow store list bots/docs/` shows its memory and spend.
 
 ## The room
 
 A project has one room, at `rooms/<project>` in the store. It can be opened in two ways:
 
 - **Without a keeper (from the Bots panel, `bots.openRoom`):** creates a pinned `"Room"` thread directly with no LLM
-  turn and stores `{ "threadId": <thread>, "keeper": false }`. Owner messages sent from the Bots panel (or from the
-  room thread's own composer in the app) call `bots.send`, which posts the owner's message run-lessly (`role: "user"`)
-  and starts the `room` workflow directly. Reports from `room` and `bot` post run-lessly (`role: "assistant"`) via
-  `threads.post`, so each message and report spends **0 + 0** room turns. Sending a regular `message.dispatch` to a
-  keeper-less room thread is refused by the server so an un-briefed agent can never wake on it.
+  turn and stores `{ "threadId": <thread>, "keeper": false }`. Its `rpc:` claim carries a `claimedAt` timestamp, is
+  released on failure or interruption, and can be taken over after 5 minutes if a crash leaves it behind. Owner messages
+  sent from the Bots panel (or from the room thread's own composer in the app) call `bots.send`, which starts the `room`
+  workflow first (with client `idempotencyKey` conflict checking) and then appends the owner's message run-lessly
+  (`role: "user"`) with its run link (`· /workflows?run=<id>`). Reports from `room` and `bot` post run-lessly
+  (`role: "assistant"`) via `threads.post`, so each message and report spends **0 + 0** room turns. Every turn-starting
+  command on a keeper-less room thread is refused fail-closed by `KeeperlessRoomGuard` so an un-briefed agent can never
+  wake on it.
 - **With a keeper (`room-open`):**
 
 ```
@@ -266,16 +273,17 @@ date the task started.
 
 ## Agents and the task's cap
 
-| Agent            | Holds the task's cap?                                                                                                                                                                                                                                                                                                                                                |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Claude Code      | Yes. ClaudeAdapterV2 makes `spendCeilingUsd` the SDK's `maxBudgetUsd`. It stops after the request that crosses it, so it can spend up to one request past; the stop ends the turn failed. Its count starts again with a new query, as after a server restart (inferred).                                                                                             |
-| Invincible-Agent | Yes. provider-acp sends it with each prompt as `_meta["invincible-agent/maxBudgetUsd"]`, which the agent takes as its session's ceiling: each prompt gets what the session has left, and it stops before a request that could cross it, ending the turn failed.                                                                                                      |
-| Antigravity      | No. AntigravityAdapterV2 is a flavour of provider-acp's adapter, so the same `_meta` key goes with each prompt; nothing in this repository's Antigravity code reads or maps it, and the key is Invincible-Agent's own (that `agy` ignores it is inferred, not tried). A record that marks an instance whose id starts `antigravity` with `ceiling: true` is refused. |
-| Codex            | Never a bot's agent: refused by its instance's id, as the team refuses it (TEAM.md, "Limits"). An instance named otherwise isn't caught.                                                                                                                                                                                                                             |
+| Agent            | Holds the task's cap?                                                                                                                                                                                                                                                                                                                                                                                      |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code      | Yes. ClaudeAdapterV2 makes `spendCeilingUsd` the SDK's `maxBudgetUsd`. It stops after the request that crosses it, so it can spend up to one request past; the stop ends the turn failed. Its count starts again with a new query, as after a server restart (inferred).                                                                                                                                   |
+| Invincible-Agent | Yes. provider-acp sends it with each prompt as `_meta["invincible-agent/maxBudgetUsd"]`, which the agent takes as its session's ceiling: each prompt gets what the session has left, and it stops before a request that could cross it, ending the turn failed.                                                                                                                                            |
+| Antigravity      | No. AntigravityAdapterV2 is a flavour of provider-acp's adapter, so the same `_meta` key goes with each prompt; nothing in this repository's Antigravity code reads or maps it, and the key is Invincible-Agent's own (that `agy` ignores it is inferred, not tried). Both `bots.set` and `bot` task start refuse `ceiling: true` or a numeric `taskUsd` on any instance backed by the Antigravity driver. |
+| Codex            | Never a bot's or keeper's agent: refused by resolved driver in `bots.set`, `bot` task start, and `room-open` (as well as by `instanceId` prefix in `lib/bot.mjs`).                                                                                                                                                                                                                                         |
 
 An Antigravity bot is allowed with `"budget": { "taskUsd": "none" }` (owner decision, 9 Dec 2026): its adapter ignores
-the cap field and runs on the user's Google sign-in, while each task remains bounded by the 2-hour timeout and the day's
-cap between tasks. The Bots form automatically selects `"taskUsd": "none"` for Antigravity and explains why.
+the cap field and runs on the user's Google sign-in, while each work turn remains bounded by the two-hour timeout (two
+hours per work turn; a task can span up to three work turns across clarifying questions) and the day's cap between
+tasks. The Bots form automatically selects `"taskUsd": "none"` for Antigravity and explains why.
 
 **Writes.** Nothing walls the agent in: it runs in the project's default runtime mode, with the server user's reach,
 and its brief is what keeps it from pushing, opening pull requests, commenting or labelling.
@@ -311,7 +319,7 @@ None of this has run on a zone yet: this is for a trial, by hand, watched, with 
 
 - **The task's cap is held where the agent holds it.** Claude Code and Invincible-Agent bots enforce `taskUsd` with
   `ceiling: true`. Antigravity bots are allowed with `"taskUsd": "none"` (their adapter ignores the cap field and runs
-  on Google sign-in), bounded by the 2-hour timeout and the day's cap between tasks.
+  on Google sign-in), bounded by two hours per work turn and the day's cap between tasks.
 - **Claude Code can pass its ceiling** by one request, and its count starts again with a new query: a server restart
   mid-task, or a follow-up `work/<n>` turn after a clarifying question (since continuing a thread reuses the thread's
   original `maxBudgetUsd` on a fresh SDK query), can let a Claude Code task spend up to its cap again within that

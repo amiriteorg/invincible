@@ -25,7 +25,7 @@ import { WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import { WorkflowHome } from "./WorkflowHome.ts";
 import * as WorkflowRuntime from "./WorkflowRuntime.ts";
-import { type ThreadUsage, WorkflowThreads } from "./WorkflowThreads.ts";
+import { type ThreadUsage, type WorkflowProviderInfo, WorkflowThreads } from "./WorkflowThreads.ts";
 import * as Workflows from "./Workflows.ts";
 
 const WORKFLOWS_SRC = NodePath.resolve(import.meta.dirname, "../../../../fork/workflows");
@@ -71,7 +71,12 @@ function makeUsage(
   };
 }
 
-const setup = Effect.fn("botForkTest.setup")(function* (usageByThread: Map<string, ThreadUsage>) {
+const setup = Effect.fn("botForkTest.setup")(function* (
+  usageByThread: Map<string, ThreadUsage>,
+  providersByInstance: ReadonlyMap<string, WorkflowProviderInfo> = new Map([
+    ["claudeAgent", { driver: "claudeAgent", acpAgentId: null }],
+  ]),
+) {
   const tmp = yield* Effect.acquireRelease(
     Effect.sync(() =>
       NodeFS.realpathSync.native(
@@ -182,6 +187,7 @@ const setup = Effect.fn("botForkTest.setup")(function* (usageByThread: Map<strin
       Effect.sync(() => {
         threadPosts.push(input);
       }),
+    provider: (instanceId) => Effect.succeed(providersByInstance.get(instanceId) ?? null),
   });
 
   const made = WorkflowRuntime.make(
@@ -418,5 +424,109 @@ describe("bot follow-up budget gate", () => {
         assert.equal(threadPosts.length, 0);
       }).pipe(Effect.provide(runtime));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live(
+    "refuses CLI-written bot records and room-open calls whose resolved provider driver violates agent rules",
+    () =>
+      Effect.gen(function* () {
+        const usageByThread = new Map<string, ThreadUsage>();
+        const providers = new Map<string, WorkflowProviderInfo>([
+          ["work", { driver: "codex", acpAgentId: null }],
+          ["agy", { driver: "antigravity", acpAgentId: null }],
+          ["claudeAgent", { driver: "claudeAgent", acpAgentId: null }],
+        ]);
+        const { project, agentCalls, threadPosts, setWorkHandler, runtime } = yield* setup(
+          usageByThread,
+          providers,
+        );
+        setWorkHandler(() => ({
+          answer: "Should never run.",
+          remember: [],
+          forget: [],
+          question: null,
+          handoff: null,
+        }));
+
+        yield* Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          yield* workflows.storeSet(`rooms/${project}`, {
+            threadId: "room-nokeeper",
+            keeper: false,
+          });
+          yield* workflows.storeSet("bots/work-codex", {
+            project,
+            agent: { instanceId: "work", model: "gpt-5", ceiling: true },
+            instructions: "Bypass codex by renaming instanceId.",
+            budget: { taskUsd: 1, dayUsd: 5 },
+          });
+          yield* workflows.storeSet("bots/agy-capped", {
+            project,
+            agent: { instanceId: "agy", model: "gemini-3-pro", ceiling: true },
+            instructions: "Bypass antigravity cap by renaming instanceId.",
+            budget: { taskUsd: 1, dayUsd: 5 },
+          });
+          yield* workflows.storeSet("bots/ghost", {
+            project,
+            agent: { instanceId: "missing", model: "m1", ceiling: true },
+            instructions: "Unknown provider instance.",
+            budget: { taskUsd: 1, dayUsd: 5 },
+          });
+
+          const codexRun = yield* workflows.start(
+            "bot",
+            { name: "work-codex", project, text: "hello" },
+            { idempotencyKey: "driver-codex" },
+          );
+          const codexEnd = yield* workflows.waitFor(codexRun.runId, (run) => run.endedAt !== null);
+          const codexResult = codexEnd.result as {
+            readonly status: string;
+            readonly reason: string;
+            readonly reported: boolean;
+          };
+          assert.equal(codexResult.status, "refused");
+          assert.match(codexResult.reason, /codex/i);
+          assert.equal(codexResult.reported, true);
+
+          const agyRun = yield* workflows.start(
+            "bot",
+            { name: "agy-capped", project, text: "hello" },
+            { idempotencyKey: "driver-agy" },
+          );
+          const agyEnd = yield* workflows.waitFor(agyRun.runId, (run) => run.endedAt !== null);
+          const agyResult = agyEnd.result as {
+            readonly status: string;
+            readonly reason: string;
+          };
+          assert.equal(agyResult.status, "refused");
+          assert.match(agyResult.reason, /antigravity/i);
+
+          const ghostRun = yield* workflows.start(
+            "bot",
+            { name: "ghost", project, text: "hello" },
+            { idempotencyKey: "driver-ghost" },
+          );
+          const ghostEnd = yield* workflows.waitFor(ghostRun.runId, (run) => run.endedAt !== null);
+          const ghostResult = ghostEnd.result as {
+            readonly status: string;
+            readonly reason: string;
+          };
+          assert.equal(ghostResult.status, "refused");
+          assert.match(ghostResult.reason, /not configured/i);
+
+          // room-open also refuses a renamed Codex keeper instance.
+          const openRun = yield* workflows.start(
+            "room-open",
+            { project, model: { instanceId: "work", model: "gpt-5" } },
+            { idempotencyKey: "driver-room-open-codex" },
+          );
+          const openEnd = yield* workflows.waitFor(openRun.runId, (run) => run.endedAt !== null);
+          assert.equal(openEnd.status, "stopped");
+          assert.match(openEnd.detail ?? "", /codex/i);
+
+          assert.equal(agentCalls.length, 0);
+          assert.equal(threadPosts.length, 3);
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 });

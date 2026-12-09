@@ -37,4 +37,7 @@ export const threads = {
               "A thread in a linked environment cannot be posted to directly from this server.",
           }),
         ),
+  /** Resolve a configured provider instance's driver and managed ACP agent id, or null if unknown. */
+  provider: (instanceId: string) =>
+    Effect.flatMap(WorkflowThreads, (all) => all.provider(instanceId)),
 };

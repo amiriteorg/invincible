@@ -959,6 +959,7 @@ const fakeThreads = WorkflowThreads.of({
     return SPENT;
   }),
   post: () => Effect.void,
+  provider: () => Effect.succeed(null),
 });
 const triage = workflow(
   "triage",

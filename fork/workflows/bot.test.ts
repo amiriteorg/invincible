@@ -11,6 +11,7 @@ import * as NodeTest from "node:test";
 import {
   addSpent,
   addressed,
+  agentDriverProblems,
   applyMemory,
   botBranch,
   botBrief,
@@ -29,6 +30,7 @@ import {
   handoffNote,
   handoffTargetProblem,
   keeperBrief,
+  keeperDriverProblem,
   looksSecret,
   MAX_HOPS,
   MAX_QUESTIONS,
@@ -1595,5 +1597,91 @@ NodeTest.test(
     NodeAssert.match(handedOff, /bot\/code\/111122223333/);
     NodeAssert.match(handedOff, /https:\/\/forge\.invalid\/acme\/web\/pull\/42/);
     NodeAssert.match(handedOff, /maximum hand-off depth \(2\): set `handoff` to `null`/);
+  },
+);
+
+NodeTest.test(
+  "addressed and parseStop refuse [bot report prefixes even with NFKC fullwidth or zero-width characters",
+  () => {
+    for (const disguised of [
+      "\u200B[bot report] @docs: loop",
+      "\uFEFF\u2060[bot report] room: loop",
+      "［bot report］ @docs: fullwidth",
+      "  \u200C［BOT REPORT］ room: hi",
+    ]) {
+      const result = addressed(disguised, [{ name: "docs", listen: true }]);
+      NodeAssert.ok(result.refused !== null, `expected refusal for ${JSON.stringify(disguised)}`);
+      NodeAssert.equal(parseStop(disguised, [{ name: "docs", listen: true }]), null);
+    }
+  },
+);
+
+NodeTest.test(
+  "claimRoom allows taking over a stale rpc: claim while protecting fresh rpc: and room-open claims",
+  () => {
+    const t0 = 1_700_000_000_000;
+    const fresh = claimRoom({ claimedBy: "rpc:old", claimedAt: t0 }, "rpc:new", {
+      nowMs: t0 + 60_000,
+    });
+    NodeAssert.equal(fresh.go, false);
+
+    const stale = claimRoom({ claimedBy: "rpc:old", claimedAt: t0 }, "rpc:new", {
+      nowMs: t0 + 10 * 60_000,
+    });
+    NodeAssert.equal(stale.go, true);
+    NodeAssert.deepEqual(stale.next, { claimedBy: "rpc:new", claimedAt: t0 + 10 * 60_000 });
+
+    const missingTimestamp = claimRoom({ claimedBy: "rpc:legacy" }, "rpc:new", {
+      nowMs: t0 + 10 * 60_000,
+    });
+    NodeAssert.equal(missingTimestamp.go, true);
+
+    const workflowClaim = claimRoom({ claimedBy: "wf-run-1", claimedAt: t0 }, "rpc:new", {
+      nowMs: t0 + 24 * 60 * 60_000,
+    });
+    NodeAssert.equal(workflowClaim.go, false);
+  },
+);
+
+NodeTest.test(
+  "agentDriverProblems and keeperDriverProblem enforce driver rules independent of instanceId name",
+  () => {
+    const work = readBot(
+      "docs",
+      record({ agent: { instanceId: "work", model: "m", ceiling: true } }),
+    ).bot!;
+    NodeAssert.ok(agentDriverProblems(work, { driver: "codex" }).some((p) => /codex/i.test(p)));
+    NodeAssert.ok(
+      agentDriverProblems(work, { driver: "antigravity" }).some((p) => /antigravity/i.test(p)),
+    );
+    NodeAssert.deepEqual(agentDriverProblems(work, { driver: "claudeAgent" }), []);
+    NodeAssert.deepEqual(
+      agentDriverProblems(work, { driver: "acpRegistry", acpAgentId: "invincible-agent" }),
+      [],
+    );
+    NodeAssert.ok(
+      agentDriverProblems(work, { driver: "acpRegistry", acpAgentId: "other-agent" }).some((p) =>
+        /ceiling/i.test(p),
+      ),
+    );
+    NodeAssert.ok(agentDriverProblems(work, null).some((p) => /not configured/i.test(p)));
+
+    const agyUncapped = readBot(
+      "triage",
+      record({ agent: { instanceId: "agy", model: "gemini" }, budget: { taskUsd: "none" } }),
+    ).bot!;
+    NodeAssert.deepEqual(agentDriverProblems(agyUncapped, { driver: "antigravity" }), []);
+
+    NodeAssert.match(keeperDriverProblem("work", { driver: "codex" }) ?? "", /codex/i);
+    NodeAssert.match(keeperDriverProblem("ghost", null) ?? "", /not configured/i);
+    NodeAssert.equal(keeperDriverProblem("claude", { driver: "claudeAgent" }), null);
+
+    // Absolute Windows and UNC project paths are accepted while relative paths stay refused.
+    NodeAssert.equal(readBot("docs", record({ project: "C:\\repos\\web" })).problems.length, 0);
+    NodeAssert.equal(
+      readBot("docs", record({ project: "\\\\wsl$\\Ubuntu\\repos\\web" })).problems.length,
+      0,
+    );
+    NodeAssert.ok(readBot("docs", record({ project: "C:relative\\web" })).bot === null);
   },
 );

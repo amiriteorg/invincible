@@ -25,8 +25,9 @@ import {
   SquareIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useState, type KeyboardEvent } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 
+import { randomUUID } from "~/lib/utils";
 import { useProjects } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { providersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/server";
@@ -47,6 +48,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "..
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { BotFormDialog } from "./BotFormDialog";
+import { validateBotRoomMessage } from "./botRoomComposer";
 
 const DELIVER_LABELS: Readonly<Record<BotRecord["deliver"], string>> = {
   answer: "Answer",
@@ -262,6 +264,7 @@ export function ProjectBotsPanel({
     readonly summary: string;
     readonly runId: string;
   } | null>(null);
+  const pendingSendKeyRef = useRef<{ readonly text: string; readonly key: string } | null>(null);
 
   if (selectedProject === null) {
     return (
@@ -285,26 +288,37 @@ export function ProjectBotsPanel({
   const activeRunCount = data?.bots.reduce((total, item) => total + item.activeRuns.length, 0) ?? 0;
 
   const dispatchRoomText = (text: string, label: string, clearComposer: boolean) => {
-    const trimmed = text.trim();
-    if (trimmed === "") return;
-    if (/^\[bot report\b/i.test(trimmed)) {
-      setActionError('Room messages cannot start with "[bot report".');
+    const validated = validateBotRoomMessage(text);
+    if (!validated.ok) {
+      if (text.trim() !== "") setActionError(validated.reason);
       return;
+    }
+    const trimmed = validated.trimmed;
+    const idempotencyKey =
+      clearComposer && pendingSendKeyRef.current?.text === trimmed
+        ? pendingSendKeyRef.current.key
+        : `room-${randomUUID()}`;
+    if (clearComposer) {
+      pendingSendKeyRef.current = { text: trimmed, key: idempotencyKey };
+      setComposerText("");
     }
     setActionError(null);
     setSending(true);
     void sendBotMessage({
       environmentId,
-      input: { project: selectedProject, text: trimmed },
+      input: { project: selectedProject, text: trimmed, idempotencyKey },
     }).then((result) => {
       setSending(false);
       setStoppingTarget(null);
       if (AsyncResult.isFailure(result)) {
+        if (clearComposer) {
+          setComposerText((current) => (current === "" ? trimmed : current));
+        }
         if (isAtomCommandInterrupted(result)) return;
         setActionError(commandFailureText(squashAtomCommandFailure(result)));
         return;
       }
-      if (clearComposer) setComposerText("");
+      if (clearComposer) pendingSendKeyRef.current = null;
       setLastSent({ summary: label, runId: result.value.runId });
       query.refresh();
     });
@@ -375,13 +389,13 @@ export function ProjectBotsPanel({
     }
   };
 
-  const canSend =
+  const canCompose =
     canOperate &&
-    !sending &&
     data !== null &&
     data.room !== null &&
     data.workflowsEnabled &&
     data.roomWorkflowRegistered;
+  const canSend = canCompose && !sending;
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both">
@@ -395,6 +409,8 @@ export function ProjectBotsPanel({
                   if (value !== null) {
                     setActionError(null);
                     setLastSent(null);
+                    setComposerText("");
+                    pendingSendKeyRef.current = null;
                     onSelectProject(value);
                   }
                 }}
@@ -597,7 +613,7 @@ export function ProjectBotsPanel({
                     rows={2}
                     placeholder="Message the room (@name, @all, or stop @name)…"
                     value={composerText}
-                    disabled={!canSend}
+                    disabled={!canCompose}
                     onChange={(event) => {
                       setActionError(null);
                       setComposerText(event.target.value);

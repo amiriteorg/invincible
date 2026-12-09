@@ -658,9 +658,7 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const worktreeRestore = yield* ThreadWorktreeRestore;
-  const keeperlessRoomGuard = Option.getOrUndefined(
-    yield* Effect.serviceOption(KeeperlessRoomGuard.KeeperlessRoomGuard),
-  );
+  const keeperlessRoomGuard = yield* KeeperlessRoomGuard.KeeperlessRoomGuard;
 
   const assertProviderInstanceEnabled: ThreadManagementServiceShape["assertProviderInstanceEnabled"] =
     (input) =>
@@ -856,22 +854,57 @@ const make = Effect.gen(function* () {
     }
   };
 
-  const assertNotKeeperlessRoom = (command: OrchestrationV2ServerCommand) =>
-    command.type !== "message.dispatch" || keeperlessRoomGuard === undefined
-      ? Effect.void
-      : keeperlessRoomGuard.isKeeperlessRoom(command.threadId).pipe(
-          Effect.flatMap((blocked) =>
-            blocked
-              ? Effect.fail(
-                  new Orchestrator.OrchestratorCommandRejectedError({
-                    commandId: command.commandId,
-                    commandType: command.type,
-                    cause: "This room has no keeper; send messages from the Bots panel.",
-                  }),
-                )
-              : Effect.void,
-          ),
-        );
+  const turnStartThreadId = (command: OrchestrationV2ServerCommand): ThreadId | null => {
+    switch (command.type) {
+      case "message.dispatch":
+      case "queued-run.start":
+      case "queue.resume":
+      case "prepared-run.release":
+      case "prepared-run.retry":
+      case "notification.delivery.accept":
+      case "thread.guest-message.submit":
+      case "runtime-request.respond":
+      case "secret_request.record":
+      case "feedback_request.record":
+      case "handoff_request.record":
+      case "link_request.record":
+        return command.threadId;
+      case "thread.metadata.update":
+        return command.continuation !== undefined ? command.threadId : null;
+      case "thread.create":
+        return command.initialMessage !== undefined ? command.threadId : null;
+      case "thread.pull-request-watch.sync":
+        return command.wake !== undefined ? command.threadId : null;
+      default:
+        return null;
+    }
+  };
+
+  const assertNotKeeperlessRoom = (command: OrchestrationV2ServerCommand) => {
+    const threadId = turnStartThreadId(command);
+    if (threadId === null) return Effect.void;
+    return keeperlessRoomGuard.isKeeperlessRoom(threadId).pipe(
+      Effect.mapError(
+        (error) =>
+          new Orchestrator.OrchestratorCommandRejectedError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: error.reason,
+          }),
+      ),
+      Effect.flatMap((blocked) =>
+        blocked
+          ? Effect.fail(
+              new Orchestrator.OrchestratorCommandRejectedError({
+                commandId: command.commandId,
+                commandType: command.type,
+                cause: "This room has no keeper; send messages from the Bots panel.",
+              }),
+            )
+          : Effect.void,
+      ),
+    );
+  };
 
   const dispatch: ThreadManagementServiceShape["dispatch"] = (command) =>
     ensureCommandTranscripts(command).pipe(
@@ -2292,6 +2325,7 @@ export const layer: Layer.Layer<
 > = Layer.effect(ThreadManagementService, make).pipe(
   Layer.provide(layerLegacyV1ThreadImporterNoop),
   Layer.provide(layerThreadWorktreeRestoreNoop),
+  Layer.provide(KeeperlessRoomGuard.layerAllowAll),
   Layer.provide(ThreadCommandExecutor.layer),
 );
 
@@ -2300,6 +2334,7 @@ export const layerWithLegacyImporter: Layer.Layer<
   never,
   | LegacyV1ThreadImporter.LegacyV1ThreadImporter
   | ThreadWorktreeRestore
+  | KeeperlessRoomGuard.KeeperlessRoomGuard
   | Orchestrator.OrchestratorV2
   | ProviderSessionManager.ProviderSessionManagerV2
   | ServerSettings.ServerSettingsService

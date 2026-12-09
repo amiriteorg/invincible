@@ -74,7 +74,7 @@ import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
   encodeComposerContextFragment,
 } from "@t3tools/shared/composerContextClipboard";
-import { newMessageId, newThreadId } from "~/lib/utils";
+import { newMessageId, newThreadId, randomUUID } from "~/lib/utils";
 import { planAdvanceToNextThread } from "../../advanceToNextThread";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { readPendingWorkspaceDefault } from "../../lib/draftWorkspaceDefaults";
@@ -111,6 +111,12 @@ import { environmentServerConfigsAtom, serverEnvironment } from "../../state/ser
 import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
+import {
+  resolveKeeperlessRoomRoute,
+  roomRouteWarningCopy,
+  sendKeeperlessRoomDraft,
+  validateBotRoomMessage,
+} from "../bots/botRoomComposer";
 import { threadEnvironment } from "../../state/threads";
 import { vcsEnvironment } from "../../state/vcs";
 import { runMobileComposerTransition } from "./draftHeroTransition";
@@ -430,20 +436,20 @@ export function useComposerSend(input: ComposerSendInput) {
     isServerThread &&
     activeThread !== undefined &&
     activeProject !== null &&
-    workflowEnvIds.includes(environmentId) &&
-    (activeThread.title === "Room" || activeThread.pinnedAt != null)
+    workflowEnvIds.includes(environmentId)
       ? serverEnvironment.botsList({
           environmentId,
           input: { project: activeProject.workspaceRoot },
         })
       : null;
   const roomBots = useEnvironmentQuery(roomLookup);
-  const isKeeperlessRoom =
-    activeThread !== undefined &&
-    roomBots.data?.room !== null &&
-    roomBots.data?.room !== undefined &&
-    roomBots.data.room.threadId === activeThread.id &&
-    !roomBots.data.room.keeper;
+  const roomRoute = resolveKeeperlessRoomRoute({
+    lookupActive: roomLookup !== null,
+    threadId: activeThread?.id,
+    data: roomBots.data,
+    isPending: roomBots.isPending,
+    error: roomBots.error,
+  });
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
   const clearComposerDraftContent = useComposerDraftStore((store) => store.clearComposerContent);
   const sendToMultipleModels = useMultipleModelSend({
@@ -599,9 +605,21 @@ export function useComposerSend(input: ComposerSendInput) {
       });
       return;
     }
+    // Wait for room lookup before choosing regular dispatch so a cold-open keeper-less room cannot misroute.
+    if (roomRoute.kind === "pending" || roomRoute.kind === "error") {
+      if (roomRoute.kind === "error") roomBots.refresh();
+      const warning = roomRouteWarningCopy(roomRoute);
+      toastManager.add(
+        stackedThreadToast({
+          type: "warning",
+          title: warning.title,
+          description: warning.description,
+        }),
+      );
+      return;
+    }
     // Keeper-less bot rooms never start an agent turn; route composer sends straight to bots.send.
-    if (isKeeperlessRoom && activeProject !== null) {
-      const trimmed = promptAtSend.trim();
+    if (roomRoute.kind === "keeperless" && activeProject !== null) {
       if (directAnnotation || draftHasNonPromptContent(composerDraftTarget)) {
         toastManager.add(
           stackedThreadToast({
@@ -614,41 +632,58 @@ export function useComposerSend(input: ComposerSendInput) {
         );
         return;
       }
-      if (trimmed === "") return;
-      if (/^\[bot report\b/i.test(trimmed)) {
+      if (promptAtSend.trim() === "") return;
+      const validated = validateBotRoomMessage(promptAtSend);
+      if (!validated.ok) {
         toastManager.add(
           stackedThreadToast({
             type: "warning",
             // oxlint-disable-next-line t3code/no-untranslated-copy -- the fork's words, in English until it translates them (FORK.md)
             title: "Message not sent to bot room",
-            // oxlint-disable-next-line t3code/no-untranslated-copy -- the fork's words, in English until it translates them (FORK.md)
-            description: 'Room messages cannot start with "[bot report".',
+            description: validated.reason,
           }),
         );
         return;
       }
-      sendInFlightRef.current = true;
-      const sent = await sendBotMessage({
-        environmentId,
-        input: { project: activeProject.workspaceRoot, text: trimmed },
-      }).finally(() => {
-        sendInFlightRef.current = false;
+      await sendKeeperlessRoomDraft({
+        promptAtSend,
+        idempotencyKey: `room-${randomUUID()}`,
+        clearDraft: () => {
+          setComposerDraftPrompt(composerDraftTarget, "");
+          if (isCurrentRouteThread()) {
+            promptRef.current = "";
+            composerRef.current?.resetCursorState();
+          }
+        },
+        readCurrentDraft: () =>
+          useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.prompt ?? "",
+        restoreDraft: (previousPrompt) => {
+          setComposerDraftPrompt(composerDraftTarget, previousPrompt);
+          if (isCurrentRouteThread()) {
+            promptRef.current = previousPrompt;
+          }
+        },
+        send: async (trimmed, idempotencyKey) => {
+          sendInFlightRef.current = true;
+          const sent = await sendBotMessage({
+            environmentId,
+            input: { project: activeProject.workspaceRoot, text: trimmed, idempotencyKey },
+          }).finally(() => {
+            sendInFlightRef.current = false;
+          });
+          if (AsyncResult.isFailure(sent)) {
+            if (!isAtomCommandInterrupted(sent)) {
+              const failure = squashAtomCommandFailure(sent);
+              setThreadError(
+                activeThread.id,
+                failure instanceof Error ? failure.message : String(failure),
+              );
+            }
+            return false;
+          }
+          return true;
+        },
       });
-      if (AsyncResult.isFailure(sent)) {
-        if (!isAtomCommandInterrupted(sent)) {
-          const failure = squashAtomCommandFailure(sent);
-          setThreadError(
-            activeThread.id,
-            failure instanceof Error ? failure.message : String(failure),
-          );
-        }
-        return;
-      }
-      setComposerDraftPrompt(composerDraftTarget, "");
-      if (isCurrentRouteThread()) {
-        promptRef.current = "";
-        composerRef.current?.resetCursorState();
-      }
       return;
     }
     // Where side chats are unavailable, `/side` text can still be a literal answer.

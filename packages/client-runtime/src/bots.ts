@@ -98,6 +98,14 @@ export interface BotFormDraft {
   readonly taskUsd: string;
   readonly dayUsd: string;
   readonly listen: boolean;
+  /** Preserves agent.options across edits while the agent and model selection stay unchanged. */
+  readonly originalAgent?:
+    | {
+        readonly instanceId: string;
+        readonly model: string;
+        readonly options?: BotRecord["agent"]["options"];
+      }
+    | undefined;
 }
 
 export function emptyBotDraft(initial: {
@@ -131,6 +139,11 @@ export function draftFromBotRecord(record: BotRecord): BotFormDraft {
     taskUsd: record.budget.taskUsd === "none" ? "1" : String(record.budget.taskUsd),
     dayUsd: String(record.budget.dayUsd),
     listen: record.listen,
+    originalAgent: {
+      instanceId: record.agent.instanceId,
+      model: record.agent.model,
+      ...(record.agent.options !== undefined ? { options: record.agent.options } : {}),
+    },
   };
 }
 
@@ -194,6 +207,13 @@ export function botDraftToRecordInput(
   if (taskUsd !== "none" && !Number.isFinite(taskUsd)) {
     return { ok: false, error: 'Per-task cap must be $0.01 or more, or "none".' };
   }
+  const preservedOptions =
+    draft.originalAgent !== undefined &&
+    draft.originalAgent.instanceId === instanceId &&
+    draft.originalAgent.model === model &&
+    draft.originalAgent.options !== undefined
+      ? { options: draft.originalAgent.options }
+      : {};
   return {
     ok: true,
     name,
@@ -202,6 +222,7 @@ export function botDraftToRecordInput(
       agent: {
         instanceId,
         model,
+        ...preservedOptions,
         ...(support.holdsCeiling ? { ceiling: true } : {}),
       },
       instructions,

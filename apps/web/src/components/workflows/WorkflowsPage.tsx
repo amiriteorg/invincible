@@ -391,7 +391,7 @@ export function WorkflowsPage() {
             />
           ) : bots ? (
             <ProjectBotsPanel
-              key={environmentId}
+              key={`${environmentId}:${search.project ?? ""}`}
               environmentId={environmentId}
               project={search.project ?? null}
               onSelectProject={(project) => select({ ...env, view: "bots", project })}

@@ -4,11 +4,8 @@ import { ProviderInstanceId } from "@t3tools/contracts";
 import {
   botDraftToRecordInput,
   botProviderSupport,
-  botSpendSummary,
   draftFromBotRecord,
   emptyBotDraft,
-  formatBotUsd,
-  stopBotCommand,
 } from "./bots.ts";
 
 describe("client-runtime bots helpers", () => {
@@ -101,31 +98,41 @@ describe("client-runtime bots helpers", () => {
     if (!codexBuilt.ok) expect(codexBuilt.error).toMatch(/Codex/i);
   });
 
-  it("round-trips a saved BotRecord into an editable draft and formats spend & stop commands", () => {
-    const draft = draftFromBotRecord({
+  it("preserves saved agent.options on Edit when agent/model stay unchanged, and drops them when switched", () => {
+    const saved = {
       name: "docs",
       project: "/repos/web",
-      agent: { instanceId: "antigravity", model: "gemini-3-pro" },
-      instructions: "Docs.",
-      base: "develop",
-      deliver: "branch",
-      budget: { taskUsd: "none", dayUsd: 10 },
-      listen: false,
-    });
-    expect(draft.name).toBe("docs");
-    expect(draft.taskUsdMode).toBe("none");
-    expect(draft.dayUsd).toBe("10");
-    expect(draft.listen).toBe(false);
+      agent: {
+        instanceId: "claudeAgent",
+        model: "claude-sonnet-4-5",
+        ceiling: true as const,
+        options: [{ id: "reasoningEffort", value: "high" }],
+      },
+      instructions: "Original instructions.",
+      base: "main",
+      deliver: "answer" as const,
+      budget: { taskUsd: 1, dayUsd: 5 },
+      listen: true,
+    };
+    const draft = draftFromBotRecord(saved);
+    const sameAgent = botDraftToRecordInput(
+      { ...draft, dayUsd: "10", instructions: "Updated instructions." },
+      "/repos/web",
+      { driver: "claudeAgent", instanceId: ProviderInstanceId.make("claudeAgent") },
+    );
+    expect(sameAgent.ok).toBe(true);
+    if (sameAgent.ok) {
+      expect(sameAgent.record.agent.options).toEqual([{ id: "reasoningEffort", value: "high" }]);
+    }
 
-    expect(formatBotUsd(1)).toBe("$1.00");
-    expect(botSpendSummary(null, 5)).toBe("$0.00 / $5.00");
-    expect(botSpendSummary({ pricedUsd: 1.25, unpriced: false, runs: ["r1"] }, 5)).toBe(
-      "$1.25 / $5.00",
+    const switchedModel = botDraftToRecordInput(
+      { ...draft, model: "claude-opus-4-1" },
+      "/repos/web",
+      { driver: "claudeAgent", instanceId: ProviderInstanceId.make("claudeAgent") },
     );
-    expect(botSpendSummary({ pricedUsd: 0.4, unpriced: true, runs: ["r1"] }, 5)).toBe(
-      "$0.40 + unpriced / $5.00",
-    );
-    expect(stopBotCommand("docs")).toBe("stop @docs");
-    expect(stopBotCommand(null)).toBe("stop @all");
+    expect(switchedModel.ok).toBe(true);
+    if (switchedModel.ok) {
+      expect(switchedModel.record.agent.options).toBeUndefined();
+    }
   });
 });
