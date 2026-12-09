@@ -53,11 +53,24 @@ async function madeBefore({ project, path, branch, commit }) {
   return true;
 }
 
-/** A new worktree at `path` on a new `branch`, from `origin`'s `base` as just fetched. Safe to run again, as below. */
-export async function addWorktree({ project, path, branch, base }) {
+/**
+ * A new worktree at `path` on a new `branch`, from `origin`'s `base` as just fetched. Safe to run again, as below. With
+ * `track: false` the branch has no upstream, which git would write to the repository's config: worktrees made at once
+ * then don't collide on its lock (a bot's, BOTS.md).
+ */
+export async function addWorktree({ project, path, branch, base, track = true }) {
   if (await madeBefore({ project, path, branch, commit: `origin/${base}` })) return;
   await git(project, ["fetch", "--quiet", "origin", base]);
-  await git(project, ["worktree", "add", "--quiet", "-b", branch, path, `origin/${base}`]);
+  await git(project, [
+    "worktree",
+    "add",
+    "--quiet",
+    ...(track ? [] : ["--no-track"]),
+    "-b",
+    branch,
+    path,
+    `origin/${base}`,
+  ]);
 }
 
 /**

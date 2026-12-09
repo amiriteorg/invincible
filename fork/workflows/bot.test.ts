@@ -15,6 +15,7 @@ import {
   botBrief,
   botTitle,
   capNote,
+  claimRoom,
   dayOf,
   dayQuestion,
   dayReached,
@@ -27,10 +28,13 @@ import {
   openerBrief,
   prBrief,
   readBot,
+  releaseClaim,
   reportLine,
   roomNotice,
   roomReport,
+  roomThread,
   rosterOf,
+  settleRoom,
   taskCeiling,
 } from "./lib/bot.mjs";
 
@@ -148,15 +152,39 @@ NodeTest.test("the room says when a message reached no bot, or named one it hasn
   NodeAssert.match(roomNotice({ names: [], unknown: [], roster: [] }) ?? "", /has no bots/);
 });
 
-NodeTest.test("a bot's name is [a-z][a-z0-9-]{0,31}", () => {
-  for (const name of ["d", "docs", "docs-2", "a".repeat(32)]) {
-    NodeAssert.deepEqual(readBot(name, record()).problems, [], name);
-  }
-  for (const name of ["", "Docs", "2docs", "do_cs", "-docs", "a".repeat(33), "docs/x", "all"]) {
-    NodeAssert.ok(readBot(name, record()).problems.length > 0, name);
-    NodeAssert.equal(readBot(name, record()).bot, null, name);
-  }
-});
+NodeTest.test(
+  "a bot's name is 1 to 32 lowercase letters, digits and dashes, from a letter to a letter or digit",
+  () => {
+    for (const name of [
+      "d",
+      "docs",
+      "docs-2",
+      "a-b",
+      "a--b",
+      "a".repeat(32),
+      `${"a".repeat(31)}2`,
+    ]) {
+      NodeAssert.deepEqual(readBot(name, record()).problems, [], name);
+    }
+    // A trailing dash would never be reached: a mention drops it, so `@docs-` names docs.
+    for (const name of [
+      "",
+      "Docs",
+      "2docs",
+      "do_cs",
+      "-docs",
+      "docs-",
+      "docs--",
+      "a".repeat(33),
+      "docs/x",
+      "all",
+    ]) {
+      NodeAssert.ok(readBot(name, record()).problems.length > 0, name);
+      NodeAssert.equal(readBot(name, record()).bot, null, name);
+    }
+    NodeAssert.deepEqual(rosterOf([{ key: "bots/docs-", value: record() }], PROJECT), []);
+  },
+);
 
 NodeTest.test(
   "a record is checked: its project, agent, instructions, base, deliver and budget",
@@ -775,3 +803,67 @@ NodeTest.test(
     }
   },
 );
+
+NodeTest.test(
+  "a room-open run claims rooms/<project> only where nothing is, and goes on with its own claim",
+  () => {
+    NodeAssert.deepEqual(claimRoom(null, "a"), { next: { claimedBy: "a" }, go: true, held: null });
+    // The claim step run again after a restart finds its own claim, and goes on.
+    NodeAssert.deepEqual(claimRoom({ claimedBy: "a" }, "a"), {
+      next: { claimedBy: "a" },
+      go: true,
+      held: null,
+    });
+    const other = claimRoom({ claimedBy: "b" }, "a");
+    NodeAssert.equal(other.go, false);
+    NodeAssert.deepEqual(other.next, { claimedBy: "b" });
+    NodeAssert.match(other.held ?? "", /room-open run b is opening the room/);
+    const open = claimRoom({ threadId: "t1" }, "a");
+    NodeAssert.equal(open.go, false);
+    NodeAssert.deepEqual(open.next, { threadId: "t1" });
+    NodeAssert.match(open.held ?? "", /the room is open already, in thread t1/);
+    const odd = claimRoom("not an entry", "a");
+    NodeAssert.equal(odd.go, false);
+    NodeAssert.equal(odd.next, "not an entry");
+  },
+);
+
+NodeTest.test(
+  "the keeper's thread takes the place of its own run's claim, and of nothing else's",
+  () => {
+    const thread = { threadId: "t1" };
+    NodeAssert.deepEqual(settleRoom({ claimedBy: "a" }, "a", thread), { next: thread, ours: true });
+    NodeAssert.deepEqual(settleRoom(null, "a", thread), { next: thread, ours: true });
+    // Run again after a restart: the thread is there already.
+    NodeAssert.deepEqual(settleRoom(thread, "a", thread), { next: thread, ours: true });
+    NodeAssert.deepEqual(settleRoom({ claimedBy: "b" }, "a", thread), {
+      next: { claimedBy: "b" },
+      ours: false,
+    });
+    NodeAssert.deepEqual(settleRoom({ threadId: "t2" }, "a", thread), {
+      next: { threadId: "t2" },
+      ours: false,
+    });
+  },
+);
+
+NodeTest.test(
+  "a room-open run that ends with no room clears its own claim, and only its own",
+  () => {
+    NodeAssert.equal(releaseClaim({ claimedBy: "a" }, "a"), undefined);
+    NodeAssert.equal(releaseClaim(null, "a"), undefined);
+    NodeAssert.deepEqual(releaseClaim({ claimedBy: "b" }, "a"), { claimedBy: "b" });
+    NodeAssert.deepEqual(releaseClaim({ threadId: "t1" }, "a"), { threadId: "t1" });
+  },
+);
+
+NodeTest.test("a claim without a thread is no room to the room's readers", () => {
+  for (const entry of [null, { claimedBy: "a" }, { threadId: "" }, { threadId: 7 }, "t1", ["t1"]]) {
+    NodeAssert.equal(roomThread(entry), null, JSON.stringify(entry));
+  }
+  NodeAssert.deepEqual(roomThread({ threadId: "t1" }), { threadId: "t1" });
+  NodeAssert.deepEqual(roomThread({ threadId: "t1", environment: "e" }), {
+    threadId: "t1",
+    environment: "e",
+  });
+});

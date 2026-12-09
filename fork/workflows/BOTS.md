@@ -28,7 +28,8 @@ A bot is its record in the workflow store, `bots/<name>`:
 }
 ```
 
-- **The name** is `[a-z][a-z0-9-]{0,31}`. `all` is reserved.
+- **The name** is 1 to 32 lowercase letters, digits and dashes, from a letter to a letter or digit:
+  `[a-z]([a-z0-9-]{0,30}[a-z0-9])?`. It never ends in a dash, which a mention drops. `all` is reserved.
 - `project`: the repository's root folder, a project of this server. Its remote is `origin`.
 - `agent`: `{ instanceId, model, options?, ceiling? }`, as an agent step takes it. Bots are for Invincible-Agent, Claude
   Code and Antigravity. Codex is refused. `ceiling: true` says the agent holds a spend ceiling, as Claude Code and
@@ -60,10 +61,21 @@ A person opens a project's room once:
 invapp workflow start room-open --key room-open/web --input '{"project":"/…","model":{"instanceId":"…","model":"…"}}'
 ```
 
-`room-open` runs one agent step, titled "Room", with full access, the keeper's brief and `model`. That is a cheap model,
-since the keeper only passes messages on; left out, it's the project's default. Codex is refused here too. The run
-stores `rooms/<project>` → the thread. A project has one room: `room-open` run again stops, and names the room's thread.
-To open another, delete `rooms/<project>` first.
+`room-open` runs one agent step, titled "Room", with full access, the keeper's brief and `model`, the keeper's agent as
+`{ instanceId, model, options? }`. A cheap model does, since the keeper only passes messages on. `model` must be given:
+the project's default could be Codex, which is refused here too, by its instance's id.
+
+A project has one room, at `rooms/<project>` in the store:
+
+- **The claim.** Before its keeper starts, the run claims the entry, in one store update that writes
+  `{ "claimedBy": <run> }` only where nothing is. A run that finds a room, or another run's claim, stops and says
+  which, so two runs at once make one keeper. A run that finds its own claim, as after a restart, goes on.
+- **The room.** Once the keeper is open, its thread takes the claim's place: `rooms/<project>` → the thread.
+- **No room.** A run that ends without one clears its own claim, in `onEnd`: its keeper failed to open, or it was
+  stopped or cancelled. Another run can then open the room. A paused run keeps its claim until it goes on or is
+  cancelled.
+- **Readers.** The room workflow and the bot read a claim without a thread as no room.
+- **Another room.** To open one, delete `rooms/<project>` first.
 
 `command` is the command the keeper runs: `invapp` when left out. In a zone on Ultra it's the zone's own,
 `invapp-<zone>` (`fork/ultra/setup.sh`), which the zone's `PATH` reaches through `/usr/local/bin`
@@ -106,8 +118,11 @@ The `bot` workflow, version 2:
 3. It checks the day's cap (see "Spend"), and sets the task's spend ceiling.
 4. It adds a worktree at `<home>/bots/<run>`, on `bot/<name>/<run12>`, from `origin/<base>` as just fetched. The step is
    safe to repeat after a restart: the worktree lib reuses a worktree its step made, as the PR loop's does. `<home>` is
-   the workflows folder's parent, the server's home unless `T3CODE_WORKFLOWS` puts the folder elsewhere. For `"pr"`, it
-   then reads the host and repository origin names, before any agent runs; one that names none ends the run `failed`.
+   the workflows folder's parent, the server's home unless `T3CODE_WORKFLOWS` puts the folder elsewhere. The branch
+   tracks nothing, so making it writes nothing to the repository's config, and a project's bots make their worktrees one
+   at a time (a `within` lock): a message that reaches several bots doesn't collide on the config's lock or a fetch. For
+   `"pr"`, it then reads the host and repository origin names, before any agent runs; one that names none ends the run
+   `failed`.
 5. It opens the task's thread with a short turn, `thread`, in that worktree, with the bot's agent and its ceiling on
    the model: the agent replies `ready`. The thread is listed in the store before the work starts (see "Spend").
 6. It runs `work` on that thread, with a 2-hour timeout. The brief carries the instructions, the memory fenced as data,

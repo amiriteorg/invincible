@@ -7,7 +7,8 @@ import * as NodeCrypto from "node:crypto";
 import { fenced } from "./checks.mjs";
 import { cents, costLabel, isCodex } from "./team.mjs";
 
-const NAME = /^[a-z][a-z0-9-]{0,31}$/u;
+// A name ends in a letter or a digit: a mention drops a trailing dash, so `@docs-` names docs.
+const NAME = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/u;
 const RESERVED = new Set(["all"]);
 const RECORD_KEY = /^bots\/([^/]+)$/u;
 const FIELDS = new Set(["project", "agent", "instructions", "base", "deliver", "budget", "listen"]);
@@ -36,7 +37,7 @@ const nonBlank = (value) => typeof value === "string" && value.trim() !== "";
 /** Why `name` can't be a bot's, or null. */
 function nameProblem(name) {
   if (typeof name !== "string" || !NAME.test(name)) {
-    return `a bot's name is a lowercase letter, then up to 31 lowercase letters, digits or dashes: not ${JSON.stringify(name)}`;
+    return `a bot's name is 1 to 32 lowercase letters, digits and dashes, from a letter to a letter or digit: not ${JSON.stringify(name)}`;
   }
   if (RESERVED.has(name)) return `"${name}" is reserved: @${name} reaches every bot that listens`;
   return null;
@@ -523,4 +524,49 @@ export function keeperBrief({ project, command = "invapp", end }) {
     "",
     "Now, once: pin this thread, with your thread-organize tool (action `pin`, no thread id) if you have one, and reply that the room is open: `@name` reaches one bot, `@all` or no name every bot that listens.",
   ].join("\n");
+}
+
+/** The room's thread from its entry in the store, `rooms/<project>`, or null: a claim without a thread is no room yet. */
+export function roomThread(entry) {
+  if (!isObject(entry) || !nonBlank(entry.threadId)) return null;
+  return {
+    threadId: entry.threadId,
+    ...(typeof entry.environment === "string" ? { environment: entry.environment } : {}),
+  };
+}
+
+const claimOf = (entry, runId) =>
+  isObject(entry) && entry.claimedBy === runId && roomThread(entry) === null;
+
+/**
+ * A room-open run's claim on `rooms/<project>`, for one store update: what the entry becomes (`next`), and whether the
+ * run goes on. A claim is written only where nothing is; a run that finds its own claim, as after a restart, goes on.
+ */
+export function claimRoom(current, runId) {
+  if (current === null || current === undefined) {
+    return { next: { claimedBy: runId }, go: true, held: null };
+  }
+  if (claimOf(current, runId)) return { next: current, go: true, held: null };
+  const thread = roomThread(current);
+  const held =
+    thread !== null
+      ? `the room is open already, in thread ${thread.threadId}`
+      : isObject(current) && typeof current.claimedBy === "string"
+        ? `room-open run ${current.claimedBy} is opening the room`
+        : "something that is neither a room nor a claim holds its entry";
+  return { next: current, go: false, held };
+}
+
+/** The entry once the keeper is open: its thread in place of this run's claim. Another's claim, or room, stays. */
+export function settleRoom(current, runId, thread) {
+  if (current === null || current === undefined || claimOf(current, runId)) {
+    return { next: thread, ours: true };
+  }
+  return { next: current, ours: roomThread(current)?.threadId === thread.threadId };
+}
+
+/** What a room-open run leaves as it ends: its own claim, with no thread, cleared (undefined); anything else as it is. */
+export function releaseClaim(current, runId) {
+  if (current === null || current === undefined || claimOf(current, runId)) return undefined;
+  return current;
 }

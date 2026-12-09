@@ -412,14 +412,20 @@ NodeTest.test(
 
       // No commit of its own: nothing is pushed.
       const empty = "bot/docs/aaaaaaaaaaaa";
-      await addWorktree({ project, path: NodePath.join(root, "a"), branch: empty, base: "main" });
+      await addWorktree({
+        project,
+        path: NodePath.join(root, "a"),
+        branch: empty,
+        base: "main",
+        track: false,
+      });
       NodeAssert.equal(await pushBranch({ project, branch: empty }), null);
       NodeAssert.equal(onOrigin(empty), "");
 
       // A commit of its own: pushed under the branch's own name, and the step run again pushes it again, harmlessly.
       const own = "bot/docs/bbbbbbbbbbbb";
       const path = NodePath.join(root, "b");
-      await addWorktree({ project, path, branch: own, base: "main" });
+      await addWorktree({ project, path, branch: own, base: "main", track: false });
       const head = commit(path, "work.ts");
       NodeAssert.equal(await pushBranch({ project, branch: own }), head);
       NodeAssert.equal(onOrigin(own), head);
@@ -437,6 +443,38 @@ NodeTest.test(
       NodeAssert.equal(onOrigin(own), moved);
 
       await NodeAssert.rejects(pushBranch({ project, branch: "bot/docs/none" }), /no branch/);
+    } finally {
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
+  "untracked worktrees from origin write nothing to the repository's config, so several made at once all are",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    try {
+      const origin = NodePath.join(root, "origin.git");
+      git(root, "clone", "-q", "--bare", project, origin);
+      git(project, "remote", "add", "origin", origin);
+      const failed: Array<string> = [];
+      for (let round = 0; round < 10; round++) {
+        const made = await Promise.allSettled(
+          ["a", "b", "c"].map((bot) =>
+            addWorktree({
+              project,
+              path: NodePath.join(root, `${bot}-${round}`),
+              branch: `bot/${bot}/${round}`,
+              base: "main",
+              track: false,
+            }),
+          ),
+        );
+        for (const one of made) if (one.status === "rejected") failed.push(String(one.reason));
+      }
+      NodeAssert.deepEqual(failed, []);
+      // A tracked branch's upstream is a section of the config, which two worktrees made at once both write.
+      NodeAssert.throws(() => git(project, "config", "--get-regexp", "^branch\\.bot/"));
     } finally {
       cleanup();
     }
