@@ -8,6 +8,8 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
+import { AGENTS, statusLine } from "./agents-update.mjs";
+
 const SCRIPT = NodePath.join(import.meta.dirname, "zone-health.sh");
 
 /**
@@ -430,9 +432,57 @@ NodeTest.test(
         ),
       said.out,
     );
+    // A newer build held back: the build before's line says why, and the health line passes it on.
+    const held =
+      "claude: on 2.1.337, proven, held back from 2.1.339 (it failed its proof, which 2.1.337 passes)";
+    NodeAssert.ok(
+      check({ agents: [held] })
+        .out.split("\n")
+        .includes(`zone t1: agents: ${held.replace("claude: on", "claude on")}`),
+    );
     // An updater that has said nothing yet: said so.
     NodeAssert.ok(
       check({ agents: [] }).out.split("\n").includes("zone t1: agents: no word from their updater"),
     );
+  },
+);
+
+NodeTest.test(
+  "a held status line too long for the health check is cut in its held reason, never its version or state",
+  () => {
+    const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "held-line-"));
+    try {
+      // Two release versions of 35 characters, a provider outage on record, and an offline self-test's hold.
+      const live = "123456789012.12345678901.1234567890";
+      const target = "123456789012.12345678901.1234567891";
+      const state = "unproven: https://api.anthropic.com doesn't answer";
+      NodeFS.mkdirSync(NodePath.join(home, ".local/bin"), { recursive: true });
+      NodeFS.mkdirSync(NodePath.join(home, ".local/lib/agents"), { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(home, ".local/bin/claude"),
+        `#!/bin/sh\necho "${live} (Claude Code)"\n`,
+        { mode: 0o755 },
+      );
+      NodeFS.writeFileSync(
+        NodePath.join(home, ".local/lib/agents/claude.proof"),
+        JSON.stringify({ version: live, state }),
+      );
+      const claude = AGENTS.find((agent) => agent.command === "claude")!;
+      const line = statusLine(
+        claude,
+        home,
+        `held back from ${target} (it failed its offline self-test, which ${live} passes)`,
+      )!;
+      // An older line of the agent's before it in the journal: the health check reports the new one.
+      const health = check({ agents: ["claude: on 2.1.337, proven", line] })
+        .out.split("\n")
+        .find((one) => one.startsWith("zone t1: agents: "));
+      const stands = `zone t1: agents: claude on ${live}, ${state}, held back from ${target} (`;
+      NodeAssert.ok(health?.startsWith(stands), health);
+      NodeAssert.ok(health.endsWith("..."), health);
+      NodeAssert.ok(health.length - `zone t1: agents: claude on ${live}, `.length <= 160, health);
+    } finally {
+      NodeFS.rmSync(home, { recursive: true, force: true });
+    }
   },
 );
