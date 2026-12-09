@@ -137,11 +137,14 @@ function judge(agent, fresh, before, { target, previous, reach = reachable }) {
     return {
       keep: false,
       said: [...said, `${previous} passes the same proof, so ${target} failed it`],
+      held: `it failed its proof, which ${previous} passes`,
+      previousState: old.offline ? "proven offline" : "proven",
     };
   if (!proved.offline && !selfTest(fresh).passed && before !== null && selfTest(before).passed)
     return {
       keep: false,
       said: [...said, `${previous} passes its offline self-test, and ${target} doesn't`],
+      held: `it failed its offline self-test, which ${previous} passes`,
     };
   const why = [proved, old].some((one) => one?.signedOut)
     ? "not signed in"
@@ -225,11 +228,14 @@ export function status(agent, home) {
   return `on ${version ?? "nothing that answers"}, ${kept !== null && kept.version === version ? kept.state : "no proof on record"}`;
 }
 
-/** The status line of an agent installed here (a link that dangles too, as update() takes it), or null. */
-export function statusLine(agent, home) {
+/**
+ * The status line of an agent installed here (a link that dangles too, as update() takes it), with what this run held
+ * back and why, or null.
+ */
+export function statusLine(agent, home, held = null) {
   const live = NodePath.join(home, ".local", "bin", agent.command);
   return NodeFS.existsSync(live) || isLink(live)
-    ? `${agent.command}: ${status(agent, home)}`
+    ? `${agent.command}: ${status(agent, home)}${held === null ? "" : `, ${held}`}`
     : null;
 }
 
@@ -371,7 +377,11 @@ function answers(command) {
   return result.code === 0 ? reported(result.out) : null;
 }
 
-/** Takes the agent's newest drivable version when it is newer than what its command answers; false when that failed. */
+/**
+ * Takes the agent's newest drivable version when it is newer than what its command answers. Returns true where the agent
+ * stands as it should; what was held back and why, where a newer build failed what this run saw the build before pass;
+ * false where that failed otherwise.
+ */
 export function update(agent, { home, npm, cache, pause = "", reach = reachable }) {
   const said = (what) => console.log(`${agent.command}: ${what}`);
   const binDir = NodePath.join(home, ".local", "bin");
@@ -421,7 +431,11 @@ export function update(agent, { home, npm, cache, pause = "", reach = reachable 
     }
     NodeFS.rmSync(pending);
     // Settled, the agent's run ends here: a newer version is the next run's.
-    return kept;
+    if (kept) return true;
+    // Held back only where this run saw the build before pass: otherwise nothing shows it works, and the run fails.
+    return judged?.held !== undefined && answers(live) !== null
+      ? `held back from ${left.target} (${judged.held})`
+      : false;
   }
   const installed = answers(live);
   const view = run(npm, ["view", agent.pkg, "dist-tags", "--json"], STEP_MS.view, {
@@ -564,7 +578,11 @@ export function update(agent, { home, npm, cache, pause = "", reach = reachable 
     if (!linksInto(binDir, agent.commands, dir))
       NodeFS.rmSync(dir, { recursive: true, force: true });
     said(`back to ${installed ?? "what was there"}`);
-    return false;
+    // The build before passed what the newer one failed and answers again: the newer build is held back, and the status
+    // line says why. The run hasn't failed.
+    if (installed === null || answers(live) !== installed) return false;
+    if (judged.previousState !== undefined) keepProof(agent, home, installed, judged.previousState);
+    return `held back from ${target} (${judged.held})`;
   }
   if (judged.state !== null) keepProof(agent, home, target, judged.state);
   NodeFS.rmSync(pending);
@@ -650,31 +668,41 @@ export const BY_ITS_UNIT = "INVZ_AGENTS_UNIT";
 /** Names the zone's pause file (root's): while it is there, a run updates nothing, however it was started. */
 export const PAUSED = "INVZ_AGENTS_PAUSED";
 
-function main() {
-  if (process.env[BY_ITS_UNIT] !== "1") {
+/**
+ * A run over every agent, each one's status line said after it: its exit status, 1 where any failed (the unit's OnFailure
+ * tells the owner). A newer build held back, the build before having passed what it failed, isn't: its status line says so.
+ */
+export function main({
+  env = process.env,
+  home = NodeOS.homedir(),
+  npm = NodePath.join(NodePath.dirname(process.execPath), "npm"),
+  reach = reachable,
+} = {}) {
+  if (env[BY_ITS_UNIT] !== "1") {
     // Run alone it would have neither the unit's confinement (no loopback, behind the zone's egress rule) nor its
     // one-at-a-time start: a run beside the timer's could prune that run's folder in the making.
     console.log("runs by its unit only, by hand too: systemctl start invz-<zone>-agents.service");
     return 2;
   }
-  const pause = process.env[PAUSED] ?? "";
+  const pause = env[PAUSED] ?? "";
   if (pause && NodeFS.existsSync(pause)) {
     console.log(`paused (${pause}): nothing updated`);
     return 0;
   }
-  const home = NodeOS.homedir();
-  const npm = NodePath.join(NodePath.dirname(process.execPath), "npm");
   return withNpmCache((cache) => {
     let failed = 0;
     for (const agent of AGENTS) {
+      let held = null;
       try {
-        if (!update(agent, { home, npm, cache, pause })) failed++;
+        const outcome = update(agent, { home, npm, cache, pause, reach });
+        if (outcome === false) failed++;
+        else if (typeof outcome === "string") held = outcome;
       } catch (error) {
         console.log(`${agent.command}: ${error instanceof Error ? error.message : String(error)}`);
         failed++;
       }
       // Where it stands now, for the zone's health check (zone-health.sh reads this line from the journal).
-      const line = statusLine(agent, home);
+      const line = statusLine(agent, home, held);
       if (line !== null) console.log(line);
     }
     return failed === 0 ? 0 : 1;

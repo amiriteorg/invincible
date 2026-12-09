@@ -430,6 +430,14 @@ NodeTest.test(
         ),
       said.out,
     );
+    // A newer build held back: the build before's line says why, and the health line passes it on.
+    const held =
+      "claude: on 2.1.337, proven, held back from 2.1.339 (it failed its proof, which 2.1.337 passes)";
+    NodeAssert.ok(
+      check({ agents: [held] })
+        .out.split("\n")
+        .includes(`zone t1: agents: ${held.replace("claude: on", "claude on")}`),
+    );
     // An updater that has said nothing yet: said so.
     NodeAssert.ok(
       check({ agents: [] }).out.split("\n").includes("zone t1: agents: no word from their updater"),
