@@ -40,7 +40,8 @@ Each is a root script, read before it runs, outside the TB2 repeats. From a root
 3. `bash fork/ultra/review/home.sh`: the zone's home on a file system of its own, before anything fills it.
 4. The zone's first release, main's (`fork/sync-ultra.sh --gate`, then `fork/release-ultra.sh` with `INVAPP_ZONE=inv2r
    INVAPP_PORT=7492`). It is never listed in `/etc/invz-deploy.zones`, so CI doesn't deploy to it.
-5. `bash fork/ultra/review/agent.sh`: Invincible-Agent built into the zone at the pinned commit.
+5. `bash fork/ultra/review/agent.sh`: Invincible-Agent built into the zone at the pinned commit. On a zone already set up,
+   a new pin takes agent.sh and then extras.sh again; the old copy stays until extras.sh's launcher names the new one.
 6. `bash fork/ultra/review/meter.sh`: the review's metering proxy, Invincible-Agent's at a pinned commit with its files
    checked by their sums, and its run: $20 less what the review has spent, at most $2 a UTC day.
 7. `bash fork/ultra/review/extras.sh`: the agent's launcher and the zone's review settings, the zone restarted.

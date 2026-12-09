@@ -5,7 +5,8 @@
 # As fork/baseline/zone.sh's agent step does it: a clone of the repository at that commit, its packages installed with their
 # scripts off, built, packed, and installed from the pack into a folder of its own (~/.local/lib/agents/invincible-agent-
 # <12 hex>-review), its packages' signatures checked, the commit in COMMIT, and its --version run once. The new copy is made
-# and checked beside the live one, which goes only then, by renames: a build that fails leaves the agent that works. The
+# and checked beside the live one, which goes only then, by renames: a build that fails leaves the agent that works. Copies
+# of other commits stay, since the launcher names one of them till extras.sh, run next, names this one and removes them. The
 # build folder, which holds the agent's whole source and history, goes however this ends, and so does a half-made copy. It
 # needs the zone's egress (GitHub and npm). Nothing of root's runs the agent's code: everything here is the zone's user's.
 set -euo pipefail
@@ -39,15 +40,12 @@ as_zone sh -euc '
   npm audit signatures
   printf "%s\n" "$commit" > COMMIT
   node "$next/node_modules/invincible-agent/dist/cli.js" --version
-  # Made and checked: the live copy goes now, by renames, and so do the copies of other commits.
+  # Made and checked: the live copy of this commit goes now, by renames. Copies of other commits stay for extras.sh.
   cd /
   rm -rf "$dir.old"
   if [ -e "$dir" ]; then mv "$dir" "$dir.old"; fi
   mv "$next" "$dir"
   rm -rf "$dir.old"
-  for other in "$HOME"/.local/lib/agents/invincible-agent-*-review; do
-    [ "$other" = "$dir" ] || rm -rf "$other"
-  done
   node "$dir/node_modules/invincible-agent/dist/cli.js" --version
 ' agent "$build" "$dir" "$IA_COMMIT" "$IA_REPO"
 echo "installed $dir; next: meter.sh (README.md)"

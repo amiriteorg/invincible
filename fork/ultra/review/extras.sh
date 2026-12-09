@@ -120,6 +120,10 @@ with open(path + ".new", "w") as out:
     json.dump(settings, out, indent=2)
 os.replace(path + ".new", path)
 PY
+# The agent's copies of other commits, which agent.sh leaves so an update cut short before this still starts the one the
+# old launcher names: gone, as its user, now that the launcher names this one and the zone is stopped.
+as_zone sh -euc 'for other in "$HOME"/.local/lib/agents/invincible-agent-*-review; do [ "$other" = "$1" ] || rm -rf "$other"; done' \
+  prune "$agent"
 systemctl daemon-reload
 systemctl start "$REVIEW_UNIT"
 for _ in $(seq 1 60); do

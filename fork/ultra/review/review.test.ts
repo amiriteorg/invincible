@@ -421,24 +421,28 @@ NodeTest.test(
   },
 );
 
+// extras.sh's launcher as extras.sh renders it, with the node (under base), token file and agent's copy given.
+const renderLauncher = (base: string, token: string, agent: string) =>
+  NodeChildProcess.spawnSync(
+    "bash",
+    [
+      "-c",
+      `. "$1"; REVIEW_BASE=$2 METER_TOKEN=$3 agent=$4; cat << LAUNCHER\n${heredoc("extras.sh", 'cat > "$tmp" << LAUNCHER', "LAUNCHER")}LAUNCHER\n`,
+      "launcher",
+      NodePath.join(HERE, "vars.sh"),
+      base,
+      token,
+      agent,
+    ],
+    { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } },
+  );
+
 NodeTest.test(
   "the review agent spends through the proxy with the run's token file, read at each request, never the token: $0.25 a session",
   () => {
-    const body = heredoc("extras.sh", 'cat > "$tmp" << LAUNCHER', "LAUNCHER");
-    // extras.sh's launcher as extras.sh renders it: with the zone's paths, or with a node and a token file of the test's.
+    // With the zone's paths, or with a node and a token file of the test's.
     const render = (base: string, token: string) =>
-      NodeChildProcess.spawnSync(
-        "bash",
-        [
-          "-c",
-          `. "$1"; REVIEW_BASE=$2 METER_TOKEN=$3; agent=/home/invz-inv2r/.local/lib/agents/x; cat << LAUNCHER\n${body}LAUNCHER\n`,
-          "launcher",
-          NodePath.join(HERE, "vars.sh"),
-          base,
-          token,
-        ],
-        { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } },
-      );
+      renderLauncher(base, token, "/home/invz-inv2r/.local/lib/agents/x");
     const zone = render("/opt/invz-inv2r", "/etc/invz-inv2r/meter-token");
     NodeAssert.equal(zone.status, 0, zone.stderr);
     NodeAssert.match(
@@ -724,6 +728,91 @@ NodeTest.test("a new agent is made and checked beside the live one, which goes o
   NodeAssert.ok(checked > 0 && swapped > checked);
   NodeAssert.ok(agent.includes(`trap '"'"'rm -rf "$build" "$next"'"'"' EXIT`));
 });
+
+NodeTest.test(
+  "an agent update cut short after agent.sh still starts the agent the launcher names, and extras.sh removes the old copy",
+  () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "review-agent-update-"));
+    try {
+      const home = NodePath.join(dir, "home");
+      const agents = NodePath.join(home, ".local", "lib", "agents");
+      const copy = (commit: string) =>
+        NodePath.join(agents, `invincible-agent-${commit.slice(0, 12)}-review`);
+      const cli = (at: string) =>
+        NodePath.join(at, "node_modules", "invincible-agent", "dist", "cli.js");
+      const [before, after] = ["a".repeat(40), "b".repeat(40)];
+      // The zone as set up: the agent's copy at the commit before, which the launcher names.
+      NodeFS.mkdirSync(NodePath.dirname(cli(copy(before))), { recursive: true });
+      NodeFS.writeFileSync(cli(copy(before)), "");
+      // Stand-ins: git clones a folder and names the commit, npm packs and installs an agent, and node runs a script only
+      // where it is.
+      const bin = NodePath.join(dir, "bin");
+      NodeFS.mkdirSync(NodePath.join(dir, "node", "bin"), { recursive: true });
+      NodeFS.mkdirSync(bin);
+      const stubs: Record<string, string> = {
+        git: 'case "$1" in clone) mkdir -p "$4" ;; -C) [ "$3" != rev-parse ] || echo "$COMMIT" ;; esac',
+        npm: [
+          'case "$1" in',
+          '  pack) while [ "$1" != --pack-destination ]; do shift; done; : > "$2/invincible-agent-1.0.0.tgz" ;;',
+          "  install) mkdir -p node_modules/invincible-agent/dist && : > node_modules/invincible-agent/dist/cli.js ;;",
+          "esac",
+        ].join("\n"),
+        node: '[ -f "$1" ]',
+      };
+      for (const [name, body] of Object.entries(stubs))
+        NodeFS.writeFileSync(NodePath.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+      NodeFS.writeFileSync(
+        NodePath.join(dir, "node", "bin", "node"),
+        `#!/bin/sh\n${stubs.node}\n`,
+        {
+          mode: 0o755,
+        },
+      );
+      // agent.sh's build at the commit after, as it runs it as the zone's user.
+      const step = read("agent.sh");
+      const open = "as_zone sh -euc '";
+      const body = step
+        .slice(step.indexOf(open) + open.length, step.indexOf(`' agent "$build"`))
+        .replaceAll(`'"'"'`, "'");
+      const built = NodeChildProcess.spawnSync(
+        "sh",
+        ["-euc", body, "agent", NodePath.join(home, ".cache", "build"), copy(after), after, "repo"],
+        { encoding: "utf8", env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home, COMMIT: after } },
+      );
+      NodeAssert.equal(built.status, 0, built.stdout + built.stderr);
+      NodeAssert.ok(NodeFS.existsSync(cli(copy(after))));
+      // Cut short here: the launcher still names the copy before, and starts it.
+      const rendered = renderLauncher(dir, NodePath.join(dir, "meter-token"), copy(before));
+      NodeAssert.equal(rendered.status, 0, rendered.stderr);
+      const launcher = NodePath.join(dir, "review-agent.sh");
+      NodeFS.writeFileSync(launcher, rendered.stdout);
+      const started = NodeChildProcess.spawnSync("sh", [launcher], {
+        env: { PATH: "/usr/bin:/bin" },
+      });
+      NodeAssert.equal(started.status, 0, "the agent the launcher names is gone");
+      // extras.sh, run next: with its launcher naming the copy after and the zone stopped, the other copies go, as the
+      // zone's user.
+      const extras = read("extras.sh");
+      const prune = extras.slice(
+        extras.indexOf("as_zone sh -euc 'for other in"),
+        extras.indexOf('prune "$agent"') + 'prune "$agent"'.length,
+      );
+      NodeAssert.ok(
+        extras.indexOf(prune) > extras.indexOf('mv -f "$tmp" "$REVIEW_ETC/review-agent.sh"'),
+      );
+      NodeAssert.ok(extras.indexOf(prune) > extras.indexOf('systemctl stop "$REVIEW_UNIT"'));
+      const pruned = NodeChildProcess.spawnSync(
+        "bash",
+        ["-c", `as_zone() { "$@"; }\nagent=$1\n${prune}`, "prune", copy(after)],
+        { encoding: "utf8", env: { PATH: "/usr/bin:/bin", HOME: home } },
+      );
+      NodeAssert.equal(pruned.status, 0, pruned.stderr);
+      NodeAssert.deepEqual(NodeFS.readdirSync(agents), [NodePath.basename(copy(after))]);
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
 
 // teardown.sh as root, with none of the review's users there and its ledger at <dir>/ledger.jsonl: every command it
 // runs is a stub that writes its call down in <dir>/calls and exits 0 (the home not mounted), but those given.
