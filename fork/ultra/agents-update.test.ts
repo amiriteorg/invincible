@@ -488,6 +488,46 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a switch a run left pending, failing what the build before passes, is held back next run, the build before proven",
+  (t) => {
+    t.mock.method(console, "log", () => {});
+    const { home, binDir, oldLink, npm, done } = homeWithClaude(
+      {},
+      { reply: "no, not today", code: 1 },
+    );
+    try {
+      // A run cut short after its switch: 2.1.339's folder and link in place, its proof pending, no proof on record.
+      const pkg = NodePath.join(
+        home,
+        ".local/lib/agents/claude-2.1.339-cut/node_modules/@anthropic-ai/claude-code",
+      );
+      NodeFS.mkdirSync(pkg, { recursive: true });
+      NodeFS.copyFileSync(NodePath.join(home, "stand-in"), NodePath.join(pkg, "cli.js"));
+      NodeFS.chmodSync(NodePath.join(pkg, "cli.js"), 0o755);
+      NodeFS.rmSync(NodePath.join(binDir, "claude"));
+      NodeFS.symlinkSync(
+        NodePath.relative(binDir, NodePath.join(pkg, "cli.js")),
+        NodePath.join(binDir, "claude"),
+      );
+      NodeFS.writeFileSync(
+        NodePath.join(home, ".local/lib/agents/claude.proof-pending"),
+        JSON.stringify({ target: "2.1.339", before: { claude: oldLink }, proof: null }),
+      );
+      const held = update(claude, { home, npm, reach: () => true });
+      NodeAssert.equal(
+        held,
+        "held back from 2.1.339 (it failed its proof, which the build before passes)",
+      );
+      NodeAssert.equal(NodeFS.readlinkSync(NodePath.join(binDir, "claude")), oldLink);
+      // The build before passed its proof in this run: proven, as a run not cut short records it.
+      NodeAssert.equal(statusLine(claude, home, held), `claude: on 2.1.337, proven, ${held}`);
+    } finally {
+      done();
+    }
+  },
+);
+
+NodeTest.test(
   "a zone whose Claude isn't signed in keeps a new build, unproven, on the checks that need no account",
   (t) => {
     const log = t.mock.method(console, "log", () => {});

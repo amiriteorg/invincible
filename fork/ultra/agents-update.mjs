@@ -223,20 +223,37 @@ function goBack(pending, record, binDir) {
  * answers with, and its last proof's state where that was of this version.
  */
 export function status(agent, home) {
+  const { version, state } = standing(agent, home);
+  return `on ${version}, ${state}`;
+}
+
+function standing(agent, home) {
   const version = answers(NodePath.join(home, ".local", "bin", agent.command));
   const kept = readProof(agent, home);
-  return `on ${version ?? "nothing that answers"}, ${kept !== null && kept.version === version ? kept.state : "no proof on record"}`;
+  return {
+    version: version ?? "nothing that answers",
+    state: kept !== null && kept.version === version ? kept.state : "no proof on record",
+  };
 }
+
+/** What zone-health.sh reads of a status line after its version: this many printable ASCII characters at most. */
+const STATUS_ROOM = 160;
 
 /**
  * The status line of an agent installed here (a link that dangles too, as update() takes it), with what this run held
- * back and why, or null.
+ * back and why, or null. Too long for the health check, the held part is cut from its end ("..."), never the version or
+ * the state: zone-health.sh drops a longer line whole.
  */
 export function statusLine(agent, home, held = null) {
   const live = NodePath.join(home, ".local", "bin", agent.command);
-  return NodeFS.existsSync(live) || isLink(live)
-    ? `${agent.command}: ${status(agent, home)}${held === null ? "" : `, ${held}`}`
-    : null;
+  if (!NodeFS.existsSync(live) && !isLink(live)) return null;
+  const { version, state } = standing(agent, home);
+  const room = STATUS_ROOM - state.length - ", ".length;
+  const fitted =
+    held === null || room < "...".length + 1
+      ? ""
+      : `, ${held.length <= room ? held : `${held.slice(0, room - "...".length)}...`}`;
+  return `${agent.command}: on ${version}, ${state}${fitted}`;
 }
 
 const RELEASE = /^(\d+)\.(\d+)\.(\d+)$/;
@@ -433,9 +450,11 @@ export function update(agent, { home, npm, cache, pause = "", reach = reachable 
     // Settled, the agent's run ends here: a newer version is the next run's.
     if (kept) return true;
     // Held back only where this run saw the build before pass: otherwise nothing shows it works, and the run fails.
-    return judged?.held !== undefined && answers(live) !== null
-      ? `held back from ${left.target} (${judged.held})`
-      : false;
+    const back = judged?.held === undefined ? null : answers(live);
+    if (back === null) return false;
+    // Its proof passed just now, as an uninterrupted run's way back records it; else the record found stays.
+    if (judged.previousState !== undefined) keepProof(agent, home, back, judged.previousState);
+    return `held back from ${left.target} (${judged.held})`;
   }
   const installed = answers(live);
   const view = run(npm, ["view", agent.pkg, "dist-tags", "--json"], STEP_MS.view, {
