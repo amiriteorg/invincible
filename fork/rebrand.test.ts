@@ -1313,3 +1313,90 @@ NodeTest.test(
     }
   },
 );
+
+NodeTest.test(
+  "every t3_* MCP tool and presentation entry rebrands to inv_* while t3_write_pty stays untouched",
+  () => {
+    const toolkitsRoot = NodePath.join(ROOT, "apps/server/src/mcp/toolkits");
+    const declaredTools: Array<{ readonly file: string; readonly name: string }> = [];
+    const walk = (dir: string) => {
+      for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
+        const at = NodePath.join(dir, entry.name);
+        if (entry.isDirectory()) walk(at);
+        else if (entry.name.endsWith(".ts") && !entry.name.includes(".test.")) {
+          const source = NodeFS.readFileSync(at, "utf8");
+          for (const match of source.matchAll(/Tool\.make\("(t3_[a-z0-9_]+)"/g)) {
+            declaredTools.push({ file: at, name: match[1]! });
+          }
+        }
+      }
+    };
+    walk(toolkitsRoot);
+    NodeAssert.ok(
+      declaredTools.length > 0,
+      "expected t3_* tools under apps/server/src/mcp/toolkits",
+    );
+    for (const { file, name } of declaredTools) {
+      NodeAssert.equal(
+        rebrand(name, file),
+        `inv_${name.slice(3)}`,
+        `MCP tool ${name} in ${NodePath.relative(ROOT, file)} must rebrand to inv_*`,
+      );
+    }
+
+    const presentationPath = NodePath.join(ROOT, "packages/shared/src/t3McpToolPresentation.ts");
+    const presentationSource = NodeFS.readFileSync(presentationPath, "utf8");
+    const tableMatch = /const T3_MCP_TOOLS[\s\S]*?export const T3_MCP_TOOL_NAMES/.exec(
+      presentationSource,
+    );
+    NodeAssert.ok(tableMatch, "T3_MCP_TOOLS table must exist");
+    const presentedTools = [...tableMatch[0].matchAll(/^\s+(t3_[a-z0-9_]+):/gm)].map(
+      (match) => match[1]!,
+    );
+    NodeAssert.ok(presentedTools.length > 0, "expected t3_* entries in T3_MCP_TOOLS");
+    for (const name of presentedTools) {
+      NodeAssert.equal(
+        rebrand(name, presentationPath),
+        `inv_${name.slice(3)}`,
+        `T3_MCP_TOOLS key ${name} must rebrand to inv_*`,
+      );
+    }
+
+    // All five t3_mcp_* sites rebrand cleanly with zero leftover t3_mcp_* identifiers.
+    const mcpSites: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
+      [
+        "apps/server/src/mcp/toolkits/environment/tools.ts",
+        ['Tool.make("inv_mcp_servers_read"', 'Tool.make("inv_mcp_server_update"'],
+      ],
+      [
+        "apps/server/src/mcp/toolkits/environment/handlers.ts",
+        ["inv_mcp_servers_read:", "inv_mcp_server_update:"],
+      ],
+      [
+        "packages/provider-core/src/server/orchestrationInstructions.ts",
+        ["\\`inv_mcp_server_update\\`"],
+      ],
+      [
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
+        ['"mcp__invincible__inv_mcp_servers_read"'],
+      ],
+      [
+        "packages/shared/src/t3McpToolPresentation.ts",
+        ["inv_mcp_servers_read:", "inv_mcp_server_update:", 'name === "inv_mcp_server_update"'],
+      ],
+    ];
+    for (const [rel, expectedTokens] of mcpSites) {
+      const abs = NodePath.join(ROOT, rel);
+      const out = rebrand(NodeFS.readFileSync(abs, "utf8"), abs);
+      NodeAssert.ok(!out.includes("t3_mcp_"), `${rel} still contains t3_mcp_`);
+      for (const token of expectedTokens) {
+        NodeAssert.ok(out.includes(token), `${rel} missing ${token}`);
+      }
+    }
+
+    NodeAssert.equal(
+      rebrand("t3_write_pty", NodePath.join(ROOT, "apps/web/src/terminal/ghostty/runtime.ts")),
+      "t3_write_pty",
+    );
+  },
+);
