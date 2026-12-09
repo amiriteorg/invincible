@@ -164,6 +164,41 @@ NodeTest.test(
       tests: { files: ["test/session.test.ts"], failToPass: [], passToPass: [] },
     });
     NodeAssert.deepEqual(manifestProblems({ version: 1, tasks: [out] }), []);
+    // A single-PR task is always runnable, so group exclusion metadata never waives failToPass (nor belongs on it).
+    for (const excluded of ["at the parent, the check couldn't judge", "", false]) {
+      const singleExcluded = task({
+        excluded,
+        tests: { files: ["test/session.test.ts"], failToPass: [], passToPass: [] },
+      });
+      const singleProblems = manifestProblems({ version: 1, tasks: [singleExcluded] });
+      NodeAssert.ok(
+        singleProblems.includes(
+          "ia-45: tests.failToPass: none, so nothing would tell the fix from the parent",
+        ),
+        `excluded=${JSON.stringify(excluded)}: ${singleProblems.join("; ")}`,
+      );
+      NodeAssert.ok(
+        singleProblems.includes("ia-45: excluded: only a group of pull requests can be excluded"),
+        `excluded=${JSON.stringify(excluded)}: ${singleProblems.join("; ")}`,
+      );
+    }
+    NodeAssert.ok(
+      manifestProblems({ version: 1, tasks: [task({ excluded: "left out" })] }).includes(
+        "ia-45: excluded: only a group of pull requests can be excluded",
+      ),
+    );
+    // An invalid (empty) excluded reason on a group doesn't waive failToPass either.
+    const badGroupExcluded = group({
+      excluded: "  ",
+      tests: { files: ["test/session.test.ts"], failToPass: [], passToPass: [] },
+    });
+    const badGroupProblems = manifestProblems({ version: 1, tasks: [badGroupExcluded] });
+    NodeAssert.ok(badGroupProblems.includes("team-1: excluded: why validation left it out"));
+    NodeAssert.ok(
+      badGroupProblems.includes(
+        "team-1: tests.failToPass: none, so nothing would tell the fix from the parent",
+      ),
+    );
   },
 );
 
