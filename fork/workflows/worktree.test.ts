@@ -19,6 +19,7 @@ import {
   mergeHead,
   mergeState,
   missingFrom,
+  pushBranch,
   removeEmptyBranch,
   removeWorktree,
   resetTo,
@@ -386,6 +387,56 @@ NodeTest.test(
         await removeEmptyBranch({ project, branch: "bot/docs/aaaaaaaaaaaa" }),
         false,
       );
+    } finally {
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
+  "a task's branch is pushed to origin when it holds a commit of its own, again safely, and never forced",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    try {
+      const origin = NodePath.join(root, "origin.git");
+      git(root, "clone", "-q", "--bare", project, origin);
+      git(project, "remote", "add", "origin", origin);
+      const onOrigin = (branch: string) =>
+        git(origin, "for-each-ref", "--format=%(objectname)", `refs/heads/${branch}`);
+      const commit = (path: string, file: string) => {
+        NodeFS.writeFileSync(NodePath.join(path, file), `${file}\n`);
+        git(path, "add", file);
+        git(path, "commit", "-qm", `a bot's ${file}`);
+        return git(path, "rev-parse", "HEAD");
+      };
+
+      // No commit of its own: nothing is pushed.
+      const empty = "bot/docs/aaaaaaaaaaaa";
+      await addWorktree({ project, path: NodePath.join(root, "a"), branch: empty, base: "main" });
+      NodeAssert.equal(await pushBranch({ project, branch: empty }), null);
+      NodeAssert.equal(onOrigin(empty), "");
+
+      // A commit of its own: pushed under the branch's own name, and the step run again pushes it again, harmlessly.
+      const own = "bot/docs/bbbbbbbbbbbb";
+      const path = NodePath.join(root, "b");
+      await addWorktree({ project, path, branch: own, base: "main" });
+      const head = commit(path, "work.ts");
+      NodeAssert.equal(await pushBranch({ project, branch: own }), head);
+      NodeAssert.equal(onOrigin(own), head);
+      NodeAssert.equal(await pushBranch({ project, branch: own }), head);
+      NodeAssert.equal(onOrigin(own), head);
+      NodeAssert.equal(onOrigin("main"), git(project, "rev-parse", "main"), "main is as it was");
+
+      // Someone else moved origin's branch: the push is refused, never forced over theirs.
+      const theirs = NodePath.join(root, "theirs");
+      git(root, "clone", "-q", "-b", own, origin, theirs);
+      const moved = commit(theirs, "theirs.ts");
+      git(theirs, "push", "-q", "origin", own);
+      commit(path, "more.ts");
+      await NodeAssert.rejects(pushBranch({ project, branch: own }), /git push/);
+      NodeAssert.equal(onOrigin(own), moved);
+
+      await NodeAssert.rejects(pushBranch({ project, branch: "bot/docs/none" }), /no branch/);
     } finally {
       cleanup();
     }
