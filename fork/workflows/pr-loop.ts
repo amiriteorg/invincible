@@ -11,9 +11,9 @@ import { branchName, loopLine, loopTitle, repositoryOf, workBrief } from "./lib/
 import { appendOnce } from "./lib/record.mjs";
 import { capOf, failingOf, freshStall, stallQuestion } from "./lib/stall.mjs";
 import { costLabel, spentOf } from "./lib/team.mjs";
-import { addWorktree, originOf, removeWorktree } from "./lib/worktree.mjs";
+import { addWorktree, originOf, removeWorktree, worktreePool } from "./lib/worktree.mjs";
 
-const { workflow, step, agent, title, threads, ThreadUsage } = T3;
+const { workflow, step, agent, title, threads, ThreadUsage, within } = T3;
 
 const LoopPayload = Schema.Struct({
   /** The repository's root folder, a project of this server; its remote is `origin`. */
@@ -170,10 +170,15 @@ export default workflow(
         },
       );
 
-    const made = yield* step.try(
-      "worktree",
-      { returns: Schema.Boolean },
-      Effect.promise(() => addWorktree({ project, path, branch, base }).then(() => true)),
+    // One at a time a project, as every workflow makes its worktrees (worktreePool).
+    const made = yield* within(
+      worktreePool(project),
+      { limit: 1 },
+      step.try(
+        "worktree",
+        { returns: Schema.Boolean },
+        Effect.promise(() => addWorktree({ project, path, branch, base }).then(() => true)),
+      ),
     );
     if (made.outcome === "failed") {
       return yield* finish("broken", `the worktree couldn't be made: ${made.reason}`);
