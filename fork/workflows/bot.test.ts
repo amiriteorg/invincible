@@ -1051,7 +1051,7 @@ NodeTest.test("parseStop matches explicit stop commands and leaves prose untouch
 });
 
 NodeTest.test(
-  "selectRunsToStop scopes strictly to the project, handles legacy v2 runs, and never crosses projects",
+  "selectRunsToStop requires a matching project tag and ignores untagged, cross-project, and terminal runs",
   () => {
     const mine = projectTag("/srv/repos/web");
     const other = projectTag("/srv/repos/api");
@@ -1067,11 +1067,9 @@ NodeTest.test(
       run("r3", ["bot", "bot:tests", mine], "paused"),
       // Orphaned run whose bot record was removed from the roster, still carrying this project's tag.
       run("r4", ["bot", "bot:retired", mine], "waiting"),
-      // Legacy v2 run (no project:* tag) for a bot in this project's roster.
+      // Untagged run (no project:* tag): MUST NOT match, even when its bot name is in this project's roster.
       run("r5", ["bot", "bot:quiet"], "running"),
-      // Legacy v2 run for a bot NOT in this project's roster.
-      run("r6", ["bot", "bot:other-proj-bot"], "running"),
-      // Cross-project run whose bot name ("docs") was later reassigned to this project: MUST NOT match!
+      // Cross-project run whose bot name ("docs") was later reassigned to this project: MUST NOT match.
       run("r7", ["bot", "bot:docs", other], "running"),
       // Terminal runs: MUST NOT match.
       run("r8", ["bot", "bot:docs", mine], "completed", "2026-12-09T00:00:00Z"),
@@ -1085,7 +1083,6 @@ NodeTest.test(
       selectRunsToStop({
         runs: allRuns,
         project: mine,
-        roster,
         target: { all: false, names: ["docs"] },
       }),
       [
@@ -1097,16 +1094,14 @@ NodeTest.test(
       selectRunsToStop({
         runs: allRuns,
         project: mine,
-        roster,
         target: { all: false, names: ["quiet"] },
       }),
-      [{ name: "quiet", runId: "r5" }],
+      [],
     );
     NodeAssert.deepEqual(
       selectRunsToStop({
         runs: allRuns,
         project: mine,
-        roster,
         target: { all: true, names: [] },
       }),
       [
@@ -1114,14 +1109,13 @@ NodeTest.test(
         { name: "docs", runId: "r2" },
         { name: "tests", runId: "r3" },
         { name: "retired", runId: "r4" },
-        { name: "quiet", runId: "r5" },
       ],
     );
   },
 );
 
 NodeTest.test(
-  "stopNotice summarizes stopped runs, idle targets, unknown bots, and failures",
+  "stopNotice summarizes stopped runs, idle targets, unknown bots, failures, and 500-row truncation",
   () => {
     NodeAssert.equal(
       stopNotice({
@@ -1222,6 +1216,32 @@ NodeTest.test(
         failed: [{ name: "docs", runId: "r1", reason: "boom" }],
       }),
       /couldn't stop 1 run: @docs \(boom\)/,
+    );
+    NodeAssert.equal(
+      stopNotice({
+        kind: "stop",
+        all: true,
+        names: [],
+        unknown: [],
+        roster,
+        stopped: [{ name: "docs", runId: "r1" }],
+        failed: [],
+        truncated: true,
+      }),
+      "stopped @docs (1 run); the 500-row query limit was reached, so more active runs may remain; send stop again.",
+    );
+    NodeAssert.equal(
+      stopNotice({
+        kind: "stop",
+        all: false,
+        names: ["docs"],
+        unknown: [],
+        roster,
+        stopped: [],
+        failed: [],
+        truncated: true,
+      }),
+      "the 500-row query limit was reached, so more active runs may remain; send stop again.",
     );
   },
 );

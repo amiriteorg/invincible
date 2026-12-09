@@ -279,14 +279,10 @@ export function parseStop(text, roster) {
 }
 
 /**
- * Picks active bot runs that belong to `project` and match `target`. Runs tagged with another `project:*` tag are
- * never matched, even if their bot name is in this project's `roster`; legacy v2 runs with no `project:*` tag match
- * only when their `bot:<name>` is in `roster`.
+ * Picks active bot runs that belong to `project` and match `target`. Runs without a matching `project:*` tag are never
+ * matched, even if their bot name is in this project's roster.
  */
-export function selectRunsToStop({ runs, project, roster, target }) {
-  const rosterNames = new Set(
-    roster.filter((bot) => nameProblem(bot.name) === null).map((bot) => bot.name),
-  );
+export function selectRunsToStop({ runs, project, target }) {
   const targetNames = new Set(target.names);
   const seen = new Set();
   const matched = [];
@@ -295,25 +291,30 @@ export function selectRunsToStop({ runs, project, roster, target }) {
     seen.add(run.id);
     if (run.endedAt !== null || !ACTIVE_STATUSES.has(run.status)) continue;
     const tags = Array.isArray(run.tags) ? run.tags : [];
-    const botName = tags
-      .find((tag) => typeof tag === "string" && tag.startsWith(BOT_TAG_PREFIX))
-      ?.slice(BOT_TAG_PREFIX.length);
     const runProject = tags.find(
       (tag) => typeof tag === "string" && tag.startsWith(PROJECT_TAG_PREFIX),
     );
-    if (runProject !== undefined) {
-      if (runProject !== project) continue;
-    } else if (botName === undefined || !rosterNames.has(botName)) {
-      continue;
-    }
+    if (runProject !== project) continue;
+    const botName = tags
+      .find((tag) => typeof tag === "string" && tag.startsWith(BOT_TAG_PREFIX))
+      ?.slice(BOT_TAG_PREFIX.length);
     if (!target.all && (botName === undefined || !targetNames.has(botName))) continue;
     matched.push({ name: botName ?? "bot", runId: run.id });
   }
   return matched;
 }
 
-/** Single-line room report summarizing a stop command: stopped counts, idle targets, unknown bots, or failures. */
-export function stopNotice({ kind, all, names, unknown, roster, stopped, failed = [] }) {
+/** Single-line room report summarizing a stop command: stopped counts, idle targets, unknown bots, failures, or truncation. */
+export function stopNotice({
+  kind,
+  all,
+  names,
+  unknown,
+  roster,
+  stopped,
+  failed = [],
+  truncated = false,
+}) {
   if (kind === "usage") return "say stop @name or stop @all to stop running bots.";
   const parts = [];
   if (stopped.length > 0) {
@@ -323,11 +324,16 @@ export function stopNotice({ kind, all, names, unknown, roster, stopped, failed 
       ([name, count]) => `@${name} (${count} ${count === 1 ? "run" : "runs"})`,
     );
     parts.push(`stopped ${summary.join(", ")}`);
-  } else if (failed.length === 0 && (all || names.length > 0)) {
+  } else if (failed.length === 0 && !truncated && (all || names.length > 0)) {
     parts.push(
       all
         ? "nothing running in this project"
         : `nothing running for ${names.map((name) => `@${name}`).join(", ")}`,
+    );
+  }
+  if (truncated) {
+    parts.push(
+      "the 500-row query limit was reached, so more active runs may remain; send stop again",
     );
   }
   if (failed.length > 0) {

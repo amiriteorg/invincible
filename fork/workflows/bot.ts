@@ -226,8 +226,7 @@ const bot = workflow(
   Effect.fn(function* (payload, run) {
     const name = payload.name;
     yield* title(botTitle(name, payload.text));
-    yield* tags(["bot", `bot:${name}`, projectTag(payload.project)]);
-    // The record is read once, as the task starts: an edit to it reaches the next task.
+    // The record and canonical project tag are read once in a step so replay never touches the filesystem.
     const read = yield* step(
       "record",
       {
@@ -235,14 +234,16 @@ const bot = workflow(
           bot: Schema.NullOr(Bot),
           problems: Schema.Array(Schema.String),
           room: Schema.NullOr(Thread),
+          projectTag: Schema.String,
         }),
       },
       Effect.gen(function* () {
         const raw = Option.getOrNull(yield* store.entry(botKey(name), Schema.Unknown).get);
         const room = roomThread(Option.getOrNull(yield* roomEntry(payload.project).get));
-        return { ...readBot(name, raw), room };
+        return { ...readBot(name, raw), room, projectTag: projectTag(payload.project) };
       }),
     );
+    yield* tags(["bot", `bot:${name}`, read.projectTag]);
     const report = (text: string) =>
       read.room === null
         ? Effect.succeed(false)
@@ -509,6 +510,7 @@ const bot = workflow(
 );
 
 const ACTIVE_STATUSES = ["running", "waiting", "paused"] as const;
+const RUNS_QUERY_LIMIT = 500;
 const RoomPayload = Schema.Struct({ project: Project, text: Text });
 const RoomRun = Schema.Struct({ name: Schema.String, runId: Schema.String });
 const StopFailure = Schema.Struct({
@@ -565,6 +567,7 @@ workflow(
           ? {
               stopped: [] as Array<typeof RoomRun.Type>,
               failed: [] as Array<typeof StopFailure.Type>,
+              truncated: false,
             }
           : yield* step(
               "stop",
@@ -572,26 +575,27 @@ workflow(
                 returns: Schema.Struct({
                   stopped: Schema.Array(RoomRun),
                   failed: Schema.Array(StopFailure),
+                  truncated: Schema.Boolean,
                 }),
               },
               Effect.gen(function* () {
                 const project = projectTag(payload.project);
                 // Query active statuses explicitly so completed run history never crowds active runs out of the 500-row cap.
                 const queryTags = stopCommand.all
-                  ? read.roster.length > 0
-                    ? [project, "bot"]
-                    : [project]
+                  ? [project]
                   : stopCommand.names.map((name: string) => `bot:${name}`);
+                let truncated = false;
                 const found = [];
                 for (const tag of queryTags) {
                   for (const status of ACTIVE_STATUSES) {
-                    found.push(...(yield* runs({ workflow: bot, status, tag })));
+                    const batch = yield* runs({ workflow: bot, status, tag });
+                    if (batch.length >= RUNS_QUERY_LIMIT) truncated = true;
+                    found.push(...batch);
                   }
                 }
                 const targets = selectRunsToStop({
                   runs: found,
                   project,
-                  roster: read.roster,
                   target: stopCommand,
                 });
                 const results = yield* Effect.forEach(
@@ -626,6 +630,7 @@ workflow(
                         reason: string;
                       }) => ({ name, runId, reason }),
                     ),
+                  truncated,
                 };
               }),
             );
@@ -635,6 +640,7 @@ workflow(
           roster: read.roster,
           stopped: outcome.stopped,
           failed: outcome.failed,
+          truncated: outcome.truncated,
         }),
       );
       return { started: [], stopped: outcome.stopped, unknown: stopCommand.unknown, reported };
