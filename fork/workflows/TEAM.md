@@ -279,8 +279,9 @@ All of it is journaled, each with its `Schema`:
       off, so a part's retry or new thread can't take a sibling's money; and no more than what the run's budget leaves,
       as a part on an unmarked agent can spend past its own. Nothing is held or given back between parties: what one
       doesn't spend stays its own. A party whose spend includes usage that can't be priced or read has it taken as
-      everything it had before a person last added: its new thread holds only what was added since, and before an add
-      it doesn't open, so the person sees the unknown spend in the question first.
+      everything it had before a person last added: its new threads share what that add gave, less what was priced
+      since, and before an add none opens, so the person sees the unknown spend in the question first. A thread that
+      could be read at the add, or opened since, and can't be is taken as having spent all the add gave.
     - Under a run budget, the parts go at once only when every part agent is marked. Otherwise they go one at a time,
       and so do their resumes, routed fixes and retries; the result's `spendNotes` says why ("parts ran one at a time:
       <agent> has no spend ceiling"). Parts on the project's default agent count as unmarked.
