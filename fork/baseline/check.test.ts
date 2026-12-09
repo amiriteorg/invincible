@@ -1031,8 +1031,8 @@ const ZONE_SHOWN = [
   "ProtectSystem=strict",
   "ProtectHome=tmpfs",
   "InaccessiblePaths=-/run/tailscale /opt/invz-inv2t/releases/abc/fork /usr/local/lib/invz",
-  "TemporaryFileSystem=/opt:ro",
-  "BindReadOnlyPaths=/opt/invz-inv2t:/opt/invz-inv2t:rbind",
+  "TemporaryFileSystem=/opt:ro /opt/invz-inv2t/releases:ro",
+  "BindReadOnlyPaths=/opt/invz-inv2t:/opt/invz-inv2t:rbind /opt/invz-inv2t/releases/abc:/opt/invz-inv2t/releases/abc:rbind",
   "BindPaths=/home/invz-inv2t:/home/invz-inv2t:rbind",
   "LoadCredential=[unprintable]",
   "CapabilityBoundingSet=",
@@ -1052,6 +1052,8 @@ const DROPIN = [
   "LoadCredential=deepseek:/etc/invz-inv2t/baseline/deepseek.key",
   "TemporaryFileSystem=/opt:ro",
   "BindReadOnlyPaths=/opt/invz-inv2t",
+  "TemporaryFileSystem=/opt/invz-inv2t/releases:ro",
+  "BindReadOnlyPaths=/opt/invz-inv2t/releases/abc",
   "InaccessiblePaths=/opt/invz-inv2t/releases/abc/fork /usr/local/lib/invz",
 ].join("\n");
 
@@ -1119,7 +1121,10 @@ NodeTest.test(
   () => {
     const shown = parseShow(ZONE_SHOWN, ZONE_SANDBOX);
     NodeAssert.equal(shown.has("Environment"), false, "only what the list names");
-    NodeAssert.equal(shown.get("BindReadOnlyPaths"), "/opt/invz-inv2t:/opt/invz-inv2t:rbind");
+    NodeAssert.equal(
+      shown.get("BindReadOnlyPaths"),
+      "/opt/invz-inv2t:/opt/invz-inv2t:rbind /opt/invz-inv2t/releases/abc:/opt/invz-inv2t/releases/abc:rbind",
+    );
     const copy = sandboxCopy(shown, dropinLines(DROPIN));
     const argv = taskUnit("invz-baseline-task-agent-6-1", copy, {
       cwd: "/home/invz-inv2t/projects/baseline/agent-6",
@@ -1190,6 +1195,7 @@ NodeTest.test(
       `hidden: ${hidden[0]}`,
       `hidden: ${hidden[1]}`,
       "invz-inv2t",
+      "release: abc",
       "credential: readable by the zone",
     ];
     const cases = [
@@ -1201,6 +1207,7 @@ NodeTest.test(
         .join("\n"),
       [...passing, "scan: timed out"].join("\n"),
       [...passing, "invz-inv2a"].join("\n"),
+      [...passing, "release: old"].join("\n"),
       passing.filter((line) => !line.startsWith("credential")).join("\n"),
       "",
     ];
@@ -1210,7 +1217,7 @@ NodeTest.test(
     );
     NodeAssert.deepEqual(
       cases.map((seen) => probeVerdict(seen, expected) === null),
-      [true, true, false, false, false, false, false, false],
+      [true, true, false, false, false, false, false, false, false],
     );
     NodeAssert.equal(
       probeVerdict([...passing, "found: /tmp/x/FORK.md"].join("\n"), expected),
@@ -1294,6 +1301,7 @@ NodeTest.test(
             "probe",
             root,
             NodePath.join(root, "opt"),
+            NodePath.join(root, "opt/invz-inv2t/releases"),
             "60",
             NodePath.join(root, "key"),
             ...hidden,

@@ -231,16 +231,26 @@ NodeTest.test(
     const check = (stand = "") =>
       zone(
         root,
-        `root=$1 opt=$2 key=$3 server=$4; shift 4
-        seen=$(PATH="${stand}$PATH" sh -c "$PROBE" probe "$root" "$opt" 2 "$key" "$@" "$server")
+        `root=$1 opt=$2 releases=$3 key=$4 server=$5; shift 5
+        seen=$(PATH="${stand}$PATH" sh -c "$PROBE" probe "$root" "$opt" "$releases" 2 "$key" "$@" "$server")
         walls_verdict "$seen" "$server" "$@"`,
         root,
         opt,
+        NodePath.join(opt, "invz-inv2t/releases"),
         NodePath.join(root, "key"),
         server,
         ...hidden,
       );
     NodeAssert.deepEqual(check(), { code: 0, out: "", err: "" });
+    // Another release or staging folder visible under releases/, even with no task files inside it.
+    for (const extra of ["old", ".new-staging"]) {
+      const leaked = NodePath.join(opt, "invz-inv2t/releases", extra);
+      NodeFS.mkdirSync(leaked);
+      const seenExtra = check();
+      NodeAssert.equal(seenExtra.code, 1, extra);
+      NodeAssert.match(seenExtra.err, new RegExp(`release: ${extra.replace(".", "\\.")}`, "u"));
+      NodeFS.rmSync(leaked, { recursive: true });
+    }
     // A readable copy of a task's file anywhere else.
     NodeFS.mkdirSync(NodePath.join(root, "srv"));
     NodeFS.writeFileSync(NodePath.join(root, "srv/gate.sh"), "x");
@@ -1436,5 +1446,169 @@ NodeTest.test(
       NodeFS.existsSync(NodePath.join(dir, "dropin/baseline.conf")),
       "the drop-in went",
     );
+  },
+);
+
+NodeTest.test(
+  "walls hides older rollback releases and staging folders under releases/ while keeping node and the current symlink working",
+  { skip: process.getuid?.() === 0 ? "as root, nothing is unreadable" : false },
+  (t) => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-walls-"));
+    const host = NodePath.join(dir, "host");
+    const view = NodePath.join(dir, "view");
+    const chmodded = [];
+    t.after(() => {
+      for (const p of chmodded) if (NodeFS.existsSync(p)) NodeFS.chmodSync(p, 0o755);
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    });
+    const live = "5c95316379e68b4e4bd30b83157b8bd887c354e2";
+    const prior = "831c901cd67850bd1aae2e970ef0240f42eb3d6e";
+    const base = "/opt/invz-inv2t";
+    const liveRel = `${base}/releases/${live}`;
+    const priorRel = `${base}/releases/${prior}`;
+    const stagingRel = `${base}/releases/.new-staging`;
+    const put = (rel, content = "x") => {
+      const full = NodePath.join(host, rel);
+      NodeFS.mkdirSync(NodePath.dirname(full), { recursive: true });
+      NodeFS.writeFileSync(full, content);
+    };
+    // Host tree as Ultra holds it after a second release: another zone in /opt, two releases plus a staging folder in
+    // releases/, node and current symlinks, root's scripts and the baseline's own folders.
+    put("/opt/invz-inv2a/releases/other/FORK.md");
+    put(`${base}/node-v22/bin/node`, "#!/bin/sh\n");
+    NodeFS.symlinkSync("node-v22", NodePath.join(host, `${base}/node`));
+    put(`${base}/agents-update.mjs`);
+    put(`${liveRel}/apps/server/dist/bin.mjs`, "live-server");
+    put(`${liveRel}/FORK.md`);
+    put(`${liveRel}/fork/ultra/switch.sh`);
+    put(`${priorRel}/apps/server/dist/bin.mjs`, "prior-server");
+    put(`${priorRel}/FORK.md`);
+    for (const file of [
+      "agents-update.mjs",
+      "gate.sh",
+      "switch.sh",
+      "verdict.mjs",
+      "zone-drift.py",
+    ]) {
+      put(`${priorRel}/fork/ultra/${file}`);
+    }
+    put(`${stagingRel}/FORK.md`);
+    NodeFS.symlinkSync(`releases/${live}`, NodePath.join(host, `${base}/current`));
+    put("/usr/local/lib/invz/switch.sh");
+    put("/usr/local/lib/invz-baseline/x");
+    put("/var/lib/invz-baseline/x");
+    put("/key", "k");
+    const hide = [
+      `${liveRel}/fork`,
+      `${liveRel}/FORK.md`,
+      `${base}/agents-update.mjs`,
+      "/usr/local/lib/invz",
+      "/usr/local/lib/invz-baseline",
+      "/var/lib/invz-baseline",
+    ];
+    // Render zone.sh's drop-in through zone_dropin with the live release and hidden paths.
+    const rangesFile = ranges(dir);
+    const rendered = zone(dir, 'zone_dropin "$@"', liveRel, rangesFile, ...hide);
+    NodeAssert.equal(rendered.code, 0, rendered.err);
+    const lines = rendered.out.split("\n");
+    NodeAssert.ok(lines.includes("TemporaryFileSystem=/opt:ro"));
+    NodeAssert.ok(lines.includes(`BindReadOnlyPaths=${base}`));
+    NodeAssert.ok(lines.includes(`TemporaryFileSystem=${base}/releases:ro`));
+    NodeAssert.ok(lines.includes(`BindReadOnlyPaths=${liveRel}`));
+    NodeAssert.ok(lines.includes(`InaccessiblePaths=${hide.join(" ")}`));
+    const mounts = [];
+    for (const line of lines) {
+      const match = /^(TemporaryFileSystem|BindReadOnlyPaths|InaccessiblePaths)=(.*)$/u.exec(line);
+      if (!match) continue;
+      const [, kind, rest] = match;
+      for (const token of rest.trim().split(/\s+/u).filter(Boolean)) {
+        const raw = kind === "InaccessiblePaths" ? token.replace(/^-/u, "") : token.split(":")[0];
+        if (NodeFS.existsSync(NodePath.join(host, raw))) mounts.push({ kind, path: raw });
+      }
+    }
+    const order = { TemporaryFileSystem: 0, BindReadOnlyPaths: 1, InaccessiblePaths: 2 };
+    mounts.sort(
+      (a, b) =>
+        a.path.split("/").length - b.path.split("/").length ||
+        order[a.kind] - order[b.kind] ||
+        a.path.localeCompare(b.path),
+    );
+    NodeFS.cpSync(host, view, { recursive: true, verbatimSymlinks: true });
+    for (const mount of mounts) {
+      const dst = NodePath.join(view, mount.path);
+      const src = NodePath.join(host, mount.path);
+      if (mount.kind === "TemporaryFileSystem") {
+        NodeFS.rmSync(dst, { recursive: true, force: true });
+        NodeFS.mkdirSync(dst, { recursive: true });
+      } else if (mount.kind === "BindReadOnlyPaths") {
+        NodeFS.rmSync(dst, { recursive: true, force: true });
+        NodeFS.cpSync(src, dst, { recursive: true, verbatimSymlinks: true });
+      } else if (mount.kind === "InaccessiblePaths") {
+        NodeFS.chmodSync(dst, 0o000);
+        chmodded.push(dst);
+      }
+    }
+    // node and current symlinks both resolve and stay readable in the mounted namespace.
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(view, `${base}/node/bin/node`), "utf8"),
+      "#!/bin/sh\n",
+    );
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(view, `${base}/current/apps/server/dist/bin.mjs`), "utf8"),
+      "live-server",
+    );
+    // The real probe + walls_verdict pass on this mounted view.
+    const viewHide = hide.map((p) => NodePath.join(view, p));
+    const viewServer = NodePath.join(view, `${liveRel}/apps/server/dist/bin.mjs`);
+    const probe = zone(
+      dir,
+      `root=$1 opt=$2 releases=$3 key=$4 server=$5; shift 5
+      seen=$(sh -c "$PROBE" probe "$root" "$opt" "$releases" 2 "$key" "$@" "$server")
+      walls_verdict "$seen" "$server" "$@"`,
+      view,
+      NodePath.join(view, "opt"),
+      NodePath.join(view, `${base}/releases`),
+      NodePath.join(view, "key"),
+      viewServer,
+      ...viewHide,
+    );
+    NodeAssert.deepEqual(probe, { code: 0, out: "", err: "" });
+    // Older rollback releases and staging folders do not exist inside the zone's view.
+    NodeAssert.deepEqual(NodeFS.readdirSync(NodePath.join(view, `${base}/releases`)), [live]);
+    // current_release accepts a direct child of releases/ and refuses anything outside or nested deeper.
+    const realBase = NodeFS.realpathSync(NodePath.join(host, base));
+    NodeAssert.deepEqual(zone(dir, 'current_release "$1"', NodePath.join(host, base)), {
+      code: 0,
+      out: `${realBase}/releases/${live}\n`,
+      err: "",
+    });
+    const elsewhere = NodePath.join(dir, "elsewhere");
+    NodeFS.mkdirSync(NodePath.join(elsewhere, "apps/server/dist"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(elsewhere, "apps/server/dist/bin.mjs"), "x");
+    const badBase = NodePath.join(dir, "bad-base");
+    NodeFS.mkdirSync(NodePath.join(badBase, "releases"), { recursive: true });
+    for (const [label, target] of [
+      ["outside releases", elsewhere],
+      ["nested under releases", "releases/nested/deep"],
+    ]) {
+      NodeFS.rmSync(NodePath.join(badBase, "current"), { force: true });
+      if (label === "nested under releases") {
+        NodeFS.mkdirSync(NodePath.join(badBase, "releases/nested/deep/apps/server/dist"), {
+          recursive: true,
+        });
+        NodeFS.writeFileSync(
+          NodePath.join(badBase, "releases/nested/deep/apps/server/dist/bin.mjs"),
+          "x",
+        );
+      }
+      NodeFS.symlinkSync(target, NodePath.join(badBase, "current"));
+      const refused = zone(dir, 'current_release "$1"', badBase);
+      NodeAssert.equal(refused.code, 1, label);
+      NodeAssert.match(refused.err, /isn't a release under .*\/releases/u, label);
+    }
+    NodeFS.rmSync(NodePath.join(badBase, "current"), { force: true });
+    const missing = zone(dir, 'current_release "$1"', badBase);
+    NodeAssert.equal(missing.code, 1, "missing current");
+    NodeAssert.match(missing.err, /no release in /u);
   },
 );

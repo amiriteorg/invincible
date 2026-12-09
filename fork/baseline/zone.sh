@@ -509,12 +509,56 @@ filter_down() {
     || { echo "the network $FILTER_NET couldn't be removed" >&2; return 1; }
 }
 
-# Whether what the probe saw is the walls as meant: each path hidden, the server readable, the zone's own folder alone in
-# /opt, nothing found elsewhere, the scan whole, the key in reach. The differences go to stderr.
-walls_verdict() {
-  local seen=$1 server=$2 path expected=()
+# The zone's live release, resolved, and checked to sit directly under $ZONE_BASE/releases (walls overlays releases/ with an
+# empty tmpfs and binds only this folder back). current_release [<zone base>]
+current_release() {
+  local base release
+  base=$(readlink -f "${1:-$ZONE_BASE}") || { echo "no release in ${1:-$ZONE_BASE}/current: fork/release-ultra.sh first" >&2; return 1; }
+  release=$(readlink -f "$base/current") || release=""
+  [ -f "$release/apps/server/dist/bin.mjs" ] || { echo "no release in ${1:-$ZONE_BASE}/current: fork/release-ultra.sh first" >&2; return 1; }
+  case "${release#"$base/releases/"}" in
+    "$release" | "" | */*) echo "${1:-$ZONE_BASE}/current ($release) isn't a release under ${1:-$ZONE_BASE}/releases" >&2; return 1 ;;
+  esac
+  printf '%s\n' "$release"
+}
+
+# The zone unit's baseline drop-in: its credential, its /opt and releases/ walls (only its own folder in /opt, only its
+# current release in releases/, without fork/ or FORK.md, and nothing of root's scripts or of the baseline's own), its
+# baseline nft table, and the filter's lines. zone_dropin <release> <ranges> <hide...>
+zone_dropin() {
+  local release=$1 ranges=$2 IFS=' '
   shift 2
-  expected=("readable: $server" "invz-$INVAPP_ZONE" "credential: readable by the zone")
+  local hide=("$@")
+  cat << DROPIN
+# fork/baseline/zone.sh: the baseline's test zone alone. Its DeepSeek key, a credential only the zone's unit reads.
+[Unit]
+# Its headless tasks' slice, there before the zone starts: the baseline's own table below names its cgroup.
+Wants=$SLICE
+After=$SLICE
+[Service]
+LoadCredential=deepseek:$KEY
+# The tasks replay this fork's and Invincible-Agent's fixes: no newer copy of the fork in reach of the zone's agents. Of
+# /opt only the zone's own folder, and of its releases/ only the current release (older rollback copies hidden, while node
+# and current stay in place), without its fork/ or FORK.md; nothing of root's scripts or of the baseline's own.
+TemporaryFileSystem=/opt:ro
+BindReadOnlyPaths=$ZONE_BASE
+TemporaryFileSystem=$ZONE_BASE/releases:ro
+BindReadOnlyPaths=$release
+InaccessiblePaths=${hide[*]}
+# The baseline's own table: DNS through its resolver alone where the zone's agents run; the zone's port not from its tasks,
+# whose loopback connections reach their own listeners alone, as the zone's unit reaches its own.
+ExecStartPre=+/usr/local/sbin/invz-nft-load $WALLED_RULE
+$(filter_dropin "$ranges")
+DROPIN
+}
+
+# Whether what the probe saw is the walls as meant: each path hidden, the server readable, the zone's own folder alone in
+# /opt, its current release alone in releases/, nothing found elsewhere, the scan whole, the key in reach. The differences go to stderr.
+walls_verdict() {
+  local seen=$1 server=$2 path release expected=()
+  shift 2
+  release=$(basename "${server%/apps/server/dist/bin.mjs}")
+  expected=("readable: $server" "invz-$INVAPP_ZONE" "release: $release" "credential: readable by the zone")
   for path in "$@"; do expected+=("hidden: $path"); done
   diff <(printf '%s\n' "${expected[@]}" | sort) <(sort <<< "$seen") >&2
 }
@@ -683,8 +727,7 @@ walls() {
   vm_off || exit 1
   stub_resolv || exit 1
   hidden=$(agent_hidden "$harness")
-  release=$(readlink -f "$ZONE_BASE/current")
-  [ -f "$release/apps/server/dist/bin.mjs" ] || { echo "no release in $ZONE_BASE/current: fork/release-ultra.sh first" >&2; exit 1; }
+  release=$(current_release) || exit 1
   [ -s "$KEY" ] || { echo "no key: zone.sh key <file> first" >&2; exit 1; }
   read -r agent commit <<< "$(agent_dir)" || { echo "zone.sh agent <commit> first" >&2; exit 1; }
   # Not checked from here on, until every check below has passed; and the zone is live again.
@@ -738,24 +781,7 @@ walls() {
   /usr/local/sbin/invz-nft-load --validate "$WALLED_RULE.new" > /dev/null || exit 1
   mv "$WALLED_RULE.new" "$WALLED_RULE"
   install -d -m 755 "$DROPIN_DIR"
-  cat > "$DROPIN_DIR/.baseline.conf" << DROPIN
-# fork/baseline/zone.sh: the baseline's test zone alone. Its DeepSeek key, a credential only the zone's unit reads.
-[Unit]
-# Its headless tasks' slice, there before the zone starts: the baseline's own table below names its cgroup.
-Wants=$SLICE
-After=$SLICE
-[Service]
-LoadCredential=deepseek:$KEY
-# The tasks replay this fork's and Invincible-Agent's fixes: no newer copy of the fork in reach of the zone's agents. Of
-# /opt only the zone's own folder, without its release's fork/; nothing of root's scripts or of the baseline's own.
-TemporaryFileSystem=/opt:ro
-BindReadOnlyPaths=$ZONE_BASE
-InaccessiblePaths=${hide[*]}
-# The baseline's own table: DNS through its resolver alone where the zone's agents run; the zone's port not from its tasks,
-# whose loopback connections reach their own listeners alone, as the zone's unit reaches its own.
-ExecStartPre=+/usr/local/sbin/invz-nft-load $WALLED_RULE
-$(filter_dropin "$FILTER_DIR/ranges")
-DROPIN
+  zone_dropin "$release" "$FILTER_DIR/ranges" "${hide[@]}" > "$DROPIN_DIR/.baseline.conf"
   mv "$DROPIN_DIR/.baseline.conf" "$DROPIN_DIR/baseline.conf"
   as_zone mkdir -p "/home/$ZONE_USER/baseline/transcripts" "/home/$ZONE_USER/baseline/sessions"
   # Full access; and a restart, the runner's only stop, never takes a run up again.
@@ -786,7 +812,7 @@ PY
   # As the zone's agents see the machine: inside its unit's mount namespace, as its user.
   pid=$(systemctl show -p MainPID --value "$ZONE_UNIT")
   [ "$pid" -gt 0 ] || { echo "the zone has no main process" >&2; exit 1; }
-  seen=$(nsenter -t "$pid" -m -S "$(id -u "$ZONE_USER")" -G "$(id -g "$ZONE_USER")" -- sh -c "$PROBE" probe / /opt 600 \
+  seen=$(nsenter -t "$pid" -m -S "$(id -u "$ZONE_USER")" -G "$(id -g "$ZONE_USER")" -- sh -c "$PROBE" probe / /opt "$ZONE_BASE/releases" 600 \
     "/run/credentials/$ZONE_UNIT/deepseek" "${hide[@]}" "$release/apps/server/dist/bin.mjs" 8>&-)
   echo "$seen"
   walls_verdict "$seen" "$release/apps/server/dist/bin.mjs" "${hide[@]}" \

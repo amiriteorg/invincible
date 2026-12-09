@@ -55,9 +55,9 @@ committed, the first the calibration.
   Root never reads the agent's work but as bytes it stores. The change is taken where the agent ran, in the zone's mount
   namespace as its user, git's outside config and attributes left out; a repository whose config defines a content
   filter, or whose attributes name one, is refused (git would run it while staging), and the task counts as tainted.
-- The test zone's unit hides the host's newer copies of the fork from its agents: of `/opt` only its own folder, without
-  its release's `fork/`; not `/usr/local/lib/invz`; nothing of the baseline's own. `zone.sh walls` checks this from inside
-  the zone's mount namespace.
+- The test zone's unit hides the host's newer copies of the fork from its agents: of `/opt` only its own folder, and of its
+  `releases/` only its current release (older rollback copies hidden), without its `fork/` or `FORK.md`; not
+  `/usr/local/lib/invz`; nothing of the baseline's own. `zone.sh walls` checks this from inside the zone's mount namespace.
 - The forges are closed to the task repositories (`filter/`): agents reached for them whenever they were stuck. The
   zone's hosts file and its resolver send the forges' names (`filter/hosts`: GitHub on every host that serves a
   repository, the owners' Pages and their forge `sovware.io`, the other forges, the mirrors and CDNs that serve

@@ -2138,11 +2138,13 @@ async function unitGone(unit) {
 /** The walls' probe (fork/baseline/probe.sh), its text handed over whole: where it runs, the baseline's folder is hidden. */
 const PROBE = NodeFS.readFileSync(NodePath.join(HERE, "probe.sh"), "utf8");
 
-/** What walls requires the probe to see: the server readable, the zone's own folder alone in /opt, the key, each hidden path. */
+/** What walls requires the probe to see: the server readable, the zone's own folder alone in /opt, its current release alone in releases/, the key, each hidden path. */
 export function wallsExpected({ server, zone, hidden }) {
+  const release = NodePath.basename(server.replace(/\/apps\/server\/dist\/bin\.mjs$/u, ""));
   return [
     `readable: ${server}`,
     `invz-${zone}`,
+    `release: ${release}`,
     "credential: readable by the zone",
     ...hidden.map((path) => `hidden: ${path}`),
   ];
@@ -2330,6 +2332,7 @@ async function confinement() {
       PROBE,
       "/",
       "/opt",
+      `/opt/invz-${ZONE}/releases`,
       "600",
       `/run/credentials/${unit}.service/deepseek`,
       ...hidden,
