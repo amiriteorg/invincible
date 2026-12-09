@@ -22,6 +22,7 @@ import {
   removeEmptyBranch,
   removeWorktree,
   resetTo,
+  worktreePool,
 } from "./lib/worktree.mjs";
 
 // The lib's merges commit as git's config names someone; a test machine may name nobody, or sign.
@@ -400,8 +401,9 @@ NodeTest.test(
       const origin = NodePath.join(root, "origin.git");
       git(root, "clone", "-q", "--bare", project, origin);
       git(project, "remote", "add", "origin", origin);
-      // One at a time, as bot.ts's `within` makes them: git's `worktree add` fills a new worktree's admin files after
-      // making them, and a git process reading them meanwhile (another add, a fetch) fails on its empty commondir.
+      // One at a time, as every workflow's `within(worktreePool(project), { limit: 1 }, …)` makes them: git's
+      // `worktree add` fills a new worktree's admin files after making them, and a git process reading them meanwhile
+      // (another add, a fetch) fails on its empty commondir.
       for (const bot of ["a", "b", "c"])
         await addWorktree({
           project,
@@ -417,5 +419,19 @@ NodeTest.test(
     } finally {
       cleanup();
     }
+  },
+);
+
+NodeTest.test(
+  "one project's worktree pool is the same however its path is written, and another project gets its own",
+  () => {
+    NodeAssert.equal(worktreePool("/repos/app"), "worktrees:/repos/app");
+    NodeAssert.equal(worktreePool("/repos/app/"), "worktrees:/repos/app");
+    NodeAssert.equal(worktreePool("/repos//app/./"), "worktrees:/repos/app");
+    NodeAssert.equal(worktreePool("/repos/other/../app"), "worktrees:/repos/app");
+    NodeAssert.equal(worktreePool("/"), "worktrees:/");
+    NodeAssert.equal(worktreePool("repos/app"), `worktrees:${NodePath.resolve("repos/app")}`);
+    NodeAssert.equal(worktreePool("./repos/app/"), worktreePool(NodePath.resolve("repos/app")));
+    NodeAssert.notEqual(worktreePool("/repos/app"), worktreePool("/repos/other"));
   },
 );

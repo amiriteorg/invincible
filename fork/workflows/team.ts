@@ -79,9 +79,10 @@ import {
   pruneWorktrees,
   removeWorktree,
   resetTo,
+  worktreePool,
 } from "./lib/worktree.mjs";
 
-const { workflow, step, agent, ask, title, invoke, store } = T3;
+const { workflow, step, agent, ask, title, invoke, store, within } = T3;
 
 const TeamPayload = Schema.Struct({
   /** The repository's root folder, a project of this server; its remote is `origin`. */
@@ -945,11 +946,16 @@ export default workflow(
     const agents = (payload.agents ?? stored ?? []).filter((one) => !isCodex(one));
     yield* setBudget("budget", run.id, bounds.budget);
 
-    const made = yield* step.try(
-      "worktree",
-      { returns: Schema.Boolean },
-      Effect.promise(() =>
-        addWorktree({ project, path: integration, branch, base }).then(() => true),
+    // One at a time a project, as every workflow makes its worktrees (worktreePool); the parts' are made so too.
+    const made = yield* within(
+      worktreePool(project),
+      { limit: 1 },
+      step.try(
+        "worktree",
+        { returns: Schema.Boolean },
+        Effect.promise(() =>
+          addWorktree({ project, path: integration, branch, base }).then(() => true),
+        ),
       ),
     );
     if (made.outcome === "failed") {

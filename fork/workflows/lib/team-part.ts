@@ -23,9 +23,9 @@ import {
   spentOf,
   teamFolder,
 } from "./team.mjs";
-import { addWorktreeAt, attach, changedFiles } from "./worktree.mjs";
+import { addWorktreeAt, attach, changedFiles, worktreePool } from "./worktree.mjs";
 
-const { workflow, step, agent, title, threads, ThreadUsage } = T3;
+const { workflow, step, agent, title, threads, ThreadUsage, within } = T3;
 
 export const Model = Schema.Struct({
   instanceId: Schema.String,
@@ -301,12 +301,17 @@ export default workflow(
       );
 
     if (fix === undefined) {
-      const made = yield* step.try(
-        "worktree",
-        { returns: Schema.Boolean },
-        Effect.promise(() =>
-          addWorktreeAt({ project: payload.project, path, branch, commit: payload.base }).then(
-            () => true,
+      // The team's parts start at once: their worktrees are made one at a time, as every workflow's are (worktreePool).
+      const made = yield* within(
+        worktreePool(payload.project),
+        { limit: 1 },
+        step.try(
+          "worktree",
+          { returns: Schema.Boolean },
+          Effect.promise(() =>
+            addWorktreeAt({ project: payload.project, path, branch, commit: payload.base }).then(
+              () => true,
+            ),
           ),
         ),
       );

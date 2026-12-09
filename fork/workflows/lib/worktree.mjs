@@ -3,8 +3,16 @@
 // the server's credentials; only git's location variables go, which would point git at another repository.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 
 import { GIT_LOCATION, environment } from "./run-checks.mjs";
+
+/**
+ * The pool every workflow makes a project's worktrees in, one at a time (`within(worktreePool(project), { limit: 1 },
+ * …)`): the bots, the PR loop and the team, its parts too. git's `worktree add` fills a new worktree's admin files after
+ * making them, and another git process of the repository reading them meanwhile fails on its empty commondir.
+ */
+export const worktreePool = (project) => `worktrees:${NodePath.resolve(project)}`;
 
 const own = () =>
   Object.fromEntries(Object.entries(process.env).filter(([name]) => !GIT_LOCATION.has(name)));
@@ -56,8 +64,8 @@ async function madeBefore({ project, path, branch, commit }) {
 /**
  * A new worktree at `path` on a new `branch`, from `origin`'s `base` as just fetched. Safe to run again, as below. With
  * `track: false` the branch has no upstream, which git would write to the repository's config (a bot's, BOTS.md). A
- * repository's worktrees are made one at a time: git's `worktree add` fills a new worktree's admin files after making
- * them, and another git process reading them meanwhile fails ("failed to read .../commondir").
+ * repository's worktrees are made one at a time in `worktreePool(project)`: git's `worktree add` fills a new worktree's
+ * admin files after making them, and another git process reading them meanwhile fails ("failed to read .../commondir").
  */
 export async function addWorktree({ project, path, branch, base, track = true }) {
   if (await madeBefore({ project, path, branch, commit: `origin/${base}` })) return;
@@ -76,7 +84,7 @@ export async function addWorktree({ project, path, branch, base, track = true })
 
 /**
  * A new worktree at `path` on a new `branch`, from `commit`, which the repository has: a team part's base. Safe to run
- * again: one its step made before a restart is reused.
+ * again: one its step made before a restart is reused. Made one at a time per repository in `worktreePool(project)`.
  */
 export async function addWorktreeAt({ project, path, branch, commit }) {
   if (await madeBefore({ project, path, branch, commit })) return;

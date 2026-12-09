@@ -29,7 +29,13 @@ import {
   settleRoom,
 } from "./lib/bot.mjs";
 import { isCodex, spentOf } from "./lib/team.mjs";
-import { addWorktree, pruneWorktrees, removeEmptyBranch, removeWorktree } from "./lib/worktree.mjs";
+import {
+  addWorktree,
+  pruneWorktrees,
+  removeEmptyBranch,
+  removeWorktree,
+  worktreePool,
+} from "./lib/worktree.mjs";
 
 const { workflow, step, agent, ask, title, tags, stop, start, store, threads, within } = T3;
 
@@ -223,10 +229,11 @@ const bot = workflow(
     const branch = botBranch(name, run.id);
     const path = botFolder(run.id);
     // A message reaching several bots makes their worktrees at once: untracked, no branch writes the repository's
-    // config, whose lock two of them would collide on; and one at a time a project, so neither their fetches nor git's
-    // `worktree add` (which another git process can meet half-made) race.
+    // config, whose lock two of them would collide on; and one at a time a project, in the pool the PR loop's and the
+    // team's worktrees are made in too, so neither fetches nor git's `worktree add` (which another git process can meet
+    // half-made) race.
     const made = yield* within(
-      `bot-worktrees:${own.project}`,
+      worktreePool(own.project),
       { limit: 1 },
       step.try(
         "worktree",

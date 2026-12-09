@@ -352,7 +352,8 @@ All of it is journaled, each with its `Schema`:
     and refused otherwise;
   - a merge already done is skipped;
   - a merge left half done is aborted and done again.
-- **Each part has its own worktree and branch**, and the integration has one more. They live under
+- **Each part has its own worktree and branch**, and the integration has one more, made one at a time per project in
+  the shared `worktrees:<project>` pool (`worktreePool`) alongside the PR loop and the bots. They live under
   `<T3 home>/team/<run>/` and go when the run ends (`onEnd`); the branches stay. Cancelling the run cancels its parts.
   Cleanup never fails the run: what it can't remove, it names in the server's log, and the store's entries go
   whatever.

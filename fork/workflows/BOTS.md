@@ -113,9 +113,10 @@ The `bot` workflow, version 1, answers only:
 4. It adds a worktree at `<home>/bots/<run>`, on `bot/<name>/<run12>`, from `origin/<base>` as just fetched. The step is
    safe to repeat after a restart: the worktree lib reuses a worktree its step made, as the PR loop's does. `<home>` is
    the workflows folder's parent, the server's home unless `T3CODE_WORKFLOWS` puts the folder elsewhere. The branch
-   tracks nothing, so making it writes nothing to the repository's config, and a project's bots make their worktrees one
-   at a time (a `within` lock): a message that reaches several bots doesn't collide on the config's lock, a fetch, or
-   git's own `worktree add`, whose new worktree another git process can meet half-made.
+   tracks nothing, so making it writes nothing to the repository's config, and every workflow on a project (bots, the
+   PR loop, and the team with its parts) makes its worktrees one at a time in one shared `within` pool
+   (`worktrees:<project>`): concurrent runs don't collide on the config's lock, a fetch, or git's own `worktree add`,
+   whose new worktree another git process can meet half-made.
 5. It runs the agent step `work` in that worktree, with the bot's agent and a 2-hour timeout. The brief carries the
    instructions, the memory fenced as data, and the message. The agent returns `{ answer, remember, forget }`.
 6. It adds the task's spend to its day, and merges `remember` and `forget` into the memory.
