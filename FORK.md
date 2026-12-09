@@ -21,7 +21,10 @@ latest seldom meets an edit of ours.
    `invincible.json`, `com.t3tools.t3code` → `sh.invincible.desk`, `refs/t3/` → `refs/invapp/`), what upstream calls an
    environment is a server and a provider an agent where a person reads it, and every T3 host, upstream's GitHub
    repository and its npm package go to `unset.invalid`, a name that never resolves (in a package.json of our own that code
-   imports whole, only that address changes). `fork/check-dist.mjs` fails a build
+   imports whole, only that address changes). When a build bundles a non-English translation catalog (`apps/web` or
+   `apps/desktop`), `rebrandPlugin` re-keys entries whose English hash shifted under the wording using GT's extractor,
+   prunes dead upstream keys, keeps existing target keys intact, skips bespoke meaning-changed copy and English-only
+   article rules, and drops entries still carrying `T3` so they fall back to the fork's English. `fork/check-dist.mjs` fails a build
    that still carries a T3 host, id, name, key or home. Run from source, the words are upstream's; the defaults below
    still hold.
 2. **Defaults that decide what it touches**, edited in the source, a line or two each (table below), so that even a run
@@ -51,8 +54,9 @@ latest seldom meets an edit of ours.
    `apps/mobile/src/components/`) resolves to stand-ins in `stubs/` with its exports and props, which draw the I-beam and
    say Invincible Wrangler (the header, the loading screen, the work log's own tools); `fork/mobile/plugin.cjs` puts the I-beam in
    the widgets' and Live Activity's mark. `node --test fork/mobile/brand.test.ts` fails when upstream changes what they
-   stand in for. Metro bundles the translations as JSON, past the wording: `prepare.mjs` leaves out those that name T3,
-   each of an English text the wording changed, whose hash nothing asks for. `fork/mobile/check-bundle.mjs` fails a built
+   stand in for. Metro bundles the translations as JSON, past the wording: `prepare.mjs` re-keys non-English catalogs to
+   the hashes produced after `phoneWords` (pruning dead keys and skipping bespoke copy rewrites) and drops any entry still
+   naming T3 so `check-bundle.mjs` stays clean. `fork/mobile/check-bundle.mjs` fails a built
    bundle (Metro's or Hermes', alone, in an `.app` or an unzipped APK) that still carries T3's name, wordmark or brand
    images, in its code, in the config Expo puts in the app, or as a file's name (`look-through.mjs` refuses those names in
    an `.app` too). Upstream's files and its own tests of them stay as they are.
