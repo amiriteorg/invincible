@@ -32,6 +32,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
+import { withInvincibleAgent, type ManagedAgentVersion } from "./invincibleAgent.ts";
 import * as PlatformError from "effect/PlatformError";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
@@ -550,11 +551,24 @@ export class AcpRegistryCatalog extends Context.Service<
     readonly uninstallManagedBinary: (
       input: AcpRegistryManagedBinaryUninstallInput,
     ) => Effect.Effect<AcpRegistryManagedBinaryUninstallResult, AcpRegistryError>;
+    /** An agent whose version the catalog itself installs and updates (Invincible-Agent). */
+    readonly managedVersion?: (settings: AcpRegistrySettings) => ManagedAgentVersion | undefined;
   }
 >()("@t3tools/provider-acp-registry/server/AcpRegistrySupport/AcpRegistryCatalog") {}
 
 const layer = (options: AcpRegistryCatalogOptions) =>
-  Layer.effect(AcpRegistryCatalog, makeAcpRegistryCatalog(options));
+  Layer.effect(
+    AcpRegistryCatalog,
+    makeAcpRegistryCatalog(options).pipe(
+      // Invincible-Agent beside the registry's agents (invincibleAgent.ts).
+      Effect.flatMap((catalog) =>
+        withInvincibleAgent(catalog, {
+          toolsDir: options.toolsDir,
+          fail: (reason, detail, cause) => new AcpRegistryError({ reason, detail, cause }),
+        }),
+      ),
+    ),
+  );
 
 export const layerFromHost = Layer.merge(
   Layer.unwrap(

@@ -144,9 +144,15 @@ function AgentSections({
     provider.versionAdvisory?.canInstallVersion === true &&
     !updating;
   const canUpdate = provider !== undefined && enabled && canUpdateEnvironmentProvider(provider);
-  // Missing, and the server can't fetch it itself: it is installed on the server by hand.
+  // An agent the server updates itself runs another version than its release's (Invincible-Agent).
+  const releaseVersion =
+    provider !== undefined && enabled && provider.installed
+      ? provider.versionAdvisory?.releaseVersion
+      : undefined;
+  // Missing, and the server can't fetch it itself: it is installed on the server by hand. The server doesn't probe an
+  // agent that is turned off, so one reads as not installed then.
   const installElsewhere =
-    provider !== undefined && !provider.installed && !provider.setup?.canInstall;
+    provider !== undefined && enabled && !provider.installed && !provider.setup?.canInstall;
 
   function toggle(value: boolean) {
     setAsked(value);
@@ -165,7 +171,7 @@ function AgentSections({
   function update(targetVersion?: string) {
     if (!readEnvironmentScope(environmentId, AuthProvidersManageScope)) return;
     setNotice(null);
-    void command.run("update", () =>
+    void command.run(targetVersion ? "updateTo" : "update", () =>
       updateProvider({
         environmentId,
         input: {
@@ -329,11 +335,11 @@ function AgentSections({
         />
       ) : null}
 
-      {canUpdate || canInstallRecommended || installElsewhere ? (
+      {canUpdate || canInstallRecommended || releaseVersion || installElsewhere ? (
         <SettingsSection
           title={gt`Version`}
           footer={
-            canUpdate || canInstallRecommended
+            canUpdate || canInstallRecommended || releaseVersion
               ? gt`On ${{ server }}, other ${{ kind: driverLabel }} agents can run the same installation, so a version installed here is theirs too.`
               : undefined
           }
@@ -356,6 +362,22 @@ function AgentSections({
                 description={gt`The version recommended for this app. Running threads that use it may be interrupted.`}
                 disabled={busy || !canManage}
                 onPress={() => update(recommendedVersion)}
+              />
+            </View>
+          ) : null}
+          {releaseVersion ? (
+            <View
+              className={
+                canUpdate || canInstallRecommended ? "border-t border-border-subtle" : undefined
+              }
+            >
+              <ListActionRow
+                icon="arrow.uturn.backward"
+                label={gt`Back to the release's version`}
+                description={gt`Version ${{ version: releaseVersion }}, the one this server's release installs. Threads running now keep the version they started on.`}
+                disabled={busy || !canManage || updating}
+                loading={command.pending === "updateTo"}
+                onPress={() => update(releaseVersion)}
               />
             </View>
           ) : null}

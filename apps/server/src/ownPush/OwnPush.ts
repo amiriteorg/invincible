@@ -42,10 +42,18 @@ import {
 const KEPT = "own-push";
 const MAX_DEVICES = 32;
 /**
- * The questions a phone is told of: the PR loop's and the team's (fork/workflows/pr-loop.ts, team.ts), checks that
- * failed and a merge, and the team's merge that still conflicts and budget spent.
+ * The questions a phone is told of: the PR loop's, the team's, and the bots' (fork/workflows/pr-loop.ts, team.ts,
+ * bot.ts): checks that failed, a run that stalled, a merge, a merge that still conflicts, a budget spent, and a bot
+ * asking the owner a clarifying question.
  */
-const ASKED: ReadonlySet<string> = new Set(["checks", "merge", "conflict", "spend"]);
+const ASKED: ReadonlySet<string> = new Set([
+  "checks",
+  "merge",
+  "conflict",
+  "spend",
+  "stall",
+  "question",
+]);
 /** A question is remembered past the longest the loop leaves one open (30 days), then forgotten. */
 const TOLD_FOR_MS = 31 * 24 * 60 * 60_000;
 /** A phone's first send of a question and three more, at least five minutes apart; then it is given up, with a line. */

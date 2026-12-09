@@ -1374,6 +1374,7 @@ function ProviderInstanceRow({
     : undefined;
   const codexSetupMode = driver === "codex" ? readCodexSetupMode(instance.config) : null;
   const recommendedVersion = liveProvider?.compatibilityAdvisory?.recommendedVersion;
+  const releaseVersion = liveProvider?.versionAdvisory?.releaseVersion;
   const canInstallRecommended =
     !readOnly &&
     liveProvider !== undefined &&
@@ -1528,6 +1529,14 @@ function ProviderInstanceRow({
         canInstallRecommended
           ? () => {
               void actions.runProviderUpdate(liveProvider, recommendedVersion ?? undefined);
+            }
+          : undefined
+      }
+      onRunReleaseVersion={
+        !readOnly && liveProvider && releaseVersion
+          ? () => {
+              if (!isInstanceUpdateRunning)
+                void actions.runProviderUpdate(liveProvider, releaseVersion);
             }
           : undefined
       }

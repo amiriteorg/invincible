@@ -1,10 +1,26 @@
-// The PR loop's worktree (fork/workflows/pr-loop.ts): made from the base for one run, removed when the run ends; its
-// branch stays. This is the loop's own git, not the repository's code, so it keeps the server's credentials; only git's
-// location variables go, which would point git at another repository than the project's.
+// The workflows' worktrees (pr-loop.ts, and the team's: TEAM.md): made for one run, removed when it ends; the branches
+// stay. The team's merges are made here too. This is the workflows' own git, not the repository's code, so it keeps
+// the server's credentials; only git's location variables go, which would point git at another repository.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 
 import { GIT_LOCATION, environment } from "./run-checks.mjs";
+
+/**
+ * The pool every workflow makes a project's worktrees in, one at a time (`within(worktreePool(project), { limit: 1 },
+ * …)`): the bots, the PR loop and the team, its parts too. git's `worktree add` fills a new worktree's admin files after
+ * making them, and another git process of the repository reading them meanwhile fails on its empty commondir. Existing
+ * directories are canonicalized via `realpathSync.native` so symlinked aliases share one pool.
+ */
+export function worktreePool(project) {
+  const resolved = NodePath.resolve(project);
+  try {
+    return `worktrees:${NodeFS.realpathSync.native(resolved)}`;
+  } catch {
+    return `worktrees:${resolved}`;
+  }
+}
 
 const own = () =>
   Object.fromEntries(Object.entries(process.env).filter(([name]) => !GIT_LOCATION.has(name)));
@@ -17,12 +33,6 @@ const git = (cwd, args, env = own()) =>
         : resolve(stdout.trim()),
     ),
   );
-
-/** A new worktree at `path` on a new `branch`, from `origin`'s `base` as just fetched. */
-export async function addWorktree({ project, path, branch, base }) {
-  await git(project, ["fetch", "--quiet", "origin", base]);
-  await git(project, ["worktree", "add", "--quiet", "-b", branch, path, `origin/${base}`]);
-}
 
 // Whether git's answer is yes (0) or no (1); anything else is an error.
 const yes = (cwd, args) =>
@@ -60,19 +70,43 @@ async function madeBefore({ project, path, branch, commit }) {
 }
 
 /**
+ * A new worktree at `path` on a new `branch`, from `origin`'s `base` as just fetched. Safe to run again, as below. With
+ * `track: false` the branch has no upstream, which git would write to the repository's config (a bot's, BOTS.md). A
+ * repository's worktrees are made one at a time in `worktreePool(project)`: git's `worktree add` fills a new worktree's
+ * admin files after making them, and another git process reading them meanwhile fails ("failed to read .../commondir").
+ */
+export async function addWorktree({ project, path, branch, base, track = true }) {
+  if (await madeBefore({ project, path, branch, commit: `origin/${base}` })) return;
+  await git(project, ["fetch", "--quiet", "origin", base]);
+  await git(project, [
+    "worktree",
+    "add",
+    "--quiet",
+    ...(track ? [] : ["--no-track"]),
+    "-b",
+    branch,
+    path,
+    `origin/${base}`,
+  ]);
+}
+
+/**
  * A new worktree at `path` on a new `branch`, from `commit`, which the repository has: a team part's base. Safe to run
- * again: one its step made before a restart is reused.
+ * again: one its step made before a restart is reused. Made one at a time per repository in `worktreePool(project)`.
  */
 export async function addWorktreeAt({ project, path, branch, commit }) {
   if (await madeBefore({ project, path, branch, commit })) return;
   await git(project, ["worktree", "add", "--quiet", "-b", branch, path, commit]);
 }
 
-/** The files the worktree's commit changed since `base`, sorted: a rename's two paths, a deletion's one. */
-export async function changedFiles({ path, base }) {
+/**
+ * The files changed from `base` to `head`, the worktree's HEAD when not given, sorted: a rename's two paths, a
+ * deletion's one. A caller that read the head passes it, so the files belong to that head.
+ */
+export async function changedFiles({ path, base, head = "HEAD" }) {
   const named = await git(
     path,
-    ["diff", "--name-only", "--no-renames", "-z", base, "HEAD"],
+    ["diff", "--name-only", "--no-renames", "-z", base, head],
     environment(),
   );
   return named
@@ -81,13 +115,170 @@ export async function changedFiles({ path, base }) {
     .toSorted();
 }
 
+/** Of `commits`, those the worktree's HEAD doesn't hold: a merge an agent's reset dropped, say. */
+export async function missingFrom({ path, commits }) {
+  const missing = [];
+  for (const commit of commits) {
+    if (!(await yes(path, ["merge-base", "--is-ancestor", commit, "HEAD"]))) missing.push(commit);
+  }
+  return missing;
+}
+
 /** The worktree's folder goes and its branch stays. Nothing to do for a run that made none. */
 export async function removeWorktree({ project, path }) {
   if (!NodeFS.existsSync(path)) return;
   await git(project, ["worktree", "remove", "--force", path]);
 }
 
+/**
+ * `branch` deleted when it holds no commit of its own: none that origin's branches, as last fetched, don't hold. For a
+ * task that only answered (BOTS.md), once its worktree has gone. Whether it went.
+ */
+export async function removeEmptyBranch({ project, branch }) {
+  const ref = `refs/heads/${branch}`;
+  if (!(await yes(project, ["rev-parse", "--verify", "--quiet", ref]))) return false;
+  const holders = await git(project, [
+    "for-each-ref",
+    "--contains",
+    ref,
+    "--format=%(refname)",
+    "refs/remotes/origin/",
+  ]);
+  if (holders === "") return false;
+  await git(project, ["branch", "--quiet", "-D", branch]);
+  return true;
+}
+
+/**
+ * `branch` pushed to origin under its own name when it holds a commit of its own, one origin's other branches, as last
+ * fetched, don't: a code task's delivery (BOTS.md). Never forced, never follows tags, and skips repository push hooks.
+ * The commit pushed, or null when there was nothing to push. Run again after a push, it pushes the same commit again,
+ * which changes nothing.
+ */
+export async function pushBranch({ project, branch }) {
+  const ref = `refs/heads/${branch}`;
+  if (!(await yes(project, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]))) {
+    throw new Error(`there is no branch ${branch}`);
+  }
+  const head = await git(project, ["rev-parse", `${ref}^{commit}`]);
+  const holders = (
+    await git(project, [
+      "for-each-ref",
+      "--contains",
+      head,
+      "--format=%(refname)",
+      "refs/remotes/origin/",
+    ])
+  )
+    .split("\n")
+    .filter((one) => one !== "" && one !== `refs/remotes/origin/${branch}`);
+  if (holders.length > 0) return null;
+  await git(project, [
+    "-c",
+    "core.hooksPath=/dev/null",
+    "push",
+    "--quiet",
+    "--no-verify",
+    "--no-follow-tags",
+    "origin",
+    `${ref}:${ref}`,
+  ]);
+  return head;
+}
+
+/** The repository's records of worktrees whose folders are gone, dropped. */
+export async function pruneWorktrees(project) {
+  await git(project, ["worktree", "prune"]);
+}
+
 /** The address the worktree's `origin` names, read as the checks gate reads git: none of the server's secrets. */
 export function originOf(path) {
   return git(path, ["remote", "get-url", "origin"], environment());
+}
+
+const contains = (path, commit) => yes(path, ["merge-base", "--is-ancestor", commit, "HEAD"]);
+const mergeOpen = (path) => yes(path, ["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
+const unmerged = async (path) =>
+  (await git(path, ["diff", "--name-only", "--diff-filter=U", "-z"]))
+    .split("\0")
+    .filter((file) => file !== "")
+    .toSorted();
+
+/**
+ * `head` merged into the worktree's branch with `--no-ff`, safe to run again: a head already merged is left as it is,
+ * and a merge left half done is aborted and made again. A conflict leaves the merge open and returns its files.
+ */
+export async function mergeHead({ path, head, message }) {
+  if (await contains(path, head)) return { conflicted: [] };
+  if (await mergeOpen(path)) await git(path, ["merge", "--abort"]);
+  try {
+    await git(path, ["merge", "--no-ff", "--no-edit", "-m", message, head]);
+    return { conflicted: [] };
+  } catch (error) {
+    const conflicted = await unmerged(path);
+    if (conflicted.length === 0) throw error;
+    return { conflicted };
+  }
+}
+
+/** Where a merge stands, as after the integrator's turn: still open, files still unmerged, and whether `head` is in. */
+export async function mergeState({ path, head }) {
+  return {
+    open: await mergeOpen(path),
+    unmerged: await unmerged(path),
+    merged: await contains(path, head),
+  };
+}
+
+/** The files of the worktree's commit, sorted. */
+export async function listFiles(path) {
+  return (await git(path, ["ls-tree", "-r", "--name-only", "-z", "HEAD"], environment()))
+    .split("\0")
+    .filter((file) => file !== "")
+    .toSorted();
+}
+
+/**
+ * The worktree put back at `commit`, clean: for one an agent was told to leave as it was. With `branch`, on that branch
+ * again, moved to `commit`, so a turn that detached it or left on a branch of its own leaves nothing behind.
+ */
+export async function resetTo({ path, commit, branch }) {
+  if (branch === undefined) await git(path, ["reset", "--hard", "--quiet", commit]);
+  else await git(path, ["checkout", "--quiet", "--force", "-B", branch, commit]);
+  await git(path, ["clean", "-fdq"]);
+}
+
+/** The branch the worktree has checked out, or null when its HEAD is detached. */
+export async function currentBranch(path) {
+  return (await yes(path, ["symbolic-ref", "--quiet", "HEAD"]))
+    ? git(path, ["symbolic-ref", "--quiet", "--short", "HEAD"])
+    : null;
+}
+
+/** The commit `branch` points at, or null when there is no such branch. */
+export async function branchHead({ path, branch }) {
+  return (await yes(path, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]))
+    ? git(path, ["rev-parse", `refs/heads/${branch}^{commit}`])
+    : null;
+}
+
+/** The commit the worktree is on and the tree it holds, both null when it has no commit. */
+export async function headAndTree(path) {
+  if (!(await yes(path, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]))) {
+    return { head: null, tree: null };
+  }
+  const [head, tree] = (await git(path, ["rev-parse", "HEAD", "HEAD^{tree}"])).split("\n");
+  return { head, tree };
+}
+
+/**
+ * The worktree on `branch` at `commit`: the branch moved there and checked out, what the tree holds kept. For an agent's
+ * turn that left the worktree detached, or committed on a branch of its own. Whether it had to move anything.
+ */
+export async function attach({ path, branch, commit }) {
+  if ((await currentBranch(path)) === branch && (await branchHead({ path, branch })) === commit) {
+    return false;
+  }
+  await git(path, ["checkout", "--quiet", "-B", branch, commit]);
+  return true;
 }

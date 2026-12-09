@@ -9,8 +9,10 @@ import {
   branchName,
   ciBrief,
   failingChecks,
+  headRefusal,
   loopLine,
   loopTitle,
+  openBrief,
   prRefusal,
   repositoryOf,
   reviewBrief,
@@ -114,6 +116,20 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "the pull request handed over is at the commit the checks passed, merged since or not",
+  () => {
+    NodeAssert.equal(headRefusal({ headSha: "a1", state: "open" }, "a1"), null);
+    // A run that asked before this check existed checks on its next start, after a person may have merged.
+    NodeAssert.equal(headRefusal({ headSha: "a1", state: "merged" }, "a1"), null);
+    NodeAssert.match(
+      headRefusal({ headSha: "b2", state: "open" }, "a1") ?? "",
+      /head is b2, not a1, the commit the checks passed/,
+    );
+    NodeAssert.match(headRefusal({ state: "open" }, "a1") ?? "", /head is not given/);
+  },
+);
+
 NodeTest.test("failed checks are the ones the host says failed, never a placeholder", () => {
   const checks = [
     { name: "test", status: "failure" },
@@ -140,6 +156,18 @@ NodeTest.test("what the agent is told carries the host's and reviewers' text as 
   const work = workBrief({ task: "Fix the login flake", branch: "inv/2421476cbdeb", base: "main" });
   NodeAssert.match(work, /Fix the login flake/);
   NodeAssert.match(work, /Don't push and don't open a pull request/);
+});
+
+NodeTest.test("the pull request is opened with the workflow's body when it gives one", () => {
+  const head = "0123456789abcdef0123456789abcdef01234567";
+  const plain = openBrief({ branch: "inv/abc", base: "main", head });
+  NodeAssert.match(plain, /Push the branch inv\/abc as it is and open a pull request into main/);
+  NodeAssert.doesNotMatch(plain, /body/);
+  const body = "Add search\n\n~~~~notes\nan agent's words\n~~~~\n";
+  const brief = openBrief({ branch: "inv/abc", base: "main", head, body });
+  NodeAssert.match(brief, /as its body exactly the text between the fences, without them/);
+  NodeAssert.match(brief, /~~~~~body\nAdd search\n\n~~~~notes\nan agent's words\n~~~~\n~~~~~/);
+  NodeAssert.match(brief, /Reply with the pull request's URL\.$/);
 });
 
 NodeTest.test(

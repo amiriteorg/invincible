@@ -380,6 +380,58 @@ describe("providerMaintenanceRunner", () => {
   });
 
   it.effect.each([
+    { name: "installs it itself", takesVersion: true, status: "succeeded", installs: ["1.0.0"] },
+    { name: "is refused it", takesVersion: false, status: "failed", installs: [] },
+  ] as const)(
+    "a managed runtime asked for a version the manifest doesn't recommend $name",
+    (testCase) => {
+      const installs: Array<string> = [];
+      let latestRuns = 0;
+      return Effect.gen(function* () {
+        const { registry } = yield* makeRegistry(
+          { ...baseProvider, version: "1.1.0" },
+          { installedVersionAfterUpdate: "1.0.0" },
+        );
+        const updater = yield* makeTestRunner({
+          ...registry,
+          getProviderMaintenanceCapabilitiesForInstance: (_instanceId, provider) =>
+            Effect.succeed({
+              ...makeManualOnlyProviderMaintenanceCapabilities({ provider, packageName: null }),
+              latestVersion: "1.1.0",
+              managedUpdate: {
+                lockKey: "codex-managed",
+                run: () => Effect.sync(() => void (latestRuns += 1)),
+                ...(testCase.takesVersion
+                  ? {
+                      installVersion: (version: string) =>
+                        Effect.sync(() => void installs.push(version)),
+                    }
+                  : {}),
+              },
+            }),
+        });
+
+        const result = yield* updater.updateProvider({
+          provider: CODEX_DRIVER,
+          targetVersion: "1.0.0",
+        });
+        assert.deepStrictEqual(installs, [...testCase.installs]);
+        assert.strictEqual(latestRuns, 0);
+        assert.strictEqual(result.providers[0]?.updateState?.status, testCase.status);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            ProviderInstallationGate.layer,
+            layerNonWindowsPlatform,
+            layerLatestVersionHttpClient("1.1.0"),
+            layerMockSpawner(() => ({})),
+          ),
+        ),
+      );
+    },
+  );
+
+  it.effect.each([
     { name: "current", probe: {}, skip: true },
     { name: "failed", probe: { status: "error" }, skip: false },
     { name: "behind", probe: { version: "2.1.309" }, skip: false },

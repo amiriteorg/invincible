@@ -1,5 +1,5 @@
 // The wording of the phone's sources: the fork's (fork/rebrand.ts), and the few names only the phone says.
-const { rebrand } = require("../rebrand.ts");
+const { rebrand, rebrandKeepingMeaning, renamed } = require("../rebrand.ts");
 const { DISPLAY_NAME, NOWHERE, PRODUCT, SERVER_PORT } = require("../ids.ts");
 
 /** What the header's brand title is read out as, which upstream passes in: the name it shows (fork/ids.ts). */
@@ -24,3 +24,6 @@ const applied = (rules, text) =>
   rules.reduce((out, [pattern, word]) => out.replace(pattern, word), text);
 
 exports.phoneWords = (source, file) => applied(PHONE, rebrand(applied(SHOWN, source), file));
+exports.phoneWordsKeepingMeaning = (source, file) =>
+  applied(PHONE, rebrandKeepingMeaning(applied(SHOWN, source), file));
+exports.phoneCatalogRename = (text, file) => applied(PHONE, renamed(text, file));
