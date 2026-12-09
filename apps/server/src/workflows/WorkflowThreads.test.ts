@@ -1,6 +1,8 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
   NodeId,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderTurn,
   ProviderThreadId,
   ProviderTurnId,
@@ -8,6 +10,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as UsageService from "../usage/UsageService.ts";
 import * as WorkflowThreads from "./WorkflowThreads.ts";
@@ -139,7 +142,7 @@ it.effect("reads a thread's turns through the server, and says so when it can't"
     assert.include(missing.reason, "The thread can't be read");
   }).pipe(
     Effect.provide(
-      Layer.merge(
+      Layer.mergeAll(
         Layer.mock(ThreadManagement.ThreadManagementService)({
           getThreadRecords: (threadId: string) =>
             threadId === "thread-1"
@@ -152,7 +155,113 @@ it.effect("reads a thread's turns through the server, and says so when it can't"
           priceTokens: ({ model, totals }) =>
             Effect.succeed(model === "priced" ? totals.uncachedInputTokens : null),
         }),
+        Layer.mock(EventSink.EventSinkV2)({}),
+        NodeCrypto.layer,
       ),
     ),
   ),
+);
+
+it.effect(
+  "posts run-less user and assistant messages idempotently via EventSink without starting turns",
+  () =>
+    Effect.gen(function* () {
+      const written: Array<ReadonlyArray<OrchestrationV2DomainEvent>> = [];
+      const storedMessageIds = new Set<string>();
+      const service = yield* WorkflowThreads.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(ThreadManagement.ThreadManagementService)({
+              getThreadShell: (threadId: string) =>
+                Effect.succeed(
+                  threadId === "room-1"
+                    ? ({ id: threadId, deletedAt: null } as never)
+                    : threadId === "deleted-room"
+                      ? ({ id: threadId, deletedAt: "2026-12-09T00:00:00.000Z" } as never)
+                      : null,
+                ),
+              getMessagesById: (_threadId, ids) =>
+                Effect.succeed(
+                  new Map(
+                    ids.filter((id) => storedMessageIds.has(id)).map((id) => [id, { id } as never]),
+                  ),
+                ),
+            }),
+            Layer.mock(UsageService.UsageService)({}),
+            Layer.mock(EventSink.EventSinkV2)({
+              write: (input) =>
+                Effect.gen(function* () {
+                  if (input.onlyIf !== undefined && !(yield* input.onlyIf)) {
+                    return [];
+                  }
+                  written.push(input.events);
+                  for (const event of input.events) {
+                    if (event.type === "message.updated") storedMessageIds.add(event.payload.id);
+                  }
+                  return [];
+                }),
+            }),
+            NodeCrypto.layer,
+          ),
+        ),
+      );
+
+      yield* service.post({
+        threadId: "room-1",
+        key: "room-run-1/owner",
+        text: "@docs check setup",
+        role: "user",
+      });
+      // Re-posting the same key is a no-op (deterministic idempotency on retry).
+      yield* service.post({
+        threadId: "room-1",
+        key: "room-run-1/owner",
+        text: "@docs check setup",
+        role: "user",
+      });
+      yield* service.post({
+        threadId: "room-1",
+        key: "bot-run-1/report",
+        text: "[bot report] @docs: Looks good. · /workflows?run=bot-run-1",
+        role: "assistant",
+      });
+
+      assert.strictEqual(written.length, 2);
+      const [ownerBatch, reportBatch] = written;
+      assert.strictEqual(ownerBatch?.[0]?.type, "message.updated");
+      assert.strictEqual(ownerBatch?.[1]?.type, "turn-item.updated");
+      if (ownerBatch?.[0]?.type === "message.updated") {
+        assert.strictEqual(ownerBatch[0].payload.role, "user");
+        assert.strictEqual(ownerBatch[0].payload.createdBy, "user");
+        assert.strictEqual(ownerBatch[0].payload.runId, null);
+        assert.strictEqual(ownerBatch[0].payload.text, "@docs check setup");
+      }
+      if (ownerBatch?.[1]?.type === "turn-item.updated") {
+        assert.strictEqual(ownerBatch[1].payload.type, "user_message");
+        assert.strictEqual(ownerBatch[1].payload.runId, null);
+      }
+      if (reportBatch?.[0]?.type === "message.updated") {
+        assert.strictEqual(reportBatch[0].payload.role, "assistant");
+        assert.strictEqual(reportBatch[0].payload.createdBy, "agent");
+        assert.strictEqual(reportBatch[0].payload.runId, null);
+        assert.include(reportBatch[0].payload.text, "[bot report] @docs:");
+      }
+      if (reportBatch?.[1]?.type === "turn-item.updated") {
+        assert.strictEqual(reportBatch[1].payload.type, "assistant_message");
+        assert.strictEqual(reportBatch[1].payload.runId, null);
+      }
+
+      const missing = yield* Effect.flip(
+        service.post({ threadId: "gone", key: "k", text: "hi", role: "assistant" }),
+      );
+      assert.include(missing.reason, "no longer exists");
+      const deleted = yield* Effect.flip(
+        service.post({ threadId: "deleted-room", key: "k", text: "hi", role: "assistant" }),
+      );
+      assert.include(deleted.reason, "no longer exists");
+      const blank = yield* Effect.flip(
+        service.post({ threadId: "room-1", key: "k", text: "   ", role: "assistant" }),
+      );
+      assert.include(blank.reason, "empty");
+    }),
 );

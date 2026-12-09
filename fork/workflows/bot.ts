@@ -86,6 +86,7 @@ const {
 const Thread = Schema.Struct({
   threadId: Schema.String,
   environment: Schema.optional(Schema.String),
+  keeper: Schema.optional(Schema.Boolean),
 });
 const Options = Schema.optional(
   Schema.Array(
@@ -313,10 +314,27 @@ const bot = workflow(
     const report = (text: string) =>
       read.room === null
         ? Effect.succeed(false)
-        : Effect.map(
-            agent.try("report", { thread: read.room, brief: text, timeout: "30 minutes" }),
-            (posted: { outcome: string }) => posted.outcome === "done",
-          );
+        : read.room.keeper === false
+          ? Effect.map(
+              step.try(
+                "report",
+                { returns: Schema.Boolean },
+                Effect.as(
+                  threads.post({
+                    thread: read.room,
+                    key: `${run.id}/report`,
+                    text,
+                    role: "assistant",
+                  }),
+                  true,
+                ),
+              ),
+              (posted: { outcome: string }) => posted.outcome === "done",
+            )
+          : Effect.map(
+              agent.try("report", { thread: read.room, brief: text, timeout: "30 minutes" }),
+              (posted: { outcome: string }) => posted.outcome === "done",
+            );
     // The task's thread once listed, and what it spent once counted: once, after its last turn.
     let listed: typeof Listed.Type | null = null;
     let cost: typeof Spent.Type | null = null;
@@ -776,17 +794,35 @@ workflow(
         return { room, roster: rosterOf(entries, payload.project) };
       }),
     );
-    const postRoom = (text: string) =>
-      read.room === null
-        ? Effect.succeed(false)
+    const postRoom = (text: string) => {
+      if (read.room === null) return Effect.succeed(false);
+      const formatted = roomReport({ text, runId: run.id });
+      return read.room.keeper === false
+        ? Effect.map(
+            step.try(
+              "report",
+              { returns: Schema.Boolean },
+              Effect.as(
+                threads.post({
+                  thread: read.room,
+                  key: `${run.id}/report`,
+                  text: formatted,
+                  role: "assistant",
+                }),
+                true,
+              ),
+            ),
+            (posted: { outcome: string }) => posted.outcome === "done",
+          )
         : Effect.map(
             agent.try("report", {
               thread: read.room,
-              brief: roomReport({ text, runId: run.id }),
+              brief: formatted,
               timeout: "30 minutes",
             }),
             (posted: { outcome: string }) => posted.outcome === "done",
           );
+    };
     const stopCommand = parseStop(payload.text, read.roster);
     if (stopCommand !== null) {
       const found =

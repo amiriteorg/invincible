@@ -944,6 +944,11 @@ NodeTest.test("a claim without a thread is no room to the room's readers", () =>
     threadId: "t1",
     environment: "e",
   });
+  NodeAssert.deepEqual(roomThread({ threadId: "t1", keeper: false }), {
+    threadId: "t1",
+    keeper: false,
+  });
+  NodeAssert.deepEqual(roomThread({ threadId: "t1", keeper: true }), { threadId: "t1" });
 });
 
 NodeTest.test(

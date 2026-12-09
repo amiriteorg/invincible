@@ -2189,6 +2189,26 @@ export function createServerEnvironmentAtoms<R, E>(
         return Atom.make((get) => snapshot(get)?.definition?.revision);
       },
     }),
+    botsList: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:bots:list",
+      tag: WS_METHODS.botsList,
+      refreshTrigger: ({ environmentId }) => {
+        const snapshot = liveWorkflowSnapshot(environmentId);
+        return Atom.make((get) => {
+          const live = snapshot(get);
+          if (live === undefined) return undefined;
+          const activeSignature = live.runs
+            .filter(
+              (run) =>
+                run.workflow === "bot" || run.workflow === "room" || run.workflow === "room-open",
+            )
+            .slice(0, 20)
+            .map((run) => `${run.runId}:${run.status}:${run.endedAt ?? ""}`)
+            .join("|");
+          return `${live.definition?.revision ?? 0}:${activeSignature}`;
+        });
+      },
+    }),
     scheduledTasksLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:scheduled-tasks:live",
       tag: WS_METHODS.scheduledTasksSubscribe,
@@ -2601,6 +2621,34 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.workflowsDeleteDefinition,
       scheduler: workflowDefinitionScheduler,
       concurrency: workflowDefinitionConcurrency,
+    }),
+    setBot: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:set",
+      tag: WS_METHODS.botsSet,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.name]),
+      },
+    }),
+    deleteBot: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:delete",
+      tag: WS_METHODS.botsDelete,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.name]),
+      },
+    }),
+    openBotRoom: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:open-room",
+      tag: WS_METHODS.botsOpenRoom,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.project]),
+      },
+    }),
+    sendBotMessage: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:send",
+      tag: WS_METHODS.botsSend,
     }),
     createGuestShare: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:guest-share:create",

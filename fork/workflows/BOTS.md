@@ -6,6 +6,10 @@ worktree of its own, delivers an answer, a branch or a pull request, and reports
 and writes nothing on the forge but its own branch and its pull request.
 
 ```
+# Keeper-less room (from the Bots panel — 0 room LLM turns):
+owner ─► bots.send ─► room thread (run-less) + room workflow ─► one bot run a bot ─► threads.post ─► room thread
+
+# Keeper room (from room-open — 1 + 1 keeper LLM turns):
 owner ─► room thread ─► keeper ─► room workflow ─► one bot run a bot ─► report ─► room thread
 ```
 
@@ -55,7 +59,15 @@ they're deleted too.
 
 ## The room
 
-A person opens a project's room once:
+A project has one room, at `rooms/<project>` in the store. It can be opened in two ways:
+
+- **Without a keeper (from the Bots panel, `bots.openRoom`):** creates a pinned `"Room"` thread directly with no LLM
+  turn and stores `{ "threadId": <thread>, "keeper": false }`. Owner messages sent from the Bots panel (or from the
+  room thread's own composer in the app) call `bots.send`, which posts the owner's message run-lessly (`role: "user"`)
+  and starts the `room` workflow directly. Reports from `room` and `bot` post run-lessly (`role: "assistant"`) via
+  `threads.post`, so each message and report spends **0 + 0** room turns. Sending a regular `message.dispatch` to a
+  keeper-less room thread is refused by the server so an un-briefed agent can never wake on it.
+- **With a keeper (`room-open`):**
 
 ```
 invapp workflow start room-open --key room-open/web --input '{"project":"/…","model":{"instanceId":"…","model":"…"}}'
@@ -65,7 +77,7 @@ invapp workflow start room-open --key room-open/web --input '{"project":"/…","
 `{ instanceId, model, options? }`. A cheap model does, since the keeper only passes messages on. `model` must be given:
 the project's default could be Codex, which is refused here too, by its instance's id.
 
-A project has one room, at `rooms/<project>` in the store:
+Both room modes share `rooms/<project>` in the store:
 
 - **The claim.** Before its keeper starts, the run claims the entry, in one store update that writes
   `{ "claimedBy": <run> }` only where nothing is. A run that finds a room, or another run's claim, stops and says
@@ -261,8 +273,9 @@ date the task started.
 | Antigravity      | No. AntigravityAdapterV2 is a flavour of provider-acp's adapter, so the same `_meta` key goes with each prompt; nothing in this repository's Antigravity code reads or maps it, and the key is Invincible-Agent's own (that `agy` ignores it is inferred, not tried). A record that marks an instance whose id starts `antigravity` with `ceiling: true` is refused. |
 | Codex            | Never a bot's agent: refused by its instance's id, as the team refuses it (TEAM.md, "Limits"). An instance named otherwise isn't caught.                                                                                                                                                                                                                             |
 
-An Antigravity bot runs only with `"budget": { "taskUsd": "none" }`, its tasks bounded by the 2-hour timeout and the
-day's cap between tasks. Whether that is allowed is the owner's call (see "Limits").
+An Antigravity bot is allowed with `"budget": { "taskUsd": "none" }` (owner decision, 9 Dec 2026): its adapter ignores
+the cap field and runs on the user's Google sign-in, while each task remains bounded by the 2-hour timeout and the day's
+cap between tasks. The Bots form automatically selects `"taskUsd": "none"` for Antigravity and explains why.
 
 **Writes.** Nothing walls the agent in: it runs in the project's default runtime mode, with the server user's reach,
 and its brief is what keeps it from pushing, opening pull requests, commenting or labelling.
@@ -296,9 +309,9 @@ None of this has run on a zone yet: this is for a trial, by hand, watched, with 
 
 ## Limits
 
-- **The task's cap is held where the agent holds it.** Claude Code and Invincible-Agent bots can be turned on in a zone
-  with their caps; Antigravity bots can't hold one, and run only with `"taskUsd": "none"`. Whether they may is open,
-  for the owner.
+- **The task's cap is held where the agent holds it.** Claude Code and Invincible-Agent bots enforce `taskUsd` with
+  `ceiling: true`. Antigravity bots are allowed with `"taskUsd": "none"` (their adapter ignores the cap field and runs
+  on Google sign-in), bounded by the 2-hour timeout and the day's cap between tasks.
 - **Claude Code can pass its ceiling** by one request, and its count starts again with a new query: a server restart
   mid-task, or a follow-up `work/<n>` turn after a clarifying question (since continuing a thread reuses the thread's
   original `maxBudgetUsd` on a fresh SDK query), can let a Claude Code task spend up to its cap again within that
@@ -315,8 +328,9 @@ None of this has run on a zone yet: this is for a trial, by hand, watched, with 
   passes.
 - **The day cap is checked when a task starts,** so tasks started together can pass it by their own spend: each passes
   the check before any of them has spent.
-- **Each report is a turn of the keeper's.** That costs the keeper's cheap model, on the room's thread: it isn't the
-  bot's, and isn't under the bot's cap.
+- **In a keeper room, each message and report is a turn of the keeper's.** That costs the keeper's cheap model (1 + 1
+  turns per message + report), outside the bot's cap. A keeper-less room (`bots.openRoom`, `{ threadId, keeper: false }`)
+  avoids both turns (0 + 0) by posting directly through `bots.send` and `threads.post`.
 - **An answer isn't scanned for secrets.** Only the memory is. A `"pr"` task's answer is its pull request's body.
 - **A push goes where origin names when the task ends,** with the server's credentials. An agent that changed the
   worktree's remote in its turn changes where it goes; nothing walls that.

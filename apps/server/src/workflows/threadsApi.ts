@@ -15,4 +15,26 @@ export const threads = {
               "A thread in a linked environment keeps its usage there, out of this server's reach.",
           }),
         ),
+  /** Append one run-less message to a local thread without starting an agent turn. Idempotent by `key`. */
+  post: (input: {
+    readonly thread: { readonly threadId: string; readonly environment?: string | undefined };
+    readonly key: string;
+    readonly text: string;
+    readonly role?: "user" | "assistant" | undefined;
+  }) =>
+    input.thread.environment === undefined
+      ? Effect.flatMap(WorkflowThreads, (all) =>
+          all.post({
+            threadId: input.thread.threadId,
+            key: input.key,
+            text: input.text,
+            role: input.role ?? "assistant",
+          }),
+        )
+      : Effect.fail(
+          new WorkflowThreadError({
+            reason:
+              "A thread in a linked environment cannot be posted to directly from this server.",
+          }),
+        ),
 };

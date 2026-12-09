@@ -945,6 +945,7 @@ export function roomThread(entry) {
   return {
     threadId: entry.threadId,
     ...(typeof entry.environment === "string" ? { environment: entry.environment } : {}),
+    ...(entry.keeper === false ? { keeper: false } : {}),
   };
 }
 

@@ -60,6 +60,9 @@ import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as WorkflowRuntime from "../workflows/WorkflowRuntime.ts";
+import * as WorkflowThreads from "../workflows/WorkflowThreads.ts";
+import * as BotsService from "../bots/BotsService.ts";
+import * as KeeperlessRoomGuard from "../bots/keeperlessRoomGuard.ts";
 import * as ThreadIssueService from "./ThreadIssueService.ts";
 import * as ThreadImportService from "./ThreadImportService.ts";
 import * as ThreadLaunchService from "./ThreadLaunchService.ts";
@@ -298,6 +301,7 @@ const layerThreadManagementProvided = ThreadManagementService.layerWithLegacyImp
       layerCommandReceiptStoreProvided,
       layerProviderSessionManagerProvided,
       layerThreadWorktreeRestore,
+      KeeperlessRoomGuard.layer,
     ),
   ),
 );
@@ -328,6 +332,7 @@ const layerThreadImportProvided = ThreadImportService.layer.pipe(
 const layerWorkflowsProvided = WorkflowRuntime.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
+      layerEventSink,
       layerThreadLaunchProvided,
       layerThreadManagementProvided,
       ThreadIssueService.layer.pipe(Layer.provide(layerOrchestratorProvided)),
@@ -335,6 +340,17 @@ const layerWorkflowsProvided = WorkflowRuntime.layer.pipe(
   ),
   // Layers memoize by reference, so these are the links Settings and agents use.
   Layer.provide(PeerMcpClient.layer.pipe(Layer.provideMerge(PeerLinks.layer))),
+);
+const layerBotsProvided = BotsService.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      layerWorkflowsProvided,
+      WorkflowThreads.layer.pipe(
+        Layer.provide(Layer.merge(layerThreadManagementProvided, layerEventSink)),
+      ),
+      layerThreadManagementProvided,
+    ).pipe(Layer.provideMerge(layerProjectService)),
+  ),
 );
 const layerSecretRequestsProvided = SecretRequests.layer.pipe(
   Layer.provide(layerThreadManagementProvided),
@@ -459,6 +475,7 @@ export const layerProduction = Layer.mergeAll(
   layerThreadImportProvided,
   layerScheduledTaskProvided,
   layerWorkflowsProvided,
+  layerBotsProvided,
   layerThreadWorkspaceServiceProvided,
   layerSecretRequestsProvided,
   layerFeedbackStoreProvided,

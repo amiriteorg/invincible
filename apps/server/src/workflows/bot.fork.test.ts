@@ -112,7 +112,22 @@ const setup = Effect.fn("botForkTest.setup")(function* (usageByThread: Map<strin
     readonly step: string;
     readonly threadId: string;
   }> = [];
+  const agentCalls: Array<{
+    readonly workflow: string;
+    readonly step: string;
+    readonly thread?: string | undefined;
+    readonly prompt: string;
+  }> = [];
+  const threadPosts: Array<{
+    readonly threadId: string;
+    readonly key: string;
+    readonly text: string;
+    readonly role: "user" | "assistant";
+  }> = [];
   const outputs = new Map<string, Schema.Json>();
+  let customWorkHandler:
+    | ((input: { readonly step: string; readonly runId: string }) => Schema.Json)
+    | null = null;
 
   const fakeAgents = WorkflowAgents.of({
     start: (input) =>
@@ -120,25 +135,33 @@ const setup = Effect.fn("botForkTest.setup")(function* (usageByThread: Map<strin
         turnSeq += 1;
         const threadId = input.thread ?? `thread-${turnSeq}`;
         const turnId = `turn-${turnSeq}`;
+        agentCalls.push({
+          workflow: input.origin.workflow,
+          step: input.origin.step,
+          thread: input.thread,
+          prompt: input.prompt,
+        });
         if (input.origin.workflow === "bot" && input.origin.step.startsWith("work/")) {
           workSteps.push({ runId: input.origin.runId, step: input.origin.step, threadId });
           outputs.set(
             turnId,
-            input.origin.step === "work/0"
-              ? {
-                  answer: "",
-                  remember: [],
-                  forget: [],
-                  question: { text: "Should we target v1 or v2?", choices: ["v1", "v2"] },
-                  handoff: null,
-                }
-              : {
-                  answer: "Updated for v2.",
-                  remember: [],
-                  forget: [],
-                  question: null,
-                  handoff: null,
-                },
+            customWorkHandler !== null
+              ? customWorkHandler({ step: input.origin.step, runId: input.origin.runId })
+              : input.origin.step === "work/0"
+                ? {
+                    answer: "",
+                    remember: [],
+                    forget: [],
+                    question: { text: "Should we target v1 or v2?", choices: ["v1", "v2"] },
+                    handoff: null,
+                  }
+                : {
+                    answer: "Updated for v2.",
+                    remember: [],
+                    forget: [],
+                    question: null,
+                    handoff: null,
+                  },
           );
         }
         return { threadId, turnId };
@@ -155,6 +178,10 @@ const setup = Effect.fn("botForkTest.setup")(function* (usageByThread: Map<strin
 
   const fakeThreads = WorkflowThreads.of({
     usage: (threadId) => Effect.succeed(usageByThread.get(threadId) ?? makeUsage(0.4)),
+    post: (input) =>
+      Effect.sync(() => {
+        threadPosts.push(input);
+      }),
   });
 
   const made = WorkflowRuntime.make(
@@ -171,7 +198,18 @@ const setup = Effect.fn("botForkTest.setup")(function* (usageByThread: Map<strin
     Effect.succeed(true),
   );
 
-  return { project, workSteps, runtime: Layer.effectContext(made) };
+  return {
+    project,
+    workSteps,
+    agentCalls,
+    threadPosts,
+    setWorkHandler: (
+      handler: ((input: { readonly step: string; readonly runId: string }) => Schema.Json) | null,
+    ) => {
+      customWorkHandler = handler;
+    },
+    runtime: Layer.effectContext(made),
+  };
 });
 
 describe("bot follow-up budget gate", () => {
@@ -298,5 +336,87 @@ describe("bot follow-up budget gate", () => {
           assert.equal(underCapSteps[0]!.threadId, underCapSteps[1]!.threadId);
         }).pipe(Effect.provide(runtime));
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("spends 0 + 0 room agent turns in a keeper-less room vs 1 + 1 in a keeper room", () =>
+    Effect.gen(function* () {
+      const usageByThread = new Map<string, ThreadUsage>();
+      const { project, agentCalls, threadPosts, setWorkHandler, runtime } =
+        yield* setup(usageByThread);
+      setWorkHandler(() => ({
+        answer: "README setup steps match the code.",
+        remember: [],
+        forget: [],
+        question: null,
+        handoff: null,
+      }));
+
+      yield* Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        yield* workflows.storeSet("bots/docs", {
+          project,
+          agent: { instanceId: "claudeAgent", model: "claude-haiku-4-5", ceiling: true },
+          instructions: "Keep docs accurate.",
+          budget: { taskUsd: 1, dayUsd: 50 },
+        });
+
+        // 1. Keeper-less room ({ threadId, keeper: false }): 0 agent turns before bot + 0 on report.
+        yield* workflows.storeSet(`rooms/${project}`, {
+          threadId: "room-nokeeper",
+          keeper: false,
+        });
+        const directRoom = yield* workflows.start(
+          "room",
+          { project, text: "@docs check setup" },
+          { idempotencyKey: "room-direct-1" },
+        );
+        const directRoomEnd = yield* workflows.waitFor(
+          directRoom.runId,
+          (run) => run.endedAt !== null,
+        );
+        const directBotId = (
+          directRoomEnd.result as { readonly started: ReadonlyArray<{ readonly runId: string }> }
+        ).started[0]!.runId;
+        const directBotEnd = yield* workflows.waitFor(directBotId, (run) => run.endedAt !== null);
+        assert.equal((directBotEnd.result as { readonly reported: boolean }).reported, true);
+        // Zero agent turns targeted the keeper-less room thread (neither send nor report).
+        const keeperlessRoomTurns = agentCalls.filter((call) => call.thread === "room-nokeeper");
+        assert.equal(keeperlessRoomTurns.length, 0);
+        // First agent call after room start was the bot's own opener/work, never a keeper.
+        assert.deepEqual(
+          agentCalls.map((call) => `${call.workflow}:${call.step}`),
+          ["bot:thread", "bot:work/0"],
+        );
+        assert.equal(threadPosts.length, 1);
+        assert.equal(threadPosts[0]!.threadId, "room-nokeeper");
+        assert.equal(threadPosts[0]!.role, "assistant");
+        assert.match(threadPosts[0]!.text, /^\[bot report\] @docs: README setup steps/);
+
+        // 2. Keeper room ({ threadId }): report runs through agent.try("report") on the keeper thread.
+        // (Plus 1 keeper turn to pass the owner's message to `room`, i.e., 1 + 1 keeper turns total.)
+        agentCalls.length = 0;
+        threadPosts.length = 0;
+        yield* workflows.storeSet(`rooms/${project}`, { threadId: "room-keeper" });
+        const keeperRoom = yield* workflows.start(
+          "room",
+          { project, text: "@docs check setup again" },
+          { idempotencyKey: "room-keeper-1" },
+        );
+        const keeperRoomEnd = yield* workflows.waitFor(
+          keeperRoom.runId,
+          (run) => run.endedAt !== null,
+        );
+        const keeperBotId = (
+          keeperRoomEnd.result as { readonly started: ReadonlyArray<{ readonly runId: string }> }
+        ).started[0]!.runId;
+        const keeperBotEnd = yield* workflows.waitFor(keeperBotId, (run) => run.endedAt !== null);
+        assert.equal((keeperBotEnd.result as { readonly reported: boolean }).reported, true);
+        const keeperReportTurns = agentCalls.filter(
+          (call) => call.thread === "room-keeper" && call.step === "report",
+        );
+        assert.equal(keeperReportTurns.length, 1);
+        assert.equal(threadPosts.length, 0);
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 });

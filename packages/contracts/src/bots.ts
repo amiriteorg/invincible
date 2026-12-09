@@ -1,0 +1,214 @@
+import * as Schema from "effect/Schema";
+
+import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { WorkflowRunStatus } from "./workflow.ts";
+
+const BOT_NAME_PATTERN = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/u;
+const BOT_BASE_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/u;
+const BOT_REPORT_PREFIX = /^\s*\[bot report/iu;
+
+export const BotProjectPath = Schema.String.check(
+  Schema.makeFilter((value) => value.startsWith("/"), {
+    expected: "an absolute project path",
+  }),
+);
+export type BotProjectPath = typeof BotProjectPath.Type;
+
+export const BotName = Schema.String.check(
+  Schema.makeFilter((value) => BOT_NAME_PATTERN.test(value) && value !== "all", {
+    expected:
+      'a bot name of 1 to 32 lowercase letters, digits, and dashes (not "all", ending in a letter or digit)',
+  }),
+);
+export type BotName = typeof BotName.Type;
+
+export const BotBaseBranch = Schema.String.check(
+  Schema.makeFilter(
+    (value) =>
+      BOT_BASE_PATTERN.test(value) &&
+      !value.includes("..") &&
+      !value.includes("//") &&
+      !value.endsWith("/") &&
+      !value.endsWith(".lock"),
+    { expected: "a valid origin branch name" },
+  ),
+);
+export type BotBaseBranch = typeof BotBaseBranch.Type;
+
+export const BotDeliver = Schema.Literals(["answer", "branch", "pr"]);
+export type BotDeliver = typeof BotDeliver.Type;
+
+export const BotAgentOption = Schema.Struct({
+  id: Schema.String,
+  value: Schema.Union([Schema.String, Schema.Number, Schema.Boolean]),
+});
+export type BotAgentOption = typeof BotAgentOption.Type;
+
+export const BotAgent = Schema.Struct({
+  instanceId: TrimmedNonEmptyString,
+  model: TrimmedNonEmptyString,
+  options: Schema.optional(Schema.Array(BotAgentOption)),
+  ceiling: Schema.optional(Schema.Boolean),
+});
+export type BotAgent = typeof BotAgent.Type;
+
+const BotPositiveUsd = Schema.Number.check(
+  Schema.isFinite(),
+  Schema.makeFilter((value) => Math.floor(value * 100 + 1e-9) > 0, {
+    expected: "a dollar amount of $0.01 or more",
+  }),
+);
+
+export const BotTaskUsd = Schema.Union([BotPositiveUsd, Schema.Literal("none")]);
+export type BotTaskUsd = typeof BotTaskUsd.Type;
+
+export const BotBudgetInput = Schema.Struct({
+  taskUsd: Schema.optional(BotTaskUsd),
+  dayUsd: Schema.optional(BotPositiveUsd),
+});
+export type BotBudgetInput = typeof BotBudgetInput.Type;
+
+export const BotBudget = Schema.Struct({
+  taskUsd: BotTaskUsd,
+  dayUsd: BotPositiveUsd,
+});
+export type BotBudget = typeof BotBudget.Type;
+
+export const BotRecordInput = Schema.Struct({
+  project: BotProjectPath,
+  agent: BotAgent,
+  instructions: TrimmedNonEmptyString,
+  base: Schema.optional(BotBaseBranch),
+  deliver: Schema.optional(BotDeliver),
+  budget: Schema.optional(BotBudgetInput),
+  listen: Schema.optional(Schema.Boolean),
+});
+export type BotRecordInput = typeof BotRecordInput.Type;
+
+export const BotRecord = Schema.Struct({
+  name: BotName,
+  project: BotProjectPath,
+  agent: BotAgent,
+  instructions: Schema.String,
+  base: Schema.String,
+  deliver: BotDeliver,
+  budget: BotBudget,
+  listen: Schema.Boolean,
+});
+export type BotRecord = typeof BotRecord.Type;
+
+export const BotSpentDay = Schema.Struct({
+  pricedUsd: Schema.Number,
+  unpriced: Schema.Boolean,
+  runs: Schema.Array(Schema.String),
+});
+export type BotSpentDay = typeof BotSpentDay.Type;
+
+export const BotDayReached = Schema.Struct({
+  spentUsd: Schema.Number,
+  dayUsd: Schema.Number,
+  unknown: Schema.Boolean,
+});
+export type BotDayReached = typeof BotDayReached.Type;
+
+export const BotActiveRun = Schema.Struct({
+  runId: Schema.String,
+  title: Schema.String,
+  status: WorkflowRunStatus,
+  detail: Schema.NullOr(Schema.String),
+  startedAt: Schema.String,
+  updatedAt: Schema.String,
+});
+export type BotActiveRun = typeof BotActiveRun.Type;
+
+export const BotListItem = Schema.Struct({
+  name: Schema.String,
+  record: Schema.NullOr(BotRecord),
+  problems: Schema.Array(Schema.String),
+  spentToday: Schema.NullOr(BotSpentDay),
+  dayReached: Schema.NullOr(BotDayReached),
+  activeRuns: Schema.Array(BotActiveRun),
+});
+export type BotListItem = typeof BotListItem.Type;
+
+export const BotRoom = Schema.Struct({
+  threadId: Schema.String,
+  environment: Schema.optional(Schema.String),
+  /** False for rooms opened through the app without a keeper agent; true for room-open keeper rooms. */
+  keeper: Schema.Boolean,
+});
+export type BotRoom = typeof BotRoom.Type;
+
+export const BotsListInput = Schema.Struct({
+  project: BotProjectPath,
+});
+export type BotsListInput = typeof BotsListInput.Type;
+
+export const BotsListResult = Schema.Struct({
+  project: Schema.String,
+  projectTag: Schema.String,
+  workflowsEnabled: Schema.Boolean,
+  roomWorkflowRegistered: Schema.Boolean,
+  botWorkflowRegistered: Schema.Boolean,
+  room: Schema.NullOr(BotRoom),
+  roomClaimedBy: Schema.NullOr(Schema.String),
+  day: Schema.String,
+  bots: Schema.Array(BotListItem),
+});
+export type BotsListResult = typeof BotsListResult.Type;
+
+export const BotsSetInput = Schema.Struct({
+  name: BotName,
+  record: BotRecordInput,
+});
+export type BotsSetInput = typeof BotsSetInput.Type;
+
+export const BotsSetResult = Schema.Struct({
+  bot: BotRecord,
+});
+export type BotsSetResult = typeof BotsSetResult.Type;
+
+export const BotsDeleteInput = Schema.Struct({
+  project: BotProjectPath,
+  name: BotName,
+});
+export type BotsDeleteInput = typeof BotsDeleteInput.Type;
+
+export const BotsDeleteResult = Schema.Struct({
+  deleted: Schema.Boolean,
+});
+export type BotsDeleteResult = typeof BotsDeleteResult.Type;
+
+export const BotsOpenRoomInput = Schema.Struct({
+  project: BotProjectPath,
+});
+export type BotsOpenRoomInput = typeof BotsOpenRoomInput.Type;
+
+export const BotsOpenRoomResult = Schema.Struct({
+  room: BotRoom,
+});
+export type BotsOpenRoomResult = typeof BotsOpenRoomResult.Type;
+
+export const BotRoomMessageText = Schema.String.check(
+  Schema.makeFilter((value) => value.trim() !== "" && !BOT_REPORT_PREFIX.test(value), {
+    expected: "a non-blank message that does not start with [bot report",
+  }),
+);
+export type BotRoomMessageText = typeof BotRoomMessageText.Type;
+
+export const BotsSendInput = Schema.Struct({
+  project: BotProjectPath,
+  text: BotRoomMessageText,
+  idempotencyKey: Schema.optional(TrimmedNonEmptyString),
+});
+export type BotsSendInput = typeof BotsSendInput.Type;
+
+export const BotsSendResult = Schema.Struct({
+  runId: Schema.String,
+  kind: Schema.Literals(["message", "stop"]),
+});
+export type BotsSendResult = typeof BotsSendResult.Type;
+
+export class BotsRequestError extends Schema.TaggedError<BotsRequestError>()("BotsRequestError", {
+  message: Schema.String,
+}) {}

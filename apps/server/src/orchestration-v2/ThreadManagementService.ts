@@ -83,6 +83,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import { checkOutput, outputRequestProblem } from "./runOutput.ts";
 import { routineSpan } from "@t3tools/shared/observability";
+import * as KeeperlessRoomGuard from "../bots/keeperlessRoomGuard.ts";
 
 export type ThreadManagementSendMode = "auto" | "queue" | "steer" | "restart";
 
@@ -657,6 +658,9 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const worktreeRestore = yield* ThreadWorktreeRestore;
+  const keeperlessRoomGuard = Option.getOrUndefined(
+    yield* Effect.serviceOption(KeeperlessRoomGuard.KeeperlessRoomGuard),
+  );
 
   const assertProviderInstanceEnabled: ThreadManagementServiceShape["assertProviderInstanceEnabled"] =
     (input) =>
@@ -852,8 +856,26 @@ const make = Effect.gen(function* () {
     }
   };
 
+  const assertNotKeeperlessRoom = (command: OrchestrationV2ServerCommand) =>
+    command.type !== "message.dispatch" || keeperlessRoomGuard === undefined
+      ? Effect.void
+      : keeperlessRoomGuard.isKeeperlessRoom(command.threadId).pipe(
+          Effect.flatMap((blocked) =>
+            blocked
+              ? Effect.fail(
+                  new Orchestrator.OrchestratorCommandRejectedError({
+                    commandId: command.commandId,
+                    commandType: command.type,
+                    cause: "This room has no keeper; send messages from the Bots panel.",
+                  }),
+                )
+              : Effect.void,
+          ),
+        );
+
   const dispatch: ThreadManagementServiceShape["dispatch"] = (command) =>
     ensureCommandTranscripts(command).pipe(
+      Effect.andThen(assertNotKeeperlessRoom(command)),
       Effect.andThen(assertDispatchTargetEnabled(command)),
       Effect.andThen(orchestrator.dispatch(command)),
     );

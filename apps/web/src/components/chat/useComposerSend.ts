@@ -1,4 +1,5 @@
 import * as Equal from "effect/Equal";
+import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
@@ -107,7 +108,9 @@ import {
   responseContextReference,
 } from "../../lib/composerContextRecords";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
+import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 import { threadEnvironment } from "../../state/threads";
 import { vcsEnvironment } from "../../state/vcs";
 import { runMobileComposerTransition } from "./draftHeroTransition";
@@ -419,6 +422,28 @@ export function useComposerSend(input: ComposerSendInput) {
   const refreshLocalStatus = useAtomCommand(vcsEnvironment.refreshLocalStatusForPicker, {
     reportFailure: false,
   });
+  const sendBotMessage = useAtomCommand(serverEnvironment.sendBotMessage, {
+    reportFailure: false,
+  });
+  const workflowEnvIds = useWorkflowEnvironmentIds();
+  const roomLookup =
+    isServerThread &&
+    activeThread !== undefined &&
+    activeProject !== null &&
+    workflowEnvIds.includes(environmentId) &&
+    (activeThread.title === "Room" || activeThread.pinnedAt != null)
+      ? serverEnvironment.botsList({
+          environmentId,
+          input: { project: activeProject.workspaceRoot },
+        })
+      : null;
+  const roomBots = useEnvironmentQuery(roomLookup);
+  const isKeeperlessRoom =
+    activeThread !== undefined &&
+    roomBots.data?.room !== null &&
+    roomBots.data?.room !== undefined &&
+    roomBots.data.room.threadId === activeThread.id &&
+    !roomBots.data.room.keeper;
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
   const clearComposerDraftContent = useComposerDraftStore((store) => store.clearComposerContent);
   const sendToMultipleModels = useMultipleModelSend({
@@ -572,6 +597,58 @@ export function useComposerSend(input: ComposerSendInput) {
         }),
         id: `chat-send-environment-unavailable:${toastSlot}`,
       });
+      return;
+    }
+    // Keeper-less bot rooms never start an agent turn; route composer sends straight to bots.send.
+    if (isKeeperlessRoom && activeProject !== null) {
+      const trimmed = promptAtSend.trim();
+      if (directAnnotation || draftHasNonPromptContent(composerDraftTarget)) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "warning",
+            // oxlint-disable-next-line t3code/no-untranslated-copy -- the fork's words, in English until it translates them (FORK.md)
+            title: "Bot room messages are text-only",
+            // oxlint-disable-next-line t3code/no-untranslated-copy -- the fork's words, in English until it translates them (FORK.md)
+            description: "Remove attachments or context, then send your message to the room.",
+          }),
+        );
+        return;
+      }
+      if (trimmed === "") return;
+      if (/^\[bot report\b/i.test(trimmed)) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "warning",
+            // oxlint-disable-next-line t3code/no-untranslated-copy -- the fork's words, in English until it translates them (FORK.md)
+            title: "Message not sent to bot room",
+            // oxlint-disable-next-line t3code/no-untranslated-copy -- the fork's words, in English until it translates them (FORK.md)
+            description: 'Room messages cannot start with "[bot report".',
+          }),
+        );
+        return;
+      }
+      sendInFlightRef.current = true;
+      const sent = await sendBotMessage({
+        environmentId,
+        input: { project: activeProject.workspaceRoot, text: trimmed },
+      }).finally(() => {
+        sendInFlightRef.current = false;
+      });
+      if (AsyncResult.isFailure(sent)) {
+        if (!isAtomCommandInterrupted(sent)) {
+          const failure = squashAtomCommandFailure(sent);
+          setThreadError(
+            activeThread.id,
+            failure instanceof Error ? failure.message : String(failure),
+          );
+        }
+        return;
+      }
+      setComposerDraftPrompt(composerDraftTarget, "");
+      if (isCurrentRouteThread()) {
+        promptRef.current = "";
+        composerRef.current?.resetCursorState();
+      }
       return;
     }
     // Where side chats are unavailable, `/side` text can still be a literal answer.
