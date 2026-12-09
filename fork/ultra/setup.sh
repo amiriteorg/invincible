@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Makes a zone on the server's machine, as root, once and again after a change (fork/ultra/zone.sh names it). Copy fork/ultra/
-# to a root-owned folder there, then: INVAPP_ZONE=<zone> INVAPP_PORT=<port> [INVAPP_PUBLIC_URL=https://<name>:<port>] bash setup.sh
+# to a root-owned folder there, then: INVAPP_ZONE=<zone> INVAPP_PORT=<port> [INVAPP_PUBLIC_URL=https://<name>:<port>]
+# [INVAPP_METER_PORT=<port>, a metering proxy's on loopback that the zone's agents spend through] bash setup.sh
 # It makes: the zone's user (invz-<zone>, no sudo, no docker, a group of its own), its folder /opt/invz-<zone> with a Node
 # checked by its sum, its egress rule and the unit that loads it, its loopback rule (loaded by the zone's own unit), the
 # timer that keeps its agents on their newest builds (agents-update.mjs), the timers that back its data up offsite and read
@@ -16,6 +17,16 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/zone.sh"
 PUBLIC=${INVAPP_PUBLIC_URL:-}
 case "$PUBLIC" in "" | https://* | http://*) ;; *) echo "not an address: $PUBLIC" >&2; exit 1;; esac
+# A metering proxy's loopback port the zone's agents spend through (the review zone's, fork/ultra/review/): its egress rule
+# lets that port through as well. Kept in the zone's folder, so a later run keeps it unless given another.
+METER=${INVAPP_METER_PORT:-$(cat "$ZONE_ETC/meter-port" 2> /dev/null || true)}
+case "$METER" in "") ;; *[!0-9]* | 0*) echo "INVAPP_METER_PORT: a port, not $METER" >&2; exit 1 ;; esac
+if [ -n "$METER" ]; then
+  [ "$METER" -ge 1024 ] && [ "$METER" -le 32767 ] && [ "$METER" != "$INVAPP_PORT" ] && [ "$METER" != 7480 ] \
+    || { echo "INVAPP_METER_PORT: 1024-32767, below the ephemeral ports, and neither the zone's port nor 7480" >&2; exit 1; }
+  taken=$(meter_port_taken "$METER")
+  [ -z "$taken" ] || { echo "INVAPP_METER_PORT: $METER is taken: $taken's port" >&2; exit 1; }
+fi
 NODE=v26.14.0 SUM=9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1
 for u in invbuild invrelease; do id "$u" > /dev/null 2>&1 || { echo "no $u: the machine's builders first" >&2; exit 1; }; done
 # The zone's offsite backups encrypt with age (backup.sh): installed first (apt-get install age), or nothing is made.
@@ -24,6 +35,15 @@ command -v age > /dev/null || { echo "no age here: apt-get install age first (th
 id "$ZONE_USER" > /dev/null 2>&1 || useradd --create-home --shell /bin/bash --user-group --comment "Invincible zone $INVAPP_ZONE" "$ZONE_USER"
 [ "$(id -Gn "$ZONE_USER")" = "$ZONE_USER" ] || { echo "$ZONE_USER is in another group: $(id -Gn "$ZONE_USER")" >&2; exit 1; }
 chmod 700 "/home/$ZONE_USER"
+# A zone's user runs nothing on its own schedule (its timers are root's) and never logs in: no cron or at jobs, and no SSH,
+# whatever a thread writes in its home (~/.ssh/authorized_keys). One sshd drop-in for every zone's group, checked whole by
+# sshd before it reloads. at.deny only where at is installed.
+for deny in /etc/cron.deny /etc/at.deny; do
+  [ "$deny" = /etc/cron.deny ] || command -v at > /dev/null || continue
+  [ -f "$deny" ] || install -m 644 /dev/null "$deny"
+  grep -qxF "$ZONE_USER" "$deny" || printf '%s\n' "$ZONE_USER" >> "$deny"
+done
+sshd_deny_zones
 
 install -d -m 755 "$ZONE_BASE" "$ZONE_BASE/releases" "$ZONE_ETC"
 if [ ! -x "$ZONE_BASE/node-$NODE/bin/node" ]; then
@@ -48,8 +68,10 @@ MARK=$(printf '0x7a%06x' "$ZONE_UID")
 # rule file is checked before it takes the place of the one the zone's units load (one command a line: set -e). The loopback
 # rule names the zone unit's cgroup, which is there only while it runs, so nft itself checks the egress rule alone.
 install -m 755 "$HERE/nft-load.sh" /usr/local/sbin/invz-nft-load
+[ -z "$METER" ] || printf '%s\n' "$METER" > "$ZONE_ETC/meter-port"
+zone_rules "$HERE/invz-egress.nft" "$MARK" "$METER" > "$ZONE_ETC/.egress.nft"
+zone_rules "$HERE/invz-loopback.nft" "$MARK" > "$ZONE_ETC/.loopback.nft"
 for rules in egress loopback; do
-  sed -e "s#@ZONE@#$INVAPP_ZONE#g" -e "s#@PORT@#$INVAPP_PORT#g" -e "s#@MARK@#$MARK#g" "$HERE/invz-$rules.nft" > "$ZONE_ETC/.$rules.nft"
   /usr/local/sbin/invz-nft-load --validate "$ZONE_ETC/.$rules.nft"
 done
 nft -c -f "$ZONE_ETC/.egress.nft"
@@ -97,7 +119,13 @@ for unit in backup.service backup.timer backup-drill.service backup-drill.timer;
   mv "/etc/systemd/system/.invz-$INVAPP_ZONE-$unit" "/etc/systemd/system/invz-$INVAPP_ZONE-$unit"
 done
 systemctl daemon-reload
-systemctl enable --now "invz-$INVAPP_ZONE-backup.timer" "invz-$INVAPP_ZONE-backup-drill.timer"
+# A zone whose data never leaves the machine (the review zone's: fork/ultra/review/extras.sh) has root's
+# $ZONE_ETC/offsite-off: its timers stay off however often this runs again, and backup.sh honours it too.
+if [ -e "$ZONE_ETC/offsite-off" ]; then
+  systemctl disable --now "invz-$INVAPP_ZONE-backup.timer" "invz-$INVAPP_ZONE-backup-drill.timer"
+else
+  systemctl enable --now "invz-$INVAPP_ZONE-backup.timer" "invz-$INVAPP_ZONE-backup-drill.timer"
+fi
 [ -z "$PUBLIC" ] || printf '%s\n' "$PUBLIC" > "$ZONE_ETC/public-url"
 # The zone's microVM broker (fork/ultra/vm/broker.py, root's, beside the supervisor its VMs mount) and its socket and
 # service, installed and not enabled: the owner enables invz-<zone>-vm.socket once a project's agents can run in a VM. The
