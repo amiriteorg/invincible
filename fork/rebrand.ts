@@ -408,6 +408,86 @@ function templates(code: string, wordsAt: ReturnType<typeof wordsOf>): string {
   return out + code.slice(done);
 }
 
+/**
+ * Server/provider modules that emit user-facing status, usage, auth, and turn-failure text as plain literals
+ * (outside GT's `gt`/`msg`/`<T>` calls). Excludes model-facing prompts, MCP tools, logs, and protocol modules.
+ */
+const SERVER_STATUS_FILE =
+  /(?:[\\/]apps[\\/]server[\\/]src[\\/](?:(?:provider|textGeneration|usage)[\\/]|orchestration-v2[\\/](?:CheckpointRollbackService|Orchestrator|ProviderAdapterRegistry|ProviderSessionManager)\.ts$|project[\\/]ManagedProjectFolders\.ts$|ws\.ts$)|[\\/]packages[\\/]provider-[^\\/]+[\\/]src[\\/]server[\\/])/;
+const SERVER_STATUS_SKIP =
+  /[\\/](?:testkit|fixtures)[\\/]|(?:orchestrationInstructions|EventNdjsonLogger|providerStatusCache|handoffBudget|mcpExtensionSource|mcpBridge[^\\/]*|usage\.fixture)\.ts$/;
+
+const capitalize = (first: string, word: string): string =>
+  `${first === first.toUpperCase() ? word[0]!.toUpperCase() : word[0]!}${word.slice(1)}`;
+
+const SERVER_STATUS_RULES: ReadonlyArray<
+  readonly [RegExp, string | ((...found: string[]) => string)]
+> = [
+  [/Settings → Providers\b/g, "Settings → Agents"],
+  [/\bprovider settings\b/g, "agent settings"],
+  [/\bthis environment's (?:host|machine)\b/g, "this server"],
+  [/\bthis environment's server logs\b/g, "this server's logs"],
+  [/\bthis environment's\b/g, "this server's"],
+  [/\b(?:on|in) this environment\b(?! variable)/g, "on this server"],
+  [/\b(supported(?: remote)?) environment\b/g, "$1 server"],
+  [
+    /\b([Pp])rovider status\b(?! cache)/g,
+    (_whole, first) => `${capitalize(first, "agent")} status`,
+  ],
+  [/\bprovider refresh\b/g, "agent refresh"],
+  [/\bprovider version\b/g, "agent version"],
+  [/\b([Pp])rovider sign-in\b/g, (_whole, first) => `${capitalize(first, "agent")} sign-in`],
+  [/\b([Pp])rovider setup\b/g, (_whole, first) => `${capitalize(first, "agent")} setup`],
+  [
+    /\b([Pp])rovider installation\b/g,
+    (_whole, first) => `${capitalize(first, "agent")} installation`,
+  ],
+  [/\banother provider\b(?! instance)/g, "another agent"],
+  [/\b([Tt])his provider's\b/g, "$1his agent's"],
+  [/\b([Tt])his provider\b(?! instance| session| thread)/g, "$1his agent"],
+  [
+    /\bThe provider (could not start this turn|event stream closed unexpectedly|session could not be opened|conversation could not be resumed|could not roll back this conversation|needs you to sign in|did not advertise this sign-in method|could not create a session after terminal sign-in|login command did not finish successfully|for this project is disabled)\b/g,
+    "The agent $1",
+  ],
+  [/\bcheck the provider( setup)? and server logs\b/g, "check the agent$1 and server logs"],
+  [
+    /\bCheck that the provider is installed and signed in\b/g,
+    "Check that the agent is installed and signed in",
+  ],
+  [/\bProvider turn failed\./g, "Agent turn failed."],
+  [/\btoo large for the provider\b/g, "too large for the agent"],
+  [/\breached the provider\b/g, "reached the agent"],
+  [/\bthe provider's output\b/g, "the agent's output"],
+  [
+    /\bThe target provider still has background work running\b/g,
+    "The target agent still has background work running",
+  ],
+  [/\bfor a provider handoff\b/g, "for an agent handoff"],
+  [/\bprovider process exited\b/g, "agent process exited"],
+  [/\bUpdate the provider\./g, "Update the agent."],
+  [/\bInteractive provider login\b/g, "Interactive agent login"],
+  [/\bEnable a provider that can generate text\b/g, "Enable an agent that can generate text"],
+  [/\bNo text generation provider is available\./g, "No text generation agent is available."],
+  [/\b(choose|Use) another text-generation provider\./g, "$1 another text-generation agent."],
+  [/\bsign out of a provider from chat\b/g, "sign out of an agent from chat"],
+  [/\bfor another provider update to finish\./g, "for another agent update to finish."],
+  [/\brunning provider work to finish\./g, "running agent work to finish."],
+  [/\bbut the provider cannot start:/g, "but the agent cannot start:"],
+  [/\bProvider instance (?=\$\{nextInstanceId\} is disabled)/g, "Agent "],
+  [/\bProvider instance not found\./g, "Agent not found."],
+];
+
+function serverStatus(text: string, file: string | undefined): string {
+  if (file === undefined || !SERVER_STATUS_FILE.test(file) || SERVER_STATUS_SKIP.test(file)) {
+    return text;
+  }
+  let out = text;
+  for (const [pattern, replacement] of SERVER_STATUS_RULES) {
+    out = out.replace(pattern, replacement as string);
+  }
+  return out;
+}
+
 function applyNames(text: string, id: string | undefined, skipRewritten: boolean): string {
   const file = id === undefined ? undefined : id.split("?")[0]!;
   const nonEnglish = file !== undefined && NON_ENGLISH_CATALOG.test(file);
@@ -418,7 +498,7 @@ function applyNames(text: string, id: string | undefined, skipRewritten: boolean
     if (skipRewritten && REWRITTEN_COPY.has(rule)) continue;
     out = out.replace(rule[0], rule[1]);
   }
-  return out;
+  return nonEnglish ? out : serverStatus(out, file);
 }
 
 /** The names alone (RULES, and the app's as it is shown where DISPLAYED): what `rebrand` does before it puts words. */
@@ -427,8 +507,9 @@ export function renamed(text: string, id?: string): string {
 }
 
 function applyRebrand(text: string, id: string | undefined, skipRewritten: boolean): string {
+  const file = id === undefined ? undefined : id.split("?")[0]!;
   const out = applyNames(text, id, skipRewritten);
-  if (id !== undefined && NON_ENGLISH_CATALOG.test(id.split("?")[0]!)) return out;
+  if (file !== undefined && NON_ENGLISH_CATALOG.test(file)) return out;
   const wordsAt = wordsOf(id);
   const said = out.replace(PROSE, (found: string, at: number) => {
     const words = wordsAt([

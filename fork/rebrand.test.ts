@@ -1200,3 +1200,101 @@ NodeTest.test(
     NodeAssert.equal(deskDe["eb7a98801da6a8d7"], undefined, "dead T3-Home old key pruned");
   },
 );
+
+NodeTest.test(
+  "server-side provider status, usage, and failure copy uses agent/server wording without touching logs, prompts, or non-agent providers",
+  () => {
+    const reword = (rel: string) => {
+      const abs = NodePath.join(ROOT, rel);
+      return rebrand(NodeFS.readFileSync(abs, "utf8"), abs);
+    };
+
+    const codex = reword("apps/server/src/provider/CodexProvider.ts");
+    NodeAssert.ok(codex.includes("Sign in from Codex's agent settings"));
+    NodeAssert.ok(codex.includes("Check Settings → Agents → Codex → Binary path"));
+    NodeAssert.ok(codex.includes("Codex agent status has not been checked in this session yet."));
+    NodeAssert.ok(!codex.includes("provider settings"));
+    NodeAssert.ok(!codex.includes("Settings → Providers"));
+
+    const claude = reword("apps/server/src/provider/ClaudeProvider.ts");
+    NodeAssert.ok(claude.includes("Sign in to Claude Code in this agent's settings"));
+    NodeAssert.ok(claude.includes("Claude agent status has not been checked in this session yet."));
+
+    const agyLimits = reword("apps/server/src/provider/antigravityUsageLimits.ts");
+    NodeAssert.ok(agyLimits.includes("Refresh agent status to retry."));
+
+    const compat = reword("apps/server/src/provider/providerCompatibility.ts");
+    NodeAssert.ok(compat.includes("This agent version is known to be incompatible"));
+    NodeAssert.ok(compat.includes("on this server, then refresh agent status."));
+
+    const maint = reword("apps/server/src/provider/providerMaintenanceRunner.ts");
+    NodeAssert.ok(maint.includes("Refresh agent settings."));
+    NodeAssert.ok(maint.includes("Review agent settings."));
+    NodeAssert.ok(maint.includes("Agent installation changed. Refresh and try again."));
+    // Guard: exact-tested message and server logs stay untouched.
+    NodeAssert.ok(maint.includes('"Provider updated."'));
+    NodeAssert.ok(maint.includes('Effect.logWarning("Provider version verification failed"'));
+    NodeAssert.ok(maint.includes('Effect.logWarning("Provider update command failed"'));
+
+    const textGen = reword("apps/server/src/textGeneration/TextGeneration.ts");
+    NodeAssert.ok(
+      textGen.includes(
+        "No text generation agent is available. Enable an agent that can generate text in Settings → Agents.",
+      ),
+    );
+    const textGens = reword("apps/server/src/textGeneration/TextGenerators.ts");
+    NodeAssert.ok(textGens.includes("Turn it on in Settings → Agents."));
+
+    const failure = reword("packages/provider-core/src/server/failure.ts");
+    NodeAssert.ok(
+      failure.includes("The agent needs you to sign in. Sign in from its agent settings"),
+    );
+    NodeAssert.ok(failure.includes("The agent could not start this turn"));
+    NodeAssert.ok(failure.includes("Check that the agent is installed and signed in"));
+
+    const resolver = reword("packages/provider-core/src/server/maintenanceResolver.ts");
+    NodeAssert.ok(resolver.includes("Install the update now or review agent settings."));
+
+    const acpDriver = reword("packages/provider-acp-registry/src/server/driver.ts");
+    NodeAssert.ok(acpDriver.includes("Sign in in agent settings"));
+    NodeAssert.ok(acpDriver.includes("The login terminal runs on this server."));
+    NodeAssert.ok(acpDriver.includes("on the next agent refresh."));
+
+    const cursorStatus = reword("packages/provider-cursor/src/server/status.ts");
+    NodeAssert.ok(cursorStatus.includes("CURSOR_API_KEY in agent settings."));
+    NodeAssert.ok(cursorStatus.includes("Sign in again in agent settings."));
+
+    // Guards: non-agent providers, logs, protocol strings, and model-facing prompts stay untouched.
+    const limitSources = reword("apps/server/src/usage/UsageLimitSources.ts");
+    NodeAssert.ok(limitSources.includes("secret provider"));
+
+    const openCodeStatus = reword("packages/provider-opencode/src/server/status.ts");
+    NodeAssert.ok(openCodeStatus.includes("OpenCode agent status has not been checked"));
+    NodeAssert.ok(openCodeStatus.includes("OpenCode upstream providers are connected"));
+    NodeAssert.ok(openCodeStatus.includes("connected upstream providers"));
+
+    const openCodeErr = reword("packages/provider-opencode/src/server/providerErrorMessage.ts");
+    NodeAssert.ok(openCodeErr.includes("The model provider failed the request"));
+
+    const instructions = reword("packages/provider-core/src/server/orchestrationInstructions.ts");
+    NodeAssert.ok(instructions.includes("when the child uses your provider"));
+    NodeAssert.ok(instructions.includes("user-named provider change"));
+    NodeAssert.ok(instructions.includes("Linked environments"));
+
+    const registry = reword("apps/server/src/provider/ProviderRegistry.ts");
+    NodeAssert.ok(registry.includes("provider status cache identity mismatch"));
+
+    const mcpSignIn = reword("apps/server/src/mcpApps/McpSignIn.ts");
+    NodeAssert.ok(mcpSignIn.includes("isn't one of this environment's servers."));
+
+    // Server status rules never apply to client/web/mobile/desktop sources or non-English catalogs.
+    const plain = 'const note = "Check provider settings in Settings → Providers";';
+    NodeAssert.equal(rebrand(plain, "/r/apps/web/src/components/Foo.tsx"), plain);
+    NodeAssert.equal(rebrand(plain, "/r/apps/mobile/src/Foo.tsx"), plain);
+    NodeAssert.equal(rebrand(plain, "/r/apps/desktop/src/main.ts"), plain);
+    NodeAssert.equal(
+      rebrand('{"k":"provider settings"}', "/r/apps/web/src/i18n/translations/de.json"),
+      '{"k":"provider settings"}',
+    );
+  },
+);
