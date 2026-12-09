@@ -57,9 +57,19 @@ invapp workflow start room-open --key room-open/web --input '{"project":"/…","
 
 `room-open` runs one agent step, titled "Room", with full access, the keeper's brief and `model`, the keeper's agent as
 `{ instanceId, model, options? }`. A cheap model does, since the keeper only passes messages on. `model` must be given:
-the project's default could be Codex, which is refused here too, by its instance's id. The run
-stores `rooms/<project>` → the thread. A project has one room: `room-open` run again stops, and names the room's thread.
-To open another, delete `rooms/<project>` first.
+the project's default could be Codex, which is refused here too, by its instance's id.
+
+A project has one room, at `rooms/<project>` in the store:
+
+- **The claim.** Before its keeper starts, the run claims the entry, in one store update that writes
+  `{ "claimedBy": <run> }` only where nothing is. A run that finds a room, or another run's claim, stops and says
+  which, so two runs at once make one keeper. A run that finds its own claim, as after a restart, goes on.
+- **The room.** Once the keeper is open, its thread takes the claim's place: `rooms/<project>` → the thread.
+- **No room.** A run that ends without one clears its own claim, in `onEnd`: its keeper failed to open, or it was
+  stopped or cancelled. Another run can then open the room. A paused run keeps its claim until it goes on or is
+  cancelled.
+- **Readers.** The room workflow and the bot read a claim without a thread as no room.
+- **Another room.** To open one, delete `rooms/<project>` first.
 
 `command` is the command the keeper runs: `invapp` when left out. In a zone on Ultra it's the zone's own,
 `invapp-<zone>` (`fork/ultra/setup.sh`), which the zone's `PATH` reaches through `/usr/local/bin`

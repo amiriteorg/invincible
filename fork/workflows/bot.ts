@@ -11,6 +11,7 @@ import {
   botBranch,
   botBrief,
   botTitle,
+  claimRoom,
   dayOf,
   dayQuestion,
   dayReached,
@@ -19,10 +20,13 @@ import {
   mergeMemory,
   newTerminator,
   readBot,
+  releaseClaim,
   reportLine,
   roomNotice,
   roomReport,
+  roomThread,
   rosterOf,
+  settleRoom,
 } from "./lib/bot.mjs";
 import { isCodex, spentOf } from "./lib/team.mjs";
 import { addWorktree, pruneWorktrees, removeEmptyBranch, removeWorktree } from "./lib/worktree.mjs";
@@ -77,6 +81,8 @@ const Project = Schema.String.check(Schema.isPattern(/^\//));
 const Text = Schema.String.check(Schema.isPattern(/\S/));
 
 const roomKey = (project: string) => `rooms/${project}`;
+// A room's thread, or while its room-open run opens it, that run's claim (`{ claimedBy }`): read it with roomThread.
+const roomEntry = (project: string) => store.entry(roomKey(project), Schema.Unknown);
 const botKey = (name: string) => `bots/${name}`;
 const memoryKey = (name: string) => `bots/${name}/memory`;
 const dayKey = (name: string, day: string) => `bots/${name}/spent/${day}`;
@@ -150,7 +156,7 @@ const bot = workflow(
       },
       Effect.gen(function* () {
         const raw = Option.getOrNull(yield* store.entry(botKey(name), Schema.Unknown).get);
-        const room = Option.getOrNull(yield* store.entry(roomKey(payload.project), Thread).get);
+        const room = roomThread(Option.getOrNull(yield* roomEntry(payload.project).get));
         return { ...readBot(name, raw), room };
       }),
     );
@@ -319,7 +325,7 @@ workflow(
         }),
       },
       Effect.gen(function* () {
-        const room = Option.getOrNull(yield* store.entry(roomKey(payload.project), Thread).get);
+        const room = roomThread(Option.getOrNull(yield* roomEntry(payload.project).get));
         const entries = yield* store.entries("bots/", Schema.Unknown);
         return { room, roster: rosterOf(entries, payload.project) };
       }),
@@ -366,20 +372,40 @@ const RoomOpenPayload = Schema.Struct({
 /** A project's room: a thread whose keeper passes each message on, stored as `rooms/<project>`. */
 workflow(
   "room-open",
-  { version: 1, payload: RoomOpenPayload, returns: Thread },
-  Effect.fn(function* (payload) {
+  {
+    version: 1,
+    payload: RoomOpenPayload,
+    returns: Thread,
+    // A run that ends with no room, its keeper failed or the run cancelled, clears its claim, so another can open it.
+    onEnd: (payload, end) =>
+      Effect.asVoid(
+        roomEntry(payload.project).update((current: Option.Option<unknown>) =>
+          releaseClaim(Option.getOrNull(current), end.id),
+        ),
+      ),
+  },
+  Effect.fn(function* (payload, run) {
     yield* title(`Room: ${payload.project}`);
     if (isCodex(payload.model)) {
       return yield* stop("Codex isn't the keeper's agent: name another instance");
     }
-    const open = yield* step(
-      "open",
-      { returns: Schema.NullOr(Thread) },
-      Effect.map(store.entry(roomKey(payload.project), Thread).get, Option.getOrNull),
+    // One room a project: the run claims its entry in one store update, only where nothing is, before any keeper starts.
+    const claim = yield* step(
+      "claim",
+      { returns: Schema.Struct({ go: Schema.Boolean, held: Schema.NullOr(Schema.String) }) },
+      Effect.gen(function* () {
+        let said = { go: false, held: null as string | null };
+        yield* roomEntry(payload.project).update((current: Option.Option<unknown>) => {
+          const claimed = claimRoom(Option.getOrNull(current), run.id);
+          said = { go: claimed.go, held: claimed.held };
+          return claimed.next;
+        });
+        return said;
+      }),
     );
-    if (open !== null) {
+    if (!claim.go) {
       return yield* stop(
-        `the room is open already, in thread ${open.threadId}: delete ${roomKey(payload.project)} from the workflow store to open another`,
+        `${claim.held}: to open another, end that run or delete ${roomKey(payload.project)} from the workflow store`,
       );
     }
     // The room's own heredoc terminator, made once: a replay keeps it, so the brief stays the one the keeper was given.
@@ -393,11 +419,24 @@ workflow(
       timeout: "30 minutes",
     });
     if (keeper.outcome === "failed") return yield* stop(`the room couldn't open: ${keeper.reason}`);
-    yield* step(
+    const settled = yield* step(
       "store",
       { returns: Schema.Boolean },
-      Effect.as(store.entry(roomKey(payload.project), Thread).set(keeper.thread), true),
+      Effect.gen(function* () {
+        let ours = false;
+        yield* roomEntry(payload.project).update((current: Option.Option<unknown>) => {
+          const room = settleRoom(Option.getOrNull(current), run.id, keeper.thread);
+          ours = room.ours;
+          return room.next;
+        });
+        return ours;
+      }),
     );
+    if (!settled) {
+      return yield* stop(
+        `another room took ${roomKey(payload.project)} while this one opened: thread ${keeper.thread.threadId} isn't the room`,
+      );
+    }
     return keeper.thread;
   }),
 );

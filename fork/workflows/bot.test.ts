@@ -14,6 +14,7 @@ import {
   botBranch,
   botBrief,
   botTitle,
+  claimRoom,
   dayOf,
   dayQuestion,
   dayReached,
@@ -23,10 +24,13 @@ import {
   mergeMemory,
   newTerminator,
   readBot,
+  releaseClaim,
   reportLine,
   roomNotice,
   roomReport,
+  roomThread,
   rosterOf,
+  settleRoom,
 } from "./lib/bot.mjs";
 
 const RUN = "2421476cbdeb84a8c0a2562e1be9f643";
@@ -576,3 +580,67 @@ NodeTest.test(
     }
   },
 );
+
+NodeTest.test(
+  "a room-open run claims rooms/<project> only where nothing is, and goes on with its own claim",
+  () => {
+    NodeAssert.deepEqual(claimRoom(null, "a"), { next: { claimedBy: "a" }, go: true, held: null });
+    // The claim step run again after a restart finds its own claim, and goes on.
+    NodeAssert.deepEqual(claimRoom({ claimedBy: "a" }, "a"), {
+      next: { claimedBy: "a" },
+      go: true,
+      held: null,
+    });
+    const other = claimRoom({ claimedBy: "b" }, "a");
+    NodeAssert.equal(other.go, false);
+    NodeAssert.deepEqual(other.next, { claimedBy: "b" });
+    NodeAssert.match(other.held ?? "", /room-open run b is opening the room/);
+    const open = claimRoom({ threadId: "t1" }, "a");
+    NodeAssert.equal(open.go, false);
+    NodeAssert.deepEqual(open.next, { threadId: "t1" });
+    NodeAssert.match(open.held ?? "", /the room is open already, in thread t1/);
+    const odd = claimRoom("not an entry", "a");
+    NodeAssert.equal(odd.go, false);
+    NodeAssert.equal(odd.next, "not an entry");
+  },
+);
+
+NodeTest.test(
+  "the keeper's thread takes the place of its own run's claim, and of nothing else's",
+  () => {
+    const thread = { threadId: "t1" };
+    NodeAssert.deepEqual(settleRoom({ claimedBy: "a" }, "a", thread), { next: thread, ours: true });
+    NodeAssert.deepEqual(settleRoom(null, "a", thread), { next: thread, ours: true });
+    // Run again after a restart: the thread is there already.
+    NodeAssert.deepEqual(settleRoom(thread, "a", thread), { next: thread, ours: true });
+    NodeAssert.deepEqual(settleRoom({ claimedBy: "b" }, "a", thread), {
+      next: { claimedBy: "b" },
+      ours: false,
+    });
+    NodeAssert.deepEqual(settleRoom({ threadId: "t2" }, "a", thread), {
+      next: { threadId: "t2" },
+      ours: false,
+    });
+  },
+);
+
+NodeTest.test(
+  "a room-open run that ends with no room clears its own claim, and only its own",
+  () => {
+    NodeAssert.equal(releaseClaim({ claimedBy: "a" }, "a"), undefined);
+    NodeAssert.equal(releaseClaim(null, "a"), undefined);
+    NodeAssert.deepEqual(releaseClaim({ claimedBy: "b" }, "a"), { claimedBy: "b" });
+    NodeAssert.deepEqual(releaseClaim({ threadId: "t1" }, "a"), { threadId: "t1" });
+  },
+);
+
+NodeTest.test("a claim without a thread is no room to the room's readers", () => {
+  for (const entry of [null, { claimedBy: "a" }, { threadId: "" }, { threadId: 7 }, "t1", ["t1"]]) {
+    NodeAssert.equal(roomThread(entry), null, JSON.stringify(entry));
+  }
+  NodeAssert.deepEqual(roomThread({ threadId: "t1" }), { threadId: "t1" });
+  NodeAssert.deepEqual(roomThread({ threadId: "t1", environment: "e" }), {
+    threadId: "t1",
+    environment: "e",
+  });
+});
