@@ -32,7 +32,8 @@ invapp workflow start team --key <key> --input '{"project":"/…","task":"…","
 - `planner`, `integrator` and `reviewer`: their agents. Each is the project's default when left out.
 - `maxParts` (1 to 5, default 4), `rounds` (1 to 5, default 3), `review` (default off) and `budget`
   (`{ totalUsd, partUsd? }`). With `maxParts: 1`, there's no planner: the run is one part. Less than 1 is refused, and
-  so is a `partUsd` under $0.01, which no part could open a thread on.
+  so is a `totalUsd` or `partUsd` of $0 or less (a field left out is no budget) or a `partUsd` under $0.01, which no
+  part could open a thread on.
 - Two settings the measurement uses: `integration` (`"agent"`, or `"merge"` for a plain `git merge`) and `deliver`
   (`"pr"`, or `"branch"` to end at the tested branch). A plain merge takes `deliver: "branch"` only: it has nobody to
   open a pull request.

@@ -23,10 +23,17 @@ export function teamBounds(payload) {
 }
 
 /**
- * Why a budget (`teamBounds`'s) can't run, or null: a part's under a cent could never open a thread, and no answer to
- * add could give it one, as a part's budget is no more than `partUsd`.
+ * Why a budget, as the payload gives it (before `teamBounds` drops what isn't above 0), can't run, or null: $0 or less
+ * isn't no budget, which is the field left out; and a part's under a cent could never open a thread, as no answer to
+ * add could give it one, a part's budget being no more than `partUsd`.
  */
-export function budgetProblem(budget) {
+export function budgetProblem(budget = {}) {
+  for (const field of ["totalUsd", "partUsd"]) {
+    const usd = budget[field];
+    if (usd !== undefined && !(usd > 0)) {
+      return `budget.${field} is ${usd}: give more than $0, or leave it out for no budget`;
+    }
+  }
   return budget.partUsd !== undefined && budget.partUsd < 0.01
     ? "budget.partUsd is under a cent: a part couldn't open a thread on it; give at least $0.01"
     : null;

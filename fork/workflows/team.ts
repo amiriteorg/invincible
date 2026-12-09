@@ -935,7 +935,7 @@ export default workflow(
     if (payload.maxParts !== undefined && payload.maxParts < 1) {
       return yield* finish("broken", "maxParts is 1 to 5, 1 being one part with no planner");
     }
-    const unworkable = budgetProblem(bounds.budget);
+    const unworkable = budgetProblem(payload.budget);
     if (unworkable !== null) return yield* finish("broken", unworkable);
     const stored = yield* step(
       "agents",

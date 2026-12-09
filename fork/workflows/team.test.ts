@@ -110,16 +110,23 @@ NodeTest.test(
     );
     // One part is the team with no planner.
     NodeAssert.equal(teamBounds({ maxParts: 1 }).maxParts, 1);
-    // A part's budget under a cent is refused: no answer to add could give a part a cent.
+    // The budget as given: a part's under a cent is refused, as no answer to add could give a part a cent, and $0 or
+    // less isn't taken as no budget. A field left out is none.
     NodeAssert.equal(
-      budgetProblem(teamBounds({ budget: { totalUsd: 1, partUsd: 0.004 } }).budget),
+      budgetProblem({ totalUsd: 1, partUsd: 0.004 }),
       "budget.partUsd is under a cent: a part couldn't open a thread on it; give at least $0.01",
     );
     NodeAssert.equal(
-      budgetProblem(teamBounds({ budget: { totalUsd: 1, partUsd: 0.01 } }).budget),
-      null,
+      budgetProblem({ partUsd: 0 }),
+      "budget.partUsd is 0: give more than $0, or leave it out for no budget",
     );
-    NodeAssert.equal(budgetProblem(teamBounds({ budget: { totalUsd: 1 } }).budget), null);
+    NodeAssert.equal(
+      budgetProblem({ totalUsd: -1, partUsd: 0.5 }),
+      "budget.totalUsd is -1: give more than $0, or leave it out for no budget",
+    );
+    NodeAssert.equal(budgetProblem({ totalUsd: 1, partUsd: 0.01 }), null);
+    NodeAssert.equal(budgetProblem({ totalUsd: 1 }), null);
+    NodeAssert.equal(budgetProblem(undefined), null);
   },
 );
 
