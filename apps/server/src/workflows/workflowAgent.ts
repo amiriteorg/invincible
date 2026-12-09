@@ -62,6 +62,8 @@ export interface AgentOptions<A, I> extends AgentLaunch {
    * that ends without the result is asked at once.
    */
   readonly quiet?: Duration.Input;
+  /** `false`: a turn that dies isn't tried again. By default it is, once. */
+  readonly retry?: boolean;
 }
 
 type Attempt<A> =
@@ -78,6 +80,7 @@ const AGENT_OPTIONS = [
   "issue",
   "timeout",
   "quiet",
+  "retry",
   "title",
   "workspace",
   "runtimeMode",
@@ -449,7 +452,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
     // or on the same thread for a step that continues one, since only that thread has its project.
     // Anything else is not tried again behind a person's back: one they stopped, one that never
     // started, or one that did its work and would not give its result, which may have acted.
-    if (round % 2 === 0 && died && !lingers) continue;
+    if (round % 2 === 0 && died && !lingers && options.retry !== false) continue;
     if (onFailure === "return") {
       yield* journaled(
         run,

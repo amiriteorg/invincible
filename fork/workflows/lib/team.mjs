@@ -22,6 +22,23 @@ export function teamBounds(payload) {
   };
 }
 
+/**
+ * Why a budget, as the payload gives it (before `teamBounds` drops what isn't above 0), can't run, or null: $0 or less
+ * isn't no budget, which is the field left out; and a part's under a cent could never open a thread, as no answer to
+ * add could give it one, a part's budget being no more than `partUsd`.
+ */
+export function budgetProblem(budget = {}) {
+  for (const field of ["totalUsd", "partUsd"]) {
+    const usd = budget[field];
+    if (usd !== undefined && !(usd > 0)) {
+      return `budget.${field} is ${usd}: give more than $0, or leave it out for no budget`;
+    }
+  }
+  return budget.partUsd !== undefined && budget.partUsd < 0.01
+    ? "budget.partUsd is under a cent: a part couldn't open a thread on it; give at least $0.01"
+    : null;
+}
+
 /** Whether `file`, a path from the repository's root, is in `scope`: a file it names, or one under a folder it names. */
 export function inScope(file, scope) {
   return scope.some((entry) => (entry.endsWith("/") ? file.startsWith(entry) : file === entry));
@@ -595,6 +612,115 @@ export function raiseBudget(budget, reached, addUsd) {
   return reached === "run"
     ? { ...budget, totalUsd: budget.totalUsd + addUsd }
     : { ...budget, partUsd: budget.partUsd + addUsd };
+}
+
+/** The model option a thread's spend ceiling travels in, read by Claude's and ACP's adapters (TEAM.md, "Spend"). */
+export const CEILING_OPTION = "spendCeilingUsd";
+
+/** `model` as an agent step takes it: without the team's `ceiling` flag, and holding `usd` as its ceiling if given. */
+export function modelFor(model, usd) {
+  const { ceiling: _flag, ...plain } = model;
+  if (usd === undefined) return plain;
+  const options = (plain.options ?? []).filter((option) => option.id !== CEILING_OPTION);
+  return { ...plain, options: [...options, { id: CEILING_OPTION, value: usd.toFixed(2) }] };
+}
+
+/** An amount in whole cents down, never below 0: what a ceiling may hold. */
+export function cents(usd) {
+  return Math.max(0, Math.floor(usd * 100 + 1e-9) / 100);
+}
+
+/**
+ * Each party's budget, fixed at the split (TEAM.md, "Spend"): what the run's budget leaves after the planner, in even
+ * shares among the `parts`, the integrator and the reviewer when there are ones, a part's no more than `partUsd`. With
+ * only `partUsd`, each part has that and no one else a budget; with neither, null.
+ */
+export function splitBudget({ totalUsd, spentUsd, partUsd, parts, integrator, reviewer }) {
+  const others = [...(integrator ? ["integrator"] : []), ...(reviewer ? ["reviewer"] : [])];
+  if (totalUsd === undefined && partUsd === undefined) return null;
+  const each =
+    totalUsd === undefined ? null : cents((totalUsd - spentUsd) / (parts + others.length));
+  const shares = {};
+  for (let index = 1; index <= parts; index += 1) {
+    shares[`part-${index}`] =
+      each === null
+        ? cents(partUsd)
+        : partUsd === undefined
+          ? each
+          : Math.min(each, cents(partUsd));
+  }
+  if (each !== null) for (const one of others) shares[one] = each;
+  return shares;
+}
+
+/** The ceilings threads spent past (Claude stops after the request that crosses one), as the result says them. */
+export function pastCeilings(ceilings) {
+  return ceilings.flatMap((one) =>
+    !one.spent.unpriced && one.spent.pricedUsd > one.usd
+      ? [
+          `${one.who} spent ${dollars(one.spent.pricedUsd - one.usd)} past its ceiling of ${dollars(one.usd)}`,
+        ]
+      : [],
+  );
+}
+
+/**
+ * Why a part whose thread held a spend ceiling stopped: a turn of it ended failed. Its spend can't say whether at the
+ * ceiling, as invincible-agent stops short of it, or for something else (TEAM.md, "Spend").
+ */
+export function ceilingStop(spent, ceilingUsd) {
+  return `stopped at its spend ceiling, or a turn failed: ${costLabel(spent)} of its ${dollars(ceilingUsd)} ceiling`;
+}
+
+/** The opening of the question for parts `ceilingStop` ended, and for parts a budget stopped. */
+export const STOPPED_AT_CEILING = "Stopped at a spend ceiling, or a turn failed";
+export const STOPPED_ON_BUDGET = "Stopped on a budget";
+
+/**
+ * The question for parts that stopped (`{ id, spent, shareUsd, addUsd }`, `shareUsd` each one's budget), opening with
+ * `why`, and naming the run's budget first when `run` (`{ spent, budgetUsd }`) says it is spent too: adding gives each
+ * part its budget from the split again, `addUsd`, the sum it says.
+ */
+export function ceilingQuestion(why, stopped, run = null) {
+  const each = [
+    ...(run === null
+      ? []
+      : [`the run, ${costLabel(run.spent)} of its ${dollars(run.budgetUsd)} budget`]),
+    ...stopped.map(
+      ({ id, spent, shareUsd }) =>
+        `part ${id}, ${costLabel(spent)} of its ${dollars(shareUsd)} budget`,
+    ),
+  ].join("; ");
+  const more = stopped.reduce((sum, one) => sum + one.addUsd, 0);
+  return `${why}: ${each}. Add ${dollars(more)}, each part its budget again, or give up?`;
+}
+
+/**
+ * Why no part starts on a split (`splitBudget`'s `shares`, `leftUsd` what the run's budget left after planning): a
+ * party whose share is $0 can't open a thread, and adding its share again would add nothing. Null when none is $0.
+ */
+export function splitShort(shares, leftUsd) {
+  const short = Object.entries(shares ?? {}).flatMap(([party, usd]) => (usd < 0.01 ? [party] : []));
+  if (short.length === 0) return null;
+  const left = leftUsd === undefined ? "" : `, ${dollars(Math.max(0, leftUsd))},`;
+  return `the budget left after planning${left} gives ${short.join(", ")} $0 each, so they can't start`;
+}
+
+/** The question for a split `splitShort` stopped (`why`): adding `addUsd` to the run's budget splits it again. */
+export function splitQuestion(why, addUsd) {
+  return `${why.charAt(0).toUpperCase()}${why.slice(1)}. Add ${dollars(addUsd)} to the run's budget, or give up?`;
+}
+
+/**
+ * Why a run's parts go one at a time under its budget: an agent of theirs, the project's default among them when the
+ * list is empty, holds no spend ceiling. Null when all of them do.
+ */
+export function uncappedAgent(agents) {
+  const uncapped = agents.length === 0 ? null : agents.find((agent) => agent.ceiling !== true);
+  if (uncapped === undefined) return null;
+  const name =
+    uncapped === null ? "the project's default agent" : `${uncapped.instanceId} ${uncapped.model}`;
+  return `parts ran one at a time: ${name} has no spend ceiling`;
 }
 
 /**
