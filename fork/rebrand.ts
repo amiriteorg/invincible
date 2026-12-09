@@ -477,10 +477,12 @@ const SERVER_STATUS_RULES: ReadonlyArray<
   [/\bProvider instance not found\./g, "Agent not found."],
 ];
 
+export function isServerStatusFile(file: string | undefined): boolean {
+  return file !== undefined && SERVER_STATUS_FILE.test(file) && !SERVER_STATUS_SKIP.test(file);
+}
+
 function serverStatus(text: string, file: string | undefined): string {
-  if (file === undefined || !SERVER_STATUS_FILE.test(file) || SERVER_STATUS_SKIP.test(file)) {
-    return text;
-  }
+  if (!isServerStatusFile(file)) return text;
   let out = text;
   for (const [pattern, replacement] of SERVER_STATUS_RULES) {
     out = out.replace(pattern, replacement as string);
@@ -498,7 +500,7 @@ function applyNames(text: string, id: string | undefined, skipRewritten: boolean
     if (skipRewritten && REWRITTEN_COPY.has(rule)) continue;
     out = out.replace(rule[0], rule[1]);
   }
-  return nonEnglish ? out : serverStatus(out, file);
+  return out;
 }
 
 /** The names alone (RULES, and the app's as it is shown where DISPLAYED): what `rebrand` does before it puts words. */
@@ -508,8 +510,9 @@ export function renamed(text: string, id?: string): string {
 
 function applyRebrand(text: string, id: string | undefined, skipRewritten: boolean): string {
   const file = id === undefined ? undefined : id.split("?")[0]!;
-  const out = applyNames(text, id, skipRewritten);
+  let out = applyNames(text, id, skipRewritten);
   if (file !== undefined && NON_ENGLISH_CATALOG.test(file)) return out;
+  out = serverStatus(out, file);
   const wordsAt = wordsOf(id);
   const said = out.replace(PROSE, (found: string, at: number) => {
     const words = wordsAt([
