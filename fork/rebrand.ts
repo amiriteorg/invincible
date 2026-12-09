@@ -90,16 +90,16 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
 
   // Pairing: a code, in the same word everywhere, and what to do about one that isn't taken.
   [
-    /"Pair another environment to this client\."/g,
-    `"Run ${CLI} pair on the server, then paste the link it prints, or type its address and code."`,
+    /(["`])Pair another environment to this client\.\1/g,
+    `$1Run ${CLI} pair on the server, then paste the link it prints, or type its address and code.$1`,
   ],
   [
-    /"Invalid pairing token\. Check the token and try again\."/g,
-    `"That pairing code is wrong, already used or expired. Make a new one with ${CLI} pair on the server."`,
+    /(["`])Invalid pairing token\. Check the token and try again\.\1/g,
+    `$1That pairing code is wrong, already used or expired. Make a new one with ${CLI} pair on the server.$1`,
   ],
   [
-    /"Enter a pairing token to (continue|start a session with this environment)\."/g,
-    '"Enter a pairing code to $1."',
+    /(["`])Enter a pairing token to (continue|start a session with this environment)\.\1/g,
+    "$1Enter a pairing code to $2.$1",
   ],
   [
     /This one-time pairing token was already submitted\./g,
@@ -111,21 +111,26 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
     "accepts one-time pairing codes. Pairing links can open this page directly, or you can paste the code here.",
   ],
   [/one-time pairing tokens are both accepted/g, "one-time pairing codes are both accepted"],
-  [/"Could not add backend"|"Failed to add backend\."/g, '"Couldn\'t connect"'],
-  [/"Backend added"/g, '"Connected"'],
-  [/"Add the backend at ([^"?]+)\?"/g, '"Connect to $1?"'],
+  [/(["`])(?:Could not add backend|Failed to add backend\.)\1/g, "$1Couldn't connect$1"],
+  [/(["`])Backend added\1/g, "$1Connected$1"],
+  [/(["`])Add the backend at ([^"`?]+)\?\1/g, "$1Connect to $2?$1"],
   [/\bAdd this backend\?/g, "Connect to this server?"],
   [/\bThis link adds a backend to this browser\./g, "This link connects this browser to a server."],
-  [/(?<=[>"])Add backend(?=[<"])/g, "Connect"],
+  [/(?<=[>"`])Add backend(?=[<"`])/g, "Connect"],
   [/\bbackend\.example\.com\b/g, "server.example.com"],
-  [/gt\("Add Environment"\)/g, 'gt("Add server")'],
-  [/"Enter a backend (host|URL)\."/g, '"Enter the server\'s address."'],
-  [/"Backend URL is invalid\."/g, '"That address isn\'t one."'],
+  [/\bgt`Add Environment`/g, "gt`Add server`"],
+  [/(["`])Enter a backend (?:host|URL)\.\1/g, "$1Enter the server's address.$1"],
+  [/(["`])Backend URL is invalid\.\1/g, "$1That address isn't one.$1"],
+  // "Update this environment's T3 Code server": the server is the environment, so it is named once.
+  [
+    /\b([Tt]h(?:is|e)) environment's (\$\{\{ product: "T3 Code" \}\}|T3 Code) server\b/g,
+    "$1 $2 server",
+  ],
 
   // An agent's environment variables, where upstream's heading says only the half that is the machine elsewhere.
   [
-    /title=\{gt\("Environment"\)\}(\s+inert=\{readOnly \|\| instanceLocks)/g,
-    'title={gt("Environment variables")}$1',
+    /title=\{gt`Environment`\}(\s+inert=\{readOnly \|\| instanceLocks)/g,
+    "title={gt`Environment variables`}$1",
   ],
 
   // Who knows a server as an environment finds it by that.
@@ -160,9 +165,9 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   ],
   [/\bRetrying provider \(/g, "Trying again ("],
   [/\bProvider recovered \(([^()"]+) retries\)/g, "Went on after $1 tries"],
-  [/\bProvider error after (\S+) retries/g, "Stopped after $1 tries"],
+  [/\bProvider error after (\$\{\{[^}]*\}\}|\S+) retries/g, "Stopped after $1 tries"],
   [/\bProvider retry stopped \(/g, "Stopped trying ("],
-  [/"Provider error"/g, '"Something went wrong"'],
+  [/(["`])Provider error\1/g, "$1Something went wrong$1"],
 
   // The brand where upstream draws it, its mark and then "Code": the I-beam (STAND_INS) and the name as it is shown, which
   // the home link it makes is called by. The mark says nothing beside the name. GT's compiler turns the link's label into a
@@ -194,6 +199,8 @@ export const RULES: ReadonlyArray<readonly [RegExp, string]> = [
     /(?:\b|(?<=\\n))(?<!\}\s*=\s*)T3(?!:\s*\{)(?=(?:'s|’s|\s+[A-Za-z]|[.,:;)](?:\s|["'`])|-launched\b))/g,
     PRODUCT,
   ],
+  // Upstream's "a T3 Code server" is said "an" before a product whose name begins with a vowel.
+  [new RegExp(`\\b([Aa]) (?=${/^[AEIOU]/.test(PRODUCT) ? PRODUCT : "(?!)"}\\b)`, "g"), "$1n "],
   // The title a tab or window gets for a server on another stage: from the name shown, not the desktop app's baseName,
   // which Electron and its Keychain item are named by.
   [
@@ -217,7 +224,7 @@ const SERVERS: ReadonlyArray<readonly [RegExp, string | ((...found: string[]) =>
   [/\b([Tt])his environment's machine\b/g, "$1his server"],
   [/\b(the|each|an?) environment's (?:own )?(?:machine|server)\b/g, "$1 server"],
   [/\benvironment's (?:own )?(?:machine|server)\b/g, "server"],
-  [/\b[Ss]erver environment\b/g, "server"],
+  [/\b([Ss])erver environment\b/g, "$1erver"],
   [/\benvironment servers\b/g, "servers"],
   [/\b([Aa])n(\s+)(?:execution )?environment\b(?! variable)/g, "$1$2server"],
   [/\bexecution environments\b/g, "servers"],
@@ -251,10 +258,10 @@ const AGENTS: ReadonlyArray<readonly [RegExp, string | ((...found: string[]) => 
 const NO_AGENT =
   /[Ss]ource control|1Password|[Ss]ecret|endpoint provider|\bACP\b|text generation provider|configure this provider|provider variable|Filter by provider|filter provider|detects your language|Provider updated\.|Provider-managed|Usage providers|Return to the provider/;
 const NO_AGENTS_FILE =
-  /(?:secret|sourceControl|gitActions|pullRequest|voice|speech|transcription|acp|textGenerator|linkEnvironment|clone)[^/]*$|(?:pull-?request|source-?control)s?\/|\/operations\/projects\.|\/(?:server|infra|desktop)\//i;
+  /(?:secret|sourceControl|gitActions|pullRequest|voice|speech|transcription|readAloud|acp|textGenerator|linkEnvironment|clone)[^/]*$|(?:pull-?request|source-?control)s?\/|\/operations\/projects\.|\/(?:server|infra|desktop)\//i;
 /** What stands around a string says whose name it is: a page's, or the context a translator is given. */
 const OTHERS_NAME =
-  /SourceControl\w*: $|^"?\)?,\s*\{\s*\$context:\s*"[^"]*(?:source control|Git host)/;
+  /SourceControl\w*: $|^"?\)?,\s*\{\s*\$context:\s*"[^"]*(?:source control|Git host)|\bcontext:\s*"[^"]*(?:source control|Git host)[^"]*",?\s*\}\)\s*$/;
 
 function agents(prose: string): string {
   if (NO_AGENT.test(prose)) return prose;
@@ -267,24 +274,115 @@ function agents(prose: string): string {
 const ours = (id: string): string =>
   /^.*(\/(?:apps|packages)\/.*)$/.exec(id.split("?")[0]!.replaceAll("\\", "/"))?.[1] ?? "";
 
-/** `id` is the file's; without one, nothing is called an agent that upstream doesn't. */
+/** `id` is the file's; without one, nothing is called an agent that upstream doesn't. The words for what `around` is. */
 function wordsOf(
   id: string | undefined,
-): (prose: string, around?: readonly [string, string]) => string {
+): (around?: readonly [string, string]) => (prose: string) => string {
   const file = id === undefined ? "" : ours(id);
   const plain = file === "" || NO_AGENTS_FILE.test(file);
-  return (found, around) => {
-    const words =
-      plain || around?.some((text) => OTHERS_NAME.test(text))
-        ? servers
-        : (prose: string) => agents(servers(prose));
-    return found.startsWith("<T")
-      ? found
-          .split(NOT_TEXT)
-          .map((part, index) => (index % 2 === 0 ? words(part) : part))
-          .join("")
-      : words(found);
-  };
+  return (around) =>
+    plain || around?.some((text) => OTHERS_NAME.test(text))
+      ? servers
+      : (prose: string) => agents(servers(prose));
+}
+
+/** Where the string literal opening at `start` closes, or -1: one that runs past its line is none. */
+function stringEnd(code: string, start: number): number {
+  for (let at = start + 1; at < code.length; at += 1) {
+    if (code[at] === "\\") at += 1;
+    else if (code[at] === code[start]) return at;
+    else if (code[at] === "\n") return -1;
+  }
+  return -1;
+}
+
+/** Where the bracket opening at `start` closes, past strings, comments and template literals, or -1. */
+function bracketEnd(code: string, start: number): number {
+  const open = code[start]!;
+  const close = open === "(" ? ")" : "}";
+  let depth = 0;
+  for (let at = start; at < code.length; at += 1) {
+    const char = code[at]!;
+    if (char === open) depth += 1;
+    else if (char === close && --depth === 0) return at;
+    else if (char === '"' || char === "'") at = stringEnd(code, at);
+    else if (char === "`") at = (literal(code, at)?.end ?? 0) - 1;
+    else if (code.startsWith("//", at)) at = code.indexOf("\n", at);
+    else if (code.startsWith("/*", at)) at = code.indexOf("*/", at) + 1;
+    if (at < 0) return -1;
+  }
+  return -1;
+}
+
+/** The template literal opening at `start`: its text and its placeholders' code, in order, and where it ends; or none. */
+function literal(
+  code: string,
+  start: number,
+): {
+  readonly parts: ReadonlyArray<{ readonly text: string } | { readonly code: string }>;
+  readonly end: number;
+} | null {
+  const parts: Array<{ readonly text: string } | { readonly code: string }> = [];
+  let from = start + 1;
+  for (let at = from; at < code.length; at += 1) {
+    if (code[at] === "\\") at += 1;
+    else if (code[at] === "`") {
+      parts.push({ text: code.slice(from, at) });
+      return { parts, end: at + 1 };
+    } else if (code.startsWith("${", at)) {
+      const close = bracketEnd(code, at + 1);
+      if (close < 0) return null;
+      parts.push({ text: code.slice(from, at) }, { code: code.slice(at + 2, close) });
+      at = close;
+      from = close + 1;
+    }
+  }
+  return null;
+}
+
+/** Whether `at` is in a comment: after a `//` on its line (not a URL's), or in a `/*` not closed yet. */
+function commented(code: string, at: number): boolean {
+  const line = code.slice(code.lastIndexOf("\n", at) + 1, at);
+  return /(?:^|[^:"'`])\/\//.test(line) || code.lastIndexOf("/*", at) > code.lastIndexOf("*/", at);
+}
+
+/** GT's tags whose template literal is text a person reads: a string, a message, and a plural's part. */
+const TAG = /\b(?:gt|msg|part)\b/g;
+
+/**
+ * The text of every gt, msg and part template literal in `code` in the fork's words, the ones in a placeholder too, as
+ * PROSE does for a call and a `<T>`: what is inside `${…}` stays code. What a search also finds stays.
+ */
+function templates(code: string, wordsAt: ReturnType<typeof wordsOf>): string {
+  let out = "";
+  let done = 0;
+  const tags = new RegExp(TAG.source, "g");
+  for (let tag = tags.exec(code); tag !== null; tag = tags.exec(code)) {
+    let opens = tag.index + tag[0].length;
+    if (code[tag.index - 1] === "`" || commented(code, tag.index)) continue;
+    if (code[opens] === "(") opens = bracketEnd(code, opens) + 1;
+    if (
+      opens <= 0 ||
+      code[opens] !== "`" ||
+      /searchTerms:\s*\[\s*$/.test(code.slice(Math.max(0, tag.index - 40), tag.index)) ||
+      /context:\s*"settings search keyword"/.test(code.slice(tag.index, opens))
+    ) {
+      continue;
+    }
+    const found = literal(code, opens);
+    if (found === null) continue;
+    const words = wordsAt([
+      code.slice(Math.max(0, tag.index - 60), opens),
+      code.slice(found.end, found.end + 160),
+    ]);
+    const said = found.parts
+      .map((part) => ("text" in part ? words(part.text) : `\${${templates(part.code, wordsAt)}}`))
+      .join("");
+    out += `${code.slice(done, opens)}\`${said}\``;
+    done = found.end;
+    tags.lastIndex = found.end;
+  }
+  return out + code.slice(done);
 }
 
 /** The names alone (RULES, and the app's as it is shown where DISPLAYED): what `rebrand` does before it puts words. */
@@ -299,13 +397,20 @@ export function renamed(text: string, id?: string): string {
 
 export function rebrand(text: string, id?: string): string {
   const out = renamed(text, id);
-  const words = wordsOf(id);
-  return out.replace(PROSE, (found: string, at: number) =>
-    words(found, [
+  const wordsAt = wordsOf(id);
+  const said = out.replace(PROSE, (found: string, at: number) => {
+    const words = wordsAt([
       out.slice(Math.max(0, at - 60), at),
       out.slice(at + found.length, at + found.length + 160),
-    ]),
-  );
+    ]);
+    return found.startsWith("<T")
+      ? found
+          .split(NOT_TEXT)
+          .map((part, index) => (index % 2 === 0 ? words(part) : part))
+          .join("")
+      : words(found);
+  });
+  return templates(said, wordsAt);
 }
 
 const OWN_SOURCE = /[\\/](?:apps|packages)[\\/].*\.(?:[cm]?[jt]sx?|css|json|html)$/;
@@ -366,14 +471,19 @@ export function rebrandPlugin() {
     // What is built: upstream's tests and its dev server read upstream's words (FORK.md).
     apply: "build" as const,
     load: standIn,
-    transform(code: string, id: string) {
-      if (isOwnPackage(id)) {
-        const out = ADDRESSES.reduce((text, [pattern, to]) => text.replace(pattern, to), code);
+    // GT's compiler hashes each message in a transform of order "pre", which runs before every plain one. Ours is "pre"
+    // too and listed first, so GT hashes the words the screen shows, as on the phone (fork/mobile/transformer.cjs).
+    transform: {
+      order: "pre" as const,
+      handler(code: string, id: string) {
+        if (isOwnPackage(id)) {
+          const out = ADDRESSES.reduce((text, [pattern, to]) => text.replace(pattern, to), code);
+          return out === code ? null : { code: out, map: null };
+        }
+        if (!isRebranded(id)) return null;
+        const out = rebrand(code, id);
         return out === code ? null : { code: out, map: null };
-      }
-      if (!isRebranded(id)) return null;
-      const out = rebrand(code, id);
-      return out === code ? null : { code: out, map: null };
+      },
     },
     // The page's last word: after the plugins that write its title, which names the app as it is shown.
     transformIndexHtml: {
