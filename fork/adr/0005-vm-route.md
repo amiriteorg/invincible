@@ -67,6 +67,10 @@ its settings, which changes the shape of its launch.
   zone's sessions, by restarting its server, when it adds a route.
 - Threads in worktrees under the server's home are refused until worktrees move under `projects/.worktrees/<name>`
   (sandbox step 3).
+- A routed project still needs Invincible-Agent on the host, and npm, though its VM has its own: the server resolves the
+  agent's executable before its launch is routed, which on first use installs the pinned package with the host's npm and
+  sends ACP's `initialize` to it in its own folder, where nothing of the project or the VM reaches it. A known limit,
+  until someone measures what it costs.
 - **Covered, by this decision:** which launches and sessions go to the VM, and which are refused; the VM's process gets
   the route's environment only. A launch or session in a routed repository that the route can't place for certain is
   refused, not run on the host: a worktree whose gitdir, as written or resolved, is in the project's folders but outside
