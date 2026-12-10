@@ -622,6 +622,9 @@ an agent there reaches that project and nothing else of the zone: not its databa
   never gets Docker's socket, and the docker CLI never runs with an environment the zone chose.
 - **The project.** A folder of `/home/invz-<zone>/projects/`, walked with no symlink on the way and pinned by its
   descriptor, so a swap after the check is never what the VM mounts. Its worktrees are `projects/.worktrees/<name>`.
+- **Its git, read-only.** The project's `.git/config`, `hooks` and `info` are pinned the same way and go to the VM
+  read-only, so the config and hooks the host's git reads are none the VM wrote; a project without them gets no VM. The
+  workflows' own git on the host runs no hook and no fsmonitor at all (`HOST_GIT`, `fork/workflows/lib/run-checks.mjs`).
 - **A command.** Its supervisor in the VM (`sv.py`) takes its environment in a frame, never through Docker, gives it the
   only stdin EOF it gets (Kata passes none on), and, as its subreaper, kills every process under it when the client goes,
   in whatever group or session. `stop` is the one kill that never depends on the VM's side.
