@@ -9,7 +9,8 @@
 #                                    which takes the connection after the reply: frames both ways (see sv.py)
 # P is <projects>/<name>: a folder of the zone's user, with no symlink on the way to it, whose worktrees are
 # <projects>/.worktrees/<name>. Each is pinned by the descriptor that was checked, bind-mounted onto a folder of root's, so
-# the VM mounts what was checked whatever the zone does to the names after. The docker CLI runs with an environment of
+# the VM mounts what was checked whatever the zone does to the names after. So are P's .git/config, hooks and info, which
+# the VM gets read-only: what the host's git reads of the project's own is nothing the VM wrote. The docker CLI runs with an environment of
 # its own, never one the zone chose; a command's environment goes to its supervisor in a frame, in memory.
 # Usage: broker.py <zone> [<vm.conf>] (default /etc/invz-<zone>/vm.conf; vm.conf.example says what it holds).
 import ctypes
@@ -43,6 +44,9 @@ CLIENT_FRAMES = frozenset(b"EICRK")
 VM_FRAMES = frozenset(b"SPOXZF")
 SETTINGS = {"image", "runtime", "cpus", "memory", "pids", "vms", "network", "projects", "user", "docker", "state", "supervisor"}
 FOLDER = (os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC) if hasattr(os, "O_PATH") else None
+FILE = (os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC) if hasattr(os, "O_PATH") else None
+# What of a project's .git its VM gets read-only, each pinned beside the project.
+GIT_READ_ONLY = ("config", "hooks", "info")
 
 
 class Refused(Exception):
@@ -241,6 +245,66 @@ def worktrees(root, name, uid, path):
         raise Refused(f"no worktrees folder to pin: {error}") from None
 
 
+def git_parts(project, uid, path):
+    """The project's .git/config, hooks and info, each the zone's user's with no symlink on the way, as descriptors, in
+    GIT_READ_ONLY's order. A project without them is refused: a VM could make them, and the host's git run what it made."""
+    def refused(name, why):
+        return Refused(f"{shown(path)}/.git{'/' + name if name else ''} can't be pinned read-only for its VM: {why}")
+
+    def missing(name, at):
+        """Refused, saying how to make it, where name isn't there at all: the zone makes it, never the VM."""
+        try:
+            os.stat(name, dir_fd=at, follow_symlinks=False)
+            return None
+        except FileNotFoundError:
+            fix = "run `git init` in the project"
+            if name in ("hooks", "info"):
+                fix += ", or create .git/hooks and .git/info"
+            where = f"{shown(path)}/.git{'' if name == '.git' else '/' + name}"
+            return Refused(f"{where} is missing, so it can't be pinned read-only for its VM: {fix}")
+        except OSError:
+            return None
+
+    absent = missing(".git", project)
+    if absent is not None:
+        raise absent
+    try:
+        git = owned(walk(".git", project), uid, f"{path}/.git")
+    except Refused as error:
+        raise refused("", error) from None
+    parts = []
+    try:
+        for name in GIT_READ_ONLY:
+            absent = missing(name, git)
+            if absent is not None:
+                raise absent
+            if name == "config":
+                try:
+                    fd = os.open(name, FILE, dir_fd=git)
+                except OSError as error:
+                    raise refused(name, error.strerror) from None
+                # O_NOFOLLOW with O_PATH opens a symlink itself: anything but a file is refused.
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    os.close(fd)
+                    raise refused(name, "not a file")
+            else:
+                try:
+                    fd = walk(name, git)
+                except Refused as error:
+                    raise refused(name, error) from None
+            try:
+                parts.append(owned(fd, uid, f"{path}/.git/{name}"))
+            except Refused as error:
+                raise refused(name, error) from None
+    except BaseException:
+        for fd in parts:
+            os.close(fd)
+        raise
+    finally:
+        os.close(git)
+    return parts
+
+
 def libc():
     return ctypes.CDLL(None, use_errno=True)
 
@@ -281,9 +345,14 @@ def pinned(target, fd):
 
 def pin(fd, target):
     try:
-        os.makedirs(target, mode=0o700, exist_ok=True)
         if mounted(target):
             unbind(target)
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            os.makedirs(target, mode=0o700, exist_ok=True)
+        else:
+            # A file is pinned onto a file of root's.
+            os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
+            os.close(os.open(target, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600))
     except OSError as error:
         raise Refused(f"couldn't pin {target}: {error.strerror or error}") from None
     bind(f"/proc/self/fd/{fd}", target)
@@ -329,7 +398,11 @@ class Project:
         self.worktrees = f"{conf['projects']}/.worktrees/{self.name}"
         ident = hashlib.sha256(project.encode()).hexdigest()[:12]
         self.container = f"invz-{zone}-{ident}"
-        self.pins = (f"{conf['state']}/{ident}/project", f"{conf['state']}/{ident}/worktrees")
+        self.pins = (
+            f"{conf['state']}/{ident}/project",
+            f"{conf['state']}/{ident}/worktrees",
+            *(f"{conf['state']}/{ident}/git-{name}" for name in GIT_READ_ONLY),
+        )
         self.id = None
         self.made_with = None
 
@@ -370,6 +443,7 @@ class Project:
         try:
             folders.append(owned(walk(self.name, root), self.uid, self.path))
             folders.append(worktrees(root, self.name, self.uid, self.worktrees))
+            folders.extend(git_parts(folders[0], self.uid, self.path))
             status = self.status()
             # A VM made with other settings (vm.conf changed since) is made again, so a change always holds.
             current = status == "running" and self.made_with == self.settings()
@@ -429,6 +503,8 @@ class Project:
             "--label", f"invz.zone={self.zone}", "--label", f"invz.project={self.path}",
             "--mount", f"type=bind,source={self.pins[0]},target={self.path}",
             "--mount", f"type=bind,source={self.pins[1]},target={self.worktrees}",
+            *(arg for name, source in zip(GIT_READ_ONLY, self.pins[2:])
+              for arg in ("--mount", f"type=bind,source={source},target={self.path}/.git/{name},readonly")),
             "--mount", f"type=bind,source={conf['supervisor']},target=/invz/sv.py,readonly",
             *made_with,
             conf["image"], "sleep", "infinity",
@@ -448,10 +524,12 @@ class Project:
         failed = None
         for target in self.pins:
             try:
-                if os.path.isdir(target) and mounted(target):
+                if os.path.lexists(target) and mounted(target):
                     unbind(target)
                 if os.path.isdir(target):
                     os.rmdir(target)
+                elif os.path.lexists(target):
+                    os.unlink(target)
             except (Refused, OSError) as error:
                 failed = failed or error
         folder = os.path.dirname(self.pins[0])
