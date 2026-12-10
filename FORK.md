@@ -151,7 +151,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 
 ## Upstream files edited
 
-153 files, one row each; `fork/upstream-merge.sh` fails where this table and the edits differ.
+155 files, one row each; `fork/upstream-merge.sh` fails where this table and the edits differ.
 
 | File                                                                            | Why                                                                                                                                                                                                                                                                                                      |
 | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -253,7 +253,9 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `apps/server/src/workflows/Workflows.test.ts`                                   | A step reads an agent thread's usage, and not a linked environment's; a run's body is given the server's home; a step asked not to doesn't try a turn that died again                                                                                                                                    |
 | `apps/server/src/workflows/api.ts`                                              | Exports `threads` and `ThreadUsage` to workflow files                                                                                                                                                                                                                                                    |
 | `apps/server/src/workflows/bot.fork.test.ts`                                    | Added: workflow-level tests for `fork/workflows/bot.ts`'s follow-up ceiling gate (`budget/1`) against the real workflow engine                                                                                                                                                                           |
+| `apps/server/src/workflows/pr-loop.fork.test.ts`                                | Added: `fork/workflows/pr-loop.ts` in the real workflow engine: a task to a pull request handed over to merge, CI failing once and fixed; a pull request at a commit the checks never passed refused; a run stopped at the hand-over                                                                     |
 | `apps/server/src/workflows/stepServices.ts`                                     | A step's services include the threads service                                                                                                                                                                                                                                                            |
+| `apps/server/src/workflows/team.fork.test.ts`                                   | Added: `fork/workflows/team.ts` in the real workflow engine: planner to pull request to merge, a merge conflict the integrator resolves, a run's budget spent before its parts, a run stopped while a part works                                                                                         |
 | `apps/server/src/workflows/threadsApi.ts`                                       | Added: `threads.usage(thread)`, for inside a step                                                                                                                                                                                                                                                        |
 | `apps/server/src/workflows/workflow.ts`                                         | Gives a run's steps the threads service, and its body the server's home (`run.home`)                                                                                                                                                                                                                     |
 | `apps/server/src/workflows/workflowAgent.ts`                                    | `agent()` takes `retry: false`: a turn that dies isn't tried again, as for one whose thread holds a spend ceiling                                                                                                                                                                                        |
@@ -394,9 +396,11 @@ All builds and tests run on Ultra as `invbuild` (`fork/sync-ultra.sh`), never on
   minutes at most, then they run anyway, and `quiet.log` says so); nothing is run again. They run four test files at a time
   (`TESTS_WEB_WORKERS`), as upstream's CI does on its 4-vCPU runners: Vitest's default for Ultra's 32 threads slowed their
   clicks past the timing a test holds them to.
-- **Fork workflows** (`fork/workflows/*.ts`) load at runtime and are never type-checked, so a change to one is proven in
-  the real engine by a test that isn't committed: it copies them into a temporary `workflows` folder and runs
-  `WorkflowRuntime.make` over the workflow migrations `WorkflowRuntime.test.ts` lists, with stand-in agents and forge.
+- **Fork workflows** (`fork/workflows/*.ts`) load at runtime and are never type-checked. They are proven in the real
+  engine: `apps/server/src/workflows/{bot,team,pr-loop}.fork.test.ts` copy them into a temporary `workflows` folder
+  and run `WorkflowRuntime.make` over the workflow migrations `WorkflowRuntime.test.ts` lists, with stand-in agents,
+  forge and thread usage. A change to a workflow adds its scenario there, or proves it in a test of the same shape
+  that isn't committed.
   Under Vitest a file's helper imports aren't versioned (the runtime's resolve hook, in `WorkflowRuntime.ts`, doesn't
   reach them there), so a test that restarts the runtime onto changed helpers loads them from a fresh folder. The
   server itself reloads an edited helper that is an ES module imported statically, as the fork's all are: it watches
