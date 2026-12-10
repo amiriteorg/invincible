@@ -33,6 +33,12 @@ import { useOptionalSettingsScope, useSettingsScope } from "./SettingsScopeConte
 import { firstManagedDenial, usePrimaryManagedPolicy } from "~/state/managedPolicy";
 import { threadPopoutsSupported } from "~/threadPopoutStore";
 
+/**
+ * Guests arrive through T3 Connect, which this fork turns off (FORK.md): no guest links, and their switch shows only
+ * while a server still has it on, so it can be turned off.
+ */
+const FORK_GUEST_LINKS: boolean = false;
+
 /** Features still settling in. */
 export function LabsSettingsPanel() {
   const gt = useGT();
@@ -43,7 +49,11 @@ export function LabsSettingsPanel() {
         <ThreadGroupsRow />
         {threadPopoutsSupported ? <ThreadPopoutWindowsRow /> : null}
         {/* Clerk is only mounted when this build has T3 Connect. */}
-        {hasCloudPublicConfig() ? <GuestLinksRowWithSignIn /> : <GuestLinksRow />}
+        {hasCloudPublicConfig() && FORK_GUEST_LINKS ? (
+          <GuestLinksRowWithSignIn />
+        ) : (
+          <GuestLinksRow />
+        )}
         <LinkedEnvironmentsRow />
         <WorkflowsRow />
         <WorkflowSkippedRunsRow />
@@ -183,6 +193,8 @@ function GuestLinksRow() {
   const messages = useMessages();
   const scope = useOptionalSettingsScope();
   const primaryPolicy = usePrimaryManagedPolicy();
+  const mixed = useScopedSettingsMixed(["guestSharingEnabled"]);
+  if (!FORK_GUEST_LINKS && !settings.guestSharingEnabled && !mixed) return null;
   // Guests arrive through T3 Connect, so a policy that turns Connect off turns this off too.
   const connectDenial = firstManagedDenial(
     scope
