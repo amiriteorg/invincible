@@ -18,9 +18,10 @@ its settings, which changes the shape of its launch.
 
 ## Decision
 
-- **Root's route file decides.** `/etc/invz-<zone>/vm-route.json`, root's and in folders only root can write, to /, read
-  through one descriptor at each launch and session. The zone's unit names it in `INVAPP_VM_ROUTE`. Named and missing,
-  unreadable, or of the wrong shape, it refuses every agent launch and session; `"routes": []` is the way to none.
+- **Root's route file decides.** `/etc/invz-<zone>/vm-route.json`, root's and in folders only root can write, to /,
+  named by its real path, read through one descriptor at each launch and session. The zone's unit names it in
+  `INVAPP_VM_ROUTE`. Named and missing, unreadable, or of the wrong shape, it refuses every agent launch and session;
+  `"routes": []` is the way to none.
 - **By repository, not by folder.** A launch or session belongs to a routed project if its folder, resolved, is the
   project or its worktrees folder, or any worktree of its repository. A folder is resolved before it's matched, so a
   link above the routed folders (the zone's own) is followed; a folder named in them with a link in it, which the VM

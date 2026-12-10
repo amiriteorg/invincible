@@ -734,12 +734,12 @@ an agent there reaches that project and nothing else of the zone: not its databa
   on either side would be handed a folder of the other. The routed agent's sessions get only the MCP servers its route
   names (`"mcp"`, none when left out; `"t3-code"` is T3's own): the others' environment and headers, and T3's own
   bearer, stay out of the VM, listed or asked for over ACP.
-- **A route not taken is a launch refused.** The file or the client not root's, or in a folder others can write, to /; a
-  file named and not there, or not routes of that shape, or whose routes overlap or name a project by another path, not
-  there, or no repository; a launch with no folder, or one that can't be resolved; a worktree its VM can't reach (under
-  the server's home); a broker that refuses or can't be reached: the agent fails to start, saying why, and never runs on
-  the host instead. Stopping the client asks the VM to kill the command; killing it ends its stream, which kills it too.
-  Taking a route back is deleting its entry, or `"routes": []`: no restart.
+- **A route not taken is a launch refused.** The file or the client not root's, or in a folder others can write, to /,
+  or named through a link; a file named and not there, or not routes of that shape, or whose routes overlap or name a
+  project by another path, not there, or no repository; a launch with no folder, or one that can't be resolved; a
+  worktree its VM can't reach (under the server's home); a broker that refuses or can't be reached: the agent fails to
+  start, saying why, and never runs on the host instead. Stopping the client asks the VM to kill the command; killing it
+  ends its stream, which kills it too. Taking a route back is deleting its entry, or `"routes": []`: no restart.
 - **Not in use yet.** The socket is installed, not enabled, and no zone's unit names a route file. `client.py` asks for
   a VM only with `HOST_HARDENED` set, as sandbox step 2b set it, the host hardened for a routed project; root installs
   it from that commit. Unset, it refuses (78) and asks the broker nothing.

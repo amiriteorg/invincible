@@ -610,6 +610,24 @@ describe("a project's agents in its microVM", () => {
           JSON.stringify({ client: w.client, routes: [entry(w.project)] }),
         );
         refusedWith(yield* routed.wrap(launch(other)), /can't be read as routes/);
+        // The route file and the client by their real paths only: a link on the way could be swapped by whoever can
+        // write the folder it's in, for another root's file that routes nothing.
+        w.writeRoutes([entry(w.project)]);
+        const linked = NodePath.join(w.root, "linked");
+        NodeFS.symlinkSync(w.root, linked);
+        const throughLink = vmRouted(host, {
+          routeFile: NodePath.join(linked, "vm-route.json"),
+          owner: ME,
+        });
+        refusedWith(
+          yield* throughLink.wrap(launch(other)),
+          /the route file .*\/linked\/vm-route\.json isn't named by its real path/,
+        );
+        w.writeRoutes([entry(w.project)], { client: NodePath.join(linked, "client.py") });
+        refusedWith(
+          yield* routed.wrap(launch(other)),
+          /the client .*\/linked\/client\.py isn't named by its real path/,
+        );
         // As it should be, the same file routes again.
         w.writeRoutes([entry(w.project)]);
         assert.deepStrictEqual(yield* routed.wrap(launch(other)), yield* host.wrap(launch(other)));

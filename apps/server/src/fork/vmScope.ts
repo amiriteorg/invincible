@@ -158,6 +158,12 @@ function rootsFile(
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { missing: true };
     return { refused: `${what} ${path} can't be read: ${String(error)}` };
   }
+  // A link on the way would be checked only where it leads, and whoever can write its folder could swap it.
+  if (folder !== NodePath.dirname(path)) {
+    return {
+      refused: `${what} ${path} isn't named by its real path, ${NodePath.join(folder, NodePath.basename(path))}`,
+    };
+  }
   const problem = trustedFolders(folder, owner, what);
   if (problem !== null) return { refused: problem };
   let fd: number;
