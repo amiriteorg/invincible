@@ -8,6 +8,7 @@ import {
   roomPostWarningCopy,
   sendKeeperlessRoomDraft,
   validateBotRoomMessage,
+  type KeeperlessRoomRoute,
   type PendingRoomSendKey,
 } from "@t3tools/client-runtime/bot-room";
 
@@ -73,4 +74,20 @@ export async function sendToKeeperlessRoom(input: {
     },
   });
   return { sent, pendingKey: sent ? null : pending };
+}
+
+/** The project root a composer send goes to as a room message, or null for an ordinary send. */
+export function keeperlessRoomProject(
+  route: KeeperlessRoomRoute,
+  project: { readonly workspaceRoot: string } | null,
+): string | null {
+  return route.kind === "keeperless" && project !== null ? project.workspaceRoot : null;
+}
+
+/** Whether a draft carries more than text, which `bots.send` can't take. */
+export function draftHasNonText(draft: {
+  readonly attachments: ReadonlyArray<unknown>;
+  readonly context?: unknown;
+}): boolean {
+  return draft.attachments.length > 0 || draft.context !== undefined;
 }

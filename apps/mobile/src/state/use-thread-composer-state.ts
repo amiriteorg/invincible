@@ -155,7 +155,11 @@ import {
   resolveKeeperlessRoomRoute,
   type PendingRoomSendKey,
 } from "@t3tools/client-runtime/bot-room";
-import { sendToKeeperlessRoom } from "../features/bots/roomSend";
+import {
+  draftHasNonText,
+  keeperlessRoomProject,
+  sendToKeeperlessRoom,
+} from "../features/bots/roomSend";
 import { useAtomCommand } from "./use-atom-command";
 
 const EMPTY_QUEUE_WORKFLOW_ATOM = Atom.make<null>(null).pipe(
@@ -273,8 +277,8 @@ export function useThreadComposerState(input: {
     reportFailure: false,
   });
   const [isSavingQueuedEdit, setIsSavingQueuedEdit] = useState(false);
-  // A keeper-less bot room's thread sends to its bots (`bots.send`), as web does, once `bots.list` says this thread is
-  // one; a lookup still loading, failed, or unknown to an older server sends as usual, the server guard being the rule.
+  // A keeper-less bot room's thread sends to its bots (`bots.send`) once `bots.list` says it is one. Until then the send
+  // goes as usual; the server refuses it, and the outbox reroutes it once to `bots.send` (outboxReroute), as web does.
   const roomProject = useProject(
     selectedThreadShell
       ? {
@@ -716,10 +720,13 @@ export function useThreadComposerState(input: {
     if (text.length === 0 && attachments.length === 0) {
       return null;
     }
-    if (roomRoute.kind === "keeperless" && roomProject !== null) {
+    // A failed lookup would route every room send the long way until something refreshed it.
+    if (roomLookup !== null && roomBots.error !== null) roomBots.refresh();
+    const roomRoot = keeperlessRoomProject(roomRoute, roomProject);
+    if (roomRoot !== null) {
       const outcome = await sendToKeeperlessRoom({
         draftText: draft.text,
-        hasNonText: attachments.length > 0 || draft.context !== undefined,
+        hasNonText: draftHasNonText(draft),
         pendingKey: pendingRoomKeyRef.current,
         threadId: thread.id,
         makeKey: () => `room-${uuidv4()}`,
@@ -728,7 +735,7 @@ export function useThreadComposerState(input: {
         send: async (roomText, idempotencyKey) => {
           const result = await sendBotMessage({
             environmentId: thread.environmentId,
-            input: { project: roomProject.workspaceRoot, text: roomText, idempotencyKey },
+            input: { project: roomRoot, text: roomText, idempotencyKey },
           });
           if (AsyncResult.isFailure(result)) {
             const error = squashAtomCommandFailure(result);

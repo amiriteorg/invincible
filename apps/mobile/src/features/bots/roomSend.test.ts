@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { sendToKeeperlessRoom } from "./roomSend";
+import { draftHasNonText, keeperlessRoomProject, sendToKeeperlessRoom } from "./roomSend";
 
 const ports = (overrides: Partial<Parameters<typeof sendToKeeperlessRoom>[0]> = {}) => {
   const log: Array<string> = [];
@@ -97,5 +97,47 @@ describe("a keeper-less room's send from the phone", () => {
     expect(log).toContain(
       "alert:Room message started, but thread post failed:Room run run-1 started, but posting to the room thread failed: room thread locked",
     );
+  });
+});
+
+describe("a room message's key across attempts", () => {
+  it("retries a failed message under the key it first had, and gives new text a new key", async () => {
+    let minted = 0;
+    const makeKey = () => `room-key-${++minted}`;
+    const sent: Array<string> = [];
+    let fail = true;
+    const send = async (text: string, key: string) => {
+      sent.push(`${text}:${key}`);
+      return fail ? { ok: false as const, error: "timeout" } : { ok: true as const };
+    };
+    const first = await sendToKeeperlessRoom(ports({ makeKey, send }).input);
+    expect(first.sent).toBe(false);
+    fail = false;
+    const retry = await sendToKeeperlessRoom(
+      ports({ makeKey, send, pendingKey: first.pendingKey }).input,
+    );
+    expect(retry.sent).toBe(true);
+    await sendToKeeperlessRoom(ports({ makeKey, send, draftText: "@docs another" }).input);
+    expect(sent).toEqual([
+      "@docs check the setup:room-key-1",
+      "@docs check the setup:room-key-1",
+      "@docs another:room-key-2",
+    ]);
+  });
+});
+
+describe("the phone composer's room branch", () => {
+  const project = { workspaceRoot: "/repos/web" };
+
+  it("sends to the room only for a keeper-less room thread whose project is known", () => {
+    expect(keeperlessRoomProject({ kind: "keeperless" }, project)).toBe("/repos/web");
+    expect(keeperlessRoomProject({ kind: "keeperless" }, null)).toBeNull();
+    expect(keeperlessRoomProject({ kind: "regular" }, project)).toBeNull();
+  });
+
+  it("counts attachments or context as more than text", () => {
+    expect(draftHasNonText({ attachments: [], context: undefined })).toBe(false);
+    expect(draftHasNonText({ attachments: [{}], context: undefined })).toBe(true);
+    expect(draftHasNonText({ attachments: [], context: {} })).toBe(true);
   });
 });
