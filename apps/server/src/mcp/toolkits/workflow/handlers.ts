@@ -119,6 +119,11 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
         }
         if (input.action === "store_set" || input.action === "store_delete") {
           const key = yield* required(input.key, "key");
+          if (key.startsWith("rooms/") || key.startsWith("bots/")) {
+            return yield* invalid(
+              "Keys under `rooms/` and `bots/` are written only by Bots and its workflows, not `t3_workflow`. To close a room, delete its Room thread, then use Open room in the Bots panel for the next one. Edit or delete a bot in the Bots panel.",
+            );
+          }
           const value =
             input.action === "store_set" ? yield* required(input.value, "value") : undefined;
           yield* (
