@@ -61,6 +61,12 @@ Running the diff panel or the checkpoints in the VM instead would put one broker
 to 96 a second, and turning them off would take the agent's work out of the UI; neither is needed, since the host can
 read the files without the VM's `.git`.
 
+**On one condition** (the orchestrator's, with the per-feature choice): the host reads the VM's working tree only as
+untrusted data. It follows no link there (`O_NOFOLLOW`, `lstat`), opens regular files only and never waits on one (a
+non-blocking open: a FIFO is skipped), bounds what it reads of each file and of each walk, and never writes into the
+VM's working tree or its `.git`. A checkpoint captured into the host's repository stores a link as a link, never what it
+names. PR 1 pins each of these with a test.
+
 ## Alternatives
 
 - **(a) + (c): freeze the VM, then check and run git where no link is followed.** The broker would freeze the project's
@@ -86,7 +92,9 @@ read the files without the VM's `.git`.
   1. **The host's repository and the remote**: a remote helper (`git-remote-invz`) that runs `git upload-pack` in the
      project's VM through `client.py`, and the host repository made when a route is added and removed with it. Nothing
      uses it yet. Red: a VM repository whose `.git` holds a link, alternates or a `commondir` gives the host only
-     reachable, checked objects, and nothing outside the VM is read.
+     reachable, checked objects, and nothing outside the VM is read. With it, how the host reads the working tree, and
+     a test for each part of the condition above: a link read as a link, a FIFO skipped, a file or a walk past its
+     bound refused, nothing written into the project, a captured link stored as a link.
   2. **T3's reads on the host's repository**: VcsProcess and the driver place a routed project's reads (the diff panel,
      status, checkpoints) on it, fetching when the VM's `HEAD` or a branch moves (read as data). Red: the `FETCH_HEAD`
      link, the `commondir` race (27 of 300 today) and alternates reach nothing, since no host git opens the VM's `.git`.
