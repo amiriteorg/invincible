@@ -17,6 +17,12 @@ const PYTHON = NodeChildProcess.spawnSync("sh", ["-c", "command -v python3"], {
 }).stdout.trim();
 const NEEDS_PYTHON = PYTHON === "" ? { skip: "no python3 here" } : {};
 
+// Every client a test starts: the test ends only once each has, however the test went.
+const started: Array<Promise<unknown>> = [];
+NodeTest.afterEach(async () => {
+  await Promise.all(started.splice(0).map((exited) => exited.catch(() => undefined)));
+});
+
 type Frame = [kind: string, body: Buffer];
 
 const frame = (kind: string, body: Buffer | string = "") => {
@@ -184,6 +190,7 @@ function client(
     child.on("close", (code, signal) => resolve({ code, signal }));
     child.on("error", reject);
   });
+  started.push(exited);
   return {
     child,
     exited,
