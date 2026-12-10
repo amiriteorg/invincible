@@ -652,8 +652,8 @@ an agent there reaches that project and nothing else of the zone: not its databa
 - **The broker.** One per zone, as root: `invz-<zone>-vm.socket` gives each connection a process of its own, and only the
   zone's user can connect. It starts a project's VM, at most `vms` of them at once, and runs commands in it. The zone
   never gets Docker's socket, and the docker CLI never runs with an environment the zone chose. It starts no VM for an
-  ask that doesn't say the host's git is hardened (`"hostGitHardened": true`), which only a `client.py` from sandbox
-  step 2b on says, so no route is turned on before the host's git in a routed project is.
+  ask that doesn't say the host is hardened (`"hostHardened": true`), which only a `client.py` from sandbox
+  step 2b on says, so no route is turned on before the host is hardened for a routed project.
 - **The project.** A folder of `/home/invz-<zone>/projects/`, walked with no symlink on the way and pinned by its
   descriptor, so a swap after the check is never what the VM mounts. Its worktrees are `projects/.worktrees/<name>`.
 - **Its git, read-only.** The project's `.git` is pinned the same way and mounted as a folder of its own, which nothing

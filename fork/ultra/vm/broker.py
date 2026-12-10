@@ -2,10 +2,10 @@
 # A zone's microVM broker, as root: one process for each connection to /run/invz-vm/<zone>.sock (invz-<zone>-vm.socket,
 # Accept=yes, which only the zone's user can open; the connection is its stdin), run with python3 -I. The zone never gets
 # Docker's socket: it asks this, in one JSON line, and gets one line back, {"ok": true} or {"ok": false, "error": "..."}:
-#   {"op": "ensure", "project": P, "hostGitHardened": true}   the project's VM (Kata+CLH, made by Docker), started if it
-#                                     doesn't run; an ask that starts a VM says the host's git is hardened (sandbox 2b)
+#   {"op": "ensure", "project": P, "hostHardened": true}   the project's VM (Kata+CLH, made by Docker), started if it
+#                                     doesn't run; an ask that starts a VM says the host is hardened for it (sandbox 2b)
 #   {"op": "stop", "project": P}     the project's VM stopped and removed, its folders unpinned
-#   {"op": "exec", "project": P, "cwd": C, "argv": [...], "tty": false, "hostGitHardened": true}
+#   {"op": "exec", "project": P, "cwd": C, "argv": [...], "tty": false, "hostHardened": true}
 #                                    a command in the project's VM, as the zone's user, through its supervisor (sv.py),
 #                                    which takes the connection after the reply: frames both ways (see sv.py)
 # P is <projects>/<name>: a folder of the zone's user, with no symlink on the way to it, whose worktrees are
@@ -179,9 +179,9 @@ def text(value):
 
 
 KEYS = {"ensure": {"op", "project"}, "stop": {"op", "project"}, "exec": {"op", "project", "cwd", "argv", "tty"}}
-# Said by a client from sandbox step 2b on, whose server hardens the host's git in a routed project: no VM starts for
-# one from before it, so no route is turned on before the host's git is.
-HARDENED = "hostGitHardened"
+# Said by a client from sandbox step 2b on, whose server is hardened for a routed project (fork/adr/0005, "Not covered
+# today"): no VM starts for one from before it, so no route is turned on before the host is.
+HARDENED = "hostHardened"
 STARTS_A_VM = {"ensure", "exec"}
 
 
@@ -200,8 +200,8 @@ def request(line):
         raise Refused("not a request: op is ensure, exec or stop, with its own keys only")
     if op in STARTS_A_VM and req.get(HARDENED) is not True:
         raise Refused(
-            "no VM starts for a client that doesn't say the host's git is hardened "
-            '("hostGitHardened": true, sandbox step 2b): install client.py from the broker\'s own commit'
+            "no VM starts for a client that doesn't say the host is hardened "
+            '("hostHardened": true, sandbox step 2b): install client.py from the broker\'s own commit'
         )
     if not text(req["project"]):
         raise Refused("project is a path")
