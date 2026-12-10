@@ -271,6 +271,11 @@ NodeTest.test("a known server failure matches in any shard, still once per line"
   // Still one failure per line: the same test failing in two shards is one more than listed.
   const twice = verdict(`server3\t${test}\nserver10\t${test}\n`, `server9\t${test}\twhy\n`);
   NodeAssert.equal(twice.status, 1, twice.stdout);
+  // Only a named test moves between shards: a shard's crash or unhandled errors (no file) is that shard's alone.
+  for (const what of ["1 unhandled errors", "exit 1"]) {
+    const crash = verdict(`server4\t-\t${what}\n`, `server9\t-\t${what}\twhy\n`);
+    NodeAssert.equal(crash.status, 1, `${what}: ${crash.stdout}`);
+  }
   // Only the server's shards: another suite's number is part of its name.
   const other = verdict(
     "pkg-packages-p4\tpackages/p/a.test.ts\tneeds x\n",

@@ -10,10 +10,12 @@ if (out === undefined || knownFile === undefined)
   throw new Error("usage: verdict.mjs <out> <known-failing.txt>");
 const key = (line) => line.split("\t").slice(0, 3).join("\t");
 // The server's shards (server<n>) split one suite by file, and the shard a file runs in moves as test files are added: a
-// listed server failure is matched in whichever shard it fails. Any other suite's number is part of its name.
+// listed server test's failure is matched in whichever shard it fails. A line naming no file (a shard's exit or unhandled
+// errors) stays that shard's, and any other suite's number is part of its name.
 const match = (line) => {
-  const [suite, ...rest] = line.split("\t");
-  return [/^server\d+$/u.test(suite) ? "server" : suite, ...rest].join("\t");
+  const [suite, file, ...rest] = line.split("\t");
+  const moves = /^server\d+$/u.test(suite) && file !== undefined && file !== "-";
+  return [moves ? "server" : suite, file, ...rest].join("\t");
 };
 const lines = (file) =>
   NodeFS.existsSync(file)
