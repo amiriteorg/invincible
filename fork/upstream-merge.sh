@@ -5,8 +5,9 @@
 #      stops with no conflict (a fetch of upstream's files that failed) is undone, and says so;
 #   3. checks what the fork holds to: the fork's own tests (the wording's rules against upstream's new source, the source
 #      defaults, the release gate, the Mac's signing), the upstream files the fork edits against FORK.md's table, every file
-#      under .github/ against the list of those read (fork/reviewed-github.txt), and, with INVAPP_BUILD_HOST, a build on
-#      that machine with fork/check-dist.mjs over what was built (fork/sync-ultra.sh).
+#      under .github/ against the list of those read (fork/reviewed-github.txt), with --check that the fork's workflows
+#      type-check (fork/workflows/tsconfig.json), and, with INVAPP_BUILD_HOST, a build on that machine with
+#      fork/check-dist.mjs over what was built (fork/sync-ultra.sh).
 # The gate of the merged commit (fork/sync-ultra.sh --gate) is the next step before any release.
 # usage: fork/upstream-merge.sh            fetch, merge, check
 #        fork/upstream-merge.sh --check    check only (after resolving conflicts and committing the merge)
@@ -101,6 +102,24 @@ said=$(mktemp)
 node --test --test-timeout=120000 "${tests[@]}" > "$said" 2>&1 || { tail -40 "$said"; fail=1; }
 grep -E '^ℹ (tests|pass|fail|skipped)' "$said" || true
 rm -f "$said"
+
+# The fork's workflows load at runtime, where a type error shows only once a run reaches it: with --check (the Fork
+# check) they're type-checked against the server's own types (fork/workflows/tsconfig.json) by the repository's
+# compiler. The daily sync's merge installs nothing, and leaves that to its pull request's Fork check.
+if [ "${1:-}" = --check ] && [ -d fork/workflows ]; then
+  typed=$(mktemp)
+  if [ ! -x node_modules/.bin/effect-tsgo ]; then
+    echo "fork/workflows can't be type-checked: the repository's dependencies aren't installed (vp i)"
+    fail=1
+  elif node_modules/.bin/effect-tsgo tsrs --noEmit -p fork/workflows/tsconfig.json > "$typed" 2>&1; then
+    echo "fork/workflows: type-checked"
+  else
+    echo "fork/workflows doesn't type-check (fork/workflows/tsconfig.json):"
+    grep -E 'error TS' "$typed" | sed 's/^/  /' || sed 's/^/  /' "$typed"
+    fail=1
+  fi
+  rm -f "$typed"
+fi
 
 if [ -n "${INVAPP_BUILD_HOST:-}" ]; then
   # Built from the commit, as a release would be, and looked through (fork/ultra/build.sh ends in fork/check-dist.mjs).
