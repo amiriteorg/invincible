@@ -25,6 +25,7 @@ import {
   resetTo,
   worktreePool,
 } from "./lib/worktree.mjs";
+import { readTree } from "./lib/run-checks.mjs";
 
 // The lib's merges commit as git's config names someone; a test machine may name nobody, or sign.
 Object.assign(process.env, {
@@ -363,7 +364,7 @@ NodeTest.test(
     const { root, project, git, cleanup } = repository();
     try {
       const origin = NodePath.join(root, "origin.git");
-      git(root, "clone", "-q", "--bare", project, origin);
+      git(root, "clone", "-q", "--bare", "--no-local", project, origin);
       git(project, "remote", "add", "origin", origin);
       const task = async (branch: string, commit: boolean) => {
         const path = NodePath.join(root, branch.replaceAll("/", "-"));
@@ -400,7 +401,7 @@ NodeTest.test(
     const { root, project, git, cleanup } = repository();
     try {
       const origin = NodePath.join(root, "origin.git");
-      git(root, "clone", "-q", "--bare", project, origin);
+      git(root, "clone", "-q", "--bare", "--no-local", project, origin);
       git(project, "remote", "add", "origin", origin);
       const onOrigin = (branch: string) =>
         git(origin, "for-each-ref", "--format=%(objectname)", `refs/heads/${branch}`);
@@ -431,6 +432,14 @@ NodeTest.test(
       NodeAssert.equal(await pushBranch({ project, branch: own }), head);
       NodeAssert.equal(onOrigin(own), head);
       NodeAssert.equal(await pushBranch({ project, branch: own }), head);
+      NodeAssert.equal(onOrigin(own), head);
+      // Told the commit the checks passed, it pushes that or nothing: never a branch moved past it.
+      NodeAssert.equal(await pushBranch({ project, branch: own, commit: head }), head);
+      const later = commit(path, "later.ts");
+      await NodeAssert.rejects(
+        pushBranch({ project, branch: own, commit: head }),
+        new RegExp(`is at ${later}, not ${head}, the commit the checks passed`),
+      );
       NodeAssert.equal(onOrigin(own), head);
       NodeAssert.equal(onOrigin("main"), git(project, "rev-parse", "main"), "main is as it was");
 
@@ -468,13 +477,293 @@ NodeTest.test(
   },
 );
 
+/** A project whose origin is over ssh, as `transport` answers for it (GIT_SSH_COMMAND), for the length of `body`. */
+const overSsh = async (
+  transport: string,
+  body: (push: () => Promise<string>, root: string) => Promise<void>,
+) => {
+  const { root, project, git, cleanup } = repository();
+  const ssh0 = process.env.GIT_SSH_COMMAND;
+  try {
+    const branch = "team/run-part-1-1";
+    git(project, "branch", branch);
+    git(project, "remote", "add", "origin", "ssh://origin.invalid/x.git");
+    const script = NodePath.join(root, "transport.sh");
+    NodeFS.writeFileSync(script, transport.replaceAll("$ROOT", root), { mode: 0o755 });
+    process.env.GIT_SSH_COMMAND = script;
+    await body(() => pushBranch({ project, branch, deadlineMs: 1_500 }), root);
+  } finally {
+    if (ssh0 === undefined) delete process.env.GIT_SSH_COMMAND;
+    else process.env.GIT_SSH_COMMAND = ssh0;
+    cleanup();
+  }
+};
+
+NodeTest.test(
+  "a push ends at its deadline though a process its transport started, out of git's group, holds what it says",
+  { timeout: 30_000 },
+  async () => {
+    await overSsh(
+      [
+        "#!/bin/sh",
+        // git first asks the ssh command what it is (-G), with its stderr on /dev/null; the connection comes after.
+        '[ "$1" = "-G" ] && exit 0',
+        // Out of git's process group, as an ssh master kept for reuse is, with git's stderr still open.
+        `perl -MPOSIX -e 'POSIX::setsid(); open(my $f, ">", $ARGV[0]); print $f $$; close($f); sleep 600' "$ROOT/held.pid" &`,
+        'while [ ! -s "$ROOT/held.pid" ]; do sleep 0.05; done',
+        "exec sleep 600",
+        "",
+      ].join("\n"),
+      async (push, root) => {
+        try {
+          await NodeAssert.rejects(push(), /no answer from origin in 2 s/);
+        } finally {
+          // The one process the push can't stop, out of its group: by the PID it wrote, never by its name.
+          try {
+            process.kill(
+              Number(NodeFS.readFileSync(NodePath.join(root, "held.pid"), "utf8")),
+              "SIGKILL",
+            );
+          } catch {
+            // Gone already, or never started.
+          }
+        }
+      },
+    );
+  },
+);
+
+NodeTest.test(
+  "a push that fails says the last 64 KiB of what it was told, not all of it",
+  async () => {
+    await overSsh(
+      [
+        "#!/bin/sh",
+        // A remote that says a great deal, as a verbose hook can, then fails.
+        "head -c 204800 /dev/zero | tr '\\0' 'x' >&2",
+        "echo 'the end of what origin said' >&2",
+        "exit 1",
+        "",
+      ].join("\n"),
+      async (push) => {
+        const error = await push().then(
+          () => null,
+          (cause: Error) => cause,
+        );
+        NodeAssert.ok(error !== null, "the push didn't fail");
+        NodeAssert.match(error.message, /the end of what origin said/);
+        NodeAssert.ok(
+          error.message.length <= 64 * 1024 + 200,
+          `${error.message.length} characters kept`,
+        );
+      },
+    );
+  },
+);
+
+/**
+ * A project whose origin is over ssh, served by `script` (GIT_SSH_COMMAND) from a bare repository of its own: the
+ * script's `$ORIGIN` is that repository, `$ROOT` the test's folder. `body` pushes a new branch there.
+ */
+const servedOverSsh = async (
+  script: ReadonlyArray<string>,
+  body: (
+    push: (deadlineMs: number) => Promise<string | null>,
+    root: string,
+    served: () => string,
+  ) => Promise<void>,
+) => {
+  const { root, project, git, cleanup } = repository();
+  const ssh0 = process.env.GIT_SSH_COMMAND;
+  try {
+    const origin = NodePath.join(root, "origin.git");
+    git(root, "clone", "-q", "--bare", project, origin);
+    const branch = "team/run-part-1-1";
+    git(project, "branch", branch);
+    git(project, "remote", "add", "origin", "ssh://origin.invalid/x.git");
+    const transport = NodePath.join(root, "transport.sh");
+    const text = ["#!/bin/sh", '[ "$1" = "-G" ] && exit 0', ...script, ""].join("\n");
+    NodeFS.writeFileSync(transport, text.replaceAll("$ROOT", root).replaceAll("$ORIGIN", origin), {
+      mode: 0o755,
+    });
+    process.env.GIT_SSH_COMMAND = transport;
+    await body(
+      (deadlineMs) => pushBranch({ project, branch, deadlineMs }),
+      root,
+      () => git(origin, "rev-parse", `refs/heads/${branch}`),
+    );
+  } finally {
+    if (ssh0 === undefined) delete process.env.GIT_SSH_COMMAND;
+    else process.env.GIT_SSH_COMMAND = ssh0;
+    cleanup();
+  }
+};
+
+/** Whether the process `pid` has ended, waiting up to 5 s for a SIGKILL already sent to land. */
+const ended = (pid: number) =>
+  NodeChildProcess.spawnSync(
+    "sh",
+    ["-c", 'while kill -0 "$1" 2>/dev/null; do sleep 0.05; done', "sh", String(pid)],
+    { timeout: 5_000 },
+  ).status === 0;
+
+/** Stops the process a test's script wrote to `pidFile`, while it runs. */
+const stop = (pidFile: string) => {
+  try {
+    const pid = Number(NodeFS.readFileSync(pidFile, "utf8"));
+    process.kill(pid, 0);
+    process.kill(pid, "SIGKILL");
+  } catch {
+    // Never started, or gone.
+  }
+};
+
+NodeTest.test(
+  "a push git has finished is never reported stopped, though what it said stays open past the deadline",
+  { timeout: 30_000 },
+  async () => {
+    await servedOverSsh(
+      [
+        // Out of git's group, holding git's stderr past its end, as an ssh master kept for reuse does.
+        `perl -MPOSIX -e 'POSIX::setsid(); open(my $f, ">", $ARGV[0]); print $f $$; close($f); sleep 600' "$ROOT/held.pid" </dev/null >/dev/null &`,
+        // A slow origin, which answers inside the deadline: git ends in the deadline's last second.
+        "sleep 2.05",
+        'exec git receive-pack "$ORIGIN"',
+      ],
+      async (push, root, served) => {
+        try {
+          const pushed = await push(3_000);
+          NodeAssert.equal(served(), pushed);
+        } finally {
+          stop(NodePath.join(root, "held.pid"));
+        }
+      },
+    );
+  },
+);
+
+NodeTest.test(
+  "what's left of git's process group after a push is stopped with it",
+  { timeout: 60_000 },
+  async (t) => {
+    for (const [holding, said] of [
+      ["holding what git said", ""],
+      ["not holding what git said", " 2>/dev/null"],
+    ] as const) {
+      await t.test(holding, () =>
+        servedOverSsh(
+          [
+            // In git's group, outliving the transport.
+            `sleep 600 </dev/null >/dev/null${said} &`,
+            'echo $! > "$ROOT/left.pid"',
+            'exec git receive-pack "$ORIGIN"',
+          ],
+          async (push, root, served) => {
+            const left = NodePath.join(root, "left.pid");
+            let gone = false;
+            try {
+              const pushed = await push(60_000);
+              NodeAssert.equal(served(), pushed);
+              const pid = Number(NodeFS.readFileSync(left, "utf8"));
+              gone = ended(pid);
+              NodeAssert.ok(gone, `what git left, ${pid}, still runs`);
+            } finally {
+              if (!gone) stop(left);
+            }
+          },
+        ),
+      );
+    }
+  },
+);
+
+NodeTest.test(
+  "a push takes the commit it checked, wherever the branch moves meanwhile, and stops, transport and all, when origin never answers",
+  { timeout: 60_000 },
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    const { PATH: path0, GIT_SSH_COMMAND: ssh0 } = process.env;
+    try {
+      const origin = NodePath.join(root, "origin.git");
+      git(root, "clone", "-q", "--bare", project, origin);
+      git(project, "remote", "add", "origin", origin);
+      const branch = "team/run-part-1-1";
+      const path = NodePath.join(root, "w");
+      await addWorktree({ project, path, branch, base: "main", track: false });
+      const commit = (file: string) => {
+        NodeFS.writeFileSync(NodePath.join(path, file), `${file}\n`);
+        git(path, "add", file);
+        git(path, "commit", "-qm", file);
+        return git(path, "rev-parse", "HEAD");
+      };
+      const checked = commit("checked.ts");
+      const later = commit("later.ts");
+      git(project, "update-ref", `refs/heads/${branch}`, checked);
+      // Another writer moves the branch on between the push's check and its push: a git in front of the real one does
+      // it as the push asks which of origin's branches hold the commit.
+      const realGit = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
+        encoding: "utf8",
+      }).trim();
+      const shims = NodePath.join(root, "shims");
+      NodeFS.mkdirSync(shims);
+      NodeFS.writeFileSync(
+        NodePath.join(shims, "git"),
+        [
+          "#!/bin/sh",
+          `case " $* " in *" for-each-ref "*) ${JSON.stringify(realGit)} -C ${JSON.stringify(project)} update-ref refs/heads/${branch} ${later} ;; esac`,
+          `exec ${JSON.stringify(realGit)} "$@"`,
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      process.env.PATH = `${shims}${NodePath.delimiter}${path0}`;
+      NodeAssert.equal(await pushBranch({ project, branch, commit: checked }), checked);
+      process.env.PATH = path0;
+      NodeAssert.equal(git(project, "rev-parse", branch), later, "the branch did move");
+      NodeAssert.equal(git(origin, "rev-parse", `refs/heads/${branch}`), checked);
+
+      // An origin that never answers: the push stops at its deadline, and the transport it started stops with it.
+      const pidFile = NodePath.join(root, "transport.pid");
+      const stall = NodePath.join(root, "stall.sh");
+      NodeFS.writeFileSync(
+        stall,
+        `#!/bin/sh\necho $$ > ${JSON.stringify(pidFile)}\nexec sleep 600\n`,
+        {
+          mode: 0o755,
+        },
+      );
+      git(project, "remote", "set-url", "origin", "ssh://origin.invalid/x.git");
+      git(project, "update-ref", `refs/heads/${branch}`, later);
+      process.env.GIT_SSH_COMMAND = stall;
+      await NodeAssert.rejects(
+        pushBranch({ project, branch, deadlineMs: 1_500 }),
+        /no answer from origin in 2 s/,
+      );
+      // The transport writes to git's stderr, so the push ends only once it has too: gone, or a zombie not yet reaped.
+      const transport = Number(NodeFS.readFileSync(pidFile, "utf8"));
+      const state = NodeChildProcess.spawnSync("ps", ["-o", "stat=", "-p", String(transport)], {
+        encoding: "utf8",
+      }).stdout.trim();
+      NodeAssert.ok(
+        state === "" || state.startsWith("Z"),
+        `the transport ${transport} runs: ${state}`,
+      );
+    } finally {
+      process.env.PATH = path0;
+      if (ssh0 === undefined) delete process.env.GIT_SSH_COMMAND;
+      else process.env.GIT_SSH_COMMAND = ssh0;
+      cleanup();
+    }
+  },
+);
+
 NodeTest.test(
   "untracked worktrees from origin write nothing to the repository's config, made one at a time as a project's bots make them",
   async () => {
     const { root, project, git, cleanup } = repository();
     try {
       const origin = NodePath.join(root, "origin.git");
-      git(root, "clone", "-q", "--bare", project, origin);
+      git(root, "clone", "-q", "--bare", "--no-local", project, origin);
       git(project, "remote", "add", "origin", origin);
       // One at a time, as every workflow's `within(worktreePool(project), { limit: 1 }, …)` makes them: git's
       // `worktree add` fills a new worktree's admin files after making them, and a git process reading them meanwhile
@@ -523,6 +812,67 @@ NodeTest.test(
       NodeAssert.notEqual(worktreePool(alias), worktreePool(other));
     } finally {
       NodeFS.rmSync(tmp, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test(
+  "the workflows' git runs no hook and no fsmonitor a repository names: a worktree an agent wrote may hold its own",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    try {
+      const ran = NodePath.join(root, "ran");
+      const marks = (what: string) => `#!/bin/sh\necho ${what} >> '${ran}'\n`;
+      for (const hook of [
+        "post-checkout",
+        "pre-merge-commit",
+        "prepare-commit-msg",
+        "commit-msg",
+        "post-commit",
+        "post-merge",
+        "reference-transaction",
+        "pre-push",
+      ]) {
+        NodeFS.writeFileSync(NodePath.join(project, ".git", "hooks", hook), marks(hook), {
+          mode: 0o755,
+        });
+      }
+      const monitor = NodePath.join(root, "fsmonitor.sh");
+      NodeFS.writeFileSync(monitor, marks("fsmonitor"), { mode: 0o755 });
+      git(project, "config", "core.fsmonitor", monitor);
+      // The test's own git runs neither, so whatever runs is the lib's.
+      const plain = (cwd: string, ...args: string[]) =>
+        git(cwd, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", ...args);
+      const origin = NodePath.join(root, "origin.git");
+      plain(root, "clone", "-q", "--bare", project, origin);
+      plain(project, "remote", "add", "origin", origin);
+      plain(project, "fetch", "-q", "origin");
+
+      const base = plain(project, "rev-parse", "HEAD");
+      const part = NodePath.join(root, "part");
+      await addWorktreeAt({ project, path: part, branch: "team/run-part-1-1", commit: base });
+      NodeFS.writeFileSync(NodePath.join(part, "added.ts"), "added\n");
+      plain(part, "add", "added.ts");
+      plain(part, "commit", "-qm", "a part's work");
+      const head = plain(part, "rev-parse", "HEAD");
+      const integration = NodePath.join(root, "integration");
+      await addWorktreeAt({ project, path: integration, branch: "team/run", commit: base });
+      NodeAssert.deepEqual(
+        await mergeHead({ path: integration, head, message: "the part's work" }),
+        { conflicted: [] },
+      );
+      await changedFiles({ path: integration, base });
+      await readTree(integration);
+      await listFiles(integration);
+      await resetTo({ path: integration, commit: base, branch: "team/run" });
+      await attach({ path: integration, branch: "team/run", commit: head });
+      NodeAssert.equal(await pushBranch({ project, branch: "team/run-part-1-1" }), head);
+      NodeAssert.ok(
+        !NodeFS.existsSync(ran),
+        `the repository's own ran: ${NodeFS.existsSync(ran) ? NodeFS.readFileSync(ran, "utf8") : ""}`,
+      );
+    } finally {
+      cleanup();
     }
   },
 );
