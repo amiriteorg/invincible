@@ -82,7 +82,8 @@ export const Failure = Schema.Struct({
 });
 
 export const Budget = Schema.Struct({
-  totalUsd: Schema.optional(Schema.Number),
+  /** $5 when left out (`DEFAULT_TOTAL_USD`, lib/team.mjs); `"none"` is no run budget. */
+  totalUsd: Schema.optional(Schema.Union([Schema.Number, Schema.Literal("none")])),
   partUsd: Schema.optional(Schema.Number),
 });
 

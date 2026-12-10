@@ -85,12 +85,26 @@ const contract = (name: string, owner: string) => ({
 });
 
 NodeTest.test(
-  "bounds: 1 to 5 parts (4), 1 to 5 rounds (3), and a budget's numbers only above 0",
+  "bounds: 1 to 5 parts (4), 1 to 5 rounds (3), a run's budget of $5 unless given or none, numbers only above 0",
   () => {
     NodeAssert.deepEqual(teamBounds({}), {
       maxParts: 4,
       rounds: 3,
-      budget: { totalUsd: undefined, partUsd: undefined },
+      budget: { totalUsd: 5, partUsd: undefined },
+    });
+    // The run's budget is $5 when left out, a part's alone given or not; "none" is no run budget.
+    NodeAssert.deepEqual(teamBounds({ budget: {} }).budget, { totalUsd: 5, partUsd: undefined });
+    NodeAssert.deepEqual(teamBounds({ budget: { partUsd: 1 } }).budget, {
+      totalUsd: 5,
+      partUsd: 1,
+    });
+    NodeAssert.deepEqual(teamBounds({ budget: { totalUsd: "none" } }).budget, {
+      totalUsd: undefined,
+      partUsd: undefined,
+    });
+    NodeAssert.deepEqual(teamBounds({ budget: { totalUsd: "none", partUsd: 1 } }).budget, {
+      totalUsd: undefined,
+      partUsd: 1,
     });
     NodeAssert.deepEqual(
       teamBounds({ maxParts: 9, rounds: 0, budget: { totalUsd: 5, partUsd: 1.5 } }),
@@ -111,21 +125,23 @@ NodeTest.test(
     // One part is the team with no planner.
     NodeAssert.equal(teamBounds({ maxParts: 1 }).maxParts, 1);
     // The budget as given: a part's under a cent is refused, as no answer to add could give a part a cent, and $0 or
-    // less isn't taken as no budget. A field left out is none.
+    // less isn't taken as no budget. A run's left out is $5, and "none" is none; a part's left out is none.
     NodeAssert.equal(
       budgetProblem({ totalUsd: 1, partUsd: 0.004 }),
       "budget.partUsd is under a cent: a part couldn't open a thread on it; give at least $0.01",
     );
     NodeAssert.equal(
       budgetProblem({ partUsd: 0 }),
-      "budget.partUsd is 0: give more than $0, or leave it out for no budget",
+      "budget.partUsd is 0: give more than $0, or leave it out for none",
     );
     NodeAssert.equal(
       budgetProblem({ totalUsd: -1, partUsd: 0.5 }),
-      "budget.totalUsd is -1: give more than $0, or leave it out for no budget",
+      'budget.totalUsd is -1: give more than $0, leave it out for $5, or give "none" for no run budget',
     );
     NodeAssert.equal(budgetProblem({ totalUsd: 1, partUsd: 0.01 }), null);
     NodeAssert.equal(budgetProblem({ totalUsd: 1 }), null);
+    NodeAssert.equal(budgetProblem({ totalUsd: "none" }), null);
+    NodeAssert.equal(budgetProblem({ totalUsd: "none", partUsd: 0.5 }), null);
     NodeAssert.equal(budgetProblem(undefined), null);
   },
 );
