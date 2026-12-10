@@ -171,6 +171,21 @@ export function scoreRun(run, { budget = null } = {}) {
   };
 }
 
+/** The tasks a report reads: a pinned split's, or the manifest's runnable ones (neither calibration nor excluded). */
+function targetTasksOf(manifest, splits) {
+  const tasks = Array.isArray(manifest?.tasks) ? manifest.tasks : [];
+  if (splits === null)
+    return tasks.filter((task) => task.calibration !== true && task.excluded === undefined);
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  return Array.isArray(splits.tasks) ? splits.tasks.map((id) => byId.get(id)).filter(Boolean) : [];
+}
+
+/** A record's arm: its folder's --arm, then its own, then its harness's. */
+function recordArm(source, record) {
+  const harness = record.harness ?? source.meta?.harness;
+  return source.armOverride ?? record.arm ?? HARNESS_DEFAULT_ARM[harness] ?? null;
+}
+
 /**
  * Why a run needed a person (ADR-team-benchmark.md; `--causes`): the first of these that fits, or null for an unattended
  * clean success. Read-only: the score is scoreRun's. A wrong change says whether the team's own checks ran more than the
@@ -214,28 +229,40 @@ export function runCause(run, { budget = null, command = null } = {}) {
   return { cause: "other" };
 }
 
-/** Each arm's needs-human runs by cause, ranked, and A against B on each task: the dev pilot's table of where A loses. */
-export function causeTable({ manifest, sources, arms = ["A", "B"] }) {
-  const tasks = (manifest?.tasks ?? []).filter((task) => task.calibration !== true);
+/**
+ * Each arm's needs-human runs by cause, ranked, and A against B on each task: the dev pilot's table of where A loses.
+ * Every run counts (one a pass); a task pairs A with B by how many of each arm's runs needed a person.
+ */
+export function causeTable({
+  manifest,
+  splits = null,
+  sources,
+  arms = ["A", "B"],
+  defaultBudget = null,
+}) {
+  const tasks = targetTasksOf(manifest, splits);
   const byId = new Map(tasks.map((task) => [task.id, task]));
   const causes = new Map();
   for (const source of sources) {
+    const budget = parseFiniteNumber(source.meta?.budget ?? defaultBudget);
     for (const record of source.records ?? []) {
       const task = byId.get(record.task ?? record.id);
-      if (task === undefined || record.calibration === true || !arms.includes(record.arm)) continue;
-      const found = runCause(record, {
-        budget: record.budget ?? source.meta?.budget ?? null,
-        command: task.command,
-      });
-      causes.set(`${task.id}::${record.arm}`, found);
+      const arm = recordArm(source, record);
+      if (task === undefined || record.calibration === true || !arms.includes(arm)) continue;
+      const key = `${task.id}::${arm}`;
+      causes.set(key, [
+        ...(causes.get(key) ?? []),
+        runCause(record, { budget, command: task.command }),
+      ]);
     }
   }
+  const all = [...causes.values()].flat();
   const byArm = {};
   for (const arm of arms) {
     byArm[arm] = {};
     for (const task of tasks) {
-      const found = causes.get(`${task.id}::${arm}`);
-      if (found) byArm[arm][found.cause] = (byArm[arm][found.cause] ?? 0) + 1;
+      for (const found of causes.get(`${task.id}::${arm}`) ?? [])
+        if (found) byArm[arm][found.cause] = (byArm[arm][found.cause] ?? 0) + 1;
     }
   }
   const ranked = Object.fromEntries(
@@ -245,13 +272,14 @@ export function causeTable({ manifest, sources, arms = ["A", "B"] }) {
     ]),
   );
   const of = (task, arm) => {
-    const key = `${task.id}::${arm}`;
-    return causes.has(key) ? (causes.get(key)?.cause ?? null) : "missing";
+    const found = causes.get(`${task.id}::${arm}`) ?? [];
+    const needed = found.filter(Boolean).map((one) => one.cause);
+    return { runs: found.length, needsHuman: needed.length, causes: needed };
   };
   const pairs = tasks
     .map((task) => ({ task: task.id, a: of(task, "A"), b: of(task, "B") }))
-    .filter((pair) => pair.a !== null || pair.b !== null);
-  const wrong = [...causes.entries()].filter(([, found]) => found?.cause === "wrong change");
+    .filter((pair) => [pair.a, pair.b].some((side) => side.runs === 0 || side.needsHuman > 0));
+  const wrong = all.filter((found) => found?.cause === "wrong change");
   return {
     arms,
     byArm,
@@ -259,7 +287,7 @@ export function causeTable({ manifest, sources, arms = ["A", "B"] }) {
     pairs,
     wrongChange: {
       runs: wrong.length,
-      beyondSuite: wrong.filter(([, found]) => found.beyondSuite).length,
+      beyondSuite: wrong.filter((found) => found.beyondSuite).length,
     },
   };
 }
@@ -280,14 +308,17 @@ export function formatCauses(table) {
     ),
     "",
   ];
-  const missing = table.pairs.filter((pair) => pair.a === "missing" || pair.b === "missing").length;
-  const paired = table.pairs.filter((pair) => pair.a !== "missing" && pair.b !== "missing");
-  const aAlone = paired.filter((pair) => pair.a !== null && pair.b === null).length;
-  const bAlone = paired.filter((pair) => pair.a === null && pair.b !== null).length;
-  const both = paired.filter((pair) => pair.a !== null && pair.b !== null).length;
+  const paired = table.pairs.filter((pair) => pair.a.runs > 0 && pair.b.runs > 0);
+  const missing = table.pairs.length - paired.length;
+  // Shares of each arm's runs, cross-multiplied: an arm with fewer runs on a task isn't favored.
+  const side = (pair) =>
+    Math.sign(pair.a.needsHuman * pair.b.runs - pair.b.needsHuman * pair.a.runs);
+  const aMore = paired.filter((pair) => side(pair) > 0).length;
+  const bMore = paired.filter((pair) => side(pair) < 0).length;
+  const even = paired.filter((pair) => side(pair) === 0).length;
   const say = (n) => `${n} task${n === 1 ? "" : "s"}`;
   lines.push(
-    `A alone needed a person on ${say(aAlone)}, B alone on ${bAlone}, both on ${both}; ${say(missing)} without both arms.`,
+    `A needed a person on more of its runs than B on ${say(aMore)}, B on more than A on ${bMore}, as many on ${even}; ${say(missing)} without both arms.`,
     `Wrong changes: ${table.wrongChange.runs}, of which ${table.wrongChange.beyondSuite} ran checks beyond the repository's suite.`,
     "",
   );
@@ -591,19 +622,9 @@ export function analyzeTeamReport({
     completenessErrors.push(`minHeldoutTasks: must be a positive integer, got ${minHeldoutTasks}`);
   }
 
-  let targetTasks = [];
-  if (splits !== null) {
-    const splitErrors = validateSplits(splits, manifest);
-    completenessErrors.push(...splitErrors);
-    targetTasks = Array.isArray(splits.tasks)
-      ? splits.tasks.map((id) => manifestById.get(id)).filter(Boolean)
-      : [];
-  } else {
-    targetTasks = manifestTasks.filter(
-      (task) => task.calibration !== true && task.excluded === undefined,
-    );
-    if (targetTasks.length === 0) completenessErrors.push("manifest: no runnable tasks found");
-  }
+  const targetTasks = targetTasksOf(manifest, splits);
+  if (splits !== null) completenessErrors.push(...validateSplits(splits, manifest));
+  else if (targetTasks.length === 0) completenessErrors.push("manifest: no runnable tasks found");
 
   const targetIds = new Set(targetTasks.map((task) => task.id));
   const armSet = new Set(arms);
@@ -643,7 +664,7 @@ export function analyzeTeamReport({
         continue;
       }
       const harness = record.harness ?? meta.harness;
-      const arm = source.armOverride ?? record.arm ?? HARNESS_DEFAULT_ARM[harness] ?? null;
+      const arm = recordArm(source, record);
       if (arm === null) {
         completenessErrors.push(`${label}: record ${record.id} has no arm`);
         continue;
@@ -1196,7 +1217,14 @@ function main() {
     bootstrapSeed: opts.bootstrapSeed,
   });
   // Why runs needed a person, by arm and cause (read-only: the verdict above is unchanged).
-  if (opts.causes) report.causes = causeTable({ manifest, sources, arms });
+  if (opts.causes)
+    report.causes = causeTable({
+      manifest,
+      splits,
+      sources,
+      arms,
+      defaultBudget: opts.defaultBudget,
+    });
   const markdown = opts.causes
     ? `${formatMarkdown(report)}\n${formatCauses(report.causes)}`
     : formatMarkdown(report);

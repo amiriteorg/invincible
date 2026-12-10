@@ -1232,18 +1232,174 @@ NodeTest.test(
       ["asked: stall", 1],
     ]);
     NodeAssert.deepEqual(
-      table.pairs.map((pair) => [pair.task, pair.a, pair.b]),
+      table.pairs.map((pair) => [pair.task, pair.a.causes, pair.b.causes, pair.b.runs]),
       [
-        [t1!.id, "wrong change", "wrong change"],
-        [t2!.id, "asked: stall", null],
-        [t3!.id, null, "wrong change"],
-        [t4!.id, "wrong change", "missing"],
+        [t1!.id, ["wrong change"], ["wrong change"], 1],
+        [t2!.id, ["asked: stall"], [], 1],
+        [t3!.id, [], ["wrong change"], 1],
+        [t4!.id, ["wrong change"], [], 0],
       ],
     );
     NodeAssert.match(formatCauses(table), /\| wrong change \| 2 \| 2 \|/u);
     NodeAssert.match(
       formatCauses(table),
-      /A alone needed a person on 1 task, B alone on 1, both on 1; 1 task without both arms/u,
+      /A needed a person on more of its runs than B on 1 task, B on more than A on 1, as many on 1; 1 task without both arms/u,
+    );
+  },
+);
+
+NodeTest.test(
+  "--causes reads the report's tasks: an excluded task or one outside --splits is never missing",
+  () => {
+    const manifest = makeManifest(4, { sharedCount: 1 });
+    const [t1, t2, t3, t4] = manifest.tasks;
+    const excluded = {
+      ...manifest,
+      tasks: manifest.tasks.map((task) =>
+        task === t4 ? { ...task, excluded: "failed validation" } : task,
+      ),
+    };
+    const records = [t1!, t2!, t3!].flatMap((task) => [
+      makeRecord(task, "A", { pass: false }),
+      makeRecord(task, "B"),
+    ]);
+    const source = { label: "pilot", meta: { harness: "team", budget: "2.5" }, records };
+    const pairs = (table: ReturnType<typeof causeTable>) => table.pairs.map((pair) => pair.task);
+    NodeAssert.deepEqual(
+      pairs(causeTable({ manifest: excluded, sources: [source], arms: ["A", "B"] })),
+      [t1!.id, t2!.id, t3!.id],
+    );
+    // A pinned split's tasks alone: t3 and t4 aren't the split's, so neither is missing or counted.
+    const splits = { ...makeSplits(manifest), tasks: [t1!.id, t2!.id] };
+    const table = causeTable({ manifest, splits, sources: [source], arms: ["A", "B"] });
+    NodeAssert.deepEqual(pairs(table), [t1!.id, t2!.id]);
+    NodeAssert.deepEqual(table.byArm.A, { "wrong change": 2 });
+    NodeAssert.match(formatCauses(table), /; 0 tasks without both arms/u);
+  },
+);
+
+NodeTest.test(
+  "--causes resolves each run's arm as the report does: --arm's folder, then the record's, then its harness's",
+  () => {
+    const manifest = makeManifest(2, { sharedCount: 1 });
+    const [t1, t2] = manifest.tasks;
+    const armless = (record: Record<string, unknown>) => {
+      const { arm: _arm, ...rest } = record;
+      return rest;
+    };
+    const table = causeTable({
+      manifest,
+      sources: [
+        {
+          label: "a",
+          meta: { harness: "team" },
+          records: [t1!, t2!].map((task) => makeRecord(task, "A")),
+        },
+        // --arm B=<folder>: its records name no arm.
+        {
+          label: "b",
+          meta: { harness: "team" },
+          armOverride: "B",
+          records: [armless(makeRecord(t1!, "B", { pass: false })), armless(makeRecord(t2!, "B"))],
+        },
+        // A rival's folder: no arm on the record, its harness's own.
+        {
+          label: "d",
+          meta: { harness: "claude-code" },
+          records: [armless(makeRecord(t1!, "D", { harness: "claude-code", runStatus: "failed" }))],
+        },
+      ],
+      arms: ["A", "B", "D"],
+    });
+    NodeAssert.deepEqual(table.byArm.B, { "wrong change": 1 });
+    NodeAssert.deepEqual(table.byArm.D, { "rival failed": 1 });
+    NodeAssert.match(formatCauses(table), /; 0 tasks without both arms/u);
+  },
+);
+
+NodeTest.test(
+  "--causes decides over budget on the budget the report scores with: the run's, its folder's, then --budget",
+  () => {
+    const manifest = makeManifest(2, { sharedCount: 1 });
+    const [t1, t2] = manifest.tasks;
+    const unbudgeted = (record: Record<string, unknown>) => {
+      const { budget: _budget, ...rest } = record;
+      return rest;
+    };
+    const sources = [
+      {
+        label: "pilot",
+        meta: { harness: "team" },
+        records: [
+          unbudgeted(makeRecord(t1!, "A", { usd: 0.5 })),
+          unbudgeted(makeRecord(t2!, "A", { usd: 2.6 })),
+          unbudgeted(makeRecord(t1!, "B", { usd: 0.5 })),
+          unbudgeted(makeRecord(t2!, "B", { usd: 0.5 })),
+        ],
+      },
+    ];
+    const table = causeTable({ manifest, sources, arms: ["A", "B"], defaultBudget: 2.5 });
+    NodeAssert.deepEqual(table.byArm.A, { "over budget": 1 });
+    NodeAssert.deepEqual(table.byArm.B, {});
+    const report = analyzeTeamReport({ manifest, sources, arms: ["A", "B"], defaultBudget: 2.5 });
+    NodeAssert.equal(report.arms.A.overBudget, 1, "the report scores the same run over budget");
+  },
+);
+
+NodeTest.test(
+  "--causes with --passes 2 counts every run, and pairs A with B per task by how many of each arm's runs needed a person",
+  () => {
+    const manifest = makeManifest(3, { sharedCount: 1 });
+    const [t1, t2, t3] = manifest.tasks;
+    const pass = (n: number, records: Record<string, unknown>[]) => ({
+      label: `pass-${n}`,
+      meta: { harness: "team", budget: "2.5" },
+      records,
+    });
+    const table = causeTable({
+      manifest,
+      sources: [
+        // Pass 1: A fails t1 and t2; B fails t2.
+        pass(1, [
+          makeRecord(t1!, "A", { pass: false }),
+          makeRecord(t1!, "B"),
+          makeRecord(t2!, "A", { pass: false }),
+          makeRecord(t2!, "B", { pass: false }),
+          makeRecord(t3!, "A"),
+          makeRecord(t3!, "B"),
+        ]),
+        // Pass 2: a later clean A on t1 doesn't erase the first; B asks on t3.
+        pass(2, [
+          makeRecord(t1!, "A"),
+          makeRecord(t1!, "B"),
+          makeRecord(t2!, "A", { pass: false }),
+          makeRecord(t2!, "B"),
+          makeRecord(t3!, "A"),
+          makeRecord(t3!, "B", { outcome: "asked:stall", interventions: 1 }),
+        ]),
+      ],
+      arms: ["A", "B"],
+    });
+    NodeAssert.deepEqual(table.byArm.A, { "wrong change": 3 });
+    NodeAssert.deepEqual(table.byArm.B, { "wrong change": 1, "asked: stall": 1 });
+    NodeAssert.deepEqual(table.wrongChange, { runs: 4, beyondSuite: 0 });
+    NodeAssert.deepEqual(
+      table.pairs.map((pair) => [
+        pair.task,
+        pair.a.needsHuman,
+        pair.a.runs,
+        pair.b.needsHuman,
+        pair.b.runs,
+      ]),
+      [
+        [t1!.id, 1, 2, 0, 2],
+        [t2!.id, 2, 2, 1, 2],
+        [t3!.id, 0, 2, 1, 2],
+      ],
+    );
+    NodeAssert.match(
+      formatCauses(table),
+      /A needed a person on more of its runs than B on 2 tasks, B on more than A on 1, as many on 0; 0 tasks without both arms/u,
     );
   },
 );
