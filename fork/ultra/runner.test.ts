@@ -1105,7 +1105,8 @@ function swapRun(
     systemctl = "",
     pgrep = 1,
     visudo = 0,
-  }: { systemctl?: string; pgrep?: number; visudo?: number } = {},
+    tools = {},
+  }: { systemctl?: string; pgrep?: number; visudo?: number; tools?: Record<string, string> } = {},
 ) {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-swap-"));
   const bin = NodePath.join(dir, "bin");
@@ -1124,6 +1125,7 @@ function swapRun(
   tool("visudo", `#!/bin/sh\nexit ${visudo}\n`);
   tool("sleep", "#!/bin/sh\nexit 0\n");
   if (!HOST_FLOCK) tool("flock", FLOCK_STAND_IN);
+  for (const [name, text] of Object.entries(tools)) tool(name, text);
   if (BASH4 === undefined)
     throw new Error(
       "no Bash 4.1+ ({fd} redirections) here: swap.sh's tests need one, as Ultra's Bash 5",
@@ -1150,6 +1152,7 @@ function swapRun(
   const result = {
     ...ran,
     root,
+    bin,
     calls: NodeFS.readFileSync(log, "utf8").trimEnd().split("\n").filter(Boolean),
     read: (rel: string) =>
       NodeFS.existsSync(at(rel)) ? NodeFS.readFileSync(at(rel), "utf8") : null,
@@ -1405,7 +1408,11 @@ NodeTest.test(
 NodeTest.test(
   "an incomplete restore leaves the runner stopped on it, and keeps the files before with a way to put them back",
   () => {
-    // The restart fails, then a file before can't go back (its folder now read-only): a partial set.
+    // The restart fails, then a file before can't go back: a stand-in mv refuses that one destination while $ROOT/.locked
+    // is there (root passes a read-only folder, so the failure is the command's, the same as root or not).
+    const mv = NodeChildProcess.spawnSync("sh", ["-c", "command -v mv"], {
+      encoding: "utf8",
+    }).stdout.trim();
     const { result, done } = swapRun(
       [
         'mkdir -p "$ROOT/sub"',
@@ -1418,7 +1425,13 @@ NodeTest.test(
       ].join("\n"),
       {
         systemctl:
-          'if [ "$1" = restart ] && [ ! -e "$ROOT/.once" ]; then : > "$ROOT/.once"; chmod 500 "$ROOT/sub"; exit 1; fi',
+          'if [ "$1" = restart ] && [ ! -e "$ROOT/.locked" ]; then : > "$ROOT/.locked"; exit 1; fi',
+        tools: {
+          mv:
+            "#!/bin/sh\nfor last; do :; done\n" +
+            'if [ -e "$ROOT/.locked" ] && [ "$last" = "$ROOT/sub/locked" ]; then echo "mv: refused $last" >&2; exit 1; fi\n' +
+            `exec ${mv} "$@"\n`,
+        },
       },
     );
     try {
@@ -1433,16 +1446,29 @@ NodeTest.test(
       NodeAssert.deepEqual(result.calls.slice(failed + 1), ["systemctl stop the.service"]);
       NodeAssert.equal(result.read("kept"), "before\n", "what could go back did");
       NodeAssert.equal(result.read("sub/locked"), "new\n");
-      // The way back works once the folder is writable again.
-      NodeFS.chmodSync(NodePath.join(result.root, "sub"), 0o755);
+      // restore.sh, while that file still can't go back: it does the rest, and fails naming it.
       const stage = /restores from (\/\S+)\/before/u.exec(result.stderr)![1]!;
-      const back = NodeChildProcess.spawnSync("bash", [NodePath.join(stage, "restore.sh")], {
-        encoding: "utf8",
-      });
+      const restore = () =>
+        NodeChildProcess.spawnSync("bash", [NodePath.join(stage, "restore.sh")], {
+          encoding: "utf8",
+          env: { PATH: `${result.bin}:/usr/bin:/bin`, ROOT: result.root },
+        });
+      const partial = restore();
+      NodeAssert.equal(partial.status, 1, partial.stdout + partial.stderr);
+      NodeAssert.match(
+        partial.stderr,
+        new RegExp(`^not put back: ${result.root}/sub/locked$`, "mu"),
+      );
+      NodeAssert.match(partial.stderr, /still a partial set: put those back, then run this again/u);
+      NodeAssert.doesNotMatch(partial.stdout, /every file before is back/u);
+      // Once it can, the same script puts every file back and says so.
+      NodeFS.rmSync(NodePath.join(result.root, ".locked"));
+      const back = restore();
       NodeAssert.equal(back.status, 0, back.stderr);
+      NodeAssert.match(back.stdout, /^every file before is back/mu);
       NodeAssert.equal(result.read("sub/locked"), "before\n");
+      NodeAssert.equal(result.read("kept"), "before\n");
     } finally {
-      NodeFS.chmodSync(NodePath.join(result.root, "sub"), 0o755);
       done();
     }
     // setup.sh's exit removes the stage only where no partial restore needs it.

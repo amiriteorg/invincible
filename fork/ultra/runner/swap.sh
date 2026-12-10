@@ -84,18 +84,29 @@ put_in_place() {
   done < "$STAGE/plan"
 }
 
-# restore.sh: put_back's work as a person runs it, written before anything is swapped.
+# restore.sh: put_back's work as a person runs it, written before anything is swapped. It goes through every file and
+# fails loudly, naming each one that didn't go back: a partial restore never reads as done.
 write_restore() {
   local n dest
   {
-    echo "# Puts back the runner's files as they were before setup.sh (fork/ultra/runner/swap.sh), then: systemctl daemon-reload"
+    echo "#!/usr/bin/env bash"
+    echo "# Puts back the runner's files as they were before setup.sh (fork/ultra/runner/swap.sh)."
+    echo "failed=()"
     while read -r n dest; do
       if [ -e "$STAGE/before/$n" ]; then
-        printf "cp -p '%s' '%s.invz-new' && mv -f '%s.invz-new' '%s'\n" "$STAGE/before/$n" "$dest" "$dest" "$dest"
+        printf 'cp -p %q %q && mv -f %q %q || failed+=(%q)\n' "$STAGE/before/$n" "$dest.invz-new" "$dest.invz-new" "$dest" "$dest"
       else
-        printf "rm -f '%s'\n" "$dest"
+        printf 'rm -f %q || failed+=(%q)\n' "$dest" "$dest"
       fi
     done < "$STAGE/plan"
+    # shellcheck disable=SC2016 # written for restore.sh to expand, not here
+    printf '%s\n' \
+      'if [ ${#failed[@]} -gt 0 ]; then' \
+      '  printf "not put back: %s\n" "${failed[@]}" >&2' \
+      '  echo "the runner'"'"'s files are still a partial set: put those back, then run this again" >&2' \
+      '  exit 1' \
+      'fi' \
+      'echo "every file before is back: systemctl daemon-reload, then start the runner"'
   } > "$STAGE/restore.sh"
 }
 
