@@ -331,13 +331,6 @@ const make = Effect.gen(function* () {
     return found.value;
   });
 
-  const resolveCanonicalProjectPath = Effect.fn("BotsService.resolveCanonicalProjectPath")(
-    function* (rawProject: string) {
-      const shell = yield* findRegisteredProjectShell(rawProject);
-      return shell !== null ? shell.workspaceRoot : normalizeProjectPathForComparison(rawProject);
-    },
-  );
-
   const resolveProviderDriver = Effect.fn("BotsService.resolveProviderDriver")(function* (
     instanceId: string,
   ) {
@@ -410,13 +403,30 @@ const make = Effect.gen(function* () {
     const now = yield* DateTime.now;
     const nowMs = DateTime.toEpochMillis(now);
     const day = dayOf(nowMs);
-    const canonicalProject = yield* resolveCanonicalProjectPath(input.project);
-    const comparableProject = normalizeProjectPathForComparison(canonicalProject);
-    const tag = projectTag(canonicalProject);
     const currentSettings = yield* settings.getSettings.pipe(
       Effect.mapError(() => new BotsRequestError({ message: "Could not read server settings." })),
     );
     const workflowsEnabled = currentSettings.workflowsEnabled;
+    // A path that isn't a registered project is answered from the registry alone: tagging it would resolve it on
+    // disk, which for a caller-chosen path (a Windows share) is a request the server shouldn't make.
+    const shell = yield* findRegisteredProjectShell(input.project);
+    if (shell === null) {
+      return {
+        project: input.project,
+        projectTag: "",
+        workflowsEnabled,
+        roomWorkflowRegistered: false,
+        botWorkflowRegistered: false,
+        room: null,
+        roomClaimedBy: null,
+        day,
+        bots: [],
+        unregistered: `No project is registered at ${input.project}.`,
+      };
+    }
+    const canonicalProject = shell.workspaceRoot;
+    const comparableProject = normalizeProjectPathForComparison(canonicalProject);
+    const tag = projectTag(canonicalProject);
 
     let roomWorkflowRegistered = false;
     let botWorkflowRegistered = false;

@@ -1750,7 +1750,24 @@ describe("BotsService", () => {
 
           // Unregistered UNC & POSIX paths must never call getByWorkspaceRoot (no filesystem stat).
           getByWorkspaceRootCalls.length = 0;
-          yield* bots.list({ project: "\\\\evil-host\\share\\repo" });
+          // Nor resolve one on disk (CodeRabbit r4866666136): bots.list answers a miss from the registry alone.
+          const realpathCalls: Array<unknown> = [];
+          const realpathNative = NodeFS.realpathSync.native;
+          NodeFS.realpathSync.native = ((path: NodeFS.PathLike) => {
+            realpathCalls.push(path);
+            return realpathNative(path);
+          }) as typeof NodeFS.realpathSync.native;
+          const missed = yield* bots
+            .list({ project: "\\\\evil-host\\share\\repo" })
+            .pipe(
+              Effect.ensuring(
+                Effect.sync(() => void (NodeFS.realpathSync.native = realpathNative)),
+              ),
+            );
+          assert.deepStrictEqual(realpathCalls, []);
+          assert.deepStrictEqual(missed.bots, []);
+          assert.strictEqual(missed.room, null);
+          assert.include(missed.unregistered ?? "", "No project is registered");
           yield* Effect.flip(bots.openRoom({ project: "\\\\evil-host\\share\\repo" }));
           yield* Effect.flip(bots.send({ project: "/tmp/unregistered-repo", text: "hi" }));
           yield* Effect.flip(bots.delete({ project: "/tmp/unregistered-repo", name: "docs" }));

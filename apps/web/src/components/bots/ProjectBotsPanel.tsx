@@ -517,6 +517,12 @@ export function ProjectBotsPanel({
           </Alert>
         ) : null}
 
+        {data?.unregistered !== undefined ? (
+          <Alert variant="warning" size="compact">
+            <AlertDescription>{data.unregistered}</AlertDescription>
+          </Alert>
+        ) : null}
+
         {actionError || failedMessage ? (
           <Alert variant="error" size="compact">
             <AlertDescription>

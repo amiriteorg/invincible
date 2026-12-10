@@ -188,6 +188,8 @@ export const BotsListResult = Schema.Struct({
   /** Authoritative provider instance ids on this server that enforce per-task spend ceilings. */
   ceilingInstanceIds: Schema.optional(Schema.Array(Schema.String)),
   bots: Schema.Array(BotListItem),
+  /** Why the list is empty when the path isn't a registered project; read from the registry alone, never the disk. */
+  unregistered: Schema.optional(Schema.String),
 });
 export type BotsListResult = typeof BotsListResult.Type;
 

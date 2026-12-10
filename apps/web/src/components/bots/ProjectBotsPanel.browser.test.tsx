@@ -605,6 +605,28 @@ describe("ProjectBotsPanel", () => {
       await expect.element(screen.getByText("Server unreachable")).toBeVisible();
     }
 
+    // 2b. A path the server doesn't know as a project: it says so instead of an empty list.
+    reset({
+      ...populatedList,
+      bots: [],
+      room: null,
+      unregistered: `No project is registered at ${projectPath}.`,
+    });
+    {
+      await using screen = await render(
+        <ProjectBotsPanel
+          environmentId={environmentId}
+          project={projectPath}
+          onSelectProject={vi.fn()}
+          onOpenRun={vi.fn()}
+          onOpenDefinitions={vi.fn()}
+        />,
+      );
+      await expect
+        .element(screen.getByText(`No project is registered at ${projectPath}.`))
+        .toBeVisible();
+    }
+
     // 3. Empty first-run state + workflows-unregistered warning
     const onOpenDefinitions = vi.fn();
     reset({
