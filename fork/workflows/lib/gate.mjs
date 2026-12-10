@@ -125,6 +125,11 @@ export function checkOnce(payload, { prefix = "", pool } = {}) {
  * as `checkOnce` has it; `ask: false` leaves a failure to the caller; `beforeFix(turn, verdict)` may refuse a fix;
  * `retry` is the fix turns'. It returns the verdict, its questions, the tail, why it stopped, if a fix failed, warnings.
  */
+/**
+ * @param {{ readonly thread: WorkflowThread, readonly cwd: string, readonly command: string, readonly name?: string | undefined, readonly attempts?: number | undefined, readonly timeoutMinutes?: number | undefined }} payload
+ * @param {{ runId: string, home: string | undefined, prefix?: string | undefined, ask?: boolean | undefined, beforeFix?: ((turn: string, verdict: typeof ChecksResult.Type) => Effect.Effect<string | null, WorkflowFailure, WorkflowContext>) | undefined, pool?: { name: string, limit: number } | undefined, retry?: boolean | undefined }} options
+ * @returns {Effect.Effect<{ verdict: typeof ChecksResult.Type, asks: number, tail: string, stopped: string | null, fixFailed: boolean, warnings: Array<string> }, WorkflowFailure, WorkflowContext>}
+ */
 export function gate(payload, { runId, home, prefix = "", ask = true, beforeFix, pool, retry }) {
   const { step, agent } = T3;
   return Effect.gen(function* () {
