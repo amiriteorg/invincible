@@ -15,6 +15,9 @@ export const HARDENED_GIT_CONFIG = [
   ["protocol.ext.allow", "never"],
 ];
 
+// A worktree an agent wrote may name hooks or an fsmonitor of its own, which the host's git would run: it runs neither.
+const HOST_GIT = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
+
 // Attributes from the empty tree, not the worktree's: no merge driver, filter or textconv the VM's .gitattributes name.
 const EMPTY_TREE = {
   sha1: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
@@ -359,3 +362,23 @@ export function hostGitEnv(cwd, env) {
     GIT_ATTR_SOURCE: EMPTY_TREE[format],
   };
 }
+
+/**
+ * `git args` in `cwd`, as `execFile` runs it, with `env` as hostGitEnv places it there. The workflows run git here and
+ * in spawnGit alone (apps/server/src/fork/hostGit.test.ts fails on any other). Throws where git there is refused.
+ */
+export const execGit = (cwd, args, env, done) =>
+  NodeChildProcess.execFile(
+    "git",
+    [...HOST_GIT, ...args],
+    { cwd, env: hostGitEnv(cwd, env) },
+    done,
+  );
+
+/** `git args` in `cwd`, as `spawn` starts it with `options`, with `env` as hostGitEnv places it there. Throws likewise. */
+export const spawnGit = (cwd, args, env, options) =>
+  NodeChildProcess.spawn("git", [...HOST_GIT, ...args], {
+    ...options,
+    cwd,
+    env: hostGitEnv(cwd, env),
+  });

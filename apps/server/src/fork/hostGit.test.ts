@@ -854,3 +854,53 @@ describe("every git the server spawns goes through fork/hostGit.ts", () => {
     );
   });
 });
+
+const WORKFLOWS_LAYER = "fork/workflows/lib/host-git.mjs";
+
+/** The workflows' source, without tests or type declarations. */
+const workflowsSource = () =>
+  NodeFS.readdirSync(NodePath.join(REPO, "fork/workflows"), { recursive: true, encoding: "utf8" })
+    .filter((file) => /\.[cm]?[jt]s$/.test(file) && !/\.test\.|\.d\.[cm]?ts$/.test(file))
+    .map((file) => `fork/workflows/${file}`);
+
+/** Each git the workflows' source runs outside host-git.mjs: `file how`, and its line. */
+const workflowsGitOutsideTheLayer = () =>
+  workflowsSource()
+    .filter((file) => file !== WORKFLOWS_LAYER)
+    .flatMap((file) => {
+      const text = source(file);
+      // git as a call's program (`spawn("git", …)`), or a shell line it starts (`exec("git push")`, `sh -c "git …"`).
+      return [
+        ...text.matchAll(/([\w.]+\()\s*(["'`])git\2\s*[,)]/g),
+        ...text.matchAll(/([\w.]*\bexec(?:Sync)?\()\s*["'`]git\s/g),
+        ...text.matchAll(/(["'`]-c["'`],\s*["'`]git)\s/g),
+      ].map((match) => ({
+        site: `${file} ${match[1]}`,
+        line: text.slice(0, match.index).split("\n").length,
+      }));
+    });
+
+describe("every git the workflows run goes through their host-git.mjs", () => {
+  it("none runs elsewhere in fork/workflows", () => {
+    const found = workflowsGitOutsideTheLayer();
+    assert.deepStrictEqual(
+      found.map(({ site }) => site),
+      [],
+      found.map(({ site, line }) => `${site} (line ${line})`).join("\n"),
+    );
+  });
+
+  it("host-git.mjs runs each with the environment hostGitEnv gives it there; its probes need no project", () => {
+    const layer = source(WORKFLOWS_LAYER);
+    assert.match(
+      layer,
+      /export const execGit = \(cwd, args, env, done\) =>\s*NodeChildProcess\.execFile\(\s*"git",\s*\[\.\.\.HOST_GIT, \.\.\.args\],\s*\{ cwd, env: hostGitEnv\(cwd, env\) \},\s*done,?\s*\);/,
+    );
+    assert.match(
+      layer,
+      /export const spawnGit = \(cwd, args, env, options\) =>\s*NodeChildProcess\.spawn\(\s*"git",\s*\[\.\.\.HOST_GIT, \.\.\.args\],\s*\{\s*\.\.\.options,\s*cwd,\s*env: hostGitEnv\(cwd, env\),?\s*\},?\s*\);/,
+    );
+    // Those two, and git's version and the host's own config, read from / with no repository.
+    assert.strictEqual([...layer.matchAll(/NodeChildProcess\.\w+\(\s*"git"/g)].length, 4);
+  });
+});

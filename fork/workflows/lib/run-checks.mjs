@@ -4,7 +4,7 @@
 // microVM replaces this file alone. It never throws: a command that can't start comes back with its error.
 import * as NodeChildProcess from "node:child_process";
 
-import { hostGitEnv, routedProject } from "./host-git.mjs";
+import { execGit, routedProject } from "./host-git.mjs";
 
 const KEEP_BYTES = 64 * 1024;
 const GRACE_MS = 3000;
@@ -24,8 +24,6 @@ export const GIT_LOCATION = new Set([
   "GIT_CEILING_DIRECTORIES",
   "GIT_PREFIX",
 ]);
-// A worktree an agent wrote may name hooks or an fsmonitor of its own, which the host's git would run: it runs neither.
-export const HOST_GIT = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
 export const environment = () =>
   Object.fromEntries(
     Object.entries(process.env).filter(
@@ -35,19 +33,16 @@ export const environment = () =>
 
 /** What is checked: the commit, and whether the tree holds nothing beside it. A tree git can't read is no commit, unclean. */
 export function readTree(cwd) {
-  let env;
-  try {
-    env = hostGitEnv(cwd, environment());
-  } catch {
-    // Refused (a routed project's git that could read what its VM wrote): no commit, as any tree git can't read.
-    return Promise.resolve({ head: null, clean: false });
-  }
+  const env = environment();
   const git = (args) =>
-    new Promise((resolve) =>
-      NodeChildProcess.execFile("git", [...HOST_GIT, ...args], { cwd, env }, (error, stdout) =>
-        resolve(error ? null : stdout),
-      ),
-    );
+    new Promise((resolve) => {
+      try {
+        execGit(cwd, args, env, (error, stdout) => resolve(error ? null : stdout));
+      } catch {
+        // Refused (a routed project's git that could read what its VM wrote): no commit, as any tree git can't read.
+        resolve(null);
+      }
+    });
   return Promise.all([
     git(["rev-parse", "HEAD"]),
     git(["status", "--porcelain", "--untracked-files=all"]),

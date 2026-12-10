@@ -1,12 +1,11 @@
 // The workflows' worktrees (pr-loop.ts, and the team's: TEAM.md): made for one run, removed when it ends; the branches
 // stay. The team's merges are made here too. This is the workflows' own git, not the repository's code, so it keeps
 // the server's credentials; only git's location variables go, which would point git at another repository.
-import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { hostGitEnv } from "./host-git.mjs";
-import { GIT_LOCATION, HOST_GIT, environment } from "./run-checks.mjs";
+import { execGit, spawnGit } from "./host-git.mjs";
+import { GIT_LOCATION, environment } from "./run-checks.mjs";
 
 /**
  * The pool every workflow makes a project's worktrees in, one at a time (`within(worktreePool(project), { limit: 1 },
@@ -26,49 +25,26 @@ export function worktreePool(project) {
 const own = () =>
   Object.fromEntries(Object.entries(process.env).filter(([name]) => !GIT_LOCATION.has(name)));
 
-// git's environment where it runs: in a routed project, told its repository and hardened, or a refusal (host-git.mjs).
-const placed = (cwd, env) =>
-  new Promise((resolve, reject) => {
-    try {
-      resolve(hostGitEnv(cwd, env));
-    } catch (error) {
-      reject(error);
-    }
-  });
-
+// execGit throws a refusal (host-git.mjs) before git starts; in a promise's executor, it rejects that promise.
 const git = (cwd, args, env = own()) =>
-  placed(cwd, env).then(
-    (env) =>
-      new Promise((resolve, reject) =>
-        NodeChildProcess.execFile(
-          "git",
-          [...HOST_GIT, ...args],
-          { cwd, env },
-          (error, stdout, stderr) =>
-            error
-              ? reject(new Error(`git ${args[0]}: ${(stderr || error.message).trim()}`))
-              : resolve(stdout.trim()),
-        ),
-      ),
+  new Promise((resolve, reject) =>
+    execGit(cwd, args, env, (error, stdout, stderr) =>
+      error
+        ? reject(new Error(`git ${args[0]}: ${(stderr || error.message).trim()}`))
+        : resolve(stdout.trim()),
+    ),
   );
 
 // Whether git's answer is yes (0) or no (1); anything else is an error.
 const yes = (cwd, args) =>
-  placed(cwd, own()).then(
-    (env) =>
-      new Promise((resolve, reject) =>
-        NodeChildProcess.execFile(
-          "git",
-          [...HOST_GIT, ...args],
-          { cwd, env },
-          (error, _stdout, stderr) =>
-            error === null
-              ? resolve(true)
-              : error.code === 1
-                ? resolve(false)
-                : reject(new Error(`git ${args[0]}: ${(stderr || error.message).trim()}`)),
-        ),
-      ),
+  new Promise((resolve, reject) =>
+    execGit(cwd, args, own(), (error, _stdout, stderr) =>
+      error === null
+        ? resolve(true)
+        : error.code === 1
+          ? resolve(false)
+          : reject(new Error(`git ${args[0]}: ${(stderr || error.message).trim()}`)),
+    ),
   );
 // Long enough for a large push on a slow link: a transport that never answers ends here, not never.
 const PUSH_DEADLINE_MS = 10 * 60 * 1000;
@@ -81,65 +57,60 @@ const PUSH_SAID_GRACE_MS = 1000;
 // when git itself has ended, not when its stderr closes: a process its transport started outside the group (an ssh
 // master kept for reuse) can hold that open long after.
 const pushWithin = (cwd, args, deadlineMs) =>
-  placed(cwd, own()).then(
-    (env) =>
-      new Promise((resolve, reject) => {
-        const child = NodeChildProcess.spawn("git", [...HOST_GIT, ...args], {
-          cwd,
-          env,
-          detached: true,
-          stdio: ["ignore", "ignore", "pipe"],
-        });
-        let stderr = "";
-        let expired = false;
-        let settled = false;
-        let grace;
-        child.stderr.setEncoding("utf8").on("data", (text) => {
-          stderr = (stderr + text).slice(-PUSH_SAID_KEPT);
-        });
-        const settle = (code, signal) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          clearTimeout(grace);
-          child.stderr.destroy();
-          // What git left in its group goes with it, and nothing outside it: while one of the group lives, no new
-          // process can take its number.
-          try {
-            process.kill(-child.pid, "SIGKILL");
-          } catch {
-            // None left.
-          }
-          if (code === 0) resolve();
-          else if (expired) {
-            const seconds = Math.round(deadlineMs / 1000);
-            reject(
-              new Error(`git push: no answer from origin in ${seconds} s, so the push was stopped`),
-            );
-          } else reject(new Error(`git push: ${stderr.trim() || `ended ${code ?? signal}`}`));
-        };
-        const timer = setTimeout(() => {
-          expired = true;
-          try {
-            process.kill(-child.pid, "SIGKILL");
-          } catch {
-            // Gone already: its exit says how it ended.
-          }
-        }, deadlineMs);
-        child.on("error", (error) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          reject(new Error(`git push: ${error.message}`));
-        });
-        // Once git has ended, its deadline is past: the push ended as git did, whatever holds its stderr after.
-        child.on("exit", (code, signal) => {
-          clearTimeout(timer);
-          grace = setTimeout(() => settle(code, signal), PUSH_SAID_GRACE_MS);
-        });
-        child.on("close", (code, signal) => settle(code, signal));
-      }),
-  );
+  new Promise((resolve, reject) => {
+    const child = spawnGit(cwd, args, own(), {
+      detached: true,
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    let stderr = "";
+    let expired = false;
+    let settled = false;
+    let grace;
+    child.stderr.setEncoding("utf8").on("data", (text) => {
+      stderr = (stderr + text).slice(-PUSH_SAID_KEPT);
+    });
+    const settle = (code, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(grace);
+      child.stderr.destroy();
+      // What git left in its group goes with it, and nothing outside it: while one of the group lives, no new
+      // process can take its number.
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {
+        // None left.
+      }
+      if (code === 0) resolve();
+      else if (expired) {
+        const seconds = Math.round(deadlineMs / 1000);
+        reject(
+          new Error(`git push: no answer from origin in ${seconds} s, so the push was stopped`),
+        );
+      } else reject(new Error(`git push: ${stderr.trim() || `ended ${code ?? signal}`}`));
+    };
+    const timer = setTimeout(() => {
+      expired = true;
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {
+        // Gone already: its exit says how it ended.
+      }
+    }, deadlineMs);
+    child.on("error", (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error(`git push: ${error.message}`));
+    });
+    // Once git has ended, its deadline is past: the push ended as git did, whatever holds its stderr after.
+    child.on("exit", (code, signal) => {
+      clearTimeout(timer);
+      grace = setTimeout(() => settle(code, signal), PUSH_SAID_GRACE_MS);
+    });
+    child.on("close", (code, signal) => settle(code, signal));
+  });
 
 const commonDir = (cwd) =>
   git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).then((dir) =>
