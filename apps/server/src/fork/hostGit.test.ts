@@ -6,7 +6,7 @@ import * as NodePath from "node:path";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it } from "@effect/vitest";
+import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -18,6 +18,27 @@ import { routedRun } from "./hostGit.ts";
 import { RouteOwner } from "./vmScope.ts";
 
 const ME = process.getuid?.() ?? 0;
+
+// No git here reads the machine's own config: the user's is one the tests write, and the system's none.
+const USER_CONFIG = NodePath.join(
+  NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "host-git-user-"))),
+  "gitconfig",
+);
+const before = { system: process.env.GIT_CONFIG_NOSYSTEM, global: process.env.GIT_CONFIG_GLOBAL };
+beforeAll(() => {
+  NodeFS.writeFileSync(USER_CONFIG, "");
+  process.env.GIT_CONFIG_NOSYSTEM = "1";
+  process.env.GIT_CONFIG_GLOBAL = USER_CONFIG;
+});
+afterAll(() => {
+  for (const [name, value] of [
+    ["GIT_CONFIG_NOSYSTEM", before.system],
+    ["GIT_CONFIG_GLOBAL", before.global],
+  ] as const) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+});
 
 const git = (cwd: string, ...args: ReadonlyArray<string>) =>
   NodeChildProcess.execFileSync(
@@ -326,6 +347,50 @@ describe("T3's own git (GitVcsDriver) in a routed project runs no hook", () => {
           ),
         ),
         /commondir names/,
+      );
+    }),
+  );
+});
+
+describe("host git in a routed project keeps the host's own credentials and ssh", () => {
+  it.effect("its credential helper and ssh command are the user's, never the repository's", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const helper = w.trap("user-helper", 0);
+      const ssh = w.trap("user-ssh");
+      const theirHelper = w.trap("repository-helper", 0);
+      const theirSsh = w.trap("repository-ssh");
+      NodeFS.writeFileSync(
+        USER_CONFIG,
+        `[credential]\n\thelper = !${helper.script}\n[core]\n\tsshCommand = ${ssh.script}\n`,
+      );
+      git(w.project, "config", "credential.helper", `!${theirHelper.script}`);
+      git(w.project, "config", "core.sshCommand", theirSsh.script);
+      try {
+        const routed = yield* hostGit(w.routeFile);
+        yield* routed.run(w.project, ["credential", "fill"], {
+          stdin: "protocol=https\nhost=host.invalid\n\n",
+          env: { GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "" },
+        });
+        yield* routed.run(w.project, ["ls-remote", "ssh://host.invalid/x.git"], {
+          env: { GIT_SSH_COMMAND: undefined, GIT_SSH: undefined },
+        });
+      } finally {
+        NodeFS.writeFileSync(USER_CONFIG, "");
+      }
+      assert.deepStrictEqual(
+        {
+          "the user's helper": helper.ran(),
+          "the user's ssh": ssh.ran(),
+          "the repository's helper": theirHelper.ran(),
+          "the repository's ssh": theirSsh.ran(),
+        },
+        {
+          "the user's helper": true,
+          "the user's ssh": true,
+          "the repository's helper": false,
+          "the repository's ssh": false,
+        },
       );
     }),
   );

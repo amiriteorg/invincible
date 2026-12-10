@@ -690,13 +690,15 @@ an agent there reaches that project and nothing else of the zone: not its databa
   workflows' (`fork/workflows/lib/host-git.mjs`) are told the repository as checked (`GIT_DIR`, `GIT_COMMON_DIR`,
   `GIT_WORK_TREE`), from any folder in it, never by a worktree's `.git` file, and run no hook at all (`core.hooksPath`
   off on git's command line, after any the driver sets for approved hooks, and each hook a config names off, which git
-  2.54 and later run besides), and no fsmonitor, external diff, ssh command, credential helper or gpg program from any
-  config file, with attributes from the empty tree: no merge driver, filter or textconv a worktree names (git 2.40 or
-  later). Refused: a main repository's `.git/commondir`, and a worktree whose `.git` file or `commondir` names another
-  repository (git takes refs from `commondir` whatever `GIT_COMMON_DIR` says), a worktree's own `config.worktree` and submodules' git unless the route allows them
-  (`"gitAllow"`), and a repository of its own in the project's folders. A project with no route keeps its hooks. The
-  cost of the empty tree: a routed project's `.gitattributes` don't apply to the host's git, so no LFS filter,
-  line-ending conversion or textconv there; the diff panel shows files with none of those applied.
+  2.54 and later run besides), and no fsmonitor, external diff or gpg program from any config file. Its credential
+  helpers and ssh command are the host's own (the system's, the user's, the server's environment's), never the
+  repository's: an ssh push works there as anywhere. Attributes come from the empty tree: no merge driver, filter or
+  textconv a worktree names (git 2.40 or later). Refused: a main repository's `.git/commondir`, and a worktree whose
+  `.git` file or `commondir` names another repository (git takes refs from `commondir` whatever `GIT_COMMON_DIR` says),
+  a worktree's own `config.worktree` and submodules' git unless the route allows them (`"gitAllow"`), and a repository
+  of its own in the project's folders. A project with no route keeps its hooks. The cost of the empty tree: a routed
+  project's `.gitattributes` don't apply to the host's git, so no LFS filter, line-ending conversion or textconv there;
+  the diff panel shows files with none of those applied.
 - **A command.** Its supervisor in the VM (`sv.py`) takes its environment in a frame, never through Docker, gives it the
   only stdin EOF it gets (Kata passes none on), and, as its subreaper, kills every process under it when the client goes,
   in whatever group or session. `stop` is the one kill that never depends on the VM's side.

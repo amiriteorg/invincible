@@ -25,6 +25,7 @@ import {
   resetTo,
   worktreePool,
 } from "./lib/worktree.mjs";
+import { hostGitEnv } from "./lib/host-git.mjs";
 import { readTree } from "./lib/run-checks.mjs";
 
 // The lib's merges commit as git's config names someone; a test machine may name nobody, or sign.
@@ -932,6 +933,74 @@ NodeTest.test(
       });
       NodeAssert.ok(!NodeFS.existsSync(pwned), "the VM's origin ran");
     } finally {
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
+  "in a routed project, the workflows' git keeps the host's own credential helper and ssh command, never the repository's",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    const saved = {
+      GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM,
+      GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
+      GIT_SSH_COMMAND: process.env.GIT_SSH_COMMAND,
+      GIT_SSH: process.env.GIT_SSH,
+    };
+    try {
+      const trap = (name: string) => {
+        const marker = NodePath.join(root, `${name}-ran`);
+        const script = NodePath.join(root, `${name}.sh`);
+        NodeFS.writeFileSync(script, `#!/bin/sh\ntouch ${JSON.stringify(marker)}\nexit 1\n`, {
+          mode: 0o755,
+        });
+        return { script, ran: () => NodeFS.existsSync(marker) };
+      };
+      const ssh = trap("user-ssh");
+      const helper = trap("user-helper");
+      const theirSsh = trap("repository-ssh");
+      const theirHelper = trap("repository-helper");
+      // The user's config, the test's own; the system's, none.
+      const userConfig = NodePath.join(root, "gitconfig");
+      NodeFS.writeFileSync(
+        userConfig,
+        `[credential]\n\thelper = !${helper.script}\n[core]\n\tsshCommand = ${ssh.script}\n`,
+      );
+      Object.assign(process.env, { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: userConfig });
+      delete process.env.GIT_SSH_COMMAND;
+      delete process.env.GIT_SSH;
+      git(project, "config", "core.sshCommand", theirSsh.script);
+      git(project, "config", "credential.helper", `!${theirHelper.script}`);
+      git(project, "remote", "add", "origin", "ssh://origin.invalid/x.git");
+      git(project, "branch", "feat");
+      await routed(root, project, undefined, async () => {
+        await NodeAssert.rejects(pushBranch({ project, branch: "feat", deadlineMs: 10_000 }));
+        NodeChildProcess.spawnSync("git", ["credential", "fill"], {
+          cwd: project,
+          env: { ...hostGitEnv(project, { ...process.env }), GIT_TERMINAL_PROMPT: "0" },
+          input: "protocol=https\nhost=host.invalid\n\n",
+        });
+      });
+      NodeAssert.deepEqual(
+        {
+          "the user's ssh": ssh.ran(),
+          "the user's helper": helper.ran(),
+          "the repository's ssh": theirSsh.ran(),
+          "the repository's helper": theirHelper.ran(),
+        },
+        {
+          "the user's ssh": true,
+          "the user's helper": true,
+          "the repository's ssh": false,
+          "the repository's helper": false,
+        },
+      );
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
       cleanup();
     }
   },

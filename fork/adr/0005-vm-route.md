@@ -64,10 +64,10 @@ its settings, which changes the shape of its launch.
   hooks and info pinned read-only for the VM. **By sandbox step 2b:**
   - The host's git in a routed project, T3's own (VcsProcess's calls and the driver's: the diff panel, commits from the
     UI, a thread's `git worktree add`) and the workflows', is told its repository as checked, runs no hook (those a
-    config names included) and none of the programs a config could name that the hardened list covers, with
-    attributes from the empty tree; or is refused (a main repository's `commondir`, from which git takes refs whatever
-    it's told; a redirected worktree; a worktree's own config or a submodule's git unless the route allows them; git
-    before 2.40). Its cost: the repository's `.gitattributes` don't apply to the
+    config names included) and none of the programs a config could name that the hardened list covers, keeps the
+    host's own credential helpers and ssh command (never the repository's), with attributes from the empty tree; or is
+    refused (a main repository's `commondir`, from which git takes refs whatever it's told; a redirected worktree; a
+    worktree's own config or a submodule's git unless the route allows them; git before 2.40). Its cost: the repository's `.gitattributes` don't apply to the
     host's git there: no LFS filter, line-ending conversion or textconv, so the diff panel and status show files as
     they are in the worktree and the repository, with none of those applied.
   - Text generation in a routed project is refused: it ran a provider's CLI on the host with the project's settings.

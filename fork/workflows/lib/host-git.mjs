@@ -11,8 +11,6 @@ export const HARDENED_GIT_CONFIG = [
   ["core.hooksPath", "/dev/null"],
   ["core.fsmonitor", "false"],
   ["diff.external", ""],
-  ["core.sshCommand", ""],
-  ["credential.helper", ""],
   ["gpg.program", "false"],
   ["protocol.ext.allow", "never"],
 ];
@@ -158,6 +156,86 @@ const attributesIgnored = () => {
  * Where `at`, a real path, is for the host: in a routed project's folders, or in a worktree its .git records (`at` or
  * the folder above it that holds a `.git`, as git finds one); null where in neither. Throws where it can't be told.
  */
+// The config of the host's own a routed repository's git keeps: its credential helpers and its ssh command, from the
+// system's, the user's and the server's environment's config, never the repository's. Read once for an environment and
+// the user's config files as they are; the system's, a restart reads again.
+const OWN_SCOPES = new Set(["system", "global", "command"]);
+const ownConfig = new Map();
+function hostOwnConfig() {
+  const home = process.env.HOME ?? "";
+  const files =
+    process.env.GIT_CONFIG_GLOBAL !== undefined
+      ? [process.env.GIT_CONFIG_GLOBAL]
+      : [`${home}/.gitconfig`, `${process.env.XDG_CONFIG_HOME || `${home}/.config`}/git/config`];
+  const key = JSON.stringify([
+    Object.entries(process.env)
+      .filter(([name]) => /^(HOME|XDG_CONFIG_HOME|GIT_CONFIG.*|GIT_SSH)$/.test(name))
+      .sort(),
+    files.map((file) => {
+      try {
+        const stat = NodeFS.statSync(file);
+        return [file, stat.mtimeMs, stat.size];
+      } catch {
+        return [file, null];
+      }
+    }),
+  ]);
+  if (ownConfig.has(key)) return ownConfig.get(key);
+  const named = process.env.GIT_SSH;
+  const sshDefault = named ? `'${named.replaceAll("'", "'\\''")}'` : "ssh";
+  let stdout = "";
+  let code = 0;
+  try {
+    stdout = NodeChildProcess.execFileSync(
+      "git",
+      [
+        "config",
+        "--show-scope",
+        "--null",
+        "--get-regexp",
+        "^(credential\\..*helper|core\\.sshcommand)$",
+      ],
+      {
+        cwd: "/",
+        env: {
+          ...process.env,
+          GIT_DIR: undefined,
+          GIT_WORK_TREE: undefined,
+          GIT_COMMON_DIR: undefined,
+        },
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+  } catch (error) {
+    code = error.status ?? -1;
+    stdout = error.stdout ?? "";
+  }
+  if (code === 1 && stdout === "") {
+    ownConfig.set(key, [
+      ["credential.helper", ""],
+      ["core.sshCommand", sshDefault],
+    ]);
+    return ownConfig.get(key);
+  }
+  if (code !== 0) throw new Error(`the host's own git config can't be read (exit ${code})`);
+  // The helpers cleared first, then the host's own put back in their order; the ssh command the last one named.
+  const config = [["credential.helper", ""]];
+  let ssh;
+  const tokens = stdout.split("\0");
+  for (let index = 0; index + 1 < tokens.length; index += 2) {
+    if (!OWN_SCOPES.has(tokens[index])) continue;
+    const record = tokens[index + 1];
+    const end = record.indexOf("\n");
+    const name = end < 0 ? record : record.slice(0, end);
+    const value = end < 0 ? "" : record.slice(end + 1);
+    if (name === "core.sshcommand") ssh = value;
+    else config.push([name, value]);
+  }
+  ownConfig.set(key, [...config, ["core.sshCommand", ssh ?? sshDefault]]);
+  return ownConfig.get(key);
+}
+
 function placeIn(at, routes) {
   let root = at;
   while (root !== "/" && !exists(NodePath.join(root, ".git"))) root = NodePath.dirname(root);
@@ -239,8 +317,9 @@ export function hostGitEnv(cwd, env) {
   const inherited = Number(env.GIT_CONFIG_COUNT ?? 0);
   if (!Number.isInteger(inherited) || inherited < 0)
     throw new Error("GIT_CONFIG_COUNT isn't a count");
+  const entries = [...HARDENED_GIT_CONFIG, ...hostOwnConfig()];
   const config = Object.fromEntries(
-    HARDENED_GIT_CONFIG.flatMap(([key, value], index) => [
+    entries.flatMap(([key, value], index) => [
       [`GIT_CONFIG_KEY_${inherited + index}`, key],
       [`GIT_CONFIG_VALUE_${inherited + index}`, value],
     ]),
@@ -253,7 +332,7 @@ export function hostGitEnv(cwd, env) {
   return {
     ...env,
     ...config,
-    GIT_CONFIG_COUNT: String(inherited + HARDENED_GIT_CONFIG.length),
+    GIT_CONFIG_COUNT: String(inherited + entries.length),
     GIT_DIR: gitDir,
     GIT_COMMON_DIR: route.git,
     GIT_WORK_TREE: workTree,
