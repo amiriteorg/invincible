@@ -1122,6 +1122,37 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "in a routed project, the workflows' git takes attributes from the empty tree of the repository's own hash, as git reads its config",
+  async () => {
+    const { root, git, cleanup } = repository();
+    try {
+      // A SHA-256 repository whose config says so with a comment after the value, which git reads as the value alone.
+      const project = NodePath.join(root, "sha256");
+      NodeFS.mkdirSync(project);
+      git(project, "init", "-q", "--object-format=sha256", "-b", "main");
+      git(project, "commit", "-q", "--allow-empty", "-m", "base");
+      const config = NodePath.join(project, ".git", "config");
+      NodeFS.writeFileSync(
+        config,
+        NodeFS.readFileSync(config, "utf8").replace(
+          /objectformat = sha256/,
+          "objectformat = sha256 # the storage hash",
+        ),
+      );
+      await routed(root, project, undefined, async () => {
+        NodeAssert.equal(
+          hostGitEnv(project, {}).GIT_ATTR_SOURCE,
+          "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+        );
+        NodeAssert.equal(await currentBranch(project), "main");
+      });
+    } finally {
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
   "in a routed project, the workflows' git refuses a repository of its own in the project's folders: it would act on the project's",
   async () => {
     const { root, project, git, cleanup } = repository();

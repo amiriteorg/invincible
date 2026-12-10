@@ -444,6 +444,30 @@ type RoutedCall = Extract<HostGitPlace, { readonly kind: "routed" }> & {
 };
 
 /** The names of the hooks git's config defines for `place`, or null where they can't be read. */
+// The repository's hash, as git's own parser reads its config file alone: sha1 where it names none, null where git
+// can't read it or it names one git doesn't know. A comment after the value is git's to drop, not a regex's.
+const objectFormatOf = (commonDir: string) =>
+  Effect.map(
+    execGit(
+      ["config", "--file", NodePath.join(commonDir, "config"), "--get", "extensions.objectformat"],
+      {
+        cwd: "/",
+        env: {
+          ...process.env,
+          GIT_DIR: undefined,
+          GIT_WORK_TREE: undefined,
+          GIT_COMMON_DIR: undefined,
+          GIT_CONFIG: undefined,
+        },
+      },
+    ),
+    ({ code, stdout }) => {
+      if (code === 1 && stdout.trim() === "") return "sha1" as const;
+      const named = code === 0 ? stdout.trim().toLowerCase() : null;
+      return named === "sha1" || named === "sha256" ? named : null;
+    },
+  );
+
 const configuredHooksOf = (place: RoutedCall) =>
   Effect.map(
     execGit(
@@ -552,11 +576,12 @@ const placementOf = Effect.fnUntraced(function* (input: GitInput, options: Placi
       if (!hardened(`hook.${name}.enabled`, "false")) return refused(countless);
     }
   }
-  const format = /^\s*objectformat\s*=\s*sha256\s*$/im.test(
-    small(NodePath.join(place.commonDir, "config")) ?? "",
-  )
-    ? "sha256"
-    : "sha1";
+  const format = yield* objectFormatOf(place.commonDir);
+  if (format === null) {
+    return refused(
+      `${place.commonDir}/config names an object format git can't read here, so no empty tree can be its attributes`,
+    );
+  }
   const routed: HostGitCall = {
     kind: "routed",
     env: { ...env, GIT_ATTR_SOURCE: EMPTY_TREE[format] },

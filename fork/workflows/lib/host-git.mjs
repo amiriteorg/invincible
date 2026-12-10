@@ -264,6 +264,37 @@ function oddIn(git) {
   return null;
 }
 
+// The repository's hash, as git's own parser reads its config file alone: sha1 where it names none, null where git
+// can't read it or it names one git doesn't know. A comment after the value is git's to drop, not a regex's.
+function objectFormatOf(git) {
+  let stdout = "";
+  let code = 0;
+  try {
+    stdout = NodeChildProcess.execFileSync(
+      "git",
+      ["config", "--file", NodePath.join(git, "config"), "--get", "extensions.objectformat"],
+      {
+        cwd: "/",
+        env: {
+          ...process.env,
+          GIT_DIR: undefined,
+          GIT_WORK_TREE: undefined,
+          GIT_COMMON_DIR: undefined,
+          GIT_CONFIG: undefined,
+        },
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+  } catch (error) {
+    code = error.status ?? -1;
+    stdout = error.stdout ?? "";
+  }
+  if (code === 1 && stdout.trim() === "") return "sha1";
+  const named = code === 0 ? stdout.trim().toLowerCase() : null;
+  return named === "sha1" || named === "sha256" ? named : null;
+}
+
 let attrSource;
 // GIT_ATTR_SOURCE came with git 2.41; an older git reads the worktree's attributes whatever it's told (2.40 too).
 const attributesIgnored = () => {
@@ -468,11 +499,12 @@ export function hostGitEnv(cwd, env) {
       [`GIT_CONFIG_VALUE_${inherited + index}`, value],
     ]),
   );
-  const format = /^\s*objectformat\s*=\s*sha256\s*$/im.test(
-    small(NodePath.join(route.git, "config")) ?? "",
-  )
-    ? "sha256"
-    : "sha1";
+  const format = objectFormatOf(route.git);
+  if (format === null) {
+    throw new Error(
+      `${route.git}/config names an object format git can't read here, so no empty tree can be its attributes`,
+    );
+  }
   return {
     ...env,
     ...config,

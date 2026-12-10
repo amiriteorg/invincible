@@ -652,6 +652,37 @@ describe("host git in a routed project finds its repository by what it checked",
       }),
   );
 
+  it.effect(
+    "attributes come from the empty tree of the repository's own hash, as git reads its config",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        // The project made again as a SHA-256 repository, whose config says so with a comment after the value.
+        NodeFS.rmSync(NodePath.join(w.project, ".git"), { recursive: true });
+        git(w.project, "init", "-q", "--object-format=sha256", "-b", "main");
+        git(w.project, "add", "file.txt");
+        git(w.project, "commit", "-q", "-m", "base");
+        const config = NodePath.join(w.project, ".git", "config");
+        NodeFS.writeFileSync(
+          config,
+          NodeFS.readFileSync(config, "utf8").replace(
+            /objectformat = sha256/,
+            "objectformat = sha256 # the storage hash",
+          ),
+        );
+        NodeFS.writeFileSync(NodePath.join(w.project, "file.txt"), "changed\n");
+        const routed = yield* hostGit(w.routeFile);
+        // As T3's diff panel asks: the hardened diff.external is empty, which git takes as a program called "".
+        for (const args of [
+          ["status", "--porcelain"],
+          ["diff", "--no-ext-diff"],
+        ]) {
+          const ran = yield* routed.run(w.project, args);
+          assert.equal(ran.exitCode, 0, `${args[0]}: ${ran.stderr}`);
+        }
+      }),
+  );
+
   it.effect("a worktree's own config is refused unless the route allows it", () =>
     Effect.gen(function* () {
       const w = world();
@@ -981,8 +1012,9 @@ describe("every git the workflows run goes through their host-git.mjs", () => {
       layer,
       /export const spawnGit = \(cwd, args, env, options\) =>\s*NodeChildProcess\.spawn\(\s*"git",\s*\[\.\.\.HOST_GIT, \.\.\.args\],\s*\{\s*\.\.\.options,\s*cwd,\s*env: hostGitEnv\(cwd, env\),?\s*\},?\s*\);/,
     );
-    // Those two, and git's version and the host's own config, read from / with no repository.
-    assert.strictEqual([...layer.matchAll(/NodeChildProcess\.\w+\(\s*"git"/g)].length, 4);
+    // Those two; git's version and the host's own config, read from / with no repository; and the repository's hash, read
+    // from its config file alone.
+    assert.strictEqual([...layer.matchAll(/NodeChildProcess\.\w+\(\s*"git"/g)].length, 5);
   });
 
   it("the route file is root's for every caller but the tests: none of the workflows' source names its stand-in", () => {
