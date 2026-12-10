@@ -502,3 +502,79 @@ NodeTest.test(
     }
   },
 );
+
+// The client's stop alone, loaded from the file: its K waits behind a send that never returns, as the stdin pump's to a
+// broker that reads nothing, and the deadline's clock passes at once, so nothing here waits on time.
+const HELD_STOP = `import importlib.util, os, sys, threading, time
+spec = importlib.util.spec_from_file_location("client", sys.argv[1])
+client = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(client)
+ended, started = threading.Event(), []
+
+
+class Clock:
+    def sleep(self, seconds):
+        pass
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+class Exits:
+    def _exit(self, code):
+        ended.set()
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+
+class Started(threading.Thread):
+    def start(self):
+        started.append(self)
+        super().start()
+
+
+class Threads:
+    Thread = Started
+
+    def __getattr__(self, name):
+        return getattr(threading, name)
+
+
+class Held:
+    def __init__(self):
+        self.sending = threading.Event()
+
+    def send(self, kind, body=b""):
+        self.sending.set()
+        threading.Event().wait()
+
+
+client.time, client.os, client.threading = Clock(), Exits(), Threads()
+woken, wake = os.pipe()
+os.write(wake, b"x")
+link = Held()
+threading.Thread(target=client.stopper, args=(link, woken), daemon=True).start()
+link.sending.wait()
+if not started:
+    print("blocked: K waits behind the pump's send, and no deadline runs")
+    sys.exit(0)
+ended.wait()
+print("ended: the deadline passed, K still waiting")
+`;
+
+NodeTest.test(
+  "a stop ends the client at its deadline, though its K waits behind a send the broker never reads",
+  NEEDS_PYTHON,
+  () => {
+    // -B: loading the file as a module writes no __pycache__ beside it.
+    const said = NodeChildProcess.spawnSync(PYTHON, ["-I", "-B", "-c", HELD_STOP, SHIPPED], {
+      encoding: "utf8",
+    });
+    NodeAssert.equal(
+      said.stdout.trim(),
+      "ended: the deadline passed, K still waiting",
+      said.stderr,
+    );
+  },
+);
