@@ -673,11 +673,13 @@ an agent there reaches that project and nothing else of the zone: not its databa
 - **What runs where.** A launch's folder, resolved (no `..`, no link), is a routed project's if it is the project or its
   worktrees folder, by whole names, or any other worktree of its repository, wherever it is: one whose `.git` file's
   gitdir, read as text (its `..` normalised, no link in or under any `.git` followed), is under the project's `.git`. A
-  folder whose `.git` is a link, or names no gitdir, is refused.
-  There, Invincible-Agent's ACP agent, however its executable is set, runs as root's `client.py`, which asks the broker
-  for the route's `argv` in the VM and sends it the route's `env` and the variables `pass` names, nothing else of the
-  server's: no GitHub token, no `INVAPP_*`, no other provider's key. No other provider's session opens there, and a
-  person's terminal is refused unless the route says `"terminals": "host"`, when it says so as it starts.
+  folder whose `.git` is a link, or names no gitdir, is refused; so is one named in a routed project's folders with a
+  link in it, and a worktree whose gitdir is in them but outside the `.git`, as the host's git writes one from a
+  `commondir` the VM planted: either is the VM's to make. There, Invincible-Agent's ACP agent, however its executable is
+  set, runs as root's `client.py`, which asks the broker for the route's `argv` in the VM and sends it the route's `env`
+  and the variables `pass` names, nothing else of the server's: no GitHub token, no `INVAPP_*`, no other provider's key.
+  No other provider's session opens there, and a person's terminal is refused unless the route says `"terminals":
+  "host"`, when it says so as it starts.
 - **A route not taken is a launch refused.** The file or the client not root's, or in a folder others can write, to /; a
   file named and not there, or not routes of that shape, or whose routes overlap or name a project by another path, not
   there, or no repository; a launch with no folder, or one that can't be resolved; a worktree its VM can't reach (under

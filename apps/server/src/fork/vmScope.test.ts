@@ -261,6 +261,46 @@ describe("a project's agents in its microVM", () => {
   );
 
   it.effect(
+    "a worktree whose gitdir is in a routed project's folders but outside its .git is refused: git writes one from a .git the VM rearranged",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME });
+        const claude = (cwd: string) =>
+          admitOf(routed, { threadId: "t", cwd, driver: "claudeAgent" }).pipe(
+            Effect.map((why) => why ?? ""),
+          );
+        const pointing =
+          /names a gitdir, .*, in .*\/web's folders but outside its \.git, which its VM could have made/;
+        // The VM plants a commondir in the project's .git, naming a copy it made: the host's git, making a thread's
+        // worktree, puts that worktree's gitdir in the copy, with no .git in its path.
+        NodeFS.cpSync(NodePath.join(w.project, ".git"), NodePath.join(w.project, "fake"), {
+          recursive: true,
+        });
+        NodeFS.writeFileSync(NodePath.join(w.project, ".git", "commondir"), "../fake\n");
+        const evil = NodePath.join(w.root, "home", "worktrees", "web", "evil");
+        NodeFS.mkdirSync(NodePath.dirname(evil), { recursive: true });
+        git(w.project, "worktree", "add", "-q", "-b", "evil", evil);
+        const written = NodePath.join(evil, ".git");
+        assert.match(NodeFS.readFileSync(written, "utf8"), /\/web\/fake\/worktrees\/evil\n$/);
+        refusedWith(yield* routed.wrap(launch(evil)), pointing);
+        assert.match(yield* claude(evil), pointing);
+        // Or one git wrote through a .git/worktrees the VM linked elsewhere, resolved: in the project, or in its
+        // worktrees folder; or one named through a link above the project, as the zone's own home may be.
+        NodeFS.symlinkSync(w.projects, NodePath.join(w.root, "linked"));
+        for (const gitdir of [
+          NodePath.join(w.project, "wt", "evil"),
+          NodePath.join(w.projects, ".worktrees", "web", "x", "worktrees", "evil"),
+          NodePath.join(w.root, "linked", "web", "fake", "worktrees", "evil"),
+        ]) {
+          NodeFS.writeFileSync(written, `gitdir: ${gitdir}\n`);
+          refusedWith(yield* routed.wrap(launch(evil)), pointing);
+          assert.match(yield* claude(evil), pointing);
+        }
+      }),
+  );
+
+  it.effect(
     "a terminal in a routed project is refused, unless its route keeps terminals on the host, which it says",
     () =>
       Effect.gen(function* () {
@@ -395,13 +435,19 @@ describe("a project's agents in its microVM", () => {
           yield* routed.wrap(launch(`${w.projects}/other/../web/src`)),
           toClient,
         );
-        // A link is where it leads: out of the project from inside it, or into it from outside.
+        // A link in a routed project's folders is one its VM could have made: refused, wherever it leads.
         const leading = NodePath.join(w.project, "elsewhere");
         NodeFS.symlinkSync(NodePath.join(w.projects, "other"), leading);
-        assert.deepStrictEqual(
-          yield* routed.wrap(launch(leading)),
-          yield* host.wrap(launch(leading)),
-        );
+        const bot = NodePath.join(w.projects, ".worktrees", "web", "bots", "elsewhere");
+        NodeFS.symlinkSync(NodePath.join(w.projects, "other"), bot);
+        for (const linked of [leading, bot]) {
+          refusedWith(yield* routed.wrap(launch(linked)), /has a link in it/);
+          assert.match(
+            (yield* admitOf(routed, { threadId: "t", cwd: linked, driver: "codex" })) ?? "",
+            /has a link in it/,
+          );
+        }
+        // A link into the project from outside it is where it leads.
         NodeFS.symlinkSync(w.project, NodePath.join(w.root, "into"));
         assert.deepStrictEqual(yield* routed.wrap(launch(NodePath.join(w.root, "into"))), toClient);
         // A folder that can't be resolved can't be shown to be outside every route.

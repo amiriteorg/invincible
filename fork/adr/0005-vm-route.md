@@ -22,11 +22,15 @@ its settings, which changes the shape of its launch.
   through one descriptor at each launch and session. The zone's unit names it in `INVAPP_VM_ROUTE`. Named and missing,
   unreadable, or of the wrong shape, it refuses every agent launch and session; `"routes": []` is the way to none.
 - **By repository, not by folder.** A launch or session belongs to a routed project if its folder, resolved, is the
-  project or its worktrees folder, or any worktree of its repository. The repository is the project's own `.git`, a
-  folder (a link, or a file naming another's, refuses the route). A worktree elsewhere is the project's if its `.git`
-  file's gitdir, read as text with its `..` normalised, is under that `.git`: no link in or under any `.git` is followed,
-  since the VM can write a routed project's, and no git runs. A worktree the VM can't reach (a thread's, under the
-  server's home) is refused, as is a folder whose `.git` is a link or names no gitdir.
+  project or its worktrees folder, or any worktree of its repository. A folder is resolved before it's matched, so a
+  link above the routed folders (the zone's own) is followed; a folder named in them with a link in it, which the VM
+  could have made, is refused. The repository is the project's own `.git`, a folder (a link, or a file naming another's,
+  refuses the route). A worktree elsewhere is the project's if its `.git` file's gitdir, read as text with its `..`
+  normalised, is under that `.git`: no link in or under any `.git` is followed, since the VM can write a routed
+  project's, and no git runs. A gitdir in the project's folders but outside its `.git`, as written or resolved, is
+  refused: the VM can have the host's git write one, from a `commondir` it planted or a `.git/worktrees` it linked
+  elsewhere. A worktree the VM can't reach (a thread's, under the server's home) is refused, as is a folder whose `.git`
+  is a link or names no gitdir.
 - **Invincible-Agent alone is routed, by who it is.** Its launch names itself (`agent`, set where it is resolved), so an
   overridden executable is routed too. Any other ACP agent's launch in a routed project is refused, and no other
   provider's session opens there: the AgentScope is asked (`admit`) before every session opens, by the adapter registry
@@ -67,8 +71,9 @@ its settings, which changes the shape of its launch.
   - The project's whole folder, `.git` included, is mounted read-write in the VM. #180 pins `.git` itself and its
     config, hooks and info read-only.
   - The host's git in a routed project, T3's own (the diff panel, commits from the UI, `git worktree add` for a thread)
-    and the workflows', reads what the VM wrote: hooks, fsmonitor, a worktree's `commondir` and `config.worktree`,
-    submodules' git. Sandbox step 2b hardens it or refuses.
+    and the workflows', reads what the VM wrote: hooks, fsmonitor, a `commondir` (the repository's own or a
+    worktree's), `config.worktree`, submodules' git. Routing refuses a worktree whose gitdir that left outside `.git`,
+    but the host's git has run by then. Sandbox step 2b hardens it or refuses.
   - Text generation (Claude's investigate mode, Codex's `exec`) runs on the host in the project's folder, with the
     project's own settings and their hooks, never through the AgentScope. 2b refuses it or runs it without them.
   - The checks gate runs the repository's commands on the host until checks move into the VM (sandbox step 4); 2b
