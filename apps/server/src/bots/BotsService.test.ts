@@ -80,6 +80,8 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
   // Runs once the room-settling transaction has committed, before openRoom goes on.
   readonly afterSettleCommit?: Effect.Effect<void>;
   readonly recordSqlQueries?: Array<string>;
+  // The keys each SELECT returned, when queries are recorded.
+  readonly recordSqlRowKeys?: Array<string>;
   readonly threadShells?: (
     threadId: ThreadId,
   ) => Effect.Effect<
@@ -335,7 +337,20 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
                 if (options?.recordSqlQueries !== undefined && Array.isArray(first)) {
                   options.recordSqlQueries.push(first.join("?"));
                 }
-                return Reflect.apply(target, thisArg, argArray);
+                const statement = Reflect.apply(target, thisArg, argArray);
+                const rowKeys = options?.recordSqlRowKeys;
+                return rowKeys !== undefined &&
+                  Array.isArray(first) &&
+                  first.join("?").includes("SELECT")
+                  ? Effect.tap(
+                      statement as Effect.Effect<ReadonlyArray<{ readonly key?: unknown }>>,
+                      (rows) =>
+                        Effect.sync(() => {
+                          for (const row of rows)
+                            if (typeof row.key === "string") rowKeys.push(row.key);
+                        }),
+                    )
+                  : statement;
               },
               get(target, prop, receiver) {
                 const afterSettle = options?.afterSettleCommit;
@@ -1682,8 +1697,10 @@ describe("BotsService", () => {
         // 1) Registry-first check avoids getByWorkspaceRoot on unregistered / UNC paths; exposes authoritative ceilingInstanceIds.
         let guardSawPendingThread = false;
         const sqlQueries: Array<string> = [];
+        const sqlRowKeys: Array<string> = [];
         const { fullLayer, getByWorkspaceRootCalls, deletedThreadIds } = yield* setup({
           recordSqlQueries: sqlQueries,
+          recordSqlRowKeys: sqlRowKeys,
           providers: [
             {
               driver: ProviderDriverKind.make("claudeAgent"),
@@ -1759,18 +1776,23 @@ describe("BotsService", () => {
               (${"bots/docs/memory"}, ${"{not-valid-json"}, ${"2026-12-09T00:00:00.000Z"}),
               (${"bots/docs/threads/old-run"}, ${"{not-valid-json"}, ${"2026-12-09T00:00:00.000Z"})
           `;
-          // SQL filtering: bots.list and bots.send must filter bot-store keys in SQL rather than scanning all history.
-          sqlQueries.length = 0;
+          // SQL filtering (CodeRabbit r4866338819): bots.list reads the bot record and today's spend, bots.send the
+          // record alone; neither reads past spend, memory or thread rows, which the database must filter out.
+          yield* sql`
+            INSERT INTO workflow_store (key, value_json, updated_at)
+            VALUES (${`bots/docs/spent/${listed.day}`}, ${JSON.stringify({ pricedUsd: 0.1, unpriced: false, runs: [] })}, ${"2026-12-10T00:00:00.000Z"})
+          `;
+          sqlRowKeys.length = 0;
           yield* bots.list({ project: PROJECT_A });
-          assert.isTrue(
-            sqlQueries.some((q) => q.includes("NOT LIKE 'bots/%/%'") && q.includes("LIKE")),
-            `expected SQL-filtered bot+spend query in bots.list, got: ${sqlQueries.join(" | ")}`,
+          assert.deepStrictEqual(
+            sqlRowKeys.filter((key) => key.startsWith("bots/")),
+            ["bots/docs", `bots/docs/spent/${listed.day}`],
           );
-          sqlQueries.length = 0;
+          sqlRowKeys.length = 0;
           yield* bots.send({ project: PROJECT_A, text: "@docs hi" });
-          assert.isTrue(
-            sqlQueries.some((q) => q.includes("NOT LIKE 'bots/%/%'")),
-            `expected SQL-filtered bot-record query in bots.send, got: ${sqlQueries.join(" | ")}`,
+          assert.deepStrictEqual(
+            sqlRowKeys.filter((key) => key.startsWith("bots/")),
+            ["bots/docs"],
           );
 
           // Deleted room thread recovery: deleting the local room thread clears list.room and lets openRoom replace it.
