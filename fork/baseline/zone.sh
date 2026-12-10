@@ -593,9 +593,9 @@ walls_verdict() {
 # hash, the harness it was checked for and whether the zone hides the agent (that harness's). walls_state <commit>
 # <release> <folder> <hash> <harness>; the runner reads release, folder and agent before each task.
 walls_state() {
-  printf 'dropin %s\nlauncher %s\nrelease %s\ncommit %s\nfolder %s\nagent %s\nharness %s\nagent-hidden %s\nwalled %s\n' \
+  printf 'dropin %s\nlauncher %s\nrelease %s\ncommit %s\nfolder %s\nagent %s\nharness %s\nagent-hidden %s\nwalled %s\nhide %s\n' \
     "$(sha256sum < "$DROPIN_DIR/baseline.conf" | cut -d' ' -f1)" "$(sha256sum < "$LAUNCHER" | cut -d' ' -f1)" "$2" "$1" "$3" "$4" \
-    "$5" "$(agent_hidden "$5")" "$(hash_of "$WALLED_RULE")"
+    "$5" "$(agent_hidden "$5")" "$(hash_of "$WALLED_RULE")" "$(hide_state)"
   # The filter and resolver walls made: their containers, the CA and their configs, GitHub's addresses as walls read them,
   # and the egress rule.
   printf 'filter %s\nresolver %s\nca %s\nconf %s\ncorefile %s\nranges %s\negress %s\n' \
@@ -604,6 +604,11 @@ walls_state() {
     "$(hash_of "$FILTER_DIR/nginx.conf")" "$(hash_of "$FILTER_DIR/Corefile")" "$(hash_of "$FILTER_DIR/ranges")" \
     "$(hash_of "$EGRESS_DROPIN_DIR/baseline.conf")-$(hash_of "$EGRESS_RULE")"
 }
+
+# Whether walls proved the installed agent hidden from the team's tool commands (TEAM-BENCH.md, "What is counted"):
+# "proven" only once a wrapper hides it and walls has checked that from the zone's confinement. No wrapper exists yet, so
+# "none", and a held-out batch is refused (run.mjs heldoutHide).
+hide_state() { echo none; }
 
 # A file's hash, or "none" without it.
 hash_of() {
