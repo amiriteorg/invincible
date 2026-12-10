@@ -1885,3 +1885,78 @@ NodeTest.test(
     NodeAssert.deepEqual(busy.calls, []);
   },
 );
+
+// A team or rival batch is priced by the metering proxy: its folder names the meter's commit, a batch never runs on a
+// meter it can't name, and a batch goes on only on the meter it began on (a reinstall between two UTC days changes it).
+NodeTest.test("a batch records the meter it ran on, and goes on only on that one", (t) => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-meter-"));
+  t.after(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+  const a = "cd784591eecc84dfe9ce6ce176f8f7aec2331b30";
+  const b = "678e717228aa0000000000000000000000000000";
+  const file = NodePath.join(dir, "COMMIT");
+  const commit = () => zone(dir, 'METER_COMMIT_FILE="$1"; meter_commit', file);
+  // Missing, unreadable or not a commit: refused, nothing printed for a batch to record.
+  const missing = commit();
+  NodeAssert.equal(missing.code, 1);
+  NodeAssert.match(
+    missing.err,
+    /the meter's commit can't be read \(.*COMMIT\): no batch runs on a meter it can't name/u,
+  );
+  NodeAssert.equal(missing.out, "");
+  NodeFS.writeFileSync(file, "main\n");
+  NodeAssert.match(commit().err, /the meter's commit isn't one \(.*COMMIT: 'main'\)/u);
+  NodeFS.writeFileSync(file, "");
+  NodeAssert.equal(commit().code, 1);
+  if (process.getuid?.() !== 0) {
+    NodeFS.writeFileSync(file, `${a}\n`, { mode: 0o000 });
+    NodeFS.chmodSync(file, 0o000);
+    NodeAssert.match(commit().err, /the meter's commit can't be read/u);
+    NodeFS.chmodSync(file, 0o644);
+  }
+  NodeFS.writeFileSync(file, `${a}\n`);
+  NodeAssert.deepEqual(commit(), { code: 0, out: `${a}\n`, err: "" });
+
+  // The folder's meta names it, for the batches the meter prices.
+  const meta = (harness: string, meter: string) => {
+    const out = NodePath.join(dir, `meta-${harness}.json`);
+    const wrote = zone(dir, 'batch_meta "$@"', out, "f".repeat(40), "refused", harness, "5", meter);
+    NodeAssert.equal(wrote.code, 0, wrote.err);
+    return JSON.parse(NodeFS.readFileSync(out, "utf8"));
+  };
+  for (const harness of ["team", "claude-code", "opencode"])
+    NodeAssert.equal(meta(harness, a).meter, a, harness);
+  NodeAssert.equal(
+    "meter" in meta("wrangler", ""),
+    false,
+    "a batch the meter doesn't price names none",
+  );
+
+  // A resume on another meter, or from a folder that names none, is refused by name.
+  const resume = (meter: string) =>
+    zone(dir, 'same_meter "$@"', NodePath.join(dir, "meta-team.json"), meter);
+  NodeAssert.equal(resume(a).code, 0);
+  const moved = resume(b);
+  NodeAssert.equal(moved.code, 1);
+  NodeAssert.match(
+    moved.err,
+    new RegExp(
+      `^this batch began on meter ${a}; the meter is now ${b}: a new run's folder for this one$`,
+      "mu",
+    ),
+  );
+  const none = zone(dir, 'same_meter "$@"', NodePath.join(dir, "meta-wrangler.json"), a);
+  NodeAssert.match(none.err, /^this batch began on meter \(none recorded\); the meter is now /mu);
+
+  // run() asks for the meter's commit before anything changes, for the batches it prices, and checks a resume with it.
+  const text = NodeFS.readFileSync(ZONE, "utf8");
+  const body = text.slice(text.indexOf("\nrun() {"), text.indexOf("\nteardown() {"));
+  const ask = body.indexOf("team | claude-code | opencode) meter=$(meter_commit) || exit 1 ;;");
+  NodeAssert.ok(ask > 0 && ask < body.indexOf("vm_off || exit 1"), "asked first");
+  NodeAssert.ok(body.includes('[ -z "$meter" ] || same_meter "$out/meta.json" "$meter" || exit 1'));
+  NodeAssert.ok(
+    body.includes(
+      'batch_meta "$out/meta.json" "$commit" "$(cat "$WORK/egress-github" 2> /dev/null || echo unknown)" "$harness" "$version" "$meter"',
+    ),
+  );
+  NodeAssert.match(text, /^METER_COMMIT_FILE=\/opt\/invmeter\/COMMIT$/mu);
+});

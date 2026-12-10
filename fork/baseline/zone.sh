@@ -51,6 +51,8 @@ WALLED_TABLE=invz_${INVAPP_ZONE}_baseline
 METER_PORT=38787
 METER_CGROUP=invz-meter.slice/invz-meter-proxy.slice
 METER_RULE=$ZONE_ETC/baseline/meter.nft
+# The proxy's invincible-agent commit, as its install wrote it: what a team or rival batch's folder names as its meter.
+METER_COMMIT_FILE=/opt/invmeter/COMMIT
 # What walls runs in the zone's mount namespace, as its user (fork/baseline/probe.sh, the runner's too).
 PROBE=$(cat "$HERE/probe.sh")
 # The baseline's filter (fork/baseline/filter; README, "No fix in reach"): nginx on a Docker network of its own, which the
@@ -887,9 +889,54 @@ walls() {
   echo "walls in place for $commit and $harness's batches; the filter refuses the task repositories to the zone's clients"
 }
 
+# The meter's commit (METER_COMMIT_FILE), or exit 1: no batch runs on a meter it can't name.
+meter_commit() {
+  local commit
+  commit=$(cat "$METER_COMMIT_FILE" 2> /dev/null) && [ -n "$commit" ] \
+    || { echo "the meter's commit can't be read ($METER_COMMIT_FILE): no batch runs on a meter it can't name" >&2; return 1; }
+  [[ $commit =~ ^[0-9a-f]{40}$ ]] \
+    || { echo "the meter's commit isn't one ($METER_COMMIT_FILE: '$commit'): no batch runs on a meter it can't name" >&2; return 1; }
+  echo "$commit"
+}
+
+# same_meter <meta.json> <meter>: a batch goes on only on the meter it began on, or exit 1.
+same_meter() {
+  local began
+  began=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("meter", ""))' "$1") || return 1
+  [ "$began" = "$2" ] \
+    || { echo "this batch began on meter ${began:-(none recorded)}; the meter is now $2: a new run's folder for this one" >&2; return 1; }
+}
+
+# batch_meta <meta.json> <commit> <egress> <harness> <version> <meter>: a run folder's meta, the meter's commit where one
+# prices the batch.
+batch_meta() {
+  python3 -I - "$@" << 'PY'
+import datetime, json, sys
+out, commit, egress, harness, version, meter = sys.argv[1:7]
+agents = {
+    "wrangler": f"invincible-agent at {commit} (0.1.0), ACP, its default mode, --max-budget-usd 1 --timeout 2700",
+    "invincible-agent": f"invincible-agent at {commit} (0.1.0), headless (-p -), --max-budget-usd 1 --timeout 2700",
+    "claude-code": f"Claude Code {version}, headless (--print), on DeepSeek's Anthropic endpoint",
+    "opencode": f"OpenCode {version}, headless (run --auto), its own DeepSeek provider",
+    "team": f"invincible-agent at {commit} (0.1.0), ACP, its default mode, through the team workflow, --max-budget-usd {version} --timeout 5400",
+}
+meta = {
+    "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "commit": commit,
+    "harness": harness,
+    "agent": agents[harness],
+    **({"budget": version} if harness == "team" else {}),
+    **({"meter": meter} if meter else {}),
+    "egress": "the baseline filter refused the task repositories to the zone's clients, from the zone and a task's unit"
+    if egress == "refused" else f"GitHub answered the zone's user with {egress}",
+}
+json.dump(meta, open(out, "w"), indent=2)
+PY
+}
+
 run() {
   quiet
-  local out agent commit harness=wrangler version="" arg next=""
+  local out agent commit harness=wrangler version="" arg next="" meter=""
   # The harness the runner gets, seen here too: the run's folder names it, and goes on only with it.
   for arg in "$@"; do
     [ "$next" != harness ] || harness=$arg
@@ -904,6 +951,10 @@ run() {
       [ -n "$version" ] || { echo "the launcher isn't the team's: zone.sh walls --harness team --budget <usd>" >&2; exit 1; }
       ;;
     *) echo "--harness: wrangler, invincible-agent, claude-code, opencode or team" >&2; exit 1 ;;
+  esac
+  # The batches the meter prices name it, before anything changes.
+  case "$harness" in
+    team | claude-code | opencode) meter=$(meter_commit) || exit 1 ;;
   esac
   vm_off || exit 1
   rm -f "$TEARDOWN_OK"
@@ -940,29 +991,10 @@ run() {
     [ "$harness" != team ] \
       || [ "$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("budget", ""))' "$out/meta.json")" = "$version" ] \
       || { echo "$out began with another run budget than \$$version: a new run's folder for this one" >&2; exit 1; }
+    [ -z "$meter" ] || same_meter "$out/meta.json" "$meter" || exit 1
   fi
-  [ -f "$out/meta.json" ] || python3 -I - "$out/meta.json" "$commit" "$(cat "$WORK/egress-github" 2> /dev/null || echo unknown)" \
-    "$harness" "$version" << 'PY'
-import datetime, json, sys
-out, commit, egress, harness, version = sys.argv[1:6]
-agents = {
-    "wrangler": f"invincible-agent at {commit} (0.1.0), ACP, its default mode, --max-budget-usd 1 --timeout 2700",
-    "invincible-agent": f"invincible-agent at {commit} (0.1.0), headless (-p -), --max-budget-usd 1 --timeout 2700",
-    "claude-code": f"Claude Code {version}, headless (--print), on DeepSeek's Anthropic endpoint",
-    "opencode": f"OpenCode {version}, headless (run --auto), its own DeepSeek provider",
-    "team": f"invincible-agent at {commit} (0.1.0), ACP, its default mode, through the team workflow, --max-budget-usd {version} --timeout 5400",
-}
-meta = {
-    "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-    "commit": commit,
-    "harness": harness,
-    "agent": agents[harness],
-    **({"budget": version} if harness == "team" else {}),
-    "egress": "the baseline filter refused the task repositories to the zone's clients, from the zone and a task's unit"
-    if egress == "refused" else f"GitHub answered the zone's user with {egress}",
-}
-json.dump(meta, open(out, "w"), indent=2)
-PY
+  [ -f "$out/meta.json" ] \
+    || batch_meta "$out/meta.json" "$commit" "$(cat "$WORK/egress-github" 2> /dev/null || echo unknown)" "$harness" "$version" "$meter"
   # The runner's unit takes the lock as this step lets it go, and holds it while it runs: no step changes the zone under a
   # batch. flock holds it alone (-o): nothing the runner starts keeps it past the unit.
   systemd-run --unit=invz-baseline --collect --quiet -E HOME=/root -E BASELINE_WORK="$WORK" \
