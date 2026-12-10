@@ -25,8 +25,10 @@ import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/
 import * as Dialog from "../../components/ui/Dialog";
 import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
+import { ListRow } from "../../components/ui/ListRow";
 import { ListSection } from "../../components/ui/ListSection";
 import { ListToggleRow } from "../../components/ui/ListToggleRow";
+import { Menu } from "../../components/ui/Menu";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -63,12 +65,12 @@ function Field(props: {
   readonly keyboardType?: "default" | "decimal-pad";
 }) {
   return (
-    <View className="gap-1 px-5 pt-3">
+    <View className="gap-1">
       <Text className="font-t3-medium text-sm text-foreground">{props.label}</Text>
       <TextInput
         accessibilityLabel={props.label}
         {...(props.hint === undefined ? {} : { accessibilityHint: props.hint })}
-        className={`rounded-xl border border-separator px-3 py-2 text-base text-foreground ${props.multiline ? "min-h-[120px]" : ""}`}
+        className={`rounded-xl border border-separator bg-grouped-card px-3 py-2 text-base text-foreground ${props.multiline ? "min-h-[120px]" : ""}`}
         autoCapitalize="none"
         autoCorrect={false}
         multiline={props.multiline}
@@ -201,9 +203,15 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
           },
         ]}
       />
-      <ScreenScrollView contentInsetAdjustmentBehavior="automatic">
+      <ScreenScrollView
+        contentInsetAdjustmentBehavior="automatic"
+        contentContainerClassName="gap-4 px-5 pt-2 pb-8"
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        automaticallyAdjustKeyboardInsets
+      >
         {error === null ? null : (
-          <Text accessibilityRole="alert" className="px-5 pt-3 text-sm text-danger-foreground">
+          <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
             {error}
           </Text>
         )}
@@ -234,15 +242,25 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
             />
           ))}
         </ListSection>
-        <ListSection title="Model">
-          {(selectedProvider?.models ?? []).map((model) => (
-            <ListChoiceRow
-              key={model.slug}
-              label={model.name}
-              selected={current.model === model.slug}
-              onPress={() => update({ model: model.slug })}
+        <ListSection>
+          <Menu
+            title="Model"
+            actions={(selectedProvider?.models ?? []).map((model) => ({
+              id: model.slug,
+              title: model.name,
+              state: current.model === model.slug ? ("on" as const) : ("off" as const),
+            }))}
+            onPressAction={({ nativeEvent }) => update({ model: nativeEvent.event })}
+          >
+            <ListRow
+              label="Model"
+              detail={
+                selectedProvider?.models.find((model) => model.slug === current.model)?.name ??
+                current.model
+              }
+              onPress={() => {}}
             />
-          ))}
+          </Menu>
         </ListSection>
         <Field
           label="Instructions"
