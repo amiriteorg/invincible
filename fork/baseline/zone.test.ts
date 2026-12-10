@@ -2051,3 +2051,20 @@ NodeTest.test("a team batch runs only the pinned agent, the one TEAM-BENCH pre-r
     "checked before anything changes",
   );
 });
+
+// Walls records whether it proved the install hidden from the team's tool commands: "none" until a wrapper does it, so a
+// held-out batch is refused (run.mjs heldoutHide).
+NodeTest.test("walls records the install's hide, none until a wrapper proves it", () => {
+  NodeAssert.deepEqual(zone(import.meta.dirname, "hide_state"), {
+    code: 0,
+    out: "none\n",
+    err: "",
+  });
+  const text = NodeFS.readFileSync(ZONE, "utf8");
+  const state = text.slice(
+    text.indexOf("\nwalls_state() {"),
+    text.indexOf("\n}\n", text.indexOf("\nwalls_state() {")),
+  );
+  NodeAssert.match(state, /\\nhide %s\\n/u);
+  NodeAssert.match(state, /"\$\(hide_state\)"/u);
+});
