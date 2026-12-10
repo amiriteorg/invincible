@@ -242,8 +242,8 @@ NodeTest.test("a known failure beside an unhandled error fails the gate", () => 
   NodeAssert.doesNotMatch(asked.stdout, /gate passed/);
 });
 
-// The server's shards split one suite by file, and which shard runs a file moves whenever test files are added (#145
-// moved PeerLinks from server9 to server10). A listed server failure is upstream's own in whichever shard it fails.
+// The server's shards split one suite by file, and which shard runs a file moves whenever test files are added (the bots
+// files moved PeerLinks from server9 to server10). A listed server failure is upstream's own in whichever shard it fails.
 NodeTest.test("a known server failure matches in any shard, still once per line", () => {
   const dir = temp();
   const out = NodePath.join(dir, "out");
