@@ -630,35 +630,38 @@ const bot = workflow(
     const merged = yield* step(
       "remember",
       { returns: Merged },
-      Effect.gen(function* () {
-        // Re-verify the bot registration still belongs to this project so a deleted/recreated bot cannot inherit stale memory.
-        const liveRaw = Option.getOrNull(yield* store.entry(botKey(name), Schema.Unknown).get);
-        const liveProject =
-          liveRaw !== null &&
-          typeof liveRaw === "object" &&
-          "project" in liveRaw &&
-          typeof (liveRaw as { readonly project?: unknown }).project === "string"
-            ? (liveRaw as { readonly project: string }).project
-            : null;
-        if (liveProject === null || !sameProject(liveProject, payload.project)) {
-          return { added: 0, forgotten: 0, dropped: [], refused: [] };
-        }
-        // Applied once for the run: a step run again finds its run among those the memory applied (BOTS.md, "Memory").
-        const task = { run: run.id, remember: work.remember, forget: work.forget };
-        let done = applyMemory(null, { ...task, remember: [] });
-        yield* store
-          .entry(memoryKey(name), Schema.Unknown)
-          .update((current: Option.Option<unknown>) => {
-            done = applyMemory(Option.getOrNull(current), task);
-            return done.next;
-          });
-        return {
-          added: done.added.length,
-          forgotten: done.forgotten.length,
-          dropped: done.dropped,
-          refused: done.refused,
-        };
-      }),
+      store.transaction(
+        Effect.gen(function* () {
+          // Re-verify the bot registration still belongs to this project so a deleted/recreated bot cannot inherit stale
+          // memory, in the transaction that writes it: a delete between the two would otherwise be undone.
+          const liveRaw = Option.getOrNull(yield* store.entry(botKey(name), Schema.Unknown).get);
+          const liveProject =
+            liveRaw !== null &&
+            typeof liveRaw === "object" &&
+            "project" in liveRaw &&
+            typeof (liveRaw as { readonly project?: unknown }).project === "string"
+              ? (liveRaw as { readonly project: string }).project
+              : null;
+          if (liveProject === null || !sameProject(liveProject, payload.project)) {
+            return { added: 0, forgotten: 0, dropped: [], refused: [] };
+          }
+          // Applied once for the run: a step run again finds its run among those the memory applied (BOTS.md, "Memory").
+          const task = { run: run.id, remember: work.remember, forget: work.forget };
+          let done = applyMemory(null, { ...task, remember: [] });
+          yield* store
+            .entry(memoryKey(name), Schema.Unknown)
+            .update((current: Option.Option<unknown>) => {
+              done = applyMemory(Option.getOrNull(current), task);
+              return done.next;
+            });
+          return {
+            added: done.added.length,
+            forgotten: done.forgotten.length,
+            dropped: done.dropped,
+            refused: done.refused,
+          };
+        }),
+      ),
     );
 
     let delivery: string | null = null;

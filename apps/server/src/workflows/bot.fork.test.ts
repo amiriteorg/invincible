@@ -8,6 +8,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type * as Schema from "effect/Schema";
@@ -98,7 +99,37 @@ const setup = Effect.fn("botForkTest.setup")(function* (
     recursive: true,
   });
 
-  const database = NodeSqliteClient.layer({ filename: NodePath.join(home, "state.sqlite") });
+  const plainDatabase = NodeSqliteClient.layer({ filename: NodePath.join(home, "state.sqlite") });
+  // Every statement the engine runs, with its parameters and whether a transaction was open.
+  const sqlLog: Array<{
+    readonly params: ReadonlyArray<unknown>;
+    readonly inTransaction: boolean;
+  }> = [];
+  let transactionDepth = 0;
+  const database = Layer.effect(
+    SqlClient.SqlClient,
+    Effect.map(
+      SqlClient.SqlClient,
+      (real) =>
+        new Proxy(real, {
+          apply(target, thisArg, argArray) {
+            sqlLog.push({ params: argArray.slice(1), inTransaction: transactionDepth > 0 });
+            return Reflect.apply(target, thisArg, argArray);
+          },
+          get(target, prop, receiver) {
+            if (prop !== "withTransaction") return Reflect.get(target, prop, receiver);
+            return <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+              target.withTransaction(
+                Effect.acquireUseRelease(
+                  Effect.sync(() => void (transactionDepth += 1)),
+                  () => effect,
+                  () => Effect.sync(() => void (transactionDepth -= 1)),
+                ),
+              );
+          },
+        }),
+    ),
+  ).pipe(Layer.provide(plainDatabase));
   yield* Effect.provide(
     Effect.andThen(WorkflowsMigration, WorkflowSkippedRunsMigration).pipe(
       Effect.andThen(WorkflowRunTagsMigration),
@@ -210,6 +241,7 @@ const setup = Effect.fn("botForkTest.setup")(function* (
     workSteps,
     agentCalls,
     threadPosts,
+    sqlLog,
     setWorkHandler: (
       handler: ((input: { readonly step: string; readonly runId: string }) => Schema.Json) | null,
     ) => {
@@ -604,6 +636,50 @@ describe("bot follow-up budget gate", () => {
 
           assert.equal(agentCalls.length, 0);
           assert.equal(threadPosts.length, 1);
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live(
+    "reads the bot's registration in the same transaction that writes its memory (CodeRabbit r4866338869)",
+    () =>
+      Effect.gen(function* () {
+        const usageByThread = new Map<string, ThreadUsage>();
+        const { project, sqlLog, setWorkHandler, runtime } = yield* setup(usageByThread);
+        setWorkHandler(() => ({
+          answer: "Done.",
+          remember: ["the docs live in docs/"],
+          forget: [],
+          question: null,
+          handoff: null,
+        }));
+        yield* Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          yield* workflows.storeSet("bots/docs", {
+            project,
+            agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true },
+            instructions: "Maintain docs.",
+            budget: { taskUsd: 1, dayUsd: 5 },
+          });
+          const started = yield* workflows.start(
+            "bot",
+            { name: "docs", project, text: "audit docs" },
+            { idempotencyKey: "mem-tx-1" },
+          );
+          const ended = yield* workflows.waitFor(started.runId, (run) => run.endedAt !== null);
+          assert.equal(
+            (ended.result as { readonly memory: { readonly added: number } }).memory.added,
+            1,
+          );
+          const memoryWrite = sqlLog.findIndex(
+            (one) => one.params.includes("bots/docs/memory") && one.params.length > 1,
+          );
+          assert.isAbove(memoryWrite, -1, "the memory was written");
+          const registrationRead = sqlLog
+            .slice(0, memoryWrite)
+            .findLastIndex((one) => one.params.length === 1 && one.params[0] === "bots/docs");
+          assert.isAbove(registrationRead, -1, "the registration was read first");
+          assert.isTrue(sqlLog[registrationRead]!.inTransaction, "inside the memory's transaction");
         }).pipe(Effect.provide(runtime));
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
