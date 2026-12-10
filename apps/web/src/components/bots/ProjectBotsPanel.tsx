@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
 import { useAtomValue } from "@effect/atom-react";
 import {
+  botsCeilingSignature,
   botSpendSummary,
   botsUnsupportedByServer,
   formatBotUsd,
@@ -30,7 +31,7 @@ import {
   SquareIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { randomUUID } from "~/lib/utils";
@@ -258,6 +259,19 @@ export function ProjectBotsPanel({
           input: { project: selectedProject },
         }),
   );
+
+  // bots.list's ceilingInstanceIds come from the server's provider config, so a change there makes the list stale.
+  const ceilingSignature = botsCeilingSignature(
+    useAtomValue(serverEnvironment.configValueAtom(environmentId)),
+  );
+  const seenCeilingSignature = useRef(ceilingSignature);
+  const refreshList = query.refresh;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refetches bots.list when the server's provider config, which it derives ceilingInstanceIds from, changes
+  useEffect(() => {
+    if (seenCeilingSignature.current === ceilingSignature) return;
+    seenCeilingSignature.current = ceilingSignature;
+    refreshList();
+  }, [ceilingSignature, refreshList]);
 
   const deleteBot = useAtomCommand(serverEnvironment.deleteBot);
   const openBotRoom = useAtomCommand(serverEnvironment.openBotRoom);
