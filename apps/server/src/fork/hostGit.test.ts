@@ -25,8 +25,11 @@ const USER_CONFIG = NodePath.join(
   "gitconfig",
 );
 const before = { system: process.env.GIT_CONFIG_NOSYSTEM, global: process.env.GIT_CONFIG_GLOBAL };
+// Someone to commit as, which git checks before any hook or signing: a host whose name has no domain (CI's, Ultra's)
+// has git refuse every commit with no identity before either, so a test that it ran neither would prove nothing.
+const IDENTITY = "[user]\n\tname = t\n\temail = t@t\n";
 beforeAll(() => {
-  NodeFS.writeFileSync(USER_CONFIG, "");
+  NodeFS.writeFileSync(USER_CONFIG, IDENTITY);
   process.env.GIT_CONFIG_NOSYSTEM = "1";
   process.env.GIT_CONFIG_GLOBAL = USER_CONFIG;
 });
@@ -362,7 +365,7 @@ describe("host git in a routed project keeps the host's own credentials and ssh"
       const theirSsh = w.trap("repository-ssh");
       NodeFS.writeFileSync(
         USER_CONFIG,
-        `[credential]\n\thelper = !${helper.script}\n[core]\n\tsshCommand = ${ssh.script}\n`,
+        `${IDENTITY}[credential]\n\thelper = !${helper.script}\n[core]\n\tsshCommand = ${ssh.script}\n`,
       );
       git(w.project, "config", "credential.helper", `!${theirHelper.script}`);
       git(w.project, "config", "core.sshCommand", theirSsh.script);
@@ -376,7 +379,7 @@ describe("host git in a routed project keeps the host's own credentials and ssh"
           env: { GIT_SSH_COMMAND: undefined, GIT_SSH: undefined },
         });
       } finally {
-        NodeFS.writeFileSync(USER_CONFIG, "");
+        NodeFS.writeFileSync(USER_CONFIG, IDENTITY);
       }
       assert.deepStrictEqual(
         {
