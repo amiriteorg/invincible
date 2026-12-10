@@ -48,6 +48,20 @@ func makeEditor(_ value: String, tokensJson: String = "[]") -> T3ComposerEditorV
   return view
 }
 
+// VoiceOver names the field by its label when one is given, by its placeholder otherwise, whichever prop lands first.
+do {
+  let view = makeEditor("")
+  view.setPlaceholder("@docs check the setup")
+  check(view.editor.accessibilityLabel == "@docs check the setup", "Without a label the placeholder names the field")
+  view.setFieldAccessibilityLabel("Room message")
+  check(view.editor.accessibilityLabel == "Room message", "A field label must name the field")
+  view.setPlaceholder("@ops check the deploy")
+  check(view.editor.accessibilityLabel == "Room message", "A later placeholder must not replace the field label")
+  view.setFieldAccessibilityLabel("")
+  check(view.editor.accessibilityLabel == "@ops check the deploy", "Clearing the label falls back to the placeholder")
+  print("Composer accessibility-label checks passed")
+}
+
 // The stack's back gesture waits on drags in the composer, and only while it has focus.
 do {
   let view = makeEditor("hello")
