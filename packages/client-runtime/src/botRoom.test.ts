@@ -12,7 +12,7 @@ import {
   sendKeeperlessRoomDraft,
   validateBotRoomMessage,
   type PendingRoomSendKey,
-} from "./botRoomComposer";
+} from "./botRoom.ts";
 
 const keeperlessRoomList: BotsListResult = {
   project: "/repos/web",
