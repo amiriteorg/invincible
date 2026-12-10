@@ -1,0 +1,252 @@
+import { describe, expect, it } from "vite-plus/test";
+import { ThreadId, type BotsListResult } from "@t3tools/contracts";
+
+import { botFormState, botsRouteProject, botsScreenState } from "./botsScreenModel";
+
+const list: BotsListResult = {
+  project: "/repos/web",
+  projectTag: "project:abcdef012345",
+  workflowsEnabled: true,
+  botWorkflowRegistered: true,
+  roomWorkflowRegistered: true,
+  room: null,
+  roomClaimedBy: null,
+  day: "2026-12-10",
+  bots: [],
+};
+
+describe("the Bots screen's state", () => {
+  it("loads, then shows the list", () => {
+    expect(
+      botsScreenState({
+        data: null,
+        error: null,
+        isPending: true,
+        canOperate: true,
+        connected: true,
+      }),
+    ).toEqual({
+      kind: "loading",
+    });
+    expect(
+      botsScreenState({
+        data: list,
+        error: null,
+        isPending: false,
+        canOperate: true,
+        connected: true,
+      }),
+    ).toEqual({
+      kind: "ready",
+      list,
+      readOnly: false,
+      offline: false,
+      roomCanOpen: true,
+      canSend: false,
+    });
+  });
+
+  it("tells an older server, which has no bots.list, from an error worth retrying", () => {
+    expect(
+      botsScreenState({
+        data: null,
+        error: "Unknown request tag: bots.list",
+        isPending: false,
+        canOperate: true,
+        connected: true,
+      }),
+    ).toEqual({ kind: "unsupported" });
+    // What a server from before bots.list actually answers: its auth layer refuses an unknown method first.
+    expect(
+      botsScreenState({
+        data: null,
+        error: "RPC method bots.list has no declared authorization scope.",
+        isPending: false,
+        canOperate: true,
+        connected: true,
+      }),
+    ).toEqual({ kind: "unsupported" });
+    expect(
+      botsScreenState({
+        data: null,
+        error: "Server unreachable",
+        isPending: false,
+        canOperate: true,
+        connected: true,
+      }),
+    ).toEqual({ kind: "error", message: "Server unreachable" });
+  });
+
+  it("says why bots can't run: workflows off, or a path that isn't a project", () => {
+    expect(
+      botsScreenState({
+        data: { ...list, workflowsEnabled: false },
+        error: null,
+        isPending: false,
+        canOperate: true,
+        connected: true,
+      }).kind,
+    ).toBe("workflowsOff");
+    expect(
+      botsScreenState({
+        data: { ...list, unregistered: "No project is registered at /repos/web." },
+        error: null,
+        isPending: false,
+        canOperate: true,
+        connected: true,
+      }),
+    ).toEqual({ kind: "unregistered", message: "No project is registered at /repos/web." });
+  });
+
+  it("opens a room only with the room workflow and the right to operate; sends once one is open", () => {
+    const open = { ...list, room: { threadId: ThreadId.make("bot-room:1"), keeper: false } };
+    expect(
+      botsScreenState({
+        data: open,
+        error: null,
+        isPending: false,
+        canOperate: true,
+        connected: true,
+      }),
+    ).toMatchObject({ roomCanOpen: false, canSend: true, readOnly: false });
+    expect(
+      botsScreenState({
+        data: open,
+        error: null,
+        isPending: false,
+        canOperate: false,
+        connected: true,
+      }),
+    ).toMatchObject({ canSend: false, readOnly: true });
+    expect(
+      botsScreenState({
+        data: { ...list, roomWorkflowRegistered: false },
+        error: null,
+        isPending: false,
+        canOperate: true,
+        connected: true,
+      }),
+    ).toMatchObject({ roomCanOpen: false });
+    expect(
+      botsScreenState({
+        data: { ...list, roomClaimedBy: "rpc:other" },
+        error: null,
+        isPending: false,
+        canOperate: true,
+        connected: true,
+      }),
+    ).toMatchObject({ roomCanOpen: false });
+  });
+
+  it("while disconnected, keeps the last list but offers nothing that needs the server", () => {
+    const open = { ...list, room: { threadId: ThreadId.make("bot-room:1"), keeper: false } };
+    expect(
+      botsScreenState({
+        data: list,
+        error: null,
+        isPending: false,
+        canOperate: true,
+        connected: false,
+      }),
+    ).toMatchObject({ kind: "ready", offline: true, readOnly: false, roomCanOpen: false });
+    expect(
+      botsScreenState({
+        data: open,
+        error: null,
+        isPending: false,
+        canOperate: true,
+        connected: false,
+      }),
+    ).toMatchObject({ offline: true, canSend: false });
+    expect(
+      botsScreenState({
+        data: null,
+        error: null,
+        isPending: true,
+        canOperate: true,
+        connected: false,
+      }),
+    ).toEqual({ kind: "offline" });
+    expect(
+      botsScreenState({
+        data: null,
+        error: "Transport error",
+        isPending: false,
+        canOperate: true,
+        connected: false,
+      }),
+    ).toEqual({ kind: "offline" });
+  });
+});
+
+describe("the Bots route's project", () => {
+  it("is absent when a link leaves out ?project= or sends an empty one", () => {
+    expect(botsRouteProject(undefined)).toBeNull();
+    expect(botsRouteProject("")).toBeNull();
+    expect(botsRouteProject("  ")).toBeNull();
+    expect(botsRouteProject("/repos/web")).toBe("/repos/web");
+  });
+});
+
+describe("the bot form's state", () => {
+  const record = {
+    agent: { instanceId: "claude", model: "claude-opus-5-5" },
+    instructions: "Look after the README.",
+    deliver: "answer",
+    base: "main",
+    budget: { taskUsd: 2, dayUsd: 5 },
+    listen: false,
+  } as unknown as NonNullable<BotsListResult["bots"][number]["record"]>;
+  const withDocs: BotsListResult = {
+    ...list,
+    bots: [
+      { name: "docs", record, problems: [], activeRuns: [], spentToday: null, dayReached: null },
+    ] as unknown as BotsListResult["bots"],
+  };
+  const base = { error: null, canOperate: true, connected: true };
+
+  it("adds a bot only while it may change bots and is connected", () => {
+    expect(botFormState({ ...base, name: undefined, data: list })).toEqual({
+      kind: "form",
+      existing: null,
+      canSave: true,
+      canDelete: false,
+    });
+    expect(botFormState({ ...base, name: undefined, data: list, canOperate: false })).toMatchObject(
+      {
+        canSave: false,
+      },
+    );
+    expect(botFormState({ ...base, name: undefined, data: list, connected: false })).toMatchObject({
+      canSave: false,
+    });
+  });
+
+  it("edits only a bot whose record loaded, and waits while the list loads", () => {
+    expect(botFormState({ ...base, name: "docs", data: withDocs })).toEqual({
+      kind: "form",
+      existing: record,
+      canSave: true,
+      canDelete: true,
+    });
+    expect(botFormState({ ...base, name: "docs", data: withDocs, connected: false })).toMatchObject(
+      { canSave: false, canDelete: false },
+    );
+    expect(botFormState({ ...base, name: "docs", data: null })).toEqual({ kind: "loading" });
+    expect(
+      botFormState({ ...base, name: "docs", data: null, error: "Server unreachable" }),
+    ).toEqual({ kind: "unavailable", message: "Server unreachable" });
+    expect(botFormState({ ...base, name: "gone", data: withDocs })).toEqual({
+      kind: "unavailable",
+      message: "@gone is no longer in this project.",
+    });
+    const broken = {
+      ...withDocs,
+      bots: [{ ...withDocs.bots[0]!, record: null, problems: ["bad budget"] }],
+    } as BotsListResult;
+    expect(botFormState({ ...base, name: "docs", data: broken })).toEqual({
+      kind: "unavailable",
+      message: "bad budget",
+    });
+  });
+});
