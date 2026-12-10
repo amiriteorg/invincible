@@ -363,7 +363,9 @@ function placeIn(at, routes) {
   let root = at;
   while (root !== "/" && !exists(NodePath.join(root, ".git"))) root = NodePath.dirname(root);
   for (const route of routes) {
-    if (inside(at, route.project)) return { route, gitDir: route.git, workTree: route.project };
+    if (inside(at, route.project) && root === route.project) {
+      return { route, gitDir: route.git, workTree: route.project };
+    }
     const record = recordOf(route.git, root);
     if (record !== null) {
       // GIT_COMMON_DIR rules config and objects, but git (2.39 to 2.55) still takes refs from the commondir file: one
@@ -374,6 +376,10 @@ function placeIn(at, routes) {
         throw new Error(`${record}/commondir names ${named ?? "nothing"}, not ${route.git}`);
       }
       return { route, gitDir: record, workTree: root };
+    }
+    // git there would find that one, not the project's: placing it as the project's would act on another repository.
+    if (inside(at, route.project)) {
+      throw new Error(`${root} is a repository of its own in ${route.project}'s folders`);
     }
     if (inside(at, route.worktrees)) {
       throw new Error(

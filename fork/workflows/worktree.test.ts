@@ -1122,6 +1122,27 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "in a routed project, the workflows' git refuses a repository of its own in the project's folders: it would act on the project's",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    try {
+      // A repository the VM made, or vendored, inside the project: git there is that one's, never the project's.
+      const nested = NodePath.join(project, "vendor", "lib");
+      NodeFS.mkdirSync(nested, { recursive: true });
+      git(nested, "init", "-q", "-b", "main");
+      await routed(root, project, undefined, async () => {
+        const why = /vendor\/lib is a repository of its own in .*'s folders/;
+        NodeAssert.throws(() => hostGitEnv(nested, {}), why);
+        await NodeAssert.rejects(currentBranch(nested), why);
+        NodeAssert.equal(await currentBranch(project), "main");
+      });
+    } finally {
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
   "in a routed project, the workflows' git refuses a link or a FIFO anywhere in .git: it would write, read or wait through it",
   async () => {
     for (const [what, why] of [
