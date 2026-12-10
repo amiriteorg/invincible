@@ -264,38 +264,58 @@ describe("a project's agents in its microVM", () => {
     "a worktree whose gitdir is in a routed project's folders but outside its .git is refused: git writes one from a .git the VM rearranged",
     () =>
       Effect.gen(function* () {
-        const w = world();
-        const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME });
-        const claude = (cwd: string) =>
-          admitOf(routed, { threadId: "t", cwd, driver: "claudeAgent" }).pipe(
-            Effect.map((why) => why ?? ""),
-          );
         const pointing =
           /names a gitdir, .*, in .*\/web's folders but outside its \.git, which its VM could have made/;
-        // The VM plants a commondir in the project's .git, naming a copy it made: the host's git, making a thread's
-        // worktree, puts that worktree's gitdir in the copy, with no .git in its path.
-        NodeFS.cpSync(NodePath.join(w.project, ".git"), NodePath.join(w.project, "fake"), {
-          recursive: true,
-        });
-        NodeFS.writeFileSync(NodePath.join(w.project, ".git", "commondir"), "../fake\n");
-        const evil = NodePath.join(w.root, "home", "worktrees", "web", "evil");
-        NodeFS.mkdirSync(NodePath.dirname(evil), { recursive: true });
-        git(w.project, "worktree", "add", "-q", "-b", "evil", evil);
-        const written = NodePath.join(evil, ".git");
-        assert.match(NodeFS.readFileSync(written, "utf8"), /\/web\/fake\/worktrees\/evil\n$/);
-        refusedWith(yield* routed.wrap(launch(evil)), pointing);
-        assert.match(yield* claude(evil), pointing);
-        // Or one git wrote through a .git/worktrees the VM linked elsewhere, resolved: in the project, or in its
-        // worktrees folder; or one named through a link above the project, as the zone's own home may be.
-        NodeFS.symlinkSync(w.projects, NodePath.join(w.root, "linked"));
-        for (const gitdir of [
-          NodePath.join(w.project, "wt", "evil"),
-          NodePath.join(w.projects, ".worktrees", "web", "x", "worktrees", "evil"),
-          NodePath.join(w.root, "linked", "web", "fake", "worktrees", "evil"),
-        ]) {
-          NodeFS.writeFileSync(written, `gitdir: ${gitdir}\n`);
-          refusedWith(yield* routed.wrap(launch(evil)), pointing);
-          assert.match(yield* claude(evil), pointing);
+        // The review's two: the VM gives its project's folder a HEAD, and objects and refs leading into .git, so it
+        // passes for a git directory, then links .git/worktrees into it, or points .git's commondir at it. The host's
+        // git, making a thread's worktree, writes it a gitdir in the project with no .git in its path.
+        for (const [how, written] of [
+          ["link", "/web/x/feature"],
+          ["commondir", "/web/worktrees/feature"],
+        ] as const) {
+          const w = world();
+          const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME });
+          const placed = (cwd: string) =>
+            Effect.gen(function* () {
+              refusedWith(yield* routed.wrap(launch(cwd)), pointing);
+              assert.match(
+                (yield* admitOf(routed, { threadId: "t", cwd, driver: "claudeAgent" })) ?? "",
+                pointing,
+              );
+              refusedWith(
+                yield* routed.wrap(
+                  launch(cwd, { name: "terminal", command: "/bin/zsh", args: ["-l"], agent: null }),
+                ),
+                pointing,
+              );
+            });
+          NodeFS.writeFileSync(NodePath.join(w.project, "HEAD"), "ref: refs/heads/main\n");
+          NodeFS.symlinkSync(".git/objects", NodePath.join(w.project, "objects"));
+          NodeFS.symlinkSync(".git/refs", NodePath.join(w.project, "refs"));
+          if (how === "link") {
+            NodeFS.mkdirSync(NodePath.join(w.project, "x"));
+            NodeFS.symlinkSync("../x", NodePath.join(w.project, ".git", "worktrees"));
+          } else {
+            NodeFS.writeFileSync(NodePath.join(w.project, ".git", "commondir"), "..\n");
+          }
+          const feature = NodePath.join(w.root, "home", "worktrees", "web", "feature");
+          NodeFS.mkdirSync(NodePath.dirname(feature), { recursive: true });
+          git(w.project, "worktree", "add", "-q", "-b", "feature", feature);
+          const dotgit = NodePath.join(feature, ".git");
+          assert.match(NodeFS.readFileSync(dotgit, "utf8"), new RegExp(`${written}\\n$`));
+          // Invincible-Agent, another provider's session, a terminal: none of them on the host.
+          yield* placed(feature);
+          if (how !== "link") continue;
+          // Or a gitdir like it given as text: in its worktrees folder, or named through a link above the project, as
+          // the zone's own home may be.
+          NodeFS.symlinkSync(w.projects, NodePath.join(w.root, "linked"));
+          for (const gitdir of [
+            NodePath.join(w.projects, ".worktrees", "web", "x", "worktrees", "feature"),
+            NodePath.join(w.root, "linked", "web", "x", "feature"),
+          ]) {
+            NodeFS.writeFileSync(dotgit, `gitdir: ${gitdir}\n`);
+            yield* placed(feature);
+          }
         }
       }),
   );
@@ -438,9 +458,12 @@ describe("a project's agents in its microVM", () => {
         // A link in a routed project's folders is one its VM could have made: refused, wherever it leads.
         const leading = NodePath.join(w.project, "elsewhere");
         NodeFS.symlinkSync(NodePath.join(w.projects, "other"), leading);
-        const bot = NodePath.join(w.projects, ".worktrees", "web", "bots", "elsewhere");
-        NodeFS.symlinkSync(NodePath.join(w.projects, "other"), bot);
-        for (const linked of [leading, bot]) {
+        // Or a worktree folder it reaches swapped for a link to a folder of the host's.
+        const run1 = NodePath.join(w.projects, ".worktrees", "web", "bots", "run1");
+        NodeFS.rmSync(run1, { recursive: true });
+        NodeFS.mkdirSync(NodePath.join(w.root, "host-folder"));
+        NodeFS.symlinkSync(NodePath.join(w.root, "host-folder"), run1);
+        for (const linked of [leading, run1]) {
           refusedWith(yield* routed.wrap(launch(linked)), /has a link in it/);
           assert.match(
             (yield* admitOf(routed, { threadId: "t", cwd: linked, driver: "codex" })) ?? "",

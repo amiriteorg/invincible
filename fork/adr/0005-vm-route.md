@@ -65,7 +65,11 @@ its settings, which changes the shape of its launch.
 - Threads in worktrees under the server's home are refused until worktrees move under `projects/.worktrees/<name>`
   (sandbox step 3).
 - **Covered today, by this decision alone:** which launches and sessions go to the VM, and which are refused; the VM's
-  process gets the route's environment only; nothing the route can't take runs on the host.
+  process gets the route's environment only. A launch or session in a routed repository that the route can't place for
+  certain is refused, not run on the host: a worktree whose gitdir, as written or resolved, is in the project's folders
+  but outside its `.git` (the VM can steer the gitdir the host's git writes), and a folder named in the project's
+  folders with a link in it. So nothing the route can't take runs on the host, as far as routing reads it: the host's
+  own git in the project is the next point's.
 - **Not covered today**, each closed before the gate opens (#180, sandbox step 2b), none of it reachable while no VM
   can start:
   - The project's whole folder, `.git` included, is mounted read-write in the VM. #180 pins `.git` itself and its
@@ -73,7 +77,9 @@ its settings, which changes the shape of its launch.
   - The host's git in a routed project, T3's own (the diff panel, commits from the UI, `git worktree add` for a thread)
     and the workflows', reads what the VM wrote: hooks, fsmonitor, a `commondir` (the repository's own or a
     worktree's), `config.worktree`, submodules' git. Routing refuses a worktree whose gitdir that left outside `.git`,
-    but the host's git has run by then. Sandbox step 2b hardens it or refuses.
+    but the host's git has run by then. Sandbox step 2b's host git refuses a main repository's `commondir`, and a
+    `.git/worktrees` that isn't a folder of its own, for every call, `git worktree add` among them; it hardens the rest
+    or refuses.
   - Text generation (Claude's investigate mode, Codex's `exec`) runs on the host in the project's folder, with the
     project's own settings and their hooks, never through the AgentScope. 2b refuses it or runs it without them.
   - The checks gate runs the repository's commands on the host until checks move into the VM (sandbox step 4); 2b
