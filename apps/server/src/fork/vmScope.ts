@@ -93,8 +93,11 @@ const real = (path: string) => {
   }
 };
 
-/** Why `folder` and each folder above it, to /, isn't root's alone (or `owner`'s, root's stand-in in tests), or null. */
-function trustedFolders(folder: string, owner: number, what: string): string | null {
+/**
+ * Why `folder` and each folder above it, to `top`, isn't root's alone (or `owner`'s), or null. `top` is / but in tests,
+ * whose folders above their own tree may be anyone's: Ultra runs them in a user namespace, where root's files are nobody's.
+ */
+function trustedFolders(folder: string, owner: number, what: string, top: string): string | null {
   for (let at = folder; ; at = NodePath.dirname(at)) {
     const stat = NodeFS.lstatSync(at);
     if (!stat.isDirectory()) return `${at}, above ${what}, isn't a folder`;
@@ -104,7 +107,7 @@ function trustedFolders(folder: string, owner: number, what: string): string | n
     if ((stat.mode & 0o022) !== 0 && !sticky) {
       return `the folder ${at} above ${what} is root's, but others can write it`;
     }
-    if (at === "/") return null;
+    if (at === top || at === "/") return null;
   }
 }
 
@@ -116,6 +119,7 @@ function rootsFile(
   path: string,
   owner: number,
   what: string,
+  top: string,
 ): { readonly text: string } | { readonly missing: true } | { readonly refused: string } {
   let folder: string;
   try {
@@ -124,7 +128,7 @@ function rootsFile(
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { missing: true };
     return { refused: `${what} ${path} can't be read: ${String(error)}` };
   }
-  const problem = trustedFolders(folder, owner, what);
+  const problem = trustedFolders(folder, owner, what, top);
   if (problem !== null) return { refused: problem };
   let fd: number;
   try {
@@ -226,9 +230,9 @@ function repositoryOf(
 
 const refused = (reason: string): Routes => ({ kind: "refused", reason });
 
-function loadRoutes(routeFile: string, owner: number): Routes {
+function loadRoutes(routeFile: string, owner: number, top: string): Routes {
   if (!plainPath(routeFile)) return refused(`the route file ${routeFile} isn't an absolute path`);
-  const file = rootsFile(routeFile, owner, "the route file");
+  const file = rootsFile(routeFile, owner, "the route file", top);
   if ("missing" in file) {
     return refused(
       `INVAPP_VM_ROUTE names ${routeFile}, which isn't there: no agent starts until it is, with routes, or with "routes": [] for none`,
@@ -278,7 +282,7 @@ function loadRoutes(routeFile: string, owner: number): Routes {
     if (!stat.isDirectory()) return refused(`the route for ${project}: its .git isn't a folder`);
     routes.push({ project, worktrees, git, terminals: terminals ?? "refuse" });
   }
-  const client = rootsFile(decoded.value.client, owner, "the client");
+  const client = rootsFile(decoded.value.client, owner, "the client", top);
   if ("missing" in client) return refused(`the client ${decoded.value.client} isn't there`);
   if ("refused" in client) return refused(client.refused);
   return { kind: "on", client: decoded.value.client, routes };
@@ -328,16 +332,17 @@ const refusal = (reason: string): AgentScopeCommand => ({
 /**
  * `inner`, with `routeFile`'s routes (fork/adr/0005): Invincible-Agent's ACP launches in a routed project or its worktrees
  * folder run as the zone's client under `inner`'s scope, and the rest in a routed repository are refused, but for terminals
- * the route keeps on the host. `owner` is root's uid, which the files and the folders above them must have; null
- * `routeFile` is `inner` as it is.
+ * the route keeps on the host. `owner` is root's uid, which the files and the folders above them must have, up to `top`
+ * (/): both root's and / but in tests. Null `routeFile` is `inner` as it is.
  */
 export function vmRouted(
   inner: AgentScopeShape,
-  options: { readonly routeFile: string | null; readonly owner?: number },
+  options: { readonly routeFile: string | null; readonly owner?: number; readonly top?: string },
 ): AgentScopeShape {
   const routeFile = options.routeFile;
   if (routeFile === null) return inner;
   const owner = options.owner ?? 0;
+  const top = options.top ?? "/";
   return {
     ...inner,
     wrap: (input) =>
@@ -352,7 +357,7 @@ export function vmRouted(
                 : "agent";
         // Other providers' launches carry no folder: their sessions are admitted, or not, by `admit`.
         if (kind === null) return inner.wrap(input);
-        const routes = loadRoutes(routeFile, owner);
+        const routes = loadRoutes(routeFile, owner, top);
         if (routes.kind === "off") return inner.wrap(input);
         if (routes.kind === "refused") return Effect.succeed(refusal(routes.reason));
         if (input.cwd === undefined) {
@@ -418,7 +423,7 @@ export function vmRouted(
       }),
     admit: ({ cwd, driver }) =>
       Effect.sync(() => {
-        const routes = loadRoutes(routeFile, owner);
+        const routes = loadRoutes(routeFile, owner, top);
         if (routes.kind === "off") return null;
         if (routes.kind === "refused") return routes.reason;
         // A session in no folder isn't a project's.
@@ -448,14 +453,14 @@ const zoneRouteFile = Effect.map(HostProcess.Environment, (env) => {
 
 /**
  * `below`, with the zone's routes: its AgentScope wrapped by `vmRouted`, which takes its place for every layer above.
- * `owner` is root's uid but in tests.
+ * `owner` is root's uid, and `top` /, but in tests.
  */
-export const routing = <ROut, E, RIn>(below: Layer.Layer<ROut, E, RIn>, owner = 0) =>
+export const routing = <ROut, E, RIn>(below: Layer.Layer<ROut, E, RIn>, owner = 0, top = "/") =>
   Layer.effect(
     AgentScope,
     Effect.gen(function* () {
       const inner = yield* AgentScope;
-      return vmRouted(inner, { routeFile: yield* zoneRouteFile, owner });
+      return vmRouted(inner, { routeFile: yield* zoneRouteFile, owner, top });
     }),
   ).pipe(Layer.provideMerge(below));
 
