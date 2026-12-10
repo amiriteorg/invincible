@@ -52,15 +52,16 @@ and the room is told why. Both `bots.set` and task start (`threads.provider`) re
 instances, and unknown instances are refused.
 
 Beside the record, the store holds the bot's memory, `bots/<name>/memory` (see "Memory"), each day's spend,
-`bots/<name>/spent/<YYYY-MM-DD>`, and the thread of each task, `bots/<name>/threads/<run>`, until its run's `onEnd`
-has counted its spend.
+`bots/<name>/spent/<YYYY-MM-DD>`, the thread of each task, `bots/<name>/threads/<run>`, until its run's `onEnd`
+has counted its spend, and its generation, `bots/<name>/generation` (see "Memory").
 
 Set a record with the Bots panel (`bots.set`, which requires `source-control:write` in addition to
 `orchestration:operate` when `deliver` is `"branch"` or `"pr"`). `t3_workflow` `store_set` and `store_delete` refuse
 `rooms/` and `bots/` keys so agents cannot alter bot records or mark arbitrary threads keeper-less; workflows' own store
 API and the `bots.*` RPCs are the writers, while `invapp workflow store list bots/docs/` remains readable. A change
-reaches the bot's next task, not one already under way. Deleting a bot via `bots.delete` removes both `bots/<name>` and
-`bots/<name>/memory` while keeping `bots/<name>/spent/*` so delete-and-recreate cannot reset the daily cap.
+reaches the bot's next task, not one already under way. Deleting a bot via `bots.delete` removes `bots/<name>`,
+`bots/<name>/memory` and `bots/<name>/generation` while keeping `bots/<name>/spent/*` so delete-and-recreate cannot reset
+the daily cap.
 
 ## The room
 
@@ -242,6 +243,10 @@ A bot keeps up to 50 lines of up to 200 characters each.
   workflow can't import the server's code, so `lib/bot.mjs` repeats those shapes. The report names a refused line by
   why, never by what it says.
 - **Past 50 lines,** the oldest go, and the report names them.
+- **Whose memory:** `bots.set` stamps a new generation when it creates a bot and keeps it across edits. A task notes the
+  generation it starts with and writes memory only while the bot is still that generation in the same project, so a bot
+  deleted and recreated under the same name never gets an older task's lines. A bot created before generations has
+  none, and its tasks check the project alone.
 - **The merge** is one `entry.update`, atomic, and applies once a run: the memory, `{ lines, applied }`, keeps the last
   50 runs it applied. A step run again finds its run there and changes nothing, so an update made before the step was
   journaled isn't made twice, even after another run's.

@@ -95,10 +95,13 @@ export function workBrief({ task, branch, base }) {
   ].join("\n");
 }
 
-/** After the checks passed: push that commit and open the pull request, with the workflow's `body` if it gives one. */
+/**
+ * After the checks passed and the workflow pushed that commit: open the pull request from it, with the workflow's
+ * `body` if it gives one. The agent pushes nothing: in a project's microVM it has no credentials to push with.
+ */
 export function openBrief({ branch, base, head, body }) {
   return [
-    `The checks passed on ${head}. Push the branch ${branch} as it is and open a pull request into ${base} with pull_request_create. Change no file first.`,
+    `The workflow pushed your branch ${branch} to origin at ${head}, the commit the checks passed. Open a pull request from it into ${base} with pull_request_create (head ${branch}, base ${base}). Change no file and push nothing.`,
     ...(body === undefined
       ? []
       : [
@@ -109,11 +112,6 @@ export function openBrief({ branch, base, head, body }) {
         ]),
     "Reply with the pull request's URL.",
   ].join("\n");
-}
-
-/** After the checks passed on a later commit: push it to the open pull request. */
-export function pushBrief({ branch, head }) {
-  return `The checks passed on ${head}. Push the branch ${branch} as it is, to its open pull request. Change no file first.`;
 }
 
 /** The pull request's CI failed: the names of the failed checks go to the agent fenced, as data. */

@@ -1,7 +1,7 @@
 // Run: node --test fork/ultra/vm/broker.test.ts. The microVM broker (broker.py) and its VMs' supervisor (sv.py), hostile
 // inputs first: the broker runs as the zone's user, behind a driver that accepts as systemd does and records each bind mount
 // (root's) as the folder its descriptor names; a stand-in docker records each call with its whole environment, and its exec
-// runs sv.py here, as a VM would. Kata itself is tried on Ultra.
+// runs sv.py here, as a VM would, for the zone's client (client.py) too. Kata itself is tried on Ultra.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
@@ -252,6 +252,13 @@ function zone(options: { user?: string; settings?: string[] } = {}) {
     NodeFS.mkdirSync(folder, { recursive: true });
   }
   NodeFS.writeFileSync(NodePath.join(projects, "proj/marker"), "A\n");
+  // Each project a git folder, as a zone's are: its VM gets .git/config, hooks and info read-only.
+  for (const name of ["proj", "proj2"]) {
+    const git = NodePath.join(projects, name, ".git");
+    NodeFS.mkdirSync(NodePath.join(git, "hooks"), { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(git, "info"));
+    NodeFS.writeFileSync(NodePath.join(git, "config"), "[core]\n\trepositoryformatversion = 0\n");
+  }
   NodeFS.mkdirSync(NodePath.join(dir, "sockets"));
   NodeFS.writeFileSync(NodePath.join(dir, "driver.py"), DRIVER);
   NodeFS.writeFileSync(
@@ -397,7 +404,17 @@ function talk(
   );
 }
 
-const line = (request: unknown) => Buffer.from(`${JSON.stringify(request)}\n`);
+const bare = (request: unknown) => Buffer.from(`${JSON.stringify(request)}\n`);
+// As a client from sandbox step 2b on says it, an ask that starts a VM says the host is hardened.
+const line = (request: unknown) =>
+  bare(
+    request !== null &&
+      typeof request === "object" &&
+      ["ensure", "exec"].includes((request as { op?: unknown }).op as string) &&
+      !("hostHardened" in request)
+      ? { ...request, hostHardened: true }
+      : request,
+  );
 const env = (vars: Record<string, string>) => frame("E", JSON.stringify(vars));
 // The pids a command printed, one a line, whole lines only: a pid cut across two frames is no pid yet.
 const pids = (seen: Frame[]) =>
@@ -508,11 +525,16 @@ NodeTest.test(
       NodeAssert.deepEqual(reply, { ok: true, vm: "started" });
       NodeAssert.equal(NodeFS.readlinkSync(project), "/etc", "the name was swapped");
       const pinned = Object.entries(t1.pins());
+      // Its .git's parts too, from the project as it was checked: never through the name swapped after.
       NodeAssert.deepEqual(
         pinned.map(([target, folder]) => [NodePath.basename(target), folder]),
         [
           ["project", `${project}.old`],
           ["worktrees", `${t1.projects}/.worktrees/proj`],
+          ["git", `${project}.old/.git`],
+          ["git-config", `${project}.old/.git/config`],
+          ["git-hooks", `${project}.old/.git/hooks`],
+          ["git-info", `${project}.old/.git/info`],
         ],
       );
       const run = t1.runs()[0]!.argv;
@@ -556,6 +578,17 @@ NodeTest.test(
         [{ ...exec, cwd: "/etc" }, /^cwd isn't in the project or its worktrees/],
         [{ ...exec, cwd: `${project}/../..` }, /^cwd isn't in the project or its worktrees/],
         [{ ...exec, cwd: `${project}/./x` }, /^cwd isn't in the project or its worktrees/],
+        // No VM for a client from before the host's git was hardened (sandbox step 2b): it doesn't say so.
+        [
+          bare({ op: "ensure", project }),
+          /^no VM starts for a client that doesn't say the host is hardened/,
+        ],
+        [bare(exec), /^no VM starts for a client that doesn't say the host is hardened/],
+        [
+          bare({ op: "ensure", project, hostHardened: false }),
+          /^no VM starts for a client that doesn't say the host is hardened/,
+        ],
+        [bare({ op: "stop", project, hostHardened: true }), /^not a request: /],
       ] as const) {
         await refused(t1, request, why);
       }
@@ -633,6 +666,10 @@ NodeTest.test(
         [
           `type=bind,source=<dir>/state/${id}/project,target=<dir>/home/projects/proj`,
           `type=bind,source=<dir>/state/${id}/worktrees,target=<dir>/home/projects/.worktrees/proj`,
+          `type=bind,source=<dir>/state/${id}/git,target=<dir>/home/projects/proj/.git`,
+          `type=bind,source=<dir>/state/${id}/git-config,target=<dir>/home/projects/proj/.git/config,readonly`,
+          `type=bind,source=<dir>/state/${id}/git-hooks,target=<dir>/home/projects/proj/.git/hooks,readonly`,
+          `type=bind,source=<dir>/state/${id}/git-info,target=<dir>/home/projects/proj/.git/info,readonly`,
           "type=bind,source=<here>/sv.py,target=/invz/sv.py,readonly",
         ],
       );
@@ -655,6 +692,348 @@ NodeTest.test(
     } finally {
       t1.done();
     }
+  },
+);
+
+NodeTest.test(
+  "a project's .git/config, hooks and info go to its VM read-only, each as checked; one that isn't is refused",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      const git = NodePath.join(project, ".git");
+      const part = (name: string) => NodePath.join(git, name);
+      // A symlink in place of the config is never followed, whatever it names.
+      NodeFS.renameSync(part("config"), part("config.real"));
+      NodeFS.symlinkSync(part("config.real"), part("config"));
+      await refused(t1, { op: "ensure", project }, /\.git\/config can't be pinned read-only/);
+      NodeFS.unlinkSync(part("config"));
+      // A part that's missing is named, with how to make it: never made by the VM.
+      const initFix = "run `git init` in the project";
+      const missing = (name: string, fix: string) =>
+        new RegExp(
+          `/proj/\\.git${name} is missing, so it can't be pinned read-only for its VM: ${fix.replaceAll(".", "\\.")}$`,
+        );
+      await refused(t1, { op: "ensure", project }, missing("/config", initFix));
+      NodeFS.renameSync(part("config.real"), part("config"));
+      // Nor in place of the hooks, which may be missing no more than the config.
+      NodeFS.renameSync(part("hooks"), part("hooks.real"));
+      NodeFS.symlinkSync(part("hooks.real"), part("hooks"));
+      await refused(t1, { op: "ensure", project }, /\.git\/hooks can't be pinned read-only/);
+      NodeFS.unlinkSync(part("hooks"));
+      const folderFix = `${initFix}, or create .git/hooks and .git/info`;
+      await refused(t1, { op: "ensure", project }, missing("/hooks", folderFix));
+      NodeFS.renameSync(part("hooks.real"), part("hooks"));
+      NodeFS.renameSync(part("info"), part("info.real"));
+      await refused(t1, { op: "ensure", project }, missing("/info", folderFix));
+      NodeFS.renameSync(part("info.real"), part("info"));
+      // A project with no .git: its VM could make one, with hooks the host's git would run.
+      NodeFS.renameSync(git, `${git}.away`);
+      await refused(t1, { op: "ensure", project }, missing("", initFix));
+      // Nor .git itself a symlink to another repository's, or a file naming one: either is what a VM could make.
+      const notAFolder =
+        /\/proj\/\.git can't be pinned read-only for its VM: \.git: not a folder with no symlink on the way \(.+\)$/;
+      NodeFS.symlinkSync(`${git}.away`, git);
+      await refused(t1, { op: "ensure", project }, notAFolder);
+      NodeFS.unlinkSync(git);
+      NodeFS.writeFileSync(git, `gitdir: ${git}.away\n`);
+      await refused(t1, { op: "ensure", project }, notAFolder);
+      NodeFS.unlinkSync(git);
+      NodeFS.renameSync(`${git}.away`, git);
+      // A config that includes other files: its VM could write them, and the host's git would read what it wrote.
+      const config = NodeFS.readFileSync(part("config"), "utf8");
+      const include = "[include]\n\tpath = ../vm.conf\n";
+      const includes =
+        /\/proj\/\.git\/config includes other files \(\[include\] or \[includeIf\]\), which its VM could write: remove them for a VM$/;
+      // An older git (bookworm's 2.39) reads some of these as a bad line, which is refused all the same.
+      const orUnread = new RegExp(
+        `${includes.source}|\\/proj\\/\\.git\\/config isn't config git can read: .*bad config line`,
+      );
+      for (const [text, why] of [
+        [config + include, includes],
+        [`${config}[includeIf "gitdir:/"]\n\tpath = ../vm.conf\n`, includes],
+        [`${config}  [Include]\n  path = /elsewhere\n`, includes],
+        // Config git can't read is no config to give a VM either.
+        [
+          `${config}  [ Include ]\n  path = /elsewhere\n`,
+          /\/proj\/\.git\/config isn't config git can read: .*bad config line 3/,
+        ],
+        // As git reads them too: a header after another on one line, or after a carriage return, or a file that starts
+        // with a byte order mark.
+        [`${config}[core][include]\n\tpath = ../vm.conf\n`, orUnread],
+        [`${config}[core]\r[include]\n\tpath = ../vm.conf\n`, orUnread],
+        [`\ufeff${include}${config}`, includes],
+      ] as const) {
+        NodeFS.writeFileSync(part("config"), text);
+        await refused(t1, { op: "ensure", project }, why);
+      }
+      NodeFS.writeFileSync(part("config"), config);
+      // A main repository's .git has no commondir: one there sends git's config, hooks and refs where it names.
+      NodeFS.writeFileSync(part("commondir"), "evil\n");
+      await refused(
+        t1,
+        { op: "ensure", project },
+        /\/proj\/\.git\/commondir is there: a project's own repository has none, and git would take its config, hooks and refs from where it names: remove it for a VM$/,
+      );
+      NodeFS.unlinkSync(part("commondir"));
+      // Nor a config with another name in the project, which the VM could write it through.
+      NodeFS.linkSync(part("config"), NodePath.join(project, "config-copy"));
+      await refused(
+        t1,
+        { op: "ensure", project },
+        /\/proj\/\.git\/config can't be pinned read-only for its VM: it has other hard links, which its VM could write it through$/,
+      );
+      NodeFS.unlinkSync(NodePath.join(project, "config-copy"));
+      NodeAssert.deepEqual(t1.pins(), {});
+      // As it should be: each pinned as it was checked, and mounted read-only over the project's own.
+      const broker = await t1.start();
+      const { reply } = await talk(t1.socketPath, [line({ op: "ensure", project })], { end: true });
+      NodeAssert.deepEqual(await broker.exits, [0], broker.log());
+      NodeAssert.deepEqual(reply, { ok: true, vm: "started" });
+      const pins = t1.pins();
+      const run = t1.runs()[0]!.argv;
+      // .git itself is a mount of its own in the VM, which no rename or rmdir there can move: the VM can't put another
+      // .git, with a config of its own, where the host's git looks.
+      const gitPin = Object.keys(pins).find((one) => one.endsWith("/git"));
+      NodeAssert.ok(gitPin !== undefined, `no pin of .git: ${Object.keys(pins).join(" ")}`);
+      NodeAssert.equal(pins[gitPin], git);
+      NodeAssert.ok(run.includes(`type=bind,source=${gitPin},target=${git}`), run.join(" "));
+      for (const name of ["config", "hooks", "info"]) {
+        const target = Object.keys(pins).find((one) => one.endsWith(`/git-${name}`));
+        NodeAssert.ok(
+          target !== undefined,
+          `no pin of .git/${name}: ${Object.keys(pins).join(" ")}`,
+        );
+        NodeAssert.equal(pins[target], part(name));
+        NodeAssert.ok(
+          run.includes(`type=bind,source=${target},target=${part(name)},readonly`),
+          run.join(" "),
+        );
+      }
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a project whose config has git read config.worktree, or whose hooks or info hold a link, gets no VM",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      const part = (name: string) => NodePath.join(project, ".git", name);
+      const config = NodeFS.readFileSync(part("config"), "utf8");
+      // With it, git also reads each worktree's config.worktree, which the VM can write: set at all, it's refused.
+      const worktreeConfig =
+        /\/proj\/\.git\/config sets extensions\.worktreeConfig, with which git reads a worktree's config\.worktree, which its VM could write: remove it for a VM$/;
+      for (const text of [
+        `${config}[extensions]\n\tworktreeConfig = true\n`,
+        `${config}[Extensions]\n\tWorktreeConfig = false\n`,
+      ]) {
+        NodeFS.writeFileSync(part("config"), text);
+        await refused(t1, { op: "ensure", project }, worktreeConfig);
+      }
+      NodeFS.writeFileSync(part("config"), config);
+      // A read-only part holds files and folders only: a symlink there names what the mount doesn't cover, and a file
+      // with another name in the project is the VM's to write through it.
+      NodeFS.writeFileSync(NodePath.join(project, "payload.sh"), "#!/bin/sh\n");
+      const link = (name: string) =>
+        new RegExp(
+          `/proj/\\.git/${name} can't be pinned read-only for its VM: it's a symlink, which a read-only mount doesn't cover$`,
+        );
+      NodeFS.symlinkSync("../../payload.sh", part("hooks/pre-push"));
+      await refused(t1, { op: "ensure", project }, link("hooks/pre-push"));
+      NodeFS.unlinkSync(part("hooks/pre-push"));
+      NodeFS.mkdirSync(part("hooks/lib"));
+      NodeFS.symlinkSync("../../../payload.sh", part("hooks/lib/common.sh"));
+      await refused(t1, { op: "ensure", project }, link("hooks/lib/common.sh"));
+      NodeFS.unlinkSync(part("hooks/lib/common.sh"));
+      NodeFS.symlinkSync("../../payload.sh", part("info/attributes"));
+      await refused(t1, { op: "ensure", project }, link("info/attributes"));
+      NodeFS.unlinkSync(part("info/attributes"));
+      NodeFS.linkSync(NodePath.join(project, "payload.sh"), part("hooks/post-checkout"));
+      await refused(
+        t1,
+        { op: "ensure", project },
+        /\/proj\/\.git\/hooks\/post-checkout can't be pinned read-only for its VM: it has other hard links, which its VM could write it through$/,
+      );
+      NodeFS.unlinkSync(part("hooks/post-checkout"));
+      NodeAssert.deepEqual(t1.pins(), {});
+      // Files and folders of its own, as git init makes them, are as they should be.
+      NodeFS.writeFileSync(part("hooks/pre-commit.sample"), "#!/bin/sh\n");
+      NodeFS.writeFileSync(part("info/exclude"), "# none\n");
+      const broker = await t1.start();
+      const { reply } = await talk(t1.socketPath, [line({ op: "ensure", project })], { end: true });
+      NodeAssert.deepEqual(await broker.exits, [0], broker.log());
+      NodeAssert.deepEqual(reply, { ok: true, vm: "started" });
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+// The broker's own check of a project's .git parts, for a zone's user given as its uid: one line, the parts or why not.
+const PARTS = `import importlib.util, os, sys
+broker_path, project, uid = sys.argv[1], sys.argv[2], int(sys.argv[3])
+spec = importlib.util.spec_from_file_location("broker", broker_path)
+broker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(broker)
+fd = os.open(project, broker.FOLDER)
+try:
+    for part in broker.git_parts(fd, uid, project):
+        os.close(part)
+    print("pinned")
+except broker.Refused as why:
+    print(why)
+`;
+
+NodeTest.test("a project's .git that isn't the zone's user's gets no VM", ONLY_LINUX, () => {
+  const t1 = zone();
+  try {
+    // Only root could make the fixture's .git another's: so the zone's user is one the fixture's files aren't.
+    const ran = NodeChildProcess.spawnSync(
+      PYTHON,
+      [
+        "-I",
+        "-c",
+        PARTS,
+        NodePath.join(HERE, "broker.py"),
+        `${t1.projects}/proj`,
+        String(NodeOS.userInfo().uid + 1),
+      ],
+      { encoding: "utf8" },
+    );
+    NodeAssert.equal(ran.status, 0, ran.stderr);
+    NodeAssert.match(
+      ran.stdout.trim(),
+      /\/proj\/\.git can't be pinned read-only for its VM: .*\/proj\/\.git isn't the zone's user's$/,
+    );
+  } finally {
+    t1.done();
+  }
+});
+
+// The VM's view of a project is real bind mounts, which only root makes: the tests of it run as root, where the rest
+// skip, in a Linux container that may mount (docker run --privileged).
+const MOUNTS = (() => {
+  if (PYTHON === "" || process.getuid?.() !== 0) {
+    return {
+      skip: "run as root where it may mount (a privileged Linux container): the VM's view is real mounts",
+    };
+  }
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-vm-mount-"));
+  try {
+    if (NodeChildProcess.spawnSync("mount", ["--bind", dir, dir]).status !== 0) {
+      return { skip: "no bind mount here: run in a privileged Linux container" };
+    }
+    NodeChildProcess.spawnSync("umount", [dir]);
+    return {};
+  } finally {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+})();
+
+// The broker's own mounts for a project (run_args), each pin the folder or file it pins there: the project's own.
+const MOUNTS_OF = `import importlib.util, json, sys
+broker_path, projects, project = sys.argv[1:4]
+spec = importlib.util.spec_from_file_location("broker", broker_path)
+broker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(broker)
+conf = {"projects": projects, "state": "/nonexistent", "supervisor": "/nonexistent/sv.py", "runtime": "runc",
+        "cpus": "1", "memory": "1g", "pids": "64", "network": "none", "image": "image"}
+vm = broker.Project(conf, "t1", project, 65534, 65534)
+vm.pins = (project, f"{projects}/.worktrees/{vm.name}", f"{project}/.git",
+           *(f"{project}/.git/{name}" for name in broker.GIT_READ_ONLY))
+args = vm.run_args(labelled=False)
+mounts = []
+for flag, value in zip(args, args[1:]):
+    if flag == "--mount":
+        fields = dict(part.partition("=")[::2] for part in value.split(","))
+        mounts.append({"source": fields["source"], "target": fields["target"], "readonly": "readonly" in fields})
+print(json.dumps(mounts))
+`;
+
+// What the VM does to its project's .git, as the zone's user: "done", or the error that stopped it.
+const ATTACK = `import errno, os, sys
+attack = sys.argv[1]
+try:
+    if attack == "rename aside":
+        os.rename(".git", ".git-aside")
+    elif attack == "a new folder":
+        os.rename(".git", ".git-old")
+        os.mkdir(".git")
+        with open(".git/config", "w") as config:
+            config.write("[core]\\n\\tfsmonitor = /tmp/run-me\\n")
+    else:
+        os.rename(".git", ".git-old")
+        os.symlink("/tmp", ".git")
+    print("done")
+except OSError as error:
+    print("refused", errno.errorcode.get(error.errno, str(error.errno)))
+`;
+
+NodeTest.test(
+  "in its VM, a project's .git can't be renamed aside, or put back as a new folder or a symlink: the host's stays the one pinned",
+  MOUNTS,
+  () => {
+    const outcomes: Record<string, string> = {};
+    for (const attack of ["rename aside", "a new folder", "a symlink"]) {
+      const dir = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-vm-view-")),
+      );
+      const projects = NodePath.join(dir, "home", "projects");
+      const project = NodePath.join(projects, "proj");
+      const view = NodePath.join(dir, "vm");
+      const mounted: Array<string> = [];
+      try {
+        // The zone's project as setup and git make it, the zone's user's (nobody here).
+        NodeFS.mkdirSync(NodePath.join(projects, ".worktrees", "proj"), { recursive: true });
+        NodeChildProcess.execFileSync("git", ["init", "-q", project]);
+        NodeChildProcess.execFileSync("chown", ["-R", "65534:65534", NodePath.join(dir, "home")]);
+        const pinned = NodeFS.statSync(NodePath.join(project, ".git")).ino;
+        const mounts: Array<{ source: string; target: string; readonly: boolean }> = JSON.parse(
+          NodeChildProcess.execFileSync(
+            PYTHON,
+            ["-I", "-c", MOUNTS_OF, NodePath.join(HERE, "broker.py"), projects, project],
+            { encoding: "utf8" },
+          ),
+        );
+        // Each as docker makes it, under the VM's root: the supervisor's aside.
+        for (const { source, target, readonly } of mounts) {
+          if (!target.startsWith(`${projects}/`)) continue;
+          const at = view + target;
+          if (!NodeFS.existsSync(at)) NodeFS.mkdirSync(at, { recursive: true });
+          NodeChildProcess.execFileSync("mount", ["--bind", source, at]);
+          mounted.push(at);
+          if (readonly) NodeChildProcess.execFileSync("mount", ["-o", "remount,bind,ro", at]);
+        }
+        const ran = NodeChildProcess.spawnSync(PYTHON, ["-I", "-c", ATTACK, attack], {
+          cwd: view + project,
+          uid: 65534,
+          gid: 65534,
+          encoding: "utf8",
+        });
+        let host = "gone";
+        try {
+          const now = NodeFS.lstatSync(NodePath.join(project, ".git"));
+          host = now.isDirectory() && now.ino === pinned ? "pinned" : "replaced";
+        } catch {
+          // Renamed aside: no .git where the host looks.
+        }
+        outcomes[attack] = `${ran.stdout.trim() || ran.stderr.trim()}; the host's .git ${host}`;
+      } finally {
+        for (const at of mounted.reverse()) NodeChildProcess.spawnSync("umount", ["-l", at]);
+        NodeFS.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    NodeAssert.deepEqual(outcomes, {
+      "rename aside": "refused EBUSY; the host's .git pinned",
+      "a new folder": "refused EBUSY; the host's .git pinned",
+      "a symlink": "refused EBUSY; the host's .git pinned",
+    });
   },
 );
 
@@ -767,6 +1146,87 @@ NodeTest.test(
       );
       NodeAssert.ok(gone(shell), `the command ${shell} still runs`);
       NodeAssert.ok(gone(sleep!), `its background sleep ${sleep} still runs`);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+// The zone's client as sandbox step 2b sets it (HOST_HARDENED). A broker from before step 2's gate takes no key it
+// doesn't know, so to one of those the copy says nothing of the marker; to a later one it says it, as 2b's will.
+function zoneClient(dir: string) {
+  const asks = NodeFS.readFileSync(NodePath.join(HERE, "broker.py"), "utf8").includes(
+    "hostHardened",
+  );
+  const shipped = NodeFS.readFileSync(NodePath.join(HERE, "client.py"), "utf8");
+  const hardened = shipped.replace(/^HOST_HARDENED = False$/m, "HOST_HARDENED = True");
+  const path = NodePath.join(dir, "client.py");
+  NodeFS.writeFileSync(
+    path,
+    asks ? hardened : hardened.replace('        request["hostHardened"] = HOST_HARDENED\n', ""),
+  );
+  return path;
+}
+
+// The server's side of a routed agent: the zone's client (client.py), which vmScope.ts runs in the agent's place.
+function routedClient(t1: ReturnType<typeof zone>, project: string, argv: string[]) {
+  const routeFile = NodePath.join(t1.dir, "vm-route.json");
+  NodeFS.writeFileSync(
+    routeFile,
+    JSON.stringify({
+      socket: t1.socketPath,
+      routes: [{ project, argv, env: { PATH: "/usr/bin:/bin" }, pass: [] }],
+    }),
+  );
+  const child = NodeChildProcess.spawn(PYTHON, ["-I", zoneClient(t1.dir), routeFile, project], {
+    cwd: project,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let out = "";
+  let err = "";
+  child.stderr.on("data", (chunk: Buffer) => (err += chunk.toString()));
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
+    child.on("exit", (code, signal) => resolve({ code, signal })),
+  );
+  // The first whole line the command prints, unless the client ends first.
+  const printed = new Promise<number>((resolve, reject) => {
+    child.stdout.on("data", (chunk: Buffer) => {
+      out += chunk.toString();
+      const end = out.indexOf("\n");
+      if (end > 0) resolve(Number(out.slice(0, end)));
+    });
+    void exited.then((end) =>
+      reject(new Error(`the client ended first (${JSON.stringify(end)}): ${err}`)),
+    );
+  });
+  return { child, exited, printed };
+}
+
+NodeTest.test(
+  "the zone's client, stopped or killed, takes its command in the VM with it",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      const argv = ["sh", "-c", "sleep 300 & echo $!; wait"];
+      // SIGTERM, as the server stops an agent: the client asks for the kill and ends with the command.
+      const stopping = await t1.start();
+      const stopped = routedClient(t1, project, argv);
+      const first = await stopped.printed;
+      stopped.child.kill("SIGTERM");
+      NodeAssert.deepEqual(await stopped.exited, { code: 143, signal: null });
+      NodeAssert.ok(gone(first), `its background sleep ${first} still runs`);
+      // The broker's own exit says whether it saw the exit or the client's leaving first: either may come first here.
+      await stopping.exits;
+      // SIGKILL, which nothing catches: the end of its stream is the broker's sign to kill the command.
+      const killing = await t1.start();
+      const killed = routedClient(t1, project, argv);
+      const second = await killed.printed;
+      killed.child.kill("SIGKILL");
+      NodeAssert.deepEqual(await killed.exited, { code: null, signal: "SIGKILL" });
+      NodeAssert.deepEqual(await killing.exits, [1], killing.log());
+      NodeAssert.ok(gone(second), `its background sleep ${second} still runs`);
     } finally {
       t1.done();
     }
@@ -1242,7 +1702,7 @@ NodeTest.test(
         { op: "stop", project },
         /^docker inspect: Cannot connect to the Docker daemon/,
       );
-      NodeAssert.equal(Object.keys(t1.pins()).length, 2);
+      NodeAssert.equal(Object.keys(t1.pins()).length, 6);
     } finally {
       t1.done();
     }
@@ -1416,7 +1876,7 @@ NodeTest.test(
       );
       NodeAssert.deepEqual(await broker.exits, [0], broker.log());
       NodeAssert.deepEqual(reply, { ok: true, vm: "started" });
-      NodeAssert.equal(Object.keys(t1.pins()).length, 2);
+      NodeAssert.equal(Object.keys(t1.pins()).length, 6);
     } finally {
       t1.done();
     }
@@ -1513,7 +1973,7 @@ NodeTest.test(
       NodeAssert.match(reply.error ?? "", /^docker run: .*failed to create task/);
       NodeAssert.equal(
         Object.keys(t1.pins()).length,
-        2,
+        6,
         "the pins went while the VM was still there",
       );
       NodeFS.rmSync(NodePath.join(t1.dir, "rm-fails"));

@@ -143,7 +143,9 @@ function release(
   git("commit", "-q", "-m", "x");
   // main on "GitHub": this commit, or one past it.
   const remote = temp();
-  git("clone", "-q", "--bare", repo, remote);
+  // Through git's transport, not a copy of objects/: the commit just above starts a detached `git maintenance run --auto`,
+  // and its objects/maintenance.lock vanishing mid-copy failed the clone ("failed to copy file … maintenance.lock").
+  git("clone", "-q", "--bare", "--no-local", repo, remote);
   // A tag of this run's release name there already: the run's minute is MINUTE (its `date` is stood in for).
   if (tagged) git("push", "-q", remote, `HEAD:refs/tags/android-${MINUTE}`);
   if (behind) {

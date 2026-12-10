@@ -97,6 +97,8 @@ const maxStderrChunkLength = 32_768;
 export interface AcpSpawnInput {
   readonly command: string;
   readonly args: ReadonlyArray<string>;
+  /** Which agent this is, for the AgentScope, where its provider names one (an ACP registry agent's id). */
+  readonly agent?: string;
   readonly cwd?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly extendEnv?: boolean;
@@ -1542,6 +1544,8 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           name: "acp",
           threadId: yield* AgentScopeThreadId,
           env: commandLookupEnv,
+          cwd: options.spawn.cwd ?? options.cwd,
+          agent: options.spawn.agent,
         });
   const scopedSpawnCommand =
     scopedLaunch === undefined ? spawnCommand : { ...scopedLaunch, shell: false };

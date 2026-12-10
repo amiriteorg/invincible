@@ -16,6 +16,7 @@ import { uncappedAgent } from "../workflows/lib/team.mjs";
 import * as Run from "./run.mjs";
 import {
   agentHiding,
+  heldoutHide,
   dryRunSettings,
   homeAside,
   putBack,
@@ -159,7 +160,7 @@ function history(root) {
   commit({ "README.md": "add, fixed\n" }, "later", "2026-12-06T04:00:00Z");
   sh(work, "git", "tag", "v1");
   const source = NodePath.join(root, "source.git");
-  sh(root, "git", "clone", "--quiet", "--bare", work, source);
+  sh(root, "git", "clone", "--quiet", "--bare", "--no-local", work, source);
   return { source, older, parent, merge };
 }
 
@@ -272,7 +273,7 @@ NodeTest.test(
       "2026-12-06T06:00:00Z",
     );
     const source = NodePath.join(root, "source.git");
-    sh(root, "git", "clone", "--quiet", "--bare", work, source);
+    sh(root, "git", "clone", "--quiet", "--bare", "--no-local", work, source);
     const group = {
       repo: "invincible-agent",
       parent,
@@ -362,7 +363,7 @@ NodeTest.test(
       "the feature, its helper and its fixture",
     );
     const source = NodePath.join(root, "source.git");
-    sh(root, "git", "clone", "--quiet", "--bare", work, source);
+    sh(root, "git", "clone", "--quiet", "--bare", "--no-local", work, source);
     const task = {
       id: "team-1",
       repo: "invincible-agent",
@@ -3055,5 +3056,32 @@ NodeTest.test(
     NodeAssert.equal(ranPastLimit(`walls: something\n${said}`), true);
     NodeAssert.equal(ranPastLimit(""), false);
     NodeAssert.equal(ranPastLimit("check: the agent's change doesn't apply to the parent"), false);
+  },
+);
+
+// TEAM-BENCH.md, "What is counted": the scan is the backstop; a held-out batch (any held-out task, ho-*) runs only where
+// walls proved the installed agent hidden from the team's tool commands, and refuses without a record that says so.
+NodeTest.test(
+  "a held-out batch runs only where walls' record says the install's hide is proven",
+  () => {
+    const dev = [{ id: "team-2" }, { id: "team-3" }];
+    const heldout = [{ id: "team-2" }, { id: "ho-ia-76-82" }];
+    NodeAssert.equal(heldoutHide(dev, null), null, "a development batch needs no hide");
+    for (const record of [null, {}, { hide: "none" }, { hide: "trial" }])
+      NodeAssert.match(
+        heldoutHide(heldout, record) ?? "",
+        /^a held-out batch runs only with the installed agent hidden from the team's tool commands, proven by walls \(its record: hide [a-z]+\): TEAM-BENCH\.md, "What is counted"$/u,
+        JSON.stringify(record),
+      );
+    NodeAssert.equal(heldoutHide(heldout, { hide: "proven" }), null);
+    // The batch refuses before any task runs; a dry run (nothing of an agent runs) doesn't need it.
+    const run = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "run.mjs"), "utf8");
+    const refusal = run.indexOf(
+      "const unhidden = dry ? null : heldoutHide(listed, wallsRecord());",
+    );
+    NodeAssert.ok(
+      refusal > 0 && refusal < run.indexOf("const tasks = team ? teamUnits(listed"),
+      "before the batch's tasks",
+    );
   },
 );

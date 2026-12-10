@@ -166,10 +166,12 @@ const setup = Effect.fn("prLoopForkTest.setup")(function* (
     },
   });
 
-  // The stand-in agent, by step: it commits, pushes and answers as the step asks.
+  // The stand-in agent, by step: it commits and answers as the step asks, and pushes nothing, as an agent in a project's
+  // microVM has no credentials to push with: the workflow pushes.
   const worktreeOf = new Map<string, string>();
   const outputs = new Map<string, Schema.Json>();
   const steps: Array<string> = [];
+  const briefs = new Map<string, string>();
   const commit = (tree: string, file: string, message: string) => {
     NodeFS.writeFileSync(NodePath.join(tree, file), `${file}\n`);
     git(tree, "add", file);
@@ -180,6 +182,7 @@ const setup = Effect.fn("prLoopForkTest.setup")(function* (
       Effect.sync(() => {
         const step = input.origin.step;
         steps.push(step);
+        briefs.set(step, input.prompt);
         const threadId = input.thread ?? `thread-${input.origin.runId}`;
         const launch = input.launch as
           | { readonly workspace?: { readonly worktreePath?: string } }
@@ -192,8 +195,11 @@ const setup = Effect.fn("prLoopForkTest.setup")(function* (
         if (step === "work") {
           commit(tree, "done", "the task");
         } else if (step === "open") {
-          if (options.openPushesUnchecked === true) commit(tree, "unchecked", "not checked");
-          git(tree, "push", "-q", "origin", `HEAD:refs/heads/${branch}`);
+          // An agent that pushes all the same, a commit the checks never saw.
+          if (options.openPushesUnchecked === true) {
+            commit(tree, "unchecked", "not checked");
+            git(tree, "push", "-q", "origin", `HEAD:refs/heads/${branch}`);
+          }
           const url = `https://github.com/acme/web/pull/${pulls.size + 1}`;
           pulls.set(url, {
             branch,
@@ -202,8 +208,6 @@ const setup = Effect.fn("prLoopForkTest.setup")(function* (
           outputs.set(input.key, { url });
         } else if (/^ci\/\d+\/fix$/.test(step)) {
           commit(tree, "ci-fix", "the CI fix");
-        } else if (/^push\/\d+$/.test(step)) {
-          git(tree, "push", "-q", "origin", `HEAD:refs/heads/${branch}`);
         } else if (/^review\/\d+$/.test(step)) {
           outputs.set(input.key, { changed: false });
         }
@@ -245,7 +249,7 @@ const setup = Effect.fn("prLoopForkTest.setup")(function* (
       Effect.succeed(true),
     ),
   );
-  return { home, project, origin, git, steps, runtime };
+  return { home, project, origin, git, steps, briefs, runtime };
 });
 
 const start = (project: string, key: string) =>
@@ -275,7 +279,7 @@ describe("the PR loop in the engine", () => {
     "takes a task to a pull request whose CI failed once and was fixed, and hands it to a person to merge",
     () =>
       Effect.gen(function* () {
-        const { home, project, origin, git, steps, runtime } = yield* setup();
+        const { home, project, origin, git, steps, briefs, runtime } = yield* setup();
         yield* Effect.gen(function* () {
           const workflows = yield* Workflows.Workflows;
           const runId = yield* start(project, "happy");
@@ -298,7 +302,11 @@ describe("the PR loop in the engine", () => {
             reason: "",
             warnings: [],
           });
-          assert.deepStrictEqual(steps, ["work", "open", "ci/1/fix", "push/1", "review/2"]);
+          // The workflow pushed, before the agent opened the pull request and after its CI fix: the agent's turns
+          // are its work, the opening, the fix and the review, and none was asked to push.
+          assert.deepStrictEqual(steps, ["work", "open", "ci/1/fix", "review/2"]);
+          assert.include(briefs.get("open"), "The workflow pushed");
+          for (const [step, brief] of briefs) assert.notMatch(brief, /\bPush the branch\b/, step);
           // The branch a person merges holds the fix, pushed; the worktree went when the run ended.
           const branch = `inv/${runId.slice(0, 12)}`;
           assert.equal(

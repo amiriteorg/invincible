@@ -33,6 +33,7 @@ import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as TestClock from "effect/testing/TestClock";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -429,6 +430,46 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
 });
 
 describe("BotsService", () => {
+  it.effect(
+    "a bot's generation is set when it is created, kept on edits, and new after delete and recreate",
+    () =>
+      Effect.gen(function* () {
+        const { fullLayer } = yield* setup();
+        yield* Effect.gen(function* () {
+          const bots = yield* BotsService.BotsService;
+          const sql = yield* SqlClient.SqlClient;
+          const generation = sql<{ readonly value_json: string }>`
+          SELECT value_json FROM workflow_store WHERE key = ${"bots/docs/generation"}
+        `.pipe(
+            Effect.map((rows) => (rows[0] === undefined ? null : JSON.parse(rows[0].value_json))),
+          );
+          const record = (instructions: string) => ({
+            name: "docs",
+            record: {
+              project: PROJECT_A,
+              agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true },
+              instructions,
+            },
+          });
+
+          yield* bots.set(record("Keep docs accurate."));
+          const first = yield* generation;
+          assert.isString(first, "creating the bot stamps a generation");
+
+          yield* bots.set(record("Keep docs accurate, and short."));
+          assert.strictEqual(yield* generation, first, "an edit keeps the generation");
+
+          yield* bots.delete({ project: PROJECT_A, name: "docs" });
+          assert.isNull(yield* generation, "deleting the bot removes it");
+
+          yield* bots.set(record("Keep docs accurate."));
+          const recreated = yield* generation;
+          assert.isString(recreated);
+          assert.notStrictEqual(recreated, first, "a recreated bot is a new generation");
+        }).pipe(Effect.provide(fullLayer));
+      }).pipe(Effect.scoped),
+  );
+
   it.effect("lists, sets, edits, and deletes bots with today's spend and active runs", () =>
     Effect.gen(function* () {
       const tagA = projectTag(PROJECT_A);
@@ -1347,6 +1388,114 @@ describe("BotsService", () => {
         );
         assert.isDefined((persistentErr as { readonly cause?: unknown }).cause);
         assert.notInclude(persistentErr.message, "database disk image is malformed");
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "bots.openRoom never deletes a room that the stale opener it takes over settles meanwhile (CodeRabbit #171)",
+    () =>
+      Effect.gen(function* () {
+        // The stale opener settling: like settleRoom, it lands only while the store still holds its claim.
+        let staleOpenerSettles: Effect.Effect<void> = Effect.void;
+        let settledBeforeDelete = false;
+        const { fullLayer, dispatched } = yield* setup({
+          onDispatch: (command) =>
+            command.type === "thread.delete" && command.threadId === "bot-room:slow"
+              ? staleOpenerSettles
+              : Effect.void,
+        });
+
+        yield* Effect.gen(function* () {
+          const bots = yield* BotsService.BotsService;
+          const sql = yield* SqlClient.SqlClient;
+          const key = `rooms/${PROJECT_A}`;
+          staleOpenerSettles = Effect.gen(function* () {
+            const rows = yield* sql<{ readonly value_json: string }>`
+              SELECT value_json FROM workflow_store WHERE key = ${key}
+            `;
+            const current = rows[0] === undefined ? null : JSON.parse(rows[0].value_json);
+            if (current?.claimedBy !== "rpc:slow") return;
+            settledBeforeDelete = true;
+            yield* sql`
+              UPDATE workflow_store
+              SET value_json = ${JSON.stringify({ threadId: "bot-room:slow", keeper: false })}
+              WHERE key = ${key}
+            `;
+          }).pipe(Effect.orDie);
+
+          const tenMinAgo = DateTime.toEpochMillis(yield* DateTime.now) - 10 * 60_000;
+          yield* sql`
+            INSERT INTO workflow_store (key, value_json, updated_at)
+            VALUES (
+              ${key},
+              ${JSON.stringify({
+                claimedBy: "rpc:slow",
+                claimedAt: tenMinAgo,
+                pendingThreadId: "bot-room:slow",
+                keeper: false,
+              })},
+              ${"2026-12-09T09:50:00.000Z"}
+            )
+          `;
+          yield* Effect.exit(bots.openRoom({ project: PROJECT_A }));
+
+          const rows = yield* sql<{ readonly value_json: string }>`
+            SELECT value_json FROM workflow_store WHERE key = ${key}
+          `;
+          const room = JSON.parse(rows[0]!.value_json) as { readonly threadId?: string };
+          const deleted = dispatched
+            .filter((cmd) => cmd.type === "thread.delete")
+            .map((cmd) => cmd.threadId as string);
+          assert.isString(room.threadId, "the project has a settled room");
+          assert.notInclude(deleted, room.threadId, "the settled room's thread was not deleted");
+          // The takeover held the claim before deleting, so the slow opener could no longer settle.
+          assert.isFalse(settledBeforeDelete);
+        }).pipe(Effect.provide(fullLayer));
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "bots.openRoom: an opener displaced while creating its thread deletes that thread and leaves the new room alone",
+    () =>
+      Effect.gen(function* () {
+        const enteredCreate = yield* Deferred.make<void>();
+        const releaseCreate = yield* Deferred.make<void>();
+        let holdNextCreate = true;
+        let slowThread: string | null = null;
+        const { fullLayer, dispatched } = yield* setup({
+          onDispatch: (command) => {
+            if (command.type !== "thread.create" || !holdNextCreate) return Effect.void;
+            holdNextCreate = false;
+            slowThread = command.threadId;
+            return Deferred.succeed(enteredCreate, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseCreate)),
+            );
+          },
+        });
+
+        yield* Effect.gen(function* () {
+          const bots = yield* BotsService.BotsService;
+          const slow = yield* Effect.forkChild(Effect.exit(bots.openRoom({ project: PROJECT_A })));
+          yield* Deferred.await(enteredCreate);
+
+          // The slow opener's claim goes stale, and another open takes the room over.
+          yield* TestClock.adjust("6 minutes");
+          const taken = yield* bots.openRoom({ project: PROJECT_A });
+          assert.notStrictEqual(taken.room.threadId, slowThread);
+
+          yield* Deferred.succeed(releaseCreate, undefined);
+          const slowExit = yield* Fiber.join(slow);
+          assert.strictEqual(slowExit._tag, "Failure", "the displaced opener reports failure");
+
+          const deletes = dispatched.filter((cmd) => cmd.type === "thread.delete");
+          assert.isTrue(
+            deletes.some((cmd) => cmd.threadId === slowThread),
+            "the displaced opener's thread is deleted",
+          );
+          assert.isFalse(deletes.some((cmd) => cmd.threadId === taken.room.threadId));
+          const listed = yield* bots.list({ project: PROJECT_A });
+          assert.strictEqual(listed.room?.threadId, taken.room.threadId);
+        }).pipe(Effect.provide(fullLayer));
       }).pipe(Effect.scoped),
   );
 
