@@ -22,6 +22,8 @@ export const GIT_LOCATION = new Set([
   "GIT_CEILING_DIRECTORIES",
   "GIT_PREFIX",
 ]);
+// A worktree an agent wrote may name hooks or an fsmonitor of its own, which the host's git would run: it runs neither.
+export const HOST_GIT = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
 export const environment = () =>
   Object.fromEntries(
     Object.entries(process.env).filter(
@@ -33,8 +35,11 @@ export const environment = () =>
 export function readTree(cwd) {
   const git = (args) =>
     new Promise((resolve) =>
-      NodeChildProcess.execFile("git", args, { cwd, env: environment() }, (error, stdout) =>
-        resolve(error ? null : stdout),
+      NodeChildProcess.execFile(
+        "git",
+        [...HOST_GIT, ...args],
+        { cwd, env: environment() },
+        (error, stdout) => resolve(error ? null : stdout),
       ),
     );
   return Promise.all([
