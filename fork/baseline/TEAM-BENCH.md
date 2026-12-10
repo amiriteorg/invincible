@@ -117,6 +117,26 @@ M below is `{ "instanceId": "invincible-baseline", "model": "deepseek-flash", "c
   in what the team adds. It needs `maxParts: 1` taken as one part without a planner (its bounds are 2 to 5 today), a
   change on #99's line: in #99, or a small pull request on top of it once it lands.
 
+A held-out batch adds two rivals (`--arms A,B,C,D,E`; ADR-team-benchmark.md, decision 2). Each runs headless in a task
+unit confined as the zone's, on the same copy, brief (`brief(task)`, B's), command, X and T, with nobody answering and its
+work read from the copy's tree and commits against the parent:
+
+- **D, Claude Code**, at its newest release that passes the proof run (frozen in `PINS` on the protocol's day): `--print
+  --output-format=stream-json --permission-mode=bypassPermissions`, its subagents as it ships them (the `Agent` tool,
+  nothing disabled), every model alias and `CLAUDE_CODE_SUBAGENT_MODEL` `deepseek-flash`, its default effort, on DeepSeek's
+  Anthropic endpoint through the metering proxy (`deepseek-anthropic`), with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`,
+  `DISABLE_AUTOUPDATER`, `DISABLE_TELEMETRY` and `DISABLE_ERROR_REPORTING`.
+- **E, OpenCode**, at its newest release that passes the proof run: `run --auto --thinking`, its `build` agent with its
+  own subagents, the rig's settings (`OPENCODE_SETTINGS`), its DeepSeek provider at the proxy (`deepseek`), with
+  `OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_MODELS_FETCH` and `OPENCODE_DISABLE_CLAUDE_CODE`.
+
+**One cost of record for all five arms:** each run opens a run of its own on invincible-agent's metering proxy
+(`fork/baseline/meter.mjs`): its harness's `client`, its one upstream, a cap of 1.5 X. Its agents get the run's token from
+a file (`agent-team.sh`'s `--api-key-file` for A to C, `METER_LAUNCH` for D and E), and the team's zone holds no provider
+key at all. `usd` is the proxy's total; the harness's own figure stays as `usdHarness`; the requests the proxy refused,
+for a slot or a cap, are on the record. The proxy runs in a slice of its own with 16 slots, 8 a run
+(`fork/baseline/meter-route.sh`, root's, once), and walls admit its listener for the team's zone alone.
+
 The bounds are the same for every arm:
 
 - **X, the budget,** is 3 times the calibration task's B spend at list price, at least $1.50 and at most $5. The
