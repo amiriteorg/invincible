@@ -951,7 +951,7 @@ NodeTest.test(
   async () => {
     const { root, project, git, cleanup } = repository();
     try {
-      git(root, "clone", "-q", "--bare", project, NodePath.join(root, "origin.git"));
+      git(root, "clone", "-q", "--bare", "--no-local", project, NodePath.join(root, "origin.git"));
       git(project, "remote", "add", "origin", NodePath.join(root, "origin.git"));
       const path = NodePath.join(root, "w");
       await addWorktree({ project, path, branch: "part", base: "main", track: false });
@@ -1019,7 +1019,7 @@ NodeTest.test(
   async () => {
     const { root, project, git, cleanup } = repository();
     try {
-      git(root, "clone", "-q", "--bare", project, NodePath.join(root, "origin.git"));
+      git(root, "clone", "-q", "--bare", "--no-local", project, NodePath.join(root, "origin.git"));
       git(project, "remote", "add", "origin", NodePath.join(root, "origin.git"));
       const path = NodePath.join(root, "w");
       await addWorktree({ project, path, branch: "part", base: "main", track: false });
@@ -1069,7 +1069,7 @@ NodeTest.test(
   async () => {
     const { root, project, git, cleanup } = repository();
     try {
-      git(root, "clone", "-q", "--bare", project, NodePath.join(root, "origin.git"));
+      git(root, "clone", "-q", "--bare", "--no-local", project, NodePath.join(root, "origin.git"));
       git(project, "remote", "add", "origin", NodePath.join(root, "origin.git"));
       git(project, "branch", "feat");
       // The VM's own repository in .git, whose origin runs a command, and the main repository's commondir pointed there.
@@ -1175,7 +1175,15 @@ NodeTest.test(
     ] as const) {
       const { root, project, git, cleanup } = repository();
       try {
-        git(root, "clone", "-q", "--bare", project, NodePath.join(root, "origin.git"));
+        git(
+          root,
+          "clone",
+          "-q",
+          "--bare",
+          "--no-local",
+          project,
+          NodePath.join(root, "origin.git"),
+        );
         git(project, "remote", "add", "origin", NodePath.join(root, "origin.git"));
         // As the review's repros: the project's folder made to pass for a git directory, then .git/worktrees linked
         // into it, or .git's commondir pointed at it; or .git/worktrees a file.
