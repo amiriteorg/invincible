@@ -6,8 +6,8 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import { EnvironmentId, type BotListItem } from "@t3tools/contracts";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { AsyncResult } from "effect/reactivity";
-import { useRef, useState } from "react";
-import { View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { Keyboard, View, type ScrollViewInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppBar } from "../../components/ui/AppBar";
@@ -146,6 +146,16 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
   const sendBotMessage = useAtomCommand(serverEnvironment.sendBotMessage, { reportFailure: false });
   const [opening, setOpening] = useState(false);
   const stoppingRef = useRef(new Set<string>());
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const [editingRoom, setEditingRoom] = useState(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the system keyboard so the room composer, Send included, scrolls above it
+  useEffect(() => {
+    if (!editingRoom) return;
+    const shown = Keyboard.addListener("keyboardDidShow", () =>
+      scrollRef.current?.scrollToEnd({ animated: true }),
+    );
+    return () => shown.remove();
+  }, [editingRoom]);
   const [stopping, setStopping] = useState<ReadonlySet<string>>(() => new Set());
   const [sending, setSending] = useState(false);
   const [draft, setDraftState] = useState("");
@@ -362,11 +372,11 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
                 >
                   Room message
                 </Text>
-                {/* Send beside the editor's top stays above the on-screen keyboard and reads after the field. */}
-                <View className="flex-row items-start gap-3">
+                {/* Send under the editor reads after the field; the list scrolls both above the keyboard. */}
+                <View className="gap-2">
                   {/* The thread composer's editor, so a hardware keyboard sends as it does there (Settings). */}
                   <View
-                    className={`min-w-0 flex-1 rounded-xl border border-separator bg-grouped-card px-3 py-2 ${state.canSend ? "" : "opacity-45"}`}
+                    className={`rounded-xl border border-separator bg-grouped-card px-3 py-2 ${state.canSend ? "" : "opacity-45"}`}
                   >
                     <ComposerEditor
                       multiline
@@ -380,6 +390,8 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
                       style={{ height: bodyText.lineHeight * 4 }}
                       textStyle={textStyle}
                       onChangeText={setDraft}
+                      onFocus={() => setEditingRoom(true)}
+                      onBlur={() => setEditingRoom(false)}
                       onSubmit={() => {
                         if (state.canSend && draftRef.current.trim() !== "")
                           void roomText(draftRef.current);
@@ -387,12 +399,14 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
                       submitTitle="Send"
                     />
                   </View>
-                  <Button
-                    label={sending ? "Sending…" : "Send"}
-                    loading={sending}
-                    disabled={!state.canSend || draft.trim() === ""}
-                    onPress={() => void roomText(draft)}
-                  />
+                  <View className="flex-row justify-end">
+                    <Button
+                      label={sending ? "Sending…" : "Send"}
+                      loading={sending}
+                      disabled={!state.canSend || draft.trim() === ""}
+                      onPress={() => void roomText(draft)}
+                    />
+                  </View>
                 </View>
               </View>
             )}
@@ -413,6 +427,7 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
         refresh={{ accessibilityLabel: "Refresh bots", onPress: () => query.refresh() }}
       />
       <ScreenScrollView
+        ref={scrollRef}
         contentInsetAdjustmentBehavior="automatic"
         contentContainerClassName="gap-4 px-5 pt-2"
         keyboardShouldPersistTaps="handled"
