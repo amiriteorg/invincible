@@ -118,20 +118,26 @@ function makeDataset(
   ) => Record<string, unknown>,
   passes = 1,
 ) {
+  // As the runs make them: A-C in the team harness's folder, D in Claude Code's and E in OpenCode's.
+  const harnessOf = (arm: string) =>
+    arm === "D" ? "claude-code" : arm === "E" ? "opencode" : "team";
   const sources = [];
   for (let passIdx = 0; passIdx < passes; passIdx += 1) {
-    const records = [];
-    for (let i = 0; i < manifest.tasks.length; i += 1) {
-      const task = manifest.tasks[i]!;
-      for (const arm of arms) {
-        records.push(makeRecord(task, arm, spec(i, task, arm, passIdx)));
+    for (const harness of ["team", "claude-code", "opencode"]) {
+      const records = [];
+      for (let i = 0; i < manifest.tasks.length; i += 1) {
+        const task = manifest.tasks[i]!;
+        for (const arm of arms.filter((one) => harnessOf(one) === harness)) {
+          records.push(makeRecord(task, arm, spec(i, task, arm, passIdx)));
+        }
       }
+      if (records.length === 0) continue;
+      sources.push({
+        label: `${harness}-pass-${passIdx + 1}`,
+        meta: { harness, budget: "2.5", seed: `seed-${passIdx + 1}` },
+        records,
+      });
     }
-    sources.push({
-      label: `pass-${passIdx + 1}`,
-      meta: { harness: "team", budget: "2.5", seed: `seed-${passIdx + 1}` },
-      records,
-    });
   }
   return sources;
 }
@@ -594,6 +600,64 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "a run is counted only under the arm its own harness is, and the protocol takes no --arm override",
+  () => {
+    const manifest = makeManifest(24, { sharedCount: 6 });
+    const splits = makeSplits(manifest);
+    const arms = ["A", "B", "C", "D", "E"] as const;
+    const sources = makeDataset(manifest, arms, (_i, _t, arm) => ({ pass: arm === "A" }));
+    const rival = (harness: string) => sources.find((source) => source.meta.harness === harness)!;
+    const strip = (source: (typeof sources)[number]) => ({
+      ...source,
+      records: source.records.map(({ arm: _arm, ...rest }) => rest),
+    });
+    const analyze = (given: unknown[], arms_: readonly string[] = arms) =>
+      analyzeTeamReport({
+        manifest,
+        splits,
+        sources: given as never,
+        arms: [...arms_],
+        expectedPasses: 1,
+      });
+    NodeAssert.equal(analyze(sources).verdict, "BEST");
+    // OpenCode's folder given as D and Claude Code's as E: a folder mix-up, never a complete matrix.
+    const swapped = [
+      ...sources.filter((source) => source.meta.harness === "team"),
+      { ...strip(rival("opencode")), armOverride: "D" },
+      { ...strip(rival("claude-code")), armOverride: "E" },
+    ];
+    const mixed = analyze(swapped, ["A", "B", "C", "D"]);
+    NodeAssert.equal(mixed.verdict, "inconclusive");
+    NodeAssert.ok(
+      mixed.completenessErrors.some((e: string) =>
+        /comes from opencode, which isn't arm D/u.test(e),
+      ),
+    );
+    // Under the protocol's five arms, any --arm override is refused, even one that agrees.
+    const agreeing = [
+      ...sources.filter((source) => source.meta.harness !== "claude-code"),
+      { ...strip(rival("claude-code")), armOverride: "D" },
+    ];
+    const overridden = analyze(agreeing);
+    NodeAssert.equal(overridden.verdict, "inconclusive");
+    NodeAssert.ok(
+      overridden.completenessErrors.some((e: string) => /takes no --arm override/u.test(e)),
+    );
+    // A record that says it is another harness's arm is refused too, override or not.
+    const lying = sources.map((source) =>
+      source.meta.harness === "opencode"
+        ? { ...source, records: source.records.map((record) => ({ ...record, arm: "D" })) }
+        : source,
+    );
+    NodeAssert.ok(
+      analyze(lying).completenessErrors.some((e: string) =>
+        /comes from opencode, which isn't arm D/u.test(e),
+      ),
+    );
+  },
+);
+
 NodeTest.test("partial cost coverage refuses to emit any mean cost or cost-per-success", () => {
   const manifest = makeManifest(16, { sharedCount: 4 });
   const splits = makeSplits(manifest);
@@ -864,8 +928,8 @@ NodeTest.test(
         splitsFile,
         "--run",
         teamDir,
-        "--arm",
-        `D=${claudeDir}`,
+        "--run",
+        claudeDir,
         "--run",
         opencodeDir,
         "--arms",
@@ -892,8 +956,8 @@ NodeTest.test(
       const explored = NodeChildProcess.spawnSync(
         process.execPath,
         [REPORT_CLI, "--manifest", manifestFile, "--splits", splitsFile, "--run", teamDir].concat([
-          "--arm",
-          `D=${claudeDir}`,
+          "--run",
+          claudeDir,
           "--run",
           opencodeDir,
           ...off,
@@ -904,6 +968,27 @@ NodeTest.test(
       NodeAssert.match(explored.stdout, /development-only/u);
       NodeAssert.match(explored.stdout, /not the protocol/u);
     }
+
+    // --arm maps a folder for exploration, only onto its own harness's arm; the protocol's five arms take none.
+    const viaArm = (arms: string) =>
+      NodeChildProcess.spawnSync(
+        process.execPath,
+        [REPORT_CLI, "--manifest", manifestFile, "--splits", splitsFile, "--run", teamDir].concat([
+          "--arm",
+          `D=${claudeDir}`,
+          "--run",
+          opencodeDir,
+          "--arms",
+          arms,
+        ]),
+        { encoding: "utf8" },
+      );
+    const mapped = viaArm("A,B,C,D");
+    NodeAssert.equal(mapped.status, 0, mapped.stdout + mapped.stderr);
+    NodeAssert.match(mapped.stdout, /development-only/u);
+    const refusedArm = viaArm("A,B,C,D,E");
+    NodeAssert.equal(refusedArm.status, 1, refusedArm.stdout + refusedArm.stderr);
+    NodeAssert.match(refusedArm.stdout, /takes no --arm override/u);
 
     // An output never overwrites an input or the other output: refused before anything is written.
     const teamReport = NodePath.join(teamDir, "report.json");
@@ -916,7 +1001,7 @@ NodeTest.test(
       const refused = NodeChildProcess.spawnSync(
         process.execPath,
         [REPORT_CLI, "--manifest", manifestFile, "--splits", splitsFile, "--run", teamDir]
-          .concat(["--arm", `D=${claudeDir}`, "--run", opencodeDir, "--arms", "A,B,C,D,E"])
+          .concat(["--run", claudeDir, "--run", opencodeDir, "--arms", "A,B,C,D,E"])
           .concat(clash),
         { encoding: "utf8" },
       );
@@ -936,8 +1021,8 @@ NodeTest.test(
         splitsFile,
         "--run",
         teamDir,
-        "--arm",
-        `D=${claudeDir}`,
+        "--run",
+        claudeDir,
         "--arms",
         "A,B,C,D,E",
         "--bootstrap",
