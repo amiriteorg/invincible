@@ -347,7 +347,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `packages/client-runtime/src/bots.test.ts`                                      | Added: its test                                                                                                                                                                                                                                                                                                                                                                |
 | `packages/client-runtime/src/botRoom.ts`                                        | Added: keeper-less room routing, message validation and draft-preserving send helpers, shared by web's `useComposerSend` and `ProjectBotsPanel` and mobile's composer and Bots screen                                                                                                                                                                                          |
 | `packages/client-runtime/src/botRoom.test.ts`                                   | Added: its test                                                                                                                                                                                                                                                                                                                                                                |
-| `packages/client-runtime/src/bots.ts`                                           | Added: shared bot provider support classification (refuses Codex, auto-uncaps Antigravity, holds ceiling for Claude/Invincible-Agent), draft conversion, spend formatting, stop commands, and telling a server without `bots.list` from a failure                                                                                                                              |
+| `packages/client-runtime/src/bots.ts`                                           | Added: shared bot provider support classification (refuses Codex, auto-uncaps Antigravity, holds ceiling for Claude/Invincible-Agent), draft conversion, spend formatting, stop commands, telling a server without `bots.list` from a failure, and when its ceiling instances go stale                                                                                         |
 | `packages/client-runtime/src/state/server.ts`                                   | Exposes `botsList` query and `setBot`, `deleteBot`, `openBotRoom`, and `sendBotMessage` commands on `createServerEnvironmentAtoms`                                                                                                                                                                                                                                             |
 | `packages/contracts/src/bots.test.ts`                                           | Added: its test                                                                                                                                                                                                                                                                                                                                                                |
 | `packages/contracts/src/bots.ts`                                                | Added: Effect Schema wire contracts for `bots.list`, `bots.set`, `bots.delete`, `bots.openRoom`, and `bots.send`                                                                                                                                                                                                                                                               |
@@ -714,20 +714,22 @@ an agent there reaches that project and nothing else of the zone: not its databa
 - **What runs where.** A launch's folder, resolved (no `..`, no link), is a routed project's if it is the project or its
   worktrees folder, by whole names, or any other worktree of its repository, wherever it is: one whose `.git` file's
   gitdir, read as text (its `..` normalised, no link in or under any `.git` followed), is under the project's `.git`. A
-  folder whose `.git` is a link, or names no gitdir, is refused.
-  There, Invincible-Agent's ACP agent, however its executable is set, runs as root's `client.py`, which asks the broker
-  for the route's `argv` in the VM and sends it the route's `env` and the variables `pass` names, nothing else of the
-  server's: no GitHub token, no `INVAPP_*`, no other provider's key. No other provider's session opens there, and a
-  person's terminal is refused unless the route says `"terminals": "host"`, when it says so as it starts. Text
-  generation there (commit messages, PR text, branch names, thread titles, review guides) is refused too: it runs a
-  provider's CLI on the host, in the project's folder, with the project's own settings and instructions, and tools
-  that read the host's files. A thread there keeps its first title and its worktree's temporary branch name. The
-  checks gate's commands there are refused as well (`fork/workflows/lib/run-checks.mjs`): they run what the VM wrote, so
-  they wait for checks in the VM (sandbox step 4). The gate stops, broken, saying why, and asks no agent for a fix. A
-  thread whose folders are some a routed project's and some not (a project's tracked folders, a task's repositories) is
-  refused for its sessions and every turn: an agent on either side would be handed a folder of the other. The routed
-  agent's sessions get only the MCP servers its route names (`"mcp"`, none when left out; `"t3-code"` is T3's own):
-  the others' environment and headers, and T3's own bearer, stay out of the VM, listed or asked for over ACP.
+  folder whose `.git` is a link, or names no gitdir, is refused; so is one named in a routed project's folders with a
+  link in it, and a worktree whose gitdir is in them but outside the `.git`, as the host's git writes one from a
+  `commondir` the VM planted: either is the VM's to make. There, Invincible-Agent's ACP agent, however its executable is
+  set, runs as root's `client.py`, which asks the broker for the route's `argv` in the VM and sends it the route's `env`
+  and the variables `pass` names, nothing else of the server's: no GitHub token, no `INVAPP_*`, no other provider's key.
+  No other provider's session opens there, and a person's terminal is refused unless the route says `"terminals":
+  "host"`, when it says so as it starts. Text generation there (commit messages, PR text, branch names, thread titles,
+  review guides) is refused too: it runs a provider's CLI on the host, in the project's folder, with the project's own
+  settings and instructions, and tools that read the host's files. A thread there keeps its first title and its
+  worktree's temporary branch name. The checks gate's commands there are refused as well
+  (`fork/workflows/lib/run-checks.mjs`): they run what the VM wrote, so they wait for checks in the VM (sandbox step 4).
+  The gate stops, broken, saying why, and asks no agent for a fix. A thread whose folders are some a routed project's
+  and some not (a project's tracked folders, a task's repositories) is refused for its sessions and every turn: an agent
+  on either side would be handed a folder of the other. The routed agent's sessions get only the MCP servers its route
+  names (`"mcp"`, none when left out; `"t3-code"` is T3's own): the others' environment and headers, and T3's own
+  bearer, stay out of the VM, listed or asked for over ACP.
 - **A route not taken is a launch refused.** The file or the client not root's, or in a folder others can write, to /; a
   file named and not there, or not routes of that shape, or whose routes overlap or name a project by another path, not
   there, or no repository; a launch with no folder, or one that can't be resolved; a worktree its VM can't reach (under

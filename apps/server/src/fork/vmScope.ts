@@ -196,13 +196,14 @@ const small = (path: string) => {
 };
 
 /**
- * The repository a folder outside every routed project belongs to, from the `.git` git would find for it: the folder
- * that holds that repository's `.git`, resolved, so a link above it (the zone's own) is followed, with no link followed
- * in or under any `.git`, which the VM can write in a routed project. A `.git` file's gitdir is read as text, its `..`
- * normalised. Null where there's no `.git`, or where it names a git directory not called `.git`; what's ambiguous, why.
+ * The folder holding the `.git` git would find for a folder outside every routed project, resolved, with no link in or
+ * under a `.git` followed: a `.git` file's gitdir is read as text. One in a routed project's folders but outside its
+ * `.git`, as written or resolved, the VM could have made, or had the host's git write: ambiguous, saying why, as is
+ * what can't be told. Null where there's no `.git`, or its gitdir isn't called `.git`.
  */
 function repositoryOf(
   start: string,
+  routes: ReadonlyArray<Routed>,
 ): { readonly holder: string } | { readonly ambiguous: string } | null {
   for (let at = start; ; at = NodePath.dirname(at)) {
     const dotgit = NodePath.join(at, ".git");
@@ -217,7 +218,20 @@ function repositoryOf(
       if (stat.isDirectory()) return { holder: at };
       const named = /^gitdir: (.+)$/m.exec(small(dotgit) ?? "")?.[1]?.trim();
       if (named === undefined) return { ambiguous: `${dotgit} names no gitdir` };
-      const parts = NodePath.resolve(at, named).split("/");
+      const gitdir = NodePath.resolve(at, named);
+      const made = [gitdir, real(gitdir)].flatMap((path) =>
+        routes.filter(
+          ({ project, worktrees, git }) =>
+            path !== null &&
+            ((inside(path, project) && !inside(path, git)) || inside(path, worktrees)),
+        ),
+      )[0];
+      if (made !== undefined) {
+        return {
+          ambiguous: `${dotgit} names a gitdir, ${gitdir}, in ${made.project}'s folders but outside its .git, which its VM could have made`,
+        };
+      }
+      const parts = gitdir.split("/");
       const index = parts.indexOf(".git");
       if (index < 0) return null;
       const folder = parts.slice(0, index).join("/") || "/";
@@ -313,10 +327,26 @@ function placeOf(
     ({ project, worktrees }) => inside(at, project) || inside(at, worktrees),
   );
   if (byFolder !== undefined) return { route: byFolder, reachable: true };
-  const repository = repositoryOf(at);
+  const repository = repositoryOf(at, routes);
   if (repository === null || "ambiguous" in repository) return repository;
   const route = routes.find(({ project }) => repository.holder === project);
   return route === undefined ? null : { route, reachable: false };
+}
+
+/**
+ * Why `given`, a launch's folder resolved to `at`, can't be placed: it names a routed project's folders, but a link in
+ * them, which the VM could have made, leads elsewhere. Routes are real paths, so a link above them (the zone's) is no
+ * such link. Null where there's none.
+ */
+function linkedIn(given: string, at: string, routes: ReadonlyArray<Routed>): string | null {
+  const named = NodePath.resolve(given);
+  if (named === at) return null;
+  const route = routes.find(
+    ({ project, worktrees }) => inside(named, project) || inside(named, worktrees),
+  );
+  return route === undefined
+    ? null
+    : `the folder ${given} is in ${route.project}'s folders, but has a link in it, which its VM could have made`;
 }
 
 /** A launch that fails at once, saying why on stderr: what a route that can't be taken gives in place of the agent. */
@@ -367,6 +397,10 @@ export function vmRouted(
               `the launch's folder ${input.cwd} can't be resolved, and this zone routes agents to VMs`,
             ),
           );
+        }
+        const linked = linkedIn(input.cwd, at, routes.routes);
+        if (linked !== null) {
+          return Effect.succeed(refusal(`${linked}, and this zone routes agents to VMs`));
         }
         const place = placeOf(at, routes.routes);
         if (place === null) return inner.wrap(input);
@@ -427,6 +461,8 @@ export function vmRouted(
         if (at === null) {
           return `the session's folder ${cwd} can't be resolved, and this zone routes agents to VMs`;
         }
+        const linked = linkedIn(cwd, at, routes.routes);
+        if (linked !== null) return `${linked}, and this zone routes agents to VMs`;
         const place = placeOf(at, routes.routes);
         if (place === null) return null;
         if ("ambiguous" in place) {

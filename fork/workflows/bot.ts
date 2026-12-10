@@ -191,6 +191,12 @@ const roomKey = (project: string) => `rooms/${project}`;
 const roomEntry = (project: string) => store.entry(roomKey(project), Schema.Unknown);
 const botKey = (name: string) => `bots/${name}`;
 const memoryKey = (name: string) => `bots/${name}/memory`;
+// Set by the server when it creates a bot and kept across edits: a recreated bot of the same name is a new generation.
+const generationKey = (name: string) => `bots/${name}/generation`;
+const readGeneration = (raw: Option.Option<unknown>) => {
+  const value = Option.getOrNull(raw);
+  return typeof value === "string" ? value : null;
+};
 const dayKey = (name: string, day: string) => `bots/${name}/spent/${day}`;
 const listedKey = (name: string, runId: string) => `bots/${name}/threads/${runId}`;
 // A task's worktree, beside the workflows folder as the PR loop's and the team's are: in the home, by default.
@@ -301,6 +307,8 @@ const bot = workflow(
           room: Schema.NullOr(Thread),
           projectTag: Schema.String,
           peers: Schema.Array(Schema.String),
+          // Absent in a run recorded before generations; its memory then checks the project alone.
+          generation: Schema.optionalKey(Schema.NullOr(Schema.String)),
         }),
       },
       Effect.gen(function* () {
@@ -335,6 +343,7 @@ const bot = workflow(
           room,
           projectTag: projectTag(payload.project),
           peers: peersOf(entries, payload.project, name, chain),
+          generation: readGeneration(yield* store.entry(generationKey(name), Schema.Unknown).get),
         };
       }),
     );
@@ -643,6 +652,14 @@ const bot = workflow(
               ? (liveRaw as { readonly project: string }).project
               : null;
           if (liveProject === null || !sameProject(liveProject, payload.project)) {
+            return { added: 0, forgotten: 0, dropped: [], refused: [] };
+          }
+          // A bot deleted and recreated under the same name and project is another bot: its generation differs.
+          if (
+            read.generation !== undefined &&
+            readGeneration(yield* store.entry(generationKey(name), Schema.Unknown).get) !==
+              read.generation
+          ) {
             return { added: 0, forgotten: 0, dropped: [], refused: [] };
           }
           // Applied once for the run: a step run again finds its run among those the memory applied (BOTS.md, "Memory").

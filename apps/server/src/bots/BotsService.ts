@@ -288,6 +288,8 @@ const make = Effect.gen(function* () {
   const roomKey = (project: string) => `rooms/${project}`;
   const botKey = (name: string) => `bots/${name}`;
   const botMemoryKey = (name: string) => `bots/${name}/memory`;
+  // A bot's identity across edits: a task's memory lands only in the generation it ran for (fork/workflows/bot.ts).
+  const botGenerationKey = (name: string) => `bots/${name}/generation`;
 
   // Match caller-supplied project paths against the registered project list before any filesystem stat.
   const findRegisteredProjectShell = Effect.fn("BotsService.findRegisteredProjectShell")(function* (
@@ -554,6 +556,7 @@ const make = Effect.gen(function* () {
     const normalized = toContractBotRecord(parsed.bot);
     const comparableProject = normalizeProjectPathForComparison(normalized.project);
     const key = botKey(normalized.name);
+    const newGeneration = yield* nextUuid();
     const conflict = yield* withStoreTransaction(
       Effect.gen(function* () {
         const existing = parseJson(yield* kvGet(key));
@@ -565,6 +568,7 @@ const make = Effect.gen(function* () {
           return `@${normalized.name} belongs to another project`;
         }
         yield* kvSet(key, toStoredRecord(normalized));
+        if (existing === null) yield* kvSet(botGenerationKey(normalized.name), newGeneration);
         return null;
       }),
     );
@@ -594,6 +598,7 @@ const make = Effect.gen(function* () {
           yield* kvDelete(key);
           // Clear learned memory on delete so a recreated bot starts clean, while preserving spent/* daily caps.
           yield* kvDelete(botMemoryKey(input.name));
+          yield* kvDelete(botGenerationKey(input.name));
           return { deleted: true, conflict: null as string | null };
         }),
       );
@@ -643,18 +648,6 @@ const make = Effect.gen(function* () {
       let settled = false;
       let createdThreadId: ThreadId | null = null;
 
-      // A stale claim this open takes over may name its own Room thread, never settled because the server died
-      // mid-open; only that claim guards it. Delete it first, unused, so it never turns into an ordinary pinned thread.
-      const takeover = claimRoom(preFound.raw, claimId, claimOptions);
-      const orphaned =
-        takeover.go &&
-        isRecord(preFound.raw) &&
-        roomThread(preFound.raw) === null &&
-        typeof preFound.raw.pendingThreadId === "string"
-          ? ThreadId.make(preFound.raw.pendingThreadId)
-          : null;
-      if (orphaned !== null && orphaned !== threadId) yield* cleanupThread(orphaned);
-
       // The claim commits, with its release already attached, in one uninterruptible step: an interrupt between
       // the two would otherwise keep the claim until it expires.
       return yield* Effect.uninterruptibleMask((restore) =>
@@ -677,7 +670,17 @@ const make = Effect.gen(function* () {
                 }
                 yield* kvSet(key, result.next);
               }
-              return result;
+              // The stale claim this takes over may name its own unsettled Room thread, which only that claim
+              // guarded. Read in this transaction, so a room its opener settled first is never mistaken for it.
+              const displaced =
+                result.go &&
+                isRecord(current) &&
+                roomThread(current) === null &&
+                typeof current.pendingThreadId === "string" &&
+                current.pendingThreadId !== threadId
+                  ? ThreadId.make(current.pendingThreadId)
+                  : null;
+              return { ...result, displaced };
             }),
           );
           if (!claimed.go) {
@@ -687,6 +690,9 @@ const make = Effect.gen(function* () {
           }
           return yield* restore(
             Effect.gen(function* () {
+              // Deleted unused once the claim is ours, before the new thread, so it never becomes an ordinary pinned
+              // thread; its late opener can no longer settle it.
+              if (claimed.displaced !== null) yield* cleanupThread(claimed.displaced);
               const createCommandId = CommandId.make(`bot-room-create:${yield* nextUuid()}`);
               const pinCommandId = CommandId.make(`bot-room-pin:${yield* nextUuid()}`);
 

@@ -4,6 +4,7 @@ import { ProviderInstanceId } from "@t3tools/contracts";
 import {
   botDraftToRecordInput,
   botProviderSupport,
+  botsCeilingSignature,
   botsListRefreshSignature,
   botsUnsupportedByServer,
   draftFromBotRecord,
@@ -236,5 +237,41 @@ describe("botsUnsupportedByServer", () => {
       botsUnsupportedByServer("RPC method threads.list has no declared authorization scope."),
     ).toBe(false);
     expect(botsUnsupportedByServer("Server unreachable")).toBe(false);
+  });
+});
+
+describe("botsCeilingSignature", () => {
+  const config = (agentId: string, extra: Record<string, unknown> = {}) => ({
+    providers: [
+      { instanceId: "claude", driver: "claudeAgent", version: "1.0.0", ...extra },
+      { instanceId: "acp", driver: "acpRegistry", version: "1.0.0", ...extra },
+    ],
+    settings: {
+      providerInstances: {
+        acp: { driver: "acpRegistry", config: { source: "registry", agentId } },
+      },
+    },
+  });
+
+  it("changes when what bots.list derives ceilingInstanceIds from changes, and only then", () => {
+    const base = botsCeilingSignature(config("invincible-agent"));
+    // An ACP instance switching agents changes whether it holds the per-task ceiling.
+    expect(botsCeilingSignature(config("other-agent"))).not.toBe(base);
+    // Provider version and status churn don't.
+    expect(botsCeilingSignature(config("invincible-agent", { version: "2.0.0" }))).toBe(base);
+    // Order doesn't matter.
+    const reversed = config("invincible-agent");
+    expect(
+      botsCeilingSignature({ ...reversed, providers: [...reversed.providers].reverse() }),
+    ).toBe(base);
+    // A new provider does.
+    const added = config("invincible-agent");
+    expect(
+      botsCeilingSignature({
+        ...added,
+        providers: [...added.providers, { instanceId: "pi", driver: "pi", version: "1" }],
+      }),
+    ).not.toBe(base);
+    expect(botsCeilingSignature(null)).toBe("");
   });
 });
