@@ -6,8 +6,8 @@ import { describe, expect, it } from "vite-plus/test";
 import { stopZygotesBeforeExit } from "./DesktopExitChildren.ts";
 
 // The fork's copy of upstream's zygote test (DesktopExitChildren.test.ts), which flaked once in CI
-// with the zygote still running. Same scenario and checks; a failure says whether the zygote was a
-// missed child or a slow kill. Upstream's copy stays as upstream's (fork/AGENTS.md).
+// with the zygote still running. Same scenario and checks; a failure names the zygote's state,
+// pending signals and where it was found. Upstream's copy stays as upstream's (fork/AGENTS.md).
 
 const procState = (pid: number) => {
   try {
