@@ -731,6 +731,15 @@ NodeTest.test(
       // A project with no .git: its VM could make one, with hooks the host's git would run.
       NodeFS.renameSync(git, `${git}.away`);
       await refused(t1, { op: "ensure", project }, missing("", initFix));
+      // Nor .git itself a symlink to another repository's, or a file naming one: either is what a VM could make.
+      const notAFolder =
+        /\/proj\/\.git can't be pinned read-only for its VM: \.git: not a folder with no symlink on the way \(.+\)$/;
+      NodeFS.symlinkSync(`${git}.away`, git);
+      await refused(t1, { op: "ensure", project }, notAFolder);
+      NodeFS.unlinkSync(git);
+      NodeFS.writeFileSync(git, `gitdir: ${git}.away\n`);
+      await refused(t1, { op: "ensure", project }, notAFolder);
+      NodeFS.unlinkSync(git);
       NodeFS.renameSync(`${git}.away`, git);
       // A config that includes other files: its VM could write them, and the host's git would read what it wrote.
       const config = NodeFS.readFileSync(part("config"), "utf8");
@@ -776,6 +785,168 @@ NodeTest.test(
     } finally {
       t1.done();
     }
+  },
+);
+
+// The broker's own check of a project's .git parts, for a zone's user given as its uid: one line, the parts or why not.
+const PARTS = `import importlib.util, os, sys
+broker_path, project, uid = sys.argv[1], sys.argv[2], int(sys.argv[3])
+spec = importlib.util.spec_from_file_location("broker", broker_path)
+broker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(broker)
+fd = os.open(project, broker.FOLDER)
+try:
+    for part in broker.git_parts(fd, uid, project):
+        os.close(part)
+    print("pinned")
+except broker.Refused as why:
+    print(why)
+`;
+
+NodeTest.test("a project's .git that isn't the zone's user's gets no VM", ONLY_LINUX, () => {
+  const t1 = zone();
+  try {
+    // Only root could make the fixture's .git another's: so the zone's user is one the fixture's files aren't.
+    const ran = NodeChildProcess.spawnSync(
+      PYTHON,
+      [
+        "-I",
+        "-c",
+        PARTS,
+        NodePath.join(HERE, "broker.py"),
+        `${t1.projects}/proj`,
+        String(NodeOS.userInfo().uid + 1),
+      ],
+      { encoding: "utf8" },
+    );
+    NodeAssert.equal(ran.status, 0, ran.stderr);
+    NodeAssert.match(
+      ran.stdout.trim(),
+      /\/proj\/\.git can't be pinned read-only for its VM: .*\/proj\/\.git isn't the zone's user's$/,
+    );
+  } finally {
+    t1.done();
+  }
+});
+
+// The VM's view of a project is real bind mounts, which only root makes: the tests of it run as root, where the rest
+// skip, in a Linux container that may mount (docker run --privileged).
+const MOUNTS = (() => {
+  if (PYTHON === "" || process.getuid?.() !== 0) {
+    return {
+      skip: "run as root where it may mount (a privileged Linux container): the VM's view is real mounts",
+    };
+  }
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-vm-mount-"));
+  try {
+    if (NodeChildProcess.spawnSync("mount", ["--bind", dir, dir]).status !== 0) {
+      return { skip: "no bind mount here: run in a privileged Linux container" };
+    }
+    NodeChildProcess.spawnSync("umount", [dir]);
+    return {};
+  } finally {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+})();
+
+// The broker's own mounts for a project (run_args), each pin the folder or file it pins there: the project's own.
+const MOUNTS_OF = `import importlib.util, json, sys
+broker_path, projects, project = sys.argv[1:4]
+spec = importlib.util.spec_from_file_location("broker", broker_path)
+broker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(broker)
+conf = {"projects": projects, "state": "/nonexistent", "supervisor": "/nonexistent/sv.py", "runtime": "runc",
+        "cpus": "1", "memory": "1g", "pids": "64", "network": "none", "image": "image"}
+vm = broker.Project(conf, "t1", project, 65534, 65534)
+vm.pins = (project, f"{projects}/.worktrees/{vm.name}", f"{project}/.git",
+           *(f"{project}/.git/{name}" for name in broker.GIT_READ_ONLY))
+args = vm.run_args(labelled=False)
+mounts = []
+for flag, value in zip(args, args[1:]):
+    if flag == "--mount":
+        fields = dict(part.partition("=")[::2] for part in value.split(","))
+        mounts.append({"source": fields["source"], "target": fields["target"], "readonly": "readonly" in fields})
+print(json.dumps(mounts))
+`;
+
+// What the VM does to its project's .git, as the zone's user: "done", or the error that stopped it.
+const ATTACK = `import errno, os, sys
+attack = sys.argv[1]
+try:
+    if attack == "rename aside":
+        os.rename(".git", ".git-aside")
+    elif attack == "a new folder":
+        os.rename(".git", ".git-old")
+        os.mkdir(".git")
+        with open(".git/config", "w") as config:
+            config.write("[core]\\n\\tfsmonitor = /tmp/run-me\\n")
+    else:
+        os.rename(".git", ".git-old")
+        os.symlink("/tmp", ".git")
+    print("done")
+except OSError as error:
+    print("refused", errno.errorcode.get(error.errno, str(error.errno)))
+`;
+
+NodeTest.test(
+  "in its VM, a project's .git can't be renamed aside, or put back as a new folder or a symlink: the host's stays the one pinned",
+  MOUNTS,
+  () => {
+    const outcomes: Record<string, string> = {};
+    for (const attack of ["rename aside", "a new folder", "a symlink"]) {
+      const dir = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-vm-view-")),
+      );
+      const projects = NodePath.join(dir, "home", "projects");
+      const project = NodePath.join(projects, "proj");
+      const view = NodePath.join(dir, "vm");
+      const mounted: Array<string> = [];
+      try {
+        // The zone's project as setup and git make it, the zone's user's (nobody here).
+        NodeFS.mkdirSync(NodePath.join(projects, ".worktrees", "proj"), { recursive: true });
+        NodeChildProcess.execFileSync("git", ["init", "-q", project]);
+        NodeChildProcess.execFileSync("chown", ["-R", "65534:65534", NodePath.join(dir, "home")]);
+        const pinned = NodeFS.statSync(NodePath.join(project, ".git")).ino;
+        const mounts: Array<{ source: string; target: string; readonly: boolean }> = JSON.parse(
+          NodeChildProcess.execFileSync(
+            PYTHON,
+            ["-I", "-c", MOUNTS_OF, NodePath.join(HERE, "broker.py"), projects, project],
+            { encoding: "utf8" },
+          ),
+        );
+        // Each as docker makes it, under the VM's root: the supervisor's aside.
+        for (const { source, target, readonly } of mounts) {
+          if (!target.startsWith(`${projects}/`)) continue;
+          const at = view + target;
+          if (!NodeFS.existsSync(at)) NodeFS.mkdirSync(at, { recursive: true });
+          NodeChildProcess.execFileSync("mount", ["--bind", source, at]);
+          mounted.push(at);
+          if (readonly) NodeChildProcess.execFileSync("mount", ["-o", "remount,bind,ro", at]);
+        }
+        const ran = NodeChildProcess.spawnSync(PYTHON, ["-I", "-c", ATTACK, attack], {
+          cwd: view + project,
+          uid: 65534,
+          gid: 65534,
+          encoding: "utf8",
+        });
+        let host = "gone";
+        try {
+          const now = NodeFS.lstatSync(NodePath.join(project, ".git"));
+          host = now.isDirectory() && now.ino === pinned ? "pinned" : "replaced";
+        } catch {
+          // Renamed aside: no .git where the host looks.
+        }
+        outcomes[attack] = `${ran.stdout.trim() || ran.stderr.trim()}; the host's .git ${host}`;
+      } finally {
+        for (const at of mounted.reverse()) NodeChildProcess.spawnSync("umount", ["-l", at]);
+        NodeFS.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    NodeAssert.deepEqual(outcomes, {
+      "rename aside": "refused EBUSY; the host's .git pinned",
+      "a new folder": "refused EBUSY; the host's .git pinned",
+      "a symlink": "refused EBUSY; the host's .git pinned",
+    });
   },
 );
 
