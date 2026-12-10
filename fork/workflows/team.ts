@@ -179,7 +179,7 @@ type Seen = Record<string, ReadonlyArray<string>>;
 export default workflow(
   "team",
   {
-    version: 3,
+    version: 4,
     payload: TeamPayload,
     returns: TeamResult,
     asks: {
