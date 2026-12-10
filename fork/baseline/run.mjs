@@ -1838,7 +1838,8 @@ export const HARNESSES = ["wrangler", "invincible-agent", "claude-code", "openco
 /** The CLIs the rig pins (bench/versions.env), each installed by zone.sh harnesses into a folder of its own. */
 export const PINS = {
   "claude-code": { pkg: "@anthropic-ai/claude-code", version: "2.1.337", command: "claude" },
-  opencode: { pkg: "@opencode/cli", version: "2.4.5", command: "opencode" },
+  // The team benchmark's candidate, its newest release (TEAM-BENCH.md): frozen once the proof run passes on it.
+  opencode: { pkg: "@opencode/cli", version: "2.5.1", command: "opencode" },
 };
 
 /** A pinned CLI's folder in the zone. */

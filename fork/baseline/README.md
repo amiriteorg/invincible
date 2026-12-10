@@ -242,7 +242,7 @@ test zone on `deepseek-flash`, as the TB2 rig runs it (invincible-agent's `bench
 - **Claude Code** 2.1.337 (`--harness claude-code`): `claude --print --output-format=stream-json --verbose
   --permission-mode=bypassPermissions` on DeepSeek's Anthropic endpoint, every tier's alias the same model, and
   `CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS=1` so nothing asks.
-- **OpenCode** 2.4.5 (`--harness opencode`): `opencode run --standalone --format=json --thinking --auto` on its own
+- **OpenCode** 2.4.5 in the 7 Dec comparison, pinned at 2.5.1 since (`--harness opencode`): `opencode run --standalone --format=json --thinking --auto` on its own
   DeepSeek provider, every permission allowed, its question tool and web search off.
 
 How they run:
