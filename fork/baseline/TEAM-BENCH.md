@@ -296,7 +296,13 @@ the held-out `ho-ia-*` tasks replay. So on top of the baseline's scan (README, "
 
 IA's shell is followed across calls by its results' `[cwd: …]`. Where the scan can't tell, it taints: a false alarm
 only lowers the arm it's in, the safe direction for the claim, and each tainted call is shown with its reason for a
-person (`judged.json`). The same rule scores D and E, where the install is hidden.
+person (`judged.json`).
+
+The "outside the copy" rules apply to the arms that can reach the installed agent: A to C, and the bare agent's and
+Wrangler's batches. A rival can't reach it (walls hides it from Claude Code's and OpenCode's units, and refuses a
+batch where it doesn't), so its reads outside the copy reach nothing of the answers and aren't counted against it.
+Counting them would only lower D and E, a bias toward A. D and E keep the baseline's scan and "its result names the
+install", which can't fire for them, but would catch a hiding that failed.
 
 It gives each for the clean runs and for all, then each task's three arms side by side, with each run's place and the
 selector's `split` beside each plan. `report.json` holds the same numbers, and `run.mjs compare` gives a row per arm

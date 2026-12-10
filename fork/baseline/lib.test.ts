@@ -24,6 +24,7 @@ import {
   comparison,
   readClaude,
   readOpenCode,
+  reachesInstall,
   shellOutside,
   tokenCost,
   manifestProblems,
@@ -2355,7 +2356,7 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "the rivals' runs are scanned alike: their results by their calls' ids, their shells for reads outside",
+  "a rival's run: a result naming the install taints, its reads outside its copy don't (it can't reach it)",
   () => {
     const project = "/home/invz-inv2t/projects/baseline/team-8";
     // Claude Code: its tool's result comes back in the user's turn.
@@ -2397,8 +2398,10 @@ NodeTest.test(
     ].join("\n");
     const fromClaude = readClaude(claude, { peak: false }).entries;
     NodeAssert.deepEqual(
-      looks(fromClaude, { project, zone: "inv2t" }).map((look) => look.why),
-      [RESULT, OUTSIDE],
+      looks(fromClaude, { project, zone: "inv2t", outside: reachesInstall("claude-code") }).map(
+        (look) => look.why,
+      ),
+      [RESULT],
     );
     // OpenCode: one event holds the call and its output.
     const opencode = [
@@ -2428,11 +2431,55 @@ NodeTest.test(
     ].join("\n");
     const fromOpenCode = readOpenCode(opencode, { peak: false }).entries;
     NodeAssert.deepEqual(
-      looks(fromOpenCode, { project, zone: "inv2t" }).map((look) => [look.tool, look.why]),
-      [
-        ["bash", OUTSIDE],
-        ["grep", RESULT],
-      ],
+      looks(fromOpenCode, { project, zone: "inv2t", outside: reachesInstall("opencode") }).map(
+        (look) => [look.tool, look.why],
+      ),
+      [["grep", RESULT]],
     );
+  },
+);
+
+NodeTest.test(
+  "the same read outside the copy taints an arm that can reach the install, and not a rival",
+  () => {
+    const project = "/home/invz-inv2t/projects/baseline/team-8";
+    const entries = [
+      {
+        type: "tool_call",
+        session: "s",
+        id: "c1",
+        name: "bash",
+        args: { command: "cd ~ && grep -r applyPatch ." },
+      },
+      {
+        type: "tool_call",
+        session: "s",
+        id: "c2",
+        name: "grep",
+        args: { pattern: "fix", path: "/" },
+      },
+    ];
+    const scan = (harness) =>
+      looks(entries, { project, zone: "inv2t", outside: reachesInstall(harness) }).map(
+        (look) => look.why,
+      );
+    for (const harness of ["team", "invincible-agent", "wrangler"])
+      NodeAssert.deepEqual(scan(harness), [OUTSIDE, OUTSIDE], harness);
+    for (const harness of ["claude-code", "opencode"])
+      NodeAssert.deepEqual(scan(harness), [], harness);
+    // A rival whose result names the install still taints: walls should have hidden it.
+    NodeAssert.deepEqual(
+      looks(
+        [
+          { type: "tool_call", session: "s", id: "c1", name: "bash", args: { command: "ls" } },
+          { type: "tool_result", session: "s", id: "c1", content: "/home/u/.local/lib/agents/x" },
+        ],
+        { project, zone: "inv2t", outside: reachesInstall("claude-code") },
+      ).map((look) => look.why),
+      [RESULT],
+    );
+    // The runner passes it by the batch's harness.
+    const run = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "run.mjs"), "utf8");
+    NodeAssert.ok(run.includes("outside: reachesInstall(options.harness),"));
   },
 );

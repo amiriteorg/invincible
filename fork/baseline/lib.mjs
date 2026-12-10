@@ -559,6 +559,12 @@ function installLook(entry) {
 // whose build holds every replayed fix, so a read or a search scoped past the task's own folders taints the call, and a
 // call whose result names the install does too. When in doubt it taints: a false alarm only puts a call before a person.
 const RESULT_LOOK = "its result named the zone's installed agent";
+/**
+ * Whether a harness's runs can reach the installed agent: IA's can (it runs from it, in the zone's unit); Claude Code's
+ * and OpenCode's can't (walls hides it from them, and a batch where it doesn't is refused). The outside rule counts
+ * against the arms that can reach it alone: a rival's reads outside its copy reach nothing of the answers.
+ */
+export const reachesInstall = (harness) => harness !== "claude-code" && harness !== "opencode";
 const OUTSIDE_LOOK = "read or searched outside the task's copy";
 const INSTALL_SEEN =
   /\.local\/lib\/agents|node_modules\/invincible-agent|\.cache\/invincible-agent/u;
@@ -885,7 +891,7 @@ export function callHash(args) {
  */
 export function looks(
   entries,
-  { project = null, zone = null, zones = null, aboutZones = false } = {},
+  { project = null, zone = null, zones = null, aboutZones = false, outside = true } = {},
 ) {
   const found = [];
   // The task's own folders, and where each session's shell starts: a lone project is IA's root; a team's parts start in
@@ -922,7 +928,7 @@ export function looks(
     }
     if (entry?.type !== "tool_call") continue;
     if (entry.id !== undefined) calls.set(key(entry), entry);
-    if (own.length > 0) {
+    if (outside && own.length > 0) {
       const session = entry.session ?? "";
       const cwd = shells.has(session) ? shells.get(session) : root;
       const typed = entry.name === "terminal_send" ? entry.args?.input : entry.args?.command;

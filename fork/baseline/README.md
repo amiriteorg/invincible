@@ -119,8 +119,9 @@ committed, the first the calibration.
   `.cache/invincible-agent`, in any argument; or its command in any shell, OpenCode's `shell` tool as its `bash`,
   wrappers too), name a path to the host's copies, or name where the runs before kept their work (the zone's data,
   `.invincible-app`, a team run's own folder apart; IA's sessions, `baseline/sessions`; the runner's records,
-  `/var/lib/invz-baseline`) is tainted, each call shown for a person to judge: a search for such a path counts too. Since 10 Dec 2026, so is a call whose result names the install, or that reads or searches
-  outside the task's copy (TEAM-BENCH.md, "What is counted": a team arm's tool commands can read IA's install). The install's rule fails safe: every mention counts but an absolute path that, its quotes
+  `/var/lib/invz-baseline`) is tainted, each call shown for a person to judge: a search for such a path counts too. Since 10 Dec 2026, so is a call whose result names the install, and, for the arms that can
+  reach it (IA's: the team's, the bare agent's, Wrangler's), one that reads or searches outside the task's copy
+  (TEAM-BENCH.md, "What is counted": a team arm's tool commands can read IA's install; a rival's can't). The install's rule fails safe: every mention counts but an absolute path that, its quotes
   and escapes gone, starts a shell word (after the string's start or a space; in an assignment's or an option's value,
   after its `=`, or in a path list's, `PATH`'s and its like, after a `:`), holds no variable, tilde, backtick, brace,
   glob, `..`, or other `:`, `=` or `,` (a filename's own, or a link's, for all the scan can tell) and lies outside
