@@ -7,6 +7,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeDgram from "node:dgram";
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -53,6 +54,9 @@ import {
   LOOPBACK,
   loopbackExpected,
   OPENCODE_SETTINGS,
+  OPENCODE_MODELS,
+  OPENCODE_MODELS_SHA256,
+  openCodeModels,
   parseTranscript,
   parseShow,
   probeVerdict,
@@ -883,6 +887,14 @@ NodeTest.test(
     const opencode = harnessCommand("opencode", { state: "/s" });
     NodeAssert.ok(opencode.argv.includes("--model=deepseek/deepseek-flash"));
     NodeAssert.equal(opencode.env.XDG_CONFIG_HOME, "/s/xdg-config");
+    // Its catalogue is the pinned one, copied into the task's state, and its cache the task's own: no catalogue or cache
+    // of another run (the zone user's ~/.cache) is in reach.
+    NodeAssert.equal(opencode.env.OPENCODE_MODELS_PATH, "/s/opencode-models.json");
+    NodeAssert.equal(opencode.env.XDG_CACHE_HOME, "/s/xdg-cache");
+    for (const [variable, value] of Object.entries(opencode.env).filter(([name]) =>
+      name.startsWith("XDG_"),
+    ))
+      NodeAssert.ok(String(value).startsWith("/s/"), variable);
     NodeAssert.deepEqual(OPENCODE_SETTINGS.permissions.at(-1), {
       action: "question",
       resource: "*",
@@ -906,6 +918,42 @@ NodeTest.test(
       );
     }
     NodeAssert.throws(() => harnessCommand("codex", { state: "/s" }), /no such harness: codex/u);
+  },
+);
+
+NodeTest.test(
+  "OpenCode's catalogue is the pinned one: deepseek-flash alone, its bytes checked before a run",
+  (t) => {
+    // The file in the repository is the one pinned, and holds DeepSeek's provider with the one model the rig runs.
+    const text = openCodeModels();
+    NodeAssert.equal(
+      NodeCrypto.createHash("sha256").update(NodeFS.readFileSync(OPENCODE_MODELS)).digest("hex"),
+      OPENCODE_MODELS_SHA256,
+    );
+    const catalogue = JSON.parse(text);
+    NodeAssert.deepEqual(Object.keys(catalogue), ["deepseek"]);
+    NodeAssert.deepEqual(Object.keys(catalogue.deepseek.models), ["deepseek-flash"]);
+    NodeAssert.equal(catalogue.deepseek.npm, "@ai-sdk/openai-compatible");
+    // A changed byte is refused by name: no run on a catalogue that isn't the pinned one.
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-models-"));
+    t.after(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+    const changed = NodePath.join(dir, "opencode-models.json");
+    NodeFS.writeFileSync(changed, text.replace('"output": 0.6', '"output": 0.06'));
+    NodeAssert.throws(
+      () => openCodeModels(changed),
+      /OpenCode's catalogue .* isn't the pinned one \(sha256 [0-9a-f]{64}, not [0-9a-f]{64}\)/u,
+    );
+    // The run writes it into the task's state, beside the settings, before the rival starts.
+    const run = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "run.mjs"), "utf8");
+    // A catalogue that isn't the pinned one stops the batch by name, before the rival starts.
+    NodeAssert.match(
+      run,
+      /models = openCodeModels\(\);\n {4}\} catch \(error\) \{\n {6}throw new BatchStop\(/u,
+    );
+    NodeAssert.ok(
+      run.includes("'cat > \"$1/opencode-models.json\"'"),
+      "the checked bytes go to the task's state",
+    );
   },
 );
 

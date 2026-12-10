@@ -1919,7 +1919,17 @@ NodeTest.test("a batch records the meter it ran on, and goes on only on that one
   // The folder's meta names it, for the batches the meter prices.
   const meta = (harness: string, meter: string) => {
     const out = NodePath.join(dir, `meta-${harness}.json`);
-    const wrote = zone(dir, 'batch_meta "$@"', out, "f".repeat(40), "refused", harness, "5", meter);
+    const wrote = zone(
+      dir,
+      'batch_meta "$@"',
+      out,
+      "f".repeat(40),
+      "refused",
+      harness,
+      "5",
+      meter,
+      "0.3.0",
+    );
     NodeAssert.equal(wrote.code, 0, wrote.err);
     return JSON.parse(NodeFS.readFileSync(out, "utf8"));
   };
@@ -1955,8 +1965,57 @@ NodeTest.test("a batch records the meter it ran on, and goes on only on that one
   NodeAssert.ok(body.includes('[ -z "$meter" ] || same_meter "$out/meta.json" "$meter" || exit 1'));
   NodeAssert.ok(
     body.includes(
-      'batch_meta "$out/meta.json" "$commit" "$(cat "$WORK/egress-github" 2> /dev/null || echo unknown)" "$harness" "$version" "$meter"',
+      'batch_meta "$out/meta.json" "$commit" "$(cat "$WORK/egress-github" 2> /dev/null || echo unknown)" "$harness" "$version" "$meter" "$agent_version"',
     ),
   );
   NodeAssert.match(text, /^METER_COMMIT_FILE=\/opt\/invmeter\/COMMIT$/mu);
+});
+
+// The agent's version is the installed package's, never a fixed label (0.1.0 stayed after invincible-agent moved on).
+NodeTest.test("a batch names the agent's version as its install has it", (t) => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-agent-version-"));
+  t.after(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+  const pkg = NodePath.join(dir, "node_modules/invincible-agent");
+  NodeFS.mkdirSync(pkg, { recursive: true });
+  const version = () => zone(dir, 'agent_version "$1"', dir);
+  NodeAssert.match(
+    version().err,
+    /the agent's version can't be read \(.*node_modules\/invincible-agent\/package\.json\)/u,
+  );
+  NodeFS.writeFileSync(
+    NodePath.join(pkg, "package.json"),
+    JSON.stringify({ name: "other", version: "1.0.0" }),
+  );
+  NodeAssert.equal(version().code, 1, "another package's version isn't the agent's");
+  NodeFS.writeFileSync(
+    NodePath.join(pkg, "package.json"),
+    JSON.stringify({ name: "invincible-agent", version: "latest" }),
+  );
+  NodeAssert.equal(version().code, 1, "not a version");
+  NodeFS.writeFileSync(
+    NodePath.join(pkg, "package.json"),
+    JSON.stringify({ name: "invincible-agent", version: "0.3.0" }),
+  );
+  NodeAssert.deepEqual(version(), { code: 0, out: "0.3.0\n", err: "" });
+  const out = NodePath.join(dir, "meta.json");
+  for (const harness of ["wrangler", "invincible-agent", "team"]) {
+    const wrote = zone(
+      dir,
+      'batch_meta "$@"',
+      out,
+      "f".repeat(40),
+      "refused",
+      harness,
+      "5",
+      "",
+      "0.3.0",
+    );
+    NodeAssert.equal(wrote.code, 0, wrote.err);
+    const agent = JSON.parse(NodeFS.readFileSync(out, "utf8")).agent;
+    NodeAssert.match(agent, /^invincible-agent at f{40} \(0\.3\.0\)/u, harness);
+  }
+  const text = NodeFS.readFileSync(ZONE, "utf8");
+  NodeAssert.ok(!text.includes("(0.1.0)"), "no fixed version label");
+  const body = text.slice(text.indexOf("\nrun() {"), text.indexOf("\nteardown() {"));
+  NodeAssert.ok(body.includes('agent_version=$(agent_version "$agent") || exit 1'));
 });

@@ -245,6 +245,15 @@ test zone on `deepseek-flash`, as the TB2 rig runs it (invincible-agent's `bench
 - **OpenCode** 2.4.5 in the 7 Dec comparison, pinned at 2.5.1 since (`--harness opencode`): `opencode run --standalone --format=json --thinking --auto` on its own
   DeepSeek provider, every permission allowed, its question tool and web search off.
 
+**OpenCode's catalogue.** OpenCode reads its models from a catalogue: one bundled in its build, one it fetches from
+models.dev, or one it cached from an earlier run. The rig gives it one, `opencode-models.json`. It's models.dev's
+`api.json` as fetched on 10 Dec 2026 at 13:39 UTC (etag `337da5305c670f8e4e08da9b292ebcb1`), cut to the `deepseek`
+provider and its `deepseek-flash` model, and pinned by sha256 in `run.mjs` (`OPENCODE_MODELS_SHA256`). Before each
+OpenCode task the run checks it and copies it into the task's state (`OPENCODE_MODELS_PATH`), beside a cache folder of the
+task's own (`XDG_CACHE_HOME`). A changed byte stops the batch. Its `--thinking` only shows thinking blocks; nothing of
+it reaches the request. A reasoning effort would need a model variant (`deepseek-flash#<level>`), which the rig doesn't
+name.
+
 How they run:
 
 - `zone.sh harnesses` installs the two CLIs (their pins are `run.mjs`'s `PINS`), as `agent` installs the agent. Then

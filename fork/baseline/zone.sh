@@ -907,18 +907,29 @@ same_meter() {
     || { echo "this batch began on meter ${began:-(none recorded)}; the meter is now $2: a new run's folder for this one" >&2; return 1; }
 }
 
-# batch_meta <meta.json> <commit> <egress> <harness> <version> <meter>: a run folder's meta, the meter's commit where one
-# prices the batch.
+# agent_version <agent folder>: the installed invincible-agent package's version, or exit 1.
+agent_version() {
+  local file=$1/node_modules/invincible-agent/package.json version
+  version=$(as_zone python3 -I -c 'import json, sys
+d = json.load(open(sys.argv[1]))
+print(d["version"] if d.get("name") == "invincible-agent" else "")' "$file" 2> /dev/null) || version=""
+  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]] \
+    || { echo "the agent's version can't be read ($file): a batch names the agent it runs" >&2; return 1; }
+  echo "$version"
+}
+
+# batch_meta <meta.json> <commit> <egress> <harness> <version> <meter> <agent version>: a run folder's meta, the meter's
+# commit where one prices the batch.
 batch_meta() {
   python3 -I - "$@" << 'PY'
 import datetime, json, sys
-out, commit, egress, harness, version, meter = sys.argv[1:7]
+out, commit, egress, harness, version, meter, agent_version = sys.argv[1:8]
 agents = {
-    "wrangler": f"invincible-agent at {commit} (0.1.0), ACP, its default mode, --max-budget-usd 1 --timeout 2700",
-    "invincible-agent": f"invincible-agent at {commit} (0.1.0), headless (-p -), --max-budget-usd 1 --timeout 2700",
+    "wrangler": f"invincible-agent at {commit} ({agent_version}), ACP, its default mode, --max-budget-usd 1 --timeout 2700",
+    "invincible-agent": f"invincible-agent at {commit} ({agent_version}), headless (-p -), --max-budget-usd 1 --timeout 2700",
     "claude-code": f"Claude Code {version}, headless (--print), on DeepSeek's Anthropic endpoint",
     "opencode": f"OpenCode {version}, headless (run --auto), its own DeepSeek provider",
-    "team": f"invincible-agent at {commit} (0.1.0), ACP, its default mode, through the team workflow, --max-budget-usd {version} --timeout 5400",
+    "team": f"invincible-agent at {commit} ({agent_version}), ACP, its default mode, through the team workflow, --max-budget-usd {version} --timeout 5400",
 }
 meta = {
     "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -936,7 +947,7 @@ PY
 
 run() {
   quiet
-  local out agent commit harness=wrangler version="" arg next="" meter=""
+  local out agent commit agent_version harness=wrangler version="" arg next="" meter=""
   # The harness the runner gets, seen here too: the run's folder names it, and goes on only with it.
   for arg in "$@"; do
     [ "$next" != harness ] || harness=$arg
@@ -959,6 +970,7 @@ run() {
   vm_off || exit 1
   rm -f "$TEARDOWN_OK"
   read -r agent commit <<< "$(agent_dir)" || { echo "zone.sh agent <commit> first" >&2; exit 1; }
+  agent_version=$(agent_version "$agent") || exit 1
   # Only on what walls checked last, and passed: its drop-in, launcher, release and agent, as they are now, for this
   # harness's batch.
   [ -f "$DROPIN_DIR/baseline.conf" ] && [ -f "$LAUNCHER" ] && [ -d "$LIB" ] && [ -f "$WALLS_OK" ] \
@@ -994,7 +1006,7 @@ run() {
     [ -z "$meter" ] || same_meter "$out/meta.json" "$meter" || exit 1
   fi
   [ -f "$out/meta.json" ] \
-    || batch_meta "$out/meta.json" "$commit" "$(cat "$WORK/egress-github" 2> /dev/null || echo unknown)" "$harness" "$version" "$meter"
+    || batch_meta "$out/meta.json" "$commit" "$(cat "$WORK/egress-github" 2> /dev/null || echo unknown)" "$harness" "$version" "$meter" "$agent_version"
   # The runner's unit takes the lock as this step lets it go, and holds it while it runs: no step changes the zone under a
   # batch. flock holds it alone (-o): nothing the runner starts keeps it past the unit.
   systemd-run --unit=invz-baseline --collect --quiet -E HOME=/root -E BASELINE_WORK="$WORK" \

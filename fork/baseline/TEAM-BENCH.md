@@ -128,7 +128,10 @@ work read from the copy's tree and commits against the parent:
   `DISABLE_AUTOUPDATER`, `DISABLE_TELEMETRY` and `DISABLE_ERROR_REPORTING`.
 - **E, OpenCode**, at its newest release that passes the proof run: `run --auto --thinking`, its `build` agent with its
   own subagents, the rig's settings (`OPENCODE_SETTINGS`), its DeepSeek provider at the proxy (`deepseek`), with
-  `OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_MODELS_FETCH` and `OPENCODE_DISABLE_CLAUDE_CODE`.
+  `OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_MODELS_FETCH` and `OPENCODE_DISABLE_CLAUDE_CODE`. Its model
+  catalogue is pinned (`opencode-models.json`: DeepSeek's `deepseek-flash` alone; README, "OpenCode's catalogue"), and
+  each task gets a cache of its own. So every run sees the same model entry and prices, never a catalogue its build
+  bundles or one another run cached.
 
 **One cost of record for all five arms:** each run opens a run of its own on invincible-agent's metering proxy
 (`fork/baseline/meter.mjs`): its harness's `client`, its one upstream, a cap of 1.5 X. Its agents get the run's token from

@@ -1870,6 +1870,25 @@ export const OPENCODE_SETTINGS = {
 };
 
 /**
+ * OpenCode's model catalogue, pinned (README, "OpenCode's catalogue"): DeepSeek's provider with deepseek-flash alone, so a
+ * run reads neither a catalogue its build bundles nor one another run cached.
+ */
+export const OPENCODE_MODELS = NodePath.join(HERE, "opencode-models.json");
+export const OPENCODE_MODELS_SHA256 =
+  "1628371587119f7e449766424f4de6b8ddcb7c78657941faceba25d7675c8801";
+
+/** The pinned catalogue's text, or a refusal by name: no run on a catalogue that isn't the pinned one. */
+export function openCodeModels(file = OPENCODE_MODELS) {
+  const bytes = NodeFS.readFileSync(file);
+  const sha = NodeCrypto.createHash("sha256").update(bytes).digest("hex");
+  if (sha !== OPENCODE_MODELS_SHA256)
+    throw new Error(
+      `OpenCode's catalogue ${file} isn't the pinned one (sha256 ${sha}, not ${OPENCODE_MODELS_SHA256})`,
+    );
+  return bytes.toString("utf8");
+}
+
+/**
  * OpenCode's settings: the rig's, and in a team batch its DeepSeek provider at the meter (`meter`, its base URL), whose
  * key is the run's token.
  */
@@ -1977,6 +1996,8 @@ export function harnessCommand(name, { agent, state, transcript, meter = null })
         XDG_CONFIG_HOME: `${state}/xdg-config`,
         XDG_DATA_HOME: `${state}/xdg-data`,
         XDG_STATE_HOME: `${state}/xdg-state`,
+        XDG_CACHE_HOME: `${state}/xdg-cache`,
+        OPENCODE_MODELS_PATH: `${state}/opencode-models.json`,
         ...(meter === null ? {} : OFFLINE.opencode),
       },
       key: "DEEPSEEK_API_KEY",
@@ -3353,6 +3374,19 @@ async function headless(
         { as: USER, input: `${JSON.stringify(openCodeSettings(meter), null, 2)}\n` },
       ),
       "OpenCode's settings",
+    );
+    let models;
+    try {
+      models = openCodeModels();
+    } catch (error) {
+      throw new BatchStop(String(error.message ?? error));
+    }
+    must(
+      exec("sh", ["-c", 'cat > "$1/opencode-models.json"', "models", state], {
+        as: USER,
+        input: models,
+      }),
+      "OpenCode's catalogue",
     );
   }
   const transcript = `${TRANSCRIPTS}/${process.pid}-${Date.now()}000000.jsonl`;
