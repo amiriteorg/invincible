@@ -295,13 +295,20 @@ function objectFormatOf(git) {
   return named === "sha1" || named === "sha256" ? named : null;
 }
 
+/**
+ * A git's `git --version` where that git can't be told to ignore a worktree's attributes, else null: GIT_ATTR_SOURCE
+ * came with git 2.41, and an older one reads them whatever it's told (2.40 too).
+ */
+export const tooOldForAttributes = (text) => {
+  const [major, minor] = (/git version (\d+)\.(\d+)/.exec(text)?.slice(1, 3) ?? []).map(Number);
+  return major > 2 || (major === 2 && minor >= 41) ? null : text;
+};
+
 let attrSource;
-// GIT_ATTR_SOURCE came with git 2.41; an older git reads the worktree's attributes whatever it's told (2.40 too).
 const attributesIgnored = () => {
   if (attrSource === undefined) {
     const text = NodeChildProcess.execFileSync("git", ["--version"], { encoding: "utf8" }).trim();
-    const [major, minor] = (/git version (\d+)\.(\d+)/.exec(text)?.slice(1, 3) ?? []).map(Number);
-    attrSource = major > 2 || (major === 2 && minor >= 41) ? null : text;
+    attrSource = tooOldForAttributes(text);
   }
   return attrSource;
 };

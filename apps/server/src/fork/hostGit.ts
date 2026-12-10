@@ -329,24 +329,28 @@ const execGit = (args: ReadonlyArray<string>, options: NodeChildProcess.ExecFile
     return Effect.sync(() => child.kill("SIGKILL"));
   });
 
+/** What a git, by its `git --version`, can do in a routed repository: why it can't, and whether it runs config's hooks. */
+export const gitVersionVerdict = (text: string) => {
+  const version = versionOf(text);
+  const [needMajor, needMinor] = ATTR_SOURCE_SINCE;
+  return {
+    tooOld:
+      version === null
+        ? `git's version can't be read from "${text}"`
+        : atLeast(version, ATTR_SOURCE_SINCE)
+          ? null
+          : `this host's git, ${text}, reads a worktree's attributes whatever it's told: it needs git ${needMajor}.${needMinor} or later`,
+    configuredHooks: version !== null && atLeast(version, CONFIGURED_HOOKS_SINCE),
+  };
+};
+
 // What this host's git is, for a routed repository: asked once, the first time one is placed.
-let asked: { readonly tooOld: string | null; readonly configuredHooks: boolean } | undefined;
+let asked: ReturnType<typeof gitVersionVerdict> | undefined;
 const hostGitVersion = Effect.suspend(() =>
   asked !== undefined
     ? Effect.succeed(asked)
     : Effect.map(execGit(["--version"]), ({ stdout, failure }) => {
-        const text = stdout.trim() || failure;
-        const version = versionOf(text);
-        const [needMajor, needMinor] = ATTR_SOURCE_SINCE;
-        asked = {
-          tooOld:
-            version === null
-              ? `git's version can't be read from "${text}"`
-              : atLeast(version, ATTR_SOURCE_SINCE)
-                ? null
-                : `this host's git, ${text}, reads a worktree's attributes whatever it's told: it needs git ${needMajor}.${needMinor} or later`,
-          configuredHooks: version !== null && atLeast(version, CONFIGURED_HOOKS_SINCE),
-        };
+        asked = gitVersionVerdict(stdout.trim() || failure);
         return asked;
       }),
 );

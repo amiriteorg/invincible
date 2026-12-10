@@ -14,7 +14,7 @@ import * as Layer from "effect/Layer";
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
-import { routedRun } from "./hostGit.ts";
+import { gitVersionVerdict, routedRun } from "./hostGit.ts";
 import { RouteOwner, RouteTop } from "./vmScope.ts";
 
 const ME = process.getuid?.() ?? 0;
@@ -151,6 +151,17 @@ const refusal = (exit: { readonly _tag: string }, why: RegExp) => {
   assert.match(text, /invz-vm: /);
   assert.match(text, why);
 };
+
+describe("host git in a routed project needs git 2.41", () => {
+  it("refuses 2.40, which reads a worktree's attributes whatever GIT_ATTR_SOURCE says", () => {
+    assert.match(
+      gitVersionVerdict("git version 2.40.4").tooOld ?? "",
+      /git version 2\.40\.4, reads a worktree's attributes whatever it's told: it needs git 2\.41 or later/,
+    );
+    assert.isNull(gitVersionVerdict("git version 2.41.0").tooOld);
+    assert.isNull(gitVersionVerdict("git version 3.0.0").tooOld);
+  });
+});
 
 describe("host git in a routed project runs nothing the VM could have written", () => {
   it.effect(

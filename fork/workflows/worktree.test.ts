@@ -25,7 +25,7 @@ import {
   resetTo,
   worktreePool,
 } from "./lib/worktree.mjs";
-import { hostGitEnv, routeOwnerForTests } from "./lib/host-git.mjs";
+import { hostGitEnv, routeOwnerForTests, tooOldForAttributes } from "./lib/host-git.mjs";
 import { readTree } from "./lib/run-checks.mjs";
 
 // The lib's merges commit as git's config names someone; a test machine may name nobody, or sign.
@@ -905,6 +905,15 @@ const routed = async (
     else process.env.INVAPP_VM_ROUTE = before;
   }
 };
+
+NodeTest.test(
+  "in a routed project, the workflows' git needs 2.41: 2.40 reads a worktree's attributes whatever it's told",
+  () => {
+    NodeAssert.equal(tooOldForAttributes("git version 2.40.4"), "git version 2.40.4");
+    NodeAssert.equal(tooOldForAttributes("git version 2.41.0"), null);
+    NodeAssert.equal(tooOldForAttributes("git version 3.0.0"), null);
+  },
+);
 
 NodeTest.test(
   "the workflows take the route file by its real path, and as root's alone: through a link, or anyone else's, it refuses their git",
