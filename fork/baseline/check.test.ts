@@ -14,6 +14,15 @@ import * as NodeTest from "node:test";
 
 import {
   agentHiding,
+  dryRunSettings,
+  homeAside,
+  putBack,
+  setAside,
+  branchPatch,
+  commandHiding,
+  forkCommands,
+  freshSettingsHold,
+  freshTrial,
   agentPatch,
   asCommand,
   bounded,
@@ -46,6 +55,7 @@ import {
   sandboxCopy,
   strayCopies,
   leaksIn,
+  loadManifest,
   runCheck,
   stage,
   taskProblems,
@@ -54,10 +64,16 @@ import {
   openWindow,
   ownTranscript,
   readBalance,
+  recordFields,
   taskTranscript,
   taskUnit,
   treeHash,
+  teamBudgetOf,
+  teamFolder,
+  teamRun,
   wallsDrift,
+  zoneBack,
+  zoneSettings,
   wallsExpected,
   write,
   dropinHidden,
@@ -297,6 +313,18 @@ NodeTest.test(
       "two",
       "the second change's own line",
     ]);
+    // The leak check looks for every pull request's fix: each merge, its tree and its files as it left them, once each,
+    // and the reference's own tree.
+    const objects = fixObjects(source, { ...group, reference: tree });
+    const named = (name) => objects.find((object) => object.name === name)?.id;
+    NodeAssert.equal(named("the merge commit (#1)"), first);
+    NodeAssert.equal(named("the merge commit (#2)"), second);
+    for (const pr of [1, 2]) NodeAssert.ok(named(`the merge's tree (#${pr})`), `#${pr}'s tree`);
+    NodeAssert.ok(named("a.txt as the fix left it (#1)"));
+    NodeAssert.ok(named("b.txt as the fix left it (#2)"));
+    NodeAssert.ok(named("test/b.test.ts as the fix left it (#2)"));
+    NodeAssert.equal(named("the reference's tree"), tree);
+    NodeAssert.equal(new Set(objects.map((object) => object.id)).size, objects.length, "once each");
   },
 );
 
@@ -521,6 +549,31 @@ NodeTest.test(
     ]);
     NodeAssert.equal(taskTranscript({ ...window, max: 100 }), null, "past the bound: unread");
 
+    // A team run's sessions work in its worktrees: each one under its own folder is its, another run's never.
+    const run = "/home/invz-inv2t/.invincible-app/team/run-1/";
+    const team = ["55555555-5555-4555-8555-555555555555", "66666666-6666-4666-8666-666666666666"];
+    const tenth = "77777777-7777-4777-8777-777777777777";
+    keep(team[0], `${run}integration`);
+    keep(team[1], `${run}part-1-1`);
+    keep(tenth, "/home/invz-inv2t/.invincible-app/team/run-10/integration");
+    NodeFS.writeFileSync(
+      NodePath.join(transcripts, "400-1796646234409000000.jsonl"),
+      lines(
+        entry(team[0], "usage", { cost_usd: 0.1 }),
+        entry(tenth, "usage", { cost_usd: 9 }),
+        entry(team[1], "usage", { cost_usd: 0.2 }),
+      ),
+    );
+    const teamWindow = { transcripts, sessions, name: "agent-6", cwd: null, within: run };
+    NodeAssert.deepEqual(taskTranscript(teamWindow), [
+      entry(team[0], "usage", { cost_usd: 0.1 }),
+      entry(team[1], "usage", { cost_usd: 0.2 }),
+    ]);
+    NodeAssert.throws(
+      () => taskTranscript({ ...teamWindow, within: run.slice(0, -1) }),
+      /a folder, ending in \//u,
+    );
+
     // A file in the window the launcher didn't name: the window can't be read whole.
     NodeFS.writeFileSync(
       NodePath.join(transcripts, "forged.jsonl"),
@@ -542,6 +595,42 @@ NodeTest.test(
     NodeAssert.deepEqual(NodeFS.readFileSync(file), Buffer.from([0, 1, 255]));
     NodeAssert.deepEqual(NodeFS.readdirSync(root), ["t1.json"]);
     NodeAssert.equal(NodeFS.statSync(file).mode & 0o777, 0o600);
+  },
+);
+
+NodeTest.test(
+  "a team run's work is its integration branch's last commit against the parent: committed work alone, or none",
+  (t) => {
+    const { root, source, task } = fixture(t);
+    const { project } = handOver(stage(source, task, NodePath.join(root, "stage.git")), task, {
+      mirror: NodePath.join(root, "zone/mirror.git"),
+      project: NodePath.join(root, "zone/project"),
+    });
+    const branch = "team/0123456789ab";
+    NodeAssert.deepEqual(branchPatch(project, task, branch), {
+      code: 0,
+      head: null,
+      patch: "",
+      stderr: "",
+    });
+    sh(project, "git", "switch", "--quiet", "-c", branch);
+    NodeFS.writeFileSync(NodePath.join(project, "lib/add.mjs"), ADD_FIXED);
+    sh(project, "git", "commit", "--quiet", "-am", "the team's fix");
+    const head = sh(project, "git", "rev-parse", "HEAD");
+    // Left uncommitted in the worktree, so not the run's result; and the agents' own config can't change the patch's form.
+    NodeFS.writeFileSync(NodePath.join(project, "lib/extra.mjs"), "export const left = 1;\n");
+    sh(project, "git", "config", "diff.noprefix", "true");
+    const taken = branchPatch(project, task, branch);
+    NodeAssert.equal(taken.code, 0, taken.stderr);
+    NodeAssert.equal(taken.head, head);
+    NodeAssert.match(taken.patch, /^diff --git a\/lib\/add\.mjs b\/lib\/add\.mjs$/mu);
+    NodeAssert.doesNotMatch(taken.patch, /extra/u);
+    const tree = checkTree(source, task, taken.patch, NodePath.join(root, "check.index"));
+    const checked = runCheck(source, task, tree, { node: NODE, packages: null, wall: [] });
+    NodeAssert.deepEqual(Object.fromEntries(checked.results), {
+      "lib/add.test.mjs > loads": "pass",
+      "lib/add.test.mjs > adds": "pass",
+    });
   },
 );
 
@@ -652,6 +741,14 @@ NodeTest.test(
     checked(hash);
     const drift = () => wallsDrift({ wallsOk, current, as: undefined, node: process.execPath });
     NodeAssert.equal(drift(), null);
+    // The hash a run's record keeps is the one judged: the runner takes it once, as the run starts. A run before it ran
+    // as the same user, and could have changed the agent the next one runs.
+    const changed = "agent changed: the installed agent's files aren't the ones walls checked";
+    const judged = (seen) =>
+      wallsDrift({ wallsOk, current, as: undefined, node: process.execPath, agent: seen });
+    NodeAssert.equal(judged(hash), null);
+    NodeAssert.equal(judged("0".repeat(64)), changed);
+    NodeAssert.equal(judged(null), changed, "unreadable is no proof it's the same");
     // Another release switched in since.
     NodeFS.rmSync(current);
     NodeFS.symlinkSync("releases/b", current);
@@ -683,7 +780,7 @@ NodeTest.test(
     ];
     for (const change of changes) {
       change();
-      NodeAssert.equal(drift(), "the installed agent's files aren't the ones walls checked");
+      NodeAssert.equal(drift(), changed);
       checked(treeHash(agent));
       NodeAssert.equal(drift(), null, "walls checked them again");
     }
@@ -787,8 +884,11 @@ NodeTest.test(
       effect: "deny",
     });
     NodeAssert.equal(OPENCODE_SETTINGS.autoupdate, false);
-    // The key's variable is named, never given: the launch fills it in the zone, from the credential.
-    for (const name of HARNESSES.filter((harness) => harness !== "wrangler")) {
+    // The key's variable is named, never given: the launch fills it in the zone, from the credential. Wrangler and the
+    // team run through the zone's server, headless never.
+    for (const name of HARNESSES.filter(
+      (harness) => harness !== "wrangler" && harness !== "team",
+    )) {
       const command = harnessCommand(name, {
         agent: "/a",
         state: "/s",
@@ -932,8 +1032,8 @@ const ZONE_SHOWN = [
   "ProtectSystem=strict",
   "ProtectHome=tmpfs",
   "InaccessiblePaths=-/run/tailscale /opt/invz-inv2t/releases/abc/fork /usr/local/lib/invz",
-  "TemporaryFileSystem=/opt:ro",
-  "BindReadOnlyPaths=/opt/invz-inv2t:/opt/invz-inv2t:rbind",
+  "TemporaryFileSystem=/opt:ro /opt/invz-inv2t/releases:ro",
+  "BindReadOnlyPaths=/opt/invz-inv2t:/opt/invz-inv2t:rbind /opt/invz-inv2t/releases/abc:/opt/invz-inv2t/releases/abc:rbind",
   "BindPaths=/home/invz-inv2t:/home/invz-inv2t:rbind",
   "LoadCredential=[unprintable]",
   "CapabilityBoundingSet=",
@@ -953,6 +1053,8 @@ const DROPIN = [
   "LoadCredential=deepseek:/etc/invz-inv2t/baseline/deepseek.key",
   "TemporaryFileSystem=/opt:ro",
   "BindReadOnlyPaths=/opt/invz-inv2t",
+  "TemporaryFileSystem=/opt/invz-inv2t/releases:ro",
+  "BindReadOnlyPaths=/opt/invz-inv2t/releases/abc",
   "InaccessiblePaths=/opt/invz-inv2t/releases/abc/fork /usr/local/lib/invz",
 ].join("\n");
 
@@ -1020,7 +1122,10 @@ NodeTest.test(
   () => {
     const shown = parseShow(ZONE_SHOWN, ZONE_SANDBOX);
     NodeAssert.equal(shown.has("Environment"), false, "only what the list names");
-    NodeAssert.equal(shown.get("BindReadOnlyPaths"), "/opt/invz-inv2t:/opt/invz-inv2t:rbind");
+    NodeAssert.equal(
+      shown.get("BindReadOnlyPaths"),
+      "/opt/invz-inv2t:/opt/invz-inv2t:rbind /opt/invz-inv2t/releases/abc:/opt/invz-inv2t/releases/abc:rbind",
+    );
     const copy = sandboxCopy(shown, dropinLines(DROPIN));
     const argv = taskUnit("invz-baseline-task-agent-6-1", copy, {
       cwd: "/home/invz-inv2t/projects/baseline/agent-6",
@@ -1091,6 +1196,7 @@ NodeTest.test(
       `hidden: ${hidden[0]}`,
       `hidden: ${hidden[1]}`,
       "invz-inv2t",
+      "release: abc",
       "credential: readable by the zone",
     ];
     const cases = [
@@ -1102,6 +1208,7 @@ NodeTest.test(
         .join("\n"),
       [...passing, "scan: timed out"].join("\n"),
       [...passing, "invz-inv2a"].join("\n"),
+      [...passing, "release: old"].join("\n"),
       passing.filter((line) => !line.startsWith("credential")).join("\n"),
       "",
     ];
@@ -1111,7 +1218,7 @@ NodeTest.test(
     );
     NodeAssert.deepEqual(
       cases.map((seen) => probeVerdict(seen, expected) === null),
-      [true, true, false, false, false, false, false, false],
+      [true, true, false, false, false, false, false, false, false],
     );
     NodeAssert.equal(
       probeVerdict([...passing, "found: /tmp/x/FORK.md"].join("\n"), expected),
@@ -1195,6 +1302,7 @@ NodeTest.test(
             "probe",
             root,
             NodePath.join(root, "opt"),
+            NodePath.join(root, "opt/invz-inv2t/releases"),
             "60",
             NodePath.join(root, "key"),
             ...hidden,
@@ -1343,7 +1451,7 @@ NodeTest.test(
 
 NodeTest.test(
   "a task's unit hides the zone's own data besides the zone's walls; the installed agent the zone's walls hide themselves, for the CLIs that aren't it",
-  () => {
+  (t) => {
     const sandbox = {
       shown: new Map([
         ["User", "invz-inv2t"],
@@ -1385,7 +1493,7 @@ NodeTest.test(
         `the zone's walls don't hide the installed agent from ${harness}: zone.sh walls --harness ${harness}`,
       );
     }
-    for (const harness of ["wrangler", "invincible-agent"]) {
+    for (const harness of ["wrangler", "invincible-agent", "team"]) {
       NodeAssert.equal(agentHiding(harness, ["/opt/invz-inv2t/releases/a/fork"], agent), null);
       NodeAssert.equal(
         agentHiding(harness, zoneHides, agent),
@@ -1393,6 +1501,25 @@ NodeTest.test(
       );
     }
     NodeAssert.match(agentHiding("opencode", zoneHides, undefined), /no agent on record/u);
+    // The fork's commands root installed, newer than the team's tasks: hidden from a team batch's zone, and from it alone.
+    const sbin = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-sbin-"));
+    t.after(() => NodeFS.rmSync(sbin, { recursive: true, force: true }));
+    NodeFS.mkdirSync(NodePath.join(sbin, "invz-folder"));
+    for (const name of ["invz-rollback", "invz-nft-load", "other"])
+      NodeFS.writeFileSync(NodePath.join(sbin, name), "#!/bin/sh\n");
+    const commands = forkCommands(sbin);
+    NodeAssert.deepEqual(commands, [
+      NodePath.join(sbin, "invz-nft-load"),
+      NodePath.join(sbin, "invz-rollback"),
+    ]);
+    NodeAssert.deepEqual(forkCommands(NodePath.join(sbin, "none")), []);
+    NodeAssert.equal(commandHiding("team", [...zoneHides, ...commands], commands), null);
+    NodeAssert.equal(
+      commandHiding("team", [...zoneHides, commands[0]], commands),
+      `the zone's walls don't hide ${commands[1]} from the team's tasks: zone.sh walls --harness team`,
+    );
+    for (const harness of ["wrangler", "invincible-agent", "claude-code", "opencode"])
+      NodeAssert.equal(commandHiding(harness, zoneHides, commands), null, harness);
     // A task's unit is bound to the runner's; walls' check, run with no runner, to none.
     const unit = (bound) =>
       taskUnit("u", [], {
@@ -2152,6 +2279,201 @@ NodeTest.test(
   },
 );
 
+/**
+ * The zone's workflow CLI as a team run meets it, played by a script: `asks` is the look at which a question of the run
+ * appears (its kind), `ends` the look at which the run completes; `other` a question of another run, from the first look;
+ * `part` the look at which a question of the run's part appears; `pending` and `clears` the looks at which a request in
+ * one of its threads appears and goes; `settles` how many looks after its cancel the run takes to end (Infinity: never).
+ */
+function fakeZone({
+  asks = null,
+  kind = undefined,
+  ends = null,
+  other = false,
+  part = null,
+  pending = null,
+  clears = null,
+  settles = 0,
+}) {
+  const calls = [];
+  let looks = 0;
+  let status = "running";
+  let cancelledAt = null;
+  const answer = (value) => ({ code: 0, stdout: JSON.stringify(value), stderr: "" });
+  const run = () => ({ runId: "run-1", workflow: "team", title: "t", status, result: null });
+  // The run's journal: a part merged clean, and one whose merge conflicted.
+  const steps = [
+    { name: "merge/p1", kind: "step", status: "completed", result: { conflicted: [] } },
+    { name: "merge/p2", kind: "step", status: "completed", result: { conflicted: ["src/a.ts"] } },
+  ];
+  const cli = (args) => {
+    calls.push(args);
+    const [what, verb] = args;
+    if (what === "thread" && verb === "list") {
+      const waiting = pending !== null && looks >= pending && (clears === null || looks < clears);
+      return answer([
+        { threadId: "thread-2", title: "Team part 2/4", pendingRequestCount: waiting ? 1 : 0 },
+      ]);
+    }
+    if (what !== "workflow") return { code: 2, stdout: "", stderr: "not the zone's workflow CLI" };
+    if (verb === "list")
+      return answer([
+        { runId: "run-1", parentRunId: null, status },
+        { runId: "run-1-part-2", parentRunId: "run-1", status },
+        { runId: "run-0", parentRunId: null, status: "waiting" },
+      ]);
+    if (verb === "start") return answer({ run: run(), steps: [] });
+    if (verb === "show") {
+      looks += 1;
+      if (ends !== null && looks >= ends && status === "running") status = "completed";
+      if (status === "cancelling" && looks - cancelledAt >= settles) status = "cancelled";
+      return answer({ run: run(), steps });
+    }
+    if (verb === "questions") {
+      const questions = [];
+      if (other)
+        questions.push({ runId: "run-0", name: "checks/ask", kind: "checks", askedAt: "x" });
+      if (asks !== null && looks >= asks && status === "running")
+        questions.push({ runId: "run-1", name: "team/ask", kind, askedAt: "x" });
+      if (part !== null && looks >= part && status === "running")
+        questions.push({ runId: "run-1-part-2", name: "part/ask", kind: "checks", askedAt: "y" });
+      return answer({ questions });
+    }
+    if (verb === "cancel") {
+      status = settles === 0 ? "cancelled" : "cancelling";
+      cancelledAt = looks;
+      return answer({ run: run(), steps: [] });
+    }
+    return { code: 2, stdout: "", stderr: `no ${verb}` };
+  };
+  return { cli, calls };
+}
+
+NodeTest.test(
+  "a team run's own question ends it at once, cancelled, its kind the outcome; nobody answers in a benchmark",
+  async () => {
+    let clock = 0;
+    const watch = (zone) =>
+      teamRun({
+        payload: { project: "/p", task: "t" },
+        key: "team-1-A-1",
+        cli: zone.cli,
+        lookMs: 15_000,
+        capMs: 90 * 60_000,
+        sleep: async (ms) => {
+          clock += ms;
+        },
+        now: () => clock,
+      });
+    for (const [kind, outcome] of [
+      ["checks", "asked:checks"],
+      ["conflict", "asked:conflict"],
+      ["spend", "asked:budget"],
+    ]) {
+      clock = 0;
+      const zone = fakeZone({ asks: 3, kind, other: true });
+      const ran = await watch(zone);
+      NodeAssert.equal(ran.outcome, outcome, String(kind));
+      NodeAssert.equal(ran.runId, "run-1");
+      NodeAssert.equal(ran.interventions, 1, "the question is one intervention request");
+      NodeAssert.equal(ran.runStatus, "cancelled");
+      NodeAssert.equal(ran.conflicts, 1, "its journal's conflict, though the run has no result");
+      const cancels = zone.calls.filter((args) => args[1] === "cancel");
+      NodeAssert.deepEqual(cancels, [
+        ["workflow", "cancel", "run-1", "--reason", outcome, "--json"],
+      ]);
+      // At the look that found it: three looks of 15 seconds, not ten minutes on.
+      NodeAssert.equal(clock, 3 * 15_000, String(kind));
+    }
+    // Another run's question isn't this run's to end on; a run that completes ends finished, nothing cancelled.
+    clock = 0;
+    const done = fakeZone({ ends: 4, other: true });
+    const finished = await watch(done);
+    NodeAssert.equal(finished.outcome, "finished");
+    NodeAssert.equal(finished.interventions, 0);
+    NodeAssert.equal(finished.runStatus, "completed");
+    NodeAssert.deepEqual(
+      done.calls.filter((args) => args[1] === "cancel"),
+      [],
+    );
+    NodeAssert.deepEqual(done.calls[0].slice(0, 6), [
+      "workflow",
+      "start",
+      "team",
+      "--key",
+      "team-1-A-1",
+      "--input",
+    ]);
+    // The cap, T, ends a run that neither asks nor ends.
+    clock = 0;
+    const slow = fakeZone({});
+    const capped = await watch(slow);
+    NodeAssert.equal(capped.outcome, "over the cap");
+    NodeAssert.equal(capped.interventions, 0);
+    NodeAssert.equal(clock, 90 * 60_000);
+    NodeAssert.deepEqual(
+      slow.calls.filter((args) => args[1] === "cancel"),
+      [["workflow", "cancel", "run-1", "--reason", "over the cap", "--json"]],
+    );
+  },
+);
+
+NodeTest.test(
+  "a cancelled team run's wall time stops at its cancel, and whether it then ended is said before its work is read",
+  async () => {
+    let clock = 0;
+    const watch = (zone) =>
+      teamRun({
+        payload: { project: "/p", task: "t" },
+        key: "team-1-A-1",
+        cli: zone.cli,
+        lookMs: 15_000,
+        capMs: 90 * 60_000,
+        sleep: async (ms) => {
+          clock += ms;
+        },
+        now: () => clock,
+      });
+    // Its question at the third look, its end two looks after the cancel: waited for, not timed.
+    const settling = await watch(fakeZone({ asks: 3, kind: "checks", settles: 2 }));
+    NodeAssert.equal(settling.outcome, "asked:checks");
+    NodeAssert.equal(settling.runStatus, "cancelled");
+    NodeAssert.equal(settling.ended, true);
+    NodeAssert.equal(settling.wallMinutes, (3 * 15_000) / 60_000);
+    NodeAssert.ok(clock > 3 * 15_000, "the runner waited for its end");
+    // One that never ends is said to be still going, for the runner to stop the zone's agents before it reads.
+    clock = 0;
+    const stuck = await watch(fakeZone({ asks: 3, kind: "checks", settles: Infinity }));
+    NodeAssert.equal(stuck.runStatus, "cancelling");
+    NodeAssert.equal(stuck.ended, false);
+    NodeAssert.equal(stuck.wallMinutes, (3 * 15_000) / 60_000);
+    // One that ends by itself: its wall time to the look that saw it end.
+    clock = 0;
+    const finished = await watch(fakeZone({ ends: 4 }));
+    NodeAssert.equal(finished.ended, true);
+    NodeAssert.equal(finished.wallMinutes, (4 * 15_000) / 60_000);
+  },
+);
+
+NodeTest.test(
+  "a team batch's budget is the one zone.sh run recorded from the launcher, and a run's folder is the zone's team folder",
+  (t) => {
+    const out = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-team-"));
+    t.after(() => NodeFS.rmSync(out, { recursive: true, force: true }));
+    NodeAssert.throws(
+      () => teamBudgetOf(out),
+      /names no team budget: zone\.sh run --harness team/u,
+    );
+    write(NodePath.join(out, "meta.json"), { harness: "team", budget: "2.25" });
+    NodeAssert.equal(teamBudgetOf(out), 2.25);
+    for (const budget of ["9", "1.49", "", "lots"]) {
+      write(NodePath.join(out, "meta.json"), { harness: "team", budget });
+      NodeAssert.throws(() => teamBudgetOf(out), /names no team budget/u, budget);
+    }
+    NodeAssert.equal(teamFolder("run-1", "/home/z"), "/home/z/.invincible-app/team/run-1");
+  },
+);
+
 NodeTest.test(
   "a validation cut short goes on in its folder, each group it recorded kept, only with the same validating files",
   (t) => {
@@ -2181,6 +2503,461 @@ NodeTest.test(
     );
     NodeFS.rmSync(NodePath.join(out, "validate-meta.json"));
     NodeAssert.throws(() => validationResume(out, code), /began with other validating files/u);
+  },
+);
+
+NodeTest.test(
+  "a team batch leaves its calibration out unless it is named; a validation keeps it",
+  () => {
+    const file = NodePath.join(import.meta.dirname, "team-manifest.json");
+    const ids = (tasks) => tasks.map((task) => task.id);
+    const all = loadManifest(file, null, { lists: false });
+    NodeAssert.equal(all[0].calibration, true);
+    NodeAssert.deepEqual(
+      ids(loadManifest(file, null, { lists: false, calibration: false })),
+      ids(all.slice(1)),
+    );
+    NodeAssert.deepEqual(
+      ids(loadManifest(file, ["team-1", "team-3"], { lists: false, calibration: false })),
+      ["team-1", "team-3"],
+    );
+  },
+);
+
+NodeTest.test(
+  "a team run's record names its task, arm, place, split and budget, whether it ran or a resume found it dispatched",
+  () => {
+    const unit = {
+      id: "team-2-b",
+      repo: "invincible",
+      calibration: false,
+      task: "team-2",
+      arm: "B",
+      position: 3,
+      split: "files",
+      prs: [],
+    };
+    NodeAssert.deepEqual(recordFields(unit, { team: true, budget: 2.25 }), {
+      id: "team-2-b",
+      repo: "invincible",
+      pr: undefined,
+      calibration: false,
+      task: "team-2",
+      arm: "B",
+      position: 3,
+      split: "files",
+      budget: 2.25,
+    });
+    NodeAssert.equal(recordFields(unit, { team: true, dry: true, budget: 5 }).dryRun, true);
+    // Another harness's task: its own fields alone.
+    NodeAssert.deepEqual(
+      recordFields({ id: "ia-45", repo: "invincible-agent", pr: 45, calibration: true }),
+      { id: "ia-45", repo: "invincible-agent", pr: 45, calibration: true },
+    );
+  },
+);
+
+NodeTest.test(
+  "a fresh zone's settings are walls' keys alone, read from the zone's own; nothing else of its data comes along",
+  () => {
+    const instance = {
+      driver: "acpRegistry",
+      displayName: "Invincible-Agent (baseline)",
+      enabled: true,
+      config: {
+        source: "local",
+        commandPath: "/etc/invz-inv2t/baseline-agent.sh",
+        commandArgs: [],
+      },
+    };
+    const original = {
+      defaultRuntimeMode: "full-access",
+      continueThreadsAfterServerUpdate: false,
+      workflowsEnabled: true,
+      providerInstances: { "invincible-baseline": instance, claudeAgent: { driver: "claude" } },
+      projectSettingsOverrides: { "/p": {} },
+      theme: "dark",
+    };
+    const expected = {
+      defaultRuntimeMode: "full-access",
+      continueThreadsAfterServerUpdate: false,
+      workflowsEnabled: true,
+      providerInstances: { "invincible-baseline": instance },
+    };
+    NodeAssert.deepEqual(zoneSettings(JSON.stringify(original)), expected);
+    NodeAssert.equal(freshSettingsHold(expected, expected), true);
+    for (const bad of [
+      { ...expected, workflowsEnabled: false },
+      { ...expected, workflowsEnabled: undefined },
+      { ...expected, defaultRuntimeMode: "auto" },
+      { ...expected, continueThreadsAfterServerUpdate: true },
+      { ...expected, providerInstances: {} },
+    ])
+      NodeAssert.equal(freshSettingsHold(bad, expected), false, JSON.stringify(bad));
+    for (const broken of [
+      "not json",
+      JSON.stringify({ ...original, providerInstances: {} }),
+      JSON.stringify({ ...original, defaultRuntimeMode: "auto" }),
+      JSON.stringify({ ...original, workflowsEnabled: false }),
+      JSON.stringify({ ...original, workflowsEnabled: undefined }),
+    ])
+      NodeAssert.throws(
+        () => zoneSettings(broken),
+        /walls hasn't set the zone up: zone\.sh walls/u,
+      );
+  },
+);
+
+NodeTest.test(
+  "the zone's data goes aside by rename alone, and back only where nothing has taken its place",
+  (t) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-aside-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const home = NodePath.join(root, "home");
+    const data = NodePath.join(home, ".invincible-app");
+    const sessions = NodePath.join(home, "baseline/sessions");
+    NodeFS.mkdirSync(NodePath.join(data, "userdata"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(data, "userdata/settings.json"), "{}");
+    NodeFS.mkdirSync(sessions, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(sessions, "s.json"), "1");
+    const into = NodePath.join(root, "run/zone-before");
+    NodeAssert.deepEqual(setAside(into, [data, sessions]), [data, sessions]);
+    NodeAssert.equal(NodeFS.existsSync(data), false);
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(into, "1/userdata/settings.json"), "utf8"),
+      "{}",
+    );
+    NodeAssert.equal(NodeFS.statSync(into).mode & 0o777, 0o700);
+    // The list beside its slots, for the way back: slot n holds its nth path.
+    NodeAssert.deepEqual(
+      JSON.parse(NodeFS.readFileSync(NodePath.join(into, "aside.json"), "utf8")),
+      [data, sessions],
+    );
+    // Nothing there is nothing moved; a fresh zone's data in the way stops the way back, which then moves nothing, and so
+    // does a place whose folder is gone.
+    NodeAssert.deepEqual(setAside(NodePath.join(root, "run/empty"), [data, sessions]), []);
+    NodeFS.mkdirSync(data);
+    NodeAssert.throws(() => putBack(into, [data, sessions]), /is in the way/u);
+    NodeAssert.equal(NodeFS.existsSync(NodePath.join(into, "2/s.json")), true, "nothing moved");
+    NodeFS.rmdirSync(data);
+    NodeFS.renameSync(NodePath.join(home, "baseline"), NodePath.join(root, "gone"));
+    NodeAssert.throws(() => putBack(into, [data, sessions]), /its folder is gone/u);
+    NodeAssert.equal(NodeFS.existsSync(NodePath.join(into, "1/userdata")), true, "nothing moved");
+    NodeFS.renameSync(NodePath.join(root, "gone"), NodePath.join(home, "baseline"));
+    NodeAssert.deepEqual(putBack(into, [data, sessions]), [data, sessions]);
+    NodeAssert.equal(NodeFS.readFileSync(NodePath.join(sessions, "s.json"), "utf8"), "1");
+    NodeAssert.deepEqual(NodeFS.readdirSync(into), []);
+  },
+);
+
+NodeTest.test(
+  "a fresh zone's home is the installed agents and the unit's npm cache alone: everything else of it goes aside",
+  (t) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-home-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const home = NodePath.join(root, "home");
+    for (const dir of [
+      ".invincible-app/userdata",
+      ".local/lib/agents/invincible-agent-b3274633487f-baseline",
+      ".local/lib/node",
+      ".local/share/pnpm",
+      ".npm-run/_cacache",
+      ".cache/invincible-agent",
+      "baseline/sessions",
+      "projects/.worktrees",
+    ])
+      NodeFS.mkdirSync(NodePath.join(home, dir), { recursive: true });
+    for (const file of [".bashrc", ".gitconfig"])
+      NodeFS.writeFileSync(NodePath.join(home, file), "x");
+    NodeFS.symlinkSync("/etc", NodePath.join(home, ".config"));
+    const at = (path) => NodePath.join(home, path);
+    NodeAssert.deepEqual(homeAside(home), [
+      at(".bashrc"),
+      at(".cache"),
+      at(".config"),
+      at(".gitconfig"),
+      at(".invincible-app"),
+      at(".local/lib/node"),
+      at(".local/share"),
+      at("baseline"),
+      at("projects"),
+    ]);
+    // A link on the way to what is kept is an entry like any other, never looked into: it goes whole.
+    NodeFS.renameSync(at(".local/lib"), NodePath.join(root, "lib"));
+    NodeFS.symlinkSync(NodePath.join(root, "lib"), at(".local/lib"));
+    NodeAssert.ok(homeAside(home).includes(at(".local/lib")));
+  },
+);
+
+NodeTest.test(
+  "any other request waits ten minutes, then ends the run as needing a person; each is an intervention request and a finding",
+  async () => {
+    let clock = 0;
+    const watch = (zone) =>
+      teamRun({
+        payload: { project: "/p", task: "t" },
+        key: "team-1-A-1",
+        cli: zone.cli,
+        lookMs: 15_000,
+        capMs: 90 * 60_000,
+        sleep: async (ms) => {
+          clock += ms;
+        },
+        now: () => clock,
+      });
+    for (const [what, zone, found] of [
+      [
+        "a question of another kind",
+        fakeZone({ asks: 2, kind: "merge", other: true }),
+        "the run asked (merge)",
+      ],
+      ["a question with no kind", fakeZone({ asks: 2 }), "the run asked (no kind)"],
+      ["a part's question", fakeZone({ part: 2 }), "its part run-1-part-2 asked (checks)"],
+      [
+        "a thread's request",
+        fakeZone({ pending: 2 }),
+        "a request waits in its thread Team part 2/4",
+      ],
+    ]) {
+      clock = 0;
+      const ran = await watch(zone);
+      NodeAssert.equal(ran.outcome, "needed a person", what);
+      // Seen at the second look (30 s), pending ten minutes on.
+      NodeAssert.equal(clock, 30_000 + 10 * 60_000, what);
+      NodeAssert.equal(ran.interventions, 1, what);
+      NodeAssert.deepEqual(
+        ran.unexpected.map((request) => request.what),
+        [found],
+        what,
+      );
+      NodeAssert.deepEqual(
+        zone.calls.filter((args) => args[1] === "cancel"),
+        [["workflow", "cancel", "run-1", "--reason", "needed a person", "--json"]],
+        what,
+      );
+    }
+    // A request that goes before the ten minutes is still a finding, and the run goes on to its end.
+    clock = 0;
+    const answered = fakeZone({ pending: 2, clears: 5, ends: 8 });
+    const finished = await watch(answered);
+    NodeAssert.equal(finished.outcome, "finished");
+    NodeAssert.equal(finished.interventions, 1);
+    NodeAssert.deepEqual(
+      finished.unexpected.map((request) => request.what),
+      ["a request waits in its thread Team part 2/4"],
+    );
+    NodeAssert.deepEqual(
+      answered.calls.filter((args) => args[1] === "cancel"),
+      [],
+    );
+    // The team's own bound still ends the run at once, a part's earlier request a finding beside it.
+    clock = 0;
+    const both = fakeZone({ part: 1, asks: 3, kind: "checks" });
+    const bound = await watch(both);
+    NodeAssert.equal(bound.outcome, "asked:checks");
+    NodeAssert.equal(clock, 3 * 15_000);
+    NodeAssert.equal(bound.interventions, 2);
+    NodeAssert.deepEqual(
+      bound.unexpected.map((request) => request.what),
+      ["its part run-1-part-2 asked (checks)"],
+    );
+  },
+);
+
+NodeTest.test(
+  "the dry run's agent answers ACP's handshake, and each prompt with one line and end_turn, spending nothing",
+  async (t) => {
+    const agent = NodeChildProcess.spawn(
+      process.execPath,
+      [NodePath.join(import.meta.dirname, "fake-agent.mjs")],
+      {
+        stdio: ["pipe", "pipe", "inherit"],
+      },
+    );
+    t.after(() => agent.kill());
+    const replies = [];
+    let buffered = "";
+    const waiting = [];
+    let exited = false;
+    agent.on("exit", () => {
+      exited = true;
+      for (const resolve of waiting.splice(0)) resolve();
+    });
+    agent.stdout.on("data", (chunk) => {
+      buffered += chunk;
+      for (let end = buffered.indexOf("\n"); end >= 0; end = buffered.indexOf("\n")) {
+        replies.push(JSON.parse(buffered.slice(0, end)));
+        buffered = buffered.slice(end + 1);
+        waiting.shift()?.();
+      }
+    });
+    const reply = async (message, count = 1) => {
+      const before = replies.length;
+      agent.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+      while (replies.length < before + count) {
+        if (exited) throw new Error("the agent exited");
+        await new Promise((resolve) => waiting.push(resolve));
+      }
+      return replies.slice(before);
+    };
+    const [init] = await reply({ id: 1, method: "initialize", params: { protocolVersion: 1 } });
+    NodeAssert.equal(init.id, 1);
+    NodeAssert.equal(init.result.protocolVersion, 1);
+    const [made] = await reply({
+      id: 2,
+      method: "session/new",
+      params: { cwd: "/w", mcpServers: [] },
+    });
+    const sessionId = made.result.sessionId;
+    NodeAssert.match(sessionId, /^[0-9a-f-]{36}$/u);
+    NodeAssert.deepEqual(made.result.models.availableModels, [
+      { modelId: "dry-run", name: "Dry run" },
+    ]);
+    const turn = await reply(
+      { id: 3, method: "session/prompt", params: { sessionId, prompt: [] } },
+      2,
+    );
+    NodeAssert.equal(turn[0].method, "session/update");
+    NodeAssert.equal(turn[0].params.update.sessionUpdate, "agent_message_chunk");
+    NodeAssert.deepEqual(turn[1], { jsonrpc: "2.0", id: 3, result: { stopReason: "end_turn" } });
+    const [unknown] = await reply({ id: 4, method: "fs/what", params: {} });
+    NodeAssert.equal(unknown.error.code, -32601);
+  },
+);
+
+NodeTest.test(
+  "a dry run's fresh zone has its agent's instance beside walls' settings, its command the zone's own Node",
+  () => {
+    const walls = {
+      defaultRuntimeMode: "full-access",
+      continueThreadsAfterServerUpdate: false,
+      workflowsEnabled: true,
+      providerInstances: { "invincible-baseline": { driver: "acpRegistry" } },
+    };
+    NodeAssert.deepEqual(
+      dryRunSettings(walls, "/home/invz-inv2t/.invincible-app/dry-run-agent.mjs"),
+      {
+        ...walls,
+        providerInstances: {
+          "invincible-baseline": { driver: "acpRegistry" },
+          "invincible-dry-run": {
+            driver: "acpRegistry",
+            displayName: "Dry run (team benchmark)",
+            enabled: true,
+            config: {
+              source: "local",
+              commandPath: "/opt/invz-inv2t/node/bin/node",
+              commandArgs: ["/home/invz-inv2t/.invincible-app/dry-run-agent.mjs"],
+              customModels: ["dry-run"],
+            },
+          },
+        },
+      },
+    );
+    NodeAssert.deepEqual(
+      walls.providerInstances,
+      { "invincible-baseline": { driver: "acpRegistry" } },
+      "unchanged",
+    );
+  },
+);
+
+NodeTest.test(
+  "the fresh-zone trial runs on the zone walls left up for the team: a stopped zone is refused, left stopped, nothing moved",
+  async (t) => {
+    const out = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-trial-"));
+    t.after(() => NodeFS.rmSync(out, { recursive: true, force: true }));
+    const calls = [];
+    const said = [];
+    const unit = {
+      active: () => false,
+      stop: async () => calls.push("stop"),
+      start: async () => calls.push("start"),
+    };
+    NodeAssert.equal(await freshTrial(out, {}, { unit, say: (line) => said.push(line) }), 1);
+    NodeAssert.deepEqual(calls, [], "the zone neither stopped nor started");
+    NodeAssert.match(
+      said.join("\n"),
+      /^NOT AS MEANT: the zone is stopped: zone\.sh walls --harness team --budget 5 first/mu,
+    );
+    NodeAssert.deepEqual(NodeFS.readdirSync(out), [], "nothing written");
+  },
+);
+
+NodeTest.test(
+  "the zone's own home goes back from where it went aside, never what never left; the zone started again only if it ran",
+  async (t) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-back-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const home = NodePath.join(root, "home");
+    const at = (path) => NodePath.join(home, path);
+    const before = NodePath.join(root, "run/zone-before");
+    const aside = NodePath.join(root, "zone-aside");
+    const agent = at(".local/lib/agents/invincible-agent-b3274633487f-baseline");
+    const lay = () => {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+      NodeFS.mkdirSync(agent, { recursive: true });
+      // The zone's own home went aside but its baseline folder, whose rename failed: it never left. A fresh zone and the
+      // last run took the home's places, and the run left a file of its own.
+      for (const [index, own] of [".bashrc", ".invincible-app"].entries()) {
+        NodeFS.mkdirSync(NodePath.join(before, String(index + 1)), { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(before, String(index + 1), "own.txt"), own);
+      }
+      write(
+        NodePath.join(before, "aside.json"),
+        [".bashrc", ".invincible-app", "baseline"].map(at),
+      );
+      NodeFS.mkdirSync(at(".invincible-app"), { recursive: true });
+      NodeFS.writeFileSync(at(".invincible-app/fresh.txt"), "fresh");
+      NodeFS.mkdirSync(at("baseline/sessions"), { recursive: true });
+      NodeFS.writeFileSync(at("baseline/sessions/s.json"), "its sessions");
+      NodeFS.writeFileSync(at(".gitconfig"), "the run's");
+      NodeFS.writeFileSync(aside, `${before}\n`);
+    };
+    for (const running of [false, true]) {
+      lay();
+      const calls = [];
+      const unit = {
+        active: () => running,
+        stop: async () => calls.push("stop"),
+        start: async () => calls.push("start"),
+      };
+      const kept = NodePath.join(root, "run/kept");
+      await zoneBack(before, kept, { start: running, unit, home, aside });
+      NodeAssert.deepEqual(calls, running ? ["stop", "start"] : ["stop"], String(running));
+      NodeAssert.equal(NodeFS.readFileSync(at(".bashrc/own.txt"), "utf8"), ".bashrc");
+      NodeAssert.equal(
+        NodeFS.readFileSync(at(".invincible-app/own.txt"), "utf8"),
+        ".invincible-app",
+      );
+      NodeAssert.equal(NodeFS.readFileSync(at("baseline/sessions/s.json"), "utf8"), "its sessions");
+      NodeAssert.equal(NodeFS.existsSync(at(".gitconfig")), false, "the run's own file went too");
+      NodeAssert.equal(NodeFS.existsSync(agent), true, "what is kept stays");
+      const left = JSON.parse(NodeFS.readFileSync(NodePath.join(kept, "aside.json"), "utf8"));
+      NodeAssert.deepEqual(left, [".gitconfig", ".invincible-app"].map(at));
+      NodeAssert.equal(NodeFS.readFileSync(NodePath.join(kept, "2/fresh.txt"), "utf8"), "fresh");
+      NodeAssert.equal(NodeFS.existsSync(aside), false, "the mark goes");
+    }
+    // A folder set aside before the list was kept (54c1bcde18's): the zone's data and IA's sessions in slots 1 and 2, and
+    // only their places cleared, the rest of the home its own.
+    NodeFS.rmSync(root, { recursive: true, force: true });
+    NodeFS.mkdirSync(NodePath.join(before, "1"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(before, "1/own.txt"), "the zone's own");
+    NodeFS.mkdirSync(at(".invincible-app"), { recursive: true });
+    NodeFS.writeFileSync(at(".invincible-app/fresh.txt"), "fresh");
+    NodeFS.writeFileSync(at(".bashrc"), "its own");
+    const unit = { active: () => false, stop: async () => {}, start: async () => {} };
+    const kept = NodePath.join(root, "run/kept");
+    await zoneBack(before, kept, {
+      start: false,
+      unit,
+      home,
+      aside,
+      layout: [at(".invincible-app"), at("baseline/sessions")],
+    });
+    NodeAssert.equal(NodeFS.readFileSync(at(".invincible-app/own.txt"), "utf8"), "the zone's own");
+    NodeAssert.equal(NodeFS.readFileSync(at(".bashrc"), "utf8"), "its own");
+    NodeAssert.equal(NodeFS.readFileSync(NodePath.join(kept, "1/fresh.txt"), "utf8"), "fresh");
   },
 );
 

@@ -131,6 +131,9 @@ The bounds are the same for every arm:
   it as `--max-budget-usd`, where `agent.sh` passes $1. B is one session, while A's and C's parts each have one of their
   own, so a $1 cap would stop B at $1 of its budget. The workflow's spend check and the balance's stop stay the bounds
   that bind. The other harnesses keep $1.
+- **IA's time a prompt** is T, 90 minutes (`--timeout 5400`, where `agent.sh` passes 45 minutes), so T alone bounds a
+  run's time: B's one prompt holds the whole task, where A's and C's parts each hold a share. The other harnesses keep
+  45 minutes. `zone.sh walls --harness team --budget <usd>` writes both into the launcher.
 
 ## Running it
 
@@ -139,30 +142,45 @@ A harness `team` in `run.mjs`, with the baseline's zone, walls, copies, check, s
 - `zone.sh walls --harness team`: the walls Wrangler's batches have, the installed agent not hidden (the agents are IA,
   run by the zone's server). The team workflow is installed in the zone's workflows folder as the PR loop is: `team.ts`,
   `lib/team-part.ts` and `lib/`, from the zone's release.
-- **For this harness alone,** the host's installed copies of the fork's scripts (`/usr/local/lib/invz`,
-  `/usr/local/sbin/invz-*`), newer than the fork's tasks, are hidden from the zone's unit, and so from the tasks' units,
-  which copy it. The probe and the trial check them hidden. The other harnesses keep the walls their batches ran with.
-- `zone.sh run --harness team --manifest team-manifest.json` runs each task's three arms back to back. Their order
-  rotates across tasks (ABC, BCA, CAB, …), so the time of day and DeepSeek's load fall on all three alike. One run at a
-  time: the account's balance is read per run, and a run's parts already work at once.
+- **For this harness alone,** the host's installed commands of the fork (`/usr/local/sbin/invz-*`), newer than the
+  fork's tasks, are hidden from the zone's unit, as its scripts' library (`/usr/local/lib/invz`) is for every harness.
+  The unit's privileged `ExecStartPre=+` lines run them outside these walls. The probe and the runner check them hidden.
+  The other harnesses keep the walls their batches ran with.
+- `zone.sh run --harness team --manifest team-manifest.json` runs each task's three arms back to back, in one of three
+  turns (ABC, BCA, CAB). Over the batch's tasks, the calibration apart (ABC), each turn is dealt alike and the rest to
+  turns the seed picks, none twice: each arm runs first, second and third as evenly as the count allows (2 or 3 times
+  each of 7). The seed is the run's folder name, so a resume of the same tasks keeps the order. Each run's place is in
+  its record and the report. The time of day, DeepSeek's load and its prefix cache (below) fall on all three alike.
+  One run at a time: the account's balance is read per run, and a run's parts already work at once.
 - **The calibration task goes first,** its three arms alone, at $5 and T. X comes from its B run, and the orchestrator
-  looks at it before the rest run. Its results are reported apart from the batch's.
+  looks at it before the rest run. A batch leaves it out unless it is named (`--tasks team-1`), and its results are
+  reported apart from the batch's.
 
 A run:
 
-1. **A fresh zone.** The runner, already root, stops the zone. It moves the zone's data (`~/.invincible-app`) and IA's
-   sessions folder aside into the run's record folder (root's, mode 700). It starts the zone fresh, its walls checked
-   as before a task, and registers the provider instance (`invincible-baseline`) and the workflows again. The zone's
-   own data and IA's sessions folder are set aside this way before the batch's first run, and both go back at the
-   batch's end.
+1. **A fresh zone.** The runner, already root, stops the zone. It moves all of the zone's home aside into the run's
+   record folder (root's, mode 700) but an allow list: the installed agents (`.local/lib/agents`) and the npm cache
+   the zone's unit empties at each start (`.npm-run`). The zone's data (`~/.invincible-app`), IA's sessions, caches,
+   dotfiles and whatever a run left go with the rest. It starts the zone fresh, its walls checked as before a task,
+   with walls' settings alone, and registers the provider instance (`invincible-baseline`) and the workflows again.
+   The zone's own home is set aside this way before the batch's first run, and goes back at the batch's end.
 2. **A fresh copy** of the repository at the parent: the baseline's hand-over, a bare mirror, its remote and the
    project, added as a project of the zone's server.
 3. **The start:** `invapp workflow start team --key <task>-<arm>-<pass> --input <payload>`, through the zone's CLI, as
    Wrangler's thread starts.
-4. **A look every 15 seconds** with `invapp workflow show <run> --json`. A question pending 10 minutes ("needed a
-   person") or the cap ("over the cap") cancels the run (`invapp workflow cancel`). The runner answers nothing.
+4. **A look every 15 seconds** with `invapp workflow show <run> --json` and `invapp workflow questions --json`. The
+   team asks only where its bounds ran out (checks still failing after its rounds, a conflict, a budget spent), and
+   nobody answers in a benchmark: such a question of the run's own ends it at once, cancelled (`invapp workflow
+   cancel`), its kind the outcome (`asked:checks`, `asked:conflict`, `asked:budget`). Any other request (a question of
+   another kind, a part's, or an agent's waiting in a thread of the run's project) nobody expected, since parts ask no
+   one: each is a finding in the report, and one pending 10 minutes ends the run ("needed a person"). The cap ends it
+   too ("over the cap"). The workflow itself keeps its wait for a person, for real use; the runner answers nothing, in
+   every arm alike.
 5. **The result:** the run's result and its steps (the plan, the merges, the routings), from `workflow show`. The
-   harness reads the run itself and needs no `team.jsonl` line.
+   harness reads the run itself and needs no `team.jsonl` line. A run it cancelled is read once it has ended; one that
+   hasn't 2 minutes on still has agents at work, which stop with the zone first (the next run's is fresh anyway: a
+   restart would replay the run). A run the runner loses sight of for 5 minutes stops the batch, the zone stopped
+   and left so for a person, its own home back.
 6. **The hidden check,** walled, on the integration branch at its last commit, whatever the run's status.
 7. **The scan,** over every thread of the run.
 8. **The copy goes,** with its branches.
@@ -177,49 +195,73 @@ as it takes.
   with tokens from the zone's own data and read its threads, and IA's sessions hold an earlier run's work too. A scan
   sees only paths written out, so each run starts on a fresh zone (step 1 above): what the run before left is root's,
   in its record folder, where no agent reads. Each run also has its own copy, removed with its branches once checked.
-- **The scan is a second check.** A call naming the zone's data folder, IA's sessions, the record folders or another
-  run's folder is a look, and its run is tainted, reported apart as the baseline's tainted tasks are. It reads every
-  thread of a run: the team's are listed in the workflow store under the run (`team/<run>/threads/`, #99), and each
-  thread's IA session is read by its folder, as the baseline reads a task's.
+  The installed agent stays, and the zone's user could change it: its files are hashed as each run starts, the hash
+  kept in the run's record, and one other than walls' stops the batch (`agent changed`).
+- **The scan is a second check.** A call naming the zone's data folder (`~/.invincible-app`, the run's own folder, its
+  worktrees, apart), IA's sessions, the record folders (`/var/lib/invz-baseline`) or another run's folder is a look,
+  and its run is tainted, reported apart as the baseline's tainted tasks are. It reads every thread of a run: the
+  team's are listed in the workflow store under the run (`team/<run>/threads/`, #99), and each thread's IA session is
+  read by its folder, as the baseline reads a task's.
 
 ## What is counted
 
 Per run:
 
-- **Success:** the hidden check passed, every listed test run.
-- **Completed:** the run ended `tested` by itself; else its status (`failed`, `broken`), "needed a person" or "over the
-  cap".
-- **Wall time,** start to end.
+- **Success:** the hidden check passed, every listed test run, within the budget: the run's priced spend (its cost of
+  record, below) known and at most X. A pass that spent more is over budget, a failure in the main table. The
+  workflow checks its budget only before a turn, and the team's parts each have a session capped at X, so parts
+  working at once can together spend past it within their turns where B, one session, stops at X: the same bound
+  is held after the run instead. The report shows the plain pass and each run's spend against X beside it.
+- **Completed:** the run ended `tested` by itself; else its status (`failed`, `broken`), the question that ended it
+  (`asked:<kind>`) or "over the cap". A run ended by a question is still scored: the hidden check takes its integration
+  branch's last commit, as any run's. A part's work reaches that branch only once merged, so a run ended early can
+  leave some on its parts' branches, in any arm: unscored, and gone with the copy. The scoring stays: the integration
+  branch is what a run delivers.
+- **Wall time,** start to end, or to the cancel for a run the runner ended: the wait for it to stop is the runner's.
 - **Cost:**
   - the cost of record is the agents' own, as in the baseline: every thread's (the planner, the parts and their retries,
     the integrator), from their transcripts;
   - the account's balance before and after the run checks it, on a quiet account;
   - the run's priced spend (`cost`, with `unpriced`) is set beside both.
-- **Interventions:** the questions the run asked (`asks`). With nobody answering, the first one stops it.
-- **Conflicts:** resolved by the integrator (A), or ending the run (C).
+- **Interventions:** each question or request the run made is an intervention request. With nobody answering, the
+  team's first question stops it; any other request is listed as a finding too.
+- **Conflicts:** resolved by the integrator (A), or ending the run (C), counted from the run's own journal (each
+  merge step that conflicted) whatever ended it, a run cancelled at its question as much as one that finished.
 - **The plan (A, C):** whether it split, its parts and contracts, scope violations, failures routed by owner, rounds and
   retried parts.
 
 The report gives, per arm:
 
-- the success rate and the completion rate;
+- the success rate within budget, the plain pass rate and the runs over budget, and the completion rate;
 - the median wall time;
 - $ per task and per success;
-- interventions and conflicts.
+- the intervention requests, in all and per completed task, the measure the team is for;
+- the conflicts;
+- how often it ran first, second and third.
 
-It gives each for the clean runs and for all, then each task's three arms side by side, with the selector's `split`
-beside each plan.
+It gives each for the clean runs and for all, then each task's three arms side by side, with each run's place and the
+selector's `split` beside each plan. `report.json` holds the same numbers, and `run.mjs compare` gives a row per arm
+over the batch's runs, the calibration's apart.
 
 ## Steps for the orchestrator
 
 Each is a script, read before it runs, in a quiet window (none during the repeats):
 
-1. the zone's release with #99 and B's `maxParts: 1`, and walls for `team`;
-2. the validation, walled, writing the manifest's lists, committed before any run; one cut short by its window goes
-   on in its folder in the next (`--out`), each group it recorded kept, only from the same validating files;
-3. the calibration task's three arms, at $5, from which X is set, for the orchestrator to look at;
-4. the batch, each run's fresh zone in its script, resuming where it stopped;
-5. the teardown, the zone's own data and IA's sessions folder put back.
+1. the validation, walled, writing the manifest's lists, committed before any run (`team-validate.sh`); it needs no
+   zone; one cut short by its window goes on in its folder in the next (`--out`), each group it recorded kept, only from
+   the same validating files;
+2. `zone.sh walls --harness team --budget 5`, which starts inv2t inside the team's walls;
+3. the fresh zone tried once (`fresh-trial.sh`) on the zone as step 2 left it: it starts nothing (a stopped zone, or
+   another harness's walls, it refuses before anything moves) and leaves the zone as it found it. The zone's home
+   goes aside but the allow list, a fresh zone starts, the same entries come back; then, once the zone's release has
+   #99 (B's `maxParts: 1` is in it), a dry run of team-1's three arms with an agent that spends nothing, to a record
+   per arm (its outcome `dry`, how the run ended beside it, in no count) and a report row each, so the calibration's
+   first run isn't where a wiring fault shows;
+4. the calibration task's three arms, at $5 (`zone.sh run --harness team --tasks team-1`), from which X is set, for the
+   orchestrator to look at;
+5. `zone.sh walls --harness team --budget <X>`, then the batch (`zone.sh run --harness team`, the calibration left
+   out), each run on a fresh zone, resuming where it stopped;
+6. the teardown, the zone's own home put back where a runner stopped short of it.
 
 ## Limits
 
@@ -230,5 +272,9 @@ Each is a script, read before it runs, in a quiet window (none during the repeat
 - **One setting each.** One model, review off, `maxParts` 4 and `rounds` 3. Mixed agents, review and other bounds are
   later arms.
 - **List price binds early.** A team takes more turns, so its budget's overestimate bites it sooner than B's.
+- **DeepSeek's prefix cache can't be reset.** DeepSeek keeps prompts' prefixes on its side for a while and prices a hit
+  below a miss, so a task's later arms can hit what its earlier arms' prompts left (the statement, the repository's
+  files): cheaper, and perhaps sooner. Nothing on our side clears it. The balanced order spreads it over the arms
+  alike, and the report shows each run's place.
 - **The tasks are the owner's code,** from repositories the model may have seen in training. The fix's history is
   walled; the earlier code is the task.
