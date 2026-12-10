@@ -477,6 +477,90 @@ NodeTest.test(
   },
 );
 
+/** A project whose origin is over ssh, as `transport` answers for it (GIT_SSH_COMMAND), for the length of `body`. */
+const overSsh = async (
+  transport: string,
+  body: (push: () => Promise<string>, root: string) => Promise<void>,
+) => {
+  const { root, project, git, cleanup } = repository();
+  const ssh0 = process.env.GIT_SSH_COMMAND;
+  try {
+    const branch = "team/run-part-1-1";
+    git(project, "branch", branch);
+    git(project, "remote", "add", "origin", "ssh://origin.invalid/x.git");
+    const script = NodePath.join(root, "transport.sh");
+    NodeFS.writeFileSync(script, transport.replaceAll("$ROOT", root), { mode: 0o755 });
+    process.env.GIT_SSH_COMMAND = script;
+    await body(() => pushBranch({ project, branch, deadlineMs: 1_500 }), root);
+  } finally {
+    if (ssh0 === undefined) delete process.env.GIT_SSH_COMMAND;
+    else process.env.GIT_SSH_COMMAND = ssh0;
+    cleanup();
+  }
+};
+
+NodeTest.test(
+  "a push ends at its deadline though a process its transport started, out of git's group, holds what it says",
+  { timeout: 30_000 },
+  async () => {
+    await overSsh(
+      [
+        "#!/bin/sh",
+        // git first asks the ssh command what it is (-G), with its stderr on /dev/null; the connection comes after.
+        '[ "$1" = "-G" ] && exit 0',
+        // Out of git's process group, as an ssh master kept for reuse is, with git's stderr still open.
+        `perl -MPOSIX -e 'POSIX::setsid(); open(my $f, ">", $ARGV[0]); print $f $$; close($f); sleep 600' "$ROOT/held.pid" &`,
+        'while [ ! -s "$ROOT/held.pid" ]; do sleep 0.05; done',
+        "exec sleep 600",
+        "",
+      ].join("\n"),
+      async (push, root) => {
+        try {
+          await NodeAssert.rejects(push(), /no answer from origin in 2 s/);
+        } finally {
+          // The one process the push can't stop, out of its group: by the PID it wrote, never by its name.
+          try {
+            process.kill(
+              Number(NodeFS.readFileSync(NodePath.join(root, "held.pid"), "utf8")),
+              "SIGKILL",
+            );
+          } catch {
+            // Gone already, or never started.
+          }
+        }
+      },
+    );
+  },
+);
+
+NodeTest.test(
+  "a push that fails says the last 64 KiB of what it was told, not all of it",
+  async () => {
+    await overSsh(
+      [
+        "#!/bin/sh",
+        // A remote that says a great deal, as a verbose hook can, then fails.
+        "head -c 204800 /dev/zero | tr '\\0' 'x' >&2",
+        "echo 'the end of what origin said' >&2",
+        "exit 1",
+        "",
+      ].join("\n"),
+      async (push) => {
+        const error = await push().then(
+          () => null,
+          (cause: Error) => cause,
+        );
+        NodeAssert.ok(error !== null, "the push didn't fail");
+        NodeAssert.match(error.message, /the end of what origin said/);
+        NodeAssert.ok(
+          error.message.length <= 64 * 1024 + 200,
+          `${error.message.length} characters kept`,
+        );
+      },
+    );
+  },
+);
+
 NodeTest.test(
   "a push takes the commit it checked, wherever the branch moves meanwhile, and stops, transport and all, when origin never answers",
   { timeout: 60_000 },

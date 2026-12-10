@@ -48,8 +48,6 @@ FOLDER = (os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC) if hasattr(
 FILE = (os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC) if hasattr(os, "O_PATH") else None
 # What of a project's .git its VM gets read-only, each pinned beside the project.
 GIT_READ_ONLY = ("config", "hooks", "info")
-# A section that brings in another file's config, which git reads as the file's own.
-INCLUDE = re.compile(r"^\s*\[\s*include(if)?\b", re.IGNORECASE | re.MULTILINE)
 CONFIG_MAX = 1 << 20
 
 
@@ -263,13 +261,29 @@ def worktrees(root, name, uid, path):
         raise Refused(f"no worktrees folder to pin: {error}") from None
 
 
-def includes(fd):
-    """Whether the config file at fd includes others ([include] or [includeIf]), read through fd itself."""
+def includes(fd, path):
+    """Whether the config file at fd includes others ([include] or [includeIf]), read through fd itself, as git reads it:
+    by git's own parser (a header after another on its line, a byte order mark), which reads only, following no include."""
     with open(os.open(f"/proc/self/fd/{fd}", os.O_RDONLY | os.O_CLOEXEC), "rb") as file:
         text = file.read(CONFIG_MAX + 1)
     if len(text) > CONFIG_MAX:
-        raise Refused(f"its .git/config is larger than {CONFIG_MAX} bytes, too large to check")
-    return INCLUDE.search(text.decode("utf-8", "replace")) is not None
+        raise Refused(f"{shown(path)}/.git/config is larger than {CONFIG_MAX} bytes, too large to check")
+    try:
+        ran = subprocess.run(
+            ["git", "config", "--file", "-", "--no-includes", "--null", "--name-only", "--list"],
+            input=text,
+            capture_output=True,
+            timeout=30,
+            cwd="/",
+            env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "LANG": "C.UTF-8", "GIT_CONFIG_NOSYSTEM": "1"},
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Refused(f"{shown(path)}/.git/config can't be read by git here: {error}") from None
+    if ran.returncode != 0:
+        why = ran.stderr.decode("utf-8", "replace").strip()[-200:] or f"exit {ran.returncode}"
+        raise Refused(f"{shown(path)}/.git/config isn't config git can read: {why}")
+    names = ran.stdout.decode("utf-8", "replace").split("\0")
+    return any(name.lower().startswith(("include.", "includeif.")) for name in names)
 
 
 def git_parts(project, uid, path):
@@ -300,6 +314,21 @@ def git_parts(project, uid, path):
         git = owned(walk(".git", project), uid, f"{path}/.git")
     except Refused as error:
         raise refused("", error) from None
+    # A main repository's .git has none: one there would send git's config, hooks and refs where it names.
+    try:
+        os.stat("commondir", dir_fd=git, follow_symlinks=False)
+        common = True
+    except FileNotFoundError:
+        common = False
+    except OSError as error:
+        os.close(git)
+        raise refused("commondir", error.strerror) from None
+    if common:
+        os.close(git)
+        raise Refused(
+            f"{shown(path)}/.git/commondir is there: a project's own repository has none, and git would take its config, "
+            "hooks and refs from where it names: remove it for a VM"
+        )
     parts = [git]
     try:
         for name in GIT_READ_ONLY:
@@ -315,6 +344,10 @@ def git_parts(project, uid, path):
                 if not stat.S_ISREG(os.fstat(fd).st_mode):
                     os.close(fd)
                     raise refused(name, "not a file")
+                # Another name for it elsewhere in the project would be the VM's to write; none can be made from there.
+                if os.fstat(fd).st_nlink != 1:
+                    os.close(fd)
+                    raise refused(name, "it has other hard links, which its VM could write it through")
             else:
                 try:
                     fd = walk(name, git)
@@ -324,7 +357,7 @@ def git_parts(project, uid, path):
                 parts.append(owned(fd, uid, f"{path}/.git/{name}"))
             except Refused as error:
                 raise refused(name, error) from None
-            if name == "config" and includes(parts[-1]):
+            if name == "config" and includes(parts[-1], path):
                 raise Refused(
                     f"{shown(path)}/.git/config includes other files ([include] or [includeIf]), which its VM could "
                     "write: remove them for a VM"

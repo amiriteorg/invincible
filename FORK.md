@@ -670,15 +670,19 @@ an agent there reaches that project and nothing else of the zone: not its databa
   zone's user can connect. It starts a project's VM, at most `vms` of them at once, and runs commands in it. The zone
   never gets Docker's socket, and the docker CLI never runs with an environment the zone chose. It starts no VM for an
   ask that doesn't say the host is hardened (`"hostHardened": true`), which only a `client.py` from sandbox
-  step 2b on says, so no route is turned on before the host is hardened for a routed project.
+  step 2b on says. The marker is the client's own say, which any client on the zone's socket could give: it keeps an
+  older client from getting a VM. That no route is turned on before the host is hardened rests on root, who installs
+  step 2b's client and enables the socket.
 - **The project.** A folder of `/home/invz-<zone>/projects/`, walked with no symlink on the way and pinned by its
   descriptor, so a swap after the check is never what the VM mounts. Its worktrees are `projects/.worktrees/<name>`.
 - **Its git, read-only.** The project's `.git` is pinned the same way and mounted as a folder of its own, which nothing
   in the VM can move or put another `.git` in place of, and its `config`, `hooks` and `info` go to the VM read-only. A
-  project without them, or whose config includes other files, gets no VM, so the host's git reads no `.git/config` and
-  runs no hook the VM wrote. The rest of `.git` is the VM's to write, which the host's git there checks (below). The
-  workflows' own git on the host runs no hook and no fsmonitor at all (`HOST_GIT`, `fork/workflows/lib/run-checks.mjs`),
-  and the workflows push
+  project without them gets no VM; nor does one whose config includes other files (as git's own parser reads it, which
+  follows none), whose config has another name in the project (a hard link the VM could write it through), or whose
+  `.git` has a `commondir`, which a main repository never has and which would send git's config, hooks and refs where
+  it names. So at a VM's start, the host's git reads no `.git/config` the VM wrote. The rest of `.git` is the VM's to
+  write, which the host's git there checks (below). The workflows' own git on the host runs no hook and no fsmonitor at
+  all (`HOST_GIT`, `fork/workflows/lib/run-checks.mjs`), and the workflows push
   for their agents, by the commit's own name and never past a deadline: the PR loop and the team push the commit their
   checks passed, and the bots their branch's head. An agent in a VM has no credentials to push with.
 - **The host's git in a routed project.** T3's own (every call `VcsProcess` makes, and the driver's, which spawns git

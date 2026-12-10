@@ -743,19 +743,48 @@ NodeTest.test(
       NodeFS.renameSync(`${git}.away`, git);
       // A config that includes other files: its VM could write them, and the host's git would read what it wrote.
       const config = NodeFS.readFileSync(part("config"), "utf8");
-      for (const include of [
-        "[include]\n\tpath = ../vm.conf\n",
-        '[includeIf "gitdir:/"]\n\tpath = ../vm.conf\n',
-        "  [ Include ]\n  path = /elsewhere\n",
-      ]) {
-        NodeFS.writeFileSync(part("config"), config + include);
-        await refused(
-          t1,
-          { op: "ensure", project },
-          /\/proj\/\.git\/config includes other files \(\[include\] or \[includeIf\]\), which its VM could write: remove them for a VM$/,
-        );
+      const include = "[include]\n\tpath = ../vm.conf\n";
+      const includes =
+        /\/proj\/\.git\/config includes other files \(\[include\] or \[includeIf\]\), which its VM could write: remove them for a VM$/;
+      // An older git (bookworm's 2.39) reads some of these as a bad line, which is refused all the same.
+      const orUnread = new RegExp(
+        `${includes.source}|\\/proj\\/\\.git\\/config isn't config git can read: .*bad config line`,
+      );
+      for (const [text, why] of [
+        [config + include, includes],
+        [`${config}[includeIf "gitdir:/"]\n\tpath = ../vm.conf\n`, includes],
+        [`${config}  [Include]\n  path = /elsewhere\n`, includes],
+        // Config git can't read is no config to give a VM either.
+        [
+          `${config}  [ Include ]\n  path = /elsewhere\n`,
+          /\/proj\/\.git\/config isn't config git can read: .*bad config line 3/,
+        ],
+        // As git reads them too: a header after another on one line, or after a carriage return, or a file that starts
+        // with a byte order mark.
+        [`${config}[core][include]\n\tpath = ../vm.conf\n`, orUnread],
+        [`${config}[core]\r[include]\n\tpath = ../vm.conf\n`, orUnread],
+        [`\ufeff${include}${config}`, includes],
+      ] as const) {
+        NodeFS.writeFileSync(part("config"), text);
+        await refused(t1, { op: "ensure", project }, why);
       }
       NodeFS.writeFileSync(part("config"), config);
+      // A main repository's .git has no commondir: one there sends git's config, hooks and refs where it names.
+      NodeFS.writeFileSync(part("commondir"), "evil\n");
+      await refused(
+        t1,
+        { op: "ensure", project },
+        /\/proj\/\.git\/commondir is there: a project's own repository has none, and git would take its config, hooks and refs from where it names: remove it for a VM$/,
+      );
+      NodeFS.unlinkSync(part("commondir"));
+      // Nor a config with another name in the project, which the VM could write it through.
+      NodeFS.linkSync(part("config"), NodePath.join(project, "config-copy"));
+      await refused(
+        t1,
+        { op: "ensure", project },
+        /\/proj\/\.git\/config can't be pinned read-only for its VM: it has other hard links, which its VM could write it through$/,
+      );
+      NodeFS.unlinkSync(NodePath.join(project, "config-copy"));
       NodeAssert.deepEqual(t1.pins(), {});
       // As it should be: each pinned as it was checked, and mounted read-only over the project's own.
       const broker = await t1.start();
