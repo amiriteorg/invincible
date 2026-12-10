@@ -1542,6 +1542,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           name: "acp",
           threadId: yield* AgentScopeThreadId,
           env: commandLookupEnv,
+          cwd: options.spawn.cwd ?? options.cwd,
         });
   const scopedSpawnCommand =
     scopedLaunch === undefined ? spawnCommand : { ...scopedLaunch, shell: false };

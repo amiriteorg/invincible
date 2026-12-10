@@ -1,0 +1,288 @@
+// Run: node --test fork/ultra/vm/client.test.ts. The broker's client (client.py), which the server runs for an agent the
+// zone's route sends to a project's VM (apps/server/src/fork/vmScope.ts), against a stand-in broker on a socket of its own:
+// what it asks for, the one environment it sends, and that nothing it can't do runs on the host instead. The real broker
+// and supervisor end its command when it goes: broker.test.ts.
+import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeNet from "node:net";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeTest from "node:test";
+
+const CLIENT = NodePath.join(import.meta.dirname, "client.py");
+const PYTHON = NodeChildProcess.spawnSync("sh", ["-c", "command -v python3"], {
+  encoding: "utf8",
+}).stdout.trim();
+const NEEDS_PYTHON = PYTHON === "" ? { skip: "no python3 here" } : {};
+
+type Frame = [kind: string, body: Buffer];
+
+const frame = (kind: string, body: Buffer | string = "") => {
+  const data = Buffer.isBuffer(body) ? body : Buffer.from(body);
+  const head = Buffer.alloc(5);
+  head.write(kind, 0, "latin1");
+  head.writeUInt32BE(data.length, 1);
+  return Buffer.concat([head, data]);
+};
+
+const status = (code: number) => {
+  const body = Buffer.alloc(4);
+  body.writeInt32BE(code, 0);
+  return body;
+};
+
+/** A broker that answers the request line as told, then keeps every frame the client sends. */
+function standIn(
+  socket: string,
+  answer: (request: Record<string, unknown>) => Record<string, unknown>,
+) {
+  const seen = {
+    connections: 0,
+    request: null as Record<string, unknown> | null,
+    frames: [] as Frame[],
+    ended: false,
+    conn: null as NodeNet.Socket | null,
+  };
+  let gotFrame: (() => void) | null = null;
+  let ended: (() => void) | null = null;
+  const server = NodeNet.createServer((conn) => {
+    seen.connections += 1;
+    seen.conn = conn;
+    let data = Buffer.alloc(0);
+    let lined = false;
+    conn.on("data", (chunk) => {
+      data = Buffer.concat([data, chunk]);
+      if (!lined) {
+        const at = data.indexOf(10);
+        if (at < 0) return;
+        seen.request = JSON.parse(data.subarray(0, at).toString());
+        data = data.subarray(at + 1);
+        lined = true;
+        conn.write(`${JSON.stringify(answer(seen.request!))}\n`);
+      }
+      while (data.length >= 5) {
+        const size = data.readUInt32BE(1);
+        if (data.length < 5 + size) break;
+        seen.frames.push([String.fromCharCode(data[0]!), data.subarray(5, 5 + size)]);
+        data = data.subarray(5 + size);
+        gotFrame?.();
+      }
+    });
+    conn.on("close", () => {
+      seen.ended = true;
+      ended?.();
+    });
+  });
+  return {
+    seen,
+    listen: () => new Promise<void>((resolve) => server.listen(socket, resolve)),
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    frameOf: (kind: string) =>
+      new Promise<Buffer>((resolve) => {
+        const look = () => {
+          const found = seen.frames.find(([k]) => k === kind);
+          if (found !== undefined) {
+            gotFrame = null;
+            resolve(found[1]);
+          }
+        };
+        gotFrame = look;
+        look();
+      }),
+    end: () =>
+      new Promise<void>((resolve) => {
+        if (seen.ended) resolve();
+        else ended = resolve;
+      }),
+  };
+}
+
+function world() {
+  const root = NodeFS.realpathSync(
+    NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vm-client-")),
+  );
+  const projects = NodePath.join(root, "projects");
+  const project = NodePath.join(projects, "web");
+  NodeFS.mkdirSync(NodePath.join(projects, ".worktrees", "web", "bots", "run1"), {
+    recursive: true,
+  });
+  NodeFS.mkdirSync(project, { recursive: true });
+  // What would show the command ran here, on the host, which it never may.
+  const marker = NodePath.join(root, "ran-on-the-host");
+  const socket = NodePath.join(root, "vm.sock");
+  const routeFile = NodePath.join(root, "vm-route.json");
+  NodeFS.writeFileSync(
+    routeFile,
+    JSON.stringify({
+      socket,
+      routes: [
+        {
+          project,
+          argv: ["sh", "-c", `touch ${marker}`],
+          env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/home/agent" },
+          pass: ["INVINCIBLE_AGENT_MODEL", "INVINCIBLE_AGENT_BASE_URL", "DEEPSEEK_API_KEY"],
+        },
+      ],
+    }),
+  );
+  return { root, projects, project, marker, socket, routeFile };
+}
+
+const SERVER_ENV = {
+  PATH: process.env.PATH ?? "/usr/bin:/bin",
+  HOME: "/home/invz-z",
+  GH_TOKEN: "gho_not_for_the_vm",
+  GITHUB_TOKEN: "ghs_not_for_the_vm",
+  INVAPP_FEATURE_FLAGS: "secret_providers",
+  INVAPP_PUSH_SOCKET: "/run/invz-z-push.sock",
+  T3CODE_HOME: "/home/invz-z/.invincible-app",
+  ANTHROPIC_API_KEY: "sk-ant-not-this-agents",
+  GEMINI_API_KEY: "not-this-agents",
+  OPENAI_API_KEY: "not-this-agents",
+  INVINCIBLE_AGENT_MODEL: "deepseek-flash",
+  DEEPSEEK_API_KEY: "sk-this-agents",
+};
+
+function client(w: ReturnType<typeof world>, options: { cwd?: string; project?: string } = {}) {
+  const child = NodeChildProcess.spawn(
+    PYTHON,
+    ["-I", CLIENT, w.routeFile, options.project ?? w.project],
+    {
+      cwd: options.cwd ?? w.project,
+      env: SERVER_ENV,
+      stdio: ["pipe", "pipe", "pipe"],
+    },
+  );
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (chunk) => (stdout += chunk));
+  child.stderr.on("data", (chunk) => (stderr += chunk));
+  const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) =>
+    child.on("exit", (code, signal) => resolve({ code, signal })),
+  );
+  return {
+    child,
+    exited,
+    out: () => stdout,
+    err: () => stderr,
+    /** `waited`, unless the client ends first: then a failure with what it said. */
+    first: <T>(waited: Promise<T>) =>
+      Promise.race([
+        waited,
+        exited.then((end) => {
+          throw new Error(`the client ended first (${JSON.stringify(end)}): ${stderr}`);
+        }),
+      ]),
+  };
+}
+
+NodeTest.test(
+  "the env frame drops GH_TOKEN, INVAPP_* and other providers' keys: the route's values and named keys alone",
+  NEEDS_PYTHON,
+  async () => {
+    const w = world();
+    const broker = standIn(w.socket, () => ({ ok: true }));
+    await broker.listen();
+    try {
+      const run = client(w);
+      const env = JSON.parse((await run.first(broker.frameOf("E"))).toString());
+      NodeAssert.deepEqual(env, {
+        PATH: "/usr/local/bin:/usr/bin:/bin",
+        HOME: "/home/agent",
+        INVINCIBLE_AGENT_MODEL: "deepseek-flash",
+        DEEPSEEK_API_KEY: "sk-this-agents",
+      });
+      // What it asked for: the route's command, in the folder it was started in, never a terminal.
+      NodeAssert.deepEqual(broker.seen.request, {
+        op: "exec",
+        project: w.project,
+        cwd: w.project,
+        argv: ["sh", "-c", `touch ${w.marker}`],
+        tty: false,
+      });
+      // Its stdin goes as I frames and its end as C; O, X and Z come back as stdout, stderr and the exit.
+      run.child.stdin.end("hello\n");
+      await run.first(broker.frameOf("C"));
+      NodeAssert.equal(
+        Buffer.concat(broker.seen.frames.filter(([k]) => k === "I").map(([, b]) => b)).toString(),
+        "hello\n",
+      );
+      broker.seen.conn!.write(
+        Buffer.concat([frame("O", "out\n"), frame("X", "err\n"), frame("Z", status(3))]),
+      );
+      NodeAssert.deepEqual(await run.exited, { code: 3, signal: null });
+      NodeAssert.equal(run.out(), "out\n");
+      NodeAssert.equal(run.err(), "err\n");
+      NodeAssert.ok(!NodeFS.existsSync(w.marker), "the command ran on the host");
+    } finally {
+      await broker.close();
+    }
+  },
+);
+
+NodeTest.test("a refused route never falls back to the host", NEEDS_PYTHON, async () => {
+  const w = world();
+  // The broker refuses: the client ends, saying why, and nothing runs here.
+  const broker = standIn(w.socket, () => ({ ok: false, error: "at its VM cap" }));
+  await broker.listen();
+  try {
+    const refused = client(w);
+    NodeAssert.deepEqual(await refused.exited, { code: 78, signal: null });
+    NodeAssert.match(refused.err(), /at its VM cap/);
+  } finally {
+    await broker.close();
+  }
+  // No broker there at all.
+  const unreachable = client(w);
+  NodeAssert.deepEqual(await unreachable.exited, { code: 78, signal: null });
+  NodeAssert.match(unreachable.err(), /can't reach/);
+  // A project the route doesn't name, and a folder outside the routed project and its worktrees: refused before it asks.
+  const listening = standIn(w.socket, () => ({ ok: true }));
+  await listening.listen();
+  try {
+    const unnamed = client(w, { project: NodePath.join(w.projects, "other") });
+    NodeAssert.deepEqual(await unnamed.exited, { code: 78, signal: null });
+    NodeAssert.match(unnamed.err(), /no route/);
+    const outside = client(w, { cwd: w.root });
+    NodeAssert.deepEqual(await outside.exited, { code: 78, signal: null });
+    NodeAssert.match(outside.err(), /isn't in the project or its worktrees/);
+    NodeAssert.equal(listening.seen.connections, 0);
+  } finally {
+    await listening.close();
+  }
+  NodeAssert.ok(!NodeFS.existsSync(w.marker), "a refused route ran its command on the host");
+});
+
+NodeTest.test(
+  "killing the client kills the command: a stop asks the VM to kill it, and any end closes the stream",
+  NEEDS_PYTHON,
+  async () => {
+    const w = world();
+    // SIGTERM, as the server stops an agent: K, then the command's end ends the client.
+    const broker = standIn(w.socket, () => ({ ok: true }));
+    await broker.listen();
+    try {
+      const run = client(w);
+      await run.first(broker.frameOf("E"));
+      run.child.kill("SIGTERM");
+      await run.first(broker.frameOf("K"));
+      broker.seen.conn!.write(frame("Z", status(-15)));
+      NodeAssert.deepEqual(await run.exited, { code: 143, signal: null });
+    } finally {
+      await broker.close();
+    }
+    // SIGKILL, which nothing can catch: the stream ends, which is the broker's sign to kill the command.
+    const killed = standIn(w.socket, () => ({ ok: true }));
+    await killed.listen();
+    try {
+      const run = client(w);
+      await run.first(killed.frameOf("E"));
+      run.child.kill("SIGKILL");
+      await killed.end();
+      NodeAssert.ok(killed.seen.ended);
+    } finally {
+      await killed.close();
+    }
+  },
+);

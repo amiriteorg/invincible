@@ -1,7 +1,7 @@
 // Run: node --test fork/ultra/vm/broker.test.ts. The microVM broker (broker.py) and its VMs' supervisor (sv.py), hostile
 // inputs first: the broker runs as the zone's user, behind a driver that accepts as systemd does and records each bind mount
 // (root's) as the folder its descriptor names; a stand-in docker records each call with its whole environment, and its exec
-// runs sv.py here, as a VM would. Kata itself is tried on Ultra.
+// runs sv.py here, as a VM would, for the zone's client (client.py) too. Kata itself is tried on Ultra.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
@@ -767,6 +767,72 @@ NodeTest.test(
       );
       NodeAssert.ok(gone(shell), `the command ${shell} still runs`);
       NodeAssert.ok(gone(sleep!), `its background sleep ${sleep} still runs`);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+// The server's side of a routed agent: the zone's client (client.py), which vmScope.ts runs in the agent's place.
+function routedClient(t1: ReturnType<typeof zone>, project: string, argv: string[]) {
+  const routeFile = NodePath.join(t1.dir, "vm-route.json");
+  NodeFS.writeFileSync(
+    routeFile,
+    JSON.stringify({
+      socket: t1.socketPath,
+      routes: [{ project, argv, env: { PATH: "/usr/bin:/bin" }, pass: [] }],
+    }),
+  );
+  const child = NodeChildProcess.spawn(
+    PYTHON,
+    ["-I", NodePath.join(HERE, "client.py"), routeFile, project],
+    { cwd: project, stdio: ["pipe", "pipe", "pipe"] },
+  );
+  let out = "";
+  let err = "";
+  child.stderr.on("data", (chunk: Buffer) => (err += chunk.toString()));
+  const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) =>
+    child.on("exit", (code, signal) => resolve({ code, signal })),
+  );
+  // The first whole line the command prints, unless the client ends first.
+  const printed = new Promise<number>((resolve, reject) => {
+    child.stdout.on("data", (chunk: Buffer) => {
+      out += chunk.toString();
+      const end = out.indexOf("\n");
+      if (end > 0) resolve(Number(out.slice(0, end)));
+    });
+    void exited.then((end) =>
+      reject(new Error(`the client ended first (${JSON.stringify(end)}): ${err}`)),
+    );
+  });
+  return { child, exited, printed };
+}
+
+NodeTest.test(
+  "the zone's client, stopped or killed, takes its command in the VM with it",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      const argv = ["sh", "-c", "sleep 300 & echo $!; wait"];
+      // SIGTERM, as the server stops an agent: the client asks for the kill and ends with the command.
+      const stopping = await t1.start();
+      const stopped = routedClient(t1, project, argv);
+      const first = await stopped.printed;
+      stopped.child.kill("SIGTERM");
+      NodeAssert.deepEqual(await stopped.exited, { code: 143, signal: null });
+      NodeAssert.ok(gone(first), `its background sleep ${first} still runs`);
+      // The broker's own exit says whether it saw the exit or the client's leaving first: either may come first here.
+      await stopping.exits;
+      // SIGKILL, which nothing catches: the end of its stream is the broker's sign to kill the command.
+      const killing = await t1.start();
+      const killed = routedClient(t1, project, argv);
+      const second = await killed.printed;
+      killed.child.kill("SIGKILL");
+      NodeAssert.deepEqual(await killed.exited, { code: null, signal: "SIGKILL" });
+      NodeAssert.deepEqual(await killing.exits, [1], killing.log());
+      NodeAssert.ok(gone(second), `its background sleep ${second} still runs`);
     } finally {
       t1.done();
     }
