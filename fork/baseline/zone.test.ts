@@ -2068,3 +2068,104 @@ NodeTest.test("walls records the install's hide, none until a wrapper proves it"
   NodeAssert.match(state, /\\nhide %s\\n/u);
   NodeAssert.match(state, /"\$\(hide_state\)"/u);
 });
+
+// The hide (fork/baseline/hide/): a team arm's tool commands run under a Landlock ruleset that hides the installed agent and
+// its cache, and walls records it only where its in-unit check says HIDDEN (TEAM-BENCH.md, "What is counted").
+NodeTest.test(
+  "the hide's helper refuses a link on the way, a relative or missing folder, and runs nothing unhidden",
+  (t) => {
+    const helper = NodePath.join(import.meta.dirname, "hide/landlock.py");
+    const dir = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-hide-")),
+    );
+    t.after(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+    const agents = NodePath.join(dir, "home/.local/lib/agents");
+    const cache = NodePath.join(dir, "home/.cache/invincible-agent");
+    NodeFS.mkdirSync(agents, { recursive: true });
+    NodeFS.mkdirSync(cache, { recursive: true });
+    NodeFS.symlinkSync(NodePath.join(dir, "home/.local"), NodePath.join(dir, "linked"));
+    const marker = NodePath.join(dir, "ran");
+    const run = (...args: string[]) =>
+      NodeChildProcess.spawnSync("python3", ["-I", helper, ...args], { encoding: "utf8" });
+    const cases: [string[], RegExp][] = [
+      [[NodePath.join(dir, "linked/lib/agents"), cache], /is a link, on the way to /u],
+      [["home/.local/lib/agents", cache], /home\/\.local\/lib\/agents isn't absolute/u],
+      [[agents, NodePath.join(dir, "missing")], /missing isn't a folder/u],
+    ];
+    for (const [hidden, why] of cases) {
+      const said = run(...hidden, "touch", marker);
+      NodeAssert.equal(said.status, 1, said.stderr);
+      NodeAssert.match(said.stderr, /^landlock: refused: /u);
+      NodeAssert.match(said.stderr, why);
+      NodeAssert.ok(!NodeFS.existsSync(marker), "the command never ran");
+    }
+    NodeAssert.match(run(agents).stderr, /landlock\.py <hidden> <hidden> <command>/u);
+    // Reads alone, stated: a native binary under a hidden folder still runs.
+    NodeAssert.match(NodeFS.readFileSync(helper, "utf8"), /handles reads alone, not EXECUTE/u);
+  },
+);
+
+NodeTest.test(
+  "walls records the hide only from a check that says HIDDEN, and removes the wrappers otherwise",
+  (t) => {
+    const verdict = (said: string) =>
+      zone(import.meta.dirname, 'hide_verdict "$1"', said).out.trim();
+    NodeAssert.equal(
+      verdict("  control: read the dist\n  verdict: HIDDEN\nlandlock: HIDDEN"),
+      "landlock",
+    );
+    for (const said of [
+      "landlock: INCOMPLETE (a control failed; it said HIDDEN)",
+      "landlock: INCOMPLETE (the check printed no verdict)",
+      "landlock: NOT HIDDEN",
+      "landlock: NOT HIDDEN (a copy of the install elsewhere in ~)",
+      "landlock: BREAKS WHAT TOOLS NEED",
+      "landlock: HIDDEN\nlandlock: INCOMPLETE (the wrapper didn't run through)",
+      "landlock: HIDDEN (but)",
+      "  verdict: HIDDEN",
+      "",
+    ])
+      NodeAssert.equal(verdict(said), "none", JSON.stringify(said));
+    // What walls' record reads: its file's word, landlock alone counting.
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-hide-state-"));
+    t.after(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+    const state = NodePath.join(dir, "hide.state");
+    const read = () => zone(dir, 'HIDE_STATE="$1"; hide_state', state).out.trim();
+    NodeAssert.equal(read(), "none", "no file");
+    for (const [word, want] of [
+      ["landlock\n", "landlock"],
+      ["proven\n", "none"],
+      ["landlock now\n", "none"],
+      ["", "none"],
+    ]) {
+      NodeFS.writeFileSync(state, word);
+      NodeAssert.equal(read(), want, JSON.stringify(word));
+    }
+    // A wrapper: the real command under the helper, the hidden folders named.
+    const tool = zone(import.meta.dirname, "render_tool rg /usr/bin/rg").out;
+    NodeAssert.match(
+      tool,
+      /^exec \/usr\/bin\/python3 -I \/etc\/invz-inv2t\/baseline-hide\/landlock\.py \/home\/invz-inv2t\/\.local\/lib\/agents \/home\/invz-inv2t\/\.cache\/invincible-agent \/usr\/bin\/rg "\$@"$/mu,
+    );
+    // The team's launcher puts the wrappers first; walls checks before it writes its record, and keeps them only on HIDDEN.
+    const launcher = NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "agent-team.sh"),
+      "utf8",
+    );
+    NodeAssert.match(launcher, /^export PATH="\/etc\/invz-@ZONE@\/baseline-hide:\$PATH"$/mu);
+    const text = NodeFS.readFileSync(ZONE, "utf8");
+    const walls = text.slice(
+      text.indexOf("\nwalls() {"),
+      text.indexOf("\n}\n", text.indexOf("\nwalls() {")),
+    );
+    const checked = walls.indexOf('said=$(bash "$HERE/hide/check.sh"');
+    NodeAssert.ok(
+      checked > 0 && checked < walls.indexOf('walls_state "$commit"'),
+      "checked before the record",
+    );
+    NodeAssert.ok(walls.includes('[ "$verdict" = landlock ] || rm -rf "$HIDE_DIR"'));
+    NodeAssert.match(text, /^HIDE_DIR=\$ZONE_ETC\/baseline-hide$/mu);
+    const check = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "hide/check.sh"), "utf8");
+    NodeAssert.match(check, /landlock: INCOMPLETE \(the check printed no verdict\)/u);
+  },
+);

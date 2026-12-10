@@ -2363,12 +2363,13 @@ export function taskSandbox(sandbox) {
 export const scanHarness = ({ team, arm, harness }) => (team ? (RIVALS[arm] ?? harness) : harness);
 
 /**
- * Whether a batch may run held-out tasks (ho-*): only where walls' record says the installed agent's hide from the team's
- * tool commands is proven (TEAM-BENCH.md, "What is counted": the taint scan is the backstop). Null, or why not.
+ * Whether a batch may run held-out tasks (ho-*): only where walls' record says the installed agent is hidden from the
+ * team's tool commands (`hide landlock`: its in-unit check said HIDDEN; TEAM-BENCH.md, "What is counted"). Null, or why
+ * not.
  */
 export function heldoutHide(tasks, record) {
   if (!tasks.some((task) => String(task.id).startsWith("ho-"))) return null;
-  return record?.hide === "proven"
+  return record?.hide === "landlock"
     ? null
     : `a held-out batch runs only with the installed agent hidden from the team's tool commands, proven by walls (its record: hide ${record?.hide ?? "none"}): TEAM-BENCH.md, "What is counted"`;
 }
