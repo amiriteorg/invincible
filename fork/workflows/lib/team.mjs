@@ -39,12 +39,18 @@ export function teamBounds(payload) {
 }
 
 /**
- * Why a budget, as the payload gives it (before `teamBounds` drops what isn't above 0), can't run, or null: $0 or less
- * isn't no budget, which is `"none"` for the run's and a part's left out; and a part's under a cent could never open a
- * thread, as no answer to add could give it one, a part's budget being no more than `partUsd`.
+ * Why a budget, as the payload gives it (before `teamBounds` drops what isn't above 0), can't run, or null: $0 or less,
+ * or a number that isn't finite (JSON's 1e999 is Infinity), isn't no budget, which is `"none"` for the run's and a part's
+ * left out; and a part's under a cent could never open a thread, a part's budget being no more than `partUsd`.
  */
 export function budgetProblem(budget = {}) {
   const { totalUsd, partUsd } = budget;
+  if (typeof totalUsd === "number" && !Number.isFinite(totalUsd)) {
+    return `budget.totalUsd is ${totalUsd}: give a finite number of dollars, more than $0; only "none" is no run budget`;
+  }
+  if (typeof partUsd === "number" && !Number.isFinite(partUsd)) {
+    return `budget.partUsd is ${partUsd}: give a finite number of dollars, more than $0, or leave it out for none`;
+  }
   if (totalUsd !== undefined && totalUsd !== NO_BUDGET && !(totalUsd > 0)) {
     return `budget.totalUsd is ${totalUsd}: give more than $0, leave it out for $${DEFAULT_TOTAL_USD}, or give "none" for no run budget`;
   }

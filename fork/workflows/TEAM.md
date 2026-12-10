@@ -32,7 +32,8 @@ invapp workflow start team --key <key> --input '{"project":"/…","task":"…","
 - `planner`, `integrator` and `reviewer`: their agents. Each is the project's default when left out.
 - `maxParts` (1 to 5, default 4), `rounds` (1 to 5, default 3), `review` (default off) and `budget`
   (`{ totalUsd?, partUsd? }`). With `maxParts: 1`, there's no planner: the run is one part. Less than 1 is refused, and
-  so is a `totalUsd` or `partUsd` of $0 or less or a `partUsd` under $0.01, which no part could open a thread on.
+  so is a `totalUsd` or `partUsd` of $0 or less, or that isn't a finite number (JSON's `1e999` is one), or a `partUsd`
+  under $0.01, which no part could open a thread on.
   - **`totalUsd` is $5 when left out.** Split as "Spend" says, that gives the default 4 parts and the integrator about
     $1 each, a bot's task cap (BOTS.md). `"none"` runs with no run budget. Under a run budget, parts on agents with no
     spend ceiling go one at a time ("Spend"), so a run that wants those at once says `"totalUsd": "none"`.

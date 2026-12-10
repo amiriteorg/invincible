@@ -147,6 +147,22 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a budget that isn't a finite number is refused, as JSON's 1e999 decodes to one: only \"none\" is no run budget",
+  () => {
+    for (const value of [JSON.parse("1e999"), JSON.parse("-1e999"), Number.NaN]) {
+      NodeAssert.equal(
+        budgetProblem({ totalUsd: value }),
+        `budget.totalUsd is ${value}: give a finite number of dollars, more than $0; only "none" is no run budget`,
+      );
+      NodeAssert.equal(
+        budgetProblem({ totalUsd: 1, partUsd: value }),
+        `budget.partUsd is ${value}: give a finite number of dollars, more than $0, or leave it out for none`,
+      );
+    }
+  },
+);
+
+NodeTest.test(
   "a scope holds the files it names and everything under the folders it names, nothing beside them",
   () => {
     const scope = ["src/api/", "README.md"];
