@@ -61,11 +61,12 @@ latest seldom meets an edit of ours.
    images, in its code, in the config Expo puts in the app, or as a file's name (`look-through.mjs` refuses those names in
    an `.app` too). Upstream's files and its own tests of them stay as they are.
 5. **Off**: usage data (sent only if asked for, and a built server has no host to send to), releases and self-update
-   (no npm package, GitHub repository or desktop update feed is reachable; no release lookup is offered), T3 Connect and
-   the cloud relay (no Clerk key or relay address is ever set; their hosts are `unset.invalid`), store links, triage,
-   agent feedback, hosted approval, the star prompt, the command installed on first launch, and read aloud's models that
-   an environment downloads and runs itself, with its Word timing (upstream's audio.cpp, whose releases are `unset.invalid`;
-   system voices and hosted providers with the user's own key stay). Translations are upstream's.
+   (no npm package, GitHub repository or desktop update feed is reachable; no release lookup or update check is offered),
+   T3 Connect and the cloud relay (no Clerk key or relay address is ever set; their hosts are `unset.invalid`), with
+   them guest links, store links, triage, agent feedback, hosted approval, the star prompt, the command installed on
+   first launch, and read aloud's models that an environment downloads and runs itself, with its Word timing
+   (upstream's audio.cpp, whose releases are `unset.invalid`; system voices and hosted providers with the user's own key
+   stay). Translations are upstream's.
 6. **The phone manages agents.** Each server's section on the phone's Providers page lists its agents, each with a switch
    and a page of its own (status, install or update, remove), and adds one, built in or from the ACP Registry, as the
    web's agent settings do (`apps/mobile/src/features/settings/agents/`). Those screens are left out of upstream's
@@ -151,7 +152,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 
 ## Upstream files edited
 
-153 files, one row each; `fork/upstream-merge.sh` fails where this table and the edits differ.
+154 files, one row each; `fork/upstream-merge.sh` fails where this table and the edits differ.
 
 | File                                                                            | Why                                                                                                                                                                                                                                                                                                      |
 | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -267,13 +268,14 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `apps/web/src/components/settings/BitwardenSecretProvider.logic.test.ts`        | Added: its test                                                                                                                                                                                                                                                                                          |
 | `apps/web/src/components/settings/BitwardenSecretProvider.logic.ts`             | Added: the Bitwarden form's checks and the settings entry it saves                                                                                                                                                                                                                                       |
 | `apps/web/src/components/settings/BitwardenSecretProviderDialog.tsx`            | Added: the form that adds or edits a Bitwarden provider (in English until its words are translated)                                                                                                                                                                                                      |
+| `apps/web/src/components/settings/LabsSettingsPanel.tsx`                        | Labs offers no Guest links (`FORK_GUEST_LINKS`): guests arrive through T3 Connect, which is off; the switch shows only while a server still has it on, so it can be turned off                                                                                                                           |
 | `apps/web/src/components/settings/ProviderInstanceCard.tsx`                     | Back to the release's version, while the version advisory names one (`releaseVersion`, 11.): in English until its words are translated                                                                                                                                                                   |
 | `apps/web/src/components/settings/ProviderSettingsPanel.tsx`                    | Back to the release's version installs it as an update to a named version (`targetVersion`)                                                                                                                                                                                                              |
 | `apps/web/src/components/settings/ReadAloudSettingsSection.tsx`                 | Read aloud offers no environment's own model and no Word timing (`FORK_LOCAL_READ_ALOUD`): both download upstream's audio.cpp, which is `unset.invalid` here                                                                                                                                             |
 | `apps/web/src/components/settings/SecretSourceInput.tsx`                        | A setting's source can be a Bitwarden Secrets Manager provider too, with a key icon                                                                                                                                                                                                                      |
 | `apps/web/src/components/settings/SecretsSettings.tsx`                          | Add provider offers 1Password or Bitwarden; a Bitwarden row shows its server and edits in its own form                                                                                                                                                                                                   |
-| `apps/web/src/components/settings/SettingsPanels.tsx`                           | No store links to T3 Code's phone apps; About says the app is unofficial; no privacy policy row, which says the app collects usage data (`FORK_USAGE_NOTICE`)                                                                                                                                            |
-| `apps/web/src/components/settings/settingsSearch.ts`                            | Settings search finds no privacy policy row (`FORK_USAGE_NOTICE`)                                                                                                                                                                                                                                        |
+| `apps/web/src/components/settings/SettingsPanels.tsx`                           | No store links to T3 Code's phone apps; About says the app is unofficial; no privacy policy row, which says the app collects usage data (`FORK_USAGE_NOTICE`); About offers no update check (`FORK_UPDATE_FEED`): the desktop app is built with no update feed                                           |
+| `apps/web/src/components/settings/settingsSearch.ts`                            | Settings search finds no privacy policy row (`FORK_USAGE_NOTICE`), nor Labs' Guest links (`FORK_GUEST_LINKS`)                                                                                                                                                                                            |
 | `apps/web/src/speech/readAloudMath.ts`                                          | Speech Rule Engine gets the bundled rules' loader before its module sets itself up (`SREfeature`): it fetched base and English from its CDN first, which fails with no network (Ultra's gate) and asks a third party                                                                                     |
 | `apps/web/tsconfig.json`                                                        | Lists the fork files it imports (a composite project)                                                                                                                                                                                                                                                    |
 | `apps/web/vite.config.ts`                                                       | The wording in its build                                                                                                                                                                                                                                                                                 |
@@ -641,8 +643,6 @@ a time and only where it earns its place.
 
 Found in the desktop app's test (2026-12-08) and left for later:
 
-- Labs offers Guest links, which need cloud connect, which this fork turns off.
-- About offers Check for Updates, with no update feed.
 - The Secrets settings' empty state names 1Password alone, not Bitwarden.
 - A finished workflow run of two steps shows 2 of 8 progress dots.
 - Workflows start only from the CLI.
