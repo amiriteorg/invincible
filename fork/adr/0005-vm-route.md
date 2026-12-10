@@ -64,17 +64,20 @@ its settings, which changes the shape of its launch.
 - Threads in worktrees under the server's home are refused until worktrees move under `projects/.worktrees/<name>`
   (sandbox step 3).
 - **Covered, by this decision:** which launches and sessions go to the VM, and which are refused; the VM's process gets
-  the route's environment only; nothing the route can't take runs on the host. **By #180:** `.git` itself, its config,
-  hooks and info pinned read-only for the VM. **By sandbox step 2b:**
+  the route's environment only. A launch or session in a routed repository that the route can't place for certain is
+  refused, not run on the host: a worktree whose gitdir, as written or resolved, is in the project's folders but outside
+  its `.git` (the VM can steer the gitdir the host's git writes), and a folder named in the project's folders with a
+  link in it. So nothing the route can't take runs on the host. **By #180:** `.git` itself, its config, hooks and info
+  pinned read-only for the VM. **By sandbox step 2b:**
   - The host's git in a routed project, T3's own (VcsProcess's calls and the driver's: the diff panel, commits from the
     UI, a thread's `git worktree add`) and the workflows', is told its repository as checked, runs no hook (those a
     config names included) and none of the programs a config could name that the hardened list covers, keeps the host's
     own credential helpers and ssh command (never the repository's), with attributes from the empty tree; or is refused
-    (a main repository's `commondir`, from which git takes refs whatever it's told, or a linked `.git/worktrees`; a
-    redirected worktree; a worktree's own config or a submodule's git unless the route allows them; git before 2.40).
-    Its cost: the repository's `.gitattributes` don't apply to the host's git there: no LFS filter, line-ending
-    conversion or textconv, so the diff panel and status show files as they are in the worktree and the repository, with
-    none of those applied.
+    (a main repository's `commondir`, from which git takes refs whatever it's told, or a linked `.git/worktrees`, for
+    every call, `git worktree add` among them; a redirected worktree; a worktree's own config or a submodule's git
+    unless the route allows them; git before 2.40). Its cost: the repository's `.gitattributes` don't apply to the
+    host's git there: no LFS filter, line-ending conversion or textconv, so the diff panel and status show files as they
+    are in the worktree and the repository, with none of those applied.
   - Text generation in a routed project is refused: it ran a provider's CLI on the host with the project's settings.
   - The checks gate is refused there until checks run in the VM (sandbox step 4).
   - A thread whose folders are some a routed project's and some not is refused, for its sessions and every turn.
