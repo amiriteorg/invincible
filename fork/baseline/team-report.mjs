@@ -22,6 +22,8 @@ const HARNESS_DEFAULT_ARM = {
   "claude-code": "D",
   opencode: "E",
 };
+/** The arms each harness can be: a run is counted only under one of its own harness's. */
+const HARNESS_ARMS = { team: ["A", "B", "C"], "claude-code": ["D"], opencode: ["E"] };
 
 function sha256Hex(text) {
   return NodeCrypto.createHash("sha256").update(text).digest("hex");
@@ -483,6 +485,17 @@ export function analyzeTeamReport({
   for (const source of sources) {
     const label = source.label ?? "source";
     const meta = source.meta ?? {};
+    // The protocol's arms come from each run's own record: a folder given under another arm is a mix-up, not a mapping.
+    const protocolArms =
+      Array.isArray(arms) &&
+      arms.length === PROTOCOL_ARMS.length &&
+      PROTOCOL_ARMS.every((one) => arms.includes(one));
+    if (protocolArms && source.armOverride != null) {
+      completenessErrors.push(
+        `${label}: the protocol's five arms takes no --arm override (--arm ${source.armOverride}): each run's arm is its own record's`,
+      );
+      continue;
+    }
     const sourceBudget = parseFiniteNumber(meta.budget ?? defaultBudget);
     const records = Array.isArray(source.records) ? source.records : [];
     const seenInSource = new Set();
@@ -494,9 +507,16 @@ export function analyzeTeamReport({
         calibrationIgnored += 1;
         continue;
       }
-      const arm = source.armOverride ?? record.arm ?? HARNESS_DEFAULT_ARM[meta.harness] ?? null;
+      const harness = record.harness ?? meta.harness;
+      const arm = source.armOverride ?? record.arm ?? HARNESS_DEFAULT_ARM[harness] ?? null;
       if (arm === null) {
         completenessErrors.push(`${label}: record ${record.id} has no arm`);
+        continue;
+      }
+      if (Object.hasOwn(HARNESS_ARMS, harness) && !HARNESS_ARMS[harness].includes(arm)) {
+        completenessErrors.push(
+          `${label}: record ${record.id} comes from ${harness}, which isn't arm ${arm}`,
+        );
         continue;
       }
       if (!armSet.has(arm)) continue;
