@@ -6,9 +6,12 @@ import * as NodePath from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
 import {
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ThreadId,
   type ModelSelection,
+  type OrchestrationV2AppThread,
   type ServerProvider,
   type TextGenerationError,
 } from "@t3tools/contracts";
@@ -19,15 +22,19 @@ import {
   type AgentScopeShape,
 } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as RuntimePolicy from "../orchestration-v2/RuntimePolicy.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as TextGenerators from "../textGeneration/TextGenerators.ts";
+import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import { RouteOwner, routing, vmRouted } from "./vmScope.ts";
 
 const ME = process.getuid?.() ?? 0;
@@ -716,6 +723,136 @@ describe("text generation in a routed project", () => {
           "generateThreadTitle",
           "generateTranscriptionPostProcessing",
         ]);
+      }).pipe(
+        Effect.provideService(HostProcess.Environment, {
+          ...process.env,
+          INVAPP_VM_ROUTE: w.routeFile,
+        }),
+        Effect.provideService(RouteOwner, ME),
+      );
+    },
+  );
+});
+
+/** A thread's runtime policy as the server resolves it (layerFromProjectStore), in `root` with the given folders. */
+const policyFor = (
+  root: string,
+  workspace: {
+    readonly folders: ReadonlyArray<string>;
+    readonly extraRoots: ReadonlyArray<string>;
+  },
+) => {
+  const projectId = ProjectId.make("project:vm-scope");
+  const threadId = ThreadId.make("thread:vm-scope");
+  const instanceId = ProviderInstanceId.make("codex");
+  const modelSelection: ModelSelection = { instanceId, model: "m" };
+  const threadAt = (now: DateTime.Utc): OrchestrationV2AppThread => ({
+    createdBy: "user",
+    creationSource: "web",
+    id: threadId,
+    projectId,
+    title: "Folders",
+    providerInstanceId: instanceId,
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    activeProviderThreadId: null,
+    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+    forkedFrom: null,
+    createdAt: now,
+    updatedAt: now,
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    lastVisitedAt: null,
+    deletedAt: null,
+  });
+  return Effect.gen(function* () {
+    const policies = yield* RuntimePolicy.RuntimePolicyV2;
+    return yield* policies.resolve({ thread: threadAt(yield* DateTime.now), modelSelection });
+  }).pipe(
+    Effect.provide(
+      RuntimePolicy.layerFromProjectStore.pipe(
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(
+          Layer.mock(WorkspaceFolders.WorkspaceFolders)({
+            forThread: () =>
+              Effect.succeed({
+                folders: workspace.folders.map((path) => ({
+                  name: NodePath.basename(path),
+                  path,
+                  isGitRepository: true,
+                })),
+                extraRoots: workspace.extraRoots,
+              }),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+            getInstance: () => Effect.undefined,
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ProjectStore.ProjectStoreV2)({
+            get: () =>
+              Effect.succeedSome({
+                projectId,
+                title: "Project",
+                workspaceRoot: root,
+                defaultModelSelection: null,
+                defaultThreadEnvMode: null,
+                hasCustomTitle: false,
+                autoPull: false,
+                faviconPath: null,
+                projectIcon: null,
+                scripts: [],
+                trackedFolders: [],
+                pinnedAt: null,
+                archivedAt: null,
+                createdAt: "2026-12-10T00:00:00.000Z",
+                updatedAt: "2026-12-10T00:00:00.000Z",
+                deletedAt: null,
+              }),
+          }),
+        ),
+      ),
+    ),
+  );
+};
+
+describe("a thread with several folders", () => {
+  it.effect(
+    "is refused where some are a routed project's and some aren't, on either side of its microVM",
+    () => {
+      const w = world();
+      const other = NodePath.join(w.projects, "other");
+      const elsewhere = NodePath.join(w.root, "elsewhere");
+      NodeFS.mkdirSync(elsewhere);
+      const refusedFor = (exit: { readonly _tag: string }) => {
+        assert.equal(exit._tag, "Failure", "not refused");
+        assert.match(
+          JSON.stringify(exit),
+          /invz-vm: .* is .*web's, whose agents run in its microVM, and .*, another of this thread's folders, isn't within its VM's reach/,
+        );
+      };
+      return Effect.gen(function* () {
+        // A host agent's thread given the routed project as another folder, and the project's agent given one outside.
+        refusedFor(
+          yield* Effect.exit(policyFor(other, { folders: [w.project], extraRoots: [w.project] })),
+        );
+        refusedFor(
+          yield* Effect.exit(policyFor(w.project, { folders: [other], extraRoots: [other] })),
+        );
+        // The project's own folders, and folders that are no routed project's, are a thread's as before.
+        const inside = yield* policyFor(w.project, {
+          folders: [NodePath.join(w.project, "src")],
+          extraRoots: [],
+        });
+        assert.equal(inside.cwd, w.project);
+        const apart = yield* policyFor(other, { folders: [elsewhere], extraRoots: [elsewhere] });
+        assert.deepStrictEqual(apart.workspace?.extraRoots, [elsewhere]);
       }).pipe(
         Effect.provideService(HostProcess.Environment, {
           ...process.env,

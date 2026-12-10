@@ -454,6 +454,55 @@ export const hostWorkRefusal = Effect.fnUntraced(function* (cwd: string) {
 });
 
 /**
+ * Why a thread's folders can't be one agent's, by the zone's route file: some are a routed project's, within its VM's
+ * reach, and some aren't, so the agent, in the VM or on the host, would be given a folder of the other side. Null where
+ * all are one routed project's, within its VM's reach, or none are; a thread of one folder is the AgentScope's to admit.
+ */
+export const threadFoldersRefusal = Effect.fnUntraced(function* (
+  cwd: string,
+  workspace:
+    | {
+        readonly folders: ReadonlyArray<{ readonly path: string }>;
+        readonly extraRoots: ReadonlyArray<string>;
+      }
+    | undefined,
+) {
+  const folders = new Set([
+    cwd,
+    ...(workspace?.folders.map((folder) => folder.path) ?? []),
+    ...(workspace?.extraRoots ?? []),
+  ]);
+  if (folders.size < 2) return null;
+  const routeFile = yield* zoneRouteFile;
+  if (routeFile === null) return null;
+  const routes = loadRoutes(routeFile, yield* RouteOwner);
+  if (routes.kind === "off") return null;
+  if (routes.kind === "refused") return routes.reason;
+  const placed: Array<{
+    readonly folder: string;
+    readonly project: string | null;
+    readonly reachable: boolean;
+  }> = [];
+  for (const folder of folders) {
+    // A folder not there yet is placed where it would be.
+    const place = placeOf(real(folder) ?? NodePath.resolve(folder), routes.routes);
+    if (place !== null && "ambiguous" in place) {
+      return `${place.ambiguous}, and this zone routes agents to VMs: whose repository it is can't be told`;
+    }
+    placed.push({
+      folder,
+      project: place === null ? null : place.route.project,
+      reachable: place !== null && place.reachable,
+    });
+  }
+  const routed = placed.find((one) => one.reachable) ?? placed.find((one) => one.project !== null);
+  if (routed === undefined) return null;
+  const apart = placed.find((one) => one.project !== routed.project || !one.reachable);
+  if (apart === undefined) return null;
+  return `${routed.folder} is ${routed.project}'s, whose agents run in its microVM, and ${apart.folder}, another of this thread's folders, isn't within its VM's reach: a thread's folders are all one routed project's, or none are`;
+});
+
+/**
  * `service`, refusing every text generation in a routed project: each runs a provider's CLI on the host in the project's
  * folder, with the project's own settings and instructions, which its VM writes, and tools that read the host's files.
  */
