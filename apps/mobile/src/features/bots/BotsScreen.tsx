@@ -27,12 +27,13 @@ import { useEnvironmentPresentation } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOpenThread } from "../threads/thread-inspector-navigation";
-import { botsScreenState } from "./botsScreenModel";
+import { botsRouteProject, botsScreenState } from "./botsScreenModel";
 import { sendToKeeperlessRoom } from "./roomSend";
 
 export type BotsParams = {
   readonly environmentId: string;
-  readonly project: string;
+  /** Absent when a `bots/<env>` link leaves out `?project=`. */
+  readonly project?: string;
 };
 
 const projectName = (project: string) => project.split(/[\\/]/u).filter(Boolean).pop() ?? project;
@@ -46,6 +47,7 @@ function BotRow(props: {
   readonly bot: BotListItem;
   readonly readOnly: boolean;
   readonly canStop: boolean;
+  readonly stopping: boolean;
   readonly onEdit: () => void;
   readonly onStop: () => void;
 }) {
@@ -92,6 +94,7 @@ function BotRow(props: {
             label="Stop"
             accessibilityLabel={`Stop @${bot.name}`}
             disabled={!props.canStop}
+            loading={props.stopping}
             onPress={props.onStop}
           />
         )}
@@ -102,8 +105,33 @@ function BotRow(props: {
 
 /** A project's bots and its keeper-less room, on the phone and the iPad, over the same RPCs as web's Bots panel. */
 export function BotsScreen({ route }: StaticScreenProps<BotsParams>) {
-  const environmentId = EnvironmentId.make(route.params.environmentId);
-  const { project } = route.params;
+  const project = botsRouteProject(route.params.project);
+  if (project === null) return <BotsWithoutProject />;
+  return <BotsProjectScreen environmentId={route.params.environmentId} project={project} />;
+}
+
+function BotsWithoutProject() {
+  const navigation = useNavigation();
+  return (
+    <View className="flex-1 bg-screen">
+      <AppBar
+        title="Bots"
+        onBack={() => {
+          if (navigation.canGoBack()) navigation.goBack();
+        }}
+      />
+      <EmptyState
+        variant="plain"
+        title="No project chosen"
+        detail="Open a project's bots from Settings, then Projects."
+      />
+    </View>
+  );
+}
+
+function BotsProjectScreen(props: { readonly environmentId: string; readonly project: string }) {
+  const environmentId = EnvironmentId.make(props.environmentId);
+  const { project } = props;
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const bodyText = useComposerTextRole();
@@ -117,6 +145,8 @@ export function BotsScreen({ route }: StaticScreenProps<BotsParams>) {
   const openBotRoom = useAtomCommand(serverEnvironment.openBotRoom, { reportFailure: false });
   const sendBotMessage = useAtomCommand(serverEnvironment.sendBotMessage, { reportFailure: false });
   const [opening, setOpening] = useState(false);
+  const stoppingRef = useRef(new Set<string>());
+  const [stopping, setStopping] = useState<ReadonlySet<string>>(() => new Set());
   const [sending, setSending] = useState(false);
   const [draft, setDraftState] = useState("");
   const draftRef = useRef("");
@@ -166,11 +196,18 @@ export function BotsScreen({ route }: StaticScreenProps<BotsParams>) {
     if (outcome.sent) query.refresh();
   };
 
+  // One post per press: a second tap while the stop is in flight does nothing.
   const stop = (botName: string | null) => {
+    const target = botName ?? "*";
+    if (stoppingRef.current.has(target)) return;
+    stoppingRef.current.add(target);
+    setStopping(new Set(stoppingRef.current));
     void sendBotMessage({
       environmentId,
       input: { project, text: stopBotCommand(botName), idempotencyKey: `room-${uuidv4()}` },
     }).then((result) => {
+      stoppingRef.current.delete(target);
+      setStopping(new Set(stoppingRef.current));
       if (AsyncResult.isFailure(result)) Dialog.alert("Could not stop", failureText(result));
       query.refresh();
     });
@@ -294,6 +331,7 @@ export function BotsScreen({ route }: StaticScreenProps<BotsParams>) {
                   bot={bot}
                   readOnly={state.readOnly || state.offline}
                   canStop={state.canSend}
+                  stopping={stopping.has(bot.name)}
                   onEdit={() => editBot(bot.name)}
                   onStop={() => stop(bot.name)}
                 />
@@ -310,40 +348,50 @@ export function BotsScreen({ route }: StaticScreenProps<BotsParams>) {
                   icon="stop.fill"
                   tone="danger"
                   disabled={!state.canSend}
+                  loading={stopping.has("*")}
                   onPress={() => stop(null)}
                 />
               ) : null}
             </ListSection>
             {list.room === null ? null : (
               <View className="gap-2">
-                {/* Send sits above the editor, where the on-screen keyboard can't cover it. */}
-                <View className="flex-row items-center justify-between gap-3">
-                  <Text className="font-t3-medium text-sm text-foreground">Room message</Text>
+                <Text
+                  className="font-t3-medium text-sm text-foreground"
+                  importantForAccessibility="no"
+                  accessibilityElementsHidden
+                >
+                  Room message
+                </Text>
+                {/* Send beside the editor's top stays above the on-screen keyboard and reads after the field. */}
+                <View className="flex-row items-start gap-3">
+                  {/* The thread composer's editor, so a hardware keyboard sends as it does there (Settings). */}
+                  <View
+                    className={`min-w-0 flex-1 rounded-xl border border-separator bg-grouped-card px-3 py-2 ${state.canSend ? "" : "opacity-45"}`}
+                  >
+                    <ComposerEditor
+                      multiline
+                      value={draft}
+                      readOnly={!state.canSend}
+                      placeholder="@docs check the setup"
+                      fieldAccessibilityLabel="Room message"
+                      singleLineCentered={false}
+                      contentInsetVertical={0}
+                      scrollEnabled
+                      style={{ height: bodyText.lineHeight * 4 }}
+                      textStyle={textStyle}
+                      onChangeText={setDraft}
+                      onSubmit={() => {
+                        if (state.canSend && draftRef.current.trim() !== "")
+                          void roomText(draftRef.current);
+                      }}
+                      submitTitle="Send"
+                    />
+                  </View>
                   <Button
                     label={sending ? "Sending…" : "Send"}
                     loading={sending}
                     disabled={!state.canSend || draft.trim() === ""}
                     onPress={() => void roomText(draft)}
-                  />
-                </View>
-                {/* The thread composer's editor, so a hardware keyboard sends as it does there (Settings). */}
-                <View className="rounded-xl border border-separator bg-grouped-card px-3 py-2">
-                  <ComposerEditor
-                    multiline
-                    value={draft}
-                    readOnly={!state.canSend}
-                    placeholder="@docs check the setup"
-                    singleLineCentered={false}
-                    contentInsetVertical={0}
-                    scrollEnabled
-                    style={{ height: bodyText.lineHeight * 4 }}
-                    textStyle={textStyle}
-                    onChangeText={setDraft}
-                    onSubmit={() => {
-                      if (state.canSend && draftRef.current.trim() !== "")
-                        void roomText(draftRef.current);
-                    }}
-                    submitTitle="Send"
                   />
                 </View>
               </View>

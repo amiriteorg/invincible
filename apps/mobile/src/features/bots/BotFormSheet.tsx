@@ -23,6 +23,7 @@ import { View } from "react-native";
 import { AppBar } from "../../components/ui/AppBar";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
+import { EmptyState } from "../../components/ui/EmptyState";
 import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
 import { ListRow } from "../../components/ui/ListRow";
@@ -30,10 +31,12 @@ import { ListSection } from "../../components/ui/ListSection";
 import { ListToggleRow } from "../../components/ui/ListToggleRow";
 import { Menu } from "../../components/ui/Menu";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
+import { useEnvironmentPresentation } from "../../state/presentation";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { botFormState } from "./botsScreenModel";
 
 export type BotFormParams = {
   readonly environmentId: string;
@@ -99,8 +102,19 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
   const canWriteSourceControl = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
   const setBot = useAtomCommand(serverEnvironment.setBot, { reportFailure: false });
   const deleteBot = useAtomCommand(serverEnvironment.deleteBot, { reportFailure: false });
-  const existing =
-    name === undefined ? null : (list.data?.bots.find((bot) => bot.name === name)?.record ?? null);
+  const canOperate = useAtomValue(serverEnvironment.setBot.permissionAtom(environmentId));
+  const connected =
+    useEnvironmentPresentation(environmentId).presentation?.connection.phase === "connected";
+  const formState = botFormState({
+    name,
+    data: list.data,
+    error: list.error,
+    canOperate,
+    connected,
+  });
+  const existing = formState.kind === "form" ? formState.existing : null;
+  const canSave = formState.kind === "form" && formState.canSave;
+  const canDelete = formState.kind === "form" && formState.canDelete;
   const ceilingInstanceIds = list.data?.ceilingInstanceIds;
   const supportOptions: BotProviderSupportOptions | undefined =
     ceilingInstanceIds === undefined ? undefined : { ceilingInstanceIds };
@@ -140,7 +154,7 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
   };
 
   const save = () => {
-    if (saving) return;
+    if (saving || !canSave) return;
     const built = botDraftToRecordInput(current, project, selectedProvider, supportOptions);
     if (!built.ok) {
       setError(built.error);
@@ -199,6 +213,7 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
             accessibilityLabel: "Save bot",
             icon: "checkmark",
             loading: saving,
+            disabled: !canSave,
             onPress: save,
           },
         ]}
@@ -210,124 +225,151 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
         keyboardDismissMode="on-drag"
         automaticallyAdjustKeyboardInsets
       >
+        {formState.kind === "loading" ? (
+          <EmptyState variant="plain" title={`Loading @${name ?? "bot"}…`} detail="One moment." />
+        ) : formState.kind === "unavailable" ? (
+          <EmptyState
+            variant="plain"
+            title={`Could not load @${name ?? "bot"}`}
+            detail={formState.message}
+            actionLabel="Try again"
+            onAction={() => list.refresh()}
+          />
+        ) : null}
+        {formState.kind === "form" && !canSave ? (
+          <Text className="text-sm text-foreground-muted">
+            {connected
+              ? "This session can read bots but not change them."
+              : "Not connected to this server. Saving comes back when it reconnects."}
+          </Text>
+        ) : null}
         {error === null ? null : (
           <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
             {error}
           </Text>
         )}
-        {name === undefined ? (
-          <Field
-            label="Name"
-            hint="Lowercase letters, digits or dashes; the room mentions it as @name."
-            value={current.name}
-            onChange={(value) => update({ name: value })}
-          />
-        ) : null}
-        <ListSection title="Agent">
-          {supported.map((provider) => (
-            <ListChoiceRow
-              key={String(provider.instanceId)}
-              label={provider.displayName ?? String(provider.instanceId)}
-              description={botProviderSupport(provider, supportOptions).note ?? undefined}
-              selected={current.instanceId === String(provider.instanceId)}
-              onPress={() =>
-                update({
-                  instanceId: String(provider.instanceId),
-                  model: defaultModel(provider),
-                  taskUsdMode: botProviderSupport(provider, supportOptions).holdsCeiling
-                    ? "capped"
-                    : "none",
-                })
+        {formState.kind !== "form" ? null : (
+          <>
+            {name === undefined ? (
+              <Field
+                label="Name"
+                hint="Lowercase letters, digits or dashes; the room mentions it as @name."
+                value={current.name}
+                onChange={(value) => update({ name: value })}
+              />
+            ) : null}
+            <ListSection title="Agent">
+              {supported.map((provider) => (
+                <ListChoiceRow
+                  key={String(provider.instanceId)}
+                  label={provider.displayName ?? String(provider.instanceId)}
+                  description={botProviderSupport(provider, supportOptions).note ?? undefined}
+                  selected={current.instanceId === String(provider.instanceId)}
+                  onPress={() =>
+                    update({
+                      instanceId: String(provider.instanceId),
+                      model: defaultModel(provider),
+                      taskUsdMode: botProviderSupport(provider, supportOptions).holdsCeiling
+                        ? "capped"
+                        : "none",
+                    })
+                  }
+                />
+              ))}
+            </ListSection>
+            <ListSection>
+              <Menu
+                title="Model"
+                actions={(selectedProvider?.models ?? []).map((model) => ({
+                  id: model.slug,
+                  title: model.name,
+                  state: current.model === model.slug ? ("on" as const) : ("off" as const),
+                }))}
+                onPressAction={({ nativeEvent }) => update({ model: nativeEvent.event })}
+              >
+                <ListRow
+                  label="Model"
+                  detail={
+                    selectedProvider?.models.find((model) => model.slug === current.model)?.name ??
+                    current.model
+                  }
+                  onPress={() => {}}
+                />
+              </Menu>
+            </ListSection>
+            <Field
+              label="Instructions"
+              hint="The bot's brief: what it looks after and how it answers."
+              multiline
+              value={current.instructions}
+              onChange={(value) => update({ instructions: value })}
+            />
+            <ListSection title="Delivers">
+              {DELIVERIES.map((option) => (
+                <ListChoiceRow
+                  key={option.value}
+                  label={option.label}
+                  description={option.hint}
+                  selected={current.deliver === option.value}
+                  disabled={option.value !== "answer" && !canWriteSourceControl}
+                  onPress={() => update({ deliver: option.value })}
+                />
+              ))}
+            </ListSection>
+            <Field
+              label="Base branch"
+              value={current.base}
+              onChange={(value) => update({ base: value })}
+            />
+            <Field
+              label="Per-task cap (USD)"
+              hint={
+                support !== null && !support.holdsCeiling
+                  ? 'Fixed to "none" for this agent.'
+                  : 'Leave empty for "none", to run uncapped.'
+              }
+              keyboardType="decimal-pad"
+              editable={support === null || support.holdsCeiling}
+              value={
+                support !== null && !support.holdsCeiling
+                  ? "none"
+                  : current.taskUsdMode === "none"
+                    ? ""
+                    : current.taskUsd
+              }
+              onChange={(value) =>
+                update(
+                  value.trim() === ""
+                    ? { taskUsdMode: "none" }
+                    : { taskUsdMode: "capped", taskUsd: value },
+                )
               }
             />
-          ))}
-        </ListSection>
-        <ListSection>
-          <Menu
-            title="Model"
-            actions={(selectedProvider?.models ?? []).map((model) => ({
-              id: model.slug,
-              title: model.name,
-              state: current.model === model.slug ? ("on" as const) : ("off" as const),
-            }))}
-            onPressAction={({ nativeEvent }) => update({ model: nativeEvent.event })}
-          >
-            <ListRow
-              label="Model"
-              detail={
-                selectedProvider?.models.find((model) => model.slug === current.model)?.name ??
-                current.model
-              }
-              onPress={() => {}}
+            <Field
+              label="Daily cap (USD)"
+              keyboardType="decimal-pad"
+              value={current.dayUsd}
+              onChange={(value) => update({ dayUsd: value })}
             />
-          </Menu>
-        </ListSection>
-        <Field
-          label="Instructions"
-          hint="The bot's brief: what it looks after and how it answers."
-          multiline
-          value={current.instructions}
-          onChange={(value) => update({ instructions: value })}
-        />
-        <ListSection title="Delivers">
-          {DELIVERIES.map((option) => (
-            <ListChoiceRow
-              key={option.value}
-              label={option.label}
-              description={option.hint}
-              selected={current.deliver === option.value}
-              disabled={option.value !== "answer" && !canWriteSourceControl}
-              onPress={() => update({ deliver: option.value })}
-            />
-          ))}
-        </ListSection>
-        <Field
-          label="Base branch"
-          value={current.base}
-          onChange={(value) => update({ base: value })}
-        />
-        <Field
-          label="Per-task cap (USD)"
-          hint={
-            support !== null && !support.holdsCeiling
-              ? 'Fixed to "none" for this agent.'
-              : 'Leave empty for "none", to run uncapped.'
-          }
-          keyboardType="decimal-pad"
-          editable={support === null || support.holdsCeiling}
-          value={
-            support !== null && !support.holdsCeiling
-              ? "none"
-              : current.taskUsdMode === "none"
-                ? ""
-                : current.taskUsd
-          }
-          onChange={(value) =>
-            update(
-              value.trim() === ""
-                ? { taskUsdMode: "none" }
-                : { taskUsdMode: "capped", taskUsd: value },
-            )
-          }
-        />
-        <Field
-          label="Daily cap (USD)"
-          keyboardType="decimal-pad"
-          value={current.dayUsd}
-          onChange={(value) => update({ dayUsd: value })}
-        />
-        <ListSection title="Room">
-          <ListToggleRow
-            label="Listen to room"
-            description="Reply to @all as well as @name."
-            value={current.listen}
-            onValueChange={(value) => update({ listen: value })}
-          />
-        </ListSection>
-        {name === undefined ? null : (
-          <ListSection>
-            <ListActionRow label={`Delete @${name}`} tone="danger" onPress={remove} />
-          </ListSection>
+            <ListSection title="Room">
+              <ListToggleRow
+                label="Listen to room"
+                description="Reply to @all as well as @name."
+                value={current.listen}
+                onValueChange={(value) => update({ listen: value })}
+              />
+            </ListSection>
+            {name === undefined ? null : (
+              <ListSection>
+                <ListActionRow
+                  label={`Delete @${name}`}
+                  tone="danger"
+                  disabled={!canDelete}
+                  onPress={remove}
+                />
+              </ListSection>
+            )}
+          </>
         )}
       </ScreenScrollView>
     </View>

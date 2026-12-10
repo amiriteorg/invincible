@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import { ThreadId, type BotsListResult } from "@t3tools/contracts";
 
-import { botsScreenState } from "./botsScreenModel";
+import { botFormState, botsRouteProject, botsScreenState } from "./botsScreenModel";
 
 const list: BotsListResult = {
   project: "/repos/web",
@@ -176,5 +176,77 @@ describe("the Bots screen's state", () => {
         connected: false,
       }),
     ).toEqual({ kind: "offline" });
+  });
+});
+
+describe("the Bots route's project", () => {
+  it("is absent when a link leaves out ?project= or sends an empty one", () => {
+    expect(botsRouteProject(undefined)).toBeNull();
+    expect(botsRouteProject("")).toBeNull();
+    expect(botsRouteProject("  ")).toBeNull();
+    expect(botsRouteProject("/repos/web")).toBe("/repos/web");
+  });
+});
+
+describe("the bot form's state", () => {
+  const record = {
+    agent: { instanceId: "claude", model: "claude-opus-5-5" },
+    instructions: "Look after the README.",
+    deliver: "answer",
+    base: "main",
+    budget: { taskUsd: 2, dayUsd: 5 },
+    listen: false,
+  } as unknown as NonNullable<BotsListResult["bots"][number]["record"]>;
+  const withDocs: BotsListResult = {
+    ...list,
+    bots: [
+      { name: "docs", record, problems: [], activeRuns: [], spentToday: null, dayReached: null },
+    ] as unknown as BotsListResult["bots"],
+  };
+  const base = { error: null, canOperate: true, connected: true };
+
+  it("adds a bot only while it may change bots and is connected", () => {
+    expect(botFormState({ ...base, name: undefined, data: list })).toEqual({
+      kind: "form",
+      existing: null,
+      canSave: true,
+      canDelete: false,
+    });
+    expect(botFormState({ ...base, name: undefined, data: list, canOperate: false })).toMatchObject(
+      {
+        canSave: false,
+      },
+    );
+    expect(botFormState({ ...base, name: undefined, data: list, connected: false })).toMatchObject({
+      canSave: false,
+    });
+  });
+
+  it("edits only a bot whose record loaded, and waits while the list loads", () => {
+    expect(botFormState({ ...base, name: "docs", data: withDocs })).toEqual({
+      kind: "form",
+      existing: record,
+      canSave: true,
+      canDelete: true,
+    });
+    expect(botFormState({ ...base, name: "docs", data: withDocs, connected: false })).toMatchObject(
+      { canSave: false, canDelete: false },
+    );
+    expect(botFormState({ ...base, name: "docs", data: null })).toEqual({ kind: "loading" });
+    expect(
+      botFormState({ ...base, name: "docs", data: null, error: "Server unreachable" }),
+    ).toEqual({ kind: "unavailable", message: "Server unreachable" });
+    expect(botFormState({ ...base, name: "gone", data: withDocs })).toEqual({
+      kind: "unavailable",
+      message: "@gone is no longer in this project.",
+    });
+    const broken = {
+      ...withDocs,
+      bots: [{ ...withDocs.bots[0]!, record: null, problems: ["bad budget"] }],
+    } as BotsListResult;
+    expect(botFormState({ ...base, name: "docs", data: broken })).toEqual({
+      kind: "unavailable",
+      message: "bad budget",
+    });
   });
 });
