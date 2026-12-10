@@ -11,7 +11,8 @@ import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppBar } from "../../components/ui/AppBar";
-import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
+import { ComposerEditor } from "../../components/ComposerEditor";
+import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import { EmptyState } from "../../components/ui/EmptyState";
@@ -298,15 +299,19 @@ export function BotsScreen({ route }: StaticScreenProps<BotsParams>) {
             </ListSection>
             {list.room === null ? null : (
               <View className="gap-2 px-5 pt-4">
-                <TextInput
-                  accessibilityLabel="Room message"
-                  accessibilityHint="Mention a bot, such as @docs, then send."
-                  className="min-h-[88px] rounded-xl border border-separator px-3 py-2 text-base text-foreground"
+                <Text className="font-t3-medium text-sm text-foreground">Room message</Text>
+                {/* The thread composer's editor, so a hardware keyboard sends as it does there (Settings). */}
+                <ComposerEditor
                   multiline
-                  editable={state.canSend}
-                  placeholder="@docs check the setup"
                   value={draft}
+                  readOnly={!state.canSend}
+                  placeholder="@docs check the setup"
                   onChangeText={setDraft}
+                  onSubmit={() => {
+                    if (state.canSend && draftRef.current.trim() !== "")
+                      void roomText(draftRef.current);
+                  }}
+                  submitTitle="Send"
                 />
                 <Button
                   label={sending ? "Sending…" : "Send"}
