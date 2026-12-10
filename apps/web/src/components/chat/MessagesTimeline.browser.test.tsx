@@ -422,7 +422,29 @@ describe("MessagesTimeline work rows", () => {
     const viewport = props.listRef.current!.getScrollableNode()!;
     const distanceFromEnd = () =>
       viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
-    await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThan(2));
+    // This flaked once in CI 3 px short; a failure names its numbers so the cause can be told apart:
+    // scroll events still arriving in the last attempts point at a slow smooth scroll, none at a stop.
+    let attempt = 0;
+    const scrollEvents: Array<{ readonly attempt: number; readonly top: number }> = [];
+    viewport.addEventListener("scroll", () =>
+      scrollEvents.push({ attempt, top: viewport.scrollTop }),
+    );
+    const waitUntilFollowingEnd = async () => {
+      attempt = 0;
+      scrollEvents.length = 0;
+      await vi.waitFor(() => {
+        attempt += 1;
+        const recent = scrollEvents
+          .slice(-5)
+          .map((event) => `attempt ${event.attempt} at ${event.top}`)
+          .join(", ");
+        expect(
+          distanceFromEnd(),
+          `scrollTop=${viewport.scrollTop} scrollHeight=${viewport.scrollHeight} clientHeight=${viewport.clientHeight} attempts=${attempt} scrollEvents=${scrollEvents.length} last=[${recent}]`,
+        ).toBeLessThan(2);
+      });
+    };
+    await waitUntilFollowingEnd();
     await heading.click();
     await screen.rerender(
       <MessagesTimeline
@@ -433,7 +455,7 @@ describe("MessagesTimeline work rows", () => {
         ]}
       />,
     );
-    await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThan(2));
+    await waitUntilFollowingEnd();
   });
 
   it.each(["delegated", "legacy", "missing"] as const)(
