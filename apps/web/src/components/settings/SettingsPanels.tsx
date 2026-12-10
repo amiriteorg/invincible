@@ -149,6 +149,8 @@ import { isHostedByThisApp } from "../sidebar/useUpdateEverything";
 const FORK_STORE_LINKS: boolean = false;
 /** This fork collects no product usage data, and T3 Code's privacy policy isn't this app's (FORK.md). */
 const FORK_USAGE_NOTICE: boolean = false;
+/** The fork's desktop app is built with no update feed, so About offers no update check (FORK.md). */
+const FORK_UPDATE_FEED: boolean = false;
 
 const RESPONSE_STREAMING_MODE_LABELS: Record<ResponseStreamingMode, string> = {
   turn: msg("Wait for the full response"),
@@ -363,21 +365,23 @@ function AboutVersionSection() {
         description={description}
         managed={updatesDenial}
         control={
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={buttonDisabled || isUpdateActionPending}
-                  onClick={handleButtonClick}
-                >
-                  {buttonLabel}
-                </Button>
-              }
-            />
-            {buttonTooltip ? <TooltipPopup>{buttonTooltip}</TooltipPopup> : null}
-          </Tooltip>
+          FORK_UPDATE_FEED ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={buttonDisabled || isUpdateActionPending}
+                    onClick={handleButtonClick}
+                  >
+                    {buttonLabel}
+                  </Button>
+                }
+              />
+              {buttonTooltip ? <TooltipPopup>{buttonTooltip}</TooltipPopup> : null}
+            </Tooltip>
+          ) : null
         }
       />
       {hasDesktopBridge ? (

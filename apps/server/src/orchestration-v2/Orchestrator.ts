@@ -18247,7 +18247,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   // An accepted Stop must invalidate waiting retries before releasing the thread lock.
   const dispatchWithReceiptEffect: typeof dispatchCommandWithReceipt = (...args) => {
-    const [command] = args;
+    const [command, ...rest] = args;
+    // A keeper-less bot room has no agent to wake: a PR watch's sync there applies without its wake, so the watch
+    // advances instead of the reactor retrying a sync the room guard refuses whole. A failed lookup keeps the wake,
+    // and the guard then refuses it.
+    if (command.type === "thread.pull-request-watch.sync" && command.wake !== undefined) {
+      const { wake: _wake, ...unwoken } = command;
+      return keeperlessRoomGuard.isKeeperlessRoom(command.threadId).pipe(
+        Effect.orElseSucceed(() => false),
+        Effect.flatMap((room) => dispatchCommandWithReceipt(room ? unwoken : command, ...rest)),
+      );
+    }
     const dispatch = dispatchCommandWithReceipt(...args);
     if (command.type !== "thread.stop") return dispatch;
     return dispatch.pipe(
