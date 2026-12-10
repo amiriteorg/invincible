@@ -38,6 +38,7 @@ import {
   teamTable,
   teamUnits,
   balanceFloorStop,
+  dayCapOf,
   dayCapStop,
   ALL_ARMS,
   ARMS,
@@ -3465,7 +3466,7 @@ function parseOptions(argv) {
     else if (argv[index] === "--manifest") options.manifest = argv[++index];
     else if (argv[index] === "--harness") options.harness = argv[++index];
     else if (argv[index] === "--arms") options.arms = argv[++index].split(",");
-    else if (argv[index] === "--day-cap-usd") options.dayCapUsd = Number(argv[++index]);
+    else if (argv[index] === "--day-cap-usd") options.dayCapUsd = dayCapOf(argv[++index]);
     else rest.push(argv[index]);
   }
   // A team batch's tasks are the team's manifest's, unless another is named.
@@ -4325,7 +4326,15 @@ function report(out) {
 
 async function main() {
   const [command, ...argv] = process.argv.slice(2);
-  const { options, rest } = parseOptions(argv);
+  let parsed;
+  try {
+    parsed = parseOptions(argv);
+  } catch (error) {
+    console.error(String(error.message ?? error));
+    process.exitCode = 2;
+    return;
+  }
+  const { options, rest } = parsed;
   // The agent's installed files' hash, as zone.sh walls records it and the runner checks it.
   if (command === "tree-hash" && rest[0] !== undefined) {
     const hash = treeHash(rest[0], { as: USER, node: NodePath.join(options.node, "node") });

@@ -1328,12 +1328,29 @@ export function balanceFloorStop(balance, { capUsd, reserveUsd = BALANCE_RESERVE
 /** The evals' spend cap a UTC day, across a team batch's runs (the orchestrator's, 10 Dec). */
 export const DAY_CAP_USD = 40;
 
+/** A day's cap as a caller may set it: dollars above 0 and at most 200. NaN, Infinity and negatives would turn it off. */
+const dayCapValid = (usd) =>
+  typeof usd === "number" && Number.isFinite(usd) && usd > 0 && usd <= 200;
+
+/** --day-cap-usd's value: a plain decimal of dollars, above 0 and at most 200, or a refusal that names it. */
+export function dayCapOf(text) {
+  const usd = /^\d+(?:\.\d+)?$/u.test(String(text ?? "")) ? Number(text) : Number.NaN;
+  if (!dayCapValid(usd))
+    throw new Error(
+      `--day-cap-usd: a number of dollars above 0 and at most 200, not ${JSON.stringify(text ?? null)}`,
+    );
+  return usd;
+}
+
 /**
  * Whether a team run may start today within the day's cap: this batch's meter spend on this UTC day (a run its meter
  * didn't close counted at its whole cap) and this run's cap. Why not, or null. A stop over it is no arm's failure: the
  * batch stops before the run and goes on with --out the next day.
  */
 export function dayCapStop(records, { now, capUsd, dayCapUsd = DAY_CAP_USD }) {
+  // A cap that isn't one fails closed: no run starts on it.
+  if (!dayCapValid(dayCapUsd))
+    return `the day's cap ${String(dayCapUsd)} isn't a number of dollars above 0 and at most 200: no run starts`;
   const day = now.toISOString().slice(0, 10);
   const spent = records
     .filter(

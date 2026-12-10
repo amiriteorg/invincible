@@ -34,6 +34,7 @@ import {
   teamBranch,
   teamUnits,
   balanceFloorStop,
+  dayCapOf,
   dayCapStop,
   RIVALS,
   ALL_ARMS,
@@ -2281,5 +2282,40 @@ NodeTest.test(
       "a new UTC day",
     );
     NodeAssert.match(dayCapStop([], { now, capUsd: 4.5, dayCapUsd: 4 }), /past \$4/u);
+  },
+);
+
+NodeTest.test(
+  "the day's cap is a number of dollars above 0 and at most 200, or nothing runs",
+  () => {
+    for (const good of ["40", "0.5", "200", "12.75"])
+      NodeAssert.equal(dayCapOf(good), Number(good), good);
+    for (const bad of [
+      "4O",
+      "",
+      "-1",
+      "0",
+      "Infinity",
+      "NaN",
+      "1e999",
+      "201",
+      " 40",
+      "0x28",
+      undefined,
+    ]) {
+      NodeAssert.throws(
+        () => dayCapOf(bad),
+        /--day-cap-usd: a number of dollars above 0 and at most 200, not/u,
+        String(bad),
+      );
+    }
+    // From any caller, a cap that isn't one fails closed: the run doesn't start.
+    const now = new Date("2026-12-13T15:00:00Z");
+    for (const bad of [Number.NaN, -1, 0, Infinity, -Infinity, Number.MAX_VALUE, 201])
+      NodeAssert.match(
+        dayCapStop([], { now, capUsd: 4.5, dayCapUsd: bad }) ?? "",
+        /the day's cap .* isn't a number of dollars above 0 and at most 200: no run starts/u,
+        String(bad),
+      );
   },
 );
