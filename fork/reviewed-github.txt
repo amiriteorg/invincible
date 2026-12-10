@@ -16,6 +16,7 @@ f9a60340e1fe55b6b3f2df95268c6ad443b7fc33  .github/actions/drop-checkout-credenti
 b38d5136e51ca068700ce42ffe62fe11a45b30fd  .github/actions/record-build-tag/action.yml
 fd674e9b9dcd5325e3e1b5b677c48370def46b18  .github/actions/setup-apt-mirrors/action.yml
 b2236f6a15cf871ddb0da42efe660138e5201363  .github/actions/setup-ci-deps/action.yml
+cbc685092f5b4623754ad7cd9657e67fc3e681ab  .github/dependabot.yml
 d2c1ab0a912aa1a52d780d590c61263f425ccfda  .github/pull_request_template.md
 8cc713bf541d5260ae5017ef4acf3a465205c982  .github/readme/hero.webp
 70aa3ecacae171cb7469f777a23ba2de053253cd  .github/scripts/asc-next-build-number.mjs
@@ -69,7 +70,7 @@ c77deb083b8abb3e84dbf9cd3449d3d8e0930737  .github/workflows/release-mac.yml
 35fd7af737d19b4b5ba5fd216ece251f5cbd854a  .github/workflows/release.yml
 d885c244316e96b475f7ec57e1ef67e36b4a1a0e  .github/workflows/stale-needs-more-info.yml
 eac50261db2680787df402928317cfc44b6144cb  .github/workflows/thread-transfer-report.yml
-508176caedaea854d832522369df85a75bad5f4b  .github/workflows/ultra.yml
+083afc8bf0ebd07693bdfd60ef435780f9232b6a  .github/workflows/ultra.yml
 23987f01b7e2054cbbaef3cfca22cfcbe29d5b68  .github/workflows/upstream-sync.yml
 e475c69efa2f89ec35a906480f89cb4dab126b1a  .github/workflows/web-preview.yml
 9a8e69d69cc29e50fc0f52a2fd5035bd45f4949a  .github/workflows/windows-tests.yml

@@ -151,15 +151,16 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 
 ## Upstream files edited
 
-154 files, one row each; `fork/upstream-merge.sh` fails where this table and the edits differ.
+155 files, one row each; `fork/upstream-merge.sh` fails where this table and the edits differ.
 
 | File                                                                            | Why                                                                                                                                                                                                                                                                                                      |
 | ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `.github/README.md`                                                             | Added: the repository's front page: what this is, unofficial, no T3 marks; the root README stays upstream's                                                                                                                                                                                              |
+| `.github/dependabot.yml`                                                        | Added: npm security updates in one grouped pull request; `.repos/` skipped; version updates off (upstream's come with the sync)                                                                                                                                                                          |
 | `.github/workflows/fork.yml`                                                    | Added: the fork's own checks on every pull request and on main: its tests, its table of upstream files, a bundle looked through by `fork/check-dist.mjs`                                                                                                                                                 |
 | `.github/workflows/release-mac.yml`                                             | Added: a `v*` tag builds the Mac app unsigned on a GitHub-hosted Mac (`macos-26`, pinned; `fork/mac/build.sh`), then the Mac mini's release runner signs, notarizes and staples it (`fork/mac/release.sh`), kept as the run's artifact                                                                   |
 | `.github/workflows/upstream-sync.yml`                                           | Added: once a day, upstream's main merged on an `upstream-sync/` branch (`fork/upstream-merge.sh`) and opened as a pull request that lands itself when clean and green; the sync App's token is used by a job that runs nothing of the repository's                                                      |
-| `.github/workflows/ultra.yml`                                                   | Added: on every push to main, Ultra's own runner gates the commit (`fork/ultra/tests.sh --release`) and puts it in zone inv2a if it passed; never from a pull request                                                                                                                                    |
+| `.github/workflows/ultra.yml`                                                   | Added: Ultra's own runner gates the newest commit on main (`fork/ultra/tests.sh --release`; one at a time, a waiting one a newer push supersedes is cancelled) and puts it in zone inv2a if it passed; never from a pull request                                                                         |
 | `.github/workflows/ci.yml`                                                      | Hosted runners, not Blacksmith's: `ubuntu-24.04`, and `macos-15-intel` for Mobile Native Static Analysis (arm64 Macs went unacquired); on 4 vCPUs (upstream's 8) Test is three jobs (the mobile app's tests, the six slowest packages', the rest's), two packages at a time; task cache stays upstream's |
 | `.github/scripts/ci-changes.cjs`                                                | A change to the fork's own files runs none of upstream's jobs, but to the four its apps import (`fork/ci-changes.test.ts`)                                                                                                                                                                               |
 | `AGENTS.md`                                                                     | Begins by sending agents to the fork's own rules (`fork/AGENTS.md`); the live install it warns of is the fork's home, `~/.invincible-app`, beside T3 Code's                                                                                                                                              |
@@ -480,9 +481,10 @@ All builds and tests run on Ultra as `invbuild` (`fork/sync-ultra.sh`), never on
 ## Ultra's CI runner
 
 `.github/workflows/ultra.yml` runs on a self-hosted runner on Ultra (`invincible-ultra`, in amiriteorg's runner group
-`invincible`, which serves this repository alone): on every push to main it gates the commit in a folder of its own
+`invincible`, which serves this repository alone): it gates the newest commit on main in a folder of its own
 (`/home/invci/gates/inv2-<sha12>`: install, `fork/ultra/tests.sh --release`, build, `fork/ultra/gate.sh`), so a release never
-waits for a gate run by hand, and a commit that passed goes into zone inv2a (`sudo -n /usr/local/sbin/invz-deploy`, one of
+waits for a gate run by hand (one gate and its deploy at a time: a waiting one that a newer push supersedes is cancelled, the
+newer gate testing its code too; a rollback dispatch waits apart), and a commit that passed goes into zone inv2a (`sudo -n /usr/local/sbin/invz-deploy`, one of
 the runner user's two root commands: root's copy of `fork/ultra/runner/deploy.sh`, which asks main and the gate again,
 builds as `invrelease` from the commit fetched anew, and installs with root's own copies of the zone's scripts). A build
 records the Node it was built on (`.fork-node-version`, last): the deploy holds it to the gate's, and `release.sh` to the
