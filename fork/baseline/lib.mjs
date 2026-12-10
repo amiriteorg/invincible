@@ -605,6 +605,25 @@ const READERS = new Set([
   "zip",
   "cp",
   "rsync",
+  "cut",
+  "tac",
+  "nl",
+  "rev",
+  "paste",
+  "comm",
+  "join",
+  "column",
+  "jq",
+  "yq",
+  "base64",
+  "md5sum",
+  "sha1sum",
+  "sha256sum",
+  "hexdump",
+  "bat",
+  "gawk",
+  "mawk",
+  "iconv",
 ]);
 const SEARCHERS = new Set([
   "rg",
@@ -813,6 +832,12 @@ function wordOutside(word, cwd, own, { anyVariable }) {
   return farOutside(path, own);
 }
 
+/** Whether a folder a word names is shown to be in the task's copy (not merely not far out of it). */
+function shownInside(word, cwd, own) {
+  const path = resolved(word, cwd);
+  return path === "inside" || (path !== null && insideOwn(path, own));
+}
+
 /** The commands a simple command's words may wrap, each with the options that take a value of their own. */
 const WRAPPERS = {
   command: [],
@@ -868,6 +893,8 @@ const CODE_OUTSIDE =
  */
 export function shellOutside(command, { cwd, own, depth = 0 }) {
   if (depth > MAX_DEPTH) return { outside: true, cwd: null };
+  // Tainted on sight, not modelled: a parameter expansion holding a substitution (${V:-$(…)}).
+  if (/\$\{[^}]*(?:\$\(|`)/u.test(String(command))) return { outside: true, cwd: null };
   const tokens = shellTokens(String(command));
   if (tokens === null) return { outside: true, cwd: null };
   let at = cwd;
@@ -927,17 +954,21 @@ export function shellOutside(command, { cwd, own, depth = 0 }) {
         return;
       }
       if (!Object.hasOwn(WRAPPERS, name)) break;
+      // Tainted on sight: xargs feeds its command operands only known at run time.
+      if (name === "xargs") outside = true;
       const valued = WRAPPERS[name];
       rest = rest.slice(1);
       while (rest.length > 0 && /^-/u.test(rest[0].text) && rest[0].text !== "--") {
         const option = rest[0].text;
         // env's -C/--chdir moves where the command runs, as a cd does; xargs -a reads its arguments from a file.
+        // env -S splits a string into a command line the scan doesn't read: tainted on sight.
+        if (name === "env" && /^(?:-S|--split-string)(?:=|$)|^-[A-Za-z]*S/u.test(option))
+          outside = true;
         if (name === "env" && /^(?:-C|--chdir)(?:=|$)/u.test(option)) {
           const target = option.includes("=")
             ? { ...rest[0], text: option.slice(option.indexOf("=") + 1) }
             : rest[1];
-          if (target === undefined || wordOutside(target, at, own, { anyVariable: true }))
-            outside = true;
+          if (target === undefined || !shownInside(target, at, own)) outside = true;
           rest = rest.slice(option.includes("=") ? 1 : 2);
           continue;
         }
@@ -988,7 +1019,11 @@ export function shellOutside(command, { cwd, own, depth = 0 }) {
     // A script: a shell's -c string, eval's words, a sourced or run file, a heredoc to a shell; an interpreter's code.
     if (SHELLS.has(verb) || verb === "eval" || verb === "source" || verb === ".") {
       if (verb === "eval") {
-        if (args.some((word) => word.expands)) outside = true;
+        // Tainted on sight: an eval holding a cd, whose folder would carry past it.
+        if (
+          args.some((word) => word.expands || /(?:^|[\s;&|(])(?:cd|pushd)(?:\s|$)/u.test(word.text))
+        )
+          outside = true;
         else if (inner(args.map((word) => word.text).join(" "))) outside = true;
         return;
       }
@@ -1023,14 +1058,33 @@ export function shellOutside(command, { cwd, own, depth = 0 }) {
             outside = true;
       } else if (flag !== -1) outside = true;
       const script = flag === -1 ? plain[0] : undefined;
-      if (script !== undefined && wordOutside(script, at, own, { anyVariable: true }))
+      // A "-" is stdin, judged below by what's fed to it.
+      if (
+        script !== undefined &&
+        script.text !== "-" &&
+        wordOutside(script, at, own, { anyVariable: true })
+      )
         outside = true;
       // The files it's given after its code or script are read, as a reader's are.
-      for (const word of plain.filter((one) => one !== code && one !== script))
+      for (const word of plain.filter((one) => one !== code && one !== script && one.text !== "-"))
         if (wordOutside(word, at, own, { anyVariable: false })) outside = true;
-      const doc = redirs.find((r) => r.body !== undefined);
-      if (flag === -1 && script === undefined && doc !== undefined && CODE_OUTSIDE.test(doc.body))
-        outside = true;
+      // Its code from stdin ("-", or no code and no script): a heredoc's or here-string's body with a ".." or an absolute
+      // path is tainted on sight, and so is stdin the scan can't see (a pipe, a file).
+      const fed = redirs.find((r) => r.body !== undefined || r.op === "<<<" || r.op === "<");
+      if (
+        flag === -1 &&
+        (script?.text === "-" || args.length === 0 || (script === undefined && fed !== undefined))
+      ) {
+        const doc = redirs.find((r) => r.body !== undefined || r.op === "<<<");
+        const body = doc === undefined ? null : (doc.body ?? doc.target?.text ?? null);
+        if (
+          body === null ||
+          doc.target?.expands ||
+          CODE_OUTSIDE.test(body) ||
+          /\.\.|(?:^|['"`\s(=,])\/[^\s'"`]/u.test(body)
+        )
+          outside = true;
+      }
       return;
     }
     const git = verb === "git";
@@ -1054,7 +1108,7 @@ export function shellOutside(command, { cwd, own, depth = 0 }) {
       else if (
         reader &&
         !/^-/u.test(value.text) &&
-        wordOutside(value, at, own, { anyVariable: searcher })
+        wordOutside(value, at, own, { anyVariable: true })
       )
         outside = true;
     }

@@ -303,6 +303,17 @@ file's path, and an interpreter's code (`python -c`, `node -e`, `perl -e`, `ruby
 **For the arms that can reach the install, anything the scan can't parse or follow counts as outside:** a quote, a
 substitution or a heredoc left open, a command or script from a variable (`eval "$X"`, `bash -c "$S"`), or a script
 nested too deep.
+Past that, these taint on sight, with no deeper modelling: `xargs` (its operands come at run time); `env -S` or
+`--split-string`; `env -C`/`--chdir` to anything not shown inside the copy; an `eval` holding a `cd`; a parameter
+expansion holding a substitution (`${V:-$(…)}`); an interpreter reading its code from stdin or a heredoc (`python3 -`,
+`python3 <<EOF`, `perl -`, a pipe) whose body holds a `..` or an absolute path, or isn't shown; and a reader (`cat`,
+`head`, `sed`, `cut`, `wc` and their kin) with an operand from an expansion.
+
+**The scan is the backstop, not the guarantee.** A static reading of the shell can't be complete: there is always
+another way to name a path. So the held-out team batch runs only with the install hidden from arms A to C's tool
+commands structurally: their shell and search commands run under a wrapper (`bwrap`, or a Landlock ruleset) that hides
+the installed agent and its caches while IA itself keeps reading them, proven in the zone's own confinement and checked
+by walls. Without it there is no held-out batch: walls refuses `--split heldout` unless the hide is in place and proven.
 
 IA's shell is followed across calls by its results' `[cwd: …]`. Where the scan can't tell, it taints: a false alarm
 only lowers the arm it's in, the safe direction for the claim, and each tainted call is shown with its reason for a

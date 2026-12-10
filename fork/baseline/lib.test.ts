@@ -2580,3 +2580,62 @@ NodeTest.test(
     NodeAssert.deepEqual(scan("opencode"), []);
   },
 );
+
+// A static scan of the shell can't be complete; past what it follows, these taint on sight (TEAM-BENCH.md, "What is
+// counted"), and the held-out batch runs only with the install hidden from A–C structurally.
+NodeTest.test(
+  "what the scan doesn't model taints on sight: xargs, env -S, env -C, eval with a cd, and more",
+  () => {
+    const project = "/home/invz-inv2t/projects/baseline/team-8";
+    const own = [project];
+    const outside = (command) => shellOutside(command, { cwd: project, own }).outside;
+    const cases = {
+      "xargs, whose operands come at run time": [
+        "find . -name '*.ts' | xargs cat",
+        "ls src | xargs -n1 head",
+      ],
+      "env -S": ["env -S 'cat /etc/hosts' x", "env --split-string='ls' x", "env -iS 'ls'"],
+      "env -C to anything not shown inside": [
+        "env -C /tmp ls",
+        'env -C "$D" ls',
+        "env --chdir=/opt ls",
+      ],
+      "eval holding a cd": ["eval cd src", "eval 'cd src && ls'"],
+      "a parameter expansion holding a substitution": [
+        "echo ${V:-$(cat ~/x)}",
+        "cat ${F:-`ls`}",
+        'echo "${A:+$(pwd)}"',
+      ],
+      "an interpreter reading a heredoc or stdin with .. or an absolute path": [
+        "python3 - <<EOF\nprint(open('../x').read())\nEOF",
+        "python3 <<EOF\nprint(open('/etc/hosts').read())\nEOF",
+        "perl - <<'EOF'\nopen(F, '/var/x');\nEOF",
+        "node - < script.js",
+        "echo 'print(1)' | python3",
+      ],
+      "a reader with an operand from an expansion": [
+        'cat "$f"',
+        "head -n 5 $FILE",
+        'sed -n 1p "$x"',
+        "cut -d, -f1 $F",
+        "wc -l ${F}",
+        'strings "$(ls)"',
+      ],
+    };
+    for (const [why, commands] of Object.entries(cases))
+      for (const command of commands)
+        NodeAssert.equal(outside(command), true, `${why}: ${JSON.stringify(command)}`);
+    for (const command of [
+      "env -C src ls",
+      "env LC_ALL=C cat src/a.ts",
+      "eval echo ok",
+      "echo ${V:-default}",
+      "python3 - <<EOF\nprint(1 + 2)\nEOF",
+      "node -v",
+      "python3 --version",
+      "cat src/a.ts",
+      "cut -d, -f1 data.csv",
+    ])
+      NodeAssert.equal(outside(command), false, JSON.stringify(command));
+  },
+);
