@@ -434,6 +434,29 @@ describe("host git in a routed project finds its repository by what it checked",
   );
 
   it.effect(
+    "a worktree's .git file and admin files the VM made FIFOs are refused, never read: no read blocks the server",
+    () =>
+      Effect.gen(function* () {
+        for (const which of ["commondir", ".git file"] as const) {
+          const w = world();
+          const routed = yield* hostGit(w.routeFile);
+          const worktree = NodePath.join(w.projects, ".worktrees", "web", "one");
+          git(w.project, "worktree", "add", "-q", "-b", "one", worktree);
+          const fifo =
+            which === "commondir"
+              ? NodePath.join(w.project, ".git", "worktrees", "one", "commondir")
+              : NodePath.join(worktree, ".git");
+          NodeFS.unlinkSync(fifo);
+          NodeChildProcess.execFileSync("mkfifo", [fifo]);
+          refusal(
+            yield* Effect.exit(routed.run(worktree, ["status", "--porcelain"])),
+            which === "commondir" ? /commondir names nothing/ : /\.git names nothing/,
+          );
+        }
+      }),
+  );
+
+  it.effect(
     "no worktree is made from a .git the VM rearranged: its worktrees folder a link or a file, or a commondir",
     () =>
       Effect.gen(function* () {

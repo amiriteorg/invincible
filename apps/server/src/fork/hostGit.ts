@@ -13,7 +13,7 @@ import { GitCommandError, VcsProcessExitError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 
-import { inside, loadRoutes, real, RouteOwner, type Routed } from "./vmScope.ts";
+import { inside, loadRoutes, real, RouteOwner, small, type Routed } from "./vmScope.ts";
 
 const REFUSED = 78;
 
@@ -73,14 +73,6 @@ export type HostGitPlace =
       readonly commonDir: string;
       readonly workTree: string;
     };
-
-const small = (path: string) => {
-  try {
-    return NodeFS.statSync(path).size > 4096 ? null : NodeFS.readFileSync(path, "utf8");
-  } catch {
-    return null;
-  }
-};
 
 const exists = (path: string) => {
   try {

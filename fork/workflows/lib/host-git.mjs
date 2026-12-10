@@ -32,11 +32,27 @@ const real = (path) => {
 const inside = (path, folder) =>
   path === folder || path.startsWith(folder === "/" ? "/" : `${folder}/`);
 
+// A small file's text, or null: read without ever waiting (a FIFO the VM made is no file), nor following a link, nor
+// reading more than 4 KiB, whatever the file does after it's opened.
 const small = (path) => {
+  let fd;
   try {
-    return NodeFS.statSync(path).size > 4096 ? null : NodeFS.readFileSync(path, "utf8");
+    fd = NodeFS.openSync(
+      path,
+      NodeFS.constants.O_RDONLY | NodeFS.constants.O_NONBLOCK | NodeFS.constants.O_NOFOLLOW,
+    );
   } catch {
     return null;
+  }
+  try {
+    if (!NodeFS.fstatSync(fd).isFile()) return null;
+    const buffer = Buffer.alloc(4097);
+    const read = NodeFS.readSync(fd, buffer, 0, buffer.length, 0);
+    return read > 4096 ? null : buffer.toString("utf8", 0, read);
+  } catch {
+    return null;
+  } finally {
+    NodeFS.closeSync(fd);
   }
 };
 

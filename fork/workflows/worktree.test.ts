@@ -1098,6 +1098,37 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "in a routed project, the workflows' git never waits on a worktree file the VM made a FIFO: an admin file is refused",
+  async () => {
+    for (const which of ["commondir", "gitdir", ".git file"] as const) {
+      const { root, project, git, cleanup } = repository();
+      try {
+        const worktree = NodePath.join(
+          NodePath.dirname(project),
+          ".worktrees",
+          NodePath.basename(project),
+          "one",
+        );
+        git(project, "worktree", "add", "-q", "-b", "one", worktree);
+        const admin = NodePath.join(project, ".git", "worktrees", "one");
+        const fifo =
+          which === ".git file" ? NodePath.join(worktree, ".git") : NodePath.join(admin, which);
+        NodeFS.unlinkSync(fifo);
+        NodeChildProcess.execFileSync("mkfifo", [fifo]);
+        await routed(root, project, undefined, async () => {
+          const head = branchHead({ path: worktree, branch: "one" });
+          // The worktree's own .git is never read: git is told its repository from the project's records.
+          if (which === ".git file") NodeAssert.match(await head, /^[0-9a-f]{40}$/);
+          else await NodeAssert.rejects(head, Error, which);
+        });
+      } finally {
+        cleanup();
+      }
+    }
+  },
+);
+
+NodeTest.test(
   "in a routed project, the workflows' git keeps the host's own credential helper and ssh command, never the repository's",
   async () => {
     const { root, project, git, cleanup } = repository();

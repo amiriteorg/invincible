@@ -193,7 +193,7 @@ function rootsFile(
 }
 
 /** A small file's text, or null where there is none to read. */
-const small = (path: string) => {
+export const small = (path: string) => {
   let fd: number;
   try {
     // Never waits: a FIFO opened so returns at once, and is no file to read.
