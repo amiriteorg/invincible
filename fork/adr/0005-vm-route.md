@@ -81,4 +81,10 @@ its settings, which changes the shape of its launch.
     `uploadpack`): allowing it trusts the VM with them.
   - The VM's network: the egress step must not let a VM reach the server's MCP endpoint unless its route names T3's
     own, and then only with that session's bearer.
-  - Checks in the VM (sandbox step 4), and worktrees under `projects/.worktrees/<name>` (sandbox step 3).
+  - Checks in the VM (sandbox step 4), and worktrees under `projects/.worktrees/<name>` (sandbox step 3). The VM can write
+    a workflow worktree's `HEAD` and `index` under `.git/worktrees/<run>/`, so when checks run in the VM, the commit
+    they check is the workflow's own record of it, not that worktree's `HEAD`.
+  - Read-only holds inside the VM only (inferred, #180's review): the shares behind `.git`'s `config`, `hooks` and
+    `info` are writable on the host's side, so root in the guest's kernel could remount and write them. That takes an
+    exploit of the guest kernel. The plan gives those parts read-only shares of their own (virtiofsd's read-only
+    option), or checks their hashes on the host before each host git use.
