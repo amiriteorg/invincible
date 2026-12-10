@@ -294,6 +294,16 @@ the held-out `ho-ia-*` tasks replay. So on top of the baseline's scan (README, "
 - or a `cd`/`pushd` goes there, or somewhere its words can't show (a variable, `-`, a `..` from an unknown folder);
 - or a search's paths come from a file (`--files-from`) or a variable.
 
+The shell is read as a shell reads it: a subshell's `cd` stays in the subshell, a comment ends at its line, input
+redirections and here-strings read their targets, and wrappers and assignments before a command (`env`, `command`,
+`builtin`, `exec`, `nice`, `timeout`, `time`, `xargs`, `sudo`, `VAR=x`) are skipped to the command itself. A script
+inside a script is scanned alike: `bash`/`sh`/`zsh -c`, `eval`, a substitution, a heredoc to a shell, a sourced or run
+file's path, and an interpreter's code (`python -c`, `node -e`, `perl -e`, `ruby -e`).
+
+**For the arms that can reach the install, anything the scan can't parse or follow counts as outside:** a quote, a
+substitution or a heredoc left open, a command or script from a variable (`eval "$X"`, `bash -c "$S"`), or a script
+nested too deep.
+
 IA's shell is followed across calls by its results' `[cwd: …]`. Where the scan can't tell, it taints: a false alarm
 only lowers the arm it's in, the safe direction for the claim, and each tainted call is shown with its reason for a
 person (`judged.json`).

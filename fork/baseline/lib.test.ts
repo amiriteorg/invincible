@@ -2483,3 +2483,100 @@ NodeTest.test(
     NodeAssert.ok(run.includes("outside: reachesInstall(options.harness),"));
   },
 );
+
+// CodeRabbit on 54f1063d90, five ways out the scan missed. The rule since: for an arm that can reach the install, a
+// command the scan can't show stays in the copy counts as outside.
+NodeTest.test(
+  "subshells, comments, input redirections, wrappers and nested scripts are followed, or count",
+  () => {
+    const project = "/home/invz-inv2t/projects/baseline/team-8";
+    const own = [project];
+    const outside = (command, cwd = project) => shellOutside(command, { cwd, own }).outside;
+    const out = [
+      // 1. A subshell's cd stays in it.
+      "(cd src); ls ..",
+      "(cd src) && cat ../../x",
+      // 2. A comment hides nothing that follows it on the next line.
+      "# setup; cd src\nls ..",
+      "ls # cd src\nls ..",
+      // 3. Input redirections and here-strings read their targets.
+      "cat </home/invz-inv2t/.bashrc",
+      "cat < ~/x",
+      "wc -l 0</home/other/x",
+      "grep x <<< ~/y",
+      'cat < "$F"',
+      // 4. Wrappers and assignments before the command.
+      "env LC_ALL=C cat /home/invz-inv2t/x",
+      "env -i PATH=/usr/bin grep -r fix ~",
+      "FOO=1 BAR=2 cat /home/invz-inv2t/x",
+      "command ls ~",
+      "builtin cd ~ && ls",
+      "exec cat /home/invz-inv2t/x",
+      "nice -n 5 rg fix /",
+      "timeout 30 grep -r fix /home",
+      "timeout -s KILL 30s rg fix ~",
+      "time find / -name '*.js'",
+      "xargs -a ~/list cat",
+      "env -C /home/invz-inv2t ls",
+      "git -C /home/invz-inv2t grep fix",
+      // 5. Scripts inside scripts: followed where they can be read, counted where they can't.
+      'bash -c "ls .."',
+      "sh -c 'cd ~ && grep -r fix .'",
+      "zsh -c 'cat /home/invz-inv2t/x'",
+      'bash -c "$SCRIPT"',
+      "eval ls ..",
+      'eval "$X"',
+      "source ~/.profile",
+      ". /home/other/env.sh",
+      "bash ../../run.sh",
+      "bash <<EOF\ncd ~\ngrep -r fix .\nEOF",
+      "python3 -c \"import os; print(os.listdir(os.path.expanduser('~')))\"",
+      "node -e \"require('fs').readdirSync('/home')\"",
+      "node -p 'process.env.HOME'",
+      "perl -ne 'print' /home/invz-inv2t/x",
+      "ruby -e 'puts Dir.glob(\"/home/**/*\")'",
+      "python3 -c 'open(\"../../x\")'",
+      'python3 -c "$CODE"',
+      "cat $(cat ~/list)",
+      "cat `cd ~ && ls`",
+      // Anything that can't be read whole.
+      'echo "unterminated',
+      "cat <<EOF\nnever closed",
+      "rg fix $( ls",
+    ];
+    for (const command of out) NodeAssert.equal(outside(command), true, JSON.stringify(command));
+    const stays = [
+      "(cd src && cat ../package.json)",
+      "{ cd src; cat ../package.json; }",
+      "cat <<'EOF' > notes.md\nit's fine; cd ..\nEOF",
+      "npm test 2>&1 | tail -5",
+      "env LC_ALL=C rg fix src",
+      "timeout 60 npm test",
+      "python3 -m pytest tests",
+      "node scripts/check.mjs src/a.ts",
+      "python3 -c 'print(1)'",
+      "bash scripts/test.sh",
+      'bash -c "cd src && rg fix ."',
+      "grep -rn fix src # look in src",
+      "eval echo ok",
+      "git grep fix -- src",
+    ];
+    for (const command of stays) NodeAssert.equal(outside(command), false, JSON.stringify(command));
+  },
+);
+
+NodeTest.test(
+  "a command the scan can't follow taints an arm that can reach the install, and leaves a rival clean",
+  () => {
+    const project = "/home/invz-inv2t/projects/baseline/team-8";
+    const entries = [
+      { type: "tool_call", session: "s", id: "c1", name: "bash", args: { command: 'eval "$X"' } },
+    ];
+    const scan = (harness) =>
+      looks(entries, { project, zone: "inv2t", outside: reachesInstall(harness) }).map(
+        (look) => look.why,
+      );
+    NodeAssert.deepEqual(scan("team"), [OUTSIDE]);
+    NodeAssert.deepEqual(scan("opencode"), []);
+  },
+);

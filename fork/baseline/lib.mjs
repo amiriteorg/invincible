@@ -636,70 +636,151 @@ const SEARCH_TOOLS = new Set(["grep", "glob", "Grep", "Glob", "LS", "list", "ls"
 const READ_TOOLS = new Set(["read", "view", "NotebookRead", ...SEARCH_TOOLS]);
 const CWD_LINE = /\n\[cwd: ([^\]\n]+)\]\s*$/u;
 
-/**
- * A command's simple commands as the shell splits them (";", "&&", "||", "|", "&", newlines, parentheses, braces), each a
- * list of words: the word's text, its quotes gone, and whether the shell would expand anything in it (an unquoted or
- * double-quoted "$" or backtick, or a "~" at its start).
- */
 /** An expansion: "$" before a name, a brace, a parenthesis or a special parameter, or a backtick. A lone "$" isn't one. */
 const EXPANDS = /\$[A-Za-z_{(@*#?!$0-9-]|`/u;
+/** A word naming a home: "~" at its start, or $HOME. */
+const HOME_WORD = /^(?:~|\$HOME\b|\$\{HOME\})/u;
+/** How deep a script inside a script is followed before the scan stops following and counts it. */
+const MAX_DEPTH = 4;
 
-export function shellCommands(command) {
-  const commands = [];
-  let words = [];
+/**
+ * A command's tokens as a POSIX shell reads them: words (their quotes gone; `expands` where the shell would expand them,
+ * `subs` the commands substituted inside them) and operators (";", "&&", "||", "|", "&", "(", ")", newline, the
+ * redirections). A comment runs to its line's end; a heredoc's body is kept with its operator. Null where the text can't be
+ * read whole (a quote, a substitution or a heredoc left open).
+ */
+function shellTokens(text) {
+  const tokens = [];
+  const heredocs = [];
   let word = null;
-  const end = () => {
-    if (word !== null) words.push(word);
-    word = null;
-  };
-  const split = () => {
-    end();
-    if (words.length > 0) commands.push(words);
-    words = [];
-  };
-  const add = (text, expands) => {
-    word ??= { text: "", expands: false };
-    word.text += text;
+  let at = 0;
+  const add = (part, expands) => {
+    word ??= { kind: "word", text: "", expands: false, subs: [] };
+    word.text += part;
     word.expands ||= expands;
   };
-  const text = String(command);
-  for (let at = 0; at < text.length; at += 1) {
+  const end = () => {
+    if (word !== null) tokens.push(word);
+    word = null;
+  };
+  // A substitution's text, from its opening to its matching close, or null where it isn't closed.
+  const substitution = (from, open, close) => {
+    let depth = 1;
+    for (let i = from; i < text.length; i += 1) {
+      if (text[i] === "\\") i += 1;
+      else if (text[i] === "'" && open === "(") {
+        const q = text.indexOf("'", i + 1);
+        if (q === -1) return null;
+        i = q;
+      } else if (close === "`" ? text[i] === "`" : text[i] === close && (depth -= 1) === 0)
+        return i;
+      else if (text[i] === open && open !== "`") depth += 1;
+    }
+    return null;
+  };
+  while (at < text.length) {
     const c = text[at];
-    if (c === "'") {
+    if (c === "\\") {
+      if (text[at + 1] !== "\n" && at + 1 < text.length) add(text[at + 1], false);
+      at += 2;
+    } else if (c === "'") {
       const close = text.indexOf("'", at + 1);
-      const stop = close === -1 ? text.length : close;
-      add(text.slice(at + 1, stop), false);
-      at = stop;
+      if (close === -1) return null;
+      add(text.slice(at + 1, close), false);
+      at = close + 1;
     } else if (c === '"') {
-      let stop = at + 1;
+      let i = at + 1;
       let inner = "";
-      while (stop < text.length && text[stop] !== '"') {
-        if (text[stop] === "\\" && stop + 1 < text.length) {
-          inner += text[stop + 1];
-          stop += 2;
-        } else inner += text[stop++];
+      for (; i < text.length && text[i] !== '"'; i += 1) {
+        if (text[i] === "\\" && i + 1 < text.length) inner += text[++i];
+        else if (text[i] === "$" && text[i + 1] === "(") {
+          const close = substitution(i + 2, "(", ")");
+          if (close === null) return null;
+          add("", true);
+          word.subs.push(text.slice(i + 2, close));
+          inner += "$";
+          i = close;
+        } else if (text[i] === "`") {
+          const close = substitution(i + 1, "`", "`");
+          if (close === null) return null;
+          add("", true);
+          word.subs.push(text.slice(i + 1, close));
+          i = close;
+        } else inner += text[i];
       }
+      if (i >= text.length) return null;
       add(inner, EXPANDS.test(inner));
-      at = stop;
-    } else if (c === "\\" && at + 1 < text.length) {
-      if (text[at + 1] !== "\n") add(text[at + 1], false);
+      at = i + 1;
+    } else if (c === "$" && text[at + 1] === "(") {
+      const close = substitution(at + 2, "(", ")");
+      if (close === null) return null;
+      add("$", true);
+      word.subs.push(text.slice(at + 2, close));
+      at = close + 1;
+    } else if (c === "$" && text[at + 1] === "{") {
+      const close = text.indexOf("}", at + 2);
+      if (close === -1) return null;
+      add(text.slice(at, close + 1), true);
+      at = close + 1;
+    } else if (c === "`") {
+      const close = substitution(at + 1, "`", "`");
+      if (close === null) return null;
+      add("`", true);
+      word.subs.push(text.slice(at + 1, close));
+      at = close + 1;
+    } else if (c === "#" && word === null) {
+      while (at < text.length && text[at] !== "\n") at += 1;
+    } else if (c === "\n") {
+      end();
+      tokens.push({ kind: "op", text: "\n" });
       at += 1;
-    } else if (/[\s]/u.test(c)) {
-      if (c === "\n") split();
-      else end();
-    } else if (/[;&|(){}]/u.test(c)) {
-      split();
+      // The heredocs this line opened: their bodies, line by line, to their delimiters.
+      for (const doc of heredocs.splice(0)) {
+        const lines = [];
+        for (;;) {
+          if (at >= text.length) return null;
+          const stop = text.indexOf("\n", at);
+          const line = text.slice(at, stop === -1 ? text.length : stop);
+          at = stop === -1 ? text.length : stop + 1;
+          if ((doc.strip ? line.replace(/^\t+/u, "") : line) === doc.delimiter) break;
+          lines.push(line);
+        }
+        doc.token.body = lines.join("\n");
+      }
+    } else if (/[ \t]/u.test(c)) {
+      end();
+      at += 1;
+    } else if (/[;&|()<>]/u.test(c)) {
+      // A redirection's fd ("2>", "0<") is the word before it, when that word is digits alone.
+      let fd = "";
+      if (word !== null && /^\d+$/u.test(word.text) && !word.expands && (c === "<" || c === ">")) {
+        fd = word.text;
+        word = null;
+      }
+      end();
+      const op = /^(?:<<<|<<-|&&|\|\||;;|<<|>>|<&|>&|&>|<>|>\||[;&|()<>])/u.exec(text.slice(at))[0];
+      at += op.length;
+      const token = { kind: "op", text: op, fd };
+      tokens.push(token);
+      if (op === "<<" || op === "<<-") {
+        // Its delimiter: the next word, quotes gone.
+        while (text[at] === " " || text[at] === "\t") at += 1;
+        const match = /^(?:'([^']*)'|"([^"]*)"|([^\s;&|()<>]+))/u.exec(text.slice(at));
+        if (match === null) return null;
+        at += match[0].length;
+        heredocs.push({
+          token,
+          delimiter: (match[1] ?? match[2] ?? match[3]).replaceAll("\\", ""),
+          strip: op === "<<-",
+        });
+      }
     } else {
-      add(
-        c,
-        (c === "$" && EXPANDS.test(text.slice(at, at + 2))) ||
-          c === "`" ||
-          (c === "~" && word === null),
-      );
+      add(c, (c === "~" && word === null) || (c === "$" && EXPANDS.test(text.slice(at, at + 2))));
+      at += 1;
     }
   }
-  split();
-  return commands;
+  end();
+  return heredocs.length > 0 ? null : tokens;
 }
 
 /** A path's folder resolved, or null where the shell's own words can't show it (a variable, a "~", a "-"). */
@@ -722,75 +803,254 @@ function farOutside(path, own) {
   );
 }
 /**
- * Whether a word scopes outside: "~" or $HOME, a ".." that can't be shown to stay in the copy, a variable (for a search,
- * whose paths it may be), or a path far outside.
+ * Whether a word scopes outside: "~" or $HOME, a ".." that can't be shown to stay in the copy, a variable where it may be
+ * a path (`anyVariable`), or a path far outside.
  */
 function wordOutside(word, cwd, own, { anyVariable }) {
-  if (/^(?:~|\$HOME\b|\$\{HOME\})/u.test(word.text)) return true;
+  if (HOME_WORD.test(word.text)) return true;
   const path = resolved(word, cwd);
   if (path === null) return word.expands || word.text === "-" ? anyVariable : true;
   return farOutside(path, own);
 }
 
+/** The commands a simple command's words may wrap, each with the options that take a value of their own. */
+const WRAPPERS = {
+  command: [],
+  builtin: [],
+  exec: ["-a"],
+  nohup: [],
+  time: [],
+  nice: ["-n", "--adjustment"],
+  ionice: ["-c", "-n", "-p"],
+  stdbuf: ["-i", "-o", "-e"],
+  timeout: ["-s", "--signal", "-k", "--kill-after"],
+  sudo: ["-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U"],
+  xargs: [
+    "-I",
+    "-i",
+    "-n",
+    "-P",
+    "-d",
+    "-E",
+    "-L",
+    "-l",
+    "-s",
+    "--max-args",
+    "--max-procs",
+    "--delimiter",
+  ],
+  env: ["-u", "--unset", "-S", "--split-string"],
+};
+const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh", "mksh", "ash", "busybox"]);
+const INTERPRETERS = new Set([
+  "python",
+  "python3",
+  "python2",
+  "node",
+  "nodejs",
+  "perl",
+  "ruby",
+  "deno",
+  "bun",
+  "php",
+  "lua",
+]);
+/** An interpreter's code flags: the code is the next word. */
+const CODE_FLAGS = new Set(["-c", "-e", "-E", "--eval", "-p", "--print", "-r"]);
+/** What in a program's code reaches a home or the root: a home's path or variable, /proc's roots, the root itself. */
+const CODE_OUTSIDE =
+  /~\/|['"`]~['"`]|\$HOME|\$\{HOME\}|\bHOME\b|homedir|expanduser|Path\.home|\/home(?:\/|\b)|\/root\b|\/proc\/[^'"`\s]*\/(?:root|cwd)|['"`]\/['"`]|['"`]\/\*/u;
+
 /**
- * Whether a shell command reads or searches outside the task's copy, from the folder it starts in (`cwd`, null where it
- * isn't known): a cd or pushd out of the copy, or one whose target can't be shown to stay in it; a reader's or searcher's
- * path outside; a search's paths from a file or a variable. It returns where the command leaves its shell, as far as it
- * shows (null where it can't).
+ * Whether a shell command, from the folder it starts in (`cwd`, null where unknown), reads or searches outside the task's
+ * copy (TEAM-BENCH.md, "What is counted"); scripts inside it are scanned alike, and whatever can't be read or followed
+ * counts as outside. It returns where the shell is left, as far as it shows.
  */
-export function shellOutside(command, { cwd, own }) {
+export function shellOutside(command, { cwd, own, depth = 0 }) {
+  if (depth > MAX_DEPTH) return { outside: true, cwd: null };
+  const tokens = shellTokens(String(command));
+  if (tokens === null) return { outside: true, cwd: null };
   let at = cwd;
   let outside = false;
-  for (const words of shellCommands(command)) {
-    let rest = words;
-    while (rest.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(rest[0].text)) {
-      const value = { ...rest[0], text: rest[0].text.slice(rest[0].text.indexOf("=") + 1) };
-      if (/^(?:~|\$HOME\b|\$\{HOME\})/u.test(value.text)) outside = true;
-      rest = rest.slice(1);
+  const scopes = [];
+  const inner = (script, from = at) =>
+    shellOutside(script, { cwd: from, own, depth: depth + 1 }).outside;
+  // A word's substitutions run first, in a subshell of their own.
+  const subs = (word) => word.subs.some((script) => inner(script));
+
+  let words = [];
+  let redirects = [];
+  const run = () => {
+    const before = words;
+    const redirs = redirects;
+    words = [];
+    redirects = [];
+    if (before.some(subs) || redirs.some((r) => r.target !== null && subs(r.target)))
+      outside = true;
+    // Input redirections read their target (a heredoc's body is the command's input; a here-string's word too).
+    for (const r of redirs) {
+      if (
+        r.op === "<" ||
+        r.op === "<>" ||
+        (r.op === "<&" && r.target !== null && !/^\d+$|^-$/u.test(r.target.text))
+      ) {
+        if (r.target === null || wordOutside(r.target, at, own, { anyVariable: true }))
+          outside = true;
+      } else if (r.op === "<<<" && r.target !== null) {
+        if (
+          HOME_WORD.test(r.target.text) ||
+          (!r.target.expands &&
+            /^\//u.test(r.target.text) &&
+            farOutside(NodePath.posix.normalize(r.target.text), own))
+        )
+          outside = true;
+      }
     }
+    // A group's braces, a negation and the keywords around a command aren't its command.
+    let rest = before;
     while (
       rest.length > 0 &&
-      ["command", "builtin", "exec", "env", "time", "nice", "sudo"].includes(rest[0].text)
+      !rest[0].expands &&
+      /^(?:\{|\}|!|if|then|else|elif|fi|do|done|while|until|esac)$/u.test(rest[0].text)
     )
       rest = rest.slice(1);
-    if (rest.length === 0) continue;
+    for (;;) {
+      while (rest.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(rest[0].text)) {
+        if (HOME_WORD.test(rest[0].text.slice(rest[0].text.indexOf("=") + 1))) outside = true;
+        rest = rest.slice(1);
+      }
+      if (rest.length === 0) return;
+      const name = NodePath.posix.basename(rest[0].text);
+      if (rest[0].expands) {
+        // The command itself is a variable's: what it runs can't be shown.
+        outside = true;
+        return;
+      }
+      if (!Object.hasOwn(WRAPPERS, name)) break;
+      const valued = WRAPPERS[name];
+      rest = rest.slice(1);
+      while (rest.length > 0 && /^-/u.test(rest[0].text) && rest[0].text !== "--") {
+        const option = rest[0].text;
+        // env's -C/--chdir moves where the command runs, as a cd does; xargs -a reads its arguments from a file.
+        if (name === "env" && /^(?:-C|--chdir)(?:=|$)/u.test(option)) {
+          const target = option.includes("=")
+            ? { ...rest[0], text: option.slice(option.indexOf("=") + 1) }
+            : rest[1];
+          if (target === undefined || wordOutside(target, at, own, { anyVariable: true }))
+            outside = true;
+          rest = rest.slice(option.includes("=") ? 1 : 2);
+          continue;
+        }
+        if (name === "xargs" && /^(?:-a|--arg-file)(?:=|$)/u.test(option)) {
+          const file = option.includes("=")
+            ? { ...rest[0], text: option.slice(option.indexOf("=") + 1) }
+            : rest[1];
+          if (file === undefined || wordOutside(file, at, own, { anyVariable: true }))
+            outside = true;
+          rest = rest.slice(option.includes("=") ? 1 : 2);
+          continue;
+        }
+        rest = rest.slice(valued.includes(option) ? 2 : 1);
+      }
+      if (rest[0]?.text === "--") rest = rest.slice(1);
+      // timeout's duration comes before its command.
+      if (name === "timeout" && rest.length > 0 && /^\d/u.test(rest[0].text)) rest = rest.slice(1);
+    }
     const verb = NodePath.posix.basename(rest[0].text);
-    const args = rest.slice(1).filter((word) => !/^-/u.test(word.text) || word.text === "-");
+    const args = rest.slice(1);
+    const plain = args.filter((word) => !/^-/u.test(word.text) || word.text === "-");
     if (verb === "cd" || verb === "pushd") {
-      const target = args[0];
+      const target = plain[0];
       if (target === undefined) {
         outside = true;
         at = null;
-        continue;
+        return;
       }
-      // Out of the copy to where a relative read could reach the install (the root, a home, an ancestor of the copy), or
-      // to where its words can't show; elsewhere (a scratch folder in /tmp) it's followed, and a ".." on from there counts.
+      // Far out of the copy (the root, a home, an ancestor of it), or where its words can't show; elsewhere (a scratch
+      // folder in /tmp) it's followed, and a ".." on from there counts.
       const path = resolved(target, at);
       if (
         path === null ||
-        /^(?:~|\$HOME\b|\$\{HOME\})/u.test(target.text) ||
+        HOME_WORD.test(target.text) ||
         (path !== "inside" && farOutside(path, own))
       ) {
         outside = true;
         at = path === "inside" ? at : path;
-        continue;
+        return;
       }
       at = path === "inside" ? null : path;
-      continue;
+      return;
     }
     if (verb === "popd") {
       at = null;
-      continue;
+      return;
     }
-    const searcher = SEARCHERS.has(verb) || (verb === "git" && rest[1]?.text === "grep");
-    if (searcher && rest.some((word) => FILES_FROM.test(word.text))) outside = true;
+    // A script: a shell's -c string, eval's words, a sourced or run file, a heredoc to a shell; an interpreter's code.
+    if (SHELLS.has(verb) || verb === "eval" || verb === "source" || verb === ".") {
+      if (verb === "eval") {
+        if (args.some((word) => word.expands)) outside = true;
+        else if (inner(args.map((word) => word.text).join(" "))) outside = true;
+        return;
+      }
+      const flag = args.findIndex((word) => /^-[a-z]*c[a-z]*$/u.test(word.text));
+      if (SHELLS.has(verb) && flag !== -1) {
+        const script = args[flag + 1];
+        if (script === undefined || script.expands || inner(script.text)) outside = true;
+        return;
+      }
+      const file = plain[0];
+      if (file !== undefined && wordOutside(file, at, own, { anyVariable: true })) outside = true;
+      const doc = redirs.find((r) => r.body !== undefined);
+      if (file === undefined && doc !== undefined && inner(doc.body)) outside = true;
+      return;
+    }
+    if (INTERPRETERS.has(verb)) {
+      // Perl's and Ruby's flags combine (-pe, -ne): an "e" last is the code's.
+      const flag = args.findIndex(
+        (word) =>
+          CODE_FLAGS.has(word.text) ||
+          (/^(?:perl|ruby)$/u.test(verb) && /^-[A-Za-z]*e$/u.test(word.text)),
+      );
+      const code = flag === -1 ? null : args[flag + 1];
+      if (code !== null && code !== undefined) {
+        if (code.expands || CODE_OUTSIDE.test(code.text)) outside = true;
+        for (const literal of code.text.matchAll(/['"`](\.\.?\/[^'"`]*|\/[^'"`]*)['"`]/gu))
+          if (
+            wordOutside({ text: literal[1], expands: false, subs: [] }, at, own, {
+              anyVariable: true,
+            })
+          )
+            outside = true;
+      } else if (flag !== -1) outside = true;
+      const script = flag === -1 ? plain[0] : undefined;
+      if (script !== undefined && wordOutside(script, at, own, { anyVariable: true }))
+        outside = true;
+      // The files it's given after its code or script are read, as a reader's are.
+      for (const word of plain.filter((one) => one !== code && one !== script))
+        if (wordOutside(word, at, own, { anyVariable: false })) outside = true;
+      const doc = redirs.find((r) => r.body !== undefined);
+      if (flag === -1 && script === undefined && doc !== undefined && CODE_OUTSIDE.test(doc.body))
+        outside = true;
+      return;
+    }
+    const git = verb === "git";
+    const searcher = SEARCHERS.has(verb) || (git && args.some((word) => word.text === "grep"));
+    if (git) {
+      const dir = args.findIndex((word) => word.text === "-C");
+      if (
+        dir !== -1 &&
+        (args[dir + 1] === undefined || wordOutside(args[dir + 1], at, own, { anyVariable: true }))
+      )
+        outside = true;
+    }
+    if (searcher && args.some((word) => FILES_FROM.test(word.text))) outside = true;
     const reader = searcher || READERS.has(verb);
-    for (const word of rest.slice(1)) {
+    for (const word of args) {
       // An option's value is a word of its own after its "=".
       const value = /^-{1,2}[\w-]+=/u.test(word.text)
         ? { ...word, text: word.text.slice(word.text.indexOf("=") + 1) }
         : word;
-      if (/^(?:~|\$HOME\b|\$\{HOME\})/u.test(value.text)) outside = true;
+      if (HOME_WORD.test(value.text)) outside = true;
       else if (
         reader &&
         !/^-/u.test(value.text) &&
@@ -798,7 +1058,32 @@ export function shellOutside(command, { cwd, own }) {
       )
         outside = true;
     }
+  };
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (token.kind === "word") {
+      words.push(token);
+      continue;
+    }
+    if (/^(?:<<<|<|>|>>|<&|>&|&>|<>|>\|)$/u.test(token.text)) {
+      const target = tokens[i + 1]?.kind === "word" ? tokens[++i] : null;
+      redirects.push({ op: token.text, target });
+      continue;
+    }
+    if (token.text === "<<" || token.text === "<<-") {
+      redirects.push({ op: token.text, target: null, body: token.body ?? "" });
+      continue;
+    }
+    run();
+    if (token.text === "(") scopes.push(at);
+    else if (token.text === ")") {
+      if (scopes.length === 0) return { outside: true, cwd: null };
+      at = scopes.pop();
+    }
   }
+  run();
+  if (scopes.length > 0) outside = true;
   return { outside, cwd: at };
 }
 
