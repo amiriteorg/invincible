@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
 import { useAtomValue } from "@effect/atom-react";
 import {
+  botsListRefreshSignature,
   botSpendSummary,
   botsUnsupportedByServer,
   formatBotUsd,
@@ -18,6 +19,7 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
+import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import {
   BotIcon,
@@ -30,7 +32,7 @@ import {
   SquareIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { randomUUID } from "~/lib/utils";
@@ -258,6 +260,21 @@ export function ProjectBotsPanel({
           input: { project: selectedProject },
         }),
   );
+
+  // A bot or room run started anywhere (the room, MCP, another client) changes spend and active runs.
+  const live = useAtomValue(serverEnvironment.workflowsLive({ environmentId, input: {} }));
+  const liveSnapshot = Option.getOrUndefined(AsyncResult.value(live));
+  const runsSignature = liveSnapshot === undefined ? "" : botsListRefreshSignature(liveSnapshot);
+  const seenRunsSignature = useRef(runsSignature);
+  const refreshForRuns = query.refresh;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refetches bots.list when the live runs subscription shows a bot or room run changed
+  useEffect(() => {
+    const seen = seenRunsSignature.current;
+    if (seen === runsSignature) return;
+    seenRunsSignature.current = runsSignature;
+    // The subscription's first frame only catches up with the list just fetched.
+    if (seen !== "") refreshForRuns();
+  }, [runsSignature, refreshForRuns]);
 
   const deleteBot = useAtomCommand(serverEnvironment.deleteBot);
   const openBotRoom = useAtomCommand(serverEnvironment.openBotRoom);

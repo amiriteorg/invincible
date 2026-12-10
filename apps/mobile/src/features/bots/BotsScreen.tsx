@@ -1,10 +1,16 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
 import { useAtomValue } from "@effect/atom-react";
 import { type PendingRoomSendKey } from "@t3tools/client-runtime/bot-room";
-import { botSpendSummary, formatBotUsd, stopBotCommand } from "@t3tools/client-runtime/bots";
+import {
+  botSpendSummary,
+  botsListRefreshSignature,
+  formatBotUsd,
+  stopBotCommand,
+} from "@t3tools/client-runtime/bots";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { EnvironmentId, type BotListItem } from "@t3tools/contracts";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { useEffect, useRef, useState } from "react";
 import { Keyboard, View, type ScrollViewInstance } from "react-native";
@@ -142,6 +148,20 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
   );
   const canOperate = useAtomValue(serverEnvironment.setBot.permissionAtom(environmentId));
   const environment = useEnvironmentPresentation(environmentId).presentation;
+  // A bot or room run started anywhere (the room, MCP, another client) changes spend and active runs.
+  const live = useAtomValue(serverEnvironment.workflowsLive({ environmentId, input: {} }));
+  const liveSnapshot = Option.getOrUndefined(AsyncResult.value(live));
+  const runsSignature = liveSnapshot === undefined ? "" : botsListRefreshSignature(liveSnapshot);
+  const seenRunsSignature = useRef(runsSignature);
+  const refreshForRuns = query.refresh;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refetches bots.list when the live runs subscription shows a bot or room run changed
+  useEffect(() => {
+    const seen = seenRunsSignature.current;
+    if (seen === runsSignature) return;
+    seenRunsSignature.current = runsSignature;
+    // The subscription's first frame only catches up with the list just fetched.
+    if (seen !== "") refreshForRuns();
+  }, [runsSignature, refreshForRuns]);
   const openBotRoom = useAtomCommand(serverEnvironment.openBotRoom, { reportFailure: false });
   const sendBotMessage = useAtomCommand(serverEnvironment.sendBotMessage, { reportFailure: false });
   const [opening, setOpening] = useState(false);

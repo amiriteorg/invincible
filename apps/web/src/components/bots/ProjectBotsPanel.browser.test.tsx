@@ -9,7 +9,8 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { RegistryContext } from "@effect/atom-react";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page as browserPage, userEvent } from "vite-plus/test/browser";
 
@@ -104,6 +105,7 @@ const state = vi.hoisted(() => ({
   canOperateTrue: null as ReturnType<typeof Atom.make<boolean>> | null,
   canOperateFalse: null as ReturnType<typeof Atom.make<boolean>> | null,
   providersAtom: null as ReturnType<typeof Atom.make<ReadonlyArray<ServerProvider>>> | null,
+  liveAtom: null as ReturnType<typeof Atom.make<unknown>> | null,
   archivedFirst: false,
 }));
 
@@ -113,6 +115,7 @@ const providersAtom = Atom.make<ReadonlyArray<ServerProvider>>(sampleProviders);
 state.canOperateTrue = canOperateTrue;
 state.canOperateFalse = canOperateFalse;
 state.providersAtom = providersAtom;
+state.liveAtom = Atom.make<unknown>(AsyncResult.initial());
 
 vi.mock(import("../../state/entities"), async (original) => ({
   ...(await original()),
@@ -151,6 +154,7 @@ vi.mock(import("../../state/server"), async (original) => {
     providersIgnoringCheckedAtAtom: (() => state.providersAtom) as never,
     serverEnvironment: {
       ...actual.serverEnvironment,
+      workflowsLive: (() => state.liveAtom) as never,
       botsList: ((target: unknown) => target) as never,
       setBot: {
         __botCmd: "setBot",
@@ -237,6 +241,7 @@ function reset(list: BotsListResult | null) {
   state.canWriteSourceControl = true;
   state.archivedFirst = false;
   state.refresh.mockReset();
+  state.liveAtom = Atom.make<unknown>(AsyncResult.initial());
 }
 
 const populatedList: BotsListResult = {
@@ -382,6 +387,60 @@ describe("ProjectBotsPanel", () => {
     await screen.getByRole("button", { name: "Send", exact: true }).click();
     expect(state.calls.length).toBe(1);
     expect((state.calls[0]!.input as { readonly project: string }).project).toBe(projectPath);
+  });
+
+  it("refreshes bots.list when a bot or room run changes anywhere, not only from this panel", async () => {
+    reset(populatedList);
+    const run = (workflow: string, runId: string, status: string, endedAt: string | null) => ({
+      runId,
+      workflow,
+      status,
+      endedAt,
+      updatedAt: endedAt ?? "2026-12-10T10:00:00.000Z",
+    });
+    const snapshot = (runs: ReadonlyArray<ReturnType<typeof run>>) =>
+      AsyncResult.success({
+        workflows: [],
+        runs,
+        questions: [],
+        definition: { revision: 1, problem: null },
+      });
+    // The live runs list, as the Workflows page's subscription delivers it.
+    const liveAtom = Atom.make<unknown>(snapshot([run("bot", "run-1", "running", null)]));
+    state.liveAtom = liveAtom;
+    const registry = AtomRegistry.make();
+    await using _ = await desktop();
+    await using screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <ProjectBotsPanel
+          environmentId={environmentId}
+          project={projectPath}
+          onSelectProject={vi.fn()}
+          onOpenRun={vi.fn()}
+          onOpenDefinitions={vi.fn()}
+        />
+      </RegistryContext.Provider>,
+    );
+    await expect.element(screen.getByRole("button", { name: "Add bot" })).toBeVisible();
+    state.refresh.mockReset();
+
+    // A bot task started from the room, or anywhere else, finishes: its spend and active runs changed.
+    registry.set(
+      liveAtom,
+      snapshot([run("bot", "run-1", "completed", "2026-12-10T10:05:00.000Z")]),
+    );
+    await expect.poll(() => state.refresh.mock.calls.length).toBe(1);
+
+    // Another workflow's run doesn't touch the bots list.
+    registry.set(
+      liveAtom,
+      snapshot([
+        run("bot", "run-1", "completed", "2026-12-10T10:05:00.000Z"),
+        run("team", "run-2", "running", null),
+      ]),
+    );
+    await screen.getByRole("button", { name: "Add bot" }).hover();
+    expect(state.refresh).toHaveBeenCalledTimes(1);
   });
 
   it("refuses Codex and auto-uncaps Antigravity in Add bot, and preserves agent.options on Edit", async () => {
