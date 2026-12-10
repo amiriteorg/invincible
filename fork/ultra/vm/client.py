@@ -78,32 +78,36 @@ def frame(kind, body=b""):
 
 
 class Link:
+    """The connection, read through one buffer: what comes in the same read as the broker's answer is its first frames."""
+
     def __init__(self, sock):
         self.sock = sock
         self.lock = threading.Lock()
+        self.buffer = b""
 
     def send(self, kind, body=b""):
         with self.lock:
             self.sock.sendall(frame(kind, body))
 
     def exact(self, n):
-        data = b""
-        while len(data) < n:
-            chunk = self.sock.recv(n - len(data))
+        while len(self.buffer) < n:
+            chunk = self.sock.recv(max(n - len(self.buffer), 4096))
             if not chunk:
                 return None
-            data += chunk
+            self.buffer += chunk
+        data, self.buffer = self.buffer[:n], self.buffer[n:]
         return data
 
     def line(self):
-        data = b""
-        while not data.endswith(b"\n"):
-            if len(data) > LINE_MAX:
+        while b"\n" not in self.buffer:
+            if len(self.buffer) > LINE_MAX:
                 raise Refused("the broker's answer is too long")
             chunk = self.sock.recv(4096)
             if not chunk:
                 raise Refused("the broker closed the connection without an answer")
-            data += chunk
+            self.buffer += chunk
+        end = self.buffer.index(b"\n") + 1
+        data, self.buffer = self.buffer[:end], self.buffer[end:]
         return data
 
 
@@ -184,8 +188,11 @@ def main(argv):
             print("invz-vm client: the broker ended the connection", file=sys.stderr, flush=True)
             return 1
         kind, size = chr(head[0]), struct.unpack(">I", head[1:])[0]
+        # Its size first: a frame longer than one may be is never read, nor waited for.
+        if size > FRAME_MAX:
+            refuse(f"a {kind!r} frame of {size} bytes from the broker, longer than a frame may be")
         body = link.exact(size) if size else b""
-        if size > FRAME_MAX or body is None:
+        if body is None:
             print("invz-vm client: a broken frame from the broker", file=sys.stderr, flush=True)
             return 1
         if kind == "O":
@@ -194,12 +201,16 @@ def main(argv):
         elif kind == "X":
             err.write(body)
             err.flush()
-        elif kind == "Z" and size == 4:
+        elif kind == "Z":
+            if size != 4:
+                refuse(f"the command's exit isn't 4 bytes but {size}: the broker's stream is broken")
             code = struct.unpack(">i", body)[0]
             return code if code >= 0 else 128 - code
         elif kind == "F":
             print(f"invz-vm client: the VM couldn't run it: {body.decode(errors='replace')}", file=sys.stderr, flush=True)
             return 1
+        elif kind not in ("S", "P"):
+            refuse(f"a frame of type {kind!r} from the broker, which sends none")
         # S and P (the supervisor's and the command's pids) are the broker's to use.
 
 

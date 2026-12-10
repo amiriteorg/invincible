@@ -36,6 +36,8 @@ const status = (code: number) => {
 function standIn(
   socket: string,
   answer: (request: Record<string, unknown>) => Record<string, unknown>,
+  /** Frames written with the answer, in the same write, as a broker's first frame can follow its answer in one read. */
+  withAnswer: Buffer = Buffer.alloc(0),
 ) {
   const seen = {
     connections: 0,
@@ -59,7 +61,9 @@ function standIn(
         seen.request = JSON.parse(data.subarray(0, at).toString());
         data = data.subarray(at + 1);
         lined = true;
-        conn.write(`${JSON.stringify(answer(seen.request!))}\n`);
+        conn.write(
+          Buffer.concat([Buffer.from(`${JSON.stringify(answer(seen.request!))}\n`), withAnswer]),
+        );
       }
       while (data.length >= 5) {
         const size = data.readUInt32BE(1);
@@ -283,6 +287,52 @@ NodeTest.test(
       NodeAssert.ok(killed.seen.ended);
     } finally {
       await killed.close();
+    }
+  },
+);
+
+NodeTest.test(
+  "the broker's first frame in the same read as its answer is kept for the frames, and E still goes",
+  NEEDS_PYTHON,
+  async () => {
+    const w = world();
+    const broker = standIn(w.socket, () => ({ ok: true }), frame("S", "41 1700000000"));
+    await broker.listen();
+    try {
+      const run = client(w);
+      await run.first(broker.frameOf("E"));
+      broker.seen.conn!.write(Buffer.concat([frame("O", "out\n"), frame("Z", status(0))]));
+      NodeAssert.deepEqual(await run.exited, { code: 0, signal: null });
+      NodeAssert.equal(run.out(), "out\n");
+    } finally {
+      await broker.close();
+    }
+  },
+);
+
+NodeTest.test(
+  "a frame the client can't take ends it as refused: a Z that isn't 4 bytes, one longer than a frame may be",
+  NEEDS_PYTHON,
+  async () => {
+    const w = world();
+    for (const [sent, why] of [
+      [frame("Z", Buffer.from([0, 3])), /exit isn't 4 bytes/],
+      [
+        Buffer.concat([Buffer.from("O"), Buffer.from([0, 0x10, 0, 1])]),
+        /longer than a frame may be/,
+      ],
+    ] as const) {
+      const broker = standIn(w.socket, () => ({ ok: true }));
+      await broker.listen();
+      try {
+        const run = client(w);
+        await run.first(broker.frameOf("E"));
+        broker.seen.conn!.write(sent);
+        NodeAssert.deepEqual(await run.exited, { code: 78, signal: null });
+        NodeAssert.match(run.err(), why);
+      } finally {
+        await broker.close();
+      }
     }
   },
 );
