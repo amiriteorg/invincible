@@ -98,8 +98,9 @@ Both room modes share `rooms/<project>` in the store:
   stopped or cancelled. Another run can then open the room. A paused run keeps its claim until it goes on or is
   cancelled.
 - **Readers.** The room workflow and the bot read a claim without a thread as no room.
-- **Another room.** Close the room by deleting its Room thread in the sidebar. Open room in the Bots panel
-  (`bots.openRoom`) then sees the thread is gone, clears `rooms/<project>` and opens a keeper-less room in its place.
+- **Another room.** Close the room by deleting its Room thread in the sidebar. If the Bots panel was open meanwhile,
+  press its Refresh first, as its list may still show the old room and hide Open room. Open room (`bots.openRoom`)
+  then sees the thread is gone, clears `rooms/<project>` and opens a keeper-less room in its place.
   `room-open` doesn't look at the thread, so it still finds the old entry: open the next room from the panel.
   `t3_workflow` (the CLI's `invapp workflow store` and the MCP tool) refuses to write `rooms/` keys, and says so.
 
