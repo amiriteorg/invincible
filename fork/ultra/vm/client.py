@@ -155,7 +155,8 @@ def main(argv):
         sock.settimeout(ANSWER)
         sock.connect(address)
         link = Link(sock)
-        request = {"op": "exec", "project": project, "cwd": cwd, "argv": command, "tty": False}
+        # Its server hardens the host's git in a routed project (sandbox step 2b): without this, the broker starts no VM.
+        request = {"op": "exec", "project": project, "cwd": cwd, "argv": command, "tty": False, "hostGitHardened": True}
         sock.sendall(json.dumps(request).encode() + b"\n")
         answer = json.loads(link.line())
     except (OSError, ValueError) as error:
