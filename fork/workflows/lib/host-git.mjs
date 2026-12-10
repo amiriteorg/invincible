@@ -68,15 +68,18 @@ const exists = (path) => {
   }
 };
 
-// Who stands in for root as the route file's owner: root, but in tests (as RouteOwner does on the server).
+// Who stands in for root as the route file's owner, and where the walk of the folders above it stops: root and /, but
+// in tests, whose folders above their own tree may be anyone's (as RouteOwner and RouteTop do on the server).
 let routeOwner = 0;
+let routeTop = "/";
 
-/** For tests alone, which hostGit.test.ts checks: who stands in for root as the route file's owner. */
-export const routeOwnerForTests = (owner) => {
+/** For tests alone, which hostGit.test.ts checks: who stands in for root as the route file's owner, and the walk's top. */
+export const routeOwnerForTests = (owner, top = "/") => {
   routeOwner = owner;
+  routeTop = top;
 };
 
-/** Why `folder` and each folder above it, to /, isn't root's alone (or the owner's, in tests), or null. */
+/** Why `folder` and each folder above it, to the walk's top, isn't root's alone (or the owner's, in tests), or null. */
 function trustedFolders(folder) {
   for (let at = folder; ; at = NodePath.dirname(at)) {
     const stat = NodeFS.lstatSync(at);
@@ -89,7 +92,7 @@ function trustedFolders(folder) {
     if ((stat.mode & 0o022) !== 0 && !sticky) {
       return `the folder ${at} above the route file is root's, but others can write it`;
     }
-    if (at === "/") return null;
+    if (at === routeTop || at === "/") return null;
   }
 }
 

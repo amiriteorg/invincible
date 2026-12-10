@@ -878,7 +878,10 @@ NodeTest.test(
   },
 );
 
-/** A project the route file names, as root's would (fork/adr/0005), with the test's user as root, for `body`. */
+/**
+ * A project the route file names, as root's would (fork/adr/0005), with the test's user as root and `root`, its own
+ * folder, as the top of the walk above it (the folders above may be anyone's: Ultra runs tests in a user namespace).
+ */
 const routed = async (
   root: string,
   project: string,
@@ -896,7 +899,7 @@ const routed = async (
   );
   const before = process.env.INVAPP_VM_ROUTE;
   process.env.INVAPP_VM_ROUTE = routeFile;
-  routeOwnerForTests(process.getuid?.() ?? 0);
+  routeOwnerForTests(process.getuid?.() ?? 0, root);
   try {
     await body();
   } finally {

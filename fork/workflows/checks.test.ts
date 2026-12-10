@@ -335,8 +335,8 @@ NodeTest.test(
       });
       NodeFS.writeFileSync(routeFile, route);
       process.env.INVAPP_VM_ROUTE = routeFile;
-      // The test's user stands in for root, whose the route file is.
-      routeOwnerForTests(process.getuid?.() ?? 0);
+      // The test's user stands in for root, whose the route file is, and its folder for /.
+      routeOwnerForTests(process.getuid?.() ?? 0, root);
       const marker = NodePath.join(root, "ran");
       const check = (cwd: string) =>
         runChecks({ command: `touch ${JSON.stringify(marker)}`, cwd, timeoutMs: 10_000 });
