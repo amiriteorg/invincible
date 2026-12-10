@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   isKeeperlessRoomRejectionError,
+  keeperlessSendBlocked,
   rerouteRejectedKeeperlessSend,
   resolveKeeperlessRoomRoute,
   resolvePendingRoomSendKey,
@@ -150,6 +151,39 @@ describe("botRoomComposer", () => {
       }),
     ).toBe("blocked");
     expect(nonTextWarned).toBe(true);
+  });
+
+  it("refuses a room send while an image is still preparing, and clears the thread error after one that went through", async () => {
+    // CodeRabbit r4866666167: a pasted image still being prepared isn't an attachment yet, but would be dropped.
+    expect(
+      keeperlessSendBlocked({
+        directAnnotation: null,
+        draftHasNonPromptContent: false,
+        preparingImages: 1,
+      }),
+    ).toBe(true);
+    expect(
+      keeperlessSendBlocked({
+        directAnnotation: null,
+        draftHasNonPromptContent: false,
+        preparingImages: 0,
+      }),
+    ).toBe(false);
+    // CodeRabbit r4866666161: a send that goes through clears an earlier failure's thread error.
+    let cleared = 0;
+    const ok = await sendKeeperlessRoomDraft({
+      promptAtSend: "@docs again",
+      idempotencyKey: "room-key-ok",
+      clearDraft: () => {},
+      readCurrentDraft: () => "",
+      restoreDraft: () => {},
+      send: async () => true,
+      onSent: () => {
+        cleared += 1;
+      },
+    });
+    expect(ok).toBe(true);
+    expect(cleared).toBe(1);
   });
 
   it("counts every structured part of a send as content bots.send can't deliver", () => {

@@ -116,6 +116,7 @@ import {
   BOT_ROOM_NON_TEXT_WARNING,
   BOT_ROOM_POST_WARNING_TITLE,
   BOT_ROOM_REJECTED_TITLE,
+  keeperlessSendBlocked,
   rerouteRejectedKeeperlessSend,
   sendHasNonPromptContent,
   resolveKeeperlessRoomRoute,
@@ -647,7 +648,13 @@ export function useComposerSend(input: ComposerSendInput) {
     };
     // Keeper-less bot rooms never start an agent turn; route known keeper-less rooms straight to bots.send.
     if (roomRoute.kind === "keeperless" && activeProject !== null) {
-      if (directAnnotation || draftHasNonPromptContent(composerDraftTarget)) {
+      if (
+        keeperlessSendBlocked({
+          directAnnotation,
+          draftHasNonPromptContent: draftHasNonPromptContent(composerDraftTarget),
+          preparingImages: countPreparingComposerImages(composerTargetKey(composerDraftTarget)),
+        })
+      ) {
         toastManager.add(
           stackedThreadToast({
             type: "warning",
@@ -723,6 +730,7 @@ export function useComposerSend(input: ComposerSendInput) {
           });
           return result.ok;
         },
+        onSent: () => setThreadError(activeThread.id, null),
       });
       return;
     }

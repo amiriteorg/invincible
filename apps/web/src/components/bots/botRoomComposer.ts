@@ -129,10 +129,13 @@ export async function sendKeeperlessRoomDraft(input: {
     readonly idempotencyKey: string;
   }) => void;
   readonly send: (trimmed: string, idempotencyKey: string) => Promise<boolean>;
+  /** After a send that went through, as an earlier failure's thread error no longer applies. */
+  readonly onSent?: () => void;
 }): Promise<boolean> {
   const trimmed = input.promptAtSend.trim();
   input.clearDraft();
   const ok = await input.send(trimmed, input.idempotencyKey);
+  if (ok) input.onSent?.();
   if (!ok) {
     if (input.readCurrentDraft() === "") {
       input.restoreDraft(input.promptAtSend);
@@ -144,6 +147,20 @@ export async function sendKeeperlessRoomDraft(input: {
     }
   }
   return ok;
+}
+
+/**
+ * Whether a known keeper-less room's send must be refused for carrying more than text, which `bots.send` can't
+ * deliver, so the draft keeps it.
+ */
+export function keeperlessSendBlocked(input: {
+  readonly directAnnotation: unknown;
+  readonly draftHasNonPromptContent: boolean;
+  readonly preparingImages: number;
+}): boolean {
+  return (
+    Boolean(input.directAnnotation) || input.draftHasNonPromptContent || input.preparingImages > 0
+  );
 }
 
 /** Whether a send carries anything besides its text, which `bots.send` can't deliver. */
