@@ -155,20 +155,15 @@ const attributesIgnored = () => {
 };
 
 /**
- * git's environment in `cwd`: `env` as it is where no route names the project, else told its repository as the project
- * records it, hardened. Throws, saying why, for what host git there would read that the VM could have written.
+ * Where `at`, a real path, is for the host: in a routed project's folders, or in a worktree its .git records (`at` or
+ * the folder above it that holds a `.git`, as git finds one); null where in neither. Throws where it can't be told.
  */
-export function hostGitEnv(cwd, env) {
-  const routes = routedProjects();
-  if (routes.length === 0) return env;
-  const at = real(cwd) ?? cwd;
-  let place = null;
+function placeIn(at, routes) {
+  let root = at;
+  while (root !== "/" && !exists(NodePath.join(root, ".git"))) root = NodePath.dirname(root);
   for (const route of routes) {
-    if (inside(at, route.project)) {
-      place = { route, gitDir: route.git, workTree: route.project };
-      break;
-    }
-    const record = recordOf(route.git, at);
+    if (inside(at, route.project)) return { route, gitDir: route.git, workTree: route.project };
+    const record = recordOf(route.git, root);
     if (record !== null) {
       // GIT_COMMON_DIR rules config and objects, but git (2.39 to 2.55) still takes refs from the commondir file: one
       // naming another repository is refused, not just outranked.
@@ -177,8 +172,7 @@ export function hostGitEnv(cwd, env) {
       if (named !== route.git) {
         throw new Error(`${record}/commondir names ${named ?? "nothing"}, not ${route.git}`);
       }
-      place = { route, gitDir: record, workTree: at };
-      break;
+      return { route, gitDir: record, workTree: root };
     }
     if (inside(at, route.worktrees)) {
       throw new Error(
@@ -186,6 +180,17 @@ export function hostGitEnv(cwd, env) {
       );
     }
   }
+  return null;
+}
+
+/**
+ * git's environment in `cwd`: `env` as it is where no route names the project, else told its repository as the project
+ * records it, hardened. Throws, saying why, for what host git there would read that the VM could have written.
+ */
+export function hostGitEnv(cwd, env) {
+  const routes = routedProjects();
+  if (routes.length === 0) return env;
+  const place = placeIn(real(cwd) ?? cwd, routes);
   if (place === null) return env;
   const { route, gitDir, workTree } = place;
   const repository = notAFolder(route.git);

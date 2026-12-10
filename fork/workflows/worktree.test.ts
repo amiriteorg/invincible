@@ -749,6 +749,13 @@ NodeTest.test(
           branchHead({ path, branch: "part" }),
           /commondir names .*elsewhere\.git, not .*project\/\.git/,
         );
+        // A folder in the worktree is the worktree's, as git finds its repository from there too.
+        const inner = NodePath.join(path, "inner");
+        NodeFS.mkdirSync(inner);
+        await NodeAssert.rejects(
+          branchHead({ path: inner, branch: "part" }),
+          /commondir names .*elsewhere\.git, not .*project\/\.git/,
+        );
         NodeFS.writeFileSync(commondir, "../..\n");
         NodeAssert.equal(await branchHead({ path, branch: "part" }), ours);
         await readTree(path);

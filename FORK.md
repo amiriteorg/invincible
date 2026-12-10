@@ -679,15 +679,15 @@ an agent there reaches that project and nothing else of the zone: not its databa
   for their agents, by the commit's own name and never past a deadline: the PR loop and the team push the commit their
   checks passed, and the bots their branch's head. An agent in a VM has no credentials to push with.
 - **The host's git in a routed project.** T3's own (every call `VcsProcess` makes, and the driver's, which spawns git
-  itself for commits from the UI and a thread's `git worktree add`: `apps/server/src/fork/hostGit.ts`) and the workflows'
-  (`fork/workflows/lib/host-git.mjs`) are told the repository as checked (`GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE`),
-  never by a worktree's `.git` file, and run no hook at all (`core.hooksPath` off on git's command line, after any the
-  driver sets for approved hooks, and each hook a config names off, which git 2.54 and later run besides), and no
-  fsmonitor, external diff, ssh command, credential helper or gpg program from any config file, with attributes from
-  the empty tree: no merge driver, filter or textconv a worktree names (git 2.40 or later). Refused: a worktree whose `.git` file or `commondir` names another repository
-  (git takes refs from `commondir` whatever `GIT_COMMON_DIR` says), a worktree's own `config.worktree` and submodules'
-  git unless the route allows them (`"gitAllow"`), and a repository of its own in the project's folders. A project with
-  no route keeps its hooks.
+  itself for commits from the UI and a thread's `git worktree add`: `apps/server/src/fork/hostGit.ts`) and the
+  workflows' (`fork/workflows/lib/host-git.mjs`) are told the repository as checked (`GIT_DIR`, `GIT_COMMON_DIR`,
+  `GIT_WORK_TREE`), from any folder in it, never by a worktree's `.git` file, and run no hook at all (`core.hooksPath`
+  off on git's command line, after any the driver sets for approved hooks, and each hook a config names off, which git
+  2.54 and later run besides), and no fsmonitor, external diff, ssh command, credential helper or gpg program from any
+  config file, with attributes from the empty tree: no merge driver, filter or textconv a worktree names (git 2.40 or
+  later). Refused: a worktree whose `.git` file or `commondir` names another repository (git takes refs from `commondir`
+  whatever `GIT_COMMON_DIR` says), a worktree's own `config.worktree` and submodules' git unless the route allows them
+  (`"gitAllow"`), and a repository of its own in the project's folders. A project with no route keeps its hooks.
 - **A command.** Its supervisor in the VM (`sv.py`) takes its environment in a frame, never through Docker, gives it the
   only stdin EOF it gets (Kata passes none on), and, as its subreaper, kills every process under it when the client goes,
   in whatever group or session. `stop` is the one kill that never depends on the VM's side.
