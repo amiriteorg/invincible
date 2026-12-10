@@ -4345,7 +4345,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       contextRecords={composerContextRecords}
                       theme={resolvedTheme}
                     />
-                  ) : showProviderUnavailable ? (
+                  ) : showProviderUnavailable && !keeperlessRoom ? (
                     gt`Enable a provider in Settings`
                   ) : prompt.length === 0 && offeredPromptSuggestion !== null ? (
                     <span dir="auto" className="block truncate text-start">
@@ -4547,7 +4547,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                               : gt`Type your own answer, or leave this blank to use the selected option`
                           : projectSelectionRequired
                             ? gt`Choose a project above to start a thread`
-                            : showProviderUnavailable
+                            : showProviderUnavailable && !keeperlessRoom
                               ? gt`Enable a provider in Settings to send a message`
                               : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
                     }

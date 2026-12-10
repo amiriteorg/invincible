@@ -86,6 +86,8 @@ it("a keeper-less room whose history's provider is switched off still sends to t
   await expect.element(page.getByText("Answer 0 for bot-room:off.")).toBeVisible();
 
   await expect.element(page.getByText("Messages go to this room's bots")).toBeVisible();
+  // Send works here, so the composer must not tell the user to enable a provider first.
+  await expect.element(page.getByText(/Enable a provider/)).not.toBeInTheDocument();
 
   await userEvent.type(page.getByTestId("composer-editor"), "hello bots");
   await userEvent.keyboard("{Enter}");
