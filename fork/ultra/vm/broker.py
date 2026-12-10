@@ -30,6 +30,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -275,14 +276,22 @@ def config_names(fd, path):
     if len(text) > CONFIG_MAX:
         raise Refused(f"{shown(path)}/.git/config is larger than {CONFIG_MAX} bytes, too large to check")
     try:
-        ran = subprocess.run(
-            ["git", "config", "--file", "-", "--no-includes", "--null", "--name-only", "--list"],
-            input=text,
-            capture_output=True,
-            timeout=30,
-            cwd="/",
-            env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "LANG": "C.UTF-8", "GIT_CONFIG_NOSYSTEM": "1"},
-        )
+        # From an empty folder of its own, no further than which git looks for a repository: one at / isn't read.
+        with tempfile.TemporaryDirectory(prefix="invz-vm-config-") as empty:
+            ran = subprocess.run(
+                ["git", "config", "--file", "-", "--no-includes", "--null", "--name-only", "--list"],
+                input=text,
+                capture_output=True,
+                timeout=30,
+                cwd=empty,
+                env={
+                    "PATH": "/usr/bin:/bin",
+                    "HOME": "/nonexistent",
+                    "LANG": "C.UTF-8",
+                    "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_CEILING_DIRECTORIES": os.path.dirname(empty),
+                },
+            )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise Refused(f"{shown(path)}/.git/config can't be read by git here: {error}") from None
     if ran.returncode != 0:
