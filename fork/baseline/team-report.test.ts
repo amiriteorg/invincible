@@ -9,6 +9,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
+import * as NodeURL from "node:url";
 
 import {
   BEST_MIN_DELTA,
@@ -17,6 +18,7 @@ import {
   drawStratifiedSample,
   formatMarkdown,
   pairedBootstrap,
+  reportsDisagree,
   scoreRun,
   validateSplits,
   causeTable,
@@ -292,6 +294,67 @@ NodeTest.test("BEST verdict on 24 held-out tasks x 1 pass x 5 arms (A-E) with in
   NodeAssert.match(md, /Verdict:\s+\*\*BEST\*\*/u);
   NodeAssert.match(md, /95% CI/u);
 });
+
+/** Frozen through: a report that writes into what it was given throws, where it would have changed a later report. */
+function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {
+    for (const key of Object.keys(value)) deepFreeze((value as Record<string, unknown>)[key]);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+/** Every task's A needs a person on 2 of 10 passes and B on 3: the report the determinism tests compute, inputs frozen. */
+function exactReport() {
+  const manifest = deepFreeze(makeManifest(20, { sharedCount: 4 }));
+  const sources = deepFreeze(
+    makeDataset(
+      manifest,
+      ["A", "B"],
+      (_i, _t, arm, passIdx) => ({ pass: arm === "A" ? passIdx >= 2 : passIdx >= 3 }),
+      10,
+    ),
+  );
+  return analyzeTeamReport({
+    manifest,
+    splits: deepFreeze(makeSplits(manifest)),
+    sources,
+    arms: ["A", "B"],
+    expectedPasses: 10,
+    bootstrapSamples: 1000,
+    bootstrapSeed: "fixed-seed",
+  });
+}
+// Before any test runs, so the file's last test can ask for the same report once the others have shaped the JIT (10 Dec:
+// V8's optimized code gave one bootstrap's interval another's bound, only after the tests before it had run).
+const FIRST_REPORT = exactReport();
+
+NodeTest.test(
+  "reportsDisagree: numbers to 1e-12, everything else exactly, with the first path apart",
+  () => {
+    const report = {
+      verdict: "BEST",
+      arms: { A: { rate: { mean: 0.2, ci: { lo: 0.1, hi: 0.3 } } } },
+      reasons: ["x"],
+    };
+    NodeAssert.equal(reportsDisagree(report, structuredClone(report)), null);
+    const near = structuredClone(report);
+    near.arms.A.rate.ci.lo = 0.1 + 1e-13;
+    NodeAssert.equal(reportsDisagree(report, near), null);
+    const apart = structuredClone(report);
+    apart.arms.A.rate.ci.lo = 0.8;
+    NodeAssert.equal(reportsDisagree(report, apart), "report.arms.A.rate.ci.lo: 0.1 against 0.8");
+    NodeAssert.match(
+      reportsDisagree(report, { ...report, verdict: "NOT BEST" }) ?? "",
+      /^report\.verdict: /u,
+    );
+    NodeAssert.match(
+      reportsDisagree(report, { ...report, reasons: [] }) ?? "",
+      /^report\.reasons\.0: /u,
+    );
+    NodeAssert.match(reportsDisagree({ a: Number.NaN }, { a: Number.NaN }) ?? "none", /none/u);
+  },
+);
 
 NodeTest.test(
   "paired bootstrap is deterministic and enforces exact 0.10 boundary and lo > 0",
@@ -1038,6 +1101,94 @@ NodeTest.test(
     NodeAssert.equal(json.calibrationIgnored, 1);
     NodeAssert.match(NodeFS.readFileSync(outMd, "utf8"), /Verdict:\s+\*\*BEST\*\*/u);
 
+    // The report holds nothing of the run (no time, no path of its own, no process's state): a second protocol run, in
+    // a process of its own, writes the same JSON byte for byte, or the --jitless recheck would refuse every verdict.
+    const againJson = NodePath.join(dir, "again.json");
+    const again = NodeChildProcess.spawnSync(
+      process.execPath,
+      [
+        REPORT_CLI,
+        "--manifest",
+        manifestFile,
+        "--splits",
+        splitsFile,
+        "--run",
+        teamDir,
+        "--run",
+        claudeDir,
+        "--run",
+        opencodeDir,
+        "--arms",
+        "A,B,C,D,E",
+        "--json",
+        againJson,
+      ],
+      { encoding: "utf8" },
+    );
+    NodeAssert.equal(again.status, 0, again.stdout + again.stderr);
+    NodeAssert.equal(NodeFS.readFileSync(againJson, "utf8"), NodeFS.readFileSync(outJson, "utf8"));
+
+    // A verdict stands only where a --jitless recheck agrees: the main process skewed (every numeric sort reversed, so
+    // each interval's ends swap, through a preload the recheck doesn't get) gives no verdict, and writes nothing.
+    const skew = NodePath.join(dir, "skew.mjs");
+    NodeFS.writeFileSync(
+      skew,
+      "for (const proto of [Array.prototype, Float64Array.prototype]) {\n" +
+        "  const sort = proto.sort;\n" +
+        "  proto.sort = function (...args) {\n" +
+        "    const sorted = sort.apply(this, args);\n" +
+        '    return typeof sorted[0] === "number" ? sorted.reverse() : sorted;\n' +
+        "  };\n}\n",
+    );
+    const protocolArgs = [
+      REPORT_CLI,
+      "--manifest",
+      manifestFile,
+      "--splits",
+      splitsFile,
+      "--run",
+      teamDir,
+      "--run",
+      claudeDir,
+      "--run",
+      opencodeDir,
+      "--arms",
+      "A,B,C,D,E",
+    ];
+    const skewedJson = NodePath.join(dir, "skewed.json");
+    const skewedMd = NodePath.join(dir, "skewed.md");
+    const skewed = NodeChildProcess.spawnSync(
+      process.execPath,
+      [
+        "--import",
+        NodeURL.pathToFileURL(skew).href,
+        ...protocolArgs,
+        "--json",
+        skewedJson,
+        "--md",
+        skewedMd,
+      ],
+      { encoding: "utf8" },
+    );
+    NodeAssert.equal(skewed.status, 1, skewed.stdout + skewed.stderr);
+    NodeAssert.match(
+      skewed.stderr,
+      /^the bootstrap disagreed with itself: no verdict \(report\.arms\.[A-E]\..*\)$/mu,
+    );
+    NodeAssert.equal(skewed.stdout, "", "no verdict printed");
+    NodeAssert.ok(
+      !NodeFS.existsSync(skewedJson) && !NodeFS.existsSync(skewedMd),
+      "nothing written",
+    );
+    // Exploration takes no recheck: skewed alike, it still prints its development-only report.
+    const exploredSkewed = NodeChildProcess.spawnSync(
+      process.execPath,
+      ["--import", NodeURL.pathToFileURL(skew).href, ...protocolArgs, "--bootstrap", "500"],
+      { encoding: "utf8" },
+    );
+    NodeAssert.equal(exploredSkewed.status, 0, exploredSkewed.stdout + exploredSkewed.stderr);
+    NodeAssert.match(exploredSkewed.stdout, /development-only/u);
+
     // The same runs without arm E, or with fewer resamples, are exploration: development-only, never BEST.
     for (const off of [
       ["--arms", "A,B,C,D"],
@@ -1450,5 +1601,17 @@ NodeTest.test(
     NodeAssert.deepEqual(b.causes.byArm.A, { "wrong change": 1 });
     delete b.causes;
     NodeAssert.deepEqual(b, a, "the report is otherwise the same");
+  },
+);
+
+NodeTest.test(
+  "the report on frozen inputs is the same twice at the end of the file as before any test ran",
+  () => {
+    const again = exactReport();
+    NodeAssert.deepEqual(again, FIRST_REPORT);
+    NodeAssert.deepEqual(exactReport(), FIRST_REPORT);
+    // Its known bounds: every task's needs-human share is 0.2, so every resample's mean is too.
+    NodeAssert.ok(Math.abs(again.arms.A!.needsHumanRate.ci.lo - 0.2) < 1e-12);
+    NodeAssert.ok(Math.abs(again.arms.A!.unattendedCleanSuccessRate.ci.lo - 0.8) < 1e-12);
   },
 );

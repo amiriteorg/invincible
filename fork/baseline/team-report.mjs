@@ -2,6 +2,7 @@
 // Deterministic, read-only paired-bootstrap reporter for the team benchmark (fork/baseline/).
 // Enforces the pre-committed BEST rule (N >= 15 pinned held-out split, completeness gate, uniform clean+within-budget discounting,
 // needs_human paired 95% CI lo > 0 & delta >= 0.10, asked non-regression, shared-split safety, and cost/wall intervals).
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -39,37 +40,6 @@ function parseFiniteNumber(value) {
 }
 
 /** Deterministic xoshiro128** PRNG seeded from SHA-256(seedText) with rejection-sampled nextInt. */
-function makeRng(seedText) {
-  const digest = NodeCrypto.createHash("sha256").update(String(seedText)).digest();
-  let s0 = digest.readUInt32LE(0);
-  let s1 = digest.readUInt32LE(4);
-  let s2 = digest.readUInt32LE(8);
-  let s3 = digest.readUInt32LE(12);
-  if ((s0 | s1 | s2 | s3) === 0) s0 = 1;
-  const rotl = (x, k) => ((x << k) | (x >>> (32 - k))) >>> 0;
-  const nextU32 = () => {
-    const result = Math.imul(rotl(Math.imul(s1, 5) >>> 0, 7), 9) >>> 0;
-    const t = (s1 << 9) >>> 0;
-    s2 = (s2 ^ s0) >>> 0;
-    s3 = (s3 ^ s1) >>> 0;
-    s1 = (s1 ^ s2) >>> 0;
-    s0 = (s0 ^ s3) >>> 0;
-    s2 = (s2 ^ t) >>> 0;
-    s3 = rotl(s3, 11);
-    return result;
-  };
-  const nextInt = (limit) => {
-    if (!Number.isInteger(limit) || limit <= 0) throw new Error(`invalid limit: ${limit}`);
-    if (limit === 1) return 0;
-    const threshold = (-limit >>> 0) % limit;
-    while (true) {
-      const value = nextU32();
-      if (value >= threshold) return value % limit;
-    }
-  };
-  return { nextU32, nextInt };
-}
-
 function quantile(sorted, p) {
   if (sorted.length === 0) return null;
   if (sorted.length === 1) return sorted[0];
@@ -94,11 +64,39 @@ export function pairedBootstrap(
   const n = values.length;
   if (n === 0) return null;
   const mean = values.reduce((sum, v) => sum + v, 0) / n;
-  const rng = makeRng(seed);
+  // xoshiro128**, seeded from the seed's sha256, its state in this function's own locals: with a generator's closure in
+  // the loop, V8's optimized code (Node 26.8.1, 10 Dec) gave one interval another call's bound, after enough earlier calls.
+  const digest = NodeCrypto.createHash("sha256").update(String(seed)).digest();
+  let s0 = digest.readUInt32LE(0);
+  let s1 = digest.readUInt32LE(4);
+  let s2 = digest.readUInt32LE(8);
+  let s3 = digest.readUInt32LE(12);
+  if ((s0 | s1 | s2 | s3) === 0) s0 = 1;
+  const threshold = (-n >>> 0) % n;
   const means = new Array(samples);
   for (let b = 0; b < samples; b += 1) {
     let total = 0;
-    for (let i = 0; i < n; i += 1) total += values[rng.nextInt(n)];
+    for (let i = 0; i < n; i += 1) {
+      let index = 0;
+      if (n !== 1) {
+        for (;;) {
+          const x = Math.imul(s1, 5) >>> 0;
+          const result = Math.imul(((x << 7) | (x >>> 25)) >>> 0, 9) >>> 0;
+          const t = (s1 << 9) >>> 0;
+          s2 = (s2 ^ s0) >>> 0;
+          s3 = (s3 ^ s1) >>> 0;
+          s1 = (s1 ^ s2) >>> 0;
+          s0 = (s0 ^ s3) >>> 0;
+          s2 = (s2 ^ t) >>> 0;
+          s3 = ((s3 << 11) | (s3 >>> 21)) >>> 0;
+          if (result >= threshold) {
+            index = result % n;
+            break;
+          }
+        }
+      }
+      total += values[index];
+    }
     means[b] = total / n;
   }
   means.sort((a, b) => a - b);
@@ -1180,6 +1178,45 @@ function parseCli(argv) {
   return opts;
 }
 
+/**
+ * Where two reports differ: the path of the first number apart by more than 1e-12, or of any other value not the same;
+ * null where they agree.
+ */
+export function reportsDisagree(a, b, path = "report") {
+  if (typeof a === "number" && typeof b === "number")
+    return Object.is(a, b) || Math.abs(a - b) <= 1e-12 ? null : `${path}: ${a} against ${b}`;
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object")
+    return Object.is(a, b) ? null : `${path}: ${JSON.stringify(a)} against ${JSON.stringify(b)}`;
+  if (Array.isArray(a) !== Array.isArray(b)) return `${path}: an array against an object`;
+  const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])];
+  for (const key of keys) {
+    const found = reportsDisagree(a[key], b[key], `${path}.${key}`);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+// A protocol verdict stands only where the same report, computed again under --jitless, agrees: on 10 Dec V8's optimized
+// code gave one bootstrap's interval another's bound (Node 26.8.1, test order dependent), and a JIT's quiet wrong
+// number would be a wrong verdict.
+const RECHECK_ENV = "TEAM_REPORT_JITLESS_RECHECK";
+function jitlessReport(argv) {
+  const child = NodeChildProcess.spawnSync(
+    process.execPath,
+    ["--jitless", import.meta.filename, ...argv],
+    {
+      encoding: "utf8",
+      env: { ...process.env, [RECHECK_ENV]: "1" },
+      maxBuffer: 1024 * 1024 * 1024,
+    },
+  );
+  if (child.status !== 0)
+    throw new Error(
+      `the --jitless recheck exited ${child.status ?? child.signal}: ${child.stderr.trim()}`,
+    );
+  return JSON.parse(child.stdout);
+}
+
 function main() {
   let opts;
   try {
@@ -1225,6 +1262,11 @@ function main() {
       arms,
       defaultBudget: opts.defaultBudget,
     });
+  // The recheck's own run: the report alone, written nowhere.
+  if (process.env[RECHECK_ENV] === "1") {
+    process.stdout.write(JSON.stringify(report));
+    return;
+  }
   const markdown = opts.causes
     ? `${formatMarkdown(report)}\n${formatCauses(report.causes)}`
     : formatMarkdown(report);
@@ -1242,6 +1284,24 @@ function main() {
     console.error(`${clash}: an output may not overwrite an input or the other output`);
     process.exitCode = 2;
     return;
+  }
+  // Exploration (development-only) and an inconclusive report need no recheck: neither is a verdict.
+  if (report.verdict === "BEST" || report.verdict === "NOT BEST") {
+    let disagreement;
+    try {
+      // Each as JSON carries it (NaN as null), the recheck's through its stdout.
+      disagreement = reportsDisagree(
+        JSON.parse(JSON.stringify(report)),
+        jitlessReport(process.argv.slice(2)),
+      );
+    } catch (error) {
+      disagreement = String(error.message ?? error);
+    }
+    if (disagreement !== null) {
+      console.error(`the bootstrap disagreed with itself: no verdict (${disagreement})`);
+      process.exitCode = 1;
+      return;
+    }
   }
   if (opts.jsonOut) NodeFS.writeFileSync(opts.jsonOut, `${JSON.stringify(report, null, 2)}\n`);
   if (opts.mdOut) NodeFS.writeFileSync(opts.mdOut, markdown);
