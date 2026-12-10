@@ -636,3 +636,156 @@ describe("host git elsewhere is as it was", () => {
     }),
   );
 });
+
+const REPO = NodePath.resolve(import.meta.dirname, "../../../..");
+const source = (file: string) => NodeFS.readFileSync(NodePath.join(REPO, file), "utf8");
+
+/** The server's source, its own and its packages', without tests, test kits or generated code. */
+const serverSource = () =>
+  [
+    "apps/server/src",
+    ...NodeFS.readdirSync(NodePath.join(REPO, "packages")).map((name) => `packages/${name}/src`),
+  ]
+    .filter((folder) => NodeFS.existsSync(NodePath.join(REPO, folder)))
+    .flatMap((folder) =>
+      NodeFS.readdirSync(NodePath.join(REPO, folder), { recursive: true, encoding: "utf8" })
+        .filter(
+          (file) =>
+            /\.(?:[cm]?[jt]s|tsx)$/.test(file) &&
+            !/\.(?:test|test-d|fixture|testkit)\.|\.d\.ts$|(?:^|\/)(?:_generated|testUtils|testkit)\//.test(
+              file,
+            ),
+        )
+        .map((file) => `${folder}/${file}`),
+    );
+
+/** Where the object literal holding `at` opens. */
+const openingBrace = (text: string, at: number) => {
+  let depth = 0;
+  for (let index = at - 1; index >= 0; index--) {
+    if (text[index] === "}") depth++;
+    if (text[index] !== "{") continue;
+    if (depth === 0) return index;
+    depth--;
+  }
+  return -1;
+};
+
+/** What `name` was last bound to before `at`: a `const`'s value, or a parameter's type. */
+const bindingOf = (text: string, at: number, name: string) => {
+  const binding = new RegExp(
+    `(?:const|let)\\s+(?:\\{[^}]*\\b${name}\\b[^}]*\\}|${name})\\s*=\\s*([^;]+);|\\b${name}\\s*:\\s*([A-Za-z][\\w.]*(?:\\["\\w+"\\])?)\\s*[,)]`,
+    "g",
+  );
+  const last = [...text.slice(0, at).matchAll(binding)].at(-1);
+  return (last?.[1] ?? last?.[2])?.replaceAll(/\s+/g, " ").trim();
+};
+
+// What runs a call through fork/hostGit.ts: VcsProcess (its layer routes each call), SourceControlHost's process (which
+// is VcsProcess's), or HostGit.routing itself.
+const ROUTED = [
+  /^yield\* VcsProcess\.VcsProcess$/,
+  /^VcsProcess\.VcsProcess\["Service"\]$/,
+  /^yield\* SourceControlHost\.SourceControlHost$/,
+  /^sourceControlHost\.process$/,
+  /^yield\* HostGit\.routing\(/,
+];
+
+/** Each git the server's source names for a spawn that isn't run through a routed binding: `file how`, and its line. */
+const gitOutsideTheLayers = () =>
+  serverSource().flatMap((file) => {
+    const text = source(file);
+    const site = (at: number, how: string) => ({
+      site: `${file} ${how}`,
+      line: text.slice(0, at).split("\n").length,
+    });
+    const named = [...text.matchAll(/\b(?:command|executable):\s*"git"/g)].flatMap((match) => {
+      const before = text.slice(0, openingBrace(text, match.index));
+      // An error's account of a call runs nothing.
+      if (/\bnew\s+[\w.]+\(\s*$/.test(before)) return [];
+      const run = /(\w+)\s*\.\s*run\(\s*$/.exec(before)?.[1];
+      const called = run ?? /(\w+)\(\s*$/.exec(before)?.[1];
+      const bound = called === undefined ? undefined : bindingOf(text, match.index, called);
+      if (bound !== undefined && ROUTED.some((form) => form.test(bound))) return [];
+      return [
+        site(match.index, called === undefined ? "value" : run ? `${run}.run(` : `${called}(`),
+      ];
+    });
+    const given = [...text.matchAll(/([\w.]+)\(\s*"git"\s*[,)]/g)].map((match) =>
+      site(match.index, `${match[1]}("git"`),
+    );
+    return [...named, ...given];
+  });
+
+// The rest, each with why it needn't be routed. A git spawn upstream adds fails here until it's routed, or listed.
+const NOT_ROUTED: ReadonlyArray<readonly [site: string, why: string]> = [
+  ['apps/server/src/checkpointing/CheckpointStore.ts vcsRegistry.get("git"', "a driver's name"],
+  [
+    'apps/server/src/fork/hostGit.ts NodeChildProcess.execFile("git"',
+    "the layer's own: git's version and the host's own config, from / with no repository",
+  ],
+  ["apps/server/src/fork/hostGit.ts placementOf(", "the driver's call, which it places"],
+  [
+    "apps/server/src/sourceControl/SourceControlDiscovery.ts value",
+    "the version probe, run through VcsProcess (below)",
+  ],
+  [
+    'apps/server/src/vcs/GitVcsDriverCore.ts resolveSpawnCommand("git"',
+    "the driver's own spawn, of what HostGit.placeDriverCall placed (below)",
+  ],
+  ["apps/server/src/vcs/GitVcsDriverCore.ts value", "gitCommandContext: how an error names a call"],
+  [
+    'apps/server/src/vcs/VcsProvisioningService.ts Effect.succeed("git"',
+    "the kind of repository to make",
+  ],
+  [
+    'packages/provider-acp/src/server/clientTerminals.ts resolveExecutable("git"',
+    "finds Git for Windows' bash for an agent's terminals; runs no git",
+  ],
+  [
+    'packages/provider-cursor/src/server/workspaceMcpServers.ts ChildProcess.make("git"',
+    "Cursor's, in its turns: a routed project admits no Cursor session (vmScope.ts)",
+  ],
+  [
+    'packages/provider-cursor/src/server/workspaceMcpServers.ts spawnAndCollect("git"',
+    "that spawn's name, for its errors",
+  ],
+  [
+    'packages/provider-testing/src/replayWorkspace.ts ChildProcess.make("git"',
+    "the replay test kit's fixture repository",
+  ],
+  [
+    'packages/shared/src/shell.ts resolveExecutable("git"',
+    "finds git's path on macOS; runs no git",
+  ],
+  ["packages/source-control-testing/src/TestSourceControlHost.ts run(", "a test double"],
+];
+
+describe("every git the server spawns goes through fork/hostGit.ts", () => {
+  it("each runs through VcsProcess, SourceControlHost's process or HostGit.routing, or is listed with why", () => {
+    const found = gitOutsideTheLayers();
+    assert.deepStrictEqual(
+      found.map(({ site }) => site).toSorted(),
+      NOT_ROUTED.map(([site]) => site).toSorted(),
+      found.map(({ site, line }) => `${site} (line ${line})`).join("\n"),
+    );
+  });
+
+  it("the layers route: VcsProcess's, SourceControlHost's process, the driver's spawn and discovery's probe", () => {
+    assert.include(
+      source("apps/server/src/vcs/VcsProcess.ts"),
+      "return VcsProcess.of({ run: yield* HostGit.routing(run, gitConfigEnv) });",
+    );
+    const host = source("apps/server/src/sourceControl/ServerSourceControlHost.ts");
+    assert.include(host, "const process = yield* VcsProcess.VcsProcess;");
+    assert.include(host, "process: { run: process.run },");
+    assert.match(
+      source("apps/server/src/vcs/GitVcsDriverCore.ts"),
+      /const placed = yield\* HostGit\.placeDriverCall\([\s\S]{0,200}?resolveSpawnCommand\("git", \[\], \{ env: placed\.env \}\)[\s\S]{0,600}?ChildProcess\.make\(executable, placed\.args, \{\s*cwd: commandInput\.cwd,\s*env: placed\.env,/,
+    );
+    assert.match(
+      source("apps/server/src/sourceControl/SourceControlDiscovery.ts"),
+      /const process = yield\* VcsProcess\.VcsProcess;[\s\S]*?return process\s*\.run\(\{\s*operation: "source-control\.discovery\.probe",\s*command: executable,/,
+    );
+  });
+});
