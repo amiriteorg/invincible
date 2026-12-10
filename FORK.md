@@ -341,6 +341,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `fork/workflows/pr-loop.ts`, `fork/workflows/lib/` (`loop.mjs`, `worktree.mjs`, `stall.mjs`, `breaker.mjs`, `record.mjs`), `fork/workflows/loop.test.ts`, `fork/workflows/stall.test.ts`, `fork/workflows/record.test.ts`                                   | The PR loop, a Workflow: a task to a pull request its checks, CI and reviews passed, for a person to merge                        |
 | `fork/workflows/team.ts`, `fork/workflows/TEAM.md`, `fork/workflows/lib/` (`team-part.ts`, `team.mjs`, `spend.mjs`, `deliver.mjs`), `fork/workflows/team.test.ts`, `fork/workflows/worktree.test.ts`                                                        | The team workflow, a Workflow: one task split across agents working at once, merged into one branch tested whole                  |
 | `fork/workflows/bot.ts`, `fork/workflows/BOTS.md`, `fork/workflows/lib/bot.mjs`, `fork/workflows/bot.test.ts`                                                                                                                                               | Bots, Workflows: a project's room, its keeper, and bots that answer, push a branch or open a PR, under a task's and a day's cap   |
+| `fork/workflows/tsconfig.json`, `fork/workflows/types/globals.d.ts`                                                                                                                                                                                         | The fork's workflows type-checked against the server's own types, by `fork/upstream-merge.sh --check`                             |
 | `fork/mini-build.sh`, `fork/mac/` (`build.sh`, `release.sh`, the release runner's `runner-job-started.sh` and `runner-job-completed.sh`)                                                                                                                    | The Mac app: built on a GitHub-hosted Mac (or the mini), signed on the release runner (or the MacBook)                            |
 | `fork/mobile/`                                                                                                                                                                                                                                              | The phone app's identity, its brand's stand-ins, look-throughs of a build, and its release                                        |
 | `fork/push/`                                                                                                                                                                                                                                                | A zone's Apple push sender                                                                                                        |
@@ -357,8 +358,9 @@ it checks the upstream files the fork edits against the table above, every file 
 actions and scripts they run, the rest) against the list of those a person has read as they are
 (`fork/reviewed-github.txt`: a new or changed one fails the check, by name, so its sync never lands by itself; read it,
 then put its line there), runs the fork's own tests (the wording's rules against upstream's new source, the
-source defaults, the test renames, the gate, signing, the phone config), and, with `INVAPP_BUILD_HOST`, builds on that
-machine and looks through the build with `fork/check-dist.mjs`. Then `fork/sync-ultra.sh --gate`. Before a sync with a new
+source defaults, the test renames, the gate, signing, the phone config), with `--check` type-checks the fork's workflows
+(`fork/workflows/tsconfig.json`: the daily sync's merge installs nothing, so its pull request's Fork check does it), and,
+with `INVAPP_BUILD_HOST`, builds on that machine and looks through the build with `fork/check-dist.mjs`. Then `fork/sync-ultra.sh --gate`. Before a sync with a new
 upstream commit lands, run `INVAPP_BUILD_HOST=root@<host> fork/sync-ultra.sh --baseline` from a clean checkout of the sync
 branch (it finds the upstream commit itself, the merge base with `upstream/main`, and lays the fork's `fork/` over it). A test
 of upstream's that fails there is upstream's own on Ultra, and one the gate would meet that isn't in
@@ -394,8 +396,9 @@ All builds and tests run on Ultra as `invbuild` (`fork/sync-ultra.sh`), never on
   minutes at most, then they run anyway, and `quiet.log` says so); nothing is run again. They run four test files at a time
   (`TESTS_WEB_WORKERS`), as upstream's CI does on its 4-vCPU runners: Vitest's default for Ultra's 32 threads slowed their
   clicks past the timing a test holds them to.
-- **Fork workflows** (`fork/workflows/*.ts`) load at runtime and are never type-checked, so a change to one is proven in
-  the real engine by a test that isn't committed: it copies them into a temporary `workflows` folder and runs
+- **Fork workflows** (`fork/workflows/*.ts`) load at runtime. `fork/upstream-merge.sh --check` type-checks them against
+  the server's own types (`fork/workflows/tsconfig.json`; `bot.ts` once #145 gives its helpers types), and a change to
+  one is proven in the real engine by a test that isn't committed: it copies them into a temporary `workflows` folder and runs
   `WorkflowRuntime.make` over the workflow migrations `WorkflowRuntime.test.ts` lists, with stand-in agents and forge.
   Under Vitest a file's helper imports aren't versioned (the runtime's resolve hook, in `WorkflowRuntime.ts`, doesn't
   reach them there), so a test that restarts the runtime onto changed helpers loads them from a fresh folder. The

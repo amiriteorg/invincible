@@ -241,6 +241,56 @@ for (const [why, files, named] of [
     NodeAssert.equal(checked.status, 0, checked.stdout + checked.stderr);
   });
 
+// --check type-checks fork/workflows with the repository's own compiler, which the daily sync's merge job (Node alone)
+// hasn't installed: there this test has nothing to run the check with.
+const TSGO = NodePath.join(import.meta.dirname, "..", "node_modules", ".bin", "effect-tsgo");
+
+NodeTest.test(
+  "--check fails where the fork's workflows don't type-check, by file and line, and passes where they do",
+  NodeFS.existsSync(TSGO) ? {} : { skip: "the repository's dependencies aren't installed" },
+  () => {
+    const { fork } = world({
+      upstream: { "a.txt": "one\n" },
+      edited: ["a.txt"],
+      fork: {
+        "a.txt": "one, the fork's\n",
+        "fork/workflows/tsconfig.json": `${JSON.stringify({
+          compilerOptions: { strict: true, noEmit: true, types: [] },
+          include: ["*.ts"],
+        })}\n`,
+        "fork/workflows/flow.ts": "export const runs: number = 1;\n",
+      },
+      reviewed: {},
+    });
+    // The compiler the check runs is the repository's: here, this checkout's.
+    NodeFS.symlinkSync(
+      NodePath.join(import.meta.dirname, "..", "node_modules"),
+      NodePath.join(fork, "node_modules"),
+    );
+    const typed = merge(fork, "--check");
+    NodeAssert.equal(typed.status, 0, typed.stdout + typed.stderr);
+    NodeAssert.match(typed.stdout, /^fork\/workflows: type-checked$/m);
+
+    write(fork, { "fork/workflows/flow.ts": 'export const runs: number = "one";\n' });
+    git(fork, "commit", "-qam", "a type error");
+    const wrong = merge(fork, "--check");
+    NodeAssert.equal(wrong.status, 1, wrong.stdout + wrong.stderr);
+    NodeAssert.match(wrong.stdout, /^ {2}fork\/workflows\/flow\.ts\(1,14\): error TS2322: /m);
+    NodeAssert.match(wrong.stdout, /^merge checks failed$/m);
+
+    // No tsconfig is no pass, and no compiler isn't either.
+    git(fork, "rm", "-q", "fork/workflows/tsconfig.json");
+    git(fork, "commit", "-qm", "no tsconfig");
+    const unconfigured = merge(fork, "--check");
+    NodeAssert.equal(unconfigured.status, 1, unconfigured.stdout + unconfigured.stderr);
+    NodeAssert.match(unconfigured.stdout, /^fork\/workflows doesn't type-check /m);
+    NodeFS.rmSync(NodePath.join(fork, "node_modules"));
+    const untyped = merge(fork, "--check");
+    NodeAssert.equal(untyped.status, 1, untyped.stdout + untyped.stderr);
+    NodeAssert.match(untyped.stdout, /fork\/workflows can't be type-checked: .*vp i/);
+  },
+);
+
 // fork/sync-ultra.sh --baseline runs these tests on upstream's own tree with fork/ alone: there is no FORK.md, and .github/
 // is upstream's, which no list of the fork's holds. Only there is FORK.md missing.
 const ROOT = NodePath.join(import.meta.dirname, "..");
