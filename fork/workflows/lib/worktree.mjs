@@ -103,13 +103,20 @@ const pushWithin = (cwd, args, deadlineMs) =>
           clearTimeout(timer);
           clearTimeout(grace);
           child.stderr.destroy();
-          if (expired) {
+          // What git left in its group goes with it, and nothing outside it: while one of the group lives, no new
+          // process can take its number.
+          try {
+            process.kill(-child.pid, "SIGKILL");
+          } catch {
+            // None left.
+          }
+          if (code === 0) resolve();
+          else if (expired) {
             const seconds = Math.round(deadlineMs / 1000);
             reject(
               new Error(`git push: no answer from origin in ${seconds} s, so the push was stopped`),
             );
-          } else if (code === 0) resolve();
-          else reject(new Error(`git push: ${stderr.trim() || `ended ${code ?? signal}`}`));
+          } else reject(new Error(`git push: ${stderr.trim() || `ended ${code ?? signal}`}`));
         };
         const timer = setTimeout(() => {
           expired = true;
@@ -125,7 +132,9 @@ const pushWithin = (cwd, args, deadlineMs) =>
           clearTimeout(timer);
           reject(new Error(`git push: ${error.message}`));
         });
+        // Once git has ended, its deadline is past: the push ended as git did, whatever holds its stderr after.
         child.on("exit", (code, signal) => {
+          clearTimeout(timer);
           grace = setTimeout(() => settle(code, signal), PUSH_SAID_GRACE_MS);
         });
         child.on("close", (code, signal) => settle(code, signal));
