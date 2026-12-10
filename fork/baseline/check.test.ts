@@ -60,7 +60,7 @@ import {
   stage,
   taskProblems,
   referenceOf,
-  stepsWithoutAFix,
+  windowSteps,
   addedCode,
   openWindow,
   ownTranscript,
@@ -384,7 +384,7 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "a window leaves the set when one of its source pull requests makes none of its tests pass",
+  "a window leaves the set when a source pull request makes none of its tests pass, and a ride-along's tests aren't asked",
   (t) => {
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-steps-"));
     t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
@@ -422,8 +422,17 @@ NodeTest.test(
     );
     // #2 changes source no test of the window needs: it fixes nothing.
     const second = commit({ "lib/note.mjs": "export const note = 1;\n" }, "#2");
-    // #3 rides along (docs), and #4 fixes twice, its test passing from it on.
-    const third = commit({ "README.md": "words\n" }, "#3");
+    // #3 rides along (docs, with a test of its own), and #4 fixes twice, its test passing from it on.
+    const third = commit(
+      {
+        "README.md": "words\n",
+        "lib/doc.test.mjs": test(
+          "reads the docs",
+          'import * as NodeFS from "node:fs";\nconst check = () => assert.ok(NodeFS.existsSync("README.md"));',
+        ),
+      },
+      "#3",
+    );
     const fourth = commit(
       {
         "lib/twice.mjs": "export const twice = (a) => 2 * a;\n",
@@ -447,7 +456,11 @@ NodeTest.test(
         { pr: 3, merge: third, rideAlong: true },
         { pr: 4, merge: fourth },
       ],
-      tests: { files: ["lib/add.test.mjs", "lib/twice.test.mjs"], failToPass: [], passToPass: [] },
+      tests: {
+        files: ["lib/add.test.mjs", "lib/doc.test.mjs", "lib/twice.test.mjs"],
+        failToPass: [],
+        passToPass: [],
+      },
     };
     const reference = referenceOf(source, task);
     NodeAssert.deepEqual(
@@ -455,20 +468,30 @@ NodeTest.test(
       [1, 2, 3, 4],
     );
     NodeAssert.equal(reference.steps.at(-1).commit, reference.commit);
-    const failToPass = ["lib/add.test.mjs > adds", "lib/twice.test.mjs > twice"];
+    const failToPass = [
+      "lib/add.test.mjs > adds",
+      "lib/doc.test.mjs > reads the docs",
+      "lib/twice.test.mjs > twice",
+    ];
     const options = {
       node: NODE,
       packages: null,
       wall: [],
       index: NodePath.join(root, "steps.index"),
     };
-    // #2 is the one source change with no test of its own passing after it; #3, riding along, isn't asked.
-    NodeAssert.deepEqual(stepsWithoutAFix(source, task, reference, failToPass, options), [2]);
+    // #2 is the one source change with no test passing after it; #3's own test is the ride-along's, kept apart.
+    NodeAssert.deepEqual(windowSteps(source, task, reference, failToPass, options), {
+      without: [2],
+      rideAlong: ["lib/doc.test.mjs > reads the docs"],
+    });
     // Without #2, every source pull request makes a test pass.
     const fixed = { ...task, prs: task.prs.filter((one) => one.pr !== 2) };
     NodeAssert.deepEqual(
-      stepsWithoutAFix(source, fixed, referenceOf(source, fixed), failToPass, options),
-      [],
+      windowSteps(source, fixed, referenceOf(source, fixed), failToPass, options),
+      {
+        without: [],
+        rideAlong: ["lib/doc.test.mjs > reads the docs"],
+      },
     );
   },
 );

@@ -264,12 +264,11 @@ export function referenceOf(source, task) {
 }
 
 /**
- * The window's source pull requests whose change makes none of its tests pass (ADR-team-benchmark.md, window tasks): the
- * hidden check runs once at each step of the reference's chain (`referenceOf`'s steps), the reference's test files laid
- * over each, and a pull request not marked `rideAlong` needs a test of `failToPass` that doesn't pass before it and
- * passes after. `known` holds results already run, by commit (the parent's and the reference's). Their numbers.
+ * A window's steps (ADR-team-benchmark.md): the hidden check once at each step of `referenceOf`'s chain. `without`: the
+ * source PRs whose change makes none of `failToPass` pass; `rideAlong`: tests only a ride-along makes pass, which the
+ * check leaves out. `known` holds results already run, by commit.
  */
-export function stepsWithoutAFix(source, task, reference, failToPass, options) {
+export function windowSteps(source, task, reference, failToPass, options) {
   const { node, packages, wall, index, known = new Map() } = options;
   const view = { ...task, merge: reference.commit };
   const results = new Map(known);
@@ -295,14 +294,16 @@ export function stepsWithoutAFix(source, task, reference, failToPass, options) {
   };
   const commits = [task.parent, ...reference.steps.map((step) => step.commit)];
   const without = [];
+  const bySource = new Set();
+  const byRideAlong = new Set();
   for (const [k, one] of task.prs.entries()) {
-    if (one.rideAlong === true) continue;
     const before = at(commits[k]);
     const after = at(commits[k + 1]);
-    if (!failToPass.some((id) => before.get(id) !== "pass" && after.get(id) === "pass"))
-      without.push(one.pr);
+    const fixed = failToPass.filter((id) => before.get(id) !== "pass" && after.get(id) === "pass");
+    for (const id of fixed) (one.rideAlong === true ? byRideAlong : bySource).add(id);
+    if (one.rideAlong !== true && fixed.length === 0) without.push(one.pr);
   }
-  return without;
+  return { without, rideAlong: [...byRideAlong].filter((id) => !bySource.has(id)).toSorted() };
 }
 
 /** The lines a change adds outside its tests, `from` to `to`: what a statement mustn't hold (lib.mjs codeLeaks). */
@@ -3546,7 +3547,7 @@ async function validate(out, options) {
       try {
         const source = sourceOf(WORK, task.repo);
         const view = { ...task, merge: reference.commit };
-        const without = stepsWithoutAFix(source, task, reference, lists.failToPass, {
+        const { without, rideAlong } = windowSteps(source, task, reference, lists.failToPass, {
           node: options.node,
           packages: packagesFor(WORK, source, view, options.node),
           wall: WALL,
@@ -3560,6 +3561,9 @@ async function validate(out, options) {
           throw new Error(
             `${without.map((pr) => `#${pr}`).join(", ")}: its change makes none of the window's tests pass`,
           );
+        // A ride-along's own tests are kept apart: the statement doesn't ask for its work.
+        lists.failToPass = lists.failToPass.filter((id) => !rideAlong.includes(id));
+        lists.rideAlong = rideAlong;
       } catch (error) {
         found[task.id] = { error: String(error.message ?? error).slice(0, 2000) };
         console.log(`${task.id}: NOT VALIDATED: ${found[task.id].error.slice(0, 300)}`);
