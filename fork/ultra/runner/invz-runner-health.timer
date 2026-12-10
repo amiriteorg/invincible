@@ -1,0 +1,10 @@
+# The gate runner's health every 5 minutes (invz-runner-health.service).
+[Unit]
+Description=Ultra's gate runner's health, every 5 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
