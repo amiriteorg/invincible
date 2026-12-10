@@ -40,37 +40,6 @@ function parseFiniteNumber(value) {
 }
 
 /** Deterministic xoshiro128** PRNG seeded from SHA-256(seedText) with rejection-sampled nextInt. */
-function makeRng(seedText) {
-  const digest = NodeCrypto.createHash("sha256").update(String(seedText)).digest();
-  let s0 = digest.readUInt32LE(0);
-  let s1 = digest.readUInt32LE(4);
-  let s2 = digest.readUInt32LE(8);
-  let s3 = digest.readUInt32LE(12);
-  if ((s0 | s1 | s2 | s3) === 0) s0 = 1;
-  const rotl = (x, k) => ((x << k) | (x >>> (32 - k))) >>> 0;
-  const nextU32 = () => {
-    const result = Math.imul(rotl(Math.imul(s1, 5) >>> 0, 7), 9) >>> 0;
-    const t = (s1 << 9) >>> 0;
-    s2 = (s2 ^ s0) >>> 0;
-    s3 = (s3 ^ s1) >>> 0;
-    s1 = (s1 ^ s2) >>> 0;
-    s0 = (s0 ^ s3) >>> 0;
-    s2 = (s2 ^ t) >>> 0;
-    s3 = rotl(s3, 11);
-    return result;
-  };
-  const nextInt = (limit) => {
-    if (!Number.isInteger(limit) || limit <= 0) throw new Error(`invalid limit: ${limit}`);
-    if (limit === 1) return 0;
-    const threshold = (-limit >>> 0) % limit;
-    while (true) {
-      const value = nextU32();
-      if (value >= threshold) return value % limit;
-    }
-  };
-  return { nextU32, nextInt };
-}
-
 function quantile(sorted, p) {
   if (sorted.length === 0) return null;
   if (sorted.length === 1) return sorted[0];
@@ -95,11 +64,39 @@ export function pairedBootstrap(
   const n = values.length;
   if (n === 0) return null;
   const mean = values.reduce((sum, v) => sum + v, 0) / n;
-  const rng = makeRng(seed);
+  // xoshiro128**, seeded from the seed's sha256, its state in this function's own locals: with a generator's closure in
+  // the loop, V8's optimized code (Node 26.8.1, 10 Dec) gave one interval another call's bound, after enough earlier calls.
+  const digest = NodeCrypto.createHash("sha256").update(String(seed)).digest();
+  let s0 = digest.readUInt32LE(0);
+  let s1 = digest.readUInt32LE(4);
+  let s2 = digest.readUInt32LE(8);
+  let s3 = digest.readUInt32LE(12);
+  if ((s0 | s1 | s2 | s3) === 0) s0 = 1;
+  const threshold = (-n >>> 0) % n;
   const means = new Array(samples);
   for (let b = 0; b < samples; b += 1) {
     let total = 0;
-    for (let i = 0; i < n; i += 1) total += values[rng.nextInt(n)];
+    for (let i = 0; i < n; i += 1) {
+      let index = 0;
+      if (n !== 1) {
+        for (;;) {
+          const x = Math.imul(s1, 5) >>> 0;
+          const result = Math.imul(((x << 7) | (x >>> 25)) >>> 0, 9) >>> 0;
+          const t = (s1 << 9) >>> 0;
+          s2 = (s2 ^ s0) >>> 0;
+          s3 = (s3 ^ s1) >>> 0;
+          s1 = (s1 ^ s2) >>> 0;
+          s0 = (s0 ^ s3) >>> 0;
+          s2 = (s2 ^ t) >>> 0;
+          s3 = ((s3 << 11) | (s3 >>> 21)) >>> 0;
+          if (result >= threshold) {
+            index = result % n;
+            break;
+          }
+        }
+      }
+      total += values[index];
+    }
     means[b] = total / n;
   }
   means.sort((a, b) => a - b);
