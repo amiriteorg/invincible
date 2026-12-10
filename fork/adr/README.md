@@ -10,6 +10,7 @@ old one's status names it.
 | [2](0002-microvm-kata-clh.md) | A project's microVM: Kata Containers on Cloud Hypervisor            | Accepted                  |
 | [3](0003-known-failing.md)    | The gate allows upstream's own failures on Ultra, listed one by one | Accepted, amended by #173 |
 | [4](0004-keeperless-rooms.md) | Bot rooms without a keeper                                          | Accepted                  |
+| [5](0005-vm-route.md)         | A zone's agents go to their project's microVM by root's route file  | Proposed (#178)           |
 
 Records 1 to 4 were written on 10 Dec 2026, after the decisions, from FORK.md, the code and its history, and the
 agents' notes; the orchestrator confirmed the facts of 2 and 4. Their alternatives are the ones those sources show, or
