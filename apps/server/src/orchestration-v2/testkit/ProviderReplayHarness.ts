@@ -42,6 +42,7 @@ import * as ThreadViewers from "../ThreadViewers.ts";
 import * as EventStore from "../EventStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Orchestrator from "../Orchestrator.ts";
+import * as KeeperlessRoomGuard from "../../bots/keeperlessRoomGuard.ts";
 import * as ProjectionMaintenance from "../ProjectionMaintenance.ts";
 import * as ProjectionStore from "../ProjectionStore.ts";
 import * as ProjectStore from "../ProjectStore.ts";
@@ -563,6 +564,7 @@ export function layerWithRegistry<Error>(
       Layer.mergeAll(
         layerCheckpointServiceProvided,
         CommandPolicy.layer,
+        KeeperlessRoomGuard.layer.pipe(Layer.provide(layerDatabase)),
         layerContextHandoffServiceProvided,
         layerPersistence,
         layerProvidedRegistry,
