@@ -531,6 +531,7 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
   // TextKit 1 mid-edit; that swap can leave typed text laid out but never drawn.
   private let textView = ComposerTextView(usingTextLayoutManager: false)
   private let placeholderLabel = UILabel()
+  private var fieldAccessibilityLabel = ""
   private var value = ""
   private var tokensJson = "[]"
   private var tokens: [ComposerTokenPayload] = []
@@ -827,8 +828,17 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
 
   func setPlaceholder(_ placeholder: String) {
     placeholderLabel.text = placeholder
-    textView.accessibilityLabel = placeholder
+    applyAccessibilityLabel()
     setNeedsLayout()
+  }
+
+  func setFieldAccessibilityLabel(_ label: String) {
+    fieldAccessibilityLabel = label
+    applyAccessibilityLabel()
+  }
+
+  private func applyAccessibilityLabel() {
+    textView.accessibilityLabel = fieldAccessibilityLabel.isEmpty ? placeholderLabel.text : fieldAccessibilityLabel
   }
 
   func setFontFamily(_ fontFamily: String) {
