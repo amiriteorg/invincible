@@ -363,7 +363,8 @@ upstream commit lands, run `INVAPP_BUILD_HOST=root@<host> fork/sync-ultra.sh --b
 branch (it finds the upstream commit itself, the merge base with `upstream/main`, and lays the fork's `fork/` over it). A test
 of upstream's that fails there is upstream's own on Ultra, and one the gate would meet that isn't in
 `fork/ultra/known-failing.txt` yet goes there first, with why, if it fails the same way in two runs of upstream's commit
-there: a flaky one is never listed, but fixed or run again, as the list itself says. The baseline's `fork` suite runs the fork's own tests against
+there: the baseline, then its failing test files run again in the baseline's own folder (a second `--baseline` replaces the
+first one's `test-out`; copy it aside first). A flaky one is never listed, but fixed or run again, as the list itself says. The baseline's `fork` suite runs the fork's own tests against
 upstream's tree, so its failures are never upstream's and are never listed (9 Dec 2026: #143 merged without it, and the gate stopped its deploy on two upstream tests that fail in
 the shards' sandbox; #144 listed them). On GitHub, `.github/workflows/upstream-sync.yml` does the merge once a day and opens it as
 a pull request: a clean one whose required checks pass lands by itself; a conflict, or a merge whose fork checks failed,
