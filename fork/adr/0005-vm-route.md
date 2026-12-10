@@ -93,6 +93,10 @@ its settings, which changes the shape of its launch.
   - The routed agent's sessions get only the MCP servers its route names (`"mcp"`, none when left out), listed or
     asked for over ACP: no other server's environment or headers, nor T3's bearer, unless named.
 - **Not covered yet:**
+  - Host git follows links the VM makes in `.git`: a `FETCH_HEAD` or a reflog linked out of the project is written where
+    it leads, and `objects` or `refs` linked elsewhere are read there. And each refusal above is checked before git
+    starts, so a VM writing `.git` meanwhile can race it: a `commondir` put back after the check was read (27 of 300
+    calls). Host git there is only sound while the VM can't write `.git`, which is still to be built.
   - A route's `"gitAllow"` hands the VM config the host's git reads (a worktree's `config.worktree`, a submodule's
     config), which can name programs the hardened list doesn't cover (`gpg.ssh.program`, `core.gitProxy`, a remote's
     `uploadpack`): allowing it trusts the VM with them.
