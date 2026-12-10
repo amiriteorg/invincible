@@ -176,16 +176,31 @@ describe("host git in a routed project runs nothing the VM could have written", 
 
         yield* routed.run(w.project, ["status", "--porcelain"]);
         yield* routed.run(w.project, ["diff"]);
-        yield* routed.run(w.project, ["ls-remote", "ssh://host.invalid/x.git"], {
-          env: { GIT_SSH: "/usr/bin/false" },
-        });
+        // The host's own ssh command, which routed git uses in place of the repository's: a trap of the test's, so no ssh
+        // runs, and its running shows git got as far as ssh.
+        const hostSsh = w.trap("host-ssh-command");
+        NodeFS.writeFileSync(USER_CONFIG, `${IDENTITY}[core]\n\tsshCommand = ${hostSsh.script}\n`);
+        try {
+          yield* routed.run(w.project, ["ls-remote", "ssh://host.invalid/x.git"]);
+        } finally {
+          NodeFS.writeFileSync(USER_CONFIG, IDENTITY);
+        }
+        assert.isTrue(hostSsh.ran(), "the host's own ssh command, in the repository's place");
         yield* routed.run(w.project, ["credential", "fill"], {
           stdin: "protocol=https\nhost=host.invalid\n\n",
           env: { GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "" },
         });
         // Past the hook, which a trap here fails, so signing is reached.
         yield* routed.run(w.project, ["commit", "-S", "--no-verify", "-q", "-am", "signed?"]);
-        yield* routed.run(w.project, ["commit", "--no-gpg-sign", "-q", "-am", "plain"]);
+        // It must get past where hooks run: a commit refused before them would leave the hook unrun all the same.
+        const plain = yield* routed.run(w.project, [
+          "commit",
+          "--no-gpg-sign",
+          "-q",
+          "-am",
+          "plain",
+        ]);
+        assert.equal(plain.exitCode, 0, plain.stderr);
 
         assert.deepStrictEqual(
           {
@@ -704,6 +719,8 @@ describe("host git in a routed project finds its repository by what it checked",
       const allowed = world({ worktreeConfig: true });
       const theirs = NodePath.join(allowed.projects, ".worktrees", "web", "one");
       git(allowed.project, "worktree", "add", "-q", "-b", "one", theirs);
+      // Without the extension git ignores config.worktree, and no fsmonitor in it could run, hardened or not.
+      git(allowed.project, "config", "extensions.worktreeConfig", "true");
       NodeFS.writeFileSync(
         NodePath.join(allowed.project, ".git", "worktrees", "one", "config.worktree"),
         `[core]\n\tfsmonitor = ${fsmonitor.script}\n`,
