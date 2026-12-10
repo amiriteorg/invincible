@@ -595,14 +595,19 @@ const placementOf = Effect.fnUntraced(function* (input: GitInput, options: Placi
 
 /**
  * `args` with hooks off on git's command line, which outranks every config file and variable: after git's own options,
- * so it's the last `-c` for them and wins over one the caller gave (the driver's approved hooks, say).
+ * so it's the last `-c` for them and wins over one the caller gave (the driver's approved hooks, say). A diff runs no
+ * external diff: `diff.external` is empty here, which git would try to run.
  */
-const hooksOff = (args: ReadonlyArray<string>) => {
+const routedArgs = (args: ReadonlyArray<string>) => {
   let index = 0;
   while (index < args.length && args[index]!.startsWith("-")) {
     index += TAKES_VALUE.has(args[index]!) ? 2 : 1;
   }
-  return [...args.slice(0, index), "-c", "core.hooksPath=/dev/null", ...args.slice(index)];
+  const command =
+    args[index] === "diff"
+      ? ["diff", "--no-ext-diff", ...args.slice(index + 1)]
+      : args.slice(index);
+  return [...args.slice(0, index), "-c", "core.hooksPath=/dev/null", ...command];
 };
 
 /** `run`, VcsProcess's own, with each call placed by the route file: as it is, refused, or run hardened. */
@@ -626,7 +631,7 @@ export function routedRun<I extends GitInput, A, E>(
           detail: `invz-vm: ${placed.reason}`,
         });
       }
-      const args = input.command === "git" ? hooksOff(input.args) : input.args;
+      const args = input.command === "git" ? routedArgs(input.args) : input.args;
       return yield* run({ ...input, args, env: placed.env });
     });
 }
@@ -680,5 +685,5 @@ export const placeDriverCall = Effect.fnUntraced(function* (
       detail: `invz-vm: ${placed.reason}`,
     });
   }
-  return { args: hooksOff(spawn.args), env: placed.env };
+  return { args: routedArgs(spawn.args), env: placed.env };
 });

@@ -186,7 +186,9 @@ describe("host git in a routed project runs nothing the VM could have written", 
         NodeFS.writeFileSync(NodePath.join(w.project, "file.txt"), "changed\n");
 
         yield* routed.run(w.project, ["status", "--porcelain"]);
-        yield* routed.run(w.project, ["diff"]);
+        const diffed = yield* routed.run(w.project, ["diff"]);
+        assert.equal(diffed.exitCode, 0, diffed.stderr);
+        assert.include(diffed.stdout, "+changed");
         // The host's own ssh command, which routed git uses in place of the repository's: a trap of the test's, so no ssh
         // runs, and its running shows git got as far as ssh.
         const hostSsh = w.trap("host-ssh-command");
@@ -257,7 +259,10 @@ describe("host git in a routed project runs nothing the VM could have written", 
 
       NodeFS.writeFileSync(NodePath.join(w.project, "file.txt"), "main, changed\n");
       yield* routed.run(w.project, ["status", "--porcelain"]);
-      yield* routed.run(w.project, ["diff"]);
+      // It must get as far as a diff's textconv: a diff that died first would leave it unrun all the same.
+      const diffed = yield* routed.run(w.project, ["diff"]);
+      assert.equal(diffed.exitCode, 0, diffed.stderr);
+      assert.include(diffed.stdout, "+main, changed");
       git(w.project, "checkout", "-q", "--", "file.txt");
       yield* routed.run(w.project, ["merge", "-q", "--no-edit", "side"]);
 
