@@ -22,8 +22,11 @@ its settings, which changes the shape of its launch.
   through one descriptor at each launch and session. The zone's unit names it in `INVAPP_VM_ROUTE`. Named and missing,
   unreadable, or of the wrong shape, it refuses every agent launch and session; `"routes": []` is the way to none.
 - **By repository, not by folder.** A launch or session belongs to a routed project if its folder, resolved, is the
-  project or its worktrees folder, or any worktree of its repository: the gitdir and common directory git would find,
-  read from files, with no git run. A worktree the VM can't reach (a thread's, under the server's home) is refused.
+  project or its worktrees folder, or any worktree of its repository. The repository is the project's own `.git`, a
+  folder (a link, or a file naming another's, refuses the route). A worktree elsewhere is the project's if its `.git`
+  file's gitdir, read as text with its `..` normalised, is under that `.git`: no link in or under any `.git` is followed,
+  since the VM can write a routed project's, and no git runs. A worktree the VM can't reach (a thread's, under the
+  server's home) is refused, as is a folder whose `.git` is a link or names no gitdir.
 - **Invincible-Agent alone is routed, by who it is.** Its launch names itself (`agent`, set where it is resolved), so an
   overridden executable is routed too. Any other ACP agent's launch in a routed project is refused, and no other
   provider's session opens there: the AgentScope is asked (`admit`) before every session opens, by the adapter registry
@@ -33,8 +36,11 @@ its settings, which changes the shape of its launch.
   says `"terminals": "host"`; then it runs on the host and says so as it starts: "this terminal runs on the host, not in
   the project's microVM".
 - **Nothing falls back to the host.** Every launch the route can't take fails at once, saying why, with exit 78.
-- **Only the route's environment reaches the VM.** The client sends the route's `env` and the variables its `pass` names,
-  nothing else of the server's.
+- **Only the route's environment reaches the VM's process.** The client sends the route's `env` and the variables its
+  `pass` names, nothing else of the server's. What the agent's ACP session carries is another way in (below).
+- **No VM until the host is hardened.** `client.py` ships `HOST_HARDENED = False` and starts no VM; the broker starts
+  none for an ask that doesn't say `"hostHardened": true` (#180). Sandbox step 2b sets it, once what's below under
+  "not covered today" is closed.
 
 ## Alternatives
 
@@ -54,12 +60,21 @@ its settings, which changes the shape of its launch.
 - Routing is per project: a zone's projects with no route still run their agents on the host, as before.
 - Threads in worktrees under the server's home are refused until worktrees move under `projects/.worktrees/<name>`
   (sandbox step 3).
-- **Known paths this doesn't close:**
-  - The T3 MCP server's bearer token reaches the agent through the ACP session's start, not its environment, so the route's
-    allowlist can't filter it. With the VM's network `none`, it reaches nothing. The egress step must not let a VM reach
-    the server's MCP endpoint unless that token is scoped to the session.
-  - Text generation (Claude's investigate mode, Codex's `exec`, read-only) runs on the host in the project's folder, and
-    never through the AgentScope.
-  - The checks gate runs the repository's commands on the host until checks move into the VM (sandbox step 4).
-  - T3's own git (the diff panel, commits from the UI) runs on the host. The VM gets `.git`'s config, hooks and info
-    read-only (sandbox step 2), and the workflows' own git runs no hooks.
+- **Covered today, by this decision alone:** which launches and sessions go to the VM, and which are refused; the VM's
+  process gets the route's environment only; nothing the route can't take runs on the host.
+- **Not covered today**, each closed before the gate opens (#180, sandbox step 2b), none of it reachable while no VM
+  can start:
+  - The project's whole folder, `.git` included, is mounted read-write in the VM. #180 pins `.git` itself and its
+    config, hooks and info read-only.
+  - The host's git in a routed project, T3's own (the diff panel, commits from the UI, `git worktree add` for a thread)
+    and the workflows', reads what the VM wrote: hooks, fsmonitor, a worktree's `commondir` and `config.worktree`,
+    submodules' git. Sandbox step 2b hardens it or refuses.
+  - Text generation (Claude's investigate mode, Codex's `exec`) runs on the host in the project's folder, with the
+    project's own settings and their hooks, never through the AgentScope. 2b refuses it or runs it without them.
+  - The checks gate runs the repository's commands on the host until checks move into the VM (sandbox step 4); 2b
+    refuses it in a routed project until then.
+  - A thread's other folders are writable roots beside its working folder, which alone is checked. 2b refuses a thread
+    any of whose folders is in a routed repository unless all of it is routed.
+  - MCP servers' environment and headers, and the T3 MCP server's bearer token, reach the agent through the ACP
+    session, around the route's environment. 2b filters MCP servers to the route's list (none by default). The egress
+    step must not let a VM reach the server's MCP endpoint unless that token is scoped to the session.
