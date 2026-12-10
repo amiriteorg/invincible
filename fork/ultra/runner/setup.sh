@@ -18,6 +18,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ULTRA=$(dirname "$HERE")
 U=invci NAME=invincible-ultra VERSION=2.338.2 SUM=baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40
 UNIT=actions.runner.amiriteorg.$NAME.service R=/home/$U/runner
+# The runner stops or restarts below, ending whatever it runs (its drop-in's KillMode=mixed): never under a gate's job.
+if pgrep -x Runner.Worker > /dev/null; then echo "a gate's job runs (Runner.Worker): again when it's done" >&2; exit 1; fi
 
 id "$U" > /dev/null 2>&1 || useradd --create-home --shell /bin/bash --user-group --comment "Invincible CI runner" "$U"
 [ "$(id -Gn "$U")" = "$U" ] || { echo "$U is in another group: $(id -Gn "$U")" >&2; exit 1; }
@@ -92,6 +94,10 @@ Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/etc/$U/job-started.sh
 OOMPolicy=continue
 Restart=on-failure
 RestartSec=30s
+# A stop or a restart leaves nothing of an instance (svc.sh's KillMode=process leaves a dead job's processes, holding
+# ports and CPU into the next gate): the runner gets SIGTERM, what's left SIGKILL. No live job is lost by it: this script
+# refuses while one runs, and a restart comes after the runner itself died, its job with it.
+KillMode=mixed
 CONF
 # The runner's health (runner-health.sh): a runner down more than 10 minutes alerts the owner.
 install -m 755 "$HERE/runner-health.sh" /usr/local/lib/invz/runner-health.sh

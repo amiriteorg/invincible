@@ -49,7 +49,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "..
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { BotFormDialog } from "./BotFormDialog";
-import { roomPostWarningCopy, validateBotRoomMessage } from "./botRoomComposer";
+import { roomPostWarningCopy, validateBotRoomMessage } from "@t3tools/client-runtime/bot-room";
 
 const DELIVER_LABELS: Readonly<Record<BotRecord["deliver"], string>> = {
   answer: "Answer",
