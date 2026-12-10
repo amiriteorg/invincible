@@ -716,6 +716,9 @@ describe("BotsService", () => {
         assert.isTrue(yield* guard.isKeeperlessRoom(ThreadId.make("room-nokeeper")));
         assert.isFalse(yield* guard.isKeeperlessRoom(ThreadId.make("room-keeper")));
         assert.isFalse(yield* guard.isKeeperlessRoom(ThreadId.make("other-thread")));
+        // A room thread openRoom made stays guarded with no store entry naming it: one orphaned by a crash or by a
+        // claim taken over mid-open never runs an agent turn.
+        assert.isTrue(yield* guard.isKeeperlessRoom(ThreadId.make("bot-room:orphan")));
       }).pipe(Effect.provide(fullLayer));
     }).pipe(Effect.scoped),
   );
@@ -1345,15 +1348,34 @@ describe("BotsService", () => {
             INSERT INTO workflow_store (key, value_json, updated_at)
             VALUES (
               ${`rooms/${PROJECT_A}`},
-              ${JSON.stringify({ claimedBy: "rpc:crashed", claimedAt: tenMinAgo })},
+              ${JSON.stringify({
+                claimedBy: "rpc:crashed",
+                claimedAt: tenMinAgo,
+                pendingThreadId: "bot-room:orphan",
+                keeper: false,
+              })},
               ${"2026-12-09T09:50:00.000Z"}
             )
           `;
           // A stale rpc: claim is no longer surfaced as an active opening lock in bots.list.
           const listedStale = yield* bots.list({ project: PROJECT_A });
           assert.strictEqual(listedStale.roomClaimedBy, null);
+          const beforeTakeover = dispatched.length;
           const takenOver = yield* bots.openRoom({ project: PROJECT_A });
           assert.strictEqual(takenOver.room.keeper, false);
+          // The crashed open's thread, guarded only by its claim, is deleted before the claim goes, never left as
+          // an ordinary pinned thread where a message would start an agent.
+          const orphanDelete = dispatched
+            .slice(beforeTakeover)
+            .findIndex((cmd) => cmd.type === "thread.delete" && cmd.threadId === "bot-room:orphan");
+          assert.isAbove(orphanDelete, -1, "the orphaned room thread was deleted");
+          assert.deepInclude(dispatched.slice(beforeTakeover)[orphanDelete], {
+            onlyIfUnused: true,
+          });
+          const firstCreate = dispatched
+            .slice(beforeTakeover)
+            .findIndex((cmd) => cmd.type === "thread.create");
+          assert.isBelow(orphanDelete, firstCreate, "before the new room's thread");
 
           // 3) Two concurrent openRoom calls on PROJECT_B produce exactly one room.
           const [first, second] = yield* Effect.all(

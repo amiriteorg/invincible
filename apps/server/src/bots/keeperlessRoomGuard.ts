@@ -56,6 +56,9 @@ export function keeperlessRoomTurnStartThreadId(
   }
 }
 
+/** The id prefix of a keeper-less Room thread, which `bots.openRoom` alone makes. */
+export const BOT_ROOM_THREAD_PREFIX = "bot-room:";
+
 export class KeeperlessRoomGuardError extends Schema.TaggedError<KeeperlessRoomGuardError>()(
   "KeeperlessRoomGuardError",
   {
@@ -84,6 +87,8 @@ const make = Effect.gen(function* () {
   const isKeeperlessRoom = Effect.fn("KeeperlessRoomGuard.isKeeperlessRoom")(function* (
     threadId: ThreadId,
   ) {
+    // Only bots.openRoom makes these, always keeper-less: one a crash or a takeover orphaned has no entry naming it.
+    if (threadId.startsWith(BOT_ROOM_THREAD_PREFIX)) return true;
     // Retry once on transient SQL errors (e.g. brief SQLITE_BUSY) before failing closed.
     const rows = yield* sql<{ readonly value_json: string }>`
       SELECT value_json FROM workflow_store
