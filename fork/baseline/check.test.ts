@@ -2528,66 +2528,6 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "--seed is parsed, recorded in meta.json, preserved across resume, and rejects mismatches",
-  (t) => {
-    NodeAssert.equal(typeof Run.parseOptions, "function", "parseOptions must be exported");
-    NodeAssert.equal(typeof Run.teamSeedOf, "function", "teamSeedOf must be exported");
-    const parsed = Run.parseOptions(["--harness", "team", "--seed", "heldout-pass-1", "/out"]);
-    NodeAssert.equal(parsed.options.seed, "heldout-pass-1");
-    NodeAssert.deepEqual(parsed.rest, ["/out"]);
-    NodeAssert.equal(Run.parseOptions(["--harness", "team", "/out"]).options.seed, null);
-    for (const bad of [
-      ["--harness", "team", "--seed"],
-      ["--harness", "team", "--seed", ""],
-      ["--harness", "team", "--seed", "   "],
-    ]) {
-      NodeAssert.throws(
-        () => Run.parseOptions(bad),
-        /--seed: a non-empty seed/u,
-        JSON.stringify(bad),
-      );
-    }
-
-    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-seed-"));
-    t.after(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
-
-    // Fresh folder with explicit --seed persists it in meta.json and keeps it on resume.
-    const out1 = NodePath.join(dir, "20261217T000000Z");
-    NodeFS.mkdirSync(out1, { recursive: true });
-    write(NodePath.join(out1, "meta.json"), { harness: "team", budget: "2.5" });
-    NodeAssert.equal(Run.teamSeedOf(out1, "heldout-pass-1"), "heldout-pass-1");
-    NodeAssert.equal(
-      JSON.parse(NodeFS.readFileSync(NodePath.join(out1, "meta.json"), "utf8")).seed,
-      "heldout-pass-1",
-    );
-    NodeAssert.equal(Run.teamSeedOf(out1, null), "heldout-pass-1");
-    NodeAssert.equal(Run.teamSeedOf(out1, "heldout-pass-1"), "heldout-pass-1");
-    NodeAssert.throws(
-      () => Run.teamSeedOf(out1, "other-seed"),
-      /began with seed heldout-pass-1, not other-seed/u,
-    );
-
-    // Fresh folder without --seed defaults to the folder's basename.
-    const out2 = NodePath.join(dir, "20261217T010000Z");
-    NodeFS.mkdirSync(out2, { recursive: true });
-    write(NodePath.join(out2, "meta.json"), { harness: "team", budget: "2.5" });
-    NodeAssert.equal(Run.teamSeedOf(out2, null), "20261217T010000Z");
-
-    // Legacy folder with recorded tasks and no meta.seed keeps basename and refuses a different --seed.
-    const out3 = NodePath.join(dir, "20261217T020000Z");
-    NodeFS.mkdirSync(NodePath.join(out3, "tasks"), { recursive: true });
-    write(NodePath.join(out3, "meta.json"), { harness: "team", budget: "2.5" });
-    write(NodePath.join(out3, "tasks", "team-2-a.json"), { id: "team-2-a" });
-    NodeAssert.equal(Run.teamSeedOf(out3, null), "20261217T020000Z");
-    NodeAssert.equal(Run.teamSeedOf(out3, "20261217T020000Z"), "20261217T020000Z");
-    NodeAssert.throws(
-      () => Run.teamSeedOf(out3, "heldout-pass-1"),
-      /began with seed 20261217T020000Z, not heldout-pass-1/u,
-    );
-  },
-);
-
-NodeTest.test(
   "a validation cut short goes on in its folder, each group it recorded kept, only with the same validating files",
   (t) => {
     const out = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-validate-"));

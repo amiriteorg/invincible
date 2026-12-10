@@ -149,7 +149,8 @@ A harness `team` in `run.mjs`, with the baseline's zone, walls, copies, check, s
 - `zone.sh run --harness team --manifest team-manifest.json` runs each task's three arms back to back, in one of three
   turns (ABC, BCA, CAB). Over the batch's tasks, the calibration apart (ABC), each turn is dealt alike and the rest to
   turns the seed picks, none twice: each arm runs first, second and third as evenly as the count allows (2 or 3 times
-  each of 7). The seed is `--seed` (or the run's folder name by default), recorded in `meta.json` so a resume keeps the order and refuses a different seed. Each run's place is in
+  each of 7). The seed is the run's folder name (so a resume of the same tasks keeps the order, and a held-out batch's
+  folder is named from its pinned seed text). Each run's place is in
   its record and the report. The time of day, DeepSeek's load and its prefix cache (below) fall on all three alike.
   One run at a time: the account's balance is read per run, and a run's parts already work at once.
 - **The calibration task goes first,** its three arms alone, at $5 and T. X comes from its B run, and the orchestrator
