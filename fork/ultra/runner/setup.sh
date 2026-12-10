@@ -9,8 +9,11 @@
 #   default CPU and IO weight and nice, as the machine's other runners' CPU;
 # - the deploy: root's copies of fork/ultra's zone.sh, switch.sh, release.sh, userdata.py, gate.sh and invz.service in
 #   /usr/local/lib/invz (and metrics.py, beside userdata.py), and the zones it may deploy to (/etc/invz-deploy.zones: inv2a 7490).
-# Nothing of another runner, zone or the old fork's live server is touched. The registration token is read from stdin and is
-# given to the runner's configuration in its environment, never as an argument; it is never printed or written down.
+# Every file is staged and checked first (swap.sh): the runner stops only once they all pass, with every zone's release lock
+# held and no deploy, rollback or job of its running, and if anything after that fails, the files before go back and the
+# runner restarts on them. Nothing of another runner, zone or the old fork's live server is touched. The registration token
+# is read from stdin and is given to the runner's configuration in its environment, never as an argument; it is never
+# printed or written down.
 # usage: gh api -X POST orgs/amiriteorg/actions/runners/registration-token --jq .token | ssh root@<host> bash <copy>/setup.sh
 set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "as root" >&2; exit 1; }
@@ -18,32 +21,21 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ULTRA=$(dirname "$HERE")
 U=invci NAME=invincible-ultra VERSION=2.338.2 SUM=baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40
 UNIT=actions.runner.amiriteorg.$NAME.service R=/home/$U/runner
-# The runner stops or restarts below, ending whatever it runs (its drop-in's KillMode=mixed): never under a gate's job.
-if pgrep -x Runner.Worker > /dev/null; then echo "a gate's job runs (Runner.Worker): again when it's done" >&2; exit 1; fi
+# shellcheck source=fork/ultra/runner/swap.sh
+. "$HERE/swap.sh"
+T='' STAGE=''
+trap '[ -z "$T" ] || rm -rf "$T"; [ -z "$STAGE" ] || [ -n "${KEEP_STAGE:-}" ] || rm -rf "$STAGE"' EXIT
+[ -e /etc/invz-deploy.zones ] || printf 'inv2a 7490\n' > /etc/invz-deploy.zones
+# The runner stops below and starts again, ending whatever it runs (its drop-in's KillMode=mixed), and the deploy's tools
+# change: never under a deploy or rollback (each in a unit of its own), nor a job of this runner's (another runner's job
+# doesn't hold root up). Every zone's release lock is held from here to the end, so none starts while the files change.
+hold_zone_locks /etc/invz-deploy.zones /run
+refuse_busy "$U"
 
 id "$U" > /dev/null 2>&1 || useradd --create-home --shell /bin/bash --user-group --comment "Invincible CI runner" "$U"
 [ "$(id -Gn "$U")" = "$U" ] || { echo "$U is in another group: $(id -Gn "$U")" >&2; exit 1; }
 chmod 700 "/home/$U"
 install -d -o "$U" -g "$U" -m 700 "/home/$U/gates"
-
-install -d -m 755 "/etc/$U" /usr/local/lib/invz
-install -m 755 "$HERE/job-started.sh" "/etc/$U/job-started.sh"
-# One command a line: under set -e a failure inside an && chain doesn't stop the script.
-sed -e "s#@UNIT@#$UNIT#g" "$HERE/egress.nft" > "/etc/$U/.egress.nft"
-chmod 644 "/etc/$U/.egress.nft"
-mv "/etc/$U/.egress.nft" "/etc/$U/egress.nft"
-# Its rules load through the guard alone (fork/ultra/nft-load.sh): none may match root, a system account, nothing or a slice.
-install -m 755 "$ULTRA/nft-load.sh" /usr/local/sbin/invz-nft-load
-/usr/local/sbin/invz-nft-load --validate "/etc/$U/egress.nft"
-for f in zone.sh switch.sh release.sh userdata.py metrics.py gate.sh invz.service; do install -m 644 "$ULTRA/$f" "/usr/local/lib/invz/$f"; done
-install -m 755 "$HERE/deploy.sh" /usr/local/sbin/invz-deploy
-install -m 755 "$HERE/rollback.sh" /usr/local/sbin/invz-rollback
-[ -e /etc/invz-deploy.zones ] || printf 'inv2a 7490\n' > /etc/invz-deploy.zones
-# Each zone's deploy and rollback, its arguments pinned (fork/ultra/runner/sudoers.sh): no other zone, no other command.
-bash "$HERE/sudoers.sh" "$U" /etc/invz-deploy.zones > /etc/sudoers.d/.invci
-chmod 440 /etc/sudoers.d/.invci
-visudo -cqf /etc/sudoers.d/.invci
-mv /etc/sudoers.d/.invci /etc/sudoers.d/invci
 
 if [ ! -e "$R/.runner" ]; then
   IFS= read -r TOKEN || true
@@ -54,7 +46,6 @@ if [ ! -e "$R/.runner" ]; then
   if pgrep -u "$U" > /dev/null; then echo "processes of $U still run (pgrep -u $U): stop them first" >&2; exit 1; fi
   rm -rf "$R"
   T=$(mktemp -d)
-  trap 'rm -rf "$T"' EXIT
   curl -fsSL -o "$T/runner.tgz" "https://github.com/actions/runner/releases/download/v$VERSION/actions-runner-linux-x64-$VERSION.tar.gz"
   echo "$SUM  $T/runner.tgz" | sha256sum --check --quiet
   install -d -o "$U" -g "$U" -m 700 "$R"
@@ -63,10 +54,23 @@ if [ ! -e "$R/.runner" ]; then
   (cd "$R" && ACTIONS_RUNNER_INPUT_TOKEN="$TOKEN" runuser -u "$U" -- ./config.sh --unattended --url https://github.com/amiriteorg \
     --runnergroup invincible --name "$NAME" --labels invincible-ultra --work _work --replace > /dev/null)
   unset TOKEN
+  rm -rf "$T"
 fi
 # The unit is root's own, as svc.sh would write it: root runs nothing in the runner's folder, which its user can change.
 [ -x "$R/runsvc.sh" ] || runuser -u "$U" -- cp "$R/bin/runsvc.sh" "$R/runsvc.sh"
-cat > "/etc/systemd/system/.$UNIT" << UNITFILE
+
+STAGE=$(mktemp -d)
+: > "$STAGE/plan"
+stage 755 "/etc/$U/job-started.sh" < "$HERE/job-started.sh"
+sed -e "s#@UNIT@#$UNIT#g" "$HERE/egress.nft" | stage 644 "/etc/$U/egress.nft"
+# Its rules load through the guard alone (fork/ultra/nft-load.sh): none may match root, a system account, nothing or a slice.
+stage 755 /usr/local/sbin/invz-nft-load < "$ULTRA/nft-load.sh"
+for f in zone.sh switch.sh release.sh userdata.py metrics.py gate.sh invz.service; do stage 644 "/usr/local/lib/invz/$f" < "$ULTRA/$f"; done
+stage 755 /usr/local/sbin/invz-deploy < "$HERE/deploy.sh"
+stage 755 /usr/local/sbin/invz-rollback < "$HERE/rollback.sh"
+# Each zone's deploy and rollback, its arguments pinned (fork/ultra/runner/sudoers.sh): no other zone, no other command.
+bash "$HERE/sudoers.sh" "$U" /etc/invz-deploy.zones | stage 440 /etc/sudoers.d/invci
+stage 644 "/etc/systemd/system/$UNIT" << UNITFILE
 [Unit]
 Description=GitHub Actions Runner (amiriteorg.$NAME)
 After=network-online.target
@@ -82,9 +86,7 @@ TimeoutStopSec=5min
 [Install]
 WantedBy=multi-user.target
 UNITFILE
-mv "/etc/systemd/system/.$UNIT" "/etc/systemd/system/$UNIT"
-install -d -m 755 "/etc/systemd/system/$UNIT.d"
-cat > "/etc/systemd/system/$UNIT.d/invincible.conf" << CONF
+stage 644 "/etc/systemd/system/$UNIT.d/invincible.conf" << CONF
 # Root's own (fork/ultra/runner/setup.sh): never without its egress rule, whose input chain names this unit's cgroup.
 [Service]
 ExecStartPre=+/usr/local/sbin/invz-nft-load /etc/$U/egress.nft
@@ -100,13 +102,13 @@ RestartSec=30s
 KillMode=mixed
 CONF
 # The runner's health (runner-health.sh): a runner down more than 10 minutes alerts the owner.
-install -m 755 "$HERE/runner-health.sh" /usr/local/lib/invz/runner-health.sh
-for f in invz-runner-health.service invz-runner-health.timer; do install -m 644 "$HERE/$f" "/etc/systemd/system/$f"; done
-systemctl daemon-reload
+stage 755 /usr/local/lib/invz/runner-health.sh < "$HERE/runner-health.sh"
+for f in invz-runner-health.service invz-runner-health.timer; do stage 644 "/etc/systemd/system/$f" < "$HERE/$f"; done
+check_staged /usr/local/sbin/invz-nft-load "/etc/$U/egress.nft" /etc/sudoers.d/invci
+
+install -d -m 755 "/etc/$U" /usr/local/lib/invz "/etc/systemd/system/$UNIT.d"
+back_up
+egress_loaded() { nft list table inet "$U" > /dev/null; }
+switch_runner "$UNIT" egress_loaded
 systemctl enable --now --quiet invz-runner-health.timer
-systemctl enable --quiet "$UNIT"
-systemctl restart "$UNIT"
-sleep 2
-systemctl is-active --quiet "$UNIT"
-nft list table inet "$U" > /dev/null
 echo "runner $NAME ready: user $U ($(id -u "$U")), unit $UNIT, egress table inet $U"
