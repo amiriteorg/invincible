@@ -250,3 +250,47 @@ it.effect("a paged list asks for one run more than its limit to say whether more
     expect(asked).toEqual([{ limit: 3 }, { limit: 4, before: "r0" }, {}]);
   }),
 );
+
+it.effect(
+  "refuses store_set and store_delete on rooms/ and bots/ keys while allowing store reads and ordinary keys",
+  () =>
+    Effect.gen(function* () {
+      const writes: Array<string> = [];
+      const workflows = {
+        storeSet: (key: string) => Effect.sync(() => void writes.push(`set:${key}`)),
+        storeDelete: (key: string) => Effect.sync(() => void writes.push(`del:${key}`)),
+        stored: (prefix: string) =>
+          Effect.succeed([{ key: `${prefix}sample`, value: { ok: true } }]),
+      };
+      const protectedKeys = [
+        "rooms//repo",
+        "bots/docs",
+        "bots/docs/memory",
+        "bots/docs/spent/2026-12-10",
+      ];
+      for (const key of protectedKeys) {
+        const setRes = yield* call({ action: "store_set", key, value: { keeper: false } }).pipe(
+          Effect.provide(handlersWith(workflows)),
+        );
+        expect(setRes).toMatchObject({ code: "invalid_request" });
+        const delRes = yield* call({ action: "store_delete", key }).pipe(
+          Effect.provide(handlersWith(workflows)),
+        );
+        expect(delRes).toMatchObject({ code: "invalid_request" });
+      }
+      expect(writes).toEqual([]);
+
+      // Reads under rooms/ and bots/ and writes to ordinary workflow keys remain allowed.
+      expect(
+        yield* call({ action: "store", key: "bots/" }).pipe(
+          Effect.provide(handlersWith(workflows)),
+        ),
+      ).toEqual({ entries: [{ key: "bots/sample", value: { ok: true } }] });
+      expect(
+        yield* call({ action: "store_set", key: "switch", value: true }).pipe(
+          Effect.provide(handlersWith(workflows)),
+        ),
+      ).toEqual({ entries: [{ key: "switchsample", value: { ok: true } }] });
+      expect(writes).toEqual(["set:switch"]);
+    }),
+);

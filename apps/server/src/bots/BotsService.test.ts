@@ -10,17 +10,24 @@ import {
   AuthSourceControlWriteScope,
   CommandId,
   DEFAULT_SERVER_SETTINGS,
+  GuestMessageId,
+  GuestShareId,
   MessageId,
+  NodeId,
   type OrchestrationV2ServerCommand,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  RunId,
+  RuntimeRequestId,
   type ServerProvider,
   type ServerSettings as ServerSettingsType,
   ThreadId,
+  TurnItemId,
   WS_METHODS,
   WsRpcGroup,
 } from "@t3tools/contracts";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import * as DateTime from "effect/DateTime";
@@ -35,12 +42,12 @@ import * as RpcTest from "effect/rpc/RpcTest";
 
 import { dayOf, projectTag } from "../../../../fork/workflows/lib/bot.mjs";
 import * as RpcAuthorization from "../auth/RpcAuthorization.ts";
-import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
-import * as LegacyV1ThreadImporter from "../orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
+import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
-import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
-import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
 import WorkflowSkippedRunsMigration from "../persistence/Migrations/113_WorkflowSkippedRuns.ts";
 import WorkflowRunTagsMigration from "../persistence/Migrations/115_WorkflowRunTags.ts";
@@ -69,6 +76,7 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
   readonly onDispatch?: (command: OrchestrationV2ServerCommand) => Effect.Effect<void>;
   readonly failOnStart?: boolean;
   readonly failOnPost?: boolean;
+  readonly failSettleCommit?: boolean;
   readonly providers?: ReadonlyArray<ServerProvider>;
   readonly providerInstances?: ServerSettingsType["providerInstances"];
   readonly activeRuns?: ReadonlyArray<{
@@ -277,8 +285,46 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
     }),
   });
 
+  const effectiveDatabase = options?.failSettleCommit
+    ? Layer.effect(
+        SqlClient.SqlClient,
+        Effect.gen(function* () {
+          const real = yield* SqlClient.SqlClient;
+          let txCount = 0;
+          return new Proxy(real, {
+            get(target, prop, receiver) {
+              if (prop === "withTransaction") {
+                return <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+                  Effect.suspend(() => {
+                    txCount += 1;
+                    const failAfterBody = txCount === 2;
+                    return target.withTransaction(
+                      failAfterBody
+                        ? effect.pipe(
+                            Effect.andThen(
+                              Effect.fail(
+                                new SqlError.SqlError({
+                                  reason: new SqlError.UnknownError({
+                                    cause: "simulated commit failure",
+                                    message: "simulated commit failure",
+                                  }),
+                                }),
+                              ),
+                            ),
+                          )
+                        : effect,
+                    );
+                  });
+              }
+              return Reflect.get(target, prop, receiver);
+            },
+          });
+        }),
+      ).pipe(Layer.provide(database))
+    : database;
+
   const baseLayer = Layer.mergeAll(
-    database,
+    effectiveDatabase,
     mockThreads,
     mockWorkflowThreads,
     mockWorkflows,
@@ -590,94 +636,6 @@ describe("BotsService", () => {
   );
 
   it.effect(
-    "ThreadManagementService.dispatch rejects message.dispatch to a keeper-less room without reaching Orchestrator",
-    () =>
-      Effect.gen(function* () {
-        const { fullLayer } = yield* setup();
-        yield* Effect.gen(function* () {
-          const sql = yield* SqlClient.SqlClient;
-          const guard = yield* KeeperlessRoomGuard.KeeperlessRoomGuard;
-          const settings = yield* ServerSettings.ServerSettingsService;
-          yield* sql`
-            INSERT INTO workflow_store (key, value_json, updated_at)
-            VALUES
-              (${`rooms/${PROJECT_A}`}, ${JSON.stringify({ threadId: "room-nokeeper", keeper: false })}, ${"2026-12-09T10:00:00.000Z"}),
-              (${`rooms/${PROJECT_B}`}, ${JSON.stringify({ threadId: "room-keeper" })}, ${"2026-12-09T10:00:00.000Z"})
-          `;
-
-          const reachedOrchestrator: Array<OrchestrationV2ServerCommand> = [];
-          const tmLayer = ThreadManagement.layerWithLegacyImporter.pipe(
-            Layer.provide(
-              Layer.mergeAll(
-                Layer.succeed(KeeperlessRoomGuard.KeeperlessRoomGuard, guard),
-                Layer.succeed(ServerSettings.ServerSettingsService, settings),
-                Layer.mock(LegacyV1ThreadImporter.LegacyV1ThreadImporter)({
-                  ensureTranscript: () =>
-                    Effect.succeed({ importedThreadCount: 0, importedMessageCount: 0 }),
-                }),
-                Layer.mock(ThreadWorktreeRestore)({
-                  markSetupPending: () => Effect.void,
-                  pendingSetup: () => Effect.undefined,
-                  setupDone: () => Effect.void,
-                }),
-                Layer.mock(CommandReceiptStore.CommandReceiptStoreV2)({
-                  getByCommandId: () => Effect.succeedNone,
-                }),
-                Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
-                Layer.mock(Orchestrator.OrchestratorV2)({
-                  getThreadRecords: (threadId) =>
-                    Effect.succeed({
-                      thread: {
-                        id: threadId,
-                        projectId: ProjectId.make("proj-a"),
-                        modelSelection: {
-                          instanceId: ProviderInstanceId.make("claudeAgent"),
-                          model: "claude-sonnet-4-5",
-                        },
-                      },
-                    } as never),
-                  dispatch: (command) =>
-                    Effect.sync(() => {
-                      reachedOrchestrator.push(command);
-                      return {
-                        sequence: reachedOrchestrator.length,
-                        storedEvents: [],
-                      };
-                    }),
-                }),
-              ),
-            ),
-          );
-
-          yield* Effect.gen(function* () {
-            const tm = yield* ThreadManagement.ThreadManagementService;
-            const makeMsg = (threadId: string): OrchestrationV2ServerCommand => ({
-              type: "message.dispatch",
-              commandId: CommandId.make(`cmd-${threadId}`),
-              threadId: ThreadId.make(threadId),
-              messageId: MessageId.make(`msg-${threadId}`),
-              text: "@docs check setup",
-              attachments: [],
-              dispatchMode: { type: "start_immediately" },
-              createdBy: "user",
-              creationSource: "web",
-            });
-
-            // Keeper-less room thread is refused before Orchestrator.dispatch.
-            const rejected = yield* Effect.flip(tm.dispatch(makeMsg("room-nokeeper")));
-            assert.strictEqual(rejected._tag, "OrchestratorCommandRejectedError");
-            assert.include(String(rejected.cause), "no keeper");
-            assert.strictEqual(reachedOrchestrator.length, 0);
-
-            // Keeper room thread is still allowed through.
-            yield* tm.dispatch(makeMsg("room-keeper"));
-            assert.strictEqual(reachedOrchestrator.length, 1);
-          }).pipe(Effect.provide(tmLayer));
-        }).pipe(Effect.provide(fullLayer));
-      }).pipe(Effect.scoped),
-  );
-
-  it.effect(
     "bots.set resolves driver through ProviderRegistry so renamed Codex/Antigravity/unknown/non-ceiling instances cannot bypass rules",
     () =>
       Effect.gen(function* () {
@@ -809,155 +767,445 @@ describe("BotsService", () => {
   );
 
   it.effect(
-    "KeeperlessRoomGuard blocks thread.metadata.update continuations, fails closed on SQL error, and is enforced by layerWithLegacyImporter",
+    "Orchestrator chokepoint blocks all 16 turn-starting commands on keeper-less rooms while allowing non-waking controls, and KeeperlessRoomGuard retries once before failing closed",
     () =>
       Effect.gen(function* () {
-        const { fullLayer } = yield* setup();
+        // Direct Orchestrator.dispatch chokepoint: blocks every turn-starting command (including
+        // PullRequestWatchReactor's thread.pull-request-watch.sync with wake) while allowing non-waking controls.
+        const roomThreadId = ThreadId.make("room-nokeeper");
+        const roomModel = {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-sonnet-4-5",
+        };
+        const replayAdapter = {
+          instanceId: roomModel.instanceId,
+          driver: ProviderDriverKind.make("claudeAgent"),
+          getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+          planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+          openSession: () => Effect.die("must never open provider session on keeper-less room"),
+        } as ProviderAdapter.ProviderAdapterV2["Service"];
+        const replayDbLayer = SqlitePersistence.layerMemory;
+        const orchestratorLayer = Layer.mergeAll(
+          replayDbLayer,
+          ProviderReplayHarness.layerWithRegistry(
+            { name: "keeperless-guard-table" },
+            ProviderAdapterRegistry.layerFromAdapters([replayAdapter]),
+            { databaseLayer: replayDbLayer, runEffectWorker: false },
+          ),
+        );
+
         yield* Effect.gen(function* () {
-          const sql = yield* SqlClient.SqlClient;
-          const guard = yield* KeeperlessRoomGuard.KeeperlessRoomGuard;
-          const settings = yield* ServerSettings.ServerSettingsService;
+          const replaySql = yield* SqlClient.SqlClient;
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
 
-          yield* sql`
-            INSERT INTO workflow_store (key, value_json, updated_at)
-            VALUES (${`rooms/${PROJECT_A}`}, ${JSON.stringify({ threadId: "room-nokeeper", keeper: false })}, ${"2026-12-09T10:00:00.000Z"})
-          `;
+          yield* replaySql`
+              INSERT INTO workflow_store (key, value_json, updated_at)
+              VALUES
+                (${`rooms/${PROJECT_A}`}, ${JSON.stringify({ threadId: roomThreadId, keeper: false })}, ${"2026-12-10T00:00:00.000Z"}),
+                (${`rooms/${PROJECT_B}`}, ${JSON.stringify({ threadId: "room-keeper", keeper: true })}, ${"2026-12-10T00:00:00.000Z"})
+            `;
 
-          const reachedOrchestrator: Array<OrchestrationV2ServerCommand> = [];
-          const tmProductionLayer = ThreadManagement.layerWithLegacyImporter.pipe(
-            Layer.provide(
-              Layer.mergeAll(
-                Layer.succeed(KeeperlessRoomGuard.KeeperlessRoomGuard, guard),
-                Layer.succeed(ServerSettings.ServerSettingsService, settings),
-                Layer.mock(LegacyV1ThreadImporter.LegacyV1ThreadImporter)({
-                  ensureTranscript: () =>
-                    Effect.succeed({ importedThreadCount: 0, importedMessageCount: 0 }),
-                }),
-                Layer.mock(ThreadWorktreeRestore)({
-                  markSetupPending: () => Effect.void,
-                  pendingSetup: () => Effect.undefined,
-                  setupDone: () => Effect.void,
-                }),
-                Layer.mock(CommandReceiptStore.CommandReceiptStoreV2)({
-                  getByCommandId: () => Effect.succeedNone,
-                }),
-                Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
-                Layer.mock(Orchestrator.OrchestratorV2)({
-                  getThreadRecords: (threadId) =>
-                    Effect.succeed({
-                      thread: {
-                        id: threadId,
-                        projectId: ProjectId.make("proj-a"),
-                        modelSelection: {
-                          instanceId: ProviderInstanceId.make("claudeAgent"),
-                          model: "claude-sonnet-4-5",
-                        },
-                      },
-                    } as never),
-                  dispatch: (command) =>
-                    Effect.sync(() => {
-                      reachedOrchestrator.push(command);
-                      return { sequence: reachedOrchestrator.length, storedEvents: [] };
-                    }),
-                }),
-              ),
-            ),
+          // Creating a keeper-less room thread without initialMessage succeeds (openRoom flow).
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("orch-create-room"),
+            threadId: roomThreadId,
+            projectId: ProjectId.make("proj-a"),
+            title: "Room",
+            modelSelection: roomModel,
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "system",
+            creationSource: "server",
+          });
+
+          // Non-waking controls (pin, metadata rename without continuation) still succeed.
+          yield* orchestrator.dispatch({
+            type: "thread.pin",
+            commandId: CommandId.make("orch-pin-room"),
+            threadId: roomThreadId,
+          });
+          yield* orchestrator.dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make("orch-rename-room"),
+            threadId: roomThreadId,
+            title: "Team Room",
+          });
+          // Pull-request-watch.sync without wake is NOT blocked by the keeper-less guard.
+          const nonWakingSyncErr = yield* Effect.flip(
+            orchestrator.dispatch({
+              type: "thread.pull-request-watch.sync",
+              commandId: CommandId.make("orch-pr-sync-nowake"),
+              threadId: roomThreadId,
+              host: "github.com",
+              repository: "amiriteorg/invincible",
+              number: 145,
+              startedAt: "2026-12-10T00:00:00.000Z",
+              watch: null,
+            }),
           );
+          assert.notStrictEqual(nonWakingSyncErr._tag, "OrchestratorCommandRejectedError");
 
-          yield* Effect.gen(function* () {
-            const tm = yield* ThreadManagement.ThreadManagementService;
-            // Continuation on thread.metadata.update must be blocked just like message.dispatch.
-            const blockedContinuation = yield* Effect.flip(
-              tm.dispatch({
-                type: "thread.metadata.update",
-                commandId: CommandId.make("cmd-cont"),
-                threadId: ThreadId.make("room-nokeeper"),
-                title: "Room",
-                continuation: {
-                  messageId: MessageId.make("msg-cont"),
-                  text: "sneak turn start",
-                },
-              } as OrchestrationV2ServerCommand),
-            );
-            assert.strictEqual(blockedContinuation._tag, "OrchestratorCommandRejectedError");
-            assert.strictEqual(reachedOrchestrator.length, 0);
-
-            // Plain metadata rename without continuation still works.
-            yield* tm.dispatch({
-              type: "thread.metadata.update",
-              commandId: CommandId.make("cmd-rename"),
-              threadId: ThreadId.make("room-nokeeper"),
-              title: "Team Room",
-            } as OrchestrationV2ServerCommand);
-            assert.strictEqual(reachedOrchestrator.length, 1);
-          }).pipe(Effect.provide(tmProductionLayer));
-
-          // Failing SQL must fail CLOSED (reject) instead of silently allowing the turn.
-          const brokenGuard = yield* KeeperlessRoomGuard.KeeperlessRoomGuard.pipe(
-            Effect.provide(
-              KeeperlessRoomGuard.layer.pipe(
-                Layer.provide(
-                  Layer.succeed(
-                    SqlClient.SqlClient,
-                    Object.assign(
-                      () =>
-                        Effect.fail(
-                          new SqlError.SqlError({
-                            reason: new SqlError.UnknownError({
-                              cause: "database disk image is malformed",
-                              message: "database disk image is malformed",
-                            }),
-                          }),
-                        ),
-                      { and: () => "" },
-                    ) as never,
-                  ),
-                ),
-              ),
-            ),
-          );
-          const brokenTmLayer = ThreadManagement.layerWithLegacyImporter.pipe(
-            Layer.provide(
-              Layer.mergeAll(
-                Layer.succeed(KeeperlessRoomGuard.KeeperlessRoomGuard, brokenGuard),
-                Layer.succeed(ServerSettings.ServerSettingsService, settings),
-                Layer.mock(LegacyV1ThreadImporter.LegacyV1ThreadImporter)({
-                  ensureTranscript: () =>
-                    Effect.succeed({ importedThreadCount: 0, importedMessageCount: 0 }),
-                }),
-                Layer.mock(ThreadWorktreeRestore)({
-                  markSetupPending: () => Effect.void,
-                  pendingSetup: () => Effect.undefined,
-                  setupDone: () => Effect.void,
-                }),
-                Layer.mock(CommandReceiptStore.CommandReceiptStoreV2)({
-                  getByCommandId: () => Effect.succeedNone,
-                }),
-                Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
-                Layer.mock(Orchestrator.OrchestratorV2)({
-                  dispatch: () => Effect.die("must never reach orchestrator when guard fails"),
-                }),
-              ),
-            ),
-          );
-          yield* Effect.gen(function* () {
-            const tm = yield* ThreadManagement.ThreadManagementService;
-            const err = yield* Effect.flip(
-              tm.dispatch({
+          // Table of every turn-starting OrchestrationV2 command type — deleting any single case fails this test.
+          const guardedCommands: ReadonlyArray<{
+            readonly label: string;
+            readonly command: OrchestrationV2ServerCommand;
+          }> = [
+            {
+              label: "message.dispatch",
+              command: {
                 type: "message.dispatch",
-                commandId: CommandId.make("cmd-sql-fail"),
-                threadId: ThreadId.make("room-nokeeper"),
-                messageId: MessageId.make("msg-sql-fail"),
+                commandId: CommandId.make("guard-1"),
+                threadId: roomThreadId,
+                messageId: MessageId.make("guard-msg-1"),
                 text: "hello",
                 attachments: [],
                 dispatchMode: { type: "start_immediately" },
                 createdBy: "user",
                 creationSource: "web",
-              }),
+              },
+            },
+            {
+              label: "queued-run.start",
+              command: {
+                type: "queued-run.start",
+                commandId: CommandId.make("guard-2"),
+                threadId: roomThreadId,
+                runId: RunId.make("run-1"),
+              },
+            },
+            {
+              label: "queue.resume",
+              command: {
+                type: "queue.resume",
+                commandId: CommandId.make("guard-3"),
+                threadId: roomThreadId,
+              },
+            },
+            {
+              label: "queued-message.promote-to-steer",
+              command: {
+                type: "queued-message.promote-to-steer",
+                commandId: CommandId.make("guard-4"),
+                threadId: roomThreadId,
+                queuedRunId: RunId.make("run-q"),
+                targetRunId: RunId.make("run-t"),
+              },
+            },
+            {
+              label: "prepared-run.release",
+              command: {
+                type: "prepared-run.release",
+                commandId: CommandId.make("guard-5"),
+                threadId: roomThreadId,
+                runId: RunId.make("run-p"),
+              },
+            },
+            {
+              label: "prepared-run.retry",
+              command: {
+                type: "prepared-run.retry",
+                commandId: CommandId.make("guard-6"),
+                threadId: roomThreadId,
+                runId: RunId.make("run-p"),
+              },
+            },
+            {
+              label: "notification.delivery.accept",
+              command: {
+                type: "notification.delivery.accept",
+                commandId: CommandId.make("guard-7"),
+                threadId: roomThreadId,
+                messageId: MessageId.make("guard-notif-1"),
+              },
+            },
+            {
+              label: "thread.guest-message.submit",
+              command: {
+                type: "thread.guest-message.submit",
+                commandId: CommandId.make("guard-8"),
+                threadId: roomThreadId,
+                shareId: GuestShareId.make("share-1"),
+                guestMessageId: GuestMessageId.make("guest-msg-1"),
+                text: "guest hello",
+              },
+            },
+            {
+              label: "runtime-request.respond",
+              command: {
+                type: "runtime-request.respond",
+                commandId: CommandId.make("guard-9"),
+                threadId: roomThreadId,
+                requestId: RuntimeRequestId.make("req-1"),
+                decision: "accept",
+              },
+            },
+            {
+              label: "secret_request.record",
+              command: {
+                type: "secret_request.record",
+                commandId: CommandId.make("guard-10"),
+                threadId: roomThreadId,
+                runId: RunId.make("run-s"),
+                nodeId: NodeId.make("node-s"),
+                turnItemId: TurnItemId.make("item-s"),
+                label: "API key",
+                reason: "needs secret",
+                secretStatus: "pending",
+              },
+            },
+            {
+              label: "feedback_request.record",
+              command: {
+                type: "feedback_request.record",
+                commandId: CommandId.make("guard-11"),
+                threadId: roomThreadId,
+                runId: RunId.make("run-f"),
+                nodeId: NodeId.make("node-f"),
+                turnItemId: TurnItemId.make("item-f"),
+                preview: {
+                  kind: "bug",
+                  subject: "test",
+                  expected: "expected",
+                  actual: "actual",
+                  workaround: "",
+                  trace: null,
+                },
+                feedbackStatus: "pending",
+              },
+            },
+            {
+              label: "handoff_request.record",
+              command: {
+                type: "handoff_request.record",
+                commandId: CommandId.make("guard-12"),
+                threadId: roomThreadId,
+                runId: RunId.make("run-h"),
+                nodeId: NodeId.make("node-h"),
+                turnItemId: TurnItemId.make("item-h"),
+                handoffStatus: "pending",
+              },
+            },
+            {
+              label: "link_request.record",
+              command: {
+                type: "link_request.record",
+                commandId: CommandId.make("guard-13"),
+                threadId: roomThreadId,
+                runId: RunId.make("run-l"),
+                nodeId: NodeId.make("node-l"),
+                turnItemId: TurnItemId.make("item-l"),
+                reason: "link env",
+                linkStatus: "pending",
+              },
+            },
+            {
+              label: "thread.metadata.update (continuation)",
+              command: {
+                type: "thread.metadata.update",
+                commandId: CommandId.make("guard-14"),
+                threadId: roomThreadId,
+                title: "Room",
+                continuation: {
+                  messageId: MessageId.make("msg-cont"),
+                  text: "sneak turn start",
+                },
+              },
+            },
+            {
+              label: "thread.create (initialMessage)",
+              command: {
+                type: "thread.create",
+                commandId: CommandId.make("guard-15"),
+                threadId: roomThreadId,
+                projectId: ProjectId.make("proj-a"),
+                title: "Room",
+                modelSelection: roomModel,
+                runtimeMode: "approval-required",
+                interactionMode: "default",
+                branch: null,
+                worktreePath: null,
+                createdBy: "user",
+                creationSource: "web",
+                initialMessage: {
+                  messageId: MessageId.make("msg-init"),
+                  text: "sneak initial turn",
+                  attachments: [],
+                },
+              },
+            },
+            {
+              label: "thread.pull-request-watch.sync (wake)",
+              command: {
+                type: "thread.pull-request-watch.sync",
+                commandId: CommandId.make("guard-16"),
+                threadId: roomThreadId,
+                host: "github.com",
+                repository: "amiriteorg/invincible",
+                number: 145,
+                startedAt: "2026-12-10T00:00:00.000Z",
+                watch: null,
+                wake: {
+                  messageId: MessageId.make("msg-pr-wake"),
+                  text: "PR checks finished",
+                  notification: {
+                    outcome: "completed",
+                    summary: "PR checks finished",
+                    source: {
+                      kind: "monitor",
+                      pullRequest: {
+                        host: "github.com",
+                        repository: "amiriteorg/invincible",
+                        number: 145,
+                        watchStartedAt: "2026-12-10T00:00:00.000Z",
+                        headSha: "abc123",
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          ];
+
+          for (const { label, command } of guardedCommands) {
+            const rejected = yield* Effect.flip(orchestrator.dispatch(command));
+            assert.strictEqual(
+              rejected._tag,
+              "OrchestratorCommandRejectedError",
+              `expected OrchestratorCommandRejectedError for ${label}`,
             );
-            assert.strictEqual(err._tag, "OrchestratorCommandRejectedError");
-          }).pipe(Effect.provide(brokenTmLayer));
-        }).pipe(Effect.provide(fullLayer));
+            assert.include(
+              String(rejected.cause),
+              "This room has no keeper",
+              `expected keeper-less room message for ${label}`,
+            );
+          }
+
+          // Keeper room thread (keeper: true) is still allowed to start a turn.
+          const keeperRoomId = ThreadId.make("room-keeper");
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("orch-create-keeper"),
+            threadId: keeperRoomId,
+            projectId: ProjectId.make("proj-b"),
+            title: "Keeper Room",
+            modelSelection: roomModel,
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "system",
+            creationSource: "server",
+          });
+          const keeperDispatch = yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("orch-msg-keeper"),
+            threadId: keeperRoomId,
+            messageId: MessageId.make("msg-keeper-1"),
+            text: "@docs check setup",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          assert.isAbove(keeperDispatch.storedEvents.length, 0);
+
+          // Persistent SQL error in KeeperlessRoomGuard fails CLOSED inside real Orchestrator.dispatch.
+          yield* replaySql`DROP TABLE workflow_store`;
+          const guardFailErr = yield* Effect.flip(
+            orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make("orch-msg-guard-fail"),
+              threadId: keeperRoomId,
+              messageId: MessageId.make("msg-guard-fail"),
+              text: "must fail closed when workflow_store is unreadable",
+              attachments: [],
+              dispatchMode: { type: "start_immediately" },
+              createdBy: "user",
+              creationSource: "web",
+            }),
+          );
+          assert.strictEqual(guardFailErr._tag, "OrchestratorCommandRejectedError");
+        }).pipe(Effect.provide(orchestratorLayer));
+
+        // Failing SQL must retry once (recovering from transient errors) and fail CLOSED on persistent errors.
+        let transientCalls = 0;
+        const makeMockSql = (
+          onSelect: () => Effect.Effect<
+            ReadonlyArray<{ readonly value_json: string }>,
+            SqlError.SqlError
+          >,
+        ) =>
+          Object.assign(
+            (strings: TemplateStringsArray) => {
+              if (strings[0]?.includes("SELECT")) {
+                return Effect.suspend(onSelect);
+              }
+              return "";
+            },
+            { and: () => "" },
+          ) as never;
+
+        const transientGuard = yield* KeeperlessRoomGuard.KeeperlessRoomGuard.pipe(
+          Effect.provide(
+            KeeperlessRoomGuard.layer.pipe(
+              Layer.provide(
+                Layer.succeed(
+                  SqlClient.SqlClient,
+                  makeMockSql(() => {
+                    transientCalls += 1;
+                    if (transientCalls === 1) {
+                      return Effect.fail(
+                        new SqlError.SqlError({
+                          reason: new SqlError.UnknownError({
+                            cause: "SQLITE_BUSY",
+                            message: "SQLITE_BUSY",
+                          }),
+                        }),
+                      );
+                    }
+                    return Effect.succeed([
+                      { value_json: JSON.stringify({ threadId: "room-nokeeper", keeper: false }) },
+                    ]);
+                  }),
+                ),
+              ),
+            ),
+          ),
+        );
+        assert.isTrue(yield* transientGuard.isKeeperlessRoom(ThreadId.make("room-nokeeper")));
+        assert.strictEqual(transientCalls, 2);
+
+        let persistentCalls = 0;
+        const brokenGuard = yield* KeeperlessRoomGuard.KeeperlessRoomGuard.pipe(
+          Effect.provide(
+            KeeperlessRoomGuard.layer.pipe(
+              Layer.provide(
+                Layer.succeed(
+                  SqlClient.SqlClient,
+                  makeMockSql(() => {
+                    persistentCalls += 1;
+                    return Effect.fail(
+                      new SqlError.SqlError({
+                        reason: new SqlError.UnknownError({
+                          cause: "database disk image is malformed",
+                          message: "database disk image is malformed",
+                        }),
+                      }),
+                    );
+                  }),
+                ),
+              ),
+            ),
+          ),
+        );
+        const persistentErr = yield* Effect.flip(
+          brokenGuard.isKeeperlessRoom(ThreadId.make("room-nokeeper")),
+        );
+        assert.strictEqual(persistentErr._tag, "KeeperlessRoomGuardError");
+        assert.strictEqual(persistentCalls, 2);
       }).pipe(Effect.scoped),
   );
 
@@ -1025,6 +1273,21 @@ describe("BotsService", () => {
           );
           assert.strictEqual(createdForB.length, 1);
         }).pipe(Effect.provide(fullLayer));
+
+        // 4) If the settle transaction fails on commit, openRoom must still clean up the created thread and release the claim.
+        const commitFail = yield* setup({ failSettleCommit: true });
+        yield* Effect.gen(function* () {
+          const bots = yield* BotsService.BotsService;
+          const sql = yield* SqlClient.SqlClient;
+          const exit = yield* Effect.exit(bots.openRoom({ project: PROJECT_A }));
+          assert.strictEqual(exit._tag, "Failure");
+          const deleted = commitFail.dispatched.filter((cmd) => cmd.type === "thread.delete");
+          assert.strictEqual(deleted.length, 1);
+          const rows = yield* sql<{ readonly value_json: string }>`
+            SELECT value_json FROM workflow_store WHERE key = ${`rooms/${PROJECT_A}`}
+          `;
+          assert.strictEqual(rows.length, 0);
+        }).pipe(Effect.provide(commitFail.fullLayer));
       }).pipe(Effect.scoped),
   );
 
@@ -1135,13 +1398,16 @@ describe("BotsService", () => {
           assert.strictEqual(failStart.postedMessages.length, 0);
         }).pipe(Effect.provide(failStart.fullLayer));
 
-        // 2) Failed post surfaces BotsRequestError rather than swallowing.
+        // 2) When start succeeds but room post fails, return runId + posted: false + postError so caller knows bots are running.
         const failPost = yield* setup({ failOnPost: true });
         yield* Effect.gen(function* () {
           const bots = yield* BotsService.BotsService;
           yield* bots.openRoom({ project: PROJECT_A });
-          const err = yield* Effect.flip(bots.send({ project: PROJECT_A, text: "@docs hi" }));
-          assert.include(err.message, "post failed");
+          const partial = yield* bots.send({ project: PROJECT_A, text: "@docs hi" });
+          assert.strictEqual(partial.runId, "room-run-1");
+          assert.strictEqual(partial.kind, "message");
+          assert.strictEqual(partial.posted, false);
+          assert.include(partial.postError ?? "", "post failed");
         }).pipe(Effect.provide(failPost.fullLayer));
 
         // 3) Run link in owner post, idempotency conflict check, bare stop -> usage, NFKC refusal.

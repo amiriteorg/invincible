@@ -256,6 +256,7 @@ const layerOrchestratorProvided = Orchestrator.layer.pipe(
       layerStores,
       layerEventSink,
       layerCommandReceiptStoreProvided,
+      KeeperlessRoomGuard.layer,
       layerContextHandoffServiceProvided,
       IdAllocator.layer,
       ProjectStore.layer,
@@ -301,7 +302,6 @@ const layerThreadManagementProvided = ThreadManagementService.layerWithLegacyImp
       layerCommandReceiptStoreProvided,
       layerProviderSessionManagerProvided,
       layerThreadWorktreeRestore,
-      KeeperlessRoomGuard.layer,
     ),
   ),
 );

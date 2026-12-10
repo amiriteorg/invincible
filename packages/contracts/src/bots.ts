@@ -10,6 +10,8 @@ const BOT_REPORT_PREFIX = /^\s*\[bot report/iu;
 const BOT_ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF]/gu;
 
 export const BOT_MESSAGE_MAX_CHARS = 16_000;
+export const KEEPERLESS_ROOM_GUARD_MESSAGE =
+  "This room has no keeper; send messages from the Bots panel.";
 
 /** Shared [bot report loop-guard matcher: NFKC-normalized with zero-width characters stripped. */
 export function isBotReportText(text: string): boolean {
@@ -219,6 +221,8 @@ export type BotsSendInput = typeof BotsSendInput.Type;
 export const BotsSendResult = Schema.Struct({
   runId: Schema.String,
   kind: Schema.Literals(["message", "stop", "usage"]),
+  posted: Schema.optional(Schema.Boolean),
+  postError: Schema.optional(Schema.String),
 });
 export type BotsSendResult = typeof BotsSendResult.Type;
 

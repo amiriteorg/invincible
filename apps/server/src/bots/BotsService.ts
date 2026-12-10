@@ -31,6 +31,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -588,7 +589,6 @@ const make = Effect.gen(function* () {
             const result = settleRoom(current, claimId, { threadId, keeper: false });
             if (result.ours) {
               yield* kvSet(key, result.next);
-              settled = true;
             }
             return result;
           }),
@@ -598,6 +598,7 @@ const make = Effect.gen(function* () {
             message: `Another room took ${key} while this one opened.`,
           });
         }
+        settled = true;
 
         return { room: { threadId, keeper: false } };
       }).pipe(
@@ -693,18 +694,39 @@ const make = Effect.gen(function* () {
 
     const roomRaw = parseJson(yield* kvGet(roomKey(project.workspaceRoot)));
     const { room } = toContractRoom(roomRaw);
+    let posted = false;
+    let postError: string | undefined;
     if (room !== null && room.environment === undefined) {
-      yield* workflowThreads
+      const postResult = yield* workflowThreads
         .post({
           threadId: room.threadId,
           key: `${started.runId}/owner`,
           text: `${input.text} · /workflows?run=${started.runId}`,
           role: "user",
         })
-        .pipe(Effect.mapError((error) => new BotsRequestError({ message: error.reason })));
+        .pipe(Effect.result);
+      if (Result.isFailure(postResult)) {
+        postError = postResult.failure.reason;
+        yield* Effect.logWarning(
+          "BotsService.send started room run but failed to post to room thread",
+          {
+            project: project.workspaceRoot,
+            runId: started.runId,
+            threadId: room.threadId,
+            error: postError,
+          },
+        );
+      } else {
+        posted = true;
+      }
     }
 
-    return { runId: started.runId, kind };
+    return {
+      runId: started.runId,
+      kind,
+      posted,
+      ...(postError === undefined ? {} : { postError }),
+    };
   });
 
   return BotsService.of({

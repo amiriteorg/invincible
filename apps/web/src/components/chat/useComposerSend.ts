@@ -112,10 +112,16 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 import {
+  BOT_ROOM_NON_TEXT_WARNING,
+  BOT_ROOM_POST_WARNING_TITLE,
+  BOT_ROOM_REJECTED_TITLE,
+  rerouteRejectedKeeperlessSend,
   resolveKeeperlessRoomRoute,
-  roomRouteWarningCopy,
+  resolvePendingRoomSendKey,
+  roomPostWarningCopy,
   sendKeeperlessRoomDraft,
   validateBotRoomMessage,
+  type PendingRoomSendKey,
 } from "../bots/botRoomComposer";
 import { threadEnvironment } from "../../state/threads";
 import { vcsEnvironment } from "../../state/vcs";
@@ -447,9 +453,8 @@ export function useComposerSend(input: ComposerSendInput) {
     lookupActive: roomLookup !== null,
     threadId: activeThread?.id,
     data: roomBots.data,
-    isPending: roomBots.isPending,
-    error: roomBots.error,
   });
+  const pendingRoomSendKeyRef = useRef<PendingRoomSendKey | null>(null);
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
   const clearComposerDraftContent = useComposerDraftStore((store) => store.clearComposerContent);
   const sendToMultipleModels = useMultipleModelSend({
@@ -605,29 +610,47 @@ export function useComposerSend(input: ComposerSendInput) {
       });
       return;
     }
-    // Wait for room lookup before choosing regular dispatch so a cold-open keeper-less room cannot misroute.
-    if (roomRoute.kind === "pending" || roomRoute.kind === "error") {
-      if (roomRoute.kind === "error") roomBots.refresh();
-      const warning = roomRouteWarningCopy(roomRoute);
-      toastManager.add(
-        stackedThreadToast({
-          type: "warning",
-          title: warning.title,
-          description: warning.description,
-        }),
-      );
-      return;
-    }
-    // Keeper-less bot rooms never start an agent turn; route composer sends straight to bots.send.
+    const dispatchKeeperlessRoomMessage = async (
+      projectRoot: string,
+      threadId: ThreadId,
+      trimmed: string,
+      idempotencyKey: string,
+      reportThreadError: boolean,
+    ) => {
+      const sent = await sendBotMessage({
+        environmentId,
+        input: { project: projectRoot, text: trimmed, idempotencyKey },
+      });
+      if (AsyncResult.isFailure(sent)) {
+        if (reportThreadError && !isAtomCommandInterrupted(sent)) {
+          const sentFailure = squashAtomCommandFailure(sent);
+          setThreadError(
+            threadId,
+            sentFailure instanceof Error ? sentFailure.message : String(sentFailure),
+          );
+        }
+        return { ok: false as const, failure: sent };
+      }
+      pendingRoomSendKeyRef.current = null;
+      if (sent.value.posted === false && sent.value.postError !== undefined) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "warning",
+            title: BOT_ROOM_POST_WARNING_TITLE,
+            description: roomPostWarningCopy(sent.value.runId, sent.value.postError),
+          }),
+        );
+      }
+      return { ok: true as const };
+    };
+    // Keeper-less bot rooms never start an agent turn; route known keeper-less rooms straight to bots.send.
     if (roomRoute.kind === "keeperless" && activeProject !== null) {
       if (directAnnotation || draftHasNonPromptContent(composerDraftTarget)) {
         toastManager.add(
           stackedThreadToast({
             type: "warning",
-            // oxlint-disable-next-line t3code/no-untranslated-copy -- the fork's words, in English until it translates them (FORK.md)
-            title: "Bot room messages are text-only",
-            // oxlint-disable-next-line t3code/no-untranslated-copy -- the fork's words, in English until it translates them (FORK.md)
-            description: "Remove attachments or context, then send your message to the room.",
+            title: BOT_ROOM_NON_TEXT_WARNING.title,
+            description: BOT_ROOM_NON_TEXT_WARNING.description,
           }),
         );
         return;
@@ -638,16 +661,22 @@ export function useComposerSend(input: ComposerSendInput) {
         toastManager.add(
           stackedThreadToast({
             type: "warning",
-            // oxlint-disable-next-line t3code/no-untranslated-copy -- the fork's words, in English until it translates them (FORK.md)
-            title: "Message not sent to bot room",
+            title: BOT_ROOM_REJECTED_TITLE,
             description: validated.reason,
           }),
         );
         return;
       }
+      const pendingKey = resolvePendingRoomSendKey(
+        pendingRoomSendKeyRef.current,
+        activeThread.id,
+        validated.trimmed,
+        () => `room-${randomUUID()}`,
+      );
+      pendingRoomSendKeyRef.current = pendingKey;
       await sendKeeperlessRoomDraft({
         promptAtSend,
-        idempotencyKey: `room-${randomUUID()}`,
+        idempotencyKey: pendingKey.key,
         clearDraft: () => {
           setComposerDraftPrompt(composerDraftTarget, "");
           if (isCurrentRouteThread()) {
@@ -665,23 +694,16 @@ export function useComposerSend(input: ComposerSendInput) {
         },
         send: async (trimmed, idempotencyKey) => {
           sendInFlightRef.current = true;
-          const sent = await sendBotMessage({
-            environmentId,
-            input: { project: activeProject.workspaceRoot, text: trimmed, idempotencyKey },
-          }).finally(() => {
+          const result = await dispatchKeeperlessRoomMessage(
+            activeProject.workspaceRoot,
+            activeThread.id,
+            trimmed,
+            idempotencyKey,
+            true,
+          ).finally(() => {
             sendInFlightRef.current = false;
           });
-          if (AsyncResult.isFailure(sent)) {
-            if (!isAtomCommandInterrupted(sent)) {
-              const failure = squashAtomCommandFailure(sent);
-              setThreadError(
-                activeThread.id,
-                failure instanceof Error ? failure.message : String(failure),
-              );
-            }
-            return false;
-          }
-          return true;
+          return result.ok;
         },
       });
       return;
@@ -1816,6 +1838,72 @@ export function useComposerSend(input: ComposerSendInput) {
       const startResult = await startPromise;
       if (startResult._tag === "Failure") {
         failure = startResult;
+        // If bots.list had not loaded yet and the server rejected with the keeper-less room guard,
+        // refresh room status and re-route this one message once to bots.send.
+        if (
+          !isLocalDraftThread &&
+          activeProject !== null &&
+          !isAtomCommandInterrupted(startResult)
+        ) {
+          let rerouteFailure: AsyncResult.Failure<unknown, unknown> | null = null;
+          const reroute = await rerouteRejectedKeeperlessSend({
+            error: squashAtomCommandFailure(startResult),
+            hasNonPromptContent:
+              Boolean(directAnnotation) ||
+              composerAttachmentsSnapshot.length > 0 ||
+              composerTerminalContextsSnapshot.length > 0,
+            draftText: sendSnapshot.draftText,
+            sendToBotRoom: async (trimmedText) => {
+              roomBots.refresh();
+              const pendingKey = resolvePendingRoomSendKey(
+                pendingRoomSendKeyRef.current,
+                threadIdForSend,
+                trimmedText,
+                () => `room-${randomUUID()}`,
+              );
+              pendingRoomSendKeyRef.current = pendingKey;
+              const res = await dispatchKeeperlessRoomMessage(
+                activeProject.workspaceRoot,
+                threadIdForSend,
+                trimmedText,
+                pendingKey.key,
+                false,
+              );
+              if (!res.ok) rerouteFailure = res.failure;
+              return res.ok;
+            },
+            onRejectedNonText: () => {
+              roomBots.refresh();
+              toastManager.add(
+                stackedThreadToast({
+                  type: "warning",
+                  title: BOT_ROOM_NON_TEXT_WARNING.title,
+                  description: BOT_ROOM_NON_TEXT_WARNING.description,
+                }),
+              );
+            },
+            onInvalidText: (reason) => {
+              roomBots.refresh();
+              toastManager.add(
+                stackedThreadToast({
+                  type: "warning",
+                  title: BOT_ROOM_REJECTED_TITLE,
+                  description: reason,
+                }),
+              );
+            },
+          });
+          if (reroute === "rerouted") {
+            setOptimisticUserMessages((existing) => {
+              const next = existing.filter((message) => message.id !== messageIdForSend);
+              return next.length === existing.length ? existing : next;
+            });
+            optimisticBlobPreviews.release(optimisticMessage);
+            failure = null;
+          } else if (reroute === "failed" && rerouteFailure !== null) {
+            failure = rerouteFailure;
+          }
+        }
       } else {
         turnStartSucceeded = true;
         if (isSkillReloadCommand(trimmed)) {

@@ -309,15 +309,20 @@ const bot = workflow(
         const parsed = readBot(name, raw);
         let botRecord = parsed.bot;
         const problems = [...parsed.problems];
-        if (botRecord !== null && typeof threads.provider === "function") {
-          const checked = yield* threads.provider(botRecord.agent.instanceId).pipe(
-            Effect.map((provider) => agentDriverProblems(botRecord!, provider)),
-            Effect.catch((error: unknown) =>
-              Effect.succeed([
-                `Could not verify agent instance ${JSON.stringify(botRecord!.agent.instanceId)}: ${error instanceof Error ? error.message : String(error)}`,
-              ]),
-            ),
-          );
+        if (botRecord !== null) {
+          const checked =
+            typeof threads.provider === "function"
+              ? yield* threads.provider(botRecord.agent.instanceId).pipe(
+                  Effect.map((provider) => agentDriverProblems(botRecord!, provider)),
+                  Effect.catch((error: unknown) =>
+                    Effect.succeed([
+                      `Could not verify agent instance ${JSON.stringify(botRecord!.agent.instanceId)}: ${error instanceof Error ? error.message : String(error)}`,
+                    ]),
+                  ),
+                )
+              : [
+                  `Could not verify agent instance ${JSON.stringify(botRecord.agent.instanceId)}: this server cannot look up provider drivers for workflows.`,
+                ];
           if (checked.length > 0) {
             problems.push(...checked);
             botRecord = null;
@@ -1008,7 +1013,9 @@ workflow(
               ),
             ),
           )
-        : Effect.succeed(null),
+        : Effect.succeed(
+            `Could not verify keeper agent instance ${JSON.stringify(payload.model.instanceId)}: this server cannot look up provider drivers for workflows.`,
+          ),
     );
     if (keeperProblem !== null) {
       return yield* stop(keeperProblem);

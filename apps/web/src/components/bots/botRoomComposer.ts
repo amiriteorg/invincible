@@ -1,56 +1,89 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
-import { BOT_MESSAGE_MAX_CHARS, isBotReportText, type BotsListResult } from "@t3tools/contracts";
+import {
+  BOT_MESSAGE_MAX_CHARS,
+  KEEPERLESS_ROOM_GUARD_MESSAGE,
+  isBotReportText,
+  type BotsListResult,
+} from "@t3tools/contracts";
 
-export type KeeperlessRoomRoute =
-  | { readonly kind: "regular" }
-  | { readonly kind: "pending" }
-  | { readonly kind: "error"; readonly message: string }
-  | { readonly kind: "keeperless" };
+export type KeeperlessRoomRoute = { readonly kind: "regular" } | { readonly kind: "keeperless" };
+
+export interface PendingRoomSendKey {
+  readonly threadId: string;
+  readonly text: string;
+  readonly key: string;
+}
 
 /**
- * Resolve whether a chat composer send belongs to a keeper-less bot room by stable
- * room registration (`botsList`) rather than mutable thread title or pin state.
+ * Route to `bots.send` only once `bots.list` has loaded and confirmed this thread is a
+ * keeper-less room. Pending, errored, or absent lookups take regular dispatch so ordinary
+ * chats (and older servers without `bots.list`) are never blocked; the server guard stays
+ * authoritative and rejects keeper-less turns so the composer can re-route them once.
  */
 export function resolveKeeperlessRoomRoute(input: {
   readonly lookupActive: boolean;
   readonly threadId: string | undefined;
   readonly data: BotsListResult | null;
-  readonly isPending: boolean;
-  readonly error: string | null;
 }): KeeperlessRoomRoute {
-  if (!input.lookupActive || input.threadId === undefined) {
+  if (!input.lookupActive || input.threadId === undefined || input.data === null) {
     return { kind: "regular" };
   }
-  if (input.data !== null) {
-    return input.data.room !== null &&
-      input.data.room.threadId === input.threadId &&
-      !input.data.room.keeper
-      ? { kind: "keeperless" }
-      : { kind: "regular" };
-  }
-  if (input.error !== null) {
-    return { kind: "error", message: input.error };
-  }
-  return input.isPending
-    ? { kind: "pending" }
-    : { kind: "error", message: "Room status is unavailable right now." };
+  return input.data.room !== null &&
+    input.data.room.threadId === input.threadId &&
+    !input.data.room.keeper
+    ? { kind: "keeperless" }
+    : { kind: "regular" };
 }
 
-export function roomRouteWarningCopy(
-  route: Extract<KeeperlessRoomRoute, { readonly kind: "pending" | "error" }>,
-): {
-  readonly title: string;
-  readonly description: string;
-} {
-  return route.kind === "pending"
-    ? {
-        title: "Checking project room status",
-        description: "Wait a moment for room registration to load, then send again.",
-      }
-    : {
-        title: "Could not verify project room status",
-        description: "Retry sending once the server connection settles.",
-      };
+function collectErrorStrings(error: unknown, seen = new Set<unknown>()): ReadonlyArray<string> {
+  if (error === null || error === undefined || seen.has(error)) return [];
+  if (typeof error === "string") return [error];
+  if (typeof error !== "object") return [];
+  seen.add(error);
+  const out: Array<string> = [];
+  if (error instanceof Error && error.message.length > 0) out.push(error.message);
+  const record = error as Record<string, unknown>;
+  if (typeof record.message === "string" && record.message.length > 0) out.push(record.message);
+  if (typeof record.detail === "string" && record.detail.length > 0) out.push(record.detail);
+  if (typeof record.reason === "string" && record.reason.length > 0) out.push(record.reason);
+  if ("cause" in record) out.push(...collectErrorStrings(record.cause, seen));
+  if ("error" in record) out.push(...collectErrorStrings(record.error, seen));
+  return out;
+}
+
+export function isKeeperlessRoomRejectionError(error: unknown): boolean {
+  return collectErrorStrings(error).some((message) =>
+    message.includes(KEEPERLESS_ROOM_GUARD_MESSAGE),
+  );
+}
+
+/**
+ * Keep one idempotency key per `{ threadId, text }` across retries so retrying after a
+ * transient failure deduplicates against the server's `room` workflow start.
+ */
+export function resolvePendingRoomSendKey(
+  current: PendingRoomSendKey | null,
+  threadId: string,
+  trimmedText: string,
+  makeKey: () => string,
+): PendingRoomSendKey {
+  if (current !== null && current.threadId === threadId && current.text === trimmedText) {
+    return current;
+  }
+  return { threadId, text: trimmedText, key: makeKey() };
+}
+
+export const BOT_ROOM_NON_TEXT_WARNING = {
+  title: "Bot room messages are text-only",
+  description: "Remove attachments or context, then send your message to the room.",
+} as const;
+
+export const BOT_ROOM_REJECTED_TITLE = "Message not sent to bot room";
+
+export const BOT_ROOM_POST_WARNING_TITLE = "Room message started, but thread post failed";
+
+export function roomPostWarningCopy(runId: string, postError: string): string {
+  return `Room run ${runId} started, but posting to the room thread failed: ${postError}`;
 }
 
 export function validateBotRoomMessage(
@@ -93,4 +126,32 @@ export async function sendKeeperlessRoomDraft(input: {
     input.restoreDraft(input.promptAtSend);
   }
   return ok;
+}
+
+/**
+ * When a normal send raced ahead of `bots.list` and the server rejected it with the
+ * keeper-less room guard error, re-route that one message once to `bots.send`.
+ */
+export async function rerouteRejectedKeeperlessSend(input: {
+  readonly error: unknown;
+  readonly hasNonPromptContent: boolean;
+  readonly draftText: string;
+  readonly sendToBotRoom: (trimmed: string) => Promise<boolean>;
+  readonly onRejectedNonText: () => void;
+  readonly onInvalidText: (reason: string) => void;
+}): Promise<"not_keeperless" | "rerouted" | "blocked" | "failed"> {
+  if (!isKeeperlessRoomRejectionError(input.error)) {
+    return "not_keeperless";
+  }
+  if (input.hasNonPromptContent) {
+    input.onRejectedNonText();
+    return "blocked";
+  }
+  const validated = validateBotRoomMessage(input.draftText);
+  if (!validated.ok) {
+    input.onInvalidText(validated.reason);
+    return "blocked";
+  }
+  const ok = await input.sendToBotRoom(validated.trimmed);
+  return ok ? "rerouted" : "failed";
 }

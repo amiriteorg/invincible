@@ -25,6 +25,7 @@ import { WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import { WorkflowHome } from "./WorkflowHome.ts";
 import * as WorkflowRuntime from "./WorkflowRuntime.ts";
+import { threads as threadsApi } from "./threadsApi.ts";
 import { type ThreadUsage, type WorkflowProviderInfo, WorkflowThreads } from "./WorkflowThreads.ts";
 import * as Workflows from "./Workflows.ts";
 
@@ -526,6 +527,83 @@ describe("bot follow-up budget gate", () => {
 
           assert.equal(agentCalls.length, 0);
           assert.equal(threadPosts.length, 3);
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live(
+    "fails closed in bot and room-open when threads.provider is unavailable on the server runtime",
+    () =>
+      Effect.gen(function* () {
+        const usageByThread = new Map<string, ThreadUsage>();
+        const providers = new Map<string, WorkflowProviderInfo>([
+          ["work", { driver: "codex", acpAgentId: null }],
+        ]);
+        const { project, agentCalls, threadPosts, setWorkHandler, runtime } = yield* setup(
+          usageByThread,
+          providers,
+        );
+        setWorkHandler(() => ({
+          answer: "Should never run without driver verification.",
+          remember: [],
+          forget: [],
+          question: null,
+          handoff: null,
+        }));
+
+        const mutableThreads = threadsApi as {
+          provider?: typeof threadsApi.provider | undefined;
+        };
+        const originalProvider = mutableThreads.provider;
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            mutableThreads.provider = undefined;
+          }),
+          () =>
+            Effect.sync(() => {
+              mutableThreads.provider = originalProvider;
+            }),
+        );
+
+        yield* Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          yield* workflows.storeSet(`rooms/${project}`, {
+            threadId: "room-nokeeper",
+            keeper: false,
+          });
+          yield* workflows.storeSet("bots/work-codex", {
+            project,
+            agent: { instanceId: "work", model: "gpt-5", ceiling: true },
+            instructions: "Must be refused when threads.provider is unavailable.",
+            budget: { taskUsd: 1, dayUsd: 5 },
+          });
+
+          const botRun = yield* workflows.start(
+            "bot",
+            { name: "work-codex", project, text: "hello" },
+            { idempotencyKey: "no-provider-lookup-bot" },
+          );
+          const botEnd = yield* workflows.waitFor(botRun.runId, (run) => run.endedAt !== null);
+          const botResult = botEnd.result as {
+            readonly status: string;
+            readonly reason: string;
+            readonly reported: boolean;
+          };
+          assert.equal(botResult.status, "refused");
+          assert.match(botResult.reason, /provider/i);
+          assert.equal(botResult.reported, true);
+
+          const openRun = yield* workflows.start(
+            "room-open",
+            { project, model: { instanceId: "work", model: "gpt-5" } },
+            { idempotencyKey: "no-provider-lookup-room-open" },
+          );
+          const openEnd = yield* workflows.waitFor(openRun.runId, (run) => run.endedAt !== null);
+          assert.equal(openEnd.status, "stopped");
+          assert.match(openEnd.detail ?? "", /provider/i);
+
+          assert.equal(agentCalls.length, 0);
+          assert.equal(threadPosts.length, 1);
         }).pipe(Effect.provide(runtime));
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );

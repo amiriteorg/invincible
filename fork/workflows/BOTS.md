@@ -56,10 +56,11 @@ Beside the record, the store holds the bot's memory, `bots/<name>/memory` (see "
 has counted its spend.
 
 Set a record with the Bots panel (`bots.set`, which requires `source-control:write` in addition to
-`orchestration:operate` when `deliver` is `"branch"` or `"pr"`) or `invapp workflow store set bots/docs '<json>'`. A
-change reaches the bot's next task, not one already under way. Deleting a bot via `bots.delete` removes both
-`bots/<name>` and `bots/<name>/memory` while keeping `bots/<name>/spent/*` so delete-and-recreate cannot reset the daily
-cap. `invapp workflow store list bots/docs/` shows its memory and spend.
+`orchestration:operate` when `deliver` is `"branch"` or `"pr"`). `t3_workflow` `store_set` and `store_delete` refuse
+`rooms/` and `bots/` keys so agents cannot alter bot records or mark arbitrary threads keeper-less; workflows' own store
+API and the `bots.*` RPCs are the writers, while `invapp workflow store list bots/docs/` remains readable. A change
+reaches the bot's next task, not one already under way. Deleting a bot via `bots.delete` removes both `bots/<name>` and
+`bots/<name>/memory` while keeping `bots/<name>/spent/*` so delete-and-recreate cannot reset the daily cap.
 
 ## The room
 
@@ -70,10 +71,13 @@ A project has one room, at `rooms/<project>` in the store. It can be opened in t
   released on failure or interruption, and can be taken over after 5 minutes if a crash leaves it behind. Owner messages
   sent from the Bots panel (or from the room thread's own composer in the app) call `bots.send`, which starts the `room`
   workflow first (with client `idempotencyKey` conflict checking) and then appends the owner's message run-lessly
-  (`role: "user"`) with its run link (`· /workflows?run=<id>`). Reports from `room` and `bot` post run-lessly
-  (`role: "assistant"`) via `threads.post`, so each message and report spends **0 + 0** room turns. Every turn-starting
-  command on a keeper-less room thread is refused fail-closed by `KeeperlessRoomGuard` so an un-briefed agent can never
-  wake on it.
+  (`role: "user"`) with its run link (`· /workflows?run=<id>`). If the workflow started but posting to the room thread
+  fails, `bots.send` returns `{ runId, kind, posted: false, postError }` so clients keep the draft cleared and surface
+  the running `runId`. Reports from `room` and `bot` post run-lessly (`role: "assistant"`) via `threads.post`, so each
+  message and report spends **0 + 0** room turns. Every turn-starting command on a keeper-less room thread is refused at
+  `Orchestrator`'s dispatch chokepoint via required `KeeperlessRoomGuard` (retrying once on transient SQL errors, then
+  logging and failing closed) so neither UI sends nor reactors such as `PullRequestWatchReactor` can wake an un-briefed
+  agent.
 - **With a keeper (`room-open`):**
 
 ```

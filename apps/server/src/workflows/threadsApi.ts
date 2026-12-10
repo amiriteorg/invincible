@@ -39,5 +39,13 @@ export const threads = {
         ),
   /** Resolve a configured provider instance's driver and managed ACP agent id, or null if unknown. */
   provider: (instanceId: string) =>
-    Effect.flatMap(WorkflowThreads, (all) => all.provider(instanceId)),
+    Effect.flatMap(WorkflowThreads, (all) =>
+      typeof all.provider === "function"
+        ? all.provider(instanceId)
+        : Effect.fail(
+            new WorkflowThreadError({
+              reason: "This server cannot look up provider drivers for workflows.",
+            }),
+          ),
+    ),
 };

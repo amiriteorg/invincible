@@ -142,6 +142,16 @@ describe("Bots RPC contracts", () => {
     expect(Exit.isFailure(decodeDelete({ project: "/repos/web", name: "all" }))).toBe(true);
     expect(Exit.isSuccess(decodeOpenRoom({ project: "/repos/web" }))).toBe(true);
     expect(Exit.isFailure(decodeOpenRoom({ project: "web" }))).toBe(true);
+    expect(
+      Exit.isSuccess(
+        decodeSendResult({
+          runId: "room-run-1",
+          kind: "message",
+          posted: false,
+          postError: "thread locked",
+        }),
+      ),
+    ).toBe(true);
   });
 
   it("registers all five bots RPCs in WsRpcGroup and guards write methods", () => {

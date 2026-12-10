@@ -88,6 +88,12 @@ const state = vi.hoisted(() => ({
   list: null as BotsListResult | null,
   calls: [] as Array<{ readonly kind: string; readonly input: unknown }>,
   fail: null as string | null,
+  sendResponse: { runId: "run-room-1", kind: "message", posted: true } as {
+    readonly runId: string;
+    readonly kind: "message" | "stop" | "usage";
+    readonly posted?: boolean;
+    readonly postError?: string;
+  },
   deferSend: null as (() => void) | null,
   holdSend: false,
   canWriteSourceControl: true,
@@ -175,11 +181,11 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
               resolve(
                 state.fail !== null
                   ? AsyncResult.failure(Cause.fail(new Error(state.fail)))
-                  : AsyncResult.success({ runId: "run-room-1", kind: "message" }),
+                  : AsyncResult.success(state.sendResponse),
               );
           });
         }
-        return Promise.resolve(AsyncResult.success({ runId: "run-room-1", kind: "message" }));
+        return Promise.resolve(AsyncResult.success(state.sendResponse));
       }
       if (kind === "openBotRoom") {
         return Promise.resolve(
@@ -201,6 +207,7 @@ function reset(list: BotsListResult) {
   state.list = list;
   state.calls = [];
   state.fail = null;
+  state.sendResponse = { runId: "run-room-1", kind: "message", posted: true };
   state.holdSend = false;
   state.deferSend = null;
   state.canWriteSourceControl = true;
@@ -407,5 +414,51 @@ describe("ProjectBotsPanel", () => {
         },
       },
     });
+  });
+
+  it("shows View run and a warning without restoring draft when room started but post failed", async () => {
+    reset(populatedList);
+    state.sendResponse = {
+      runId: "run-room-partial",
+      kind: "message",
+      posted: false,
+      postError: "room thread locked",
+    };
+    const onOpenRun = vi.fn();
+    await using _ = await desktop();
+
+    await using screen = await render(
+      <ProjectBotsPanel
+        environmentId={environmentId}
+        project={projectPath}
+        onSelectProject={vi.fn()}
+        onOpenRun={onOpenRun}
+        onOpenDefinitions={vi.fn()}
+      />,
+    );
+
+    const composer = screen.getByRole("textbox", { name: "Room message" });
+    await composer.fill("@docs check partial");
+    await screen.getByRole("button", { name: "Send", exact: true }).click();
+
+    await expect.element(composer).toHaveValue("");
+    await expect.element(screen.getByText(/run-room-partial/)).toBeVisible();
+    await expect.element(screen.getByText(/room thread locked/)).toBeVisible();
+    await screen.getByRole("button", { name: "View run" }).click();
+    expect(onOpenRun).toHaveBeenCalledWith("run-room-partial");
+
+    // Failed pre-start send restores draft and reuses the exact same idempotencyKey on retry.
+    state.calls = [];
+    state.fail = "temporary outage";
+    await composer.fill("@docs retry key");
+    await screen.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.element(composer).toHaveValue("@docs retry key");
+    state.fail = null;
+    state.sendResponse = { runId: "run-room-retried", kind: "message", posted: true };
+    await screen.getByRole("button", { name: "Send", exact: true }).click();
+    expect(state.calls.length).toBe(2);
+    const firstKey = (state.calls[0]!.input as { readonly idempotencyKey: string }).idempotencyKey;
+    const retryKey = (state.calls[1]!.input as { readonly idempotencyKey: string }).idempotencyKey;
+    expect(retryKey).toBe(firstKey);
   });
 });

@@ -1,10 +1,15 @@
-import { ThreadId, type BotsListResult } from "@t3tools/contracts";
+import { KEEPERLESS_ROOM_GUARD_MESSAGE, ThreadId, type BotsListResult } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  isKeeperlessRoomRejectionError,
+  rerouteRejectedKeeperlessSend,
   resolveKeeperlessRoomRoute,
+  resolvePendingRoomSendKey,
+  roomPostWarningCopy,
   sendKeeperlessRoomDraft,
   validateBotRoomMessage,
+  type PendingRoomSendKey,
 } from "./botRoomComposer";
 
 const keeperlessRoomList: BotsListResult = {
@@ -20,15 +25,13 @@ const keeperlessRoomList: BotsListResult = {
 };
 
 describe("botRoomComposer", () => {
-  it("routes keeper-less rooms by stable threadId even when renamed/unpinned, and refuses regular fallback while loading or errored", () => {
-    // Stable threadId matches regardless of thread title or pin state.
+  it("routes to bots.send only when bots.list loaded a keeper-less room; pending, errored, or absent lookups take regular dispatch", () => {
+    // Loaded keeper-less room routes straight to bots.send regardless of thread title/pin.
     expect(
       resolveKeeperlessRoomRoute({
         lookupActive: true,
         threadId: "bot-room:1",
         data: keeperlessRoomList,
-        isPending: false,
-        error: null,
       }),
     ).toEqual({ kind: "keeperless" });
 
@@ -41,41 +44,130 @@ describe("botRoomComposer", () => {
           ...keeperlessRoomList,
           room: { threadId: ThreadId.make("bot-room:1"), keeper: true },
         },
-        isPending: false,
-        error: null,
       }),
     ).toEqual({ kind: "regular" });
 
-    // Cold open pending or errored lookup never silently selects regular message.dispatch.
+    // Pending lookup, errored lookup, or older server without bots.list NEVER blocks normal chat sends.
     expect(
       resolveKeeperlessRoomRoute({
         lookupActive: true,
-        threadId: "bot-room:1",
+        threadId: "ordinary-thread",
         data: null,
-        isPending: true,
-        error: null,
       }),
-    ).toEqual({ kind: "pending" });
-    expect(
-      resolveKeeperlessRoomRoute({
-        lookupActive: true,
-        threadId: "bot-room:1",
-        data: null,
-        isPending: false,
-        error: "network timeout",
-      }),
-    ).toEqual({ kind: "error", message: "network timeout" });
-
-    // Inactive lookup (workflows off) goes straight to regular dispatch.
+    ).toEqual({ kind: "regular" });
     expect(
       resolveKeeperlessRoomRoute({
         lookupActive: false,
         threadId: "ordinary-thread",
         data: null,
-        isPending: false,
-        error: null,
       }),
     ).toEqual({ kind: "regular" });
+  });
+
+  it("detects server keeper-less room rejections and re-routes one message once to bots.send", async () => {
+    expect(isKeeperlessRoomRejectionError(new Error(KEEPERLESS_ROOM_GUARD_MESSAGE))).toBe(true);
+    expect(
+      isKeeperlessRoomRejectionError({
+        message: `Dispatch failed: ${KEEPERLESS_ROOM_GUARD_MESSAGE}`,
+      }),
+    ).toBe(true);
+    expect(isKeeperlessRoomRejectionError(new Error("Network timeout"))).toBe(false);
+    expect(isKeeperlessRoomRejectionError(null)).toBe(false);
+
+    // Unrelated error never calls bots.send.
+    const reroutedTexts: Array<string> = [];
+    expect(
+      await rerouteRejectedKeeperlessSend({
+        error: new Error("Network timeout"),
+        hasNonPromptContent: false,
+        draftText: "@docs check setup",
+        sendToBotRoom: async (trimmed) => {
+          reroutedTexts.push(trimmed);
+          return true;
+        },
+        onRejectedNonText: () => {
+          throw new Error("should not call onRejectedNonText");
+        },
+        onInvalidText: () => {
+          throw new Error("should not call onInvalidText");
+        },
+      }),
+    ).toBe("not_keeperless");
+    expect(reroutedTexts).toEqual([]);
+
+    // Keeper-less room rejection re-routes the same trimmed message once to bots.send.
+    expect(
+      await rerouteRejectedKeeperlessSend({
+        error: new Error(KEEPERLESS_ROOM_GUARD_MESSAGE),
+        hasNonPromptContent: false,
+        draftText: "  @docs check setup  ",
+        sendToBotRoom: async (trimmed) => {
+          reroutedTexts.push(trimmed);
+          return true;
+        },
+        onRejectedNonText: () => {
+          throw new Error("should not call onRejectedNonText");
+        },
+        onInvalidText: () => {
+          throw new Error("should not call onInvalidText");
+        },
+      }),
+    ).toBe("rerouted");
+    expect(reroutedTexts).toEqual(["@docs check setup"]);
+
+    // If the one-shot bots.send fails, it reports "failed" without looping.
+    let failAttempts = 0;
+    expect(
+      await rerouteRejectedKeeperlessSend({
+        error: new Error(KEEPERLESS_ROOM_GUARD_MESSAGE),
+        hasNonPromptContent: false,
+        draftText: "@docs retry once",
+        sendToBotRoom: async () => {
+          failAttempts += 1;
+          return false;
+        },
+        onRejectedNonText: () => {},
+        onInvalidText: () => {},
+      }),
+    ).toBe("failed");
+    expect(failAttempts).toBe(1);
+
+    // Attachments are blocked cleanly instead of sending stripped text.
+    let nonTextWarned = false;
+    expect(
+      await rerouteRejectedKeeperlessSend({
+        error: new Error(KEEPERLESS_ROOM_GUARD_MESSAGE),
+        hasNonPromptContent: true,
+        draftText: "@docs with image",
+        sendToBotRoom: async () => {
+          throw new Error("must not call bots.send with attachments");
+        },
+        onRejectedNonText: () => {
+          nonTextWarned = true;
+        },
+        onInvalidText: () => {},
+      }),
+    ).toBe("blocked");
+    expect(nonTextWarned).toBe(true);
+  });
+
+  it("reuses one idempotency key per {threadId, text} across retries and rotates on new text or thread", () => {
+    let seq = 0;
+    const makeKey = () => `room-${++seq}`;
+    let pending: PendingRoomSendKey | null = null;
+
+    pending = resolvePendingRoomSendKey(pending, "bot-room:1", "@docs check", makeKey);
+    expect(pending.key).toBe("room-1");
+
+    // Retrying the same text in the same thread reuses the exact same key.
+    const retried = resolvePendingRoomSendKey(pending, "bot-room:1", "@docs check", makeKey);
+    expect(retried.key).toBe("room-1");
+
+    // Different text or different thread mints a fresh key.
+    const nextText = resolvePendingRoomSendKey(pending, "bot-room:1", "@docs other", makeKey);
+    expect(nextText.key).toBe("room-2");
+    const nextThread = resolvePendingRoomSendKey(pending, "bot-room:2", "@docs check", makeKey);
+    expect(nextThread.key).toBe("room-3");
   });
 
   it("refuses NFKC/zero-width [bot report prefixes and over-limit messages", () => {
@@ -88,7 +180,7 @@ describe("botRoomComposer", () => {
     });
   });
 
-  it("clears draft before awaiting send so text typed in flight is preserved, and restores on failure only when still empty", async () => {
+  it("preserves in-flight typing, restores draft on failure only when empty, and does not restore on partial post failure", async () => {
     let draft = "@docs first";
     let resolveSend!: (ok: boolean) => void;
     const sentCalls: Array<{ readonly text: string; readonly key: string }> = [];
@@ -155,5 +247,10 @@ describe("botRoomComposer", () => {
     });
     expect(okTyped).toBe(false);
     expect(overwrittenDraft).toBe("@docs newer text");
+
+    // Partial success warning names both runId and postError.
+    const partialCopy = roomPostWarningCopy("room-run-9", "room thread locked");
+    expect(partialCopy).toContain("room-run-9");
+    expect(partialCopy).toContain("room thread locked");
   });
 });

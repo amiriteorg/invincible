@@ -119,6 +119,11 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
         }
         if (input.action === "store_set" || input.action === "store_delete") {
           const key = yield* required(input.key, "key");
+          if (key.startsWith("rooms/") || key.startsWith("bots/")) {
+            return yield* invalid(
+              "Keys under `rooms/` and `bots/` are managed by the Bots RPCs and workflows, not `t3_workflow`.",
+            );
+          }
           const value =
             input.action === "store_set" ? yield* required(input.value, "value") : undefined;
           yield* (

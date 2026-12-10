@@ -48,7 +48,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "..
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { BotFormDialog } from "./BotFormDialog";
-import { validateBotRoomMessage } from "./botRoomComposer";
+import { roomPostWarningCopy, validateBotRoomMessage } from "./botRoomComposer";
 
 const DELIVER_LABELS: Readonly<Record<BotRecord["deliver"], string>> = {
   answer: "Answer",
@@ -320,6 +320,9 @@ export function ProjectBotsPanel({
       }
       if (clearComposer) pendingSendKeyRef.current = null;
       setLastSent({ summary: label, runId: result.value.runId });
+      if (result.value.posted === false && result.value.postError !== undefined) {
+        setActionError(roomPostWarningCopy(result.value.runId, result.value.postError));
+      }
       query.refresh();
     });
   };
