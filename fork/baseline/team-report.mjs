@@ -513,6 +513,13 @@ export function analyzeTeamReport({
         completenessErrors.push(`${label}: record ${record.id} has no arm`);
         continue;
       }
+      // Under the protocol an arm is trusted only when its harness can vouch for it: an unnamed harness fails closed.
+      if (protocolArms && !Object.hasOwn(HARNESS_ARMS, harness)) {
+        completenessErrors.push(
+          `${label}: record ${record.id} has no known harness (${harness ?? "none"}), so its arm ${arm} can't be checked`,
+        );
+        continue;
+      }
       if (Object.hasOwn(HARNESS_ARMS, harness) && !HARNESS_ARMS[harness].includes(arm)) {
         completenessErrors.push(
           `${label}: record ${record.id} comes from ${harness}, which isn't arm ${arm}`,

@@ -658,6 +658,39 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "under the protocol's five arms, a run whose harness is missing or unknown is never counted",
+  () => {
+    const manifest = makeManifest(24, { sharedCount: 6 });
+    const splits = makeSplits(manifest);
+    const arms = ["A", "B", "C", "D", "E"] as const;
+    const sources = makeDataset(manifest, arms, (_i, _t, arm) => ({ pass: arm === "A" }));
+    const analyze = (given: unknown[]) =>
+      analyzeTeamReport({
+        manifest,
+        splits,
+        sources: given as never,
+        arms: [...arms],
+        expectedPasses: 1,
+      });
+    NodeAssert.equal(analyze(sources).verdict, "BEST");
+    // Claude Code's folder with its harness left out (or misspelt): its records' own "D" can't be checked, so it isn't trusted.
+    for (const harness of [undefined, "claude"]) {
+      const given = sources.map((source) =>
+        source.meta.harness === "claude-code"
+          ? { ...source, meta: { ...source.meta, harness } }
+          : source,
+      );
+      const result = analyze(given);
+      NodeAssert.equal(result.verdict, "inconclusive", `harness ${harness}`);
+      NodeAssert.ok(
+        result.completenessErrors.some((e: string) => /no known harness/u.test(e)),
+        `harness ${harness}: ${result.completenessErrors.join("; ")}`,
+      );
+    }
+  },
+);
+
 NodeTest.test("partial cost coverage refuses to emit any mean cost or cost-per-success", () => {
   const manifest = makeManifest(16, { sharedCount: 4 });
   const splits = makeSplits(manifest);
