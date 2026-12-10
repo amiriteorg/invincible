@@ -1,9 +1,10 @@
 #!/bin/sh
 # The baseline's Invincible-Agent, as the test zone's provider instance invincible-baseline starts it (fork/baseline/zone.sh
 # fills @ZONE@ and @AGENT@ and installs this root's, beside the zone's other files): ACP on DeepSeek's OpenAI endpoint with
-# deepseek-flash (the TB2 comparison's), the agent's default mode, a $1 ceiling a session, 45 minutes a prompt, and each
-# process's transcript in a file of its own. The key comes from the zone unit's credential (LoadCredential in
-# zone.sh's drop-in), never from an argument: the agent keeps it from the commands it runs.
+# deepseek-flash (the TB2 comparison's), the agent's default mode, a $1 ceiling a session and 45 minutes a prompt (the
+# team harness's: its run's budget and 90 minutes, render_launcher), and each process's transcript in a file of its own.
+# The key comes from the zone unit's credential (LoadCredential in zone.sh's drop-in), never from an argument: the agent
+# keeps it from the commands it runs.
 set -eu
 DEEPSEEK_API_KEY=$(cat "/run/credentials/invz-@ZONE@.service/deepseek")
 export DEEPSEEK_API_KEY

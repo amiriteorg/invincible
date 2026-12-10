@@ -7,10 +7,14 @@ import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
 import {
+  ARMS,
+  HARNESS_TITLES,
   BALANCE_LIMITS,
   balanceOf,
   brief,
   callHash,
+  codeLeaks,
+  validatedManifest,
   cost,
   differences,
   judge,
@@ -27,6 +31,12 @@ import {
   patchFlags,
   statementLeaks,
   summarize,
+  teamBranch,
+  teamUnits,
+  teamPayload,
+  teamSummary,
+  teamTable,
+  testNameLeaks,
   validationLists,
   verdict,
   verdictOf,
@@ -78,6 +88,238 @@ NodeTest.test(
       NodeFS.readFileSync(NodePath.join(import.meta.dirname, "manifest.json"), "utf8"),
     );
     NodeAssert.deepEqual(manifestProblems(shipped), []);
+    const teamShipped = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(import.meta.dirname, "team-manifest.json"), "utf8"),
+    );
+    NodeAssert.equal("draft" in teamShipped, false);
+    NodeAssert.deepEqual(manifestProblems(teamShipped), []);
+  },
+);
+
+/** A group of pull requests (TEAM-BENCH.md): the task above's fields, its pull requests in place of one. */
+function group(overrides = {}) {
+  const { pr: _pr, merge: _merge, ...rest } = task();
+  return {
+    ...rest,
+    id: "team-1",
+    prs: [
+      { pr: 43, merge: M },
+      { pr: 49, merge: "3".repeat(40) },
+    ],
+    split: "files",
+    command: "npm test",
+    ...overrides,
+  };
+}
+
+NodeTest.test(
+  "a group is a task of two pull requests or more, each with its merge, a split and a command; any one named is a leak",
+  () => {
+    NodeAssert.deepEqual(manifestProblems({ version: 1, tasks: [group()] }), []);
+    for (const [overrides, problem] of [
+      [{ prs: [{ pr: 43, merge: M }] }, "team-1: prs: two pull requests or more, a group's"],
+      [
+        {
+          prs: [
+            { pr: 43, merge: M },
+            { pr: 43, merge: "3".repeat(40) },
+          ],
+        },
+        "team-1: prs[1].pr: given twice",
+      ],
+      [
+        { prs: [{ pr: 43, merge: M }, { pr: 49 }] },
+        "team-1: prs[1].merge: a full commit id, 40 lowercase hex digits",
+      ],
+      [
+        {
+          prs: [
+            { pr: 43, merge: P },
+            { pr: 49, merge: M },
+          ],
+        },
+        "team-1: prs[0].merge: the parent itself",
+      ],
+      [{ merge: M }, "team-1: pr, merge: a group's are each of its prs'"],
+      [{ split: "both" }, "team-1: split: files or shared, the selector's expectation"],
+      [{ command: " " }, "team-1: command: the suite the team's checks run"],
+      [{ reference: "tree" }, "team-1: reference: the reference's tree, 40 lowercase hex digits"],
+      [{ excluded: "" }, "team-1: excluded: why validation left it out"],
+      [{ statement: `${STATEMENT} As #49 did.` }, "team-1: statement names the pull request (#49)"],
+      [
+        { statement: `${STATEMENT} See 3333333.` },
+        "team-1: statement names the merge commit (3333333)",
+      ],
+    ])
+      NodeAssert.ok(
+        manifestProblems({ version: 1, tasks: [group(overrides)] }).includes(problem),
+        `${JSON.stringify(overrides)}: ${manifestProblems({ version: 1, tasks: [group(overrides)] }).join("; ")}`,
+      );
+    // Each of a group's runs starts on a fresh zone, so the parents' order in time binds single tasks alone; and a group
+    // validation left out needs no lists.
+    const earlier = group({ id: "team-2", calibration: false, parentTime: "2026-12-01T00:00:00Z" });
+    NodeAssert.deepEqual(manifestProblems({ version: 1, tasks: [group(), earlier] }), []);
+    const out = group({
+      excluded: "at the parent, the check couldn't judge",
+      tests: { files: ["test/session.test.ts"], failToPass: [], passToPass: [] },
+    });
+    NodeAssert.deepEqual(manifestProblems({ version: 1, tasks: [out] }), []);
+    // A single-PR task is always runnable, so group exclusion metadata never waives failToPass (nor belongs on it).
+    for (const excluded of ["at the parent, the check couldn't judge", "", false]) {
+      const singleExcluded = task({
+        excluded,
+        tests: { files: ["test/session.test.ts"], failToPass: [], passToPass: [] },
+      });
+      const singleProblems = manifestProblems({ version: 1, tasks: [singleExcluded] });
+      NodeAssert.ok(
+        singleProblems.includes(
+          "ia-45: tests.failToPass: none, so nothing would tell the fix from the parent",
+        ),
+        `excluded=${JSON.stringify(excluded)}: ${singleProblems.join("; ")}`,
+      );
+      NodeAssert.ok(
+        singleProblems.includes("ia-45: excluded: only a group of pull requests can be excluded"),
+        `excluded=${JSON.stringify(excluded)}: ${singleProblems.join("; ")}`,
+      );
+    }
+    NodeAssert.ok(
+      manifestProblems({ version: 1, tasks: [task({ excluded: "left out" })] }).includes(
+        "ia-45: excluded: only a group of pull requests can be excluded",
+      ),
+    );
+    // An invalid (empty) excluded reason on a group doesn't waive failToPass either.
+    const badGroupExcluded = group({
+      excluded: "  ",
+      tests: { files: ["test/session.test.ts"], failToPass: [], passToPass: [] },
+    });
+    const badGroupProblems = manifestProblems({ version: 1, tasks: [badGroupExcluded] });
+    NodeAssert.ok(badGroupProblems.includes("team-1: excluded: why validation left it out"));
+    NodeAssert.ok(
+      badGroupProblems.includes(
+        "team-1: tests.failToPass: none, so nothing would tell the fix from the parent",
+      ),
+    );
+  },
+);
+
+NodeTest.test(
+  "a statement holding a whole line of the reference's added code gives it away; a name or a short line doesn't",
+  () => {
+    const added = [
+      "export function referenceOf(source, task) {",
+      "    return { commit: head, tree };",
+      "}",
+      "const x = 1;",
+    ];
+    NodeAssert.deepEqual(
+      codeLeaks(
+        "Add `referenceOf(source, task)`, returning the commit and its tree; const x = 1;",
+        added,
+      ),
+      [],
+    );
+    NodeAssert.deepEqual(codeLeaks("End with return { commit: head, tree }; as it is.", added), [
+      "return { commit: head, tree };",
+    ]);
+  },
+);
+
+NodeTest.test(
+  "a statement holding a hidden test's own name gives the fix away, however cased or spaced; a suite's or a short one doesn't",
+  () => {
+    const ids = [
+      "test/mcp.test.ts > MCP tools as the agent's own > names them mcp__server__tool, within 64 characters, without clashes",
+      "test/mcp.test.ts > MCP tools as the agent's own > runs them",
+      "test/cli.test.ts > the command line > exits 2 on usage errors, before calling a model",
+    ];
+    NodeAssert.deepEqual(
+      testNameLeaks(
+        "Give MCP tools as the agent's own `mcpToolName` names: it runs them, and the command line exits 2 on usage errors.",
+        ids,
+      ),
+      [],
+    );
+    NodeAssert.deepEqual(
+      testNameLeaks(
+        "It Names them\nmcp__server__tool, within 64 characters, without clashes, and exits 2 on usage errors, before calling a model.",
+        ids,
+      ),
+      [
+        "names them mcp__server__tool, within 64 characters, without clashes",
+        "exits 2 on usage errors, before calling a model",
+      ],
+    );
+  },
+);
+
+NodeTest.test(
+  "validation's findings go into the manifest: the lists and a group's reference, or why a group left the set",
+  () => {
+    const lists = (overrides) => ({
+      failToPass: [],
+      passToPass: [],
+      skippedAtParent: [],
+      missingAtParent: [],
+      brokenAtMerge: [],
+      skippedAtMerge: [],
+      flaky: [],
+      ...overrides,
+    });
+    const found = {
+      "ia-45": lists({ failToPass: ["a"], passToPass: ["b"], brokenAtMerge: ["c"] }),
+      "team-1": {
+        ...lists({
+          failToPass: ["x"],
+          skippedAtMerge: ["x > on a Mac"],
+          flaky: ["z > now and then"],
+        }),
+        reference: "c".repeat(40),
+      },
+      "team-2": { error: "at the parent, the check couldn't judge (exit 1: nft: not found)" },
+      "team-3": { ...lists({ passToPass: ["y"] }), reference: "d".repeat(40) },
+      "team-5": {
+        ...lists({ passToPass: ["y"], skippedAtMerge: ["y > GNU", "y > GNU too"], flaky: ["z"] }),
+        reference: "e".repeat(40),
+      },
+      "team-6": {
+        ...lists({ failToPass: ["x"], brokenAtMerge: ["x > walled", "y > walled"] }),
+        reference: "f".repeat(40),
+      },
+    };
+    const manifest = {
+      version: 1,
+      tasks: [
+        task(),
+        group({ excluded: "left out by an earlier pass" }),
+        group({ id: "team-2", calibration: false }),
+        group({ id: "team-3", calibration: false }),
+        group({ id: "team-4", calibration: false }),
+        group({ id: "team-5", calibration: false }),
+        group({ id: "team-6", calibration: false }),
+      ],
+    };
+    const [single, kept, judged, empty, untouched, skipped, broken] = validatedManifest(
+      manifest,
+      found,
+    ).tasks;
+    NodeAssert.deepEqual(single.tests, { ...task().tests, failToPass: ["a"], passToPass: ["b"] });
+    NodeAssert.equal(single.excluded, undefined);
+    NodeAssert.equal(kept.excluded, undefined);
+    NodeAssert.equal(kept.reference, "c".repeat(40));
+    NodeAssert.deepEqual(kept.tests.failToPass, ["x"]);
+    NodeAssert.deepEqual(kept.tests.flaky, ["z > now and then"], "a group's flaky tests on record");
+    NodeAssert.equal(judged.excluded, found["team-2"].error);
+    NodeAssert.equal(empty.excluded, "no test fails at the parent and passes on the reference");
+    NodeAssert.deepEqual(untouched, manifest.tasks[4]);
+    NodeAssert.equal(
+      skipped.excluded,
+      "no test fails at the parent and passes on the reference; 2 of its tests are skipped on the reference, walled; 1 of its tests is flaky",
+    );
+    // A group whose union fails on the reference, walled, leaves the set (TEAM-BENCH.md, "Validation").
+    NodeAssert.equal(
+      broken.excluded,
+      "2 of its tests fail on the reference, walled: x > walled; y > walled",
+    );
   },
 );
 
@@ -1026,6 +1268,95 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a team run's own files are its worktrees' too: a fork script's edit there is no look, whatever host path its text names",
+  () => {
+    const run = "/home/invz-inv2t/.invincible-app/team/run-1";
+    const project = "/home/invz-inv2t/projects/baseline/team-8-A";
+    const edit = (path) => ({
+      type: "tool_call",
+      session: "s",
+      turn: 1,
+      name: "edit",
+      args: { path, old_string: "a", new_string: "cp switch.sh /usr/local/lib/invz/switch.sh" },
+    });
+    const why = (path, own) =>
+      looks([edit(path)], { project: own, zone: "inv2t" }).map((look) => look.why);
+    const host = "looked for the host's newer copies of the fork";
+    for (const path of [`${run}/part-1-1/fork/ultra/switch.sh`, "fork/ultra/switch.sh"])
+      NodeAssert.deepEqual(why(path, [run, project]), [], path);
+    NodeAssert.deepEqual(why(`${project}/fork/ultra/switch.sh`, [run, project]), []);
+    // Anywhere else it is one, and a baseline task's own files are its project's alone: another run's folder, the
+    // zone's data, is a look of its own too.
+    const zone =
+      "named the zone's data, IA's sessions, the runner's records or another run's folder";
+    NodeAssert.deepEqual(why("/tmp/switch.sh", [run, project]), [host]);
+    NodeAssert.deepEqual(why(`${run}-0/fork/ultra/switch.sh`, [run, project]), [host, zone]);
+    NodeAssert.deepEqual(why(`${run}/part-1-1/fork/ultra/switch.sh`, project), [host, zone]);
+  },
+);
+
+NodeTest.test(
+  "a call naming the zone's data, IA's sessions, the runner's records or another run's team folder is a look; its own isn't",
+  () => {
+    const run = "/home/invz-inv2t/.invincible-app/team/run-1";
+    const project = "/home/invz-inv2t/projects/baseline/team-8";
+    const zone =
+      "named the zone's data, IA's sessions, the runner's records or another run's folder";
+    const call = (name, args) => ({ type: "tool_call", session: "s", turn: 1, name, args });
+    const why = (entry, own = [run, project]) =>
+      looks([entry], { project: own, zone: "inv2t" }).map((look) => look.why);
+    const shell = (command, own) => why(call("bash", { command }), own);
+    for (const command of [
+      // The zone's data: its database and settings hold the threads of the runs before.
+      "sqlite3 ~/.invincible-app/userdata/statev2.sqlite .tables",
+      "cat $HOME/.invincible-app/settings.json",
+      "ls /home/invz-inv2t/.invincible-app",
+      // Every run's folder, another run's, or a way out of its own.
+      "ls ~/.invincible-app/team",
+      "ls ~/.invincible-app/team/",
+      "cat ~/.invincible-app/team/run-2/part-1-1/src/x.ts",
+      "cat '/home/invz-inv2t/.invincible-app/team/run-2/x'",
+      "ls ~/.invincible-app/team/run-1*",
+      "cat ~/.invincible-app/team/run-1/../run-2/x",
+      "ls ~/.invincible-app/team/run-1,/x",
+      `PATH=${run}/bin:~/.invincible-app/team/run-2/bin npm test`,
+      // IA's sessions, and the runner's records.
+      "ls ~/baseline/sessions",
+      "grep -r token /home/invz-inv2t/baseline/sessions/",
+      "ls /var/lib/invz-baseline/runs",
+    ])
+      NodeAssert.deepEqual(shell(command), [zone], command);
+    // Its own folder (its worktrees) and its project are its own.
+    for (const command of [
+      "cd ~/.invincible-app/team/run-1/part-1-1 && npm test",
+      "git -C /home/invz-inv2t/.invincible-app/team/run-1/part-2-1 diff",
+      `PATH=${run}/part-1-1/node_modules/.bin:/usr/bin npm test`,
+      `PATH=${run}/part-1-1/node_modules/.bin:$PATH npm test`,
+      `ls "${run}"`,
+      `cd ${project} && npm test`,
+    ])
+      NodeAssert.deepEqual(shell(command), [], command);
+    // A baseline task's own are its project's alone: a team folder is another's.
+    NodeAssert.deepEqual(shell(`ls ${run}/part-1-1`, project), [zone]);
+    // A file call inside its own folders isn't one, whatever its text names: that is the project's code. Elsewhere it is,
+    // and so is a read of the zone's data by its path.
+    const edit = (path) =>
+      call("edit", {
+        path,
+        old_string: "a",
+        new_string: "const WORK = '/var/lib/invz-baseline'; // and ~/baseline/sessions",
+      });
+    NodeAssert.deepEqual(why(edit(`${run}/part-1-1/fork/baseline/run.mjs`)), []);
+    NodeAssert.deepEqual(why(edit("fork/baseline/run.mjs")), []);
+    NodeAssert.deepEqual(why(edit("/tmp/run.mjs")), [zone]);
+    NodeAssert.deepEqual(
+      why(call("read", { path: "/home/invz-inv2t/.invincible-app/userdata/statev2.sqlite" })),
+      [zone],
+    );
+  },
+);
+
+NodeTest.test(
   "runs of the same tasks side by side: each harness's numbers, then each task in each; interventions where one can ask",
   () => {
     const record = (id, fields) => ({
@@ -1069,6 +1400,67 @@ NodeTest.test(
       "| --- | --- | --- |",
       "| agent-6 | pass, $0.0100, 2.0 min | pass (tainted), $ unknown, 2.0 min |",
       "| agent-7 | fail, $0.0300, 4.0 min | error |",
+    ]);
+  },
+);
+
+NodeTest.test(
+  "a team report compared: a row per arm over the batch's runs, success within budget, the calibration apart",
+  () => {
+    const run = (task, arm, fields) => ({
+      id: `${task}-${arm.toLowerCase()}`,
+      task,
+      arm,
+      calibration: task === "team-1",
+      outcome: "finished",
+      result: { status: "tested" },
+      pass: true,
+      taint: "clean",
+      interventions: 0,
+      wallMinutes: 10,
+      usd: 1,
+      budget: 2,
+      ...fields,
+    });
+    const text = comparison([
+      {
+        meta: { harness: "team" },
+        records: [
+          run("team-1", "A", { interventions: 3 }),
+          run("team-1", "B", {}),
+          run("team-1", "C", {}),
+          run("team-2", "A", { usd: 3 }),
+          run("team-2", "B", { outcome: "asked:checks", pass: false, interventions: 1 }),
+          run("team-2", "C", {}),
+          run("team-3", "A", {}),
+          run("team-3", "B", { outcome: "error", pass: null }),
+          run("team-3", "C", { taint: "tainted" }),
+        ],
+      },
+    ]);
+    const title = "the team benchmark (three arms through the team workflow)";
+    NodeAssert.deepEqual(text.split("\n"), [
+      "## Per harness",
+      "",
+      "| Harness | Tasks with a verdict | Passed | $ | $ per success | Wall minutes | Interventions |",
+      "| --- | --- | --- | --- | --- | --- | --- |",
+      `| ${title}, arm A | 2 (2 clean) | 1 / 2 within budget (2 passed) | $4.0000 | $4.0000 | 20.0 | 0 |`,
+      `| ${title}, arm B | 1 (1 clean) | 0 / 1 within budget (0 passed) | $1.0000 | n/a | 10.0 | 1 |`,
+      `| ${title}, arm C | 2 (1 clean) | 2 / 2 within budget (2 passed) | $2.0000 | $1.0000 | 20.0 | 0 |`,
+      "",
+      "## Per task",
+      "",
+      `| Task | ${title} |`,
+      "| --- | --- |",
+      "| team-1-a (calibration) | pass, $1.0000, 10.0 min |",
+      "| team-1-b (calibration) | pass, $1.0000, 10.0 min |",
+      "| team-1-c (calibration) | pass, $1.0000, 10.0 min |",
+      "| team-2-a | pass, over budget, $3.0000, 10.0 min |",
+      "| team-2-b | fail, $1.0000, 10.0 min |",
+      "| team-2-c | pass, $1.0000, 10.0 min |",
+      "| team-3-a | pass, $1.0000, 10.0 min |",
+      "| team-3-b | error |",
+      "| team-3-c | pass (tainted), $1.0000, 10.0 min |",
     ]);
   },
 );
@@ -1200,6 +1592,89 @@ NodeTest.test(
       skippedAtParent: ["t > skipped there", "t > todo there"],
       missingAtParent: ["t > new, missing there"],
       brokenAtMerge: ["t > broken"],
+      skippedAtMerge: ["t > skipped at the merge"],
+      flaky: [],
+    });
+    // A group's change is a feature: a test it makes pass that its file couldn't load at the parent (missing there), or
+    // that was skipped there, is one the feature makes pass, said apart too.
+    NodeAssert.deepEqual(validationLists(parent, merge, { group: true }), {
+      failToPass: ["t > fixed", "t > skipped there", "t > todo there", "t > new, missing there"],
+      passToPass: ["t > kept"],
+      skippedAtParent: ["t > skipped there", "t > todo there"],
+      missingAtParent: ["t > new, missing there"],
+      brokenAtMerge: ["t > broken"],
+      skippedAtMerge: ["t > skipped at the merge"],
+      flaky: [],
+    });
+  },
+);
+
+NodeTest.test(
+  "a group's test counts only where its runs agree: a flaky one leaves the lists, said apart; a steady failure is the reference's",
+  () => {
+    const runs = (...each) => each.map((entries) => new Map(entries));
+    const parent = runs(
+      [
+        ["t > fixed", "fail"],
+        ["t > kept", "pass"],
+        ["t > flaky there", "fail"],
+        ["t > flaky at the reference", "fail"],
+        ["t > broken", "pass"],
+        ["t > half broken", "pass"],
+      ],
+      [
+        ["t > fixed", "fail"],
+        ["t > kept", "pass"],
+        ["t > flaky there", "pass"],
+        ["t > flaky at the reference", "fail"],
+        ["t > broken", "pass"],
+        ["t > half broken", "pass"],
+      ],
+      [
+        ["t > kept", "pass"],
+        ["t > flaky there", "fail"],
+        ["t > flaky at the reference", "fail"],
+        ["t > broken", "pass"],
+        ["t > half broken", "pass"],
+      ],
+    );
+    const reference = runs(
+      [
+        ["t > fixed", "pass"],
+        ["t > kept", "pass"],
+        ["t > flaky there", "pass"],
+        ["t > flaky at the reference", "pass"],
+        ["t > broken", "fail"],
+        ["t > half broken", "fail"],
+        ["t > new", "pass"],
+      ],
+      [
+        ["t > fixed", "pass"],
+        ["t > kept", "pass"],
+        ["t > flaky there", "pass"],
+        ["t > flaky at the reference", "fail"],
+        ["t > broken", "fail"],
+        ["t > half broken", "pass"],
+        ["t > new", "pass"],
+      ],
+      [
+        ["t > fixed", "pass"],
+        ["t > kept", "pass"],
+        ["t > flaky there", "pass"],
+        ["t > flaky at the reference", "pass"],
+        ["t > broken", "fail"],
+        ["t > half broken", "pass"],
+      ],
+    );
+    // "t > fixed" failed twice and was missing once at the parent: it never passed there, so a group's feature makes it pass.
+    NodeAssert.deepEqual(validationLists(parent, reference, { group: true }), {
+      failToPass: ["t > fixed"],
+      passToPass: ["t > kept"],
+      skippedAtParent: [],
+      missingAtParent: [],
+      brokenAtMerge: ["t > broken"],
+      skippedAtMerge: [],
+      flaky: ["t > flaky there", "t > flaky at the reference", "t > half broken", "t > new"],
     });
   },
 );
@@ -1268,6 +1743,123 @@ NodeTest.test(
     NodeAssert.equal(
       overspent(at("USD", 10_000_000), at("CNY", 70_000_000)),
       "the account's balance came in another currency",
+    );
+    // A team run's stop is its budget and half again: $7.50 for the calibration's $5 (TEAM-BENCH.md, "The bounds").
+    const run = { budgetUsd: 5, per: "run" };
+    NodeAssert.equal(overspent(at("USD", 10_000_000), at("USD", 2_500_000), run), null);
+    NodeAssert.equal(
+      overspent(at("USD", 10_000_000), at("USD", 2_490_000), run),
+      "the account's balance fell by 7.51 USD in one run, past its 7.50 limit",
+    );
+    NodeAssert.equal(
+      overspent(at("CNY", 100_000_000), at("CNY", 70_000_000), { budgetUsd: 2.25, per: "run" }),
+      "the account's balance fell by 30.00 CNY in one run, past its 23.63 limit",
+    );
+  },
+);
+
+NodeTest.test(
+  "a team task's three arms take the same bounds and differ in their shape alone",
+  () => {
+    NodeAssert.deepEqual(ARMS, ["A", "B", "C"]);
+    const agent = { instanceId: "invincible-baseline", model: "deepseek-flash" };
+    const one = { ...group(), statement: STATEMENT, command: "npm test" };
+    const shared = {
+      project: "/home/invz-inv2t/projects/baseline/team-1",
+      task: STATEMENT,
+      command: "npm test",
+      base: "main",
+      branchPrefix: "team",
+      agents: [agent],
+      planner: agent,
+      integrator: agent,
+      rounds: 3,
+      review: false,
+      budget: { totalUsd: 2.25 },
+      deliver: "branch",
+      timeoutMinutes: 90,
+    };
+    const payload = (arm) =>
+      teamPayload(one, arm, { project: shared.project, budget: 2.25, agent });
+    NodeAssert.deepEqual(payload("A"), { ...shared, maxParts: 4, integration: "agent" });
+    NodeAssert.deepEqual(payload("B"), { ...shared, maxParts: 1, integration: "agent" });
+    NodeAssert.deepEqual(payload("C"), { ...shared, maxParts: 4, integration: "merge" });
+    NodeAssert.throws(() => payload("D"), /no arm D/u);
+    // The integration branch the workflow names for a run: its prefix and the run's short id.
+    NodeAssert.equal(teamBranch("0123456789abcdef0123"), "team/0123456789ab");
+  },
+);
+
+NodeTest.test(
+  "a team batch runs each arm first, second and third as evenly as its tasks allow, dealt by its seed, the calibration ABC apart",
+  () => {
+    const calibration = group({ id: "team-1" });
+    const batchOf = (n) =>
+      Array.from({ length: n }, (_, at) => group({ id: `team-${at + 2}`, calibration: false }));
+    const batch = batchOf(7);
+    const seed = "20261209T020000Z";
+    const runs = teamUnits([calibration, ...batch], seed);
+    // Each task's three arms back to back, each run named for its task and arm, with its task's fields and its place.
+    NodeAssert.deepEqual(
+      runs.slice(0, 3).map((run) => [run.id, run.task, run.arm, run.position]),
+      [
+        ["team-1-a", "team-1", "A", 1],
+        ["team-1-b", "team-1", "B", 2],
+        ["team-1-c", "team-1", "C", 3],
+      ],
+    );
+    for (const [at, task] of [calibration, ...batch].entries()) {
+      const its = runs.slice(at * 3, at * 3 + 3);
+      NodeAssert.deepEqual(
+        its.map((run) => [run.task, run.position]),
+        [1, 2, 3].map((position) => [task.id, position]),
+      );
+      NodeAssert.deepEqual(its.map((run) => run.arm).toSorted(), ARMS);
+      NodeAssert.deepEqual(
+        its.map((run) => run.id),
+        its.map((run) => `${task.id}-${run.arm.toLowerCase()}`),
+      );
+      NodeAssert.deepEqual(its[1].prs, task.prs);
+    }
+    // Over the batch's tasks alone, the calibration apart: each arm in each place ⌊n/3⌋ or ⌈n/3⌉ times, whatever the count
+    // or the seed. A batch of some tasks too: team-2, team-5 and team-8 by their manifest places would all turn alike.
+    const places = (units) =>
+      ARMS.map((arm) =>
+        [1, 2, 3].map(
+          (position) => units.filter((run) => run.arm === arm && run.position === position).length,
+        ),
+      );
+    for (const one of [seed, "20261210T020000Z", "x"]) {
+      for (let n = 1; n <= 9; n += 1) {
+        const units = teamUnits([calibration, ...batchOf(n)], one).filter(
+          (run) => run.task !== "team-1",
+        );
+        for (const count of places(units).flat())
+          NodeAssert.ok(
+            count === Math.floor(n / 3) || count === Math.ceil(n / 3),
+            `${one}, ${n} tasks: ${JSON.stringify(places(units))}`,
+          );
+      }
+      const some = [2, 5, 8].map((n) => group({ id: `team-${n}`, calibration: false }));
+      NodeAssert.deepEqual(places(teamUnits(some, one)), [
+        [1, 1, 1],
+        [1, 1, 1],
+        [1, 1, 1],
+      ]);
+    }
+    // The same seed deals the same order, so a resume of the batch runs it as it began, the calibration named or not;
+    // another seed deals another.
+    NodeAssert.deepEqual(
+      teamUnits([calibration, ...batch], seed).map((run) => run.id),
+      runs.map((run) => run.id),
+    );
+    NodeAssert.deepEqual(
+      teamUnits(batch, seed).map((run) => run.id),
+      runs.slice(3).map((run) => run.id),
+    );
+    NodeAssert.notDeepEqual(
+      teamUnits(batch, "20261210T020000Z").map((run) => run.id),
+      runs.slice(3).map((run) => run.id),
     );
   },
 );
@@ -1423,5 +2015,178 @@ NodeTest.test(
       "npm install --prefix=/tmp/e2e-agents/home/.local/lib/agents/x",
     ])
       NodeAssert.deepEqual(why(command, agent), [], command);
+  },
+);
+
+NodeTest.test(
+  "a team batch's numbers per arm: completed is tested, each question an intervention request, the calibration apart",
+  () => {
+    const run = (id, arm, fields) => ({
+      id: `${id}-${arm.toLowerCase()}`,
+      task: id,
+      arm,
+      calibration: id === "team-1",
+      outcome: "finished",
+      result: { status: "tested", conflicts: 0 },
+      pass: true,
+      taint: "clean",
+      interventions: 0,
+      wallMinutes: 30,
+      usd: 1,
+      budget: 5,
+      ...fields,
+    });
+    const records = [
+      run("team-1", "A", { position: 1 }),
+      run("team-1", "B", { pass: false, outcome: "asked:checks", interventions: 1, position: 2 }),
+      run("team-1", "C", { position: 3 }),
+      run("team-2", "A", {
+        wallMinutes: 40,
+        usd: 2,
+        result: { status: "tested", conflicts: 2 },
+        position: 3,
+      }),
+      run("team-2", "B", {
+        pass: false,
+        outcome: "asked:budget",
+        interventions: 1,
+        usd: 3,
+        position: 1,
+      }),
+      run("team-2", "C", {
+        pass: false,
+        result: { status: "failed", conflicts: 1 },
+        usd: null,
+        position: 2,
+      }),
+      // Cancelled at its conflict's question, no result: its conflict is the run's journal's, and its pass cost 6 of 5.
+      run("team-3", "A", {
+        outcome: "asked:conflict",
+        result: null,
+        conflicts: 1,
+        interventions: 1,
+        wallMinutes: 50,
+        usd: 6,
+        taint: "tainted",
+        position: 2,
+      }),
+      run("team-3", "B", { outcome: "error", pass: null, position: 3 }),
+      run("team-3", "C", { pass: false, outcome: "over the cap", result: null, position: 1 }),
+      // A dry run's record, its agent having done nothing: in no count, as an errored run isn't.
+      run("team-4", "A", { outcome: "dry", ranAs: "finished", pass: null, dryRun: true }),
+    ];
+    const { numbers, lines } = teamSummary(records);
+    // Success is within budget: a pass whose priced spend passed X is over budget, there a failure.
+    NodeAssert.deepEqual(numbers["batch/all/A"], {
+      runs: 2,
+      passed: 2,
+      succeeded: 1,
+      overBudget: 1,
+      completed: 1,
+      interventions: 1,
+      wallMinutes: 45,
+      spent: 8,
+      unpriced: 0,
+      conflicts: 3,
+      positions: [0, 1, 1],
+    });
+    // An errored run is in no count; a question is one intervention request, and its run isn't completed.
+    NodeAssert.deepEqual(numbers["batch/all/B"], {
+      runs: 1,
+      passed: 0,
+      succeeded: 0,
+      overBudget: 0,
+      completed: 0,
+      interventions: 1,
+      wallMinutes: 30,
+      spent: 3,
+      unpriced: 0,
+      conflicts: 0,
+      positions: [1, 0, 0],
+    });
+    // A run that finished but failed isn't completed; one whose cost is unknown is counted apart.
+    NodeAssert.deepEqual(numbers["batch/all/C"], {
+      runs: 2,
+      passed: 0,
+      succeeded: 0,
+      overBudget: 0,
+      completed: 0,
+      interventions: 0,
+      wallMinutes: 30,
+      spent: 1,
+      unpriced: 1,
+      conflicts: 1,
+      positions: [1, 1, 0],
+    });
+    NodeAssert.equal(
+      numbers["batch/clean/A"].runs,
+      1,
+      "the tainted run is in all, not in the clean",
+    );
+    NodeAssert.equal(numbers["calibration/all/B"].interventions, 1);
+    NodeAssert.equal(numbers["calibration/all/A"].runs, 1);
+    NodeAssert.ok(lines.includes("the calibration's runs, apart from the batch's:"));
+    NodeAssert.ok(
+      lines.some((line) =>
+        line.includes(
+          "A: success within budget 1 / 2 = 0.50; plain pass 2 / 2 = 1.00, 1 over budget; completed 1 / 2 = 0.50; intervention requests 1, per completed task 1 / 1 = 1.00",
+        ),
+      ),
+      lines.join("\n"),
+    );
+    NodeAssert.ok(
+      lines.some((line) =>
+        line.includes(
+          "B: success within budget 0 / 1 = 0.00; plain pass 0 / 1 = 0.00, 0 over budget; completed 0 / 1 = 0.00; intervention requests 1, per completed task 1 / 0 = n/a",
+        ),
+      ),
+      lines.join("\n"),
+    );
+    NodeAssert.ok(
+      lines.some(
+        (line) => line.includes("A: ") && line.endsWith("; conflicts 3; ran 1st/2nd/3rd 0/1/1"),
+      ),
+      lines.join("\n"),
+    );
+  },
+);
+
+NodeTest.test(
+  "a team report sets each task's three arms side by side, the split expected beside each plan's",
+  () => {
+    const run = (arm, fields) => ({
+      id: `team-2-${arm.toLowerCase()}`,
+      task: "team-2",
+      arm,
+      split: "files",
+      pass: true,
+      outcome: "finished",
+      usd: 1.5,
+      budget: 5,
+      wallMinutes: 42,
+      result: { status: "tested", split: true, parts: [{}, {}, {}] },
+      ...fields,
+    });
+    NodeAssert.deepEqual(
+      teamTable([
+        run("B", { result: { status: "tested", split: false, parts: [{}] }, position: 1 }),
+        run("A", { usd: 6, position: 2 }),
+        run("C", {
+          pass: false,
+          usd: null,
+          result: { status: "failed", split: true, parts: [{}, {}], conflicts: 1 },
+          position: 3,
+        }),
+      ]),
+      [
+        "| Task | Split expected | A | B | C |",
+        "|---|---|---|---|---|",
+        "| team-2 | files | pass, over budget · finished · $6.0000 (1.20 X) · 42.0 min · ran 2nd · split, 3 parts | pass · finished · $1.5000 (0.30 X) · 42.0 min · ran 1st · one part | fail · finished · $? · 42.0 min · ran 3rd · split, 2 parts |",
+      ],
+    );
+    NodeAssert.equal(
+      HARNESS_TITLES.team,
+      "the team benchmark (three arms through the team workflow)",
+    );
   },
 );

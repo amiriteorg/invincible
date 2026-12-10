@@ -1347,3 +1347,25 @@ NodeTest.test(
     }
   },
 );
+
+NodeTest.test("feature probes ignore PATH entries that aren't absolute", host, () => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-tools-relative-"));
+  try {
+    for (const name of ["ln", "mv", "timeout"] as const)
+      NodeFS.writeFileSync(NodePath.join(dir, name), `#!/bin/sh\nexec '${TOOLS[name]!}' "$@"\n`, {
+        mode: 0o755,
+      });
+    NodeFS.symlinkSync(TOOLS.bash!, NodePath.join(dir, "bash"));
+    const relative = NodePath.relative(process.cwd(), dir);
+    NodeAssert.ok(!NodePath.isAbsolute(relative));
+    // The same folder by its absolute path is found: only the relative spellings ("." among them) are refused, since
+    // they name whatever folder the probe happens to run in.
+    NodeAssert.notEqual(findSwitchTools({ path: dir, extraBash: [] }).ln, null);
+    NodeAssert.deepEqual(
+      findSwitchTools({ path: [relative, "."].join(NodePath.delimiter), extraBash: [] }),
+      { ln: null, mv: null, timeout: null, bash: null },
+    );
+  } finally {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+});
