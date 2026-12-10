@@ -503,6 +503,13 @@ NodeTest.test("roll_back --from <sha> goes back only from that release", host, a
     NodeAssert.equal(z.read.current(), `releases/${B}`);
     NodeAssert.ok(!NodeFS.existsSync(z.at("opt", "rollback.hold")), "refused, it holds nothing");
     NodeAssert.equal(z.run("roll_back --from main").status, 2);
+    // An empty or missing operand is refused, never read as no --from.
+    for (const args of ['--now --from ""', "--now --from"]) {
+      const empty = z.run(`roll_back ${args}`);
+      NodeAssert.equal(empty.status, 2, `${args}: ${empty.stdout}${empty.stderr}`);
+      NodeAssert.match(empty.stderr, /--from: a release's sha after it/u);
+    }
+    NodeAssert.equal(z.read.current(), `releases/${B}`);
     const right = z.run(`roll_back --now --from ${B}`);
     NodeAssert.equal(right.status, 0, right.stdout + right.stderr);
     NodeAssert.equal(z.read.current(), `releases/${A}`);

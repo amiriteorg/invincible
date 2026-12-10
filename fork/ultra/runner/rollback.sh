@@ -23,7 +23,11 @@ ZONE=${1:?zone}
 shift
 # Turns under way end first, 20 minutes at most, as before a release's restart; --now goes back at once, ending them.
 # --from <sha>: only where that release is live (by a person; the runner's sudo rule allows neither form with it).
-case "$*" in "" | --now | "--from "* | "--now --from "*) ;; *) echo "usage: invz-rollback <zone> [--now] [--from <sha>]" >&2; exit 2 ;; esac
+# --from's operand is never empty: an empty one would go back without the check.
+case "$#:${1:-}:${2:-}:${3:-}" in
+  0::: | 1:--now:: | 2:--from:?*: | 3:--now:--from:?*) ;;
+  *) echo "usage: invz-rollback <zone> [--now] [--from <sha>]" >&2; exit 2 ;;
+esac
 LIB=/usr/local/lib/invz
 PORT=$(awk -v z="$ZONE" '$1 == z && $2 ~ /^[0-9]+$/ {print $2; exit}' /etc/invz-deploy.zones)
 [ -n "$PORT" ] || { echo "$ZONE isn't a zone this machine deploys to (/etc/invz-deploy.zones)" >&2; exit 1; }

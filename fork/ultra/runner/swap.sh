@@ -13,7 +13,9 @@
 #   back_up                         what each <dest> is now, kept in $STAGE/before (or that it isn't there)
 #   switch_runner <unit> [<check>…] the unit stopped, the staged files in place, the units reloaded, the unit enabled and
 #                                   restarted, up 2 seconds later, then each check; if any of that fails or the script is
-#                                   ended, the files before go back and the unit restarts on them (returns 1)
+#                                   ended, the files before go back and the unit restarts on them (returns 1). Where not
+#                                   every one can go back, the unit stays stopped on the partial set, and KEEP_STAGE=1
+#                                   tells setup.sh to keep $STAGE: $STAGE/restore.sh puts every file before back
 
 hold_zone_locks() {
   local zones=$1 dir=$2 zone lock fd
@@ -71,6 +73,7 @@ back_up() {
   while read -r n dest; do
     if [ -e "$dest" ]; then cp -p "$dest" "$STAGE/before/$n" || return 1; else : > "$STAGE/before/$n.none" || return 1; fi
   done < "$STAGE/plan"
+  write_restore
 }
 
 # Each by a rename beside it: a script running from the file before (bash reads as it goes) keeps reading that one.
@@ -79,6 +82,21 @@ put_in_place() {
   while read -r n dest; do
     { cp -p "$STAGE/$n" "$dest.invz-new" && mv -f "$dest.invz-new" "$dest"; } || return 1
   done < "$STAGE/plan"
+}
+
+# restore.sh: put_back's work as a person runs it, written before anything is swapped.
+write_restore() {
+  local n dest
+  {
+    echo "# Puts back the runner's files as they were before setup.sh (fork/ultra/runner/swap.sh), then: systemctl daemon-reload"
+    while read -r n dest; do
+      if [ -e "$STAGE/before/$n" ]; then
+        printf "cp -p '%s' '%s.invz-new' && mv -f '%s.invz-new' '%s'\n" "$STAGE/before/$n" "$dest" "$dest" "$dest"
+      else
+        printf "rm -f '%s'\n" "$dest"
+      fi
+    done < "$STAGE/plan"
+  } > "$STAGE/restore.sh"
 }
 
 put_back() {
@@ -100,7 +118,14 @@ switch_back() {
   local unit=$1
   trap - INT TERM HUP
   echo "the runner's new files didn't come up: the files before go back, and $unit restarts on them" >&2
-  put_back || echo "not every file before could go back: a person looks ($STAGE/before)" >&2
+  # A partial set (some files new, some before) is never started: stopped, it alerts within 10 minutes (runner-health.sh).
+  if ! put_back; then
+    # shellcheck disable=SC2034 # read by setup.sh's EXIT trap, which keeps $STAGE for the person
+    KEEP_STAGE=1
+    systemctl stop "$unit" || true
+    echo "the runner is stopped on a partial set; a person restores from $STAGE/before (bash $STAGE/restore.sh puts every file before back)" >&2
+    return
+  fi
   if systemctl daemon-reload && systemctl restart "$unit" && up "$unit"; then
     echo "$unit runs again, on the files before" >&2
   else

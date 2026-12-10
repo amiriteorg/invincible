@@ -399,7 +399,10 @@ roll_back() {
     case "$1" in
       "") ;;
       --now) now=--now ;;
-      --from) from=${2:-} && shift ;;
+      --from)
+        [ -n "${2:-}" ] || { echo "--from: a release's sha after it" >&2; return 2; }
+        from=$2 && shift
+        ;;
       *) echo "roll_back [--now] [--from <sha>]" >&2; return 2 ;;
     esac
     shift

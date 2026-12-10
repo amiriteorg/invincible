@@ -1087,12 +1087,11 @@ if len(args) > 1:
     os.execvp(args[1], args[1:])
 `;
 /** A Bash with {fd} redirections (4.1+), as Ultra's: macOS's own /bin/bash is 3.2. */
-const BASH4 =
-  ["/opt/homebrew/bin/bash", "/usr/local/bin/bash", "/usr/bin/bash", "/bin/bash"].find(
-    (bash) =>
-      NodeFS.existsSync(bash) &&
-      NodeChildProcess.spawnSync(bash, ["-c", "exec {fd}> /dev/null"]).status === 0,
-  ) ?? "bash";
+const BASH4 = ["/opt/homebrew/bin/bash", "/usr/local/bin/bash", "/usr/bin/bash", "/bin/bash"].find(
+  (bash) =>
+    NodeFS.existsSync(bash) &&
+    NodeChildProcess.spawnSync(bash, ["-c", "exec {fd}> /dev/null"]).status === 0,
+);
 const HOST_FLOCK =
   NodeChildProcess.spawnSync("sh", ["-c", "command -v flock"], { encoding: "utf8" }).status === 0;
 
@@ -1125,6 +1124,10 @@ function swapRun(
   tool("visudo", `#!/bin/sh\nexit ${visudo}\n`);
   tool("sleep", "#!/bin/sh\nexit 0\n");
   if (!HOST_FLOCK) tool("flock", FLOCK_STAND_IN);
+  if (BASH4 === undefined)
+    throw new Error(
+      "no Bash 4.1+ ({fd} redirections) here: swap.sh's tests need one, as Ultra's Bash 5",
+    );
   const ran = NodeChildProcess.spawnSync(
     BASH4,
     [
@@ -1398,3 +1401,74 @@ NodeTest.test(
     }
   },
 );
+
+NodeTest.test(
+  "an incomplete restore leaves the runner stopped on it, and keeps the files before with a way to put them back",
+  () => {
+    // The restart fails, then a file before can't go back (its folder now read-only): a partial set.
+    const { result, done } = swapRun(
+      [
+        'mkdir -p "$ROOT/sub"',
+        'echo before > "$ROOT/kept"',
+        'echo before > "$ROOT/sub/locked"',
+        'echo new | stage 644 "$ROOT/kept"',
+        'echo new | stage 644 "$ROOT/sub/locked"',
+        "back_up",
+        'switch_runner the.service || { echo "kept=${KEEP_STAGE:-}"; exit 1; }',
+      ].join("\n"),
+      {
+        systemctl:
+          'if [ "$1" = restart ] && [ ! -e "$ROOT/.once" ]; then : > "$ROOT/.once"; chmod 500 "$ROOT/sub"; exit 1; fi',
+      },
+    );
+    try {
+      NodeAssert.equal(result.status, 1, result.stderr);
+      NodeAssert.match(result.stdout, /^kept=1$/mu, "setup.sh's exit keeps the stage");
+      NodeAssert.match(
+        result.stderr,
+        /the runner is stopped on a partial set; a person restores from \/.+\/before \(bash \/.+\/restore\.sh puts every file before back\)/u,
+      );
+      // No restart after the failed restore, and the unit left stopped.
+      const failed = result.calls.indexOf("systemctl restart the.service");
+      NodeAssert.deepEqual(result.calls.slice(failed + 1), ["systemctl stop the.service"]);
+      NodeAssert.equal(result.read("kept"), "before\n", "what could go back did");
+      NodeAssert.equal(result.read("sub/locked"), "new\n");
+      // The way back works once the folder is writable again.
+      NodeFS.chmodSync(NodePath.join(result.root, "sub"), 0o755);
+      const stage = /restores from (\/\S+)\/before/u.exec(result.stderr)![1]!;
+      const back = NodeChildProcess.spawnSync("bash", [NodePath.join(stage, "restore.sh")], {
+        encoding: "utf8",
+      });
+      NodeAssert.equal(back.status, 0, back.stderr);
+      NodeAssert.equal(result.read("sub/locked"), "before\n");
+    } finally {
+      NodeFS.chmodSync(NodePath.join(result.root, "sub"), 0o755);
+      done();
+    }
+    // setup.sh's exit removes the stage only where no partial restore needs it.
+    const setup = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "runner/setup.sh"), "utf8");
+    NodeAssert.match(
+      setup,
+      /^trap '\[ -z "\$T" \] \|\| rm -rf "\$T"; \[ -z "\$STAGE" \] \|\| \[ -n "\$\{KEEP_STAGE:-\}" \] \|\| rm -rf "\$STAGE"' EXIT$/mu,
+    );
+  },
+);
+
+NodeTest.test("invz-rollback refuses --from without a release after it, before anything", () => {
+  const fake = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-rollback-args-"));
+  try {
+    // As root by a stand-in id, in its own unit: the arguments are the first thing read after that.
+    NodeFS.writeFileSync(NodePath.join(fake, "id"), "#!/bin/sh\necho 0\n", { mode: 0o755 });
+    for (const args of [["--now", "--from", ""], ["--from", ""], ["--from"], ["--now", "--from"]]) {
+      const ran = NodeChildProcess.spawnSync(
+        "bash",
+        [NodePath.join(ULTRA_DIR, "runner/rollback.sh"), "t1", ...args],
+        { encoding: "utf8", env: { PATH: `${fake}:/usr/bin:/bin`, INVZ_OWN_UNIT: "1" } },
+      );
+      NodeAssert.equal(ran.status, 2, `${JSON.stringify(args)}: ${ran.stderr}`);
+      NodeAssert.match(ran.stderr, /^usage: invz-rollback <zone> \[--now\] \[--from <sha>\]$/mu);
+    }
+  } finally {
+    NodeFS.rmSync(fake, { recursive: true, force: true });
+  }
+});

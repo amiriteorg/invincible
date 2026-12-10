@@ -24,7 +24,7 @@ UNIT=actions.runner.amiriteorg.$NAME.service R=/home/$U/runner
 # shellcheck source=fork/ultra/runner/swap.sh
 . "$HERE/swap.sh"
 T='' STAGE=''
-trap '[ -z "$T" ] || rm -rf "$T"; [ -z "$STAGE" ] || rm -rf "$STAGE"' EXIT
+trap '[ -z "$T" ] || rm -rf "$T"; [ -z "$STAGE" ] || [ -n "${KEEP_STAGE:-}" ] || rm -rf "$STAGE"' EXIT
 [ -e /etc/invz-deploy.zones ] || printf 'inv2a 7490\n' > /etc/invz-deploy.zones
 # The runner stops below and starts again, ending whatever it runs (its drop-in's KillMode=mixed), and the deploy's tools
 # change: never under a deploy or rollback (each in a unit of its own), nor a job of this runner's (another runner's job
