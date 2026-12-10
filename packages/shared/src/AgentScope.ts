@@ -10,6 +10,8 @@ export interface AgentScopeShape {
     readonly env?: NodeJS.ProcessEnv | undefined;
     /** Where the command will run, for scopes that place it by project. */
     readonly cwd?: string | undefined;
+    /** Which agent the launch is, where its provider says (an ACP registry agent's id), for scopes that route by it. */
+    readonly agent?: string | undefined;
     /** Terminals may survive restarts; agents must remain eligible for orphan cleanup. */
     readonly survivesRestart?: boolean | undefined;
     /**
@@ -41,6 +43,15 @@ export interface AgentScopeShape {
    * it, even when the next session runs without one (Cursor, OpenCode).
    */
   readonly clear: (threadId: string) => Effect.Effect<void>;
+  /**
+   * Why a provider's session may not open, or attach a thread, in `cwd`, or null. The session manager asks before it opens
+   * or attaches one, so a scope that places agents by project refuses the ones it can't place. Absent, every one opens.
+   */
+  readonly admit?: (input: {
+    readonly threadId: string;
+    readonly cwd: string | null;
+    readonly driver: string;
+  }) => Effect.Effect<string | null>;
 }
 
 export interface AgentControlGroups {

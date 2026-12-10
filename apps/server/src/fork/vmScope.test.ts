@@ -19,6 +19,7 @@ import { routing, vmRouted } from "./vmScope.ts";
 const ME = process.getuid?.() ?? 0;
 const IA = (version: string) =>
   `/home/invz-z/.invincible-app/tools/invincible-agent/${version}/node_modules/invincible-agent/dist/cli.js`;
+const REPO = NodePath.resolve(import.meta.dirname, "../../../..");
 
 /** The scope the server runs: here, one that marks what it was given, so the host's launch can be told apart. */
 const host: AgentScopeShape = {
@@ -30,6 +31,13 @@ const host: AgentScopeShape = {
   clear: () => Effect.void,
 };
 
+const git = (cwd: string, ...args: ReadonlyArray<string>) =>
+  NodeChildProcess.execFileSync(
+    "git",
+    ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args],
+    { cwd, encoding: "utf8" },
+  ).trim();
+
 function world() {
   const root = NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vm-scope-")));
   const projects = NodePath.join(root, "projects");
@@ -39,6 +47,9 @@ function world() {
   });
   NodeFS.mkdirSync(NodePath.join(project, "src"), { recursive: true });
   NodeFS.mkdirSync(NodePath.join(projects, "other"), { recursive: true });
+  // A routed project is a repository: its worktrees are known by it, wherever they are.
+  git(project, "init", "-q", "-b", "main");
+  git(project, "commit", "-q", "--allow-empty", "-m", "base");
   const client = NodePath.join(root, "client.py");
   NodeFS.writeFileSync(client, "# the broker's client\n", { mode: 0o644 });
   const routeFile = NodePath.join(root, "vm-route.json");
@@ -52,14 +63,16 @@ function world() {
   return { root, projects, project, client, routeFile, writeRoutes };
 }
 
+/** Invincible-Agent's ACP launch, as invincibleAgent.ts makes one; `overrides` makes it another's. */
 const launch = (
   cwd: string | undefined,
-  overrides: Partial<{ name: string; args: string[] }> = {},
+  overrides: Partial<{ command: string; name: string; args: string[]; agent: string | null }> = {},
 ) => ({
-  command: "/opt/invz-z/node/bin/node",
+  command: overrides.command ?? "/opt/invz-z/node/bin/node",
   args: overrides.args ?? [IA("0.2.0"), "acp"],
   name: overrides.name ?? "acp",
   threadId: "thread-1",
+  ...(overrides.agent === null ? {} : { agent: overrides.agent ?? "invincible-agent" }),
   ...(cwd === undefined ? {} : { cwd }),
 });
 
@@ -73,46 +86,61 @@ const refusedWith = (result: AgentScopeCommand, why: RegExp) => {
   assert.match(ran.stderr, why);
 };
 
-const REPO = NodePath.resolve(import.meta.dirname, "../../../..");
+const OTHER_AGENTS = /only Invincible-Agent is routed yet/;
+
+/** The scope's refusal of a session, if it has a say: with no route file named it is the inner scope, which hasn't. */
+const admitOf = (
+  scope: AgentScopeShape,
+  input: { readonly threadId: string; readonly cwd: string | null; readonly driver: string },
+) => (scope.admit === undefined ? Effect.succeed(null) : scope.admit(input));
 
 describe("a project's agents in its microVM", () => {
-  it.effect("no route gives identical behaviour", () =>
+  it.effect("no route file named, or routes [], is every launch as it was", () =>
     Effect.gen(function* () {
       const w = world();
-      const asHost = yield* host.wrap(launch(w.project));
-      // No route file named: off, as it is everywhere but a zone that turns it on.
-      assert.deepStrictEqual(
-        yield* vmRouted(host, { routeFile: null }).wrap(launch(w.project)),
-        asHost,
-      );
-      // A route file named but not there: a route taken back by deleting the file.
-      const gone = vmRouted(host, { routeFile: NodePath.join(w.root, "none.json"), owner: ME });
-      assert.deepStrictEqual(yield* gone.wrap(launch(w.project)), asHost);
-      // Routes for other projects, and launches that aren't Invincible-Agent's ACP agent.
+      const launches = [
+        launch(w.project),
+        launch(w.project, { command: "claude", args: ["--acp"], agent: null }),
+        launch(w.project, { name: "terminal", command: "/bin/zsh", args: ["-l"], agent: null }),
+      ];
+      w.writeRoutes([]);
+      for (const scope of [
+        vmRouted(host, { routeFile: null }),
+        vmRouted(host, { routeFile: w.routeFile, owner: ME }),
+      ]) {
+        for (const one of launches) {
+          assert.deepStrictEqual(yield* scope.wrap(one), yield* host.wrap(one));
+        }
+        assert.isNull(
+          yield* admitOf(scope, { threadId: "t", cwd: w.project, driver: "claudeAgent" }),
+        );
+      }
+      // Routes for other projects leave their launches as they were too.
+      w.writeRoutes([{ project: w.project, argv: ["invincible-agent", "acp"] }]);
       const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME });
       const other = NodePath.join(w.projects, "other");
-      assert.deepStrictEqual(yield* routed.wrap(launch(other)), yield* host.wrap(launch(other)));
-      const claude = {
-        command: "claude",
-        args: ["--acp"],
-        name: "acp",
-        threadId: "t",
-        cwd: w.project,
-      };
-      assert.deepStrictEqual(yield* routed.wrap(claude), yield* host.wrap(claude));
-      const terminal = launch(w.project, { name: "terminal" });
-      assert.deepStrictEqual(yield* routed.wrap(terminal), yield* host.wrap(terminal));
-      const overridden = launch(w.project, { args: ["/usr/local/bin/my-agent", "acp"] });
-      assert.deepStrictEqual(yield* routed.wrap(overridden), yield* host.wrap(overridden));
+      for (const one of [
+        launch(other),
+        launch(other, { command: "claude", args: ["--acp"], agent: null }),
+        launch(other, { name: "terminal", command: "/bin/zsh", args: ["-l"], agent: null }),
+      ]) {
+        assert.deepStrictEqual(yield* routed.wrap(one), yield* host.wrap(one));
+      }
+      assert.isNull(yield* admitOf(routed, { threadId: "t", cwd: other, driver: "claudeAgent" }));
+      assert.isNull(yield* admitOf(routed, { threadId: "t", cwd: null, driver: "claudeAgent" }));
     }),
   );
 
   it.effect(
-    "Invincible-Agent's ACP launch in a routed project or its worktrees runs through the zone's client",
+    "Invincible-Agent's ACP launch in a routed project or its worktrees runs through the zone's client, overridden or not",
     () =>
       Effect.gen(function* () {
         const w = world();
         const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME });
+        const toClient = {
+          command: "host:/usr/bin/python3",
+          args: ["-I", w.client, w.routeFile, w.project],
+        };
         // Another name for the same folder is the same project: a path the route doesn't spell is no way out.
         NodeFS.symlinkSync(w.projects, NodePath.join(w.root, "alias"));
         for (const cwd of [
@@ -122,11 +150,97 @@ describe("a project's agents in its microVM", () => {
           NodePath.join(w.root, "alias", "web", "src"),
         ]) {
           // The client, under the scope the server gives every agent, never the agent itself.
-          assert.deepStrictEqual(yield* routed.wrap(launch(cwd)), {
-            command: "host:/usr/bin/python3",
-            args: ["-I", w.client, w.routeFile, w.project],
-          });
+          assert.deepStrictEqual(yield* routed.wrap(launch(cwd)), toClient);
         }
+        // Its executable overridden in its settings, it is still Invincible-Agent, and still routed.
+        assert.deepStrictEqual(
+          yield* routed.wrap(launch(w.project, { command: "/usr/local/bin/my-ia", args: ["acp"] })),
+          toClient,
+        );
+        // Its sessions open: the launch decides.
+        assert.isNull(
+          yield* admitOf(routed, { threadId: "t", cwd: w.project, driver: "acpRegistry" }),
+        );
+      }),
+  );
+
+  it.effect("in a routed project nothing else agent-like runs on the host", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME });
+      // Another ACP agent, or one that doesn't say whose it is: refused, never the host's.
+      for (const one of [
+        launch(w.project, { command: "gemini", args: ["--experimental-acp"], agent: "gemini" }),
+        launch(w.project, { command: "/usr/local/bin/my-ia", args: ["acp"], agent: null }),
+      ]) {
+        refusedWith(yield* routed.wrap(one), OTHER_AGENTS);
+      }
+      // Any other provider's session doesn't open there, however it launches its agent.
+      for (const driver of ["claudeAgent", "codex", "cursor", "opencode", "pi", "muse"]) {
+        assert.match(
+          (yield* admitOf(routed, { threadId: "t", cwd: w.project, driver })) ?? "",
+          OTHER_AGENTS,
+        );
+      }
+    }),
+  );
+
+  it.effect(
+    "a worktree of a routed repository is the project's wherever it is, and one its VM can't reach is refused",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME });
+        // As the server makes a thread's worktree: under its home, not under the projects folder.
+        const feature = NodePath.join(w.root, "home", "worktrees", "web", "feature");
+        NodeFS.mkdirSync(NodePath.dirname(feature), { recursive: true });
+        git(w.project, "worktree", "add", "-q", "-b", "feature", feature);
+        for (const cwd of [feature, NodePath.join(feature, "src")]) {
+          NodeFS.mkdirSync(cwd, { recursive: true });
+          refusedWith(yield* routed.wrap(launch(cwd)), /outside the folders its VM reaches/);
+          assert.match(
+            (yield* admitOf(routed, { threadId: "t", cwd, driver: "claudeAgent" })) ?? "",
+            OTHER_AGENTS,
+          );
+        }
+        // Its gitdir names the project's repository, whatever its commondir, which the VM can write, says.
+        const admin = NodePath.join(w.project, ".git", "worktrees", "feature");
+        NodeFS.writeFileSync(NodePath.join(admin, "commondir"), `${w.root}\n`);
+        refusedWith(yield* routed.wrap(launch(feature)), /outside the folders its VM reaches/);
+      }),
+  );
+
+  it.effect(
+    "a terminal in a routed project is refused, unless its route keeps terminals on the host, which it says",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME });
+        const terminal = launch(w.project, {
+          name: "terminal",
+          command: "/bin/zsh",
+          args: ["-l"],
+          agent: null,
+        });
+        refusedWith(yield* routed.wrap(terminal), /terminals/);
+        w.writeRoutes([
+          { project: w.project, argv: ["invincible-agent", "acp"], terminals: "refuse" },
+        ]);
+        refusedWith(yield* routed.wrap(terminal), /terminals/);
+        w.writeRoutes([
+          { project: w.project, argv: ["invincible-agent", "acp"], terminals: "host" },
+        ]);
+        const kept = yield* routed.wrap(terminal);
+        // On the host, under the scope it would have had, saying so before the shell starts.
+        assert.equal(kept.command, "host:/bin/sh");
+        assert.deepStrictEqual(kept.args.slice(-2), ["/bin/zsh", "-l"]);
+        const said = NodeChildProcess.spawnSync(
+          "/bin/sh",
+          [...kept.args.slice(0, -2), "/bin/echo", "the shell"],
+          { encoding: "utf8" },
+        );
+        assert.match(said.stdout, /runs on the host, not in the project's microVM/);
+        assert.match(said.stdout, /the shell\n$/);
       }),
   );
 
@@ -153,19 +267,33 @@ describe("a project's agents in its microVM", () => {
         /others can write it/,
       );
       NodeFS.chmodSync(w.client, 0o644);
-      // Their folder too: one others can write lets them swap the file, or take it away, which would turn the route off.
-      NodeFS.chmodSync(w.root, 0o777);
+      // Every folder above them too, to /: one others can write lets them swap the file, or take it away.
+      const deep = NodePath.join(w.root, "a", "b");
+      NodeFS.mkdirSync(deep, { recursive: true, mode: 0o755 });
+      const nested = NodePath.join(deep, "vm-route.json");
+      NodeFS.copyFileSync(w.routeFile, nested);
+      NodeFS.chmodSync(NodePath.join(w.root, "a"), 0o777);
       refusedWith(
-        yield* vmRouted(host, { routeFile: w.routeFile, owner: ME }).wrap(launch(w.project)),
+        yield* vmRouted(host, { routeFile: nested, owner: ME }).wrap(launch(w.project)),
         /folder .* others can write it/,
       );
-      refusedWith(
-        yield* vmRouted(host, { routeFile: NodePath.join(w.root, "none.json"), owner: ME }).wrap(
-          launch(w.project),
-        ),
-        /folder .* others can write it/,
+      NodeFS.chmodSync(NodePath.join(w.root, "a"), 0o755);
+      assert.deepStrictEqual(
+        (yield* vmRouted(host, { routeFile: nested, owner: ME }).wrap(launch(w.project))).command,
+        "host:/usr/bin/python3",
       );
-      NodeFS.chmodSync(w.root, 0o700);
+      // A route file named and not there refuses every launch and session: routes [] is the way to none.
+      const gone = vmRouted(host, { routeFile: NodePath.join(w.root, "none.json"), owner: ME });
+      refusedWith(yield* gone.wrap(launch(w.project)), /isn't there/);
+      refusedWith(yield* gone.wrap(launch(NodePath.join(w.projects, "other"))), /isn't there/);
+      assert.match(
+        (yield* admitOf(gone, {
+          threadId: "t",
+          cwd: NodePath.join(w.projects, "other"),
+          driver: "codex",
+        })) ?? "",
+        /isn't there/,
+      );
       // A link is refused, whoever owns what it points at.
       const linked = NodePath.join(w.root, "linked.json");
       NodeFS.symlinkSync(w.routeFile, linked);
@@ -231,6 +359,14 @@ describe("a project's agents in its microVM", () => {
           yield* routed.wrap(launch(NodePath.join(w.root, "nowhere"))),
           /can't be resolved/,
         );
+        assert.match(
+          (yield* admitOf(routed, {
+            threadId: "t",
+            cwd: NodePath.join(w.root, "nowhere"),
+            driver: "codex",
+          })) ?? "",
+          /can't be resolved/,
+        );
       }),
   );
 
@@ -257,13 +393,15 @@ describe("a project's agents in its microVM", () => {
           w.writeRoutes(routes);
           refusedWith(yield* routed.wrap(launch(other)), /overlap/);
         }
-        // A project named by another path than its own, or one that isn't there.
+        // A project named by another path than its own, or one that isn't there, or isn't a repository.
         // (A link to the project alone: its worktrees, beside the link, aren't there to be checked.)
         NodeFS.symlinkSync(w.project, NodePath.join(w.root, "web"));
         w.writeRoutes([entry(NodePath.join(w.root, "web"))]);
         refusedWith(yield* routed.wrap(launch(other)), /route for .* isn't its real path/);
         w.writeRoutes([entry(NodePath.join(w.projects, "gone"))]);
         refusedWith(yield* routed.wrap(launch(other)), /can't be resolved/);
+        w.writeRoutes([entry(other)]);
+        refusedWith(yield* routed.wrap(launch(other)), /isn't a git repository/);
         // Its worktrees, where they are, by their real path too.
         const worktrees = NodePath.join(w.projects, ".worktrees", "web");
         NodeFS.renameSync(worktrees, `${worktrees}.real`);
@@ -272,11 +410,13 @@ describe("a project's agents in its microVM", () => {
         refusedWith(yield* routed.wrap(launch(other)), /isn't its real path/);
         NodeFS.unlinkSync(worktrees);
         NodeFS.renameSync(`${worktrees}.real`, worktrees);
-        // An entry of another shape: no command, a variable that can't be one, a pass that isn't a list, no socket.
+        // An entry of another shape: no command, a variable that can't be one, a pass that isn't a list, terminals
+        // that aren't "host" or "refuse", no socket.
         for (const wrong of [
           [entry(w.project, { argv: [] })],
           [entry(w.project, { env: { "NOT A NAME": "x" } })],
           [entry(w.project, { pass: "GH_TOKEN" })],
+          [entry(w.project, { terminals: "vm" })],
         ]) {
           w.writeRoutes(wrong);
           refusedWith(yield* routed.wrap(launch(other)), /can't be read as routes/);
@@ -307,6 +447,10 @@ describe("a project's agents in its microVM", () => {
           command: "host:/usr/bin/python3",
           args: ["-I", w.client, w.routeFile, w.project],
         });
+        assert.match(
+          (yield* admitOf(named, { threadId: "t", cwd: w.project, driver: "codex" })) ?? "",
+          OTHER_AGENTS,
+        );
         for (const env of [{}, { INVAPP_VM_ROUTE: "  " }, { T3CODE_VM_ROUTE: w.routeFile }]) {
           const off = yield* scope(env);
           assert.deepStrictEqual(
@@ -337,5 +481,18 @@ describe("a project's agents in its microVM", () => {
         ),
       );
     assert.deepStrictEqual(setting, ["packages/provider-acp/src/server/AcpSessionRuntime.ts"]);
+  });
+
+  // The one provider whose sessions open in a routed project is the ACP registry's, Invincible-Agent's: vmScope.ts names
+  // its driver as the registry's adapter does, which doesn't export it.
+  it("the registry's driver is the one vmScope.ts lets open a session in a routed project", () => {
+    const adapter = NodeFS.readFileSync(
+      NodePath.join(REPO, "packages/provider-acp-registry/src/server/adapter.ts"),
+      "utf8",
+    );
+    assert.include(
+      adapter,
+      'export const ACP_REGISTRY_PROVIDER = ProviderDriverKind.make("acpRegistry");',
+    );
   });
 });

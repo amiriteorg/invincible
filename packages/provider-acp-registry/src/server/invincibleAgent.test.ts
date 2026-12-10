@@ -329,6 +329,13 @@ describe("Invincible-Agent in a server's agent catalog", () => {
             INVINCIBLE_AGENT_MODEL: "deepseek-flash",
             DEEPSEEK_API_KEY: "test-fake-key-not-real",
           });
+          // Its launch says whose it is, so a project's microVM route takes it, its executable overridden or not.
+          expect(resolved.spawn.agent).toBe(INVINCIBLE_AGENT_ID);
+          const overridden = yield* catalog
+            .resolve(settings({ commandPath: "node" }), "/workspace", agentEnvironment)
+            .pipe(Effect.scoped);
+          expect(overridden.spawn.args).toEqual(["acp"]);
+          expect(overridden.spawn.agent).toBe(INVINCIBLE_AGENT_ID);
           expect(yield* toolchain.npmCalls).toHaveLength(1);
         }).pipe(Effect.provide(catalogLayer(toolchain.environment)));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
