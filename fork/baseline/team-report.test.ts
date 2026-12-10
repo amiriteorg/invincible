@@ -1101,6 +1101,33 @@ NodeTest.test(
     NodeAssert.equal(json.calibrationIgnored, 1);
     NodeAssert.match(NodeFS.readFileSync(outMd, "utf8"), /Verdict:\s+\*\*BEST\*\*/u);
 
+    // The report holds nothing of the run (no time, no path of its own, no process's state): a second protocol run, in
+    // a process of its own, writes the same JSON byte for byte, or the --jitless recheck would refuse every verdict.
+    const againJson = NodePath.join(dir, "again.json");
+    const again = NodeChildProcess.spawnSync(
+      process.execPath,
+      [
+        REPORT_CLI,
+        "--manifest",
+        manifestFile,
+        "--splits",
+        splitsFile,
+        "--run",
+        teamDir,
+        "--run",
+        claudeDir,
+        "--run",
+        opencodeDir,
+        "--arms",
+        "A,B,C,D,E",
+        "--json",
+        againJson,
+      ],
+      { encoding: "utf8" },
+    );
+    NodeAssert.equal(again.status, 0, again.stdout + again.stderr);
+    NodeAssert.equal(NodeFS.readFileSync(againJson, "utf8"), NodeFS.readFileSync(outJson, "utf8"));
+
     // A verdict stands only where a --jitless recheck agrees: the main process skewed (every numeric sort reversed, so
     // each interval's ends swap, through a preload the recheck doesn't get) gives no verdict, and writes nothing.
     const skew = NodePath.join(dir, "skew.mjs");
