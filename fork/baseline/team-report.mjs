@@ -172,6 +172,129 @@ export function scoreRun(run, { budget = null } = {}) {
 }
 
 /**
+ * Why a run needed a person (ADR-team-benchmark.md; `--causes`): the first of these that fits, or null for an unattended
+ * clean success. Read-only: the score is scoreRun's. A wrong change says whether the team's own checks ran more than the
+ * repository's suite (`gateCommand`, where a run records one, against the task's `command`).
+ */
+export function runCause(run, { budget = null, command = null } = {}) {
+  const scored = scoreRun(run, { budget });
+  if (scored.needsHuman === 0) return null;
+  if (scored.isError) return { cause: "runner error" };
+  if (!scored.clean) return { cause: "tainted, unread or judged" };
+  if (scored.askedInterventions > 0) {
+    const kind = /^asked:(.+)$/u.exec(run.outcome ?? "")?.[1] ?? run.asked?.[0]?.kind ?? "other";
+    return { cause: `asked: ${kind}` };
+  }
+  if (run.outcome === "over the cap") return { cause: "over T" };
+  if (run.result !== undefined && run.result !== null) {
+    const result = run.result;
+    if (result.status !== "tested" && result.status !== "ready") {
+      const detail =
+        typeof result.reason === "string" && result.reason !== "" ? result.reason : null;
+      const cause = (result.parts ?? []).some((part) => part.state !== "done")
+        ? "team failed: a part"
+        : (result.conflicts ?? 0) > 0
+          ? "team failed: a conflict left"
+          : (result.scopeViolations ?? 0) > 0
+            ? "team failed: out of scope"
+            : "team failed: other";
+      return detail === null ? { cause } : { cause, detail };
+    }
+  } else if (run.runStatus !== "completed") {
+    return { cause: "rival failed", ...(run.runError ? { detail: run.runError } : {}) };
+  }
+  if (scored.overBudget) return { cause: "over budget" };
+  if (run.pass === false) {
+    const gate = typeof run.gateCommand === "string" ? run.gateCommand.trim() : null;
+    return {
+      cause: "wrong change",
+      beyondSuite: gate !== null && gate !== String(command ?? "").trim(),
+    };
+  }
+  return { cause: "other" };
+}
+
+/** Each arm's needs-human runs by cause, ranked, and A against B on each task: the dev pilot's table of where A loses. */
+export function causeTable({ manifest, sources, arms = ["A", "B"] }) {
+  const tasks = (manifest?.tasks ?? []).filter((task) => task.calibration !== true);
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  const causes = new Map();
+  for (const source of sources) {
+    for (const record of source.records ?? []) {
+      const task = byId.get(record.task ?? record.id);
+      if (task === undefined || record.calibration === true || !arms.includes(record.arm)) continue;
+      const found = runCause(record, {
+        budget: record.budget ?? source.meta?.budget ?? null,
+        command: task.command,
+      });
+      causes.set(`${task.id}::${record.arm}`, found);
+    }
+  }
+  const byArm = {};
+  for (const arm of arms) {
+    byArm[arm] = {};
+    for (const task of tasks) {
+      const found = causes.get(`${task.id}::${arm}`);
+      if (found) byArm[arm][found.cause] = (byArm[arm][found.cause] ?? 0) + 1;
+    }
+  }
+  const ranked = Object.fromEntries(
+    arms.map((arm) => [
+      arm,
+      Object.entries(byArm[arm]).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])),
+    ]),
+  );
+  const of = (task, arm) => {
+    const key = `${task.id}::${arm}`;
+    return causes.has(key) ? (causes.get(key)?.cause ?? null) : "missing";
+  };
+  const pairs = tasks
+    .map((task) => ({ task: task.id, a: of(task, "A"), b: of(task, "B") }))
+    .filter((pair) => pair.a !== null || pair.b !== null);
+  const wrong = [...causes.entries()].filter(([, found]) => found?.cause === "wrong change");
+  return {
+    arms,
+    byArm,
+    ranked,
+    pairs,
+    wrongChange: {
+      runs: wrong.length,
+      beyondSuite: wrong.filter(([, found]) => found.beyondSuite).length,
+    },
+  };
+}
+
+/** The cause table as Markdown: counts by cause and arm, and A against B. */
+export function formatCauses(table) {
+  const names = [
+    ...new Set(table.arms.flatMap((arm) => table.ranked[arm].map(([cause]) => cause))),
+  ];
+  const lines = [
+    "## Why runs needed a person",
+    "",
+    `| cause | ${table.arms.join(" | ")} |`,
+    `| --- | ${table.arms.map(() => "---").join(" | ")} |`,
+    ...names.map(
+      (cause) =>
+        `| ${cause} | ${table.arms.map((arm) => table.byArm[arm][cause] ?? 0).join(" | ")} |`,
+    ),
+    "",
+  ];
+  const missing = table.pairs.filter((pair) => pair.a === "missing" || pair.b === "missing").length;
+  const paired = table.pairs.filter((pair) => pair.a !== "missing" && pair.b !== "missing");
+  const aAlone = paired.filter((pair) => pair.a !== null && pair.b === null).length;
+  const bAlone = paired.filter((pair) => pair.a === null && pair.b !== null).length;
+  const both = paired.filter((pair) => pair.a !== null && pair.b !== null).length;
+  const say = (n) => `${n} task${n === 1 ? "" : "s"}`;
+  lines.push(
+    `A alone needed a person on ${say(aAlone)}, B alone on ${bAlone}, both on ${both}; ${say(missing)} without both arms.`,
+    `Wrong changes: ${table.wrongChange.runs}, of which ${table.wrongChange.beyondSuite} ran checks beyond the repository's suite.`,
+    "",
+  );
+  return lines.join("\n");
+}
+
+/**
  * Deterministic stratified draw matching swebv-heldout.json's SHA-256 key rule:
  * within each stratum ("files", "shared"), rank eligible candidates by sha256(seedSha256 + "\n" + id)
  * and take the first `strata[stratum]` ids, returning the combined sorted list.
@@ -1029,6 +1152,7 @@ function parseCli(argv) {
       }
     } else if (arg === "--seed") opts.bootstrapSeed = next();
     else if (arg === "--json") opts.jsonOut = next();
+    else if (arg === "--causes") opts.causes = true;
     else if (arg === "--md") opts.mdOut = next();
     else throw new Error(`unknown argument: ${arg}`);
   }
@@ -1042,7 +1166,7 @@ function main() {
   } catch (error) {
     console.error(String(error.message ?? error));
     console.error(
-      "usage: team-report.mjs --manifest <file> [--splits <file>] --run <dir> [--arm D=<dir>] [--arms A,B,C,D,E] [--passes 1] [--budget <usd>] [--min-heldout 15] [--bootstrap 10000] [--seed <str>] [--json <file>] [--md <file>]",
+      "usage: team-report.mjs --manifest <file> [--splits <file>] --run <dir> [--arm D=<dir>] [--arms A,B,C,D,E] [--passes 1] [--budget <usd>] [--min-heldout 15] [--bootstrap 10000] [--seed <str>] [--json <file>] [--md <file>] [--causes]",
     );
     process.exitCode = 2;
     return;
@@ -1071,7 +1195,11 @@ function main() {
     bootstrapSamples: opts.bootstrapSamples,
     bootstrapSeed: opts.bootstrapSeed,
   });
-  const markdown = formatMarkdown(report);
+  // Why runs needed a person, by arm and cause (read-only: the verdict above is unchanged).
+  if (opts.causes) report.causes = causeTable({ manifest, sources, arms });
+  const markdown = opts.causes
+    ? `${formatMarkdown(report)}\n${formatCauses(report.causes)}`
+    : formatMarkdown(report);
   const inputs = [opts.manifest, opts.splits, ...sources.map((source) => source.file)].filter(
     Boolean,
   );

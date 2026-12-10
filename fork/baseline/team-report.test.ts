@@ -19,6 +19,9 @@ import {
   pairedBootstrap,
   scoreRun,
   validateSplits,
+  causeTable,
+  formatCauses,
+  runCause,
 } from "./team-report.mjs";
 
 const REPORT_CLI = NodePath.join(import.meta.dirname, "team-report.mjs");
@@ -1119,5 +1122,177 @@ NodeTest.test(
     );
     NodeAssert.equal(bad.status, 1, bad.stdout + bad.stderr);
     NodeAssert.match(bad.stdout + bad.stderr, /inconclusive/iu);
+  },
+);
+
+NodeTest.test(
+  "--causes: each needs-human run gets its first cause, in order, and A is paired with B task by task",
+  () => {
+    const manifest = makeManifest(4, { sharedCount: 1 });
+    const [t1, t2, t3, t4] = manifest.tasks;
+    const done = { state: "done", id: "p", attempts: 1, rounds: 1 };
+    const tested = (extra: Record<string, unknown> = {}) => ({
+      status: "tested",
+      parts: [done],
+      conflicts: 0,
+      scopeViolations: 0,
+      reason: "",
+      ...extra,
+    });
+    // One record per cause, first match wins: a tainted run that also asked is "tainted…", never "asked".
+    const cases: [Record<string, unknown>, string][] = [
+      [{ outcome: "error", pass: null }, "runner error"],
+      [
+        { taint: "tainted", outcome: "asked:checks", interventions: 1 },
+        "tainted, unread or judged",
+      ],
+      [{ taint: "judged" }, "tainted, unread or judged"],
+      [{ outcome: "asked:conflict", interventions: 1, result: tested() }, "asked: conflict"],
+      [{ outcome: "asked:spend", interventions: 1, result: tested() }, "asked: spend"],
+      [{ outcome: "over the cap", result: { ...tested(), status: "failed" } }, "over T"],
+      [
+        {
+          result: tested({
+            status: "failed",
+            parts: [done, { ...done, state: "broken" }],
+            reason: "part p2 ended broken twice",
+          }),
+        },
+        "team failed: a part",
+      ],
+      [{ result: tested({ status: "failed", conflicts: 2 }) }, "team failed: a conflict left"],
+      [{ result: tested({ status: "broken", scopeViolations: 1 }) }, "team failed: out of scope"],
+      [{ result: tested({ status: "broken", reason: "no plan" }) }, "team failed: other"],
+      [{ usd: 2.6, pass: true, result: tested() }, "over budget"],
+      [{ pass: false, result: tested() }, "wrong change"],
+    ];
+    for (const [extra, cause] of cases) {
+      const run = makeRecord(t1!, "A", { result: tested(), ...extra });
+      NodeAssert.equal(
+        runCause(run, { budget: 2.5, command: t1!.command })?.cause,
+        cause,
+        JSON.stringify(extra),
+      );
+    }
+    // A clean success has no cause.
+    NodeAssert.equal(
+      runCause(makeRecord(t1!, "A", { result: tested() }), { budget: 2.5, command: t1!.command }),
+      null,
+    );
+    // A rival's own failure: a headless run that failed or didn't complete.
+    NodeAssert.equal(
+      runCause(makeRecord(t1!, "D", { runStatus: "failed", runError: "exit 1" }), {
+        budget: 2.5,
+        command: t1!.command,
+      })?.cause,
+      "rival failed",
+    );
+    // A wrong change says whether the team's own checks ran anything beyond the repository's suite.
+    NodeAssert.equal(
+      runCause(makeRecord(t1!, "A", { pass: false, result: tested() }), {
+        budget: 2.5,
+        command: t1!.command,
+      })?.beyondSuite,
+      false,
+    );
+    NodeAssert.equal(
+      runCause(
+        makeRecord(t1!, "A", {
+          pass: false,
+          result: tested(),
+          gateCommand: `${t1!.command} && node acceptance.mjs`,
+        }),
+        {
+          budget: 2.5,
+          command: t1!.command,
+        },
+      )?.beyondSuite,
+      true,
+    );
+
+    // The table: counts by arm and cause, and A against B on each task.
+    const records = [
+      makeRecord(t1!, "A", { pass: false, result: tested() }),
+      makeRecord(t1!, "B", { pass: false, result: tested() }),
+      makeRecord(t2!, "A", { outcome: "asked:stall", interventions: 1, result: tested() }),
+      makeRecord(t2!, "B", { result: tested() }),
+      makeRecord(t3!, "A", { result: tested() }),
+      makeRecord(t3!, "B", { pass: false, result: tested() }),
+      makeRecord(t4!, "A", { pass: false, result: tested() }),
+    ];
+    const table = causeTable({
+      manifest,
+      sources: [{ label: "pilot", meta: { harness: "team", budget: "2.5" }, records }],
+      arms: ["A", "B"],
+    });
+    NodeAssert.deepEqual(table.byArm.A, { "wrong change": 2, "asked: stall": 1 });
+    NodeAssert.deepEqual(table.byArm.B, { "wrong change": 2 });
+    NodeAssert.deepEqual(table.ranked.A, [
+      ["wrong change", 2],
+      ["asked: stall", 1],
+    ]);
+    NodeAssert.deepEqual(
+      table.pairs.map((pair) => [pair.task, pair.a, pair.b]),
+      [
+        [t1!.id, "wrong change", "wrong change"],
+        [t2!.id, "asked: stall", null],
+        [t3!.id, null, "wrong change"],
+        [t4!.id, "wrong change", "missing"],
+      ],
+    );
+    NodeAssert.match(formatCauses(table), /\| wrong change \| 2 \| 2 \|/u);
+    NodeAssert.match(
+      formatCauses(table),
+      /A alone needed a person on 1 task, B alone on 1, both on 1; 1 task without both arms/u,
+    );
+  },
+);
+
+NodeTest.test(
+  "the CLI's --causes adds the table to the Markdown and the JSON, and changes no verdict",
+  (t) => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "team-causes-"));
+    t.after(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+    const manifest = makeManifest(3, { sharedCount: 1 });
+    NodeFS.writeFileSync(NodePath.join(dir, "manifest.json"), JSON.stringify(manifest));
+    const run = NodePath.join(dir, "run");
+    NodeFS.mkdirSync(run);
+    const records = manifest.tasks.flatMap((task, i) => [
+      makeRecord(task, "A", {
+        pass: i !== 0,
+        result: { status: "tested", parts: [], conflicts: 0 },
+      }),
+      makeRecord(task, "B", { result: { status: "tested", parts: [], conflicts: 0 } }),
+    ]);
+    NodeFS.writeFileSync(
+      NodePath.join(run, "report.json"),
+      JSON.stringify({ meta: { harness: "team", budget: "2.5" }, records }),
+    );
+    const cli = (more: string[]) =>
+      NodeChildProcess.spawnSync(
+        process.execPath,
+        [
+          REPORT_CLI,
+          "--manifest",
+          NodePath.join(dir, "manifest.json"),
+          "--run",
+          run,
+          "--arms",
+          "A,B",
+          ...more,
+        ],
+        { encoding: "utf8" },
+      );
+    const plain = cli(["--json", NodePath.join(dir, "plain.json")]);
+    const withCauses = cli(["--causes", "--json", NodePath.join(dir, "causes.json")]);
+    NodeAssert.equal(withCauses.status, plain.status, withCauses.stderr);
+    NodeAssert.match(withCauses.stdout, /## Why runs needed a person/u);
+    NodeAssert.match(withCauses.stdout, /\| wrong change \| 1 \| 0 \|/u);
+    NodeAssert.doesNotMatch(plain.stdout, /Why runs needed a person/u);
+    const a = JSON.parse(NodeFS.readFileSync(NodePath.join(dir, "plain.json"), "utf8"));
+    const b = JSON.parse(NodeFS.readFileSync(NodePath.join(dir, "causes.json"), "utf8"));
+    NodeAssert.deepEqual(b.causes.byArm.A, { "wrong change": 1 });
+    delete b.causes;
+    NodeAssert.deepEqual(b, a, "the report is otherwise the same");
   },
 );
