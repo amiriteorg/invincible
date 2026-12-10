@@ -10,7 +10,20 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
-const CLIENT = NodePath.join(import.meta.dirname, "client.py");
+// The client as shipped, which starts no VM until sandbox step 2b sets HOST_GIT_HARDENED, and as 2b sets it, which the
+// tests of what it does run.
+const SHIPPED = NodePath.join(import.meta.dirname, "client.py");
+const CLIENT = NodePath.join(
+  NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vm-client-2b-")),
+  "client.py",
+);
+NodeFS.writeFileSync(
+  CLIENT,
+  NodeFS.readFileSync(SHIPPED, "utf8").replace(
+    /^HOST_GIT_HARDENED = False$/m,
+    "HOST_GIT_HARDENED = True",
+  ),
+);
 const PYTHON = NodeChildProcess.spawnSync("sh", ["-c", "command -v python3"], {
   encoding: "utf8",
 }).stdout.trim();
@@ -148,10 +161,13 @@ const SERVER_ENV = {
   DEEPSEEK_API_KEY: "sk-this-agents",
 };
 
-function client(w: ReturnType<typeof world>, options: { cwd?: string; project?: string } = {}) {
+function client(
+  w: ReturnType<typeof world>,
+  options: { cwd?: string; project?: string; script?: string } = {},
+) {
   const child = NodeChildProcess.spawn(
     PYTHON,
-    ["-I", CLIENT, w.routeFile, options.project ?? w.project],
+    ["-I", options.script ?? CLIENT, w.routeFile, options.project ?? w.project],
     {
       cwd: options.cwd ?? w.project,
       env: SERVER_ENV,
@@ -204,6 +220,7 @@ NodeTest.test(
         cwd: w.project,
         argv: ["sh", "-c", `touch ${w.marker}`],
         tty: false,
+        hostGitHardened: true,
       });
       // Its stdin goes as I frames and its end as C; O, X and Z come back as stdout, stderr and the exit.
       run.child.stdin.end("hello\n");
@@ -222,6 +239,25 @@ NodeTest.test(
     } finally {
       await broker.close();
     }
+  },
+);
+
+NodeTest.test(
+  "as shipped, the client starts no VM until the host's git is hardened: sandbox step 2b sets it",
+  NEEDS_PYTHON,
+  async () => {
+    const w = world();
+    const broker = standIn(w.socket, () => ({ ok: false, error: "it asked the broker" }));
+    await broker.listen();
+    try {
+      const shipped = client(w, { script: SHIPPED });
+      NodeAssert.deepEqual(await shipped.exited, { code: 78, signal: null });
+      NodeAssert.match(shipped.err(), /no VM until host git is hardened: sandbox PR 2b/);
+      NodeAssert.equal(broker.seen.connections, 0, "it asked the broker all the same");
+    } finally {
+      await broker.close();
+    }
+    NodeAssert.ok(!NodeFS.existsSync(w.marker), "a refused client ran its command on the host");
   },
 );
 
