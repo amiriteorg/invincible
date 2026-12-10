@@ -4,7 +4,10 @@
 // path itself (its src/tools/paths.ts checkAccess). Everything else passes through, whole lines at a time.
 import * as NodeChildProcess from "node:child_process";
 
-/** IA's request (src/tools/paths.ts at 6a2a2a5): its title ends so, and its "always" option is named so. */
+/**
+ * IA's request (src/tools/paths.ts at 6a2a2a5): its title holds the phrase, or its "always" option is named so. Held
+ * anywhere, not only at the end: the path before it is the model's, and a command quoting it is only refused (safe).
+ */
 export function isOutsideRequest(message) {
   if (
     message === null ||
@@ -15,7 +18,7 @@ export function isOutsideRequest(message) {
   const title = String(message.params?.toolCall?.title ?? "");
   const options = Array.isArray(message.params?.options) ? message.params.options : [];
   return (
-    /, outside the working directory$/u.test(title) ||
+    title.includes(", outside the working directory") ||
     options.some((option) => option?.name === "Always allow outside the folder")
   );
 }

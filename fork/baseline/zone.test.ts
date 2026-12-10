@@ -2219,6 +2219,54 @@ NodeTest.test(
       isOutsideRequest(outside("Write /tmp/x, outside the working directory")),
       true,
     );
+    // The path in IA's title is the model's (IA writes "<Read|Write> <abs path>, outside the working directory"), so nothing
+    // in it may let an outside request through: IA's suffix stays last, and its "always" option stays with the request.
+    for (const path of [
+      "/home/u/a\nb",
+      "/home/u/x, outside the working directory/y, outside the working directory",
+      "/home/u/x, outside the working directory\n",
+      "/home/u/x \t",
+      "/home/u/x y",
+      "/home/u/x, inside the working directory",
+      "",
+    ]) {
+      const request = outside(`Read ${path}, outside the working directory`);
+      NodeAssert.equal(isOutsideRequest(request), true, JSON.stringify(path));
+      // As the relay reads it: one JSON line, whatever the path holds.
+      NodeAssert.equal(
+        isOutsideRequest(JSON.parse(JSON.stringify(request))),
+        true,
+        JSON.stringify(path),
+      );
+      // Either mark alone is enough: the title's suffix, or IA's "always" option.
+      const titleAlone = { ...request, params: { ...request.params, options: [] } };
+      NodeAssert.equal(isOutsideRequest(titleAlone), true, `title alone: ${JSON.stringify(path)}`);
+      const optionAlone = {
+        ...request,
+        params: {
+          ...request.params,
+          toolCall: { ...request.params.toolCall, title: `Read ${path}` },
+        },
+      };
+      NodeAssert.equal(
+        isOutsideRequest(optionAlone),
+        true,
+        `option alone: ${JSON.stringify(path)}`,
+      );
+    }
+    // A command whose text holds the phrase is refused too: the safe direction.
+    NodeAssert.equal(
+      isOutsideRequest({
+        jsonrpc: "2.0",
+        id: 10,
+        method: "session/request_permission",
+        params: {
+          toolCall: { title: "Run echo 'x, outside the working directory'" },
+          options: [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }],
+        },
+      }),
+      true,
+    );
     const command = {
       jsonrpc: "2.0",
       id: 8,
