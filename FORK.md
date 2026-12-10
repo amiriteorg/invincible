@@ -691,15 +691,17 @@ an agent there reaches that project and nothing else of the zone: not its databa
   or whose `.git` has a `commondir`, which a main repository never has and which would send git's config, hooks and refs
   where it names. So at a VM's start, nothing the host's git reads in `config`, `hooks` or `info` is the VM's to write.
   The rest of `.git` is the VM's to write, which the host's git there checks (below). The workflows' own git on the host
-  runs no hook and no fsmonitor at all (`HOST_GIT`, `fork/workflows/lib/host-git.mjs`), and the workflows push for
-  their agents, by the commit's own name and never past a deadline: the PR loop and the team push the commit their
-  checks passed, and the bots their branch's head. An agent in a VM has no credentials to push with.
+  runs no hook from a hooks folder and no fsmonitor at all (`HOST_GIT`, `fork/workflows/lib/host-git.mjs`), and the
+  workflows push for their agents, by the commit's own name and never past a deadline: the PR loop and the team push
+  the commit their checks passed, and the bots their branch's head. An agent in a VM has no credentials to push with.
 - **The host's git in a routed project.** T3's own (every call `VcsProcess` makes, and the driver's, which spawns git
   itself for commits from the UI and a thread's `git worktree add`: `apps/server/src/fork/hostGit.ts`) and the
   workflows' (`fork/workflows/lib/host-git.mjs`) are told the repository as checked (`GIT_DIR`, `GIT_COMMON_DIR`,
-  `GIT_WORK_TREE`), from any folder in it, never by a worktree's `.git` file, and run no hook at all (`core.hooksPath`
-  off on git's command line, after any the driver sets for approved hooks, and each hook a config names off, which git
-  2.54 and later run besides), and no fsmonitor, external diff or gpg program from any config file. Its credential
+  `GIT_WORK_TREE`), from any folder in it, never by a worktree's `.git` file, and run no hook from a hooks folder
+  (`core.hooksPath` off on git's command line, after any the driver sets for approved hooks), and no fsmonitor,
+  external diff or gpg program from any config file. T3's turns off each hook a config names too, which git 2.54 and
+  later run besides; the workflows' doesn't yet (ADR 6), though in a routed project only the host's own config can name
+  one (the broker pins the repository's read-only, with no include or worktree config). Its credential
   helpers and ssh command are the host's own (the system's, the user's, the server's environment's), never the
   repository's: an ssh push works there as anywhere. Attributes come from the empty tree: no merge driver, filter or
   textconv a worktree names (git 2.41 or later). Refused: a main repository's `.git/commondir` or a linked

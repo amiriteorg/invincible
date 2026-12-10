@@ -1,7 +1,7 @@
-// The workflows' own git in a project whose agents run in its microVM (sandbox step 2b; T3's own git is
-// apps/server/src/fork/hostGit.ts). The VM writes all of .git but the config, hooks and info the broker pins read-only,
-// so here git is told its repository from the project's own records, never a worktree's .git file or commondir; runs
-// nothing a config file or a worktree's attributes name; and is refused what the VM could have made config of.
+// The workflows' own git in a routed project (sandbox step 2b; T3's own is apps/server/src/fork/hostGit.ts). The VM
+// writes all of .git but the config, hooks and info the broker pins read-only, so git here is told its repository from
+// the project's own records, never a worktree's .git file or commondir; runs nothing a config file or a worktree's
+// attributes name but a config's hooks (git 2.54+; ADR 6); and is refused what the VM could have made config of.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -15,7 +15,8 @@ export const HARDENED_GIT_CONFIG = [
   ["protocol.ext.allow", "never"],
 ];
 
-// A worktree an agent wrote may name hooks or an fsmonitor of its own, which the host's git would run: it runs neither.
+// A worktree an agent wrote may hold hooks or name an fsmonitor of its own, which the host's git would run: it runs
+// neither, but a hook a config names (git 2.54 and later run those whatever core.hooksPath says).
 const HOST_GIT = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
 
 // Attributes from the empty tree, not the worktree's: no merge driver, filter or textconv the VM's .gitattributes name.
