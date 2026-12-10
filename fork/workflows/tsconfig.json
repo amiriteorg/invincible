@@ -11,6 +11,6 @@
     "plugins": []
   },
   "include": ["*.ts", "lib/*.ts", "types/*.d.ts"],
-  // TODO(#145): bot.ts joins the check once #145 lands with lib/bot.d.mts, which types the helpers it imports.
+  // TODO: bot.ts joins the check once lib/bot.d.mts (#145's, for BotsService) declares all that bot.ts imports from it.
   "exclude": ["*.test.ts", "bot.ts"]
 }

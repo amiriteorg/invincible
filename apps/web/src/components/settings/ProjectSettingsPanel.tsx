@@ -51,6 +51,7 @@ import {
   canPickExternalProjectFavicon,
   ProjectFaviconPickerDialog,
 } from "./ProjectFaviconPickerDialog";
+import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 import { ProjectActionsSettings } from "./ProjectActionsSettings";
 import { ProjectDefaultsSettings } from "./ProjectDefaultsSettings";
 import { ProjectRepositoriesSettings } from "./ProjectRepositoriesSettings";
@@ -286,6 +287,9 @@ function ProjectDetail({
       (member) => environmentById.get(member.environmentId)?.serverConfig != null,
     ) ?? group.memberProjects[0]!;
   const threads = useThreadShells();
+  const workflowEnvIds = useWorkflowEnvironmentIds();
+  const botsMember =
+    group.memberProjects.find((member) => workflowEnvIds.includes(member.environmentId)) ?? null;
   const deleteProject = useOrchestrationCommand(projectEnvironment.delete, {
     reportFailure: false,
   });
@@ -692,6 +696,33 @@ function ProjectDetail({
                 }
               />
             </>
+          ) : null}
+          {botsMember ? (
+            <SettingsRow
+              // oxlint-disable-next-line t3code/no-untranslated-copy -- the fork's words, in English until it translates them (FORK.md)
+              title="Bots"
+              // oxlint-disable-next-line t3code/no-untranslated-copy -- the fork's words, in English until it translates them (FORK.md)
+              description="Configure bots and send messages to this project's room."
+              control={
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    void navigate({
+                      to: "/workflows",
+                      search: {
+                        view: "bots",
+                        env: botsMember.environmentId,
+                        project: botsMember.workspaceRoot,
+                      },
+                    })
+                  }
+                >
+                  {/* oxlint-disable-next-line t3code/no-untranslated-copy -- the fork's words, in English until it translates them (FORK.md) */}
+                  Open bots
+                </Button>
+              }
+            />
           ) : null}
         </SettingsSection>
         <ProjectDefaultsSettings category="project" />

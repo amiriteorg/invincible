@@ -28,6 +28,7 @@ import {
   WorkspaceBreadcrumbText,
 } from "../WorkspaceBreadcrumb";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
+import { ProjectBotsPanel } from "../bots/ProjectBotsPanel";
 import { WorkflowsEmpty } from "./WorkflowsEmpty";
 import { WorkflowInbox } from "./WorkflowInbox";
 import {
@@ -47,8 +48,10 @@ export interface WorkflowsSearch extends WorkflowPaneState {
   /** Show the definition files instead of the runs: all of them, or `file` in the editor. */
   readonly definitions?: boolean;
   readonly file?: string | undefined;
-  /** Only what needs you, worked through as a queue, instead of every run. */
-  readonly view?: "queue";
+  /** Only what needs you, worked through as a queue, or a project's Bots panel. */
+  readonly view?: "queue" | "bots";
+  /** Project workspace path selected in the Bots view. */
+  readonly project?: string | undefined;
   /** The picked question's run shows in place of the question. */
   readonly detail?: "run";
 }
@@ -95,15 +98,21 @@ export function WorkflowsPage() {
       : null;
   const run = search.run === undefined ? {} : { run: search.run };
   const editing = search.definitions === true || search.file !== undefined;
+  const bots = search.view === "bots" && !editing;
   const queue = search.view === "queue" && !editing;
   const scopeView = queue ? { view: "queue" as const } : {};
   const runOpen = search.detail === "run";
   // Opening or closing what is in place of a question keeps the list, with its place, under it.
   const stay = { ...scopeView, ...(runOpen ? { detail: "run" as const } : {}) };
-  // The two views are one list in two scopes; the list keeps its own pick across the switch.
-  const switchView = (next: "all" | "queue") => {
-    if ((next === "queue") === queue) return;
-    go({ ...env, ...(next === "queue" ? { view: "queue" as const } : {}) });
+  // Runs views share one list in two scopes; Bots switches to the per-project Bots panel.
+  const switchView = (next: "all" | "queue" | "bots") => {
+    const current = bots ? "bots" : queue ? "queue" : "all";
+    if (next === current) return;
+    go({
+      ...env,
+      ...(next === "all" ? {} : { view: next }),
+      ...(next === "bots" && search.project ? { project: search.project } : {}),
+    });
   };
   // A run opened in place of its question is a step Browser Back undoes; closing it does the same.
   const router = useRouter();
@@ -268,7 +277,7 @@ export function WorkflowsPage() {
               <Select
                 value={environmentId ?? asked}
                 onValueChange={(value) => {
-                  if (value !== null) select({ env: value });
+                  if (value !== null) select({ env: value, ...(bots ? { view: "bots" } : {}) });
                 }}
               >
                 <SelectTrigger
@@ -303,9 +312,11 @@ export function WorkflowsPage() {
               <ToggleGroup
                 aria-label={gt`How to show workflows`}
                 size="sm"
-                value={[queue ? "queue" : "all"]}
+                value={[bots ? "bots" : queue ? "queue" : "all"]}
                 onValueChange={(next) => {
-                  if (next[0] === "queue" || next[0] === "all") switchView(next[0]);
+                  if (next[0] === "queue" || next[0] === "all" || next[0] === "bots") {
+                    switchView(next[0]);
+                  }
                 }}
               >
                 <Toggle value="queue">
@@ -316,6 +327,8 @@ export function WorkflowsPage() {
                 <Toggle value="all">
                   <T context="every workflow run">All runs</T>
                 </Toggle>
+                {/* oxlint-disable-next-line t3code/no-untranslated-copy -- the fork's words, in English until it translates them (FORK.md) */}
+                <Toggle value="bots">Bots</Toggle>
               </ToggleGroup>
             )}
             {environmentId === null || editing ? null : (
@@ -375,6 +388,15 @@ export function WorkflowsPage() {
             <WorkflowsEmpty
               title={gt`No environment connected`}
               description={gt`Connect an environment to see its workflow runs.`}
+            />
+          ) : bots ? (
+            <ProjectBotsPanel
+              key={`${environmentId}:${search.project ?? ""}`}
+              environmentId={environmentId}
+              project={search.project ?? null}
+              onSelectProject={(project) => select({ ...env, view: "bots", project })}
+              onOpenRun={(runId) => go({ ...env, run: runId })}
+              onOpenDefinitions={() => openDefinitions(null)}
             />
           ) : (
             <WorkflowInbox
