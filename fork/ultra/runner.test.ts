@@ -767,6 +767,27 @@ NodeTest.test(
   },
 );
 
+// The gate runner stops or restarts only when no job of its lives: setup.sh refuses while one runs, and a restart comes after
+// the runner itself died, its job lost. A dead job's leftover processes (ports, CPU) make the next gate flaky.
+NodeTest.test(
+  "the runner's unit leaves nothing of an instance behind when it stops or restarts",
+  () => {
+    const setup = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "runner/setup.sh"), "utf8");
+    const dropIn = setup.slice(setup.indexOf("<< CONF"), setup.indexOf("\nCONF\n")).split("\n");
+    NodeAssert.ok(dropIn.includes("KillMode=mixed"), "the drop-in's KillMode");
+    // The drop-in's, after the unit's own KillMode=process (svc.sh's), is the one systemd takes.
+    const lines = setup.split("\n");
+    NodeAssert.ok(lines.indexOf("KillMode=process") < lines.indexOf("KillMode=mixed"));
+    // And setup.sh refuses while a job runs, before it stops or restarts the unit: mixed would end that job.
+    const refuses = lines.findIndex((line) =>
+      line.startsWith("if pgrep -x Runner.Worker > /dev/null; then"),
+    );
+    NodeAssert.ok(refuses > 0, "setup.sh refuses while a job runs");
+    const touches = lines.findIndex((line) => /systemctl (stop|restart) "\$UNIT"/u.test(line));
+    NodeAssert.ok(refuses < touches, "before the unit is stopped or restarted");
+  },
+);
+
 /**
  * runner-health.sh, sample by sample, against a stand-in systemctl and uptime, with a state folder of its own kept across
  * samples (the unit's RuntimeDirectory). Each sample: the seconds since boot, the unit's state, when it last became
