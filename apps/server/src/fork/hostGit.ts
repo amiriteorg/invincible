@@ -171,6 +171,15 @@ function placeOf(at: string, routes: ReadonlyArray<Routed>): HostGitPlace {
       `${route.git}/commondir is there: a project's own repository has none, and git would take its refs from where it names`,
     );
   }
+  // Another repository's objects, which git reads as this one's: what a push of a ref naming them would send.
+  const alternates = ["alternates", "http-alternates"]
+    .map((name) => NodePath.join(route.git, "objects", "info", name))
+    .find(exists);
+  if (alternates !== undefined) {
+    return refused(
+      `${alternates} is there: git would read objects from where it names as ${route.project}'s own`,
+    );
+  }
   // Where git keeps its worktrees' admin folders, made by it: a link there has it make or read them where the VM chose.
   const admins = NodePath.join(route.git, "worktrees");
   const linkedAdmins = exists(admins) ? notAFolder(admins) : null;

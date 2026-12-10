@@ -371,6 +371,15 @@ export function hostGitEnv(cwd, env) {
       `${place.route.git}/commondir is there: a project's own repository has none, and git would take its refs from where it names`,
     );
   }
+  // Another repository's objects, which git reads as this one's: what a push of a ref naming them would send.
+  const alternates = ["alternates", "http-alternates"]
+    .map((name) => NodePath.join(place.route.git, "objects", "info", name))
+    .find(exists);
+  if (alternates !== undefined) {
+    throw new Error(
+      `${alternates} is there: git would read objects from where it names as ${place.route.project}'s own`,
+    );
+  }
   const { route, gitDir, workTree } = place;
   const repository = notAFolder(route.git);
   if (repository !== null) throw new Error(repository);

@@ -572,6 +572,28 @@ describe("host git in a routed project finds its repository by what it checked",
       }),
   );
 
+  it.effect(
+    "a repository whose objects/info names alternates is refused: git would read another's objects as its own",
+    () =>
+      Effect.gen(function* () {
+        for (const name of ["alternates", "http-alternates"] as const) {
+          const w = world();
+          const routed = yield* hostGit(w.routeFile);
+          // Another project's commit, which the VM can't reach, read through this one as its own: a push of a ref
+          // naming it would send it.
+          const theirs = git(w.other, "rev-parse", "HEAD");
+          NodeFS.writeFileSync(
+            NodePath.join(w.project, ".git", "objects", "info", name),
+            `${NodePath.join(w.other, ".git", "objects")}\n`,
+          );
+          refusal(
+            yield* Effect.exit(routed.run(w.project, ["cat-file", "-e", theirs])),
+            new RegExp(`objects/info/${name} is there`),
+          );
+        }
+      }),
+  );
+
   it.effect("a worktree's own config is refused unless the route allows it", () =>
     Effect.gen(function* () {
       const w = world();

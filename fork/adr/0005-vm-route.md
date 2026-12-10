@@ -82,7 +82,8 @@ its settings, which changes the shape of its launch.
     config names included) and none of the programs a config could name that the hardened list covers, keeps the host's
     own credential helpers and ssh command (never the repository's), with attributes from the empty tree; or is refused
     (a main repository's `commondir`, from which git takes refs whatever it's told, or a linked `.git/worktrees`, for
-    every call, `git worktree add` among them; a redirected worktree; a worktree's own config or a submodule's git
+    every call, `git worktree add` among them; `alternates` in `objects/info`, through which git reads another
+    repository's objects as the project's own; a redirected worktree; a worktree's own config or a submodule's git
     unless the route allows them; git before 2.40). Its cost: the repository's `.gitattributes` don't apply to the
     host's git there: no LFS filter, line-ending conversion or textconv, so the diff panel and status show files as they
     are in the worktree and the repository, with none of those applied.

@@ -1097,6 +1097,31 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "in a routed project, the workflows' git refuses a repository whose objects/info names alternates, whose objects it would read as its own",
+  async () => {
+    const { root, project, cleanup } = repository();
+    try {
+      const info = NodePath.join(project, ".git", "objects", "info");
+      await routed(root, project, undefined, async () => {
+        for (const name of ["alternates", "http-alternates"]) {
+          NodeFS.writeFileSync(
+            NodePath.join(info, name),
+            `${NodePath.join(root, "elsewhere.git", "objects")}\n`,
+          );
+          const why = new RegExp(`objects/info/${name} is there`);
+          NodeAssert.throws(() => hostGitEnv(project, {}), why);
+          await NodeAssert.rejects(currentBranch(project), why);
+          NodeFS.rmSync(NodePath.join(info, name));
+        }
+        NodeAssert.equal(await currentBranch(project), "main");
+      });
+    } finally {
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
   "in a routed project, the workflows' git makes no worktree from a .git the VM rearranged: its worktrees folder a link or a file, or a commondir",
   async () => {
     for (const [how, why] of [
