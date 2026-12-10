@@ -299,3 +299,13 @@ export function botsListRefreshSignature(live: {
     .join("|");
   return `${live.definition?.revision ?? 0}:${activeSignature}`;
 }
+
+/**
+ * Whether a failed `bots.list` means the server predates the Bots RPC. Its auth layer refuses an unknown method
+ * before routing could, so both refusals mean "update the server", which no retry fixes.
+ */
+export function botsUnsupportedByServer(error: string): boolean {
+  return /Unknown request tag: bots\.list|RPC method bots\.list has no declared authorization scope/u.test(
+    error,
+  );
+}

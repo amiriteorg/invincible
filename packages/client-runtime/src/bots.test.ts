@@ -5,6 +5,7 @@ import {
   botDraftToRecordInput,
   botProviderSupport,
   botsListRefreshSignature,
+  botsUnsupportedByServer,
   draftFromBotRecord,
   emptyBotDraft,
 } from "./bots.ts";
@@ -221,5 +222,19 @@ describe("client-runtime bots helpers", () => {
       ],
     });
     expect(afterAccounting).not.toBe(before);
+  });
+});
+
+describe("botsUnsupportedByServer", () => {
+  it("reads both ways a server without bots.list refuses it as unsupported, and nothing else", () => {
+    // A server from before the Bots RPC: its auth layer has no scope for the method and refuses first.
+    expect(
+      botsUnsupportedByServer("RPC method bots.list has no declared authorization scope."),
+    ).toBe(true);
+    expect(botsUnsupportedByServer("Unknown request tag: bots.list")).toBe(true);
+    expect(
+      botsUnsupportedByServer("RPC method threads.list has no declared authorization scope."),
+    ).toBe(false);
+    expect(botsUnsupportedByServer("Server unreachable")).toBe(false);
   });
 });
