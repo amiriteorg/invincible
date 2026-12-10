@@ -288,6 +288,8 @@ const make = Effect.gen(function* () {
   const roomKey = (project: string) => `rooms/${project}`;
   const botKey = (name: string) => `bots/${name}`;
   const botMemoryKey = (name: string) => `bots/${name}/memory`;
+  // A bot's identity across edits: a task's memory lands only in the generation it ran for (fork/workflows/bot.ts).
+  const botGenerationKey = (name: string) => `bots/${name}/generation`;
 
   // Match caller-supplied project paths against the registered project list before any filesystem stat.
   const findRegisteredProjectShell = Effect.fn("BotsService.findRegisteredProjectShell")(function* (
@@ -554,6 +556,7 @@ const make = Effect.gen(function* () {
     const normalized = toContractBotRecord(parsed.bot);
     const comparableProject = normalizeProjectPathForComparison(normalized.project);
     const key = botKey(normalized.name);
+    const newGeneration = yield* nextUuid();
     const conflict = yield* withStoreTransaction(
       Effect.gen(function* () {
         const existing = parseJson(yield* kvGet(key));
@@ -565,6 +568,7 @@ const make = Effect.gen(function* () {
           return `@${normalized.name} belongs to another project`;
         }
         yield* kvSet(key, toStoredRecord(normalized));
+        if (existing === null) yield* kvSet(botGenerationKey(normalized.name), newGeneration);
         return null;
       }),
     );
@@ -594,6 +598,7 @@ const make = Effect.gen(function* () {
           yield* kvDelete(key);
           // Clear learned memory on delete so a recreated bot starts clean, while preserving spent/* daily caps.
           yield* kvDelete(botMemoryKey(input.name));
+          yield* kvDelete(botGenerationKey(input.name));
           return { deleted: true, conflict: null as string | null };
         }),
       );
