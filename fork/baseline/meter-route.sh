@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# meter-route.sh [--rollback]: as root on Ultra, once before a team batch's first run through the metering proxy
+# meter-route.sh [--rollback] [--yes]: as root on Ultra, once before a team batch's first run through the metering proxy
 # (ADR-team-benchmark.md, decision 4). invincible-agent's invmeter moves into a slice of its own, whose cgroup outlives
 # the proxy's restarts, so a zone's nft rule can name it (zone.sh walls --harness team writes those rules); and its slots
 # grow so one run's agents at once are never refused: 8 a run (arm A's or C's four parts, a rival's subagents), 16 in
 # all. Refused while the proxy has an open run, or a benchmark that uses it runs (the TB2 rig, the head-to-head, the
 # SWE-bench and trap runs) or a baseline batch does: a restart would end their requests. --rollback puts the proxy back
-# in system.slice with its slots as before. METER_ROUTE_ROOT stands for / in its test.
+# in system.slice with its slots as before. Without --yes it changes nothing and prints what it would: the files, the
+# slots from and to, the restart. METER_ROUTE_ROOT stands for / in its test.
 set -euo pipefail
 ROOT=${METER_ROUTE_ROOT:-}
 [ -n "$ROOT" ] || [ "$(id -u)" = 0 ] || { echo "as root" >&2; exit 1; }
@@ -48,18 +49,53 @@ os.replace(tmp, path)
 PY
 }
 
+# The slots as meter.json has them, `maxInFlight <n>, maxInFlightPerRun <n>`: the proxy's defaults (8, 4) where unset.
+current_slots() {
+  python3 -I - "$1" << 'PY'
+import json, sys
+config = json.load(open(sys.argv[1]))
+run = f"{config['maxInFlightPerRun']}" if "maxInFlightPerRun" in config else "4 (the default)"
+print(config.get("maxInFlight", 8), run)
+PY
+}
+
+rollback=no yes=no
+for arg in "$@"; do
+  case "$arg" in
+    --rollback) rollback=yes ;;
+    --yes) yes=yes ;;
+    *) echo "meter-route.sh [--rollback] [--yes]" >&2; exit 1 ;;
+  esac
+done
+[ -f "$CONFIG" ] || { echo "no $CONFIG: invmeter isn't installed" >&2; exit 1; }
 quiet
-if [ "${1:-}" = --rollback ]; then
+read -r every run rest <<< "$(current_slots "$CONFIG")"
+if [ "$rollback" = yes ]; then
+  [ -f "$BACKUP" ] || { echo "no $BACKUP: nothing of meter-route.sh to undo" >&2; exit 1; }
+  read -r every0 run0 rest0 <<< "$(current_slots "$BACKUP")"
+  plan="remove $DROPIN, $SYSTEMD/invz-meter-proxy.slice and $SYSTEMD/invz-meter.slice
+meter.json from $BACKUP: maxInFlight $every -> $every0, maxInFlightPerRun $run${rest:+ $rest} -> $run0${rest0:+ $rest0}
+systemctl daemon-reload; restart invmeter.service (back in system.slice); stop the two slices"
+else
+  plan="write $SYSTEMD/invz-meter.slice and $SYSTEMD/invz-meter-proxy.slice
+write $DROPIN: Slice=invz-meter-proxy.slice
+meter.json (kept as $BACKUP): maxInFlight $every -> 16, maxInFlightPerRun $run${rest:+ $rest} -> 8
+systemctl daemon-reload; restart invmeter.service; check it runs in /invz-meter.slice/invz-meter-proxy.slice and answers"
+fi
+if [ "$yes" = no ]; then
+  printf 'a dry run: nothing changed. With --yes:\n%s\n' "$plan"
+  exit 0
+fi
+printf '%s\n' "$plan"
+if [ "$rollback" = yes ]; then
   rm -f "$DROPIN" "$SYSTEMD/invz-meter-proxy.slice" "$SYSTEMD/invz-meter.slice"
-  if [ -f "$BACKUP" ]; then mv -f "$BACKUP" "$CONFIG"; fi
+  mv -f "$BACKUP" "$CONFIG"
   systemctl daemon-reload
   systemctl restart invmeter.service
   systemctl stop invz-meter-proxy.slice invz-meter.slice 2> /dev/null || true
   echo "invmeter is back in system.slice, its slots as before. Then, for each team zone: rm /etc/invz-<zone>/baseline/meter.nft and zone.sh walls for its next harness"
   exit 0
 fi
-[ $# = 0 ] || { echo "meter-route.sh [--rollback]" >&2; exit 1; }
-[ -f "$CONFIG" ] || { echo "no $CONFIG: invmeter isn't installed" >&2; exit 1; }
 [ -f "$BACKUP" ] || cp -p "$CONFIG" "$BACKUP"
 install -d -m 755 "$SYSTEMD/invmeter.service.d"
 printf '[Unit]\nDescription=The metering proxy'"'"'s parent slice (fork/baseline/meter-route.sh)\n' > "$SYSTEMD/invz-meter.slice"
@@ -71,7 +107,7 @@ slots 16 8
 systemctl daemon-reload
 systemctl restart invmeter.service
 [ "$(systemctl show -p ControlGroup --value invmeter.service)" = /invz-meter.slice/invz-meter-proxy.slice/invmeter.service ] \
-  || { echo "invmeter didn't start in its slice: see systemctl status invmeter; --rollback puts it back" >&2; exit 1; }
+  || { echo "invmeter didn't start in its slice: see systemctl status invmeter; --rollback --yes puts it back" >&2; exit 1; }
 curl -sS --max-time 10 --unix-socket "$CONTROL" http://meter/status > /dev/null \
-  || { echo "invmeter doesn't answer on its control socket after the move: --rollback puts it back" >&2; exit 1; }
+  || { echo "invmeter doesn't answer on its control socket after the move: --rollback --yes puts it back" >&2; exit 1; }
 echo "invmeter runs in invz-meter.slice/invz-meter-proxy.slice, 16 slots, 8 a run. Next: zone.sh walls --harness team --budget <X>"

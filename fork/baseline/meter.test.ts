@@ -150,11 +150,34 @@ function route(
   return { ...ran, root, read, calls: () => read("calls") ?? "" };
 }
 
+NodeTest.test("the meter's route: a dry run changes nothing and says what --yes would", (t) => {
+  const dry = route(t, []);
+  NodeAssert.equal(dry.status, 0, dry.stderr);
+  NodeAssert.match(dry.stdout, /^a dry run: nothing changed\. With --yes:$/mu);
+  NodeAssert.match(dry.stdout, /maxInFlight 8 -> 16, maxInFlightPerRun 4 \(the default\) -> 8/u);
+  NodeAssert.match(dry.stdout, /Slice=invz-meter-proxy\.slice/u);
+  NodeAssert.match(dry.stdout, /restart invmeter\.service/u);
+  NodeAssert.equal(dry.read("etc/systemd/system/invmeter.service.d/invz-meter-slice.conf"), null);
+  NodeAssert.equal(dry.read("etc/invmeter/meter.json.before-meter-route"), null);
+  NodeAssert.deepEqual(JSON.parse(dry.read("etc/invmeter/meter.json")!), {
+    listen: ["127.0.0.1:38787"],
+    maxInFlight: 8,
+  });
+  NodeAssert.doesNotMatch(dry.calls(), /^systemctl (restart|daemon-reload)/mu);
+  // Refused while in use even as a dry run, and an unknown argument refused.
+  NodeAssert.equal(route(t, [], { runs: '[{"run": "tb2"}]' }).status, 1);
+  NodeAssert.equal(route(t, ["--bogus"]).status, 1);
+});
+
 NodeTest.test(
-  "the meter's route: invmeter into its slice with 16 slots, 8 a run; refused while it's in use; and back",
+  "the meter's route: invmeter into its slice with 16 slots, 8 a run; refused while it's in use",
   (t) => {
-    const moved = route(t, []);
+    const moved = route(t, ["--yes"]);
     NodeAssert.equal(moved.status, 0, moved.stderr);
+    NodeAssert.match(
+      moved.stdout,
+      /maxInFlight 8 -> 16, maxInFlightPerRun 4 \(the default\) -> 8/u,
+    );
     NodeAssert.match(
       moved.read("etc/systemd/system/invmeter.service.d/invz-meter-slice.conf")!,
       /^Slice=invz-meter-proxy\.slice$/mu,
@@ -178,7 +201,7 @@ NodeTest.test(
       [/a benchmark that uses the proxy runs \(harbor/u, { driver: "harbor" }],
       [/a baseline batch runs/u, { baseline: true }],
     ] as const) {
-      const refused = route(t, [], options);
+      const refused = route(t, ["--yes"], options);
       NodeAssert.equal(refused.status, 1, String(why));
       NodeAssert.match(refused.stderr, why);
       NodeAssert.equal(
@@ -191,11 +214,21 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "the meter's route undone: its slice and drop-in gone, its slots as before, restarted",
+  "the meter's route undone: a dry run first, then its slice and drop-in gone, its slots as before, restarted",
   (t) => {
-    const moved = route(t, []);
+    const moved = route(t, ["--yes"]);
     NodeAssert.equal(moved.status, 0, moved.stderr);
-    const back = route(t, ["--rollback"], { at: moved.root });
+    const dryBack = route(t, ["--rollback"], { at: moved.root });
+    NodeAssert.equal(dryBack.status, 0, dryBack.stderr);
+    NodeAssert.match(
+      dryBack.stdout,
+      /maxInFlight 16 -> 8, maxInFlightPerRun 8 -> 4 \(the default\)/u,
+    );
+    NodeAssert.ok(
+      dryBack.read("etc/systemd/system/invmeter.service.d/invz-meter-slice.conf") !== null,
+      "the dry run took nothing away",
+    );
+    const back = route(t, ["--rollback", "--yes"], { at: moved.root });
     NodeAssert.equal(back.status, 0, back.stderr);
     for (const path of [
       "etc/systemd/system/invmeter.service.d/invz-meter-slice.conf",
@@ -209,9 +242,8 @@ NodeTest.test(
       maxInFlight: 8,
     });
     NodeAssert.equal(back.calls().match(/^systemctl restart invmeter\.service$/gmu)?.length, 2);
-    // Refused while in use, as the move is.
     NodeAssert.equal(
-      route(t, ["--rollback"], { at: moved.root, runs: '[{"run": "x"}]' }).status,
+      route(t, ["--rollback", "--yes"], { at: moved.root, runs: '[{"run": "x"}]' }).status,
       1,
     );
   },
