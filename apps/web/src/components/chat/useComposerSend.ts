@@ -125,7 +125,7 @@ import {
   sendKeeperlessRoomDraft,
   validateBotRoomMessage,
   type PendingRoomSendKey,
-} from "../bots/botRoomComposer";
+} from "@t3tools/client-runtime/bot-room";
 import { threadEnvironment } from "../../state/threads";
 import { vcsEnvironment } from "../../state/vcs";
 import { runMobileComposerTransition } from "./draftHeroTransition";
