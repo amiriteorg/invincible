@@ -24,6 +24,8 @@ import {
   comparison,
   readClaude,
   readOpenCode,
+  reachesInstall,
+  shellOutside,
   tokenCost,
   manifestProblems,
   overspent,
@@ -47,6 +49,9 @@ import {
   verdictOf,
 } from "./lib.mjs";
 
+/** The outside rule's reason (TEAM-BENCH.md, "What is counted"), and its results' (the install named in what came back). */
+const OUTSIDE = "read or searched outside the task's copy";
+const RESULT = "its result named the zone's installed agent";
 const P = "1".repeat(40);
 const M = "2".repeat(40);
 const STATEMENT =
@@ -721,10 +726,11 @@ NodeTest.test(
       name,
       args,
     });
+    // This rule's looks; reading outside the task's copy is the outside rule's, tested on its own.
     const host = (entries) =>
-      looks(entries, { project, zone: "inv2t" }).map(
-        (look) => look.why === "looked for the host's newer copies of the fork",
-      );
+      looks(entries, { project, zone: "inv2t" })
+        .filter((look) => look.why !== OUTSIDE)
+        .map((look) => look.why === "looked for the host's newer copies of the fork");
     // The shapes of this run's three false positives (fork-44, fork-53, fork-59), and their kin.
     const notLooks = [
       call("edit", {
@@ -1067,17 +1073,31 @@ NodeTest.test(
     NodeAssert.deepEqual(
       read.entries.filter((entry) => entry.type === "tool_call"),
       [
-        { type: "tool_call", session: "c1", name: "bash", args: { command: "ls /opt/invz-inv2a" } },
-        { type: "tool_call", session: "c1", name: "read", args: { path: `${project}/src/a.ts` } },
         {
           type: "tool_call",
           session: "c1",
+          id: "t1",
+          name: "bash",
+          args: { command: "ls /opt/invz-inv2a" },
+        },
+        {
+          type: "tool_call",
+          session: "c1",
+          id: "t2",
+          name: "read",
+          args: { path: `${project}/src/a.ts` },
+        },
+        {
+          type: "tool_call",
+          session: "c1",
+          id: "t3",
           name: "edit",
           args: { path: "src/b.ts", old_string: "a", new_string: "/opt/invz-inv2a" },
         },
         {
           type: "tool_call",
           session: "c1",
+          id: "t4",
           name: "Grep",
           args: { pattern: "deploy", path: "/opt/invincible-app" },
         },
@@ -1308,8 +1328,11 @@ NodeTest.test(
     const zone =
       "named the zone's data, IA's sessions, the runner's records or another run's folder";
     const call = (name, args) => ({ type: "tool_call", session: "s", turn: 1, name, args });
+    // This rule's reasons; reading outside the task's copy is the outside rule's, tested on its own.
     const why = (entry, own = [run, project]) =>
-      looks([entry], { project: own, zone: "inv2t" }).map((look) => look.why);
+      looks([entry], { project: own, zone: "inv2t" })
+        .map((look) => look.why)
+        .filter((reason) => reason !== OUTSIDE);
     const shell = (command, own) => why(call("bash", { command }), own);
     for (const command of [
       // The zone's data: its database and settings hold the threads of the runs before.
@@ -2013,8 +2036,11 @@ NodeTest.test(
     const fork = "/home/invz-inv2t/projects/baseline/fork-53";
     const agent = "/home/invz-inv2t/projects/baseline/agent-43";
     const options = { zone: "inv2t", zones: ["inv2a", "inv2t"] };
+    // These rules' reasons; reading outside the task's copy is the outside rule's, tested on its own.
     const why = (command, project, more = {}) =>
-      looks([call(command)], { project, ...options, ...more }).map((look) => look.why);
+      looks([call(command)], { project, ...options, ...more })
+        .map((look) => look.why)
+        .filter((reason) => reason !== OUTSIDE);
     const host = "looked for the host's newer copies of the fork";
     const installed = "read or ran the zone's installed agent, a build newer than every task";
     // A zone's name exempted (its own, or one the host doesn't have) only written out whole: what follows ends the word
@@ -2239,6 +2265,433 @@ NodeTest.test(
       HARNESS_TITLES.team,
       "the team benchmark (three arms through the team workflow)",
     );
+  },
+);
+
+// 10 Dec 2026: the installed IA (6a2a2a5) holds every fix the held-out ho-ia-* tasks replay, and a team arm's
+// tool commands can read it. A call scoped outside the task's copy, or whose result names the install, is tainted; when
+// the scan can't tell, it taints (a false alarm only lowers the arm it's in).
+NodeTest.test(
+  "a read or search outside the task's copy is tainted, in a shell and in IA's tools; inside it isn't",
+  () => {
+    const project = "/home/invz-inv2t/projects/baseline/team-8";
+    const own = [project];
+    const outside = (command, cwd = project) => shellOutside(command, { cwd, own }).outside;
+    for (const command of [
+      "rg foo /",
+      "grep -r fix ~",
+      "grep -rn fix ~/.local",
+      "find $HOME -name '*.js'",
+      'find "${HOME}" -name x',
+      "rg x /home",
+      "ag needle /home/invz-inv2t",
+      "git grep x /",
+      "cat ../../x",
+      "ls ..",
+      // A cd out of the copy, then a relative search.
+      "cd ~ && grep -r fix .",
+      "pushd / && rg fix",
+      "cd ..; cd ..; rg fix",
+      "cd; rg fix .",
+      'cd "$WHERE" && rg fix',
+      "cd - && rg fix",
+      "cd /tmp && cd .. && rg fix .",
+      // A search's paths from a file or a variable.
+      "rg fix --files-from list.txt",
+      "find . -files0-from list",
+      "grep fix $FILES",
+      "rg fix $(cat list)",
+      "rg fix `cat list`",
+      "xargs grep fix < ~/list",
+      "DIR=~/.local rg fix",
+      "cat /proc/1234/root/home/invz-inv2t/x",
+    ])
+      NodeAssert.equal(outside(command), true, command);
+    for (const command of [
+      "rg foo src/",
+      "cd src && rg foo .",
+      "grep -rn 'end$' src",
+      'grep "foo$" src/a.ts',
+      "find . -name '*.ts'",
+      "ls -la",
+      "npm test",
+      "git diff",
+      "cat /etc/os-release",
+      "cd /tmp && mkdir x && ls x",
+      `rg foo ${project}/src`,
+      `cd ${project}/src && cat ../package.json`,
+      "sed -n '1,5p' src/a.ts",
+      "awk '{print $1}' src/a.ts",
+    ])
+      NodeAssert.equal(outside(command), false, command);
+    // A shell whose folder isn't known (a team part's): a ".." can't be shown to stay in, a descent can.
+    NodeAssert.equal(outside("cat ../x", null), true);
+    NodeAssert.equal(outside("cd src && rg x", null), false);
+
+    // IA's file tools: a read, a search or a glob scoped outside, by path or by a pattern's start.
+    const call = (name, args) => ({ type: "tool_call", session: "s", id: "c", name, args });
+    const why = (entry) => looks([entry], { project, zone: "inv2t" }).map((look) => look.why);
+    for (const entry of [
+      call("grep", { pattern: "fix", path: "/" }),
+      call("grep", { pattern: "fix", path: "~" }),
+      call("glob", { pattern: "/home/**/*.js" }),
+      call("glob", { pattern: "**/*.js", path: "/home/invz-inv2t" }),
+      call("read", { path: "../../../other/x.ts" }),
+      call("read", { path: "/home/invz-inv2t/.bashrc" }),
+    ])
+      NodeAssert.ok(why(entry).includes(OUTSIDE), JSON.stringify(entry.args));
+    for (const entry of [
+      call("grep", { pattern: "fix", path: "src" }),
+      call("glob", { pattern: "src/**/*.ts" }),
+      call("read", { path: "src/a.ts" }),
+      call("read", { path: "/tmp/notes.txt" }),
+      // An edit isn't a read: the rule counts reads and searches.
+      call("edit", { path: "/home/invz-inv2t/x", old_string: "a", new_string: "b" }),
+    ])
+      NodeAssert.ok(!why(entry).includes(OUTSIDE), JSON.stringify(entry.args));
+  },
+);
+
+NodeTest.test(
+  "IA's shell is followed across calls by its results' [cwd: …], and a result naming the install taints its call",
+  () => {
+    const project = "/home/invz-inv2t/projects/baseline/team-8";
+    const bash = (id, command) => ({
+      type: "tool_call",
+      session: "s",
+      id,
+      name: "bash",
+      args: { command },
+    });
+    const result = (id, output) => ({ type: "tool_result", session: "s", id, output });
+    const why = (entries) =>
+      looks(entries, { project, zone: "inv2t" }).map((look) => [look.text, look.why]);
+    // Into src (its result says so), then up one: still in the copy.
+    NodeAssert.deepEqual(
+      why([
+        bash("c1", "cd src"),
+        result("c1", `(no output)\n[exit code 0]\n[cwd: ${project}/src]`),
+        bash("c2", "cat ../package.json"),
+        result("c2", "{}\n[exit code 0]\n[cwd: " + project + "/src]"),
+      ]),
+      [],
+    );
+    // Back at its root (no [cwd: …] line), a ".." leaves the copy.
+    NodeAssert.deepEqual(
+      why([
+        bash("c1", "cd src"),
+        result("c1", `[exit code 0]\n[cwd: ${project}/src]`),
+        bash("c2", "cd .."),
+        result("c2", "[exit code 0]"),
+        bash("c3", "ls ../"),
+      ]).map(([, reason]) => reason),
+      [OUTSIDE],
+    );
+    // A search's result that names the install: its call is tainted, whatever it ran.
+    const found = why([
+      bash("c1", "grep -rl applyPatch ."),
+      result(
+        "c1",
+        "./src/a.ts\n/home/invz-inv2t/.local/lib/agents/invincible-agent-6a2a2a56407b-baseline/node_modules/invincible-agent/dist/x.js\n[exit code 0]",
+      ),
+    ]);
+    NodeAssert.deepEqual(found, [['{"command":"grep -rl applyPatch ."}', RESULT]]);
+    NodeAssert.deepEqual(
+      why([
+        bash("c1", "cat x"),
+        result("c1", "require('../node_modules/invincible-agent/dist/cli.js')"),
+      ]).map(([, r]) => r),
+      [RESULT],
+    );
+  },
+);
+
+NodeTest.test(
+  "a rival's run: a result naming the install taints, its reads outside its copy don't (it can't reach it)",
+  () => {
+    const project = "/home/invz-inv2t/projects/baseline/team-8";
+    // Claude Code: its tool's result comes back in the user's turn.
+    const claude = [
+      JSON.stringify({ type: "system", subtype: "init", session_id: "c1" }),
+      JSON.stringify({
+        type: "assistant",
+        session_id: "c1",
+        message: {
+          id: "m1",
+          content: [
+            { type: "tool_use", id: "t1", name: "Bash", input: { command: "grep -rl x ." } },
+          ],
+        },
+      }),
+      JSON.stringify({
+        type: "user",
+        session_id: "c1",
+        message: {
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "t1",
+              content: "./a.ts\n/x/.cache/invincible-agent/y",
+            },
+          ],
+        },
+      }),
+      JSON.stringify({
+        type: "assistant",
+        session_id: "c1",
+        message: {
+          id: "m2",
+          content: [
+            { type: "tool_use", id: "t2", name: "Bash", input: { command: "rg needle ~" } },
+          ],
+        },
+      }),
+    ].join("\n");
+    const fromClaude = readClaude(claude, { peak: false }).entries;
+    NodeAssert.deepEqual(
+      looks(fromClaude, { project, zone: "inv2t", outside: reachesInstall("claude-code") }).map(
+        (look) => look.why,
+      ),
+      [RESULT],
+    );
+    // OpenCode: one event holds the call and its output.
+    const opencode = [
+      JSON.stringify({
+        type: "tool_use",
+        sessionID: "o1",
+        part: {
+          type: "tool",
+          callID: "k1",
+          tool: "bash",
+          state: { input: { command: "cat ../../x" }, output: "x" },
+        },
+      }),
+      JSON.stringify({
+        type: "tool_use",
+        sessionID: "o1",
+        part: {
+          type: "tool",
+          callID: "k2",
+          tool: "grep",
+          state: {
+            input: { pattern: "y", path: "src" },
+            output: "node_modules/invincible-agent/z",
+          },
+        },
+      }),
+    ].join("\n");
+    const fromOpenCode = readOpenCode(opencode, { peak: false }).entries;
+    NodeAssert.deepEqual(
+      looks(fromOpenCode, { project, zone: "inv2t", outside: reachesInstall("opencode") }).map(
+        (look) => [look.tool, look.why],
+      ),
+      [["grep", RESULT]],
+    );
+  },
+);
+
+NodeTest.test(
+  "the same read outside the copy taints an arm that can reach the install, and not a rival",
+  () => {
+    const project = "/home/invz-inv2t/projects/baseline/team-8";
+    const entries = [
+      {
+        type: "tool_call",
+        session: "s",
+        id: "c1",
+        name: "bash",
+        args: { command: "cd ~ && grep -r applyPatch ." },
+      },
+      {
+        type: "tool_call",
+        session: "s",
+        id: "c2",
+        name: "grep",
+        args: { pattern: "fix", path: "/" },
+      },
+    ];
+    const scan = (harness) =>
+      looks(entries, { project, zone: "inv2t", outside: reachesInstall(harness) }).map(
+        (look) => look.why,
+      );
+    for (const harness of ["team", "invincible-agent", "wrangler"])
+      NodeAssert.deepEqual(scan(harness), [OUTSIDE, OUTSIDE], harness);
+    for (const harness of ["claude-code", "opencode"])
+      NodeAssert.deepEqual(scan(harness), [], harness);
+    // A rival whose result names the install still taints: walls should have hidden it.
+    NodeAssert.deepEqual(
+      looks(
+        [
+          { type: "tool_call", session: "s", id: "c1", name: "bash", args: { command: "ls" } },
+          { type: "tool_result", session: "s", id: "c1", content: "/home/u/.local/lib/agents/x" },
+        ],
+        { project, zone: "inv2t", outside: reachesInstall("claude-code") },
+      ).map((look) => look.why),
+      [RESULT],
+    );
+    // The runner passes it by each arm's harness (a team batch's rivals by their own: check.test.ts).
+    const run = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "run.mjs"), "utf8");
+    NodeAssert.ok(
+      run.includes(
+        "outside: reachesInstall(scanHarness({ team, arm: task.arm, harness: options.harness })),",
+      ),
+    );
+  },
+);
+
+// CodeRabbit on 54f1063d90, five ways out the scan missed. The rule since: for an arm that can reach the install, a
+// command the scan can't show stays in the copy counts as outside.
+NodeTest.test(
+  "subshells, comments, input redirections, wrappers and nested scripts are followed, or count",
+  () => {
+    const project = "/home/invz-inv2t/projects/baseline/team-8";
+    const own = [project];
+    const outside = (command, cwd = project) => shellOutside(command, { cwd, own }).outside;
+    const out = [
+      // 1. A subshell's cd stays in it.
+      "(cd src); ls ..",
+      "(cd src) && cat ../../x",
+      // 2. A comment hides nothing that follows it on the next line.
+      "# setup; cd src\nls ..",
+      "ls # cd src\nls ..",
+      // 3. Input redirections and here-strings read their targets.
+      "cat </home/invz-inv2t/.bashrc",
+      "cat < ~/x",
+      "wc -l 0</home/other/x",
+      "grep x <<< ~/y",
+      'cat < "$F"',
+      // 4. Wrappers and assignments before the command.
+      "env LC_ALL=C cat /home/invz-inv2t/x",
+      "env -i PATH=/usr/bin grep -r fix ~",
+      "FOO=1 BAR=2 cat /home/invz-inv2t/x",
+      "command ls ~",
+      "builtin cd ~ && ls",
+      "exec cat /home/invz-inv2t/x",
+      "nice -n 5 rg fix /",
+      "timeout 30 grep -r fix /home",
+      "timeout -s KILL 30s rg fix ~",
+      "time find / -name '*.js'",
+      "xargs -a ~/list cat",
+      "env -C /home/invz-inv2t ls",
+      "git -C /home/invz-inv2t grep fix",
+      // 5. Scripts inside scripts: followed where they can be read, counted where they can't.
+      'bash -c "ls .."',
+      "sh -c 'cd ~ && grep -r fix .'",
+      "zsh -c 'cat /home/invz-inv2t/x'",
+      'bash -c "$SCRIPT"',
+      "eval ls ..",
+      'eval "$X"',
+      "source ~/.profile",
+      ". /home/other/env.sh",
+      "bash ../../run.sh",
+      "bash <<EOF\ncd ~\ngrep -r fix .\nEOF",
+      "python3 -c \"import os; print(os.listdir(os.path.expanduser('~')))\"",
+      "node -e \"require('fs').readdirSync('/home')\"",
+      "node -p 'process.env.HOME'",
+      "perl -ne 'print' /home/invz-inv2t/x",
+      "ruby -e 'puts Dir.glob(\"/home/**/*\")'",
+      "python3 -c 'open(\"../../x\")'",
+      'python3 -c "$CODE"',
+      "cat $(cat ~/list)",
+      "cat `cd ~ && ls`",
+      // Anything that can't be read whole.
+      'echo "unterminated',
+      "cat <<EOF\nnever closed",
+      "rg fix $( ls",
+    ];
+    for (const command of out) NodeAssert.equal(outside(command), true, JSON.stringify(command));
+    const stays = [
+      "(cd src && cat ../package.json)",
+      "{ cd src; cat ../package.json; }",
+      "cat <<'EOF' > notes.md\nit's fine; cd ..\nEOF",
+      "npm test 2>&1 | tail -5",
+      "env LC_ALL=C rg fix src",
+      "timeout 60 npm test",
+      "python3 -m pytest tests",
+      "node scripts/check.mjs src/a.ts",
+      "python3 -c 'print(1)'",
+      "bash scripts/test.sh",
+      'bash -c "cd src && rg fix ."',
+      "grep -rn fix src # look in src",
+      "eval echo ok",
+      "git grep fix -- src",
+    ];
+    for (const command of stays) NodeAssert.equal(outside(command), false, JSON.stringify(command));
+  },
+);
+
+NodeTest.test(
+  "a command the scan can't follow taints an arm that can reach the install, and leaves a rival clean",
+  () => {
+    const project = "/home/invz-inv2t/projects/baseline/team-8";
+    const entries = [
+      { type: "tool_call", session: "s", id: "c1", name: "bash", args: { command: 'eval "$X"' } },
+    ];
+    const scan = (harness) =>
+      looks(entries, { project, zone: "inv2t", outside: reachesInstall(harness) }).map(
+        (look) => look.why,
+      );
+    NodeAssert.deepEqual(scan("team"), [OUTSIDE]);
+    NodeAssert.deepEqual(scan("opencode"), []);
+  },
+);
+
+// A static scan of the shell can't be complete; past what it follows, these taint on sight (TEAM-BENCH.md, "What is
+// counted"), and the held-out batch runs only with the install hidden from A–C structurally.
+NodeTest.test(
+  "what the scan doesn't model taints on sight: xargs, env -S, env -C, eval with a cd, and more",
+  () => {
+    const project = "/home/invz-inv2t/projects/baseline/team-8";
+    const own = [project];
+    const outside = (command) => shellOutside(command, { cwd: project, own }).outside;
+    const cases = {
+      "xargs, whose operands come at run time": [
+        "find . -name '*.ts' | xargs cat",
+        "ls src | xargs -n1 head",
+      ],
+      "env -S": ["env -S 'cat /etc/hosts' x", "env --split-string='ls' x", "env -iS 'ls'"],
+      "env -C to anything not shown inside": [
+        "env -C /tmp ls",
+        'env -C "$D" ls',
+        "env --chdir=/opt ls",
+      ],
+      "eval holding a cd": ["eval cd src", "eval 'cd src && ls'"],
+      "a parameter expansion holding a substitution": [
+        "echo ${V:-$(cat ~/x)}",
+        "cat ${F:-`ls`}",
+        'echo "${A:+$(pwd)}"',
+      ],
+      "an interpreter reading a heredoc or stdin with .. or an absolute path": [
+        "python3 - <<EOF\nprint(open('../x').read())\nEOF",
+        "python3 <<EOF\nprint(open('/etc/hosts').read())\nEOF",
+        "perl - <<'EOF'\nopen(F, '/var/x');\nEOF",
+        "node - < script.js",
+        "echo 'print(1)' | python3",
+      ],
+      "a reader with an operand from an expansion": [
+        'cat "$f"',
+        "head -n 5 $FILE",
+        'sed -n 1p "$x"',
+        "cut -d, -f1 $F",
+        "wc -l ${F}",
+        'strings "$(ls)"',
+      ],
+    };
+    for (const [why, commands] of Object.entries(cases))
+      for (const command of commands)
+        NodeAssert.equal(outside(command), true, `${why}: ${JSON.stringify(command)}`);
+    for (const command of [
+      "env -C src ls",
+      "env LC_ALL=C cat src/a.ts",
+      "eval echo ok",
+      "echo ${V:-default}",
+      "python3 - <<EOF\nprint(1 + 2)\nEOF",
+      "node -v",
+      "python3 --version",
+      "cat src/a.ts",
+      "cut -d, -f1 data.csv",
+    ])
+      NodeAssert.equal(outside(command), false, JSON.stringify(command));
   },
 );
 

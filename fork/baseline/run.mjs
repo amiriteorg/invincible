@@ -25,6 +25,7 @@ import {
   judgedProblems,
   leakProblems,
   looks,
+  reachesInstall,
   manifestProblems,
   overspent,
   parseResults,
@@ -2356,6 +2357,12 @@ export function taskSandbox(sandbox) {
 }
 
 /**
+ * The harness a record's run went through, for the scan: a team batch's rivals (D, E) by their own, the team's arms and
+ * every other batch by the batch's.
+ */
+export const scanHarness = ({ team, arm, harness }) => (team ? (RIVALS[arm] ?? harness) : harness);
+
+/**
  * Whether the zone's walls hide the installed agent as a harness's batch needs: for Claude Code and OpenCode, the zone's
  * own drop-in hides it (zone.sh walls --harness), so no process of the zone's shows it to them; the bare agent and
  * Wrangler run it. Null, or why not.
@@ -4025,6 +4032,8 @@ async function run(out, options) {
           record.looks = looks(entries, {
             project:
               team && rival === null ? [teamFolder(record.runId), copies.project] : copies.project,
+            // Reads outside the copy count against the arms that can reach the installed agent alone, by each arm's harness.
+            outside: reachesInstall(scanHarness({ team, arm: task.arm, harness: options.harness })),
             zone: ZONE,
             zones: hostZones(),
             aboutZones: REPOS[task.repo].aboutZones === true,

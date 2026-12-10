@@ -101,8 +101,9 @@ import {
   ranPastLimit,
   validationCode,
   validationResume,
+  scanHarness,
 } from "./run.mjs";
-import { cost, looks } from "./lib.mjs";
+import { cost, looks, reachesInstall } from "./lib.mjs";
 
 const NODE = NodePath.dirname(process.execPath);
 const ADD_BROKEN = "export const add = (a, b) => a - b;\n";
@@ -3198,5 +3199,40 @@ NodeTest.test(
     NodeAssert.equal(ranPastLimit(`walls: something\n${said}`), true);
     NodeAssert.equal(ranPastLimit(""), false);
     NodeAssert.equal(ranPastLimit("check: the agent's change doesn't apply to the parent"), false);
+  },
+);
+
+// A five-arm team batch runs its rivals (D, E) as itself: their reads outside the copy reach nothing of the install
+// (walls hides it from their units), so the outside rule counts against A to C alone, by each arm's own harness.
+NodeTest.test(
+  "in a team batch, a rival's read outside the copy stays clean while the team's taints",
+  () => {
+    const project = "/home/invz-inv2t/projects/baseline/team-8";
+    const entries = [
+      {
+        type: "tool_call",
+        session: "s",
+        id: "c1",
+        name: "bash",
+        args: { command: "grep -r applyPatch ~" },
+      },
+    ];
+    const scan = (arm) =>
+      looks(entries, {
+        project,
+        zone: "inv2t",
+        outside: reachesInstall(scanHarness({ team: true, arm, harness: "team" })),
+      }).map((look) => look.why);
+    for (const arm of ["A", "B", "C"])
+      NodeAssert.deepEqual(scan(arm), ["read or searched outside the task's copy"], arm);
+    for (const arm of ["D", "E"]) NodeAssert.deepEqual(scan(arm), [], arm);
+    NodeAssert.equal(scanHarness({ team: false, arm: undefined, harness: "opencode" }), "opencode");
+    // The runner scans each record by its arm's harness.
+    const run = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "run.mjs"), "utf8");
+    NodeAssert.ok(
+      run.includes(
+        "outside: reachesInstall(scanHarness({ team, arm: task.arm, harness: options.harness })),",
+      ),
+    );
   },
 );
