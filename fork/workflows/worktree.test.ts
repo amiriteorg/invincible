@@ -25,7 +25,7 @@ import {
   resetTo,
   worktreePool,
 } from "./lib/worktree.mjs";
-import { hostGitEnv } from "./lib/host-git.mjs";
+import { hostGitEnv, routeOwnerForTests } from "./lib/host-git.mjs";
 import { readTree } from "./lib/run-checks.mjs";
 
 // The lib's merges commit as git's config names someone; a test machine may name nobody, or sign.
@@ -878,7 +878,7 @@ NodeTest.test(
   },
 );
 
-/** A project the route file names, as root's route file would (fork/adr/0005), for the length of `body`. */
+/** A project the route file names, as root's would (fork/adr/0005), with the test's user as root, for `body`. */
 const routed = async (
   root: string,
   project: string,
@@ -896,13 +896,55 @@ const routed = async (
   );
   const before = process.env.INVAPP_VM_ROUTE;
   process.env.INVAPP_VM_ROUTE = routeFile;
+  routeOwnerForTests(process.getuid?.() ?? 0);
   try {
     await body();
   } finally {
+    routeOwnerForTests(0);
     if (before === undefined) delete process.env.INVAPP_VM_ROUTE;
     else process.env.INVAPP_VM_ROUTE = before;
   }
 };
+
+NodeTest.test(
+  "the workflows take the route file by its real path, and as root's alone: through a link, or anyone else's, it refuses their git",
+  async () => {
+    const { root, project, cleanup } = repository();
+    const before = process.env.INVAPP_VM_ROUTE;
+    try {
+      // What whoever could write a link's folder, or the file, would leave there: a route file that routes nothing.
+      const elsewhere = NodePath.join(root, "elsewhere");
+      NodeFS.mkdirSync(elsewhere);
+      const none = NodePath.join(elsewhere, "vm-route.json");
+      NodeFS.writeFileSync(
+        none,
+        JSON.stringify({
+          client: "/usr/local/lib/invz/vm/client.py",
+          socket: "/run/invz-z/vm.sock",
+          routes: [],
+        }),
+      );
+      NodeFS.symlinkSync(elsewhere, NodePath.join(root, "linked"));
+      const taken: Array<readonly [string, RegExp]> = [
+        [
+          NodePath.join(root, "linked", "vm-route.json"),
+          /the route file .*\/linked\/vm-route\.json isn't named by its real path/,
+        ],
+      ];
+      // The test's user, unless it's root, is anyone: its file, in its folders, isn't root's.
+      if (process.getuid?.() !== 0) taken.push([none, /isn't root's/]);
+      for (const [file, why] of taken) {
+        process.env.INVAPP_VM_ROUTE = file;
+        NodeAssert.throws(() => hostGitEnv(project, {}), why);
+        await NodeAssert.rejects(currentBranch(project), why);
+      }
+    } finally {
+      if (before === undefined) delete process.env.INVAPP_VM_ROUTE;
+      else process.env.INVAPP_VM_ROUTE = before;
+      cleanup();
+    }
+  },
+);
 
 NodeTest.test(
   "in a routed project, the workflows' git refuses a worktree whose commondir names another repository, and runs no driver or filter a worktree names",

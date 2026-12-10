@@ -903,4 +903,11 @@ describe("every git the workflows run goes through their host-git.mjs", () => {
     // Those two, and git's version and the host's own config, read from / with no repository.
     assert.strictEqual([...layer.matchAll(/NodeChildProcess\.\w+\(\s*"git"/g)].length, 4);
   });
+
+  it("the route file is root's for every caller but the tests: none of the workflows' source names its stand-in", () => {
+    assert.deepStrictEqual(
+      workflowsSource().filter((file) => source(file).includes("routeOwnerForTests")),
+      [WORKFLOWS_LAYER],
+    );
+  });
 });

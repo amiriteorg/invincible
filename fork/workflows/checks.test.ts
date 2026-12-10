@@ -20,6 +20,7 @@ import {
   tailOf,
   UNCLEAN,
 } from "./lib/checks.mjs";
+import { routeOwnerForTests } from "./lib/host-git.mjs";
 import { readTree, runChecks } from "./lib/run-checks.mjs";
 
 NodeTest.test("a run that couldn't give a verdict is broken, never failed", () => {
@@ -334,6 +335,8 @@ NodeTest.test(
       });
       NodeFS.writeFileSync(routeFile, route);
       process.env.INVAPP_VM_ROUTE = routeFile;
+      // The test's user stands in for root, whose the route file is.
+      routeOwnerForTests(process.getuid?.() ?? 0);
       const marker = NodePath.join(root, "ran");
       const check = (cwd: string) =>
         runChecks({ command: `touch ${JSON.stringify(marker)}`, cwd, timeoutMs: 10_000 });
@@ -367,6 +370,7 @@ NodeTest.test(
       NodeAssert.equal(ran.exitCode, 0);
       NodeAssert.ok(NodeFS.existsSync(marker));
     } finally {
+      routeOwnerForTests(0);
       if (before === undefined) delete process.env.INVAPP_VM_ROUTE;
       else process.env.INVAPP_VM_ROUTE = before;
       NodeFS.rmSync(root, { recursive: true, force: true });

@@ -714,7 +714,8 @@ an agent there reaches that project and nothing else of the zone: not its databa
 - **The route.** Root's `/etc/invz-<zone>/vm-route.json` sends projects' agents there: `{"client", "socket", "routes":
   [{"project", "argv", "env", "pass", "terminals", "mcp", "gitAllow"}]}`, each project named by its real path and its repository its own
   `.git`, a folder (never a link, nor a file naming another's), and no two routes' folders one inside another. The zone's unit names it in `INVAPP_VM_ROUTE`; with none, every agent runs
-  as before, and `"routes": []` is a named file's way to none. The server reads it at each launch and session (ADR 5).
+  as before, and `"routes": []` is a named file's way to none. The server reads it at each launch and session (ADR 5),
+  and the workflows' git at each call (`fork/workflows/lib/host-git.mjs`), both only as root's, by its real path.
 - **What runs where.** A launch's folder, resolved (no `..`, no link), is a routed project's if it is the project or its
   worktrees folder, by whole names, or any other worktree of its repository, wherever it is: one whose `.git` file's
   gitdir, read as text (its `..` normalised, no link in or under any `.git` followed), is under the project's `.git`. A

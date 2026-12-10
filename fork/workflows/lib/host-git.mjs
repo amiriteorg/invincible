@@ -68,13 +68,80 @@ const exists = (path) => {
   }
 };
 
+// Who stands in for root as the route file's owner: root, but in tests (as RouteOwner does on the server).
+let routeOwner = 0;
+
+/** For tests alone, which hostGit.test.ts checks: who stands in for root as the route file's owner. */
+export const routeOwnerForTests = (owner) => {
+  routeOwner = owner;
+};
+
+/** Why `folder` and each folder above it, to /, isn't root's alone (or the owner's, in tests), or null. */
+function trustedFolders(folder) {
+  for (let at = folder; ; at = NodePath.dirname(at)) {
+    const stat = NodeFS.lstatSync(at);
+    if (!stat.isDirectory()) return `${at}, above the route file, isn't a folder`;
+    if (stat.uid !== 0 && stat.uid !== routeOwner) {
+      return `the folder ${at} above the route file isn't root's`;
+    }
+    // A sticky folder of root's (/tmp) lets no one else rename or remove what isn't theirs.
+    const sticky = (stat.mode & 0o1000) !== 0 && stat.uid === 0;
+    if ((stat.mode & 0o022) !== 0 && !sticky) {
+      return `the folder ${at} above the route file is root's, but others can write it`;
+    }
+    if (at === "/") return null;
+  }
+}
+
+/**
+ * The route file's text, as the server takes it (apps/server/src/fork/vmScope.ts): named by its real path, root's
+ * alone as is every folder above it, opened once with no link followed, and checked and read through that descriptor.
+ */
+function routeText(file) {
+  const fail = (why, cause) => {
+    throw new Error(`the route file ${file} ${why}`, { cause });
+  };
+  let folder;
+  try {
+    folder = NodeFS.realpathSync(NodePath.dirname(file));
+  } catch (error) {
+    fail(`can't be read: ${error.message}`, error);
+  }
+  // A link on the way would be checked only where it leads, and whoever can write its folder could swap it.
+  if (folder !== NodePath.dirname(file)) {
+    fail(`isn't named by its real path, ${NodePath.join(folder, NodePath.basename(file))}`);
+  }
+  const problem = trustedFolders(folder);
+  if (problem !== null) throw new Error(problem);
+  let fd;
+  try {
+    fd = NodeFS.openSync(
+      NodePath.join(folder, NodePath.basename(file)),
+      NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW,
+    );
+  } catch (error) {
+    fail(`can't be read: ${error.message}`, error);
+  }
+  try {
+    const stat = NodeFS.fstatSync(fd);
+    if (!stat.isFile()) fail("isn't a regular file");
+    if (stat.uid !== routeOwner) fail("isn't root's");
+    if ((stat.mode & 0o022) !== 0) fail("is root's, but others can write it");
+    if (stat.size > 1 << 20) fail("is larger than it may be");
+    return NodeFS.readFileSync(fd, "utf8");
+  } finally {
+    NodeFS.closeSync(fd);
+  }
+}
+
 /** The projects INVAPP_VM_ROUTE's file routes, as real paths, with what each allows; none where no file is named. */
 function routedProjects() {
   const file = process.env.INVAPP_VM_ROUTE?.trim();
   if (!file) return [];
+  const text = routeText(file);
   let routes;
   try {
-    routes = JSON.parse(NodeFS.readFileSync(file, "utf8")).routes;
+    routes = JSON.parse(text).routes;
   } catch (error) {
     throw new Error(`the route file ${file} can't be read: ${error.message}`, { cause: error });
   }
