@@ -94,8 +94,12 @@ const admitOf = (
   input: { readonly threadId: string; readonly cwd: string | null; readonly driver: string },
 ) => (scope.admit === undefined ? Effect.succeed(null) : scope.admit(input));
 
+// Zones run on Linux: these launches' refusals run /bin/sh, and the route's files go by POSIX owners and modes. The
+// source checks at the end hold on every platform.
+const onPosix = it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32");
+
 describe("a project's agents in its microVM", () => {
-  it.effect("no route file named, or routes [], is every launch as it was", () =>
+  onPosix("no route file named, or routes [], is every launch as it was", () =>
     Effect.gen(function* () {
       const w = world();
       const launches = [
@@ -131,7 +135,7 @@ describe("a project's agents in its microVM", () => {
     }),
   );
 
-  it.effect(
+  onPosix(
     "Invincible-Agent's ACP launch in a routed project or its worktrees runs through the zone's client, overridden or not",
     () =>
       Effect.gen(function* () {
@@ -164,7 +168,7 @@ describe("a project's agents in its microVM", () => {
       }),
   );
 
-  it.effect("in a routed project nothing else agent-like runs on the host", () =>
+  onPosix("in a routed project nothing else agent-like runs on the host", () =>
     Effect.gen(function* () {
       const w = world();
       const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME });
@@ -185,7 +189,7 @@ describe("a project's agents in its microVM", () => {
     }),
   );
 
-  it.effect(
+  onPosix(
     "a worktree of a routed repository is the project's wherever it is, and one its VM can't reach is refused",
     () =>
       Effect.gen(function* () {
@@ -210,7 +214,7 @@ describe("a project's agents in its microVM", () => {
       }),
   );
 
-  it.effect(
+  onPosix(
     "no link in or under a routed project's .git sends a worktree's agents to the host: a .git file is read as text",
     () =>
       Effect.gen(function* () {
@@ -260,7 +264,7 @@ describe("a project's agents in its microVM", () => {
       }),
   );
 
-  it.effect(
+  onPosix(
     "a worktree whose gitdir is in a routed project's folders but outside its .git is refused: git writes one from a .git the VM rearranged",
     () =>
       Effect.gen(function* () {
@@ -320,7 +324,7 @@ describe("a project's agents in its microVM", () => {
       }),
   );
 
-  it.effect(
+  onPosix(
     "a .git that's neither a file nor a folder, a FIFO say, is refused and never read: no read blocks the server",
     () =>
       Effect.gen(function* () {
@@ -338,7 +342,7 @@ describe("a project's agents in its microVM", () => {
       }),
   );
 
-  it.effect(
+  onPosix(
     "a terminal in a routed project is refused, unless its route keeps terminals on the host, which it says",
     () =>
       Effect.gen(function* () {
@@ -372,7 +376,7 @@ describe("a project's agents in its microVM", () => {
       }),
   );
 
-  it.effect("a refused route never falls back to the host", () =>
+  onPosix("a refused route never falls back to the host", () =>
     Effect.gen(function* () {
       const w = world();
       // The route file must be root's (here, the test's user stands in for root) and written by it alone.
@@ -449,7 +453,7 @@ describe("a project's agents in its microVM", () => {
     }),
   );
 
-  it.effect(
+  onPosix(
     "a launch's folder is matched as it really is, by whole names: no `..`, prefix or link changes its project",
     () =>
       Effect.gen(function* () {
@@ -507,7 +511,7 @@ describe("a project's agents in its microVM", () => {
       }),
   );
 
-  it.effect(
+  onPosix(
     "a route file holds its shape and one route for a project, each by its real path; anything else refuses every launch",
     () =>
       Effect.gen(function* () {
@@ -584,7 +588,7 @@ describe("a project's agents in its microVM", () => {
       }),
   );
 
-  it.effect(
+  onPosix(
     "the server's scope is the routed one, over the scope it wraps, as the zone's unit names the file",
     () =>
       Effect.gen(function* () {
