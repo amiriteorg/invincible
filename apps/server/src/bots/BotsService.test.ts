@@ -716,6 +716,9 @@ describe("BotsService", () => {
         assert.isTrue(yield* guard.isKeeperlessRoom(ThreadId.make("room-nokeeper")));
         assert.isFalse(yield* guard.isKeeperlessRoom(ThreadId.make("room-keeper")));
         assert.isFalse(yield* guard.isKeeperlessRoom(ThreadId.make("other-thread")));
+        // A room thread openRoom made stays guarded with no store entry naming it: one orphaned by a crash or by a
+        // claim taken over mid-open never runs an agent turn.
+        assert.isTrue(yield* guard.isKeeperlessRoom(ThreadId.make("bot-room:orphan")));
       }).pipe(Effect.provide(fullLayer));
     }).pipe(Effect.scoped),
   );
@@ -852,7 +855,7 @@ describe("BotsService", () => {
   );
 
   it.effect(
-    "Orchestrator chokepoint blocks all 16 turn-starting commands on keeper-less rooms while allowing non-waking controls, and KeeperlessRoomGuard retries once before failing closed",
+    "Orchestrator chokepoint blocks all 15 turn-starting commands on keeper-less rooms while allowing non-waking controls, and KeeperlessRoomGuard retries once before failing closed",
     () =>
       Effect.gen(function* () {
         // Direct Orchestrator.dispatch chokepoint: blocks every turn-starting command (including
@@ -1121,37 +1124,6 @@ describe("BotsService", () => {
                 },
               },
             },
-            {
-              label: "thread.pull-request-watch.sync (wake)",
-              command: {
-                type: "thread.pull-request-watch.sync",
-                commandId: CommandId.make("guard-16"),
-                threadId: roomThreadId,
-                host: "github.com",
-                repository: "amiriteorg/invincible",
-                number: 145,
-                startedAt: "2026-12-10T00:00:00.000Z",
-                watch: null,
-                wake: {
-                  messageId: MessageId.make("msg-pr-wake"),
-                  text: "PR checks finished",
-                  notification: {
-                    outcome: "completed",
-                    summary: "PR checks finished",
-                    source: {
-                      kind: "monitor",
-                      pullRequest: {
-                        host: "github.com",
-                        repository: "amiriteorg/invincible",
-                        number: 145,
-                        watchStartedAt: "2026-12-10T00:00:00.000Z",
-                        headSha: "abc123",
-                      },
-                    },
-                  },
-                },
-              },
-            },
           ];
 
           for (const { label, command } of guardedCommands) {
@@ -1167,6 +1139,63 @@ describe("BotsService", () => {
               `expected keeper-less room message for ${label}`,
             );
           }
+
+          // A waking PR-watch sync on a room has no agent to wake: it applies without its wake, so the watch advances
+          // rather than the reactor retrying a sync refused whole.
+          const prKey = { host: "github.com", repository: "amiriteorg/invincible", number: 145 };
+          yield* orchestrator.dispatch({
+            type: "thread.pull-request.watch",
+            commandId: CommandId.make("orch-room-watch"),
+            threadId: roomThreadId,
+            ...prKey,
+            watching: true,
+            link: { url: "https://github.com/amiriteorg/invincible/pull/145", source: "agent" },
+          });
+          const watchBefore = (yield* orchestrator.getThreadShell(roomThreadId))?.pullRequests?.[0]
+            ?.watch;
+          assert.isDefined(watchBefore);
+          const wakingSyncTo = (commandId: string, headSha: string) => ({
+            type: "thread.pull-request-watch.sync" as const,
+            commandId: CommandId.make(commandId),
+            threadId: roomThreadId,
+            ...prKey,
+            startedAt: watchBefore!.startedAt,
+            watch: { ...watchBefore!, headSha },
+            wake: {
+              messageId: MessageId.make(`msg-${commandId}`),
+              text: "PR checks finished",
+              notification: {
+                outcome: "completed" as const,
+                summary: "PR checks finished",
+                source: { kind: "monitor" as const },
+              },
+            },
+          });
+          // The guard itself still counts a waking sync as turn-starting, so anything dispatching past the
+          // wrapper is refused there.
+          const wakingSync = wakingSyncTo("orch-pr-sync-wake", "def456");
+          assert.strictEqual(
+            KeeperlessRoomGuard.keeperlessRoomTurnStartThreadId(wakingSync),
+            roomThreadId,
+          );
+          assert.isTrue(
+            yield* Effect.flatMap(KeeperlessRoomGuard.KeeperlessRoomGuard, (guard) =>
+              guard.isKeeperlessRoom(roomThreadId),
+            ).pipe(Effect.provide(KeeperlessRoomGuard.layer)),
+          );
+          yield* orchestrator.dispatch(wakingSync);
+          const shellAfter = yield* orchestrator.getThreadShell(roomThreadId);
+          assert.strictEqual(
+            shellAfter?.pullRequests?.[0]?.watch?.headSha,
+            "def456",
+            "the watch advanced",
+          );
+          const roomAfterSync = yield* orchestrator.getThreadProjection(roomThreadId);
+          assert.isFalse(
+            roomAfterSync.messages.some((message) => message.id === "msg-orch-pr-sync-wake"),
+            "the wake's message never reached the room",
+          );
+          assert.strictEqual(shellAfter?.latestRunId, null, "no turn started");
 
           // Keeper room thread (keeper: true) is still allowed to start a turn.
           const keeperRoomId = ThreadId.make("room-keeper");
@@ -1220,6 +1249,19 @@ describe("BotsService", () => {
           };
           assert.strictEqual(guardCause?._tag, "KeeperlessRoomGuardError");
           assert.strictEqual(guardCause?.cause?._tag, "SqlError");
+          // A room lookup that fails keeps a waking sync's wake, so the guard refuses the sync whole: the watch stays.
+          const unverifiable = yield* Effect.flip(
+            orchestrator.dispatch(wakingSyncTo("orch-pr-sync-unread", "ghi789")),
+          );
+          assert.strictEqual(unverifiable._tag, "OrchestratorCommandRejectedError");
+          assert.strictEqual(
+            (unverifiable as { readonly cause?: { readonly _tag?: string } }).cause?._tag,
+            "KeeperlessRoomGuardError",
+          );
+          assert.strictEqual(
+            (yield* orchestrator.getThreadShell(roomThreadId))?.pullRequests?.[0]?.watch?.headSha,
+            "def456",
+          );
         }).pipe(Effect.provide(orchestratorLayer));
 
         // Failing SQL must retry once (recovering from transient errors) and fail CLOSED on persistent errors.
@@ -1345,15 +1387,34 @@ describe("BotsService", () => {
             INSERT INTO workflow_store (key, value_json, updated_at)
             VALUES (
               ${`rooms/${PROJECT_A}`},
-              ${JSON.stringify({ claimedBy: "rpc:crashed", claimedAt: tenMinAgo })},
+              ${JSON.stringify({
+                claimedBy: "rpc:crashed",
+                claimedAt: tenMinAgo,
+                pendingThreadId: "bot-room:orphan",
+                keeper: false,
+              })},
               ${"2026-12-09T09:50:00.000Z"}
             )
           `;
           // A stale rpc: claim is no longer surfaced as an active opening lock in bots.list.
           const listedStale = yield* bots.list({ project: PROJECT_A });
           assert.strictEqual(listedStale.roomClaimedBy, null);
+          const beforeTakeover = dispatched.length;
           const takenOver = yield* bots.openRoom({ project: PROJECT_A });
           assert.strictEqual(takenOver.room.keeper, false);
+          // The crashed open's thread, guarded only by its claim, is deleted before the claim goes, never left as
+          // an ordinary pinned thread where a message would start an agent.
+          const orphanDelete = dispatched
+            .slice(beforeTakeover)
+            .findIndex((cmd) => cmd.type === "thread.delete" && cmd.threadId === "bot-room:orphan");
+          assert.isAbove(orphanDelete, -1, "the orphaned room thread was deleted");
+          assert.deepInclude(dispatched.slice(beforeTakeover)[orphanDelete], {
+            onlyIfUnused: true,
+          });
+          const firstCreate = dispatched
+            .slice(beforeTakeover)
+            .findIndex((cmd) => cmd.type === "thread.create");
+          assert.isBelow(orphanDelete, firstCreate, "before the new room's thread");
 
           // 3) Two concurrent openRoom calls on PROJECT_B produce exactly one room.
           const [first, second] = yield* Effect.all(

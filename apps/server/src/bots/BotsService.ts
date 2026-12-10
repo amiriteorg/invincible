@@ -51,6 +51,7 @@ import {
   STALE_RPC_CLAIM_MS,
 } from "../../../../fork/workflows/lib/bot.mjs";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import { BOT_ROOM_THREAD_PREFIX } from "./keeperlessRoomGuard.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -609,7 +610,7 @@ const make = Effect.gen(function* () {
       const comparableProject = normalizeProjectPathForComparison(project.workspaceRoot);
       const { projectId, modelSelection } = yield* resolveNonCodexModel(project);
       const claimId = `rpc:${yield* nextUuid()}`;
-      const threadId = ThreadId.make(`bot-room:${yield* nextUuid()}`);
+      const threadId = ThreadId.make(`${BOT_ROOM_THREAD_PREFIX}${yield* nextUuid()}`);
       const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
       const key = roomKey(project.workspaceRoot);
 
@@ -641,6 +642,18 @@ const make = Effect.gen(function* () {
 
       let settled = false;
       let createdThreadId: ThreadId | null = null;
+
+      // A stale claim this open takes over may name its own Room thread, never settled because the server died
+      // mid-open; only that claim guards it. Delete it first, unused, so it never turns into an ordinary pinned thread.
+      const takeover = claimRoom(preFound.raw, claimId, claimOptions);
+      const orphaned =
+        takeover.go &&
+        isRecord(preFound.raw) &&
+        roomThread(preFound.raw) === null &&
+        typeof preFound.raw.pendingThreadId === "string"
+          ? ThreadId.make(preFound.raw.pendingThreadId)
+          : null;
+      if (orphaned !== null && orphaned !== threadId) yield* cleanupThread(orphaned);
 
       // The claim commits, with its release already attached, in one uninterruptible step: an interrupt between
       // the two would otherwise keep the claim until it expires.
