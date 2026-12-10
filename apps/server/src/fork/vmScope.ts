@@ -1,0 +1,463 @@
+// @effect-diagnostics nodeBuiltinImport:off
+/**
+ * A project's agents in its own microVM (fork/adr/0005; FORK.md, "A project's microVM"): the server's AgentScope, with root's
+ * route file over it, read at each launch. In a routed project's repository, Invincible-Agent runs in the project's VM, no
+ * other agent runs, and a terminal runs as the route says. A route that can't be taken refuses: never the host.
+ */
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
+import {
+  AgentScope,
+  type AgentScopeCommand,
+  type AgentScopeShape,
+} from "@t3tools/shared/AgentScope";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+
+import * as AgentScopeLive from "../process/agentScope.ts";
+
+const PYTHON = "/usr/bin/python3";
+const REFUSED = 78;
+const READ_MAX = 1 << 20;
+// The agent a route runs, as invincibleAgent.ts names its launches, and the one provider whose sessions open in a routed
+// project, the ACP registry's (ACP_REGISTRY_PROVIDER in its adapter, unexported): there, each launch decides.
+const ROUTED_AGENT = "invincible-agent";
+const ROUTED_DRIVER = "acpRegistry";
+const OTHER_AGENTS = "this project runs agents in its microVM; only Invincible-Agent is routed yet";
+const TERMINAL_NOTICE =
+  "invz-vm: this terminal runs on the host, not in the project's microVM, as the project's route allows";
+
+const plainPath = (value: string) =>
+  NodePath.isAbsolute(value) && !value.includes("\0") && NodePath.normalize(value) === value;
+
+const AbsolutePath = Schema.String.check(
+  Schema.makeFilter(plainPath, { expected: "an absolute path, as normalized" }),
+);
+const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
+const VariableName = Schema.String.check(Schema.isPattern(NAME));
+// A record drops a key its key schema refuses, where a variable that can't be named must refuse the file.
+const Variables = Schema.Record(Schema.String, Schema.String).check(
+  Schema.makeFilter(
+    (env: Record<string, string>) => Object.keys(env).every((key) => NAME.test(key)),
+    {
+      expected: "variables named with letters, digits and _",
+    },
+  ),
+);
+// As fork/ultra/vm/client.py takes them: the command in the VM, its environment, and the server's variables it passes.
+const Route = Schema.Struct({
+  project: AbsolutePath,
+  argv: Schema.NonEmptyArray(
+    Schema.String.check(
+      Schema.makeFilter((arg: string) => !arg.includes("\0"), { expected: "no NUL" }),
+    ),
+  ),
+  env: Schema.optional(Variables),
+  pass: Schema.optional(Schema.Array(VariableName)),
+  /** A person's terminal in the project: on the host, saying so, or refused (when left out). */
+  terminals: Schema.optional(Schema.Literals(["host", "refuse"])),
+});
+const RouteFile = Schema.Struct({
+  client: AbsolutePath,
+  socket: AbsolutePath,
+  routes: Schema.Array(Route),
+});
+const decodeRouteFile = Schema.decodeUnknownExit(Schema.fromJsonString(RouteFile));
+
+interface Routed {
+  readonly project: string;
+  readonly worktrees: string;
+  /** The project's own git directory, its common one: what its worktrees, wherever they are, name. */
+  readonly git: string;
+  readonly terminals: "host" | "refuse";
+}
+
+type Routes =
+  | { readonly kind: "off" }
+  | { readonly kind: "refused"; readonly reason: string }
+  | { readonly kind: "on"; readonly client: string; readonly routes: ReadonlyArray<Routed> };
+
+/** Whole names: `/p/a` holds `/p/a/b`, never `/p/ab`. Both paths real ones, so no `..` or link is left in either. */
+const inside = (path: string, folder: string) =>
+  path === folder || path.startsWith(folder === "/" ? "/" : `${folder}/`);
+
+const real = (path: string) => {
+  try {
+    return NodeFS.realpathSync(path);
+  } catch {
+    return null;
+  }
+};
+
+/** Why `folder` and each folder above it, to /, isn't root's alone (or `owner`'s, root's stand-in in tests), or null. */
+function trustedFolders(folder: string, owner: number, what: string): string | null {
+  for (let at = folder; ; at = NodePath.dirname(at)) {
+    const stat = NodeFS.lstatSync(at);
+    if (!stat.isDirectory()) return `${at}, above ${what}, isn't a folder`;
+    if (stat.uid !== 0 && stat.uid !== owner) return `the folder ${at} above ${what} isn't root's`;
+    // A sticky folder of root's (/tmp) lets no one else rename or remove what isn't theirs.
+    const sticky = (stat.mode & 0o1000) !== 0 && stat.uid === 0;
+    if ((stat.mode & 0o022) !== 0 && !sticky) {
+      return `the folder ${at} above ${what} is root's, but others can write it`;
+    }
+    if (at === "/") return null;
+  }
+}
+
+/**
+ * `path`, root's alone and every folder above it, opened once with no link followed, and checked and read through that
+ * descriptor, so no swap after a check is what is read. Its text, or that it isn't there, or why it can't be taken.
+ */
+function rootsFile(
+  path: string,
+  owner: number,
+  what: string,
+): { readonly text: string } | { readonly missing: true } | { readonly refused: string } {
+  let folder: string;
+  try {
+    folder = NodeFS.realpathSync(NodePath.dirname(path));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { missing: true };
+    return { refused: `${what} ${path} can't be read: ${String(error)}` };
+  }
+  const problem = trustedFolders(folder, owner, what);
+  if (problem !== null) return { refused: problem };
+  let fd: number;
+  try {
+    fd = NodeFS.openSync(
+      NodePath.join(folder, NodePath.basename(path)),
+      NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW,
+    );
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return { missing: true };
+    if (code === "ELOOP") return { refused: `${what} ${path} isn't a regular file` };
+    return { refused: `${what} ${path} can't be read: ${String(error)}` };
+  }
+  try {
+    const stat = NodeFS.fstatSync(fd);
+    if (!stat.isFile()) return { refused: `${what} ${path} isn't a regular file` };
+    if (stat.uid !== owner) return { refused: `${what} ${path} isn't root's` };
+    if ((stat.mode & 0o022) !== 0) {
+      return { refused: `${what} ${path} is root's, but others can write it` };
+    }
+    if (stat.size > READ_MAX) return { refused: `${what} ${path} is larger than it may be` };
+    return { text: NodeFS.readFileSync(fd, "utf8") };
+  } finally {
+    NodeFS.closeSync(fd);
+  }
+}
+
+/** A small file's text, or null where there is none to read. */
+const small = (path: string) => {
+  let fd: number;
+  try {
+    // Never waits: a FIFO opened so returns at once, and is no file to read.
+    fd = NodeFS.openSync(
+      path,
+      NodeFS.constants.O_RDONLY | NodeFS.constants.O_NONBLOCK | NodeFS.constants.O_NOFOLLOW,
+    );
+  } catch {
+    return null;
+  }
+  try {
+    const stat = NodeFS.fstatSync(fd);
+    return stat.isFile() && stat.size <= 4096 ? NodeFS.readFileSync(fd, "utf8") : null;
+  } catch {
+    return null;
+  } finally {
+    NodeFS.closeSync(fd);
+  }
+};
+
+/**
+ * The folder holding the `.git` git would find for a folder outside every routed project, resolved, with no link in or
+ * under a `.git` followed: a `.git` file's gitdir is read as text. One in a routed project's folders but outside its
+ * `.git`, as written or resolved, the VM could have made, or had the host's git write: ambiguous, saying why, as is
+ * what can't be told. Null where there's no `.git`, or its gitdir isn't called `.git`.
+ */
+function repositoryOf(
+  start: string,
+  routes: ReadonlyArray<Routed>,
+): { readonly holder: string } | { readonly ambiguous: string } | null {
+  for (let at = start; ; at = NodePath.dirname(at)) {
+    const dotgit = NodePath.join(at, ".git");
+    let stat: NodeFS.Stats | null = null;
+    try {
+      stat = NodeFS.lstatSync(dotgit);
+    } catch {
+      // No .git here: git looks in the folder above.
+    }
+    if (stat !== null) {
+      if (stat.isSymbolicLink()) return { ambiguous: `${dotgit} is a symlink` };
+      if (stat.isDirectory()) return { holder: at };
+      if (!stat.isFile()) return { ambiguous: `${dotgit} is neither a file nor a folder` };
+      const named = /^gitdir: (.+)$/m.exec(small(dotgit) ?? "")?.[1]?.trim();
+      if (named === undefined) return { ambiguous: `${dotgit} names no gitdir` };
+      const gitdir = NodePath.resolve(at, named);
+      const made = [gitdir, real(gitdir)].flatMap((path) =>
+        routes.filter(
+          ({ project, worktrees, git }) =>
+            path !== null &&
+            ((inside(path, project) && !inside(path, git)) || inside(path, worktrees)),
+        ),
+      )[0];
+      if (made !== undefined) {
+        return {
+          ambiguous: `${dotgit} names a gitdir, ${gitdir}, in ${made.project}'s folders but outside its .git, which its VM could have made`,
+        };
+      }
+      const parts = gitdir.split("/");
+      const index = parts.indexOf(".git");
+      if (index < 0) return null;
+      const folder = parts.slice(0, index).join("/") || "/";
+      const holder = real(folder);
+      if (holder === null)
+        return { ambiguous: `${dotgit} names a gitdir in ${folder}, which can't be resolved` };
+      return { holder };
+    }
+    if (at === "/") return null;
+  }
+}
+
+const refused = (reason: string): Routes => ({ kind: "refused", reason });
+
+function loadRoutes(routeFile: string, owner: number): Routes {
+  if (!plainPath(routeFile)) return refused(`the route file ${routeFile} isn't an absolute path`);
+  const file = rootsFile(routeFile, owner, "the route file");
+  if ("missing" in file) {
+    return refused(
+      `INVAPP_VM_ROUTE names ${routeFile}, which isn't there: no agent starts until it is, with routes, or with "routes": [] for none`,
+    );
+  }
+  if ("refused" in file) return refused(file.refused);
+  const decoded = decodeRouteFile(file.text);
+  if (decoded._tag === "Failure") {
+    const why = Cause.pretty(decoded.cause).split("\n").slice(0, 4).join(" ").slice(0, 400);
+    return refused(`the route file ${routeFile} can't be read as routes: ${why}`);
+  }
+  if (decoded.value.routes.length === 0) return { kind: "off" };
+  const routes: Array<Routed> = [];
+  for (const { project, terminals } of decoded.value.routes) {
+    const there = real(project);
+    if (there === null)
+      return refused(`the route for ${project} can't be resolved: no such folder`);
+    if (there !== project) return refused(`the route for ${project} isn't its real path, ${there}`);
+    const worktrees = NodePath.join(
+      NodePath.dirname(project),
+      ".worktrees",
+      NodePath.basename(project),
+    );
+    const made = real(worktrees);
+    if (made !== null && made !== worktrees) {
+      return refused(`the worktrees ${worktrees} of ${project} isn't its real path, ${made}`);
+    }
+    const clash = routes.find((known) =>
+      [known.project, known.worktrees].some((theirs) =>
+        [project, worktrees].some((ours) => inside(ours, theirs) || inside(theirs, ours)),
+      ),
+    );
+    if (clash !== undefined) {
+      return refused(
+        `the routes for ${clash.project} and ${project} overlap: a launch in both would take one by chance`,
+      );
+    }
+    // Its repository is its own .git, a folder: not a link, nor a file naming another's, which the VM could make.
+    const git = NodePath.join(project, ".git");
+    let stat: NodeFS.Stats | null = null;
+    try {
+      stat = NodeFS.lstatSync(git);
+    } catch {
+      return refused(`the route for ${project} isn't a git repository: it has no .git`);
+    }
+    if (stat.isSymbolicLink()) return refused(`the route for ${project}: its .git is a symlink`);
+    if (!stat.isDirectory()) return refused(`the route for ${project}: its .git isn't a folder`);
+    routes.push({ project, worktrees, git, terminals: terminals ?? "refuse" });
+  }
+  const client = rootsFile(decoded.value.client, owner, "the client");
+  if ("missing" in client) return refused(`the client ${decoded.value.client} isn't there`);
+  if ("refused" in client) return refused(client.refused);
+  return { kind: "on", client: decoded.value.client, routes };
+}
+
+/**
+ * The route whose project a real folder is in: its project or worktrees folder, which its VM reaches, or another worktree
+ * of its repository, wherever it is (a thread's, under the server's home), which its VM doesn't. Null where it's no
+ * routed project's; why, where that can't be told.
+ */
+function placeOf(
+  at: string,
+  routes: ReadonlyArray<Routed>,
+): { readonly route: Routed; readonly reachable: boolean } | { readonly ambiguous: string } | null {
+  const byFolder = routes.find(
+    ({ project, worktrees }) => inside(at, project) || inside(at, worktrees),
+  );
+  if (byFolder !== undefined) return { route: byFolder, reachable: true };
+  const repository = repositoryOf(at, routes);
+  if (repository === null || "ambiguous" in repository) return repository;
+  const route = routes.find(({ project }) => repository.holder === project);
+  return route === undefined ? null : { route, reachable: false };
+}
+
+/**
+ * Why `given`, a launch's folder resolved to `at`, can't be placed: it names a routed project's folders, but a link in
+ * them, which the VM could have made, leads elsewhere. Routes are real paths, so a link above them (the zone's) is no
+ * such link. Null where there's none.
+ */
+function linkedIn(given: string, at: string, routes: ReadonlyArray<Routed>): string | null {
+  const named = NodePath.resolve(given);
+  if (named === at) return null;
+  const route = routes.find(
+    ({ project, worktrees }) => inside(named, project) || inside(named, worktrees),
+  );
+  return route === undefined
+    ? null
+    : `the folder ${given} is in ${route.project}'s folders, but has a link in it, which its VM could have made`;
+}
+
+/** A launch that fails at once, saying why on stderr: what a route that can't be taken gives in place of the agent. */
+const refusal = (reason: string): AgentScopeCommand => ({
+  command: "/bin/sh",
+  args: ["-c", `printf 'invz-vm: %s\\n' "$1" >&2; exit ${REFUSED}`, "invz-vm", reason],
+});
+
+/**
+ * `inner`, with `routeFile`'s routes (fork/adr/0005): Invincible-Agent's ACP launches in a routed project or its worktrees
+ * folder run as the zone's client under `inner`'s scope, and the rest in a routed repository are refused, but for terminals
+ * the route keeps on the host. `owner` is root's uid, which the files and the folders above them must have; null
+ * `routeFile` is `inner` as it is.
+ */
+export function vmRouted(
+  inner: AgentScopeShape,
+  options: { readonly routeFile: string | null; readonly owner?: number },
+): AgentScopeShape {
+  const routeFile = options.routeFile;
+  if (routeFile === null) return inner;
+  const owner = options.owner ?? 0;
+  return {
+    ...inner,
+    wrap: (input) =>
+      Effect.suspend(() => {
+        const kind =
+          input.name === "terminal"
+            ? "terminal"
+            : input.name !== "acp"
+              ? null
+              : input.agent === ROUTED_AGENT
+                ? "routed"
+                : "agent";
+        // Other providers' launches carry no folder: their sessions are admitted, or not, by `admit`.
+        if (kind === null) return inner.wrap(input);
+        const routes = loadRoutes(routeFile, owner);
+        if (routes.kind === "off") return inner.wrap(input);
+        if (routes.kind === "refused") return Effect.succeed(refusal(routes.reason));
+        if (input.cwd === undefined) {
+          return Effect.succeed(
+            refusal("the launch has no working folder, and this zone routes agents to VMs"),
+          );
+        }
+        const at = real(input.cwd);
+        if (at === null) {
+          return Effect.succeed(
+            refusal(
+              `the launch's folder ${input.cwd} can't be resolved, and this zone routes agents to VMs`,
+            ),
+          );
+        }
+        const linked = linkedIn(input.cwd, at, routes.routes);
+        if (linked !== null) {
+          return Effect.succeed(refusal(`${linked}, and this zone routes agents to VMs`));
+        }
+        const place = placeOf(at, routes.routes);
+        if (place === null) return inner.wrap(input);
+        if ("ambiguous" in place) {
+          return Effect.succeed(
+            refusal(
+              `${place.ambiguous}, and this zone routes agents to VMs: whose repository it is can't be told`,
+            ),
+          );
+        }
+        const { project, worktrees, terminals } = place.route;
+        if (kind === "agent") return Effect.succeed(refusal(OTHER_AGENTS));
+        if (kind === "terminal") {
+          return terminals === "host"
+            ? inner.wrap({
+                ...input,
+                command: "/bin/sh",
+                args: [
+                  "-c",
+                  `printf '%s\\n' "$1"; shift; exec "$@"`,
+                  "invz-vm",
+                  TERMINAL_NOTICE,
+                  input.command,
+                  ...input.args,
+                ],
+              })
+            : Effect.succeed(
+                refusal(
+                  `this project runs agents in its microVM, and its route keeps terminals off the host ("terminals": "host" keeps them)`,
+                ),
+              );
+        }
+        if (!place.reachable) {
+          return Effect.succeed(
+            refusal(
+              `this worktree of ${project}, whose agents run in its microVM, is outside the folders its VM reaches: ${project} and ${worktrees}`,
+            ),
+          );
+        }
+        return inner.wrap({
+          ...input,
+          command: PYTHON,
+          args: ["-I", routes.client, routeFile, project],
+        });
+      }),
+    admit: ({ cwd, driver }) =>
+      Effect.sync(() => {
+        const routes = loadRoutes(routeFile, owner);
+        if (routes.kind === "off") return null;
+        if (routes.kind === "refused") return routes.reason;
+        // A session in no folder isn't a project's.
+        if (cwd === null) return null;
+        const at = real(cwd);
+        if (at === null) {
+          return `the session's folder ${cwd} can't be resolved, and this zone routes agents to VMs`;
+        }
+        const linked = linkedIn(cwd, at, routes.routes);
+        if (linked !== null) return `${linked}, and this zone routes agents to VMs`;
+        const place = placeOf(at, routes.routes);
+        if (place === null) return null;
+        if ("ambiguous" in place) {
+          return `${place.ambiguous}, and this zone routes agents to VMs: whose repository it is can't be told`;
+        }
+        return driver === ROUTED_DRIVER ? null : OTHER_AGENTS;
+      }),
+  };
+}
+
+/** The route file the zone's unit names, or null: off. */
+const zoneRouteFile = Effect.map(HostProcess.Environment, (env) => {
+  // The built name, in source too: no rebrand touches a fork folder's file (fork/rebrand.ts, isRebranded).
+  const named = env.INVAPP_VM_ROUTE?.trim();
+  return named === undefined || named === "" ? null : named;
+});
+
+/**
+ * `below`, with the zone's routes: its AgentScope wrapped by `vmRouted`, which takes its place for every layer above.
+ * `owner` is root's uid but in tests.
+ */
+export const routing = <ROut, E, RIn>(below: Layer.Layer<ROut, E, RIn>, owner = 0) =>
+  Layer.effect(
+    AgentScope,
+    Effect.gen(function* () {
+      const inner = yield* AgentScope;
+      return vmRouted(inner, { routeFile: yield* zoneRouteFile, owner });
+    }),
+  ).pipe(Layer.provideMerge(below));
+
+/** The server's AgentScope: upstream's (process/agentScope.ts), with the zone's routes. */
+export const layer = routing(AgentScopeLive.layer);

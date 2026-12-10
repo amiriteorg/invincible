@@ -3395,6 +3395,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         args: candidate.args ?? [],
         name: "terminal",
         env: spawnEnv,
+        cwd: session.cwd,
         survivesRestart: true,
       })
       .pipe(withShellPreparationTimeout);
