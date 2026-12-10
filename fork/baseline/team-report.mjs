@@ -274,9 +274,8 @@ export function causeTable({
     const needed = found.filter(Boolean).map((one) => one.cause);
     return { runs: found.length, needsHuman: needed.length, causes: needed };
   };
-  const pairs = tasks
-    .map((task) => ({ task: task.id, a: of(task, "A"), b: of(task, "B") }))
-    .filter((pair) => [pair.a, pair.b].some((side) => side.runs === 0 || side.needsHuman > 0));
+  // Every task, a clean one too: both arms finished unattended there, which is as often, not nothing.
+  const pairs = tasks.map((task) => ({ task: task.id, a: of(task, "A"), b: of(task, "B") }));
   const wrong = all.filter((found) => found?.cause === "wrong change");
   return {
     arms,

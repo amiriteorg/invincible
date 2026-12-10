@@ -1556,6 +1556,44 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "--causes counts a task both arms finished unattended as one where they needed a person as often",
+  () => {
+    const manifest = makeManifest(3, { sharedCount: 1 });
+    const [t1, t2, t3] = manifest.tasks;
+    const table = causeTable({
+      manifest,
+      sources: [
+        {
+          label: "pilot",
+          meta: { harness: "team", budget: "2.5" },
+          records: [
+            makeRecord(t1!, "A", { pass: false }),
+            makeRecord(t1!, "B"),
+            makeRecord(t2!, "A"),
+            makeRecord(t2!, "B"),
+            makeRecord(t3!, "A", { pass: false }),
+            makeRecord(t3!, "B", { pass: false }),
+          ],
+        },
+      ],
+      arms: ["A", "B"],
+    });
+    NodeAssert.deepEqual(
+      table.pairs.map((pair) => [pair.task, pair.a.needsHuman, pair.b.needsHuman]),
+      [
+        [t1!.id, 1, 0],
+        [t2!.id, 0, 0],
+        [t3!.id, 1, 1],
+      ],
+    );
+    NodeAssert.match(
+      formatCauses(table),
+      /A needed a person on more of its runs than B on 1 task, B on more than A on 0, as many on 2; 0 tasks without both arms/u,
+    );
+  },
+);
+
+NodeTest.test(
   "the CLI's --causes adds the table to the Markdown and the JSON, and changes no verdict",
   (t) => {
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "team-causes-"));
