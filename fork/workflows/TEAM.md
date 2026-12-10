@@ -182,8 +182,9 @@ pays.
 With `deliver: "pr"`, the run uses the PR loop's delivery, moved from `pr-loop.ts` into `lib/deliver.mjs` with its step
 names unchanged.
 
-- **The pull request:** the integrator pushes the integration branch at the head the checks passed and opens the pull
-  request. CI and review rounds follow, then the question that hands it to a person to merge (kind `merge`).
+- **The pull request:** the workflow pushes the integration branch at the head the checks passed, never forced, and the
+  integrator opens the pull request from it. CI and review rounds follow, each change the checks pass pushed by the
+  workflow too, never by an agent, then the question that hands it to a person to merge (kind `merge`).
 - **Its body** is the workflow's, built from the run's record:
   - the task;
   - the parts, each with its scope, agent, state, rounds and cost, and the attempt that failed where one was retried;
@@ -338,8 +339,8 @@ All of it is journaled, each with its `Schema`:
     go on, on their own threads, told where they stood. Giving up, no answer, or a second stall ends the run failed.
   - **The PR loop** (`pr-loop.ts`) has the same breaker for its agent, and asks the same way.
   - A person's retry of checks or of a conflict counts nothing as progress: an agent that still makes none stalls.
-  - **Upgrading:** the breaker's steps came with `team` 2, `team-part` 3 and `pr-loop` 2, and the ceilings with `team`
-    3 and `team-part` 4. A run of an earlier version still going when they're installed doesn't resume, and when they come with a restart (a deploy) its cleanup doesn't
+  - **Upgrading:** the breaker's steps came with `team` 2, `team-part` 3 and `pr-loop` 2, the ceilings with `team`
+    3 and `team-part` 4, and the workflow's own pushes (`push`, `push/<n>`) with `team` 4 and `pr-loop` 3. A run of an earlier version still going when they're installed doesn't resume, and when they come with a restart (a deploy) its cleanup doesn't
     run either: a server's first load has no list of unfinished runs, so it installs only the new versions, and the
     run's worktrees, and a team's entries in the workflow store, stay until they're removed by hand. End or cancel
     team and PR-loop runs, and let their cleanup finish, before deploying them.

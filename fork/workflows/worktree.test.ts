@@ -433,6 +433,14 @@ NodeTest.test(
       NodeAssert.equal(onOrigin(own), head);
       NodeAssert.equal(await pushBranch({ project, branch: own }), head);
       NodeAssert.equal(onOrigin(own), head);
+      // Told the commit the checks passed, it pushes that or nothing: never a branch moved past it.
+      NodeAssert.equal(await pushBranch({ project, branch: own, commit: head }), head);
+      const later = commit(path, "later.ts");
+      await NodeAssert.rejects(
+        pushBranch({ project, branch: own, commit: head }),
+        new RegExp(`is at ${later}, not ${head}, the commit the checks passed`),
+      );
+      NodeAssert.equal(onOrigin(own), head);
       NodeAssert.equal(onOrigin("main"), git(project, "rev-parse", "main"), "main is as it was");
 
       // Someone else moved origin's branch: the push is refused, never forced over theirs.

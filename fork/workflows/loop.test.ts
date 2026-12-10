@@ -158,17 +158,28 @@ NodeTest.test("what the agent is told carries the host's and reviewers' text as 
   NodeAssert.match(work, /Don't push and don't open a pull request/);
 });
 
-NodeTest.test("the pull request is opened with the workflow's body when it gives one", () => {
-  const head = "0123456789abcdef0123456789abcdef01234567";
-  const plain = openBrief({ branch: "inv/abc", base: "main", head });
-  NodeAssert.match(plain, /Push the branch inv\/abc as it is and open a pull request into main/);
-  NodeAssert.doesNotMatch(plain, /body/);
-  const body = "Add search\n\n~~~~notes\nan agent's words\n~~~~\n";
-  const brief = openBrief({ branch: "inv/abc", base: "main", head, body });
-  NodeAssert.match(brief, /as its body exactly the text between the fences, without them/);
-  NodeAssert.match(brief, /~~~~~body\nAdd search\n\n~~~~notes\nan agent's words\n~~~~\n~~~~~/);
-  NodeAssert.match(brief, /Reply with the pull request's URL\.$/);
-});
+NodeTest.test(
+  "the pull request is opened from the branch the workflow pushed, with the workflow's body when it gives one",
+  () => {
+    const head = "0123456789abcdef0123456789abcdef01234567";
+    const plain = openBrief({ branch: "inv/abc", base: "main", head });
+    NodeAssert.match(
+      plain,
+      new RegExp(`^The workflow pushed your branch inv/abc to origin at ${head}`),
+    );
+    NodeAssert.match(
+      plain,
+      /pull_request_create \(head inv\/abc, base main\)\. Change no file and push nothing\./,
+    );
+    NodeAssert.doesNotMatch(plain, /Push the branch/);
+    NodeAssert.doesNotMatch(plain, /body/);
+    const body = "Add search\n\n~~~~notes\nan agent's words\n~~~~\n";
+    const brief = openBrief({ branch: "inv/abc", base: "main", head, body });
+    NodeAssert.match(brief, /as its body exactly the text between the fences, without them/);
+    NodeAssert.match(brief, /~~~~~body\nAdd search\n\n~~~~notes\nan agent's words\n~~~~\n~~~~~/);
+    NodeAssert.match(brief, /Reply with the pull request's URL\.$/);
+  },
+);
 
 NodeTest.test(
   "each run leaves one line: how it ended, its pull request, rounds and questions",

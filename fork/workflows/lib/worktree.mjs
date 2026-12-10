@@ -163,12 +163,16 @@ export async function removeEmptyBranch({ project, branch }) {
  * The commit pushed, or null when there was nothing to push. Run again after a push, it pushes the same commit again,
  * which changes nothing.
  */
-export async function pushBranch({ project, branch }) {
+export async function pushBranch({ project, branch, commit }) {
   const ref = `refs/heads/${branch}`;
   if (!(await yes(project, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]))) {
     throw new Error(`there is no branch ${branch}`);
   }
   const head = await git(project, ["rev-parse", `${ref}^{commit}`]);
+  // The commit a check passed, when one did: a branch moved past it is never what is pushed.
+  if (commit !== undefined && head !== commit) {
+    throw new Error(`${branch} is at ${head}, not ${commit}, the commit the checks passed`);
+  }
   const holders = (
     await git(project, [
       "for-each-ref",

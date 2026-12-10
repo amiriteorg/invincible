@@ -53,7 +53,7 @@ const worktreeOf = (runId: string) => NodePath.join(HOME, "loop", runId);
 export default workflow(
   "pr-loop",
   {
-    version: 2,
+    version: 3,
     payload: LoopPayload,
     returns: LoopResult,
     asks: {
