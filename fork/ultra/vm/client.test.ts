@@ -420,15 +420,24 @@ NodeTest.test(
   NEEDS_PYTHON,
   async (t) => {
     const w = world();
+    // The client held still from before the answer until the broker has gone: else its E can reach the socket first.
+    let held = 0;
     const broker = standIn(
       w.socket,
-      () => ({ ok: true }),
+      () => {
+        process.kill(held, "SIGSTOP");
+        return { ok: true };
+      },
       Buffer.alloc(0),
-      (conn) => conn.destroy(),
+      (conn) => {
+        conn.on("close", () => process.kill(held, "SIGCONT"));
+        conn.destroy();
+      },
     );
     await broker.listen();
     try {
       const run = client(w, { signal: t.signal });
+      held = run.child.pid!;
       NodeAssert.deepEqual(await run.exited, { code: 78, signal: null });
       NodeAssert.match(run.err(), /went before the command's environment reached it/);
       NodeAssert.doesNotMatch(run.err(), /Traceback/);
