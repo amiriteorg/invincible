@@ -148,6 +148,14 @@ import { enqueueThreadOutboxMessage } from "./thread-outbox";
 import { hasComposerDraftOperations } from "./composerDraftOperations";
 import { dispatchingQueuedMessageIdsAtom, useThreadOutboxMessages } from "./use-thread-outbox";
 import { threadEnvironment } from "./threads";
+import { useProject } from "./entities";
+import { useEnvironmentQuery } from "./query";
+import { serverEnvironment } from "./server";
+import {
+  resolveKeeperlessRoomRoute,
+  type PendingRoomSendKey,
+} from "@t3tools/client-runtime/bot-room";
+import { sendToKeeperlessRoom } from "../features/bots/roomSend";
 import { useAtomCommand } from "./use-atom-command";
 
 const EMPTY_QUEUE_WORKFLOW_ATOM = Atom.make<null>(null).pipe(
@@ -265,6 +273,33 @@ export function useThreadComposerState(input: {
     reportFailure: false,
   });
   const [isSavingQueuedEdit, setIsSavingQueuedEdit] = useState(false);
+  // A keeper-less bot room's thread sends to its bots (`bots.send`), as web does, once `bots.list` says this thread is
+  // one; a lookup still loading, failed, or unknown to an older server sends as usual, the server guard being the rule.
+  const roomProject = useProject(
+    selectedThreadShell
+      ? {
+          environmentId: selectedThreadShell.environmentId,
+          projectId: selectedThreadShell.projectId,
+        }
+      : null,
+  );
+  const roomLookup =
+    selectedThreadShell &&
+    roomProject !== null &&
+    selectedEnvironmentRuntime?.serverConfig?.settings.workflowsEnabled === true
+      ? serverEnvironment.botsList({
+          environmentId: selectedThreadShell.environmentId,
+          input: { project: roomProject.workspaceRoot },
+        })
+      : null;
+  const roomBots = useEnvironmentQuery(roomLookup);
+  const roomRoute = resolveKeeperlessRoomRoute({
+    lookupActive: roomLookup !== null,
+    threadId: selectedThreadShell?.id,
+    data: roomBots.data,
+  });
+  const sendBotMessage = useAtomCommand(serverEnvironment.sendBotMessage, { reportFailure: false });
+  const pendingRoomKeyRef = useRef<PendingRoomSendKey | null>(null);
   const savingQueuedEditRef = useRef(false);
   const startingSideChatRef = useRef(false);
 
@@ -679,6 +714,38 @@ export function useThreadComposerState(input: {
     )
       return null;
     if (text.length === 0 && attachments.length === 0) {
+      return null;
+    }
+    if (roomRoute.kind === "keeperless" && roomProject !== null) {
+      const outcome = await sendToKeeperlessRoom({
+        draftText: draft.text,
+        hasNonText: attachments.length > 0 || draft.context !== undefined,
+        pendingKey: pendingRoomKeyRef.current,
+        threadId: thread.id,
+        makeKey: () => `room-${uuidv4()}`,
+        readDraft: () => getComposerDraftSnapshot(threadKey).text,
+        setDraft: (next) => setComposerDraftText(threadKey, next),
+        send: async (roomText, idempotencyKey) => {
+          const result = await sendBotMessage({
+            environmentId: thread.environmentId,
+            input: { project: roomProject.workspaceRoot, text: roomText, idempotencyKey },
+          });
+          if (AsyncResult.isFailure(result)) {
+            const error = squashAtomCommandFailure(result);
+            return { ok: false, error: error instanceof Error ? error.message : String(error) };
+          }
+          return {
+            ok: true,
+            runId: result.value.runId,
+            ...(result.value.posted === false && result.value.postError !== undefined
+              ? { postError: result.value.postError }
+              : {}),
+          };
+        },
+        alert: (title, detail) => Dialog.alert(title, detail),
+      });
+      pendingRoomKeyRef.current = outcome.pendingKey;
+      if (outcome.sent) roomBots.refresh();
       return null;
     }
     const serverConfig = selectedEnvironmentRuntime?.serverConfig;
