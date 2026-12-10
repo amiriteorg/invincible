@@ -50,9 +50,10 @@ still applies. Where it and this file differ, this file wins. The bar is the own
   table's. A file you add
   in `fork/` goes in "The fork's own files".
 - **`fork/upstream-merge.sh --check` passes before you push.** It is the Fork check on every pull request: it holds the
-  table to the edits, checks `.github/` against what a person has read, and runs every `fork/**/*.test.ts` with
-  `node --test`. That run, not the test line of `vp run check:changed`, proves a fork test. It needs a clean tree and
-  upstream's main (`git fetch --no-tags upstream main`).
+  table to the edits, checks `.github/` against what a person has read, runs every `fork/**/*.test.ts` with
+  `node --test`, and type-checks `fork/workflows/` against the server's own types. That run, not the test line of
+  `vp run check:changed`, proves a fork test. It needs a clean tree, upstream's main (`git fetch --no-tags upstream
+  main`) and the repository's dependencies (`vp i`), whose compiler the type-check runs.
 - **`.github/` is the owner's to review.** Every file under it is a line of `fork/reviewed-github.txt`, its blob id and
   path, and a file that isn't fails the check. A pull request that adds or changes one says so and quotes the diff, and
   leaves that line to the owner: the Fork check stays red until they have read the change.
