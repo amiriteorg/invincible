@@ -73,10 +73,29 @@ const BotPositiveUsd = Schema.Number.check(
 export const BotTaskUsd = Schema.Union([BotPositiveUsd, Schema.Literal("none")]);
 export type BotTaskUsd = typeof BotTaskUsd.Type;
 
-export const BotBudgetInput = Schema.Struct({
-  taskUsd: Schema.optional(BotTaskUsd),
-  dayUsd: Schema.optional(BotPositiveUsd),
-});
+// A field it doesn't know is refused, not dropped: a misspelling would otherwise save the default
+// (BOTS.md). The decoder's own excess-property option is per call, so the schema checks its keys.
+const refusingUnknownFields = <Entry extends Schema.Struct<Schema.Struct.Fields>>(
+  entry: Entry,
+): Schema.Codec<
+  Entry["Type"],
+  Entry["Encoded"],
+  Entry["DecodingServices"],
+  Entry["EncodingServices"]
+> =>
+  Schema.StructWithRest(entry, [Schema.Record(Schema.String, Schema.Unknown)]).check(
+    Schema.makeFilter(
+      (record: object) => Object.keys(record).every((key) => Object.hasOwn(entry.fields, key)),
+      { expected: `only the fields ${Object.keys(entry.fields).join(", ")}` },
+    ),
+  );
+
+export const BotBudgetInput = refusingUnknownFields(
+  Schema.Struct({
+    taskUsd: Schema.optional(BotTaskUsd),
+    dayUsd: Schema.optional(BotPositiveUsd),
+  }),
+);
 export type BotBudgetInput = typeof BotBudgetInput.Type;
 
 export const BotBudget = Schema.Struct({
@@ -85,15 +104,17 @@ export const BotBudget = Schema.Struct({
 });
 export type BotBudget = typeof BotBudget.Type;
 
-export const BotRecordInput = Schema.Struct({
-  project: BotProjectPath,
-  agent: BotAgent,
-  instructions: TrimmedNonEmptyString,
-  base: Schema.optional(BotBaseBranch),
-  deliver: Schema.optional(BotDeliver),
-  budget: Schema.optional(BotBudgetInput),
-  listen: Schema.optional(Schema.Boolean),
-});
+export const BotRecordInput = refusingUnknownFields(
+  Schema.Struct({
+    project: BotProjectPath,
+    agent: BotAgent,
+    instructions: TrimmedNonEmptyString,
+    base: Schema.optional(BotBaseBranch),
+    deliver: Schema.optional(BotDeliver),
+    budget: Schema.optional(BotBudgetInput),
+    listen: Schema.optional(Schema.Boolean),
+  }),
+);
 export type BotRecordInput = typeof BotRecordInput.Type;
 
 export const BotRecord = Schema.Struct({

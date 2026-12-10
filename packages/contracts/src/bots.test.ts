@@ -22,6 +22,21 @@ const decodeDelete = Schema.decodeExit(BotsDeleteInput);
 const decodeOpenRoom = Schema.decodeExit(BotsOpenRoomInput);
 
 describe("Bots RPC contracts", () => {
+  it("refuses a record or budget with a field it doesn't know, rather than saving its default", () => {
+    const record = {
+      project: "/repos/web",
+      agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true },
+      instructions: "Keep docs accurate.",
+    };
+    expect(Exit.isSuccess(decodeSet({ name: "docs", record }))).toBe(true);
+    expect(Exit.isFailure(decodeSet({ name: "docs", record: { ...record, lissten: false } }))).toBe(
+      true,
+    );
+    expect(
+      Exit.isFailure(decodeSet({ name: "docs", record: { ...record, budget: { dayusd: 5 } } })),
+    ).toBe(true);
+  });
+
   it("validates BotsSetInput boundaries (name, project path, base branch, deliver, budget)", () => {
     const decode = decodeSet;
     const valid = {
