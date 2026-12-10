@@ -66,7 +66,9 @@ its settings, which changes the shape of its launch.
     UI, a thread's `git worktree add`) and the workflows', is told its repository as checked, runs no hook (those a
     config names included) and none of the programs a config could name that the hardened list covers, with
     attributes from the empty tree; or is refused (a redirected worktree, a worktree's own config or a submodule's git
-    unless the route allows them, git before 2.40).
+    unless the route allows them, git before 2.40). Its cost: the repository's `.gitattributes` don't apply to the
+    host's git there: no LFS filter, line-ending conversion or textconv, so the diff panel and status show files as
+    they are in the worktree and the repository, with none of those applied.
   - Text generation in a routed project is refused: it ran a provider's CLI on the host with the project's settings.
   - The checks gate is refused there until checks run in the VM (sandbox step 4).
   - A thread whose folders are some a routed project's and some not is refused, for its sessions and every turn.

@@ -690,7 +690,9 @@ an agent there reaches that project and nothing else of the zone: not its databa
   config file, with attributes from the empty tree: no merge driver, filter or textconv a worktree names (git 2.40 or
   later). Refused: a worktree whose `.git` file or `commondir` names another repository (git takes refs from `commondir`
   whatever `GIT_COMMON_DIR` says), a worktree's own `config.worktree` and submodules' git unless the route allows them
-  (`"gitAllow"`), and a repository of its own in the project's folders. A project with no route keeps its hooks.
+  (`"gitAllow"`), and a repository of its own in the project's folders. A project with no route keeps its hooks. The
+  cost of the empty tree: a routed project's `.gitattributes` don't apply to the host's git, so no LFS filter,
+  line-ending conversion or textconv there; the diff panel shows files with none of those applied.
 - **A command.** Its supervisor in the VM (`sv.py`) takes its environment in a frame, never through Docker, gives it the
   only stdin EOF it gets (Kata passes none on), and, as its subreaper, kills every process under it when the client goes,
   in whatever group or session. `stop` is the one kill that never depends on the VM's side.
