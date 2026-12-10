@@ -5,6 +5,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { hostGitEnv } from "./host-git.mjs";
 import { GIT_LOCATION, HOST_GIT, environment } from "./run-checks.mjs";
 
 /**
@@ -25,72 +26,91 @@ export function worktreePool(project) {
 const own = () =>
   Object.fromEntries(Object.entries(process.env).filter(([name]) => !GIT_LOCATION.has(name)));
 
+// git's environment where it runs: in a routed project, told its repository and hardened, or a refusal (host-git.mjs).
+const placed = (cwd, env) =>
+  new Promise((resolve, reject) => {
+    try {
+      resolve(hostGitEnv(cwd, env));
+    } catch (error) {
+      reject(error);
+    }
+  });
+
 const git = (cwd, args, env = own()) =>
-  new Promise((resolve, reject) =>
-    NodeChildProcess.execFile(
-      "git",
-      [...HOST_GIT, ...args],
-      { cwd, env },
-      (error, stdout, stderr) =>
-        error
-          ? reject(new Error(`git ${args[0]}: ${(stderr || error.message).trim()}`))
-          : resolve(stdout.trim()),
-    ),
+  placed(cwd, env).then(
+    (env) =>
+      new Promise((resolve, reject) =>
+        NodeChildProcess.execFile(
+          "git",
+          [...HOST_GIT, ...args],
+          { cwd, env },
+          (error, stdout, stderr) =>
+            error
+              ? reject(new Error(`git ${args[0]}: ${(stderr || error.message).trim()}`))
+              : resolve(stdout.trim()),
+        ),
+      ),
   );
 
 // Whether git's answer is yes (0) or no (1); anything else is an error.
 const yes = (cwd, args) =>
-  new Promise((resolve, reject) =>
-    NodeChildProcess.execFile(
-      "git",
-      [...HOST_GIT, ...args],
-      { cwd, env: own() },
-      (error, _stdout, stderr) =>
-        error === null
-          ? resolve(true)
-          : error.code === 1
-            ? resolve(false)
-            : reject(new Error(`git ${args[0]}: ${(stderr || error.message).trim()}`)),
-    ),
+  placed(cwd, own()).then(
+    (env) =>
+      new Promise((resolve, reject) =>
+        NodeChildProcess.execFile(
+          "git",
+          [...HOST_GIT, ...args],
+          { cwd, env },
+          (error, _stdout, stderr) =>
+            error === null
+              ? resolve(true)
+              : error.code === 1
+                ? resolve(false)
+                : reject(new Error(`git ${args[0]}: ${(stderr || error.message).trim()}`)),
+        ),
+      ),
   );
 // Long enough for a large push on a slow link: a transport that never answers ends here, not never.
 const PUSH_DEADLINE_MS = 10 * 60 * 1000;
 
 // git in a process group of its own, so a push given up on stops the transport it started (ssh) with it.
 const pushWithin = (cwd, args, deadlineMs) =>
-  new Promise((resolve, reject) => {
-    const child = NodeChildProcess.spawn("git", [...HOST_GIT, ...args], {
-      cwd,
-      env: own(),
-      detached: true,
-      stdio: ["ignore", "ignore", "pipe"],
-    });
-    let stderr = "";
-    let expired = false;
-    child.stderr.setEncoding("utf8").on("data", (text) => (stderr += text));
-    const timer = setTimeout(() => {
-      expired = true;
-      try {
-        process.kill(-child.pid, "SIGKILL");
-      } catch {
-        // Gone already: its close says how it ended.
-      }
-    }, deadlineMs);
-    child.on("error", (error) => {
-      clearTimeout(timer);
-      reject(new Error(`git push: ${error.message}`));
-    });
-    child.on("close", (code, signal) => {
-      clearTimeout(timer);
-      if (expired) {
-        const seconds = Math.round(deadlineMs / 1000);
-        reject(
-          new Error(`git push: no answer from origin in ${seconds} s, so the push was stopped`),
-        );
-      } else if (code === 0) resolve();
-      else reject(new Error(`git push: ${stderr.trim() || `ended ${code ?? signal}`}`));
-    });
-  });
+  placed(cwd, own()).then(
+    (env) =>
+      new Promise((resolve, reject) => {
+        const child = NodeChildProcess.spawn("git", [...HOST_GIT, ...args], {
+          cwd,
+          env,
+          detached: true,
+          stdio: ["ignore", "ignore", "pipe"],
+        });
+        let stderr = "";
+        let expired = false;
+        child.stderr.setEncoding("utf8").on("data", (text) => (stderr += text));
+        const timer = setTimeout(() => {
+          expired = true;
+          try {
+            process.kill(-child.pid, "SIGKILL");
+          } catch {
+            // Gone already: its close says how it ended.
+          }
+        }, deadlineMs);
+        child.on("error", (error) => {
+          clearTimeout(timer);
+          reject(new Error(`git push: ${error.message}`));
+        });
+        child.on("close", (code, signal) => {
+          clearTimeout(timer);
+          if (expired) {
+            const seconds = Math.round(deadlineMs / 1000);
+            reject(
+              new Error(`git push: no answer from origin in ${seconds} s, so the push was stopped`),
+            );
+          } else if (code === 0) resolve();
+          else reject(new Error(`git push: ${stderr.trim() || `ended ${code ?? signal}`}`));
+        });
+      }),
+  );
 
 const commonDir = (cwd) =>
   git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).then((dir) =>

@@ -4,6 +4,8 @@
 // microVM replaces this file alone. It never throws: a command that can't start comes back with its error.
 import * as NodeChildProcess from "node:child_process";
 
+import { hostGitEnv } from "./host-git.mjs";
+
 const KEEP_BYTES = 64 * 1024;
 const GRACE_MS = 3000;
 // The server's secrets stay out of the checks, and so out of their output, which goes to the agent.
@@ -33,13 +35,17 @@ export const environment = () =>
 
 /** What is checked: the commit, and whether the tree holds nothing beside it. A tree git can't read is no commit, unclean. */
 export function readTree(cwd) {
+  let env;
+  try {
+    env = hostGitEnv(cwd, environment());
+  } catch {
+    // Refused (a routed project's git that could read what its VM wrote): no commit, as any tree git can't read.
+    return Promise.resolve({ head: null, clean: false });
+  }
   const git = (args) =>
     new Promise((resolve) =>
-      NodeChildProcess.execFile(
-        "git",
-        [...HOST_GIT, ...args],
-        { cwd, env: environment() },
-        (error, stdout) => resolve(error ? null : stdout),
+      NodeChildProcess.execFile("git", [...HOST_GIT, ...args], { cwd, env }, (error, stdout) =>
+        resolve(error ? null : stdout),
       ),
     );
   return Promise.all([

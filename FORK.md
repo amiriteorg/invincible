@@ -385,7 +385,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `fork/ultra/review/` (`README.md`, `vars.sh`, `{home,agent,meter,extras,demo,tunnel,pair,teardown}.sh`, `meter-run.mjs`, `invmeter-review.service`, `invz-review-*.{nft,service,timer,mount}`, `review.test.ts`)                                            | The App Review zone, inv2r: one agent with hard caps, a demo project, a tunnel to review.invincible.sh, and its teardown                    |
 | `fork/ultra/invz-unit.test.ts`                                                                                                                                                                                                                              | A zone's unit keeps its confinement                                                                                                         |
 | `fork/ci-changes.test.ts`                                                                                                                                                                                                                                   | Upstream's CI skips the fork's own files, but not those its apps import                                                                     |
-| `fork/workflows/checks-gate.ts`, `fork/workflows/lib/` (`checks.mjs`, `run-checks.mjs`, `gate.mjs`), `fork/workflows/checks.test.ts`                                                                                                                        | The checks gate, a Workflow: the repository's own checks before an agent's work is done, a bounded fix loop                                 |
+| `fork/workflows/checks-gate.ts`, `fork/workflows/lib/` (`checks.mjs`, `run-checks.mjs`, `host-git.mjs`, `gate.mjs`), `fork/workflows/checks.test.ts`                                                                                                        | The checks gate, a Workflow: the repository's own checks before an agent's work is done, a bounded fix loop                                 |
 | `fork/workflows/pr-loop.ts`, `fork/workflows/lib/` (`loop.mjs`, `worktree.mjs`, `stall.mjs`, `breaker.mjs`, `record.mjs`), `fork/workflows/loop.test.ts`, `fork/workflows/stall.test.ts`, `fork/workflows/record.test.ts`                                   | The PR loop, a Workflow: a task to a pull request its checks, CI and reviews passed, for a person to merge                                  |
 | `fork/workflows/team.ts`, `fork/workflows/TEAM.md`, `fork/workflows/lib/` (`team-part.ts`, `team.mjs`, `spend.mjs`, `deliver.mjs`), `fork/workflows/team.test.ts`, `fork/workflows/worktree.test.ts`                                                        | The team workflow, a Workflow: one task split across agents working at once, merged into one branch tested whole                            |
 | `fork/workflows/bot.ts`, `fork/workflows/BOTS.md`, `fork/workflows/lib/bot.mjs`, `fork/workflows/lib/bot.d.mts`, `fork/workflows/bot.test.ts`                                                                                                               | Bots, Workflows: a project's room (keeper-less or keeper), and bots that answer, push a branch or open a PR, under a task's and a day's cap |
@@ -645,16 +645,24 @@ an agent there reaches that project and nothing else of the zone: not its databa
 - **Its git, read-only.** The project's `.git` is pinned the same way and mounted as a folder of its own, which nothing
   in the VM can move or put another `.git` in place of, and its `config`, `hooks` and `info` go to the VM read-only. A
   project without them, or whose config includes other files, gets no VM, so the host's git reads no `.git/config` and
-  runs no hook the VM wrote. What else of `.git` the VM writes, a worktree's `commondir` and `config.worktree` and the
-  submodules' own git, is sandbox step 2b's, which comes before any route is turned on. The workflows' own git on the
-  host runs no hook and no fsmonitor at all (`HOST_GIT`, `fork/workflows/lib/run-checks.mjs`), and the workflows push
+  runs no hook the VM wrote. The rest of `.git` is the VM's to write, which the host's git there checks (below). The
+  workflows' own git on the host runs no hook and no fsmonitor at all (`HOST_GIT`, `fork/workflows/lib/run-checks.mjs`),
+  and the workflows push
   for their agents, by the commit's own name and never past a deadline: the PR loop and the team push the commit their
   checks passed, and the bots their branch's head. An agent in a VM has no credentials to push with.
+- **The host's git in a routed project.** T3's own (every call `VcsProcess` makes: `apps/server/src/fork/hostGit.ts`)
+  and the workflows' (`fork/workflows/lib/host-git.mjs`) are told the repository as checked (`GIT_DIR`, `GIT_COMMON_DIR`,
+  `GIT_WORK_TREE`), never by a worktree's `.git` file, and run no hook, fsmonitor, external diff, ssh command, credential
+  helper or gpg program from any config file, with attributes from the empty tree: no merge driver, filter or textconv
+  a worktree names (git 2.40 or later). Refused: a worktree whose `.git` file or `commondir` names another repository
+  (git takes refs from `commondir` whatever `GIT_COMMON_DIR` says), a worktree's own `config.worktree` and submodules'
+  git unless the route allows them (`"gitAllow"`), and a repository of its own in the project's folders. A project with
+  no route keeps its hooks.
 - **A command.** Its supervisor in the VM (`sv.py`) takes its environment in a frame, never through Docker, gives it the
   only stdin EOF it gets (Kata passes none on), and, as its subreaper, kills every process under it when the client goes,
   in whatever group or session. `stop` is the one kill that never depends on the VM's side.
 - **The route.** Root's `/etc/invz-<zone>/vm-route.json` sends projects' agents there: `{"client", "socket", "routes":
-  [{"project", "argv", "env", "pass", "terminals"}]}`, each project a repository named by its real path, and no two routes'
+  [{"project", "argv", "env", "pass", "terminals", "gitAllow"}]}`, each project a repository named by its real path, and no two routes'
   folders or repositories one inside another. The zone's unit names it in `INVAPP_VM_ROUTE`; with none, every agent runs
   as before, and `"routes": []` is a named file's way to none. The server reads it at each launch and session (ADR 5).
 - **What runs where.** A launch's folder, resolved (no `..`, no link), is a routed project's if it is the project or its

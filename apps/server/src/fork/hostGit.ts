@@ -166,6 +166,8 @@ export function placeOf(at: string, routes: ReadonlyArray<Routed>): HostGitPlace
         `${root}/.git names ${gitdir ?? "nothing"}, not one of ${route.project}'s worktrees`,
       );
     }
+    // GIT_COMMON_DIR rules config and objects, but git (2.39 to 2.55) still takes refs from the commondir file: one
+    // naming another repository is refused, not just outranked.
     const common = small(NodePath.join(gitdir, "commondir"))?.trim();
     const named = common === undefined ? null : NodePath.resolve(gitdir, common);
     if (named === null || (real(named) ?? named) !== route.git) {

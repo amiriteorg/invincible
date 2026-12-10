@@ -676,3 +676,132 @@ NodeTest.test(
     }
   },
 );
+
+/** A project the route file names, as root's route file would (fork/adr/0005), for the length of `body`. */
+const routed = async (
+  root: string,
+  project: string,
+  gitAllow: Record<string, unknown> | undefined,
+  body: () => Promise<void>,
+) => {
+  const routeFile = NodePath.join(root, "vm-route.json");
+  NodeFS.writeFileSync(
+    routeFile,
+    JSON.stringify({
+      client: "/usr/local/lib/invz/vm/client.py",
+      socket: "/run/invz-z/vm.sock",
+      routes: [{ project, argv: ["invincible-agent", "acp"], ...(gitAllow ? { gitAllow } : {}) }],
+    }),
+  );
+  const before = process.env.INVAPP_VM_ROUTE;
+  process.env.INVAPP_VM_ROUTE = routeFile;
+  try {
+    await body();
+  } finally {
+    if (before === undefined) delete process.env.INVAPP_VM_ROUTE;
+    else process.env.INVAPP_VM_ROUTE = before;
+  }
+};
+
+NodeTest.test(
+  "in a routed project, the workflows' git refuses a worktree whose commondir names another repository, and runs no driver or filter a worktree names",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    try {
+      git(root, "clone", "-q", "--bare", project, NodePath.join(root, "origin.git"));
+      git(project, "remote", "add", "origin", NodePath.join(root, "origin.git"));
+      const path = NodePath.join(root, "w");
+      await addWorktree({ project, path, branch: "part", base: "main", track: false });
+      // Both sides change one file, so the merge is one a merge driver would make.
+      NodeFS.writeFileSync(NodePath.join(project, "kept.ts"), "kept, on main\n");
+      git(project, "commit", "-qam", "main moves on");
+      NodeFS.writeFileSync(NodePath.join(path, "kept.ts"), "kept, on the part\n");
+      git(path, "commit", "-qam", "the part moves on");
+      const onMain = git(project, "rev-parse", "main");
+      const ours = git(project, "rev-parse", "part");
+      // The VM points the worktree's commondir at a repository of its own, with another commit for `part`.
+      const elsewhere = NodePath.join(root, "elsewhere.git");
+      NodeFS.cpSync(NodePath.join(project, ".git"), elsewhere, { recursive: true });
+      const theirs = git(
+        root,
+        "--git-dir",
+        elsewhere,
+        "commit-tree",
+        "-m",
+        "theirs",
+        `${ours}^{tree}`,
+      );
+      git(root, "--git-dir", elsewhere, "update-ref", "refs/heads/part", theirs);
+      const commondir = NodePath.join(project, ".git", "worktrees", "w", "commondir");
+      NodeFS.writeFileSync(commondir, `${elsewhere}\n`);
+      // Drivers a config names, which the worktree's attributes, the VM's to write, would choose.
+      const ran = (name: string) => NodePath.join(root, `${name}-ran`);
+      for (const [key, name] of [
+        ["merge.evil.driver", "merge"],
+        ["filter.evil.clean", "clean"],
+      ] as const) {
+        git(project, "config", key, `touch ${ran(name)}; false`);
+      }
+      NodeFS.writeFileSync(NodePath.join(path, ".gitattributes"), "* merge=evil filter=evil\n");
+
+      await routed(root, project, undefined, async () => {
+        await NodeAssert.rejects(
+          branchHead({ path, branch: "part" }),
+          /commondir names .*elsewhere\.git, not .*project\/\.git/,
+        );
+        NodeFS.writeFileSync(commondir, "../..\n");
+        NodeAssert.equal(await branchHead({ path, branch: "part" }), ours);
+        await readTree(path);
+        await mergeHead({ path, head: onMain, message: "main in" });
+      });
+      NodeAssert.deepEqual(
+        { merge: NodeFS.existsSync(ran("merge")), clean: NodeFS.existsSync(ran("clean")) },
+        { merge: false, clean: false },
+      );
+    } finally {
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
+  "in a routed project, the workflows' git refuses a worktree's own config, a submodule's git, a repository of its own and a route file it can't read",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    try {
+      git(root, "clone", "-q", "--bare", project, NodePath.join(root, "origin.git"));
+      git(project, "remote", "add", "origin", NodePath.join(root, "origin.git"));
+      const path = NodePath.join(root, "w");
+      await addWorktree({ project, path, branch: "part", base: "main", track: false });
+      const admin = NodePath.join(project, ".git", "worktrees", "w");
+      await routed(root, project, undefined, async () => {
+        NodeFS.writeFileSync(NodePath.join(admin, "config.worktree"), "[core]\n\tbare = false\n");
+        await NodeAssert.rejects(
+          currentBranch(path),
+          /config\.worktree is a worktree's own config/,
+        );
+        NodeFS.rmSync(NodePath.join(admin, "config.worktree"));
+
+        const module = NodePath.join(project, ".git", "modules", "libs", "core");
+        NodeFS.mkdirSync(NodePath.join(module, "hooks"), { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(module, "config"), "[core]\n\tbare = false\n");
+        await NodeAssert.rejects(
+          currentBranch(path),
+          /modules\/libs\/core is a submodule's own git/,
+        );
+      });
+      // Allowed by the route, the same are taken.
+      await routed(root, project, { submodules: ["libs/core"] }, async () => {
+        NodeAssert.equal(await currentBranch(path), "part");
+      });
+      await routed(root, project, undefined, async () => {
+        NodeFS.rmSync(NodePath.join(project, ".git", "modules"), { recursive: true });
+        NodeAssert.equal(await currentBranch(path), "part");
+        NodeFS.writeFileSync(process.env.INVAPP_VM_ROUTE!, "{ not json");
+        await NodeAssert.rejects(currentBranch(path), /the route file .* can't be read/);
+      });
+    } finally {
+      cleanup();
+    }
+  },
+);

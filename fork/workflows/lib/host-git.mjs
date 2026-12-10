@@ -1,0 +1,204 @@
+// The workflows' own git in a project whose agents run in its microVM (sandbox step 2b; T3's own git is
+// apps/server/src/fork/hostGit.ts). The VM writes all of .git but the config, hooks and info the broker pins read-only,
+// so here git is told its repository from the project's own records, never a worktree's .git file or commondir; runs
+// nothing a config file or a worktree's attributes name; and is refused what the VM could have made config of.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
+/** Over every config file, as `-c`, for each git the workflows run in a routed project. */
+export const HARDENED_GIT_CONFIG = [
+  ["core.hooksPath", "/dev/null"],
+  ["core.fsmonitor", "false"],
+  ["diff.external", ""],
+  ["core.sshCommand", ""],
+  ["credential.helper", ""],
+  ["gpg.program", "false"],
+  ["protocol.ext.allow", "never"],
+];
+
+// Attributes from the empty tree, not the worktree's: no merge driver, filter or textconv the VM's .gitattributes name.
+const EMPTY_TREE = {
+  sha1: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+  sha256: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+};
+
+const real = (path) => {
+  try {
+    return NodeFS.realpathSync(path);
+  } catch {
+    return null;
+  }
+};
+
+const inside = (path, folder) =>
+  path === folder || path.startsWith(folder === "/" ? "/" : `${folder}/`);
+
+const small = (path) => {
+  try {
+    return NodeFS.statSync(path).size > 4096 ? null : NodeFS.readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+};
+
+const exists = (path) => {
+  try {
+    NodeFS.lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** The projects INVAPP_VM_ROUTE's file routes, as real paths, with what each allows; none where no file is named. */
+function routedProjects() {
+  const file = process.env.INVAPP_VM_ROUTE?.trim();
+  if (!file) return [];
+  let routes;
+  try {
+    routes = JSON.parse(NodeFS.readFileSync(file, "utf8")).routes;
+  } catch (error) {
+    throw new Error(`the route file ${file} can't be read: ${error.message}`, { cause: error });
+  }
+  if (!Array.isArray(routes)) throw new Error(`the route file ${file} has no routes`);
+  return routes.map((route) => {
+    const project = real(route.project) ?? route.project;
+    return {
+      project,
+      git: real(NodePath.join(project, ".git")) ?? NodePath.join(project, ".git"),
+      worktrees: NodePath.join(NodePath.dirname(project), ".worktrees", NodePath.basename(project)),
+      worktreeConfig: route.gitAllow?.worktreeConfig === true,
+      submodules: Array.isArray(route.gitAllow?.submodules) ? route.gitAllow.submodules : [],
+    };
+  });
+}
+
+/** The project's own record of the worktree at `worktree`: its folder under .git/worktrees, or null. */
+function recordOf(git, worktree) {
+  let ids;
+  try {
+    ids = NodeFS.readdirSync(NodePath.join(git, "worktrees"));
+  } catch {
+    return null;
+  }
+  const own = NodePath.join(worktree, ".git");
+  for (const id of ids) {
+    const named = small(NodePath.join(git, "worktrees", id, "gitdir"))?.trim();
+    if (named && (real(named) ?? named) === own) return NodePath.join(git, "worktrees", id);
+  }
+  return null;
+}
+
+/** Each submodule's own git under `modules`, as git names its folder there. */
+function submodulesIn(modules, prefix = "", depth = 0) {
+  if (depth > 8) return [`${prefix}…`];
+  let entries;
+  try {
+    entries = NodeFS.readdirSync(modules, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  return entries.flatMap((entry) => {
+    if (!entry.isDirectory()) return [];
+    const folder = NodePath.join(modules, entry.name);
+    const name = `${prefix}${entry.name}`;
+    return ["config", "hooks", "HEAD"].some((part) => exists(NodePath.join(folder, part)))
+      ? [name, ...submodulesIn(NodePath.join(folder, "modules"), `${name}/modules/`, depth + 1)]
+      : submodulesIn(folder, `${name}/`, depth + 1);
+  });
+}
+
+let attrSource;
+// GIT_ATTR_SOURCE came with git 2.40; an older git reads the worktree's attributes whatever it's told.
+const attributesIgnored = () => {
+  if (attrSource === undefined) {
+    const text = NodeChildProcess.execFileSync("git", ["--version"], { encoding: "utf8" }).trim();
+    const [major, minor] = (/git version (\d+)\.(\d+)/.exec(text)?.slice(1, 3) ?? []).map(Number);
+    attrSource = major > 2 || (major === 2 && minor >= 40) ? null : text;
+  }
+  return attrSource;
+};
+
+/**
+ * git's environment in `cwd`: `env` as it is where no route names the project, else told its repository as the project
+ * records it, hardened. Throws, saying why, for what host git there would read that the VM could have written.
+ */
+export function hostGitEnv(cwd, env) {
+  const routes = routedProjects();
+  if (routes.length === 0) return env;
+  const at = real(cwd) ?? cwd;
+  let place = null;
+  for (const route of routes) {
+    if (inside(at, route.project)) {
+      place = { route, gitDir: route.git, workTree: route.project };
+      break;
+    }
+    const record = recordOf(route.git, at);
+    if (record !== null) {
+      // GIT_COMMON_DIR rules config and objects, but git (2.39 to 2.55) still takes refs from the commondir file: one
+      // naming another repository is refused, not just outranked.
+      const common = small(NodePath.join(record, "commondir"))?.trim();
+      const named = common === undefined ? null : NodePath.resolve(record, common);
+      if (named === null || (real(named) ?? named) !== route.git) {
+        throw new Error(`${record}/commondir names ${named ?? "nothing"}, not ${route.git}`);
+      }
+      place = { route, gitDir: record, workTree: at };
+      break;
+    }
+    if (inside(at, route.worktrees)) {
+      throw new Error(
+        `${at} is in ${route.project}'s worktrees folder, but not a worktree its .git records`,
+      );
+    }
+  }
+  if (place === null) return env;
+  const { route, gitDir, workTree } = place;
+  if (!route.worktreeConfig) {
+    const own = [gitDir, route.git]
+      .map((folder) => NodePath.join(folder, "config.worktree"))
+      .find(exists);
+    if (own !== undefined) {
+      throw new Error(
+        `${own} is a worktree's own config, which its VM could write: the route allows it with "gitAllow": {"worktreeConfig": true}`,
+      );
+    }
+  }
+  for (const folder of new Set([route.git, gitDir])) {
+    const modules = NodePath.join(folder, "modules");
+    const unlisted = submodulesIn(modules).find((name) => !route.submodules.includes(name));
+    if (unlisted !== undefined) {
+      throw new Error(
+        `${modules}/${unlisted} is a submodule's own git, which its VM could write: the route names it in "gitAllow": {"submodules": ["${unlisted}"]}`,
+      );
+    }
+  }
+  const old = attributesIgnored();
+  if (old !== null)
+    throw new Error(
+      `this host's git, ${old}, can't be told to ignore a worktree's attributes: it needs 2.40`,
+    );
+  const inherited = Number(env.GIT_CONFIG_COUNT ?? 0);
+  if (!Number.isInteger(inherited) || inherited < 0)
+    throw new Error("GIT_CONFIG_COUNT isn't a count");
+  const config = Object.fromEntries(
+    HARDENED_GIT_CONFIG.flatMap(([key, value], index) => [
+      [`GIT_CONFIG_KEY_${inherited + index}`, key],
+      [`GIT_CONFIG_VALUE_${inherited + index}`, value],
+    ]),
+  );
+  const format = /^\s*objectformat\s*=\s*sha256\s*$/im.test(
+    small(NodePath.join(route.git, "config")) ?? "",
+  )
+    ? "sha256"
+    : "sha1";
+  return {
+    ...env,
+    ...config,
+    GIT_CONFIG_COUNT: String(inherited + HARDENED_GIT_CONFIG.length),
+    GIT_DIR: gitDir,
+    GIT_COMMON_DIR: route.git,
+    GIT_WORK_TREE: workTree,
+    GIT_ATTR_SOURCE: EMPTY_TREE[format],
+  };
+}
