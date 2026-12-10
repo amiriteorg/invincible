@@ -17,6 +17,7 @@ import socket
 import struct
 import sys
 import threading
+import time
 
 FRAME_MAX = 1 << 16
 LINE_MAX = 1 << 20
@@ -26,6 +27,7 @@ ANSWER = 300.0
 KILL_WAIT = 10.0
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 REFUSED = 78
+STOPS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
 
 class Refused(Exception):
@@ -118,6 +120,17 @@ def pump_stdin(link):
         return
 
 
+def stopper(link, woken):
+    """K at the first stop, and this ended KILL_WAIT later however the kill goes, its connection with it."""
+    os.read(woken, 1)
+    try:
+        link.send("K")
+    except OSError:
+        pass
+    time.sleep(KILL_WAIT)
+    os._exit(1)
+
+
 def main(argv):
     if len(argv) != 3:
         refuse("usage: client.py <route file> <project>")
@@ -148,25 +161,17 @@ def main(argv):
     if not isinstance(answer, dict) or answer.get("ok") is not True:
         error = answer.get("error") if isinstance(answer, dict) else None
         refuse(f"the project's VM refused it: {error if isinstance(error, str) else answer!r}")
+    # Python runs a handler only in its main thread, once that is out of a blocking call, which a signal another thread
+    # took never ends: the wakeup fd is written by whichever thread takes it, and stopper() sends K from there.
+    # Installed before E, so a stop as the command starts is a K too, not the default's death.
+    woken, wake = os.pipe()
+    os.set_blocking(wake, False)
+    signal.set_wakeup_fd(wake, warn_on_full_buffer=False)
+    for signum in STOPS:
+        signal.signal(signum, lambda _signum, _frame: None)
     sock.settimeout(None)
     link.send("E", json.dumps(env).encode())
-
-    killed = threading.Event()
-
-    def stop(_signum, _frame):
-        if not killed.is_set():
-            killed.set()
-            try:
-                link.send("K")
-            except OSError:
-                pass
-            # However the kill goes, this ends within KILL_WAIT, and its connection with it.
-            deadline = threading.Timer(KILL_WAIT, lambda: os._exit(1))
-            deadline.daemon = True
-            deadline.start()
-
-    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(signum, stop)
+    threading.Thread(target=stopper, args=(link, woken), daemon=True).start()
     threading.Thread(target=pump_stdin, args=(link,), daemon=True).start()
 
     out, err = sys.stdout.buffer, sys.stderr.buffer
