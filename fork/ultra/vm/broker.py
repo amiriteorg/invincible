@@ -9,9 +9,12 @@
 #                                    a command in the project's VM, as the zone's user, through its supervisor (sv.py),
 #                                    which takes the connection after the reply: frames both ways (see sv.py)
 # P is <projects>/<name>: a folder of the zone's user, with no symlink on the way to it, whose worktrees are
-# <projects>/.worktrees/<name>. Each is pinned by the descriptor that was checked, bind-mounted onto a folder of root's, so
-# the VM mounts what was checked whatever the zone does to the names after. So are P's .git/config, hooks and info, which
-# the VM gets read-only: what the host's git reads of the project's own is nothing the VM wrote. The docker CLI runs with an environment of
+# <projects>/.worktrees/<name>. Each is pinned by the descriptor that was checked, bind-mounted onto a folder of root's,
+# so the VM mounts what was checked whatever the zone does to the names after. So are P's .git, which the VM writes but
+# can't move, and its config, hooks and info, which it gets read-only. They hold nothing the VM could write through
+# another name (no symlink, no other hard link), and the config has git read no file it could write: no include, no
+# extensions.worktreeConfig, and .git has no commondir. The rest of .git (refs, objects, what git keeps for a worktree)
+# is the VM's to write, and the host's git reads it hardened (sandbox 2b). The docker CLI runs with an environment of
 # its own, never one the zone chose; a command's environment goes to its supervisor in a frame, in memory.
 # Usage: broker.py <zone> [<vm.conf>] (default /etc/invz-<zone>/vm.conf; vm.conf.example says what it holds).
 import ctypes
@@ -27,6 +30,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -49,6 +53,9 @@ FILE = (os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC) if hasattr(os, "O_PATH") else 
 # What of a project's .git its VM gets read-only, each pinned beside the project.
 GIT_READ_ONLY = ("config", "hooks", "info")
 CONFIG_MAX = 1 << 20
+# How much a read-only folder (hooks, info) may hold for its check: git makes a dozen files and no folder.
+PART_ENTRIES_MAX = 4096
+PART_DEPTH_MAX = 8
 
 
 class Refused(Exception):
@@ -261,29 +268,80 @@ def worktrees(root, name, uid, path):
         raise Refused(f"no worktrees folder to pin: {error}") from None
 
 
-def includes(fd, path):
-    """Whether the config file at fd includes others ([include] or [includeIf]), read through fd itself, as git reads it:
-    by git's own parser (a header after another on its line, a byte order mark), which reads only, following no include."""
+def config_names(fd, path):
+    """The names the config file at fd sets, lowercased, read through fd itself as git reads it: by git's own parser (a
+    header after another on its line, a byte order mark), which reads only, following no include."""
     with open(os.open(f"/proc/self/fd/{fd}", os.O_RDONLY | os.O_CLOEXEC), "rb") as file:
         text = file.read(CONFIG_MAX + 1)
     if len(text) > CONFIG_MAX:
         raise Refused(f"{shown(path)}/.git/config is larger than {CONFIG_MAX} bytes, too large to check")
     try:
-        ran = subprocess.run(
-            ["git", "config", "--file", "-", "--no-includes", "--null", "--name-only", "--list"],
-            input=text,
-            capture_output=True,
-            timeout=30,
-            cwd="/",
-            env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "LANG": "C.UTF-8", "GIT_CONFIG_NOSYSTEM": "1"},
-        )
+        # From an empty folder of its own, no further than which git looks for a repository: one at / isn't read.
+        with tempfile.TemporaryDirectory(prefix="invz-vm-config-") as empty:
+            ran = subprocess.run(
+                ["git", "config", "--file", "-", "--no-includes", "--null", "--name-only", "--list"],
+                input=text,
+                capture_output=True,
+                timeout=30,
+                cwd=empty,
+                env={
+                    "PATH": "/usr/bin:/bin",
+                    "HOME": "/nonexistent",
+                    "LANG": "C.UTF-8",
+                    "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_CEILING_DIRECTORIES": os.path.dirname(empty),
+                },
+            )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise Refused(f"{shown(path)}/.git/config can't be read by git here: {error}") from None
     if ran.returncode != 0:
         why = ran.stderr.decode("utf-8", "replace").strip()[-200:] or f"exit {ran.returncode}"
         raise Refused(f"{shown(path)}/.git/config isn't config git can read: {why}")
-    names = ran.stdout.decode("utf-8", "replace").split("\0")
-    return any(name.lower().startswith(("include.", "includeif.")) for name in names)
+    return [name.lower() for name in ran.stdout.decode("utf-8", "replace").split("\0") if name]
+
+
+def plain(fd, name, path):
+    """Refused unless all the folder at fd holds is files with no other name and folders: a symlink there names what its
+    read-only mount doesn't cover, and another name for a file in the project is the VM's to write it through."""
+    seen = 0
+
+    def check(at, where, depth):
+        nonlocal seen
+        with os.scandir(at) as entries:
+            for entry in entries:
+                seen += 1
+                if seen > PART_ENTRIES_MAX:
+                    raise Refused(
+                        f"{shown(path)}/.git/{name} holds more than {PART_ENTRIES_MAX} entries, too many to check"
+                    )
+                inside = f"{where}/{entry.name}"
+                why = None
+                info = os.stat(entry.name, dir_fd=at, follow_symlinks=False)
+                if stat.S_ISLNK(info.st_mode):
+                    why = "it's a symlink, which a read-only mount doesn't cover"
+                elif stat.S_ISDIR(info.st_mode):
+                    if depth >= PART_DEPTH_MAX:
+                        why = f"it's more than {PART_DEPTH_MAX} folders deep, too deep to check"
+                    else:
+                        below = os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=at)
+                        try:
+                            check(below, inside, depth + 1)
+                        finally:
+                            os.close(below)
+                elif not stat.S_ISREG(info.st_mode):
+                    why = "it's neither a file nor a folder"
+                elif info.st_nlink != 1:
+                    why = "it has other hard links, which its VM could write it through"
+                if why is not None:
+                    raise Refused(f"{shown(path)}/.git/{shown(inside, 200)} can't be pinned read-only for its VM: {why}")
+
+    top = os.open(f"/proc/self/fd/{fd}", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        check(top, name, 0)
+    except OSError as error:
+        raise Refused(f"{shown(path)}/.git/{name} can't be checked for its VM: {error.strerror}") from None
+    finally:
+        os.close(top)
 
 
 def git_parts(project, uid, path):
@@ -357,11 +415,20 @@ def git_parts(project, uid, path):
                 parts.append(owned(fd, uid, f"{path}/.git/{name}"))
             except Refused as error:
                 raise refused(name, error) from None
-            if name == "config" and includes(parts[-1], path):
-                raise Refused(
-                    f"{shown(path)}/.git/config includes other files ([include] or [includeIf]), which its VM could "
-                    "write: remove them for a VM"
-                )
+            if name != "config":
+                plain(parts[-1], name, path)
+            if name == "config":
+                names = config_names(parts[-1], path)
+                if any(one.startswith(("include.", "includeif.")) for one in names):
+                    raise Refused(
+                        f"{shown(path)}/.git/config includes other files ([include] or [includeIf]), which its VM could "
+                        "write: remove them for a VM"
+                    )
+                if "extensions.worktreeconfig" in names:
+                    raise Refused(
+                        f"{shown(path)}/.git/config sets extensions.worktreeConfig, with which git reads a worktree's "
+                        "config.worktree, which its VM could write: remove it for a VM"
+                    )
     except BaseException:
         for fd in parts:
             os.close(fd)

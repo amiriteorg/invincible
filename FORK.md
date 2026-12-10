@@ -681,12 +681,14 @@ an agent there reaches that project and nothing else of the zone: not its databa
 - **Its git, read-only.** The project's `.git` is pinned the same way and mounted as a folder of its own, which nothing
   in the VM can move or put another `.git` in place of, and its `config`, `hooks` and `info` go to the VM read-only. A
   project without them gets no VM; nor does one whose config includes other files (as git's own parser reads it, which
-  follows none), whose config has another name in the project (a hard link the VM could write it through), or whose
-  `.git` has a `commondir`, which a main repository never has and which would send git's config, hooks and refs where
-  it names. So at a VM's start, the host's git reads no `.git/config` the VM wrote. The rest of `.git` is the VM's to
-  write, which the host's git there checks (below). The workflows' own git on the host runs no hook and no fsmonitor at
-  all (`HOST_GIT`, `fork/workflows/lib/run-checks.mjs`), and the workflows push
-  for their agents, by the commit's own name and never past a deadline: the PR loop and the team push the commit their
+  follows none) or sets `extensions.worktreeConfig` (with which git reads a worktree's `config.worktree`, the VM's to
+  write), whose config has another name in the project (a hard link the VM could write it through), whose `hooks` or
+  `info` hold anything but files of no other name and folders (a symlink names what the read-only mount doesn't cover),
+  or whose `.git` has a `commondir`, which a main repository never has and which would send git's config, hooks and refs
+  where it names. So at a VM's start, nothing the host's git reads in `config`, `hooks` or `info` is the VM's to write.
+  The rest of `.git` is the VM's to write, which the host's git there checks (below). The workflows' own git on the host
+  runs no hook and no fsmonitor at all (`HOST_GIT`, `fork/workflows/lib/run-checks.mjs`), and the workflows push for
+  their agents, by the commit's own name and never past a deadline: the PR loop and the team push the commit their
   checks passed, and the bots their branch's head. An agent in a VM has no credentials to push with.
 - **The host's git in a routed project.** T3's own (every call `VcsProcess` makes, and the driver's, which spawns git
   itself for commits from the UI and a thread's `git worktree add`: `apps/server/src/fork/hostGit.ts`) and the

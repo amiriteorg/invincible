@@ -817,6 +817,64 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "a project whose config has git read config.worktree, or whose hooks or info hold a link, gets no VM",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      const part = (name: string) => NodePath.join(project, ".git", name);
+      const config = NodeFS.readFileSync(part("config"), "utf8");
+      // With it, git also reads each worktree's config.worktree, which the VM can write: set at all, it's refused.
+      const worktreeConfig =
+        /\/proj\/\.git\/config sets extensions\.worktreeConfig, with which git reads a worktree's config\.worktree, which its VM could write: remove it for a VM$/;
+      for (const text of [
+        `${config}[extensions]\n\tworktreeConfig = true\n`,
+        `${config}[Extensions]\n\tWorktreeConfig = false\n`,
+      ]) {
+        NodeFS.writeFileSync(part("config"), text);
+        await refused(t1, { op: "ensure", project }, worktreeConfig);
+      }
+      NodeFS.writeFileSync(part("config"), config);
+      // A read-only part holds files and folders only: a symlink there names what the mount doesn't cover, and a file
+      // with another name in the project is the VM's to write through it.
+      NodeFS.writeFileSync(NodePath.join(project, "payload.sh"), "#!/bin/sh\n");
+      const link = (name: string) =>
+        new RegExp(
+          `/proj/\\.git/${name} can't be pinned read-only for its VM: it's a symlink, which a read-only mount doesn't cover$`,
+        );
+      NodeFS.symlinkSync("../../payload.sh", part("hooks/pre-push"));
+      await refused(t1, { op: "ensure", project }, link("hooks/pre-push"));
+      NodeFS.unlinkSync(part("hooks/pre-push"));
+      NodeFS.mkdirSync(part("hooks/lib"));
+      NodeFS.symlinkSync("../../../payload.sh", part("hooks/lib/common.sh"));
+      await refused(t1, { op: "ensure", project }, link("hooks/lib/common.sh"));
+      NodeFS.unlinkSync(part("hooks/lib/common.sh"));
+      NodeFS.symlinkSync("../../payload.sh", part("info/attributes"));
+      await refused(t1, { op: "ensure", project }, link("info/attributes"));
+      NodeFS.unlinkSync(part("info/attributes"));
+      NodeFS.linkSync(NodePath.join(project, "payload.sh"), part("hooks/post-checkout"));
+      await refused(
+        t1,
+        { op: "ensure", project },
+        /\/proj\/\.git\/hooks\/post-checkout can't be pinned read-only for its VM: it has other hard links, which its VM could write it through$/,
+      );
+      NodeFS.unlinkSync(part("hooks/post-checkout"));
+      NodeAssert.deepEqual(t1.pins(), {});
+      // Files and folders of its own, as git init makes them, are as they should be.
+      NodeFS.writeFileSync(part("hooks/pre-commit.sample"), "#!/bin/sh\n");
+      NodeFS.writeFileSync(part("info/exclude"), "# none\n");
+      const broker = await t1.start();
+      const { reply } = await talk(t1.socketPath, [line({ op: "ensure", project })], { end: true });
+      NodeAssert.deepEqual(await broker.exits, [0], broker.log());
+      NodeAssert.deepEqual(reply, { ok: true, vm: "started" });
+    } finally {
+      t1.done();
+    }
+  },
+);
+
 // The broker's own check of a project's .git parts, for a zone's user given as its uid: one line, the parts or why not.
 const PARTS = `import importlib.util, os, sys
 broker_path, project, uid = sys.argv[1], sys.argv[2], int(sys.argv[3])
