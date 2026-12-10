@@ -797,6 +797,14 @@ NodeTest.test(
       await routed(root, project, undefined, async () => {
         NodeFS.rmSync(NodePath.join(project, ".git", "modules"), { recursive: true });
         NodeAssert.equal(await currentBranch(path), "part");
+        // The VM swaps the worktree's admin folder for a link into a repository of its own: refused, whatever the link.
+        const elsewhere = NodePath.join(root, "elsewhere.git");
+        NodeFS.cpSync(NodePath.join(project, ".git"), elsewhere, { recursive: true });
+        NodeFS.renameSync(admin, `${admin}.real`);
+        NodeFS.symlinkSync(NodePath.join(elsewhere, "worktrees", "w"), admin);
+        await NodeAssert.rejects(currentBranch(path), /worktrees\/w is a symlink/);
+        NodeFS.unlinkSync(admin);
+        NodeFS.renameSync(`${admin}.real`, admin);
         NodeFS.writeFileSync(process.env.INVAPP_VM_ROUTE!, "{ not json");
         await NodeAssert.rejects(currentBranch(path), /the route file .* can't be read/);
       });

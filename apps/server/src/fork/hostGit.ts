@@ -102,13 +102,33 @@ function repositoryOf(at: string) {
   }
 }
 
-/** The gitdir a `.git` file names, resolved, or null where it names none. */
+/**
+ * The gitdir a `.git` file names, read as text: its `..` normalised, no link in or under any `.git` followed (the VM
+ * writes a routed project's), only the folder holding that `.git` resolved. Null where it names none.
+ */
 function gitdirOf(root: string) {
   const named = /^gitdir: (.+)$/m.exec(small(NodePath.join(root, ".git")) ?? "")?.[1]?.trim();
   if (named === undefined) return null;
-  const path = NodePath.resolve(root, named);
-  return real(path) ?? path;
+  const parts = NodePath.resolve(root, named).split("/");
+  const index = parts.indexOf(".git");
+  if (index < 0) return parts.join("/");
+  const holder = real(parts.slice(0, index).join("/") || "/");
+  return holder === null ? parts.join("/") : NodePath.join(holder, ...parts.slice(index));
 }
+
+/** Why `path`, in the project's .git, isn't a folder of its own there, or null. */
+const notAFolder = (path: string) => {
+  try {
+    const stat = NodeFS.lstatSync(path);
+    return stat.isSymbolicLink()
+      ? `${path} is a symlink`
+      : stat.isDirectory()
+        ? null
+        : `${path} isn't a folder`;
+  } catch {
+    return `${path} isn't there`;
+  }
+};
 
 /** Each submodule's own git under `modules`, as git names its folder there, to a depth no repository needs. */
 function submodulesIn(modules: string, prefix = "", depth = 0): ReadonlyArray<string> {
@@ -146,7 +166,7 @@ export function placeOf(at: string, routes: ReadonlyArray<Routed>): HostGitPlace
     routes.find(
       (one) =>
         (gitdir !== null && inside(gitdir, one.git)) ||
-        (repository?.kind === "folder" && real(NodePath.join(repository.root, ".git")) === one.git),
+        (repository?.kind === "folder" && NodePath.join(repository.root, ".git") === one.git),
     );
   if (route === undefined) return { kind: "unrouted" };
   const refused = (reason: string): HostGitPlace => ({ kind: "refused", reason });
@@ -156,7 +176,7 @@ export function placeOf(at: string, routes: ReadonlyArray<Routed>): HostGitPlace
   let gitDir: string;
   if (repository.kind === "link") return refused(`${root}/.git is a symlink`);
   if (repository.kind === "folder") {
-    if (root !== route.project || real(NodePath.join(root, ".git")) !== route.git) {
+    if (root !== route.project || NodePath.join(root, ".git") !== route.git) {
       return refused(`${root} is a repository of its own in ${route.project}'s folders`);
     }
     gitDir = route.git;
@@ -166,11 +186,14 @@ export function placeOf(at: string, routes: ReadonlyArray<Routed>): HostGitPlace
         `${root}/.git names ${gitdir ?? "nothing"}, not one of ${route.project}'s worktrees`,
       );
     }
+    // The admin folder a folder of its own, as git made it: a link there takes git wherever the VM pointed it.
+    const linked = notAFolder(NodePath.join(route.git, "worktrees")) ?? notAFolder(gitdir);
+    if (linked !== null) return refused(linked);
     // GIT_COMMON_DIR rules config and objects, but git (2.39 to 2.55) still takes refs from the commondir file: one
-    // naming another repository is refused, not just outranked.
+    // naming another repository, as text, is refused, not just outranked.
     const common = small(NodePath.join(gitdir, "commondir"))?.trim();
     const named = common === undefined ? null : NodePath.resolve(gitdir, common);
-    if (named === null || (real(named) ?? named) !== route.git) {
+    if (named !== route.git) {
       return refused(`${gitdir}/commondir names ${named ?? "nothing"}, not ${route.git}`);
     }
     gitDir = gitdir;
@@ -187,6 +210,8 @@ export function placeOf(at: string, routes: ReadonlyArray<Routed>): HostGitPlace
   }
   for (const folder of new Set([route.git, gitDir])) {
     const modules = NodePath.join(folder, "modules");
+    const linkedModules = exists(modules) ? notAFolder(modules) : null;
+    if (linkedModules !== null) return refused(linkedModules);
     const unlisted = submodulesIn(modules).find(
       (name) => !route.gitAllow.submodules.includes(name),
     );

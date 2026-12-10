@@ -66,7 +66,8 @@ function routedProjects() {
     const project = real(route.project) ?? route.project;
     return {
       project,
-      git: real(NodePath.join(project, ".git")) ?? NodePath.join(project, ".git"),
+      // Its repository is its own .git, as text: the VM writes what's in it, links too.
+      git: NodePath.join(project, ".git"),
       worktrees: NodePath.join(NodePath.dirname(project), ".worktrees", NodePath.basename(project)),
       worktreeConfig: route.gitAllow?.worktreeConfig === true,
       submodules: Array.isArray(route.gitAllow?.submodules) ? route.gitAllow.submodules : [],
@@ -74,18 +75,51 @@ function routedProjects() {
   });
 }
 
-/** The project's own record of the worktree at `worktree`: its folder under .git/worktrees, or null. */
+/** Why `path`, in the project's .git, isn't a folder of its own there, or null. */
+const notAFolder = (path) => {
+  try {
+    const stat = NodeFS.lstatSync(path);
+    return stat.isSymbolicLink()
+      ? `${path} is a symlink`
+      : stat.isDirectory()
+        ? null
+        : `${path} isn't a folder`;
+  } catch {
+    return `${path} isn't there`;
+  }
+};
+
+/** The gitdir a `.git` file in `folder` names, as text (its `..` normalised, no link followed), or null. */
+const gitdirIn = (folder) => {
+  const named = /^gitdir: (.+)$/m.exec(small(NodePath.join(folder, ".git")) ?? "")?.[1]?.trim();
+  return named === undefined ? null : NodePath.resolve(folder, named);
+};
+
+/**
+ * The project's own record of the worktree at `worktree`: its folder under .git/worktrees whose gitdir names
+ * `worktree`'s .git, as text, or null. Throws where a record is a link, or the worktree's own .git file names the
+ * project's .git with no record to match.
+ */
 function recordOf(git, worktree) {
-  let ids;
+  const own = NodePath.join(worktree, ".git");
+  let ids = [];
   try {
     ids = NodeFS.readdirSync(NodePath.join(git, "worktrees"));
   } catch {
-    return null;
+    // No worktrees recorded.
   }
-  const own = NodePath.join(worktree, ".git");
   for (const id of ids) {
-    const named = small(NodePath.join(git, "worktrees", id, "gitdir"))?.trim();
-    if (named && (real(named) ?? named) === own) return NodePath.join(git, "worktrees", id);
+    const admin = NodePath.join(git, "worktrees", id);
+    const named = small(NodePath.join(admin, "gitdir"))?.trim();
+    if (named && NodePath.resolve(admin, named) === own) {
+      const linked = notAFolder(NodePath.join(git, "worktrees")) ?? notAFolder(admin);
+      if (linked !== null) throw new Error(linked);
+      return admin;
+    }
+  }
+  const named = gitdirIn(worktree);
+  if (named !== null && inside(named, git)) {
+    throw new Error(`${own} names ${named}, which ${git} records as no worktree of its own`);
   }
   return null;
 }
@@ -140,7 +174,7 @@ export function hostGitEnv(cwd, env) {
       // naming another repository is refused, not just outranked.
       const common = small(NodePath.join(record, "commondir"))?.trim();
       const named = common === undefined ? null : NodePath.resolve(record, common);
-      if (named === null || (real(named) ?? named) !== route.git) {
+      if (named !== route.git) {
         throw new Error(`${record}/commondir names ${named ?? "nothing"}, not ${route.git}`);
       }
       place = { route, gitDir: record, workTree: at };
@@ -154,6 +188,8 @@ export function hostGitEnv(cwd, env) {
   }
   if (place === null) return env;
   const { route, gitDir, workTree } = place;
+  const repository = notAFolder(route.git);
+  if (repository !== null) throw new Error(repository);
   if (!route.worktreeConfig) {
     const own = [gitDir, route.git]
       .map((folder) => NodePath.join(folder, "config.worktree"))
@@ -166,6 +202,8 @@ export function hostGitEnv(cwd, env) {
   }
   for (const folder of new Set([route.git, gitDir])) {
     const modules = NodePath.join(folder, "modules");
+    const linkedModules = exists(modules) ? notAFolder(modules) : null;
+    if (linkedModules !== null) throw new Error(linkedModules);
     const unlisted = submodulesIn(modules).find((name) => !route.submodules.includes(name));
     if (unlisted !== undefined) {
       throw new Error(

@@ -229,6 +229,46 @@ describe("host git in a routed project finds its repository by what it checked",
     }),
   );
 
+  it.effect(
+    "no link in or under the project's .git takes host git elsewhere: a worktree's .git file is read as text",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const routed = yield* hostGit(w.routeFile);
+        // A thread's worktree under the server's home, outside the project's folders.
+        const feature = NodePath.join(w.root, "home", "worktrees", "web", "feature");
+        NodeFS.mkdirSync(NodePath.dirname(feature), { recursive: true });
+        git(w.project, "worktree", "add", "-q", "-b", "feature", feature);
+        // The VM swaps the worktree's admin folder for a link into a repository of its own, with an fsmonitor.
+        const elsewhere = NodePath.join(w.root, "elsewhere.git");
+        NodeFS.cpSync(NodePath.join(w.project, ".git"), elsewhere, { recursive: true });
+        const fsmonitor = w.trap("fsmonitor");
+        git(w.root, "--git-dir", elsewhere, "config", "core.fsmonitor", fsmonitor.script);
+        const admin = NodePath.join(w.project, ".git", "worktrees", "feature");
+        NodeFS.renameSync(admin, `${admin}.real`);
+        NodeFS.symlinkSync(NodePath.join(elsewhere, "worktrees", "feature"), admin);
+        refusal(
+          yield* Effect.exit(routed.run(feature, ["status", "--porcelain"])),
+          /worktrees\/feature is a symlink/,
+        );
+        assert.isFalse(fsmonitor.ran(), "the other repository's fsmonitor");
+        NodeFS.unlinkSync(admin);
+        NodeFS.renameSync(`${admin}.real`, admin);
+        // A commondir naming the project's .git only through a link is refused too: it's read as text.
+        NodeFS.symlinkSync(NodePath.join(w.project, ".git"), NodePath.join(w.root, "alias"));
+        NodeFS.writeFileSync(
+          NodePath.join(admin, "commondir"),
+          `${NodePath.join(w.root, "alias")}\n`,
+        );
+        refusal(
+          yield* Effect.exit(routed.run(feature, ["status", "--porcelain"])),
+          /commondir names .*alias, not .*web\/\.git/,
+        );
+        NodeFS.writeFileSync(NodePath.join(admin, "commondir"), "../..\n");
+        assert.equal((yield* routed.run(feature, ["status", "--porcelain"])).exitCode, 0);
+      }),
+  );
+
   it.effect("a worktree's own config is refused unless the route allows it", () =>
     Effect.gen(function* () {
       const w = world();
