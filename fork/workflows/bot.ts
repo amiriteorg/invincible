@@ -8,6 +8,7 @@ import * as NodePath from "node:path";
 import {
   addSpent,
   addressed,
+  agentDriverProblems,
   applyMemory,
   botBranch,
   botBrief,
@@ -25,6 +26,7 @@ import {
   handoffNote,
   handoffTargetProblem,
   keeperBrief,
+  keeperDriverProblem,
   MAX_HOPS,
   MAX_QUESTIONS,
   memoryNotes,
@@ -47,6 +49,7 @@ import {
   roomReport,
   roomThread,
   rosterOf,
+  sameProject,
   selectRunsToStop,
   settleRoom,
   stopNotice,
@@ -86,6 +89,7 @@ const {
 const Thread = Schema.Struct({
   threadId: Schema.String,
   environment: Schema.optional(Schema.String),
+  keeper: Schema.optional(Schema.Boolean),
 });
 const Options = Schema.optional(
   Schema.Array(
@@ -168,7 +172,9 @@ const BranchName = Schema.String.check(
     { expected: "a valid git branch name" },
   ),
 );
-const Project = Schema.String.check(Schema.isPattern(/^\//));
+const Project = Schema.String.check(
+  Schema.isPattern(/^(?:\/|[A-Za-z]:[/\\]|\\\\[^\\/]+[/\\][^\\/]+)/u),
+);
 const Text = Schema.String.check(Schema.isPattern(/\S/));
 const HandoffRef = Schema.Struct({
   branch: Schema.optional(BranchName),
@@ -301,8 +307,31 @@ const bot = workflow(
         const raw = Option.getOrNull(yield* store.entry(botKey(name), Schema.Unknown).get);
         const room = roomThread(Option.getOrNull(yield* roomEntry(payload.project).get));
         const entries = yield* store.entries("bots/", Schema.Unknown);
+        const parsed = readBot(name, raw);
+        let botRecord = parsed.bot;
+        const problems = [...parsed.problems];
+        if (botRecord !== null) {
+          const checked =
+            typeof threads.provider === "function"
+              ? yield* threads.provider(botRecord.agent.instanceId).pipe(
+                  Effect.map((provider) => agentDriverProblems(botRecord!, provider)),
+                  Effect.catch((error: unknown) =>
+                    Effect.succeed([
+                      `Could not verify agent instance ${JSON.stringify(botRecord!.agent.instanceId)}: ${error instanceof Error ? error.message : String(error)}`,
+                    ]),
+                  ),
+                )
+              : [
+                  `Could not verify agent instance ${JSON.stringify(botRecord.agent.instanceId)}: this server cannot look up provider drivers for workflows.`,
+                ];
+          if (checked.length > 0) {
+            problems.push(...checked);
+            botRecord = null;
+          }
+        }
         return {
-          ...readBot(name, raw),
+          bot: botRecord,
+          problems,
           room,
           projectTag: projectTag(payload.project),
           peers: peersOf(entries, payload.project, name, chain),
@@ -313,10 +342,27 @@ const bot = workflow(
     const report = (text: string) =>
       read.room === null
         ? Effect.succeed(false)
-        : Effect.map(
-            agent.try("report", { thread: read.room, brief: text, timeout: "30 minutes" }),
-            (posted: { outcome: string }) => posted.outcome === "done",
-          );
+        : read.room.keeper === false
+          ? Effect.map(
+              step.try(
+                "report",
+                { returns: Schema.Boolean },
+                Effect.as(
+                  threads.post({
+                    thread: read.room,
+                    key: `${run.id}/report`,
+                    text,
+                    role: "assistant",
+                  }),
+                  true,
+                ),
+              ),
+              (posted: { outcome: string }) => posted.outcome === "done",
+            )
+          : Effect.map(
+              agent.try("report", { thread: read.room, brief: text, timeout: "30 minutes" }),
+              (posted: { outcome: string }) => posted.outcome === "done",
+            );
     // The task's thread once listed, and what it spent once counted: once, after its last turn.
     let listed: typeof Listed.Type | null = null;
     let cost: typeof Spent.Type | null = null;
@@ -368,7 +414,7 @@ const bot = workflow(
     const own = read.bot;
     if (own === null)
       return yield* finish("refused", read.problems.join("; "), { notes: [fromNote] });
-    if (own.project !== payload.project) {
+    if (!sameProject(own.project, payload.project)) {
       return yield* finish("refused", `@${name} belongs to another project`, { notes: [fromNote] });
     }
     const lineageProblem = validateHandoffPayload({ name, from: payload.from, hop, chain });
@@ -584,23 +630,38 @@ const bot = workflow(
     const merged = yield* step(
       "remember",
       { returns: Merged },
-      Effect.gen(function* () {
-        // Applied once for the run: a step run again finds its run among those the memory applied (BOTS.md, "Memory").
-        const task = { run: run.id, remember: work.remember, forget: work.forget };
-        let done = applyMemory(null, { ...task, remember: [] });
-        yield* store
-          .entry(memoryKey(name), Schema.Unknown)
-          .update((current: Option.Option<unknown>) => {
-            done = applyMemory(Option.getOrNull(current), task);
-            return done.next;
-          });
-        return {
-          added: done.added.length,
-          forgotten: done.forgotten.length,
-          dropped: done.dropped,
-          refused: done.refused,
-        };
-      }),
+      store.transaction(
+        Effect.gen(function* () {
+          // Re-verify the bot registration still belongs to this project so a deleted/recreated bot cannot inherit stale
+          // memory, in the transaction that writes it: a delete between the two would otherwise be undone.
+          const liveRaw = Option.getOrNull(yield* store.entry(botKey(name), Schema.Unknown).get);
+          const liveProject =
+            liveRaw !== null &&
+            typeof liveRaw === "object" &&
+            "project" in liveRaw &&
+            typeof (liveRaw as { readonly project?: unknown }).project === "string"
+              ? (liveRaw as { readonly project: string }).project
+              : null;
+          if (liveProject === null || !sameProject(liveProject, payload.project)) {
+            return { added: 0, forgotten: 0, dropped: [], refused: [] };
+          }
+          // Applied once for the run: a step run again finds its run among those the memory applied (BOTS.md, "Memory").
+          const task = { run: run.id, remember: work.remember, forget: work.forget };
+          let done = applyMemory(null, { ...task, remember: [] });
+          yield* store
+            .entry(memoryKey(name), Schema.Unknown)
+            .update((current: Option.Option<unknown>) => {
+              done = applyMemory(Option.getOrNull(current), task);
+              return done.next;
+            });
+          return {
+            added: done.added.length,
+            forgotten: done.forgotten.length,
+            dropped: done.dropped,
+            refused: done.refused,
+          };
+        }),
+      ),
     );
 
     let delivery: string | null = null;
@@ -776,17 +837,35 @@ workflow(
         return { room, roster: rosterOf(entries, payload.project) };
       }),
     );
-    const postRoom = (text: string) =>
-      read.room === null
-        ? Effect.succeed(false)
+    const postRoom = (text: string) => {
+      if (read.room === null) return Effect.succeed(false);
+      const formatted = roomReport({ text, runId: run.id });
+      return read.room.keeper === false
+        ? Effect.map(
+            step.try(
+              "report",
+              { returns: Schema.Boolean },
+              Effect.as(
+                threads.post({
+                  thread: read.room,
+                  key: `${run.id}/report`,
+                  text: formatted,
+                  role: "assistant",
+                }),
+                true,
+              ),
+            ),
+            (posted: { outcome: string }) => posted.outcome === "done",
+          )
         : Effect.map(
             agent.try("report", {
               thread: read.room,
-              brief: roomReport({ text, runId: run.id }),
+              brief: formatted,
               timeout: "30 minutes",
             }),
             (posted: { outcome: string }) => posted.outcome === "done",
           );
+    };
     const stopCommand = parseStop(payload.text, read.roster);
     if (stopCommand !== null) {
       const found =
@@ -938,14 +1017,34 @@ workflow(
     if (isCodex(payload.model)) {
       return yield* stop("Codex isn't the keeper's agent: name another instance");
     }
+    const keeperProblem = yield* step(
+      "provider",
+      { returns: Schema.NullOr(Schema.String) },
+      typeof threads.provider === "function"
+        ? threads.provider(payload.model.instanceId).pipe(
+            Effect.map((provider) => keeperDriverProblem(payload.model.instanceId, provider)),
+            Effect.catch((error: unknown) =>
+              Effect.succeed(
+                `Could not verify keeper agent instance ${JSON.stringify(payload.model.instanceId)}: ${error instanceof Error ? error.message : String(error)}`,
+              ),
+            ),
+          )
+        : Effect.succeed(
+            `Could not verify keeper agent instance ${JSON.stringify(payload.model.instanceId)}: this server cannot look up provider drivers for workflows.`,
+          ),
+    );
+    if (keeperProblem !== null) {
+      return yield* stop(keeperProblem);
+    }
     // One room a project: the run claims its entry in one store update, only where nothing is, before any keeper starts.
     const claim = yield* step(
       "claim",
       { returns: Schema.Struct({ go: Schema.Boolean, held: Schema.NullOr(Schema.String) }) },
       Effect.gen(function* () {
         let said = { go: false, held: null as string | null };
+        const nowMs = Date.now();
         yield* roomEntry(payload.project).update((current: Option.Option<unknown>) => {
-          const claimed = claimRoom(Option.getOrNull(current), run.id);
+          const claimed = claimRoom(Option.getOrNull(current), run.id, { nowMs });
           said = { go: claimed.go, held: claimed.held };
           return claimed.next;
         });
@@ -954,7 +1053,7 @@ workflow(
     );
     if (!claim.go) {
       return yield* stop(
-        `${claim.held}: to open another, end that run or delete ${roomKey(payload.project)} from the workflow store`,
+        `${claim.held}: to open another, end that run, or delete the room's thread and use Open room in the Bots panel`,
       );
     }
     // The room's own heredoc terminator, made once: a replay keeps it, so the brief stays the one the keeper was given.

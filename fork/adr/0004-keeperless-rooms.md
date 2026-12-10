@@ -1,6 +1,6 @@
 # 4. Bot rooms without a keeper
 
-- **Status:** Proposed (#145)
+- **Status:** Accepted: #145 carried it, merged 10 Dec 2026 at 08:07 UTC.
 - **Decided:** 9 Dec 2026, around 21:00 UTC, by the orchestrator. Recorded 10 Dec 2026; the orchestrator confirmed the
   facts.
 
@@ -14,7 +14,7 @@ costs the keeper a model turn, and each report another: 1 + 1 turns (#145's coun
 
 On 8 Dec 2026 the owner chose the keeper for the first version.
 
-## Decision (proposed)
+## Decision
 
 A room opened from the apps has no keeper, to save a model turn per message. Keeper rooms stay as they are.
 
@@ -38,4 +38,3 @@ A room opened from the apps has no keeper, to save a model turn per message. Kee
   Bots panel: the web and the desktop app in #145, the phone after it.
 - Two kinds of room share `rooms/<project>` in the workflow store, so code that reads a room handles both.
 - Agents' store tools refuse the `rooms/` and `bots/` keys, so an agent can't mark a thread keeper-less or change a bot.
-- Until #145 merges, none of this is on main. If #145 closes unmerged, this record's status becomes Rejected.
