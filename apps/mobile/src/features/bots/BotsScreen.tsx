@@ -1,0 +1,343 @@
+/* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
+import { useAtomValue } from "@effect/atom-react";
+import { type PendingRoomSendKey } from "@t3tools/client-runtime/bot-room";
+import { botSpendSummary, formatBotUsd, stopBotCommand } from "@t3tools/client-runtime/bots";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { EnvironmentId, type BotListItem } from "@t3tools/contracts";
+import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { AsyncResult } from "effect/reactivity";
+import { useRef, useState } from "react";
+import { View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+
+import { AppBar } from "../../components/ui/AppBar";
+import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
+import * as Dialog from "../../components/ui/Dialog";
+import { EmptyState } from "../../components/ui/EmptyState";
+import { ListActionRow } from "../../components/ui/ListActionRow";
+import { ListSection } from "../../components/ui/ListSection";
+import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
+import { uuidv4 } from "../../lib/uuid";
+import { useEnvironmentQuery } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { useOpenThread } from "../threads/thread-inspector-navigation";
+import { botsScreenState } from "./botsScreenModel";
+import { sendToKeeperlessRoom } from "./roomSend";
+
+export type BotsParams = {
+  readonly environmentId: string;
+  readonly project: string;
+};
+
+const projectName = (project: string) => project.split(/[\\/]/u).filter(Boolean).pop() ?? project;
+
+const failureText = (result: AsyncResult.AsyncResult<unknown, unknown>) => {
+  const error = squashAtomCommandFailure(result as never);
+  return error instanceof Error ? error.message : String(error);
+};
+
+function BotRow(props: {
+  readonly bot: BotListItem;
+  readonly readOnly: boolean;
+  readonly canStop: boolean;
+  readonly onEdit: () => void;
+  readonly onStop: () => void;
+}) {
+  const { bot } = props;
+  const record = bot.record;
+  const caps =
+    record === null
+      ? null
+      : `${record.budget.taskUsd === "none" ? "No per-task cap" : `Task ${formatBotUsd(record.budget.taskUsd)}`} · ${botSpendSummary(bot.spentToday, record.budget.dayUsd)}`;
+  const running = bot.activeRuns.length;
+  return (
+    <View className="gap-1 border-b border-separator px-4 py-3" accessible={false}>
+      <Text
+        className="font-t3-medium text-base text-foreground"
+        accessibilityRole="header"
+      >{`@${bot.name}`}</Text>
+      {record === null ? (
+        <Text className="text-sm text-danger-foreground">{bot.problems.join(" ")}</Text>
+      ) : (
+        <>
+          <Text className="text-sm text-foreground-muted">{`${record.agent.model} · ${record.deliver === "answer" ? "Answers in the room" : record.deliver === "branch" ? "Pushes a branch" : "Opens a pull request"}`}</Text>
+          {caps === null ? null : <Text className="text-sm text-foreground-muted">{caps}</Text>}
+        </>
+      )}
+      {bot.dayReached === null ? null : (
+        <Text className="text-sm text-danger-foreground">Today's cap is reached.</Text>
+      )}
+      {running === 0 ? null : (
+        <Text className="text-sm text-foreground">
+          {running === 1 ? "1 task running" : `${running} tasks running`}
+        </Text>
+      )}
+      <View className="flex-row gap-2 pt-1">
+        <Button
+          size="compact"
+          tone="secondary"
+          label="Edit"
+          accessibilityLabel={`Edit @${bot.name}`}
+          disabled={props.readOnly}
+          onPress={props.onEdit}
+        />
+        {running === 0 ? null : (
+          <Button
+            size="compact"
+            tone="danger"
+            label="Stop"
+            accessibilityLabel={`Stop @${bot.name}`}
+            disabled={!props.canStop}
+            onPress={props.onStop}
+          />
+        )}
+      </View>
+    </View>
+  );
+}
+
+/** A project's bots and its keeper-less room, on the phone and the iPad, over the same RPCs as web's Bots panel. */
+export function BotsScreen({ route }: StaticScreenProps<BotsParams>) {
+  const environmentId = EnvironmentId.make(route.params.environmentId);
+  const { project } = route.params;
+  const navigation = useNavigation();
+  const insets = useSafeAreaInsets();
+  const openThread = useOpenThread();
+  const query = useEnvironmentQuery(
+    serverEnvironment.botsList({ environmentId, input: { project } }),
+  );
+  const canOperate = useAtomValue(serverEnvironment.setBot.permissionAtom(environmentId));
+  const openBotRoom = useAtomCommand(serverEnvironment.openBotRoom, { reportFailure: false });
+  const sendBotMessage = useAtomCommand(serverEnvironment.sendBotMessage, { reportFailure: false });
+  const [opening, setOpening] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [draft, setDraftState] = useState("");
+  const draftRef = useRef("");
+  const pendingKeyRef = useRef<PendingRoomSendKey | null>(null);
+  const setDraft = (text: string) => {
+    draftRef.current = text;
+    setDraftState(text);
+  };
+  const state = botsScreenState({
+    data: query.data,
+    error: query.error,
+    isPending: query.isPending,
+    canOperate,
+  });
+
+  const roomText = async (text: string) => {
+    if (sending) return;
+    setSending(true);
+    const outcome = await sendToKeeperlessRoom({
+      draftText: text,
+      hasNonText: false,
+      pendingKey: pendingKeyRef.current,
+      threadId:
+        state.kind === "ready" && state.list.room !== null ? state.list.room.threadId : project,
+      makeKey: () => `room-${uuidv4()}`,
+      readDraft: () => draftRef.current,
+      setDraft,
+      send: async (trimmed, idempotencyKey) => {
+        const result = await sendBotMessage({
+          environmentId,
+          input: { project, text: trimmed, idempotencyKey },
+        });
+        if (AsyncResult.isFailure(result)) return { ok: false, error: failureText(result) };
+        return {
+          ok: true,
+          runId: result.value.runId,
+          ...(result.value.posted === false && result.value.postError !== undefined
+            ? { postError: result.value.postError }
+            : {}),
+        };
+      },
+      alert: (title, detail) => Dialog.alert(title, detail),
+    });
+    pendingKeyRef.current = outcome.pendingKey;
+    setSending(false);
+    if (outcome.sent) query.refresh();
+  };
+
+  const stop = (botName: string | null) => {
+    void sendBotMessage({
+      environmentId,
+      input: { project, text: stopBotCommand(botName), idempotencyKey: `room-${uuidv4()}` },
+    }).then((result) => {
+      if (AsyncResult.isFailure(result)) Dialog.alert("Could not stop", failureText(result));
+      query.refresh();
+    });
+  };
+
+  const openRoom = () => {
+    if (opening) return;
+    setOpening(true);
+    void openBotRoom({ environmentId, input: { project } }).then((result) => {
+      setOpening(false);
+      if (AsyncResult.isFailure(result))
+        Dialog.alert("Could not open the room", failureText(result));
+      query.refresh();
+    });
+  };
+
+  const editBot = (name: string | null) =>
+    navigation.dispatch(
+      StackActions.push("BotForm", {
+        environmentId,
+        project,
+        ...(name === null ? {} : { name }),
+      }),
+    );
+
+  const body = (() => {
+    switch (state.kind) {
+      case "loading":
+        return <EmptyState variant="plain" title="Loading bots…" detail="One moment." />;
+      case "unsupported":
+        return (
+          <EmptyState
+            variant="plain"
+            title="This server doesn't support bots yet"
+            detail="Update the server on its computer to use bots from this device."
+          />
+        );
+      case "error":
+        return (
+          <EmptyState
+            variant="plain"
+            title="Could not load bots"
+            detail={state.message}
+            actionLabel="Try again"
+            onAction={() => query.refresh()}
+          />
+        );
+      case "workflowsOff":
+        return (
+          <EmptyState
+            variant="plain"
+            title="Workflows are off on this server"
+            detail="Turn on Workflows in Settings, then Labs, on the server's computer to use bots."
+          />
+        );
+      case "unregistered":
+        return (
+          <EmptyState variant="plain" title="Not a project on this server" detail={state.message} />
+        );
+      case "ready": {
+        const { list } = state;
+        const running = list.bots.reduce((total, bot) => total + bot.activeRuns.length, 0);
+        return (
+          <>
+            {state.readOnly ? (
+              <Text className="px-5 pt-3 text-sm text-foreground-muted">
+                This session can read the bots but not change them or send to the room.
+              </Text>
+            ) : null}
+            {list.botWorkflowRegistered && list.roomWorkflowRegistered ? null : (
+              <Text className="px-5 pt-3 text-sm text-danger-foreground">
+                The bot and room workflows aren't loaded on this server. Load them under Workflows,
+                then Definitions, on its computer.
+              </Text>
+            )}
+            <ListSection
+              title="Room"
+              footer={
+                list.room === null
+                  ? "Messages to the room reach its bots. Opening it adds a pinned Room thread."
+                  : list.room.keeper
+                    ? "This room has a keeper agent."
+                    : "No keeper: messages go straight to the room's bots."
+              }
+            >
+              {list.room === null ? (
+                <ListActionRow
+                  label={list.roomClaimedBy === null ? "Open room" : "The room is being opened…"}
+                  icon="plus"
+                  loading={opening}
+                  disabled={!state.roomCanOpen}
+                  onPress={openRoom}
+                />
+              ) : (
+                <ListActionRow
+                  label="Open the Room thread"
+                  icon="bubble.left"
+                  onPress={() => openThread({ environmentId, threadId: list.room!.threadId })}
+                />
+              )}
+            </ListSection>
+            <ListSection
+              title="Bots"
+              footer={list.bots.length === 0 ? "No bots in this project yet." : undefined}
+            >
+              {list.bots.map((bot) => (
+                <BotRow
+                  key={bot.name}
+                  bot={bot}
+                  readOnly={state.readOnly}
+                  canStop={state.canSend}
+                  onEdit={() => editBot(bot.name)}
+                  onStop={() => stop(bot.name)}
+                />
+              ))}
+              <ListActionRow
+                label="Add bot"
+                icon="plus"
+                disabled={state.readOnly}
+                onPress={() => editBot(null)}
+              />
+              {running > 0 ? (
+                <ListActionRow
+                  label="Stop all"
+                  icon="stop.fill"
+                  tone="danger"
+                  disabled={!state.canSend}
+                  onPress={() => stop(null)}
+                />
+              ) : null}
+            </ListSection>
+            {list.room === null ? null : (
+              <View className="gap-2 px-5 pt-4">
+                <TextInput
+                  accessibilityLabel="Room message"
+                  accessibilityHint="Mention a bot, such as @docs, then send."
+                  className="min-h-[88px] rounded-xl border border-separator px-3 py-2 text-base text-foreground"
+                  multiline
+                  editable={state.canSend}
+                  placeholder="@docs check the setup"
+                  value={draft}
+                  onChangeText={setDraft}
+                />
+                <Button
+                  label={sending ? "Sending…" : "Send"}
+                  loading={sending}
+                  disabled={!state.canSend || draft.trim() === ""}
+                  onPress={() => void roomText(draft)}
+                />
+              </View>
+            )}
+          </>
+        );
+      }
+    }
+  })();
+
+  return (
+    <View className="flex-1 bg-screen">
+      <AppBar
+        title="Bots"
+        subtitle={projectName(project)}
+        onBack={() => {
+          if (navigation.canGoBack()) navigation.goBack();
+        }}
+        refresh={{ accessibilityLabel: "Refresh bots", onPress: () => query.refresh() }}
+      />
+      <ScreenScrollView
+        contentInsetAdjustmentBehavior="automatic"
+        contentContainerStyle={{ paddingBottom: insets.bottom + 96 }}
+      >
+        {body}
+      </ScreenScrollView>
+    </View>
+  );
+}

@@ -35,6 +35,7 @@ import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useWorkflowSubjectOpener, workflowSubjectLine } from "./WorkflowSubject";
+import { BotsProjectLinks } from "../bots/BotsProjectLinks";
 
 const TABS = [
   {
@@ -351,6 +352,7 @@ export function WorkflowsScreen() {
           ))}
         </>
       )}
+      <BotsProjectLinks />
     </ScreenScrollView>
   );
 }
