@@ -5,11 +5,13 @@
  * there finds its repository by what was checked here, never by a .git file or commondir; refuses what the VM could have
  * pointed elsewhere or made config of; and runs nothing a config file or an attribute there names.
  */
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { VcsProcessExitError } from "@t3tools/contracts";
+import { GitCommandError, VcsProcessExitError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 
 import { inside, loadRoutes, real, type Routed } from "./vmScope.ts";
@@ -43,6 +45,7 @@ const TAKES_VALUE = new Set([
   "--work-tree",
   "--namespace",
   "--attr-source",
+  "--config-env",
 ]);
 const SELECTORS = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"] as const;
 
@@ -252,104 +255,263 @@ function wherever(input: GitInput) {
 
 const versionOf = (text: string) =>
   /git version (\d+)\.(\d+)/.exec(text)?.slice(1, 3).map(Number) ?? null;
+const atLeast = (version: ReadonlyArray<number>, [major, minor]: readonly [number, number]) =>
+  version[0]! > major || (version[0] === major && version[1]! >= minor);
+// Git 2.54 and later also run the hooks a config names (`hook.<name>.command`), whatever core.hooksPath says.
+const CONFIGURED_HOOKS_SINCE = [2, 54] as const;
 
-/**
- * `run`, VcsProcess's own, with each call in a routed repository checked and run hardened, and refused where it can't
- * be; with no route file named, `run` itself. `version` is git's `--version`, asked once.
- */
-export function routedRun<I extends GitInput, A, E>(
-  run: (input: I) => Effect.Effect<A, E>,
-  options: {
-    readonly routeFile: string | null;
-    readonly owner?: number;
-    readonly platform: NodeJS.Platform;
-    readonly configEnv: ConfigEnv;
-    readonly version: Effect.Effect<string, E>;
-  },
-): (input: I) => Effect.Effect<A, E | VcsProcessExitError> {
-  const { routeFile, platform, configEnv } = options;
-  if (routeFile === null) return run;
-  const owner = options.owner ?? 0;
-  // Why this host's git can't run hardened, or null; asked once, the first time it's needed.
-  let tooOld: string | null | undefined;
-  const versionCheck = Effect.gen(function* () {
-    if (tooOld !== undefined) return tooOld;
-    const text = (yield* options.version).trim();
-    const version = versionOf(text);
-    const [needMajor, needMinor] = ATTR_SOURCE_SINCE;
-    tooOld =
-      version === null
-        ? `git's version can't be read from "${text}"`
-        : version[0]! > needMajor || (version[0] === needMajor && version[1]! >= needMinor)
-          ? null
-          : `this host's git, ${text}, reads a worktree's attributes whatever it's told: it needs git ${needMajor}.${needMinor} or later`;
-    return tooOld;
+/** Root's uid, which the route file, its client and the folders above them must have: in tests, the test's own. */
+export const RouteOwner = Context.Reference<number>("t3/fork/HostGit/RouteOwner", {
+  defaultValue: () => 0,
+});
+
+const execGit = (args: ReadonlyArray<string>, options: NodeChildProcess.ExecFileOptions = {}) =>
+  Effect.callback<{
+    readonly code: number | null;
+    readonly stdout: string;
+    readonly failure: string;
+  }>((resume) => {
+    const child = NodeChildProcess.execFile(
+      "git",
+      [...args],
+      { ...options, encoding: "utf8", maxBuffer: 1024 * 1024 },
+      (error, stdout) => {
+        const code = error === null ? 0 : typeof error.code === "number" ? error.code : null;
+        resume(Effect.succeed({ code, stdout, failure: error === null ? "" : String(error) }));
+      },
+    );
+    return Effect.sync(() => child.kill("SIGKILL"));
   });
-  const refusal = (input: I, reason: string) =>
-    new VcsProcessExitError({
-      operation: input.operation,
-      command: input.command,
-      cwd: input.cwd,
-      argumentCount: input.args.length,
-      exitCode: REFUSED,
-      detail: `invz-vm: ${reason}`,
-    });
-  return (input) =>
-    Effect.gen(function* () {
-      const routes = loadRoutes(routeFile, owner);
-      if (routes.kind === "off") return yield* run(input);
-      if (routes.kind === "refused") return yield* refusal(input, routes.reason);
-      const { folder, named, explicit } = wherever(input);
-      const places = [folder, ...named].map((path) => placeOf(real(path) ?? path, routes.routes));
-      const refused = places.find((place) => place.kind === "refused");
-      if (refused?.kind === "refused") return yield* refusal(input, refused.reason);
-      const place = places.find((one) => one.kind === "routed");
-      if (place?.kind !== "routed") return yield* run(input);
-      const old = yield* versionCheck;
-      if (old !== null) return yield* refusal(input, old);
 
-      let env: NodeJS.ProcessEnv = { ...input.env };
-      // Git itself is told where its repository is, as checked; other commands' gits find it, hardened all the same.
-      if (!explicit && input.command === "git") {
-        env = {
-          ...env,
+// What this host's git is, for a routed repository: asked once, the first time one is placed.
+let asked: { readonly tooOld: string | null; readonly configuredHooks: boolean } | undefined;
+const hostGitVersion = Effect.suspend(() =>
+  asked !== undefined
+    ? Effect.succeed(asked)
+    : Effect.map(execGit(["--version"]), ({ stdout, failure }) => {
+        const text = stdout.trim() || failure;
+        const version = versionOf(text);
+        const [needMajor, needMinor] = ATTR_SOURCE_SINCE;
+        asked = {
+          tooOld:
+            version === null
+              ? `git's version can't be read from "${text}"`
+              : atLeast(version, ATTR_SOURCE_SINCE)
+                ? null
+                : `this host's git, ${text}, reads a worktree's attributes whatever it's told: it needs git ${needMajor}.${needMinor} or later`,
+          configuredHooks: version !== null && atLeast(version, CONFIGURED_HOOKS_SINCE),
+        };
+        return asked;
+      }),
+);
+
+type RoutedCall = Extract<HostGitPlace, { readonly kind: "routed" }> & {
+  readonly env: NodeJS.ProcessEnv;
+};
+
+/** The names of the hooks git's config defines for `place`, or null where they can't be read. */
+const configuredHooksOf = (place: RoutedCall) =>
+  Effect.map(
+    execGit(
+      [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "config",
+        "--null",
+        "--get-regexp",
+        "^hook\\..+\\.(command|event)$",
+      ],
+      {
+        cwd: place.workTree,
+        env: {
+          ...process.env,
+          ...place.env,
+          GIT_INDEX_FILE: undefined,
+          GIT_OBJECT_DIRECTORY: undefined,
+          GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
           GIT_DIR: place.gitDir,
           GIT_COMMON_DIR: place.commonDir,
           GIT_WORK_TREE: place.workTree,
-        };
+          // `git config` alone reads only the file GIT_CONFIG names; every other git reads them all.
+          GIT_CONFIG: undefined,
+        },
+      },
+    ),
+    ({ code, stdout }) => {
+      // Git exits 1 where no key matches.
+      if (code === 1 && stdout === "") return [];
+      if (code !== 0) return null;
+      const names = new Set<string>();
+      for (const record of stdout.split("\0")) {
+        if (record === "") continue;
+        const key = /^hook\.(.+)\.(?:command|event)$/.exec(record.split("\n", 1)[0]!);
+        if (key === null) return null;
+        names.add(key[1]!);
       }
-      for (const [key, value] of HARDENED_GIT_CONFIG) {
-        const added = configEnv({ ...process.env, ...env }, key, value, platform);
-        if (Object.keys(added).length === 0) {
-          return yield* refusal(
-            input,
-            "GIT_CONFIG_COUNT in this server's environment isn't a count",
-          );
-        }
-        env = { ...env, ...added };
+      return [...names];
+    },
+  );
+
+export type HostGitCall =
+  | { readonly kind: "unrouted" }
+  | { readonly kind: "refused"; readonly reason: string }
+  | { readonly kind: "routed"; readonly env: NodeJS.ProcessEnv };
+const unrouted: HostGitCall = { kind: "unrouted" };
+const refused = (reason: string): HostGitCall => ({ kind: "refused", reason });
+
+interface Placing {
+  readonly routeFile: string | null;
+  readonly owner: number;
+  readonly platform: NodeJS.Platform;
+  readonly configEnv: ConfigEnv;
+}
+
+/**
+ * A call's place for the host's git, by the route file: as it is where no route names its repository; else refused,
+ * saying why, or run with `env`: told its repository as checked, its config over every file's, every hook its config
+ * names off, attributes from the empty tree. Its caller turns hooks off on git's command line too, which outranks all.
+ */
+const placementOf = Effect.fnUntraced(function* (input: GitInput, options: Placing) {
+  const { routeFile, owner, platform, configEnv } = options;
+  if (routeFile === null) return unrouted;
+  const routes = loadRoutes(routeFile, owner);
+  if (routes.kind === "off") return unrouted;
+  if (routes.kind === "refused") return refused(routes.reason);
+  const { folder, named, explicit } = wherever(input);
+  const places = [folder, ...named].map((path) => placeOf(real(path) ?? path, routes.routes));
+  const refusal = places.find((place) => place.kind === "refused");
+  if (refusal?.kind === "refused") return refused(refusal.reason);
+  const place = places.find((one) => one.kind === "routed");
+  if (place?.kind !== "routed") return unrouted;
+  const git = yield* hostGitVersion;
+  if (git.tooOld !== null) return refused(git.tooOld);
+  let env: NodeJS.ProcessEnv = { ...input.env };
+  const hardened = (key: string, value: string) => {
+    const added = configEnv({ ...process.env, ...env }, key, value, platform);
+    env = { ...env, ...added };
+    return Object.keys(added).length > 0;
+  };
+  // Git itself is told where its repository is, as checked; other commands' gits find it, hardened all the same.
+  if (!explicit && input.command === "git") {
+    env = {
+      ...env,
+      GIT_DIR: place.gitDir,
+      GIT_COMMON_DIR: place.commonDir,
+      GIT_WORK_TREE: place.workTree,
+    };
+  }
+  const countless = "GIT_CONFIG_COUNT in this server's environment isn't a count";
+  for (const [key, value] of HARDENED_GIT_CONFIG) {
+    if (!hardened(key, value)) return refused(countless);
+  }
+  if (git.configuredHooks) {
+    const hooks = yield* configuredHooksOf({ ...place, env });
+    if (hooks === null) {
+      return refused(
+        `the hooks ${place.commonDir}'s config names can't be read, so they can't be turned off`,
+      );
+    }
+    for (const name of hooks) {
+      if (!hardened(`hook.${name}.enabled`, "false")) return refused(countless);
+    }
+  }
+  const format = /^\s*objectformat\s*=\s*sha256\s*$/im.test(
+    small(NodePath.join(place.commonDir, "config")) ?? "",
+  )
+    ? "sha256"
+    : "sha1";
+  const routed: HostGitCall = {
+    kind: "routed",
+    env: { ...env, GIT_ATTR_SOURCE: EMPTY_TREE[format] },
+  };
+  return routed;
+});
+
+/**
+ * `args` with hooks off on git's command line, which outranks every config file and variable: after git's own options,
+ * so it's the last `-c` for them and wins over one the caller gave (the driver's approved hooks, say).
+ */
+const hooksOff = (args: ReadonlyArray<string>) => {
+  let index = 0;
+  while (index < args.length && args[index]!.startsWith("-")) {
+    index += TAKES_VALUE.has(args[index]!) ? 2 : 1;
+  }
+  return [...args.slice(0, index), "-c", "core.hooksPath=/dev/null", ...args.slice(index)];
+};
+
+/** `run`, VcsProcess's own, with each call placed by the route file: as it is, refused, or run hardened. */
+export function routedRun<I extends GitInput, A, E>(
+  run: (input: I) => Effect.Effect<A, E>,
+  options: Omit<Placing, "owner"> & { readonly owner?: number },
+): (input: I) => Effect.Effect<A, E | VcsProcessExitError> {
+  if (options.routeFile === null) return run;
+  const placing = { ...options, owner: options.owner ?? 0 };
+  return (input) =>
+    Effect.gen(function* () {
+      const placed = yield* placementOf(input, placing);
+      if (placed.kind === "unrouted") return yield* run(input);
+      if (placed.kind === "refused") {
+        return yield* new VcsProcessExitError({
+          operation: input.operation,
+          command: input.command,
+          cwd: input.cwd,
+          argumentCount: input.args.length,
+          exitCode: REFUSED,
+          detail: `invz-vm: ${placed.reason}`,
+        });
       }
-      const format = /^\s*objectformat\s*=\s*sha256\s*$/im.test(
-        small(NodePath.join(place.commonDir, "config")) ?? "",
-      )
-        ? "sha256"
-        : "sha1";
-      env.GIT_ATTR_SOURCE = EMPTY_TREE[format];
-      return yield* run({ ...input, env });
+      const args = input.command === "git" ? hooksOff(input.args) : input.args;
+      return yield* run({ ...input, args, env: placed.env });
     });
 }
 
-/** VcsProcess's `run`, routed by the route file the zone's unit names (INVAPP_VM_ROUTE): root's, so owner 0. */
+const placingHere = Effect.fnUntraced(function* (configEnv: ConfigEnv) {
+  const named = (yield* HostProcess.Environment).INVAPP_VM_ROUTE?.trim();
+  return {
+    routeFile: named === undefined || named === "" ? null : named,
+    owner: yield* RouteOwner,
+    platform: yield* HostProcess.Platform,
+    configEnv,
+  };
+});
+
+/** VcsProcess's `run`, routed by the route file the zone's unit names (INVAPP_VM_ROUTE). */
 export const routing = Effect.fn("HostGit.routing")(function* <I extends GitInput, A, E>(
   run: (input: I) => Effect.Effect<A, E>,
-  options: { readonly configEnv: ConfigEnv; readonly version: Effect.Effect<string, E> },
+  configEnv: ConfigEnv,
 ) {
-  const env = yield* HostProcess.Environment;
-  const platform = yield* HostProcess.Platform;
-  const named = env.INVAPP_VM_ROUTE?.trim();
-  return routedRun(run, {
-    routeFile: named === undefined || named === "" ? null : named,
-    platform,
-    configEnv: options.configEnv,
-    version: options.version,
-  });
+  return routedRun(run, yield* placingHere(configEnv));
+});
+
+/**
+ * GitVcsDriver's own git (it spawns git itself: commits from the UI, `git worktree add`, …), placed as VcsProcess's
+ * calls are, over whatever hooks policy the driver chose: in a routed repository, no hook runs, approved ones included.
+ */
+export const placeDriverCall = Effect.fnUntraced(function* (
+  context: { readonly operation: string; readonly cwd: string; readonly argumentCount: number },
+  spawn: { readonly args: ReadonlyArray<string>; readonly env: NodeJS.ProcessEnv },
+  configEnv: ConfigEnv,
+) {
+  const placing = yield* placingHere(configEnv);
+  if (placing.routeFile === null) return spawn;
+  const placed = yield* placementOf(
+    {
+      operation: context.operation,
+      command: "git",
+      args: spawn.args,
+      cwd: context.cwd,
+      env: spawn.env,
+    },
+    placing,
+  );
+  if (placed.kind === "unrouted") return spawn;
+  if (placed.kind === "refused") {
+    return yield* new GitCommandError({
+      ...context,
+      command: "git",
+      exitCode: REFUSED,
+      detail: `invz-vm: ${placed.reason}`,
+    });
+  }
+  return { args: hooksOff(spawn.args), env: placed.env };
 });

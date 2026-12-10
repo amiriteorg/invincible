@@ -452,18 +452,6 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const { run } = yield* make;
     // The fork's: in a repository whose agents run in its microVM, git hardened, or refused (fork/hostGit.ts).
-    const routed = yield* HostGit.routing(run, {
-      configEnv: gitConfigEnv,
-      version: Effect.map(
-        run({
-          operation: "HostGit.version",
-          command: "git",
-          args: ["--version"],
-          cwd: process.cwd(),
-        }),
-        (output) => output.stdout,
-      ),
-    });
-    return VcsProcess.of({ run: routed });
+    return VcsProcess.of({ run: yield* HostGit.routing(run, gitConfigEnv) });
   }),
 ).pipe(Layer.provide(ProcessRunner.layer));

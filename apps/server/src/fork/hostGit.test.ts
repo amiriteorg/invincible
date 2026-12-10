@@ -4,14 +4,17 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import * as ServerConfig from "../config.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
-import { routedRun } from "./hostGit.ts";
+import { RouteOwner, routedRun } from "./hostGit.ts";
 
 const ME = process.getuid?.() ?? 0;
 
@@ -49,10 +52,10 @@ function world(gitAllow?: { worktreeConfig?: boolean; submodules?: ReadonlyArray
     { mode: 0o644 },
   );
   /** A command the repository's config or attributes could name: it leaves `name` behind if it ever runs. */
-  const trap = (name: string) => {
+  const trap = (name: string, exitCode = 1) => {
     const marker = NodePath.join(root, `${name}-ran`);
     const script = NodePath.join(root, `${name}.sh`);
-    NodeFS.writeFileSync(script, `#!/bin/sh\ntouch ${JSON.stringify(marker)}\nexit 1\n`, {
+    NodeFS.writeFileSync(script, `#!/bin/sh\ntouch ${JSON.stringify(marker)}\nexit ${exitCode}\n`, {
       mode: 0o755,
     });
     return { script, ran: () => NodeFS.existsSync(marker) };
@@ -78,10 +81,6 @@ const hostGit = (routeFile: string | null) =>
           owner: ME,
           platform,
           configEnv: VcsProcess.gitConfigEnv,
-          version: Effect.map(
-            vcs.run({ operation: "HostGit.version", command: "git", args: ["--version"], cwd }),
-            (output) => output.stdout,
-          ),
         })({
           operation: "HostGit.test",
           command: "git",
@@ -92,6 +91,30 @@ const hostGit = (routeFile: string | null) =>
         }),
     };
   }).pipe(Effect.provide(vcsLayer));
+
+const driverLayer = GitVcsDriver.layer.pipe(
+  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-host-git-" })),
+  Layer.provideMerge(VcsProcess.layer),
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+);
+
+/** T3's own git (GitVcsDriver, which spawns git itself) in a zone whose unit names `routeFile`. */
+const withDriver = <A, E>(
+  routeFile: string,
+  body: (driver: GitVcsDriver.GitVcsDriver["Service"]) => Effect.Effect<A, E>,
+) =>
+  Effect.flatMap(Effect.service(GitVcsDriver.GitVcsDriver), body).pipe(
+    Effect.provide(driverLayer),
+    Effect.provideService(HostProcess.Environment, { ...process.env, INVAPP_VM_ROUTE: routeFile }),
+    Effect.provideService(RouteOwner, ME),
+  );
+
+const [gitMajor, gitMinor] = /git version (\d+)\.(\d+)/
+  .exec(NodeChildProcess.execFileSync("git", ["--version"], { encoding: "utf8" }))!
+  .slice(1, 3)
+  .map(Number);
+// Git 2.54 and later also run the hooks a config names (`hook.<name>.command`).
+const CONFIGURED_HOOKS = gitMajor! > 2 || (gitMajor === 2 && gitMinor! >= 54);
 
 const refusal = (exit: { readonly _tag: string }, why: RegExp) => {
   assert.equal(exit._tag, "Failure", "not refused");
@@ -187,6 +210,121 @@ describe("host git in a routed project runs nothing the VM could have written", 
       assert.deepStrictEqual(
         { "merge driver": merge.ran(), "clean filter": clean.ran(), textconv: textconv.ran() },
         { "merge driver": false, "clean filter": false, textconv: false },
+      );
+    }),
+  );
+});
+
+describe("T3's own git (GitVcsDriver) in a routed project runs no hook", () => {
+  const HOOKS = [
+    "pre-commit",
+    "commit-msg",
+    "post-commit",
+    "post-checkout",
+    "reference-transaction",
+  ];
+  /** Every hook armed in `project`, a hook its config names, and an fsmonitor: which of them ran. */
+  const armed = (w: ReturnType<typeof world>, project: string, label: string) => {
+    const hooks = HOOKS.map((name) => {
+      const hook = w.trap(`${label}-${name}`, 0);
+      const at = NodePath.join(project, ".git", "hooks", name);
+      NodeFS.copyFileSync(hook.script, at);
+      NodeFS.chmodSync(at, 0o755);
+      return [name, hook] as const;
+    });
+    const configured = w.trap(`${label}-configured`, 0);
+    git(project, "config", "hook.trap.command", configured.script);
+    git(project, "config", "--add", "hook.trap.event", "pre-commit");
+    git(project, "config", "--add", "hook.trap.event", "post-checkout");
+    git(project, "config", "user.name", "t");
+    git(project, "config", "user.email", "t@t");
+    git(project, "config", "commit.gpgsign", "false");
+    const fsmonitor = w.trap(`${label}-fsmonitor`);
+    git(project, "config", "core.fsmonitor", fsmonitor.script);
+    // A hooks folder a call names on git's command line, as the driver does for push hooks someone approved.
+    const hooksPath = NodePath.join(w.root, `${label}-hooks`);
+    const named = w.trap(`${label}-named-hooks-path`, 0);
+    NodeFS.mkdirSync(hooksPath);
+    NodeFS.copyFileSync(named.script, NodePath.join(hooksPath, "pre-commit"));
+    NodeFS.chmodSync(NodePath.join(hooksPath, "pre-commit"), 0o755);
+    return {
+      hooksPath,
+      ran: () => ({
+        ...Object.fromEntries(hooks.map(([name, hook]) => [name, hook.ran()])),
+        "configured hook": configured.ran(),
+        fsmonitor: fsmonitor.ran(),
+        "hooks path on the command line": named.ran(),
+      }),
+    };
+  };
+  /** What the UI does there: a status, a commit, a thread's worktree, and a commit naming its own hooks. */
+  const fromTheUi =
+    (project: string, thread: string, hooksPath: string) =>
+    (driver: GitVcsDriver.GitVcsDriver["Service"]) =>
+      Effect.gen(function* () {
+        NodeFS.writeFileSync(NodePath.join(project, "file.txt"), "changed\n");
+        const execute = (args: ReadonlyArray<string>) =>
+          driver.execute({ operation: "HostGit.test", cwd: project, args });
+        yield* execute(["status", "--porcelain"]);
+        yield* execute(["add", "file.txt"]);
+        yield* driver.commit(project, "from the UI", "");
+        yield* execute(["worktree", "add", "-q", "-b", "thread", thread]);
+        const own = [
+          "-c",
+          `core.hooksPath=${hooksPath}`,
+          "commit",
+          "--allow-empty",
+          "-q",
+          "-m",
+          "own",
+        ];
+        yield* execute(own);
+      });
+
+  it.effect("a commit from the UI, a thread's worktree and a status run none of them", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const routed = armed(w, w.project, "routed");
+      const unrouted = armed(w, w.other, "unrouted");
+      const thread = NodePath.join(w.projects, ".worktrees", "web", "thread");
+      yield* withDriver(w.routeFile, fromTheUi(w.project, thread, routed.hooksPath));
+      const otherThread = NodePath.join(w.root, "other-thread");
+      yield* withDriver(w.routeFile, fromTheUi(w.other, otherThread, unrouted.hooksPath));
+
+      assert.deepStrictEqual(routed.ran(), {
+        ...Object.fromEntries(HOOKS.map((name) => [name, false])),
+        "configured hook": false,
+        fsmonitor: false,
+        "hooks path on the command line": false,
+      });
+      assert.equal(git(w.project, "log", "-2", "--format=%s"), "own\nfrom the UI");
+      assert.equal(NodeFS.readFileSync(NodePath.join(thread, "file.txt"), "utf8"), "changed\n");
+      // The same calls in a project no route names run every one, as before.
+      assert.deepStrictEqual(unrouted.ran(), {
+        ...Object.fromEntries(HOOKS.map((name) => [name, true])),
+        "configured hook": CONFIGURED_HOOKS,
+        fsmonitor: true,
+        "hooks path on the command line": true,
+      });
+    }),
+  );
+
+  it.effect("a worktree its checks refuse is refused to the driver too", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const worktree = NodePath.join(w.projects, ".worktrees", "web", "one");
+      git(w.project, "worktree", "add", "-q", "-b", "one", worktree);
+      NodeFS.writeFileSync(
+        NodePath.join(w.project, ".git", "worktrees", "one", "commondir"),
+        `${NodePath.join(w.root, "elsewhere.git")}\n`,
+      );
+      refusal(
+        yield* Effect.exit(
+          withDriver(w.routeFile, (driver) =>
+            driver.execute({ operation: "HostGit.test", cwd: worktree, args: ["status"] }),
+          ),
+        ),
+        /commondir names/,
       );
     }),
   );
