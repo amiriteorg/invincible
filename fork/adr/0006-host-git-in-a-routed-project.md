@@ -98,8 +98,14 @@ names. PR 1 pins each of these with a test.
   2. **T3's reads on the host's repository**: VcsProcess and the driver place a routed project's reads (the diff panel,
      status, checkpoints) on it, fetching when the VM's `HEAD` or a branch moves (read as data). Red: the `FETCH_HEAD`
      link, the `commondir` race (27 of 300 today) and alternates reach nothing, since no host git opens the VM's `.git`.
+     The probes the host makes of its own git (its version, its own config) get a deadline, and a caller's deadline
+     covers placement as well as the call ([CodeRabbit on
+     #199](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880278090)).
   3. **T3's writes in the VM**: a commit from the UI, a thread's `git worktree add`, restoring a checkpoint, through
-     `client.py`; refused, saying so, where the VM can't run them.
+     `client.py`; refused, saying so, where the VM can't run them. A thread's worktree follows the route's `gitAllow`
+     before it's set up: sparse checkout (which writes `config.worktree`) and submodules are refused, saying so, before
+     anything is made, never half-made and left registered ([CodeRabbit on
+     #199](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880278099)).
   4. **The workflows**: `host-git.mjs` fetches into the host's repository and pushes from it; worktrees and merges run
      in the VM, with checks (sandbox step 4).
   5. **The gate**: 2b's refusals narrowed to what the host still reads, and `HOST_HARDENED` set.
