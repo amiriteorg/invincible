@@ -830,18 +830,24 @@ NodeTest.test(
  * active (seconds since boot, or null for never) and its restarts.
  */
 function runnerHealth(
-  samples: ReadonlyArray<{ at: number; state: string; entered: number | null; restarts?: number }>,
+  samples: ReadonlyArray<{
+    at: number;
+    state: string;
+    entered: number | null;
+    restarts?: number;
+    memoryMax?: string;
+  }>,
 ) {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-runner-health-"));
   // Made by systemd before each look (RuntimeDirectory=), and kept between them (RuntimeDirectoryPreserve=yes).
   NodeFS.mkdirSync(NodePath.join(dir, "state"));
   try {
-    return samples.map(({ at, state, entered, restarts = 0 }) => {
+    return samples.map(({ at, state, entered, restarts = 0, memoryMax = "68719476736" }) => {
       NodeFS.writeFileSync(
         NodePath.join(dir, "systemctl"),
         `#!/bin/sh\ncase "$*" in\n*ActiveState*) echo ${state} ;;\n` +
           `*ActiveEnterTimestampMonotonic*) echo ${entered === null ? 0 : entered * 1_000_000} ;;\n` +
-          `*NRestarts*) echo ${restarts} ;;\nesac\n`,
+          `*NRestarts*) echo ${restarts} ;;\n*MemoryMax*) echo ${memoryMax} ;;\nesac\n`,
         { mode: 0o755 },
       );
       NodeFS.writeFileSync(NodePath.join(dir, "uptime"), `${at}.25 1.00\n`);
@@ -940,6 +946,45 @@ NodeTest.test(
     } finally {
       NodeFS.rmSync(dir, { recursive: true, force: true });
     }
+  },
+);
+
+// 10 Dec: two global OOMs (01:55, 22:03) each killed a gate worker while the gate's unit had no memory cap at all, unlike
+// the machine's other runners. The cap is setup.sh's, and the health check alerts while it isn't in place.
+NodeTest.test(
+  "the gate runner's unit is capped (MemoryHigh 56G, MemoryMax 64G), and its health alerts while it isn't",
+  () => {
+    const setup = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "runner/setup.sh"), "utf8");
+    const dropIn = setup.slice(setup.indexOf("<< CONF"), setup.indexOf("\nCONF\n")).split("\n");
+    for (const line of ["MemoryHigh=56G", "MemoryMax=64G"])
+      NodeAssert.ok(dropIn.includes(line), line);
+    // Uncapped (systemd shows infinity) or unreadable: an alert, even while the runner runs steadily.
+    for (const memoryMax of ["infinity", ""]) {
+      const uncapped = runnerHealth([
+        { at: 1000, state: "active", entered: 500, memoryMax },
+        { at: 1300, state: "active", entered: 500, memoryMax },
+      ]);
+      NodeAssert.deepEqual(
+        uncapped.map((ran) => ran.status),
+        [1, 1],
+      );
+      NodeAssert.match(
+        uncapped[1]!.stderr,
+        /gate runner actions\.runner\.x\.service has no memory cap \(MemoryMax [^)]*\): setup\.sh's drop-in isn't in place/u,
+      );
+    }
+    // Down and uncapped: both said. Capped again: steady, no alert, the steady look kept all along.
+    const both = runnerHealth([
+      { at: 1000, state: "active", entered: 500, memoryMax: "infinity" },
+      { at: 1700, state: "failed", entered: 500, memoryMax: "infinity" },
+      { at: 1800, state: "active", entered: 500 },
+    ]);
+    NodeAssert.deepEqual(
+      both.map((ran) => ran.status),
+      [1, 1, 0],
+    );
+    NodeAssert.match(both[1]!.stderr, /hasn't run steadily for 11 minutes/u);
+    NodeAssert.match(both[1]!.stderr, /has no memory cap/u);
   },
 );
 
