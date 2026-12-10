@@ -885,31 +885,63 @@ const ROUTED = [
   /^yield\* HostGit\.routing\(/,
 ];
 
-/** Each git the server's source names for a spawn that isn't run through a routed binding: `file how`, and its line. */
-const gitOutsideTheLayers = () =>
-  serverSource().flatMap((file) => {
-    const text = source(file);
-    const site = (at: number, how: string) => ({
-      site: `${file} ${how}`,
-      line: text.slice(0, at).split("\n").length,
-    });
-    const named = [...text.matchAll(/\b(?:command|executable):\s*"git"/g)].flatMap((match) => {
-      const before = text.slice(0, openingBrace(text, match.index));
-      // An error's account of a call runs nothing.
-      if (/\bnew\s+[\w.]+\(\s*$/.test(before)) return [];
-      const run = /(\w+)\s*\.\s*run\(\s*$/.exec(before)?.[1];
-      const called = run ?? /(\w+)\(\s*$/.exec(before)?.[1];
-      const bound = called === undefined ? undefined : bindingOf(text, match.index, called);
-      if (bound !== undefined && ROUTED.some((form) => form.test(bound))) return [];
-      return [
-        site(match.index, called === undefined ? "value" : run ? `${run}.run(` : `${called}(`),
-      ];
-    });
-    const given = [...text.matchAll(/([\w.]+)\(\s*"git"\s*[,)]/g)].map((match) =>
-      site(match.index, `${match[1]}("git"`),
-    );
-    return [...named, ...given];
+// git as a string, by its name or a path to it, in any quotes; and a shell line that starts it.
+const GIT = String.raw`(?<quote>["'\x60])(?:[^"'\x60\n]*[/\\])?git(?:\.exe)?\k<quote>`;
+const GIT_LINE = String.raw`["'\x60](?:[^"'\x60\n]*[/\\])?git\s`;
+const all = (text: string, pattern: string) => text.matchAll(new RegExp(pattern, "g"));
+
+/** Each git `text`, the source of `file`, names for a spawn that isn't run through a routed binding: `file how`, and its line. */
+const gitSitesIn = (file: string, text: string) => {
+  const site = (at: number, how: string) => ({
+    site: `${file} ${how}`,
+    line: text.slice(0, at).split("\n").length,
   });
+  const named = [...all(text, String.raw`\b(?:command|executable):\s*${GIT}`)].flatMap((match) => {
+    const before = text.slice(0, openingBrace(text, match.index));
+    // An error's account of a call runs nothing.
+    if (/\bnew\s+[\w.]+\(\s*$/.test(before)) return [];
+    const run = /(\w+)\s*\.\s*run\(\s*$/.exec(before)?.[1];
+    const called = run ?? /(\w+)\(\s*$/.exec(before)?.[1];
+    const bound = called === undefined ? undefined : bindingOf(text, match.index, called);
+    if (bound !== undefined && ROUTED.some((form) => form.test(bound))) return [];
+    return [site(match.index, called === undefined ? "value" : run ? `${run}.run(` : `${called}(`)];
+  });
+  const given = [...all(text, String.raw`([\w.]+)\(\s*(?<literal>${GIT})\s*[,)]`)].map((match) =>
+    site(match.index, `${match[1]}(${match.groups!.literal}`),
+  );
+  // A constant naming git is a spawn's wherever it goes, which this can't follow.
+  const constants = [...all(text, String.raw`\b(?:const|let|var)\s+(\w+)\s*=\s*${GIT}`)].map(
+    (match) => site(match.index, `const ${match[1]}`),
+  );
+  const lines = [
+    ...[...all(text, String.raw`([\w.$]+)\(\s*${GIT_LINE}`)]
+      .filter((match) => !/\bnew\s+$/.test(text.slice(0, match.index)))
+      .map((match) => site(match.index, `${match[1]}("git …"`)),
+    ...[...all(text, String.raw`["'\x60]-\w*c["'\x60]\s*,\s*${GIT_LINE}`)].map((match) =>
+      site(match.index, `-c "git …"`),
+    ),
+    ...[...all(text, String.raw`([\w.$]+)\x60(?:[^\x60\n]*[/\\])?git\s`)].map((match) =>
+      site(match.index, `${match[1]}\`git …\``),
+    ),
+  ];
+  return [...named, ...given, ...constants, ...lines];
+};
+
+/** Each git the server's source names for a spawn that isn't run through a routed binding. */
+const gitOutsideTheLayers = () => serverSource().flatMap((file) => gitSitesIn(file, source(file)));
+
+// A probe per way a spawn can name git, each a source file of its own: the guard sees every one.
+const PROBES: ReadonlyArray<readonly [form: string, text: string]> = [
+  ["in single quotes", `spawn('git', ["status"]);`],
+  ["as a template literal", 'spawn(`git`, ["status"]);'],
+  ["by a constant", `const GIT = "git";\nspawn(GIT, ["status"]);`],
+  ["by its path", `NodeChildProcess.execFile("/usr/bin/git", ["status"]);`],
+  ["as a command in single quotes", `run({ command: 'git', args: ["status"] });`],
+  ["in a shell line", `NodeChildProcess.execSync("git status");`],
+  ["in a shell line a template builds", "NodeChildProcess.exec(`git ${command}`);"],
+  ["in a line for sh -c", `spawn("sh", ["-c", "git status"]);`],
+  ["in a tagged template", "ChildProcess.make`git status`;"],
+];
 
 // The rest, each with why it needn't be routed. A git spawn upstream adds fails here until it's routed, or listed.
 const NOT_ROUTED: ReadonlyArray<readonly [site: string, why: string]> = [
@@ -952,10 +984,25 @@ const NOT_ROUTED: ReadonlyArray<readonly [site: string, why: string]> = [
     'packages/shared/src/shell.ts resolveExecutable("git"',
     "finds git's path on macOS; runs no git",
   ],
+  [
+    "packages/shared/src/shell.ts const MACOS_GIT_SHIM",
+    "the xcrun shim's path, which git's resolved path is compared with; runs no git",
+  ],
   ["packages/source-control-testing/src/TestSourceControlHost.ts run(", "a test double"],
 ];
 
 describe("every git the server spawns goes through fork/hostGit.ts", () => {
+  it("the check sees git however a spawn names it, and a routed run's in any quotes as routed", () => {
+    const unseen = PROBES.filter(([, text]) => gitSitesIn("probe.ts", text).length !== 1);
+    assert.deepStrictEqual(
+      unseen.map(([form]) => `git ${form}`),
+      [],
+    );
+    const routed =
+      "const vcs = yield* VcsProcess.VcsProcess;\nvcs.run({ command: 'git', args: [] });";
+    assert.deepStrictEqual(gitSitesIn("probe.ts", routed), []);
+  });
+
   it("each runs through VcsProcess, SourceControlHost's process or HostGit.routing, or is listed with why", () => {
     const found = gitOutsideTheLayers();
     assert.deepStrictEqual(
