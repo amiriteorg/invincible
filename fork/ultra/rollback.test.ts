@@ -424,7 +424,7 @@ NodeTest.test(
         '. "$LIB/switch.sh"',
         "open_lock",
         "flock 9",
-        'roll_back "$NOW"',
+        'roll_back "$@"',
       ])
         NodeAssert.ok(rollback.split("\n").includes(line), line);
     } finally {
@@ -463,6 +463,53 @@ NodeTest.test(
     }
   },
 );
+
+// A deploy or rollback outlives its job, so a rollback whose answer was lost may be run again.
+NodeTest.test(
+  "a rollback run again goes back no further: the hold refuses it, and current stays",
+  host,
+  async () => {
+    const C = sha(3);
+    const z = await zone({ [A]: {}, [B]: {}, [C]: {} });
+    try {
+      z.live(A);
+      NodeAssert.equal(z.run(`switch_to ${B}`).status, 0);
+      NodeAssert.equal(z.run(`switch_to ${C}`).status, 0);
+      const back = z.run("roll_back --now");
+      NodeAssert.equal(back.status, 0, back.stdout + back.stderr);
+      NodeAssert.equal(z.read.current(), `releases/${B}`);
+      const again = z.run("roll_back --now");
+      NodeAssert.equal(again.status, 1, again.stdout + again.stderr);
+      NodeAssert.match(
+        again.stderr,
+        new RegExp(`already rolled back from ${C}; a person removes .*rollback\\.hold first`, "u"),
+      );
+      NodeAssert.equal(z.read.current(), `releases/${B}`);
+      NodeAssert.equal(z.read.started(), B);
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test("roll_back --from <sha> goes back only from that release", host, async () => {
+  const z = await zone({ [A]: {}, [B]: {} });
+  try {
+    z.live(A);
+    NodeAssert.equal(z.run(`switch_to ${B}`).status, 0);
+    const wrong = z.run(`roll_back --now --from ${A}`);
+    NodeAssert.equal(wrong.status, 1, wrong.stdout + wrong.stderr);
+    NodeAssert.match(wrong.stderr, /current is 222222222222, not 111111111111 \(--from\)/u);
+    NodeAssert.equal(z.read.current(), `releases/${B}`);
+    NodeAssert.ok(!NodeFS.existsSync(z.at("opt", "rollback.hold")), "refused, it holds nothing");
+    NodeAssert.equal(z.run("roll_back --from main").status, 2);
+    const right = z.run(`roll_back --now --from ${B}`);
+    NodeAssert.equal(right.status, 0, right.stdout + right.stderr);
+    NodeAssert.equal(z.read.current(), `releases/${A}`);
+  } finally {
+    z.done();
+  }
+});
 
 NodeTest.test(
   "no rollback where the release before has no snapshot to put back or compare",
@@ -626,8 +673,12 @@ NodeTest.test(
       const back = z.run("roll_back");
       NodeAssert.equal(back.status, 0, back.stdout + back.stderr);
       NodeAssert.equal(z.read.current(), `releases/${A}`);
-      // And a rollback from A doesn't go to C, which was gone back from, nor to B.
+      // And a rollback from A doesn't go to C, which was gone back from, nor to B (the hold, which refuses first, set
+      // aside for it: the history's answer is what this asks).
+      const hold = z.at("opt", "rollback.hold");
+      NodeFS.renameSync(hold, `${hold}.aside`);
       const again = z.run("roll_back");
+      NodeFS.renameSync(`${hold}.aside`, hold);
       NodeAssert.equal(again.status, 1);
       NodeAssert.match(
         again.stderr,
