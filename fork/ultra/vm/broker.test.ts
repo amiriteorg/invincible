@@ -252,6 +252,13 @@ function zone(options: { user?: string; settings?: string[] } = {}) {
     NodeFS.mkdirSync(folder, { recursive: true });
   }
   NodeFS.writeFileSync(NodePath.join(projects, "proj/marker"), "A\n");
+  // Each project a git folder, as a zone's are: its VM gets .git/config, hooks and info read-only.
+  for (const name of ["proj", "proj2"]) {
+    const git = NodePath.join(projects, name, ".git");
+    NodeFS.mkdirSync(NodePath.join(git, "hooks"), { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(git, "info"));
+    NodeFS.writeFileSync(NodePath.join(git, "config"), "[core]\n\trepositoryformatversion = 0\n");
+  }
   NodeFS.mkdirSync(NodePath.join(dir, "sockets"));
   NodeFS.writeFileSync(NodePath.join(dir, "driver.py"), DRIVER);
   NodeFS.writeFileSync(
@@ -633,6 +640,9 @@ NodeTest.test(
         [
           `type=bind,source=<dir>/state/${id}/project,target=<dir>/home/projects/proj`,
           `type=bind,source=<dir>/state/${id}/worktrees,target=<dir>/home/projects/.worktrees/proj`,
+          `type=bind,source=<dir>/state/${id}/git-config,target=<dir>/home/projects/proj/.git/config,readonly`,
+          `type=bind,source=<dir>/state/${id}/git-hooks,target=<dir>/home/projects/proj/.git/hooks,readonly`,
+          `type=bind,source=<dir>/state/${id}/git-info,target=<dir>/home/projects/proj/.git/info,readonly`,
           "type=bind,source=<here>/sv.py,target=/invz/sv.py,readonly",
         ],
       );
@@ -652,6 +662,58 @@ NodeTest.test(
           .sort(),
         ["docker"],
       );
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a project's .git/config, hooks and info go to its VM read-only, each as checked; one that isn't is refused",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      const git = NodePath.join(project, ".git");
+      const part = (name: string) => NodePath.join(git, name);
+      // A symlink in place of the config is never followed, whatever it names.
+      NodeFS.renameSync(part("config"), part("config.real"));
+      NodeFS.symlinkSync(part("config.real"), part("config"));
+      await refused(t1, { op: "ensure", project }, /\.git\/config can't be pinned read-only/);
+      NodeFS.unlinkSync(part("config"));
+      NodeFS.renameSync(part("config.real"), part("config"));
+      // Nor in place of the hooks, which may be missing no more than the config.
+      NodeFS.renameSync(part("hooks"), part("hooks.real"));
+      NodeFS.symlinkSync(part("hooks.real"), part("hooks"));
+      await refused(t1, { op: "ensure", project }, /\.git\/hooks can't be pinned read-only/);
+      NodeFS.unlinkSync(part("hooks"));
+      await refused(t1, { op: "ensure", project }, /\.git\/hooks can't be pinned read-only/);
+      NodeFS.renameSync(part("hooks.real"), part("hooks"));
+      // A project with no .git: its VM could make one, with hooks the host's git would run.
+      NodeFS.renameSync(git, `${git}.away`);
+      await refused(t1, { op: "ensure", project }, /\.git can't be pinned read-only/);
+      NodeFS.renameSync(`${git}.away`, git);
+      NodeAssert.deepEqual(t1.pins(), {});
+      // As it should be: each pinned as it was checked, and mounted read-only over the project's own.
+      const broker = await t1.start();
+      const { reply } = await talk(t1.socketPath, [line({ op: "ensure", project })], { end: true });
+      NodeAssert.deepEqual(await broker.exits, [0], broker.log());
+      NodeAssert.deepEqual(reply, { ok: true, vm: "started" });
+      const pins = t1.pins();
+      const run = t1.runs()[0]!.argv;
+      for (const name of ["config", "hooks", "info"]) {
+        const target = Object.keys(pins).find((one) => one.endsWith(`/git-${name}`));
+        NodeAssert.ok(
+          target !== undefined,
+          `no pin of .git/${name}: ${Object.keys(pins).join(" ")}`,
+        );
+        NodeAssert.equal(pins[target], part(name));
+        NodeAssert.ok(
+          run.includes(`type=bind,source=${target},target=${part(name)},readonly`),
+          run.join(" "),
+        );
+      }
     } finally {
       t1.done();
     }
@@ -1242,7 +1304,7 @@ NodeTest.test(
         { op: "stop", project },
         /^docker inspect: Cannot connect to the Docker daemon/,
       );
-      NodeAssert.equal(Object.keys(t1.pins()).length, 2);
+      NodeAssert.equal(Object.keys(t1.pins()).length, 5);
     } finally {
       t1.done();
     }
@@ -1416,7 +1478,7 @@ NodeTest.test(
       );
       NodeAssert.deepEqual(await broker.exits, [0], broker.log());
       NodeAssert.deepEqual(reply, { ok: true, vm: "started" });
-      NodeAssert.equal(Object.keys(t1.pins()).length, 2);
+      NodeAssert.equal(Object.keys(t1.pins()).length, 5);
     } finally {
       t1.done();
     }
@@ -1513,7 +1575,7 @@ NodeTest.test(
       NodeAssert.match(reply.error ?? "", /^docker run: .*failed to create task/);
       NodeAssert.equal(
         Object.keys(t1.pins()).length,
-        2,
+        5,
         "the pins went while the VM was still there",
       );
       NodeFS.rmSync(NodePath.join(t1.dir, "rm-fails"));
