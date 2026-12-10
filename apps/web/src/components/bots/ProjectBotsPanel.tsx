@@ -2,6 +2,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   botsListRefreshSignature,
+  botsCeilingSignature,
   botSpendSummary,
   botsUnsupportedByServer,
   formatBotUsd,
@@ -275,6 +276,18 @@ export function ProjectBotsPanel({
     // The subscription's first frame only catches up with the list just fetched.
     if (seen !== "") refreshForRuns();
   }, [runsSignature, refreshForRuns]);
+  // bots.list's ceilingInstanceIds come from the server's provider config, so a change there makes the list stale.
+  const ceilingSignature = botsCeilingSignature(
+    useAtomValue(serverEnvironment.configValueAtom(environmentId)),
+  );
+  const seenCeilingSignature = useRef(ceilingSignature);
+  const refreshList = query.refresh;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refetches bots.list when the server's provider config, which it derives ceilingInstanceIds from, changes
+  useEffect(() => {
+    if (seenCeilingSignature.current === ceilingSignature) return;
+    seenCeilingSignature.current = ceilingSignature;
+    refreshList();
+  }, [ceilingSignature, refreshList]);
 
   const deleteBot = useAtomCommand(serverEnvironment.deleteBot);
   const openBotRoom = useAtomCommand(serverEnvironment.openBotRoom);
