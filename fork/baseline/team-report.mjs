@@ -13,6 +13,7 @@ export const ASKED_FLOOR = 0.05;
 export const SHARED_SAFETY_FLOOR = -0.1;
 export const DEFAULT_BOOTSTRAP_SAMPLES = 10_000;
 export const DEFAULT_BOOTSTRAP_SEED = "team-report-bootstrap-v1";
+export const PROTOCOL_ARMS = ["A", "B", "C", "D", "E"];
 const EPS = 1e-12;
 
 const HARNESS_DEFAULT_ARM = {
@@ -165,13 +166,12 @@ export function scoreRun(run, { budget = null } = {}) {
  * within each stratum ("files", "shared"), rank eligible candidates by sha256(seedSha256 + "\n" + id)
  * and take the first `strata[stratum]` ids, returning the combined sorted list.
  */
-export function drawStratifiedSample(candidates, { seedSha256, strata, excluded = {} }) {
-  const excludedSet = new Set(Object.keys(excluded ?? {}));
+export function drawStratifiedSample(candidates, { seedSha256, strata }) {
   const picked = [];
   for (const stratum of ["files", "shared"]) {
     const want = strata?.[stratum] ?? 0;
     const pool = candidates
-      .filter((c) => c.split === stratum && !excludedSet.has(c.id))
+      .filter((c) => c.split === stratum)
       .map((c) => ({ id: c.id, key: sha256Hex(`${seedSha256}\n${c.id}`) }))
       .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.id.localeCompare(b.id)));
     if (pool.length < want) {
@@ -250,6 +250,20 @@ export function validateSplits(splits, manifest) {
       }
     }
   }
+  // A held-out split is a claim's: its draw must be checkable, from its pinned pool and strata, with shared tasks in it.
+  if (splits.split === "heldout") {
+    if (!Array.isArray(splits.candidates) || splits.candidates.length === 0) {
+      errors.push("splits.candidates: a held-out split pins its candidate pool");
+    }
+    const counts = splits.strata ?? {};
+    for (const stratum of ["files", "shared"]) {
+      if (!Number.isInteger(counts[stratum]) || counts[stratum] < 1) {
+        errors.push(
+          `splits.strata.${stratum}: a held-out split draws at least one ${stratum} task`,
+        );
+      }
+    }
+  }
   // When the full candidate pool and stratum counts are pinned, verify candidate integrity and exact draw equality.
   if (
     validSeedSha !== null &&
@@ -280,15 +294,15 @@ export function validateSplits(splits, manifest) {
       }
     }
     try {
+      // A drawn group validation leaves out moves to `excluded`: the set shrinks, and no candidate ever refills it.
       const expected = drawStratifiedSample(splits.candidates, {
         seedSha256: validSeedSha,
         strata: splits.strata,
-        excluded: splits.excluded,
       });
-      const actual = [...splits.tasks].sort();
+      const actual = [...new Set([...splits.tasks, ...excludedIds])].sort();
       if (expected.length !== actual.length || expected.some((id, index) => id !== actual[index])) {
         errors.push(
-          `splits.tasks does not match seeded draw from splits.candidates (${actual.length} actual vs ${expected.length} drawn)`,
+          `splits.tasks with splits.excluded does not match seeded draw from splits.candidates (${actual.length} actual vs ${expected.length} drawn)`,
         );
       }
     } catch (error) {
@@ -503,10 +517,25 @@ export function analyzeTeamReport({
           `${label}: ${taskId} arm ${arm} is not a scored run (outcome=${record.outcome}, pass=${record.pass})`,
         );
       }
-      if (scored.usd !== null && scored.usd < 0) {
+      // A run without a recorded cost or wall time can't be scored alike across arms (a rival's missing telemetry
+      // would count as its failure), so the report refuses to conclude rather than discount it.
+      if (
+        record.interventions !== undefined &&
+        record.interventions !== null &&
+        !(Number.isInteger(record.interventions) && record.interventions >= 0)
+      ) {
+        completenessErrors.push(
+          `${label}: ${taskId} arm ${arm} has invalid interventions (${JSON.stringify(record.interventions)})`,
+        );
+      }
+      if (scored.usd === null) {
+        completenessErrors.push(`${label}: ${taskId} arm ${arm} has no recorded usd`);
+      } else if (scored.usd < 0) {
         completenessErrors.push(`${label}: ${taskId} arm ${arm} has negative usd (${scored.usd})`);
       }
-      if (scored.wallMinutes !== null && scored.wallMinutes < 0) {
+      if (scored.wallMinutes === null) {
+        completenessErrors.push(`${label}: ${taskId} arm ${arm} has no recorded wallMinutes`);
+      } else if (scored.wallMinutes < 0) {
         completenessErrors.push(
           `${label}: ${taskId} arm ${arm} has negative wallMinutes (${scored.wallMinutes})`,
         );
@@ -544,7 +573,25 @@ export function analyzeTeamReport({
   }
 
   const isHeldoutSplit = splits !== null && splits.split === "heldout";
-  const developmentOnly = !isHeldoutSplit || targetTasks.length < minHeldoutTasks;
+  // BEST is the precommitted analysis alone (the ADR): any other arms, candidate, passes or bootstrap is exploration.
+  const protocolDeviations = [
+    ...(arms.length === PROTOCOL_ARMS.length && PROTOCOL_ARMS.every((arm) => arms.includes(arm))
+      ? []
+      : [`arms are [${arms.join(", ")}], not the protocol's [${PROTOCOL_ARMS.join(", ")}]`]),
+    ...(candidateArm === "A" ? [] : [`candidate is ${candidateArm}, not A`]),
+    ...(expectedPasses === 1 ? [] : [`${expectedPasses} passes, not 1`]),
+    ...(bootstrapSamples === DEFAULT_BOOTSTRAP_SAMPLES
+      ? []
+      : [`${bootstrapSamples} bootstrap resamples, not ${DEFAULT_BOOTSTRAP_SAMPLES}`]),
+    ...(bootstrapSeed === DEFAULT_BOOTSTRAP_SEED
+      ? []
+      : [`bootstrap seed ${bootstrapSeed}, not ${DEFAULT_BOOTSTRAP_SEED}`]),
+    ...(minHeldoutTasks >= MIN_HELDOUT_TASKS
+      ? []
+      : [`minimum of ${minHeldoutTasks} held-out tasks, below ${MIN_HELDOUT_TASKS}`]),
+  ];
+  const developmentOnly =
+    !isHeldoutSplit || targetTasks.length < minHeldoutTasks || protocolDeviations.length > 0;
   const splitSummary = {
     pinned: splits !== null,
     split: splits?.split ?? "unpinned",
@@ -610,7 +657,7 @@ export function analyzeTeamReport({
     const kPerCompleted = comp.askedInterventions.perCompleted;
     const perCompletedOk =
       cand.completed > 0 &&
-      (comp.completed === 0 || aPerCompleted <= Math.max(kPerCompleted, ASKED_FLOOR) + EPS);
+      aPerCompleted <= Math.max(comp.completed === 0 ? 0 : kPerCompleted, ASKED_FLOOR) + EPS;
     const askedNonRegression = {
       passes: perTaskOk && perCompletedOk,
       perTaskOk,
@@ -724,6 +771,7 @@ export function analyzeTeamReport({
     if (targetTasks.length < minHeldoutTasks) {
       reasons.push(`only ${targetTasks.length} tasks evaluated (< ${minHeldoutTasks} minimum)`);
     }
+    reasons.push(...protocolDeviations.map((deviation) => `not the protocol: ${deviation}`));
   } else if (failReasons.length === 0) {
     verdict = "BEST";
     best = true;
@@ -858,6 +906,7 @@ function loadReportSource(target, armOverride = null) {
   const parsed = JSON.parse(NodeFS.readFileSync(reportFile, "utf8"));
   return {
     label: target,
+    file: reportFile,
     meta: parsed.meta ?? {},
     records: Array.isArray(parsed.records) ? parsed.records : [],
     armOverride,
@@ -967,6 +1016,21 @@ function main() {
     bootstrapSeed: opts.bootstrapSeed,
   });
   const markdown = formatMarkdown(report);
+  const inputs = [opts.manifest, opts.splits, ...sources.map((source) => source.file)].filter(
+    Boolean,
+  );
+  const same = (a, b) => NodePath.resolve(a) === NodePath.resolve(b);
+  const outputs = [opts.jsonOut, opts.mdOut].filter(Boolean);
+  const clash = outputs.find(
+    (out, index) =>
+      inputs.some((input) => same(out, input)) ||
+      outputs.slice(index + 1).some((other) => same(out, other)),
+  );
+  if (clash !== undefined) {
+    console.error(`${clash}: an output may not overwrite an input or the other output`);
+    process.exitCode = 2;
+    return;
+  }
   if (opts.jsonOut) NodeFS.writeFileSync(opts.jsonOut, `${JSON.stringify(report, null, 2)}\n`);
   if (opts.mdOut) NodeFS.writeFileSync(opts.mdOut, markdown);
   process.stdout.write(markdown);

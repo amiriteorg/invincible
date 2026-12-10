@@ -72,6 +72,12 @@ function makeSplits(
       text: seedText,
       sha256: sha256(seedText),
     },
+    // The whole manifest is the pool and every task is drawn, so the pinned draw checks out.
+    strata: {
+      files: manifest.tasks.filter((t) => t.split === "files").length,
+      shared: manifest.tasks.filter((t) => t.split === "shared").length,
+    },
+    candidates: manifest.tasks.map((t) => ({ id: t.id, split: t.split })),
     excluded,
     excludedPrs,
     tasks: manifest.tasks.map((t) => t.id),
@@ -240,7 +246,6 @@ NodeTest.test("BEST verdict on 24 held-out tasks x 1 pass x 5 arms (A-E) with in
     sources,
     arms: [...arms],
     expectedPasses: 1,
-    bootstrapSamples: 2000,
   });
   NodeAssert.equal(report.verdict, "BEST");
   NodeAssert.equal(report.best, true);
@@ -296,7 +301,15 @@ NodeTest.test(
       bootstrapSeed: "fixed-seed",
     });
     NodeAssert.deepEqual(exact1, exact2);
-    NodeAssert.equal(exact1.verdict, "BEST", "exact 0.10 diff with lo > 0 clears >= 0.10 bar");
+    NodeAssert.equal(
+      exact1.comparisons.B!.passes,
+      true,
+      "exact 0.10 diff with lo > 0 clears >= 0.10 bar",
+    );
+    NodeAssert.equal(exact1.verdict, "development-only");
+    NodeAssert.ok(
+      exact1.reasons.some((r: string) => /not the protocol: arms are \[A, B\]/u.test(r)),
+    );
 
     // Just below 0.10 (1/20 = 0.05 on every task via 20 tasks where 1/10 vs 1/10 except 1): build 20 tasks x 10 passes with diff 0.095.
     const belowSources = makeDataset(
@@ -315,7 +328,7 @@ NodeTest.test(
       expectedPasses: 10,
       bootstrapSamples: 1000,
     });
-    NodeAssert.equal(below.verdict, "NOT BEST");
+    NodeAssert.equal(below.comparisons.B!.passes, false);
     NodeAssert.equal(below.comparisons.B!.meanMeetsBar, false);
 
     // Mean >= 0.10, but high variance causes paired bootstrap 95% CI lo <= 0 => NOT BEST.
@@ -332,7 +345,7 @@ NodeTest.test(
       expectedPasses: 1,
       bootstrapSamples: 2000,
     });
-    NodeAssert.equal(noisy.verdict, "NOT BEST");
+    NodeAssert.equal(noisy.comparisons.B!.passes, false);
     NodeAssert.ok(noisy.comparisons.B!.needsHumanReduction.ci.lo <= 0);
     NodeAssert.equal(noisy.comparisons.B!.ciAboveZero, false);
 
@@ -361,7 +374,6 @@ NodeTest.test(
       expectedPasses: 1,
       bootstrapSamples: 1000,
     });
-    NodeAssert.equal(tieC.verdict, "NOT BEST");
     NodeAssert.equal(tieC.comparisons.B!.passes, true);
     NodeAssert.equal(tieC.comparisons.C!.passes, false);
 
@@ -386,7 +398,7 @@ NodeTest.test(
       expectedPasses: 1,
       bootstrapSamples: 1000,
     });
-    NodeAssert.equal(chattyA.verdict, "NOT BEST");
+    NodeAssert.equal(chattyA.comparisons.B!.passes, false);
     NodeAssert.equal(chattyA.comparisons.B!.askedNonRegression.passes, false);
 
     // 3. Crushes B on files tasks (16/16 vs 4/16), but regresses on shared tasks (2/4 vs 4/4, delta = -0.50 < -0.10) => NOT BEST.
@@ -401,7 +413,7 @@ NodeTest.test(
       expectedPasses: 1,
       bootstrapSamples: 1000,
     });
-    NodeAssert.equal(badShared.verdict, "NOT BEST");
+    NodeAssert.equal(badShared.comparisons.B!.passes, false);
     NodeAssert.equal(badShared.comparisons.B!.ciAboveZero, true);
     NodeAssert.equal(badShared.comparisons.B!.meanMeetsBar, true);
     NodeAssert.equal(badShared.comparisons.B!.sharedSafety.passes, false);
@@ -452,7 +464,104 @@ NodeTest.test(
   },
 );
 
-NodeTest.test("partial cost coverage refuses to emit biased mean cost or cost-per-success", () => {
+NodeTest.test(
+  "a run with unknown usd or wall time leaves the report inconclusive, never BEST",
+  () => {
+    const manifest = makeManifest(24, { sharedCount: 6 });
+    const splits = makeSplits(manifest);
+    const arms = ["A", "B", "C", "D", "E"] as const;
+    // A wins clearly; D's one passing run with no recorded cost would otherwise score needs_human = 1 for D.
+    const spec = (missing: Record<string, unknown>) => (i: number, _t: unknown, arm: string) => {
+      if (arm === "A") return { usd: 0.9, wallMinutes: 10 };
+      if (arm === "D" && i === 20) return { pass: true, usd: 0.7, wallMinutes: 20, ...missing };
+      return { pass: i >= 12, usd: 0.7, wallMinutes: 20 };
+    };
+    const analyze = (missing: Record<string, unknown>) =>
+      analyzeTeamReport({
+        manifest,
+        splits,
+        sources: makeDataset(manifest, arms, spec(missing)),
+        arms: [...arms],
+        expectedPasses: 1,
+      });
+    NodeAssert.equal(analyze({}).verdict, "BEST");
+    const id = manifest.tasks[20]!.id;
+    for (const missing of [{ usd: null }, { usd: undefined }, { wallMinutes: null }]) {
+      const report = analyze(missing);
+      NodeAssert.equal(report.verdict, "inconclusive");
+      NodeAssert.equal(report.best, false);
+      NodeAssert.ok(
+        report.completenessErrors.some((e: string) =>
+          new RegExp(`${id} arm D has (?:no recorded usd|no recorded wallMinutes)`, "u").test(e),
+        ),
+        JSON.stringify(report.completenessErrors),
+      );
+    }
+  },
+);
+
+NodeTest.test(
+  "invalid inputs never score as success: negative asks, a comparator with no completions, an unpinned draw",
+  () => {
+    const manifest = makeManifest(24, { sharedCount: 6 });
+    const splits = makeSplits(manifest);
+    const arms = ["A", "B", "C", "D", "E"] as const;
+
+    // A negative intervention count is invalid input, not a zero-ask run.
+    const negative = analyzeTeamReport({
+      manifest,
+      splits,
+      sources: makeDataset(manifest, arms, (i, _t, arm) =>
+        arm === "A" && i === 3 ? { interventions: -1 } : { pass: arm === "A" || i >= 12 },
+      ),
+      arms: [...arms],
+      expectedPasses: 1,
+    });
+    NodeAssert.equal(negative.verdict, "inconclusive");
+    NodeAssert.ok(
+      negative.completenessErrors.some((e: string) => /invalid interventions \(-1\)/u.test(e)),
+    );
+
+    // D completes nothing and asks nothing: its missing rate is the 5% floor, which A's 1 ask in 19 completions exceeds.
+    const noCompletions = analyzeTeamReport({
+      manifest,
+      splits,
+      sources: makeDataset(manifest, arms, (i, _t, arm) => {
+        if (arm === "A") {
+          if (i === 0)
+            return {
+              outcome: "asked:checks",
+              result: { status: "cancelled" },
+              interventions: 1,
+              pass: false,
+            };
+          if (i <= 4) return { result: { status: "failed" }, pass: false };
+          return {};
+        }
+        if (arm === "D") return { runStatus: "timeout", pass: false };
+        return { pass: i >= 20 };
+      }),
+      arms: [...arms],
+      expectedPasses: 1,
+    });
+    NodeAssert.equal(noCompletions.arms.D!.completed, 0);
+    NodeAssert.equal(noCompletions.comparisons.D!.askedNonRegression.perCompletedOk, false);
+    NodeAssert.equal(noCompletions.comparisons.D!.passes, false);
+    NodeAssert.notEqual(noCompletions.verdict, "BEST");
+
+    // A held-out split must pin its pool and strata, and draw shared tasks; a dev split need not.
+    const { candidates: _c, ...noPool } = splits;
+    NodeAssert.ok(validateSplits(noPool, manifest).some((e) => /pins its candidate pool/u.test(e)));
+    const noShared = { ...splits, strata: { files: 18, shared: 0 } };
+    NodeAssert.ok(validateSplits(noShared, manifest).some((e) => /strata\.shared/u.test(e)));
+    NodeAssert.deepEqual(
+      validateSplits({ ...noPool, split: "dev", strata: undefined }, manifest),
+      [],
+    );
+  },
+);
+
+NodeTest.test("partial cost coverage refuses to emit any mean cost or cost-per-success", () => {
   const manifest = makeManifest(16, { sharedCount: 4 });
   const splits = makeSplits(manifest);
   const sources = makeDataset(manifest, ["A", "B"], (i, _t, arm) => ({
@@ -468,13 +577,13 @@ NodeTest.test("partial cost coverage refuses to emit biased mean cost or cost-pe
     expectedPasses: 1,
     bootstrapSamples: 500,
   });
-  NodeAssert.equal(report.arms.A!.cost.partial, false);
-  NodeAssert.equal(typeof report.arms.A!.cost.meanUsdPerTask?.mean, "number");
-  NodeAssert.equal(report.arms.B!.cost.partial, true);
-  NodeAssert.equal(report.arms.B!.cost.meanUsdPerTask, null);
-  NodeAssert.equal(report.arms.B!.cost.usdPerUnattendedCleanSuccess, null);
-  NodeAssert.equal(report.comparisons.B!.usdDiff, null);
-  NodeAssert.match(formatMarkdown(report), /partial coverage/u);
+  // An unpriced run is a completeness error: no mean cost or cost per success is emitted at all, biased or not.
+  NodeAssert.equal(report.verdict, "inconclusive");
+  NodeAssert.ok(
+    report.completenessErrors.some((e: string) => /arm B has no recorded usd/u.test(e)),
+  );
+  NodeAssert.equal(report.arms?.B?.cost, undefined);
+  NodeAssert.doesNotMatch(formatMarkdown(report), /\$\/success|meanUsd/u);
 });
 
 NodeTest.test(
@@ -561,10 +670,8 @@ NodeTest.test(
     const drawn = drawStratifiedSample(candidates, {
       seedSha256,
       strata: { files: 18, shared: 6 },
-      excluded: { "held-01": ["used in pilot"] },
     });
     NodeAssert.equal(drawn.length, 24);
-    NodeAssert.equal(drawn.includes("held-01"), false);
     const validDrawnSplit = {
       version: 1,
       split: "heldout",
@@ -572,7 +679,7 @@ NodeTest.test(
       seed: { text: seedText, sha256: seedSha256 },
       strata: { files: 18, shared: 6 },
       candidates,
-      excluded: { "held-01": ["used in pilot"] },
+      excluded: {},
       excludedPrs: [],
       tasks: drawn,
     };
@@ -581,8 +688,26 @@ NodeTest.test(
       (id) => bigManifest.tasks.find((t) => t.id === id)?.split === "files",
     )!;
     const swappedIn = bigManifest.tasks.find(
-      (t) => t.split === "files" && t.id !== "held-01" && !drawn.includes(t.id),
+      (t) => t.split === "files" && !drawn.includes(t.id),
     )!.id;
+
+    // A drawn group validation leaves out shrinks the set: it moves to `excluded` with its reason, and nothing replaces it.
+    const shrunk = {
+      ...validDrawnSplit,
+      excluded: { [swappedOut]: ["no test fails at the parent and passes on the reference"] },
+      tasks: drawn.filter((id) => id !== swappedOut),
+    };
+    NodeAssert.deepEqual(validateSplits(shrunk, bigManifest), []);
+    const refilled = { ...shrunk, tasks: [...shrunk.tasks, swappedIn] };
+    NodeAssert.ok(
+      validateSplits(refilled, bigManifest).some((e) => /does not match seeded draw/u.test(e)),
+    );
+    const excludedUndrawn = { ...validDrawnSplit, excluded: { [swappedIn]: ["left out"] } };
+    NodeAssert.ok(
+      validateSplits(excludedUndrawn, bigManifest).some((e) =>
+        /does not match seeded draw/u.test(e),
+      ),
+    );
     const tamperedSplit = {
       ...validDrawnSplit,
       tasks: drawn.map((id) => (id === swappedOut ? swappedIn : id)),
@@ -683,6 +808,16 @@ NodeTest.test(
       NodePath.join(claudeDir, "report.json"),
       JSON.stringify({ meta: { harness: "claude-code", budget: "2.5" }, records: dRecords }),
     );
+    // Arm E from its harness's name alone (opencode), as the protocol's fifth arm.
+    const opencodeDir = NodePath.join(dir, "opencode-run");
+    NodeFS.mkdirSync(opencodeDir);
+    NodeFS.writeFileSync(
+      NodePath.join(opencodeDir, "report.json"),
+      JSON.stringify({
+        meta: { harness: "opencode", budget: "2.5" },
+        records: dRecords.map((record, i) => ({ ...record, pass: i >= 9 })),
+      }),
+    );
 
     const outJson = NodePath.join(dir, "out.json");
     const outMd = NodePath.join(dir, "out.md");
@@ -698,10 +833,10 @@ NodeTest.test(
         teamDir,
         "--arm",
         `D=${claudeDir}`,
+        "--run",
+        opencodeDir,
         "--arms",
-        "A,B,C,D",
-        "--bootstrap",
-        "500",
+        "A,B,C,D,E",
         "--json",
         outJson,
         "--md",
@@ -715,6 +850,47 @@ NodeTest.test(
     NodeAssert.equal(json.tasksEvaluated, 16);
     NodeAssert.equal(json.calibrationIgnored, 1);
     NodeAssert.match(NodeFS.readFileSync(outMd, "utf8"), /Verdict:\s+\*\*BEST\*\*/u);
+
+    // The same runs without arm E, or with fewer resamples, are exploration: development-only, never BEST.
+    for (const off of [
+      ["--arms", "A,B,C,D"],
+      ["--arms", "A,B,C,D,E", "--bootstrap", "500"],
+    ]) {
+      const explored = NodeChildProcess.spawnSync(
+        process.execPath,
+        [REPORT_CLI, "--manifest", manifestFile, "--splits", splitsFile, "--run", teamDir].concat([
+          "--arm",
+          `D=${claudeDir}`,
+          "--run",
+          opencodeDir,
+          ...off,
+        ]),
+        { encoding: "utf8" },
+      );
+      NodeAssert.equal(explored.status, 0, explored.stdout + explored.stderr);
+      NodeAssert.match(explored.stdout, /development-only/u);
+      NodeAssert.match(explored.stdout, /not the protocol/u);
+    }
+
+    // An output never overwrites an input or the other output: refused before anything is written.
+    const teamReport = NodePath.join(teamDir, "report.json");
+    const before = NodeFS.readFileSync(teamReport, "utf8");
+    for (const clash of [
+      ["--json", teamReport],
+      ["--md", splitsFile],
+      ["--json", outJson, "--md", outJson],
+    ]) {
+      const refused = NodeChildProcess.spawnSync(
+        process.execPath,
+        [REPORT_CLI, "--manifest", manifestFile, "--splits", splitsFile, "--run", teamDir]
+          .concat(["--arm", `D=${claudeDir}`, "--run", opencodeDir, "--arms", "A,B,C,D,E"])
+          .concat(clash),
+        { encoding: "utf8" },
+      );
+      NodeAssert.equal(refused.status, 2, refused.stdout + refused.stderr);
+      NodeAssert.match(refused.stderr, /may not overwrite/u);
+    }
+    NodeAssert.equal(NodeFS.readFileSync(teamReport, "utf8"), before);
 
     // Missing Arm E => inconclusive and exit 1.
     const bad = NodeChildProcess.spawnSync(
