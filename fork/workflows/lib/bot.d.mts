@@ -89,6 +89,8 @@ export const HANDOFF_CHARS: number;
 export const STALE_RPC_CLAIM_MS: number;
 
 export function isBotReport(text: string): boolean;
+export function normalizeProjectPath(project: string): string;
+export function sameProject(a: string, b: string): boolean;
 export function agentDriverProblems(
   bot: BotRecord,
   provider: ResolvedBotProvider | null | undefined,
@@ -115,7 +117,12 @@ export function roomThread(entry: unknown): RoomThreadRecord | null;
 export function claimRoom(
   current: unknown,
   runId: string,
-  options?: { readonly nowMs?: number; readonly staleAfterMs?: number },
+  options?: {
+    readonly nowMs?: number;
+    readonly staleAfterMs?: number;
+    readonly pendingThreadId?: string;
+    readonly keeper?: false;
+  },
 ): RoomClaimResult;
 export function settleRoom(
   current: unknown,

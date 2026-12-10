@@ -82,6 +82,12 @@ export const BOT_ROOM_REJECTED_TITLE = "Message not sent to bot room";
 
 export const BOT_ROOM_POST_WARNING_TITLE = "Room message started, but thread post failed";
 
+export const BOT_ROOM_FAILED_KEEP_DRAFT_COPY = {
+  title: "Message not sent",
+  description: "Your new draft was kept. Copy the failed message to send it again.",
+  copyLabel: "Copy message",
+} as const;
+
 export function roomPostWarningCopy(runId: string, postError: string): string {
   return `Room run ${runId} started, but posting to the room thread failed: ${postError}`;
 }
@@ -109,7 +115,8 @@ export function validateBotRoomMessage(
 
 /**
  * Consume the submitted draft before awaiting `send` so text typed while a slow
- * request is in flight is never erased; on failure, restore only if the draft is still empty.
+ * request is in flight is never erased; on failure, restore only if the draft is still empty,
+ * otherwise notify `onFailedWithNewerDraft` so the user can recover the failed text.
  */
 export async function sendKeeperlessRoomDraft(input: {
   readonly promptAtSend: string;
@@ -117,13 +124,24 @@ export async function sendKeeperlessRoomDraft(input: {
   readonly clearDraft: () => void;
   readonly readCurrentDraft: () => string;
   readonly restoreDraft: (prompt: string) => void;
+  readonly onFailedWithNewerDraft?: (failed: {
+    readonly prompt: string;
+    readonly idempotencyKey: string;
+  }) => void;
   readonly send: (trimmed: string, idempotencyKey: string) => Promise<boolean>;
 }): Promise<boolean> {
   const trimmed = input.promptAtSend.trim();
   input.clearDraft();
   const ok = await input.send(trimmed, input.idempotencyKey);
-  if (!ok && input.readCurrentDraft() === "") {
-    input.restoreDraft(input.promptAtSend);
+  if (!ok) {
+    if (input.readCurrentDraft() === "") {
+      input.restoreDraft(input.promptAtSend);
+    } else {
+      input.onFailedWithNewerDraft?.({
+        prompt: input.promptAtSend,
+        idempotencyKey: input.idempotencyKey,
+      });
+    }
   }
   return ok;
 }

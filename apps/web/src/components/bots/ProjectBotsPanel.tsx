@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { useRef, useState, type KeyboardEvent } from "react";
 
+import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { randomUUID } from "~/lib/utils";
 import { useProjects } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
@@ -260,10 +261,15 @@ export function ProjectBotsPanel({
   const [sending, setSending] = useState(false);
   const [stoppingTarget, setStoppingTarget] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [failedMessage, setFailedMessage] = useState<{
+    readonly text: string;
+    readonly idempotencyKey: string;
+  } | null>(null);
   const [lastSent, setLastSent] = useState<{
     readonly summary: string;
     readonly runId: string;
   } | null>(null);
+  const composerTextRef = useRef("");
   const pendingSendKeyRef = useRef<{ readonly text: string; readonly key: string } | null>(null);
 
   if (selectedProject === null) {
@@ -287,7 +293,15 @@ export function ProjectBotsPanel({
   const data = query.data;
   const activeRunCount = data?.bots.reduce((total, item) => total + item.activeRuns.length, 0) ?? 0;
 
-  const dispatchRoomText = (text: string, label: string, clearComposer: boolean) => {
+  const dispatchRoomText = (
+    text: string,
+    label: string,
+    clearComposer: boolean,
+    options?: {
+      readonly idempotencyKey?: string;
+      readonly clearFailedOnSuccess?: boolean;
+    },
+  ) => {
     const validated = validateBotRoomMessage(text);
     if (!validated.ok) {
       if (text.trim() !== "") setActionError(validated.reason);
@@ -295,11 +309,13 @@ export function ProjectBotsPanel({
     }
     const trimmed = validated.trimmed;
     const idempotencyKey =
-      clearComposer && pendingSendKeyRef.current?.text === trimmed
+      options?.idempotencyKey ??
+      (clearComposer && pendingSendKeyRef.current?.text === trimmed
         ? pendingSendKeyRef.current.key
-        : `room-${randomUUID()}`;
+        : `room-${randomUUID()}`);
     if (clearComposer) {
       pendingSendKeyRef.current = { text: trimmed, key: idempotencyKey };
+      composerTextRef.current = "";
       setComposerText("");
     }
     setActionError(null);
@@ -312,18 +328,38 @@ export function ProjectBotsPanel({
       setStoppingTarget(null);
       if (AsyncResult.isFailure(result)) {
         if (clearComposer) {
-          setComposerText((current) => (current === "" ? trimmed : current));
+          if (composerTextRef.current === "") {
+            composerTextRef.current = trimmed;
+            setComposerText(trimmed);
+          } else if (!isAtomCommandInterrupted(result)) {
+            setFailedMessage({ text: trimmed, idempotencyKey });
+          }
         }
         if (isAtomCommandInterrupted(result)) return;
         setActionError(commandFailureText(squashAtomCommandFailure(result)));
         return;
       }
-      if (clearComposer) pendingSendKeyRef.current = null;
+      if (clearComposer || options?.clearFailedOnSuccess) {
+        if (pendingSendKeyRef.current?.key === idempotencyKey) {
+          pendingSendKeyRef.current = null;
+        }
+      }
+      if (options?.clearFailedOnSuccess) {
+        setFailedMessage(null);
+      }
       setLastSent({ summary: label, runId: result.value.runId });
       if (result.value.posted === false && result.value.postError !== undefined) {
         setActionError(roomPostWarningCopy(result.value.runId, result.value.postError));
       }
       query.refresh();
+    });
+  };
+
+  const handleRetryFailedMessage = () => {
+    if (failedMessage === null || sending) return;
+    dispatchRoomText(failedMessage.text, "Sent to room", false, {
+      idempotencyKey: failedMessage.idempotencyKey,
+      clearFailedOnSuccess: true,
     });
   };
 
@@ -376,11 +412,11 @@ export function ProjectBotsPanel({
   };
 
   const insertMention = (token: string) => {
-    setComposerText((current) => {
-      const trimmed = current.trimStart();
-      if (trimmed.startsWith(`${token} `)) return current;
-      return trimmed === "" ? `${token} ` : `${token} ${trimmed}`;
-    });
+    const trimmed = composerTextRef.current.trimStart();
+    if (trimmed.startsWith(`${token} `)) return;
+    const next = trimmed === "" ? `${token} ` : `${token} ${trimmed}`;
+    composerTextRef.current = next;
+    setComposerText(next);
   };
 
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -404,21 +440,23 @@ export function ProjectBotsPanel({
     <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both">
       <div className="mx-auto flex w-full max-w-4xl flex-col gap-5 p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
             {envProjects.length > 1 ? (
               <Select
                 value={selectedProject}
                 onValueChange={(value) => {
                   if (value !== null) {
                     setActionError(null);
+                    setFailedMessage(null);
                     setLastSent(null);
+                    composerTextRef.current = "";
                     setComposerText("");
                     pendingSendKeyRef.current = null;
                     onSelectProject(value);
                   }
                 }}
               >
-                <SelectTrigger size="sm" className="w-auto max-w-80" aria-label="Project">
+                <SelectTrigger size="sm" className="w-auto max-w-80 shrink-0" aria-label="Project">
                   <SelectValue>{selectedProjectEntry?.title ?? selectedProject}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
@@ -430,11 +468,11 @@ export function ProjectBotsPanel({
                 </SelectPopup>
               </Select>
             ) : (
-              <h2 className="truncate text-base font-semibold text-foreground">
+              <h2 className="shrink-0 truncate text-base font-semibold text-foreground">
                 {selectedProjectEntry?.title ?? selectedProject}
               </h2>
             )}
-            <span className="truncate font-mono text-xs text-muted-foreground">
+            <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
               {selectedProject}
             </span>
           </div>
@@ -468,9 +506,34 @@ export function ProjectBotsPanel({
           </Alert>
         ) : null}
 
-        {actionError ? (
+        {actionError || failedMessage ? (
           <Alert variant="error" size="compact">
-            <AlertDescription>{actionError}</AlertDescription>
+            <AlertDescription>
+              {actionError ?? "A previous room message failed to send while you typed a new draft."}
+            </AlertDescription>
+            {failedMessage !== null ? (
+              <AlertAction>
+                <Button
+                  size="xs"
+                  variant="outline"
+                  type="button"
+                  disabled={!canSend}
+                  onClick={handleRetryFailedMessage}
+                >
+                  Retry failed message
+                </Button>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  type="button"
+                  onClick={() => {
+                    void writeTextToClipboard(failedMessage.text).catch(() => undefined);
+                  }}
+                >
+                  Copy failed message
+                </Button>
+              </AlertAction>
+            ) : null}
           </Alert>
         ) : null}
 
@@ -618,8 +681,10 @@ export function ProjectBotsPanel({
                     value={composerText}
                     disabled={!canCompose}
                     onChange={(event) => {
-                      setActionError(null);
-                      setComposerText(event.target.value);
+                      const next = event.target.value;
+                      composerTextRef.current = next;
+                      if (failedMessage === null) setActionError(null);
+                      setComposerText(next);
                     }}
                     onKeyDown={handleComposerKeyDown}
                     aria-label="Room message"
@@ -717,6 +782,7 @@ export function ProjectBotsPanel({
           environmentId={environmentId}
           project={selectedProject}
           providers={providers}
+          ceilingInstanceIds={data?.ceilingInstanceIds}
           existing={dialogTarget.mode === "edit" ? dialogTarget.record : null}
           onClose={() => setDialogTarget(null)}
           onSaved={() => query.refresh()}

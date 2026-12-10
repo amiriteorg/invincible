@@ -4,6 +4,7 @@ import { ProviderInstanceId } from "@t3tools/contracts";
 import {
   botDraftToRecordInput,
   botProviderSupport,
+  botsListRefreshSignature,
   draftFromBotRecord,
   emptyBotDraft,
 } from "./bots.ts";
@@ -41,6 +42,33 @@ describe("client-runtime bots helpers", () => {
     });
     expect(invAgent.supported).toBe(true);
     expect(invAgent.holdsCeiling).toBe(true);
+
+    // Authoritative ceilingInstanceIds from bots.list overrides displayName/instanceId heuristics.
+    const renamedInvAgent = {
+      driver: "acpRegistry" as const,
+      instanceId: ProviderInstanceId.make("work"),
+      displayName: "Work",
+    };
+    const renamedSupport = botProviderSupport(renamedInvAgent, { ceilingInstanceIds: ["work"] });
+    expect(renamedSupport.supported).toBe(true);
+    expect(renamedSupport.holdsCeiling).toBe(true);
+    const editedRenamed = botDraftToRecordInput(
+      {
+        ...emptyBotDraft({ instanceId: "work", model: "inv-1", holdsCeiling: true }),
+        name: "docs",
+        instructions: "Keep docs right.",
+        taskUsdMode: "capped",
+        taskUsd: "2.5",
+      },
+      "/repos/web",
+      renamedInvAgent,
+      { ceilingInstanceIds: ["work"] },
+    );
+    expect(editedRenamed.ok).toBe(true);
+    if (editedRenamed.ok) {
+      expect(editedRenamed.record.agent.ceiling).toBe(true);
+      expect(editedRenamed.record.budget).toEqual({ taskUsd: 2.5, dayUsd: 5 });
+    }
   });
 
   it("builds valid BotRecordInput payloads for Claude (ceiling: true) and Antigravity (taskUsd: none)", () => {
@@ -134,5 +162,33 @@ describe("client-runtime bots helpers", () => {
     if (switchedModel.ok) {
       expect(switchedModel.record.agent.options).toBeUndefined();
     }
+  });
+
+  it("changes botsListRefreshSignature when a cancelled bot run updates updatedAt after onEnd accounting", () => {
+    const before = botsListRefreshSignature({
+      definition: { revision: 3 },
+      runs: [
+        {
+          runId: "bot-1",
+          workflow: "bot",
+          status: "cancelled",
+          endedAt: "2026-12-10T00:10:00.000Z",
+          updatedAt: "2026-12-10T00:10:00.000Z",
+        },
+      ],
+    });
+    const afterAccounting = botsListRefreshSignature({
+      definition: { revision: 3 },
+      runs: [
+        {
+          runId: "bot-1",
+          workflow: "bot",
+          status: "cancelled",
+          endedAt: "2026-12-10T00:10:00.000Z",
+          updatedAt: "2026-12-10T00:10:05.000Z",
+        },
+      ],
+    });
+    expect(afterAccounting).not.toBe(before);
   });
 });

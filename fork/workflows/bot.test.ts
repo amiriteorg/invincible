@@ -1685,3 +1685,41 @@ NodeTest.test(
     NodeAssert.ok(readBot("docs", record({ project: "C:relative\\web" })).bot === null);
   },
 );
+
+NodeTest.test(
+  "rosterOf, peersOf, and handoffTargetProblem match trailing-slash project paths consistently, and pendingThreadId claims stay unsettled",
+  () => {
+    const entries = [
+      { key: "bots/docs", value: record({ project: "/repos/web/" }) },
+      { key: "bots/tests", value: record({ project: "/repos/web" }) },
+    ];
+    NodeAssert.deepEqual(
+      rosterOf(entries, "/repos/web").map((b) => b.name),
+      ["docs", "tests"],
+    );
+    NodeAssert.deepEqual(
+      rosterOf(entries, "/repos/web/").map((b) => b.name),
+      ["docs", "tests"],
+    );
+    NodeAssert.deepEqual(peersOf(entries, "/repos/web", "tests", []), ["docs"]);
+    NodeAssert.equal(
+      handoffTargetProblem({ to: "docs", raw: entries[0]!.value, project: "/repos/web" }),
+      null,
+    );
+
+    // An RPC room claim carrying pendingThreadId + keeper:false is still unsettled to roomThread().
+    const claimed = claimRoom(null, "rpc:open-1", {
+      nowMs: 1_000,
+      pendingThreadId: "bot-room:1",
+      keeper: false,
+    });
+    NodeAssert.equal(claimed.go, true);
+    NodeAssert.deepEqual(claimed.next, {
+      claimedBy: "rpc:open-1",
+      claimedAt: 1_000,
+      pendingThreadId: "bot-room:1",
+      keeper: false,
+    });
+    NodeAssert.equal(roomThread(claimed.next), null);
+  },
+);

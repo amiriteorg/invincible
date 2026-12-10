@@ -49,6 +49,7 @@ import {
   roomReport,
   roomThread,
   rosterOf,
+  sameProject,
   selectRunsToStop,
   settleRoom,
   stopNotice,
@@ -413,7 +414,7 @@ const bot = workflow(
     const own = read.bot;
     if (own === null)
       return yield* finish("refused", read.problems.join("; "), { notes: [fromNote] });
-    if (own.project !== payload.project) {
+    if (!sameProject(own.project, payload.project)) {
       return yield* finish("refused", `@${name} belongs to another project`, { notes: [fromNote] });
     }
     const lineageProblem = validateHandoffPayload({ name, from: payload.from, hop, chain });
@@ -630,6 +631,18 @@ const bot = workflow(
       "remember",
       { returns: Merged },
       Effect.gen(function* () {
+        // Re-verify the bot registration still belongs to this project so a deleted/recreated bot cannot inherit stale memory.
+        const liveRaw = Option.getOrNull(yield* store.entry(botKey(name), Schema.Unknown).get);
+        const liveProject =
+          liveRaw !== null &&
+          typeof liveRaw === "object" &&
+          "project" in liveRaw &&
+          typeof (liveRaw as { readonly project?: unknown }).project === "string"
+            ? (liveRaw as { readonly project: string }).project
+            : null;
+        if (liveProject === null || !sameProject(liveProject, payload.project)) {
+          return { added: 0, forgotten: 0, dropped: [], refused: [] };
+        }
         // Applied once for the run: a step run again finds its run among those the memory applied (BOTS.md, "Memory").
         const task = { run: run.id, remember: work.remember, forget: work.forget };
         let done = applyMemory(null, { ...task, remember: [] });

@@ -180,13 +180,29 @@ export function readBot(name, raw) {
   };
 }
 
+/** Normalizes a project path for equality checks (strips trailing slashes except filesystem roots). */
+export function normalizeProjectPath(project) {
+  if (typeof project !== "string") return "";
+  const trimmed = project.trim();
+  if (/^[A-Za-z]:[/\\]/u.test(trimmed) || /^\\\\[^\\/]+[/\\][^\\/]+/u.test(trimmed)) {
+    const slashed = trimmed.replace(/\\/gu, "/").replace(/\/+$/u, "");
+    return /^[A-Za-z]:$/u.test(slashed) ? `${slashed}/`.toLowerCase() : slashed.toLowerCase();
+  }
+  const stripped = trimmed.replace(/\/+$/u, "");
+  return stripped === "" && trimmed.startsWith("/") ? "/" : stripped;
+}
+
+export function sameProject(a, b) {
+  return normalizeProjectPath(a) === normalizeProjectPath(b);
+}
+
 /** The project's bots, from the store's entries under `bots/`: each record's name and whether it listens. */
 export function rosterOf(entries, project) {
   const roster = [];
   for (const { key, value } of entries) {
     const name = RECORD_KEY.exec(key)?.[1];
     if (name === undefined || nameProblem(name) !== null) continue;
-    if (!isObject(value) || value.project !== project) continue;
+    if (!isObject(value) || !sameProject(value.project, project)) continue;
     roster.push({ name, listen: value.listen !== false });
   }
   return roster;
@@ -687,7 +703,7 @@ export function planHandoff({
 export function handoffTargetProblem({ to, raw, project }) {
   const read = readBot(to, raw);
   if (read.bot === null) return read.problems.join("; ");
-  if (read.bot.project !== project) return `@${to} belongs to another project`;
+  if (!sameProject(read.bot.project, project)) return `@${to} belongs to another project`;
   return null;
 }
 
@@ -1021,8 +1037,14 @@ export function claimRoom(current, runId, options = {}) {
   const nowMs = typeof options?.nowMs === "number" ? options.nowMs : undefined;
   const staleAfterMs =
     typeof options?.staleAfterMs === "number" ? options.staleAfterMs : STALE_RPC_CLAIM_MS;
-  const freshClaim =
-    nowMs === undefined ? { claimedBy: runId } : { claimedBy: runId, claimedAt: nowMs };
+  const freshClaim = {
+    claimedBy: runId,
+    ...(nowMs === undefined ? {} : { claimedAt: nowMs }),
+    ...(typeof options?.pendingThreadId === "string" && options.pendingThreadId.trim() !== ""
+      ? { pendingThreadId: options.pendingThreadId }
+      : {}),
+    ...(options?.keeper === false ? { keeper: false } : {}),
+  };
   if (current === null || current === undefined) {
     return { next: freshClaim, go: true, held: null };
   }

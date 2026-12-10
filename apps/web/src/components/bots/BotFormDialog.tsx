@@ -5,6 +5,7 @@ import {
   draftFromBotRecord,
   emptyBotDraft,
   type BotFormDraft,
+  type BotProviderSupportOptions,
 } from "@t3tools/client-runtime/bots";
 import {
   isAtomCommandInterrupted,
@@ -60,20 +61,26 @@ function defaultModelFor(provider: ServerProvider | undefined): string {
   return provider.models.find((model) => model.isDefault)?.slug ?? provider.models[0]?.slug ?? "";
 }
 
-function pickInitialProvider(providers: ReadonlyArray<ServerProvider>): ServerProvider | undefined {
+function pickInitialProvider(
+  providers: ReadonlyArray<ServerProvider>,
+  supportOptions?: BotProviderSupportOptions,
+): ServerProvider | undefined {
   const supported = providers.filter(
-    (provider) => provider.enabled && botProviderSupport(provider).supported,
+    (provider) => provider.enabled && botProviderSupport(provider, supportOptions).supported,
   );
   return (
-    supported.find((provider) => botProviderSupport(provider).holdsCeiling) ??
+    supported.find((provider) => botProviderSupport(provider, supportOptions).holdsCeiling) ??
     supported[0] ??
-    providers.find((provider) => botProviderSupport(provider).supported)
+    providers.find((provider) => botProviderSupport(provider, supportOptions).supported)
   );
 }
 
-function modelPlaceholderFor(provider: ServerProvider | undefined): string {
+function modelPlaceholderFor(
+  provider: ServerProvider | undefined,
+  supportOptions?: BotProviderSupportOptions,
+): string {
   if (!provider) return "model-slug";
-  const support = botProviderSupport(provider);
+  const support = botProviderSupport(provider, supportOptions);
   if (support.kind === "antigravity") return "gemini-3-pro";
   if (provider.driver === "claudeAgent") return "claude-sonnet-4-5";
   return "model-slug";
@@ -107,6 +114,7 @@ export function BotFormDialog({
   environmentId,
   project,
   providers,
+  ceilingInstanceIds,
   existing,
   onClose,
   onSaved,
@@ -114,18 +122,23 @@ export function BotFormDialog({
   readonly environmentId: EnvironmentId;
   readonly project: string;
   readonly providers: ReadonlyArray<ServerProvider>;
+  readonly ceilingInstanceIds?: ReadonlyArray<string> | undefined;
   readonly existing: BotRecord | null;
   readonly onClose: () => void;
   readonly onSaved: () => void;
 }) {
-  const initialProvider = pickInitialProvider(providers);
+  const supportOptions: BotProviderSupportOptions | undefined =
+    ceilingInstanceIds !== undefined ? { ceilingInstanceIds } : undefined;
+  const initialProvider = pickInitialProvider(providers, supportOptions);
   const [draft, setDraft] = useState<BotFormDraft>(() =>
     existing
       ? draftFromBotRecord(existing)
       : emptyBotDraft({
           instanceId: initialProvider ? String(initialProvider.instanceId) : "",
           model: defaultModelFor(initialProvider),
-          holdsCeiling: initialProvider ? botProviderSupport(initialProvider).holdsCeiling : true,
+          holdsCeiling: initialProvider
+            ? botProviderSupport(initialProvider, supportOptions).holdsCeiling
+            : true,
         }),
   );
   const [saving, setSaving] = useState(false);
@@ -137,14 +150,14 @@ export function BotFormDialog({
     (provider) => String(provider.instanceId) === draft.instanceId,
   );
   const support = selectedProvider
-    ? botProviderSupport(selectedProvider)
+    ? botProviderSupport(selectedProvider, supportOptions)
     : draft.instanceId.trim() !== ""
-      ? botProviderSupport({ driver: "acpRegistry", instanceId: draft.instanceId })
+      ? botProviderSupport({ driver: "acpRegistry", instanceId: draft.instanceId }, supportOptions)
       : null;
 
   const sortedProviders = [
-    ...providers.filter((provider) => botProviderSupport(provider).supported),
-    ...providers.filter((provider) => !botProviderSupport(provider).supported),
+    ...providers.filter((provider) => botProviderSupport(provider, supportOptions).supported),
+    ...providers.filter((provider) => !botProviderSupport(provider, supportOptions).supported),
   ];
   const models = selectedProvider?.models ?? [];
   const hasModelInList = models.some((model) => model.slug === draft.model);
@@ -158,7 +171,7 @@ export function BotFormDialog({
     const nextProvider = providers.find(
       (provider) => String(provider.instanceId) === nextInstanceId,
     );
-    const nextSupport = nextProvider ? botProviderSupport(nextProvider) : null;
+    const nextSupport = nextProvider ? botProviderSupport(nextProvider, supportOptions) : null;
     update({
       instanceId: nextInstanceId,
       model: defaultModelFor(nextProvider),
@@ -168,7 +181,7 @@ export function BotFormDialog({
 
   const submit = () => {
     if (saving) return;
-    const built = botDraftToRecordInput(draft, project, selectedProvider);
+    const built = botDraftToRecordInput(draft, project, selectedProvider, supportOptions);
     if (!built.ok) {
       setError(built.error);
       return;
@@ -268,7 +281,7 @@ export function BotFormDialog({
                       <SelectItem value={draft.instanceId}>{draft.instanceId}</SelectItem>
                     ) : null}
                     {sortedProviders.map((provider) => {
-                      const info = botProviderSupport(provider);
+                      const info = botProviderSupport(provider, supportOptions);
                       const label = providerDisplayName(provider);
                       return (
                         <SelectItem
@@ -312,7 +325,7 @@ export function BotFormDialog({
                 ) : (
                   <Input
                     id="bot-model"
-                    placeholder={modelPlaceholderFor(selectedProvider)}
+                    placeholder={modelPlaceholderFor(selectedProvider, supportOptions)}
                     value={draft.model}
                     onChange={(event) => update({ model: event.target.value })}
                   />

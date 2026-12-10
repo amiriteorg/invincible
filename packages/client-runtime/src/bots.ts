@@ -21,6 +21,11 @@ export interface BotProviderDescriptor {
   readonly displayName?: string | undefined;
 }
 
+export interface BotProviderSupportOptions {
+  /** Authoritative list of ceiling-capable instanceIds reported by `bots.list`. */
+  readonly ceilingInstanceIds?: ReadonlyArray<string> | undefined;
+}
+
 export type BotProviderSupport =
   | {
       readonly supported: false;
@@ -43,7 +48,10 @@ export type BotProviderSupport =
  * - Claude Code and Invincible-Agent enforce a per-task dollar cap (`ceiling: true`).
  * - Antigravity runs with `"taskUsd": "none"` (ignores the cap field and uses Google sign-in; bounded by the 2h timeout and daily cap).
  */
-export function botProviderSupport(provider: BotProviderDescriptor): BotProviderSupport {
+export function botProviderSupport(
+  provider: BotProviderDescriptor,
+  options?: BotProviderSupportOptions,
+): BotProviderSupport {
   const id = String(provider.instanceId);
   const label = provider.displayName ?? "";
   if (provider.driver === "codex" || CODEX_ID.test(id)) {
@@ -64,12 +72,14 @@ export function botProviderSupport(provider: BotProviderDescriptor): BotProvider
       note: 'Antigravity runs with no per-task dollar cap ("taskUsd": "none"): its adapter ignores the cap field and runs on your Google sign-in. Each task is still bounded by the 2-hour timeout and the daily cap.',
     };
   }
-  if (
-    provider.driver === "claudeAgent" ||
-    CLAUDE_ID.test(id) ||
-    INVINCIBLE_AGENT_HINT.test(id) ||
-    INVINCIBLE_AGENT_HINT.test(label)
-  ) {
+  const hasAuthoritativeCeiling = options?.ceilingInstanceIds !== undefined;
+  const holdsCeiling = hasAuthoritativeCeiling
+    ? provider.driver === "claudeAgent" || options.ceilingInstanceIds.includes(id)
+    : provider.driver === "claudeAgent" ||
+      CLAUDE_ID.test(id) ||
+      INVINCIBLE_AGENT_HINT.test(id) ||
+      INVINCIBLE_AGENT_HINT.test(label);
+  if (holdsCeiling) {
     return {
       supported: true,
       kind: "capped",
@@ -159,6 +169,7 @@ export function botDraftToRecordInput(
   draft: BotFormDraft,
   project: string,
   provider: BotProviderDescriptor | undefined,
+  options?: BotProviderSupportOptions,
 ):
   | { readonly ok: true; readonly name: string; readonly record: BotRecordInput }
   | { readonly ok: false; readonly error: string } {
@@ -177,7 +188,7 @@ export function botDraftToRecordInput(
   if (instanceId === "" || model === "") {
     return { ok: false, error: "Choose an agent and model." };
   }
-  const support = botProviderSupport(provider ?? { driver: "acpRegistry", instanceId });
+  const support = botProviderSupport(provider ?? { driver: "acpRegistry", instanceId }, options);
   if (!support.supported) {
     return { ok: false, error: support.reason };
   }
@@ -251,4 +262,28 @@ export function botSpendSummary(spent: BotSpentDay | null, dayUsd: number): stri
 /** Formats a room stop command routed through `bots.send` → `room` → `parseStop`. */
 export function stopBotCommand(botName: string | null): string {
   return botName === null ? "stop @all" : `stop @${botName}`;
+}
+
+/**
+ * Refresh trigger for `bots.list`. Includes `updatedAt` so post-cancellation `onEnd`
+ * spend accounting (which updates `updatedAt` without changing `status` or `endedAt`)
+ * still invalidates the cached bots list.
+ */
+export function botsListRefreshSignature(live: {
+  readonly definition?: { readonly revision?: number | undefined } | undefined;
+  readonly runs: ReadonlyArray<{
+    readonly runId: string;
+    readonly workflow: string;
+    readonly status: string;
+    readonly endedAt: string | null;
+    readonly updatedAt: string;
+  }>;
+}): string {
+  const activeSignature = live.runs
+    .filter(
+      (run) => run.workflow === "bot" || run.workflow === "room" || run.workflow === "room-open",
+    )
+    .map((run) => `${run.runId}:${run.status}:${run.endedAt ?? ""}:${run.updatedAt}`)
+    .join("|");
+  return `${live.definition?.revision ?? 0}:${activeSignature}`;
 }

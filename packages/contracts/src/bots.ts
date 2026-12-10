@@ -164,6 +164,8 @@ export const BotsListResult = Schema.Struct({
   room: Schema.NullOr(BotRoom),
   roomClaimedBy: Schema.NullOr(Schema.String),
   day: Schema.String,
+  /** Authoritative provider instance ids on this server that enforce per-task spend ceilings. */
+  ceilingInstanceIds: Schema.optional(Schema.Array(Schema.String)),
   bots: Schema.Array(BotListItem),
 });
 export type BotsListResult = typeof BotsListResult.Type;

@@ -1,3 +1,4 @@
+import { botsListRefreshSignature } from "../bots.ts";
 import {
   errorI18nMessage,
   type MarkedText,
@@ -2196,15 +2197,7 @@ export function createServerEnvironmentAtoms<R, E>(
         const snapshot = liveWorkflowSnapshot(environmentId);
         return Atom.make((get) => {
           const live = snapshot(get);
-          if (live === undefined) return undefined;
-          const activeSignature = live.runs
-            .filter(
-              (run) =>
-                run.workflow === "bot" || run.workflow === "room" || run.workflow === "room-open",
-            )
-            .map((run) => `${run.runId}:${run.status}:${run.endedAt ?? ""}`)
-            .join("|");
-          return `${live.definition?.revision ?? 0}:${activeSignature}`;
+          return live === undefined ? undefined : botsListRefreshSignature(live);
         });
       },
     }),

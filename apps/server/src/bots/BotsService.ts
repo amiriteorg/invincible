@@ -61,6 +61,8 @@ import * as WorkflowThreads from "../workflows/WorkflowThreads.ts";
 
 const BOTS_PREFIX = "bots/";
 const BOTS_END = prefixUpperBound(BOTS_PREFIX);
+const ROOMS_PREFIX = "rooms/";
+const ROOMS_END = prefixUpperBound(ROOMS_PREFIX);
 const encodeStoreJson = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const BOT_RECORD_KEY = /^bots\/([^/]+)$/u;
 const ACTIVE_STATUSES = ["running", "waiting", "paused"] as const;
@@ -217,16 +219,66 @@ const make = Effect.gen(function* () {
     yield* sql`DELETE FROM workflow_store WHERE key = ${key}`.pipe(Effect.orDie);
   });
 
-  const kvListBots = Effect.fnUntraced(function* () {
+  const kvListBotRecords = Effect.fnUntraced(function* () {
     const rows = yield* sql<{ readonly key: string; readonly value_json: string }>`
       SELECT key, value_json FROM workflow_store
       WHERE ${sql.and([
         sql`key >= ${BOTS_PREFIX}`,
         ...(BOTS_END === null ? [] : [sql`key < ${BOTS_END}`]),
+        sql`key NOT LIKE 'bots/%/%'`,
       ])}
       ORDER BY key
     `.pipe(Effect.orDie);
     return rows.map((row) => ({ key: row.key, value: parseJson(row.value_json) }));
+  });
+
+  const kvListBotsForDay = Effect.fnUntraced(function* (day: string) {
+    const todaySpendPattern = `bots/%/spent/${day}`;
+    const rows = yield* sql<{ readonly key: string; readonly value_json: string }>`
+      SELECT key, value_json FROM workflow_store
+      WHERE ${sql.and([
+        sql`key >= ${BOTS_PREFIX}`,
+        ...(BOTS_END === null ? [] : [sql`key < ${BOTS_END}`]),
+        sql`(key NOT LIKE 'bots/%/%' OR key LIKE ${todaySpendPattern})`,
+      ])}
+      ORDER BY key
+    `.pipe(Effect.orDie);
+    return rows.map((row) => ({ key: row.key, value: parseJson(row.value_json) }));
+  });
+
+  const kvFindRoom = Effect.fnUntraced(function* (
+    canonicalProject: string,
+    comparableProject: string,
+  ) {
+    const canonicalKey = roomKey(canonicalProject);
+    const exact = yield* kvGet(canonicalKey);
+    if (exact !== undefined) {
+      return { key: canonicalKey, raw: parseJson(exact) };
+    }
+    const rows = yield* sql<{ readonly key: string; readonly value_json: string }>`
+      SELECT key, value_json FROM workflow_store
+      WHERE ${sql.and([
+        sql`key >= ${ROOMS_PREFIX}`,
+        ...(ROOMS_END === null ? [] : [sql`key < ${ROOMS_END}`]),
+      ])}
+      ORDER BY key
+    `.pipe(Effect.orDie);
+    for (const row of rows) {
+      if (
+        normalizeProjectPathForComparison(row.key.slice(ROOMS_PREFIX.length)) === comparableProject
+      ) {
+        return { key: row.key, raw: parseJson(row.value_json) };
+      }
+    }
+    return { key: canonicalKey, raw: null };
+  });
+
+  const isLocalRoomDeleted = Effect.fnUntraced(function* (room: BotRoom) {
+    if (room.environment !== undefined) return false;
+    return yield* threads.getThreadShell(ThreadId.make(room.threadId)).pipe(
+      Effect.map((shell) => shell === null || shell.deletedAt !== null),
+      Effect.orElseSucceed(() => false),
+    );
   });
 
   const withStoreTransaction = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -236,11 +288,36 @@ const make = Effect.gen(function* () {
   const botKey = (name: string) => `bots/${name}`;
   const botMemoryKey = (name: string) => `bots/${name}/memory`;
 
+  // Match caller-supplied project paths against the registered project list before any filesystem stat.
+  const findRegisteredProjectShell = Effect.fn("BotsService.findRegisteredProjectShell")(function* (
+    rawProject: string,
+  ) {
+    const target = normalizeProjectPathForComparison(rawProject);
+    const shells = yield* projects
+      .listShells()
+      .pipe(
+        Effect.mapError(
+          () => new BotsRequestError({ message: `Could not look up project ${rawProject}.` }),
+        ),
+      );
+    return (
+      shells.find((shell) => shell.workspaceRoot === rawProject) ??
+      shells.find((shell) => normalizeProjectPathForComparison(shell.workspaceRoot) === target) ??
+      null
+    );
+  });
+
   const resolveRegisteredProject = Effect.fn("BotsService.resolveRegisteredProject")(function* (
     rawProject: string,
   ) {
+    const shell = yield* findRegisteredProjectShell(rawProject);
+    if (shell === null) {
+      return yield* new BotsRequestError({
+        message: `No project is registered at ${rawProject}.`,
+      });
+    }
     const found = yield* projects
-      .getByWorkspaceRoot(rawProject)
+      .getByWorkspaceRoot(shell.workspaceRoot)
       .pipe(
         Effect.mapError(
           () => new BotsRequestError({ message: `Could not look up project ${rawProject}.` }),
@@ -256,16 +333,8 @@ const make = Effect.gen(function* () {
 
   const resolveCanonicalProjectPath = Effect.fn("BotsService.resolveCanonicalProjectPath")(
     function* (rawProject: string) {
-      const found = yield* projects
-        .getByWorkspaceRoot(rawProject)
-        .pipe(
-          Effect.mapError(
-            () => new BotsRequestError({ message: `Could not look up project ${rawProject}.` }),
-          ),
-        );
-      return Option.isSome(found)
-        ? found.value.workspaceRoot
-        : normalizeProjectPathForComparison(rawProject);
+      const shell = yield* findRegisteredProjectShell(rawProject);
+      return shell !== null ? shell.workspaceRoot : normalizeProjectPathForComparison(rawProject);
     },
   );
 
@@ -360,9 +429,29 @@ const make = Effect.gen(function* () {
       botWorkflowRegistered = registered.has("bot");
     }
 
-    const roomRaw = parseJson(yield* kvGet(roomKey(canonicalProject)));
-    const { room, claimedBy } = toContractRoom(roomRaw, nowMs);
-    const entries = yield* kvListBots();
+    const foundRoom = yield* kvFindRoom(canonicalProject, comparableProject);
+    const parsedRoom = toContractRoom(foundRoom.raw, nowMs);
+    const room =
+      parsedRoom.room !== null && (yield* isLocalRoomDeleted(parsedRoom.room))
+        ? null
+        : parsedRoom.room;
+    const claimedBy = parsedRoom.claimedBy;
+    const entries = yield* kvListBotsForDay(day);
+
+    const allProviders = yield* providers.getProviders.pipe(Effect.orElseSucceed(() => []));
+    const ceilingInstanceIds = allProviders
+      .filter((provider) => {
+        if (provider.driver === "claudeAgent") return true;
+        if (provider.driver !== "acpRegistry") return false;
+        const config = currentSettings.providerInstances[provider.instanceId]?.config;
+        return (
+          isRecord(config) &&
+          config.source !== "local" &&
+          typeof config.agentId === "string" &&
+          config.agentId.trim() === "invincible-agent"
+        );
+      })
+      .map((provider) => String(provider.instanceId));
 
     const spentByName = new Map<string, BotSpentDay>();
     const rawBots: Array<{ readonly name: string; readonly value: unknown }> = [];
@@ -435,6 +524,7 @@ const make = Effect.gen(function* () {
       room,
       roomClaimedBy: claimedBy,
       day,
+      ceilingInstanceIds,
       bots,
     };
   });
@@ -506,16 +596,38 @@ const make = Effect.gen(function* () {
   const openRoom: BotsService["Service"]["openRoom"] = Effect.fn("BotsService.openRoom")(
     function* (input) {
       const project = yield* resolveRegisteredProject(input.project);
+      const comparableProject = normalizeProjectPathForComparison(project.workspaceRoot);
       const { projectId, modelSelection } = yield* resolveNonCodexModel(project);
       const claimId = `rpc:${yield* nextUuid()}`;
+      const threadId = ThreadId.make(`bot-room:${yield* nextUuid()}`);
       const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
       const key = roomKey(project.workspaceRoot);
 
+      // Check outside the write transaction whether any existing local room thread was deleted in the sidebar.
+      const preFound = yield* kvFindRoom(project.workspaceRoot, comparableProject);
+      const preRoom = toContractRoom(preFound.raw, nowMs).room;
+      const confirmedDeletedThreadId =
+        preRoom !== null && (yield* isLocalRoomDeleted(preRoom)) ? preRoom.threadId : null;
+
+      const claimOptions = { nowMs, pendingThreadId: threadId, keeper: false as const };
       const claimed = yield* withStoreTransaction(
         Effect.gen(function* () {
-          const current = parseJson(yield* kvGet(key));
-          const result = claimRoom(current, claimId, { nowMs });
-          if (result.go) yield* kvSet(key, result.next);
+          const found = yield* kvFindRoom(project.workspaceRoot, comparableProject);
+          let current = found.raw;
+          if (
+            confirmedDeletedThreadId !== null &&
+            roomThread(current)?.threadId === confirmedDeletedThreadId
+          ) {
+            yield* kvDelete(found.key);
+            current = null;
+          }
+          const result = claimRoom(current, claimId, claimOptions);
+          if (result.go) {
+            if (found.key !== key && found.raw !== null) {
+              yield* kvDelete(found.key);
+            }
+            yield* kvSet(key, result.next);
+          }
           return result;
         }),
       );
@@ -548,7 +660,6 @@ const make = Effect.gen(function* () {
       let createdThreadId: ThreadId | null = null;
 
       return yield* Effect.gen(function* () {
-        const threadId = ThreadId.make(`bot-room:${yield* nextUuid()}`);
         const createCommandId = CommandId.make(`bot-room-create:${yield* nextUuid()}`);
         const pinCommandId = CommandId.make(`bot-room-pin:${yield* nextUuid()}`);
 
@@ -658,7 +769,7 @@ const make = Effect.gen(function* () {
       });
     }
 
-    const entries = yield* kvListBots();
+    const entries = yield* kvListBotRecords();
     const roster = rosterOf(entries, project.workspaceRoot);
     const kind = parseStop(text, roster)?.kind ?? ("message" as const);
     const idempotencyKey = input.idempotencyKey?.trim() || `room-${yield* nextUuid()}`;
@@ -692,8 +803,11 @@ const make = Effect.gen(function* () {
 
     yield* assertIdempotencyMatches();
 
-    const roomRaw = parseJson(yield* kvGet(roomKey(project.workspaceRoot)));
-    const { room } = toContractRoom(roomRaw);
+    const foundRoom = yield* kvFindRoom(
+      project.workspaceRoot,
+      normalizeProjectPathForComparison(project.workspaceRoot),
+    );
+    const { room } = toContractRoom(foundRoom.raw);
     let posted = false;
     let postError: string | undefined;
     if (room !== null && room.environment === undefined) {

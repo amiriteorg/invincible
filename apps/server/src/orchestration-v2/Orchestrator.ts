@@ -7874,7 +7874,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           new OrchestratorCommandRejectedError({
             commandId: command.commandId,
             commandType: command.type,
-            cause: error.reason,
+            cause: error.message,
           }),
       ),
       Effect.flatMap((blocked) =>

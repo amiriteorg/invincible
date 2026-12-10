@@ -1,6 +1,6 @@
-import type {
-  OrchestrationV2InternalCommand,
-  OrchestrationV2ServerCommand,
+import {
+  type OrchestrationV2InternalCommand,
+  type OrchestrationV2ServerCommand,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -16,6 +16,12 @@ import { prefixUpperBound } from "../workflows/WorkflowStore.ts";
 const ROOMS_PREFIX = "rooms/";
 const ROOMS_END = prefixUpperBound(ROOMS_PREFIX);
 const decodeRoomJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+
+function isPendingKeeperlessClaim(value: unknown, threadId: ThreadId): boolean {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return record.pendingThreadId === threadId && record.keeper === false;
+}
 
 /**
  * Returns the thread id targeted by any orchestration command that starts, resumes, steers,
@@ -52,13 +58,20 @@ export function keeperlessRoomTurnStartThreadId(
 
 export class KeeperlessRoomGuardError extends Schema.TaggedError<KeeperlessRoomGuardError>()(
   "KeeperlessRoomGuardError",
-  { reason: Schema.String },
-) {}
+  {
+    threadId: ThreadId,
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    return `Could not verify whether thread ${this.threadId} is a keeper-less bot room.`;
+  }
+}
 
 export class KeeperlessRoomGuard extends Context.Service<
   KeeperlessRoomGuard,
   {
-    /** True when `threadId` is registered in `workflow_store` as a keeper-less bot room (`keeper: false`). */
+    /** True when `threadId` is registered (or being opened) in `workflow_store` as a keeper-less bot room (`keeper: false`). */
     readonly isKeeperlessRoom: (
       threadId: ThreadId,
     ) => Effect.Effect<boolean, KeeperlessRoomGuardError>;
@@ -86,18 +99,16 @@ const make = Effect.gen(function* () {
           error,
         }),
       ),
-      Effect.mapError(
-        (error) =>
-          new KeeperlessRoomGuardError({
-            reason: `Could not verify whether thread ${threadId} is a keeper-less bot room: ${String(error)}`,
-          }),
-      ),
+      Effect.mapError((cause) => new KeeperlessRoomGuardError({ threadId, cause })),
     );
     for (const row of rows) {
       const parsed = decodeRoomJson(row.value_json);
       if (Option.isNone(parsed)) continue;
       const room = roomThread(parsed.value);
-      if (room !== null && room.threadId === threadId && room.keeper === false) {
+      if (
+        (room !== null && room.threadId === threadId && room.keeper === false) ||
+        isPendingKeeperlessClaim(parsed.value, threadId)
+      ) {
         return true;
       }
     }

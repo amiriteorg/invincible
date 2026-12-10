@@ -217,6 +217,12 @@ it.effect(
             Layer.mock(UsageService.UsageService)({}),
             Layer.mock(ProjectionStore.ProjectionStoreV2)({
               getNextTurnItemOrdinal: () => Effect.succeed(written.length + 1),
+              getMessagesById: (_threadId, ids) =>
+                Effect.succeed(
+                  new Map(
+                    ids.filter((id) => storedMessageIds.has(id)).map((id) => [id, { id } as never]),
+                  ),
+                ),
             }),
             Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
             Layer.mock(ProviderRegistry.ProviderRegistry)({
@@ -368,14 +374,39 @@ it.effect(
         });
 
         let failGetMessages = false;
+        let failProjectionGetMessages = false;
+        let insideEventSinkWrite = false;
         const observedOrdinals: Array<number> = [];
+        const observingProjection = ProjectionStore.ProjectionStoreV2.of({
+          ...projection,
+          getMessagesById: (id, ids) =>
+            Effect.suspend(() =>
+              failProjectionGetMessages
+                ? Effect.fail(
+                    new Orchestrator.OrchestratorProjectionError({
+                      threadId: id,
+                      cause: "projection read failed inside onlyIf",
+                    }) as never,
+                  )
+                : projection.getMessagesById(id, ids),
+            ),
+        });
         const observingSink = EventSink.EventSinkV2.of({
           ...sink,
           write: (input) => {
             for (const event of input.events) {
               if (event.type === "turn-item.updated") observedOrdinals.push(event.payload.ordinal);
             }
-            return sink.write(input);
+            return Effect.acquireUseRelease(
+              Effect.sync(() => {
+                insideEventSinkWrite = true;
+              }),
+              () => sink.write(input),
+              () =>
+                Effect.sync(() => {
+                  insideEventSinkWrite = false;
+                }),
+            );
           },
         });
         const service = yield* WorkflowThreads.make.pipe(
@@ -392,25 +423,36 @@ it.effect(
                       ),
                     ),
                 getMessagesById: (id, ids) =>
-                  failGetMessages
-                    ? Effect.fail(
-                        new Orchestrator.OrchestratorProjectionError({
-                          threadId: id,
-                          cause: "sqlite busy",
-                        }),
-                      )
-                    : projection
-                        .getMessagesById(id, ids)
-                        .pipe(
-                          Effect.mapError(
-                            (cause) =>
-                              new Orchestrator.OrchestratorProjectionError({ threadId: id, cause }),
+                  Effect.suspend(() =>
+                    insideEventSinkWrite
+                      ? Effect.fail(
+                          new Orchestrator.OrchestratorProjectionError({
+                            threadId: id,
+                            cause:
+                              "deadlock: threads.getMessagesById called inside eventSink.write",
+                          }),
+                        )
+                      : failGetMessages
+                        ? Effect.fail(
+                            new Orchestrator.OrchestratorProjectionError({
+                              threadId: id,
+                              cause: "sqlite busy",
+                            }),
+                          )
+                        : projection.getMessagesById(id, ids).pipe(
+                            Effect.mapError(
+                              (cause) =>
+                                new Orchestrator.OrchestratorProjectionError({
+                                  threadId: id,
+                                  cause,
+                                }),
+                            ),
                           ),
-                        ),
+                  ),
               }),
               Layer.mock(UsageService.UsageService)({}),
               Layer.succeed(EventSink.EventSinkV2, observingSink),
-              Layer.succeed(ProjectionStore.ProjectionStoreV2, projection),
+              Layer.succeed(ProjectionStore.ProjectionStoreV2, observingProjection),
               Layer.succeed(TurnItemPositionStore.TurnItemPositionStoreV2, positions),
               Layer.mock(ProviderRegistry.ProviderRegistry)({
                 getProviders: Effect.succeed([
@@ -475,11 +517,25 @@ it.effect(
           records.turnItems.map((item) => item.ordinal),
           [1, 2, 3],
         );
-        // WorkflowThreads.post itself allocated sequential ordinals rather than hardcoding 1.
-        assert.deepStrictEqual(observedOrdinals, [1, 2, 2, 3]);
+        // Duplicate msg-1 fast-pathed before EventSink.write; unique posts allocated sequential ordinals.
+        assert.deepStrictEqual(observedOrdinals, [1, 2, 3]);
 
-        // An onlyIf read error must fail with WorkflowThreadError rather than swallowing the post.
+        // Pre-check read error fails with WorkflowThreadError rather than swallowing the post.
         failGetMessages = true;
+        const precheckFailed = yield* Effect.flip(
+          service.post({
+            threadId,
+            key: "msg-4",
+            text: "[bot report] @docs: Must not swallow pre-check failure.",
+            role: "assistant",
+          }),
+        );
+        assert.include(precheckFailed.reason, "Could not verify thread post state");
+        assert.include(precheckFailed.reason, "Failed to load orchestration projection");
+
+        // An onlyIf read error inside EventSink.write (via ProjectionStoreV2) must also fail with WorkflowThreadError.
+        failGetMessages = false;
+        failProjectionGetMessages = true;
         const readFailed = yield* Effect.flip(
           service.post({
             threadId,
@@ -489,10 +545,9 @@ it.effect(
           }),
         );
         assert.include(readFailed.reason, "Could not verify thread post state");
-        assert.include(readFailed.reason, "Failed to load orchestration projection");
+        failProjectionGetMessages = false;
 
         // Posting to a thread that already has a completed run appends after its run-band items (1_000_001 -> 1_000_002).
-        failGetMessages = false;
         const keeperThreadId = ThreadId.make("bot-room:keeper-thread");
         const runId = RunId.make("run-keeper-1");
         yield* sink.write({

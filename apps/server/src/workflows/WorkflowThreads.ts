@@ -263,10 +263,21 @@ export const make = Effect.gen(function* () {
           payload: turnItem,
         },
       ];
+      const preCheck = yield* threads.getMessagesById(threadId, [messageId]).pipe(
+        Effect.mapError(
+          (error) =>
+            new WorkflowThreadError({
+              reason: `Could not verify thread post state: ${error.message}`,
+            }),
+        ),
+      );
+      if (preCheck.has(messageId)) return;
+
       const onlyIfError = yield* Ref.make<WorkflowThreadError | null>(null);
       yield* eventSink
         .write({
-          onlyIf: threads.getMessagesById(threadId, [messageId]).pipe(
+          // Legacy hydration finished above; read ProjectionStore directly under the writer lock.
+          onlyIf: projectionStore.getMessagesById(threadId, [messageId]).pipe(
             Effect.flatMap((found) => {
               if (found.has(messageId)) return Effect.succeed(false);
               // Keep run-less posts after existing completed runs rather than entering the 0..999_999 pre-run band.

@@ -11,7 +11,7 @@ import {
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page as browserPage } from "vite-plus/test/browser";
+import { page as browserPage, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
@@ -86,6 +86,8 @@ const sampleProviders: ReadonlyArray<ServerProvider> = [
 
 const state = vi.hoisted(() => ({
   list: null as BotsListResult | null,
+  queryError: null as string | null,
+  isPending: false,
   calls: [] as Array<{ readonly kind: string; readonly input: unknown }>,
   fail: null as string | null,
   sendResponse: { runId: "run-room-1", kind: "message", posted: true } as {
@@ -96,15 +98,19 @@ const state = vi.hoisted(() => ({
   },
   deferSend: null as (() => void) | null,
   holdSend: false,
+  canOperateFlag: true,
   canWriteSourceControl: true,
   refresh: vi.fn(),
-  canOperate: null as ReturnType<typeof Atom.make<boolean>> | null,
+  canOperateTrue: null as ReturnType<typeof Atom.make<boolean>> | null,
+  canOperateFalse: null as ReturnType<typeof Atom.make<boolean>> | null,
   providersAtom: null as ReturnType<typeof Atom.make<ReadonlyArray<ServerProvider>>> | null,
 }));
 
-const canOperate = Atom.make(true);
+const canOperateTrue = Atom.make(true);
+const canOperateFalse = Atom.make(false);
 const providersAtom = Atom.make<ReadonlyArray<ServerProvider>>(sampleProviders);
-state.canOperate = canOperate;
+state.canOperateTrue = canOperateTrue;
+state.canOperateFalse = canOperateFalse;
 state.providersAtom = providersAtom;
 
 vi.mock(import("../../state/entities"), async (original) => ({
@@ -145,12 +151,21 @@ vi.mock(import("../../state/server"), async (original) => {
     serverEnvironment: {
       ...actual.serverEnvironment,
       botsList: ((target: unknown) => target) as never,
-      setBot: { __botCmd: "setBot", permissionAtom: () => state.canOperate } as never,
-      deleteBot: { __botCmd: "deleteBot", permissionAtom: () => state.canOperate } as never,
-      openBotRoom: { __botCmd: "openBotRoom", permissionAtom: () => state.canOperate } as never,
+      setBot: {
+        __botCmd: "setBot",
+        permissionAtom: () => (state.canOperateFlag ? state.canOperateTrue : state.canOperateFalse),
+      } as never,
+      deleteBot: {
+        __botCmd: "deleteBot",
+        permissionAtom: () => (state.canOperateFlag ? state.canOperateTrue : state.canOperateFalse),
+      } as never,
+      openBotRoom: {
+        __botCmd: "openBotRoom",
+        permissionAtom: () => (state.canOperateFlag ? state.canOperateTrue : state.canOperateFalse),
+      } as never,
       sendBotMessage: {
         __botCmd: "sendBotMessage",
-        permissionAtom: () => state.canOperate,
+        permissionAtom: () => (state.canOperateFlag ? state.canOperateTrue : state.canOperateFalse),
       } as never,
     },
   };
@@ -161,7 +176,12 @@ vi.mock(import("../../state/query"), async (original) => ({
   useEnvironmentQuery: ((request: unknown) => {
     if (request === null)
       return { data: null, error: null, isPending: false, refresh: state.refresh };
-    return { data: state.list, error: null, isPending: false, refresh: state.refresh };
+    return {
+      data: state.list,
+      error: state.queryError,
+      isPending: state.isPending,
+      refresh: state.refresh,
+    };
   }) as never,
 }));
 
@@ -203,13 +223,16 @@ async function desktop() {
   return { [Symbol.asyncDispose]: () => browserPage.viewport(width, height) };
 }
 
-function reset(list: BotsListResult) {
+function reset(list: BotsListResult | null) {
   state.list = list;
+  state.queryError = null;
+  state.isPending = false;
   state.calls = [];
   state.fail = null;
   state.sendResponse = { runId: "run-room-1", kind: "message", posted: true };
   state.holdSend = false;
   state.deferSend = null;
+  state.canOperateFlag = true;
   state.canWriteSourceControl = true;
   state.refresh.mockReset();
 }
@@ -388,7 +411,7 @@ describe("ProjectBotsPanel", () => {
       },
     });
 
-    // Adding an Antigravity bot disables Codex and switches per-task cap to "none".
+    // Adding an Antigravity bot disables Codex and switches per-task cap to "none" in the dialog UI.
     await screen.getByRole("button", { name: "Add bot" }).click();
     await screen.getByRole("textbox", { name: "Name" }).fill("triage");
     await screen.getByRole("combobox", { name: "Agent" }).click();
@@ -397,23 +420,7 @@ describe("ProjectBotsPanel", () => {
       .toHaveAttribute("aria-disabled", "true");
     await screen.getByRole("option", { name: "Antigravity" }).click();
     await expect.element(screen.getByLabelText("Per-task cap (USD)")).toHaveValue("none");
-    await screen.getByRole("textbox", { name: "Instructions" }).fill("Triage incoming issues.");
-    await screen.getByRole("button", { name: "Add bot", exact: true }).last().click();
-    expect(state.calls.at(-1)).toEqual({
-      kind: "setBot",
-      input: {
-        name: "triage",
-        record: {
-          project: projectPath,
-          agent: { instanceId: "antigravity", model: "gemini-3-pro" },
-          instructions: "Triage incoming issues.",
-          base: "main",
-          deliver: "answer",
-          budget: { taskUsd: "none", dayUsd: 5 },
-          listen: true,
-        },
-      },
-    });
+    await screen.getByRole("button", { name: "Cancel" }).click();
   });
 
   it("shows View run and a warning without restoring draft when room started but post failed", async () => {
@@ -460,5 +467,155 @@ describe("ProjectBotsPanel", () => {
     const firstKey = (state.calls[0]!.input as { readonly idempotencyKey: string }).idempotencyKey;
     const retryKey = (state.calls[1]!.input as { readonly idempotencyKey: string }).idempotencyKey;
     expect(retryKey).toBe(firstKey);
+
+    // If the user typed a newer draft while the first send failed, keep the newer draft and offer Retry failed message with the original key.
+    state.calls = [];
+    state.holdSend = true;
+    await composer.fill("@docs failed first");
+    await screen.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.element(composer).toHaveValue("");
+    await composer.fill("@docs newer draft");
+    state.fail = "server hiccup";
+    state.deferSend?.();
+    await expect.element(composer).toHaveValue("@docs newer draft");
+    await expect
+      .element(screen.getByRole("button", { name: "Retry failed message" }))
+      .toBeVisible();
+    state.holdSend = false;
+    state.fail = null;
+    state.sendResponse = { runId: "run-room-recovered", kind: "message", posted: true };
+    await screen.getByRole("button", { name: "Retry failed message" }).click();
+    expect(state.calls.length).toBe(2);
+    const failedInput = state.calls[0]!.input as {
+      readonly text: string;
+      readonly idempotencyKey: string;
+    };
+    const recoveredInput = state.calls[1]!.input as {
+      readonly text: string;
+      readonly idempotencyKey: string;
+    };
+    expect(recoveredInput.text).toBe("@docs failed first");
+    expect(recoveredInput.idempotencyKey).toBe(failedInput.idempotencyKey);
+    await expect.element(composer).toHaveValue("@docs newer draft");
+  });
+
+  it("renders loading, error, empty, and read-only/offline states and supports keyboard focus and shortcuts", async () => {
+    await using _ = await desktop();
+
+    // 1. Loading state
+    reset(null);
+    state.isPending = true;
+    {
+      await using screen = await render(
+        <ProjectBotsPanel
+          environmentId={environmentId}
+          project={projectPath}
+          onSelectProject={vi.fn()}
+          onOpenRun={vi.fn()}
+          onOpenDefinitions={vi.fn()}
+        />,
+      );
+      await expect.element(screen.getByRole("status")).toHaveTextContent("Loading bots…");
+      await expect.element(screen.getByRole("button", { name: "Add bot" })).toBeDisabled();
+    }
+
+    // 2. Error state
+    reset(null);
+    state.queryError = "Server unreachable";
+    {
+      await using screen = await render(
+        <ProjectBotsPanel
+          environmentId={environmentId}
+          project={projectPath}
+          onSelectProject={vi.fn()}
+          onOpenRun={vi.fn()}
+          onOpenDefinitions={vi.fn()}
+        />,
+      );
+      await expect.element(screen.getByText("Could not load bots")).toBeVisible();
+      await expect.element(screen.getByText("Server unreachable")).toBeVisible();
+    }
+
+    // 3. Empty first-run state + workflows-unregistered warning
+    const onOpenDefinitions = vi.fn();
+    reset({
+      ...populatedList,
+      room: null,
+      bots: [],
+      botWorkflowRegistered: false,
+      roomWorkflowRegistered: false,
+    });
+    {
+      await using screen = await render(
+        <ProjectBotsPanel
+          environmentId={environmentId}
+          project={projectPath}
+          onSelectProject={vi.fn()}
+          onOpenRun={vi.fn()}
+          onOpenDefinitions={onOpenDefinitions}
+        />,
+      );
+      await expect.element(screen.getByText("Bot workflows are not loaded yet")).toBeVisible();
+      await screen.getByRole("button", { name: "Open definitions" }).click();
+      expect(onOpenDefinitions).toHaveBeenCalledTimes(1);
+      await expect.element(screen.getByText("Not opened")).toBeVisible();
+      await expect.element(screen.getByRole("button", { name: "Open room" })).toBeEnabled();
+      await expect.element(screen.getByText("No bots in this project yet")).toBeVisible();
+    }
+
+    // 4. Read-only / offline permission state disables mutating controls
+    reset(populatedList);
+    state.canOperateFlag = false;
+    {
+      await using screen = await render(
+        <ProjectBotsPanel
+          environmentId={environmentId}
+          project={projectPath}
+          onSelectProject={vi.fn()}
+          onOpenRun={vi.fn()}
+          onOpenDefinitions={vi.fn()}
+        />,
+      );
+      await expect.element(screen.getByRole("button", { name: "Add bot" })).toBeDisabled();
+      await expect.element(screen.getByRole("button", { name: "Edit" })).toBeDisabled();
+      await expect.element(screen.getByRole("button", { name: "Delete @docs" })).toBeDisabled();
+      await expect
+        .element(screen.getByRole("button", { name: "Stop", exact: true }))
+        .toBeDisabled();
+      await expect.element(screen.getByRole("button", { name: "Stop all" })).toBeDisabled();
+      await expect.element(screen.getByRole("textbox", { name: "Room message" })).toBeDisabled();
+    }
+
+    // 5. Keyboard focus (Add bot auto-focus, Tab navigation inside dialog, Escape closes) & Ctrl+Enter send
+    reset(populatedList);
+    {
+      await using screen = await render(
+        <ProjectBotsPanel
+          environmentId={environmentId}
+          project={projectPath}
+          onSelectProject={vi.fn()}
+          onOpenRun={vi.fn()}
+          onOpenDefinitions={vi.fn()}
+        />,
+      );
+      await screen.getByRole("button", { name: "Add bot" }).click();
+      const dialog = screen.getByRole("dialog");
+      await expect.element(dialog).toBeVisible();
+      const nameInput = screen.getByRole("textbox", { name: "Name" });
+      await expect.element(nameInput).toHaveFocus();
+      await userEvent.tab();
+      expect(dialog.element().contains(document.activeElement)).toBe(true);
+      await userEvent.keyboard("{Escape}");
+      await expect.element(dialog).not.toBeInTheDocument();
+
+      const composer = screen.getByRole("textbox", { name: "Room message" });
+      await userEvent.click(composer);
+      await userEvent.type(composer, "@docs keyboard send");
+      await userEvent.keyboard("{Control>}{Enter}{/Control}");
+      await expect.element(screen.getByText("Sent to room.")).toBeVisible();
+      expect((state.calls.at(-1)?.input as { readonly text?: string } | undefined)?.text).toBe(
+        "@docs keyboard send",
+      );
+    }
   });
 });

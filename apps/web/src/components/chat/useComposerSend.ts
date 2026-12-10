@@ -112,6 +112,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 import {
+  BOT_ROOM_FAILED_KEEP_DRAFT_COPY,
   BOT_ROOM_NON_TEXT_WARNING,
   BOT_ROOM_POST_WARNING_TITLE,
   BOT_ROOM_REJECTED_TITLE,
@@ -691,6 +692,22 @@ export function useComposerSend(input: ComposerSendInput) {
           if (isCurrentRouteThread()) {
             promptRef.current = previousPrompt;
           }
+        },
+        onFailedWithNewerDraft: (failed) => {
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: BOT_ROOM_FAILED_KEEP_DRAFT_COPY.title,
+              description: BOT_ROOM_FAILED_KEEP_DRAFT_COPY.description,
+              timeout: 0,
+              actionProps: {
+                children: BOT_ROOM_FAILED_KEEP_DRAFT_COPY.copyLabel,
+                onClick: () => {
+                  void writeTextToClipboard(failed.prompt).catch(() => undefined);
+                },
+              },
+            }),
+          );
         },
         send: async (trimmed, idempotencyKey) => {
           sendInFlightRef.current = true;

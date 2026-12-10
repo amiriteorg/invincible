@@ -607,4 +607,84 @@ describe("bot follow-up budget gate", () => {
         }).pipe(Effect.provide(runtime));
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
+
+  it.live(
+    "does not write memory if the bot was deleted or reassigned to another project while a task was in flight",
+    () =>
+      Effect.gen(function* () {
+        const usageByThread = new Map<string, ThreadUsage>();
+        const { project, workSteps, setWorkHandler, runtime } = yield* setup(usageByThread);
+        setWorkHandler(({ step }) =>
+          step === "work/0"
+            ? {
+                answer: "",
+                remember: [],
+                forget: [],
+                question: { text: "Keep going?", choices: ["Yes"] },
+                handoff: null,
+              }
+            : {
+                answer: "Done.",
+                remember: ["secret note from deleted project A"],
+                forget: [],
+                question: null,
+                handoff: null,
+              },
+        );
+
+        yield* Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          yield* workflows.storeSet("bots/docs", {
+            project,
+            agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true },
+            instructions: "Maintain docs.",
+            budget: { taskUsd: 1, dayUsd: 5 },
+          });
+
+          const started = yield* workflows.start(
+            "bot",
+            { name: "docs", project, text: "audit docs" },
+            { idempotencyKey: "mem-race-1" },
+          );
+          const waiting = yield* workflows.waitFor(
+            started.runId,
+            (run) =>
+              (run.status === "waiting" &&
+                run.detail !== null &&
+                !run.detail.startsWith("queue ") &&
+                !run.detail.startsWith("agent ")) ||
+              run.endedAt !== null ||
+              run.status === "paused",
+          );
+          assert.equal(waiting.status, "waiting");
+          const firstTurn = workSteps.find((s) => s.runId === started.runId && s.step === "work/0");
+          assert.isDefined(firstTurn);
+          usageByThread.set(firstTurn.threadId, makeUsage(0.1));
+
+          // While the task is paused, delete @docs and recreate @docs in a different project.
+          yield* workflows.storeSet("bots/docs", {
+            project: "/tmp/other-project-recreated",
+            agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true },
+            instructions: "Different project.",
+            budget: { taskUsd: 1, dayUsd: 5 },
+          });
+
+          yield* workflows.answer(started.runId, "ask/0", { choice: "Yes" });
+          const ended = yield* workflows.waitFor(started.runId, (run) => run.endedAt !== null);
+          assert.deepEqual(
+            workSteps.filter((s) => s.runId === started.runId).map((s) => s.step),
+            ["work/0", "work/1"],
+          );
+          const endedResult = ended.result as {
+            readonly status: string;
+            readonly memory: { readonly added: number } | null;
+          };
+          assert.equal(endedResult.status, "answered");
+          assert.equal(endedResult.memory?.added, 0);
+
+          const memoryEntries = yield* workflows.stored("bots/docs/memory");
+          assert.deepEqual(memoryEntries, []);
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
 });

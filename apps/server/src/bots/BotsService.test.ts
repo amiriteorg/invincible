@@ -77,6 +77,13 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
   readonly failOnStart?: boolean;
   readonly failOnPost?: boolean;
   readonly failSettleCommit?: boolean;
+  readonly recordSqlQueries?: Array<string>;
+  readonly threadShells?: (
+    threadId: ThreadId,
+  ) => Effect.Effect<
+    { readonly deletedAt: DateTime.Utc | null } | null,
+    Orchestrator.OrchestratorProjectionError
+  >;
   readonly providers?: ReadonlyArray<ServerProvider>;
   readonly providerInstances?: ServerSettingsType["providerInstances"];
   readonly activeRuns?: ReadonlyArray<{
@@ -111,6 +118,8 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
     readonly idempotencyKey: string;
   }> = [];
   const postedMessages: Array<WorkflowThreads.WorkflowThreadPostInput> = [];
+  const getByWorkspaceRootCalls: Array<string> = [];
+  const deletedThreadIds = new Set<string>();
 
   const mockThreads = Layer.mock(ThreadManagement.ThreadManagementService)({
     dispatch: (command) =>
@@ -126,6 +135,14 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
         }
         return { sequence: dispatched.length, storedEvents: [] };
       }),
+    getThreadShell: (threadId) =>
+      options?.threadShells !== undefined
+        ? (options.threadShells(threadId) as never)
+        : Effect.succeed(
+            deletedThreadIds.has(threadId)
+              ? ({ id: threadId, deletedAt: "2026-12-10T00:00:00.000Z" } as never)
+              : ({ id: threadId, deletedAt: null } as never),
+          ),
   });
 
   const mockWorkflowThreads = Layer.succeed(
@@ -222,7 +239,23 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
   );
 
   const mockProjects = Layer.mock(ProjectService.ProjectService)({
+    listShells: () =>
+      Effect.succeed([
+        {
+          id: ProjectId.make("proj-a"),
+          title: "Project A",
+          workspaceRoot: PROJECT_A,
+          deletedAt: null,
+        } as never,
+        {
+          id: ProjectId.make("proj-b"),
+          title: "Project B",
+          workspaceRoot: PROJECT_B,
+          deletedAt: null,
+        } as never,
+      ]),
     getByWorkspaceRoot: (workspaceRoot) => {
+      getByWorkspaceRootCalls.push(workspaceRoot);
       const normalized = normalizeProjectPathForComparison(workspaceRoot);
       return Effect.succeed(
         normalized === normalizeProjectPathForComparison(PROJECT_A)
@@ -285,43 +318,51 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
     }),
   });
 
-  const effectiveDatabase = options?.failSettleCommit
-    ? Layer.effect(
-        SqlClient.SqlClient,
-        Effect.gen(function* () {
-          const real = yield* SqlClient.SqlClient;
-          let txCount = 0;
-          return new Proxy(real, {
-            get(target, prop, receiver) {
-              if (prop === "withTransaction") {
-                return <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-                  Effect.suspend(() => {
-                    txCount += 1;
-                    const failAfterBody = txCount === 2;
-                    return target.withTransaction(
-                      failAfterBody
-                        ? effect.pipe(
-                            Effect.andThen(
-                              Effect.fail(
-                                new SqlError.SqlError({
-                                  reason: new SqlError.UnknownError({
-                                    cause: "simulated commit failure",
-                                    message: "simulated commit failure",
+  const effectiveDatabase =
+    options?.failSettleCommit || options?.recordSqlQueries !== undefined
+      ? Layer.effect(
+          SqlClient.SqlClient,
+          Effect.gen(function* () {
+            const real = yield* SqlClient.SqlClient;
+            let txCount = 0;
+            return new Proxy(real, {
+              apply(target, thisArg, argArray) {
+                const first = argArray[0];
+                if (options?.recordSqlQueries !== undefined && Array.isArray(first)) {
+                  options.recordSqlQueries.push(first.join("?"));
+                }
+                return Reflect.apply(target, thisArg, argArray);
+              },
+              get(target, prop, receiver) {
+                if (prop === "withTransaction" && options?.failSettleCommit) {
+                  return <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+                    Effect.suspend(() => {
+                      txCount += 1;
+                      const failAfterBody = txCount === 2;
+                      return target.withTransaction(
+                        failAfterBody
+                          ? effect.pipe(
+                              Effect.andThen(
+                                Effect.fail(
+                                  new SqlError.SqlError({
+                                    reason: new SqlError.UnknownError({
+                                      cause: "simulated commit failure",
+                                      message: "simulated commit failure",
+                                    }),
                                   }),
-                                }),
+                                ),
                               ),
-                            ),
-                          )
-                        : effect,
-                    );
-                  });
-              }
-              return Reflect.get(target, prop, receiver);
-            },
-          });
-        }),
-      ).pipe(Layer.provide(database))
-    : database;
+                            )
+                          : effect,
+                      );
+                    });
+                }
+                return Reflect.get(target, prop, receiver);
+              },
+            });
+          }),
+        ).pipe(Layer.provide(database))
+      : database;
 
   const baseLayer = Layer.mergeAll(
     effectiveDatabase,
@@ -340,7 +381,14 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
     KeeperlessRoomGuard.layer.pipe(Layer.provide(database)),
   );
 
-  return { fullLayer, dispatched, startedWorkflows, postedMessages };
+  return {
+    fullLayer,
+    dispatched,
+    startedWorkflows,
+    postedMessages,
+    getByWorkspaceRootCalls,
+    deletedThreadIds,
+  };
 });
 
 describe("BotsService", () => {
@@ -1206,6 +1254,13 @@ describe("BotsService", () => {
         );
         assert.strictEqual(persistentErr._tag, "KeeperlessRoomGuardError");
         assert.strictEqual(persistentCalls, 2);
+        // Item 7: structured cause preserved, fixed bounded message never leaks raw SQL diagnostics.
+        assert.strictEqual(
+          (persistentErr as { readonly threadId?: string }).threadId,
+          ThreadId.make("room-nokeeper"),
+        );
+        assert.isDefined((persistentErr as { readonly cause?: unknown }).cause);
+        assert.notInclude(persistentErr.message, "database disk image is malformed");
       }).pipe(Effect.scoped),
   );
 
@@ -1570,6 +1625,179 @@ describe("BotsService", () => {
           record: { ...baseRecord, deliver: "pr" },
         });
         assert.strictEqual(calls, 2);
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "matches project registry before getByWorkspaceRoot (SSRF/UNC), filters bot-store rows in SQL, exposes ceilingInstanceIds, recovers deleted rooms, reuses legacy trailing-slash rooms, and guards pendingThreadId before thread.create",
+    () =>
+      Effect.gen(function* () {
+        // 1) Registry-first check avoids getByWorkspaceRoot on unregistered / UNC paths; exposes authoritative ceilingInstanceIds.
+        let guardSawPendingThread = false;
+        const sqlQueries: Array<string> = [];
+        const { fullLayer, getByWorkspaceRootCalls, deletedThreadIds } = yield* setup({
+          recordSqlQueries: sqlQueries,
+          providers: [
+            {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              instanceId: ProviderInstanceId.make("claudeAgent"),
+              displayName: "Claude Code",
+              enabled: true,
+              installed: true,
+              status: "ready",
+              models: [{ slug: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" }],
+            } as never,
+            {
+              driver: ProviderDriverKind.make("acpRegistry"),
+              instanceId: ProviderInstanceId.make("work"),
+              displayName: "Work",
+              enabled: true,
+              installed: true,
+              status: "ready",
+              models: [{ slug: "inv-1", name: "Inv 1" }],
+            } as never,
+            {
+              driver: ProviderDriverKind.make("acpRegistry"),
+              instanceId: ProviderInstanceId.make("local-acp"),
+              displayName: "Local ACP",
+              enabled: true,
+              installed: true,
+              status: "ready",
+              models: [{ slug: "local-1", name: "Local 1" }],
+            } as never,
+          ],
+          providerInstances: {
+            work: {
+              id: "work",
+              driver: "acpRegistry",
+              config: { agentId: "invincible-agent" },
+            },
+            "local-acp": {
+              id: "local-acp",
+              driver: "acpRegistry",
+              config: { source: "local", agentId: "invincible-agent" },
+            },
+          } as never,
+        });
+
+        yield* Effect.gen(function* () {
+          const bots = yield* BotsService.BotsService;
+          const sql = yield* SqlClient.SqlClient;
+
+          // Unregistered UNC & POSIX paths must never call getByWorkspaceRoot (no filesystem stat).
+          getByWorkspaceRootCalls.length = 0;
+          yield* bots.list({ project: "\\\\evil-host\\share\\repo" });
+          yield* Effect.flip(bots.openRoom({ project: "\\\\evil-host\\share\\repo" }));
+          yield* Effect.flip(bots.send({ project: "/tmp/unregistered-repo", text: "hi" }));
+          yield* Effect.flip(bots.delete({ project: "/tmp/unregistered-repo", name: "docs" }));
+          assert.deepStrictEqual(getByWorkspaceRootCalls, []);
+
+          // Authoritative ceilingInstanceIds includes claudeAgent + managed "work", excludes local-acp.
+          const listed = yield* bots.list({ project: PROJECT_A });
+          assert.deepStrictEqual(listed.ceilingInstanceIds, ["claudeAgent", "work"]);
+
+          // SQL filtering: historical spent/*, memory, and threads/* rows must NOT break or be read by list/send.
+          yield* bots.set({
+            name: "docs",
+            record: {
+              project: PROJECT_A,
+              agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true },
+              instructions: "Docs.",
+            },
+          });
+          yield* sql`
+            INSERT INTO workflow_store (key, value_json, updated_at)
+            VALUES
+              (${"bots/docs/spent/2025-01-01"}, ${"{not-valid-json"}, ${"2025-01-01T00:00:00.000Z"}),
+              (${"bots/docs/memory"}, ${"{not-valid-json"}, ${"2026-12-09T00:00:00.000Z"}),
+              (${"bots/docs/threads/old-run"}, ${"{not-valid-json"}, ${"2026-12-09T00:00:00.000Z"})
+          `;
+          // SQL filtering: bots.list and bots.send must filter bot-store keys in SQL rather than scanning all history.
+          sqlQueries.length = 0;
+          yield* bots.list({ project: PROJECT_A });
+          assert.isTrue(
+            sqlQueries.some((q) => q.includes("NOT LIKE 'bots/%/%'") && q.includes("LIKE")),
+            `expected SQL-filtered bot+spend query in bots.list, got: ${sqlQueries.join(" | ")}`,
+          );
+          sqlQueries.length = 0;
+          yield* bots.send({ project: PROJECT_A, text: "@docs hi" });
+          assert.isTrue(
+            sqlQueries.some((q) => q.includes("NOT LIKE 'bots/%/%'")),
+            `expected SQL-filtered bot-record query in bots.send, got: ${sqlQueries.join(" | ")}`,
+          );
+
+          // Deleted room thread recovery: deleting the local room thread clears list.room and lets openRoom replace it.
+          const firstRoom = yield* bots.openRoom({ project: PROJECT_A });
+          deletedThreadIds.add(firstRoom.room.threadId);
+          const afterDeleteList = yield* bots.list({ project: PROJECT_A });
+          assert.strictEqual(afterDeleteList.room, null);
+          const reopened = yield* bots.openRoom({ project: PROJECT_A });
+          assert.notStrictEqual(reopened.room.threadId, firstRoom.room.threadId);
+
+          // Legacy trailing-slash room key is recognized by list and prevents duplicate openRoom.
+          yield* sql`
+            INSERT INTO workflow_store (key, value_json, updated_at)
+            VALUES (
+              ${`rooms/${PROJECT_B}/`},
+              ${JSON.stringify({ threadId: "legacy-keeper-b" })},
+              ${"2026-12-09T00:00:00.000Z"}
+            )
+          `;
+          const legacyListed = yield* bots.list({ project: PROJECT_B });
+          assert.strictEqual(legacyListed.room?.threadId, "legacy-keeper-b");
+          assert.strictEqual(legacyListed.room?.keeper, true);
+          const dupOpen = yield* Effect.flip(bots.openRoom({ project: PROJECT_B }));
+          assert.include(dupOpen.message, "legacy-keeper-b");
+        }).pipe(Effect.provide(fullLayer));
+
+        // 2) Pre-create guard: pendingThreadId is guarded by KeeperlessRoomGuard BEFORE thread.create finishes.
+        let sawPendingOnCreate = false;
+        let checkGuardDuringCreate: ((threadId: ThreadId) => Effect.Effect<boolean>) | null = null;
+        const preCreate = yield* setup({
+          onDispatch: (command) =>
+            command.type === "thread.create" && checkGuardDuringCreate !== null
+              ? checkGuardDuringCreate(command.threadId).pipe(
+                  Effect.tap((blocked) =>
+                    Effect.sync(() => {
+                      sawPendingOnCreate = blocked;
+                    }),
+                  ),
+                  Effect.asVoid,
+                )
+              : Effect.void,
+        });
+        yield* Effect.gen(function* () {
+          const bots = yield* BotsService.BotsService;
+          const guard = yield* KeeperlessRoomGuard.KeeperlessRoomGuard;
+          checkGuardDuringCreate = (tid) =>
+            guard.isKeeperlessRoom(tid).pipe(Effect.orElseSucceed(() => false));
+          yield* bots.openRoom({ project: PROJECT_A });
+          guardSawPendingThread = sawPendingOnCreate;
+        }).pipe(Effect.provide(preCreate.fullLayer));
+        assert.isTrue(guardSawPendingThread);
+
+        // 3) Transient getThreadShell error must NOT treat a live room as deleted.
+        let failShellLookup = false;
+        const transientShell = yield* setup({
+          threadShells: (tid) =>
+            failShellLookup
+              ? Effect.fail(
+                  new Orchestrator.OrchestratorProjectionError({
+                    threadId: tid,
+                    cause: "transient read error",
+                  }),
+                )
+              : Effect.succeed({ deletedAt: null }),
+        });
+        yield* Effect.gen(function* () {
+          const bots = yield* BotsService.BotsService;
+          const opened = yield* bots.openRoom({ project: PROJECT_A });
+          failShellLookup = true;
+          const listedDuringError = yield* bots.list({ project: PROJECT_A });
+          assert.strictEqual(listedDuringError.room?.threadId, opened.room.threadId);
+          const dupDuringError = yield* Effect.flip(bots.openRoom({ project: PROJECT_A }));
+          assert.include(dupDuringError.message, opened.room.threadId);
+        }).pipe(Effect.provide(transientShell.fullLayer));
       }).pipe(Effect.scoped),
   );
 });

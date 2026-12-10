@@ -228,8 +228,9 @@ describe("botRoomComposer", () => {
     expect(okEmpty).toBe(false);
     expect(failedDraft).toBe("@docs retry me");
 
-    // Failed send does NOT overwrite new text typed during the failing request.
+    // Failed send does NOT overwrite new text typed during the failing request, and reports recovery data.
     let overwrittenDraft = "@docs failed send";
+    const recovered: Array<{ readonly prompt: string; readonly idempotencyKey: string }> = [];
     const okTyped = await sendKeeperlessRoomDraft({
       promptAtSend: overwrittenDraft,
       idempotencyKey: "room-key-3",
@@ -240,6 +241,9 @@ describe("botRoomComposer", () => {
       restoreDraft: (prompt) => {
         overwrittenDraft = prompt;
       },
+      onFailedWithNewerDraft: (failed) => {
+        recovered.push(failed);
+      },
       send: async () => {
         overwrittenDraft = "@docs newer text";
         return false;
@@ -247,6 +251,7 @@ describe("botRoomComposer", () => {
     });
     expect(okTyped).toBe(false);
     expect(overwrittenDraft).toBe("@docs newer text");
+    expect(recovered).toEqual([{ prompt: "@docs failed send", idempotencyKey: "room-key-3" }]);
 
     // Partial success warning names both runId and postError.
     const partialCopy = roomPostWarningCopy("room-run-9", "room thread locked");
