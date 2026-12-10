@@ -87,8 +87,17 @@ cat > "/etc/systemd/system/$UNIT.d/invincible.conf" << CONF
 [Service]
 ExecStartPre=+/usr/local/sbin/invz-nft-load /etc/$U/egress.nft
 Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/etc/$U/job-started.sh
+# A job's process the OOM killer takes leaves the runner running (systemd's default stops the whole unit), and a runner
+# that fails comes back: on 10 Dec it stayed down six hours after an OOM kill, and every gate queued.
+OOMPolicy=continue
+Restart=on-failure
+RestartSec=30s
 CONF
+# The runner's health (runner-health.sh): a runner down more than 10 minutes alerts the owner.
+install -m 755 "$HERE/runner-health.sh" /usr/local/lib/invz/runner-health.sh
+for f in invz-runner-health.service invz-runner-health.timer; do install -m 644 "$HERE/$f" "/etc/systemd/system/$f"; done
 systemctl daemon-reload
+systemctl enable --now --quiet invz-runner-health.timer
 systemctl enable --quiet "$UNIT"
 systemctl restart "$UNIT"
 sleep 2
