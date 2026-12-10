@@ -233,7 +233,7 @@ export default workflow(
     const integration = NodePath.join(teamFolder(run.id), "integration");
     const mode = payload.integration ?? "agent";
     const delivery = payload.deliver ?? "pr";
-    const timeout = `${payload.timeoutMinutes ?? 240} minutes`;
+    const timeout: Duration.Input = `${payload.timeoutMinutes ?? 240} minutes`;
     const workspace = { type: "existing_worktree" as const, worktreePath: integration, branch };
     // The run's time (TEAM.md, "Stalls"): no turn starts past `deadline` before a person says to go on; its own turns'
     // progress is read on the integration, each part's on its worktree.
@@ -448,7 +448,10 @@ export default workflow(
     const integratorTurn = (
       name: string,
       brief: string,
-      options: { readonly returns?: Schema.Codec<unknown, unknown>; readonly timeout: string },
+      options: {
+        readonly returns?: Schema.Codec<unknown, unknown>;
+        readonly timeout: Duration.Input;
+      },
     ) =>
       Effect.gen(function* () {
         const first = integrator === null;
