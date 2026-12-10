@@ -77,6 +77,8 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
   readonly failOnStart?: boolean;
   readonly failOnPost?: boolean;
   readonly failSettleCommit?: boolean;
+  // Runs once the room-settling transaction has committed, before openRoom goes on.
+  readonly afterSettleCommit?: Effect.Effect<void>;
   readonly recordSqlQueries?: Array<string>;
   readonly threadShells?: (
     threadId: ThreadId,
@@ -319,7 +321,9 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
   });
 
   const effectiveDatabase =
-    options?.failSettleCommit || options?.recordSqlQueries !== undefined
+    options?.failSettleCommit ||
+    options?.afterSettleCommit !== undefined ||
+    options?.recordSqlQueries !== undefined
       ? Layer.effect(
           SqlClient.SqlClient,
           Effect.gen(function* () {
@@ -334,6 +338,15 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
                 return Reflect.apply(target, thisArg, argArray);
               },
               get(target, prop, receiver) {
+                const afterSettle = options?.afterSettleCommit;
+                if (prop === "withTransaction" && afterSettle !== undefined) {
+                  return <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+                    Effect.suspend(() => {
+                      txCount += 1;
+                      const committed = target.withTransaction(effect);
+                      return txCount === 2 ? Effect.tap(committed, () => afterSettle) : committed;
+                    });
+                }
                 if (prop === "withTransaction" && options?.failSettleCommit) {
                   return <A, E, R>(effect: Effect.Effect<A, E, R>) =>
                     Effect.suspend(() => {
@@ -1328,6 +1341,33 @@ describe("BotsService", () => {
           );
           assert.strictEqual(createdForB.length, 1);
         }).pipe(Effect.provide(fullLayer));
+
+        // 5) An interrupt that lands while the settle commits (CodeRabbit CFk3g) keeps the settled room and its thread.
+        const settleCommitted = yield* Deferred.make<void>();
+        const goOn = yield* Deferred.make<void>();
+        const lateInterrupt = yield* setup({
+          afterSettleCommit: Deferred.succeed(settleCommitted, undefined).pipe(
+            Effect.andThen(Deferred.await(goOn)),
+          ),
+        });
+        yield* Effect.gen(function* () {
+          const bots = yield* BotsService.BotsService;
+          const sql = yield* SqlClient.SqlClient;
+          const opening = yield* Effect.forkChild(bots.openRoom({ project: PROJECT_A }));
+          yield* Deferred.await(settleCommitted);
+          const interrupting = yield* Effect.forkChild(Fiber.interrupt(opening), {
+            startImmediately: true,
+          });
+          yield* Deferred.succeed(goOn, undefined);
+          yield* Fiber.join(interrupting);
+          const deleted = lateInterrupt.dispatched.filter((cmd) => cmd.type === "thread.delete");
+          assert.deepStrictEqual(deleted, [], "the settled room's thread stays");
+          const rows = yield* sql<{ readonly value_json: string }>`
+            SELECT value_json FROM workflow_store WHERE key = ${`rooms/${PROJECT_A}`}
+          `;
+          assert.strictEqual(rows.length, 1);
+          assert.strictEqual(JSON.parse(rows[0]!.value_json).keeper, false);
+        }).pipe(Effect.provide(lateInterrupt.fullLayer));
 
         // 4) If the settle transaction fails on commit, openRoom must still clean up the created thread and release the claim.
         const commitFail = yield* setup({ failSettleCommit: true });

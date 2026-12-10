@@ -694,22 +694,31 @@ const make = Effect.gen(function* () {
           ),
         );
 
-        const settleResult = yield* withStoreTransaction(
-          Effect.gen(function* () {
-            const current = parseJson(yield* kvGet(key));
-            const result = settleRoom(current, claimId, { threadId, keeper: false });
-            if (result.ours) {
-              yield* kvSet(key, result.next);
-            }
-            return result;
-          }),
+        // The commit and `settled` are one step: an interrupt landing as COMMIT returns would
+        // otherwise delete the thread a settled room points at.
+        const settleResult = yield* Effect.uninterruptible(
+          withStoreTransaction(
+            Effect.gen(function* () {
+              const current = parseJson(yield* kvGet(key));
+              const result = settleRoom(current, claimId, { threadId, keeper: false });
+              if (result.ours) {
+                yield* kvSet(key, result.next);
+              }
+              return result;
+            }),
+          ).pipe(
+            Effect.tap((result) =>
+              Effect.sync(() => {
+                if (result.ours) settled = true;
+              }),
+            ),
+          ),
         );
         if (!settleResult.ours) {
           return yield* new BotsRequestError({
             message: `Another room took ${key} while this one opened.`,
           });
         }
-        settled = true;
 
         return { room: { threadId, keeper: false } };
       }).pipe(
