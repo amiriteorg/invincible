@@ -105,15 +105,15 @@ agent_dir() {
 }
 
 # The launcher, fork/baseline/agent.sh with the zone and the agent's folder in: put in as text, never read as a program.
-# render_launcher <agent> [<budget>]: with the team's run budget, it passes that a session and T (90 minutes) a prompt in
-# place of $1 and 45 minutes, so neither cuts an arm short (TEAM-BENCH.md, "The bounds").
+# render_launcher <agent> [<budget>]: with the team's run budget, fork/baseline/agent-team.sh instead: through the
+# metering proxy with the run's token, that budget a session and T (90 minutes) a prompt (TEAM-BENCH.md, "The bounds").
 render_launcher() {
-  local template flags="--max-budget-usd 1 --timeout 2700"
-  template=$(< "$HERE/agent.sh")
+  local template
   if [ -n "${2:-}" ]; then
-    [ "$(grep -c -F -e "$flags" <<< "$template")" = 1 ] \
-      || { echo "agent.sh doesn't pass its flags as one line holds them: no team launcher" >&2; return 1; }
-    template=${template/"$flags"/"--max-budget-usd $2 --timeout 5400"}
+    template=$(< "$HERE/agent-team.sh")
+    template=${template//@BUDGET@/"$2"}
+  else
+    template=$(< "$HERE/agent.sh")
   fi
   template=${template//@ZONE@/"$INVAPP_ZONE"}
   template=${template//@AGENT@/"$1"}
@@ -525,18 +525,27 @@ current_release() {
 # The zone unit's baseline drop-in: its credential, its /opt and releases/ walls (only its own folder in /opt, only its
 # current release in releases/, without fork/ or FORK.md, and nothing of root's scripts or of the baseline's own), its
 # baseline nft table, and the filter's lines. zone_dropin <release> <ranges> <hide...>
+# The team's zone holds no provider key: its agents reach DeepSeek through the metering proxy with a run's token
+# (agent-team.sh). Every other harness's tasks read the key from the unit's credential. WALLS_HARNESS is walls' harness.
+key_line() {
+  if [ "${WALLS_HARNESS:-}" = team ]; then echo "# No provider key: the team's agents go through the metering proxy."; else echo "LoadCredential=deepseek:$KEY"; fi
+}
+key_note() {
+  [ "${WALLS_HARNESS:-}" = team ] || echo " Its DeepSeek key, a credential only the zone's unit reads."
+}
+
 zone_dropin() {
   local release=$1 ranges=$2 IFS=' '
   shift 2
   local hide=("$@")
   cat << DROPIN
-# fork/baseline/zone.sh: the baseline's test zone alone. Its DeepSeek key, a credential only the zone's unit reads.
+# fork/baseline/zone.sh: the baseline's test zone alone.$(key_note)
 [Unit]
 # Its headless tasks' slice, there before the zone starts: the baseline's own table below names its cgroup.
 Wants=$SLICE
 After=$SLICE
 [Service]
-LoadCredential=deepseek:$KEY
+$(key_line)
 # The tasks replay this fork's and Invincible-Agent's fixes: no newer copy of the fork in reach of the zone's agents. Of
 # /opt only the zone's own folder, and of its releases/ only the current release (older rollback copies hidden, while node
 # and current stay in place), without its fork/ or FORK.md; nothing of root's scripts or of the baseline's own.
@@ -584,7 +593,8 @@ walls_verdict() {
   local seen=$1 server=$2 path release expected=()
   shift 2
   release=$(basename "${server%/apps/server/dist/bin.mjs}")
-  expected=("readable: $server" "invz-$INVAPP_ZONE" "release: $release" "credential: readable by the zone")
+  expected=("readable: $server" "invz-$INVAPP_ZONE" "release: $release")
+  [ "${WALLS_HARNESS:-}" = team ] || expected+=("credential: readable by the zone")
   for path in "$@"; do expected+=("hidden: $path"); done
   diff <(printf '%s\n' "${expected[@]}" | sort) <(sort <<< "$seen") >&2
 }
@@ -749,6 +759,8 @@ walls() {
     team) team_budget "$budget" || exit 1 ;;
     *) echo "--harness: wrangler, invincible-agent, claude-code, opencode or team" >&2; exit 1 ;;
   esac
+  # zone_dropin and walls_verdict read it: the team's zone holds no provider key.
+  WALLS_HARNESS=$harness
   quiet
   vm_off || exit 1
   stub_resolv || exit 1

@@ -100,19 +100,32 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "the team's launcher passes its run's budget a session and T a prompt, every other harness's $1 and 45 minutes",
+  "the team's launcher reaches DeepSeek through the meter with its run's token alone, its budget a session and T a prompt",
   (t) => {
     const { root } = agents(t, {});
-    const template = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "agent.sh"), "utf8");
-    const filled = template.replaceAll("@ZONE@", "inv2t").replaceAll("@AGENT@", "/a");
+    const read = (name: string) =>
+      NodeFS.readFileSync(NodePath.join(import.meta.dirname, name), "utf8")
+        .replaceAll("@ZONE@", "inv2t")
+        .replaceAll("@AGENT@", "/a");
     const team = zone(root, 'render_launcher /a "$1"', "2.25");
     NodeAssert.equal(team.code, 0, team.err);
-    NodeAssert.equal(
+    NodeAssert.equal(team.out, read("agent-team.sh").replaceAll("@BUDGET@", "2.25"));
+    // The meter's run token, read at each request from the file the runner writes; no provider key anywhere in it.
+    NodeAssert.ok(
+      team.out.includes(
+        "--base-url http://127.0.0.1:38787/deepseek --model deepseek-flash --api-key-file /home/invz-inv2t/baseline/meter-token",
+      ),
       team.out,
-      filled.replace("--max-budget-usd 1 --timeout 2700", "--max-budget-usd 2.25 --timeout 5400"),
     );
     NodeAssert.ok(team.out.includes("--max-budget-usd 2.25 --timeout 5400 --transcript"));
-    NodeAssert.deepEqual(zone(root, "render_launcher /a"), { code: 0, out: filled, err: "" });
+    for (const key of ["credentials", "DEEPSEEK_API_KEY", "api.deepseek.com", "--api-key-env"])
+      NodeAssert.ok(!team.out.includes(key), key);
+    // Every other harness's launcher is agent.sh's, as before.
+    NodeAssert.deepEqual(zone(root, "render_launcher /a"), {
+      code: 0,
+      out: read("agent.sh"),
+      err: "",
+    });
     // The team's run budget: X, from $1.50 to $5 (TEAM-BENCH.md), dollars and cents.
     for (const usd of ["5", "1.50", "1.5", "2.25", "4.9"])
       NodeAssert.deepEqual(zone(root, 'team_budget "$1"', usd), { code: 0, out: "", err: "" });
@@ -275,6 +288,40 @@ NodeTest.test(
     const cut = check(`${stand}:`);
     NodeAssert.equal(cut.code, 1);
     NodeAssert.match(cut.err, /scan: timed out/u);
+  },
+);
+
+NodeTest.test(
+  "a team zone holds no provider key: its drop-in loads none, and walls refuse one in its agents' reach",
+  (t) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-teamkey-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const server = "/opt/invz-inv2t/releases/r1/apps/server/dist/bin.mjs";
+    const seen = (key: boolean) =>
+      [
+        `readable: ${server}`,
+        "invz-inv2t",
+        "release: r1",
+        ...(key ? ["credential: readable by the zone"] : []),
+        "hidden: /h",
+      ].join("\n");
+    const verdict = (harness: string, key: boolean) =>
+      zone(root, `WALLS_HARNESS=$1; walls_verdict "$2" "${server}" /h`, harness, seen(key));
+    // The team's agents reach DeepSeek through the meter with a run's token: the key in their reach fails walls.
+    NodeAssert.equal(verdict("team", false).code, 0);
+    const keyed = verdict("team", true);
+    NodeAssert.equal(keyed.code, 1);
+    NodeAssert.match(keyed.err, /> credential: readable by the zone/u);
+    // Every other harness's tasks still read it from the unit's credential, as before.
+    NodeAssert.equal(verdict("claude-code", true).code, 0);
+    NodeAssert.equal(verdict("claude-code", false).code, 1);
+    // The drop-in: no LoadCredential for the team's zone, the key loaded for the others'.
+    const ranges = NodePath.join(root, "ranges");
+    NodeFS.writeFileSync(ranges, "");
+    const dropin = (harness: string) =>
+      zone(root, 'WALLS_HARNESS=$1; zone_dropin /r "$2" /h', harness, ranges).out;
+    NodeAssert.doesNotMatch(dropin("team"), /LoadCredential/u);
+    NodeAssert.match(dropin("opencode"), /^LoadCredential=deepseek:/mu);
   },
 );
 
