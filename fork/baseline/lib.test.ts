@@ -35,6 +35,11 @@ import {
   summarize,
   teamBranch,
   teamUnits,
+  balanceFloorStop,
+  dayCapOf,
+  dayCapStop,
+  RIVALS,
+  ALL_ARMS,
   teamPayload,
   teamSummary,
   teamTable,
@@ -1814,6 +1819,52 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a five-arm batch runs the rivals beside the team's three, each arm in each place as evenly as its tasks allow",
+  () => {
+    NodeAssert.deepEqual(RIVALS, { D: "claude-code", E: "opencode" });
+    NodeAssert.deepEqual(ALL_ARMS, ["A", "B", "C", "D", "E"]);
+    const calibration = group({ id: "team-1" });
+    const batchOf = (n) =>
+      Array.from({ length: n }, (_, at) => group({ id: `team-${at + 2}`, calibration: false }));
+    const runs = teamUnits([calibration, ...batchOf(10)], "seed-five", ALL_ARMS);
+    // The calibration's five in their own order, A first; each run named for its task and arm, in its place.
+    NodeAssert.deepEqual(
+      runs.slice(0, 5).map((run) => [run.id, run.arm, run.position]),
+      [
+        ["team-1-a", "A", 1],
+        ["team-1-b", "B", 2],
+        ["team-1-c", "C", 3],
+        ["team-1-d", "D", 4],
+        ["team-1-e", "E", 5],
+      ],
+    );
+    for (const one of ["seed-five", "20261210T020000Z", "x"]) {
+      for (let n = 1; n <= 12; n += 1) {
+        const units = teamUnits([calibration, ...batchOf(n)], one, ALL_ARMS).filter(
+          (run) => run.task !== "team-1",
+        );
+        NodeAssert.equal(units.length, n * 5);
+        for (const arm of ALL_ARMS)
+          for (let position = 1; position <= 5; position += 1) {
+            const count = units.filter(
+              (run) => run.arm === arm && run.position === position,
+            ).length;
+            NodeAssert.ok(
+              count === Math.floor(n / 5) || count === Math.ceil(n / 5),
+              `${one}, ${n} tasks: ${arm} in place ${position} ${count} times`,
+            );
+          }
+      }
+    }
+    // The default stays the team's three.
+    NodeAssert.deepEqual(
+      [...new Set(teamUnits([calibration, ...batchOf(3)], "s").map((run) => run.arm))],
+      ["A", "B", "C"],
+    );
+  },
+);
+
+NodeTest.test(
   "a team batch runs each arm first, second and third as evenly as its tasks allow, dealt by its seed, the calibration ABC apart",
   () => {
     const calibration = group({ id: "team-1" });
@@ -2478,9 +2529,13 @@ NodeTest.test(
       ).map((look) => look.why),
       [RESULT],
     );
-    // The runner passes it by the batch's harness.
+    // The runner passes it by each arm's harness (a team batch's rivals by their own: check.test.ts).
     const run = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "run.mjs"), "utf8");
-    NodeAssert.ok(run.includes("outside: reachesInstall(options.harness),"));
+    NodeAssert.ok(
+      run.includes(
+        "outside: reachesInstall(scanHarness({ team, arm: task.arm, harness: options.harness })),",
+      ),
+    );
   },
 );
 
@@ -2637,5 +2692,83 @@ NodeTest.test(
       "cut -d, -f1 data.csv",
     ])
       NodeAssert.equal(outside(command), false, JSON.stringify(command));
+  },
+);
+
+NodeTest.test(
+  "a team run starts only above the balance's floor and within the day's evals cap",
+  () => {
+    const usd = (dollars) => ({ currency: "USD", micros: Math.round(dollars * 1e6) });
+    // The floor: the run's meter cap and the rig's $5 reserve (bench/run.sh), in the account's own currency.
+    NodeAssert.equal(balanceFloorStop(usd(64.6), { capUsd: 4.5 }), null);
+    NodeAssert.equal(balanceFloorStop(usd(9.51), { capUsd: 4.5 }), null);
+    NodeAssert.match(
+      balanceFloorStop(usd(9.5), { capUsd: 4.5 }),
+      /holds 9\.50 USD, not more than the run's cap and the reserve \(9\.50\)/u,
+    );
+    NodeAssert.equal(
+      balanceFloorStop({ currency: "CNY", micros: 66_600_000 }, { capUsd: 4.5 }),
+      null,
+    );
+    NodeAssert.match(
+      balanceFloorStop({ currency: "CNY", micros: 66_400_000 }, { capUsd: 4.5 }),
+      /66\.40 CNY/u,
+    );
+    NodeAssert.match(balanceFloorStop(null, { capUsd: 4.5 }), /can't be read/u);
+    // The day's cap ($40 a UTC day): this batch's meter spend that day, a run not closed counted at its whole cap.
+    const now = new Date("2026-12-13T15:00:00Z");
+    const run = (startedAt, meter) => ({ startedAt, meter });
+    const records = [
+      run("2026-12-12T23:50:00Z", { spentUsd: 9 }),
+      run("2026-12-13T00:10:00Z", { spentUsd: 20 }),
+      run("2026-12-13T02:00:00Z", { capUsd: 4.5 }),
+      run("2026-12-13T03:00:00Z", undefined),
+    ];
+    NodeAssert.equal(dayCapStop(records, { now, capUsd: 4.5 }), null, "24.50 + 4.50 fits $40");
+    NodeAssert.match(
+      dayCapStop([...records, run("2026-12-13T04:00:00Z", { spentUsd: 12 })], { now, capUsd: 4.5 }),
+      /the day's evals cap: \$36\.50 spent on 2026-12-13 \(UTC\), and the next run may take \$4\.50, past \$40: resume with --out on the next UTC day/u,
+    );
+    NodeAssert.equal(
+      dayCapStop(records, { now: new Date("2026-12-14T00:01:00Z"), capUsd: 4.5 }),
+      null,
+      "a new UTC day",
+    );
+    NodeAssert.match(dayCapStop([], { now, capUsd: 4.5, dayCapUsd: 4 }), /past \$4/u);
+  },
+);
+
+NodeTest.test(
+  "the day's cap is a number of dollars above 0 and at most 200, or nothing runs",
+  () => {
+    for (const good of ["40", "0.5", "200", "12.75"])
+      NodeAssert.equal(dayCapOf(good), Number(good), good);
+    for (const bad of [
+      "4O",
+      "",
+      "-1",
+      "0",
+      "Infinity",
+      "NaN",
+      "1e999",
+      "201",
+      " 40",
+      "0x28",
+      undefined,
+    ]) {
+      NodeAssert.throws(
+        () => dayCapOf(bad),
+        /--day-cap-usd: a number of dollars above 0 and at most 200, not/u,
+        String(bad),
+      );
+    }
+    // From any caller, a cap that isn't one fails closed: the run doesn't start.
+    const now = new Date("2026-12-13T15:00:00Z");
+    for (const bad of [Number.NaN, -1, 0, Infinity, -Infinity, Number.MAX_VALUE, 201])
+      NodeAssert.match(
+        dayCapStop([], { now, capUsd: 4.5, dayCapUsd: bad }) ?? "",
+        /the day's cap .* isn't a number of dollars above 0 and at most 200: no run starts/u,
+        String(bad),
+      );
   },
 );

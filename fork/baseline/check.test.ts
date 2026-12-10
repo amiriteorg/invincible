@@ -7,6 +7,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeDgram from "node:dgram";
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -45,12 +46,17 @@ import {
   fixObjects,
   handOver,
   harnessCommand,
+  METER_LAUNCH,
+  openCodeSettings,
   HARNESSES,
   hostZones,
   LAUNCH,
   LOOPBACK,
   loopbackExpected,
   OPENCODE_SETTINGS,
+  OPENCODE_MODELS,
+  OPENCODE_MODELS_SHA256,
+  openCodeModels,
   parseTranscript,
   parseShow,
   probeVerdict,
@@ -95,8 +101,9 @@ import {
   ranPastLimit,
   validationCode,
   validationResume,
+  scanHarness,
 } from "./run.mjs";
-import { cost, looks } from "./lib.mjs";
+import { cost, looks, reachesInstall } from "./lib.mjs";
 
 const NODE = NodePath.dirname(process.execPath);
 const ADD_BROKEN = "export const add = (a, b) => a - b;\n";
@@ -881,6 +888,14 @@ NodeTest.test(
     const opencode = harnessCommand("opencode", { state: "/s" });
     NodeAssert.ok(opencode.argv.includes("--model=deepseek/deepseek-flash"));
     NodeAssert.equal(opencode.env.XDG_CONFIG_HOME, "/s/xdg-config");
+    // Its catalogue is the pinned one, copied into the task's state, and its cache the task's own: no catalogue or cache
+    // of another run (the zone user's ~/.cache) is in reach.
+    NodeAssert.equal(opencode.env.OPENCODE_MODELS_PATH, "/s/opencode-models.json");
+    NodeAssert.equal(opencode.env.XDG_CACHE_HOME, "/s/xdg-cache");
+    for (const [variable, value] of Object.entries(opencode.env).filter(([name]) =>
+      name.startsWith("XDG_"),
+    ))
+      NodeAssert.ok(String(value).startsWith("/s/"), variable);
     NodeAssert.deepEqual(OPENCODE_SETTINGS.permissions.at(-1), {
       action: "question",
       resource: "*",
@@ -904,6 +919,117 @@ NodeTest.test(
       );
     }
     NodeAssert.throws(() => harnessCommand("codex", { state: "/s" }), /no such harness: codex/u);
+  },
+);
+
+NodeTest.test(
+  "OpenCode's catalogue is the pinned one: deepseek-flash alone, its bytes checked before a run",
+  (t) => {
+    // The file in the repository is the one pinned, and holds DeepSeek's provider with the one model the rig runs.
+    const text = openCodeModels();
+    NodeAssert.equal(
+      NodeCrypto.createHash("sha256").update(NodeFS.readFileSync(OPENCODE_MODELS)).digest("hex"),
+      OPENCODE_MODELS_SHA256,
+    );
+    const catalogue = JSON.parse(text);
+    NodeAssert.deepEqual(Object.keys(catalogue), ["deepseek"]);
+    NodeAssert.deepEqual(Object.keys(catalogue.deepseek.models), ["deepseek-flash"]);
+    NodeAssert.equal(catalogue.deepseek.npm, "@ai-sdk/openai-compatible");
+    // A changed byte is refused by name: no run on a catalogue that isn't the pinned one.
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-models-"));
+    t.after(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+    const changed = NodePath.join(dir, "opencode-models.json");
+    NodeFS.writeFileSync(changed, text.replace('"output": 0.6', '"output": 0.06'));
+    NodeAssert.throws(
+      () => openCodeModels(changed),
+      /OpenCode's catalogue .* isn't the pinned one \(sha256 [0-9a-f]{64}, not [0-9a-f]{64}\)/u,
+    );
+    // The run writes it into the task's state, beside the settings, before the rival starts.
+    const run = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "run.mjs"), "utf8");
+    // A catalogue that isn't the pinned one stops the batch by name, before the rival starts.
+    NodeAssert.match(
+      run,
+      /models = openCodeModels\(\);\n {4}\} catch \(error\) \{\n {6}throw new BatchStop\(/u,
+    );
+    NodeAssert.ok(
+      run.includes("'cat > \"$1/opencode-models.json\"'"),
+      "the checked bytes go to the task's state",
+    );
+  },
+);
+
+NodeTest.test(
+  "a team batch's rivals reach DeepSeek through the meter, offline but for it, and no arm's environment holds a provider key",
+  (t) => {
+    const anthropic = "http://127.0.0.1:38787/deepseek-anthropic";
+    const deepseek = "http://127.0.0.1:38787/deepseek";
+    const claude = harnessCommand("claude-code", { state: "/s", meter: anthropic });
+    NodeAssert.equal(claude.env.ANTHROPIC_BASE_URL, anthropic);
+    NodeAssert.equal(claude.key, "ANTHROPIC_AUTH_TOKEN");
+    for (const [variable, value] of Object.entries({
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+      DISABLE_AUTOUPDATER: "1",
+      DISABLE_TELEMETRY: "1",
+      DISABLE_ERROR_REPORTING: "1",
+    }))
+      NodeAssert.equal(claude.env[variable], value, variable);
+    const opencode = harnessCommand("opencode", { state: "/s", meter: deepseek });
+    NodeAssert.equal(opencode.key, "DEEPSEEK_API_KEY");
+    for (const variable of [
+      "OPENCODE_DISABLE_AUTOUPDATE",
+      "OPENCODE_DISABLE_MODELS_FETCH",
+      "OPENCODE_DISABLE_CLAUDE_CODE",
+    ])
+      NodeAssert.equal(opencode.env[variable], "1", variable);
+    // OpenCode's DeepSeek provider at the meter: its settings name the base URL; its key is the run's token.
+    NodeAssert.deepEqual(openCodeSettings(deepseek), {
+      ...OPENCODE_SETTINGS,
+      provider: { deepseek: { options: { baseURL: deepseek } } },
+    });
+    NodeAssert.deepEqual(openCodeSettings(null), OPENCODE_SETTINGS);
+    // No arm's environment holds a provider's key: no value that is one, and the key's variable is never given.
+    for (const command of [claude, opencode]) {
+      NodeAssert.equal(command.env[command.key], undefined);
+      for (const [variable, value] of Object.entries(command.env))
+        NodeAssert.ok(!/^sk-|key-value/u.test(String(value)), variable);
+    }
+    // The meter's launch: the run's token from its file into the CLI's variable alone; never the unit's credential.
+    NodeAssert.ok(!METER_LAUNCH.includes("CREDENTIALS_DIRECTORY"));
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-meter-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const token = NodePath.join(root, "meter-token");
+    NodeFS.writeFileSync(token, "meter-run-token\n");
+    const credentials = NodePath.join(root, "credentials");
+    NodeFS.mkdirSync(credentials);
+    NodeFS.writeFileSync(NodePath.join(credentials, "deepseek"), "the-key-value\n");
+    const launch = (file: string) =>
+      NodeChildProcess.spawnSync(
+        "sh",
+        [
+          "-c",
+          METER_LAUNCH,
+          "harness",
+          "sh",
+          "-c",
+          'printf "%s\\n" "$THE_KEY"; env | grep -c "^BASELINE_" || true',
+        ],
+        {
+          cwd: root,
+          encoding: "utf8",
+          env: {
+            PATH: process.env.PATH,
+            CREDENTIALS_DIRECTORY: credentials,
+            BASELINE_KEY_VAR: "THE_KEY",
+            BASELINE_TOKEN_FILE: file,
+          },
+        },
+      );
+    const launched = launch(token);
+    NodeAssert.equal(launched.status, 0, launched.stderr);
+    NodeAssert.deepEqual(launched.stdout.split("\n").slice(0, 2), ["meter-run-token", "0"]);
+    const none = launch(NodePath.join(root, "none"));
+    NodeAssert.notEqual(none.status, 0);
+    NodeAssert.ok(!none.stdout.includes("the-key-value"));
   },
 );
 
@@ -990,7 +1116,12 @@ NodeTest.test(
       NodeFS.readFileSync(NodePath.join(import.meta.dirname, "../ultra/invz.service"), "utf8"),
     );
     const zone = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "zone.sh"), "utf8");
-    const dropin = directives(/<< DROPIN\n([\s\S]*?)\nDROPIN\n/u.exec(zone)[1]);
+    // The drop-in's own lines, and the key's line key_line gives every harness's but the team's.
+    const dropin = directives(
+      `${/<< DROPIN\n([\s\S]*?)\nDROPIN\n/u.exec(zone)[1]}\n${/^key_line\(\) \{\n([\s\S]*?)\n\}/mu
+        .exec(zone)[1]
+        .replaceAll('echo "', "\n")}`,
+    );
     NodeAssert.deepEqual([...dropin].sort(), [
       "After",
       "BindReadOnlyPaths",
@@ -2484,6 +2615,19 @@ NodeTest.test(
     t.after(() => NodeFS.rmSync(two, { recursive: true, force: true }));
     taskSelection(two, ["team-3", "team-2"]);
     taskSelection(two, ["team-2", "team-3"]);
+    // A batch's arms too: a held-out batch of five can't go on as the team's three, nor a folder from before as five.
+    const five = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-selection-"));
+    t.after(() => NodeFS.rmSync(five, { recursive: true, force: true }));
+    taskSelection(five, undefined, ["A", "B", "C", "D", "E"]);
+    taskSelection(five, undefined, ["A", "B", "C", "D", "E"]);
+    NodeAssert.throws(
+      () => taskSelection(five, undefined),
+      /began with arms A,B,C,D,E, not A,B,C: resume it with --arms A,B,C,D,E/u,
+    );
+    NodeAssert.throws(
+      () => taskSelection(all, undefined, ["A", "B", "C", "D", "E"]),
+      /began with arms A,B,C/u,
+    );
   },
 );
 
@@ -3055,5 +3199,40 @@ NodeTest.test(
     NodeAssert.equal(ranPastLimit(`walls: something\n${said}`), true);
     NodeAssert.equal(ranPastLimit(""), false);
     NodeAssert.equal(ranPastLimit("check: the agent's change doesn't apply to the parent"), false);
+  },
+);
+
+// A five-arm team batch runs its rivals (D, E) as itself: their reads outside the copy reach nothing of the install
+// (walls hides it from their units), so the outside rule counts against A to C alone, by each arm's own harness.
+NodeTest.test(
+  "in a team batch, a rival's read outside the copy stays clean while the team's taints",
+  () => {
+    const project = "/home/invz-inv2t/projects/baseline/team-8";
+    const entries = [
+      {
+        type: "tool_call",
+        session: "s",
+        id: "c1",
+        name: "bash",
+        args: { command: "grep -r applyPatch ~" },
+      },
+    ];
+    const scan = (arm) =>
+      looks(entries, {
+        project,
+        zone: "inv2t",
+        outside: reachesInstall(scanHarness({ team: true, arm, harness: "team" })),
+      }).map((look) => look.why);
+    for (const arm of ["A", "B", "C"])
+      NodeAssert.deepEqual(scan(arm), ["read or searched outside the task's copy"], arm);
+    for (const arm of ["D", "E"]) NodeAssert.deepEqual(scan(arm), [], arm);
+    NodeAssert.equal(scanHarness({ team: false, arm: undefined, harness: "opencode" }), "opencode");
+    // The runner scans each record by its arm's harness.
+    const run = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "run.mjs"), "utf8");
+    NodeAssert.ok(
+      run.includes(
+        "outside: reachesInstall(scanHarness({ team, arm: task.arm, harness: options.harness })),",
+      ),
+    );
   },
 );

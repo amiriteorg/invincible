@@ -225,6 +225,12 @@ function groupLeftOut({ failToPass, brokenAtMerge, skippedAtMerge, flaky = [] })
 /** The team benchmark's arms (TEAM-BENCH.md, "The arms"): A the team, B the team workflow as one part, C a plain merge. */
 export const ARMS = ["A", "B", "C"];
 
+/** The rivals beside them (ADR-team-benchmark.md, decision 2): each arm's headless harness, on the same tasks and bounds. */
+export const RIVALS = { D: "claude-code", E: "opencode" };
+
+/** A held-out batch's five arms: the team's three and the rivals. */
+export const ALL_ARMS = [...ARMS, ...Object.keys(RIVALS)];
+
 /** The team workflow's input for one arm of a task: every bound the same for all three, the shape the arm's own. */
 export function teamPayload(task, arm, { project, budget, agent }) {
   if (!ARMS.includes(arm)) throw new Error(`no arm ${arm}: one of ${ARMS.join(", ")}`);
@@ -253,7 +259,7 @@ export function teamPayload(task, arm, { project, budget, agent }) {
  * tasks, the calibration apart (ABC), each turn is dealt alike and the rest to turns the seed picks, none twice, so each
  * arm runs first, second and third as evenly as the count allows. The same seed and tasks deal the same order.
  */
-export function teamUnits(tasks, seed) {
+export function teamUnits(tasks, seed, arms = ARMS) {
   const rank = (items, tag) =>
     items
       .map((item) => [
@@ -263,19 +269,20 @@ export function teamUnits(tasks, seed) {
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([, item]) => item);
   const batch = tasks.filter((task) => task.calibration !== true).map((task) => task.id);
-  const turns = [0, 1, 2].flatMap((turn) => Array(Math.floor(batch.length / 3)).fill(turn));
-  turns.push(...rank([0, 1, 2], "rest").slice(0, batch.length % 3));
+  const order = arms.map((_, turn) => turn);
+  const turns = order.flatMap((turn) => Array(Math.floor(batch.length / arms.length)).fill(turn));
+  turns.push(...rank(order, "rest").slice(0, batch.length % arms.length));
   const dealt = new Map(rank(batch, "task").map((id, at) => [id, turns[at]]));
   return tasks.flatMap((task) =>
-    ARMS.map((_, place) => ARMS[((dealt.get(task.id) ?? 0) + place) % ARMS.length]).map(
-      (arm, place) => ({
+    arms
+      .map((_, place) => arms[((dealt.get(task.id) ?? 0) + place) % arms.length])
+      .map((arm, place) => ({
         ...task,
         id: `${task.id}-${arm.toLowerCase()}`,
         task: task.id,
         arm,
         position: place + 1,
-      }),
-    ),
+      })),
   );
 }
 
@@ -1975,6 +1982,64 @@ const units = (micros) => (micros / 1_000_000).toFixed(2);
  * Why one task's spend from the balance stops the batch, or null: unread on either side, another currency, past the limit.
  * A team run's limit is its budget and half again, as a task's is its $1 and half again.
  */
+/** What the rig keeps in the account under any run (invincible-agent's bench/run.sh INVBENCH_BALANCE_RESERVE_USD). */
+export const BALANCE_RESERVE_USD = 5;
+
+/**
+ * Whether a team run may start on this balance (as the rig's balance guard): only with more than its meter cap and the
+ * reserve, in the account's own currency (BALANCE_LIMITS' rate). Why not, or null.
+ */
+export function balanceFloorStop(balance, { capUsd, reserveUsd = BALANCE_RESERVE_USD }) {
+  if (balance === null) return "the account's balance can't be read";
+  const rate = BALANCE_LIMITS[balance.currency] / BALANCE_LIMITS.USD;
+  const floor = Math.round((capUsd + reserveUsd) * 1_000_000 * rate);
+  return balance.micros > floor
+    ? null
+    : `the account holds ${units(balance.micros)} ${balance.currency}, not more than the run's cap and the reserve (${units(floor)}): a person tops it up first`;
+}
+
+/** The evals' spend cap a UTC day, across a team batch's runs (the orchestrator's, 10 Dec). */
+export const DAY_CAP_USD = 40;
+
+/** A day's cap as a caller may set it: dollars above 0 and at most 200. NaN, Infinity and negatives would turn it off. */
+const dayCapValid = (usd) =>
+  typeof usd === "number" && Number.isFinite(usd) && usd > 0 && usd <= 200;
+
+/** --day-cap-usd's value: a plain decimal of dollars, above 0 and at most 200, or a refusal that names it. */
+export function dayCapOf(text) {
+  const usd = /^\d+(?:\.\d+)?$/u.test(String(text ?? "")) ? Number(text) : Number.NaN;
+  if (!dayCapValid(usd))
+    throw new Error(
+      `--day-cap-usd: a number of dollars above 0 and at most 200, not ${JSON.stringify(text ?? null)}`,
+    );
+  return usd;
+}
+
+/**
+ * Whether a team run may start today within the day's cap: this batch's meter spend on this UTC day (a run its meter
+ * didn't close counted at its whole cap) and this run's cap. Why not, or null. A stop over it is no arm's failure: the
+ * batch stops before the run and goes on with --out the next day.
+ */
+export function dayCapStop(records, { now, capUsd, dayCapUsd = DAY_CAP_USD }) {
+  // A cap that isn't one fails closed: no run starts on it.
+  if (!dayCapValid(dayCapUsd))
+    return `the day's cap ${String(dayCapUsd)} isn't a number of dollars above 0 and at most 200: no run starts`;
+  const day = now.toISOString().slice(0, 10);
+  const spent = records
+    .filter(
+      (record) => typeof record.startedAt === "string" && record.startedAt.slice(0, 10) === day,
+    )
+    .reduce((sum, record) => {
+      const meter = record.meter;
+      if (typeof meter?.spentUsd === "number") return sum + meter.spentUsd;
+      if (typeof meter?.capUsd === "number") return sum + meter.capUsd;
+      return sum;
+    }, 0);
+  return spent + capUsd > dayCapUsd + 1e-9
+    ? `the day's evals cap: $${spent.toFixed(2)} spent on ${day} (UTC), and the next run may take $${capUsd.toFixed(2)}, past $${dayCapUsd}: resume with --out on the next UTC day`
+    : null;
+}
+
 export function overspent(before, after, { budgetUsd = 1, per = "task" } = {}) {
   if (before === null || after === null) {
     return `the account's balance couldn't be read, so a ${per}'s spend can't be held`;

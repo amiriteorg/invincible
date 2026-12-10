@@ -100,19 +100,32 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "the team's launcher passes its run's budget a session and T a prompt, every other harness's $1 and 45 minutes",
+  "the team's launcher reaches DeepSeek through the meter with its run's token alone, its budget a session and T a prompt",
   (t) => {
     const { root } = agents(t, {});
-    const template = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "agent.sh"), "utf8");
-    const filled = template.replaceAll("@ZONE@", "inv2t").replaceAll("@AGENT@", "/a");
+    const read = (name: string) =>
+      NodeFS.readFileSync(NodePath.join(import.meta.dirname, name), "utf8")
+        .replaceAll("@ZONE@", "inv2t")
+        .replaceAll("@AGENT@", "/a");
     const team = zone(root, 'render_launcher /a "$1"', "2.25");
     NodeAssert.equal(team.code, 0, team.err);
-    NodeAssert.equal(
+    NodeAssert.equal(team.out, read("agent-team.sh").replaceAll("@BUDGET@", "2.25"));
+    // The meter's run token, read at each request from the file the runner writes; no provider key anywhere in it.
+    NodeAssert.ok(
+      team.out.includes(
+        "--base-url http://127.0.0.1:38787/deepseek --model deepseek-flash --api-key-file /home/invz-inv2t/baseline/meter-token",
+      ),
       team.out,
-      filled.replace("--max-budget-usd 1 --timeout 2700", "--max-budget-usd 2.25 --timeout 5400"),
     );
     NodeAssert.ok(team.out.includes("--max-budget-usd 2.25 --timeout 5400 --transcript"));
-    NodeAssert.deepEqual(zone(root, "render_launcher /a"), { code: 0, out: filled, err: "" });
+    for (const key of ["credentials", "DEEPSEEK_API_KEY", "api.deepseek.com", "--api-key-env"])
+      NodeAssert.ok(!team.out.includes(key), key);
+    // Every other harness's launcher is agent.sh's, as before.
+    NodeAssert.deepEqual(zone(root, "render_launcher /a"), {
+      code: 0,
+      out: read("agent.sh"),
+      err: "",
+    });
     // The team's run budget: X, from $1.50 to $5 (TEAM-BENCH.md), dollars and cents.
     for (const usd of ["5", "1.50", "1.5", "2.25", "4.9"])
       NodeAssert.deepEqual(zone(root, 'team_budget "$1"', usd), { code: 0, out: "", err: "" });
@@ -275,6 +288,102 @@ NodeTest.test(
     const cut = check(`${stand}:`);
     NodeAssert.equal(cut.code, 1);
     NodeAssert.match(cut.err, /scan: timed out/u);
+  },
+);
+
+NodeTest.test(
+  "a team zone's agents and its rivals' tasks reach the meter's listener, through its slice alone; the guard takes both rules",
+  (t) => {
+    const dir = folder(t);
+    const meter =
+      'socket cgroupv2 level 2 "invz-meter.slice/invz-meter-proxy.slice" tcp dport 38787 accept';
+    const guard = (text: string, name: string) => {
+      NodeFS.writeFileSync(NodePath.join(dir, name), text);
+      return NodeChildProcess.spawnSync(
+        "bash",
+        [
+          NodePath.join(import.meta.dirname, "..", "ultra", "nft-load.sh"),
+          "--validate",
+          NodePath.join(dir, name),
+        ],
+        { encoding: "utf8" },
+      );
+    };
+    // The tasks' chain: the meter's listener before the reject, in a team batch alone.
+    const walled = (harness: string) =>
+      zone(
+        dir,
+        'WALLS_HARNESS=$2; walled_rule "$ZONE_CGROUP" "$SLICE_CGROUP" 0x7b0003f4 "$1"',
+        ranges(dir),
+        harness,
+      ).out.split("\n");
+    const team = walled("team");
+    const admitted = team.findIndex((line) => line.includes(meter));
+    const rejected = team.findIndex((line) => line.includes('comment "tasks: no other listener"'));
+    NodeAssert.ok(admitted > 0 && admitted < rejected, team.join("\n"));
+    NodeAssert.equal(
+      team[admitted],
+      `    iifname "lo" ct mark 0x7b0003f4 ct state new ${meter} comment "tasks: the metering proxy"`,
+    );
+    NodeAssert.equal(guard(team.join("\n"), "walled.nft").status, 0);
+    NodeAssert.ok(!walled("opencode").some((line) => line.includes("38787")));
+    // The zone's own loopback chain, which the zone's unit loads anew at each start: the meter's line inserted first,
+    // by the team drop-in's ExecStartPre after it, through the guard.
+    const rule = zone(dir, "meter_rule 0x7a0003f4");
+    NodeAssert.equal(rule.code, 0, rule.err);
+    NodeAssert.equal(
+      rule.out
+        .trim()
+        .split("\n")
+        .filter((line) => !line.startsWith("#"))
+        .join("\n"),
+      `insert rule inet invz_inv2t_lo in iifname "lo" ct mark 0x7a0003f4 ct state new ${meter} comment "zone: the metering proxy"`,
+    );
+    const checked = guard(rule.out, "meter.nft");
+    NodeAssert.equal(checked.status, 0, checked.stderr);
+    const ranges2 = NodePath.join(dir, "r2");
+    NodeFS.writeFileSync(ranges2, "");
+    const dropin = (harness: string) =>
+      zone(dir, 'WALLS_HARNESS=$1; zone_dropin /r "$2" /h', harness, ranges2).out;
+    NodeAssert.match(
+      dropin("team"),
+      /^ExecStartPre=\+\/usr\/local\/sbin\/invz-nft-load \S+\/meter\.nft$/mu,
+    );
+    NodeAssert.doesNotMatch(dropin("claude-code"), /meter\.nft/u);
+  },
+);
+
+NodeTest.test(
+  "a team zone holds no provider key: its drop-in loads none, and walls refuse one in its agents' reach",
+  (t) => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-teamkey-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const server = "/opt/invz-inv2t/releases/r1/apps/server/dist/bin.mjs";
+    const seen = (key: boolean) =>
+      [
+        `readable: ${server}`,
+        "invz-inv2t",
+        "release: r1",
+        ...(key ? ["credential: readable by the zone"] : []),
+        "hidden: /h",
+      ].join("\n");
+    const verdict = (harness: string, key: boolean) =>
+      zone(root, `WALLS_HARNESS=$1; walls_verdict "$2" "${server}" /h`, harness, seen(key));
+    // The team's agents reach DeepSeek through the meter with a run's token: the key in their reach fails walls.
+    NodeAssert.equal(verdict("team", false).code, 0);
+    const keyed = verdict("team", true);
+    NodeAssert.equal(keyed.code, 1);
+    NodeAssert.match(keyed.err, /> credential: readable by the zone/u);
+    // Every other harness's tasks still read it from the unit's credential, as before.
+    NodeAssert.equal(verdict("claude-code", true).code, 0);
+    NodeAssert.equal(verdict("claude-code", false).code, 1);
+    // The drop-in: no LoadCredential for the team's zone, the key loaded for the others'.
+    const ranges = NodePath.join(root, "ranges");
+    NodeFS.writeFileSync(ranges, "");
+    const dropin = (harness: string) =>
+      zone(root, 'WALLS_HARNESS=$1; zone_dropin /r "$2" /h', harness, ranges).out;
+    NodeAssert.doesNotMatch(dropin("team"), /LoadCredential/u);
+    NodeAssert.match(dropin("opencode"), /^LoadCredential=deepseek:/mu);
   },
 );
 
@@ -1776,3 +1885,169 @@ NodeTest.test(
     NodeAssert.deepEqual(busy.calls, []);
   },
 );
+
+// A team or rival batch is priced by the metering proxy: its folder names the meter's commit, a batch never runs on a
+// meter it can't name, and a batch goes on only on the meter it began on (a reinstall between two UTC days changes it).
+NodeTest.test("a batch records the meter it ran on, and goes on only on that one", (t) => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-meter-"));
+  t.after(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+  const a = "cd784591eecc84dfe9ce6ce176f8f7aec2331b30";
+  const b = "678e717228aa0000000000000000000000000000";
+  const file = NodePath.join(dir, "COMMIT");
+  const commit = () => zone(dir, 'METER_COMMIT_FILE="$1"; meter_commit', file);
+  // Missing, unreadable or not a commit: refused, nothing printed for a batch to record.
+  const missing = commit();
+  NodeAssert.equal(missing.code, 1);
+  NodeAssert.match(
+    missing.err,
+    /the meter's commit can't be read \(.*COMMIT\): no batch runs on a meter it can't name/u,
+  );
+  NodeAssert.equal(missing.out, "");
+  NodeFS.writeFileSync(file, "main\n");
+  NodeAssert.match(commit().err, /the meter's commit isn't one \(.*COMMIT: 'main'\)/u);
+  NodeFS.writeFileSync(file, "");
+  NodeAssert.equal(commit().code, 1);
+  if (process.getuid?.() !== 0) {
+    NodeFS.writeFileSync(file, `${a}\n`, { mode: 0o000 });
+    NodeFS.chmodSync(file, 0o000);
+    NodeAssert.match(commit().err, /the meter's commit can't be read/u);
+    NodeFS.chmodSync(file, 0o644);
+  }
+  NodeFS.writeFileSync(file, `${a}\n`);
+  NodeAssert.deepEqual(commit(), { code: 0, out: `${a}\n`, err: "" });
+
+  // The folder's meta names it, for the batches the meter prices.
+  const meta = (harness: string, meter: string) => {
+    const out = NodePath.join(dir, `meta-${harness}.json`);
+    const wrote = zone(
+      dir,
+      'batch_meta "$@"',
+      out,
+      "f".repeat(40),
+      "refused",
+      harness,
+      "5",
+      meter,
+      "0.3.0",
+    );
+    NodeAssert.equal(wrote.code, 0, wrote.err);
+    return JSON.parse(NodeFS.readFileSync(out, "utf8"));
+  };
+  for (const harness of ["team", "claude-code", "opencode"])
+    NodeAssert.equal(meta(harness, a).meter, a, harness);
+  NodeAssert.equal(
+    "meter" in meta("wrangler", ""),
+    false,
+    "a batch the meter doesn't price names none",
+  );
+
+  // A resume on another meter, or from a folder that names none, is refused by name.
+  const resume = (meter: string) =>
+    zone(dir, 'same_meter "$@"', NodePath.join(dir, "meta-team.json"), meter);
+  NodeAssert.equal(resume(a).code, 0);
+  const moved = resume(b);
+  NodeAssert.equal(moved.code, 1);
+  NodeAssert.match(
+    moved.err,
+    new RegExp(
+      `^this batch began on meter ${a}; the meter is now ${b}: a new run's folder for this one$`,
+      "mu",
+    ),
+  );
+  const none = zone(dir, 'same_meter "$@"', NodePath.join(dir, "meta-wrangler.json"), a);
+  NodeAssert.match(none.err, /^this batch began on meter \(none recorded\); the meter is now /mu);
+
+  // run() asks for the meter's commit before anything changes, for the batches it prices, and checks a resume with it.
+  const text = NodeFS.readFileSync(ZONE, "utf8");
+  const body = text.slice(text.indexOf("\nrun() {"), text.indexOf("\nteardown() {"));
+  const ask = body.indexOf("team | claude-code | opencode) meter=$(meter_commit) || exit 1 ;;");
+  NodeAssert.ok(ask > 0 && ask < body.indexOf("vm_off || exit 1"), "asked first");
+  NodeAssert.ok(body.includes('[ -z "$meter" ] || same_meter "$out/meta.json" "$meter" || exit 1'));
+  NodeAssert.ok(
+    body.includes(
+      'batch_meta "$out/meta.json" "$commit" "$(cat "$WORK/egress-github" 2> /dev/null || echo unknown)" "$harness" "$version" "$meter" "$agent_version"',
+    ),
+  );
+  NodeAssert.match(text, /^METER_COMMIT_FILE=\/opt\/invmeter\/COMMIT$/mu);
+});
+
+// The agent's version is the installed package's, never a fixed label (0.1.0 stayed after invincible-agent moved on).
+NodeTest.test("a batch names the agent's version as its install has it", (t) => {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-agent-version-"));
+  t.after(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+  const pkg = NodePath.join(dir, "node_modules/invincible-agent");
+  NodeFS.mkdirSync(pkg, { recursive: true });
+  const version = () => zone(dir, 'agent_version "$1"', dir);
+  NodeAssert.match(
+    version().err,
+    /the agent's version can't be read \(.*node_modules\/invincible-agent\/package\.json\)/u,
+  );
+  NodeFS.writeFileSync(
+    NodePath.join(pkg, "package.json"),
+    JSON.stringify({ name: "other", version: "1.0.0" }),
+  );
+  NodeAssert.equal(version().code, 1, "another package's version isn't the agent's");
+  NodeFS.writeFileSync(
+    NodePath.join(pkg, "package.json"),
+    JSON.stringify({ name: "invincible-agent", version: "latest" }),
+  );
+  NodeAssert.equal(version().code, 1, "not a version");
+  NodeFS.writeFileSync(
+    NodePath.join(pkg, "package.json"),
+    JSON.stringify({ name: "invincible-agent", version: "0.3.0" }),
+  );
+  NodeAssert.deepEqual(version(), { code: 0, out: "0.3.0\n", err: "" });
+  const out = NodePath.join(dir, "meta.json");
+  for (const harness of ["wrangler", "invincible-agent", "team"]) {
+    const wrote = zone(
+      dir,
+      'batch_meta "$@"',
+      out,
+      "f".repeat(40),
+      "refused",
+      harness,
+      "5",
+      "",
+      "0.3.0",
+    );
+    NodeAssert.equal(wrote.code, 0, wrote.err);
+    const agent = JSON.parse(NodeFS.readFileSync(out, "utf8")).agent;
+    NodeAssert.match(agent, /^invincible-agent at f{40} \(0\.3\.0\)/u, harness);
+  }
+  const text = NodeFS.readFileSync(ZONE, "utf8");
+  NodeAssert.ok(!text.includes("(0.1.0)"), "no fixed version label");
+  const body = text.slice(text.indexOf("\nrun() {"), text.indexOf("\nteardown() {"));
+  NodeAssert.ok(body.includes('agent_version=$(agent_version "$agent") || exit 1'));
+});
+
+// Arms A–C run invincible-agent at the commit TEAM-BENCH pre-registers (the TB2 head-to-head's and SWE-bench's), so IA's
+// numbers mean the same across the three: a team batch refuses any other installed agent.
+NodeTest.test("a team batch runs only the pinned agent, the one TEAM-BENCH pre-registers", () => {
+  const pin = "6a2a2a56407b60ca658852f71545728c0f148fcb";
+  const text = NodeFS.readFileSync(ZONE, "utf8");
+  NodeAssert.match(text, new RegExp(`^TEAM_AGENT=${pin}$`, "mu"));
+  const bench = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "TEAM-BENCH.md"), "utf8");
+  NodeAssert.ok(bench.includes(`invincible-agent ${pin}`), "TEAM-BENCH names the same commit");
+  const check = (harness: string, commit: string) =>
+    zone(import.meta.dirname, 'team_agent "$@"', harness, commit);
+  NodeAssert.equal(check("team", pin).code, 0);
+  const other = "a0f6450a19812c01bc3eaa931f03b31fb3caebdc";
+  const refused = check("team", other);
+  NodeAssert.equal(refused.code, 1);
+  NodeAssert.match(
+    refused.err,
+    new RegExp(
+      `^a team batch runs invincible-agent ${pin} \\(TEAM-BENCH\\.md, "The arms"\\); the zone has ${other}: zone\\.sh agent ${pin}$`,
+      "mu",
+    ),
+  );
+  // Other batches take the agent the zone has.
+  for (const harness of ["wrangler", "invincible-agent", "claude-code", "opencode"])
+    NodeAssert.equal(check(harness, other).code, 0, harness);
+  const body = text.slice(text.indexOf("\nrun() {"), text.indexOf("\nteardown() {"));
+  const asked = body.indexOf('team_agent "$harness" "$commit" || exit 1');
+  NodeAssert.ok(
+    asked > 0 && asked < body.indexOf('rm -rf "$LIB/fork.new"'),
+    "checked before anything changes",
+  );
+});
