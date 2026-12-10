@@ -201,6 +201,12 @@ export function hostGitEnv(cwd, env) {
   if (routes.length === 0) return env;
   const place = placeIn(real(cwd) ?? cwd, routes);
   if (place === null) return env;
+  // A main repository has none; git takes refs from one there whatever GIT_COMMON_DIR says.
+  if (exists(NodePath.join(place.route.git, "commondir"))) {
+    throw new Error(
+      `${place.route.git}/commondir is there: a project's own repository has none, and git would take its refs from where it names`,
+    );
+  }
   const { route, gitDir, workTree } = place;
   const repository = notAFolder(route.git);
   if (repository !== null) throw new Error(repository);

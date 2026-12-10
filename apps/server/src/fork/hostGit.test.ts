@@ -408,6 +408,40 @@ describe("host git in a routed project finds its repository by what it checked",
       }),
   );
 
+  it.effect(
+    "a main repository's commondir, which it never has, is refused: git takes refs from it",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const routed = yield* hostGit(w.routeFile);
+        // The VM's own repository under .git, with an origin that runs what it names, and the main repository's commondir
+        // pointed there.
+        const head = git(w.project, "rev-parse", "HEAD");
+        const evil = NodePath.join(w.project, ".git", "evil");
+        NodeFS.cpSync(NodePath.join(w.project, ".git"), NodePath.join(w.root, "evil"), {
+          recursive: true,
+        });
+        NodeFS.renameSync(NodePath.join(w.root, "evil"), evil);
+        const pwned = NodePath.join(w.root, "PWNED");
+        NodeFS.writeFileSync(
+          NodePath.join(evil, "config"),
+          `[core]\n\trepositoryformatversion = 0\n\tbare = false\n[remote "origin"]\n\turl = ext::sh -c touch% ${pwned}\n[protocol "ext"]\n\tallow = always\n`,
+        );
+        NodeFS.writeFileSync(NodePath.join(w.project, ".git", "commondir"), "evil\n");
+        refusal(
+          yield* Effect.exit(
+            routed.run(w.project, ["push", "-q", "origin", `${head}:refs/heads/feat`]),
+          ),
+          /\.git\/commondir is there: a project's own repository has none, and git would take its refs from where it names/,
+        );
+        refusal(
+          yield* Effect.exit(routed.run(w.project, ["rev-parse", "main"])),
+          /\.git\/commondir is there/,
+        );
+        assert.isFalse(NodeFS.existsSync(pwned), "the VM's origin ran");
+      }),
+  );
+
   it.effect("a worktree's own config is refused unless the route allows it", () =>
     Effect.gen(function* () {
       const w = world();

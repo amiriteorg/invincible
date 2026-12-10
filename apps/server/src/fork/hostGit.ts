@@ -172,6 +172,12 @@ function placeOf(at: string, routes: ReadonlyArray<Routed>): HostGitPlace {
     );
   if (route === undefined) return { kind: "unrouted" };
   const refused = (reason: string): HostGitPlace => ({ kind: "refused", reason });
+  // A main repository has none; git takes refs from one there whatever GIT_COMMON_DIR says.
+  if (exists(NodePath.join(route.git, "commondir"))) {
+    return refused(
+      `${route.git}/commondir is there: a project's own repository has none, and git would take its refs from where it names`,
+    );
+  }
   if (repository === null)
     return refused(`${at} is in ${route.project}'s folders but in none of its worktrees`);
   const { root } = repository;

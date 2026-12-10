@@ -692,8 +692,8 @@ an agent there reaches that project and nothing else of the zone: not its databa
   off on git's command line, after any the driver sets for approved hooks, and each hook a config names off, which git
   2.54 and later run besides), and no fsmonitor, external diff, ssh command, credential helper or gpg program from any
   config file, with attributes from the empty tree: no merge driver, filter or textconv a worktree names (git 2.40 or
-  later). Refused: a worktree whose `.git` file or `commondir` names another repository (git takes refs from `commondir`
-  whatever `GIT_COMMON_DIR` says), a worktree's own `config.worktree` and submodules' git unless the route allows them
+  later). Refused: a main repository's `.git/commondir`, and a worktree whose `.git` file or `commondir` names another
+  repository (git takes refs from `commondir` whatever `GIT_COMMON_DIR` says), a worktree's own `config.worktree` and submodules' git unless the route allows them
   (`"gitAllow"`), and a repository of its own in the project's folders. A project with no route keeps its hooks. The
   cost of the empty tree: a routed project's `.gitattributes` don't apply to the host's git, so no LFS filter,
   line-ending conversion or textconv there; the diff panel shows files with none of those applied.

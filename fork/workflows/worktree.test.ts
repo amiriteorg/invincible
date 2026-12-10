@@ -904,3 +904,35 @@ NodeTest.test(
     }
   },
 );
+
+NodeTest.test(
+  "in a routed project, the workflows' git refuses a main repository's commondir, which it never has: the VM's origin never runs",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    try {
+      git(root, "clone", "-q", "--bare", project, NodePath.join(root, "origin.git"));
+      git(project, "remote", "add", "origin", NodePath.join(root, "origin.git"));
+      git(project, "branch", "feat");
+      // The VM's own repository in .git, whose origin runs a command, and the main repository's commondir pointed there.
+      const evil = NodePath.join(project, ".git", "evil");
+      NodeFS.cpSync(NodePath.join(project, ".git"), NodePath.join(root, "evil"), {
+        recursive: true,
+      });
+      NodeFS.renameSync(NodePath.join(root, "evil"), evil);
+      const pwned = NodePath.join(root, "PWNED");
+      NodeFS.writeFileSync(
+        NodePath.join(evil, "config"),
+        `[core]\n\trepositoryformatversion = 0\n\tbare = false\n[remote "origin"]\n\turl = ext::sh -c touch% ${pwned}\n[protocol "ext"]\n\tallow = always\n`,
+      );
+      NodeFS.writeFileSync(NodePath.join(project, ".git", "commondir"), "evil\n");
+      await routed(root, project, undefined, async () => {
+        const refusal = /\.git\/commondir is there: a project's own repository has none/;
+        await NodeAssert.rejects(pushBranch({ project, branch: "feat" }), refusal);
+        await NodeAssert.rejects(branchHead({ path: project, branch: "main" }), refusal);
+      });
+      NodeAssert.ok(!NodeFS.existsSync(pwned), "the VM's origin ran");
+    } finally {
+      cleanup();
+    }
+  },
+);
