@@ -53,6 +53,45 @@ const yes = (cwd, args) =>
             : reject(new Error(`git ${args[0]}: ${(stderr || error.message).trim()}`)),
     ),
   );
+// Long enough for a large push on a slow link: a transport that never answers ends here, not never.
+const PUSH_DEADLINE_MS = 10 * 60 * 1000;
+
+// git in a process group of its own, so a push given up on stops the transport it started (ssh) with it.
+const pushWithin = (cwd, args, deadlineMs) =>
+  new Promise((resolve, reject) => {
+    const child = NodeChildProcess.spawn("git", [...HOST_GIT, ...args], {
+      cwd,
+      env: own(),
+      detached: true,
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    let stderr = "";
+    let expired = false;
+    child.stderr.setEncoding("utf8").on("data", (text) => (stderr += text));
+    const timer = setTimeout(() => {
+      expired = true;
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {
+        // Gone already: its close says how it ended.
+      }
+    }, deadlineMs);
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      reject(new Error(`git push: ${error.message}`));
+    });
+    child.on("close", (code, signal) => {
+      clearTimeout(timer);
+      if (expired) {
+        const seconds = Math.round(deadlineMs / 1000);
+        reject(
+          new Error(`git push: no answer from origin in ${seconds} s, so the push was stopped`),
+        );
+      } else if (code === 0) resolve();
+      else reject(new Error(`git push: ${stderr.trim() || `ended ${code ?? signal}`}`));
+    });
+  });
+
 const commonDir = (cwd) =>
   git(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).then((dir) =>
     NodeFS.realpathSync(dir),
@@ -161,9 +200,9 @@ export async function removeEmptyBranch({ project, branch }) {
  * `branch` pushed to origin under its own name when it holds a commit of its own, one origin's other branches, as last
  * fetched, don't: a code task's delivery (BOTS.md). Never forced, never follows tags, and skips repository push hooks.
  * The commit pushed, or null when there was nothing to push. Run again after a push, it pushes the same commit again,
- * which changes nothing.
+ * which changes nothing. A push origin doesn't finish within `deadlineMs` is stopped, and fails.
  */
-export async function pushBranch({ project, branch, commit }) {
+export async function pushBranch({ project, branch, commit, deadlineMs = PUSH_DEADLINE_MS }) {
   const ref = `refs/heads/${branch}`;
   if (!(await yes(project, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]))) {
     throw new Error(`there is no branch ${branch}`);
@@ -185,14 +224,19 @@ export async function pushBranch({ project, branch, commit }) {
     .split("\n")
     .filter((one) => one !== "" && one !== `refs/remotes/origin/${branch}`);
   if (holders.length > 0) return null;
-  await git(project, [
-    "push",
-    "--quiet",
-    "--no-verify",
-    "--no-follow-tags",
-    "origin",
-    `${ref}:${ref}`,
-  ]);
+  await pushWithin(
+    project,
+    [
+      "push",
+      "--quiet",
+      "--no-verify",
+      "--no-follow-tags",
+      "origin",
+      // The commit checked, by its name: the branch may have moved since.
+      `${head}:${ref}`,
+    ],
+    deadlineMs,
+  );
   return head;
 }
 
