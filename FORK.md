@@ -630,11 +630,14 @@ an agent there reaches that project and nothing else of the zone: not its databa
   never gets Docker's socket, and the docker CLI never runs with an environment the zone chose.
 - **The project.** A folder of `/home/invz-<zone>/projects/`, walked with no symlink on the way and pinned by its
   descriptor, so a swap after the check is never what the VM mounts. Its worktrees are `projects/.worktrees/<name>`.
-- **Its git, read-only.** The project's `.git/config`, `hooks` and `info` are pinned the same way and go to the VM
-  read-only, so the config and hooks the host's git reads are none the VM wrote; a project without them gets no VM. The
-  workflows' own git on the host runs no hook and no fsmonitor at all (`HOST_GIT`, `fork/workflows/lib/run-checks.mjs`),
-  and the workflows push for their agents (bots, the PR loop, the team), each push the commit the checks passed: an
-  agent in a VM has no credentials to push with.
+- **Its git, read-only.** The project's `.git` is pinned the same way and mounted as a folder of its own, which nothing
+  in the VM can move or put another `.git` in place of, and its `config`, `hooks` and `info` go to the VM read-only. A
+  project without them, or whose config includes other files, gets no VM, so the host's git reads no `.git/config` and
+  runs no hook the VM wrote. What else of `.git` the VM writes, a worktree's `commondir` and `config.worktree` and the
+  submodules' own git, is sandbox step 2b's, which comes before any route is turned on. The workflows' own git on the
+  host runs no hook and no fsmonitor at all (`HOST_GIT`, `fork/workflows/lib/run-checks.mjs`), and the workflows push
+  for their agents, by the commit's own name and never past a deadline: the PR loop and the team push the commit their
+  checks passed, and the bots their branch's head. An agent in a VM has no credentials to push with.
 - **A command.** Its supervisor in the VM (`sv.py`) takes its environment in a frame, never through Docker, gives it the
   only stdin EOF it gets (Kata passes none on), and, as its subreaper, kills every process under it when the client goes,
   in whatever group or session. `stop` is the one kill that never depends on the VM's side.
