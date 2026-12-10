@@ -744,6 +744,67 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "a five-arm batch's one folder holds the rivals' runs beside the team's, each under its own harness",
+  () => {
+    const manifest = makeManifest(24, { sharedCount: 6 });
+    const splits = makeSplits(manifest);
+    const arms = ["A", "B", "C", "D", "E"] as const;
+    const harnessOf = (arm: string) =>
+      arm === "D" ? "claude-code" : arm === "E" ? "opencode" : "team";
+    // As run.mjs writes a held-out batch (--arms A,B,C,D,E): one folder, the team's, each record naming its own harness.
+    const records = manifest.tasks.flatMap((task) =>
+      arms.map((arm) => makeRecord(task, arm, { harness: harnessOf(arm), pass: arm === "A" })),
+    );
+    const batch = { label: "batch", meta: { harness: "team", budget: "2.5" }, records };
+    const report = analyzeTeamReport({
+      manifest,
+      splits,
+      sources: [batch],
+      arms: [...arms],
+      expectedPasses: 1,
+    });
+    NodeAssert.equal(report.verdict, "BEST", report.completenessErrors.join("; "));
+    // A rival's run still counts under its own harness alone: one claiming arm A in the batch's folder is refused.
+    const claimed = {
+      ...batch,
+      records: records.map((record) =>
+        record.arm === "D" && record.task === manifest.tasks[0]!.id
+          ? { ...record, arm: "A" }
+          : record,
+      ),
+    };
+    NodeAssert.ok(
+      analyzeTeamReport({
+        manifest,
+        splits,
+        sources: [claimed],
+        arms: [...arms],
+        expectedPasses: 1,
+      }).completenessErrors.some((e: string) =>
+        /comes from claude-code, which isn't arm A/u.test(e),
+      ),
+    );
+    // A rival's own folder holds its runs alone: a team run in it is refused, as before.
+    const mixed = {
+      label: "claude",
+      meta: { harness: "claude-code", budget: "2.5" },
+      records: [makeRecord(manifest.tasks[0]!, "A", { harness: "team" })],
+    };
+    NodeAssert.ok(
+      analyzeTeamReport({
+        manifest,
+        splits,
+        sources: [mixed],
+        arms: [...arms],
+        expectedPasses: 1,
+      }).completenessErrors.some((e: string) =>
+        /says team, but its folder says claude-code/u.test(e),
+      ),
+    );
+  },
+);
+
 NodeTest.test("partial cost coverage refuses to emit any mean cost or cost-per-success", () => {
   const manifest = makeManifest(16, { sharedCount: 4 });
   const splits = makeSplits(manifest);

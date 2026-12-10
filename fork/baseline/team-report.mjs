@@ -22,6 +22,9 @@ const HARNESS_DEFAULT_ARM = {
   "claude-code": "D",
   opencode: "E",
 };
+/** The harnesses whose runs a folder of each may hold: a five-arm team batch writes the rivals' runs beside its own. */
+const FOLDER_HARNESSES = { team: ["team", "claude-code", "opencode"] };
+
 /** The arms each harness can be: a run is counted only under one of its own harness's. */
 const HARNESS_ARMS = { team: ["A", "B", "C"], "claude-code": ["D"], opencode: ["E"] };
 
@@ -513,7 +516,12 @@ export function analyzeTeamReport({
         calibrationIgnored += 1;
         continue;
       }
-      if (record.harness != null && meta.harness != null && record.harness !== meta.harness) {
+      // A folder holds its own harness's runs; a team batch's (run.mjs --arms) the rivals' too, each under its own harness.
+      if (
+        record.harness != null &&
+        meta.harness != null &&
+        !(FOLDER_HARNESSES[meta.harness] ?? [meta.harness]).includes(record.harness)
+      ) {
         completenessErrors.push(
           `${label}: record ${record.id} says ${record.harness}, but its folder says ${meta.harness}`,
         );
