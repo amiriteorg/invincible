@@ -521,6 +521,7 @@ NodeTest.test(
         [
           ["project", `${project}.old`],
           ["worktrees", `${t1.projects}/.worktrees/proj`],
+          ["git", `${project}.old/.git`],
           ["git-config", `${project}.old/.git/config`],
           ["git-hooks", `${project}.old/.git/hooks`],
           ["git-info", `${project}.old/.git/info`],
@@ -644,6 +645,7 @@ NodeTest.test(
         [
           `type=bind,source=<dir>/state/${id}/project,target=<dir>/home/projects/proj`,
           `type=bind,source=<dir>/state/${id}/worktrees,target=<dir>/home/projects/.worktrees/proj`,
+          `type=bind,source=<dir>/state/${id}/git,target=<dir>/home/projects/proj/.git`,
           `type=bind,source=<dir>/state/${id}/git-config,target=<dir>/home/projects/proj/.git/config,readonly`,
           `type=bind,source=<dir>/state/${id}/git-hooks,target=<dir>/home/projects/proj/.git/hooks,readonly`,
           `type=bind,source=<dir>/state/${id}/git-info,target=<dir>/home/projects/proj/.git/info,readonly`,
@@ -709,6 +711,21 @@ NodeTest.test(
       NodeFS.renameSync(git, `${git}.away`);
       await refused(t1, { op: "ensure", project }, missing("", initFix));
       NodeFS.renameSync(`${git}.away`, git);
+      // A config that includes other files: its VM could write them, and the host's git would read what it wrote.
+      const config = NodeFS.readFileSync(part("config"), "utf8");
+      for (const include of [
+        "[include]\n\tpath = ../vm.conf\n",
+        '[includeIf "gitdir:/"]\n\tpath = ../vm.conf\n',
+        "  [ Include ]\n  path = /elsewhere\n",
+      ]) {
+        NodeFS.writeFileSync(part("config"), config + include);
+        await refused(
+          t1,
+          { op: "ensure", project },
+          /\/proj\/\.git\/config includes other files \(\[include\] or \[includeIf\]\), which its VM could write: remove them for a VM$/,
+        );
+      }
+      NodeFS.writeFileSync(part("config"), config);
       NodeAssert.deepEqual(t1.pins(), {});
       // As it should be: each pinned as it was checked, and mounted read-only over the project's own.
       const broker = await t1.start();
@@ -717,6 +734,12 @@ NodeTest.test(
       NodeAssert.deepEqual(reply, { ok: true, vm: "started" });
       const pins = t1.pins();
       const run = t1.runs()[0]!.argv;
+      // .git itself is a mount of its own in the VM, which no rename or rmdir there can move: the VM can't put another
+      // .git, with a config of its own, where the host's git looks.
+      const gitPin = Object.keys(pins).find((one) => one.endsWith("/git"));
+      NodeAssert.ok(gitPin !== undefined, `no pin of .git: ${Object.keys(pins).join(" ")}`);
+      NodeAssert.equal(pins[gitPin], git);
+      NodeAssert.ok(run.includes(`type=bind,source=${gitPin},target=${git}`), run.join(" "));
       for (const name of ["config", "hooks", "info"]) {
         const target = Object.keys(pins).find((one) => one.endsWith(`/git-${name}`));
         NodeAssert.ok(
@@ -1385,7 +1408,7 @@ NodeTest.test(
         { op: "stop", project },
         /^docker inspect: Cannot connect to the Docker daemon/,
       );
-      NodeAssert.equal(Object.keys(t1.pins()).length, 5);
+      NodeAssert.equal(Object.keys(t1.pins()).length, 6);
     } finally {
       t1.done();
     }
@@ -1559,7 +1582,7 @@ NodeTest.test(
       );
       NodeAssert.deepEqual(await broker.exits, [0], broker.log());
       NodeAssert.deepEqual(reply, { ok: true, vm: "started" });
-      NodeAssert.equal(Object.keys(t1.pins()).length, 5);
+      NodeAssert.equal(Object.keys(t1.pins()).length, 6);
     } finally {
       t1.done();
     }
@@ -1656,7 +1679,7 @@ NodeTest.test(
       NodeAssert.match(reply.error ?? "", /^docker run: .*failed to create task/);
       NodeAssert.equal(
         Object.keys(t1.pins()).length,
-        5,
+        6,
         "the pins went while the VM was still there",
       );
       NodeFS.rmSync(NodePath.join(t1.dir, "rm-fails"));

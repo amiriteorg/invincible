@@ -47,6 +47,9 @@ FOLDER = (os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC) if hasattr(
 FILE = (os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC) if hasattr(os, "O_PATH") else None
 # What of a project's .git its VM gets read-only, each pinned beside the project.
 GIT_READ_ONLY = ("config", "hooks", "info")
+# A section that brings in another file's config, which git reads as the file's own.
+INCLUDE = re.compile(r"^\s*\[\s*include(if)?\b", re.IGNORECASE | re.MULTILINE)
+CONFIG_MAX = 1 << 20
 
 
 class Refused(Exception):
@@ -245,9 +248,19 @@ def worktrees(root, name, uid, path):
         raise Refused(f"no worktrees folder to pin: {error}") from None
 
 
+def includes(fd):
+    """Whether the config file at fd includes others ([include] or [includeIf]), read through fd itself."""
+    with open(os.open(f"/proc/self/fd/{fd}", os.O_RDONLY | os.O_CLOEXEC), "rb") as file:
+        text = file.read(CONFIG_MAX + 1)
+    if len(text) > CONFIG_MAX:
+        raise Refused(f"its .git/config is larger than {CONFIG_MAX} bytes, too large to check")
+    return INCLUDE.search(text.decode("utf-8", "replace")) is not None
+
+
 def git_parts(project, uid, path):
-    """The project's .git/config, hooks and info, each the zone's user's with no symlink on the way, as descriptors, in
-    GIT_READ_ONLY's order. A project without them is refused: a VM could make them, and the host's git run what it made."""
+    """The project's .git, then its config, hooks and info, each the zone's user's with no symlink on the way, as
+    descriptors, in GIT_READ_ONLY's order after .git. A project without them is refused: a VM could make them, and the
+    host's git run what it made. So is one whose config includes other files, which its VM could write."""
     def refused(name, why):
         return Refused(f"{shown(path)}/.git{'/' + name if name else ''} can't be pinned read-only for its VM: {why}")
 
@@ -272,7 +285,7 @@ def git_parts(project, uid, path):
         git = owned(walk(".git", project), uid, f"{path}/.git")
     except Refused as error:
         raise refused("", error) from None
-    parts = []
+    parts = [git]
     try:
         for name in GIT_READ_ONLY:
             absent = missing(name, git)
@@ -296,12 +309,15 @@ def git_parts(project, uid, path):
                 parts.append(owned(fd, uid, f"{path}/.git/{name}"))
             except Refused as error:
                 raise refused(name, error) from None
+            if name == "config" and includes(parts[-1]):
+                raise Refused(
+                    f"{shown(path)}/.git/config includes other files ([include] or [includeIf]), which its VM could "
+                    "write: remove them for a VM"
+                )
     except BaseException:
         for fd in parts:
             os.close(fd)
         raise
-    finally:
-        os.close(git)
     return parts
 
 
@@ -401,6 +417,7 @@ class Project:
         self.pins = (
             f"{conf['state']}/{ident}/project",
             f"{conf['state']}/{ident}/worktrees",
+            f"{conf['state']}/{ident}/git",
             *(f"{conf['state']}/{ident}/git-{name}" for name in GIT_READ_ONLY),
         )
         self.id = None
@@ -503,7 +520,9 @@ class Project:
             "--label", f"invz.zone={self.zone}", "--label", f"invz.project={self.path}",
             "--mount", f"type=bind,source={self.pins[0]},target={self.path}",
             "--mount", f"type=bind,source={self.pins[1]},target={self.worktrees}",
-            *(arg for name, source in zip(GIT_READ_ONLY, self.pins[2:])
+            # .git a mount of its own: no rename or rmdir in the VM moves it, nor puts another .git where it was.
+            "--mount", f"type=bind,source={self.pins[2]},target={self.path}/.git",
+            *(arg for name, source in zip(GIT_READ_ONLY, self.pins[3:])
               for arg in ("--mount", f"type=bind,source={source},target={self.path}/.git/{name},readonly")),
             "--mount", f"type=bind,source={conf['supervisor']},target=/invz/sv.py,readonly",
             *made_with,

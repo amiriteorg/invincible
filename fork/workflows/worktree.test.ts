@@ -478,6 +478,86 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a push takes the commit it checked, wherever the branch moves meanwhile, and stops, transport and all, when origin never answers",
+  { timeout: 60_000 },
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    const { PATH: path0, GIT_SSH_COMMAND: ssh0 } = process.env;
+    try {
+      const origin = NodePath.join(root, "origin.git");
+      git(root, "clone", "-q", "--bare", project, origin);
+      git(project, "remote", "add", "origin", origin);
+      const branch = "team/run-part-1-1";
+      const path = NodePath.join(root, "w");
+      await addWorktree({ project, path, branch, base: "main", track: false });
+      const commit = (file: string) => {
+        NodeFS.writeFileSync(NodePath.join(path, file), `${file}\n`);
+        git(path, "add", file);
+        git(path, "commit", "-qm", file);
+        return git(path, "rev-parse", "HEAD");
+      };
+      const checked = commit("checked.ts");
+      const later = commit("later.ts");
+      git(project, "update-ref", `refs/heads/${branch}`, checked);
+      // Another writer moves the branch on between the push's check and its push: a git in front of the real one does
+      // it as the push asks which of origin's branches hold the commit.
+      const realGit = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
+        encoding: "utf8",
+      }).trim();
+      const shims = NodePath.join(root, "shims");
+      NodeFS.mkdirSync(shims);
+      NodeFS.writeFileSync(
+        NodePath.join(shims, "git"),
+        [
+          "#!/bin/sh",
+          `case " $* " in *" for-each-ref "*) ${JSON.stringify(realGit)} -C ${JSON.stringify(project)} update-ref refs/heads/${branch} ${later} ;; esac`,
+          `exec ${JSON.stringify(realGit)} "$@"`,
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      process.env.PATH = `${shims}${NodePath.delimiter}${path0}`;
+      NodeAssert.equal(await pushBranch({ project, branch, commit: checked }), checked);
+      process.env.PATH = path0;
+      NodeAssert.equal(git(project, "rev-parse", branch), later, "the branch did move");
+      NodeAssert.equal(git(origin, "rev-parse", `refs/heads/${branch}`), checked);
+
+      // An origin that never answers: the push stops at its deadline, and the transport it started stops with it.
+      const pidFile = NodePath.join(root, "transport.pid");
+      const stall = NodePath.join(root, "stall.sh");
+      NodeFS.writeFileSync(
+        stall,
+        `#!/bin/sh\necho $$ > ${JSON.stringify(pidFile)}\nexec sleep 600\n`,
+        {
+          mode: 0o755,
+        },
+      );
+      git(project, "remote", "set-url", "origin", "ssh://origin.invalid/x.git");
+      git(project, "update-ref", `refs/heads/${branch}`, later);
+      process.env.GIT_SSH_COMMAND = stall;
+      await NodeAssert.rejects(
+        pushBranch({ project, branch, deadlineMs: 1_500 }),
+        /no answer from origin in 2 s/,
+      );
+      // The transport writes to git's stderr, so the push ends only once it has too: gone, or a zombie not yet reaped.
+      const transport = Number(NodeFS.readFileSync(pidFile, "utf8"));
+      const state = NodeChildProcess.spawnSync("ps", ["-o", "stat=", "-p", String(transport)], {
+        encoding: "utf8",
+      }).stdout.trim();
+      NodeAssert.ok(
+        state === "" || state.startsWith("Z"),
+        `the transport ${transport} runs: ${state}`,
+      );
+    } finally {
+      process.env.PATH = path0;
+      if (ssh0 === undefined) delete process.env.GIT_SSH_COMMAND;
+      else process.env.GIT_SSH_COMMAND = ssh0;
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
   "untracked worktrees from origin write nothing to the repository's config, made one at a time as a project's bots make them",
   async () => {
     const { root, project, git, cleanup } = repository();
