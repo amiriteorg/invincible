@@ -1776,3 +1776,104 @@ NodeTest.test(
     NodeAssert.deepEqual(busy.calls, []);
   },
 );
+
+NodeTest.test(
+  "zone.sh run records --seed in meta.json, forwards it to run.mjs, preserves it on resume, and refuses mismatches",
+  (t) => {
+    const dir = folder(t);
+    const work = NodePath.join(dir, "work");
+    const lib = NodePath.join(dir, "lib");
+    const dropin = NodePath.join(dir, "dropin");
+    const launcher = NodePath.join(dir, "launcher");
+    const wallsOk = NodePath.join(dir, "walls.ok");
+    const base = NodePath.join(dir, "opt");
+    const forkDir = NodePath.join(dir, "fork");
+    const log = NodePath.join(dir, "systemd.log");
+    for (const one of [
+      work,
+      lib,
+      dropin,
+      NodePath.join(base, "node/bin"),
+      NodePath.join(base, "releases/r1"),
+      NodePath.join(forkDir, "baseline"),
+      NodePath.join(forkDir, "workflows/lib"),
+    ])
+      NodeFS.mkdirSync(one, { recursive: true });
+    NodeFS.symlinkSync("releases/r1", NodePath.join(base, "current"));
+    NodeFS.writeFileSync(NodePath.join(dropin, "baseline.conf"), "[Service]\n");
+    NodeFS.writeFileSync(launcher, "#!/bin/sh\nexec node x --max-budget-usd 2.5 --timeout 5400\n", {
+      mode: 0o755,
+    });
+    const commit = "6a2a2a56407b60ca658852f71545728c0f148fcb";
+    NodeFS.writeFileSync(wallsOk, `state:${commit}:team\n`);
+    const callRun = (args) => {
+      NodeFS.rmSync(log, { force: true });
+      const script = [
+        `WORK=$1 LIB=$2 DROPIN_DIR=$3 LAUNCHER=$4 WALLS_OK=$5 ZONE_BASE=$6 FORK=$7 LOG=$8 TEARDOWN_OK=$1/teardown.ok LOCK=$1/lock; shift 8`,
+        `quiet() { :; }; vm_off() { :; }; agent_dir() { echo "/agent ${commit}"; }; agent_hash() { echo "h1"; }; walls_state() { echo "state:$1:$5"; }; chown() { :; }; systemd-run() { echo "$*" >> "$LOG"; }`,
+        `run "$@"`,
+      ].join("\n");
+      const said = zone(
+        dir,
+        script,
+        work,
+        lib,
+        dropin,
+        launcher,
+        wallsOk,
+        base,
+        forkDir,
+        log,
+        ...args,
+      );
+      const sd = NodeFS.existsSync(log) ? NodeFS.readFileSync(log, "utf8").trim() : "";
+      return { ...said, sd };
+    };
+
+    // Missing/empty --seed and --seed on non-team harness are refused before starting systemd-run.
+    for (const bad of [
+      ["--harness", "team", "--seed"],
+      ["--harness", "team", "--seed", ""],
+      ["--harness", "team", "--seed", "   "],
+    ]) {
+      const said = callRun(bad);
+      NodeAssert.equal(said.code, 1, JSON.stringify(bad));
+      NodeAssert.match(said.err, /--seed: a non-empty seed/u);
+      NodeAssert.equal(said.sd, "");
+    }
+    const nonTeam = callRun(["--harness", "wrangler", "--seed", "pass-1"]);
+    NodeAssert.equal(nonTeam.code, 1);
+    NodeAssert.match(nonTeam.err, /--seed: the team harness's alone/u);
+    NodeAssert.equal(nonTeam.sd, "");
+
+    // Fresh team run with --seed writes meta.json with seed and forwards --seed to run.mjs.
+    const fresh = callRun(["--harness", "team", "--seed", "heldout-pass-1"]);
+    NodeAssert.equal(fresh.code, 0, fresh.err);
+    const outDir = /^started: .*; the results in (.+)$/mu.exec(fresh.out)?.[1];
+    NodeAssert.ok(outDir, fresh.out);
+    const meta = JSON.parse(NodeFS.readFileSync(NodePath.join(outDir, "meta.json"), "utf8"));
+    NodeAssert.equal(meta.seed, "heldout-pass-1");
+    NodeAssert.match(fresh.sd, /--harness team --seed heldout-pass-1$/u);
+
+    // Resuming with no --seed or matching --seed succeeds; resuming with a different --seed is refused.
+    const resumeOmitted = callRun(["--out", outDir, "--harness", "team"]);
+    NodeAssert.equal(resumeOmitted.code, 0, resumeOmitted.err);
+    const resumeSame = callRun(["--out", outDir, "--harness", "team", "--seed", "heldout-pass-1"]);
+    NodeAssert.equal(resumeSame.code, 0, resumeSame.err);
+    const resumeWrong = callRun(["--out", outDir, "--harness", "team", "--seed", "other-seed"]);
+    NodeAssert.equal(resumeWrong.code, 1);
+    NodeAssert.match(resumeWrong.err, /began with another seed than other-seed/u);
+    NodeAssert.equal(resumeWrong.sd, "");
+
+    // Fresh team run without --seed defaults meta.seed to the run folder's basename.
+    NodeFS.rmSync(outDir, { recursive: true, force: true });
+    const noSeed = callRun(["--harness", "team"]);
+    NodeAssert.equal(noSeed.code, 0, noSeed.err);
+    const outNoSeed = /^started: .*; the results in (.+)$/mu.exec(noSeed.out)?.[1];
+    NodeAssert.ok(outNoSeed, noSeed.out);
+    const metaNoSeed = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(outNoSeed, "meta.json"), "utf8"),
+    );
+    NodeAssert.equal(metaNoSeed.seed, NodePath.basename(outNoSeed));
+  },
+);

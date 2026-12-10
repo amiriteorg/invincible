@@ -1148,8 +1148,8 @@ async function wrangler(task, project, log) {
 const TEAM_CAP_MS = 90 * 60_000;
 /** A workflow run's statuses once it has ended (packages/contracts WorkflowRunStatus). */
 const RUN_ENDED = new Set(["completed", "stopped", "skipped", "cancelled"]);
-/** Where the team asks once its own bounds ran out (fork/workflows/TEAM.md): checks, a conflict, a budget spent. */
-const TEAM_BOUNDS = new Set(["checks", "conflict", "spend"]);
+/** Where the team asks once its own bounds ran out (fork/workflows/TEAM.md): checks, a conflict, a budget spent, a stall. */
+const TEAM_BOUNDS = new Set(["checks", "conflict", "spend", "stall"]);
 
 /** A team question's outcome: where the run's bounds ran out, by the kind its workflow declared (spend is its budget). */
 function askedOutcome(question) {
@@ -1308,21 +1308,64 @@ export function teamBudgetOf(out) {
 }
 
 /**
+ * A team batch's arm-order seed: explicit `--seed` (recorded in meta.json on first use) or the run folder's name.
+ * Resuming with no `--seed` keeps the recorded seed; resuming with a different one is refused.
+ */
+export function teamSeedOf(out, given = null) {
+  if (given !== null && (typeof given !== "string" || given.trim() === ""))
+    throw new Error("--seed: a non-empty seed");
+  const file = NodePath.join(out, "meta.json");
+  let meta = null;
+  if (NodeFS.existsSync(file)) {
+    try {
+      meta = JSON.parse(NodeFS.readFileSync(file, "utf8"));
+    } catch {
+      meta = null;
+    }
+  }
+  const stored = typeof meta?.seed === "string" && meta.seed.trim() !== "" ? meta.seed : null;
+  if (stored !== null) {
+    if (given !== null && given !== stored)
+      throw new Error(
+        `${out} began with seed ${stored}, not ${given}: a new run's folder for this one`,
+      );
+    return stored;
+  }
+  const tasksDir = NodePath.join(out, "tasks");
+  const started = NodeFS.existsSync(tasksDir) && NodeFS.readdirSync(tasksDir).length > 0;
+  const fallback = NodePath.basename(out);
+  if (started) {
+    if (given !== null && given !== fallback)
+      throw new Error(
+        `${out} began with seed ${fallback}, not ${given}: a new run's folder for this one`,
+      );
+    return fallback;
+  }
+  const seed = given ?? fallback;
+  if (given !== null && meta !== null && typeof meta === "object") write(file, { ...meta, seed });
+  return seed;
+}
+
+/** The team's agent spec: IA on deepseek-flash with ACP spend ceilings on so budgeted parts run in parallel. */
+export const TEAM_AGENT = { instanceId: INSTANCE, model: MODEL, ceiling: true };
+
+/**
  * One arm of a team task: its copy a project of the zone's, the team workflow started on it with the arm's payload under
  * a key of this dispatch's own, and watched to its end (teamRun). A run lost from sight is stopped with the zone.
  */
-async function teamDispatch(
+export async function teamDispatch(
   task,
   project,
   budget,
   log,
-  agent = { instanceId: INSTANCE, model: MODEL },
+  agent = TEAM_AGENT,
+  { exec = cli, watch = teamRun } = {},
 ) {
-  must(cli(["project", "add", project, "--title", `team ${task.id}`]), "project add");
-  const ran = await teamRun({
+  must(exec(["project", "add", project, "--title", `team ${task.id}`]), "project add");
+  const ran = await watch({
     payload: teamPayload(task, task.arm, { project, budget, agent }),
     key: `${task.id}-${new Date().toISOString()}`,
-    cli,
+    cli: exec,
   });
   log(`${task.id}: ${ran.outcome} (the run ${ran.runId}, ${ran.runStatus})`);
   // A restart would replay the run (TEAM.md, "Crash-safety and isolation"), spending outside any record.
@@ -3339,13 +3382,14 @@ function harnessDrift(pin, node) {
     : `${pin.name}'s files aren't the ones the batch began with`;
 }
 
-function parseOptions(argv) {
+export function parseOptions(argv) {
   const options = {
     tasks: null,
     node: `/opt/invz-${ZONE}/node/bin`,
     write: false,
     manifest: NodePath.join(HERE, "manifest.json"),
     harness: "wrangler",
+    seed: null,
   };
   const rest = [];
   for (let index = 0; index < argv.length; index += 1) {
@@ -3354,7 +3398,12 @@ function parseOptions(argv) {
     else if (argv[index] === "--write") options.write = true;
     else if (argv[index] === "--manifest") options.manifest = argv[++index];
     else if (argv[index] === "--harness") options.harness = argv[++index];
-    else rest.push(argv[index]);
+    else if (argv[index] === "--seed") {
+      const value = argv[++index];
+      if (typeof value !== "string" || value.trim() === "")
+        throw new Error("--seed: a non-empty seed");
+      options.seed = value;
+    } else rest.push(argv[index]);
   }
   // A team batch's tasks are the team's manifest's, unless another is named.
   if (options.harness === "team" && !argv.includes("--manifest"))
@@ -3548,9 +3597,11 @@ async function run(out, options) {
     throw new Error(
       `a team batch runs groups of pull requests: ${options.manifest} isn't the team's`,
     );
+  if (!team && options.seed !== null) throw new Error("--seed: the team harness's alone");
   // A team batch runs each task's three arms, at the run budget zone.sh run recorded from the launcher walls wrote, in an
-  // order its folder's name deals: a resume of the same tasks runs it as it began.
-  const tasks = team ? teamUnits(listed, NodePath.basename(out)) : listed;
+  // order its seed deals (explicit --seed or the folder's name): a resume of the same tasks runs it as it began.
+  const seed = team ? teamSeedOf(out, options.seed) : null;
+  const tasks = team ? teamUnits(listed, seed) : listed;
   const budget = team ? teamBudgetOf(out) : null;
   const limits = team ? { budgetUsd: budget, per: "run" } : undefined;
   workFolders(WORK);
@@ -4066,7 +4117,7 @@ function report(out) {
     "",
     `- Zone ${ZONE}; agent ${meta.agent ?? "(see meta.json)"}; model ${MODEL}${(meta.harness ?? "wrangler") === "wrangler" ? ` on instance ${INSTANCE}` : ""}; runtime mode as each task ran (below)`,
     teamBatch
-      ? `- Per run: the team's own question, where its bounds ran out, ends it at once ("asked:<kind>"), still scored; any other request pending ${WAIT_MS / 60_000} minutes ("needed a person"), or ${TEAM_CAP_MS / 60_000} minutes in all ("over the cap"), stop it; its budget $${meta.budget}, IA's cap a session and the workflow's in all\n- Order: each task's arms back to back, each arm first, second and third as evenly as the batch's tasks allow, dealt by the seed ${NodePath.basename(out)}; each run's place in its task's row below`
+      ? `- Per run: the team's own question, where its bounds ran out, ends it at once ("asked:<kind>"), still scored; any other request pending ${WAIT_MS / 60_000} minutes ("needed a person"), or ${TEAM_CAP_MS / 60_000} minutes in all ("over the cap"), stop it; its budget $${meta.budget}, IA's cap a session and the workflow's in all\n- Order: each task's arms back to back, each arm first, second and third as evenly as the batch's tasks allow, dealt by the seed ${meta.seed ?? NodePath.basename(out)}; each run's place in its task's row below`
       : `- Per task: a ${WAIT_MS / 60_000}-minute wait on a person stops it ("needed a person"); ${CAP_MS / 60_000} minutes in all stop it ("over the cap")`,
     `- Runtime modes seen: ${[...new Set(records.map((record) => record.runtimeMode).filter(Boolean))].join(", ") || "none"}`,
     `- Egress: ${meta.egress ?? "not recorded"}`,
@@ -4189,7 +4240,7 @@ async function main() {
     !HARNESSES.includes(options.harness)
   ) {
     console.error(
-      `usage: run.mjs validate|run|report <out> [--tasks a,b] [--node <bin>] [--write] [--harness ${HARNESSES.join("|")}]`,
+      `usage: run.mjs validate|run|report <out> [--tasks a,b] [--manifest <file>] [--seed <seed>] [--node <bin>] [--write] [--harness ${HARNESSES.join("|")}]`,
     );
     process.exitCode = 2;
     return;

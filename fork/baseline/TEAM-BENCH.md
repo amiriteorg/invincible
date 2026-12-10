@@ -107,7 +107,7 @@ Every arm has:
 - a copy of its own of the repository at the parent, on a branch of its own;
 - nobody answering.
 
-M below is `{ "instanceId": "invincible-baseline", "model": "deepseek-flash" }`.
+M below is `{ "instanceId": "invincible-baseline", "model": "deepseek-flash", "ceiling": true }`.
 
 - **A, the team:** the team workflow with `integration: "agent"`, `deliver: "branch"`, `maxParts: 4`, `rounds: 3`,
   `review: false`, `budget: { totalUsd: X }`, `agents: [M]`, `planner: M`, `integrator: M` and `timeoutMinutes: T`.
@@ -149,7 +149,7 @@ A harness `team` in `run.mjs`, with the baseline's zone, walls, copies, check, s
 - `zone.sh run --harness team --manifest team-manifest.json` runs each task's three arms back to back, in one of three
   turns (ABC, BCA, CAB). Over the batch's tasks, the calibration apart (ABC), each turn is dealt alike and the rest to
   turns the seed picks, none twice: each arm runs first, second and third as evenly as the count allows (2 or 3 times
-  each of 7). The seed is the run's folder name, so a resume of the same tasks keeps the order. Each run's place is in
+  each of 7). The seed is `--seed` (or the run's folder name by default), recorded in `meta.json` so a resume keeps the order and refuses a different seed. Each run's place is in
   its record and the report. The time of day, DeepSeek's load and its prefix cache (below) fall on all three alike.
   One run at a time: the account's balance is read per run, and a run's parts already work at once.
 - **The calibration task goes first,** its three arms alone, at $5 and T. X comes from its B run, and the orchestrator
@@ -169,9 +169,9 @@ A run:
 3. **The start:** `invapp workflow start team --key <task>-<arm>-<pass> --input <payload>`, through the zone's CLI, as
    Wrangler's thread starts.
 4. **A look every 15 seconds** with `invapp workflow show <run> --json` and `invapp workflow questions --json`. The
-   team asks only where its bounds ran out (checks still failing after its rounds, a conflict, a budget spent), and
+   team asks only where its bounds ran out (checks still failing after its rounds, a conflict, a budget spent, a stall), and
    nobody answers in a benchmark: such a question of the run's own ends it at once, cancelled (`invapp workflow
-   cancel`), its kind the outcome (`asked:checks`, `asked:conflict`, `asked:budget`). Any other request (a question of
+   cancel`), its kind the outcome (`asked:checks`, `asked:conflict`, `asked:budget`, `asked:stall`). Any other request (a question of
    another kind, a part's, or an agent's waiting in a thread of the run's project) nobody expected, since parts ask no
    one: each is a finding in the report, and one pending 10 minutes ends the run ("needed a person"). The cap ends it
    too ("over the cap"). The workflow itself keeps its wait for a person, for real use; the runner answers nothing, in

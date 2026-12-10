@@ -841,12 +841,30 @@ walls() {
 
 run() {
   quiet
-  local out agent commit harness=wrangler version="" arg next=""
-  # The harness the runner gets, seen here too: the run's folder names it, and goes on only with it.
+  local out agent commit harness=wrangler version="" seed="" has_seed=0 existing_seed="" arg next=""
+  # The harness and optional team seed the runner gets, seen here too: the run's folder keeps both across resumes.
   for arg in "$@"; do
-    [ "$next" != harness ] || harness=$arg
-    next=$([ "$arg" = --harness ] && echo harness || true)
+    if [ "$next" = harness ]; then
+      harness=$arg
+      next=""
+    elif [ "$next" = seed ]; then
+      seed=$arg
+      next=""
+    elif [ "$arg" = --harness ]; then
+      next=harness
+    elif [ "$arg" = --seed ]; then
+      has_seed=1
+      next=seed
+    fi
   done
+  if [ "$next" = seed ] || { [ "$has_seed" = 1 ] && [ -z "${seed//[[:space:]]/}" ]; }; then
+    echo "--seed: a non-empty seed" >&2
+    exit 1
+  fi
+  if [ "$has_seed" = 1 ] && [ "$harness" != team ]; then
+    echo "--seed: the team harness's alone" >&2
+    exit 1
+  fi
   case "$harness" in
     wrangler | invincible-agent) ;;
     claude-code | opencode) version=$("$ZONE_BASE/node/bin/node" "$HERE/run.mjs" pins | awk -v h="$harness" '$1 == h {print $3}') ;;
@@ -892,11 +910,16 @@ run() {
     [ "$harness" != team ] \
       || [ "$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("budget", ""))' "$out/meta.json")" = "$version" ] \
       || { echo "$out began with another run budget than \$$version: a new run's folder for this one" >&2; exit 1; }
+    if [ "$harness" = team ] && [ "$has_seed" = 1 ]; then
+      existing_seed=$(python3 -I -c 'import json, os, sys; m = json.load(open(sys.argv[1])); print(m.get("seed") or os.path.basename(os.path.dirname(sys.argv[1])))' "$out/meta.json")
+      [ "$existing_seed" = "$seed" ] \
+        || { echo "$out began with another seed than $seed: a new run's folder for this one" >&2; exit 1; }
+    fi
   fi
   [ -f "$out/meta.json" ] || python3 -I - "$out/meta.json" "$commit" "$(cat "$WORK/egress-github" 2> /dev/null || echo unknown)" \
-    "$harness" "$version" << 'PY'
-import datetime, json, sys
-out, commit, egress, harness, version = sys.argv[1:6]
+    "$harness" "$version" "$seed" << 'PY'
+import datetime, json, os, sys
+out, commit, egress, harness, version, seed = sys.argv[1:7]
 agents = {
     "wrangler": f"invincible-agent at {commit} (0.1.0), ACP, its default mode, --max-budget-usd 1 --timeout 2700",
     "invincible-agent": f"invincible-agent at {commit} (0.1.0), headless (-p -), --max-budget-usd 1 --timeout 2700",
@@ -909,7 +932,7 @@ meta = {
     "commit": commit,
     "harness": harness,
     "agent": agents[harness],
-    **({"budget": version} if harness == "team" else {}),
+    **({"budget": version, "seed": seed or os.path.basename(os.path.dirname(out))} if harness == "team" else {}),
     "egress": "the baseline filter refused the task repositories to the zone's clients, from the zone and a task's unit"
     if egress == "refused" else f"GitHub answered the zone's user with {egress}",
 }
