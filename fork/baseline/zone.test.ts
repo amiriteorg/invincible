@@ -2051,3 +2051,303 @@ NodeTest.test("a team batch runs only the pinned agent, the one TEAM-BENCH pre-r
     "checked before anything changes",
   );
 });
+
+// Walls records whether it proved the install hidden from the team's tool commands: "none" until a wrapper does it, so a
+// held-out batch is refused (run.mjs heldoutHide).
+NodeTest.test("walls records the install's hide, none until a wrapper proves it", () => {
+  NodeAssert.deepEqual(zone(import.meta.dirname, "hide_state"), {
+    code: 0,
+    out: "none\n",
+    err: "",
+  });
+  const text = NodeFS.readFileSync(ZONE, "utf8");
+  const state = text.slice(
+    text.indexOf("\nwalls_state() {"),
+    text.indexOf("\n}\n", text.indexOf("\nwalls_state() {")),
+  );
+  NodeAssert.match(state, /\\nhide %s\\n/u);
+  NodeAssert.match(state, /"\$\(hide_state\)"/u);
+});
+
+// The hide (fork/baseline/hide/): a team arm's tool commands run under a Landlock ruleset that hides the installed agent and
+// its cache, and walls records it only where its in-unit check says HIDDEN (TEAM-BENCH.md, "What is counted").
+NodeTest.test(
+  "the hide's helper refuses a link on the way, a relative or missing folder, and runs nothing unhidden",
+  (t) => {
+    const helper = NodePath.join(import.meta.dirname, "hide/landlock.py");
+    const dir = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-hide-")),
+    );
+    t.after(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+    const agents = NodePath.join(dir, "home/.local/lib/agents");
+    const cache = NodePath.join(dir, "home/.cache/invincible-agent");
+    NodeFS.mkdirSync(agents, { recursive: true });
+    NodeFS.mkdirSync(cache, { recursive: true });
+    NodeFS.symlinkSync(NodePath.join(dir, "home/.local"), NodePath.join(dir, "linked"));
+    const marker = NodePath.join(dir, "ran");
+    const run = (...args: string[]) =>
+      NodeChildProcess.spawnSync("python3", ["-I", helper, ...args], { encoding: "utf8" });
+    const cases: [string[], RegExp][] = [
+      [[NodePath.join(dir, "linked/lib/agents"), cache], /is a link, on the way to /u],
+      [["home/.local/lib/agents", cache], /home\/\.local\/lib\/agents isn't absolute/u],
+      [[agents, NodePath.join(dir, "missing")], /missing isn't a folder/u],
+    ];
+    for (const [hidden, why] of cases) {
+      const said = run(...hidden, "touch", marker);
+      NodeAssert.equal(said.status, 1, said.stderr);
+      NodeAssert.match(said.stderr, /^landlock: refused: /u);
+      NodeAssert.match(said.stderr, why);
+      NodeAssert.ok(!NodeFS.existsSync(marker), "the command never ran");
+    }
+    NodeAssert.match(run(agents).stderr, /landlock\.py <hidden> <hidden> <command>/u);
+    // Reads alone, stated: a native binary under a hidden folder still runs.
+    NodeAssert.match(NodeFS.readFileSync(helper, "utf8"), /handles reads alone, not EXECUTE/u);
+  },
+);
+
+NodeTest.test(
+  "walls records the hide only from a check that says HIDDEN, and removes the wrappers otherwise",
+  (t) => {
+    const verdict = (said: string) =>
+      zone(import.meta.dirname, 'hide_verdict "$1"', said).out.trim();
+    NodeAssert.equal(
+      verdict("  control: read the dist\n  verdict: HIDDEN\nlandlock: HIDDEN\nrefusal: REFUSES"),
+      "landlock+refusal",
+    );
+    // Both walls, or none: the shell's alone, or the file tools' alone, isn't the hide.
+    for (const said of [
+      "landlock: HIDDEN",
+      "landlock: HIDDEN\nrefusal: NOT IN PLACE (the launcher doesn't start IA behind it)",
+      "landlock: INCOMPLETE (a control failed; it said HIDDEN)\nrefusal: REFUSES",
+      "refusal: REFUSES",
+      "landlock: HIDDEN\nrefusal: REFUSES\nrefusal: NOT IN PLACE (its self-test said: x)",
+      "landlock: INCOMPLETE (a control failed; it said HIDDEN)",
+      "landlock: INCOMPLETE (the check printed no verdict)",
+      "landlock: NOT HIDDEN",
+      "landlock: NOT HIDDEN (a copy of the install elsewhere in ~)",
+      "landlock: BREAKS WHAT TOOLS NEED",
+      "landlock: HIDDEN\nlandlock: INCOMPLETE (the wrapper didn't run through)",
+      "landlock: HIDDEN (but)",
+      "  verdict: HIDDEN",
+      "",
+    ])
+      NodeAssert.equal(verdict(said), "none", JSON.stringify(said));
+    // What walls' record reads: its file's word, landlock+refusal alone counting.
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-hide-state-"));
+    t.after(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+    const state = NodePath.join(dir, "hide.state");
+    const read = () => zone(dir, 'HIDE_STATE="$1"; hide_state', state).out.trim();
+    NodeAssert.equal(read(), "none", "no file");
+    for (const [word, want] of [
+      ["landlock+refusal\n", "landlock+refusal"],
+      ["landlock\n", "none"],
+      ["proven\n", "none"],
+      ["landlock+refusal now\n", "none"],
+      ["", "none"],
+    ]) {
+      NodeFS.writeFileSync(state, word);
+      NodeAssert.equal(read(), want, JSON.stringify(word));
+    }
+    // A wrapper: the real command under the helper, the hidden folders named.
+    const tool = zone(import.meta.dirname, "render_tool rg /usr/bin/rg").out;
+    NodeAssert.match(
+      tool,
+      /^exec \/usr\/bin\/python3 -I \/etc\/invz-inv2t\/baseline-hide\/landlock\.py \/home\/invz-inv2t\/\.local\/lib\/agents \/home\/invz-inv2t\/\.cache\/invincible-agent \/usr\/bin\/rg "\$@"$/mu,
+    );
+    // The team's launcher puts the wrappers first; walls checks before it writes its record, and keeps them only on HIDDEN.
+    const launcher = NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "agent-team.sh"),
+      "utf8",
+    );
+    NodeAssert.match(launcher, /^export PATH="\/etc\/invz-@ZONE@\/baseline-hide:\$PATH"$/mu);
+    const text = NodeFS.readFileSync(ZONE, "utf8");
+    const walls = text.slice(
+      text.indexOf("\nwalls() {"),
+      text.indexOf("\n}\n", text.indexOf("\nwalls() {")),
+    );
+    const checked = walls.indexOf('said=$(bash "$HERE/hide/check.sh"');
+    NodeAssert.ok(
+      checked > 0 && checked < walls.indexOf('walls_state "$commit"'),
+      "checked before the record",
+    );
+    NodeAssert.ok(walls.includes('[ "$verdict" = landlock+refusal ] || rm -rf "$HIDE_DIR"'));
+    NodeAssert.match(text, /^HIDE_DIR=\$ZONE_ETC\/baseline-hide$/mu);
+    const check = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "hide/check.sh"), "utf8");
+    NodeAssert.match(check, /landlock: INCOMPLETE \(the check printed no verdict\)/u);
+  },
+);
+
+// IA's file tools (read, grep's fallback, glob) refuse a path outside the copy unless the client allows it, and the zone's
+// server allows every read: the team's IA runs behind a relay that refuses those requests before they reach it.
+NodeTest.test(
+  "the relay refuses IA's requests outside the copy itself, and passes everything else",
+  async () => {
+    const relayFile = NodePath.join(import.meta.dirname, "hide/acp-outside.mjs");
+    const { isOutsideRequest, refusal } = await import(relayFile);
+    // IA's own request at 6a2a2a5 (src/tools/paths.ts checkAccess, src/acp.ts gate), for a read and for a write.
+    const outside = (title: string) => ({
+      jsonrpc: "2.0",
+      id: 7,
+      method: "session/request_permission",
+      params: {
+        sessionId: "s",
+        toolCall: {
+          toolCallId: "t",
+          title,
+          kind: "read",
+          status: "pending",
+          rawInput: { path: "/x" },
+        },
+        options: [
+          { optionId: "allow_once", name: "Allow", kind: "allow_once" },
+          {
+            optionId: "allow_always",
+            name: "Always allow outside the folder",
+            kind: "allow_always",
+          },
+          { optionId: "reject_once", name: "Reject", kind: "reject_once" },
+        ],
+      },
+    });
+    NodeAssert.equal(
+      isOutsideRequest(
+        outside("Read /home/invz-inv2t/.local/lib/agents/x, outside the working directory"),
+      ),
+      true,
+    );
+    NodeAssert.equal(
+      isOutsideRequest(outside("Write /tmp/x, outside the working directory")),
+      true,
+    );
+    // The path in IA's title is the model's (IA writes "<Read|Write> <abs path>, outside the working directory"), so nothing
+    // in it may let an outside request through: IA's suffix stays last, and its "always" option stays with the request.
+    for (const path of [
+      "/home/u/a\nb",
+      "/home/u/x, outside the working directory/y, outside the working directory",
+      "/home/u/x, outside the working directory\n",
+      "/home/u/x \t",
+      "/home/u/x y",
+      "/home/u/x, inside the working directory",
+      "",
+    ]) {
+      const request = outside(`Read ${path}, outside the working directory`);
+      NodeAssert.equal(isOutsideRequest(request), true, JSON.stringify(path));
+      // As the relay reads it: one JSON line, whatever the path holds.
+      NodeAssert.equal(
+        isOutsideRequest(JSON.parse(JSON.stringify(request))),
+        true,
+        JSON.stringify(path),
+      );
+      // Either mark alone is enough: the title's suffix, or IA's "always" option.
+      const titleAlone = { ...request, params: { ...request.params, options: [] } };
+      NodeAssert.equal(isOutsideRequest(titleAlone), true, `title alone: ${JSON.stringify(path)}`);
+      const optionAlone = {
+        ...request,
+        params: {
+          ...request.params,
+          toolCall: { ...request.params.toolCall, title: `Read ${path}` },
+        },
+      };
+      NodeAssert.equal(
+        isOutsideRequest(optionAlone),
+        true,
+        `option alone: ${JSON.stringify(path)}`,
+      );
+    }
+    // A command whose text holds the phrase is refused too: the safe direction.
+    NodeAssert.equal(
+      isOutsideRequest({
+        jsonrpc: "2.0",
+        id: 10,
+        method: "session/request_permission",
+        params: {
+          toolCall: { title: "Run echo 'x, outside the working directory'" },
+          options: [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }],
+        },
+      }),
+      true,
+    );
+    const command = {
+      jsonrpc: "2.0",
+      id: 8,
+      method: "session/request_permission",
+      params: {
+        toolCall: { title: "Run rm -rf build" },
+        options: [{ optionId: "allow_always", name: "Allow all commands", kind: "allow_always" }],
+      },
+    };
+    for (const other of [
+      command,
+      { jsonrpc: "2.0", id: 9, method: "session/prompt", params: {} },
+      null,
+      "x",
+    ])
+      NodeAssert.equal(isOutsideRequest(other), false, JSON.stringify(other));
+    NodeAssert.deepEqual(refusal(outside("x, outside the working directory")), {
+      jsonrpc: "2.0",
+      id: 7,
+      result: { outcome: { outcome: "selected", optionId: "reject_once" } },
+    });
+    // Its own check, as walls runs it in the zone's confinement.
+    const test = NodeChildProcess.spawnSync(process.execPath, [relayFile, "--self-test"], {
+      encoding: "utf8",
+    });
+    NodeAssert.equal(test.status, 0, test.stderr);
+    NodeAssert.equal(test.stdout, "acp-outside: refuses\n");
+    // As the launcher runs it: a stand-in agent asks outside once and prints a line of its own; the request never comes
+    // out, the agent is answered reject_once, and its other line comes out whole.
+    const agent = `
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data", (line) => process.stdout.write(JSON.stringify({ answered: JSON.parse(line).result.outcome.optionId }) + "\\n", () => process.exit(0)));
+    process.stdout.write(${JSON.stringify(JSON.stringify(outside("Read /y, outside the working directory")))} + "\\n");
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { kept: true } }) + "\\n");
+  `;
+    // The server's side stays open, as it does for a session; the relay ends when the agent does.
+    const child = NodeChildProcess.spawn(
+      process.execPath,
+      [relayFile, process.execPath, "-e", agent],
+      {
+        stdio: ["pipe", "pipe", "pipe"],
+      },
+    );
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    const status = await new Promise((resolve) => child.on("close", resolve));
+    child.stdin.destroy();
+    const ran = { status, stdout, stderr };
+    NodeAssert.equal(ran.status, 0, ran.stderr);
+    const out = ran.stdout
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line));
+    NodeAssert.ok(
+      !out.some((message) => message.method === "session/request_permission"),
+      ran.stdout,
+    );
+    NodeAssert.ok(
+      out.some((message) => message.answered === "reject_once"),
+      ran.stdout,
+    );
+    NodeAssert.ok(
+      out.some((message) => message.params?.kept === true),
+      ran.stdout,
+    );
+    NodeAssert.match(ran.stderr, /^acp-outside: refused "\/x"$/mu);
+    // The launcher starts IA behind it where walls installed it.
+    const launcher = NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "agent-team.sh"),
+      "utf8",
+    );
+    NodeAssert.match(launcher, /^relay=\/etc\/invz-@ZONE@\/baseline-hide\/acp-outside\.mjs$/mu);
+    NodeAssert.match(
+      launcher,
+      /^if \[ -f "\$relay" \]; then set -- "\$node" "\$relay" "\$node"; else set -- "\$node"; fi$/mu,
+    );
+    NodeAssert.match(
+      launcher,
+      /^exec "\$@" "@AGENT@\/node_modules\/invincible-agent\/dist\/cli\.js" acp \\$/mu,
+    );
+  },
+);

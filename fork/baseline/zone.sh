@@ -55,6 +55,12 @@ METER_RULE=$ZONE_ETC/baseline/meter.nft
 METER_COMMIT_FILE=/opt/invmeter/COMMIT
 # The invincible-agent arms A to C run (TEAM-BENCH.md, "The arms"): the TB2 head-to-head's and SWE-bench's commit.
 TEAM_AGENT=6a2a2a56407b60ca658852f71545728c0f148fcb
+# The hide (fork/baseline/hide/): its wrappers, first on a team arm's PATH, in a folder the zone reads (beside the
+# launcher; baseline/ is root's alone), what they hide, and what walls' check found of it.
+HIDE_DIR=$ZONE_ETC/baseline-hide
+HIDE_AGENTS=/home/$ZONE_USER/.local/lib/agents
+HIDE_CACHE=/home/$ZONE_USER/.cache/invincible-agent
+HIDE_STATE=$ZONE_ETC/baseline/hide.state
 # What walls runs in the zone's mount namespace, as its user (fork/baseline/probe.sh, the runner's too).
 PROBE=$(cat "$HERE/probe.sh")
 # The baseline's filter (fork/baseline/filter; README, "No fix in reach"): nginx on a Docker network of its own, which the
@@ -635,9 +641,9 @@ walls_verdict() {
 # hash, the harness it was checked for and whether the zone hides the agent (that harness's). walls_state <commit>
 # <release> <folder> <hash> <harness>; the runner reads release, folder and agent before each task.
 walls_state() {
-  printf 'dropin %s\nlauncher %s\nrelease %s\ncommit %s\nfolder %s\nagent %s\nharness %s\nagent-hidden %s\nwalled %s\n' \
+  printf 'dropin %s\nlauncher %s\nrelease %s\ncommit %s\nfolder %s\nagent %s\nharness %s\nagent-hidden %s\nwalled %s\nhide %s\n' \
     "$(sha256sum < "$DROPIN_DIR/baseline.conf" | cut -d' ' -f1)" "$(sha256sum < "$LAUNCHER" | cut -d' ' -f1)" "$2" "$1" "$3" "$4" \
-    "$5" "$(agent_hidden "$5")" "$(hash_of "$WALLED_RULE")"
+    "$5" "$(agent_hidden "$5")" "$(hash_of "$WALLED_RULE")" "$(hide_state)"
   # The filter and resolver walls made: their containers, the CA and their configs, GitHub's addresses as walls read them,
   # and the egress rule.
   printf 'filter %s\nresolver %s\nca %s\nconf %s\ncorefile %s\nranges %s\negress %s\n' \
@@ -645,6 +651,51 @@ walls_state() {
     "$(docker inspect -f '{{.Id}}' "$RESOLVER" 2> /dev/null || echo none)" "$(hash_of "$FILTER_DIR/ca.crt")" \
     "$(hash_of "$FILTER_DIR/nginx.conf")" "$(hash_of "$FILTER_DIR/Corefile")" "$(hash_of "$FILTER_DIR/ranges")" \
     "$(hash_of "$EGRESS_DROPIN_DIR/baseline.conf")-$(hash_of "$EGRESS_RULE")"
+}
+
+# Whether walls proved the installed agent hidden from the team's tools (TEAM-BENCH.md, "What is counted"):
+# "landlock+refusal" only where its in-unit check (hide/check.sh) said both walls hold, the shell's (Landlock) and the
+# file tools' (IA's own refusal, behind the relay); anything else is "none", and a held-out batch is refused
+# (run.mjs heldoutHide).
+hide_state() {
+  case "$(cat "$HIDE_STATE" 2> /dev/null)" in landlock+refusal) echo landlock+refusal ;; *) echo none ;; esac
+}
+
+# hide_verdict <check's output>: "landlock+refusal" where its last landlock line is exactly HIDDEN and its last refusal
+# line exactly REFUSES; else "none" (INCOMPLETE, NOT HIDDEN, BREAKS WHAT TOOLS NEED, NOT IN PLACE, or a line missing).
+hide_verdict() {
+  [ "$(grep '^landlock: ' <<< "$1" | tail -n 1)" = "landlock: HIDDEN" ] \
+    && [ "$(grep '^refusal: ' <<< "$1" | tail -n 1)" = "refusal: REFUSES" ] && echo landlock+refusal || echo none
+}
+
+# render_tool <name> <real>: hide/tool.sh for one command, its real binary run under the hide.
+render_tool() {
+  local template
+  template=$(< "$HERE/hide/tool.sh")
+  template=${template//@NAME@/"$1"}
+  template=${template//@REAL@/"$2"}
+  template=${template//@HELPER@/"$HIDE_DIR/landlock.py"}
+  template=${template//@AGENTS@/"$HIDE_AGENTS"}
+  template=${template//@CACHE@/"$HIDE_CACHE"}
+  printf '%s\n' "$template"
+}
+
+# install_hide: the helper and the wrappers (bash; rg where the machine has one, as IA's search runs it), root's, put in
+# whole by one rename. What they hide must be real folders, there before (the helper refuses a link or a missing one).
+install_hide() {
+  local tool real
+  as_zone mkdir -p "$HIDE_CACHE" || return 1
+  rm -rf "$HIDE_DIR.new"
+  install -d -m 755 "$HIDE_DIR.new"
+  install -m 644 "$HERE/hide/landlock.py" "$HIDE_DIR.new/landlock.py"
+  install -m 644 "$HERE/hide/acp-outside.mjs" "$HIDE_DIR.new/acp-outside.mjs"
+  for tool in bash rg; do
+    real=$(type -P "$tool") || continue
+    render_tool "$tool" "$real" > "$HIDE_DIR.new/$tool"
+    chmod 755 "$HIDE_DIR.new/$tool"
+  done
+  rm -rf "$HIDE_DIR"
+  mv "$HIDE_DIR.new" "$HIDE_DIR"
 }
 
 # A file's hash, or "none" without it.
@@ -805,6 +856,8 @@ walls() {
   render_launcher "$agent" "$budget" > "$LAUNCHER.new" || exit 1
   chmod 755 "$LAUNCHER.new"
   mv "$LAUNCHER.new" "$LAUNCHER"
+  # A team arm's tool commands reach the hide's wrappers first (agent-team.sh's PATH); checked below, once the zone runs.
+  if [ "$harness" = team ]; then install_hide || exit 1; else rm -rf "$HIDE_DIR"; fi
   # The filter in front of the forges, new each time: GitHub's addresses as it publishes them, a CA and certificate, the
   # zone's hosts file and the container; then the zone's egress for it, which its egress unit puts in each time it loads.
   install -d -m 700 "$ZONE_ETC/baseline" "$FILTER_DIR"
@@ -883,6 +936,17 @@ walls() {
   "$ZONE_BASE/node/bin/node" "$HERE/run.mjs" reach 8>&- \
     || { echo "the zone's reach isn't as meant: the difference is above" >&2; exit 1; }
   printf 'refused\n' > "$WORK/egress-github"
+  # The install hidden from a team arm's tool commands: recorded only where the in-unit check says HIDDEN. Otherwise the
+  # wrappers go (the tools run as before) and a held-out batch stays refused (run.mjs heldoutHide).
+  local verdict=none said
+  if [ "$harness" = team ]; then
+    said=$(bash "$HERE/hide/check.sh" "$INVAPP_ZONE" "$HIDE_DIR" "$HIDE_AGENTS" "$HIDE_CACHE" "$LAUNCHER" 8>&-) || true
+    echo "$said"
+    verdict=$(hide_verdict "$said")
+    [ "$verdict" = landlock+refusal ] || rm -rf "$HIDE_DIR"
+  fi
+  printf '%s\n' "$verdict" > "$HIDE_STATE.new"
+  mv "$HIDE_STATE.new" "$HIDE_STATE"
   # The release hidden is the one read at the start: one switched in since would be another, and unchecked.
   local hash
   hash=$(agent_hash "$agent") || { echo "the agent's files can't be hashed" >&2; exit 1; }

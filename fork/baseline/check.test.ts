@@ -17,6 +17,7 @@ import { uncappedAgent } from "../workflows/lib/team.mjs";
 import * as Run from "./run.mjs";
 import {
   agentHiding,
+  heldoutHide,
   dryRunSettings,
   homeAside,
   putBack,
@@ -3233,6 +3234,43 @@ NodeTest.test(
       run.includes(
         "outside: reachesInstall(scanHarness({ team, arm: task.arm, harness: options.harness })),",
       ),
+    );
+  },
+);
+
+// TEAM-BENCH.md, "What is counted": the scan is the backstop; a held-out batch (any held-out task, ho-*) runs only where
+// walls proved the installed agent hidden from the team's tool commands, and refuses without a record that says so.
+NodeTest.test(
+  "a held-out batch runs only where walls' record says the install's hide is proven",
+  () => {
+    const dev = [{ id: "team-2" }, { id: "team-3" }];
+    const heldout = [{ id: "team-2" }, { id: "ho-ia-76-82" }];
+    NodeAssert.equal(heldoutHide(dev, null), null, "a development batch needs no hide");
+    // Only walls' own record of a check where both walls held (hide landlock+refusal) lets it run: Landlock alone, "proven",
+    // an INCOMPLETE or any other word doesn't.
+    for (const record of [
+      null,
+      {},
+      { hide: "none" },
+      { hide: "trial" },
+      { hide: "proven" },
+      { hide: "INCOMPLETE" },
+      { hide: "landlock" },
+    ])
+      NodeAssert.match(
+        heldoutHide(heldout, record) ?? "",
+        /^a held-out batch runs only with the installed agent hidden from the team's tool commands, proven by walls \(its record: hide [A-Za-z]+\): TEAM-BENCH\.md, "What is counted"$/u,
+        JSON.stringify(record),
+      );
+    NodeAssert.equal(heldoutHide(heldout, { hide: "landlock+refusal" }), null);
+    // The batch refuses before any task runs; a dry run (nothing of an agent runs) doesn't need it.
+    const run = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "run.mjs"), "utf8");
+    const refusal = run.indexOf(
+      "const unhidden = dry ? null : heldoutHide(listed, wallsRecord());",
+    );
+    NodeAssert.ok(
+      refusal > 0 && refusal < run.indexOf("const tasks = team ? teamUnits(listed"),
+      "before the batch's tasks",
     );
   },
 );
