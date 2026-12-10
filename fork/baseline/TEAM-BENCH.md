@@ -158,9 +158,12 @@ A harness `team` in `run.mjs`, with the baseline's zone, walls, copies, check, s
   `zone.sh run` creates a UTC timestamp folder when `--out` is omitted and requires an existing `meta.json` under
   `/var/lib/invz-baseline/runs/<name>` when `--out` is given, start a held-out batch in a folder named from its pinned
   seed text by pre-creating that directory and its matching `meta.json` (`commit`, `harness: "team"`, `budget: "<X>"`,
-  `date`, `agent`, `egress`) before launching. The commands refuse a folder that already holds a `meta.json`: that is a
+  `date`, `agent`, `egress`) before launching. `budget` is compared with the launcher's as text, not as a number: it must be
+  the exact string given to `zone.sh walls --harness team --budget` (`3.0` there and `3.00` here don't match, and the
+  run refuses the folder). The commands refuse a folder that already holds a `meta.json`: that is a
   batch begun before, and a new `meta.json` would replace its commit and budget under its records. Resume such a batch
-  with the `zone.sh run` line alone. The block runs in a subshell, so a refusal stops it and leaves your shell open.
+  with its folder named again, outside the block:
+  `OUT="/var/lib/invz-baseline/runs/<seed>"; fork/baseline/zone.sh run --out "$OUT" --harness team --manifest <manifest>`. The block runs in a subshell, so a refusal stops it and leaves your shell open.
   ```sh
   (
   set -e
