@@ -248,3 +248,54 @@ NodeTest.test(
     );
   },
 );
+
+NodeTest.test(
+  "the meter's route after a reinstall: a rewritten meter.json is backed up anew, and a rollback puts back the slots alone",
+  (t) => {
+    const moved = route(t, ["--yes"]);
+    NodeAssert.equal(moved.status, 0, moved.stderr);
+    const config = NodePath.join(moved.root, "etc/invmeter/meter.json");
+    // A reinstall (invincible-agent's install-ultra.sh) rewrites meter.json: a new upstream, the slots back to 8 and none.
+    const reinstalled = {
+      listen: ["127.0.0.1:38787"],
+      maxInFlight: 8,
+      upstreams: { "deepseek-anthropic": {} },
+    };
+    NodeFS.writeFileSync(config, `${JSON.stringify(reinstalled, null, 2)}\n`);
+    const again = route(t, ["--yes"], { at: moved.root });
+    NodeAssert.equal(again.status, 0, again.stderr);
+    NodeAssert.match(
+      again.stdout,
+      /meter\.json changed since the backup beyond its slots \(a reinstall\?\): backed up anew/u,
+    );
+    NodeAssert.deepEqual(JSON.parse(NodeFS.readFileSync(config, "utf8")), {
+      ...reinstalled,
+      maxInFlight: 16,
+      maxInFlightPerRun: 8,
+    });
+    NodeAssert.deepEqual(
+      JSON.parse(NodeFS.readFileSync(`${config}.before-meter-route`, "utf8")),
+      reinstalled,
+      "the backup is the reinstall's",
+    );
+    // Another reinstall after the route, then a rollback: the slots go back, the reinstall's upstreams stay.
+    const later = {
+      ...reinstalled,
+      maxInFlight: 16,
+      maxInFlightPerRun: 8,
+      upstreams: { "deepseek-anthropic": {}, x: {} },
+    };
+    NodeFS.writeFileSync(config, `${JSON.stringify(later, null, 2)}\n`);
+    const back = route(t, ["--rollback", "--yes"], { at: moved.root });
+    NodeAssert.equal(back.status, 0, back.stderr);
+    NodeAssert.match(
+      back.stdout,
+      /meter\.json changed since the backup beyond its slots \(a reinstall\?\): only the slots go back/u,
+    );
+    NodeAssert.deepEqual(JSON.parse(NodeFS.readFileSync(config, "utf8")), {
+      listen: ["127.0.0.1:38787"],
+      maxInFlight: 8,
+      upstreams: { "deepseek-anthropic": {}, x: {} },
+    });
+  },
+);
