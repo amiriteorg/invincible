@@ -61,5 +61,9 @@ its settings, which changes the shape of its launch.
   - Text generation (Claude's investigate mode, Codex's `exec`, read-only) runs on the host in the project's folder, and
     never through the AgentScope.
   - The checks gate runs the repository's commands on the host until checks move into the VM (sandbox step 4).
-  - T3's own git (the diff panel, commits from the UI) runs on the host. The VM gets `.git`'s config, hooks and info
-    read-only (sandbox step 2), and the workflows' own git runs no hooks.
+  - T3's own git (the diff panel, commits from the UI) and the workflows' run on the host. In a routed project they're
+    told the repository as checked, run nothing a config file or a worktree's attributes name, and refuse what the VM
+    could have redirected or made config of (sandbox step 2b, `fork/hostGit.ts`, `lib/host-git.mjs`). Left: git still
+    takes refs from a worktree's `commondir` (checked just before, so only a write in between reaches them, and the VM
+    can write the refs themselves anyway); a forge CLI's own git finds the repository itself, hardened; and the session
+    scanner's `git symbolic-ref` for reftable repositories reads config and runs nothing.
