@@ -205,8 +205,11 @@ const small = (path: string) => {
     return null;
   }
   try {
-    const stat = NodeFS.fstatSync(fd);
-    return stat.isFile() && stat.size <= 4096 ? NodeFS.readFileSync(fd, "utf8") : null;
+    if (!NodeFS.fstatSync(fd).isFile()) return null;
+    // At most a byte more than may be kept, whatever the file does after the check: more is none to read.
+    const buffer = Buffer.alloc(4097);
+    const read = NodeFS.readSync(fd, buffer, 0, buffer.length, 0);
+    return read > 4096 ? null : buffer.toString("utf8", 0, read);
   } catch {
     return null;
   } finally {
