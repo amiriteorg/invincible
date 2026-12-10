@@ -33,6 +33,8 @@ import {
   summarize,
   teamBranch,
   teamUnits,
+  RIVALS,
+  ALL_ARMS,
   teamPayload,
   teamSummary,
   teamTable,
@@ -1787,6 +1789,52 @@ NodeTest.test(
     NodeAssert.throws(() => payload("D"), /no arm D/u);
     // The integration branch the workflow names for a run: its prefix and the run's short id.
     NodeAssert.equal(teamBranch("0123456789abcdef0123"), "team/0123456789ab");
+  },
+);
+
+NodeTest.test(
+  "a five-arm batch runs the rivals beside the team's three, each arm in each place as evenly as its tasks allow",
+  () => {
+    NodeAssert.deepEqual(RIVALS, { D: "claude-code", E: "opencode" });
+    NodeAssert.deepEqual(ALL_ARMS, ["A", "B", "C", "D", "E"]);
+    const calibration = group({ id: "team-1" });
+    const batchOf = (n) =>
+      Array.from({ length: n }, (_, at) => group({ id: `team-${at + 2}`, calibration: false }));
+    const runs = teamUnits([calibration, ...batchOf(10)], "seed-five", ALL_ARMS);
+    // The calibration's five in their own order, A first; each run named for its task and arm, in its place.
+    NodeAssert.deepEqual(
+      runs.slice(0, 5).map((run) => [run.id, run.arm, run.position]),
+      [
+        ["team-1-a", "A", 1],
+        ["team-1-b", "B", 2],
+        ["team-1-c", "C", 3],
+        ["team-1-d", "D", 4],
+        ["team-1-e", "E", 5],
+      ],
+    );
+    for (const one of ["seed-five", "20261210T020000Z", "x"]) {
+      for (let n = 1; n <= 12; n += 1) {
+        const units = teamUnits([calibration, ...batchOf(n)], one, ALL_ARMS).filter(
+          (run) => run.task !== "team-1",
+        );
+        NodeAssert.equal(units.length, n * 5);
+        for (const arm of ALL_ARMS)
+          for (let position = 1; position <= 5; position += 1) {
+            const count = units.filter(
+              (run) => run.arm === arm && run.position === position,
+            ).length;
+            NodeAssert.ok(
+              count === Math.floor(n / 5) || count === Math.ceil(n / 5),
+              `${one}, ${n} tasks: ${arm} in place ${position} ${count} times`,
+            );
+          }
+      }
+    }
+    // The default stays the team's three.
+    NodeAssert.deepEqual(
+      [...new Set(teamUnits([calibration, ...batchOf(3)], "s").map((run) => run.arm))],
+      ["A", "B", "C"],
+    );
   },
 );
 

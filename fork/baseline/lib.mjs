@@ -225,6 +225,12 @@ function groupLeftOut({ failToPass, brokenAtMerge, skippedAtMerge, flaky = [] })
 /** The team benchmark's arms (TEAM-BENCH.md, "The arms"): A the team, B the team workflow as one part, C a plain merge. */
 export const ARMS = ["A", "B", "C"];
 
+/** The rivals beside them (ADR-team-benchmark.md, decision 2): each arm's headless harness, on the same tasks and bounds. */
+export const RIVALS = { D: "claude-code", E: "opencode" };
+
+/** A held-out batch's five arms: the team's three and the rivals. */
+export const ALL_ARMS = [...ARMS, ...Object.keys(RIVALS)];
+
 /** The team workflow's input for one arm of a task: every bound the same for all three, the shape the arm's own. */
 export function teamPayload(task, arm, { project, budget, agent }) {
   if (!ARMS.includes(arm)) throw new Error(`no arm ${arm}: one of ${ARMS.join(", ")}`);
@@ -253,7 +259,7 @@ export function teamPayload(task, arm, { project, budget, agent }) {
  * tasks, the calibration apart (ABC), each turn is dealt alike and the rest to turns the seed picks, none twice, so each
  * arm runs first, second and third as evenly as the count allows. The same seed and tasks deal the same order.
  */
-export function teamUnits(tasks, seed) {
+export function teamUnits(tasks, seed, arms = ARMS) {
   const rank = (items, tag) =>
     items
       .map((item) => [
@@ -263,19 +269,20 @@ export function teamUnits(tasks, seed) {
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([, item]) => item);
   const batch = tasks.filter((task) => task.calibration !== true).map((task) => task.id);
-  const turns = [0, 1, 2].flatMap((turn) => Array(Math.floor(batch.length / 3)).fill(turn));
-  turns.push(...rank([0, 1, 2], "rest").slice(0, batch.length % 3));
+  const order = arms.map((_, turn) => turn);
+  const turns = order.flatMap((turn) => Array(Math.floor(batch.length / arms.length)).fill(turn));
+  turns.push(...rank(order, "rest").slice(0, batch.length % arms.length));
   const dealt = new Map(rank(batch, "task").map((id, at) => [id, turns[at]]));
   return tasks.flatMap((task) =>
-    ARMS.map((_, place) => ARMS[((dealt.get(task.id) ?? 0) + place) % ARMS.length]).map(
-      (arm, place) => ({
+    arms
+      .map((_, place) => arms[((dealt.get(task.id) ?? 0) + place) % arms.length])
+      .map((arm, place) => ({
         ...task,
         id: `${task.id}-${arm.toLowerCase()}`,
         task: task.id,
         arm,
         position: place + 1,
-      }),
-    ),
+      })),
   );
 }
 
