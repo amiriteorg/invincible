@@ -2,6 +2,7 @@
 // Deterministic, read-only paired-bootstrap reporter for the team benchmark (fork/baseline/).
 // Enforces the pre-committed BEST rule (N >= 15 pinned held-out split, completeness gate, uniform clean+within-budget discounting,
 // needs_human paired 95% CI lo > 0 & delta >= 0.10, asked non-regression, shared-split safety, and cost/wall intervals).
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -1180,6 +1181,45 @@ function parseCli(argv) {
   return opts;
 }
 
+/**
+ * Where two reports differ: the path of the first number apart by more than 1e-12, or of any other value not the same;
+ * null where they agree.
+ */
+export function reportsDisagree(a, b, path = "report") {
+  if (typeof a === "number" && typeof b === "number")
+    return Object.is(a, b) || Math.abs(a - b) <= 1e-12 ? null : `${path}: ${a} against ${b}`;
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object")
+    return Object.is(a, b) ? null : `${path}: ${JSON.stringify(a)} against ${JSON.stringify(b)}`;
+  if (Array.isArray(a) !== Array.isArray(b)) return `${path}: an array against an object`;
+  const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])];
+  for (const key of keys) {
+    const found = reportsDisagree(a[key], b[key], `${path}.${key}`);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+// A protocol verdict stands only where the same report, computed again under --jitless, agrees: on 10 Dec V8's optimized
+// code gave one bootstrap's interval another's bound (Node 26.8.1, test order dependent), and a JIT's quiet wrong
+// number would be a wrong verdict.
+const RECHECK_ENV = "TEAM_REPORT_JITLESS_RECHECK";
+function jitlessReport(argv) {
+  const child = NodeChildProcess.spawnSync(
+    process.execPath,
+    ["--jitless", import.meta.filename, ...argv],
+    {
+      encoding: "utf8",
+      env: { ...process.env, [RECHECK_ENV]: "1" },
+      maxBuffer: 1024 * 1024 * 1024,
+    },
+  );
+  if (child.status !== 0)
+    throw new Error(
+      `the --jitless recheck exited ${child.status ?? child.signal}: ${child.stderr.trim()}`,
+    );
+  return JSON.parse(child.stdout);
+}
+
 function main() {
   let opts;
   try {
@@ -1225,6 +1265,11 @@ function main() {
       arms,
       defaultBudget: opts.defaultBudget,
     });
+  // The recheck's own run: the report alone, written nowhere.
+  if (process.env[RECHECK_ENV] === "1") {
+    process.stdout.write(JSON.stringify(report));
+    return;
+  }
   const markdown = opts.causes
     ? `${formatMarkdown(report)}\n${formatCauses(report.causes)}`
     : formatMarkdown(report);
@@ -1242,6 +1287,24 @@ function main() {
     console.error(`${clash}: an output may not overwrite an input or the other output`);
     process.exitCode = 2;
     return;
+  }
+  // Exploration (development-only) and an inconclusive report need no recheck: neither is a verdict.
+  if (report.verdict === "BEST" || report.verdict === "NOT BEST") {
+    let disagreement;
+    try {
+      // Each as JSON carries it (NaN as null), the recheck's through its stdout.
+      disagreement = reportsDisagree(
+        JSON.parse(JSON.stringify(report)),
+        jitlessReport(process.argv.slice(2)),
+      );
+    } catch (error) {
+      disagreement = String(error.message ?? error);
+    }
+    if (disagreement !== null) {
+      console.error(`the bootstrap disagreed with itself: no verdict (${disagreement})`);
+      process.exitCode = 1;
+      return;
+    }
   }
   if (opts.jsonOut) NodeFS.writeFileSync(opts.jsonOut, `${JSON.stringify(report, null, 2)}\n`);
   if (opts.mdOut) NodeFS.writeFileSync(opts.mdOut, markdown);
