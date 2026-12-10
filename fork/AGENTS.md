@@ -54,6 +54,11 @@ still applies. Where it and this file differ, this file wins. The bar is the own
   `node --test`, and type-checks `fork/workflows/` against the server's own types. That run, not the test line of
   `vp run check:changed`, proves a fork test. It needs a clean tree, upstream's main (`git fetch --no-tags upstream
   main`) and the repository's dependencies (`vp i`), whose compiler the type-check runs.
+- **A server change also builds, and the bundle is looked through.** Without `INVAPP_BUILD_HOST`, `--check` builds
+  nothing, but CI's Fork job builds a bundle and runs `fork/check-dist.mjs` over it. No rebrand touches a file under a
+  `fork/` folder (`isRebranded`, `fork/rebrand.ts`), so a `T3CODE_*` name there reaches the bundle as it is and fails
+  that check. Before you push a change to `apps/server`, run `vp run build:bundle` in `apps/server`, then
+  `node fork/check-dist.mjs apps/server/dist`, which must print `clean`.
 - **`.github/` is the owner's to review.** Every file under it is a line of `fork/reviewed-github.txt`, its blob id and
   path, and a file that isn't fails the check. A pull request that adds or changes one says so and quotes the diff, and
   leaves that line to the owner: the Fork check stays red until they have read the change.
