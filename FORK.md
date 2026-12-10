@@ -661,16 +661,18 @@ an agent there reaches that project and nothing else of the zone: not its databa
 - **Its git, read-only.** The project's `.git` is pinned the same way and mounted as a folder of its own, which nothing
   in the VM can move or put another `.git` in place of, and its `config`, `hooks` and `info` go to the VM read-only. A
   project without them gets no VM; nor does one whose config includes other files (as git's own parser reads it, which
-  follows none), whose config has another name in the project (a hard link the VM could write it through), or whose
-  `.git` has a `commondir`, which a main repository never has and which would send git's config, hooks and refs where
-  it names. So at a VM's start, the host's git reads no `.git/config` the VM wrote. What the VM writes in `.git` after,
-  its `commondir` among it, a worktree's `commondir` and `config.worktree` and the submodules' own git, is sandbox
-  step 2b's, which comes before any route is turned on. The workflows' own git on the host runs no hook and no
+  follows none) or sets `extensions.worktreeConfig` (with which git reads a worktree's `config.worktree`, the VM's to
+  write), whose config has another name in the project (a hard link the VM could write it through), whose `hooks` or
+  `info` hold anything but files of no other name and folders (a symlink names what the read-only mount doesn't cover),
+  or whose `.git` has a `commondir`, which a main repository never has and which would send git's config, hooks and refs
+  where it names. So at a VM's start, nothing the host's git reads in `config`, `hooks` or `info` is the VM's to write.
+  What the VM writes in `.git` after, its `commondir` among it, a worktree's `commondir` and the submodules' own git, is
+  sandbox step 2b's, which comes before any route is turned on. The workflows' own git on the host runs no hook and no
   fsmonitor at all (`HOST_GIT`, `fork/workflows/lib/run-checks.mjs`). Until step 2b, though, the host's git still runs
   any other program the repository's config names in the worktree, which the VM writes (an ssh command, a filter), and
-  T3's own git runs hooks (husky's `.husky/_` among them) and fsmonitor as well. The workflows push
-  for their agents, by the commit's own name and never past a deadline: the PR loop and the team push the commit their
-  checks passed, and the bots their branch's head. An agent in a VM has no credentials to push with.
+  T3's own git runs hooks (husky's `.husky/_` among them) and fsmonitor as well. The workflows push for their agents, by
+  the commit's own name and never past a deadline: the PR loop and the team push the commit their checks passed, and the
+  bots their branch's head. An agent in a VM has no credentials to push with.
 - **A command.** Its supervisor in the VM (`sv.py`) takes its environment in a frame, never through Docker, gives it the
   only stdin EOF it gets (Kata passes none on), and, as its subreaper, kills every process under it when the client goes,
   in whatever group or session. `stop` is the one kill that never depends on the VM's side.
