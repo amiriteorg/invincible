@@ -2,7 +2,7 @@
 /**
  * A project's agents in its own microVM (FORK.md, "A project's microVM"): the server's AgentScope, but an Invincible-Agent
  * ACP launch in a project the zone's root-owned route file names runs through the zone's broker client, in that VM. Off
- * unless `T3CODE_VM_ROUTE` names the file, which is read at each launch. A route that can't be taken refuses: never the host.
+ * unless `INVAPP_VM_ROUTE` names the file, which is read at each launch. A route that can't be taken refuses: never the host.
  */
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -164,7 +164,8 @@ export function vmRouted(
 
 /** The route file the zone's unit names, or null: off. */
 const zoneRouteFile = Effect.map(HostProcess.Environment, (env) => {
-  const named = env.T3CODE_VM_ROUTE?.trim();
+  // The built name, in source too: no rebrand touches a fork folder's file (fork/rebrand.ts, isRebranded).
+  const named = env.INVAPP_VM_ROUTE?.trim();
   return named === undefined || named === "" ? null : named;
 });
 

@@ -201,12 +201,12 @@ describe("a project's agents in its microVM", () => {
             Effect.provide(routing(Layer.succeed(AgentScope, host), ME)),
             Effect.provideService(HostProcess.Environment, env),
           );
-        const named = yield* scope({ T3CODE_VM_ROUTE: ` ${w.routeFile} ` });
+        const named = yield* scope({ INVAPP_VM_ROUTE: ` ${w.routeFile} ` });
         assert.deepStrictEqual(yield* named.wrap(launch(w.project)), {
           command: "host:/usr/bin/python3",
           args: ["-I", w.client, w.routeFile, w.project],
         });
-        for (const env of [{}, { T3CODE_VM_ROUTE: "  " }]) {
+        for (const env of [{}, { INVAPP_VM_ROUTE: "  " }, { T3CODE_VM_ROUTE: w.routeFile }]) {
           const off = yield* scope(env);
           assert.deepStrictEqual(
             yield* off.wrap(launch(w.project)),
