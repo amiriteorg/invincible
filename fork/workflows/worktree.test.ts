@@ -25,6 +25,7 @@ import {
   resetTo,
   worktreePool,
 } from "./lib/worktree.mjs";
+import { readTree } from "./lib/run-checks.mjs";
 
 // The lib's merges commit as git's config names someone; a test machine may name nobody, or sign.
 Object.assign(process.env, {
@@ -523,6 +524,67 @@ NodeTest.test(
       NodeAssert.notEqual(worktreePool(alias), worktreePool(other));
     } finally {
       NodeFS.rmSync(tmp, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test(
+  "the workflows' git runs no hook and no fsmonitor a repository names: a worktree an agent wrote may hold its own",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    try {
+      const ran = NodePath.join(root, "ran");
+      const marks = (what: string) => `#!/bin/sh\necho ${what} >> '${ran}'\n`;
+      for (const hook of [
+        "post-checkout",
+        "pre-merge-commit",
+        "prepare-commit-msg",
+        "commit-msg",
+        "post-commit",
+        "post-merge",
+        "reference-transaction",
+        "pre-push",
+      ]) {
+        NodeFS.writeFileSync(NodePath.join(project, ".git", "hooks", hook), marks(hook), {
+          mode: 0o755,
+        });
+      }
+      const monitor = NodePath.join(root, "fsmonitor.sh");
+      NodeFS.writeFileSync(monitor, marks("fsmonitor"), { mode: 0o755 });
+      git(project, "config", "core.fsmonitor", monitor);
+      // The test's own git runs neither, so whatever runs is the lib's.
+      const plain = (cwd: string, ...args: string[]) =>
+        git(cwd, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", ...args);
+      const origin = NodePath.join(root, "origin.git");
+      plain(root, "clone", "-q", "--bare", project, origin);
+      plain(project, "remote", "add", "origin", origin);
+      plain(project, "fetch", "-q", "origin");
+
+      const base = plain(project, "rev-parse", "HEAD");
+      const part = NodePath.join(root, "part");
+      await addWorktreeAt({ project, path: part, branch: "team/run-part-1-1", commit: base });
+      NodeFS.writeFileSync(NodePath.join(part, "added.ts"), "added\n");
+      plain(part, "add", "added.ts");
+      plain(part, "commit", "-qm", "a part's work");
+      const head = plain(part, "rev-parse", "HEAD");
+      const integration = NodePath.join(root, "integration");
+      await addWorktreeAt({ project, path: integration, branch: "team/run", commit: base });
+      NodeAssert.deepEqual(
+        await mergeHead({ path: integration, head, message: "the part's work" }),
+        { conflicted: [] },
+      );
+      await changedFiles({ path: integration, base });
+      await readTree(integration);
+      await listFiles(integration);
+      await resetTo({ path: integration, commit: base, branch: "team/run" });
+      await attach({ path: integration, branch: "team/run", commit: head });
+      NodeAssert.equal(await pushBranch({ project, branch: "team/run-part-1-1" }), head);
+      NodeAssert.ok(
+        !NodeFS.existsSync(ran),
+        `the repository's own ran: ${NodeFS.existsSync(ran) ? NodeFS.readFileSync(ran, "utf8") : ""}`,
+      );
+    } finally {
+      cleanup();
     }
   },
 );

@@ -5,7 +5,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { GIT_LOCATION, environment } from "./run-checks.mjs";
+import { GIT_LOCATION, HOST_GIT, environment } from "./run-checks.mjs";
 
 /**
  * The pool every workflow makes a project's worktrees in, one at a time (`within(worktreePool(project), { limit: 1 },
@@ -27,22 +27,30 @@ const own = () =>
 
 const git = (cwd, args, env = own()) =>
   new Promise((resolve, reject) =>
-    NodeChildProcess.execFile("git", args, { cwd, env }, (error, stdout, stderr) =>
-      error
-        ? reject(new Error(`git ${args[0]}: ${(stderr || error.message).trim()}`))
-        : resolve(stdout.trim()),
+    NodeChildProcess.execFile(
+      "git",
+      [...HOST_GIT, ...args],
+      { cwd, env },
+      (error, stdout, stderr) =>
+        error
+          ? reject(new Error(`git ${args[0]}: ${(stderr || error.message).trim()}`))
+          : resolve(stdout.trim()),
     ),
   );
 
 // Whether git's answer is yes (0) or no (1); anything else is an error.
 const yes = (cwd, args) =>
   new Promise((resolve, reject) =>
-    NodeChildProcess.execFile("git", args, { cwd, env: own() }, (error, _stdout, stderr) =>
-      error === null
-        ? resolve(true)
-        : error.code === 1
-          ? resolve(false)
-          : reject(new Error(`git ${args[0]}: ${(stderr || error.message).trim()}`)),
+    NodeChildProcess.execFile(
+      "git",
+      [...HOST_GIT, ...args],
+      { cwd, env: own() },
+      (error, _stdout, stderr) =>
+        error === null
+          ? resolve(true)
+          : error.code === 1
+            ? resolve(false)
+            : reject(new Error(`git ${args[0]}: ${(stderr || error.message).trim()}`)),
     ),
   );
 const commonDir = (cwd) =>
@@ -174,8 +182,6 @@ export async function pushBranch({ project, branch }) {
     .filter((one) => one !== "" && one !== `refs/remotes/origin/${branch}`);
   if (holders.length > 0) return null;
   await git(project, [
-    "-c",
-    "core.hooksPath=/dev/null",
     "push",
     "--quiet",
     "--no-verify",
