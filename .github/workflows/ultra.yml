@@ -1,6 +1,6 @@
 name: Ultra
 
-# Every commit that lands on main gets the whole release gate on Ultra, by Ultra's own runner (label invincible-ultra, in
+# The newest commit on main gets the whole release gate on Ultra, by Ultra's own runner (label invincible-ultra, in
 # amiriteorg's runner group "invincible"; fork/ultra/runner/), so a release never waits for a gate run by hand: the commit in
 # a folder of its own (/home/invci/gates/inv2-<sha12>), its install, every suite and the typecheck as upstream's CI runs them
 # (fork/ultra/tests.sh --release, recorded in gate-out/<sha>), its build, and fork/ultra/gate.sh's verdict. A commit that
@@ -28,8 +28,13 @@ on:
 permissions:
   contents: read
 
+# One gate at a time, gate and deploy together, and only the newest commit waiting: GitHub keeps the run under way and the
+# newest waiting one, and cancels the waiting one before it, whose code the newer gate tests too. A group per commit ran
+# every merged commit's gate back to back (four merges, four gates, Ultra's benchmark held through each), and let a gate's
+# folder be pruned while its deploy still waited. A rollback dispatch queues apart, so no push cancels it while it waits;
+# the zone-inv2a group below still keeps it and a deploy from running at once.
 concurrency:
-  group: ultra-${{ github.sha }}
+  group: ultra-${{ inputs.rollback && 'rollback' || 'gate' }}
   cancel-in-progress: false
 
 jobs:

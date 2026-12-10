@@ -736,3 +736,21 @@ NodeTest.test(
     NodeAssert.match(job("rollback"), /group: zone-inv2a$/m);
   },
 );
+
+NodeTest.test(
+  "gates queue as one: a waiting gate a newer push supersedes is cancelled, a running one never, a rollback never",
+  () => {
+    const workflow = NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "../../.github/workflows/ultra.yml"),
+      "utf8",
+    );
+    // The workflow's own group: one for every gate (not one per commit, which ran every merged commit's gate back to back),
+    // so GitHub keeps the running run and the newest waiting one, and cancels the waiting one before it. A rollback
+    // dispatch queues apart, so no push cancels it while it waits.
+    const top = workflow.slice(0, workflow.indexOf("\njobs:\n"));
+    NodeAssert.match(
+      top,
+      /^concurrency:\n {2}group: ultra-\$\{\{ inputs\.rollback && 'rollback' \|\| 'gate' \}\}\n {2}cancel-in-progress: false$/m,
+    );
+  },
+);
