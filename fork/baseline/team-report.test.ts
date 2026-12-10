@@ -561,6 +561,39 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "a held-out set that validation thinned below 3 tasks in a stratum is development-only",
+  () => {
+    const manifest = makeManifest(24, { sharedCount: 6 });
+    const arms = ["A", "B", "C", "D", "E"] as const;
+    const shared = manifest.tasks.filter((t) => t.split === "shared").map((t) => t.id);
+    const analyze = (dropped: string[]) => {
+      const splits = makeSplits(manifest);
+      const kept = { ...splits, tasks: splits.tasks.filter((id) => !dropped.includes(id)) };
+      kept.excluded = Object.fromEntries(dropped.map((id) => [id, ["failed validation"]]));
+      return analyzeTeamReport({
+        manifest,
+        splits: kept,
+        sources: makeDataset(
+          { ...manifest, tasks: manifest.tasks.filter((t) => !dropped.includes(t.id)) },
+          arms,
+          (_i, _t, arm) => ({ pass: arm === "A" }),
+        ),
+        arms: [...arms],
+        expectedPasses: 1,
+      });
+    };
+    NodeAssert.equal(analyze(shared.slice(0, 3)).verdict, "BEST");
+    for (const dropped of [shared.slice(0, 4), shared]) {
+      const report = analyze(dropped);
+      NodeAssert.equal(report.verdict, "development-only");
+      NodeAssert.ok(
+        report.reasons.some((r: string) => /shared tasks? left after validation/u.test(r)),
+      );
+    }
+  },
+);
+
 NodeTest.test("partial cost coverage refuses to emit any mean cost or cost-per-success", () => {
   const manifest = makeManifest(16, { sharedCount: 4 });
   const splits = makeSplits(manifest);

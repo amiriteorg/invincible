@@ -8,6 +8,8 @@ import * as NodePath from "node:path";
 
 export const SCHEMA_VERSION = "invincible-baseline/team-report@1";
 export const MIN_HELDOUT_TASKS = 15;
+/** Each stratum's tasks left after validation, at least: fewer can't measure that stratum's condition (shared safety). */
+export const MIN_STRATUM_TASKS = 3;
 export const BEST_MIN_DELTA = 0.1;
 export const ASKED_FLOOR = 0.05;
 export const SHARED_SAFETY_FLOOR = -0.1;
@@ -590,8 +592,19 @@ export function analyzeTeamReport({
       ? []
       : [`minimum of ${minHeldoutTasks} held-out tasks, below ${MIN_HELDOUT_TASKS}`]),
   ];
+  const thinStrata = ["files", "shared"].flatMap((stratum) => {
+    const left = targetTasks.filter((task) => task.split === stratum).length;
+    return left < MIN_STRATUM_TASKS
+      ? [
+          `${left} ${stratum} task${left === 1 ? "" : "s"} left after validation (< ${MIN_STRATUM_TASKS})`,
+        ]
+      : [];
+  });
   const developmentOnly =
-    !isHeldoutSplit || targetTasks.length < minHeldoutTasks || protocolDeviations.length > 0;
+    !isHeldoutSplit ||
+    targetTasks.length < minHeldoutTasks ||
+    protocolDeviations.length > 0 ||
+    thinStrata.length > 0;
   const splitSummary = {
     pinned: splits !== null,
     split: splits?.split ?? "unpinned",
@@ -772,6 +785,7 @@ export function analyzeTeamReport({
       reasons.push(`only ${targetTasks.length} tasks evaluated (< ${minHeldoutTasks} minimum)`);
     }
     reasons.push(...protocolDeviations.map((deviation) => `not the protocol: ${deviation}`));
+    reasons.push(...thinStrata);
   } else if (failReasons.length === 0) {
     verdict = "BEST";
     best = true;
