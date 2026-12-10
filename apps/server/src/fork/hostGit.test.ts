@@ -733,7 +733,8 @@ describe("host git elsewhere is as it was", () => {
       });
       const routed = yield* hostGit(w.routeFile);
       NodeFS.writeFileSync(NodePath.join(w.other, "file.txt"), "changed\n");
-      yield* routed.run(w.other, ["commit", "-q", "-am", "theirs"]);
+      const committed = yield* routed.run(w.other, ["commit", "-q", "-am", "theirs"]);
+      assert.equal(committed.exitCode, 0, committed.stderr);
       assert.isTrue(hook.ran(), "the other project's hook ran");
 
       const plain = yield* hostGit(null);
