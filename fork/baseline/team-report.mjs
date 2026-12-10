@@ -2,6 +2,7 @@
 // Deterministic, read-only paired-bootstrap reporter for the team benchmark (fork/baseline/).
 // Enforces the pre-committed BEST rule (N >= 15 pinned held-out split, completeness gate, uniform clean+within-budget discounting,
 // needs_human paired 95% CI lo > 0 & delta >= 0.10, asked non-regression, shared-split safety, and cost/wall intervals).
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -42,37 +43,6 @@ function parseFiniteNumber(value) {
 }
 
 /** Deterministic xoshiro128** PRNG seeded from SHA-256(seedText) with rejection-sampled nextInt. */
-function makeRng(seedText) {
-  const digest = NodeCrypto.createHash("sha256").update(String(seedText)).digest();
-  let s0 = digest.readUInt32LE(0);
-  let s1 = digest.readUInt32LE(4);
-  let s2 = digest.readUInt32LE(8);
-  let s3 = digest.readUInt32LE(12);
-  if ((s0 | s1 | s2 | s3) === 0) s0 = 1;
-  const rotl = (x, k) => ((x << k) | (x >>> (32 - k))) >>> 0;
-  const nextU32 = () => {
-    const result = Math.imul(rotl(Math.imul(s1, 5) >>> 0, 7), 9) >>> 0;
-    const t = (s1 << 9) >>> 0;
-    s2 = (s2 ^ s0) >>> 0;
-    s3 = (s3 ^ s1) >>> 0;
-    s1 = (s1 ^ s2) >>> 0;
-    s0 = (s0 ^ s3) >>> 0;
-    s2 = (s2 ^ t) >>> 0;
-    s3 = rotl(s3, 11);
-    return result;
-  };
-  const nextInt = (limit) => {
-    if (!Number.isInteger(limit) || limit <= 0) throw new Error(`invalid limit: ${limit}`);
-    if (limit === 1) return 0;
-    const threshold = (-limit >>> 0) % limit;
-    while (true) {
-      const value = nextU32();
-      if (value >= threshold) return value % limit;
-    }
-  };
-  return { nextU32, nextInt };
-}
-
 function quantile(sorted, p) {
   if (sorted.length === 0) return null;
   if (sorted.length === 1) return sorted[0];
@@ -97,11 +67,39 @@ export function pairedBootstrap(
   const n = values.length;
   if (n === 0) return null;
   const mean = values.reduce((sum, v) => sum + v, 0) / n;
-  const rng = makeRng(seed);
+  // xoshiro128**, seeded from the seed's sha256, its state in this function's own locals: with a generator's closure in
+  // the loop, V8's optimized code (Node 26.8.1, 10 Dec) gave one interval another call's bound, after enough earlier calls.
+  const digest = NodeCrypto.createHash("sha256").update(String(seed)).digest();
+  let s0 = digest.readUInt32LE(0);
+  let s1 = digest.readUInt32LE(4);
+  let s2 = digest.readUInt32LE(8);
+  let s3 = digest.readUInt32LE(12);
+  if ((s0 | s1 | s2 | s3) === 0) s0 = 1;
+  const threshold = (-n >>> 0) % n;
   const means = new Array(samples);
   for (let b = 0; b < samples; b += 1) {
     let total = 0;
-    for (let i = 0; i < n; i += 1) total += values[rng.nextInt(n)];
+    for (let i = 0; i < n; i += 1) {
+      let index = 0;
+      if (n !== 1) {
+        for (;;) {
+          const x = Math.imul(s1, 5) >>> 0;
+          const result = Math.imul(((x << 7) | (x >>> 25)) >>> 0, 9) >>> 0;
+          const t = (s1 << 9) >>> 0;
+          s2 = (s2 ^ s0) >>> 0;
+          s3 = (s3 ^ s1) >>> 0;
+          s1 = (s1 ^ s2) >>> 0;
+          s0 = (s0 ^ s3) >>> 0;
+          s2 = (s2 ^ t) >>> 0;
+          s3 = ((s3 << 11) | (s3 >>> 21)) >>> 0;
+          if (result >= threshold) {
+            index = result % n;
+            break;
+          }
+        }
+      }
+      total += values[index];
+    }
     means[b] = total / n;
   }
   means.sort((a, b) => a - b);
@@ -172,6 +170,159 @@ export function scoreRun(run, { budget = null } = {}) {
     wallMinutes,
     outcome: typeof run?.outcome === "string" ? run.outcome : null,
   };
+}
+
+/** The tasks a report reads: a pinned split's, or the manifest's runnable ones (neither calibration nor excluded). */
+function targetTasksOf(manifest, splits) {
+  const tasks = Array.isArray(manifest?.tasks) ? manifest.tasks : [];
+  if (splits === null)
+    return tasks.filter((task) => task.calibration !== true && task.excluded === undefined);
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  return Array.isArray(splits.tasks) ? splits.tasks.map((id) => byId.get(id)).filter(Boolean) : [];
+}
+
+/** A record's arm: its folder's --arm, then its own, then its harness's. */
+function recordArm(source, record) {
+  const harness = record.harness ?? source.meta?.harness;
+  return source.armOverride ?? record.arm ?? HARNESS_DEFAULT_ARM[harness] ?? null;
+}
+
+/**
+ * Why a run needed a person (ADR-team-benchmark.md; `--causes`): the first of these that fits, or null for an unattended
+ * clean success. Read-only: the score is scoreRun's. A wrong change says whether the team's own checks ran more than the
+ * repository's suite (`gateCommand`, where a run records one, against the task's `command`).
+ */
+export function runCause(run, { budget = null, command = null } = {}) {
+  const scored = scoreRun(run, { budget });
+  if (scored.needsHuman === 0) return null;
+  if (scored.isError) return { cause: "runner error" };
+  if (!scored.clean) return { cause: "tainted, unread or judged" };
+  if (scored.askedInterventions > 0) {
+    const kind = /^asked:(.+)$/u.exec(run.outcome ?? "")?.[1] ?? run.asked?.[0]?.kind ?? "other";
+    return { cause: `asked: ${kind}` };
+  }
+  if (run.outcome === "over the cap") return { cause: "over T" };
+  if (run.result !== undefined && run.result !== null) {
+    const result = run.result;
+    if (result.status !== "tested" && result.status !== "ready") {
+      const detail =
+        typeof result.reason === "string" && result.reason !== "" ? result.reason : null;
+      const cause = (result.parts ?? []).some((part) => part.state !== "done")
+        ? "team failed: a part"
+        : (result.conflicts ?? 0) > 0
+          ? "team failed: a conflict left"
+          : (result.scopeViolations ?? 0) > 0
+            ? "team failed: out of scope"
+            : "team failed: other";
+      return detail === null ? { cause } : { cause, detail };
+    }
+  } else if (run.runStatus !== "completed") {
+    return { cause: "rival failed", ...(run.runError ? { detail: run.runError } : {}) };
+  }
+  if (scored.overBudget) return { cause: "over budget" };
+  if (run.pass === false) {
+    const gate = typeof run.gateCommand === "string" ? run.gateCommand.trim() : null;
+    return {
+      cause: "wrong change",
+      beyondSuite: gate !== null && gate !== String(command ?? "").trim(),
+    };
+  }
+  return { cause: "other" };
+}
+
+/**
+ * Each arm's needs-human runs by cause, ranked, and A against B on each task: the dev pilot's table of where A loses.
+ * Every run counts (one a pass); a task pairs A with B by how many of each arm's runs needed a person.
+ */
+export function causeTable({
+  manifest,
+  splits = null,
+  sources,
+  arms = ["A", "B"],
+  defaultBudget = null,
+}) {
+  const tasks = targetTasksOf(manifest, splits);
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  const causes = new Map();
+  for (const source of sources) {
+    const budget = parseFiniteNumber(source.meta?.budget ?? defaultBudget);
+    for (const record of source.records ?? []) {
+      const task = byId.get(record.task ?? record.id);
+      const arm = recordArm(source, record);
+      if (task === undefined || record.calibration === true || !arms.includes(arm)) continue;
+      const key = `${task.id}::${arm}`;
+      causes.set(key, [
+        ...(causes.get(key) ?? []),
+        runCause(record, { budget, command: task.command }),
+      ]);
+    }
+  }
+  const all = [...causes.values()].flat();
+  const byArm = {};
+  for (const arm of arms) {
+    byArm[arm] = {};
+    for (const task of tasks) {
+      for (const found of causes.get(`${task.id}::${arm}`) ?? [])
+        if (found) byArm[arm][found.cause] = (byArm[arm][found.cause] ?? 0) + 1;
+    }
+  }
+  const ranked = Object.fromEntries(
+    arms.map((arm) => [
+      arm,
+      Object.entries(byArm[arm]).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])),
+    ]),
+  );
+  const of = (task, arm) => {
+    const found = causes.get(`${task.id}::${arm}`) ?? [];
+    const needed = found.filter(Boolean).map((one) => one.cause);
+    return { runs: found.length, needsHuman: needed.length, causes: needed };
+  };
+  // Every task, a clean one too: both arms finished unattended there, which is as often, not nothing.
+  const pairs = tasks.map((task) => ({ task: task.id, a: of(task, "A"), b: of(task, "B") }));
+  const wrong = all.filter((found) => found?.cause === "wrong change");
+  return {
+    arms,
+    byArm,
+    ranked,
+    pairs,
+    wrongChange: {
+      runs: wrong.length,
+      beyondSuite: wrong.filter((found) => found.beyondSuite).length,
+    },
+  };
+}
+
+/** The cause table as Markdown: counts by cause and arm, and A against B. */
+export function formatCauses(table) {
+  const names = [
+    ...new Set(table.arms.flatMap((arm) => table.ranked[arm].map(([cause]) => cause))),
+  ];
+  const lines = [
+    "## Why runs needed a person",
+    "",
+    `| cause | ${table.arms.join(" | ")} |`,
+    `| --- | ${table.arms.map(() => "---").join(" | ")} |`,
+    ...names.map(
+      (cause) =>
+        `| ${cause} | ${table.arms.map((arm) => table.byArm[arm][cause] ?? 0).join(" | ")} |`,
+    ),
+    "",
+  ];
+  const paired = table.pairs.filter((pair) => pair.a.runs > 0 && pair.b.runs > 0);
+  const missing = table.pairs.length - paired.length;
+  // Shares of each arm's runs, cross-multiplied: an arm with fewer runs on a task isn't favored.
+  const side = (pair) =>
+    Math.sign(pair.a.needsHuman * pair.b.runs - pair.b.needsHuman * pair.a.runs);
+  const aMore = paired.filter((pair) => side(pair) > 0).length;
+  const bMore = paired.filter((pair) => side(pair) < 0).length;
+  const even = paired.filter((pair) => side(pair) === 0).length;
+  const say = (n) => `${n} task${n === 1 ? "" : "s"}`;
+  lines.push(
+    `A needed a person on more of its runs than B on ${say(aMore)}, B on more than A on ${bMore}, as many on ${even}; ${say(missing)} without both arms.`,
+    `Wrong changes: ${table.wrongChange.runs}, of which ${table.wrongChange.beyondSuite} ran checks beyond the repository's suite.`,
+    "",
+  );
+  return lines.join("\n");
 }
 
 /**
@@ -471,19 +622,9 @@ export function analyzeTeamReport({
     completenessErrors.push(`minHeldoutTasks: must be a positive integer, got ${minHeldoutTasks}`);
   }
 
-  let targetTasks = [];
-  if (splits !== null) {
-    const splitErrors = validateSplits(splits, manifest);
-    completenessErrors.push(...splitErrors);
-    targetTasks = Array.isArray(splits.tasks)
-      ? splits.tasks.map((id) => manifestById.get(id)).filter(Boolean)
-      : [];
-  } else {
-    targetTasks = manifestTasks.filter(
-      (task) => task.calibration !== true && task.excluded === undefined,
-    );
-    if (targetTasks.length === 0) completenessErrors.push("manifest: no runnable tasks found");
-  }
+  const targetTasks = targetTasksOf(manifest, splits);
+  if (splits !== null) completenessErrors.push(...validateSplits(splits, manifest));
+  else if (targetTasks.length === 0) completenessErrors.push("manifest: no runnable tasks found");
 
   const targetIds = new Set(targetTasks.map((task) => task.id));
   const armSet = new Set(arms);
@@ -528,7 +669,7 @@ export function analyzeTeamReport({
         continue;
       }
       const harness = record.harness ?? meta.harness;
-      const arm = source.armOverride ?? record.arm ?? HARNESS_DEFAULT_ARM[harness] ?? null;
+      const arm = recordArm(source, record);
       if (arm === null) {
         completenessErrors.push(`${label}: record ${record.id} has no arm`);
         continue;
@@ -1037,10 +1178,50 @@ function parseCli(argv) {
       }
     } else if (arg === "--seed") opts.bootstrapSeed = next();
     else if (arg === "--json") opts.jsonOut = next();
+    else if (arg === "--causes") opts.causes = true;
     else if (arg === "--md") opts.mdOut = next();
     else throw new Error(`unknown argument: ${arg}`);
   }
   return opts;
+}
+
+/**
+ * Where two reports differ: the path of the first number apart by more than 1e-12, or of any other value not the same;
+ * null where they agree.
+ */
+export function reportsDisagree(a, b, path = "report") {
+  if (typeof a === "number" && typeof b === "number")
+    return Object.is(a, b) || Math.abs(a - b) <= 1e-12 ? null : `${path}: ${a} against ${b}`;
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object")
+    return Object.is(a, b) ? null : `${path}: ${JSON.stringify(a)} against ${JSON.stringify(b)}`;
+  if (Array.isArray(a) !== Array.isArray(b)) return `${path}: an array against an object`;
+  const keys = [...new Set([...Object.keys(a), ...Object.keys(b)])];
+  for (const key of keys) {
+    const found = reportsDisagree(a[key], b[key], `${path}.${key}`);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+// A protocol verdict stands only where the same report, computed again under --jitless, agrees: on 10 Dec V8's optimized
+// code gave one bootstrap's interval another's bound (Node 26.8.1, test order dependent), and a JIT's quiet wrong
+// number would be a wrong verdict.
+const RECHECK_ENV = "TEAM_REPORT_JITLESS_RECHECK";
+function jitlessReport(argv) {
+  const child = NodeChildProcess.spawnSync(
+    process.execPath,
+    ["--jitless", import.meta.filename, ...argv],
+    {
+      encoding: "utf8",
+      env: { ...process.env, [RECHECK_ENV]: "1" },
+      maxBuffer: 1024 * 1024 * 1024,
+    },
+  );
+  if (child.status !== 0)
+    throw new Error(
+      `the --jitless recheck exited ${child.status ?? child.signal}: ${child.stderr.trim()}`,
+    );
+  return JSON.parse(child.stdout);
 }
 
 function main() {
@@ -1050,7 +1231,7 @@ function main() {
   } catch (error) {
     console.error(String(error.message ?? error));
     console.error(
-      "usage: team-report.mjs --manifest <file> [--splits <file>] --run <dir> [--arm D=<dir>] [--arms A,B,C,D,E] [--passes 1] [--budget <usd>] [--min-heldout 15] [--bootstrap 10000] [--seed <str>] [--json <file>] [--md <file>]",
+      "usage: team-report.mjs --manifest <file> [--splits <file>] --run <dir> [--arm D=<dir>] [--arms A,B,C,D,E] [--passes 1] [--budget <usd>] [--min-heldout 15] [--bootstrap 10000] [--seed <str>] [--json <file>] [--md <file>] [--causes]",
     );
     process.exitCode = 2;
     return;
@@ -1079,7 +1260,23 @@ function main() {
     bootstrapSamples: opts.bootstrapSamples,
     bootstrapSeed: opts.bootstrapSeed,
   });
-  const markdown = formatMarkdown(report);
+  // Why runs needed a person, by arm and cause (read-only: the verdict above is unchanged).
+  if (opts.causes)
+    report.causes = causeTable({
+      manifest,
+      splits,
+      sources,
+      arms,
+      defaultBudget: opts.defaultBudget,
+    });
+  // The recheck's own run: the report alone, written nowhere.
+  if (process.env[RECHECK_ENV] === "1") {
+    process.stdout.write(JSON.stringify(report));
+    return;
+  }
+  const markdown = opts.causes
+    ? `${formatMarkdown(report)}\n${formatCauses(report.causes)}`
+    : formatMarkdown(report);
   const inputs = [opts.manifest, opts.splits, ...sources.map((source) => source.file)].filter(
     Boolean,
   );
@@ -1094,6 +1291,24 @@ function main() {
     console.error(`${clash}: an output may not overwrite an input or the other output`);
     process.exitCode = 2;
     return;
+  }
+  // Exploration (development-only) and an inconclusive report need no recheck: neither is a verdict.
+  if (report.verdict === "BEST" || report.verdict === "NOT BEST") {
+    let disagreement;
+    try {
+      // Each as JSON carries it (NaN as null), the recheck's through its stdout.
+      disagreement = reportsDisagree(
+        JSON.parse(JSON.stringify(report)),
+        jitlessReport(process.argv.slice(2)),
+      );
+    } catch (error) {
+      disagreement = String(error.message ?? error);
+    }
+    if (disagreement !== null) {
+      console.error(`the bootstrap disagreed with itself: no verdict (${disagreement})`);
+      process.exitCode = 1;
+      return;
+    }
   }
   if (opts.jsonOut) NodeFS.writeFileSync(opts.jsonOut, `${JSON.stringify(report, null, 2)}\n`);
   if (opts.mdOut) NodeFS.writeFileSync(opts.mdOut, markdown);
