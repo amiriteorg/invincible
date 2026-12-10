@@ -242,6 +242,48 @@ NodeTest.test("a known failure beside an unhandled error fails the gate", () => 
   NodeAssert.doesNotMatch(asked.stdout, /gate passed/);
 });
 
+// The server's shards split one suite by file, and which shard runs a file moves whenever test files are added (the bots
+// files moved PeerLinks from server9 to server10). A listed server failure is upstream's own in whichever shard it fails.
+NodeTest.test("a known server failure matches in any shard, still once per line", () => {
+  const dir = temp();
+  const out = NodePath.join(dir, "out");
+  NodeFS.mkdirSync(out);
+  const list = NodePath.join(dir, "known-failing.txt");
+  const verdict = (failures: string, listed: string) => {
+    NodeFS.writeFileSync(NodePath.join(out, "failures.txt"), failures);
+    NodeFS.writeFileSync(list, listed);
+    return NodeChildProcess.spawnSync(
+      process.execPath,
+      [NodePath.join(FORK, "ultra", "verdict.mjs"), out, list],
+      { encoding: "utf8" },
+    );
+  };
+  const test = "apps/server/src/peer/PeerLinks.test.ts\treaches a peer";
+  for (const listedSuite of ["server9", "server"]) {
+    const moved = verdict(`server10\t${test}\n`, `${listedSuite}\t${test}\twhy\n`);
+    NodeAssert.equal(moved.status, 0, `listed as ${listedSuite}: ${moved.stdout}`);
+    // known.txt names the shard it failed in, the one gate.sh holds it to.
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(out, "known.txt"), "utf8"),
+      `server10\t${test}\n`,
+    );
+  }
+  // Still one failure per line: the same test failing in two shards is one more than listed.
+  const twice = verdict(`server3\t${test}\nserver10\t${test}\n`, `server9\t${test}\twhy\n`);
+  NodeAssert.equal(twice.status, 1, twice.stdout);
+  // Only a named test moves between shards: a shard's crash or unhandled errors (no file) is that shard's alone.
+  for (const what of ["1 unhandled errors", "exit 1"]) {
+    const crash = verdict(`server4\t-\t${what}\n`, `server9\t-\t${what}\twhy\n`);
+    NodeAssert.equal(crash.status, 1, `${what}: ${crash.stdout}`);
+  }
+  // Only the server's shards: another suite's number is part of its name.
+  const other = verdict(
+    "pkg-packages-p4\tpackages/p/a.test.ts\tneeds x\n",
+    "pkg-packages-p3\tpackages/p/a.test.ts\tneeds x\twhy\n",
+  );
+  NodeAssert.equal(other.status, 1, other.stdout);
+});
+
 NodeTest.test("the desktop's libsecret helper is no known failure: Ultra builds it now", () => {
   const list = NodeFS.readFileSync(NodePath.join(FORK, "ultra", "known-failing.txt"), "utf8");
   NodeAssert.doesNotMatch(list, /browser-secret-native/);
