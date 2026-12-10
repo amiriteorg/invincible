@@ -1189,6 +1189,13 @@ describe("BotsService", () => {
             }),
           );
           assert.strictEqual(guardFailErr._tag, "OrchestratorCommandRejectedError");
+          // The rejection keeps the guard's error, and its SQL error, as its cause (CodeRabbit r4866338838).
+          const guardCause = (guardFailErr as { readonly cause?: unknown }).cause as {
+            readonly _tag?: string;
+            readonly cause?: { readonly _tag?: string };
+          };
+          assert.strictEqual(guardCause?._tag, "KeeperlessRoomGuardError");
+          assert.strictEqual(guardCause?.cause?._tag, "SqlError");
         }).pipe(Effect.provide(orchestratorLayer));
 
         // Failing SQL must retry once (recovering from transient errors) and fail CLOSED on persistent errors.
