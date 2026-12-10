@@ -344,14 +344,16 @@ export const gitVersionVerdict = (text: string) => {
   };
 };
 
-// What this host's git is, for a routed repository: asked once, the first time one is placed.
+// What this host's git is, for a routed repository: asked until it answers, the first time one is placed. A probe that
+// read no version refuses its call alone.
 let asked: ReturnType<typeof gitVersionVerdict> | undefined;
 const hostGitVersion = Effect.suspend(() =>
   asked !== undefined
     ? Effect.succeed(asked)
     : Effect.map(execGit(["--version"]), ({ stdout, failure }) => {
-        asked = gitVersionVerdict(stdout.trim() || failure);
-        return asked;
+        const verdict = gitVersionVerdict(stdout.trim() || failure);
+        if (versionOf(stdout) !== null) asked = verdict;
+        return verdict;
       }),
 );
 
@@ -437,7 +439,8 @@ const hostOwnConfig = Effect.suspend(() => {
         }
         own = { config: [...config, ["core.sshCommand", ssh ?? sshDefault()]] };
       }
-      ownConfig.set(key, own);
+      // A read that failed refuses its call alone: the next reads again.
+      if (!("unreadable" in own)) ownConfig.set(key, own);
       return own;
     },
   );
