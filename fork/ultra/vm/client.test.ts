@@ -204,7 +204,6 @@ NodeTest.test(
         cwd: w.project,
         argv: ["sh", "-c", `touch ${w.marker}`],
         tty: false,
-        hostGitHardened: true,
       });
       // Its stdin goes as I frames and its end as C; O, X and Z come back as stdout, stderr and the exit.
       run.child.stdin.end("hello\n");

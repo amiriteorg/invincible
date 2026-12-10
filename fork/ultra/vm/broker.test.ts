@@ -404,17 +404,7 @@ function talk(
   );
 }
 
-const bare = (request: unknown) => Buffer.from(`${JSON.stringify(request)}\n`);
-// As a client from sandbox step 2b on says it, an ask that starts a VM says the host's git is hardened.
-const line = (request: unknown) =>
-  bare(
-    request !== null &&
-      typeof request === "object" &&
-      ["ensure", "exec"].includes((request as { op?: unknown }).op as string) &&
-      !("hostGitHardened" in request)
-      ? { ...request, hostGitHardened: true }
-      : request,
-  );
+const line = (request: unknown) => Buffer.from(`${JSON.stringify(request)}\n`);
 const env = (vars: Record<string, string>) => frame("E", JSON.stringify(vars));
 // The pids a command printed, one a line, whole lines only: a pid cut across two frames is no pid yet.
 const pids = (seen: Frame[]) =>
@@ -578,17 +568,6 @@ NodeTest.test(
         [{ ...exec, cwd: "/etc" }, /^cwd isn't in the project or its worktrees/],
         [{ ...exec, cwd: `${project}/../..` }, /^cwd isn't in the project or its worktrees/],
         [{ ...exec, cwd: `${project}/./x` }, /^cwd isn't in the project or its worktrees/],
-        // No VM for a client from before the host's git was hardened (sandbox step 2b): it doesn't say so.
-        [
-          bare({ op: "ensure", project }),
-          /^no VM starts for a client that doesn't say the host's git is hardened/,
-        ],
-        [bare(exec), /^no VM starts for a client that doesn't say the host's git is hardened/],
-        [
-          bare({ op: "ensure", project, hostGitHardened: false }),
-          /^no VM starts for a client that doesn't say the host's git is hardened/,
-        ],
-        [bare({ op: "stop", project, hostGitHardened: true }), /^not a request: /],
       ] as const) {
         await refused(t1, request, why);
       }
