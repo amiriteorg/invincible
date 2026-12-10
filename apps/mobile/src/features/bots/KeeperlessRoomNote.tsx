@@ -10,11 +10,14 @@ export function KeeperlessRoomNote() {
   );
 }
 
-/** A keeper-less room's composer placeholder; its send takes text only. */
-export const KEEPERLESS_ROOM_PLACEHOLDER = "Message the room's bots";
-
-/** A keeper-less room's empty thread: no agent answers there, so nothing to ask it. */
-export const KEEPERLESS_ROOM_EMPTY = {
-  title: "No messages yet",
-  detail: "Messages here go to this room's bots.",
-} as const;
+/** The copy a keeper-less room shows in place of a thread's; undefined for every other thread. */
+export function keeperlessRoomCopy(keeperlessRoom: boolean | undefined) {
+  return keeperlessRoom === true
+    ? {
+        // Its send takes text only, and no agent answers there.
+        placeholder: "Message the room's bots",
+        emptyTitle: "No messages yet",
+        emptyDetail: "Messages here go to this room's bots.",
+      }
+    : undefined;
+}

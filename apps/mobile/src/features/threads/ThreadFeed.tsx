@@ -393,7 +393,7 @@ import {
 } from "./threadFeedEndFollow";
 import { useMessageTimeFormatter } from "./useMessageTimeFormatter";
 import { perfProbe, type PerfProbe } from "../development/perf-probe-hooks";
-import { KEEPERLESS_ROOM_EMPTY } from "../bots/KeeperlessRoomNote";
+import { keeperlessRoomCopy } from "../bots/KeeperlessRoomNote";
 
 // iOS interactive dismissal starts only once the finger reaches the keyboard, below the floating
 // composer, so a drag toward older messages dismisses it explicitly.
@@ -5132,11 +5132,12 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             style={[StyleSheet.absoluteFill, { left: contentLeftInset, right: contentRightInset }]}
           >
             <ThreadFeedPlaceholder
-              title={props.keeperlessRoom ? KEEPERLESS_ROOM_EMPTY.title : gt`No conversation yet`}
+              title={
+                keeperlessRoomCopy(props.keeperlessRoom)?.emptyTitle ?? gt`No conversation yet`
+              }
               detail={
-                props.keeperlessRoom
-                  ? KEEPERLESS_ROOM_EMPTY.detail
-                  : gt`Ask the agent to inspect the repo, run a command, or continue the active thread.`
+                keeperlessRoomCopy(props.keeperlessRoom)?.emptyDetail ??
+                gt`Ask the agent to inspect the repo, run a command, or continue the active thread.`
               }
               topInset={topContentInset}
               bottomInset={bottomContentInset}
