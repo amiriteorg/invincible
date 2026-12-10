@@ -688,11 +688,13 @@ an agent there reaches that project and nothing else of the zone: not its databa
   only stdin EOF it gets (Kata passes none on), and, as its subreaper, kills every process under it when the client goes,
   in whatever group or session. `stop` is the one kill that never depends on the VM's side.
 - **The route.** Root's `/etc/invz-<zone>/vm-route.json` sends projects' agents there: `{"client", "socket", "routes":
-  [{"project", "argv", "env", "pass", "terminals", "gitAllow"}]}`, each project a repository named by its real path, and no two routes'
-  folders or repositories one inside another. The zone's unit names it in `INVAPP_VM_ROUTE`; with none, every agent runs
+  [{"project", "argv", "env", "pass", "terminals", "gitAllow"}]}`, each project named by its real path and its repository its own
+  `.git`, a folder (never a link, nor a file naming another's), and no two routes' folders one inside another. The zone's unit names it in `INVAPP_VM_ROUTE`; with none, every agent runs
   as before, and `"routes": []` is a named file's way to none. The server reads it at each launch and session (ADR 5).
 - **What runs where.** A launch's folder, resolved (no `..`, no link), is a routed project's if it is the project or its
-  worktrees folder, by whole names, or any other worktree of its repository, which its gitdir names, wherever it is.
+  worktrees folder, by whole names, or any other worktree of its repository, wherever it is: one whose `.git` file's
+  gitdir, read as text (its `..` normalised, no link in or under any `.git` followed), is under the project's `.git`. A
+  folder whose `.git` is a link, or names no gitdir, is refused.
   There, Invincible-Agent's ACP agent, however its executable is set, runs as root's `client.py`, which asks the broker
   for the route's `argv` in the VM and sends it the route's `env` and the variables `pass` names, nothing else of the
   server's: no GitHub token, no `INVAPP_*`, no other provider's key. No other provider's session opens there, and a
@@ -703,8 +705,9 @@ an agent there reaches that project and nothing else of the zone: not its databa
   the server's home); a broker that refuses or can't be reached: the agent fails to start, saying why, and never runs on
   the host instead. Stopping the client asks the VM to kill the command; killing it ends its stream, which kills it too.
   Taking a route back is deleting its entry, or `"routes": []`: no restart.
-- **Not in use yet.** The socket is installed, not enabled, and no zone's unit names a route file. `client.py`
-  says the host's git is hardened (`HOST_GIT_HARDENED`) from sandbox step 2b on, which the broker's gate asks of it.
+- **Not in use yet.** The socket is installed, not enabled, and no zone's unit names a route file. And `client.py`
+  starts no VM until sandbox step 2b, with the host hardened for a routed project, sets its `HOST_HARDENED`: until
+  then it refuses (78), and asks the broker nothing.
 
 ## Push
 

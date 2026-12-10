@@ -894,20 +894,18 @@ NodeTest.test(
   },
 );
 
-// The zone's client as sandbox step 2b sets it (HOST_GIT_HARDENED). A broker from before step 2's gate takes no key it
+// The zone's client as sandbox step 2b sets it (HOST_HARDENED). A broker from before step 2's gate takes no key it
 // doesn't know, so to one of those the copy says nothing of the marker; to a later one it says it, as 2b's will.
 function zoneClient(dir: string) {
   const asks = NodeFS.readFileSync(NodePath.join(HERE, "broker.py"), "utf8").includes(
-    "hostGitHardened",
+    "hostHardened",
   );
   const shipped = NodeFS.readFileSync(NodePath.join(HERE, "client.py"), "utf8");
-  const hardened = shipped.replace(/^HOST_GIT_HARDENED = False$/m, "HOST_GIT_HARDENED = True");
+  const hardened = shipped.replace(/^HOST_HARDENED = False$/m, "HOST_HARDENED = True");
   const path = NodePath.join(dir, "client.py");
   NodeFS.writeFileSync(
     path,
-    asks
-      ? hardened
-      : hardened.replace('        request["hostGitHardened"] = HOST_GIT_HARDENED\n', ""),
+    asks ? hardened : hardened.replace('        request["hostHardened"] = HOST_HARDENED\n', ""),
   );
   return path;
 }

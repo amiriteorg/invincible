@@ -10,7 +10,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
-// The client as shipped, which starts no VM until sandbox step 2b sets HOST_GIT_HARDENED, and as 2b sets it, which the
+// The client as shipped, which starts no VM until sandbox step 2b sets HOST_HARDENED, and as 2b sets it, which the
 // tests of what it does run.
 const SHIPPED = NodePath.join(import.meta.dirname, "client.py");
 const CLIENT = NodePath.join(
@@ -19,10 +19,7 @@ const CLIENT = NodePath.join(
 );
 NodeFS.writeFileSync(
   CLIENT,
-  NodeFS.readFileSync(SHIPPED, "utf8").replace(
-    /^HOST_GIT_HARDENED = False$/m,
-    "HOST_GIT_HARDENED = True",
-  ),
+  NodeFS.readFileSync(SHIPPED, "utf8").replace(/^HOST_HARDENED = False$/m, "HOST_HARDENED = True"),
 );
 const PYTHON = NodeChildProcess.spawnSync("sh", ["-c", "command -v python3"], {
   encoding: "utf8",
@@ -163,7 +160,7 @@ const SERVER_ENV = {
 
 function client(
   w: ReturnType<typeof world>,
-  options: { cwd?: string; project?: string; script?: string } = {},
+  options: { cwd?: string; project?: string; script?: string; signal?: AbortSignal } = {},
 ) {
   const child = NodeChildProcess.spawn(
     PYTHON,
@@ -172,6 +169,8 @@ function client(
       cwd: options.cwd ?? w.project,
       env: SERVER_ENV,
       stdio: ["pipe", "pipe", "pipe"],
+      // A test that times out ends its client too, so a client that hangs fails it at once, and leaves nothing running.
+      ...(options.signal ? { signal: options.signal, killSignal: "SIGKILL" as const } : {}),
     },
   );
   let stdout = "";
@@ -220,7 +219,7 @@ NodeTest.test(
         cwd: w.project,
         argv: ["sh", "-c", `touch ${w.marker}`],
         tty: false,
-        hostGitHardened: true,
+        hostHardened: true,
       });
       // Its stdin goes as I frames and its end as C; O, X and Z come back as stdout, stderr and the exit.
       run.child.stdin.end("hello\n");
@@ -243,7 +242,7 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "as shipped from sandbox step 2b on, the client says the host's git is hardened, and asks the broker",
+  "as shipped, the client starts no VM until the host is hardened for it: sandbox step 2b sets it",
   NEEDS_PYTHON,
   async () => {
     const w = world();
@@ -252,12 +251,12 @@ NodeTest.test(
     try {
       const shipped = client(w, { script: SHIPPED });
       NodeAssert.deepEqual(await shipped.exited, { code: 78, signal: null });
-      NodeAssert.match(shipped.err(), /it asked the broker/);
-      NodeAssert.equal(broker.seen.request?.hostGitHardened, true);
+      NodeAssert.match(shipped.err(), /no VM until the host is hardened for it: sandbox PR 2b/);
+      NodeAssert.equal(broker.seen.connections, 0, "it asked the broker all the same");
     } finally {
       await broker.close();
     }
-    NodeAssert.ok(!NodeFS.existsSync(w.marker), "a refused ask ran its command on the host");
+    NodeAssert.ok(!NodeFS.existsSync(w.marker), "a refused client ran its command on the host");
   },
 );
 
@@ -328,18 +327,22 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "the broker's first frame in the same read as its answer is kept for the frames, and E still goes",
-  NEEDS_PYTHON,
-  async () => {
+  "the frames in the same read as the broker's answer are kept, the command's whole run, and E still goes",
+  { ...NEEDS_PYTHON, timeout: 20_000 },
+  async (t) => {
     const w = world();
-    const broker = standIn(w.socket, () => ({ ok: true }), frame("S", "41 1700000000"));
+    // All of it with the answer: lost, the client would wait for an exit that never comes.
+    const broker = standIn(
+      w.socket,
+      () => ({ ok: true }),
+      Buffer.concat([frame("S", "41 1700000000"), frame("O", "out\n"), frame("Z", status(3))]),
+    );
     await broker.listen();
     try {
-      const run = client(w);
-      await run.first(broker.frameOf("E"));
-      broker.seen.conn!.write(Buffer.concat([frame("O", "out\n"), frame("Z", status(0))]));
-      NodeAssert.deepEqual(await run.exited, { code: 0, signal: null });
+      const run = client(w, { signal: t.signal });
+      NodeAssert.deepEqual(await run.exited, { code: 3, signal: null });
       NodeAssert.equal(run.out(), "out\n");
+      await broker.frameOf("E");
     } finally {
       await broker.close();
     }
@@ -347,9 +350,10 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "a frame the client can't take ends it as refused: a Z that isn't 4 bytes, one longer than a frame may be",
-  NEEDS_PYTHON,
-  async () => {
+  "a frame the client can't take ends it as refused: a Z that isn't 4 bytes, one longer than a frame may be, one of a kind it doesn't know",
+  // Its size is read before its body: read the other way round, the client would wait for a body that never comes.
+  { ...NEEDS_PYTHON, timeout: 30_000 },
+  async (t) => {
     const w = world();
     for (const [sent, why] of [
       [frame("Z", Buffer.from([0, 3])), /exit isn't 4 bytes/],
@@ -357,11 +361,12 @@ NodeTest.test(
         Buffer.concat([Buffer.from("O"), Buffer.from([0, 0x10, 0, 1])]),
         /longer than a frame may be/,
       ],
+      [frame("Q", "x"), /a frame of type 'Q' from the broker, which sends none/],
     ] as const) {
       const broker = standIn(w.socket, () => ({ ok: true }));
       await broker.listen();
       try {
-        const run = client(w);
+        const run = client(w, { signal: t.signal });
         await run.first(broker.frameOf("E"));
         broker.seen.conn!.write(sent);
         NodeAssert.deepEqual(await run.exited, { code: 78, signal: null });

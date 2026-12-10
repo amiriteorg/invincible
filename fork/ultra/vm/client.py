@@ -27,10 +27,12 @@ ANSWER = 300.0
 KILL_WAIT = 10.0
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 REFUSED = 78
-# Set by sandbox step 2b, with the server's git hardened in a routed project (apps/server/src/fork/hostGit.ts,
-# fork/workflows/lib/host-git.mjs): before it, no VM started through here, and the broker starts none for an ask that
-# doesn't say so ("hostGitHardened").
-HOST_GIT_HARDENED = True
+# Sandbox step 2b sets it, once the host is hardened for a routed project (fork/adr/0005, "Not covered today"): the
+# host's git there, T3's and the workflows' (hooks, fsmonitor, a worktree's commondir and config.worktree, submodules'
+# git); text generation run with the project's own settings; the checks gate; a thread's other folders; and MCP servers'
+# env and headers in the ACP session. Until then no VM starts through here, and the broker starts none for an ask that
+# doesn't say so ("hostHardened").
+HOST_HARDENED = False
 STOPS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
 
@@ -143,8 +145,8 @@ def main(argv):
     if len(argv) != 3:
         refuse("usage: client.py <route file> <project>")
     route_file, project = argv[1], argv[2]
-    if not HOST_GIT_HARDENED:
-        refuse("no VM until host git is hardened: sandbox PR 2b")
+    if not HOST_HARDENED:
+        refuse("no VM until the host is hardened for it: sandbox PR 2b")
     try:
         address, command, fixed, keys = route_for(route_file, project)
     except Refused as why:
@@ -162,7 +164,7 @@ def main(argv):
         sock.connect(address)
         link = Link(sock)
         request = {"op": "exec", "project": project, "cwd": cwd, "argv": command, "tty": False}
-        request["hostGitHardened"] = HOST_GIT_HARDENED
+        request["hostHardened"] = HOST_HARDENED
         sock.sendall(json.dumps(request).encode() + b"\n")
         answer = json.loads(link.line())
     except (OSError, ValueError) as error:

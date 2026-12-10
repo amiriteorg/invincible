@@ -182,27 +182,35 @@ const small = (path: string) => {
 };
 
 /**
- * The repository `start` is in, as git finds it but from its files alone (no git runs): its gitdir, from a `.git`
- * folder or a `.git` file's `gitdir:`, and its common directory, from the gitdir's `commondir`. Real paths, or null.
+ * The repository a folder outside every routed project belongs to, from the `.git` git would find for it: the folder
+ * that holds that repository's `.git`, resolved, so a link above it (the zone's own) is followed, with no link followed
+ * in or under any `.git`, which the VM can write in a routed project. A `.git` file's gitdir is read as text, its `..`
+ * normalised. Null where there's no `.git`, or where it names a git directory not called `.git`; what's ambiguous, why.
  */
-function gitOf(start: string): { readonly gitdir: string; readonly common: string } | null {
+function repositoryOf(
+  start: string,
+): { readonly holder: string } | { readonly ambiguous: string } | null {
   for (let at = start; ; at = NodePath.dirname(at)) {
     const dotgit = NodePath.join(at, ".git");
-    let gitdir: string | null = null;
+    let stat: NodeFS.Stats | null = null;
     try {
-      if (NodeFS.statSync(dotgit).isDirectory()) gitdir = real(dotgit);
-      else {
-        const named = /^gitdir: (.+)$/m.exec(small(dotgit) ?? "")?.[1]?.trim();
-        const resolved = named === undefined ? dotgit : NodePath.resolve(at, named);
-        gitdir = real(resolved) ?? resolved;
-      }
+      stat = NodeFS.lstatSync(dotgit);
     } catch {
       // No .git here: git looks in the folder above.
     }
-    if (gitdir !== null) {
-      const common = small(NodePath.join(gitdir, "commondir"))?.trim();
-      const named = common === undefined ? gitdir : NodePath.resolve(gitdir, common);
-      return { gitdir, common: real(named) ?? named };
+    if (stat !== null) {
+      if (stat.isSymbolicLink()) return { ambiguous: `${dotgit} is a symlink` };
+      if (stat.isDirectory()) return { holder: at };
+      const named = /^gitdir: (.+)$/m.exec(small(dotgit) ?? "")?.[1]?.trim();
+      if (named === undefined) return { ambiguous: `${dotgit} names no gitdir` };
+      const parts = NodePath.resolve(at, named).split("/");
+      const index = parts.indexOf(".git");
+      if (index < 0) return null;
+      const folder = parts.slice(0, index).join("/") || "/";
+      const holder = real(folder);
+      if (holder === null)
+        return { ambiguous: `${dotgit} names a gitdir in ${folder}, which can't be resolved` };
+      return { holder };
     }
     if (at === "/") return null;
   }
@@ -250,20 +258,20 @@ export function loadRoutes(routeFile: string, owner: number): Routes {
         `the routes for ${clash.project} and ${project} overlap: a launch in both would take one by chance`,
       );
     }
-    const git = gitOf(project);
-    if (git === null) return refused(`the route for ${project} isn't a git repository`);
-    const shared = routes.find(
-      (known) => inside(git.common, known.git) || inside(known.git, git.common),
-    );
-    if (shared !== undefined) {
-      return refused(
-        `the routes for ${shared.project} and ${project} overlap: they are one repository's`,
-      );
+    // Its repository is its own .git, a folder: not a link, nor a file naming another's, which the VM could make.
+    const git = NodePath.join(project, ".git");
+    let stat: NodeFS.Stats | null = null;
+    try {
+      stat = NodeFS.lstatSync(git);
+    } catch {
+      return refused(`the route for ${project} isn't a git repository: it has no .git`);
     }
+    if (stat.isSymbolicLink()) return refused(`the route for ${project}: its .git is a symlink`);
+    if (!stat.isDirectory()) return refused(`the route for ${project}: its .git isn't a folder`);
     routes.push({
       project,
       worktrees,
-      git: git.common,
+      git,
       terminals: terminals ?? "refuse",
       gitAllow: {
         worktreeConfig: gitAllow?.worktreeConfig ?? false,
@@ -279,20 +287,21 @@ export function loadRoutes(routeFile: string, owner: number): Routes {
 
 /**
  * The route whose project a real folder is in: its project or worktrees folder, which its VM reaches, or another worktree
- * of its repository, wherever it is (a thread's, under the server's home), which its VM doesn't. Or null.
+ * of its repository, wherever it is (a thread's, under the server's home), which its VM doesn't. Null where it's no
+ * routed project's; why, where that can't be told.
  */
-function placeOf(at: string, routes: ReadonlyArray<Routed>) {
+function placeOf(
+  at: string,
+  routes: ReadonlyArray<Routed>,
+): { readonly route: Routed; readonly reachable: boolean } | { readonly ambiguous: string } | null {
   const byFolder = routes.find(
     ({ project, worktrees }) => inside(at, project) || inside(at, worktrees),
   );
   if (byFolder !== undefined) return { route: byFolder, reachable: true };
-  const git = gitOf(at);
-  if (git === null) return null;
-  // The gitdir as well as the common directory: a VM can write the commondir file a worktree's gitdir holds.
-  const byRepository = routes.find(
-    (route) => inside(git.gitdir, route.git) || inside(git.common, route.git),
-  );
-  return byRepository === undefined ? null : { route: byRepository, reachable: false };
+  const repository = repositoryOf(at);
+  if (repository === null || "ambiguous" in repository) return repository;
+  const route = routes.find(({ project }) => repository.holder === project);
+  return route === undefined ? null : { route, reachable: false };
 }
 
 /** A launch that fails at once, saying why on stderr: what a route that can't be taken gives in place of the agent. */
@@ -346,6 +355,13 @@ export function vmRouted(
         }
         const place = placeOf(at, routes.routes);
         if (place === null) return inner.wrap(input);
+        if ("ambiguous" in place) {
+          return Effect.succeed(
+            refusal(
+              `${place.ambiguous}, and this zone routes agents to VMs: whose repository it is can't be told`,
+            ),
+          );
+        }
         const { project, worktrees, terminals } = place.route;
         if (kind === "agent") return Effect.succeed(refusal(OTHER_AGENTS));
         if (kind === "terminal") {
@@ -392,7 +408,11 @@ export function vmRouted(
         if (at === null) {
           return `the session's folder ${cwd} can't be resolved, and this zone routes agents to VMs`;
         }
-        if (placeOf(at, routes.routes) === null) return null;
+        const place = placeOf(at, routes.routes);
+        if (place === null) return null;
+        if ("ambiguous" in place) {
+          return `${place.ambiguous}, and this zone routes agents to VMs: whose repository it is can't be told`;
+        }
         return driver === ROUTED_DRIVER ? null : OTHER_AGENTS;
       }),
   };
