@@ -90,8 +90,10 @@ names. PR 1 pins each of these with a test.
 - A project's VM needs git in its image (sandbox step 5) to serve `upload-pack` and run the writes.
 - **The work, in order, each PR its own idea with red tests and every surface:**
   1. **The host's repository and the remote**: a remote helper (`git-remote-invz`) that runs `git upload-pack` in the
-     project's VM through `client.py`, and the host repository made when a route is added and removed with it. Nothing
-     uses it yet. Red: a VM repository whose `.git` holds a link, alternates or a `commondir` gives the host only
+     project's VM through `client.py`, and the host repository made when a route is added. When the route is removed,
+     the checkpoints in it are fetched into the project's own repository before it goes, so a thread's restore still
+     finds them ([CodeRabbit on #199](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880713490)).
+     Nothing uses it yet. Red: a VM repository whose `.git` holds a link, alternates or a `commondir` gives the host only
      reachable, checked objects, and nothing outside the VM is read. With it, how the host reads the working tree, and
      a test for each part of the condition above: a link read as a link, a FIFO skipped, a file or a walk past its
      bound refused, nothing written into the project, a captured link stored as a link.
@@ -100,12 +102,19 @@ names. PR 1 pins each of these with a test.
      link, the `commondir` race (27 of 300 today) and alternates reach nothing, since no host git opens the VM's `.git`.
      The probes the host makes of its own git (its version, its own config) get a deadline, and a caller's deadline
      covers placement as well as the call ([CodeRabbit on
-     #199](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880278090)).
+     #199](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880278090)). The host's own config is read as
+     git reads it for that repository, its `includeIf "gitdir:…"` rules too but none of the repository's settings, and
+     read again when a file it includes changes ([CodeRabbit on
+     #199](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880713435), and
+     [on includes](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880713427)). The workflows' git gets
+     a deadline too: a FIFO the VM plants as a loose object, which 2b's walk of `.git` skips, holds their git with no
+     end today, where T3's calls end at their deadline (#199's review).
   3. **T3's writes in the VM**: a commit from the UI, a thread's `git worktree add`, restoring a checkpoint, through
      `client.py`; refused, saying so, where the VM can't run them. A thread's worktree follows the route's `gitAllow`
      before it's set up: sparse checkout (which writes `config.worktree`) and submodules are refused, saying so, before
      anything is made, never half-made and left registered ([CodeRabbit on
      #199](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880278099)).
   4. **The workflows**: `host-git.mjs` fetches into the host's repository and pushes from it; worktrees and merges run
-     in the VM, with checks (sandbox step 4).
+     in the VM, with checks (sandbox step 4). Their host git turns off each hook a config names, as T3's does
+     ([CodeRabbit on #199](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880713472)).
   5. **The gate**: 2b's refusals narrowed to what the host still reads, and `HOST_HARDENED` set.
