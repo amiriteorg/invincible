@@ -35,7 +35,7 @@ import * as SourceControlProviderRegistry from "../sourceControl/SourceControlPr
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as TextGenerators from "../textGeneration/TextGenerators.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
-import { RouteOwner, routing, vmRouted } from "./vmScope.ts";
+import { RouteOwner, RouteTop, routing, vmRouted } from "./vmScope.ts";
 
 // The test's user stands in for root, and each world's own folder for /: Ultra runs these tests in a user namespace,
 // where /tmp and every other folder of root's is nobody's.
@@ -642,6 +642,7 @@ describe("a project's agents in its microVM", () => {
         const throughLink = vmRouted(host, {
           routeFile: NodePath.join(linked, "vm-route.json"),
           owner: ME,
+          top: w.root,
         });
         refusedWith(
           yield* throughLink.wrap(launch(other)),
@@ -871,6 +872,7 @@ describe("text generation in a routed project", () => {
           INVAPP_VM_ROUTE: w.routeFile,
         }),
         Effect.provideService(RouteOwner, ME),
+        Effect.provideService(RouteTop, w.root),
       );
     },
   );
@@ -1001,6 +1003,7 @@ describe("a thread with several folders", () => {
           INVAPP_VM_ROUTE: w.routeFile,
         }),
         Effect.provideService(RouteOwner, ME),
+        Effect.provideService(RouteTop, w.root),
       );
     },
   );

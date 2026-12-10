@@ -34,7 +34,7 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AgentSessionScanner from "./AgentSessionScanner.ts";
-import { RouteOwner } from "../fork/vmScope.ts";
+import { RouteOwner, RouteTop } from "../fork/vmScope.ts";
 
 const makeProjectShell = (workspaceRoot: string): OrchestrationProjectShell => ({
   id: ProjectId.make("project-1"),
@@ -922,6 +922,7 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
               INVAPP_VM_ROUTE: routeFile,
             }),
             Effect.provideService(RouteOwner, process.getuid?.() ?? 0),
+            Effect.provideService(RouteTop, routes),
           );
 
           expect(yield* branchOf).toEqual(["feat"]);

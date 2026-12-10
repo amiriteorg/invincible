@@ -15,7 +15,7 @@ import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { routedRun } from "./hostGit.ts";
-import { RouteOwner } from "./vmScope.ts";
+import { RouteOwner, RouteTop } from "./vmScope.ts";
 
 const ME = process.getuid?.() ?? 0;
 
@@ -104,6 +104,8 @@ const hostGit = (routeFile: string | null) =>
         routedRun(vcs.run, {
           routeFile,
           owner: ME,
+          // Its world's own folder, which holds the route file, as the walk's top (vmScope.ts, trustedFolders).
+          top: routeFile === null ? "/" : NodePath.dirname(routeFile),
           platform,
           configEnv: VcsProcess.gitConfigEnv,
         })({
@@ -132,6 +134,7 @@ const withDriver = <A, E>(
     Effect.provide(driverLayer),
     Effect.provideService(HostProcess.Environment, { ...process.env, INVAPP_VM_ROUTE: routeFile }),
     Effect.provideService(RouteOwner, ME),
+    Effect.provideService(RouteTop, NodePath.dirname(routeFile)),
   );
 
 const [gitMajor, gitMinor] = /git version (\d+)\.(\d+)/

@@ -513,6 +513,11 @@ export const RouteOwner = Context.Reference<number>("t3/fork/vmScope/RouteOwner"
   defaultValue: () => 0,
 });
 
+/** Where the walk of the folders above them stops: /, but in tests their own tree (see trustedFolders). */
+export const RouteTop = Context.Reference<string>("t3/fork/vmScope/RouteTop", {
+  defaultValue: () => "/",
+});
+
 /**
  * Why `cwd` is no place for what the server runs on the host with a project's own settings and instructions, by the
  * zone's route file: it's a routed project's, or whose it is can't be told. Null where it may run.
@@ -520,7 +525,7 @@ export const RouteOwner = Context.Reference<number>("t3/fork/vmScope/RouteOwner"
 const hostWorkRefusal = Effect.fnUntraced(function* (cwd: string) {
   const routeFile = yield* zoneRouteFile;
   if (routeFile === null) return null;
-  const routes = loadRoutes(routeFile, yield* RouteOwner);
+  const routes = loadRoutes(routeFile, yield* RouteOwner, yield* RouteTop);
   if (routes.kind === "off") return null;
   if (routes.kind === "refused") return routes.reason;
   const at = real(cwd);
@@ -555,7 +560,7 @@ export const threadFoldersRefusal = Effect.fnUntraced(function* (
   if (folders.size < 2) return null;
   const routeFile = yield* zoneRouteFile;
   if (routeFile === null) return null;
-  const routes = loadRoutes(routeFile, yield* RouteOwner);
+  const routes = loadRoutes(routeFile, yield* RouteOwner, yield* RouteTop);
   if (routes.kind === "off") return null;
   if (routes.kind === "refused") return routes.reason;
   const placed: Array<{

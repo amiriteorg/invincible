@@ -13,7 +13,7 @@ import { GitCommandError, VcsProcessExitError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 
-import { inside, loadRoutes, real, RouteOwner, small, type Routed } from "./vmScope.ts";
+import { inside, loadRoutes, real, RouteOwner, RouteTop, small, type Routed } from "./vmScope.ts";
 
 const REFUSED = 78;
 
@@ -495,6 +495,7 @@ const refused = (reason: string): HostGitCall => ({ kind: "refused", reason });
 interface Placing {
   readonly routeFile: string | null;
   readonly owner: number;
+  readonly top: string;
   readonly platform: NodeJS.Platform;
   readonly configEnv: ConfigEnv;
 }
@@ -505,9 +506,9 @@ interface Placing {
  * names off, attributes from the empty tree. Its caller turns hooks off on git's command line too, which outranks all.
  */
 const placementOf = Effect.fnUntraced(function* (input: GitInput, options: Placing) {
-  const { routeFile, owner, platform, configEnv } = options;
+  const { routeFile, owner, top, platform, configEnv } = options;
   if (routeFile === null) return unrouted;
-  const routes = loadRoutes(routeFile, owner);
+  const routes = loadRoutes(routeFile, owner, top);
   if (routes.kind === "off") return unrouted;
   if (routes.kind === "refused") return refused(routes.reason);
   const { folder, named, explicit } = wherever(input);
@@ -577,10 +578,10 @@ const hooksOff = (args: ReadonlyArray<string>) => {
 /** `run`, VcsProcess's own, with each call placed by the route file: as it is, refused, or run hardened. */
 export function routedRun<I extends GitInput, A, E>(
   run: (input: I) => Effect.Effect<A, E>,
-  options: Omit<Placing, "owner"> & { readonly owner?: number },
+  options: Omit<Placing, "owner" | "top"> & { readonly owner?: number; readonly top?: string },
 ): (input: I) => Effect.Effect<A, E | VcsProcessExitError> {
   if (options.routeFile === null) return run;
-  const placing = { ...options, owner: options.owner ?? 0 };
+  const placing = { ...options, owner: options.owner ?? 0, top: options.top ?? "/" };
   return (input) =>
     Effect.gen(function* () {
       const placed = yield* placementOf(input, placing);
@@ -605,6 +606,7 @@ const placingHere = Effect.fnUntraced(function* (configEnv: ConfigEnv) {
   return {
     routeFile: named === undefined || named === "" ? null : named,
     owner: yield* RouteOwner,
+    top: yield* RouteTop,
     platform: yield* HostProcess.Platform,
     configEnv,
   };
