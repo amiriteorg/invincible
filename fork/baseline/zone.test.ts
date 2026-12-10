@@ -2019,3 +2019,35 @@ NodeTest.test("a batch names the agent's version as its install has it", (t) => 
   const body = text.slice(text.indexOf("\nrun() {"), text.indexOf("\nteardown() {"));
   NodeAssert.ok(body.includes('agent_version=$(agent_version "$agent") || exit 1'));
 });
+
+// Arms A–C run invincible-agent at the commit TEAM-BENCH pre-registers (the TB2 head-to-head's and SWE-bench's), so IA's
+// numbers mean the same across the three: a team batch refuses any other installed agent.
+NodeTest.test("a team batch runs only the pinned agent, the one TEAM-BENCH pre-registers", () => {
+  const pin = "6a2a2a56407b60ca658852f71545728c0f148fcb";
+  const text = NodeFS.readFileSync(ZONE, "utf8");
+  NodeAssert.match(text, new RegExp(`^TEAM_AGENT=${pin}$`, "mu"));
+  const bench = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "TEAM-BENCH.md"), "utf8");
+  NodeAssert.ok(bench.includes(`invincible-agent ${pin}`), "TEAM-BENCH names the same commit");
+  const check = (harness: string, commit: string) =>
+    zone(import.meta.dirname, 'team_agent "$@"', harness, commit);
+  NodeAssert.equal(check("team", pin).code, 0);
+  const other = "a0f6450a19812c01bc3eaa931f03b31fb3caebdc";
+  const refused = check("team", other);
+  NodeAssert.equal(refused.code, 1);
+  NodeAssert.match(
+    refused.err,
+    new RegExp(
+      `^a team batch runs invincible-agent ${pin} \\(TEAM-BENCH\\.md, "The arms"\\); the zone has ${other}: zone\\.sh agent ${pin}$`,
+      "mu",
+    ),
+  );
+  // Other batches take the agent the zone has.
+  for (const harness of ["wrangler", "invincible-agent", "claude-code", "opencode"])
+    NodeAssert.equal(check(harness, other).code, 0, harness);
+  const body = text.slice(text.indexOf("\nrun() {"), text.indexOf("\nteardown() {"));
+  const asked = body.indexOf('team_agent "$harness" "$commit" || exit 1');
+  NodeAssert.ok(
+    asked > 0 && asked < body.indexOf('rm -rf "$LIB/fork.new"'),
+    "checked before anything changes",
+  );
+});

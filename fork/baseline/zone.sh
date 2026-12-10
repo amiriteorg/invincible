@@ -53,6 +53,8 @@ METER_CGROUP=invz-meter.slice/invz-meter-proxy.slice
 METER_RULE=$ZONE_ETC/baseline/meter.nft
 # The proxy's invincible-agent commit, as its install wrote it: what a team or rival batch's folder names as its meter.
 METER_COMMIT_FILE=/opt/invmeter/COMMIT
+# The invincible-agent arms A to C run (TEAM-BENCH.md, "The arms"): the TB2 head-to-head's and SWE-bench's commit.
+TEAM_AGENT=6a2a2a56407b60ca658852f71545728c0f148fcb
 # What walls runs in the zone's mount namespace, as its user (fork/baseline/probe.sh, the runner's too).
 PROBE=$(cat "$HERE/probe.sh")
 # The baseline's filter (fork/baseline/filter; README, "No fix in reach"): nginx on a Docker network of its own, which the
@@ -907,6 +909,14 @@ same_meter() {
     || { echo "this batch began on meter ${began:-(none recorded)}; the meter is now $2: a new run's folder for this one" >&2; return 1; }
 }
 
+# team_agent <harness> <commit>: a team batch only on the pinned agent (TEAM_AGENT), or exit 1.
+team_agent() {
+  [ "$1" != team ] || [ "$2" = "$TEAM_AGENT" ] || {
+    echo "a team batch runs invincible-agent $TEAM_AGENT (TEAM-BENCH.md, \"The arms\"); the zone has $2: zone.sh agent $TEAM_AGENT" >&2
+    return 1
+  }
+}
+
 # agent_version <agent folder>: the installed invincible-agent package's version, or exit 1.
 agent_version() {
   local file=$1/node_modules/invincible-agent/package.json version
@@ -971,6 +981,7 @@ run() {
   rm -f "$TEARDOWN_OK"
   read -r agent commit <<< "$(agent_dir)" || { echo "zone.sh agent <commit> first" >&2; exit 1; }
   agent_version=$(agent_version "$agent") || exit 1
+  team_agent "$harness" "$commit" || exit 1
   # Only on what walls checked last, and passed: its drop-in, launcher, release and agent, as they are now, for this
   # harness's batch.
   [ -f "$DROPIN_DIR/baseline.conf" ] && [ -f "$LAUNCHER" ] && [ -d "$LIB" ] && [ -f "$WALLS_OK" ] \

@@ -103,6 +103,10 @@ Every arm has:
 - the zone inv2t, walled as #91 makes it;
 - every agent IA on `deepseek-flash` through the zone's `invincible-baseline` instance: the parts, the planner and the
   integrator alike;
+- for A to C, IA at invincible-agent 6a2a2a56407b60ca658852f71545728c0f148fcb (0.2.0, 9 Dec): the commit the TB2
+  head-to-head and the SWE-bench run use, so IA's numbers mean the same thing across all three. The fixes waiting on their
+  A/Bs (invincible-agent #141 to #143) aren't in it. `zone.sh agent <it>` installs it, and `zone.sh run --harness team`
+  refuses any other installed agent (`TEAM_AGENT`);
 - the task's `command`, the same total budget X and wall cap T;
 - a copy of its own of the repository at the parent, on a branch of its own;
 - nobody answering.
