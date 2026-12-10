@@ -6,6 +6,10 @@ worktree of its own, delivers an answer, a branch or a pull request, and reports
 and writes nothing on the forge but its own branch and its pull request.
 
 ```
+# Keeper-less room (from the Bots panel — 0 room LLM turns):
+owner ─► bots.send ─► room thread (run-less) + room workflow ─► one bot run a bot ─► threads.post ─► room thread
+
+# Keeper room (from room-open — 1 + 1 keeper LLM turns):
 owner ─► room thread ─► keeper ─► room workflow ─► one bot run a bot ─► report ─► room thread
 ```
 
@@ -41,21 +45,40 @@ A bot is its record in the workflow store, `bots/<name>`:
   tasks then run with no cap of their own (see "Spend").
 - `listen`: whether the bot hears messages that name no bot. `true` when left out.
 
-A record with any other field, or one that fails a check, is refused when a task starts, and the room is told why. So
-is a record whose agent isn't marked `ceiling: true` and whose `taskUsd` isn't `"none"`: its task's cap couldn't be
-held. A workflow sees no more of an agent than its instance's id, so the record says which it is.
+A record with any other field, or one that fails a check, is refused when a task starts (and when saved via `bots.set`),
+and the room is told why. Both `bots.set` and task start (`threads.provider`) resolve the agent's driver through
+`ProviderRegistry` rather than relying on the instance's user-chosen name: Codex is always refused, Antigravity requires
+`"taskUsd": "none"` (no `ceiling: true`), `ceiling: true` is accepted only for Claude Code and managed Invincible-Agent
+instances, and unknown instances are refused.
 
 Beside the record, the store holds the bot's memory, `bots/<name>/memory` (see "Memory"), each day's spend,
 `bots/<name>/spent/<YYYY-MM-DD>`, and the thread of each task, `bots/<name>/threads/<run>`, until its run's `onEnd`
 has counted its spend.
 
-Set a record with `invapp workflow store set bots/docs '<json>'`. A change reaches the bot's next task, not one already
-under way. `invapp workflow store list bots/docs/` shows its memory and spend; deleting the record leaves them, until
-they're deleted too.
+Set a record with the Bots panel (`bots.set`, which requires `source-control:write` in addition to
+`orchestration:operate` when `deliver` is `"branch"` or `"pr"`). `t3_workflow` `store_set` and `store_delete` refuse
+`rooms/` and `bots/` keys so agents cannot alter bot records or mark arbitrary threads keeper-less; workflows' own store
+API and the `bots.*` RPCs are the writers, while `invapp workflow store list bots/docs/` remains readable. A change
+reaches the bot's next task, not one already under way. Deleting a bot via `bots.delete` removes both `bots/<name>` and
+`bots/<name>/memory` while keeping `bots/<name>/spent/*` so delete-and-recreate cannot reset the daily cap.
 
 ## The room
 
-A person opens a project's room once:
+A project has one room, at `rooms/<project>` in the store. It can be opened in two ways:
+
+- **Without a keeper (from the Bots panel, `bots.openRoom`):** creates a pinned `"Room"` thread directly with no LLM
+  turn and stores `{ "threadId": <thread>, "keeper": false }`. Its `rpc:` claim carries a `claimedAt` timestamp, is
+  released on failure or interruption, and can be taken over after 5 minutes if a crash leaves it behind. Owner messages
+  sent from the Bots panel (or from the room thread's own composer in the app) call `bots.send`, which starts the `room`
+  workflow first (with client `idempotencyKey` conflict checking) and then appends the owner's message run-lessly
+  (`role: "user"`) with its run link (`· /workflows?run=<id>`). If the workflow started but posting to the room thread
+  fails, `bots.send` returns `{ runId, kind, posted: false, postError }` so clients keep the draft cleared and surface
+  the running `runId`. Reports from `room` and `bot` post run-lessly (`role: "assistant"`) via `threads.post`, so each
+  message and report spends **0 + 0** room turns. Every turn-starting command on a keeper-less room thread is refused at
+  `Orchestrator`'s dispatch chokepoint via required `KeeperlessRoomGuard` (retrying once on transient SQL errors, then
+  logging and failing closed) so neither UI sends nor reactors such as `PullRequestWatchReactor` can wake an un-briefed
+  agent.
+- **With a keeper (`room-open`):**
 
 ```
 invapp workflow start room-open --key room-open/web --input '{"project":"/…","model":{"instanceId":"…","model":"…"}}'
@@ -65,7 +88,7 @@ invapp workflow start room-open --key room-open/web --input '{"project":"/…","
 `{ instanceId, model, options? }`. A cheap model does, since the keeper only passes messages on. `model` must be given:
 the project's default could be Codex, which is refused here too, by its instance's id.
 
-A project has one room, at `rooms/<project>` in the store:
+Both room modes share `rooms/<project>` in the store:
 
 - **The claim.** Before its keeper starts, the run claims the entry, in one store update that writes
   `{ "claimedBy": <run> }` only where nothing is. A run that finds a room, or another run's claim, stops and says
@@ -75,7 +98,11 @@ A project has one room, at `rooms/<project>` in the store:
   stopped or cancelled. Another run can then open the room. A paused run keeps its claim until it goes on or is
   cancelled.
 - **Readers.** The room workflow and the bot read a claim without a thread as no room.
-- **Another room.** To open one, delete `rooms/<project>` first.
+- **Another room.** Close the room by deleting its Room thread in the sidebar. If the Bots panel was open meanwhile,
+  press its Refresh first, as its list may still show the old room and hide Open room. Open room (`bots.openRoom`)
+  then sees the thread is gone, clears `rooms/<project>` and opens a keeper-less room in its place.
+  `room-open` doesn't look at the thread, so it still finds the old entry: open the next room from the panel.
+  `t3_workflow` (the CLI's `invapp workflow store` and the MCP tool) refuses to write `rooms/` keys, and says so.
 
 `command` is the command the keeper runs: `invapp` when left out. In a zone on Ultra it's the zone's own,
 `invapp-<zone>` (`fork/ultra/setup.sh`), which the zone's `PATH` reaches through `/usr/local/bin`
@@ -254,15 +281,17 @@ date the task started.
 
 ## Agents and the task's cap
 
-| Agent            | Holds the task's cap?                                                                                                                                                                                                                                                                                                                                                |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Claude Code      | Yes. ClaudeAdapterV2 makes `spendCeilingUsd` the SDK's `maxBudgetUsd`. It stops after the request that crosses it, so it can spend up to one request past; the stop ends the turn failed. Its count starts again with a new query, as after a server restart (inferred).                                                                                             |
-| Invincible-Agent | Yes. provider-acp sends it with each prompt as `_meta["invincible-agent/maxBudgetUsd"]`, which the agent takes as its session's ceiling: each prompt gets what the session has left, and it stops before a request that could cross it, ending the turn failed.                                                                                                      |
-| Antigravity      | No. AntigravityAdapterV2 is a flavour of provider-acp's adapter, so the same `_meta` key goes with each prompt; nothing in this repository's Antigravity code reads or maps it, and the key is Invincible-Agent's own (that `agy` ignores it is inferred, not tried). A record that marks an instance whose id starts `antigravity` with `ceiling: true` is refused. |
-| Codex            | Never a bot's agent: refused by its instance's id, as the team refuses it (TEAM.md, "Limits"). An instance named otherwise isn't caught.                                                                                                                                                                                                                             |
+| Agent            | Holds the task's cap?                                                                                                                                                                                                                                                                                                                                                                                      |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claude Code      | Yes. ClaudeAdapterV2 makes `spendCeilingUsd` the SDK's `maxBudgetUsd`. It stops after the request that crosses it, so it can spend up to one request past; the stop ends the turn failed. Its count starts again with a new query, as after a server restart (inferred).                                                                                                                                   |
+| Invincible-Agent | Yes. provider-acp sends it with each prompt as `_meta["invincible-agent/maxBudgetUsd"]`, which the agent takes as its session's ceiling: each prompt gets what the session has left, and it stops before a request that could cross it, ending the turn failed.                                                                                                                                            |
+| Antigravity      | No. AntigravityAdapterV2 is a flavour of provider-acp's adapter, so the same `_meta` key goes with each prompt; nothing in this repository's Antigravity code reads or maps it, and the key is Invincible-Agent's own (that `agy` ignores it is inferred, not tried). Both `bots.set` and `bot` task start refuse `ceiling: true` or a numeric `taskUsd` on any instance backed by the Antigravity driver. |
+| Codex            | Never a bot's or keeper's agent: refused by resolved driver in `bots.set`, `bot` task start, and `room-open` (as well as by `instanceId` prefix in `lib/bot.mjs`).                                                                                                                                                                                                                                         |
 
-An Antigravity bot runs only with `"budget": { "taskUsd": "none" }`, its tasks bounded by the 2-hour timeout and the
-day's cap between tasks. Whether that is allowed is the owner's call (see "Limits").
+An Antigravity bot is allowed with `"budget": { "taskUsd": "none" }` (owner decision, 9 Dec 2026): its adapter ignores
+the cap field and runs on the user's Google sign-in, while each work turn remains bounded by the two-hour timeout (two
+hours per work turn; a task can span up to three work turns across clarifying questions) and the day's cap between
+tasks. The Bots form automatically selects `"taskUsd": "none"` for Antigravity and explains why.
 
 **Writes.** Nothing walls the agent in: it runs in the project's default runtime mode, with the server user's reach,
 and its brief is what keeps it from pushing, opening pull requests, commenting or labelling.
@@ -296,9 +325,9 @@ None of this has run on a zone yet: this is for a trial, by hand, watched, with 
 
 ## Limits
 
-- **The task's cap is held where the agent holds it.** Claude Code and Invincible-Agent bots can be turned on in a zone
-  with their caps; Antigravity bots can't hold one, and run only with `"taskUsd": "none"`. Whether they may is open,
-  for the owner.
+- **The task's cap is held where the agent holds it.** Claude Code and Invincible-Agent bots enforce `taskUsd` with
+  `ceiling: true`. Antigravity bots are allowed with `"taskUsd": "none"` (their adapter ignores the cap field and runs
+  on Google sign-in), bounded by two hours per work turn and the day's cap between tasks.
 - **Claude Code can pass its ceiling** by one request, and its count starts again with a new query: a server restart
   mid-task, or a follow-up `work/<n>` turn after a clarifying question (since continuing a thread reuses the thread's
   original `maxBudgetUsd` on a fresh SDK query), can let a Claude Code task spend up to its cap again within that
@@ -315,8 +344,9 @@ None of this has run on a zone yet: this is for a trial, by hand, watched, with 
   passes.
 - **The day cap is checked when a task starts,** so tasks started together can pass it by their own spend: each passes
   the check before any of them has spent.
-- **Each report is a turn of the keeper's.** That costs the keeper's cheap model, on the room's thread: it isn't the
-  bot's, and isn't under the bot's cap.
+- **In a keeper room, each message and report is a turn of the keeper's.** That costs the keeper's cheap model (1 + 1
+  turns per message + report), outside the bot's cap. A keeper-less room (`bots.openRoom`, `{ threadId, keeper: false }`)
+  avoids both turns (0 + 0) by posting directly through `bots.send` and `threads.post`.
 - **An answer isn't scanned for secrets.** Only the memory is. A `"pr"` task's answer is its pull request's body.
 - **A push goes where origin names when the task ends,** with the server's credentials. An agent that changed the
   worktree's remote in its turn changes where it goes; nothing walls that.

@@ -7,7 +7,7 @@ const root = path.resolve(__dirname, "../..");
 
 const INERT = [
   // The fork's own files but those upstream's code imports: the Fork workflow tests them (fork/ci-changes.test.ts).
-  /^fork\/(?!(?:attribution|ids|rebrand|test-names)\.ts$)/,
+  /^fork\/(?!(?:(?:attribution|ids|rebrand|test-names)\.ts|workflows\/lib\/(?:bot|checks|loop|team)\.mjs)$)/,
   /^docs\//,
   /^\.(agents|cursor|vscode|devcontainer|macroscope|repos)\//,
   /^[^/]+\.md$/,

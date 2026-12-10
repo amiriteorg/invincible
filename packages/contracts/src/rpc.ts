@@ -452,6 +452,19 @@ import {
   TextGeneratorError,
 } from "./settings.ts";
 import {
+  BotsDeleteInput,
+  BotsDeleteResult,
+  BotsListInput,
+  BotsListResult,
+  BotsOpenRoomInput,
+  BotsOpenRoomResult,
+  BotsRequestError,
+  BotsSendInput,
+  BotsSendResult,
+  BotsSetInput,
+  BotsSetResult,
+} from "./bots.ts";
+import {
   WorkflowAnswerInput,
   WorkflowRequestError,
   WorkflowDefinitionChangeResult,
@@ -691,6 +704,12 @@ export const WS_METHODS = {
   workflowsGetDefinition: "workflows.getDefinition",
   workflowsSaveDefinition: "workflows.saveDefinition",
   workflowsDeleteDefinition: "workflows.deleteDefinition",
+
+  botsList: "bots.list",
+  botsSet: "bots.set",
+  botsDelete: "bots.delete",
+  botsOpenRoom: "bots.openRoom",
+  botsSend: "bots.send",
 
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   scheduledTasksUpsert: "scheduledTasks.upsert",
@@ -2602,6 +2621,36 @@ const WsWorkflowsDeleteDefinitionRpc = Rpc.make(WS_METHODS.workflowsDeleteDefini
   error: EnvironmentAuthorizationError,
 });
 
+const WsBotsListRpc = Rpc.make(WS_METHODS.botsList, {
+  payload: BotsListInput,
+  success: BotsListResult,
+  error: Schema.Union([BotsRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsSetRpc = Rpc.make(WS_METHODS.botsSet, {
+  payload: BotsSetInput,
+  success: BotsSetResult,
+  error: Schema.Union([BotsRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsDeleteRpc = Rpc.make(WS_METHODS.botsDelete, {
+  payload: BotsDeleteInput,
+  success: BotsDeleteResult,
+  error: Schema.Union([BotsRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsOpenRoomRpc = Rpc.make(WS_METHODS.botsOpenRoom, {
+  payload: BotsOpenRoomInput,
+  success: BotsOpenRoomResult,
+  error: Schema.Union([BotsRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsSendRpc = Rpc.make(WS_METHODS.botsSend, {
+  payload: BotsSendInput,
+  success: BotsSendResult,
+  error: Schema.Union([BotsRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsScheduledTasksSubscribeRpc = Rpc.make(WS_METHODS.scheduledTasksSubscribe, {
   payload: ScheduledTaskListInput,
   success: ScheduledTaskListResult,
@@ -2794,6 +2843,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsGetDefinitionRpc,
   WsWorkflowsSaveDefinitionRpc,
   WsWorkflowsDeleteDefinitionRpc,
+  WsBotsListRpc,
+  WsBotsSetRpc,
+  WsBotsDeleteRpc,
+  WsBotsOpenRoomRpc,
+  WsBotsSendRpc,
   WsScheduledTasksSubscribeRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,
