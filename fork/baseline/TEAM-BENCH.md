@@ -130,9 +130,11 @@ The bounds are the same for every arm:
 - **IA's cap a session** has two layers. The `team` harness's launcher passes the full run budget (X, or $5 for the
   calibration's arms) as `--max-budget-usd` where `agent.sh` passes $1, so B (one session) gets its full X instead of
   stopping at $1. In addition, `run.mjs` sets `ceiling: true` on the team agent spec, so when A or C splits into parts,
-  `team.mjs` (`splitBudget`) gives each party (each part, plus A's integrator) a tighter fixed ACP spend ceiling of
-  `floor((X - plannerSpend) / parties)` down to whole cents; a party can therefore stop at its fixed share while budget
-  remains unused by other parties. The workflow's spend check and the balance's stop remain the outer bounds. The other
+  `team.mjs` (`splitBudget`) gives each party a tighter fixed ACP spend ceiling of
+  `floor((X - plannerSpend) / parties)` down to whole cents. The parties are each part plus an integrator share, for C
+  as for A: `team.ts` passes `integrator: split` whatever the integration, so C reserves a share its plain merge never
+  spends, and its parts get the same per-part ceiling as A's for the same plan. A party can therefore stop at its fixed
+  share while budget remains unused by other parties (in C, at least the integrator's share always is). The workflow's spend check and the balance's stop remain the outer bounds. The other
   harnesses keep $1.
 - **IA's time a prompt** is T, 90 minutes (`--timeout 5400`, where `agent.sh` passes 45 minutes), so T alone bounds a
   run's time: B's one prompt holds the whole task, where A's and C's parts each hold a share. The other harnesses keep
@@ -156,9 +158,14 @@ A harness `team` in `run.mjs`, with the baseline's zone, walls, copies, check, s
   `zone.sh run` creates a UTC timestamp folder when `--out` is omitted and requires an existing `meta.json` under
   `/var/lib/invz-baseline/runs/<name>` when `--out` is given, start a held-out batch in a folder named from its pinned
   seed text by pre-creating that directory and its matching `meta.json` (`commit`, `harness: "team"`, `budget: "<X>"`,
-  `date`, `agent`, `egress`) before launching:
+  `date`, `agent`, `egress`) before launching. The commands refuse a folder that already holds a `meta.json`: that is a
+  batch begun before, and a new `meta.json` would replace its commit and budget under its records. Resume such a batch
+  with the `zone.sh run` line alone. The block runs in a subshell, so a refusal stops it and leaves your shell open.
   ```sh
+  (
+  set -e
   OUT="/var/lib/invz-baseline/runs/<seed>"
+  [ ! -e "$OUT/meta.json" ] || { echo "$OUT holds a batch already: resume it, don't rewrite it" >&2; false; }
   install -d -m 700 "$OUT"
   python3 -I - "$OUT/meta.json" "<installed-40-hex-commit>" "<X>" "$(cat /var/lib/invz-baseline/egress-github 2>/dev/null || echo unknown)" <<'PY'
   import datetime, json, sys
@@ -174,9 +181,10 @@ A harness `team` in `run.mjs`, with the baseline's zone, walls, copies, check, s
           if egress == "refused"
           else f"GitHub answered the zone's user with {egress}"
       ),
-  }, open(out, "w"), indent=2)
+  }, open(out, "x"), indent=2)
   PY
   fork/baseline/zone.sh run --out "$OUT" --harness team --manifest <manifest>
+  )
   ```
   Each run's place is in
   its record and the report. The time of day, DeepSeek's load and its prefix cache (below) fall on all three alike.
