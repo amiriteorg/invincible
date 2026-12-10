@@ -12,6 +12,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppBar } from "../../components/ui/AppBar";
 import { ComposerEditor } from "../../components/ComposerEditor";
+import { useComposerTextStyle } from "../../components/ComposerSurface";
+import { useComposerTextRole } from "../settings/appearance/useScaledTextRole";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
@@ -21,6 +23,7 @@ import { ListSection } from "../../components/ui/ListSection";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { uuidv4 } from "../../lib/uuid";
 import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentPresentation } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOpenThread } from "../threads/thread-inspector-navigation";
@@ -77,7 +80,6 @@ function BotRow(props: {
       )}
       <View className="flex-row gap-2 pt-1">
         <Button
-          size="compact"
           tone="secondary"
           label="Edit"
           accessibilityLabel={`Edit @${bot.name}`}
@@ -86,7 +88,6 @@ function BotRow(props: {
         />
         {running === 0 ? null : (
           <Button
-            size="compact"
             tone="danger"
             label="Stop"
             accessibilityLabel={`Stop @${bot.name}`}
@@ -105,11 +106,14 @@ export function BotsScreen({ route }: StaticScreenProps<BotsParams>) {
   const { project } = route.params;
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
+  const bodyText = useComposerTextRole();
+  const textStyle = useComposerTextStyle(bodyText);
   const openThread = useOpenThread();
   const query = useEnvironmentQuery(
     serverEnvironment.botsList({ environmentId, input: { project } }),
   );
   const canOperate = useAtomValue(serverEnvironment.setBot.permissionAtom(environmentId));
+  const environment = useEnvironmentPresentation(environmentId).presentation;
   const openBotRoom = useAtomCommand(serverEnvironment.openBotRoom, { reportFailure: false });
   const sendBotMessage = useAtomCommand(serverEnvironment.sendBotMessage, { reportFailure: false });
   const [opening, setOpening] = useState(false);
@@ -126,6 +130,7 @@ export function BotsScreen({ route }: StaticScreenProps<BotsParams>) {
     error: query.error,
     isPending: query.isPending,
     canOperate,
+    connected: environment?.connection.phase === "connected",
   });
 
   const roomText = async (text: string) => {
@@ -195,6 +200,14 @@ export function BotsScreen({ route }: StaticScreenProps<BotsParams>) {
     switch (state.kind) {
       case "loading":
         return <EmptyState variant="plain" title="Loading bots…" detail="One moment." />;
+      case "offline":
+        return (
+          <EmptyState
+            variant="plain"
+            title={`Not connected to ${environment?.entry.target.label ?? "this server"}`}
+            detail="Its bots will show here when it reconnects."
+          />
+        );
       case "unsupported":
         return (
           <EmptyState
@@ -230,13 +243,17 @@ export function BotsScreen({ route }: StaticScreenProps<BotsParams>) {
         const running = list.bots.reduce((total, bot) => total + bot.activeRuns.length, 0);
         return (
           <>
-            {state.readOnly ? (
-              <Text className="px-5 pt-3 text-sm text-foreground-muted">
+            {state.offline ? (
+              <Text className="text-sm text-foreground-muted">
+                {`Not connected to ${environment?.entry.target.label ?? "this server"}. This is the last list it sent; editing bots and messaging the room come back when it reconnects.`}
+              </Text>
+            ) : state.readOnly ? (
+              <Text className="text-sm text-foreground-muted">
                 This session can read the bots but not change them or send to the room.
               </Text>
             ) : null}
             {list.botWorkflowRegistered && list.roomWorkflowRegistered ? null : (
-              <Text className="px-5 pt-3 text-sm text-danger-foreground">
+              <Text className="text-sm text-danger-foreground">
                 The bot and room workflows aren't loaded on this server. Load them under Workflows,
                 then Definitions, on its computer.
               </Text>
@@ -275,7 +292,7 @@ export function BotsScreen({ route }: StaticScreenProps<BotsParams>) {
                 <BotRow
                   key={bot.name}
                   bot={bot}
-                  readOnly={state.readOnly}
+                  readOnly={state.readOnly || state.offline}
                   canStop={state.canSend}
                   onEdit={() => editBot(bot.name)}
                   onStop={() => stop(bot.name)}
@@ -284,7 +301,7 @@ export function BotsScreen({ route }: StaticScreenProps<BotsParams>) {
               <ListActionRow
                 label="Add bot"
                 icon="plus"
-                disabled={state.readOnly}
+                disabled={state.readOnly || state.offline}
                 onPress={() => editBot(null)}
               />
               {running > 0 ? (
@@ -298,27 +315,37 @@ export function BotsScreen({ route }: StaticScreenProps<BotsParams>) {
               ) : null}
             </ListSection>
             {list.room === null ? null : (
-              <View className="gap-2 px-5 pt-4">
-                <Text className="font-t3-medium text-sm text-foreground">Room message</Text>
+              <View className="gap-2">
+                {/* Send sits above the editor, where the on-screen keyboard can't cover it. */}
+                <View className="flex-row items-center justify-between gap-3">
+                  <Text className="font-t3-medium text-sm text-foreground">Room message</Text>
+                  <Button
+                    label={sending ? "Sending…" : "Send"}
+                    loading={sending}
+                    disabled={!state.canSend || draft.trim() === ""}
+                    onPress={() => void roomText(draft)}
+                  />
+                </View>
                 {/* The thread composer's editor, so a hardware keyboard sends as it does there (Settings). */}
-                <ComposerEditor
-                  multiline
-                  value={draft}
-                  readOnly={!state.canSend}
-                  placeholder="@docs check the setup"
-                  onChangeText={setDraft}
-                  onSubmit={() => {
-                    if (state.canSend && draftRef.current.trim() !== "")
-                      void roomText(draftRef.current);
-                  }}
-                  submitTitle="Send"
-                />
-                <Button
-                  label={sending ? "Sending…" : "Send"}
-                  loading={sending}
-                  disabled={!state.canSend || draft.trim() === ""}
-                  onPress={() => void roomText(draft)}
-                />
+                <View className="rounded-xl border border-separator bg-grouped-card px-3 py-2">
+                  <ComposerEditor
+                    multiline
+                    value={draft}
+                    readOnly={!state.canSend}
+                    placeholder="@docs check the setup"
+                    singleLineCentered={false}
+                    contentInsetVertical={0}
+                    scrollEnabled
+                    style={{ height: bodyText.lineHeight * 4 }}
+                    textStyle={textStyle}
+                    onChangeText={setDraft}
+                    onSubmit={() => {
+                      if (state.canSend && draftRef.current.trim() !== "")
+                        void roomText(draftRef.current);
+                    }}
+                    submitTitle="Send"
+                  />
+                </View>
               </View>
             )}
           </>
@@ -339,6 +366,10 @@ export function BotsScreen({ route }: StaticScreenProps<BotsParams>) {
       />
       <ScreenScrollView
         contentInsetAdjustmentBehavior="automatic"
+        contentContainerClassName="gap-4 px-5 pt-2"
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        automaticallyAdjustKeyboardInsets
         contentContainerStyle={{ paddingBottom: insets.bottom + 96 }}
       >
         {body}
