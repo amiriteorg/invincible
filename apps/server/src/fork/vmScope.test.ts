@@ -211,6 +211,56 @@ describe("a project's agents in its microVM", () => {
   );
 
   it.effect(
+    "no link in or under a routed project's .git sends a worktree's agents to the host: a .git file is read as text",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME });
+        const feature = NodePath.join(w.root, "home", "worktrees", "web", "feature");
+        NodeFS.mkdirSync(NodePath.dirname(feature), { recursive: true });
+        git(w.project, "worktree", "add", "-q", "-b", "feature", feature);
+        const claude = (cwd: string) =>
+          admitOf(routed, { threadId: "t", cwd, driver: "claudeAgent" }).pipe(
+            Effect.map((why) => why ?? ""),
+          );
+        // The VM swaps the worktree's admin folder in the project's .git for a link elsewhere: still the project's.
+        const admin = NodePath.join(w.project, ".git", "worktrees", "feature");
+        NodeFS.renameSync(admin, `${admin}.real`);
+        NodeFS.symlinkSync("/usr", admin);
+        refusedWith(yield* routed.wrap(launch(feature)), /outside the folders its VM reaches/);
+        assert.match(yield* claude(feature), OTHER_AGENTS);
+        NodeFS.unlinkSync(admin);
+        NodeFS.renameSync(`${admin}.real`, admin);
+        // Or the project's .git itself for a link: the route is refused, and every launch with it.
+        const dotgit = NodePath.join(w.project, ".git");
+        NodeFS.renameSync(dotgit, `${dotgit}.real`);
+        NodeFS.symlinkSync("/usr", dotgit);
+        refusedWith(yield* routed.wrap(launch(feature)), /\.git is a symlink/);
+        assert.match(yield* claude(feature), /\.git is a symlink/);
+        NodeFS.unlinkSync(dotgit);
+        NodeFS.renameSync(`${dotgit}.real`, dotgit);
+        // The worktree's .git file as written: `..` taken as text, so a way round into the project's .git is the
+        // project's, and one out of it isn't; a .git file naming no gitdir, or a link for one, is refused.
+        const written = NodePath.join(feature, ".git");
+        NodeFS.writeFileSync(
+          written,
+          `gitdir: ${w.root}/x/../projects/web/.git/worktrees/feature\n`,
+        );
+        refusedWith(yield* routed.wrap(launch(feature)), /outside the folders its VM reaches/);
+        NodeFS.writeFileSync(written, `gitdir: ${w.project}/.git/worktrees/../../../../usr\n`);
+        assert.deepStrictEqual(
+          yield* routed.wrap(launch(feature)),
+          yield* host.wrap(launch(feature)),
+        );
+        NodeFS.writeFileSync(written, "not a gitdir line\n");
+        refusedWith(yield* routed.wrap(launch(feature)), /names no gitdir/);
+        NodeFS.unlinkSync(written);
+        NodeFS.symlinkSync(admin, written);
+        refusedWith(yield* routed.wrap(launch(feature)), /\.git is a symlink/);
+      }),
+  );
+
+  it.effect(
     "a terminal in a routed project is refused, unless its route keeps terminals on the host, which it says",
     () =>
       Effect.gen(function* () {
@@ -402,6 +452,21 @@ describe("a project's agents in its microVM", () => {
         refusedWith(yield* routed.wrap(launch(other)), /can't be resolved/);
         w.writeRoutes([entry(other)]);
         refusedWith(yield* routed.wrap(launch(other)), /isn't a git repository/);
+        // A project whose .git isn't a folder of its own, as a second route's for one repository would be: a link to
+        // another's, or a file naming one of its worktrees.
+        NodeFS.symlinkSync(NodePath.join(w.project, ".git"), NodePath.join(other, ".git"));
+        w.writeRoutes([entry(w.project), entry(other)]);
+        refusedWith(yield* routed.wrap(launch(other)), /route for .*other: its \.git is a symlink/);
+        NodeFS.unlinkSync(NodePath.join(other, ".git"));
+        NodeFS.writeFileSync(
+          NodePath.join(other, ".git"),
+          `gitdir: ${NodePath.join(w.project, ".git", "worktrees", "other")}\n`,
+        );
+        refusedWith(
+          yield* routed.wrap(launch(other)),
+          /route for .*other: its \.git isn't a folder/,
+        );
+        NodeFS.unlinkSync(NodePath.join(other, ".git"));
         // Its worktrees, where they are, by their real path too.
         const worktrees = NodePath.join(w.projects, ".worktrees", "web");
         NodeFS.renameSync(worktrees, `${worktrees}.real`);
