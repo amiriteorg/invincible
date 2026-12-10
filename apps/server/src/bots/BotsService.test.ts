@@ -79,6 +79,8 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
   readonly failSettleCommit?: boolean;
   // Runs once the room-settling transaction has committed, before openRoom goes on.
   readonly afterSettleCommit?: Effect.Effect<void>;
+  // Likewise once the room-claiming transaction has committed.
+  readonly afterClaimCommit?: Effect.Effect<void>;
   readonly recordSqlQueries?: Array<string>;
   // The keys each SELECT returned, when queries are recorded.
   readonly recordSqlRowKeys?: Array<string>;
@@ -325,6 +327,7 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
   const effectiveDatabase =
     options?.failSettleCommit ||
     options?.afterSettleCommit !== undefined ||
+    options?.afterClaimCommit !== undefined ||
     options?.recordSqlQueries !== undefined
       ? Layer.effect(
           SqlClient.SqlClient,
@@ -354,12 +357,18 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
               },
               get(target, prop, receiver) {
                 const afterSettle = options?.afterSettleCommit;
-                if (prop === "withTransaction" && afterSettle !== undefined) {
+                const afterClaim = options?.afterClaimCommit;
+                if (
+                  prop === "withTransaction" &&
+                  (afterSettle !== undefined || afterClaim !== undefined)
+                ) {
                   return <A, E, R>(effect: Effect.Effect<A, E, R>) =>
                     Effect.suspend(() => {
                       txCount += 1;
                       const committed = target.withTransaction(effect);
-                      return txCount === 2 ? Effect.tap(committed, () => afterSettle) : committed;
+                      const after =
+                        txCount === 1 ? afterClaim : txCount === 2 ? afterSettle : undefined;
+                      return after === undefined ? committed : Effect.tap(committed, () => after);
                     });
                 }
                 if (prop === "withTransaction" && options?.failSettleCommit) {
@@ -1390,6 +1399,31 @@ describe("BotsService", () => {
           assert.strictEqual(rows.length, 1);
           assert.strictEqual(JSON.parse(rows[0]!.value_json).keeper, false);
         }).pipe(Effect.provide(lateInterrupt.fullLayer));
+
+        // 6) An interrupt that lands as the claim commits, before its release is registered, still releases it
+        // (CodeRabbit r4866666146).
+        const claimCommitted = yield* Deferred.make<void>();
+        const claimGoOn = yield* Deferred.make<void>();
+        const earlyInterrupt = yield* setup({
+          afterClaimCommit: Deferred.succeed(claimCommitted, undefined).pipe(
+            Effect.andThen(Deferred.await(claimGoOn)),
+          ),
+        });
+        yield* Effect.gen(function* () {
+          const bots = yield* BotsService.BotsService;
+          const sql = yield* SqlClient.SqlClient;
+          const opening = yield* Effect.forkChild(bots.openRoom({ project: PROJECT_A }));
+          yield* Deferred.await(claimCommitted);
+          const interrupting = yield* Effect.forkChild(Fiber.interrupt(opening), {
+            startImmediately: true,
+          });
+          yield* Deferred.succeed(claimGoOn, undefined);
+          yield* Fiber.join(interrupting);
+          const rows = yield* sql<{ readonly value_json: string }>`
+            SELECT value_json FROM workflow_store WHERE key = ${`rooms/${PROJECT_A}`}
+          `;
+          assert.deepStrictEqual(rows, [], "the claim was released");
+        }).pipe(Effect.provide(earlyInterrupt.fullLayer));
 
         // 4) If the settle transaction fails on commit, openRoom must still clean up the created thread and release the claim.
         const commitFail = yield* setup({ failSettleCommit: true });

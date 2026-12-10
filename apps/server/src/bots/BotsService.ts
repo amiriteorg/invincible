@@ -620,33 +620,6 @@ const make = Effect.gen(function* () {
         preRoom !== null && (yield* isLocalRoomDeleted(preRoom)) ? preRoom.threadId : null;
 
       const claimOptions = { nowMs, pendingThreadId: threadId, keeper: false as const };
-      const claimed = yield* withStoreTransaction(
-        Effect.gen(function* () {
-          const found = yield* kvFindRoom(project.workspaceRoot, comparableProject);
-          let current = found.raw;
-          if (
-            confirmedDeletedThreadId !== null &&
-            roomThread(current)?.threadId === confirmedDeletedThreadId
-          ) {
-            yield* kvDelete(found.key);
-            current = null;
-          }
-          const result = claimRoom(current, claimId, claimOptions);
-          if (result.go) {
-            if (found.key !== key && found.raw !== null) {
-              yield* kvDelete(found.key);
-            }
-            yield* kvSet(key, result.next);
-          }
-          return result;
-        }),
-      );
-      if (!claimed.go) {
-        return yield* new BotsRequestError({
-          message: claimed.held ?? "The project's room is already open or being opened.",
-        });
-      }
-
       const release = withStoreTransaction(
         Effect.gen(function* () {
           const current = parseJson(yield* kvGet(key));
@@ -669,82 +642,116 @@ const make = Effect.gen(function* () {
       let settled = false;
       let createdThreadId: ThreadId | null = null;
 
-      return yield* Effect.gen(function* () {
-        const createCommandId = CommandId.make(`bot-room-create:${yield* nextUuid()}`);
-        const pinCommandId = CommandId.make(`bot-room-pin:${yield* nextUuid()}`);
-
-        createdThreadId = threadId;
-        yield* Effect.gen(function* () {
-          yield* threads.dispatch({
-            type: "thread.create",
-            commandId: createCommandId,
-            threadId,
-            projectId,
-            title: "Room",
-            titleRenamed: true,
-            modelSelection,
-            runtimeMode: "approval-required",
-            interactionMode: "default",
-            branch: null,
-            worktreePath: null,
-            createdBy: "system",
-            creationSource: "server",
-          });
-          yield* threads.dispatch({
-            type: "thread.pin",
-            commandId: pinCommandId,
-            threadId,
-          });
-        }).pipe(
-          Effect.mapError(
-            (error) =>
-              new BotsRequestError({
-                message: `Could not create and pin the room thread: ${error.message}`,
-              }),
-          ),
-        );
-
-        // The commit and `settled` are one step: an interrupt landing as COMMIT returns would
-        // otherwise delete the thread a settled room points at.
-        const settleResult = yield* Effect.uninterruptible(
-          withStoreTransaction(
+      // The claim commits, with its release already attached, in one uninterruptible step: an interrupt between
+      // the two would otherwise keep the claim until it expires.
+      return yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const claimed = yield* withStoreTransaction(
             Effect.gen(function* () {
-              const current = parseJson(yield* kvGet(key));
-              const result = settleRoom(current, claimId, { threadId, keeper: false });
-              if (result.ours) {
+              const found = yield* kvFindRoom(project.workspaceRoot, comparableProject);
+              let current = found.raw;
+              if (
+                confirmedDeletedThreadId !== null &&
+                roomThread(current)?.threadId === confirmedDeletedThreadId
+              ) {
+                yield* kvDelete(found.key);
+                current = null;
+              }
+              const result = claimRoom(current, claimId, claimOptions);
+              if (result.go) {
+                if (found.key !== key && found.raw !== null) {
+                  yield* kvDelete(found.key);
+                }
                 yield* kvSet(key, result.next);
               }
               return result;
             }),
-          ).pipe(
-            Effect.tap((result) =>
-              Effect.sync(() => {
-                if (result.ours) settled = true;
-              }),
-            ),
-          ),
-        );
-        if (!settleResult.ours) {
-          return yield* new BotsRequestError({
-            message: `Another room took ${key} while this one opened.`,
-          });
-        }
+          );
+          if (!claimed.go) {
+            return yield* new BotsRequestError({
+              message: claimed.held ?? "The project's room is already open or being opened.",
+            });
+          }
+          return yield* restore(
+            Effect.gen(function* () {
+              const createCommandId = CommandId.make(`bot-room-create:${yield* nextUuid()}`);
+              const pinCommandId = CommandId.make(`bot-room-pin:${yield* nextUuid()}`);
 
-        return { room: { threadId, keeper: false } };
-      }).pipe(
-        Effect.ensuring(
-          Effect.suspend(() =>
-            settled
-              ? Effect.void
-              : Effect.all(
-                  [
-                    createdThreadId !== null ? cleanupThread(createdThreadId) : Effect.void,
-                    release,
-                  ],
-                  { discard: true },
+              createdThreadId = threadId;
+              yield* Effect.gen(function* () {
+                yield* threads.dispatch({
+                  type: "thread.create",
+                  commandId: createCommandId,
+                  threadId,
+                  projectId,
+                  title: "Room",
+                  titleRenamed: true,
+                  modelSelection,
+                  runtimeMode: "approval-required",
+                  interactionMode: "default",
+                  branch: null,
+                  worktreePath: null,
+                  createdBy: "system",
+                  creationSource: "server",
+                });
+                yield* threads.dispatch({
+                  type: "thread.pin",
+                  commandId: pinCommandId,
+                  threadId,
+                });
+              }).pipe(
+                Effect.mapError(
+                  (error) =>
+                    new BotsRequestError({
+                      message: `Could not create and pin the room thread: ${error.message}`,
+                    }),
                 ),
-          ),
-        ),
+              );
+
+              // The commit and `settled` are one step: an interrupt landing as COMMIT returns would
+              // otherwise delete the thread a settled room points at.
+              const settleResult = yield* Effect.uninterruptible(
+                withStoreTransaction(
+                  Effect.gen(function* () {
+                    const current = parseJson(yield* kvGet(key));
+                    const result = settleRoom(current, claimId, { threadId, keeper: false });
+                    if (result.ours) {
+                      yield* kvSet(key, result.next);
+                    }
+                    return result;
+                  }),
+                ).pipe(
+                  Effect.tap((result) =>
+                    Effect.sync(() => {
+                      if (result.ours) settled = true;
+                    }),
+                  ),
+                ),
+              );
+              if (!settleResult.ours) {
+                return yield* new BotsRequestError({
+                  message: `Another room took ${key} while this one opened.`,
+                });
+              }
+
+              return { room: { threadId, keeper: false } };
+            }),
+          ).pipe(
+            Effect.ensuring(
+              Effect.suspend(() =>
+                settled
+                  ? Effect.void
+                  : Effect.all(
+                      [
+                        createdThreadId !== null ? cleanupThread(createdThreadId) : Effect.void,
+                        release,
+                      ],
+                      { discard: true },
+                    ),
+              ),
+            ),
+          );
+        }),
       );
     },
   );
