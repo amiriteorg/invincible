@@ -34,8 +34,9 @@ const EMPTY_TREE = {
   sha1: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
   sha256: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
 };
-// GIT_ATTR_SOURCE's first release; an older git ignores it and reads the worktree's.
-const ATTR_SOURCE_SINCE = [2, 40] as const;
+// GIT_ATTR_SOURCE's first release; an older git ignores it and reads the worktree's (2.40 only taught `check-attr` a
+// source: with it set, 2.40.4 still ran a filter a worktree's .gitattributes named).
+const ATTR_SOURCE_SINCE = [2, 41] as const;
 
 /** Git's own options before its command that name where it works or which repository: `-C`, `--git-dir` and the rest. */
 const TAKES_VALUE = new Set([

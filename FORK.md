@@ -702,7 +702,7 @@ an agent there reaches that project and nothing else of the zone: not its databa
   2.54 and later run besides), and no fsmonitor, external diff or gpg program from any config file. Its credential
   helpers and ssh command are the host's own (the system's, the user's, the server's environment's), never the
   repository's: an ssh push works there as anywhere. Attributes come from the empty tree: no merge driver, filter or
-  textconv a worktree names (git 2.40 or later). Refused: a main repository's `.git/commondir` or a linked
+  textconv a worktree names (git 2.41 or later). Refused: a main repository's `.git/commondir` or a linked
   `.git/worktrees` (git would make or read its worktrees' admin folders where the VM chose), `alternates` or
   `http-alternates` in `.git/objects/info` (git would read another repository's objects as the project's own), a link or
   a FIFO anywhere in `.git`, loose objects' files aside (git would write, read or wait through it), and a worktree whose

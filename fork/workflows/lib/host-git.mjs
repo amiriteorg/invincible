@@ -265,12 +265,12 @@ function oddIn(git) {
 }
 
 let attrSource;
-// GIT_ATTR_SOURCE came with git 2.40; an older git reads the worktree's attributes whatever it's told.
+// GIT_ATTR_SOURCE came with git 2.41; an older git reads the worktree's attributes whatever it's told (2.40 too).
 const attributesIgnored = () => {
   if (attrSource === undefined) {
     const text = NodeChildProcess.execFileSync("git", ["--version"], { encoding: "utf8" }).trim();
     const [major, minor] = (/git version (\d+)\.(\d+)/.exec(text)?.slice(1, 3) ?? []).map(Number);
-    attrSource = major > 2 || (major === 2 && minor >= 40) ? null : text;
+    attrSource = major > 2 || (major === 2 && minor >= 41) ? null : text;
   }
   return attrSource;
 };
@@ -450,7 +450,7 @@ export function hostGitEnv(cwd, env) {
   const old = attributesIgnored();
   if (old !== null)
     throw new Error(
-      `this host's git, ${old}, can't be told to ignore a worktree's attributes: it needs 2.40`,
+      `this host's git, ${old}, can't be told to ignore a worktree's attributes: it needs 2.41`,
     );
   const inherited = Number(env.GIT_CONFIG_COUNT ?? 0);
   if (!Number.isInteger(inherited) || inherited < 0)
