@@ -117,6 +117,7 @@ import {
   BOT_ROOM_POST_WARNING_TITLE,
   BOT_ROOM_REJECTED_TITLE,
   rerouteRejectedKeeperlessSend,
+  sendHasNonPromptContent,
   resolveKeeperlessRoomRoute,
   resolvePendingRoomSendKey,
   roomPostWarningCopy,
@@ -1865,10 +1866,15 @@ export function useComposerSend(input: ComposerSendInput) {
           let rerouteFailure: AsyncResult.Failure<unknown, unknown> | null = null;
           const reroute = await rerouteRejectedKeeperlessSend({
             error: squashAtomCommandFailure(startResult),
-            hasNonPromptContent:
-              Boolean(directAnnotation) ||
-              composerAttachmentsSnapshot.length > 0 ||
-              composerTerminalContextsSnapshot.length > 0,
+            hasNonPromptContent: sendHasNonPromptContent({
+              directAnnotation,
+              attachments: composerAttachmentsSnapshot,
+              terminalContexts: composerTerminalContextsSnapshot,
+              previewAnnotations: composerPreviewAnnotationsSnapshot,
+              reviewComments: composerReviewCommentsSnapshot,
+              threadContexts: composerThreadContextsSnapshot,
+              environmentContexts: composerEnvironmentContextsSnapshot,
+            }),
             draftText: sendSnapshot.draftText,
             sendToBotRoom: async (trimmedText) => {
               roomBots.refresh();

@@ -7,6 +7,7 @@ import {
   resolveKeeperlessRoomRoute,
   resolvePendingRoomSendKey,
   roomPostWarningCopy,
+  sendHasNonPromptContent,
   sendKeeperlessRoomDraft,
   validateBotRoomMessage,
   type PendingRoomSendKey,
@@ -149,6 +150,30 @@ describe("botRoomComposer", () => {
       }),
     ).toBe("blocked");
     expect(nonTextWarned).toBe(true);
+  });
+
+  it("counts every structured part of a send as content bots.send can't deliver", () => {
+    const empty = {
+      directAnnotation: null,
+      attachments: [],
+      terminalContexts: [],
+      previewAnnotations: [],
+      reviewComments: [],
+      threadContexts: [],
+      environmentContexts: [],
+    };
+    expect(sendHasNonPromptContent(empty)).toBe(false);
+    for (const field of [
+      "attachments",
+      "terminalContexts",
+      "previewAnnotations",
+      "reviewComments",
+      "threadContexts",
+      "environmentContexts",
+    ] as const) {
+      expect(sendHasNonPromptContent({ ...empty, [field]: [{}] }), field).toBe(true);
+    }
+    expect(sendHasNonPromptContent({ ...empty, directAnnotation: { id: "a" } })).toBe(true);
   });
 
   it("reuses one idempotency key per {threadId, text} across retries and rotates on new text or thread", () => {

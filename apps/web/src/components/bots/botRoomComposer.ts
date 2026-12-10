@@ -146,6 +146,27 @@ export async function sendKeeperlessRoomDraft(input: {
   return ok;
 }
 
+/** Whether a send carries anything besides its text, which `bots.send` can't deliver. */
+export function sendHasNonPromptContent(send: {
+  readonly directAnnotation: unknown;
+  readonly attachments: ReadonlyArray<unknown>;
+  readonly terminalContexts: ReadonlyArray<unknown>;
+  readonly previewAnnotations: ReadonlyArray<unknown>;
+  readonly reviewComments: ReadonlyArray<unknown>;
+  readonly threadContexts: ReadonlyArray<unknown>;
+  readonly environmentContexts: ReadonlyArray<unknown>;
+}): boolean {
+  return (
+    Boolean(send.directAnnotation) ||
+    send.attachments.length > 0 ||
+    send.terminalContexts.length > 0 ||
+    send.previewAnnotations.length > 0 ||
+    send.reviewComments.length > 0 ||
+    send.threadContexts.length > 0 ||
+    send.environmentContexts.length > 0
+  );
+}
+
 /**
  * When a normal send raced ahead of `bots.list` and the server rejected it with the
  * keeper-less room guard error, re-route that one message once to `bots.send`.
