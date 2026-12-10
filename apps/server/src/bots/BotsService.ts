@@ -643,18 +643,6 @@ const make = Effect.gen(function* () {
       let settled = false;
       let createdThreadId: ThreadId | null = null;
 
-      // A stale claim this open takes over may name its own Room thread, never settled because the server died
-      // mid-open; only that claim guards it. Delete it first, unused, so it never turns into an ordinary pinned thread.
-      const takeover = claimRoom(preFound.raw, claimId, claimOptions);
-      const orphaned =
-        takeover.go &&
-        isRecord(preFound.raw) &&
-        roomThread(preFound.raw) === null &&
-        typeof preFound.raw.pendingThreadId === "string"
-          ? ThreadId.make(preFound.raw.pendingThreadId)
-          : null;
-      if (orphaned !== null && orphaned !== threadId) yield* cleanupThread(orphaned);
-
       // The claim commits, with its release already attached, in one uninterruptible step: an interrupt between
       // the two would otherwise keep the claim until it expires.
       return yield* Effect.uninterruptibleMask((restore) =>
@@ -677,7 +665,17 @@ const make = Effect.gen(function* () {
                 }
                 yield* kvSet(key, result.next);
               }
-              return result;
+              // The stale claim this takes over may name its own unsettled Room thread, which only that claim
+              // guarded. Read in this transaction, so a room its opener settled first is never mistaken for it.
+              const displaced =
+                result.go &&
+                isRecord(current) &&
+                roomThread(current) === null &&
+                typeof current.pendingThreadId === "string" &&
+                current.pendingThreadId !== threadId
+                  ? ThreadId.make(current.pendingThreadId)
+                  : null;
+              return { ...result, displaced };
             }),
           );
           if (!claimed.go) {
@@ -687,6 +685,9 @@ const make = Effect.gen(function* () {
           }
           return yield* restore(
             Effect.gen(function* () {
+              // Deleted unused once the claim is ours, before the new thread, so it never becomes an ordinary pinned
+              // thread; its late opener can no longer settle it.
+              if (claimed.displaced !== null) yield* cleanupThread(claimed.displaced);
               const createCommandId = CommandId.make(`bot-room-create:${yield* nextUuid()}`);
               const pinCommandId = CommandId.make(`bot-room-pin:${yield* nextUuid()}`);
 
