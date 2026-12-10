@@ -5,7 +5,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 export function KeeperlessRoomNote() {
   return (
     <Text className="shrink px-2 text-xs text-foreground-muted" numberOfLines={1}>
-      Messages go to this room's bots
+      To this room's bots
     </Text>
   );
 }

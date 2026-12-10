@@ -1155,14 +1155,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedModel,
     m,
   );
+  // A keeper-less room sends to bots.send, which takes neither the model nor the mode, and the
+  // server holds the bots' threads to the ceiling; with both pickers hidden, these would strand it.
+  const keeperlessRoom = props.keeperlessRoom === true;
   const sendDisabledReason =
     externalSendDisabledReason ??
     (multipleModelSelections?.length === 0 ? gt`Select at least one model.` : null) ??
     (activePendingProgress
       ? attachmentBlockReason
       : (attachmentBlockReason ??
-        runtimeModeCeilingDenial ??
-        (multipleModelSelections === null ? providerSendBlockReason : null)));
+        (keeperlessRoom ? undefined : runtimeModeCeilingDenial) ??
+        (multipleModelSelections === null && !keeperlessRoom ? providerSendBlockReason : null)));
   const isSendDisabled = sendDisabledReason !== null;
   const selectedProviderStatus = selectedProviderEntry?.snapshot ?? null;
   const selectedProviderSkills = selectedProviderStatus
