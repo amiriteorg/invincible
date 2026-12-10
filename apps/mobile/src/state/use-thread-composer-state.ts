@@ -148,18 +148,9 @@ import { enqueueThreadOutboxMessage } from "./thread-outbox";
 import { hasComposerDraftOperations } from "./composerDraftOperations";
 import { dispatchingQueuedMessageIdsAtom, useThreadOutboxMessages } from "./use-thread-outbox";
 import { threadEnvironment } from "./threads";
-import { useProject } from "./entities";
-import { useEnvironmentQuery } from "./query";
-import { serverEnvironment } from "./server";
-import {
-  resolveKeeperlessRoomRoute,
-  type PendingRoomSendKey,
-} from "@t3tools/client-runtime/bot-room";
-import {
-  draftHasNonText,
-  keeperlessRoomProject,
-  sendToKeeperlessRoom,
-} from "../features/bots/roomSend";
+import type { PendingRoomSendKey } from "@t3tools/client-runtime/bot-room";
+import { draftHasNonText, sendToKeeperlessRoom } from "../features/bots/roomSend";
+import type { KeeperlessRoom } from "../features/bots/useKeeperlessRoom";
 import { useAtomCommand } from "./use-atom-command";
 
 const EMPTY_QUEUE_WORKFLOW_ATOM = Atom.make<null>(null).pipe(
@@ -252,6 +243,8 @@ export function useThreadComposerState(input: {
     message: SideChatMessage,
     settings: { readonly runtimeMode: RuntimeMode; readonly modelSelection: ModelSelection },
   ) => Promise<boolean>;
+  /** The open thread's keeper-less room (`useKeeperlessRoom`); without it every send goes as a turn. */
+  readonly room?: KeeperlessRoom;
 }) {
   const {
     selectedThread: selectedThreadShell,
@@ -277,32 +270,6 @@ export function useThreadComposerState(input: {
     reportFailure: false,
   });
   const [isSavingQueuedEdit, setIsSavingQueuedEdit] = useState(false);
-  // A keeper-less bot room's thread sends to its bots (`bots.send`) once `bots.list` says it is one. Until then the send
-  // goes as usual; the server refuses it, and the outbox reroutes it once to `bots.send` (outboxReroute), as web does.
-  const roomProject = useProject(
-    selectedThreadShell
-      ? {
-          environmentId: selectedThreadShell.environmentId,
-          projectId: selectedThreadShell.projectId,
-        }
-      : null,
-  );
-  const roomLookup =
-    selectedThreadShell &&
-    roomProject !== null &&
-    selectedEnvironmentRuntime?.serverConfig?.settings.workflowsEnabled === true
-      ? serverEnvironment.botsList({
-          environmentId: selectedThreadShell.environmentId,
-          input: { project: roomProject.workspaceRoot },
-        })
-      : null;
-  const roomBots = useEnvironmentQuery(roomLookup);
-  const roomRoute = resolveKeeperlessRoomRoute({
-    lookupActive: roomLookup !== null,
-    threadId: selectedThreadShell?.id,
-    data: roomBots.data,
-  });
-  const sendBotMessage = useAtomCommand(serverEnvironment.sendBotMessage, { reportFailure: false });
   const pendingRoomKeyRef = useRef<PendingRoomSendKey | null>(null);
   const savingQueuedEditRef = useRef(false);
   const startingSideChatRef = useRef(false);
@@ -720,10 +687,11 @@ export function useThreadComposerState(input: {
     if (text.length === 0 && attachments.length === 0) {
       return null;
     }
+    const room = input.room;
     // A failed lookup would route every room send the long way until something refreshed it.
-    if (roomLookup !== null && roomBots.error !== null) roomBots.refresh();
-    const roomRoot = keeperlessRoomProject(roomRoute, roomProject);
-    if (roomRoot !== null) {
+    if (room?.lookupFailed) room.refresh();
+    const roomRoot = room?.projectRoot ?? null;
+    if (room && roomRoot !== null) {
       const outcome = await sendToKeeperlessRoom({
         draftText: draft.text,
         hasNonText: draftHasNonText(draft),
@@ -732,27 +700,11 @@ export function useThreadComposerState(input: {
         makeKey: () => `room-${uuidv4()}`,
         readDraft: () => getComposerDraftSnapshot(threadKey).text,
         setDraft: (next) => setComposerDraftText(threadKey, next),
-        send: async (roomText, idempotencyKey) => {
-          const result = await sendBotMessage({
-            environmentId: thread.environmentId,
-            input: { project: roomRoot, text: roomText, idempotencyKey },
-          });
-          if (AsyncResult.isFailure(result)) {
-            const error = squashAtomCommandFailure(result);
-            return { ok: false, error: error instanceof Error ? error.message : String(error) };
-          }
-          return {
-            ok: true,
-            runId: result.value.runId,
-            ...(result.value.posted === false && result.value.postError !== undefined
-              ? { postError: result.value.postError }
-              : {}),
-          };
-        },
+        send: (roomText, idempotencyKey) => room.send(roomRoot, roomText, idempotencyKey),
         alert: (title, detail) => Dialog.alert(title, detail),
       });
       pendingRoomKeyRef.current = outcome.pendingKey;
-      if (outcome.sent) roomBots.refresh();
+      if (outcome.sent) room.refresh();
       return null;
     }
     const serverConfig = selectedEnvironmentRuntime?.serverConfig;
