@@ -16,6 +16,8 @@ import * as Layer from "effect/Layer";
 
 import { routing, vmRouted } from "./vmScope.ts";
 
+// The test's user stands in for root, and each world's own folder for /: Ultra runs these tests in a user namespace,
+// where /tmp and every other folder of root's is nobody's.
 const ME = process.getuid?.() ?? 0;
 const IA = (version: string) =>
   `/home/invz-z/.invincible-app/tools/invincible-agent/${version}/node_modules/invincible-agent/dist/cli.js`;
@@ -110,7 +112,7 @@ describe("a project's agents in its microVM", () => {
       w.writeRoutes([]);
       for (const scope of [
         vmRouted(host, { routeFile: null }),
-        vmRouted(host, { routeFile: w.routeFile, owner: ME }),
+        vmRouted(host, { routeFile: w.routeFile, owner: ME, top: w.root }),
       ]) {
         for (const one of launches) {
           assert.deepStrictEqual(yield* scope.wrap(one), yield* host.wrap(one));
@@ -121,7 +123,7 @@ describe("a project's agents in its microVM", () => {
       }
       // Routes for other projects leave their launches as they were too.
       w.writeRoutes([{ project: w.project, argv: ["invincible-agent", "acp"] }]);
-      const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME });
+      const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME, top: w.root });
       const other = NodePath.join(w.projects, "other");
       for (const one of [
         launch(other),
@@ -140,7 +142,7 @@ describe("a project's agents in its microVM", () => {
     () =>
       Effect.gen(function* () {
         const w = world();
-        const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME });
+        const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME, top: w.root });
         const toClient = {
           command: "host:/usr/bin/python3",
           args: ["-I", w.client, w.routeFile, w.project],
@@ -171,7 +173,7 @@ describe("a project's agents in its microVM", () => {
   onPosix("in a routed project nothing else agent-like runs on the host", () =>
     Effect.gen(function* () {
       const w = world();
-      const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME });
+      const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME, top: w.root });
       // Another ACP agent, or one that doesn't say whose it is: refused, never the host's.
       for (const one of [
         launch(w.project, { command: "gemini", args: ["--experimental-acp"], agent: "gemini" }),
@@ -194,7 +196,7 @@ describe("a project's agents in its microVM", () => {
     () =>
       Effect.gen(function* () {
         const w = world();
-        const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME });
+        const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME, top: w.root });
         // As the server makes a thread's worktree: under its home, not under the projects folder.
         const feature = NodePath.join(w.root, "home", "worktrees", "web", "feature");
         NodeFS.mkdirSync(NodePath.dirname(feature), { recursive: true });
@@ -219,7 +221,7 @@ describe("a project's agents in its microVM", () => {
     () =>
       Effect.gen(function* () {
         const w = world();
-        const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME });
+        const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME, top: w.root });
         const feature = NodePath.join(w.root, "home", "worktrees", "web", "feature");
         NodeFS.mkdirSync(NodePath.dirname(feature), { recursive: true });
         git(w.project, "worktree", "add", "-q", "-b", "feature", feature);
@@ -278,7 +280,7 @@ describe("a project's agents in its microVM", () => {
           ["commondir", "/web/worktrees/feature"],
         ] as const) {
           const w = world();
-          const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME });
+          const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME, top: w.root });
           const placed = (cwd: string) =>
             Effect.gen(function* () {
               refusedWith(yield* routed.wrap(launch(cwd)), pointing);
@@ -329,7 +331,7 @@ describe("a project's agents in its microVM", () => {
     () =>
       Effect.gen(function* () {
         const w = world();
-        const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME });
+        const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME, top: w.root });
         const folder = NodePath.join(w.root, "home", "worktrees", "web", "fifo");
         NodeFS.mkdirSync(folder, { recursive: true });
         NodeChildProcess.execFileSync("mkfifo", [NodePath.join(folder, ".git")]);
@@ -347,7 +349,7 @@ describe("a project's agents in its microVM", () => {
     () =>
       Effect.gen(function* () {
         const w = world();
-        const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME });
+        const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME, top: w.root });
         const terminal = launch(w.project, {
           name: "terminal",
           command: "/bin/zsh",
@@ -381,13 +383,17 @@ describe("a project's agents in its microVM", () => {
       const w = world();
       // The route file must be root's (here, the test's user stands in for root) and written by it alone.
       refusedWith(
-        yield* vmRouted(host, { routeFile: w.routeFile, owner: ME + 1 }).wrap(launch(w.project)),
+        yield* vmRouted(host, { routeFile: w.routeFile, owner: ME + 1, top: w.root }).wrap(
+          launch(w.project),
+        ),
         /isn't root's/,
       );
       for (const mode of [0o664, 0o646, 0o666]) {
         NodeFS.chmodSync(w.routeFile, mode);
         refusedWith(
-          yield* vmRouted(host, { routeFile: w.routeFile, owner: ME }).wrap(launch(w.project)),
+          yield* vmRouted(host, { routeFile: w.routeFile, owner: ME, top: w.root }).wrap(
+            launch(w.project),
+          ),
           /others can write it/,
         );
       }
@@ -395,27 +401,37 @@ describe("a project's agents in its microVM", () => {
       // So must the client it names.
       NodeFS.chmodSync(w.client, 0o664);
       refusedWith(
-        yield* vmRouted(host, { routeFile: w.routeFile, owner: ME }).wrap(launch(w.project)),
+        yield* vmRouted(host, { routeFile: w.routeFile, owner: ME, top: w.root }).wrap(
+          launch(w.project),
+        ),
         /others can write it/,
       );
       NodeFS.chmodSync(w.client, 0o644);
-      // Every folder above them too, to /: one others can write lets them swap the file, or take it away.
+      // Every folder above them too, to the top (the test's own tree): one others can write lets them swap the file.
       const deep = NodePath.join(w.root, "a", "b");
       NodeFS.mkdirSync(deep, { recursive: true, mode: 0o755 });
       const nested = NodePath.join(deep, "vm-route.json");
       NodeFS.copyFileSync(w.routeFile, nested);
       NodeFS.chmodSync(NodePath.join(w.root, "a"), 0o777);
       refusedWith(
-        yield* vmRouted(host, { routeFile: nested, owner: ME }).wrap(launch(w.project)),
+        yield* vmRouted(host, { routeFile: nested, owner: ME, top: w.root }).wrap(
+          launch(w.project),
+        ),
         /folder .* others can write it/,
       );
       NodeFS.chmodSync(NodePath.join(w.root, "a"), 0o755);
       assert.deepStrictEqual(
-        (yield* vmRouted(host, { routeFile: nested, owner: ME }).wrap(launch(w.project))).command,
+        (yield* vmRouted(host, { routeFile: nested, owner: ME, top: w.root }).wrap(
+          launch(w.project),
+        )).command,
         "host:/usr/bin/python3",
       );
       // A route file named and not there refuses every launch and session: routes [] is the way to none.
-      const gone = vmRouted(host, { routeFile: NodePath.join(w.root, "none.json"), owner: ME });
+      const gone = vmRouted(host, {
+        routeFile: NodePath.join(w.root, "none.json"),
+        owner: ME,
+        top: w.root,
+      });
       refusedWith(yield* gone.wrap(launch(w.project)), /isn't there/);
       refusedWith(yield* gone.wrap(launch(NodePath.join(w.projects, "other"))), /isn't there/);
       assert.match(
@@ -430,24 +446,32 @@ describe("a project's agents in its microVM", () => {
       const linked = NodePath.join(w.root, "linked.json");
       NodeFS.symlinkSync(w.routeFile, linked);
       refusedWith(
-        yield* vmRouted(host, { routeFile: linked, owner: ME }).wrap(launch(w.project)),
+        yield* vmRouted(host, { routeFile: linked, owner: ME, top: w.root }).wrap(
+          launch(w.project),
+        ),
         /isn't a regular file/,
       );
       // A route file that can't be read as routes: no launch of Invincible-Agent's is taken to be the host's.
       NodeFS.writeFileSync(w.routeFile, "{ not json");
       refusedWith(
-        yield* vmRouted(host, { routeFile: w.routeFile, owner: ME }).wrap(launch(w.project)),
+        yield* vmRouted(host, { routeFile: w.routeFile, owner: ME, top: w.root }).wrap(
+          launch(w.project),
+        ),
         /can't be read/,
       );
       w.writeRoutes([{ project: "relative/web", argv: ["x"] }]);
       refusedWith(
-        yield* vmRouted(host, { routeFile: w.routeFile, owner: ME }).wrap(launch(w.project)),
+        yield* vmRouted(host, { routeFile: w.routeFile, owner: ME, top: w.root }).wrap(
+          launch(w.project),
+        ),
         /can't be read/,
       );
       // With routes, a launch whose folder isn't known can't be shown to be outside them.
       w.writeRoutes([{ project: w.project, argv: ["invincible-agent", "acp"] }]);
       refusedWith(
-        yield* vmRouted(host, { routeFile: w.routeFile, owner: ME }).wrap(launch(undefined)),
+        yield* vmRouted(host, { routeFile: w.routeFile, owner: ME, top: w.root }).wrap(
+          launch(undefined),
+        ),
         /no working folder/,
       );
     }),
@@ -458,7 +482,7 @@ describe("a project's agents in its microVM", () => {
     () =>
       Effect.gen(function* () {
         const w = world();
-        const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME });
+        const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME, top: w.root });
         const toClient = {
           command: "host:/usr/bin/python3",
           args: ["-I", w.client, w.routeFile, w.project],
@@ -516,7 +540,7 @@ describe("a project's agents in its microVM", () => {
     () =>
       Effect.gen(function* () {
         const w = world();
-        const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME });
+        const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME, top: w.root });
         const other = NodePath.join(w.projects, "other");
         const entry = (project: string, more: Record<string, unknown> = {}) => ({
           project,
@@ -595,7 +619,7 @@ describe("a project's agents in its microVM", () => {
         const w = world();
         const scope = (env: NodeJS.ProcessEnv) =>
           Effect.service(AgentScope).pipe(
-            Effect.provide(routing(Layer.succeed(AgentScope, host), ME)),
+            Effect.provide(routing(Layer.succeed(AgentScope, host), ME, w.root)),
             Effect.provideService(HostProcess.Environment, env),
           );
         const named = yield* scope({ INVAPP_VM_ROUTE: ` ${w.routeFile} ` });
