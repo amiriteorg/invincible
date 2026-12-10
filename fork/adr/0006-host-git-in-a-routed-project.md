@@ -1,8 +1,8 @@
-# 6. Host git in a routed project: never open the VM's .git, rather than freeze the VM
+# 6. Host git in a routed project never opens the VM's .git: the VM is an untrusted git remote
 
-- **Status:** Proposed (sandbox step 2b's pull request), for the orchestrator's decision. Nothing is built for either
-  option until it's decided.
-- **Asked:** 10 Dec 2026, by the orchestrator, after sandbox step 2b found the host's git unsound in a routed project.
+- **Status:** Accepted. Not built yet; no route is turned on until it is.
+- **Decided:** 10 Dec 2026, by the orchestrator, from the call counts below, after sandbox step 2b found the host's git
+  unsound in a routed project.
 
 ## Context
 
@@ -18,78 +18,80 @@ refuses what the VM could have pointed elsewhere. It found two things it can't c
 - **The race.** Each refusal is checked before git starts, while the VM keeps writing. A loop planting and removing a
   main repository's `commondir` had 27 of 300 calls through the workflows' git read the other repository's `HEAD`.
 
-So host git there is sound only while the VM can't write `.git`, or if it never reads what the VM wrote. 2b keeps its
-refusals as defence in depth, and the gate stays shut (`client.py`'s `HOST_HARDENED` is false).
+So host git there is sound only while the VM can't write `.git`, or if it never reads what the VM wrote.
 
-### The numbers
+### How often T3 runs git in a project
 
-- **How often T3 runs git in a project.** A counting `git` first on a dev server's PATH (#178's head, macOS, git 2.55.0,
-  a scratch project of six files, the replay provider, a scratch home):
-  - the diff panel open, idle: 14 calls in 66 s, 13 a minute;
-  - the diff panel open, a replay turn every 10 s and a file edited every 2 s: 1,674 calls in 74 s, 1,357 a minute. In
-    the 37 seconds that had any, a median of 55 and at most 96. Per changed file the diff panel runs `diff`,
-    `check-attr`, `config` and a `refs/replace` lookup (about 141 each), and the checkpoints `add`, `update-index` and
-    `hash-object`;
-  - the server alone after its start, no browser: 54 calls in 66 s, nearly all for a large repository it had as a
-    project.
-- **How long a kata-clh VM takes to pause and resume**, and whether a write it had in flight lands after the pause
-  returns: `sandbox-trial-pause.sh`, for Ultra, not yet run. Run locally with runc instead of Kata (no VM, so only its
-  shape): `docker pause` p50 29 ms (max 63), resume p50 20 ms (max 67), and no write landed after the pause returned in
-  50 cycles.
+A counting `git` first on a dev server's PATH (#178's head, macOS, git 2.55.0, a scratch project of six files, the
+replay provider, a scratch home):
 
-## Options
+- the diff panel open, idle: 14 calls in 66 s, 13 a minute;
+- the diff panel open, a replay turn every 10 s and a file edited every 2 s: 1,674 calls in 74 s, 1,357 a minute. In
+  the 37 seconds that had any, a median of 55 and at most 96. Per changed file the diff panel runs `diff`,
+  `check-attr`, `config` and a `refs/replace` lookup (about 141 each), and the checkpoints `add`, `update-index` and
+  `hash-object`;
+- the server alone after its start, no browser: 54 calls in 66 s, nearly all for a large repository it had as a
+  project.
 
-### (a) + (c): freeze the VM, then check and run git where no link is followed
+## Decision
 
-Before host git runs in a routed project, the broker (root) freezes the project's VM: the sandbox's whole host cgroup,
-Cloud Hypervisor's vCPUs with virtiofsd and the shim, so no request the VM had queued lands while git runs. It returns
-once `cgroup.events` says `frozen 1`. The host makes 2b's checks, which now hold, and runs git in a mount namespace
-where the project is mounted `nosymfollow` and `.git/objects/info` is hidden, so a link the walk didn't list (a loose
-object) isn't followed either. Then the broker thaws the VM.
+**(b): host git never opens the VM's `.git`.** The host keeps a repository of its own for each routed project, which the
+VM can't write: its objects, refs, index and T3's checkpoints. It takes the VM's commits only through git's protocol,
+served from inside the VM (`git upload-pack` run there through the broker's `exec`, which `client.py` speaks), with
+`transfer.fsckObjects` on, as from any remote that isn't trusted. Pushes go from the host's repository, of the commit a
+workflow recorded. What would write the VM's repository runs in the VM.
 
-- **Closes:** the race, for every refusal 2b makes; links, by the walk while frozen and by `nosymfollow` besides.
-- **Leaves:** host git still reads what the VM wrote (objects, refs, the index) as git's own trusted state.
-- **Costs:** at 55 calls a second, a freeze per call can't keep up: at the runc shape's 50 ms a round it would need 2.75
-  s a second. Freezing per T3 operation instead (a diff, a checkpoint, a push) keeps the VM frozen for as long as the
-  host works on it, which while an agent edits with the diff panel open is nearly all the time: every edit the VM makes
-  starts a recompute that stops the VM. A push holds it for the push's length. A server that dies mid-call leaves it
-  frozen until the broker's deadline.
-- **Work:** the broker's `freeze` and `thaw` (root: a deadline, counted for calls at once, its protocol and tests); a
-  broker client in the server and in the workflows; T3's git grouped into operations it can freeze around (VcsProcess,
-  the driver, checkpoints, the diff panel); the mount namespace, which needs root (a helper the broker runs) or
-  unprivileged user namespaces, which Ubuntu restricts. Three or four PRs, one of them in upstream's files.
+T3's git in a routed project, feature by feature. "Host" is the host's own repository with the project's files read as
+data: git's `GIT_DIR` is the host's, its work tree the project, so no VM-written git state is opened, the files are the
+agent's output that the host has to read to show them, git follows no link among them, and their attributes come from
+the empty tree. The orchestrator's question named two places, the VM or off; the host is a third, which (b) allows, and
+it's chosen where it costs the user nothing:
 
-### (b): host git never opens the VM's .git; the VM is an untrusted remote
+| Feature                                                                                                           | Where  | Cost to the user                                                                                                                                                                                                       |
+| ----------------------------------------------------------------------------------------------------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The diff panel's working-tree changes (`diff`, `check-attr`, `config`, the `refs/replace` lookup, status)         | Host   | It shows the changes against the commit the VM is on, once fetched: a commit the agent just made shows after its fetch. What the agent staged isn't shown apart from the rest: the VM's index isn't read.              |
+| A turn's checkpoint (`add --intent-to-add`, `update-index`, `hash-object`) and the turn diffs between checkpoints | Host   | None: the checkpoints live in the host's repository instead of the project's.                                                                                                                                          |
+| Restoring a checkpoint (revert a turn)                                                                            | The VM | A broker `exec` and the checkpoint's objects sent into the VM's repository: seconds, not milliseconds. Off until its PR. The host never writes the project's files: the VM can swap a folder for a link under a write. |
+| Branch, ahead and behind, remotes in the thread's details                                                         | Host   | One fetch behind the VM, as the diff panel.                                                                                                                                                                            |
+| A commit from the UI, a thread's `git worktree add`                                                               | The VM | A broker `exec` each. A thread's worktree must be under `projects/.worktrees/<name>` (sandbox step 3), where the VM sees it.                                                                                           |
+| The workflows' fetches and pushes                                                                                 | Host   | None: a push sends the commit the workflow recorded, fetched from the VM first.                                                                                                                                        |
+| The workflows' worktrees and merges, and their checks                                                             | The VM | A broker `exec` each; checks in the VM are sandbox step 4.                                                                                                                                                             |
 
-The host keeps a repository of its own for each routed project, which the VM can't write: its objects, refs, index and
-T3's checkpoints. It takes the VM's commits only through git's protocol, served from inside the VM (`git upload-pack`
-run there through the broker's `exec`, which `client.py` already speaks), with `transfer.fsckObjects` on, as from any
-remote. It fetches when the VM's `HEAD` or a branch moves (read as data, as routing reads a `.git` file), not per call.
-The diff panel, status and checkpoints run as now, with `GIT_DIR` the host's repository and the worktree's files read as
-data. What writes the VM's repository runs in the VM: commits from the UI, a thread's `git worktree add`, the
-workflows' merges and worktrees (with checks in the VM, sandbox step 4). Pushes go from the host's repository, of the
-commit the workflow recorded.
+Running the diff panel or the checkpoints in the VM instead would put one broker `exec` behind each of those calls, up
+to 96 a second, and turning them off would take the agent's work out of the UI; neither is needed, since the host can
+read the files without the VM's `.git`.
 
-- **Closes:** links, the race and alternates outright, for any number of calls: no host process opens the VM's `.git`.
-  What the host takes of the VM's is what git's fetch protocol checks, which is written for untrusted peers.
-- **Leaves:** the host's git still reads the worktree's files, as data, as it does now: it follows no link there, its
-  attributes come from the empty tree, and it follows no `.gitignore` that's a link (git 2.32 on). A VM that rewrites
-  its history makes the host fetch again, as any remote would.
-- **Costs:** one VM `exec` per fetch, when the VM commits or moves a branch, not per call; the diff panel waits on one
-  only when it shows a commit it hasn't fetched yet.
-- **Work:** a remote helper on the host (`git-remote-invz`, over `client.py`); the host repositories and their life
-  (made when a route is added, removed with it); T3's git in a routed project placed on the host's repository, and its
-  writes sent to the VM through `client.py`; the workflows' git likewise; checkpoints in the host's repository. About
-  five PRs, two of them in upstream's files (where VcsProcess and the driver place a call).
+## Alternatives
 
-## Recommendation
-
-(b). At the call rates measured, (a) either can't keep up or keeps the VM frozen for most of the time its agent works,
-and it still has host git trust state the VM wrote. (b) costs a fetch per commit instead of a freeze per call, and makes
-the boundary git's own: a remote that isn't trusted. Ultra's pause numbers can make (a) cheaper per round, but not
-change how many rounds the diff panel needs.
+- **(a) + (c): freeze the VM, then check and run git where no link is followed.** The broker would freeze the project's
+  VM, its sandbox's whole host cgroup (Cloud Hypervisor's vCPUs with virtiofsd and the shim, so no request it had queued
+  lands meanwhile), the host would make 2b's checks and run git in a mount namespace with the project `nosymfollow` and
+  `.git/objects/info` hidden, and the broker would thaw it. It would close the race and links, but host git would still
+  trust state the VM wrote. Refused on the call counts: at the median of busy seconds, 55 calls, even a 5 ms
+  freeze-and-check per call is 275 ms of every second, more than a quarter of the VM's time, and 480 ms at 96 calls;
+  freezing per operation instead (a diff, a checkpoint, a push) keeps the VM frozen almost whenever its agent works,
+  since every edit it makes starts a recompute. The trial that would have timed a kata-clh pause
+  (`sandbox-trial-pause.sh`) wasn't run: no pause time could change that. A local run with runc, for its shape only,
+  gave `docker pause` p50 29 ms and resume p50 20 ms.
+- **The host's git on the VM's `.git`, with 2b's checks alone**: what 2b built, racy as above. Kept as defence in depth
+  until (b) lands, then needed only where the host still reads the project.
 
 ## Consequences
 
-To write once decided. Until then 2b's refusals stay as defence in depth, documented as racy in ADR 5, and no route is
-turned on.
+- No route is turned on anywhere until (b) lands. `client.py` keeps `HOST_HARDENED` false until then.
+- The diff panel and checkpoints keep working in a routed project, against the host's repository, one fetch behind the
+  VM's commits; restoring a checkpoint is off until it runs in the VM.
+- A project's VM needs git in its image (sandbox step 5) to serve `upload-pack` and run the writes.
+- **The work, in order, each PR its own idea with red tests and every surface:**
+  1. **The host's repository and the remote**: a remote helper (`git-remote-invz`) that runs `git upload-pack` in the
+     project's VM through `client.py`, and the host repository made when a route is added and removed with it. Nothing
+     uses it yet. Red: a VM repository whose `.git` holds a link, alternates or a `commondir` gives the host only
+     reachable, checked objects, and nothing outside the VM is read.
+  2. **T3's reads on the host's repository**: VcsProcess and the driver place a routed project's reads (the diff panel,
+     status, checkpoints) on it, fetching when the VM's `HEAD` or a branch moves (read as data). Red: the `FETCH_HEAD`
+     link, the `commondir` race (27 of 300 today) and alternates reach nothing, since no host git opens the VM's `.git`.
+  3. **T3's writes in the VM**: a commit from the UI, a thread's `git worktree add`, restoring a checkpoint, through
+     `client.py`; refused, saying so, where the VM can't run them.
+  4. **The workflows**: `host-git.mjs` fetches into the host's repository and pushes from it; worktrees and merges run
+     in the VM, with checks (sandbox step 4).
+  5. **The gate**: 2b's refusals narrowed to what the host still reads, and `HOST_HARDENED` set.

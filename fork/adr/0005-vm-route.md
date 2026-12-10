@@ -99,8 +99,8 @@ its settings, which changes the shape of its launch.
     before git starts, so a VM writing `.git` meanwhile can race it: with a loop planting and removing a main
     repository's `commondir`, 27 of 300 calls through the workflows' git read the other repository's `HEAD`. A link that
     wins has host git write where it leads (`FETCH_HEAD`, a reflog: shown) or read there (`objects`, `refs`, alternates:
-    shown). So these refusals are defence in depth: host git there is sound only while the VM can't write `.git`, which
-    ADR 6 decides.
+    shown). So these refusals are defence in depth: ADR 6 has host git never open the VM's `.git`, the VM an untrusted
+    git remote, and no route is turned on until that's built.
   - A route's `"gitAllow"` hands the VM config the host's git reads (a worktree's `config.worktree`, a submodule's
     config), which can name programs the hardened list doesn't cover (`gpg.ssh.program`, `core.gitProxy`, a remote's
     `uploadpack`): allowing it trusts the VM with them.
