@@ -160,7 +160,7 @@ function history(root) {
   commit({ "README.md": "add, fixed\n" }, "later", "2026-12-06T04:00:00Z");
   sh(work, "git", "tag", "v1");
   const source = NodePath.join(root, "source.git");
-  sh(root, "git", "clone", "--quiet", "--bare", work, source);
+  sh(root, "git", "clone", "--quiet", "--bare", "--no-local", work, source);
   return { source, older, parent, merge };
 }
 
@@ -273,7 +273,7 @@ NodeTest.test(
       "2026-12-06T06:00:00Z",
     );
     const source = NodePath.join(root, "source.git");
-    sh(root, "git", "clone", "--quiet", "--bare", work, source);
+    sh(root, "git", "clone", "--quiet", "--bare", "--no-local", work, source);
     const group = {
       repo: "invincible-agent",
       parent,
@@ -363,7 +363,7 @@ NodeTest.test(
       "the feature, its helper and its fixture",
     );
     const source = NodePath.join(root, "source.git");
-    sh(root, "git", "clone", "--quiet", "--bare", work, source);
+    sh(root, "git", "clone", "--quiet", "--bare", "--no-local", work, source);
     const task = {
       id: "team-1",
       repo: "invincible-agent",

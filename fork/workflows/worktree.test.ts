@@ -365,7 +365,7 @@ NodeTest.test(
     const { root, project, git, cleanup } = repository();
     try {
       const origin = NodePath.join(root, "origin.git");
-      git(root, "clone", "-q", "--bare", project, origin);
+      git(root, "clone", "-q", "--bare", "--no-local", project, origin);
       git(project, "remote", "add", "origin", origin);
       const task = async (branch: string, commit: boolean) => {
         const path = NodePath.join(root, branch.replaceAll("/", "-"));
@@ -402,7 +402,7 @@ NodeTest.test(
     const { root, project, git, cleanup } = repository();
     try {
       const origin = NodePath.join(root, "origin.git");
-      git(root, "clone", "-q", "--bare", project, origin);
+      git(root, "clone", "-q", "--bare", "--no-local", project, origin);
       git(project, "remote", "add", "origin", origin);
       const onOrigin = (branch: string) =>
         git(origin, "for-each-ref", "--format=%(objectname)", `refs/heads/${branch}`);
@@ -764,7 +764,7 @@ NodeTest.test(
     const { root, project, git, cleanup } = repository();
     try {
       const origin = NodePath.join(root, "origin.git");
-      git(root, "clone", "-q", "--bare", project, origin);
+      git(root, "clone", "-q", "--bare", "--no-local", project, origin);
       git(project, "remote", "add", "origin", origin);
       // One at a time, as every workflow's `within(worktreePool(project), { limit: 1 }, …)` makes them: git's
       // `worktree add` fills a new worktree's admin files after making them, and a git process reading them meanwhile
