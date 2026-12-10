@@ -1,6 +1,11 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
 import { useAtomValue } from "@effect/atom-react";
-import { botSpendSummary, formatBotUsd, stopBotCommand } from "@t3tools/client-runtime/bots";
+import {
+  botSpendSummary,
+  botsUnsupportedByServer,
+  formatBotUsd,
+  stopBotCommand,
+} from "@t3tools/client-runtime/bots";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -510,7 +515,12 @@ export function ProjectBotsPanel({
           </div>
         </div>
 
-        {query.error ? (
+        {query.error && botsUnsupportedByServer(query.error) ? (
+          <Alert variant="warning" size="compact">
+            <AlertTitle>This server doesn't support bots yet</AlertTitle>
+            <AlertDescription>Update the server on its computer to use bots here.</AlertDescription>
+          </Alert>
+        ) : query.error ? (
           <Alert variant="error" size="compact">
             <AlertTitle>Could not load bots</AlertTitle>
             <AlertDescription>{query.error}</AlertDescription>

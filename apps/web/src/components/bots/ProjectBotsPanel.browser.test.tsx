@@ -605,6 +605,24 @@ describe("ProjectBotsPanel", () => {
       await expect.element(screen.getByText("Server unreachable")).toBeVisible();
     }
 
+    // 2a. A server from before the Bots RPC refuses bots.list at its auth layer: that's "update", not an error.
+    reset(null);
+    state.queryError = "RPC method bots.list has no declared authorization scope.";
+    {
+      await using screen = await render(
+        <ProjectBotsPanel
+          environmentId={environmentId}
+          project={projectPath}
+          onSelectProject={vi.fn()}
+          onOpenRun={vi.fn()}
+          onOpenDefinitions={vi.fn()}
+        />,
+      );
+      await expect.element(screen.getByText("This server doesn't support bots yet")).toBeVisible();
+      await expect.element(screen.getByText("Could not load bots")).not.toBeInTheDocument();
+      await expect.element(screen.getByRole("button", { name: "Add bot" })).toBeDisabled();
+    }
+
     // 2b. A path the server doesn't know as a project: it says so instead of an empty list.
     reset({
       ...populatedList,
