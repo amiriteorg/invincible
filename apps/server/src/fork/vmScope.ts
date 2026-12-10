@@ -17,8 +17,6 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
 import * as AgentScopeLive from "../process/agentScope.ts";
-import * as ProcessRunner from "../processRunner.ts";
-import * as ProviderProcesses from "../process/providerProcesses.ts";
 
 const PYTHON = "/usr/bin/python3";
 const AGENT_CLI = "/node_modules/invincible-agent/dist/cli.js";
@@ -54,8 +52,9 @@ const real = (path: string) => {
 /** Why root alone can't be said to hold `path` and the folder it is in, or null. */
 function notRoots(path: string, owner: number, what: string): string | null {
   const folder = NodeFS.statSync(NodePath.dirname(path));
-  if (folder.uid !== owner || (folder.mode & 0o022) !== 0) {
-    return `the folder ${NodePath.dirname(path)} of ${what} isn't root's alone: others can write it`;
+  if (folder.uid !== owner) return `the folder ${NodePath.dirname(path)} of ${what} isn't root's`;
+  if ((folder.mode & 0o022) !== 0) {
+    return `the folder ${NodePath.dirname(path)} of ${what} is root's, but others can write it`;
   }
   const stat = NodeFS.lstatSync(path);
   if (!stat.isFile()) return `${what} ${path} isn't a regular file`;
@@ -169,11 +168,18 @@ const zoneRouteFile = Effect.map(HostProcess.Environment, (env) => {
   return named === undefined || named === "" ? null : named;
 });
 
-/** The server's AgentScope (process/agentScope.ts), with the zone's routes. */
-export const layer = Layer.effect(
-  AgentScope,
-  Effect.gen(function* () {
-    const inner = yield* AgentScopeLive.make;
-    return vmRouted(inner, { routeFile: yield* zoneRouteFile });
-  }),
-).pipe(Layer.provide(ProcessRunner.layer), Layer.provideMerge(ProviderProcesses.layer));
+/**
+ * `below`, with the zone's routes: its AgentScope wrapped by `vmRouted`, which takes its place for every layer above.
+ * `owner` is root's uid but in tests.
+ */
+export const routing = <ROut, E, RIn>(below: Layer.Layer<ROut, E, RIn>, owner = 0) =>
+  Layer.effect(
+    AgentScope,
+    Effect.gen(function* () {
+      const inner = yield* AgentScope;
+      return vmRouted(inner, { routeFile: yield* zoneRouteFile, owner });
+    }),
+  ).pipe(Layer.provideMerge(below));
+
+/** The server's AgentScope: upstream's (process/agentScope.ts), with the zone's routes. */
+export const layer = routing(AgentScopeLive.layer);

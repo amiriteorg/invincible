@@ -5,10 +5,16 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
-import type { AgentScopeCommand, AgentScopeShape } from "@t3tools/shared/AgentScope";
+import {
+  AgentScope,
+  type AgentScopeCommand,
+  type AgentScopeShape,
+} from "@t3tools/shared/AgentScope";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 
-import { vmRouted } from "./vmScope.ts";
+import { routing, vmRouted } from "./vmScope.ts";
 
 const ME = process.getuid?.() ?? 0;
 const IA = (version: string) =>
@@ -183,6 +189,31 @@ describe("a project's agents in its microVM", () => {
         /no working folder/,
       );
     }),
+  );
+
+  it.effect(
+    "the server's scope is the routed one, over the scope it wraps, as the zone's unit names the file",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const scope = (env: NodeJS.ProcessEnv) =>
+          Effect.service(AgentScope).pipe(
+            Effect.provide(routing(Layer.succeed(AgentScope, host), ME)),
+            Effect.provideService(HostProcess.Environment, env),
+          );
+        const named = yield* scope({ T3CODE_VM_ROUTE: ` ${w.routeFile} ` });
+        assert.deepStrictEqual(yield* named.wrap(launch(w.project)), {
+          command: "host:/usr/bin/python3",
+          args: ["-I", w.client, w.routeFile, w.project],
+        });
+        for (const env of [{}, { T3CODE_VM_ROUTE: "  " }]) {
+          const off = yield* scope(env);
+          assert.deepStrictEqual(
+            yield* off.wrap(launch(w.project)),
+            yield* host.wrap(launch(w.project)),
+          );
+        }
+      }),
   );
 
   // The ACP runtime asks the scope for each launch but one it contains itself (`ownDescendantProcessGroups`, on Linux), or
