@@ -27,6 +27,9 @@ ANSWER = 300.0
 KILL_WAIT = 10.0
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 REFUSED = 78
+# Sandbox step 2b sets it, with the server's git hardened in a routed project: until then no VM starts through here, and
+# the broker starts none for an ask that doesn't say so ("hostGitHardened").
+HOST_GIT_HARDENED = False
 STOPS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
 
@@ -139,6 +142,8 @@ def main(argv):
     if len(argv) != 3:
         refuse("usage: client.py <route file> <project>")
     route_file, project = argv[1], argv[2]
+    if not HOST_GIT_HARDENED:
+        refuse("no VM until host git is hardened: sandbox PR 2b")
     try:
         address, command, fixed, keys = route_for(route_file, project)
     except Refused as why:
@@ -156,6 +161,7 @@ def main(argv):
         sock.connect(address)
         link = Link(sock)
         request = {"op": "exec", "project": project, "cwd": cwd, "argv": command, "tty": False}
+        request["hostGitHardened"] = HOST_GIT_HARDENED
         sock.sendall(json.dumps(request).encode() + b"\n")
         answer = json.loads(link.line())
     except (OSError, ValueError) as error:

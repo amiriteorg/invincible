@@ -873,6 +873,24 @@ NodeTest.test(
   },
 );
 
+// The zone's client as sandbox step 2b sets it (HOST_GIT_HARDENED). A broker from before step 2's gate takes no key it
+// doesn't know, so to one of those the copy says nothing of the marker; to a later one it says it, as 2b's will.
+function zoneClient(dir: string) {
+  const asks = NodeFS.readFileSync(NodePath.join(HERE, "broker.py"), "utf8").includes(
+    "hostGitHardened",
+  );
+  const shipped = NodeFS.readFileSync(NodePath.join(HERE, "client.py"), "utf8");
+  const hardened = shipped.replace(/^HOST_GIT_HARDENED = False$/m, "HOST_GIT_HARDENED = True");
+  const path = NodePath.join(dir, "client.py");
+  NodeFS.writeFileSync(
+    path,
+    asks
+      ? hardened
+      : hardened.replace('        request["hostGitHardened"] = HOST_GIT_HARDENED\n', ""),
+  );
+  return path;
+}
+
 // The server's side of a routed agent: the zone's client (client.py), which vmScope.ts runs in the agent's place.
 function routedClient(t1: ReturnType<typeof zone>, project: string, argv: string[]) {
   const routeFile = NodePath.join(t1.dir, "vm-route.json");
@@ -883,11 +901,10 @@ function routedClient(t1: ReturnType<typeof zone>, project: string, argv: string
       routes: [{ project, argv, env: { PATH: "/usr/bin:/bin" }, pass: [] }],
     }),
   );
-  const child = NodeChildProcess.spawn(
-    PYTHON,
-    ["-I", NodePath.join(HERE, "client.py"), routeFile, project],
-    { cwd: project, stdio: ["pipe", "pipe", "pipe"] },
-  );
+  const child = NodeChildProcess.spawn(PYTHON, ["-I", zoneClient(t1.dir), routeFile, project], {
+    cwd: project,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
   let out = "";
   let err = "";
   child.stderr.on("data", (chunk: Buffer) => (err += chunk.toString()));
