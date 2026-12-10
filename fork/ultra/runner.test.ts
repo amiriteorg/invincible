@@ -285,7 +285,7 @@ NodeTest.test(
       /^::warning title=Root's copy drifted::\/usr\/local\/lib\/invz\/release\.sh isn't there$/m,
     );
     NodeAssert.equal(ran.stdout.match(/^::warning /gm)?.length, 2);
-    NodeAssert.match(ran.stdout, /^root's copies: 26 of 28 as /m);
+    NodeAssert.match(ran.stdout, /^root's copies: 29 of 31 as /m);
     NodeAssert.match(
       ran.summary,
       /^- `\/usr\/local\/lib\/invz\/gate\.sh` isn't fork\/ultra\/gate\.sh as /m,
@@ -318,7 +318,7 @@ NodeTest.test(
       "/etc/systemd/system/invz-inv2a-health.service isn't there",
       "/etc/systemd/system/invz-inv2a-health.timer isn't fork/ultra/invz-health.timer",
     ]);
-    NodeAssert.match(ran.stdout, /^root's copies: 22 of 28 as /m);
+    NodeAssert.match(ran.stdout, /^root's copies: 25 of 31 as /m);
   },
 );
 
@@ -752,5 +752,102 @@ NodeTest.test(
       top,
       /^concurrency:\n {2}group: ultra-\$\{\{ inputs\.rollback && 'rollback' \|\| 'gate' \}\}\n {2}cancel-in-progress: false$/m,
     );
+  },
+);
+
+// 10 Dec: the machine's OOM killer took a test the runner had started, systemd stopped the whole unit (OOMPolicy=stop) and
+// nothing started it again (no Restart=), so gates queued for six hours with no runner.
+NodeTest.test(
+  "the runner's unit outlives an OOM kill of a job, and comes back when it fails itself",
+  () => {
+    const setup = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "runner/setup.sh"), "utf8");
+    const dropIn = setup.slice(setup.indexOf("<< CONF"), setup.indexOf("\nCONF\n")).split("\n");
+    for (const line of ["OOMPolicy=continue", "Restart=on-failure", "RestartSec=30s"])
+      NodeAssert.ok(dropIn.includes(line), line);
+  },
+);
+
+/** runner-health.sh against a stand-in systemctl: the unit's state, when it last stopped being active, and the uptime. */
+function runnerHealth(state: string, exitedSecondsAgo: number | null, uptimeSeconds = 100_000) {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-runner-health-"));
+  try {
+    const exited = exitedSecondsAgo === null ? 0 : (uptimeSeconds - exitedSecondsAgo) * 1_000_000;
+    NodeFS.writeFileSync(
+      NodePath.join(dir, "systemctl"),
+      `#!/bin/sh\ncase "$*" in\n*ActiveState*) echo ${state} ;;\n*ActiveExitTimestampMonotonic*) echo ${exited} ;;\nesac\n`,
+      { mode: 0o755 },
+    );
+    NodeFS.writeFileSync(NodePath.join(dir, "uptime"), `${uptimeSeconds}.25 1.00\n`);
+    return NodeChildProcess.spawnSync(
+      "bash",
+      [NodePath.join(ULTRA_DIR, "runner/runner-health.sh"), "actions.runner.x.service", "10"],
+      {
+        encoding: "utf8",
+        env: { PATH: `${dir}:/usr/bin:/bin`, INVZ_UPTIME: NodePath.join(dir, "uptime") },
+      },
+    );
+  } finally {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+NodeTest.test(
+  "the runner's health fails once it has been down more than 10 minutes, a crash loop too",
+  () => {
+    NodeAssert.equal(runnerHealth("active", 3000).status, 0, "running");
+    NodeAssert.equal(runnerHealth("inactive", 300).status, 0, "down 5 minutes: it may come back");
+    for (const [state, ago] of [
+      ["inactive", 660],
+      ["failed", 21_600],
+      // Restarting again and again: its state flips, but it last stopped being active 15 minutes ago.
+      ["activating", 900],
+    ] as const) {
+      const ran = runnerHealth(state, ago);
+      NodeAssert.equal(ran.status, 1, `${state} ${ago}`);
+      NodeAssert.match(
+        ran.stderr,
+        new RegExp(
+          `gate runner actions\\.runner\\.x\\.service is ${state}, not active, for ${Math.floor(ago / 60)} minutes`,
+          "u",
+        ),
+      );
+    }
+    // Never active since the machine started, 20 minutes ago.
+    const never = runnerHealth("inactive", null, 1200);
+    NodeAssert.equal(never.status, 1);
+    NodeAssert.match(never.stderr, /for 20 minutes/u);
+  },
+);
+
+NodeTest.test(
+  "the runner's setup installs its health check and its timer, and the deploy watches them for drift",
+  () => {
+    const setup = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "runner/setup.sh"), "utf8");
+    NodeAssert.match(
+      setup,
+      /^install -m 755 "\$HERE\/runner-health\.sh" \/usr\/local\/lib\/invz\/runner-health\.sh$/m,
+    );
+    NodeAssert.match(setup, /^systemctl enable --now --quiet invz-runner-health\.timer$/m);
+    const service = NodeFS.readFileSync(
+      NodePath.join(ULTRA_DIR, "runner/invz-runner-health.service"),
+      "utf8",
+    );
+    NodeAssert.match(service, /^OnFailure=sovware-alert@%n\.service$/m);
+    NodeAssert.match(
+      service,
+      /^ExecStart=\/usr\/local\/lib\/invz\/runner-health\.sh actions\.runner\.amiriteorg\.invincible-ultra\.service 10$/m,
+    );
+    const timer = NodeFS.readFileSync(
+      NodePath.join(ULTRA_DIR, "runner/invz-runner-health.timer"),
+      "utf8",
+    );
+    NodeAssert.match(timer, /^OnUnitActiveSec=5min$/m);
+    const drift = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "runner/drift.sh"), "utf8");
+    for (const line of [
+      "/usr/local/lib/invz/runner-health.sh fork/ultra/runner/runner-health.sh",
+      "/etc/systemd/system/invz-runner-health.service fork/ultra/runner/invz-runner-health.service",
+      "/etc/systemd/system/invz-runner-health.timer fork/ultra/runner/invz-runner-health.timer",
+    ])
+      NodeAssert.ok(drift.split("\n").includes(line) || drift.includes(`${line}"`), line);
   },
 );

@@ -1,0 +1,14 @@
+# Watches Ultra's gate runner (fork/ultra/runner/runner-health.sh, root's, in /usr/local/lib/invz): started by
+# invz-runner-health.timer. A runner down more than 10 minutes fails this unit, and Ultra's sovware-alert tells the owner
+# by mail and phone.
+[Unit]
+Description=Ultra's gate runner is running
+OnFailure=sovware-alert@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/invz/runner-health.sh actions.runner.amiriteorg.invincible-ultra.service 10
+TimeoutStartSec=1min
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
