@@ -45,6 +45,8 @@ import {
   fixObjects,
   handOver,
   harnessCommand,
+  METER_LAUNCH,
+  openCodeSettings,
   HARNESSES,
   hostZones,
   LAUNCH,
@@ -908,6 +910,81 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a team batch's rivals reach DeepSeek through the meter, offline but for it, and no arm's environment holds a provider key",
+  (t) => {
+    const anthropic = "http://127.0.0.1:38787/deepseek-anthropic";
+    const deepseek = "http://127.0.0.1:38787/deepseek";
+    const claude = harnessCommand("claude-code", { state: "/s", meter: anthropic });
+    NodeAssert.equal(claude.env.ANTHROPIC_BASE_URL, anthropic);
+    NodeAssert.equal(claude.key, "ANTHROPIC_AUTH_TOKEN");
+    for (const [variable, value] of Object.entries({
+      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+      DISABLE_AUTOUPDATER: "1",
+      DISABLE_TELEMETRY: "1",
+      DISABLE_ERROR_REPORTING: "1",
+    }))
+      NodeAssert.equal(claude.env[variable], value, variable);
+    const opencode = harnessCommand("opencode", { state: "/s", meter: deepseek });
+    NodeAssert.equal(opencode.key, "DEEPSEEK_API_KEY");
+    for (const variable of [
+      "OPENCODE_DISABLE_AUTOUPDATE",
+      "OPENCODE_DISABLE_MODELS_FETCH",
+      "OPENCODE_DISABLE_CLAUDE_CODE",
+    ])
+      NodeAssert.equal(opencode.env[variable], "1", variable);
+    // OpenCode's DeepSeek provider at the meter: its settings name the base URL; its key is the run's token.
+    NodeAssert.deepEqual(openCodeSettings(deepseek), {
+      ...OPENCODE_SETTINGS,
+      provider: { deepseek: { options: { baseURL: deepseek } } },
+    });
+    NodeAssert.deepEqual(openCodeSettings(null), OPENCODE_SETTINGS);
+    // No arm's environment holds a provider's key: no value that is one, and the key's variable is never given.
+    for (const command of [claude, opencode]) {
+      NodeAssert.equal(command.env[command.key], undefined);
+      for (const [variable, value] of Object.entries(command.env))
+        NodeAssert.ok(!/^sk-|key-value/u.test(String(value)), variable);
+    }
+    // The meter's launch: the run's token from its file into the CLI's variable alone; never the unit's credential.
+    NodeAssert.ok(!METER_LAUNCH.includes("CREDENTIALS_DIRECTORY"));
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-meter-"));
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const token = NodePath.join(root, "meter-token");
+    NodeFS.writeFileSync(token, "meter-run-token\n");
+    const credentials = NodePath.join(root, "credentials");
+    NodeFS.mkdirSync(credentials);
+    NodeFS.writeFileSync(NodePath.join(credentials, "deepseek"), "the-key-value\n");
+    const launch = (file: string) =>
+      NodeChildProcess.spawnSync(
+        "sh",
+        [
+          "-c",
+          METER_LAUNCH,
+          "harness",
+          "sh",
+          "-c",
+          'printf "%s\\n" "$THE_KEY"; env | grep -c "^BASELINE_" || true',
+        ],
+        {
+          cwd: root,
+          encoding: "utf8",
+          env: {
+            PATH: process.env.PATH,
+            CREDENTIALS_DIRECTORY: credentials,
+            BASELINE_KEY_VAR: "THE_KEY",
+            BASELINE_TOKEN_FILE: file,
+          },
+        },
+      );
+    const launched = launch(token);
+    NodeAssert.equal(launched.status, 0, launched.stderr);
+    NodeAssert.deepEqual(launched.stdout.split("\n").slice(0, 2), ["meter-run-token", "0"]);
+    const none = launch(NodePath.join(root, "none"));
+    NodeAssert.notEqual(none.status, 0);
+    NodeAssert.ok(!none.stdout.includes("the-key-value"));
+  },
+);
+
+NodeTest.test(
   "the launch puts the unit's credential in the CLI's variable alone, and runs nothing without it",
   (t) => {
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-"));
@@ -990,7 +1067,12 @@ NodeTest.test(
       NodeFS.readFileSync(NodePath.join(import.meta.dirname, "../ultra/invz.service"), "utf8"),
     );
     const zone = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "zone.sh"), "utf8");
-    const dropin = directives(/<< DROPIN\n([\s\S]*?)\nDROPIN\n/u.exec(zone)[1]);
+    // The drop-in's own lines, and the key's line key_line gives every harness's but the team's.
+    const dropin = directives(
+      `${/<< DROPIN\n([\s\S]*?)\nDROPIN\n/u.exec(zone)[1]}\n${/^key_line\(\) \{\n([\s\S]*?)\n\}/mu
+        .exec(zone)[1]
+        .replaceAll('echo "', "\n")}`,
+    );
     NodeAssert.deepEqual([...dropin].sort(), [
       "After",
       "BindReadOnlyPaths",
@@ -2484,6 +2566,19 @@ NodeTest.test(
     t.after(() => NodeFS.rmSync(two, { recursive: true, force: true }));
     taskSelection(two, ["team-3", "team-2"]);
     taskSelection(two, ["team-2", "team-3"]);
+    // A batch's arms too: a held-out batch of five can't go on as the team's three, nor a folder from before as five.
+    const five = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-selection-"));
+    t.after(() => NodeFS.rmSync(five, { recursive: true, force: true }));
+    taskSelection(five, undefined, ["A", "B", "C", "D", "E"]);
+    taskSelection(five, undefined, ["A", "B", "C", "D", "E"]);
+    NodeAssert.throws(
+      () => taskSelection(five, undefined),
+      /began with arms A,B,C,D,E, not A,B,C: resume it with --arms A,B,C,D,E/u,
+    );
+    NodeAssert.throws(
+      () => taskSelection(all, undefined, ["A", "B", "C", "D", "E"]),
+      /began with arms A,B,C/u,
+    );
   },
 );
 

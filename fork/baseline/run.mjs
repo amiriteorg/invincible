@@ -37,12 +37,16 @@ import {
   teamSummary,
   teamTable,
   teamUnits,
+  ALL_ARMS,
+  ARMS,
+  RIVALS,
   testFilesToRun,
   testNameLeaks,
   validatedManifest,
   validationLists,
   verdictOf,
 } from "./lib.mjs";
+import { meterClose, meterOpen, meterRunFor } from "./meter.mjs";
 
 const HERE = import.meta.dirname;
 const ZONE = process.env.INVAPP_ZONE ?? "inv2t";
@@ -438,6 +442,25 @@ export function agentPatch(project, task, { enter = [], timeout = 300_000 } = {}
     task.parent,
   ];
   return exec(command[0], command.slice(1), { max: 512 << 20, timeout });
+}
+
+/** Where the arm's agents read their run's meter token (agent-team.sh's --api-key-file, a rival's launch). */
+export const METER_TOKEN = `${HOME}/baseline/meter-token`;
+
+/** The run's meter token, the zone's user's alone (0600), written whole before the arm starts. */
+function putToken(token) {
+  must(
+    exec("sh", ["-c", 'umask 077 && cat > "$1.new" && mv -f "$1.new" "$1"', "token", METER_TOKEN], {
+      as: USER,
+      input: `${token}\n`,
+    }),
+    "the run's meter token",
+  );
+}
+
+/** The run's meter token gone once its run has closed: a closed run's token works for nothing, and no file outlives it. */
+function clearToken() {
+  exec("rm", ["-f", METER_TOKEN, `${METER_TOKEN}.new`], { as: USER });
 }
 
 /**
@@ -1297,18 +1320,25 @@ export function teamFolder(runId, home = HOME) {
  * The batch's task selection (`--tasks`, or every task), recorded in its folder when it starts: a resume with another
  * one is refused, so a calibration launched alone can't go on as the batch at the calibration's budget.
  */
-export function taskSelection(out, tasks) {
+export function taskSelection(out, tasks, arms = ARMS) {
   const file = NodePath.join(out, "tasks.json");
   const chosen = tasks === undefined ? null : [...tasks].toSorted();
   const say = (selection) => (selection === null ? "every task" : `--tasks ${selection.join(",")}`);
   if (!NodeFS.existsSync(file)) {
-    write(file, { tasks: chosen });
+    write(file, { tasks: chosen, arms: [...arms] });
     return;
   }
-  const began = JSON.parse(NodeFS.readFileSync(file, "utf8")).tasks ?? null;
+  const recorded = JSON.parse(NodeFS.readFileSync(file, "utf8"));
+  const began = recorded.tasks ?? null;
   if (JSON.stringify(began) !== JSON.stringify(chosen))
     throw new Error(
       `${out} began with ${say(began)}, not ${say(chosen)}: resume it with ${began === null ? "no --tasks" : say(began)}`,
+    );
+  // A batch's arms too: a resume with others would deal another order and leave arms unrun.
+  const beganArms = recorded.arms ?? ARMS;
+  if (JSON.stringify(beganArms) !== JSON.stringify([...arms]))
+    throw new Error(
+      `${out} began with arms ${beganArms.join(",")}, not ${[...arms].join(",")}: resume it with --arms ${beganArms.join(",")}`,
     );
 }
 
@@ -1827,11 +1857,41 @@ export const OPENCODE_SETTINGS = {
 };
 
 /**
- * A headless harness's command in the zone: its program and arguments, its environment (no key: `key` names the variable
- * the launch fills from the credential), and the task's own state folder for its settings and sessions. The bare agent's
- * flags are agent.sh's, so it differs from Wrangler's only in being driven headless.
+ * OpenCode's settings: the rig's, and in a team batch its DeepSeek provider at the meter (`meter`, its base URL), whose
+ * key is the run's token.
  */
-export function harnessCommand(name, { agent, state, transcript }) {
+export function openCodeSettings(meter) {
+  return meter === null || meter === undefined
+    ? OPENCODE_SETTINGS
+    : { ...OPENCODE_SETTINGS, provider: { deepseek: { options: { baseURL: meter } } } };
+}
+
+/**
+ * The rivals' switches that keep them to the meter in a team batch: no update, telemetry, error reports or other
+ * nonessential traffic (Claude Code's documented settings), and no update, model catalog fetch or Claude Code files read
+ * (OpenCode's, as its binary reads them; checked by the proof run).
+ */
+const OFFLINE = {
+  "claude-code": {
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    DISABLE_AUTOUPDATER: "1",
+    DISABLE_TELEMETRY: "1",
+    DISABLE_ERROR_REPORTING: "1",
+  },
+  opencode: {
+    OPENCODE_DISABLE_AUTOUPDATE: "1",
+    OPENCODE_DISABLE_MODELS_FETCH: "1",
+    OPENCODE_DISABLE_CLAUDE_CODE: "1",
+  },
+};
+
+/**
+ * A headless harness's command in the zone: its program and arguments, its environment (no key: `key` names the variable
+ * the launch fills from the credential, or in a team batch from the run's meter token), and the task's own state folder
+ * for its settings and sessions. The bare agent's flags are agent.sh's, so it differs from Wrangler's only in being driven
+ * headless. With `meter` (its upstream's base URL), a rival reaches DeepSeek through the metering proxy, offline but for it.
+ */
+export function harnessCommand(name, { agent, state, transcript, meter = null }) {
   if (name === "invincible-agent") {
     return {
       argv: [
@@ -1875,7 +1935,7 @@ export function harnessCommand(name, { agent, state, transcript }) {
         "--print",
       ],
       env: {
-        ANTHROPIC_BASE_URL: "https://api.deepseek.com/anthropic",
+        ANTHROPIC_BASE_URL: meter ?? "https://api.deepseek.com/anthropic",
         ANTHROPIC_API_KEY: "",
         ANTHROPIC_MODEL: MODEL,
         ...aliases,
@@ -1883,6 +1943,7 @@ export function harnessCommand(name, { agent, state, transcript }) {
         CLAUDE_CONFIG_DIR: `${state}/claude`,
         CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS: "1",
         DISABLE_AUTOUPDATER: "1",
+        ...(meter === null ? {} : OFFLINE["claude-code"]),
       },
       key: "ANTHROPIC_AUTH_TOKEN",
     };
@@ -1903,6 +1964,7 @@ export function harnessCommand(name, { agent, state, transcript }) {
         XDG_CONFIG_HOME: `${state}/xdg-config`,
         XDG_DATA_HOME: `${state}/xdg-data`,
         XDG_STATE_HOME: `${state}/xdg-state`,
+        ...(meter === null ? {} : OFFLINE.opencode),
       },
       key: "DEEPSEEK_API_KEY",
     };
@@ -1917,6 +1979,11 @@ export function harnessCommand(name, { agent, state, transcript }) {
 export const LAUNCH =
   'key=$(cat "$CREDENTIALS_DIRECTORY/deepseek") && export "$BASELINE_KEY_VAR=$key" && ' +
   'unset key BASELINE_KEY_VAR && exec "$@"';
+
+/** A team batch's launch: the run's meter token from its file (the zone's user's, written by the runner) in its place. */
+export const METER_LAUNCH =
+  'key=$(cat "$BASELINE_TOKEN_FILE") && [ -n "$key" ] && export "$BASELINE_KEY_VAR=$key" && ' +
+  'unset key BASELINE_KEY_VAR BASELINE_TOKEN_FILE && exec "$@"';
 
 /**
  * The zone unit's confinement a headless task's own unit takes, by name, each value as systemd shows the zone's unit (its
@@ -2172,13 +2239,14 @@ async function unitGone(unit) {
 const PROBE = NodeFS.readFileSync(NodePath.join(HERE, "probe.sh"), "utf8");
 
 /** What walls requires the probe to see: the server readable, the zone's own folder alone in /opt, its current release alone in releases/, the key, each hidden path. */
-export function wallsExpected({ server, zone, hidden }) {
+export function wallsExpected({ server, zone, hidden, key = true }) {
   const release = NodePath.basename(server.replace(/\/apps\/server\/dist\/bin\.mjs$/u, ""));
   return [
     `readable: ${server}`,
     `invz-${zone}`,
     `release: ${release}`,
-    "credential: readable by the zone",
+    // A team batch's zone holds no provider key (zone.sh key_line): its arms go through the metering proxy.
+    ...(key ? ["credential: readable by the zone"] : []),
     ...hidden.map((path) => `hidden: ${path}`),
   ];
 }
@@ -2345,7 +2413,7 @@ export function installUnreal(folder, { home = HOME, as = USER } = {}) {
  * it, which must be confined as the zone's and see just what walls requires (the zone's data hidden, and the installed
  * agent too for the CLIs that aren't it). The zone's confinement, or a BatchStop.
  */
-async function confinement() {
+async function confinement({ key = true } = {}) {
   const release = wallsRecord()?.release;
   const sandbox = zoneSandbox();
   const hidden = dropinHidden(sandbox);
@@ -2385,7 +2453,7 @@ async function confinement() {
   if (gone !== null) throw new BatchStop(gone);
   const differ = probeVerdict(
     ran.stdout,
-    wallsExpected({ server, zone: ZONE, hidden: [...hidden, ...TASK_HIDDEN] }),
+    wallsExpected({ server, zone: ZONE, hidden: [...hidden, ...TASK_HIDDEN], key }),
   );
   if (differ !== null)
     throw new BatchStop(`a task's unit doesn't see what walls checked: ${differ}`);
@@ -3243,7 +3311,13 @@ export function bounded(
  * the brief goes in), a state folder of its own, the same cap. Nobody can answer it: 0 interventions, "headless". Its calls
  * and requests: its own output (Claude Code, OpenCode), or its transcript as Wrangler's (the bare agent).
  */
-async function headless(name, task, project, log, { out, peak: atPeak, node, sandbox }) {
+async function headless(
+  name,
+  task,
+  project,
+  log,
+  { out, peak: atPeak, node, sandbox, cap = CAP_MS, meter = null, tokenFile = null },
+) {
   const agent = wallsRecord()?.folder;
   if (name === "invincible-agent" && !agent) {
     throw new BatchStop("walls has no agent on record: zone.sh walls");
@@ -3263,13 +3337,13 @@ async function headless(name, task, project, log, { out, peak: atPeak, node, san
           "settings",
           `${state}/xdg-config/opencode`,
         ],
-        { as: USER, input: `${JSON.stringify(OPENCODE_SETTINGS, null, 2)}\n` },
+        { as: USER, input: `${JSON.stringify(openCodeSettings(meter), null, 2)}\n` },
       ),
       "OpenCode's settings",
     );
   }
   const transcript = `${TRANSCRIPTS}/${process.pid}-${Date.now()}000000.jsonl`;
-  const { argv, env, key } = harnessCommand(name, { agent, state, transcript });
+  const { argv, env, key } = harnessCommand(name, { agent, state, transcript, meter });
   const unit = `invz-baseline-task-${task.id}-${process.pid}`;
   const own = taskSandbox(sandbox);
   const command = taskUnit(unit, own.copy, {
@@ -3283,14 +3357,15 @@ async function headless(name, task, project, log, { out, peak: atPeak, node, san
       ...sandbox.ca,
       ...env,
       BASELINE_KEY_VAR: key,
+      ...(meter === null ? {} : { BASELINE_TOKEN_FILE: tokenFile }),
     },
-    argv: ["sh", "-c", LAUNCH, "harness", ...argv],
+    argv: ["sh", "-c", meter === null ? LAUNCH : METER_LAUNCH, "harness", ...argv],
   });
   log(`${task.id}: ${name}, headless in ${unit}`);
   const started = Date.now();
   const ran = await bounded(command, {
     input: brief(task),
-    cap: CAP_MS,
+    cap,
     max: TRANSCRIPT_MAX,
     stop: unitStop(unit),
     ready: unitReady(unit, own.shown),
@@ -3334,12 +3409,12 @@ async function headless(name, task, project, log, { out, peak: atPeak, node, san
  * A pinned CLI's files as the batch began with them (harness.json in its folder), recorded at its first start: a
  * resume goes on only with the same CLI. Null for Wrangler and the bare agent, whose files walls checks.
  */
-function harnessPin(out, name, node) {
+function harnessPin(out, name, node, pinFile = "harness.json") {
   if (!(name in PINS)) return null;
   const folder = harnessFolder(name);
   const hash = treeHash(folder, { as: USER, node });
   if (hash === null) throw new Error(`${name} isn't installed in ${folder}: zone.sh harnesses`);
-  const file = NodePath.join(out, "harness.json");
+  const file = NodePath.join(out, pinFile);
   if (!NodeFS.existsSync(file)) {
     const pin = { name, version: PINS[name].version, folder, hash };
     write(file, pin);
@@ -3377,6 +3452,7 @@ function parseOptions(argv) {
     else if (argv[index] === "--write") options.write = true;
     else if (argv[index] === "--manifest") options.manifest = argv[++index];
     else if (argv[index] === "--harness") options.harness = argv[++index];
+    else if (argv[index] === "--arms") options.arms = argv[++index].split(",");
     else rest.push(argv[index]);
   }
   // A team batch's tasks are the team's manifest's, unless another is named.
@@ -3565,7 +3641,15 @@ async function run(out, options) {
   const dry = options.dryRun === true;
   // A task validation left out of the set (its `excluded`, the reason) never runs, nor a team's calibration unless named:
   // it runs alone at $5, before X is set (TEAM-BENCH.md).
-  if (!dry) taskSelection(out, options.tasks);
+  // A team batch's arms (--arms): the team's three by default; a held-out batch's are all five (TEAM-BENCH.md).
+  const arms = options.arms ?? ARMS;
+  if (team && (arms.length === 0 || arms.some((arm) => !ALL_ARMS.includes(arm))))
+    throw new Error(`--arms: some of ${ALL_ARMS.join(",")}`);
+  if (!team && options.arms !== undefined) throw new Error("--arms: a team batch's alone");
+  const rivals = team ? arms.filter((arm) => Object.hasOwn(RIVALS, arm)) : [];
+  if (dry && rivals.length > 0)
+    throw new Error("a dry run runs the team's own arms: --arms with A, B or C alone");
+  if (!dry) taskSelection(out, options.tasks, arms);
   const named = loadManifest(options.manifest, options.tasks, { lists: !dry, calibration: !team });
   const listed = named.filter((task) => task.excluded === undefined);
   if (team && listed.some((task) => !Array.isArray(task.prs)))
@@ -3574,7 +3658,7 @@ async function run(out, options) {
     );
   // A team batch runs each task's three arms, at the run budget zone.sh run recorded from the launcher walls wrote, in an
   // order its folder's name deals: a resume of the same tasks runs it as it began.
-  const tasks = team ? teamUnits(listed, NodePath.basename(out)) : listed;
+  const tasks = team ? teamUnits(listed, NodePath.basename(out), arms) : listed;
   const budget = team ? teamBudgetOf(out) : null;
   const limits = team ? { budgetUsd: budget, per: "run" } : undefined;
   workFolders(WORK);
@@ -3599,6 +3683,10 @@ async function run(out, options) {
   NodeFS.rmSync(stopped, { force: true });
   const nodeBin = NodePath.join(options.node, "node");
   const pin = harnessPin(out, options.harness, nodeBin);
+  // The rivals' CLIs as the batch began with them, each held to its pin before each run.
+  const rivalPins = rivals.map((arm) =>
+    harnessPin(out, RIVALS[arm], nodeBin, `harness-${RIVALS[arm]}.json`),
+  );
   let sandbox = null;
   let started = false;
   // Claude Code's and OpenCode's batches hide the installed agent, which must stay a real folder to stay hidden.
@@ -3656,8 +3744,9 @@ async function run(out, options) {
               commandHiding(options.harness, hidden, forkCommands());
           }
           if (why === null && hidesAgent) why = installUnreal(wallsRecord()?.folder);
-          if (why === null && options.harness !== "wrangler" && !team)
-            sandbox = await confinement();
+          // A rival's task unit is confined as the zone's; a team batch's holds no provider key.
+          if (why === null && options.harness !== "wrangler" && (!team || rivals.length > 0))
+            sandbox = await confinement({ key: !team });
           if (why === null) {
             filterAt = filterState();
             resolverAt = containerState(FILTER.resolver);
@@ -3722,6 +3811,7 @@ async function run(out, options) {
         zoneBusy() ??
         wallsDrift({ as: USER, node: nodeBin, agent: record.agentHash }) ??
         harnessDrift(pin, nodeBin) ??
+        rivalPins.map((one) => harnessDrift(one, nodeBin)).find((why) => why !== null) ??
         sandboxDrift(sandbox) ??
         filterDown(filterAt) ??
         resolverDown(resolverAt) ??
@@ -3739,6 +3829,8 @@ async function run(out, options) {
       }
       let stop = null;
       let undispatched = false;
+      let meterRun = null;
+      let meterToken = null;
       try {
         const source = sourceOf(WORK, task.repo);
         const problems = taskProblems(source, task);
@@ -3765,19 +3857,55 @@ async function run(out, options) {
         // the rules walls wrote, or the task isn't dispatched.
         const late = filterDown(filterAt) ?? resolverDown(resolverAt) ?? nftDrift() ?? viewDrift();
         if (late !== null) throw new Undispatched(`before ${task.id}'s dispatch: ${late}`);
+        // Every team run on the metering proxy, its cost of record (ADR-team-benchmark.md, decision 4): a run of its own,
+        // its token where the arm's agents read it, never a provider's key. A meter that won't open it stops the batch.
+        const rival = team ? (RIVALS[task.arm] ?? null) : null;
+        if (team) record.harness = rival ?? "team";
+        if (team && !dry) {
+          meterRun = meterRunFor(task, budget);
+          try {
+            meterToken = await meterOpen(meterRun);
+            putToken(meterToken);
+          } catch (error) {
+            throw new Undispatched(`before ${task.id}'s dispatch: ${error.message}`);
+          }
+          record.meter = {
+            run: meterRun.run,
+            client: meterRun.client,
+            upstream: meterRun.upstreams[0],
+            capUsd: meterRun.capUsd,
+          };
+        }
         write(dispatched, { startedAt: record.startedAt, before });
         const { entries: given, ...ran } =
           options.harness === "wrangler"
             ? await wrangler(task, copies.project, log)
-            : team
-              ? await teamDispatch(task, copies.project, budget, log, dry ? DRY_AGENT : undefined)
-              : await headless(options.harness, task, copies.project, log, {
+            : rival !== null
+              ? await headless(rival, task, copies.project, log, {
                   out,
                   peak: record.peak,
                   node: options.node,
                   sandbox,
-                });
+                  cap: TEAM_CAP_MS,
+                  meter: meterRun.base,
+                  tokenFile: METER_TOKEN,
+                })
+              : team
+                ? await teamDispatch(task, copies.project, budget, log, dry ? DRY_AGENT : undefined)
+                : await headless(options.harness, task, copies.project, log, {
+                    out,
+                    peak: record.peak,
+                    node: options.node,
+                    sandbox,
+                  });
         Object.assign(record, ran);
+        // The meter's own count, once the run's requests have ended (its agents stopped): the cost of record; the
+        // harness's own estimate kept beside it, and the requests the meter refused for a slot or a cap.
+        if (meterToken !== null) {
+          const closed = await meterClose(meterToken);
+          meterToken = null;
+          Object.assign(record.meter, closed);
+        }
         // A filter or resolver that died or started again while the task ran, walls' rules a reload took out or the zone's
         // view drifted, may have failed its fetches: the runner's error, not the agent's, and the batch stops. A zone the
         // runner stopped has no view; the next run's is checked before it starts.
@@ -3823,7 +3951,8 @@ async function run(out, options) {
           );
           record.transcript = "read";
           record.looks = looks(entries, {
-            project: team ? [teamFolder(record.runId), copies.project] : copies.project,
+            project:
+              team && rival === null ? [teamFolder(record.runId), copies.project] : copies.project,
             zone: ZONE,
             zones: hostZones(),
             aboutZones: REPOS[task.repo].aboutZones === true,
@@ -3831,9 +3960,14 @@ async function run(out, options) {
           record.taint = record.looks.length > 0 ? "tainted" : "clean";
           Object.assign(record, cost(entries));
         }
-        const patch = team
-          ? branchTaken(copies.project, task, teamBranch(record.runId), record)
-          : agentPatch(copies.project, task, { enter: zoneEnter() });
+        if (record.meter !== undefined) {
+          record.usdHarness = record.usd ?? null;
+          record.usd = typeof record.meter.spentUsd === "number" ? record.meter.spentUsd : null;
+        }
+        const patch =
+          team && rival === null
+            ? branchTaken(copies.project, task, teamBranch(record.runId), record)
+            : agentPatch(copies.project, task, { enter: zoneEnter() });
         // Not captured at all (past its bound, or not started): the runner's failure, not the agent's.
         if (patch.code === -1)
           throw new Error(
@@ -3927,6 +4061,17 @@ async function run(out, options) {
         });
         undispatched = error instanceof Undispatched;
       }
+      // A run that threw still closes its meter run, so what it spent is read; its token goes either way.
+      if (meterToken !== null) {
+        try {
+          Object.assign(record.meter, await meterClose(meterToken));
+          record.usd = typeof record.meter.spentUsd === "number" ? record.meter.spentUsd : null;
+        } catch (error) {
+          record.meter.closeError = String(error.message ?? error).slice(0, 300);
+          stop ??= `${task.id}'s meter run couldn't be closed: ${record.meter.closeError}`;
+        }
+      }
+      if (team && !dry) clearToken();
       if (!undispatched) {
         // A dry run's verdict counts for nothing: its outcome is its own, how its run ended kept beside it.
         if (dry && record.outcome !== "error")
