@@ -27,7 +27,8 @@ still applies. Where it and this file differ, this file wins. The bar is the own
   find one, stop and tell the owner so it gets rotated. The owner's threads are private too: a dev server for a proof runs
   with `--home-dir <scratch folder>` and `--no-seed`, since its first start otherwise copies the live database in.
 - **Decisions.** A new dependency, service or abstraction needs a measured reason, recorded in the pull request. A
-  decision that outlives its pull request gets an ADR: context, the decision, alternatives and consequences.
+  decision that outlives its pull request gets an ADR in [fork/adr/](adr/README.md): context, the decision, alternatives
+  and consequences.
 - **Pull requests.** Open them with `gh pr create --repo amiriteorg/invincible`: a bare `gh pr create` in a clone with an
   `upstream` remote can open in upstream's repository. Each states problem, solution, scope, risks, compatibility, test
   evidence and rollback, with before-and-after screenshots for a visible change. A person, or the orchestrator acting for
