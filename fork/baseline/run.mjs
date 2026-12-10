@@ -37,6 +37,8 @@ import {
   teamSummary,
   teamTable,
   teamUnits,
+  balanceFloorStop,
+  dayCapStop,
   ALL_ARMS,
   ARMS,
   RIVALS,
@@ -442,6 +444,15 @@ export function agentPatch(project, task, { enter = [], timeout = 300_000 } = {}
     task.parent,
   ];
   return exec(command[0], command.slice(1), { max: 512 << 20, timeout });
+}
+
+/** A batch's records so far, as its tasks/ folder holds them: the day cap counts their meter spend. */
+function batchRecords(out) {
+  const folder = NodePath.join(out, "tasks");
+  if (!NodeFS.existsSync(folder)) return [];
+  return NodeFS.readdirSync(folder)
+    .filter((name) => name.endsWith(".json"))
+    .map((name) => JSON.parse(NodeFS.readFileSync(NodePath.join(folder, name), "utf8")));
 }
 
 /** Where the arm's agents read their run's meter token (agent-team.sh's --api-key-file, a rival's launch). */
@@ -3454,6 +3465,7 @@ function parseOptions(argv) {
     else if (argv[index] === "--manifest") options.manifest = argv[++index];
     else if (argv[index] === "--harness") options.harness = argv[++index];
     else if (argv[index] === "--arms") options.arms = argv[++index].split(",");
+    else if (argv[index] === "--day-cap-usd") options.dayCapUsd = Number(argv[++index]);
     else rest.push(argv[index]);
   }
   // A team batch's tasks are the team's manifest's, unless another is named.
@@ -3827,6 +3839,30 @@ async function run(out, options) {
         write(stopped, `${stop}\n`);
         process.exitCode = 1;
         break;
+      }
+      // A team run starts only above the balance's floor (its meter cap and the reserve, as the rig's guard), and within
+      // the evals' day cap: a stop over either is before the run, no record, no arm's failure. The floor stands for a person.
+      if (team && !dry) {
+        const capUsd = meterRunFor(task, budget).capUsd;
+        const floor = balanceFloorStop(before, { capUsd });
+        const day =
+          floor === null
+            ? dayCapStop(batchRecords(out), {
+                now: new Date(),
+                capUsd,
+                dayCapUsd: options.dayCapUsd,
+              })
+            : null;
+        if (floor !== null || day !== null) {
+          const halt =
+            floor !== null
+              ? `${BALANCE_STOP}before ${task.id}: ${floor}`
+              : `before ${task.id}: ${day}`;
+          log(`the batch stops: ${halt}`);
+          write(stopped, `${halt}\n`);
+          process.exitCode = 1;
+          break;
+        }
       }
       let stop = null;
       let undispatched = false;

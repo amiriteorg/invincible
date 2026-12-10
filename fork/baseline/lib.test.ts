@@ -33,6 +33,8 @@ import {
   summarize,
   teamBranch,
   teamUnits,
+  balanceFloorStop,
+  dayCapStop,
   RIVALS,
   ALL_ARMS,
   teamPayload,
@@ -2236,5 +2238,48 @@ NodeTest.test(
       HARNESS_TITLES.team,
       "the team benchmark (three arms through the team workflow)",
     );
+  },
+);
+
+NodeTest.test(
+  "a team run starts only above the balance's floor and within the day's evals cap",
+  () => {
+    const usd = (dollars) => ({ currency: "USD", micros: Math.round(dollars * 1e6) });
+    // The floor: the run's meter cap and the rig's $5 reserve (bench/run.sh), in the account's own currency.
+    NodeAssert.equal(balanceFloorStop(usd(64.6), { capUsd: 4.5 }), null);
+    NodeAssert.equal(balanceFloorStop(usd(9.51), { capUsd: 4.5 }), null);
+    NodeAssert.match(
+      balanceFloorStop(usd(9.5), { capUsd: 4.5 }),
+      /holds 9\.50 USD, not more than the run's cap and the reserve \(9\.50\)/u,
+    );
+    NodeAssert.equal(
+      balanceFloorStop({ currency: "CNY", micros: 66_600_000 }, { capUsd: 4.5 }),
+      null,
+    );
+    NodeAssert.match(
+      balanceFloorStop({ currency: "CNY", micros: 66_400_000 }, { capUsd: 4.5 }),
+      /66\.40 CNY/u,
+    );
+    NodeAssert.match(balanceFloorStop(null, { capUsd: 4.5 }), /can't be read/u);
+    // The day's cap ($40 a UTC day): this batch's meter spend that day, a run not closed counted at its whole cap.
+    const now = new Date("2026-12-13T15:00:00Z");
+    const run = (startedAt, meter) => ({ startedAt, meter });
+    const records = [
+      run("2026-12-12T23:50:00Z", { spentUsd: 9 }),
+      run("2026-12-13T00:10:00Z", { spentUsd: 20 }),
+      run("2026-12-13T02:00:00Z", { capUsd: 4.5 }),
+      run("2026-12-13T03:00:00Z", undefined),
+    ];
+    NodeAssert.equal(dayCapStop(records, { now, capUsd: 4.5 }), null, "24.50 + 4.50 fits $40");
+    NodeAssert.match(
+      dayCapStop([...records, run("2026-12-13T04:00:00Z", { spentUsd: 12 })], { now, capUsd: 4.5 }),
+      /the day's evals cap: \$36\.50 spent on 2026-12-13 \(UTC\), and the next run may take \$4\.50, past \$40: resume with --out on the next UTC day/u,
+    );
+    NodeAssert.equal(
+      dayCapStop(records, { now: new Date("2026-12-14T00:01:00Z"), capUsd: 4.5 }),
+      null,
+      "a new UTC day",
+    );
+    NodeAssert.match(dayCapStop([], { now, capUsd: 4.5, dayCapUsd: 4 }), /past \$4/u);
   },
 );

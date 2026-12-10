@@ -1309,6 +1309,47 @@ const units = (micros) => (micros / 1_000_000).toFixed(2);
  * Why one task's spend from the balance stops the batch, or null: unread on either side, another currency, past the limit.
  * A team run's limit is its budget and half again, as a task's is its $1 and half again.
  */
+/** What the rig keeps in the account under any run (invincible-agent's bench/run.sh INVBENCH_BALANCE_RESERVE_USD). */
+export const BALANCE_RESERVE_USD = 5;
+
+/**
+ * Whether a team run may start on this balance (as the rig's balance guard): only with more than its meter cap and the
+ * reserve, in the account's own currency (BALANCE_LIMITS' rate). Why not, or null.
+ */
+export function balanceFloorStop(balance, { capUsd, reserveUsd = BALANCE_RESERVE_USD }) {
+  if (balance === null) return "the account's balance can't be read";
+  const rate = BALANCE_LIMITS[balance.currency] / BALANCE_LIMITS.USD;
+  const floor = Math.round((capUsd + reserveUsd) * 1_000_000 * rate);
+  return balance.micros > floor
+    ? null
+    : `the account holds ${units(balance.micros)} ${balance.currency}, not more than the run's cap and the reserve (${units(floor)}): a person tops it up first`;
+}
+
+/** The evals' spend cap a UTC day, across a team batch's runs (the orchestrator's, 10 Dec). */
+export const DAY_CAP_USD = 40;
+
+/**
+ * Whether a team run may start today within the day's cap: this batch's meter spend on this UTC day (a run its meter
+ * didn't close counted at its whole cap) and this run's cap. Why not, or null. A stop over it is no arm's failure: the
+ * batch stops before the run and goes on with --out the next day.
+ */
+export function dayCapStop(records, { now, capUsd, dayCapUsd = DAY_CAP_USD }) {
+  const day = now.toISOString().slice(0, 10);
+  const spent = records
+    .filter(
+      (record) => typeof record.startedAt === "string" && record.startedAt.slice(0, 10) === day,
+    )
+    .reduce((sum, record) => {
+      const meter = record.meter;
+      if (typeof meter?.spentUsd === "number") return sum + meter.spentUsd;
+      if (typeof meter?.capUsd === "number") return sum + meter.capUsd;
+      return sum;
+    }, 0);
+  return spent + capUsd > dayCapUsd + 1e-9
+    ? `the day's evals cap: $${spent.toFixed(2)} spent on ${day} (UTC), and the next run may take $${capUsd.toFixed(2)}, past $${dayCapUsd}: resume with --out on the next UTC day`
+    : null;
+}
+
 export function overspent(before, after, { budgetUsd = 1, per = "task" } = {}) {
   if (before === null || after === null) {
     return `the account's balance couldn't be read, so a ${per}'s spend can't be held`;
