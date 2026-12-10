@@ -18,8 +18,12 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ULTRA=$(dirname "$HERE")
 U=invci NAME=invincible-ultra VERSION=2.338.2 SUM=baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40
 UNIT=actions.runner.amiriteorg.$NAME.service R=/home/$U/runner
-# The runner stops or restarts below, ending whatever it runs (its drop-in's KillMode=mixed): never under a gate's job.
-if pgrep -x Runner.Worker > /dev/null; then echo "a gate's job runs (Runner.Worker): again when it's done" >&2; exit 1; fi
+# The runner stops here and starts again at the end, ending whatever it runs (its drop-in's KillMode=mixed): never under a
+# job of its own (this runner's workers alone; another runner's job doesn't hold root up). Idle, then stopped at once, so no
+# job is admitted while this installs. One admitted in the moment between the two is lost and runs again; a deploy or
+# rollback it started runs in a unit of its own (deploy.sh, rollback.sh), so it's never cut in half.
+if pgrep -u "$U" -x Runner.Worker > /dev/null; then echo "a gate's job runs (Runner.Worker): again when it's done" >&2; exit 1; fi
+if systemctl is-active --quiet "$UNIT"; then systemctl stop "$UNIT"; fi
 
 id "$U" > /dev/null 2>&1 || useradd --create-home --shell /bin/bash --user-group --comment "Invincible CI runner" "$U"
 [ "$(id -Gn "$U")" = "$U" ] || { echo "$U is in another group: $(id -Gn "$U")" >&2; exit 1; }

@@ -778,13 +778,21 @@ NodeTest.test(
     // The drop-in's, after the unit's own KillMode=process (svc.sh's), is the one systemd takes.
     const lines = setup.split("\n");
     NodeAssert.ok(lines.indexOf("KillMode=process") < lines.indexOf("KillMode=mixed"));
-    // And setup.sh refuses while a job runs, before it stops or restarts the unit: mixed would end that job.
+    // And setup.sh refuses while a job of this runner's runs, then stops the unit at once, before it installs anything:
+    // mixed would end a running job, and a stopped runner admits none while setup works.
     const refuses = lines.findIndex((line) =>
-      line.startsWith("if pgrep -x Runner.Worker > /dev/null; then"),
+      line.startsWith('if pgrep -u "$U" -x Runner.Worker > /dev/null; then'),
     );
-    NodeAssert.ok(refuses > 0, "setup.sh refuses while a job runs");
+    NodeAssert.ok(refuses > 0, "setup.sh refuses while this runner's job runs");
+    NodeAssert.equal(
+      lines[refuses + 1],
+      'if systemctl is-active --quiet "$UNIT"; then systemctl stop "$UNIT"; fi',
+      "stopped right after",
+    );
     const touches = lines.findIndex((line) => /systemctl (stop|restart) "\$UNIT"/u.test(line));
-    NodeAssert.ok(refuses < touches, "before the unit is stopped or restarted");
+    NodeAssert.equal(touches, refuses + 1, "nothing stops or restarts it before the check");
+    const installs = lines.findIndex((line) => /^(install|useradd|id "\$U")\b/u.test(line));
+    NodeAssert.ok(refuses + 1 < installs, "stopped before anything is installed");
   },
 );
 
@@ -939,5 +947,84 @@ NodeTest.test(
       "/etc/systemd/system/invz-runner-health.timer fork/ultra/runner/invz-runner-health.timer",
     ])
       NodeAssert.ok(drift.split("\n").includes(line) || drift.includes(`${line}"`), line);
+  },
+);
+
+// 10 Dec: a deploy or rollback the runner's job started ran in the runner's cgroup, so a stop or restart of the runner
+// (KillMode=mixed) would SIGKILL it between go_back's steps and leave the zone half-switched. Each runs in a unit of its own.
+NodeTest.test(
+  "the deploy and the rollback run in a unit of their own, outside the runner's cgroup",
+  () => {
+    for (const [script, args] of [
+      ["deploy.sh", ["inv2a", "0123456789abcdef0123456789abcdef01234567"]],
+      ["rollback.sh", ["inv2a", "--now"]],
+      ["rollback.sh", ["inv2a"]],
+    ] as const) {
+      const text = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "runner", script), "utf8").split(
+        "\n",
+      );
+      const reexec = text.findIndex((line) => line.includes("INVZ_OWN_UNIT"));
+      const work = text.findIndex((line) => line.startsWith('[ "$(id -u)" = 0 ]'));
+      NodeAssert.ok(reexec > 0 && reexec < work, `${script}: the re-exec before any work`);
+      const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-own-unit-"));
+      try {
+        const called = NodePath.join(dir, "called");
+        NodeFS.writeFileSync(
+          NodePath.join(dir, "systemd-run"),
+          `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a"; done > '${called}'\nexit 3\n`,
+          { mode: 0o755 },
+        );
+        NodeFS.writeFileSync(
+          NodePath.join(dir, "journalctl"),
+          "#!/bin/sh\necho 'what the unit said'\n",
+          {
+            mode: 0o755,
+          },
+        );
+        const ran = NodeChildProcess.spawnSync(
+          "bash",
+          [NodePath.join(ULTRA_DIR, "runner", script), ...args],
+          {
+            encoding: "utf8",
+            env: { PATH: `${dir}:/usr/bin:/bin` },
+          },
+        );
+        // Its unit's exit code, and what it said, are the job's.
+        NodeAssert.equal(ran.status, 3, `${script} ${args.join(" ")}: ${ran.stderr}`);
+        NodeAssert.match(ran.stdout, /^what the unit said$/mu);
+        const argv = NodeFS.readFileSync(called, "utf8").trimEnd().split("\n");
+        for (const flag of [
+          "--wait",
+          "--collect",
+          "--quiet",
+          "--expand-environment=no",
+          "--setenv=INVZ_OWN_UNIT=1",
+          "KillMode=control-group",
+          "StandardOutput=journal",
+          "StandardError=journal",
+        ])
+          NodeAssert.ok(argv.includes(flag), `${script}: ${flag}`);
+        NodeAssert.ok(
+          argv.some((one) => /^--unit=invz-(deploy|rollback)-\d+$/u.test(one)),
+          argv.join(" "),
+        );
+        // The script itself, then its arguments exactly as given.
+        const at = argv.findIndex((one) => one.endsWith(`runner/${script}`));
+        NodeAssert.deepEqual(argv.slice(at + 1), [...args]);
+      } finally {
+        NodeFS.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    // Inside its own unit it doesn't go again: it gets on with its work (here, refused as no root).
+    const inside = NodeChildProcess.spawnSync(
+      "bash",
+      [NodePath.join(ULTRA_DIR, "runner/rollback.sh"), "inv2a"],
+      {
+        encoding: "utf8",
+        env: { PATH: "/usr/bin:/bin", INVZ_OWN_UNIT: "1" },
+      },
+    );
+    NodeAssert.equal(inside.status, 1);
+    NodeAssert.match(inside.stderr, /as root/u);
   },
 );

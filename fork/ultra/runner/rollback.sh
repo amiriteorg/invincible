@@ -8,6 +8,16 @@
 # must answer and run 2 minutes with no restart. Nothing of the commit's runs here.
 set -euo pipefail
 umask 022
+# In a unit of its own, never the CI runner's cgroup: a stop or restart of the runner (its KillMode=mixed) would SIGKILL
+# it mid-switch and leave the zone half-moved. Its output goes to the journal, not a pipe to the job (a job killed
+# mid-way would break the pipe and so the rollback); the job gets its exit code, and its log once it ends.
+if [ -z "${INVZ_OWN_UNIT:-}" ]; then
+  unit=invz-rollback-$(date +%s%N) rc=0
+  systemd-run --quiet --wait --collect --expand-environment=no --unit="$unit" --setenv=INVZ_OWN_UNIT=1 \
+    -p KillMode=control-group -p StandardOutput=journal -p StandardError=journal "$0" "$@" || rc=$?
+  journalctl -q -u "$unit" -o cat --no-pager || true
+  exit "$rc"
+fi
 [ "$(id -u)" = 0 ] || { echo "as root" >&2; exit 1; }
 ZONE=${1:?zone} NOW=${2:-}
 # Turns under way end first, 20 minutes at most, as before a release's restart; --now goes back at once, ending them.
