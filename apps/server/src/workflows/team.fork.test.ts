@@ -271,7 +271,12 @@ const setup = Effect.fn("teamForkTest.setup")(function* (
           Layer.provide(
             Layer.succeed(
               WorkflowThreads,
-              WorkflowThreads.of({ usage: () => Effect.succeed(USED) }),
+              // It reads usage alone: it posts nothing and asks no thread's provider.
+              WorkflowThreads.of({
+                usage: () => Effect.succeed(USED),
+                post: () => Effect.void,
+                provider: () => Effect.succeed(null),
+              }),
             ),
           ),
           Layer.provide(Layer.succeed(WorkflowHome, { dir: home })),
