@@ -226,13 +226,20 @@ export function ProjectBotsPanel({
   readonly onOpenDefinitions: () => void;
 }) {
   const allProjects = useProjects();
+  const routed = project !== null && project.trim() !== "" ? project : null;
+  // Without a project in the route the panel takes the first active one and keeps it: an archive
+  // elsewhere must not retarget an open draft. Only picking a project changes it.
+  const [fallback, setFallback] = useState<string | null>(null);
+  const firstActive =
+    allProjects.find((entry) => entry.environmentId === environmentId && entry.archivedAt == null)
+      ?.workspaceRoot ?? null;
+  if (routed === null && fallback === null && firstActive !== null) setFallback(firstActive);
+  const selectedProject = routed ?? fallback ?? firstActive;
   const envProjects = allProjects.filter(
     (entry) =>
       entry.environmentId === environmentId &&
-      (entry.archivedAt == null || entry.workspaceRoot === project),
+      (entry.archivedAt == null || entry.workspaceRoot === selectedProject),
   );
-  const selectedProject =
-    project !== null && project.trim() !== "" ? project : (envProjects[0]?.workspaceRoot ?? null);
   const selectedProjectEntry = envProjects.find((entry) => entry.workspaceRoot === selectedProject);
 
   const providers = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));

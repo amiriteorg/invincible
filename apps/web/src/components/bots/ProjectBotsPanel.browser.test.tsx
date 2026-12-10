@@ -104,6 +104,7 @@ const state = vi.hoisted(() => ({
   canOperateTrue: null as ReturnType<typeof Atom.make<boolean>> | null,
   canOperateFalse: null as ReturnType<typeof Atom.make<boolean>> | null,
   providersAtom: null as ReturnType<typeof Atom.make<ReadonlyArray<ServerProvider>>> | null,
+  archivedFirst: false,
 }));
 
 const canOperateTrue = Atom.make(true);
@@ -121,7 +122,7 @@ vi.mock(import("../../state/entities"), async (original) => ({
       id: ProjectId.make("proj-1"),
       title: "Invincible",
       workspaceRoot: projectPath,
-      archivedAt: null,
+      archivedAt: state.archivedFirst ? "2026-12-10T00:00:00.000Z" : null,
       pinned: false,
       scripts: [],
     } as never,
@@ -234,6 +235,7 @@ function reset(list: BotsListResult | null) {
   state.deferSend = null;
   state.canOperateFlag = true;
   state.canWriteSourceControl = true;
+  state.archivedFirst = false;
   state.refresh.mockReset();
 }
 
@@ -357,6 +359,29 @@ describe("ProjectBotsPanel", () => {
       .toHaveAttribute("aria-disabled", "true");
     await screen.getByRole("option", { name: /Answer in room/ }).click();
     await screen.getByRole("button", { name: "Cancel" }).click();
+  });
+
+  it("keeps the project it fell back to while a draft is open, though another client archives it", async () => {
+    reset(populatedList);
+    await using _ = await desktop();
+    const panel = () => (
+      <ProjectBotsPanel
+        environmentId={environmentId}
+        project={null}
+        onSelectProject={vi.fn()}
+        onOpenRun={vi.fn()}
+        onOpenDefinitions={vi.fn()}
+      />
+    );
+    await using screen = await render(panel());
+    const composer = screen.getByRole("textbox", { name: "Room message" });
+    await composer.fill("@docs for the first project");
+
+    state.archivedFirst = true;
+    await screen.rerender(panel());
+    await screen.getByRole("button", { name: "Send", exact: true }).click();
+    expect(state.calls.length).toBe(1);
+    expect((state.calls[0]!.input as { readonly project: string }).project).toBe(projectPath);
   });
 
   it("refuses Codex and auto-uncaps Antigravity in Add bot, and preserves agent.options on Edit", async () => {
