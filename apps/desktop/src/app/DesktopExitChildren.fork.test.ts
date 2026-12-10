@@ -20,6 +20,14 @@ const procState = (pid: number) => {
 
 const isRunning = (pid: number) => !["Z", "X", "gone"].includes(procState(pid));
 
+// The state alone can't say whether SIGKILL was sent (a fresh, unsignalled sleep can be R); a set
+// bit 9 (0x100) in these pending masks says one is queued.
+const pendingSignals = (pid: number) =>
+  readOr(`/proc/${pid}/status`, "")
+    .split("\n")
+    .filter((line) => line.startsWith("SigPnd:") || line.startsWith("ShdPnd:"))
+    .join(" ");
+
 const readOr = (path: string, fallback: string) => {
   try {
     return NodeFS.readFileSync(path, "utf8");
@@ -70,7 +78,7 @@ describe.runIf(NodeFS.existsSync("/proc/self/task"))(
 
         expect(
           isRunning(zygote.pid!),
-          `zygote ${zygote.pid} state=${procState(zygote.pid!)} (S: never signalled, R/D: signalled, slow) ` +
+          `zygote ${zygote.pid} state=${procState(zygote.pid!)} ${pendingSignals(zygote.pid!)} ` +
             `cmdline=${JSON.stringify(readOr(`/proc/${zygote.pid}/cmdline`, "gone"))} ` +
             `before: task children=${listed} parent scan=${scanned}; ` +
             `after: task children=${taskChildren(process.pid).includes(zygote.pid!)} parent scan=${childrenByParentScan(process.pid).includes(zygote.pid!)}`,
