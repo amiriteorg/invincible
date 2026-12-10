@@ -127,10 +127,13 @@ The bounds are the same for every arm:
 - `maxParts` is 4 and `rounds` 3.
 - **The balance's stop** per run is its budget and half again ($7.50 for the calibration's), where the baseline's is
   $1.50 a task.
-- **IA's cap a session** is the run's budget (X, or $5 for the calibration's arms): the `team` harness's launcher passes
-  it as `--max-budget-usd`, where `agent.sh` passes $1. B is one session, while A's and C's parts each have one of their
-  own, so a $1 cap would stop B at $1 of its budget. The workflow's spend check and the balance's stop stay the bounds
-  that bind. The other harnesses keep $1.
+- **IA's cap a session** has two layers. The `team` harness's launcher passes the full run budget (X, or $5 for the
+  calibration's arms) as `--max-budget-usd` where `agent.sh` passes $1, so B (one session) gets its full X instead of
+  stopping at $1. In addition, `run.mjs` sets `ceiling: true` on the team agent spec, so when A or C splits into parts,
+  `team.mjs` (`splitBudget`) gives each party (each part, plus A's integrator) a tighter fixed ACP spend ceiling of
+  `floor((X - plannerSpend) / parties)` down to whole cents; a party can therefore stop at its fixed share while budget
+  remains unused by other parties. The workflow's spend check and the balance's stop remain the outer bounds. The other
+  harnesses keep $1.
 - **IA's time a prompt** is T, 90 minutes (`--timeout 5400`, where `agent.sh` passes 45 minutes), so T alone bounds a
   run's time: B's one prompt holds the whole task, where A's and C's parts each hold a share. The other harnesses keep
   45 minutes. `zone.sh walls --harness team --budget <usd>` writes both into the launcher.
@@ -149,8 +152,33 @@ A harness `team` in `run.mjs`, with the baseline's zone, walls, copies, check, s
 - `zone.sh run --harness team --manifest team-manifest.json` runs each task's three arms back to back, in one of three
   turns (ABC, BCA, CAB). Over the batch's tasks, the calibration apart (ABC), each turn is dealt alike and the rest to
   turns the seed picks, none twice: each arm runs first, second and third as evenly as the count allows (2 or 3 times
-  each of 7). The seed is the run's folder name (so a resume of the same tasks keeps the order, and a held-out batch's
-  folder is named from its pinned seed text). Each run's place is in
+  each of 7). The seed is the run's folder basename, so a resume of the same tasks keeps the order. Because
+  `zone.sh run` creates a UTC timestamp folder when `--out` is omitted and requires an existing `meta.json` under
+  `/var/lib/invz-baseline/runs/<name>` when `--out` is given, start a held-out batch in a folder named from its pinned
+  seed text by pre-creating that directory and its matching `meta.json` (`commit`, `harness: "team"`, `budget: "<X>"`,
+  `date`, `agent`, `egress`) before launching:
+  ```sh
+  OUT="/var/lib/invz-baseline/runs/<seed>"
+  install -d -m 700 "$OUT"
+  python3 -I - "$OUT/meta.json" "<installed-40-hex-commit>" "<X>" "$(cat /var/lib/invz-baseline/egress-github 2>/dev/null || echo unknown)" <<'PY'
+  import datetime, json, sys
+  out, commit, budget, egress = sys.argv[1:5]
+  json.dump({
+      "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+      "commit": commit,
+      "harness": "team",
+      "budget": budget,
+      "agent": f"invincible-agent at {commit}, ACP, its default mode, through the team workflow, --max-budget-usd {budget} --timeout 5400",
+      "egress": (
+          "the baseline filter refused the task repositories to the zone's clients, from the zone and a task's unit"
+          if egress == "refused"
+          else f"GitHub answered the zone's user with {egress}"
+      ),
+  }, open(out, "w"), indent=2)
+  PY
+  fork/baseline/zone.sh run --out "$OUT" --harness team --manifest <manifest>
+  ```
+  Each run's place is in
   its record and the report. The time of day, DeepSeek's load and its prefix cache (below) fall on all three alike.
   One run at a time: the account's balance is read per run, and a run's parts already work at once.
 - **The calibration task goes first,** its three arms alone, at $5 and T. X comes from its B run, and the orchestrator
@@ -209,10 +237,12 @@ as it takes.
 Per run:
 
 - **Success:** the hidden check passed, every listed test run, within the budget: the run's priced spend (its cost of
-  record, below) known and at most X. A pass that spent more is over budget, a failure in the main table. The
-  workflow checks its budget only before a turn, and the team's parts each have a session capped at X, so parts
-  working at once can together spend past it within their turns where B, one session, stops at X: the same bound
-  is held after the run instead. The report shows the plain pass and each run's spend against X beside it.
+  record, below) known and at most X. A pass that spent more is over budget, a failure in the main table. The launcher
+  passes `--max-budget-usd X` as the outer per-session cap, while `ceiling: true` divides the remaining budget into a
+  tighter fixed ACP ceiling per party (`team.mjs` `splitBudget`) once A or C splits—so an individual party can stop at
+  its share while total spend is still below X, yet retries or a request crossing its ceiling can still push total run
+  spend past X: the same post-run `usd <= X` bound is held uniformly across all arms. The report shows the plain pass
+  and each run's spend against X beside it.
 - **Completed:** the run ended `tested` by itself; else its status (`failed`, `broken`), the question that ended it
   (`asked:<kind>`) or "over the cap". A run ended by a question is still scored: the hidden check takes its integration
   branch's last commit, as any run's. A part's work reaches that branch only once merged, so a run ended early can
