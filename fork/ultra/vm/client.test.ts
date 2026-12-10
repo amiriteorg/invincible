@@ -49,9 +49,12 @@ function standIn(
   };
   let gotFrame: (() => void) | null = null;
   let ended: (() => void) | null = null;
+  const open = new Set<NodeNet.Socket>();
   const server = NodeNet.createServer((conn) => {
     seen.connections += 1;
     seen.conn = conn;
+    open.add(conn);
+    conn.on("close", () => open.delete(conn));
     let data = Buffer.alloc(0);
     let lined = false;
     conn.on("data", (chunk) => {
@@ -82,7 +85,12 @@ function standIn(
   return {
     seen,
     listen: () => new Promise<void>((resolve) => server.listen(socket, resolve)),
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+    // A test that fails with its client still connected ends here too: server.close waits for every connection.
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        for (const conn of open) conn.destroy();
+      }),
     frameOf: (kind: string) =>
       new Promise<Buffer>((resolve) => {
         const look = () => {
@@ -168,9 +176,10 @@ function client(
   let stderr = "";
   child.stdout.on("data", (chunk) => (stdout += chunk));
   child.stderr.on("data", (chunk) => (stderr += chunk));
-  const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) =>
-    child.on("exit", (code, signal) => resolve({ code, signal })),
-  );
+  const exited = new Promise<{ code: number | null; signal: string | null }>((resolve, reject) => {
+    child.on("close", (code, signal) => resolve({ code, signal }));
+    child.on("error", reject);
+  });
   return {
     child,
     exited,
@@ -320,7 +329,7 @@ NodeTest.test(
 
 NodeTest.test(
   "the frames in the same read as the broker's answer are kept, the command's whole run, and E still goes",
-  { ...NEEDS_PYTHON, timeout: 20_000 },
+  NEEDS_PYTHON,
   async (t) => {
     const w = world();
     // All of it with the answer: lost, the client would wait for an exit that never comes.
@@ -344,7 +353,7 @@ NodeTest.test(
 NodeTest.test(
   "a frame the client can't take ends it as refused: a Z that isn't 4 bytes, one longer than a frame may be, one of a kind it doesn't know",
   // Its size is read before its body: read the other way round, the client would wait for a body that never comes.
-  { ...NEEDS_PYTHON, timeout: 30_000 },
+  NEEDS_PYTHON,
   async (t) => {
     const w = world();
     for (const [sent, why] of [

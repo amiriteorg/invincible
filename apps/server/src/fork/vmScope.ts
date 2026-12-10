@@ -188,10 +188,23 @@ function rootsFile(
 
 /** A small file's text, or null where there is none to read. */
 const small = (path: string) => {
+  let fd: number;
   try {
-    return NodeFS.statSync(path).size > 4096 ? null : NodeFS.readFileSync(path, "utf8");
+    // Never waits: a FIFO opened so returns at once, and is no file to read.
+    fd = NodeFS.openSync(
+      path,
+      NodeFS.constants.O_RDONLY | NodeFS.constants.O_NONBLOCK | NodeFS.constants.O_NOFOLLOW,
+    );
   } catch {
     return null;
+  }
+  try {
+    const stat = NodeFS.fstatSync(fd);
+    return stat.isFile() && stat.size <= 4096 ? NodeFS.readFileSync(fd, "utf8") : null;
+  } catch {
+    return null;
+  } finally {
+    NodeFS.closeSync(fd);
   }
 };
 
@@ -216,6 +229,7 @@ function repositoryOf(
     if (stat !== null) {
       if (stat.isSymbolicLink()) return { ambiguous: `${dotgit} is a symlink` };
       if (stat.isDirectory()) return { holder: at };
+      if (!stat.isFile()) return { ambiguous: `${dotgit} is neither a file nor a folder` };
       const named = /^gitdir: (.+)$/m.exec(small(dotgit) ?? "")?.[1]?.trim();
       if (named === undefined) return { ambiguous: `${dotgit} names no gitdir` };
       const gitdir = NodePath.resolve(at, named);
