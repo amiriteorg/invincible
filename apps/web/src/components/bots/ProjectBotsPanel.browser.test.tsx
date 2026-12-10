@@ -522,6 +522,50 @@ describe("ProjectBotsPanel", () => {
     expect(recoveredInput.text).toBe("@docs failed first");
     expect(recoveredInput.idempotencyKey).toBe(failedInput.idempotencyKey);
     await expect.element(composer).toHaveValue("@docs newer draft");
+
+    // While a failed message waits, Send stays off, so a second failure can't replace the first (CodeRabbit
+    // r4866338849); the newer draft is kept.
+    state.calls = [];
+    state.holdSend = true;
+    await composer.fill("@docs message A");
+    await screen.getByRole("button", { name: "Send", exact: true }).click();
+    await composer.fill("@docs message B");
+    state.fail = "server hiccup";
+    state.deferSend?.();
+    await expect
+      .element(screen.getByRole("button", { name: "Retry failed message" }))
+      .toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
+    await expect.element(composer).toHaveValue("@docs message B");
+    expect(state.calls.length).toBe(1);
+
+    // A retry that starts the run but can't post it keeps the message and its key for another retry (CodeRabbit
+    // r4866338861); posting it then clears it.
+    const keyA = (state.calls[0]!.input as { readonly idempotencyKey: string }).idempotencyKey;
+    state.holdSend = false;
+    state.fail = null;
+    state.sendResponse = {
+      runId: "run-room-a",
+      kind: "message",
+      posted: false,
+      postError: "room thread locked",
+    };
+    await screen.getByRole("button", { name: "Retry failed message" }).click();
+    await expect
+      .element(screen.getByRole("button", { name: "Retry failed message" }))
+      .toBeVisible();
+    state.sendResponse = { runId: "run-room-a", kind: "message", posted: true };
+    await screen.getByRole("button", { name: "Retry failed message" }).click();
+    expect(
+      state.calls
+        .slice(1)
+        .map((one) => (one.input as { readonly idempotencyKey: string }).idempotencyKey),
+    ).toEqual([keyA, keyA]);
+    await expect
+      .element(screen.getByRole("button", { name: "Retry failed message" }))
+      .not.toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+    await expect.element(composer).toHaveValue("@docs message B");
   });
 
   it("renders loading, error, empty, and read-only/offline states and supports keyboard focus and shortcuts", async () => {

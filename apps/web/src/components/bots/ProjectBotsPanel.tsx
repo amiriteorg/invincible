@@ -351,7 +351,9 @@ export function ProjectBotsPanel({
           pendingSendKeyRef.current = null;
         }
       }
-      if (options?.clearFailedOnSuccess) {
+      // A retried message whose run started but didn't reach the room stays, with its key, for another retry rather
+      // than a fresh send that would start a second run; posting it clears it.
+      if (options?.clearFailedOnSuccess && result.value.posted !== false) {
         setFailedMessage(null);
       }
       setLastSent({ summary: label, runId: result.value.runId });
@@ -429,7 +431,7 @@ export function ProjectBotsPanel({
   const handleComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
       event.preventDefault();
-      if (canSend && composerText.trim() !== "") {
+      if (canSendNew && composerText.trim() !== "") {
         dispatchRoomText(composerText, "Sent to room", true);
       }
     }
@@ -442,6 +444,8 @@ export function ProjectBotsPanel({
     data.workflowsEnabled &&
     data.roomWorkflowRegistered;
   const canSend = canCompose && !sending;
+  // A failed message waits for Retry or Discard before another is sent, so a second failure can't replace it.
+  const canSendNew = canSend && failedMessage === null;
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both">
@@ -516,7 +520,8 @@ export function ProjectBotsPanel({
         {actionError || failedMessage ? (
           <Alert variant="error" size="compact">
             <AlertDescription>
-              {actionError ?? "A previous room message failed to send while you typed a new draft."}
+              {actionError ??
+                "A room message failed to send. Retry or discard it before sending another."}
             </AlertDescription>
             {failedMessage !== null ? (
               <AlertAction>
@@ -538,6 +543,17 @@ export function ProjectBotsPanel({
                   }}
                 >
                   Copy failed message
+                </Button>
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  type="button"
+                  onClick={() => {
+                    setFailedMessage(null);
+                    setActionError(null);
+                  }}
+                >
+                  Discard failed message
                 </Button>
               </AlertAction>
             ) : null}
@@ -718,7 +734,7 @@ export function ProjectBotsPanel({
                     <Button
                       size="sm"
                       type="button"
-                      disabled={!canSend || composerText.trim() === ""}
+                      disabled={!canSendNew || composerText.trim() === ""}
                       onClick={() => dispatchRoomText(composerText, "Sent to room", true)}
                     >
                       <SendIcon />
