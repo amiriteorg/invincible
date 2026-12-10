@@ -55,8 +55,14 @@ const yes = (cwd, args) =>
   );
 // Long enough for a large push on a slow link: a transport that never answers ends here, not never.
 const PUSH_DEADLINE_MS = 10 * 60 * 1000;
+// What a push said, its last 64 KiB: a remote's hook can say a great deal, for as long as the push runs.
+const PUSH_SAID_KEPT = 64 * 1024;
+// How long a push that has ended waits for the rest of what it said, which a process it left behind may keep open.
+const PUSH_SAID_GRACE_MS = 1000;
 
-// git in a process group of its own, so a push given up on stops the transport it started (ssh) with it.
+// git in a process group of its own, so a push given up on stops the transport it started (ssh) with it. It settles
+// when git itself has ended, not when its stderr closes: a process its transport started outside the group (an ssh
+// master kept for reuse) can hold that open long after.
 const pushWithin = (cwd, args, deadlineMs) =>
   new Promise((resolve, reject) => {
     const child = NodeChildProcess.spawn("git", [...HOST_GIT, ...args], {
@@ -67,21 +73,17 @@ const pushWithin = (cwd, args, deadlineMs) =>
     });
     let stderr = "";
     let expired = false;
-    child.stderr.setEncoding("utf8").on("data", (text) => (stderr += text));
-    const timer = setTimeout(() => {
-      expired = true;
-      try {
-        process.kill(-child.pid, "SIGKILL");
-      } catch {
-        // Gone already: its close says how it ended.
-      }
-    }, deadlineMs);
-    child.on("error", (error) => {
-      clearTimeout(timer);
-      reject(new Error(`git push: ${error.message}`));
+    let settled = false;
+    let grace;
+    child.stderr.setEncoding("utf8").on("data", (text) => {
+      stderr = (stderr + text).slice(-PUSH_SAID_KEPT);
     });
-    child.on("close", (code, signal) => {
+    const settle = (code, signal) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      clearTimeout(grace);
+      child.stderr.destroy();
       if (expired) {
         const seconds = Math.round(deadlineMs / 1000);
         reject(
@@ -89,7 +91,25 @@ const pushWithin = (cwd, args, deadlineMs) =>
         );
       } else if (code === 0) resolve();
       else reject(new Error(`git push: ${stderr.trim() || `ended ${code ?? signal}`}`));
+    };
+    const timer = setTimeout(() => {
+      expired = true;
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {
+        // Gone already: its exit says how it ended.
+      }
+    }, deadlineMs);
+    child.on("error", (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error(`git push: ${error.message}`));
     });
+    child.on("exit", (code, signal) => {
+      grace = setTimeout(() => settle(code, signal), PUSH_SAID_GRACE_MS);
+    });
+    child.on("close", (code, signal) => settle(code, signal));
   });
 
 const commonDir = (cwd) =>
