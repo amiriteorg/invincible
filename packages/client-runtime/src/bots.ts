@@ -309,3 +309,32 @@ export function botsUnsupportedByServer(error: string): boolean {
     error,
   );
 }
+
+/**
+ * What `bots.list` derives `ceilingInstanceIds` from: each provider's instance and driver, and an ACP instance's source
+ * and agent. A change means a fetched list's value is stale, so clients refresh `bots.list` when this changes.
+ */
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+export function botsCeilingSignature(
+  config: {
+    readonly providers: ReadonlyArray<{ readonly instanceId: string; readonly driver: string }>;
+    readonly settings: {
+      readonly providerInstances: Readonly<
+        Record<string, { readonly config?: unknown } | undefined>
+      >;
+    };
+  } | null,
+): string {
+  if (config === null) return "";
+  return [...config.providers]
+    .map((provider) => {
+      const instanceConfig = config.settings.providerInstances[provider.instanceId]?.config;
+      const source = isPlainRecord(instanceConfig) ? String(instanceConfig.source ?? "") : "";
+      const agentId = isPlainRecord(instanceConfig) ? String(instanceConfig.agentId ?? "") : "";
+      return `${provider.instanceId}:${provider.driver}:${source}:${agentId}`;
+    })
+    .sort()
+    .join("|");
+}

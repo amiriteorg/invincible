@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
 import { useAtomValue } from "@effect/atom-react";
 import {
+  botsCeilingSignature,
   botDraftToRecordInput,
   botProviderSupport,
   draftFromBotRecord,
@@ -17,7 +18,7 @@ import {
 } from "@t3tools/contracts";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { AsyncResult } from "effect/reactivity";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { View } from "react-native";
 
 import { AppBar } from "../../components/ui/AppBar";
@@ -98,6 +99,16 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
     serverEnvironment.botsList({ environmentId, input: { project } }),
   );
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  // bots.list's ceilingInstanceIds come from the server's provider config, so a change there makes the list stale.
+  const ceilingSignature = botsCeilingSignature(config);
+  const seenCeilingSignature = useRef(ceilingSignature);
+  const refreshList = list.refresh;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refetches bots.list when the server's provider config, which it derives ceilingInstanceIds from, changes
+  useEffect(() => {
+    if (seenCeilingSignature.current === ceilingSignature) return;
+    seenCeilingSignature.current = ceilingSignature;
+    refreshList();
+  }, [ceilingSignature, refreshList]);
   const providers = config?.providers ?? [];
   const canWriteSourceControl = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
   const setBot = useAtomCommand(serverEnvironment.setBot, { reportFailure: false });
