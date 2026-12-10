@@ -22,7 +22,7 @@ d2c1ab0a912aa1a52d780d590c61263f425ccfda  .github/pull_request_template.md
 82942a29610a6e012b231bc35eca0eb5cb4d77d9  .github/scripts/asc-next-build-number.test.mjs
 0ee24c9b14415c07514a97bfd721a235dda8e51b  .github/scripts/check-nightly-release.cjs
 ed08051a9edb34c76bf6703f5ce562458a92a1ab  .github/scripts/check-nightly-release.test.cjs
-4d5fc2cb0c59044cd2d68c316e014c862f783e1e  .github/scripts/ci-changes.cjs
+0f7639720f9e331b0072061eb203bdac625ab8ea  .github/scripts/ci-changes.cjs
 4640e89776b0df30203615e9b272ab5bf40d09cf  .github/scripts/ci-changes.d.cts
 d017fc907f124e1ec65aa9264dcd69d51e05dae9  .github/scripts/mirror-play-apk.cjs
 3f18fe51e4260ee65a145dd7d28277fe9c619aa8  .github/scripts/mobile-ios-preview-record.cjs
