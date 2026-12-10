@@ -507,6 +507,12 @@ export function analyzeTeamReport({
         calibrationIgnored += 1;
         continue;
       }
+      if (record.harness != null && meta.harness != null && record.harness !== meta.harness) {
+        completenessErrors.push(
+          `${label}: record ${record.id} says ${record.harness}, but its folder says ${meta.harness}`,
+        );
+        continue;
+      }
       const harness = record.harness ?? meta.harness;
       const arm = source.armOverride ?? record.arm ?? HARNESS_DEFAULT_ARM[harness] ?? null;
       if (arm === null) {
@@ -548,7 +554,10 @@ export function analyzeTeamReport({
       }
       // A run without a recorded cost or wall time can't be scored alike across arms (a rival's missing telemetry
       // would count as its failure), so the report refuses to conclude rather than discount it.
-      if (
+      // Under the protocol a lost count is never read as "asked nothing": that would score the run an unattended success.
+      if (protocolArms && (record.interventions === undefined || record.interventions === null)) {
+        completenessErrors.push(`${label}: ${taskId} arm ${arm} has no recorded interventions`);
+      } else if (
         record.interventions !== undefined &&
         record.interventions !== null &&
         !(Number.isInteger(record.interventions) && record.interventions >= 0)

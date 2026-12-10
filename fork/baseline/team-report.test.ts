@@ -688,6 +688,43 @@ NodeTest.test(
         `harness ${harness}: ${result.completenessErrors.join("; ")}`,
       );
     }
+    // A record that names one harness inside a folder made by another is a mix-up: neither declaration is trusted.
+    const contradicted = sources.map((source) =>
+      source.meta.harness === "claude-code"
+        ? {
+            ...source,
+            meta: { ...source.meta, harness: "opencode" },
+            records: source.records.map((record) => ({ ...record, harness: "claude-code" })),
+          }
+        : source,
+    );
+    const conflict = analyze(contradicted);
+    NodeAssert.equal(conflict.verdict, "inconclusive");
+    NodeAssert.ok(
+      conflict.completenessErrors.some((e: string) =>
+        /says claude-code, but its folder says opencode/u.test(e),
+      ),
+      conflict.completenessErrors.join("; "),
+    );
+    // A protocol run that lost its intervention count isn't scored as an unattended success: the count is required.
+    for (const lost of [undefined, null]) {
+      const unrecorded = sources.map((source) =>
+        source.meta.harness === "team"
+          ? {
+              ...source,
+              records: source.records.map((record, i) =>
+                record.arm === "A" && i < 3 ? { ...record, interventions: lost } : record,
+              ),
+            }
+          : source,
+      );
+      const result = analyze(unrecorded);
+      NodeAssert.equal(result.verdict, "inconclusive", `interventions ${lost}`);
+      NodeAssert.ok(
+        result.completenessErrors.some((e: string) => /has no recorded interventions/u.test(e)),
+        `interventions ${lost}: ${result.completenessErrors.join("; ")}`,
+      );
+    }
   },
 );
 
@@ -931,6 +968,7 @@ NodeTest.test(
       runStatus: "completed",
       pass: i >= 8,
       taint: "clean",
+      interventions: 0, // as run.mjs's headless() records it: nobody can answer a headless run
       usd: 0.6,
       wallMinutes: 16,
     }));
