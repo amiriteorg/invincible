@@ -288,7 +288,7 @@ Names and ids are set in `fork/ids.ts`; `node --test fork/rebrand.test.ts` holds
 | `apps/server/src/workflows/Workflows.test.ts`                                   | A step reads an agent thread's usage, and not a linked environment's; a run's body is given the server's home; a step asked not to doesn't try a turn that died again                                                                                                                                    |
 | `apps/server/src/workflows/api.ts`                                              | Exports `threads` and `ThreadUsage` to workflow files                                                                                                                                                                                                                                                    |
 | `apps/server/src/workflows/bot.fork.test.ts`                                    | Added: workflow-level tests for `fork/workflows/bot.ts` against the real workflow engine: follow-up ceiling gate (`budget/1`) and keeper (1 + 1 turns) vs keeper-less (0 + 0 turns) room cost                                                                                                            |
-| `apps/server/src/workflows/pr-loop.fork.test.ts`                                | Added: `fork/workflows/pr-loop.ts` in the real workflow engine: a task to a pull request handed over to merge, CI failing once and fixed; a pull request at a commit the checks never passed refused; a run stopped at the hand-over                                                                     |
+| `apps/server/src/workflows/pr-loop.fork.test.ts`                                | Added: `fork/workflows/pr-loop.ts` in the real workflow engine: a task to a pull request handed over to merge, CI failing once and fixed, every push the workflow's; a pull request at a commit the checks never passed refused; a run stopped at the hand-over                                          |
 | `apps/server/src/workflows/stepServices.ts`                                     | A step's services include the threads service                                                                                                                                                                                                                                                            |
 | `apps/server/src/workflows/team.fork.test.ts`                                   | Added: `fork/workflows/team.ts` in the real workflow engine: planner to pull request to merge, a merge conflict the integrator resolves, a run's budget spent before its parts, a run stopped while a part works                                                                                         |
 | `apps/server/src/workflows/threadsApi.ts`                                       | Added: `threads.usage(thread)`, `threads.post(...)`, and `threads.provider(instanceId)`, for inside a step                                                                                                                                                                                               |
@@ -651,9 +651,31 @@ an agent there reaches that project and nothing else of the zone: not its databa
 
 - **The broker.** One per zone, as root: `invz-<zone>-vm.socket` gives each connection a process of its own, and only the
   zone's user can connect. It starts a project's VM, at most `vms` of them at once, and runs commands in it. The zone
-  never gets Docker's socket, and the docker CLI never runs with an environment the zone chose.
+  never gets Docker's socket, and the docker CLI never runs with an environment the zone chose. It starts no VM for an
+  ask that doesn't say the host is hardened (`"hostHardened": true`), which only a `client.py` from sandbox step 2b on
+  says. The marker is a version handshake between root's installed client and the broker, not a proof: it stops an
+  older client, shipped before 2b, from starting a VM. It's no defence against a caller that lies. The socket is
+  root's, mode 0660 for the zone's group (`SocketGroup=invz-<zone>`), and the broker takes the zone's user alone, by
+  its peer credentials: so any process of the zone's user can speak to it, not only through the client, and say the
+  marker. That no VM starts before the host is hardened rests on root, who installs step 2b's client and only then
+  enables the socket.
 - **The project.** A folder of `/home/invz-<zone>/projects/`, walked with no symlink on the way and pinned by its
   descriptor, so a swap after the check is never what the VM mounts. Its worktrees are `projects/.worktrees/<name>`.
+- **Its git, read-only.** The project's `.git` is pinned the same way and mounted as a folder of its own, which nothing
+  in the VM can move or put another `.git` in place of, and its `config`, `hooks` and `info` go to the VM read-only. A
+  project without them gets no VM; nor does one whose config includes other files (as git's own parser reads it, which
+  follows none) or sets `extensions.worktreeConfig` (with which git reads a worktree's `config.worktree`, the VM's to
+  write), whose config has another name in the project (a hard link the VM could write it through), whose `hooks` or
+  `info` hold anything but files of no other name and folders (a symlink names what the read-only mount doesn't cover),
+  or whose `.git` has a `commondir`, which a main repository never has and which would send git's config, hooks and refs
+  where it names. So at a VM's start, nothing the host's git reads in `config`, `hooks` or `info` is the VM's to write.
+  What the VM writes in `.git` after, its `commondir` among it, a worktree's `commondir` and the submodules' own git, is
+  sandbox step 2b's, which comes before any route is turned on. The workflows' own git on the host runs no hook and no
+  fsmonitor at all (`HOST_GIT`, `fork/workflows/lib/run-checks.mjs`). Until step 2b, though, the host's git still runs
+  any other program the repository's config names in the worktree, which the VM writes (an ssh command, a filter), and
+  T3's own git runs hooks (husky's `.husky/_` among them) and fsmonitor as well. The workflows push for their agents, by
+  the commit's own name and never past a deadline: the PR loop and the team push the commit their checks passed, and the
+  bots their branch's head. An agent in a VM has no credentials to push with.
 - **A command.** Its supervisor in the VM (`sv.py`) takes its environment in a frame, never through Docker, gives it the
   only stdin EOF it gets (Kata passes none on), and, as its subreaper, kills every process under it when the client goes,
   in whatever group or session. `stop` is the one kill that never depends on the VM's side.
