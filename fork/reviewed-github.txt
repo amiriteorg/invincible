@@ -16,6 +16,7 @@ f9a60340e1fe55b6b3f2df95268c6ad443b7fc33  .github/actions/drop-checkout-credenti
 b38d5136e51ca068700ce42ffe62fe11a45b30fd  .github/actions/record-build-tag/action.yml
 fd674e9b9dcd5325e3e1b5b677c48370def46b18  .github/actions/setup-apt-mirrors/action.yml
 b2236f6a15cf871ddb0da42efe660138e5201363  .github/actions/setup-ci-deps/action.yml
+cbc685092f5b4623754ad7cd9657e67fc3e681ab  .github/dependabot.yml
 d2c1ab0a912aa1a52d780d590c61263f425ccfda  .github/pull_request_template.md
 8cc713bf541d5260ae5017ef4acf3a465205c982  .github/readme/hero.webp
 70aa3ecacae171cb7469f777a23ba2de053253cd  .github/scripts/asc-next-build-number.mjs
