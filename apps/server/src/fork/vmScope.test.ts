@@ -161,6 +161,8 @@ describe("a project's agents in its microVM", () => {
         const toClient = {
           command: "host:/usr/bin/python3",
           args: ["-I", w.client, w.routeFile, w.project],
+          // Its session gets no MCP server but those its route names: none here.
+          mcpServers: [],
         };
         // Another name for the same folder is the same project: a path the route doesn't spell is no way out.
         NodeFS.symlinkSync(w.projects, NodePath.join(w.root, "alias"));
@@ -182,6 +184,9 @@ describe("a project's agents in its microVM", () => {
         assert.isNull(
           yield* admitOf(routed, { threadId: "t", cwd: w.project, driver: "acpRegistry" }),
         );
+        // A route that names MCP servers gives its sessions those.
+        w.writeRoutes([{ project: w.project, argv: ["invincible-agent", "acp"], mcp: ["local"] }]);
+        assert.deepStrictEqual((yield* routed.wrap(launch(w.project))).mcpServers, ["local"]);
       }),
   );
 
@@ -401,6 +406,8 @@ describe("a project's agents in its microVM", () => {
         const toClient = {
           command: "host:/usr/bin/python3",
           args: ["-I", w.client, w.routeFile, w.project],
+          // Its session gets no MCP server but those its route names: none here.
+          mcpServers: [],
         };
         // A folder whose name only starts with the project's is another project.
         const webapp = NodePath.join(w.projects, "webapp");
@@ -532,6 +539,8 @@ describe("a project's agents in its microVM", () => {
         assert.deepStrictEqual(yield* named.wrap(launch(w.project)), {
           command: "host:/usr/bin/python3",
           args: ["-I", w.client, w.routeFile, w.project],
+          // Its session gets no MCP server but those its route names: none here.
+          mcpServers: [],
         });
         assert.match(
           (yield* admitOf(named, { threadId: "t", cwd: w.project, driver: "codex" })) ?? "",

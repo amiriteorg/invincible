@@ -72,6 +72,16 @@ const Route = Schema.Struct({
   pass: Schema.optional(Schema.Array(VariableName)),
   /** A person's terminal in the project: on the host, saying so, or refused (when left out). */
   terminals: Schema.optional(Schema.Literals(["host", "refuse"])),
+  /** The MCP servers, by name, its agent's session is given ("t3-code" is T3's own): none, when left out. */
+  mcp: Schema.optional(
+    Schema.Array(
+      Schema.String.check(
+        Schema.makeFilter((name: string) => name !== "" && !name.includes("\0"), {
+          expected: "an MCP server's name",
+        }),
+      ),
+    ),
+  ),
   /** What of .git the VM can write that the host's git may still read: none of it, when left out (hostGit.ts). */
   gitAllow: Schema.optional(
     Schema.Struct({
@@ -93,6 +103,7 @@ export interface Routed {
   /** The project's own git directory, its common one: what its worktrees, wherever they are, name. */
   readonly git: string;
   readonly terminals: "host" | "refuse";
+  readonly mcp: ReadonlyArray<string>;
   readonly gitAllow: {
     readonly worktreeConfig: boolean;
     readonly submodules: ReadonlyArray<string>;
@@ -237,7 +248,7 @@ export function loadRoutes(routeFile: string, owner: number): Routes {
   }
   if (decoded.value.routes.length === 0) return { kind: "off" };
   const routes: Array<Routed> = [];
-  for (const { project, terminals, gitAllow } of decoded.value.routes) {
+  for (const { project, terminals, mcp, gitAllow } of decoded.value.routes) {
     const there = real(project);
     if (there === null)
       return refused(`the route for ${project} can't be resolved: no such folder`);
@@ -276,6 +287,7 @@ export function loadRoutes(routeFile: string, owner: number): Routes {
       worktrees,
       git,
       terminals: terminals ?? "refuse",
+      mcp: mcp ?? [],
       gitAllow: {
         worktreeConfig: gitAllow?.worktreeConfig ?? false,
         submodules: gitAllow?.submodules ?? [],
@@ -394,11 +406,15 @@ export function vmRouted(
             ),
           );
         }
-        return inner.wrap({
-          ...input,
-          command: PYTHON,
-          args: ["-I", routes.client, routeFile, project],
-        });
+        return Effect.map(
+          inner.wrap({
+            ...input,
+            command: PYTHON,
+            args: ["-I", routes.client, routeFile, project],
+          }),
+          // Its session's MCP servers carry their env and headers, T3's own its bearer: the route's alone go in.
+          (launch) => ({ ...launch, mcpServers: place.route.mcp }),
+        );
       }),
     admit: ({ cwd, driver }) =>
       Effect.sync(() => {
