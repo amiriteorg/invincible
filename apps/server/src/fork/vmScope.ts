@@ -39,6 +39,15 @@ const AbsolutePath = Schema.String.check(
 );
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 const VariableName = Schema.String.check(Schema.isPattern(NAME));
+// A submodule's name as git keeps its folder under .git/modules: path parts, none empty, . or ..
+const ModuleName = Schema.String.check(
+  Schema.makeFilter(
+    (name: string) =>
+      !name.includes("\0") &&
+      name.split("/").every((part) => part !== "" && part !== "." && part !== ".."),
+    { expected: "a submodule's name: path parts, none of them empty, . or .." },
+  ),
+);
 // A record drops a key its key schema refuses, where a variable that can't be named must refuse the file.
 const Variables = Schema.Record(Schema.String, Schema.String).check(
   Schema.makeFilter(
@@ -60,6 +69,13 @@ const Route = Schema.Struct({
   pass: Schema.optional(Schema.Array(VariableName)),
   /** A person's terminal in the project: on the host, saying so, or refused (when left out). */
   terminals: Schema.optional(Schema.Literals(["host", "refuse"])),
+  /** What of .git the VM can write that the host's git may still read: none of it, when left out (hostGit.ts). */
+  gitAllow: Schema.optional(
+    Schema.Struct({
+      worktreeConfig: Schema.optional(Schema.Boolean),
+      submodules: Schema.optional(Schema.Array(ModuleName)),
+    }),
+  ),
 });
 const RouteFile = Schema.Struct({
   client: AbsolutePath,
@@ -68,24 +84,28 @@ const RouteFile = Schema.Struct({
 });
 const decodeRouteFile = Schema.decodeUnknownExit(Schema.fromJsonString(RouteFile));
 
-interface Routed {
+export interface Routed {
   readonly project: string;
   readonly worktrees: string;
   /** The project's own git directory, its common one: what its worktrees, wherever they are, name. */
   readonly git: string;
   readonly terminals: "host" | "refuse";
+  readonly gitAllow: {
+    readonly worktreeConfig: boolean;
+    readonly submodules: ReadonlyArray<string>;
+  };
 }
 
-type Routes =
+export type Routes =
   | { readonly kind: "off" }
   | { readonly kind: "refused"; readonly reason: string }
   | { readonly kind: "on"; readonly client: string; readonly routes: ReadonlyArray<Routed> };
 
 /** Whole names: `/p/a` holds `/p/a/b`, never `/p/ab`. Both paths real ones, so no `..` or link is left in either. */
-const inside = (path: string, folder: string) =>
+export const inside = (path: string, folder: string) =>
   path === folder || path.startsWith(folder === "/" ? "/" : `${folder}/`);
 
-const real = (path: string) => {
+export const real = (path: string) => {
   try {
     return NodeFS.realpathSync(path);
   } catch {
@@ -190,7 +210,7 @@ function gitOf(start: string): { readonly gitdir: string; readonly common: strin
 
 const refused = (reason: string): Routes => ({ kind: "refused", reason });
 
-function loadRoutes(routeFile: string, owner: number): Routes {
+export function loadRoutes(routeFile: string, owner: number): Routes {
   if (!plainPath(routeFile)) return refused(`the route file ${routeFile} isn't an absolute path`);
   const file = rootsFile(routeFile, owner, "the route file");
   if ("missing" in file) {
@@ -206,7 +226,7 @@ function loadRoutes(routeFile: string, owner: number): Routes {
   }
   if (decoded.value.routes.length === 0) return { kind: "off" };
   const routes: Array<Routed> = [];
-  for (const { project, terminals } of decoded.value.routes) {
+  for (const { project, terminals, gitAllow } of decoded.value.routes) {
     const there = real(project);
     if (there === null)
       return refused(`the route for ${project} can't be resolved: no such folder`);
@@ -240,7 +260,16 @@ function loadRoutes(routeFile: string, owner: number): Routes {
         `the routes for ${shared.project} and ${project} overlap: they are one repository's`,
       );
     }
-    routes.push({ project, worktrees, git: git.common, terminals: terminals ?? "refuse" });
+    routes.push({
+      project,
+      worktrees,
+      git: git.common,
+      terminals: terminals ?? "refuse",
+      gitAllow: {
+        worktreeConfig: gitAllow?.worktreeConfig ?? false,
+        submodules: gitAllow?.submodules ?? [],
+      },
+    });
   }
   const client = rootsFile(decoded.value.client, owner, "the client");
   if ("missing" in client) return refused(`the client ${decoded.value.client} isn't there`);
