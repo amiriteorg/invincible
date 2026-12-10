@@ -1055,6 +1055,32 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "in a routed project, the workflows' git makes no worktree from a .git whose worktrees folder the VM linked",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    try {
+      git(root, "clone", "-q", "--bare", project, NodePath.join(root, "origin.git"));
+      git(project, "remote", "add", "origin", NodePath.join(root, "origin.git"));
+      // The VM links .git/worktrees into the project: git would keep a new worktree's admin folder there.
+      const made = NodePath.join(project, "wt");
+      NodeFS.mkdirSync(made);
+      NodeFS.symlinkSync(made, NodePath.join(project, ".git", "worktrees"));
+      const path = NodePath.join(root, "w");
+      await routed(root, project, undefined, async () => {
+        await NodeAssert.rejects(
+          addWorktree({ project, path, branch: "team/run-part-1-1", base: "main", track: false }),
+          /\.git\/worktrees is a symlink/,
+        );
+      });
+      NodeAssert.deepEqual(NodeFS.readdirSync(made), []);
+      NodeAssert.ok(!NodeFS.existsSync(path), "the worktree was made");
+    } finally {
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
   "in a routed project, the workflows' git keeps the host's own credential helper and ssh command, never the repository's",
   async () => {
     const { root, project, git, cleanup } = repository();

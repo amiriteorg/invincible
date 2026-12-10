@@ -179,6 +179,10 @@ function placeOf(at: string, routes: ReadonlyArray<Routed>): HostGitPlace {
       `${route.git}/commondir is there: a project's own repository has none, and git would take its refs from where it names`,
     );
   }
+  // Where git keeps its worktrees' admin folders, made by it: a link there has it make or read them where the VM chose.
+  const admins = NodePath.join(route.git, "worktrees");
+  const linkedAdmins = exists(admins) ? notAFolder(admins) : null;
+  if (linkedAdmins !== null) return refused(linkedAdmins);
   if (repository === null)
     return refused(`${at} is in ${route.project}'s folders but in none of its worktrees`);
   const { root } = repository;

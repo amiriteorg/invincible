@@ -434,6 +434,30 @@ describe("host git in a routed project finds its repository by what it checked",
   );
 
   it.effect(
+    "no worktree is made from a .git the VM rearranged: a linked worktrees folder is refused from the project too",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const routed = yield* hostGit(w.routeFile);
+        // A thread's worktree, as the server makes one from the project: its admin folder goes in .git/worktrees.
+        const feature = NodePath.join(w.root, "home", "worktrees", "web", "feature");
+        NodeFS.mkdirSync(NodePath.dirname(feature), { recursive: true });
+        // The VM links .git/worktrees into the project: git would keep the worktree's admin folder there.
+        const made = NodePath.join(w.project, "wt");
+        NodeFS.mkdirSync(made);
+        NodeFS.symlinkSync(made, NodePath.join(w.project, ".git", "worktrees"));
+        refusal(
+          yield* Effect.exit(
+            routed.run(w.project, ["worktree", "add", "-q", "-b", "feature", feature]),
+          ),
+          /\.git\/worktrees is a symlink/,
+        );
+        assert.deepStrictEqual(NodeFS.readdirSync(made), []);
+        assert.isFalse(NodeFS.existsSync(feature), "the worktree was made");
+      }),
+  );
+
+  it.effect(
     "no link in or under the project's .git takes host git elsewhere: a worktree's .git file is read as text",
     () =>
       Effect.gen(function* () {

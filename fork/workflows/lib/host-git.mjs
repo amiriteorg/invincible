@@ -288,6 +288,10 @@ export function hostGitEnv(cwd, env) {
   const { route, gitDir, workTree } = place;
   const repository = notAFolder(route.git);
   if (repository !== null) throw new Error(repository);
+  // Where git keeps its worktrees' admin folders, made by it: a link there has it make or read them where the VM chose.
+  const admins = NodePath.join(route.git, "worktrees");
+  const linkedAdmins = exists(admins) ? notAFolder(admins) : null;
+  if (linkedAdmins !== null) throw new Error(linkedAdmins);
   if (!route.worktreeConfig) {
     const own = [gitDir, route.git]
       .map((folder) => NodePath.join(folder, "config.worktree"))
