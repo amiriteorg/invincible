@@ -243,7 +243,7 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "as shipped, the client starts no VM until the host's git is hardened: sandbox step 2b sets it",
+  "as shipped from sandbox step 2b on, the client says the host's git is hardened, and asks the broker",
   NEEDS_PYTHON,
   async () => {
     const w = world();
@@ -252,12 +252,12 @@ NodeTest.test(
     try {
       const shipped = client(w, { script: SHIPPED });
       NodeAssert.deepEqual(await shipped.exited, { code: 78, signal: null });
-      NodeAssert.match(shipped.err(), /no VM until host git is hardened: sandbox PR 2b/);
-      NodeAssert.equal(broker.seen.connections, 0, "it asked the broker all the same");
+      NodeAssert.match(shipped.err(), /it asked the broker/);
+      NodeAssert.equal(broker.seen.request?.hostGitHardened, true);
     } finally {
       await broker.close();
     }
-    NodeAssert.ok(!NodeFS.existsSync(w.marker), "a refused client ran its command on the host");
+    NodeAssert.ok(!NodeFS.existsSync(w.marker), "a refused ask ran its command on the host");
   },
 );
 

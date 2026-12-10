@@ -681,9 +681,8 @@ an agent there reaches that project and nothing else of the zone: not its databa
   the server's home); a broker that refuses or can't be reached: the agent fails to start, saying why, and never runs on
   the host instead. Stopping the client asks the VM to kill the command; killing it ends its stream, which kills it too.
   Taking a route back is deleting its entry, or `"routes": []`: no restart.
-- **Not in use yet.** The socket is installed, not enabled, and no zone's unit names a route file. And `client.py`
-  starts no VM until sandbox step 2b, with the host's git hardened, sets its `HOST_GIT_HARDENED`: until then it refuses
-  (78), and asks the broker nothing.
+- **Not in use yet.** The socket is installed, not enabled, and no zone's unit names a route file. `client.py`
+  says the host's git is hardened (`HOST_GIT_HARDENED`) from sandbox step 2b on, which the broker's gate asks of it.
 
 ## Push
 

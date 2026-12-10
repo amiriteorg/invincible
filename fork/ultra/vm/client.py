@@ -27,9 +27,10 @@ ANSWER = 300.0
 KILL_WAIT = 10.0
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 REFUSED = 78
-# Sandbox step 2b sets it, with the server's git hardened in a routed project: until then no VM starts through here, and
-# the broker starts none for an ask that doesn't say so ("hostGitHardened").
-HOST_GIT_HARDENED = False
+# Set by sandbox step 2b, with the server's git hardened in a routed project (apps/server/src/fork/hostGit.ts,
+# fork/workflows/lib/host-git.mjs): before it, no VM started through here, and the broker starts none for an ask that
+# doesn't say so ("hostGitHardened").
+HOST_GIT_HARDENED = True
 STOPS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
 
