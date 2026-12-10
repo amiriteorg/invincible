@@ -51,6 +51,7 @@ its settings, which changes the shape of its launch.
 - With no route file named, or `"routes": []`, nothing changes.
 - In a routed project, only Invincible-Agent runs, and only in the VM. The other providers, and terminals unless the route
   keeps them, are unavailable there until each is routed or allowed.
+- Routing is per project: a zone's projects with no route still run their agents on the host, as before.
 - Threads in worktrees under the server's home are refused until worktrees move under `projects/.worktrees/<name>`
   (sandbox step 3).
 - **Known paths this doesn't close:**
