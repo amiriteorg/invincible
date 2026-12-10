@@ -1053,7 +1053,7 @@ workflow(
     );
     if (!claim.go) {
       return yield* stop(
-        `${claim.held}: to open another, end that run or delete ${roomKey(payload.project)} from the workflow store`,
+        `${claim.held}: to open another, end that run, or delete the room's thread and use Open room in the Bots panel`,
       );
     }
     // The room's own heredoc terminator, made once: a replay keeps it, so the brief stays the one the keeper was given.
