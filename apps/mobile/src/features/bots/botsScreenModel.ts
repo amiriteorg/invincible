@@ -1,3 +1,4 @@
+import { botsUnsupportedByServer } from "@t3tools/client-runtime/bots";
 import type { BotsListResult } from "@t3tools/contracts";
 
 export type BotsScreenState =
@@ -32,9 +33,7 @@ export function botsScreenState(input: {
   if (input.data === null) {
     if (!input.connected) return { kind: "offline" };
     if (input.error !== null) {
-      return /Unknown request tag|RPC method bots\.list has no declared authorization scope/u.test(
-        input.error,
-      )
+      return botsUnsupportedByServer(input.error)
         ? { kind: "unsupported" }
         : { kind: "error", message: input.error };
     }
