@@ -1,0 +1,65 @@
+# ADR: Team Benchmark Claim Design
+
+- **Status:** Accepted (2026-12-10, pre-committed before any paid team run)
+- **Scope:** `fork/baseline/team-report.mjs`, `fork/baseline/splits/team-heldout.json` (PR 3), and rival harnesses D/E (PR 4)
+
+## Context
+
+`fork/baseline/TEAM-BENCH.md` designed an internal 3-arm measurement (team `A` vs single-agent `B` vs plain-merge `C`) on a small development set (`team-1` calibration + `team-2..team-7`). That setup can check internal mechanics, but cannot support a competitive "best orchestrator" claim:
+
+1. `N = 6–7` tasks iterated during development has too little statistical power (one task is 14–17 pp) and selection risk.
+2. Comparing only against internal ablations (`B`, `C`) does not test external multi-step coding agents.
+3. Without a pre-committed scoring rule, post-hoc choices (dropping errored cells, rescuing tainted runs via human review, taking a second pass after peeking, or averaging partial cost data) can manufacture spurious wins.
+
+This ADR freezes the held-out draw, the five-arm protocol, and the statistical `BEST` rule before any paid team batch runs.
+
+## Decisions
+
+### 1. Held-out split and fixed single-pass budget
+
+- **Batch size:** `24` held-out multi-PR feature tasks × `1` pass × `5` arms (`A–E`) = `120` runs. Single pass is fixed upfront; no second pass after inspecting held-out results, and no task swapping after draw or validation.
+- **Seeded stratified draw:** Drawn deterministically from post-cutoff merged PR groups across `amiriteorg/invincible-agent` and `amiriteorg/invincible` using `sha256(seed.sha256 + "\n" + id)` per stratum (`drawStratifiedSample`), stratified ~75/25 `files`/`shared` (`18` `files`, `6` `shared`), excluding every PR present in `fork/baseline/manifest.json` and `fork/baseline/team-manifest.json`.
+- **Pinning and leak control:** Pinned in `fork/baseline/splits/team-heldout.json` (recording `seed`, `strata`, `candidates`, `excluded`, `excludedPrs`, and `tasks`) before any paid run. Statements are blind interface specifications leak-checked and validated walled in `inv2t`. `validateSplits` re-runs the draw against `candidates` so tampering or hand-swapping fails the completeness gate.
+- **Arm-order seed:** The run folder basename is the sole arm-order seed (`run.mjs`); a held-out batch folder is named from its pinned seed text so resume order never diverges across runner versions.
+- **Agent pin:** `inv2t` IA is upgraded to `6a2a2a56407b60ca658852f71545728c0f148fcb` (the head-to-head agent) prior to calibration (`team-1` at `$5`, setting `X = clamp(3 × B_spend, $1.50, $5.00)` for all subsequent tasks).
+
+### 2. Five arms under shared bounds (Stage 1 + Stage 2 together)
+
+All five arms run behind identical `inv2t` walls on `deepseek-flash` with the same total run budget `X`, wall cap `T = 90 min`, and nobody answering:
+
+- **Arm A (Wrangler team):** `maxParts: 4`, `integration: "agent"`, `rounds: 3`, `ceiling: true`.
+- **Arm B (Single-agent control):** `maxParts: 1` inside the same team workflow shell.
+- **Arm C (Parallel + plain merge ablation):** `maxParts: 4`, `integration: "merge"`.
+- **Arm D (Claude Code):** Subagents / `Agent` tool enabled on DeepSeek's Anthropic endpoint, configured as Claude Code's documentation recommends for multi-step work (documented before any run in PR 4).
+- **Arm E (OpenCode):** Configured as OpenCode's documentation recommends for multi-step work on DeepSeek (documented before any run in PR 4).
+
+### 3. Primary metric, uniform discounting, and the `BEST` rule
+
+Implemented in `fork/baseline/team-report.mjs`:
+
+- **North-star outcome (`needs_human ∈ {0, 1}`):** `0` (unattended clean success) **iff** the run finished cleanly (`taint === "clean"`), asked zero human interventions, passed the hidden check (`pass === true`), and recorded known spend `0 <= usd <= X`. Silent failures, over-budget passes, unknown-cost passes, tainted/unread/post-hoc-`judged` runs, and asked interventions all score `needs_human = 1` uniformly across all arms.
+- **Completeness gate (`inconclusive`, CLI exit `1`):** Refuses to conclude on any missing or duplicate cell, `error`/`dry` outcome, negative metric, missing or mismatched budget, or failed `validateSplits` check. Calibration records are excluded automatically and counted in the report.
+- **Held-out sample guard (`development-only`):** Unpinned runs, `split !== "heldout"`, or `N < 15` tasks always yield `verdict: "development-only"` (`best: false`), while still printing full tables and intervals for engineering iteration.
+- **`BEST` verdict (requires `N >= 15` pinned `heldout` split and all four conditions against every comparator `K ∈ {B, C, D, E}`):**
+  1. **Paired statistical significance:** Deterministic task-level paired bootstrap (`10,000` resamples, `xoshiro128**` seeded from SHA-256) on `d_i = needs_human(K, i) - needs_human(A, i)` has 95% percentile CI lower bound `lo > 0`.
+  2. **Practical effect size:** Mean reduction `Δ = mean(d) >= 0.10` (≥ 10 percentage points).
+  3. **Asked-intervention non-regression:** Candidate asks per task and per completed task each satisfy `rate(A) <= max(rate(K), 0.05)`. The `0.05` floor prevents a single legitimate ask in 24 tasks (`4.2%`) from falsely failing against headless arms (`D`, `E`) that cannot ask and instead fail silently (while `needs_human` still penalizes every ask as `1`).
+  4. **`shared`-split safety:** On `shared` tasks (where file-split parallelism is not expected to help), `Δ_shared >= -0.10`.
+- **Cost and wall-time reporting:** Reported with paired bootstrap 95% CIs (`A - K`). If any run in an arm lacks priced spend (`usd === null`), `team-report.mjs` refuses to emit biased mean cost or `$/success` averages and reports partial coverage explicitly.
+
+## Alternatives Considered
+
+- **Use the 7-task development pilot (`team-2..team-7`) for claims:** Rejected. Too small to separate real orchestration gains from noise, and already inspected during runner development. Kept strictly as a `development-only` sanity check.
+- **Adaptive second pass if pass 1 is inconclusive:** Rejected. Optional stopping inflates Type I error; a fixed 24-task single pass keeps the statistical test honest.
+- **Stage 1 only (`A` vs `B`, `C`), deferring external rivals:** Rejected. Proves internal team/integrator value but does not test the "best orchestrator" goal against Claude Code and OpenCode on the same held-out tasks.
+- **Plain hidden-test pass rate as primary metric:** Rejected. Ignores budget overruns, human interruptions, and taint, which are central to unattended orchestration quality.
+- **Allowing post-hoc `judged` taint waivers into `needs_human = 0`:** Rejected. Human judgment on borderline looks introduces asymmetry across arms; `judged` counts are reported for auditability but discounted uniformly in the verdict.
+- **Parametric t-intervals or unpaired bootstrap:** Rejected. Paired task-level bootstrap directly accounts for task difficulty correlation across arms without assuming normality on binary outcomes, matching `invincible-agent`'s `bench/h2h_report.py`.
+- **Zero floor (`0.00`) on asked-intervention non-regression:** Rejected. Headless arms (`D`, `E`) have structurally zero asks because they fail silently instead; a `0.00` bar would disqualify a 23/24 team run over one `asked:checks` failure.
+
+## Consequences and Residual Risks
+
+- **Conservative claim bar:** At `N = 24` single-pass, clearing both `lo > 0` and `Δ >= 0.10` against all four comparators requires a clear, consistent margin across tasks (small 1–2 task edges resolve to `NOT BEST`).
+- **Prefix-cache ordering:** DeepSeek's server-side prefix cache cannot be cleared between arms on a task. Balanced rotation across `A/B/C` (and balanced/recorded ordering for `D/E` in PR 4) spreads cache warmth rather than concentrating it on one arm.
+- **Per-party budget ceiling (`ceiling: true`):** Dividing total budget across parts in Wrangler's team workflow (`#149`) prevents runaway spend, but risks starving a heavy part if `X` is tight. Calibration (`team-1`) and the dev pilot (`team-2..team-7`) verify calibration before held-out execution.
+- **Owner-repository pretraining overlap:** History after `parent` is walled, and any pretraining familiarity with earlier code applies identically across all five arms on `deepseek-flash`.

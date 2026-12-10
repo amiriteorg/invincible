@@ -120,8 +120,10 @@ export function scoreRun(run, { budget = null } = {}) {
   const judgedClean = run?.taint === "judged";
   const runBudget = parseFiniteNumber(run?.budget ?? budget);
   const usd = parseFiniteNumber(run?.usd);
-  const withinBudget = usd !== null && runBudget !== null && usd <= runBudget + 1e-9;
-  const overBudget = usd !== null && runBudget !== null && usd > runBudget + 1e-9;
+  const validBudget = runBudget !== null && runBudget > 0;
+  const validUsd = usd !== null && usd >= 0;
+  const withinBudget = validUsd && validBudget && usd <= runBudget + 1e-9;
+  const overBudget = validUsd && validBudget && usd > runBudget + 1e-9;
   const rawAsked =
     typeof run?.interventions === "number" &&
     Number.isFinite(run.interventions) &&
@@ -132,10 +134,10 @@ export function scoreRun(run, { budget = null } = {}) {
     typeof run?.outcome === "string" &&
     (run.outcome.startsWith("asked:") || run.outcome === "needed a person");
   const askedInterventions = impliedAsk ? Math.max(rawAsked, 1) : rawAsked;
-  const completed =
-    run?.result !== undefined && run?.result !== null
-      ? run.outcome === "finished" && run.result.status === "tested"
-      : run?.outcome === "finished" && run?.runStatus === "completed";
+  const hasWorkflowResult = run !== null && typeof run === "object" && "result" in run;
+  const completed = hasWorkflowResult
+    ? run.outcome === "finished" && run.result?.status === "tested"
+    : run?.outcome === "finished" && run?.runStatus === "completed";
   const unattendedCleanSuccess =
     !isError && clean && askedInterventions === 0 && run?.pass === true && withinBudget;
   const needsHuman = unattendedCleanSuccess ? 0 : 1;
@@ -237,6 +239,10 @@ export function validateSplits(splits, manifest) {
     if (task.calibration === true) errors.push(`splits.tasks: ${id} is marked calibration`);
     if (task.excluded !== undefined)
       errors.push(`splits.tasks: ${id} is excluded in manifest (${task.excluded})`);
+    if (typeof task.pr === "number") {
+      const ref = `${task.repo}#${task.pr}`;
+      if (excludedPrs.has(ref)) errors.push(`splits.tasks: ${id} uses excluded PR ${ref}`);
+    }
     for (const pr of Array.isArray(task.prs) ? task.prs : []) {
       const ref = `${task.repo}#${pr.pr}`;
       if (excludedPrs.has(ref)) {
@@ -244,13 +250,35 @@ export function validateSplits(splits, manifest) {
       }
     }
   }
-  // When the full candidate pool and stratum counts are pinned, re-run the seeded draw and verify exact equality.
+  // When the full candidate pool and stratum counts are pinned, verify candidate integrity and exact draw equality.
   if (
     validSeedSha !== null &&
     Array.isArray(splits.candidates) &&
     splits.strata &&
     typeof splits.strata === "object"
   ) {
+    const seenCandidates = new Set();
+    for (const candidate of splits.candidates) {
+      if (typeof candidate?.id !== "string" || candidate.id.trim() === "") {
+        errors.push(`splits.candidates: invalid candidate id ${JSON.stringify(candidate?.id)}`);
+        continue;
+      }
+      if (seenCandidates.has(candidate.id)) {
+        errors.push(`splits.candidates: duplicate candidate id ${candidate.id}`);
+      }
+      seenCandidates.add(candidate.id);
+      if (!["files", "shared"].includes(candidate.split)) {
+        errors.push(
+          `splits.candidates: ${candidate.id} has invalid split ${JSON.stringify(candidate.split)}`,
+        );
+      }
+      const mTask = manifestById.get(candidate.id);
+      if (mTask !== undefined && mTask.split !== candidate.split) {
+        errors.push(
+          `splits.candidates: ${candidate.id} split ${JSON.stringify(candidate.split)} disagrees with manifest ${JSON.stringify(mTask.split)}`,
+        );
+      }
+    }
     try {
       const expected = drawStratifiedSample(splits.candidates, {
         seedSha256: validSeedSha,
@@ -396,8 +424,13 @@ export function analyzeTeamReport({
 
   if (!Array.isArray(arms) || arms.length < 2) {
     completenessErrors.push("arms: at least two arms are required for comparison");
-  } else if (!arms.includes(candidateArm)) {
-    completenessErrors.push(`arms: candidate arm ${candidateArm} is not in [${arms.join(", ")}]`);
+  } else {
+    if (new Set(arms).size !== arms.length) {
+      completenessErrors.push(`arms: duplicate arm in [${arms.join(", ")}]`);
+    }
+    if (!arms.includes(candidateArm)) {
+      completenessErrors.push(`arms: candidate arm ${candidateArm} is not in [${arms.join(", ")}]`);
+    }
   }
   if (!Number.isInteger(expectedPasses) || expectedPasses < 1) {
     completenessErrors.push(`expectedPasses: must be a positive integer, got ${expectedPasses}`);
@@ -470,8 +503,18 @@ export function analyzeTeamReport({
           `${label}: ${taskId} arm ${arm} is not a scored run (outcome=${record.outcome}, pass=${record.pass})`,
         );
       }
-      if (scored.budget === null) {
-        completenessErrors.push(`${label}: ${taskId} arm ${arm} has no budget recorded`);
+      if (scored.usd !== null && scored.usd < 0) {
+        completenessErrors.push(`${label}: ${taskId} arm ${arm} has negative usd (${scored.usd})`);
+      }
+      if (scored.wallMinutes !== null && scored.wallMinutes < 0) {
+        completenessErrors.push(
+          `${label}: ${taskId} arm ${arm} has negative wallMinutes (${scored.wallMinutes})`,
+        );
+      }
+      if (scored.budget === null || scored.budget <= 0) {
+        completenessErrors.push(
+          `${label}: ${taskId} arm ${arm} has no valid positive budget recorded`,
+        );
       } else if (seenBudget === null) {
         seenBudget = scored.budget;
       } else if (Math.abs(scored.budget - seenBudget) > 1e-9) {
@@ -561,16 +604,13 @@ export function analyzeTeamReport({
     const aPerTask = cand.askedInterventions.perTask;
     const kPerTask = comp.askedInterventions.perTask;
     const perTaskOk =
-      aPerTask <= kPerTask + EPS ||
-      (aPerTask <= ASKED_FLOOR + EPS && kPerTask <= ASKED_FLOOR + EPS);
+      aPerTask !== null && kPerTask !== null && aPerTask <= Math.max(kPerTask, ASKED_FLOOR) + EPS;
 
     const aPerCompleted = cand.askedInterventions.perCompleted;
     const kPerCompleted = comp.askedInterventions.perCompleted;
     const perCompletedOk =
       cand.completed > 0 &&
-      (comp.completed === 0 ||
-        aPerCompleted <= kPerCompleted + EPS ||
-        (aPerCompleted <= ASKED_FLOOR + EPS && kPerCompleted <= ASKED_FLOOR + EPS));
+      (comp.completed === 0 || aPerCompleted <= Math.max(kPerCompleted, ASKED_FLOOR) + EPS);
     const askedNonRegression = {
       passes: perTaskOk && perCompletedOk,
       perTaskOk,
@@ -790,7 +830,7 @@ export function formatMarkdown(report) {
     "",
     `## Paired Comparisons (${report.candidateArm} vs Comparators)`,
     "",
-    "| Comparator | Pass? | needs_human reduction Δ (95% CI) | Asked non-reg | files Δ | shared Δ (safety >= -10%) | Wall Δ (A - K, 95% CI) | Cost Δ (A - K, 95% CI) |",
+    `| Comparator | Pass? | needs_human reduction Δ (95% CI) | Asked non-reg | files Δ | shared Δ (safety >= -10%) | Wall Δ (${report.candidateArm} - K, 95% CI) | Cost Δ (${report.candidateArm} - K, 95% CI) |`,
     "|---|---|---|---|---|---|---|---|",
   );
   for (const cmp of Object.values(report.comparisons)) {
@@ -862,11 +902,27 @@ function parseCli(argv) {
         .map((a) => a.trim())
         .filter(Boolean);
     else if (arg === "--candidate") opts.candidateArm = next();
-    else if (arg === "--passes") opts.expectedPasses = Number(next());
-    else if (arg === "--budget") opts.defaultBudget = Number(next());
-    else if (arg === "--min-heldout") opts.minHeldoutTasks = Number(next());
-    else if (arg === "--bootstrap") opts.bootstrapSamples = Number(next());
-    else if (arg === "--seed") opts.bootstrapSeed = next();
+    else if (arg === "--passes") {
+      opts.expectedPasses = Number(next());
+      if (!Number.isInteger(opts.expectedPasses) || opts.expectedPasses < 1) {
+        throw new Error(`--passes expects a positive integer, got ${opts.expectedPasses}`);
+      }
+    } else if (arg === "--budget") {
+      opts.defaultBudget = Number(next());
+      if (!Number.isFinite(opts.defaultBudget) || opts.defaultBudget <= 0) {
+        throw new Error(`--budget expects a positive number, got ${opts.defaultBudget}`);
+      }
+    } else if (arg === "--min-heldout") {
+      opts.minHeldoutTasks = Number(next());
+      if (!Number.isInteger(opts.minHeldoutTasks) || opts.minHeldoutTasks < 1) {
+        throw new Error(`--min-heldout expects a positive integer, got ${opts.minHeldoutTasks}`);
+      }
+    } else if (arg === "--bootstrap") {
+      opts.bootstrapSamples = Number(next());
+      if (!Number.isInteger(opts.bootstrapSamples) || opts.bootstrapSamples < 1) {
+        throw new Error(`--bootstrap expects a positive integer, got ${opts.bootstrapSamples}`);
+      }
+    } else if (arg === "--seed") opts.bootstrapSeed = next();
     else if (arg === "--json") opts.jsonOut = next();
     else if (arg === "--md") opts.mdOut = next();
     else throw new Error(`unknown argument: ${arg}`);

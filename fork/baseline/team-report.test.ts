@@ -177,6 +177,28 @@ NodeTest.test("scoreRun enforces uniform clean, 0-ask, pass, and within-budget d
   NodeAssert.equal(asked.needsHuman, 1);
   NodeAssert.equal(asked.askedInterventions, 1);
   NodeAssert.equal(asked.completed, false);
+
+  // Team workflow record with result: null must not fall back to runStatus === "completed".
+  const nullResult = scoreRun(
+    makeRecord({ id: "t1", split: "files" }, "A", {
+      outcome: "finished",
+      runStatus: "completed",
+      result: null,
+    }),
+    { budget: 2.5 },
+  );
+  NodeAssert.equal(nullResult.completed, false);
+
+  // Negative cost or non-positive budget is never withinBudget.
+  NodeAssert.equal(
+    scoreRun(makeRecord({ id: "t1", split: "files" }, "A", { usd: -0.1 }), { budget: 2.5 })
+      .withinBudget,
+    false,
+  );
+  NodeAssert.equal(
+    scoreRun(makeRecord({ id: "t1", split: "files" }, "A", { budget: 0, usd: 0 })).withinBudget,
+    false,
+  );
 });
 
 NodeTest.test("BEST verdict on 24 held-out tasks x 1 pass x 5 arms (A-E) with intervals", () => {
@@ -567,6 +589,48 @@ NodeTest.test(
     };
     NodeAssert.ok(
       validateSplits(tamperedSplit, bigManifest).some((e) => /does not match seeded draw/u.test(e)),
+    );
+
+    // 7. Duplicate arms, negative usd/wallMinutes, and duplicate/mismatched candidates fail completeness/splits gates.
+    const dupArms = analyzeTeamReport({
+      manifest,
+      splits,
+      sources: makeDataset(manifest, ["A", "B"], () => ({})),
+      arms: ["A", "B", "B"],
+      expectedPasses: 1,
+    });
+    NodeAssert.equal(dupArms.verdict, "inconclusive");
+    NodeAssert.ok(dupArms.completenessErrors.some((e) => /duplicate arm/iu.test(e)));
+
+    const negMetrics = analyzeTeamReport({
+      manifest,
+      splits,
+      sources: makeDataset(manifest, ["A", "B"], (i, _t, arm) =>
+        i === 0 && arm === "A" ? { usd: -0.5, wallMinutes: -1 } : {},
+      ),
+      arms: ["A", "B"],
+      expectedPasses: 1,
+    });
+    NodeAssert.equal(negMetrics.verdict, "inconclusive");
+    NodeAssert.ok(negMetrics.completenessErrors.some((e) => /negative/iu.test(e)));
+
+    const dupCandidate = {
+      ...validDrawnSplit,
+      candidates: [...candidates, candidates[0]!],
+    };
+    NodeAssert.ok(
+      validateSplits(dupCandidate, bigManifest).some((e) => /duplicate candidate/iu.test(e)),
+    );
+    const mismatchedCandidate = {
+      ...validDrawnSplit,
+      candidates: candidates.map((c, idx) =>
+        idx === 0 ? { ...c, split: c.split === "files" ? "shared" : "files" } : c,
+      ),
+    };
+    NodeAssert.ok(
+      validateSplits(mismatchedCandidate, bigManifest).some((e) =>
+        /disagrees with manifest/iu.test(e),
+      ),
     );
   },
 );
