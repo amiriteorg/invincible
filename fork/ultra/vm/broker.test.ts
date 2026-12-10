@@ -515,11 +515,15 @@ NodeTest.test(
       NodeAssert.deepEqual(reply, { ok: true, vm: "started" });
       NodeAssert.equal(NodeFS.readlinkSync(project), "/etc", "the name was swapped");
       const pinned = Object.entries(t1.pins());
+      // Its .git's parts too, from the project as it was checked: never through the name swapped after.
       NodeAssert.deepEqual(
         pinned.map(([target, folder]) => [NodePath.basename(target), folder]),
         [
           ["project", `${project}.old`],
           ["worktrees", `${t1.projects}/.worktrees/proj`],
+          ["git-config", `${project}.old/.git/config`],
+          ["git-hooks", `${project}.old/.git/hooks`],
+          ["git-info", `${project}.old/.git/info`],
         ],
       );
       const run = t1.runs()[0]!.argv;
