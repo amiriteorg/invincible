@@ -251,6 +251,23 @@ def git_parts(project, uid, path):
     def refused(name, why):
         return Refused(f"{shown(path)}/.git{'/' + name if name else ''} can't be pinned read-only for its VM: {why}")
 
+    def missing(name, at):
+        """Refused, saying how to make it, where name isn't there at all: the zone makes it, never the VM."""
+        try:
+            os.stat(name, dir_fd=at, follow_symlinks=False)
+            return None
+        except FileNotFoundError:
+            fix = "run `git init` in the project"
+            if name in ("hooks", "info"):
+                fix += ", or create .git/hooks and .git/info"
+            where = f"{shown(path)}/.git{'' if name == '.git' else '/' + name}"
+            return Refused(f"{where} is missing, so it can't be pinned read-only for its VM: {fix}")
+        except OSError:
+            return None
+
+    absent = missing(".git", project)
+    if absent is not None:
+        raise absent
     try:
         git = owned(walk(".git", project), uid, f"{path}/.git")
     except Refused as error:
@@ -258,6 +275,9 @@ def git_parts(project, uid, path):
     parts = []
     try:
         for name in GIT_READ_ONLY:
+            absent = missing(name, git)
+            if absent is not None:
+                raise absent
             if name == "config":
                 try:
                     fd = os.open(name, FILE, dir_fd=git)

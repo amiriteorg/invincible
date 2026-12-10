@@ -686,17 +686,28 @@ NodeTest.test(
       NodeFS.symlinkSync(part("config.real"), part("config"));
       await refused(t1, { op: "ensure", project }, /\.git\/config can't be pinned read-only/);
       NodeFS.unlinkSync(part("config"));
+      // A part that's missing is named, with how to make it: never made by the VM.
+      const initFix = "run `git init` in the project";
+      const missing = (name: string, fix: string) =>
+        new RegExp(
+          `/proj/\\.git${name} is missing, so it can't be pinned read-only for its VM: ${fix.replaceAll(".", "\\.")}$`,
+        );
+      await refused(t1, { op: "ensure", project }, missing("/config", initFix));
       NodeFS.renameSync(part("config.real"), part("config"));
       // Nor in place of the hooks, which may be missing no more than the config.
       NodeFS.renameSync(part("hooks"), part("hooks.real"));
       NodeFS.symlinkSync(part("hooks.real"), part("hooks"));
       await refused(t1, { op: "ensure", project }, /\.git\/hooks can't be pinned read-only/);
       NodeFS.unlinkSync(part("hooks"));
-      await refused(t1, { op: "ensure", project }, /\.git\/hooks can't be pinned read-only/);
+      const folderFix = `${initFix}, or create .git/hooks and .git/info`;
+      await refused(t1, { op: "ensure", project }, missing("/hooks", folderFix));
       NodeFS.renameSync(part("hooks.real"), part("hooks"));
+      NodeFS.renameSync(part("info"), part("info.real"));
+      await refused(t1, { op: "ensure", project }, missing("/info", folderFix));
+      NodeFS.renameSync(part("info.real"), part("info"));
       // A project with no .git: its VM could make one, with hooks the host's git would run.
       NodeFS.renameSync(git, `${git}.away`);
-      await refused(t1, { op: "ensure", project }, /\.git can't be pinned read-only/);
+      await refused(t1, { op: "ensure", project }, missing("", initFix));
       NodeFS.renameSync(`${git}.away`, git);
       NodeAssert.deepEqual(t1.pins(), {});
       // As it should be: each pinned as it was checked, and mounted read-only over the project's own.
