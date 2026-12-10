@@ -26,8 +26,9 @@ its settings, which changes the shape of its launch.
   read from files, with no git run. A worktree the VM can't reach (a thread's, under the server's home) is refused.
 - **Invincible-Agent alone is routed, by who it is.** Its launch names itself (`agent`, set where it is resolved), so an
   overridden executable is routed too. Any other ACP agent's launch in a routed project is refused, and no other
-  provider's session opens there: the session manager asks the AgentScope (`admit`) before it opens a session or attaches
-  a thread to one, which covers providers that never call the AgentScope.
+  provider's session opens there: the AgentScope is asked (`admit`) before every session opens, by the adapter registry
+  whoever opens it, and before the session manager attaches a thread to one, which covers providers that never call the
+  AgentScope.
 - **Terminals are refused, or the route keeps them.** A person's terminal in a routed project is refused unless its route
   says `"terminals": "host"`; then it runs on the host and says so as it starts: "this terminal runs on the host, not in
   the project's microVM".
@@ -43,6 +44,7 @@ its settings, which changes the shape of its launch.
 - **Matching the launch's shape** (Invincible-Agent's CLI path and `acp`): an overridden executable went to the host.
 - **Asking git** for a folder's repository: git reads the repository's config, which an agent in the VM can write.
 - **Routing at the AgentScope's `wrap` alone**: some providers' launches never reach it.
+- **Admitting sessions in the session manager alone**: the history importer opens sessions without it.
 
 ## Consequences
 

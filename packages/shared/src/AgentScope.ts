@@ -44,8 +44,9 @@ export interface AgentScopeShape {
    */
   readonly clear: (threadId: string) => Effect.Effect<void>;
   /**
-   * Why a provider's session may not open, or attach a thread, in `cwd`, or null. The session manager asks before it opens
-   * or attaches one, so a scope that places agents by project refuses the ones it can't place. Absent, every one opens.
+   * Why a provider's session may not open, or attach a thread, in `cwd`, or null. The adapter registry asks before every
+   * open and the session manager before it opens or attaches one, so a scope that places agents by project refuses the
+   * ones it can't place. Absent, every one opens.
    */
   readonly admit?: (input: {
     readonly threadId: string;
