@@ -571,7 +571,7 @@ export function refusingTextGeneration(service: ProviderTextGeneration): Provide
           if (why !== null) {
             return yield* new TextGenerationError({
               operation,
-              detail: `invz-vm: ${why}: text generation runs on the host, so it's refused there`,
+              detail: `invz-vm: commit and PR text generation is off for projects that run agents in a microVM: ${why}`,
             });
           }
         }

@@ -762,7 +762,7 @@ describe("text generation in a routed project", () => {
             assert.equal(exit._tag, "Failure", `${kind} in the ${where} wasn't refused`);
             assert.match(
               JSON.stringify(exit),
-              /invz-vm: .*whose agents run in its microVM: text generation runs on the host, so it's refused there/,
+              /invz-vm: commit and PR text generation is off for projects that run agents in a microVM: .*whose agents run in its microVM/,
             );
           }
         }
