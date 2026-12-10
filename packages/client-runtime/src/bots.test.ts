@@ -69,6 +69,23 @@ describe("client-runtime bots helpers", () => {
       expect(editedRenamed.record.agent.ceiling).toBe(true);
       expect(editedRenamed.record.budget).toEqual({ taskUsd: 2.5, dayUsd: 5 });
     }
+
+    // A capped bot whose agent a stale capability list no longer shows as holding a cap keeps its saved cap: saving
+    // is refused with the reason, never silently turned into "none" (CodeRabbit r4866338879).
+    const stale = botDraftToRecordInput(
+      {
+        ...emptyBotDraft({ instanceId: "work", model: "inv-1", holdsCeiling: true }),
+        name: "docs",
+        instructions: "Keep docs right.",
+        taskUsdMode: "capped",
+        taskUsd: "2.5",
+      },
+      "/repos/web",
+      renamedInvAgent,
+      { ceilingInstanceIds: [] },
+    );
+    expect(stale.ok).toBe(false);
+    if (!stale.ok) expect(stale.error).toContain("$2.50");
   });
 
   it("builds valid BotRecordInput payloads for Claude (ceiling: true) and Antigravity (taskUsd: none)", () => {

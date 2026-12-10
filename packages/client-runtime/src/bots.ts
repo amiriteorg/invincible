@@ -210,6 +210,16 @@ export function botDraftToRecordInput(
   if (dayUsd === null) {
     return { ok: false, error: "Daily cap must be $0.01 or more." };
   }
+  // An agent not known to hold a cap (Antigravity aside, which never does) may only look so because the capability
+  // list is stale: a bot with a cap keeps it, and saving says why, rather than silently becoming "none".
+  if (support.kind === "uncapped" && draft.taskUsdMode === "capped") {
+    const saved = parsePositiveUsd(draft.taskUsd);
+    const amount = saved === null ? "" : `$${saved.toFixed(2)} `;
+    return {
+      ok: false,
+      error: `${instanceId} isn't known to hold a per-task cap, so saving would drop this bot's ${amount}cap. Reopen Bots to refresh the agents' capabilities, or choose an agent that holds a cap.`,
+    };
+  }
   const forceUncapped = !support.holdsCeiling;
   const taskUsd: number | "none" =
     forceUncapped || draft.taskUsdMode === "none"
