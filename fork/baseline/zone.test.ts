@@ -292,6 +292,68 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a team zone's agents and its rivals' tasks reach the meter's listener, through its slice alone; the guard takes both rules",
+  (t) => {
+    const dir = folder(t);
+    const meter =
+      'socket cgroupv2 level 2 "invz-meter.slice/invz-meter-proxy.slice" tcp dport 38787 accept';
+    const guard = (text: string, name: string) => {
+      NodeFS.writeFileSync(NodePath.join(dir, name), text);
+      return NodeChildProcess.spawnSync(
+        "bash",
+        [
+          NodePath.join(import.meta.dirname, "..", "ultra", "nft-load.sh"),
+          "--validate",
+          NodePath.join(dir, name),
+        ],
+        { encoding: "utf8" },
+      );
+    };
+    // The tasks' chain: the meter's listener before the reject, in a team batch alone.
+    const walled = (harness: string) =>
+      zone(
+        dir,
+        'WALLS_HARNESS=$2; walled_rule "$ZONE_CGROUP" "$SLICE_CGROUP" 0x7b0003f4 "$1"',
+        ranges(dir),
+        harness,
+      ).out.split("\n");
+    const team = walled("team");
+    const admitted = team.findIndex((line) => line.includes(meter));
+    const rejected = team.findIndex((line) => line.includes('comment "tasks: no other listener"'));
+    NodeAssert.ok(admitted > 0 && admitted < rejected, team.join("\n"));
+    NodeAssert.equal(
+      team[admitted],
+      `    iifname "lo" ct mark 0x7b0003f4 ct state new ${meter} comment "tasks: the metering proxy"`,
+    );
+    NodeAssert.equal(guard(team.join("\n"), "walled.nft").status, 0);
+    NodeAssert.ok(!walled("opencode").some((line) => line.includes("38787")));
+    // The zone's own loopback chain, which the zone's unit loads anew at each start: the meter's line inserted first,
+    // by the team drop-in's ExecStartPre after it, through the guard.
+    const rule = zone(dir, "meter_rule 0x7a0003f4");
+    NodeAssert.equal(rule.code, 0, rule.err);
+    NodeAssert.equal(
+      rule.out
+        .trim()
+        .split("\n")
+        .filter((line) => !line.startsWith("#"))
+        .join("\n"),
+      `insert rule inet invz_inv2t_lo in iifname "lo" ct mark 0x7a0003f4 ct state new ${meter} comment "zone: the metering proxy"`,
+    );
+    const checked = guard(rule.out, "meter.nft");
+    NodeAssert.equal(checked.status, 0, checked.stderr);
+    const ranges2 = NodePath.join(dir, "r2");
+    NodeFS.writeFileSync(ranges2, "");
+    const dropin = (harness: string) =>
+      zone(dir, 'WALLS_HARNESS=$1; zone_dropin /r "$2" /h', harness, ranges2).out;
+    NodeAssert.match(
+      dropin("team"),
+      /^ExecStartPre=\+\/usr\/local\/sbin\/invz-nft-load \S+\/meter\.nft$/mu,
+    );
+    NodeAssert.doesNotMatch(dropin("claude-code"), /meter\.nft/u);
+  },
+);
+
+NodeTest.test(
   "a team zone holds no provider key: its drop-in loads none, and walls refuse one in its agents' reach",
   (t) => {
     const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-teamkey-"));

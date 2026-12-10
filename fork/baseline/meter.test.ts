@@ -2,6 +2,7 @@
 // The team benchmark's runs through invincible-agent's metering proxy (ADR-team-benchmark.md, decision 4): each arm's
 // client and upstream, a cap of 1.5 X, and a run opened and closed on the proxy's control socket, against a stand-in.
 import * as NodeAssert from "node:assert/strict";
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
@@ -98,6 +99,120 @@ NodeTest.test(
     await NodeAssert.rejects(
       meterOpen(run, { socket: NodePath.join(dir, "none.sock") }),
       /the meter's control socket/u,
+    );
+  },
+);
+
+/** meter-route.sh in a folder standing for /, with stand-ins: the proxy's runs, the drivers running, systemctl's calls. */
+function route(
+  t: NodeTest.TestContext,
+  args: string[],
+  { runs = "[]", driver = "", baseline = false, at = "" } = {},
+) {
+  const root = at || NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-meter-route-"));
+  const bin = NodePath.join(root, "bin");
+  if (!at) {
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    NodeFS.mkdirSync(bin);
+    NodeFS.mkdirSync(NodePath.join(root, "etc/invmeter"), { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(root, "etc/invmeter/meter.json"),
+      `${JSON.stringify({ listen: ["127.0.0.1:38787"], maxInFlight: 8 }, null, 2)}\n`,
+    );
+  }
+  const calls = NodePath.join(root, "calls");
+  const stub = (name: string, body: string) =>
+    NodeFS.writeFileSync(
+      NodePath.join(bin, name),
+      `#!/bin/sh\nprintf '%s\\n' "${name} $*" >> '${calls}'\n${body}\n`,
+      {
+        mode: 0o755,
+      },
+    );
+  stub("curl", `case "$*" in *runs*) echo '{"runs": ${runs}}' ;; *) echo '{}' ;; esac`);
+  stub("pgrep", driver ? `case "$*" in *'${driver}'*) exit 0 ;; esac; exit 1` : "exit 1");
+  stub(
+    "systemctl",
+    `case "$*" in *is-active*invz-baseline*) exit ${baseline ? 0 : 3} ;; *show*ControlGroup*) echo /invz-meter.slice/invz-meter-proxy.slice/invmeter.service ;; esac`,
+  );
+  const ran = NodeChildProcess.spawnSync(
+    "bash",
+    [NodePath.join(import.meta.dirname, "meter-route.sh"), ...args],
+    {
+      encoding: "utf8",
+      env: { PATH: `${bin}:/usr/bin:/bin`, METER_ROUTE_ROOT: root },
+    },
+  );
+  const read = (path: string) =>
+    NodeFS.existsSync(NodePath.join(root, path))
+      ? NodeFS.readFileSync(NodePath.join(root, path), "utf8")
+      : null;
+  return { ...ran, root, read, calls: () => read("calls") ?? "" };
+}
+
+NodeTest.test(
+  "the meter's route: invmeter into its slice with 16 slots, 8 a run; refused while it's in use; and back",
+  (t) => {
+    const moved = route(t, []);
+    NodeAssert.equal(moved.status, 0, moved.stderr);
+    NodeAssert.match(
+      moved.read("etc/systemd/system/invmeter.service.d/invz-meter-slice.conf")!,
+      /^Slice=invz-meter-proxy\.slice$/mu,
+    );
+    NodeAssert.ok(moved.read("etc/systemd/system/invz-meter.slice") !== null);
+    NodeAssert.ok(moved.read("etc/systemd/system/invz-meter-proxy.slice") !== null);
+    const config = JSON.parse(moved.read("etc/invmeter/meter.json")!);
+    NodeAssert.deepEqual(
+      [config.maxInFlight, config.maxInFlightPerRun, config.listen],
+      [16, 8, ["127.0.0.1:38787"]],
+    );
+    NodeAssert.deepEqual(
+      JSON.parse(moved.read("etc/invmeter/meter.json.before-meter-route")!).maxInFlight,
+      8,
+    );
+    NodeAssert.match(moved.calls(), /^systemctl restart invmeter\.service$/mu);
+    // In use: an open run, a driver of a benchmark that uses the proxy, or a baseline batch; nothing changed, no restart.
+    for (const [why, options] of [
+      [/open runs/u, { runs: '[{"run": "tb2"}]' }],
+      [/a benchmark that uses the proxy runs \(swebv-heldout/u, { driver: "swebv-heldout" }],
+      [/a benchmark that uses the proxy runs \(harbor/u, { driver: "harbor" }],
+      [/a baseline batch runs/u, { baseline: true }],
+    ] as const) {
+      const refused = route(t, [], options);
+      NodeAssert.equal(refused.status, 1, String(why));
+      NodeAssert.match(refused.stderr, why);
+      NodeAssert.equal(
+        refused.read("etc/systemd/system/invmeter.service.d/invz-meter-slice.conf"),
+        null,
+      );
+      NodeAssert.doesNotMatch(refused.calls(), /systemctl restart/u);
+    }
+  },
+);
+
+NodeTest.test(
+  "the meter's route undone: its slice and drop-in gone, its slots as before, restarted",
+  (t) => {
+    const moved = route(t, []);
+    NodeAssert.equal(moved.status, 0, moved.stderr);
+    const back = route(t, ["--rollback"], { at: moved.root });
+    NodeAssert.equal(back.status, 0, back.stderr);
+    for (const path of [
+      "etc/systemd/system/invmeter.service.d/invz-meter-slice.conf",
+      "etc/systemd/system/invz-meter.slice",
+      "etc/systemd/system/invz-meter-proxy.slice",
+      "etc/invmeter/meter.json.before-meter-route",
+    ])
+      NodeAssert.equal(back.read(path), null, path);
+    NodeAssert.deepEqual(JSON.parse(back.read("etc/invmeter/meter.json")!), {
+      listen: ["127.0.0.1:38787"],
+      maxInFlight: 8,
+    });
+    NodeAssert.equal(back.calls().match(/^systemctl restart invmeter\.service$/gmu)?.length, 2);
+    // Refused while in use, as the move is.
+    NodeAssert.equal(
+      route(t, ["--rollback"], { at: moved.root, runs: '[{"run": "x"}]' }).status,
+      1,
     );
   },
 );

@@ -45,6 +45,12 @@ SLICE_CGROUP=invz.slice/invz-$INVAPP_ZONE.slice/invz-$INVAPP_ZONE-baseline.slice
 # tasks' slice's cgroup, so the zone's unit loads it as it starts, with the loopback rule; an egress reload leaves it.
 WALLED_RULE=$ZONE_ETC/baseline/walled.nft
 WALLED_TABLE=invz_${INVAPP_ZONE}_baseline
+# The metering proxy a team batch's arms reach (fork/baseline/meter.mjs): its loopback port, and the slice its unit runs in
+# (fork/baseline/meter-route.sh): a slice's cgroup outlives the proxy's restarts, its unit's doesn't, and nft resolves a
+# cgroup when the rule loads.
+METER_PORT=38787
+METER_CGROUP=invz-meter.slice/invz-meter-proxy.slice
+METER_RULE=$ZONE_ETC/baseline/meter.nft
 # What walls runs in the zone's mount namespace, as its user (fork/baseline/probe.sh, the runner's too).
 PROBE=$(cat "$HERE/probe.sh")
 # The baseline's filter (fork/baseline/filter; README, "No fix in reach"): nginx on a Docker network of its own, which the
@@ -214,8 +220,26 @@ walled_rule() {
   printf '    %s oifname "lo" tcp dport 32768-60999 ct state new ct mark set %s comment "tasks: their own mark"\n' "$match" "$mark"
   printf '  }\n  chain taskin {\n    type filter hook input priority 0; policy accept;\n'
   printf '    iifname "lo" ct mark %s ct state new %s accept comment "tasks: their own listeners"\n' "$mark" "$match"
+  # A team batch's rivals reach the metering proxy: its port, in its slice alone.
+  [ "${WALLS_HARNESS:-}" != team ] || printf '    iifname "lo" ct mark %s ct state new %s comment "tasks: the metering proxy"\n' \
+    "$mark" "$(meter_match)"
   printf '    iifname "lo" ct mark %s ct state new reject with tcp reset comment "tasks: no other listener"\n' "$mark"
   printf '  }\n}\n'
+}
+
+# The metering proxy's listener as a match: its slice, its port.
+meter_match() {
+  printf 'socket cgroupv2 level 2 "%s" tcp dport %s accept' "$METER_CGROUP" "$METER_PORT"
+}
+
+# The zone's own loopback chain (fork/ultra/invz-loopback.nft, loaded anew at each start of the zone's unit) admits the
+# metering proxy for a team batch's agents: inserted first, by the team drop-in's ExecStartPre after the zone's own load.
+# meter_rule <the zone's mark>
+meter_rule() {
+  [[ $1 =~ ^0x7a[0-9a-f]{6}$ ]] || { echo "not the zone's mark: $1" >&2; return 1; }
+  printf '# fork/baseline/zone.sh walls: the team'"'"'s agents reach the metering proxy, in its slice alone.\n'
+  printf 'insert rule inet invz_%s_lo in iifname "lo" ct mark %s ct state new %s comment "zone: the metering proxy"\n' \
+    "$INVAPP_ZONE" "$1" "$(meter_match)"
 }
 
 # Whether a harness's batch runs with the installed agent hidden from the zone's unit too: Claude Code's and OpenCode's,
@@ -530,6 +554,9 @@ current_release() {
 key_line() {
   if [ "${WALLS_HARNESS:-}" = team ]; then echo "# No provider key: the team's agents go through the metering proxy."; else echo "LoadCredential=deepseek:$KEY"; fi
 }
+meter_line() {
+  [ "${WALLS_HARNESS:-}" != team ] || echo "ExecStartPre=+/usr/local/sbin/invz-nft-load $METER_RULE"
+}
 key_note() {
   [ "${WALLS_HARNESS:-}" = team ] || echo " Its DeepSeek key, a credential only the zone's unit reads."
 }
@@ -557,6 +584,7 @@ InaccessiblePaths=${hide[*]}
 # The baseline's own table: DNS through its resolver alone where the zone's agents run; the zone's port not from its tasks,
 # whose loopback connections reach their own listeners alone, as the zone's unit reaches its own.
 ExecStartPre=+/usr/local/sbin/invz-nft-load $WALLED_RULE
+$(meter_line)
 $(filter_dropin "$ranges")
 DROPIN
 }
@@ -818,6 +846,14 @@ walls() {
   walled_rule "$ZONE_CGROUP" "$SLICE_CGROUP" "$mark" "$FILTER_DIR/ranges" > "$WALLED_RULE.new" || exit 1
   /usr/local/sbin/invz-nft-load --validate "$WALLED_RULE.new" > /dev/null || exit 1
   mv "$WALLED_RULE.new" "$WALLED_RULE"
+  # A team batch's agents reach the metering proxy: its slice must be there (meter-route.sh), as nft resolves it on load.
+  if [ "$harness" = team ]; then
+    systemctl is-active --quiet "$(basename "$METER_CGROUP")" \
+      || { echo "the metering proxy isn't in its slice ($METER_CGROUP): fork/baseline/meter-route.sh first" >&2; exit 1; }
+    meter_rule "$(zone_mark "$ZONE_ETC/loopback.nft")" > "$METER_RULE.new" || exit 1
+    /usr/local/sbin/invz-nft-load --validate "$METER_RULE.new" > /dev/null || exit 1
+    mv "$METER_RULE.new" "$METER_RULE"
+  fi
   install -d -m 755 "$DROPIN_DIR"
   zone_dropin "$release" "$FILTER_DIR/ranges" "${hide[@]}" > "$DROPIN_DIR/.baseline.conf"
   mv "$DROPIN_DIR/.baseline.conf" "$DROPIN_DIR/baseline.conf"
