@@ -20,6 +20,11 @@ const WebAddress = Schema.String.check(
  * `beforeTurn(turn, seen)` may refuse a turn, saying why; `seen` is what CI just failed. `retry` is for every turn. It
  * returns how it ended, the pull request, the head last tested, the rounds and the questions it asked.
  */
+/**
+ * @param {{ project: string, branch: string, base: string, head: string, thread: WorkflowThread, origin: { readonly host: string, readonly repository: string }, reviewWaitMinutes: number, body?: string | undefined }} input
+ * @param {{ checks: (n: number) => Effect.Effect<{ readonly status: string, readonly reason: string, readonly head: string | null }, WorkflowFailure, WorkflowContext>, beforeTurn?: ((turn: string, seen?: Readonly<Record<string, ReadonlyArray<string>>>) => Effect.Effect<string | null, WorkflowFailure, WorkflowContext>) | undefined, retry?: boolean | undefined }} options
+ * @returns {Effect.Effect<{ status: "ready" | "failed" | "broken" | "closed", pr: string | null, head: string, rounds: number, asks: number, reason: string }, WorkflowFailure, WorkflowContext>}
+ */
 export function deliver(
   { project, branch, base, head, thread, origin, reviewWaitMinutes, body },
   { checks, beforeTurn, retry },
