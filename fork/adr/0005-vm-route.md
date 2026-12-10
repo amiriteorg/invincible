@@ -1,6 +1,6 @@
 # 5. A zone's agents go to their project's microVM by root's route file
 
-- **Status:** Proposed (#178); the gate below set by sandbox step 2b.
+- **Status:** Proposed (#178). The gate below stays shut until the host's git is sound in a routed project.
 - **Decided:** 10 Dec 2026, by the orchestrator, after an independent security review of #178.
 
 ## Context
@@ -44,7 +44,8 @@ its settings, which changes the shape of its launch.
 - **Only the route's environment reaches the VM's process.** The client sends the route's `env` and the variables its
   `pass` names, nothing else of the server's. What the agent's ACP session carries is another way in (below).
 - **No VM until the host is hardened.** The broker starts none for an ask that doesn't say `"hostHardened": true`
-  (#180), and `client.py` says it only with `HOST_HARDENED` set: sandbox step 2b set it, with what's below closed.
+  (#180), and `client.py` says it only with `HOST_HARDENED` set, which waits for the host's git in a routed project to
+  be sound: sandbox step 2b hardens it, but not against links the VM makes in `.git` or a VM racing its checks (below).
 
 ## Alternatives
 

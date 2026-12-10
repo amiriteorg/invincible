@@ -10,8 +10,17 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
-// The client as shipped: sandbox step 2b set HOST_HARDENED, so it asks the broker for its project's VM.
+// The client as shipped, which starts no VM until the host's git is sound in a routed project (fork/adr/0005), and as
+// the step that makes it so will set it, which the tests of what it does run.
 const SHIPPED = NodePath.join(import.meta.dirname, "client.py");
+const CLIENT = NodePath.join(
+  NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vm-client-2b-")),
+  "client.py",
+);
+NodeFS.writeFileSync(
+  CLIENT,
+  NodeFS.readFileSync(SHIPPED, "utf8").replace(/^HOST_HARDENED = False$/m, "HOST_HARDENED = True"),
+);
 const PYTHON = NodeChildProcess.spawnSync("sh", ["-c", "command -v python3"], {
   encoding: "utf8",
 }).stdout.trim();
@@ -173,7 +182,7 @@ function client(
 ) {
   const child = NodeChildProcess.spawn(
     PYTHON,
-    ["-I", options.script ?? SHIPPED, w.routeFile, options.project ?? w.project],
+    ["-I", options.script ?? CLIENT, w.routeFile, options.project ?? w.project],
     {
       cwd: options.cwd ?? w.project,
       env: SERVER_ENV,
@@ -253,18 +262,37 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "as shipped, the client asks the broker for its VM, saying the host is hardened for it (sandbox step 2b)",
+  "as shipped, the client starts no VM until the host is hardened for it: it refuses and asks the broker nothing",
+  NEEDS_PYTHON,
+  async () => {
+    const w = world();
+    const broker = standIn(w.socket, () => ({ ok: false, error: "it asked the broker" }));
+    await broker.listen();
+    try {
+      const shipped = client(w, { script: SHIPPED });
+      NodeAssert.deepEqual(await shipped.exited, { code: 78, signal: null });
+      NodeAssert.match(shipped.err(), /no VM until the host is hardened for it/);
+      NodeAssert.equal(broker.seen.connections, 0, "it asked the broker all the same");
+    } finally {
+      await broker.close();
+    }
+    NodeAssert.ok(!NodeFS.existsSync(w.marker), "a refused client ran its command on the host");
+  },
+);
+
+NodeTest.test(
+  "hardened, as the step that makes host git sound will set it, the client asks the broker for its VM and says so",
   NEEDS_PYTHON,
   async () => {
     const w = world();
     const broker = standIn(w.socket, () => ({ ok: false, error: "the stand-in starts no VM" }));
     await broker.listen();
     try {
-      const shipped = client(w);
-      NodeAssert.deepEqual(await shipped.exited, { code: 78, signal: null });
+      const hardened = client(w);
+      NodeAssert.deepEqual(await hardened.exited, { code: 78, signal: null });
       NodeAssert.equal(broker.seen.connections, 1, "it didn't ask the broker");
       NodeAssert.equal(broker.seen.request?.hostHardened, true);
-      NodeAssert.match(shipped.err(), /the stand-in starts no VM/);
+      NodeAssert.match(hardened.err(), /the stand-in starts no VM/);
     } finally {
       await broker.close();
     }

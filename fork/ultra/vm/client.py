@@ -27,11 +27,10 @@ ANSWER = 300.0
 KILL_WAIT = 10.0
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 REFUSED = 78
-# Sandbox step 2b set it, the host hardened for a routed project (fork/adr/0005): the host's git there, T3's and the
-# workflows', runs nothing the VM wrote; text generation, the checks gate and a thread with folders on both sides are
-# refused; the session's MCP servers are the route's. False again, no VM starts through here, and the broker starts
-# none for an ask that doesn't say so ("hostHardened").
-HOST_HARDENED = True
+# Set once the host's git is sound in a routed project (fork/adr/0005, "Not covered yet"): it follows links the VM makes
+# in .git, and the VM can race its checks, so sandbox step 2b's hardening isn't enough. Until then no VM starts through
+# here, and the broker starts none for an ask that doesn't say so ("hostHardened").
+HOST_HARDENED = False
 STOPS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
 
@@ -150,7 +149,7 @@ def main(argv):
         refuse("usage: client.py <route file> <project>")
     route_file, project = argv[1], argv[2]
     if not HOST_HARDENED:
-        refuse("no VM until the host is hardened for it: sandbox PR 2b")
+        refuse("no VM until the host is hardened for it: fork/adr/0005, not covered yet")
     try:
         address, command, fixed, keys = route_for(route_file, project)
     except Refused as why:

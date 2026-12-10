@@ -672,13 +672,13 @@ an agent there reaches that project and nothing else of the zone: not its databa
 - **The broker.** One per zone, as root: `invz-<zone>-vm.socket` gives each connection a process of its own, and only the
   zone's user can connect. It starts a project's VM, at most `vms` of them at once, and runs commands in it. The zone
   never gets Docker's socket, and the docker CLI never runs with an environment the zone chose. It starts no VM for an
-  ask that doesn't say the host is hardened (`"hostHardened": true`), which only a `client.py` from sandbox step 2b on
+  ask that doesn't say the host is hardened (`"hostHardened": true`), which only a `client.py` with `HOST_HARDENED` set
   says. The marker is a version handshake between root's installed client and the broker, not a proof: it stops an
   older client, shipped before 2b, from starting a VM. It's no defence against a caller that lies. The socket is
   root's, mode 0660 for the zone's group (`SocketGroup=invz-<zone>`), and the broker takes the zone's user alone, by
   its peer credentials: so any process of the zone's user can speak to it, not only through the client, and say the
-  marker. That no VM starts before the host is hardened rests on root, who installs step 2b's client and only then
-  enables the socket.
+  marker. That no VM starts before the host is hardened rests on root, who installs the client that sets it and only
+  then enables the socket.
 - **The project.** A folder of `/home/invz-<zone>/projects/`, walked with no symlink on the way and pinned by its
   descriptor, so a swap after the check is never what the VM mounts. Its worktrees are `projects/.worktrees/<name>`.
 - **Its git, read-only.** The project's `.git` is pinned the same way and mounted as a folder of its own, which nothing
@@ -743,8 +743,8 @@ an agent there reaches that project and nothing else of the zone: not its databa
   start, saying why, and never runs on the host instead. Stopping the client asks the VM to kill the command; killing it
   ends its stream, which kills it too. Taking a route back is deleting its entry, or `"routes": []`: no restart.
 - **Not in use yet.** The socket is installed, not enabled, and no zone's unit names a route file. `client.py` asks for
-  a VM only with `HOST_HARDENED` set, as sandbox step 2b set it, the host hardened for a routed project; root installs
-  it from that commit. Unset, it refuses (78) and asks the broker nothing.
+  a VM only with `HOST_HARDENED` set, which waits for the host's git in a routed project to be sound (ADR 5, "Not
+  covered yet"); root installs it from the commit that sets it. Unset, it refuses (78) and asks the broker nothing.
 
 ## Push
 
