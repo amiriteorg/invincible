@@ -430,6 +430,46 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
 });
 
 describe("BotsService", () => {
+  it.effect(
+    "a bot's generation is set when it is created, kept on edits, and new after delete and recreate",
+    () =>
+      Effect.gen(function* () {
+        const { fullLayer } = yield* setup();
+        yield* Effect.gen(function* () {
+          const bots = yield* BotsService.BotsService;
+          const sql = yield* SqlClient.SqlClient;
+          const generation = sql<{ readonly value_json: string }>`
+          SELECT value_json FROM workflow_store WHERE key = ${"bots/docs/generation"}
+        `.pipe(
+            Effect.map((rows) => (rows[0] === undefined ? null : JSON.parse(rows[0].value_json))),
+          );
+          const record = (instructions: string) => ({
+            name: "docs",
+            record: {
+              project: PROJECT_A,
+              agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true },
+              instructions,
+            },
+          });
+
+          yield* bots.set(record("Keep docs accurate."));
+          const first = yield* generation;
+          assert.isString(first, "creating the bot stamps a generation");
+
+          yield* bots.set(record("Keep docs accurate, and short."));
+          assert.strictEqual(yield* generation, first, "an edit keeps the generation");
+
+          yield* bots.delete({ project: PROJECT_A, name: "docs" });
+          assert.isNull(yield* generation, "deleting the bot removes it");
+
+          yield* bots.set(record("Keep docs accurate."));
+          const recreated = yield* generation;
+          assert.isString(recreated);
+          assert.notStrictEqual(recreated, first, "a recreated bot is a new generation");
+        }).pipe(Effect.provide(fullLayer));
+      }).pipe(Effect.scoped),
+  );
+
   it.effect("lists, sets, edits, and deletes bots with today's spend and active runs", () =>
     Effect.gen(function* () {
       const tagA = projectTag(PROJECT_A);
