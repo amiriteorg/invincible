@@ -84,8 +84,9 @@ its settings, which changes the shape of its launch.
     own credential helpers and ssh command (never the repository's), with attributes from the empty tree; or is refused
     (a main repository's `commondir`, from which git takes refs whatever it's told, or a linked `.git/worktrees`, for
     every call, `git worktree add` among them; `alternates` in `objects/info`, through which git reads another
-    repository's objects as the project's own; a redirected worktree; a worktree's own config or a submodule's git
-    unless the route allows them; git before 2.40). Its cost: the repository's `.gitattributes` don't apply to the
+    repository's objects as the project's own; a link or a FIFO anywhere in `.git`, loose objects' files aside; a
+    redirected worktree; a worktree's own config or a submodule's git unless the route allows them; git before 2.40),
+    each checked before git starts (below). Its cost: the repository's `.gitattributes` don't apply to the
     host's git there: no LFS filter, line-ending conversion or textconv, so the diff panel and status show files as they
     are in the worktree and the repository, with none of those applied.
   - Text generation in a routed project is refused: it ran a provider's CLI on the host with the project's settings.
@@ -94,10 +95,12 @@ its settings, which changes the shape of its launch.
   - The routed agent's sessions get only the MCP servers its route names (`"mcp"`, none when left out), listed or
     asked for over ACP: no other server's environment or headers, nor T3's bearer, unless named.
 - **Not covered yet:**
-  - Host git follows links the VM makes in `.git`: a `FETCH_HEAD` or a reflog linked out of the project is written where
-    it leads, and `objects` or `refs` linked elsewhere are read there. And each refusal above is checked before git
-    starts, so a VM writing `.git` meanwhile can race it: a `commondir` put back after the check was read (27 of 300
-    calls). Host git there is only sound while the VM can't write `.git`, which is still to be built.
+  - Each refusal above, and 2b's refusal of a link or a FIFO anywhere in `.git` (loose objects' files aside), is checked
+    before git starts, so a VM writing `.git` meanwhile can race it: with a loop planting and removing a main
+    repository's `commondir`, 27 of 300 calls through the workflows' git read the other repository's `HEAD`. A link that
+    wins has host git write where it leads (`FETCH_HEAD`, a reflog: shown) or read there (`objects`, `refs`, alternates:
+    shown). So these refusals are defence in depth: host git there is sound only while the VM can't write `.git`, which
+    ADR 6 decides.
   - A route's `"gitAllow"` hands the VM config the host's git reads (a worktree's `config.worktree`, a submodule's
     config), which can name programs the hardened list doesn't cover (`gpg.ssh.program`, `core.gitProxy`, a remote's
     `uploadpack`): allowing it trusts the VM with them.

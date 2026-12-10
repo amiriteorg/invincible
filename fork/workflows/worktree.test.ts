@@ -1122,6 +1122,50 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "in a routed project, the workflows' git refuses a link or a FIFO anywhere in .git: it would write, read or wait through it",
+  async () => {
+    for (const [what, why] of [
+      ["FETCH_HEAD", /\.git\/FETCH_HEAD is a symlink, which host git would follow/],
+      ["logs/HEAD", /\.git\/logs\/HEAD is a symlink/],
+      ["refs/heads", /\.git\/refs\/heads is a symlink/],
+      ["a FIFO", /\.git\/description is neither a file nor a folder/],
+    ] as const) {
+      const { root, project, cleanup } = repository();
+      try {
+        const dotgit = NodePath.join(project, ".git");
+        // A file of the host's, outside the project, which a link the VM made in .git names.
+        const victim = NodePath.join(root, "victim");
+        NodeFS.writeFileSync(victim, "the host's\n");
+        if (what === "FETCH_HEAD") NodeFS.symlinkSync(victim, NodePath.join(dotgit, "FETCH_HEAD"));
+        if (what === "logs/HEAD") {
+          NodeFS.rmSync(NodePath.join(dotgit, "logs", "HEAD"));
+          NodeFS.symlinkSync(victim, NodePath.join(dotgit, "logs", "HEAD"));
+        }
+        if (what === "refs/heads") {
+          NodeFS.mkdirSync(NodePath.join(root, "elsewhere"));
+          NodeFS.rmSync(NodePath.join(dotgit, "refs", "heads"), { recursive: true });
+          NodeFS.symlinkSync(
+            NodePath.join(root, "elsewhere"),
+            NodePath.join(dotgit, "refs", "heads"),
+          );
+        }
+        if (what === "a FIFO") {
+          NodeFS.rmSync(NodePath.join(dotgit, "description"));
+          NodeChildProcess.execFileSync("mkfifo", [NodePath.join(dotgit, "description")]);
+        }
+        await routed(root, project, undefined, async () => {
+          NodeAssert.throws(() => hostGitEnv(project, {}), why);
+          await NodeAssert.rejects(currentBranch(project), why);
+        });
+        NodeAssert.equal(NodeFS.readFileSync(victim, "utf8"), "the host's\n", what);
+      } finally {
+        cleanup();
+      }
+    }
+  },
+);
+
+NodeTest.test(
   "in a routed project, the workflows' git makes no worktree from a .git the VM rearranged: its worktrees folder a link or a file, or a commondir",
   async () => {
     for (const [how, why] of [

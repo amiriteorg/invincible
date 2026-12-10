@@ -703,12 +703,14 @@ an agent there reaches that project and nothing else of the zone: not its databa
   repository's: an ssh push works there as anywhere. Attributes come from the empty tree: no merge driver, filter or
   textconv a worktree names (git 2.40 or later). Refused: a main repository's `.git/commondir` or a linked
   `.git/worktrees` (git would make or read its worktrees' admin folders where the VM chose), `alternates` or
-  `http-alternates` in `.git/objects/info` (git would read another repository's objects as the project's own), and a
-  worktree whose `.git` file or `commondir` names another repository (git takes refs from `commondir` whatever
-  `GIT_COMMON_DIR` says), a worktree's own `config.worktree` and submodules' git unless the route allows them
-  (`"gitAllow"`), and a repository of its own in the project's folders. A project with no route keeps its hooks. The
-  cost of the empty tree: a routed project's `.gitattributes` don't apply to the host's git, so no LFS filter,
-  line-ending conversion or textconv there; the diff panel shows files with none of those applied.
+  `http-alternates` in `.git/objects/info` (git would read another repository's objects as the project's own), a link or
+  a FIFO anywhere in `.git`, loose objects' files aside (git would write, read or wait through it), and a worktree whose
+  `.git` file or `commondir` names another repository (git takes refs from `commondir` whatever `GIT_COMMON_DIR` says),
+  a worktree's own `config.worktree` and submodules' git unless the route allows them (`"gitAllow"`), and a repository
+  of its own in the project's folders. Each is checked before git starts, which a VM writing `.git` meanwhile can race
+  (ADR 5): defence in depth until host git runs only while the VM can't write there. A project with no route keeps its
+  hooks. The cost of the empty tree: a routed project's `.gitattributes` don't apply to the host's git, so no LFS
+  filter, line-ending conversion or textconv there; the diff panel shows files with none of those applied.
 - **A command.** Its supervisor in the VM (`sv.py`) takes its environment in a frame, never through Docker, gives it the
   only stdin EOF it gets (Kata passes none on), and, as its subreaper, kills every process under it when the client goes,
   in whatever group or session. `stop` is the one kill that never depends on the VM's side.

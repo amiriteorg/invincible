@@ -149,6 +149,43 @@ function submodulesIn(modules: string, prefix = "", depth = 0): ReadonlyArray<st
   return found;
 }
 
+// More than a repository's .git holds, loose objects aside, and few enough to walk before each git call.
+const GIT_ENTRIES_MAX = 20_000;
+
+/**
+ * Why `git`, a .git folder, holds what host git would follow out of the project or wait on, a link or a FIFO, or null.
+ * Checked before git starts, which a VM writing .git meanwhile can race (fork/adr/0005). Loose objects' files aren't
+ * listed, there being many.
+ */
+function oddIn(git: string): string | null {
+  let seen = 0;
+  const folders = [git];
+  for (let folder = folders.pop(); folder !== undefined; folder = folders.pop()) {
+    let entries: NodeFS.Dirent[];
+    try {
+      entries = NodeFS.readdirSync(folder, { withFileTypes: true });
+    } catch {
+      return `${folder} can't be read`;
+    }
+    for (const entry of entries) {
+      seen += 1;
+      if (seen > GIT_ENTRIES_MAX) {
+        return `${git} holds more than ${GIT_ENTRIES_MAX} entries, too many to check`;
+      }
+      const path = NodePath.join(folder, entry.name);
+      if (entry.isSymbolicLink()) {
+        return `${path} is a symlink, which host git would follow out of the project`;
+      }
+      if (!entry.isDirectory()) {
+        if (!entry.isFile()) return `${path} is neither a file nor a folder`;
+      } else if (!(NodePath.basename(folder) === "objects" && /^[0-9a-f]{2}$/.test(entry.name))) {
+        folders.push(path);
+      }
+    }
+  }
+  return null;
+}
+
 /** Where `at`, a real path, is for the host's git: in no routed repository, refused, or the repository it checked. */
 function placeOf(at: string, routes: ReadonlyArray<Routed>): HostGitPlace {
   const repository = repositoryOf(at);
@@ -235,6 +272,8 @@ function placeOf(at: string, routes: ReadonlyArray<Routed>): HostGitPlace {
       );
     }
   }
+  const odd = oddIn(route.git);
+  if (odd !== null) return refused(odd);
   return { kind: "routed", gitDir, commonDir: route.git, workTree: root };
 }
 

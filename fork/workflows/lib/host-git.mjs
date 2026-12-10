@@ -227,6 +227,43 @@ function submodulesIn(modules, prefix = "", depth = 0) {
   });
 }
 
+// More than a repository's .git holds, loose objects aside, and few enough to walk before each git call.
+const GIT_ENTRIES_MAX = 20000;
+
+/**
+ * Why `git`, a .git folder, holds what host git would follow out of the project or wait on, a link or a FIFO, or null.
+ * Checked before git starts, which a VM writing .git meanwhile can race (fork/adr/0005). Loose objects' files aren't
+ * listed, there being many.
+ */
+function oddIn(git) {
+  let seen = 0;
+  const folders = [git];
+  for (let folder = folders.pop(); folder !== undefined; folder = folders.pop()) {
+    let entries;
+    try {
+      entries = NodeFS.readdirSync(folder, { withFileTypes: true });
+    } catch {
+      return `${folder} can't be read`;
+    }
+    for (const entry of entries) {
+      seen += 1;
+      if (seen > GIT_ENTRIES_MAX) {
+        return `${git} holds more than ${GIT_ENTRIES_MAX} entries, too many to check`;
+      }
+      const path = NodePath.join(folder, entry.name);
+      if (entry.isSymbolicLink()) {
+        return `${path} is a symlink, which host git would follow out of the project`;
+      }
+      if (!entry.isDirectory()) {
+        if (!entry.isFile()) return `${path} is neither a file nor a folder`;
+      } else if (!(NodePath.basename(folder) === "objects" && /^[0-9a-f]{2}$/.test(entry.name))) {
+        folders.push(path);
+      }
+    }
+  }
+  return null;
+}
+
 let attrSource;
 // GIT_ATTR_SOURCE came with git 2.40; an older git reads the worktree's attributes whatever it's told.
 const attributesIgnored = () => {
@@ -408,6 +445,8 @@ export function hostGitEnv(cwd, env) {
       );
     }
   }
+  const odd = oddIn(route.git);
+  if (odd !== null) throw new Error(odd);
   const old = attributesIgnored();
   if (old !== null)
     throw new Error(

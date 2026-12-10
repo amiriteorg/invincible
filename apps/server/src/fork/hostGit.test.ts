@@ -594,6 +594,58 @@ describe("host git in a routed project finds its repository by what it checked",
       }),
   );
 
+  it.effect(
+    "a link or a FIFO anywhere in the repository's .git is refused: host git would write, read or wait through it",
+    () =>
+      Effect.gen(function* () {
+        const identity = [
+          "-c",
+          "user.name=t",
+          "-c",
+          "user.email=t@t",
+          "-c",
+          "commit.gpgsign=false",
+        ];
+        for (const [what, why] of [
+          ["FETCH_HEAD", /\.git\/FETCH_HEAD is a symlink, which host git would follow/],
+          ["logs/HEAD", /\.git\/logs\/HEAD is a symlink/],
+          ["refs/heads", /\.git\/refs\/heads is a symlink/],
+          ["a FIFO", /\.git\/description is neither a file nor a folder/],
+        ] as const) {
+          const w = world();
+          const routed = yield* hostGit(w.routeFile);
+          const git_ = NodePath.join(w.project, ".git");
+          // A file of the host's, outside the project, which a link the VM made in .git names.
+          const victim = NodePath.join(w.root, "victim");
+          NodeFS.writeFileSync(victim, "the host's\n");
+          if (what === "FETCH_HEAD") NodeFS.symlinkSync(victim, NodePath.join(git_, "FETCH_HEAD"));
+          if (what === "logs/HEAD") {
+            NodeFS.rmSync(NodePath.join(git_, "logs", "HEAD"));
+            NodeFS.symlinkSync(victim, NodePath.join(git_, "logs", "HEAD"));
+          }
+          if (what === "refs/heads") {
+            NodeFS.rmSync(NodePath.join(git_, "refs", "heads"), { recursive: true });
+            NodeFS.symlinkSync(
+              NodePath.join(w.other, ".git", "refs", "heads"),
+              NodePath.join(git_, "refs", "heads"),
+            );
+          }
+          if (what === "a FIFO") {
+            NodeFS.rmSync(NodePath.join(git_, "description"));
+            NodeChildProcess.execFileSync("mkfifo", [NodePath.join(git_, "description")]);
+          }
+          for (const args of [
+            ["fetch", "-q", w.other, "main"],
+            [...identity, "commit", "-q", "--allow-empty", "-m", "the host's"],
+            ["rev-parse", "main"],
+          ]) {
+            refusal(yield* Effect.exit(routed.run(w.project, args)), why);
+          }
+          assert.equal(NodeFS.readFileSync(victim, "utf8"), "the host's\n", what);
+        }
+      }),
+  );
+
   it.effect("a worktree's own config is refused unless the route allows it", () =>
     Effect.gen(function* () {
       const w = world();
