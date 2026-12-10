@@ -138,11 +138,13 @@ describe("a project's agents in its microVM", () => {
         yield* vmRouted(host, { routeFile: w.routeFile, owner: ME + 1 }).wrap(launch(w.project)),
         /isn't root's/,
       );
-      NodeFS.chmodSync(w.routeFile, 0o666);
-      refusedWith(
-        yield* vmRouted(host, { routeFile: w.routeFile, owner: ME }).wrap(launch(w.project)),
-        /others can write it/,
-      );
+      for (const mode of [0o664, 0o646, 0o666]) {
+        NodeFS.chmodSync(w.routeFile, mode);
+        refusedWith(
+          yield* vmRouted(host, { routeFile: w.routeFile, owner: ME }).wrap(launch(w.project)),
+          /others can write it/,
+        );
+      }
       NodeFS.chmodSync(w.routeFile, 0o644);
       // So must the client it names.
       NodeFS.chmodSync(w.client, 0o664);
@@ -189,6 +191,105 @@ describe("a project's agents in its microVM", () => {
         /no working folder/,
       );
     }),
+  );
+
+  it.effect(
+    "a launch's folder is matched as it really is, by whole names: no `..`, prefix or link changes its project",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME });
+        const toClient = {
+          command: "host:/usr/bin/python3",
+          args: ["-I", w.client, w.routeFile, w.project],
+        };
+        // A folder whose name only starts with the project's is another project.
+        const webapp = NodePath.join(w.projects, "webapp");
+        NodeFS.mkdirSync(webapp);
+        assert.deepStrictEqual(
+          yield* routed.wrap(launch(webapp)),
+          yield* host.wrap(launch(webapp)),
+        );
+        // `..` out of the project is out of it, and back in is in it.
+        const out = `${w.project}/../other`;
+        assert.deepStrictEqual(yield* routed.wrap(launch(out)), yield* host.wrap(launch(out)));
+        assert.deepStrictEqual(
+          yield* routed.wrap(launch(`${w.projects}/other/../web/src`)),
+          toClient,
+        );
+        // A link is where it leads: out of the project from inside it, or into it from outside.
+        const leading = NodePath.join(w.project, "elsewhere");
+        NodeFS.symlinkSync(NodePath.join(w.projects, "other"), leading);
+        assert.deepStrictEqual(
+          yield* routed.wrap(launch(leading)),
+          yield* host.wrap(launch(leading)),
+        );
+        NodeFS.symlinkSync(w.project, NodePath.join(w.root, "into"));
+        assert.deepStrictEqual(yield* routed.wrap(launch(NodePath.join(w.root, "into"))), toClient);
+        // A folder that can't be resolved can't be shown to be outside every route.
+        refusedWith(
+          yield* routed.wrap(launch(NodePath.join(w.root, "nowhere"))),
+          /can't be resolved/,
+        );
+      }),
+  );
+
+  it.effect(
+    "a route file holds its shape and one route for a project, each by its real path; anything else refuses every launch",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME });
+        const other = NodePath.join(w.projects, "other");
+        const entry = (project: string, more: Record<string, unknown> = {}) => ({
+          project,
+          argv: ["invincible-agent", "acp"],
+          env: {},
+          pass: [],
+          ...more,
+        });
+        // The same project twice, or one inside another's folders: which route a launch takes is never a guess.
+        for (const routes of [
+          [entry(w.project), entry(w.project)],
+          [entry(w.project), entry(NodePath.join(w.project, "src"))],
+          [entry(w.project), entry(NodePath.join(w.projects, ".worktrees", "web", "bots"))],
+        ]) {
+          w.writeRoutes(routes);
+          refusedWith(yield* routed.wrap(launch(other)), /overlap/);
+        }
+        // A project named by another path than its own, or one that isn't there.
+        // (A link to the project alone: its worktrees, beside the link, aren't there to be checked.)
+        NodeFS.symlinkSync(w.project, NodePath.join(w.root, "web"));
+        w.writeRoutes([entry(NodePath.join(w.root, "web"))]);
+        refusedWith(yield* routed.wrap(launch(other)), /route for .* isn't its real path/);
+        w.writeRoutes([entry(NodePath.join(w.projects, "gone"))]);
+        refusedWith(yield* routed.wrap(launch(other)), /can't be resolved/);
+        // Its worktrees, where they are, by their real path too.
+        const worktrees = NodePath.join(w.projects, ".worktrees", "web");
+        NodeFS.renameSync(worktrees, `${worktrees}.real`);
+        NodeFS.symlinkSync(`${worktrees}.real`, worktrees);
+        w.writeRoutes([entry(w.project)]);
+        refusedWith(yield* routed.wrap(launch(other)), /isn't its real path/);
+        NodeFS.unlinkSync(worktrees);
+        NodeFS.renameSync(`${worktrees}.real`, worktrees);
+        // An entry of another shape: no command, a variable that can't be one, a pass that isn't a list, no socket.
+        for (const wrong of [
+          [entry(w.project, { argv: [] })],
+          [entry(w.project, { env: { "NOT A NAME": "x" } })],
+          [entry(w.project, { pass: "GH_TOKEN" })],
+        ]) {
+          w.writeRoutes(wrong);
+          refusedWith(yield* routed.wrap(launch(other)), /can't be read as routes/);
+        }
+        NodeFS.writeFileSync(
+          w.routeFile,
+          JSON.stringify({ client: w.client, routes: [entry(w.project)] }),
+        );
+        refusedWith(yield* routed.wrap(launch(other)), /can't be read as routes/);
+        // As it should be, the same file routes again.
+        w.writeRoutes([entry(w.project)]);
+        assert.deepStrictEqual(yield* routed.wrap(launch(other)), yield* host.wrap(launch(other)));
+      }),
   );
 
   it.effect(

@@ -630,14 +630,16 @@ an agent there reaches that project and nothing else of the zone: not its databa
   only stdin EOF it gets (Kata passes none on), and, as its subreaper, kills every process under it when the client goes,
   in whatever group or session. `stop` is the one kill that never depends on the VM's side.
 - **The route.** Root's `/etc/invz-<zone>/vm-route.json` sends projects' agents there: `{"client", "socket", "routes":
-  [{"project", "argv", "env", "pass"}]}`, real paths. The zone's unit names it in `INVAPP_VM_ROUTE`; with none, every agent
-  runs as before. The server reads it at each launch of Invincible-Agent's ACP agent, the one agent routed (not an
-  executable its settings name): one whose folder is a routed project or its worktrees, by any path, runs as root's
-  `client.py`. That asks the broker for the route's `argv` in the VM and sends it the route's `env` and the variables
-  `pass` names, nothing else of the server's: no GitHub token, no `INVAPP_*`, no other provider's key.
+  [{"project", "argv", "env", "pass"}]}`, each project by its real path, and no two routes' folders one inside another.
+  The zone's unit names it in `INVAPP_VM_ROUTE`; with none, every agent runs as before. The server reads it at each launch
+  of Invincible-Agent's ACP agent, the one agent routed (not an executable its settings name): one whose folder, resolved
+  (no `..`, no link), is a routed project or its worktrees, by whole names, runs as root's `client.py`. That asks the
+  broker for the route's `argv` in the VM and sends it the route's `env` and the variables `pass` names, nothing else of
+  the server's: no GitHub token, no `INVAPP_*`, no other provider's key.
 - **A route not taken is a launch refused.** The file or the client not root's, or in a folder others can write; a file
-  that can't be read; a launch with no folder; a broker that refuses or can't be reached: the agent fails to start,
-  saying why, and never runs on the host instead. Stopping the client asks the VM to kill the command; killing it ends
+  that isn't routes of that shape, or whose routes overlap or name a project by another path or not there; a launch with
+  no folder, or one that can't be resolved; a broker that refuses or can't be reached: the agent fails to start, saying
+  why, and never runs on the host instead. Stopping the client asks the VM to kill the command; killing it ends
   its stream, which kills it too. Taking a route back is deleting its entry, or the file: no restart.
 - **Not in use yet.** The socket is installed, not enabled, and no zone's unit names a route file.
 
