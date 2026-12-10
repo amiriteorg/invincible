@@ -18,7 +18,7 @@ import { inside, loadRoutes, real, RouteOwner, type Routed } from "./vmScope.ts"
 const REFUSED = 78;
 
 /** Over every config file (as `-c`), for each git the host runs in a routed repository. */
-export const HARDENED_GIT_CONFIG: ReadonlyArray<readonly [string, string]> = [
+const HARDENED_GIT_CONFIG: ReadonlyArray<readonly [string, string]> = [
   ["core.hooksPath", "/dev/null"],
   ["core.fsmonitor", "false"],
   ["diff.external", ""],
@@ -157,7 +157,7 @@ function submodulesIn(modules: string, prefix = "", depth = 0): ReadonlyArray<st
 }
 
 /** Where `at`, a real path, is for the host's git: in no routed repository, refused, or the repository it checked. */
-export function placeOf(at: string, routes: ReadonlyArray<Routed>): HostGitPlace {
+function placeOf(at: string, routes: ReadonlyArray<Routed>): HostGitPlace {
   const repository = repositoryOf(at);
   const byFolder = routes.find(
     ({ project, worktrees }) => inside(at, project) || inside(at, worktrees),

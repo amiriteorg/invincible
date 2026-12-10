@@ -453,7 +453,7 @@ export const RouteOwner = Context.Reference<number>("t3/fork/vmScope/RouteOwner"
  * Why `cwd` is no place for what the server runs on the host with a project's own settings and instructions, by the
  * zone's route file: it's a routed project's, or whose it is can't be told. Null where it may run.
  */
-export const hostWorkRefusal = Effect.fnUntraced(function* (cwd: string) {
+const hostWorkRefusal = Effect.fnUntraced(function* (cwd: string) {
   const routeFile = yield* zoneRouteFile;
   if (routeFile === null) return null;
   const routes = loadRoutes(routeFile, yield* RouteOwner);
