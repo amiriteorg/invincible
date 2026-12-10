@@ -277,6 +277,10 @@ it.effect(
           Effect.provide(handlersWith(workflows)),
         );
         expect(delRes).toMatchObject({ code: "invalid_request" });
+        // The refusal says how to close a room instead (CodeRabbit CFk3o).
+        expect(JSON.stringify(delRes)).toContain(
+          "To close a room, delete its Room thread, then use Open room in the Bots panel",
+        );
       }
       expect(writes).toEqual([]);
 

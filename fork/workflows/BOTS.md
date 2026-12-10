@@ -98,7 +98,10 @@ Both room modes share `rooms/<project>` in the store:
   stopped or cancelled. Another run can then open the room. A paused run keeps its claim until it goes on or is
   cancelled.
 - **Readers.** The room workflow and the bot read a claim without a thread as no room.
-- **Another room.** To open one, delete `rooms/<project>` first.
+- **Another room.** Close the room by deleting its Room thread in the sidebar. Open room in the Bots panel
+  (`bots.openRoom`) then sees the thread is gone, clears `rooms/<project>` and opens a keeper-less room in its place.
+  `room-open` doesn't look at the thread, so it still finds the old entry: open the next room from the panel.
+  `t3_workflow` (the CLI's `invapp workflow store` and the MCP tool) refuses to write `rooms/` keys, and says so.
 
 `command` is the command the keeper runs: `invapp` when left out. In a zone on Ultra it's the zone's own,
 `invapp-<zone>` (`fork/ultra/setup.sh`), which the zone's `PATH` reaches through `/usr/local/bin`
