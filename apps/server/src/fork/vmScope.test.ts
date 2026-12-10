@@ -67,6 +67,8 @@ const refusedWith = (result: AgentScopeCommand, why: RegExp) => {
   assert.match(ran.stderr, why);
 };
 
+const REPO = NodePath.resolve(import.meta.dirname, "../../../..");
+
 describe("a project's agents in its microVM", () => {
   it.effect("no route gives identical behaviour", () =>
     Effect.gen(function* () {
@@ -182,4 +184,26 @@ describe("a project's agents in its microVM", () => {
       );
     }),
   );
+
+  // The ACP runtime asks the scope for each launch but one it contains itself (`ownDescendantProcessGroups`, on Linux), or
+  // one through a shell (Windows'), which would run a routed agent on the host with no refusal: nothing the server runs
+  // may set it.
+  it("every agent launch reaches the scope: no code outside tests sets ownDescendantProcessGroups", () => {
+    const setting = [
+      "apps/server/src",
+      ...NodeFS.readdirSync(NodePath.join(REPO, "packages")).map((name) => `packages/${name}/src`),
+    ]
+      .filter((folder) => NodeFS.existsSync(NodePath.join(REPO, folder)))
+      .flatMap((folder) =>
+        NodeFS.readdirSync(NodePath.join(REPO, folder), { recursive: true, encoding: "utf8" })
+          .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$|(^|\/)testkit\//.test(file))
+          .map((file) => `${folder}/${file}`),
+      )
+      .filter((file) =>
+        NodeFS.readFileSync(NodePath.join(REPO, file), "utf8").includes(
+          "ownDescendantProcessGroups",
+        ),
+      );
+    assert.deepStrictEqual(setting, ["packages/provider-acp/src/server/AcpSessionRuntime.ts"]);
+  });
 });
