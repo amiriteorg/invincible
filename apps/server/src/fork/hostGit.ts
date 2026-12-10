@@ -443,7 +443,6 @@ type RoutedCall = Extract<HostGitPlace, { readonly kind: "routed" }> & {
   readonly env: NodeJS.ProcessEnv;
 };
 
-/** The names of the hooks git's config defines for `place`, or null where they can't be read. */
 // The repository's hash, as git's own parser reads its config file alone: sha1 where it names none, null where git
 // can't read it or it names one git doesn't know. A comment after the value is git's to drop, not a regex's.
 const objectFormatOf = (commonDir: string) =>
@@ -468,6 +467,7 @@ const objectFormatOf = (commonDir: string) =>
     },
   );
 
+/** The names of the hooks git's config defines for `place`, or null where they can't be read. */
 const configuredHooksOf = (place: RoutedCall) =>
   Effect.map(
     execGit(
