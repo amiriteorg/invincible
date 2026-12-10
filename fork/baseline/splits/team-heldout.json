@@ -7,8 +7,9 @@
     "source": "drand quicknet (chain 52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971)",
     "round": 34688972,
     "due": "2026-12-10T02:38:00Z",
-    "text": null,
-    "sha256": null
+    "text": "drand quicknet round 34688972 randomness ab5629e02098195ac91cec0e8ec8c0fd92cefe3a52efe348a673771f62e0bc22",
+    "sha256": "172048ac0996b270044d1628e598a2094f7a04d78f174f6fcc9c35b146cf5521",
+    "signature": "83534d86d07f72aca912b20fa21b0b23826c3827e07a86d457c2404d13244c16a9e28a504e91c458d407ef7c4bb5985c"
   },
   "strata": {
     "files": 13,
@@ -225,5 +226,27 @@
     "invincible-agent#8",
     "invincible-agent#9"
   ],
-  "tasks": []
+  "tasks": [
+    "ho-fork-118-121",
+    "ho-fork-131-134",
+    "ho-fork-135-136",
+    "ho-fork-138-140",
+    "ho-fork-141-142",
+    "ho-fork-18-19",
+    "ho-fork-26-30",
+    "ho-fork-32-36",
+    "ho-fork-60-61",
+    "ho-fork-71-75",
+    "ho-fork-82-85",
+    "ho-ia-102-108",
+    "ho-ia-11-12",
+    "ho-ia-13-15",
+    "ho-ia-38-37",
+    "ho-ia-40-42",
+    "ho-ia-48-47",
+    "ho-ia-60-61",
+    "ho-ia-76-82",
+    "ho-ia-87-97",
+    "ho-ia-95-101"
+  ]
 }
