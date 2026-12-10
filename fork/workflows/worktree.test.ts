@@ -561,6 +561,122 @@ NodeTest.test(
   },
 );
 
+/**
+ * A project whose origin is over ssh, served by `script` (GIT_SSH_COMMAND) from a bare repository of its own: the
+ * script's `$ORIGIN` is that repository, `$ROOT` the test's folder. `body` pushes a new branch there.
+ */
+const servedOverSsh = async (
+  script: ReadonlyArray<string>,
+  body: (
+    push: (deadlineMs: number) => Promise<string | null>,
+    root: string,
+    served: () => string,
+  ) => Promise<void>,
+) => {
+  const { root, project, git, cleanup } = repository();
+  const ssh0 = process.env.GIT_SSH_COMMAND;
+  try {
+    const origin = NodePath.join(root, "origin.git");
+    git(root, "clone", "-q", "--bare", project, origin);
+    const branch = "team/run-part-1-1";
+    git(project, "branch", branch);
+    git(project, "remote", "add", "origin", "ssh://origin.invalid/x.git");
+    const transport = NodePath.join(root, "transport.sh");
+    const text = ["#!/bin/sh", '[ "$1" = "-G" ] && exit 0', ...script, ""].join("\n");
+    NodeFS.writeFileSync(transport, text.replaceAll("$ROOT", root).replaceAll("$ORIGIN", origin), {
+      mode: 0o755,
+    });
+    process.env.GIT_SSH_COMMAND = transport;
+    await body(
+      (deadlineMs) => pushBranch({ project, branch, deadlineMs }),
+      root,
+      () => git(origin, "rev-parse", `refs/heads/${branch}`),
+    );
+  } finally {
+    if (ssh0 === undefined) delete process.env.GIT_SSH_COMMAND;
+    else process.env.GIT_SSH_COMMAND = ssh0;
+    cleanup();
+  }
+};
+
+/** Whether the process `pid` has ended, waiting up to 5 s for a SIGKILL already sent to land. */
+const ended = (pid: number) =>
+  NodeChildProcess.spawnSync(
+    "sh",
+    ["-c", 'while kill -0 "$1" 2>/dev/null; do sleep 0.05; done', "sh", String(pid)],
+    { timeout: 5_000 },
+  ).status === 0;
+
+/** Stops the process a test's script wrote to `pidFile`, while it runs. */
+const stop = (pidFile: string) => {
+  try {
+    const pid = Number(NodeFS.readFileSync(pidFile, "utf8"));
+    process.kill(pid, 0);
+    process.kill(pid, "SIGKILL");
+  } catch {
+    // Never started, or gone.
+  }
+};
+
+NodeTest.test(
+  "a push git has finished is never reported stopped, though what it said stays open past the deadline",
+  { timeout: 30_000 },
+  async () => {
+    await servedOverSsh(
+      [
+        // Out of git's group, holding git's stderr past its end, as an ssh master kept for reuse does.
+        `perl -MPOSIX -e 'POSIX::setsid(); open(my $f, ">", $ARGV[0]); print $f $$; close($f); sleep 600' "$ROOT/held.pid" </dev/null >/dev/null &`,
+        // A slow origin, which answers inside the deadline: git ends in the deadline's last second.
+        "sleep 2.05",
+        'exec git receive-pack "$ORIGIN"',
+      ],
+      async (push, root, served) => {
+        try {
+          const pushed = await push(3_000);
+          NodeAssert.equal(served(), pushed);
+        } finally {
+          stop(NodePath.join(root, "held.pid"));
+        }
+      },
+    );
+  },
+);
+
+NodeTest.test(
+  "what's left of git's process group after a push is stopped with it",
+  { timeout: 60_000 },
+  async (t) => {
+    for (const [holding, said] of [
+      ["holding what git said", ""],
+      ["not holding what git said", " 2>/dev/null"],
+    ] as const) {
+      await t.test(holding, () =>
+        servedOverSsh(
+          [
+            // In git's group, outliving the transport.
+            `sleep 600 </dev/null >/dev/null${said} &`,
+            'echo $! > "$ROOT/left.pid"',
+            'exec git receive-pack "$ORIGIN"',
+          ],
+          async (push, root, served) => {
+            const left = NodePath.join(root, "left.pid");
+            let gone = false;
+            try {
+              const pushed = await push(60_000);
+              NodeAssert.equal(served(), pushed);
+              const pid = Number(NodeFS.readFileSync(left, "utf8"));
+              gone = ended(pid);
+              NodeAssert.ok(gone, `what git left, ${pid}, still runs`);
+            } finally {
+              if (!gone) stop(left);
+            }
+          },
+        ),
+      );
+    }
+  },
+);
+
 NodeTest.test(
   "a push takes the commit it checked, wherever the branch moves meanwhile, and stops, transport and all, when origin never answers",
   { timeout: 60_000 },
