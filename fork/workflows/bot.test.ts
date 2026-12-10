@@ -11,6 +11,7 @@ import * as NodeTest from "node:test";
 import {
   addSpent,
   addressed,
+  agentDriverProblems,
   applyMemory,
   botBranch,
   botBrief,
@@ -29,6 +30,7 @@ import {
   handoffNote,
   handoffTargetProblem,
   keeperBrief,
+  keeperDriverProblem,
   looksSecret,
   MAX_HOPS,
   MAX_QUESTIONS,
@@ -135,6 +137,22 @@ NodeTest.test("a bot's report is refused, so reports can't loop", () => {
     NodeAssert.deepEqual(said.names, []);
   }
 });
+
+NodeTest.test(
+  "a base is refused where git would refuse it as a branch name (CodeRabbit r4866666180)",
+  () => {
+    for (const base of ["release.", "release/.hidden", "release.lock/x"]) {
+      NodeAssert.match(
+        readBot("docs", record({ base })).problems.join("\n"),
+        /base is a branch/,
+        base,
+      );
+    }
+    for (const base of ["release", "release/v1.2", "main"]) {
+      NodeAssert.deepEqual(readBot("docs", record({ base })).problems, [], base);
+    }
+  },
+);
 
 NodeTest.test("all is reserved: no bot is named it, and @all is never one bot", () => {
   NodeAssert.deepEqual(addressed("@all hi", [{ name: "all", listen: false }, ...roster]).names, [
@@ -944,6 +962,11 @@ NodeTest.test("a claim without a thread is no room to the room's readers", () =>
     threadId: "t1",
     environment: "e",
   });
+  NodeAssert.deepEqual(roomThread({ threadId: "t1", keeper: false }), {
+    threadId: "t1",
+    keeper: false,
+  });
+  NodeAssert.deepEqual(roomThread({ threadId: "t1", keeper: true }), { threadId: "t1" });
 });
 
 NodeTest.test(
@@ -1590,5 +1613,129 @@ NodeTest.test(
     NodeAssert.match(handedOff, /bot\/code\/111122223333/);
     NodeAssert.match(handedOff, /https:\/\/forge\.invalid\/acme\/web\/pull\/42/);
     NodeAssert.match(handedOff, /maximum hand-off depth \(2\): set `handoff` to `null`/);
+  },
+);
+
+NodeTest.test(
+  "addressed and parseStop refuse [bot report prefixes even with NFKC fullwidth or zero-width characters",
+  () => {
+    for (const disguised of [
+      "\u200B[bot report] @docs: loop",
+      "\uFEFF\u2060[bot report] room: loop",
+      "［bot report］ @docs: fullwidth",
+      "  \u200C［BOT REPORT］ room: hi",
+    ]) {
+      const result = addressed(disguised, [{ name: "docs", listen: true }]);
+      NodeAssert.ok(result.refused !== null, `expected refusal for ${JSON.stringify(disguised)}`);
+      NodeAssert.equal(parseStop(disguised, [{ name: "docs", listen: true }]), null);
+    }
+  },
+);
+
+NodeTest.test(
+  "claimRoom allows taking over a stale rpc: claim while protecting fresh rpc: and room-open claims",
+  () => {
+    const t0 = 1_700_000_000_000;
+    const fresh = claimRoom({ claimedBy: "rpc:old", claimedAt: t0 }, "rpc:new", {
+      nowMs: t0 + 60_000,
+    });
+    NodeAssert.equal(fresh.go, false);
+
+    const stale = claimRoom({ claimedBy: "rpc:old", claimedAt: t0 }, "rpc:new", {
+      nowMs: t0 + 10 * 60_000,
+    });
+    NodeAssert.equal(stale.go, true);
+    NodeAssert.deepEqual(stale.next, { claimedBy: "rpc:new", claimedAt: t0 + 10 * 60_000 });
+
+    const missingTimestamp = claimRoom({ claimedBy: "rpc:legacy" }, "rpc:new", {
+      nowMs: t0 + 10 * 60_000,
+    });
+    NodeAssert.equal(missingTimestamp.go, true);
+
+    const workflowClaim = claimRoom({ claimedBy: "wf-run-1", claimedAt: t0 }, "rpc:new", {
+      nowMs: t0 + 24 * 60 * 60_000,
+    });
+    NodeAssert.equal(workflowClaim.go, false);
+  },
+);
+
+NodeTest.test(
+  "agentDriverProblems and keeperDriverProblem enforce driver rules independent of instanceId name",
+  () => {
+    const work = readBot(
+      "docs",
+      record({ agent: { instanceId: "work", model: "m", ceiling: true } }),
+    ).bot!;
+    NodeAssert.ok(agentDriverProblems(work, { driver: "codex" }).some((p) => /codex/i.test(p)));
+    NodeAssert.ok(
+      agentDriverProblems(work, { driver: "antigravity" }).some((p) => /antigravity/i.test(p)),
+    );
+    NodeAssert.deepEqual(agentDriverProblems(work, { driver: "claudeAgent" }), []);
+    NodeAssert.deepEqual(
+      agentDriverProblems(work, { driver: "acpRegistry", acpAgentId: "invincible-agent" }),
+      [],
+    );
+    NodeAssert.ok(
+      agentDriverProblems(work, { driver: "acpRegistry", acpAgentId: "other-agent" }).some((p) =>
+        /ceiling/i.test(p),
+      ),
+    );
+    NodeAssert.ok(agentDriverProblems(work, null).some((p) => /not configured/i.test(p)));
+
+    const agyUncapped = readBot(
+      "triage",
+      record({ agent: { instanceId: "agy", model: "gemini" }, budget: { taskUsd: "none" } }),
+    ).bot!;
+    NodeAssert.deepEqual(agentDriverProblems(agyUncapped, { driver: "antigravity" }), []);
+
+    NodeAssert.match(keeperDriverProblem("work", { driver: "codex" }) ?? "", /codex/i);
+    NodeAssert.match(keeperDriverProblem("ghost", null) ?? "", /not configured/i);
+    NodeAssert.equal(keeperDriverProblem("claude", { driver: "claudeAgent" }), null);
+
+    // Absolute Windows and UNC project paths are accepted while relative paths stay refused.
+    NodeAssert.equal(readBot("docs", record({ project: "C:\\repos\\web" })).problems.length, 0);
+    NodeAssert.equal(
+      readBot("docs", record({ project: "\\\\wsl$\\Ubuntu\\repos\\web" })).problems.length,
+      0,
+    );
+    NodeAssert.ok(readBot("docs", record({ project: "C:relative\\web" })).bot === null);
+  },
+);
+
+NodeTest.test(
+  "rosterOf, peersOf, and handoffTargetProblem match trailing-slash project paths consistently, and pendingThreadId claims stay unsettled",
+  () => {
+    const entries = [
+      { key: "bots/docs", value: record({ project: "/repos/web/" }) },
+      { key: "bots/tests", value: record({ project: "/repos/web" }) },
+    ];
+    NodeAssert.deepEqual(
+      rosterOf(entries, "/repos/web").map((b) => b.name),
+      ["docs", "tests"],
+    );
+    NodeAssert.deepEqual(
+      rosterOf(entries, "/repos/web/").map((b) => b.name),
+      ["docs", "tests"],
+    );
+    NodeAssert.deepEqual(peersOf(entries, "/repos/web", "tests", []), ["docs"]);
+    NodeAssert.equal(
+      handoffTargetProblem({ to: "docs", raw: entries[0]!.value, project: "/repos/web" }),
+      null,
+    );
+
+    // An RPC room claim carrying pendingThreadId + keeper:false is still unsettled to roomThread().
+    const claimed = claimRoom(null, "rpc:open-1", {
+      nowMs: 1_000,
+      pendingThreadId: "bot-room:1",
+      keeper: false,
+    });
+    NodeAssert.equal(claimed.go, true);
+    NodeAssert.deepEqual(claimed.next, {
+      claimedBy: "rpc:open-1",
+      claimedAt: 1_000,
+      pendingThreadId: "bot-room:1",
+      keeper: false,
+    });
+    NodeAssert.equal(roomThread(claimed.next), null);
   },
 );
