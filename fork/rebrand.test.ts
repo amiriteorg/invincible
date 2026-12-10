@@ -908,6 +908,45 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "About offers no update check and Labs no guest links: the fork has no update feed and no T3 Connect",
+  () => {
+    const read = (file: string) =>
+      NodeFS.readFileSync(NodePath.join(import.meta.dirname, "..", file), "utf8");
+    const about = read("apps/web/src/components/settings/SettingsPanels.tsx");
+    const labs = read("apps/web/src/components/settings/LabsSettingsPanel.tsx");
+    const search = read("apps/web/src/components/settings/settingsSearch.ts");
+    NodeAssert.match(about, /^const FORK_UPDATE_FEED: boolean = false;$/m);
+    for (const source of [labs, search])
+      NodeAssert.match(source, /^const FORK_GUEST_LINKS: boolean = false;$/m);
+    // About's version row: the one button that checks for, downloads or installs an update is behind the guard.
+    NodeAssert.equal(about.match(/onClick=\{handleButtonClick\}/g)?.length, 1);
+    NodeAssert.match(
+      about,
+      /control=\{\s*FORK_UPDATE_FEED \? \(\s*<Tooltip>\s*<TooltipTrigger\s+render=\{\s*<Button[^>]*onClick=\{handleButtonClick\}/,
+    );
+    // Labs: never the T3 Connect sign-in row, and the switch only while a server has it on, so it can be turned off.
+    NodeAssert.match(
+      labs,
+      /\{hasCloudPublicConfig\(\) && FORK_GUEST_LINKS \? \(\s*<GuestLinksRowWithSignIn \/>\s*\) : \(\s*<GuestLinksRow \/>\s*\)\}/,
+    );
+    const row = labs.slice(labs.indexOf("function GuestLinksRow() {"));
+    NodeAssert.match(
+      row.slice(0, row.indexOf("  return (")),
+      /\n {2}if \(!FORK_GUEST_LINKS && !settings\.guestSharingEnabled && !mixed\) return null;\n/,
+    );
+    // Settings search doesn't find the row it hides.
+    const filter = search.slice(
+      search.indexOf("export function filterAvailableSettingsSearchItems("),
+    );
+    NodeAssert.ok(
+      filter
+        .slice(0, filter.indexOf("\nexport function "))
+        .includes('(FORK_GUEST_LINKS || item.id !== "guest-links")'),
+    );
+  },
+);
+
+NodeTest.test(
   "no T3 Code profile is taken over by what is built: its names are the fork's own there",
   () => {
     const read = (file: string) =>
