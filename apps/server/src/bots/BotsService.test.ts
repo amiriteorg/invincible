@@ -855,7 +855,7 @@ describe("BotsService", () => {
   );
 
   it.effect(
-    "Orchestrator chokepoint blocks all 16 turn-starting commands on keeper-less rooms while allowing non-waking controls, and KeeperlessRoomGuard retries once before failing closed",
+    "Orchestrator chokepoint blocks all 15 turn-starting commands on keeper-less rooms while allowing non-waking controls, and KeeperlessRoomGuard retries once before failing closed",
     () =>
       Effect.gen(function* () {
         // Direct Orchestrator.dispatch chokepoint: blocks every turn-starting command (including
@@ -1124,37 +1124,6 @@ describe("BotsService", () => {
                 },
               },
             },
-            {
-              label: "thread.pull-request-watch.sync (wake)",
-              command: {
-                type: "thread.pull-request-watch.sync",
-                commandId: CommandId.make("guard-16"),
-                threadId: roomThreadId,
-                host: "github.com",
-                repository: "amiriteorg/invincible",
-                number: 145,
-                startedAt: "2026-12-10T00:00:00.000Z",
-                watch: null,
-                wake: {
-                  messageId: MessageId.make("msg-pr-wake"),
-                  text: "PR checks finished",
-                  notification: {
-                    outcome: "completed",
-                    summary: "PR checks finished",
-                    source: {
-                      kind: "monitor",
-                      pullRequest: {
-                        host: "github.com",
-                        repository: "amiriteorg/invincible",
-                        number: 145,
-                        watchStartedAt: "2026-12-10T00:00:00.000Z",
-                        headSha: "abc123",
-                      },
-                    },
-                  },
-                },
-              },
-            },
           ];
 
           for (const { label, command } of guardedCommands) {
@@ -1169,6 +1138,43 @@ describe("BotsService", () => {
               "This room has no keeper",
               `expected keeper-less room message for ${label}`,
             );
+          }
+
+          // A waking PR-watch sync on a room has no agent to wake: it applies without its wake, as a non-waking one
+          // does, so the watch advances rather than the reactor retrying a sync refused whole.
+          const wakingSync = yield* Effect.exit(
+            orchestrator.dispatch({
+              type: "thread.pull-request-watch.sync",
+              commandId: CommandId.make("orch-pr-sync-wake"),
+              threadId: roomThreadId,
+              host: "github.com",
+              repository: "amiriteorg/invincible",
+              number: 145,
+              startedAt: "2026-12-10T00:00:00.000Z",
+              watch: null,
+              wake: {
+                messageId: MessageId.make("msg-pr-wake"),
+                text: "PR checks finished",
+                notification: {
+                  outcome: "completed",
+                  summary: "PR checks finished",
+                  source: {
+                    kind: "monitor",
+                    pullRequest: {
+                      host: "github.com",
+                      repository: "amiriteorg/invincible",
+                      number: 145,
+                      watchStartedAt: "2026-12-10T00:00:00.000Z",
+                      headSha: "abc123",
+                    },
+                  },
+                },
+              },
+            }),
+          );
+          if (wakingSync._tag === "Failure") {
+            assert.notInclude(String(wakingSync.cause), "This room has no keeper");
+            assert.notInclude(String(wakingSync.cause), "OrchestratorCommandRejectedError");
           }
 
           // Keeper room thread (keeper: true) is still allowed to start a turn.
