@@ -1,0 +1,132 @@
+export interface BotAgentOptionRecord {
+  readonly id: string;
+  readonly value: string | number | boolean;
+}
+
+export interface BotAgentRecord {
+  readonly instanceId: string;
+  readonly model: string;
+  readonly options?: ReadonlyArray<BotAgentOptionRecord> | undefined;
+  readonly ceiling?: boolean | undefined;
+}
+
+export interface BotBudgetRecord {
+  readonly taskUsd: number | "none";
+  readonly dayUsd: number;
+}
+
+export interface BotRecord {
+  readonly name: string;
+  readonly project: string;
+  readonly agent: BotAgentRecord;
+  readonly instructions: string;
+  readonly base: string;
+  readonly deliver: "answer" | "branch" | "pr";
+  readonly budget: BotBudgetRecord;
+  readonly listen: boolean;
+}
+
+export interface ReadBotResult {
+  readonly bot: BotRecord | null;
+  readonly problems: ReadonlyArray<string>;
+}
+
+export interface RosterEntry {
+  readonly name: string;
+  readonly listen: boolean;
+}
+
+export interface AddressedResult {
+  readonly refused: string | null;
+  readonly names: ReadonlyArray<string>;
+  readonly unknown: ReadonlyArray<string>;
+}
+
+export interface StopCommand {
+  readonly kind: "usage" | "stop";
+  readonly all: boolean;
+  readonly names: ReadonlyArray<string>;
+  readonly unknown: ReadonlyArray<string>;
+}
+
+export interface SpentDayRecord {
+  readonly pricedUsd: number;
+  readonly unpriced: boolean;
+  readonly runs: ReadonlyArray<string>;
+}
+
+export interface DayReachedResult {
+  readonly spentUsd: number;
+  readonly dayUsd: number;
+  readonly unknown: boolean;
+}
+
+export interface RoomThreadRecord {
+  readonly threadId: string;
+  readonly environment?: string;
+  readonly keeper?: false;
+}
+
+export interface RoomClaimResult {
+  readonly next: unknown;
+  readonly go: boolean;
+  readonly held: string | null;
+}
+
+export interface RoomSettleResult {
+  readonly next: unknown;
+  readonly ours: boolean;
+}
+
+export interface ResolvedBotProvider {
+  readonly driver: string;
+  readonly acpAgentId?: string | null | undefined;
+}
+
+export const MAX_QUESTIONS: number;
+export const MAX_HOPS: number;
+export const HANDOFF_CHARS: number;
+export const STALE_RPC_CLAIM_MS: number;
+
+export function isBotReport(text: string): boolean;
+export function normalizeProjectPath(project: string): string;
+export function sameProject(a: string, b: string): boolean;
+export function agentDriverProblems(
+  bot: BotRecord,
+  provider: ResolvedBotProvider | null | undefined,
+): Array<string>;
+export function keeperDriverProblem(
+  instanceId: string,
+  provider: ResolvedBotProvider | null | undefined,
+): string | null;
+export function readBot(name: unknown, raw: unknown): ReadBotResult;
+export function rosterOf(
+  entries: ReadonlyArray<{ readonly key: string; readonly value: unknown }>,
+  project: string,
+): Array<RosterEntry>;
+export function addressed(text: string, roster: ReadonlyArray<RosterEntry>): AddressedResult;
+export function projectTag(project: string): string;
+export function projectBotTag(project: string, name: string): string;
+export function parseStop(text: string, roster: ReadonlyArray<RosterEntry>): StopCommand | null;
+export function dayOf(ms: number): string;
+export function dayReached(
+  spent: SpentDayRecord | null | undefined,
+  dayUsd: number,
+): DayReachedResult | null;
+export function roomThread(entry: unknown): RoomThreadRecord | null;
+export function claimRoom(
+  current: unknown,
+  runId: string,
+  options?: {
+    readonly nowMs?: number;
+    readonly staleAfterMs?: number;
+    readonly pendingThreadId?: string;
+    readonly keeper?: false;
+  },
+): RoomClaimResult;
+export function settleRoom(
+  current: unknown,
+  runId: string,
+  thread: RoomThreadRecord,
+): RoomSettleResult;
+export function releaseClaim(current: unknown, runId: string): unknown;

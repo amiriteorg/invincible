@@ -1,15 +1,31 @@
-// An agent's thread as a workflow step reads it: the tokens its turns used, priced as the Usage page prices them.
+// An agent's thread as a workflow step reads it: the tokens its turns used, priced as the Usage page prices them,
+// and run-less posts into a thread (such as keeper-less bot rooms) without starting an agent turn.
 import {
+  EventId,
+  MessageId,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderTurn,
+  type OrchestrationV2TurnItem,
   ThreadId,
+  TurnItemId,
   type UsageTokenTotals,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
+import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 
+import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as TurnItemPositionStore from "../orchestration-v2/TurnItemPositionStore.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as UsageService from "../usage/UsageService.ts";
 
 export const ThreadUsage = Schema.Struct({
@@ -37,10 +53,28 @@ export class WorkflowThreadError extends Schema.TaggedError<WorkflowThreadError>
   { reason: Schema.String },
 ) {}
 
+export interface WorkflowThreadPostInput {
+  readonly threadId: string;
+  readonly key: string;
+  readonly text: string;
+  readonly role: "user" | "assistant";
+}
+
+export interface WorkflowProviderInfo {
+  readonly driver: string;
+  readonly acpAgentId: string | null;
+}
+
 export class WorkflowThreads extends Context.Service<
   WorkflowThreads,
   {
     readonly usage: (threadId: string) => Effect.Effect<ThreadUsage, WorkflowThreadError>;
+    /** Append one run-less message to a local thread without starting an agent turn. Idempotent by `key`. */
+    readonly post: (input: WorkflowThreadPostInput) => Effect.Effect<void, WorkflowThreadError>;
+    /** Resolve a configured provider instance's driver and managed ACP agent id, or null if unknown. */
+    readonly provider: (
+      instanceId: string,
+    ) => Effect.Effect<WorkflowProviderInfo | null, WorkflowThreadError>;
   }
 >()("t3/workflows/WorkflowThreads") {}
 
@@ -100,6 +134,13 @@ export const sumUsage = Effect.fn("WorkflowThreads.sumUsage")(function* (
 export const make = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const usage = yield* UsageService.UsageService;
+  const eventSink = yield* EventSink.EventSinkV2;
+  const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+  const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+  const providers = yield* ProviderRegistry.ProviderRegistry;
+  const settings = yield* ServerSettings.ServerSettingsService;
+  const digest = yield* Digest.Digest;
+
   return WorkflowThreads.of({
     usage: Effect.fn("WorkflowThreads.usage")(function* (threadId) {
       const { providerTurns } = yield* threads
@@ -114,14 +155,221 @@ export const make = Effect.gen(function* () {
         usage.priceTokens({ model, totals }),
       );
     }),
+    post: Effect.fn("WorkflowThreads.post")(function* (input) {
+      if (input.key.trim() === "") {
+        return yield* new WorkflowThreadError({ reason: "Post key cannot be empty." });
+      }
+      if (input.text.trim() === "") {
+        return yield* new WorkflowThreadError({ reason: "Post text cannot be empty." });
+      }
+      const threadId = ThreadId.make(input.threadId);
+      const shell = yield* threads
+        .getThreadShell(threadId)
+        .pipe(
+          Effect.mapError(
+            (error) =>
+              new WorkflowThreadError({ reason: `The thread can't be read: ${error.message}` }),
+          ),
+        );
+      if (shell === null || shell.deletedAt !== null) {
+        return yield* new WorkflowThreadError({
+          reason: `Thread ${input.threadId} no longer exists, so it cannot be posted to.`,
+        });
+      }
+      const nextOrdinal = yield* projectionStore.getNextTurnItemOrdinal(threadId).pipe(
+        Effect.mapError(
+          (error) =>
+            new WorkflowThreadError({
+              reason: `Could not determine the thread's next item position: ${error.message}`,
+            }),
+        ),
+      );
+      const hash = yield* digest
+        .digest(Digest.sha256, new TextEncoder().encode(`${input.threadId}\n${input.key}`))
+        .pipe(
+          Effect.mapError(
+            (error) =>
+              new WorkflowThreadError({
+                reason: `Could not derive the post's id: ${String(error)}`,
+              }),
+          ),
+        );
+      const id = Hex.encode(hash).slice(0, 32);
+      const messageId = MessageId.make(`workflow-post:${id}`);
+      const turnItemId = TurnItemId.make(`workflow-post:item:${id}`);
+      const at = yield* DateTime.now;
+      const message: OrchestrationV2ConversationMessage = {
+        createdBy: input.role === "user" ? "user" : "agent",
+        creationSource: "server",
+        id: messageId,
+        threadId,
+        runId: null,
+        nodeId: null,
+        role: input.role,
+        text: input.text,
+        attachments: [],
+        streaming: false,
+        createdAt: at,
+        updatedAt: at,
+      };
+      const common = {
+        id: turnItemId,
+        threadId,
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: nextOrdinal,
+        status: "completed" as const,
+        title: null,
+        startedAt: at,
+        completedAt: at,
+        updatedAt: at,
+      };
+      const turnItem: OrchestrationV2TurnItem =
+        input.role === "user"
+          ? {
+              ...common,
+              createdBy: "user",
+              creationSource: "server",
+              type: "user_message",
+              messageId,
+              inputIntent: "turn_start",
+              text: input.text,
+              attachments: [],
+            }
+          : {
+              ...common,
+              type: "assistant_message",
+              messageId,
+              text: input.text,
+              streaming: false,
+            };
+      const events: ReadonlyArray<OrchestrationV2DomainEvent> = [
+        {
+          id: EventId.make(`workflow-post:msg:${id}`),
+          type: "message.updated",
+          threadId,
+          occurredAt: at,
+          payload: message,
+        },
+        {
+          id: EventId.make(`workflow-post:turn-item:${id}`),
+          type: "turn-item.updated",
+          threadId,
+          occurredAt: at,
+          payload: turnItem,
+        },
+      ];
+      const preCheck = yield* threads.getMessagesById(threadId, [messageId]).pipe(
+        Effect.mapError(
+          (error) =>
+            new WorkflowThreadError({
+              reason: `Could not verify thread post state: ${error.message}`,
+            }),
+        ),
+      );
+      if (preCheck.has(messageId)) return;
+
+      const onlyIfError = yield* Ref.make<WorkflowThreadError | null>(null);
+      yield* eventSink
+        .write({
+          // Legacy hydration finished above; read ProjectionStore directly under the writer lock.
+          onlyIf: projectionStore.getMessagesById(threadId, [messageId]).pipe(
+            Effect.flatMap((found) => {
+              if (found.has(messageId)) return Effect.succeed(false);
+              // Keep run-less posts after existing completed runs rather than entering the 0..999_999 pre-run band.
+              return projectionStore.getNextTurnItemOrdinal(threadId).pipe(
+                Effect.flatMap((liveOrdinal) => {
+                  const band = Math.floor((liveOrdinal - 1) / 1_000_000);
+                  return band > 0
+                    ? turnItemPositions
+                        .allocate({
+                          threadId,
+                          turnItemId,
+                          runId: null,
+                          runOrdinal: band,
+                        })
+                        .pipe(Effect.as(true))
+                    : Effect.succeed(true);
+                }),
+              );
+            }),
+            Effect.catch((error) =>
+              Ref.set(
+                onlyIfError,
+                new WorkflowThreadError({
+                  reason: `Could not verify thread post state: ${error instanceof Error ? error.message : String(error)}`,
+                }),
+              ).pipe(Effect.as(false)),
+            ),
+          ),
+          events,
+        })
+        .pipe(
+          Effect.mapError(
+            (error) =>
+              new WorkflowThreadError({ reason: `Could not post to the thread: ${error.message}` }),
+          ),
+        );
+      const lookupFailure = yield* Ref.get(onlyIfError);
+      if (lookupFailure !== null) {
+        return yield* lookupFailure;
+      }
+    }),
+    provider: Effect.fn("WorkflowThreads.provider")(function* (instanceId) {
+      const allProviders = yield* providers.getProviders.pipe(
+        Effect.mapError(
+          (error) =>
+            new WorkflowThreadError({
+              reason: `Could not read configured providers: ${String(error)}`,
+            }),
+        ),
+      );
+      const match = allProviders.find((candidate) => String(candidate.instanceId) === instanceId);
+      if (match === undefined) return null;
+      let acpAgentId: string | null = null;
+      if (match.driver === "acpRegistry") {
+        const currentSettings = yield* settings.getSettings.pipe(
+          Effect.mapError(
+            (error) =>
+              new WorkflowThreadError({
+                reason: `Could not read server settings: ${String(error)}`,
+              }),
+          ),
+        );
+        const entry = currentSettings.providerInstances[match.instanceId];
+        const config = entry?.config;
+        if (typeof config === "object" && config !== null) {
+          const record = config as { readonly source?: unknown; readonly agentId?: unknown };
+          if (record.source !== "local" && typeof record.agentId === "string") {
+            const trimmed = record.agentId.trim();
+            acpAgentId = trimmed.length > 0 ? trimmed : null;
+          }
+        }
+      }
+      return { driver: match.driver, acpAgentId } satisfies WorkflowProviderInfo;
+    }),
   });
 });
 
 export const layer = Layer.effect(WorkflowThreads, make);
 
-/** For an engine with no threads behind it: every read says so. */
+/** For an engine with no threads behind it: every read or post says so. */
 export const unavailable = WorkflowThreads.of({
   usage: Effect.fn("WorkflowThreads.usage")(function* () {
+    return yield* new WorkflowThreadError({
+      reason: "Threads are not available to workflows on this server.",
+    });
+  }),
+  post: Effect.fn("WorkflowThreads.post")(function* () {
+    return yield* new WorkflowThreadError({
+      reason: "Threads are not available to workflows on this server.",
+    });
+  }),
+  provider: Effect.fn("WorkflowThreads.provider")(function* () {
     return yield* new WorkflowThreadError({
       reason: "Threads are not available to workflows on this server.",
     });

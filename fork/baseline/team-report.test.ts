@@ -155,6 +155,22 @@ NodeTest.test("scoreRun enforces uniform clean, 0-ask, pass, and within-budget d
   NodeAssert.equal(silentFail.needsHuman, 1);
   NodeAssert.equal(silentFail.askedInterventions, 0);
 
+  // A run stopped at its cap (or one that failed) didn't finish, whatever its leftover patch scores: a person takes it
+  // from there. Its hidden-check pass stays visible on its own.
+  for (const [arm, stopped] of [
+    ["D", { outcome: "over the cap", runStatus: "completed" }],
+    ["E", { outcome: "finished", runStatus: "failed" }],
+    ["A", { outcome: "over the cap", result: { status: "tested" } }],
+    ["B", { outcome: "finished", result: { status: "stopped" } }],
+  ] as const) {
+    const scored = scoreRun(makeRecord({ id: "t1", split: "files" }, arm, stopped), {
+      budget: 2.5,
+    });
+    NodeAssert.equal(scored.completed, false, JSON.stringify(stopped));
+    NodeAssert.equal(scored.passed, true, JSON.stringify(stopped));
+    NodeAssert.equal(scored.needsHuman, 1, JSON.stringify(stopped));
+  }
+
   // Tainted, unread, and post-hoc judged runs are discounted uniformly.
   for (const taint of ["tainted", "unread", "judged"]) {
     const scored = scoreRun(makeRecord({ id: "t1", split: "files" }, "A", { taint }), {
@@ -658,6 +674,76 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "under the protocol's five arms, a run whose harness is missing or unknown is never counted",
+  () => {
+    const manifest = makeManifest(24, { sharedCount: 6 });
+    const splits = makeSplits(manifest);
+    const arms = ["A", "B", "C", "D", "E"] as const;
+    const sources = makeDataset(manifest, arms, (_i, _t, arm) => ({ pass: arm === "A" }));
+    const analyze = (given: unknown[]) =>
+      analyzeTeamReport({
+        manifest,
+        splits,
+        sources: given as never,
+        arms: [...arms],
+        expectedPasses: 1,
+      });
+    NodeAssert.equal(analyze(sources).verdict, "BEST");
+    // Claude Code's folder with its harness left out (or misspelt): its records' own "D" can't be checked, so it isn't trusted.
+    for (const harness of [undefined, "claude"]) {
+      const given = sources.map((source) =>
+        source.meta.harness === "claude-code"
+          ? { ...source, meta: { ...source.meta, harness } }
+          : source,
+      );
+      const result = analyze(given);
+      NodeAssert.equal(result.verdict, "inconclusive", `harness ${harness}`);
+      NodeAssert.ok(
+        result.completenessErrors.some((e: string) => /no known harness/u.test(e)),
+        `harness ${harness}: ${result.completenessErrors.join("; ")}`,
+      );
+    }
+    // A record that names one harness inside a folder made by another is a mix-up: neither declaration is trusted.
+    const contradicted = sources.map((source) =>
+      source.meta.harness === "claude-code"
+        ? {
+            ...source,
+            meta: { ...source.meta, harness: "opencode" },
+            records: source.records.map((record) => ({ ...record, harness: "claude-code" })),
+          }
+        : source,
+    );
+    const conflict = analyze(contradicted);
+    NodeAssert.equal(conflict.verdict, "inconclusive");
+    NodeAssert.ok(
+      conflict.completenessErrors.some((e: string) =>
+        /says claude-code, but its folder says opencode/u.test(e),
+      ),
+      conflict.completenessErrors.join("; "),
+    );
+    // A protocol run that lost its intervention count isn't scored as an unattended success: the count is required.
+    for (const lost of [undefined, null]) {
+      const unrecorded = sources.map((source) =>
+        source.meta.harness === "team"
+          ? {
+              ...source,
+              records: source.records.map((record, i) =>
+                record.arm === "A" && i < 3 ? { ...record, interventions: lost } : record,
+              ),
+            }
+          : source,
+      );
+      const result = analyze(unrecorded);
+      NodeAssert.equal(result.verdict, "inconclusive", `interventions ${lost}`);
+      NodeAssert.ok(
+        result.completenessErrors.some((e: string) => /has no recorded interventions/u.test(e)),
+        `interventions ${lost}: ${result.completenessErrors.join("; ")}`,
+      );
+    }
+  },
+);
+
 NodeTest.test("partial cost coverage refuses to emit any mean cost or cost-per-success", () => {
   const manifest = makeManifest(16, { sharedCount: 4 });
   const splits = makeSplits(manifest);
@@ -898,6 +984,7 @@ NodeTest.test(
       runStatus: "completed",
       pass: i >= 8,
       taint: "clean",
+      interventions: 0, // as run.mjs's headless() records it: nobody can answer a headless run
       usd: 0.6,
       wallMinutes: 16,
     }));

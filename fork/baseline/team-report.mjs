@@ -143,8 +143,14 @@ export function scoreRun(run, { budget = null } = {}) {
   const completed = hasWorkflowResult
     ? run.outcome === "finished" && run.result?.status === "tested"
     : run?.outcome === "finished" && run?.runStatus === "completed";
+  // Finished, as the definition above says: a run stopped at a cap whose leftover patch passes still hands a person the rest.
   const unattendedCleanSuccess =
-    !isError && clean && askedInterventions === 0 && run?.pass === true && withinBudget;
+    !isError &&
+    completed &&
+    clean &&
+    askedInterventions === 0 &&
+    run?.pass === true &&
+    withinBudget;
   const needsHuman = unattendedCleanSuccess ? 0 : 1;
   const wallMinutes = parseFiniteNumber(run?.wallMinutes);
   return {
@@ -507,10 +513,23 @@ export function analyzeTeamReport({
         calibrationIgnored += 1;
         continue;
       }
+      if (record.harness != null && meta.harness != null && record.harness !== meta.harness) {
+        completenessErrors.push(
+          `${label}: record ${record.id} says ${record.harness}, but its folder says ${meta.harness}`,
+        );
+        continue;
+      }
       const harness = record.harness ?? meta.harness;
       const arm = source.armOverride ?? record.arm ?? HARNESS_DEFAULT_ARM[harness] ?? null;
       if (arm === null) {
         completenessErrors.push(`${label}: record ${record.id} has no arm`);
+        continue;
+      }
+      // Under the protocol an arm is trusted only when its harness can vouch for it: an unnamed harness fails closed.
+      if (protocolArms && !Object.hasOwn(HARNESS_ARMS, harness)) {
+        completenessErrors.push(
+          `${label}: record ${record.id} has no known harness (${harness ?? "none"}), so its arm ${arm} can't be checked`,
+        );
         continue;
       }
       if (Object.hasOwn(HARNESS_ARMS, harness) && !HARNESS_ARMS[harness].includes(arm)) {
@@ -541,7 +560,10 @@ export function analyzeTeamReport({
       }
       // A run without a recorded cost or wall time can't be scored alike across arms (a rival's missing telemetry
       // would count as its failure), so the report refuses to conclude rather than discount it.
-      if (
+      // Under the protocol a lost count is never read as "asked nothing": that would score the run an unattended success.
+      if (protocolArms && (record.interventions === undefined || record.interventions === null)) {
+        completenessErrors.push(`${label}: ${taskId} arm ${arm} has no recorded interventions`);
+      } else if (
         record.interventions !== undefined &&
         record.interventions !== null &&
         !(Number.isInteger(record.interventions) && record.interventions >= 0)

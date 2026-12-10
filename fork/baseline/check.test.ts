@@ -11,7 +11,9 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
+import { uncappedAgent } from "../workflows/lib/team.mjs";
 
+import * as Run from "./run.mjs";
 import {
   agentHiding,
   dryRunSettings,
@@ -69,6 +71,7 @@ import {
   taskTranscript,
   taskUnit,
   treeHash,
+  taskSelection,
   teamBudgetOf,
   teamFolder,
   teamRun,
@@ -2483,6 +2486,7 @@ NodeTest.test(
       ["checks", "asked:checks"],
       ["conflict", "asked:conflict"],
       ["spend", "asked:budget"],
+      ["stall", "asked:stall"],
     ]) {
       clock = 0;
       const zone = fakeZone({ asks: 3, kind, other: true });
@@ -2570,6 +2574,34 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a batch's task selection is recorded when it starts, and a resume with another selection is refused",
+  (t) => {
+    const out = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-selection-"));
+    t.after(() => NodeFS.rmSync(out, { recursive: true, force: true }));
+    // A calibration launched alone: its resume names it again, in any order; without it, the rest would start at $5.
+    taskSelection(out, ["team-1"]);
+    taskSelection(out, ["team-1"]);
+    NodeAssert.throws(
+      () => taskSelection(out, undefined),
+      /began with --tasks team-1, not every task: resume it with --tasks team-1/u,
+    );
+    NodeAssert.throws(() => taskSelection(out, ["team-2"]), /began with --tasks team-1/u);
+    const all = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-selection-"));
+    t.after(() => NodeFS.rmSync(all, { recursive: true, force: true }));
+    taskSelection(all, undefined);
+    taskSelection(all, undefined);
+    NodeAssert.throws(
+      () => taskSelection(all, ["team-1"]),
+      /began with every task, not --tasks team-1/u,
+    );
+    const two = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-selection-"));
+    t.after(() => NodeFS.rmSync(two, { recursive: true, force: true }));
+    taskSelection(two, ["team-3", "team-2"]);
+    taskSelection(two, ["team-2", "team-3"]);
+  },
+);
+
+NodeTest.test(
   "a team batch's budget is the one zone.sh run recorded from the launcher, and a run's folder is the zone's team folder",
   (t) => {
     const out = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-team-"));
@@ -2585,6 +2617,56 @@ NodeTest.test(
       NodeAssert.throws(() => teamBudgetOf(out), /names no team budget/u, budget);
     }
     NodeAssert.equal(teamFolder("run-1", "/home/z"), "/home/z/.invincible-app/team/run-1");
+  },
+);
+
+NodeTest.test(
+  "teamDispatch marks its default agent with ceiling: true so budgeted parts run in parallel",
+  async () => {
+    NodeAssert.equal(Run.TEAM_AGENT?.ceiling, true, "TEAM_AGENT must opt into spend ceilings");
+    NodeAssert.equal(typeof Run.teamDispatch, "function", "teamDispatch must be exported");
+    const calls = [];
+    const exec = (args) => {
+      calls.push(args);
+      if (args[0] === "project" && args[1] === "add") return { code: 0, stdout: "", stderr: "" };
+      throw new Error(`unexpected cli call: ${args.join(" ")}`);
+    };
+    let captured = null;
+    const watch = async ({ payload }) => {
+      captured = payload;
+      return {
+        runId: "run-1",
+        outcome: "finished",
+        runStatus: "completed",
+        result: { status: "tested" },
+        asked: [],
+        unexpected: [],
+        interventions: 0,
+        conflicts: 0,
+        ended: true,
+        wallMinutes: 1,
+      };
+    };
+    const task = {
+      id: "team-1-a",
+      task: "team-1",
+      arm: "A",
+      statement: "Add feature X.",
+      command: "npm test",
+    };
+    await Run.teamDispatch(task, "/project", 2.5, () => {}, undefined, { exec, watch });
+    NodeAssert.ok(captured !== null, "teamDispatch must invoke teamRun with a payload");
+    NodeAssert.equal(
+      uncappedAgent(captured.agents),
+      null,
+      `team.ts would serialize parts: ${uncappedAgent(captured.agents)}`,
+    );
+    NodeAssert.deepEqual(captured.agents, [
+      { instanceId: Run.INSTANCE, model: Run.MODEL, ceiling: true },
+    ]);
+    NodeAssert.equal(captured.planner.ceiling, true);
+    NodeAssert.equal(captured.integrator.ceiling, true);
+    NodeAssert.deepEqual(captured.budget, { totalUsd: 2.5 });
   },
 );
 

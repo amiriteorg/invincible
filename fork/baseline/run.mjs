@@ -1193,8 +1193,8 @@ async function wrangler(task, project, log) {
 const TEAM_CAP_MS = 90 * 60_000;
 /** A workflow run's statuses once it has ended (packages/contracts WorkflowRunStatus). */
 const RUN_ENDED = new Set(["completed", "stopped", "skipped", "cancelled"]);
-/** Where the team asks once its own bounds ran out (fork/workflows/TEAM.md): checks, a conflict, a budget spent. */
-const TEAM_BOUNDS = new Set(["checks", "conflict", "spend"]);
+/** Where the team asks once its own bounds ran out (fork/workflows/TEAM.md): checks, a conflict, a budget spent, a stall. */
+const TEAM_BOUNDS = new Set(["checks", "conflict", "spend", "stall"]);
 
 /** A team question's outcome: where the run's bounds ran out, by the kind its workflow declared (spend is its budget). */
 function askedOutcome(question) {
@@ -1338,6 +1338,25 @@ export function teamFolder(runId, home = HOME) {
 }
 
 /** A team batch's run budget, in dollars: what zone.sh run recorded from the launcher walls wrote. Or it can't go on. */
+/**
+ * The batch's task selection (`--tasks`, or every task), recorded in its folder when it starts: a resume with another
+ * one is refused, so a calibration launched alone can't go on as the batch at the calibration's budget.
+ */
+export function taskSelection(out, tasks) {
+  const file = NodePath.join(out, "tasks.json");
+  const chosen = tasks === undefined ? null : [...tasks].toSorted();
+  const say = (selection) => (selection === null ? "every task" : `--tasks ${selection.join(",")}`);
+  if (!NodeFS.existsSync(file)) {
+    write(file, { tasks: chosen });
+    return;
+  }
+  const began = JSON.parse(NodeFS.readFileSync(file, "utf8")).tasks ?? null;
+  if (JSON.stringify(began) !== JSON.stringify(chosen))
+    throw new Error(
+      `${out} began with ${say(began)}, not ${say(chosen)}: resume it with ${began === null ? "no --tasks" : say(began)}`,
+    );
+}
+
 export function teamBudgetOf(out) {
   let budget = null;
   try {
@@ -1352,22 +1371,26 @@ export function teamBudgetOf(out) {
   return budget;
 }
 
+/** The team's agent spec: IA on deepseek-flash with ACP spend ceilings on so budgeted parts run in parallel. */
+export const TEAM_AGENT = { instanceId: INSTANCE, model: MODEL, ceiling: true };
+
 /**
  * One arm of a team task: its copy a project of the zone's, the team workflow started on it with the arm's payload under
  * a key of this dispatch's own, and watched to its end (teamRun). A run lost from sight is stopped with the zone.
  */
-async function teamDispatch(
+export async function teamDispatch(
   task,
   project,
   budget,
   log,
-  agent = { instanceId: INSTANCE, model: MODEL },
+  agent = TEAM_AGENT,
+  { exec = cli, watch = teamRun } = {},
 ) {
-  must(cli(["project", "add", project, "--title", `team ${task.id}`]), "project add");
-  const ran = await teamRun({
+  must(exec(["project", "add", project, "--title", `team ${task.id}`]), "project add");
+  const ran = await watch({
     payload: teamPayload(task, task.arm, { project, budget, agent }),
     key: `${task.id}-${new Date().toISOString()}`,
-    cli,
+    cli: exec,
   });
   log(`${task.id}: ${ran.outcome} (the run ${ran.runId}, ${ran.runStatus})`);
   // A restart would replay the run (TEAM.md, "Crash-safety and isolation"), spending outside any record.
@@ -3616,6 +3639,7 @@ async function run(out, options) {
   const dry = options.dryRun === true;
   // A task validation left out of the set (its `excluded`, the reason) never runs, nor a team's calibration unless named:
   // it runs alone at $5, before X is set (TEAM-BENCH.md).
+  if (!dry) taskSelection(out, options.tasks);
   const named = loadManifest(options.manifest, options.tasks, { lists: !dry, calibration: !team });
   const listed = named.filter((task) => task.excluded === undefined);
   if (team && listed.some((task) => !Array.isArray(task.prs)))
