@@ -340,8 +340,9 @@ expansion holding a substitution (`${V:-$(…)}`); an interpreter reading its co
 another way to name a path. So the held-out team batch runs only with the install hidden from arms A to C's tool
 commands structurally: their shell and search commands run under a wrapper (`bwrap`, or a Landlock ruleset) that hides
 the installed agent and its caches while IA itself keeps reading them, proven in the zone's own confinement and checked
-by walls. Without it there is no held-out batch: walls records whether the hide is proven (`hide landlock` in its record, written only where its in-unit check says
-HIDDEN; fork/baseline/hide/), and
+by walls. Without it there is no held-out batch: walls records whether the hide is proven (`hide landlock+refusal` in its record: the shell walled by Landlock, and
+IA's own file tools by their refusal of any path outside the copy, the zone's server kept from granting it by a relay
+in front of IA; written only where walls' in-unit check says both hold; fork/baseline/hide/), and
 a batch with any held-out task (`ho-*`) refuses to start unless it is.
 
 IA's shell is followed across calls by its results' `[cwd: …]`. Where the scan can't tell, it taints: a false alarm

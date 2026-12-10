@@ -653,17 +653,19 @@ walls_state() {
     "$(hash_of "$EGRESS_DROPIN_DIR/baseline.conf")-$(hash_of "$EGRESS_RULE")"
 }
 
-# Whether walls proved the installed agent hidden from the team's tool commands (TEAM-BENCH.md, "What is counted"):
-# "landlock" only where its in-unit check (hide/check.sh) said HIDDEN; anything else is "none", and a held-out batch is
-# refused (run.mjs heldoutHide).
+# Whether walls proved the installed agent hidden from the team's tools (TEAM-BENCH.md, "What is counted"):
+# "landlock+refusal" only where its in-unit check (hide/check.sh) said both walls hold, the shell's (Landlock) and the
+# file tools' (IA's own refusal, behind the relay); anything else is "none", and a held-out batch is refused
+# (run.mjs heldoutHide).
 hide_state() {
-  case "$(cat "$HIDE_STATE" 2> /dev/null)" in landlock) echo landlock ;; *) echo none ;; esac
+  case "$(cat "$HIDE_STATE" 2> /dev/null)" in landlock+refusal) echo landlock+refusal ;; *) echo none ;; esac
 }
 
-# hide_verdict <check's output>: "landlock" where its last verdict line is exactly HIDDEN, else "none" (INCOMPLETE,
-# NOT HIDDEN, BREAKS WHAT TOOLS NEED, or no line at all).
+# hide_verdict <check's output>: "landlock+refusal" where its last landlock line is exactly HIDDEN and its last refusal
+# line exactly REFUSES; else "none" (INCOMPLETE, NOT HIDDEN, BREAKS WHAT TOOLS NEED, NOT IN PLACE, or a line missing).
 hide_verdict() {
-  [ "$(grep '^landlock: ' <<< "$1" | tail -n 1)" = "landlock: HIDDEN" ] && echo landlock || echo none
+  [ "$(grep '^landlock: ' <<< "$1" | tail -n 1)" = "landlock: HIDDEN" ] \
+    && [ "$(grep '^refusal: ' <<< "$1" | tail -n 1)" = "refusal: REFUSES" ] && echo landlock+refusal || echo none
 }
 
 # render_tool <name> <real>: hide/tool.sh for one command, its real binary run under the hide.
@@ -686,6 +688,7 @@ install_hide() {
   rm -rf "$HIDE_DIR.new"
   install -d -m 755 "$HIDE_DIR.new"
   install -m 644 "$HERE/hide/landlock.py" "$HIDE_DIR.new/landlock.py"
+  install -m 644 "$HERE/hide/acp-outside.mjs" "$HIDE_DIR.new/acp-outside.mjs"
   for tool in bash rg; do
     real=$(type -P "$tool") || continue
     render_tool "$tool" "$real" > "$HIDE_DIR.new/$tool"
@@ -937,10 +940,10 @@ walls() {
   # wrappers go (the tools run as before) and a held-out batch stays refused (run.mjs heldoutHide).
   local verdict=none said
   if [ "$harness" = team ]; then
-    said=$(bash "$HERE/hide/check.sh" "$INVAPP_ZONE" "$HIDE_DIR" "$HIDE_AGENTS" "$HIDE_CACHE" 8>&-) || true
+    said=$(bash "$HERE/hide/check.sh" "$INVAPP_ZONE" "$HIDE_DIR" "$HIDE_AGENTS" "$HIDE_CACHE" "$LAUNCHER" 8>&-) || true
     echo "$said"
     verdict=$(hide_verdict "$said")
-    [ "$verdict" = landlock ] || rm -rf "$HIDE_DIR"
+    [ "$verdict" = landlock+refusal ] || rm -rf "$HIDE_DIR"
   fi
   printf '%s\n' "$verdict" > "$HIDE_STATE.new"
   mv "$HIDE_STATE.new" "$HIDE_STATE"

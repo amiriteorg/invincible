@@ -3246,7 +3246,8 @@ NodeTest.test(
     const dev = [{ id: "team-2" }, { id: "team-3" }];
     const heldout = [{ id: "team-2" }, { id: "ho-ia-76-82" }];
     NodeAssert.equal(heldoutHide(dev, null), null, "a development batch needs no hide");
-    // Only walls' own record of a HIDDEN check (hide landlock) lets it run: "proven", an INCOMPLETE or any other word doesn't.
+    // Only walls' own record of a check where both walls held (hide landlock+refusal) lets it run: Landlock alone, "proven",
+    // an INCOMPLETE or any other word doesn't.
     for (const record of [
       null,
       {},
@@ -3254,13 +3255,14 @@ NodeTest.test(
       { hide: "trial" },
       { hide: "proven" },
       { hide: "INCOMPLETE" },
+      { hide: "landlock" },
     ])
       NodeAssert.match(
         heldoutHide(heldout, record) ?? "",
         /^a held-out batch runs only with the installed agent hidden from the team's tool commands, proven by walls \(its record: hide [A-Za-z]+\): TEAM-BENCH\.md, "What is counted"$/u,
         JSON.stringify(record),
       );
-    NodeAssert.equal(heldoutHide(heldout, { hide: "landlock" }), null);
+    NodeAssert.equal(heldoutHide(heldout, { hide: "landlock+refusal" }), null);
     // The batch refuses before any task runs; a dry run (nothing of an agent runs) doesn't need it.
     const run = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "run.mjs"), "utf8");
     const refusal = run.indexOf(

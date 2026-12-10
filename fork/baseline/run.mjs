@@ -2364,12 +2364,12 @@ export const scanHarness = ({ team, arm, harness }) => (team ? (RIVALS[arm] ?? h
 
 /**
  * Whether a batch may run held-out tasks (ho-*): only where walls' record says the installed agent is hidden from the
- * team's tool commands (`hide landlock`: its in-unit check said HIDDEN; TEAM-BENCH.md, "What is counted"). Null, or why
- * not.
+ * team's tools (`hide landlock+refusal`: the shell walled by Landlock, IA's file tools by its own refusal behind the
+ * relay, both proven by walls' in-unit check; TEAM-BENCH.md, "What is counted"). Null, or why not.
  */
 export function heldoutHide(tasks, record) {
   if (!tasks.some((task) => String(task.id).startsWith("ho-"))) return null;
-  return record?.hide === "landlock"
+  return record?.hide === "landlock+refusal"
     ? null
     : `a held-out batch runs only with the installed agent hidden from the team's tool commands, proven by walls (its record: hide ${record?.hide ?? "none"}): TEAM-BENCH.md, "What is counted"`;
 }

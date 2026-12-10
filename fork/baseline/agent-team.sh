@@ -11,6 +11,12 @@ export INVINCIBLE_AGENT_SESSIONS=/home/invz-@ZONE@/baseline/sessions
 # The hide's wrappers first (fork/baseline/hide/): IA's shell and search run as `bash` and `rg` from the PATH, each under a
 # Landlock ruleset that hides the installed agent and its cache. Walls removes them where its check doesn't say HIDDEN.
 export PATH="/etc/invz-@ZONE@/baseline-hide:$PATH"
-exec /opt/invz-@ZONE@/node/bin/node "@AGENT@/node_modules/invincible-agent/dist/cli.js" acp \
+# IA's file tools (read, its grep fallback, glob) refuse a path outside the copy unless the client allows it, and the
+# zone's server allows every read: behind the relay (fork/baseline/hide/acp-outside.mjs) those requests are refused before
+# they reach it. Walls removes the relay, with the wrappers, where its check doesn't say both hold.
+node=/opt/invz-@ZONE@/node/bin/node
+relay=/etc/invz-@ZONE@/baseline-hide/acp-outside.mjs
+if [ -f "$relay" ]; then set -- "$node" "$relay" "$node"; else set -- "$node"; fi
+exec "$@" "@AGENT@/node_modules/invincible-agent/dist/cli.js" acp \
   --provider openai --base-url http://127.0.0.1:38787/deepseek --model deepseek-flash --api-key-file /home/invz-@ZONE@/baseline/meter-token \
   --max-budget-usd @BUDGET@ --timeout 5400 --transcript "/home/invz-@ZONE@/baseline/transcripts/$$-$(date +%s%N).jsonl"

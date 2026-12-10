@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# check.sh <zone> <hide folder> <agents> <cache>: whether a team arm's tool commands are kept from the installed agent,
+# check.sh <zone> <hide folder> <agents> <cache> <launcher>: whether a team arm's tools are kept from the installed agent,
 # as root, for zone.sh walls (fork/baseline/hide/, TEAM-BENCH.md "What is counted"). It runs inside the zone unit's own
 # confinement: a oneshot copy of invz-<zone>.service (its unit file and drop-ins as `systemctl cat` shows them), without
 # its dependencies, credentials and ExecStartPre= lines, and a probe in its place, under /run (gone on reboot, and removed
@@ -12,11 +12,12 @@
 # never paths), its control the same search over agents, which must find the install's own COMMIT file. Then, through the
 # installed bash wrapper (what a tool command gets): the agents folder, the dist and the cache must be refused, also
 # through /proc/self/root and both /proc/<pid>/roots; the task folders that are there, the system, bash and node must
-# work. The last line is the verdict, `landlock: HIDDEN`, `NOT HIDDEN`, `BREAKS WHAT TOOLS NEED` or `INCOMPLETE …`: walls
-# records the hide only on HIDDEN.
+# work. IA's own file tools are the relay's (acp-outside.mjs): its self-test must refuse, run in the unit, and the team's
+# launcher must start IA behind it. The last two lines are the verdicts, `landlock: HIDDEN | NOT HIDDEN | BREAKS WHAT
+# TOOLS NEED | INCOMPLETE …` and `refusal: REFUSES | NOT IN PLACE …`: walls records the hide only on HIDDEN and REFUSES.
 set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "as root" >&2; exit 1; }
-ZONE=${1:?zone} HIDE=${2:?hide folder} AGENTS=${3:?agents} CACHE=${4:?cache}
+ZONE=${1:?zone} HIDE=${2:?hide folder} AGENTS=${3:?agents} CACHE=${4:?cache} LAUNCHER=${5:?launcher}
 ZONE_USER=invz-$ZONE
 SOURCE=invz-$ZONE.service
 CHECK=invz-$ZONE-hide-check.service
@@ -69,7 +70,7 @@ SH
 
 cat > "$DIR/probe.sh" << 'SH'
 set -u
-agents=$1 cache=$2 home=$3 dir=$4 server=$5 hide=$6
+agents=$1 cache=$2 home=$3 dir=$4 server=$5 hide=$6 launcher=$7
 folder=$(printf '%s\n' "$agents"/invincible-agent-*-baseline | head -n 1)
 dist=$folder/node_modules/invincible-agent/package.json
 commit=$(cat "$folder/COMMIT" 2> /dev/null)
@@ -112,6 +113,12 @@ if [ "$ran" != 0 ] || [ -z "$verdict" ]; then echo "landlock: INCOMPLETE (the wr
 elif [ "$copies" != unknown ] && [ "$copies" -gt 0 ]; then echo "landlock: NOT HIDDEN (a copy of the install elsewhere in ~)"
 elif [ "$ok" != 1 ]; then echo "landlock: INCOMPLETE (a control failed; it said $verdict)"
 else echo "landlock: $verdict"; fi
+# IA's file tools: the relay refuses their requests outside the copy (its self-test, here, in the zone's confinement), and
+# the team's launcher starts IA behind it.
+test=$("/opt/invz-${home#/home/invz-}/node/bin/node" "$hide/acp-outside.mjs" --self-test 2>&1)
+if [ "$test" != "acp-outside: refuses" ]; then echo "refusal: NOT IN PLACE (its self-test said: $(printf '%s' "$test" | head -c 200))"
+elif ! grep -qF "relay=$hide/acp-outside.mjs" "$launcher" 2> /dev/null; then echo "refusal: NOT IN PLACE (the launcher doesn't start IA behind it)"
+else echo "refusal: REFUSES"; fi
 SH
 chmod 644 "$DIR"/*.sh
 install -m 644 /dev/null "$DIR/err"
@@ -125,13 +132,15 @@ chown "$ZONE_USER:$ZONE_USER" "$DIR/err"
     | grep -vE '^#|^\[[A-Za-z]+\]$|^(Wants|After|Before|Requires|BindsTo|OnFailure|StartLimit[A-Za-z]*|Restart|RestartSec|KillMode|TimeoutStopSec|TimeoutStartSec|TimeoutSec|SuccessExitStatus|OOMPolicy|LoadCredential[A-Za-z]*|SetCredential[A-Za-z]*|ImportCredential|ExecStartPre|ExecStartPost|ExecStart|ExecStop[A-Za-z]*|ExecReload|WantedBy|RequiredBy|Description|Type|RemoveIPC)='
   echo "Type=oneshot"
   echo "TimeoutStartSec=600"
-  echo "ExecStart=/usr/bin/bash $DIR/probe.sh $AGENTS $CACHE /home/$ZONE_USER $DIR ${SERVER:-0} $HIDE"
+  echo "ExecStart=/usr/bin/bash $DIR/probe.sh $AGENTS $CACHE /home/$ZONE_USER $DIR ${SERVER:-0} $HIDE $LAUNCHER"
 } > "$UNIT"
 systemctl daemon-reload
 since=$(date '+%Y-%m-%d %H:%M:%S')
 systemctl start "$CHECK" || true
 said=$(journalctl -u "$CHECK" --since "$since" -o cat --no-pager)
-printf '%s\n' "$said" | grep -v '^landlock: '
-# The unit's last verdict line, or none: a unit that never got that far says nothing a pass could be read from.
+printf '%s\n' "$said" | grep -vE '^(landlock|refusal): '
+# The unit's last verdict lines, or none: a unit that never got that far says nothing a pass could be read from.
 line=$(printf '%s\n' "$said" | grep '^landlock: ' | tail -n 1)
 echo "${line:-landlock: INCOMPLETE (the check printed no verdict)}"
+line=$(printf '%s\n' "$said" | grep '^refusal: ' | tail -n 1)
+echo "${line:-refusal: NOT IN PLACE (the check printed no verdict)}"
