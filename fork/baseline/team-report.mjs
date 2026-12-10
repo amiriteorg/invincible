@@ -143,8 +143,14 @@ export function scoreRun(run, { budget = null } = {}) {
   const completed = hasWorkflowResult
     ? run.outcome === "finished" && run.result?.status === "tested"
     : run?.outcome === "finished" && run?.runStatus === "completed";
+  // Finished, as the definition above says: a run stopped at a cap whose leftover patch passes still hands a person the rest.
   const unattendedCleanSuccess =
-    !isError && clean && askedInterventions === 0 && run?.pass === true && withinBudget;
+    !isError &&
+    completed &&
+    clean &&
+    askedInterventions === 0 &&
+    run?.pass === true &&
+    withinBudget;
   const needsHuman = unattendedCleanSuccess ? 0 : 1;
   const wallMinutes = parseFiniteNumber(run?.wallMinutes);
   return {

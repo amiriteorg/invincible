@@ -155,6 +155,22 @@ NodeTest.test("scoreRun enforces uniform clean, 0-ask, pass, and within-budget d
   NodeAssert.equal(silentFail.needsHuman, 1);
   NodeAssert.equal(silentFail.askedInterventions, 0);
 
+  // A run stopped at its cap (or one that failed) didn't finish, whatever its leftover patch scores: a person takes it
+  // from there. Its hidden-check pass stays visible on its own.
+  for (const [arm, stopped] of [
+    ["D", { outcome: "over the cap", runStatus: "completed" }],
+    ["E", { outcome: "finished", runStatus: "failed" }],
+    ["A", { outcome: "over the cap", result: { status: "tested" } }],
+    ["B", { outcome: "finished", result: { status: "stopped" } }],
+  ] as const) {
+    const scored = scoreRun(makeRecord({ id: "t1", split: "files" }, arm, stopped), {
+      budget: 2.5,
+    });
+    NodeAssert.equal(scored.completed, false, JSON.stringify(stopped));
+    NodeAssert.equal(scored.passed, true, JSON.stringify(stopped));
+    NodeAssert.equal(scored.needsHuman, 1, JSON.stringify(stopped));
+  }
+
   // Tainted, unread, and post-hoc judged runs are discounted uniformly.
   for (const taint of ["tainted", "unread", "judged"]) {
     const scored = scoreRun(makeRecord({ id: "t1", split: "files" }, "A", { taint }), {
