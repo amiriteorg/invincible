@@ -134,7 +134,10 @@ export function readBot(name, raw) {
     base.includes("..") ||
     base.includes("//") ||
     base.endsWith("/") ||
-    base.endsWith(".lock")
+    // As git refuses a branch name: none ends with a dot, or has a part starting with one or ending in .lock.
+    base.endsWith(".") ||
+    /(^|\/)\./u.test(base) ||
+    /\.lock(\/|$)/u.test(base)
   ) {
     problems.push(`base is a branch of origin: not ${JSON.stringify(raw.base)}`);
   }

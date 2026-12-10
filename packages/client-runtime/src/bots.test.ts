@@ -86,6 +86,20 @@ describe("client-runtime bots helpers", () => {
     );
     expect(stale.ok).toBe(false);
     if (!stale.ok) expect(stale.error).toContain("$2.50");
+
+    // A base git wouldn't take as a branch name is refused before saving (CodeRabbit r4866666180).
+    const badBase = botDraftToRecordInput(
+      {
+        ...emptyBotDraft({ instanceId: "work", model: "inv-1", holdsCeiling: true }),
+        name: "docs",
+        instructions: "Keep docs right.",
+        base: "release.",
+      },
+      "/repos/web",
+      renamedInvAgent,
+      { ceilingInstanceIds: ["work"] },
+    );
+    expect(badBase).toEqual({ ok: false, error: "Invalid base branch: release." });
   });
 
   it("builds valid BotRecordInput payloads for Claude (ceiling: true) and Antigravity (taskUsd: none)", () => {

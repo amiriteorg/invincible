@@ -22,6 +22,27 @@ const decodeDelete = Schema.decodeExit(BotsDeleteInput);
 const decodeOpenRoom = Schema.decodeExit(BotsOpenRoomInput);
 
 describe("Bots RPC contracts", () => {
+  it("refuses a base git wouldn't take as a branch name, and an agent field it doesn't know", () => {
+    const record = {
+      project: "/repos/web",
+      agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5" },
+      instructions: "Keep docs accurate.",
+    };
+    for (const base of ["release.", "release/.hidden", "release.lock/x"]) {
+      expect(Exit.isFailure(decodeSet({ name: "docs", record: { ...record, base } })), base).toBe(
+        true,
+      );
+    }
+    expect(
+      Exit.isSuccess(decodeSet({ name: "docs", record: { ...record, base: "release/v1.2" } })),
+    ).toBe(true);
+    expect(
+      Exit.isFailure(
+        decodeSet({ name: "docs", record: { ...record, agent: { ...record.agent, optons: [] } } }),
+      ),
+    ).toBe(true);
+  });
+
   it("refuses a record or budget with a field it doesn't know, rather than saving its default", () => {
     const record = {
       project: "/repos/web",

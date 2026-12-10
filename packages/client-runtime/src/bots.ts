@@ -202,7 +202,9 @@ export function botDraftToRecordInput(
     base.includes("..") ||
     base.includes("//") ||
     base.endsWith("/") ||
-    base.endsWith(".lock")
+    base.endsWith(".") ||
+    /(^|\/)\./u.test(base) ||
+    /\.lock(\/|$)/u.test(base)
   ) {
     return { ok: false, error: `Invalid base branch: ${base}` };
   }

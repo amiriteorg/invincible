@@ -40,7 +40,9 @@ export const BotBaseBranch = Schema.String.check(
       !value.includes("..") &&
       !value.includes("//") &&
       !value.endsWith("/") &&
-      !value.endsWith(".lock"),
+      !value.endsWith(".") &&
+      !/(^|\/)\./u.test(value) &&
+      !/\.lock(\/|$)/u.test(value),
     { expected: "a valid origin branch name" },
   ),
 );
@@ -90,6 +92,8 @@ const refusingUnknownFields = <Entry extends Schema.Struct<Schema.Struct.Fields>
     ),
   );
 
+const BotAgentInput = refusingUnknownFields(BotAgent);
+
 export const BotBudgetInput = refusingUnknownFields(
   Schema.Struct({
     taskUsd: Schema.optional(BotTaskUsd),
@@ -107,7 +111,7 @@ export type BotBudget = typeof BotBudget.Type;
 export const BotRecordInput = refusingUnknownFields(
   Schema.Struct({
     project: BotProjectPath,
-    agent: BotAgent,
+    agent: BotAgentInput,
     instructions: TrimmedNonEmptyString,
     base: Schema.optional(BotBaseBranch),
     deliver: Schema.optional(BotDeliver),

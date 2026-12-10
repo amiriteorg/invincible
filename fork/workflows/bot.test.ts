@@ -138,6 +138,22 @@ NodeTest.test("a bot's report is refused, so reports can't loop", () => {
   }
 });
 
+NodeTest.test(
+  "a base is refused where git would refuse it as a branch name (CodeRabbit r4866666180)",
+  () => {
+    for (const base of ["release.", "release/.hidden", "release.lock/x"]) {
+      NodeAssert.match(
+        readBot("docs", record({ base })).problems.join("\n"),
+        /base is a branch/,
+        base,
+      );
+    }
+    for (const base of ["release", "release/v1.2", "main"]) {
+      NodeAssert.deepEqual(readBot("docs", record({ base })).problems, [], base);
+    }
+  },
+);
+
 NodeTest.test("all is reserved: no bot is named it, and @all is never one bot", () => {
   NodeAssert.deepEqual(addressed("@all hi", [{ name: "all", listen: false }, ...roster]).names, [
     "docs",
