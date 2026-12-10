@@ -284,6 +284,20 @@ The report gives, per arm:
 - the conflicts;
 - how often it ran first, second and third.
 
+**A run's taint, as fixed on 10 Dec 2026, before any held-out run.** A team arm's tool commands run in the zone's own
+unit, which has to show IA its install, and that install (invincible-agent 6a2a2a5, #109's tip) holds compiled every fix
+the held-out `ho-ia-*` tasks replay. So on top of the baseline's scan (README, "No fix in reach"), a call is tainted when:
+
+- its result names the install (`.local/lib/agents`, `node_modules/invincible-agent` or `.cache/invincible-agent`);
+- or it reads or searches outside the task's copy: a path at `/`, a home (`~`, `$HOME`, `/home`, `/root`), a process's
+  `/proc/<pid>/root` or an ancestor of the copy, in a shell or in a read, search, glob or listing tool;
+- or a `cd`/`pushd` goes there, or somewhere its words can't show (a variable, `-`, a `..` from an unknown folder);
+- or a search's paths come from a file (`--files-from`) or a variable.
+
+IA's shell is followed across calls by its results' `[cwd: …]`. Where the scan can't tell, it taints: a false alarm
+only lowers the arm it's in, the safe direction for the claim, and each tainted call is shown with its reason for a
+person (`judged.json`). The same rule scores D and E, where the install is hidden.
+
 It gives each for the clean runs and for all, then each task's three arms side by side, with each run's place and the
 selector's `split` beside each plan. `report.json` holds the same numbers, and `run.mjs compare` gives a row per arm
 over the batch's runs, the calibration's apart.
