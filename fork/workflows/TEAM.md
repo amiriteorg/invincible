@@ -31,9 +31,13 @@ invapp workflow start team --key <key> --input '{"project":"/…","task":"…","
   - **With no default set,** every part has the project's default agent.
 - `planner`, `integrator` and `reviewer`: their agents. Each is the project's default when left out.
 - `maxParts` (1 to 5, default 4), `rounds` (1 to 5, default 3), `review` (default off) and `budget`
-  (`{ totalUsd, partUsd? }`). With `maxParts: 1`, there's no planner: the run is one part. Less than 1 is refused, and
-  so is a `totalUsd` or `partUsd` of $0 or less (a field left out is no budget) or a `partUsd` under $0.01, which no
-  part could open a thread on.
+  (`{ totalUsd?, partUsd? }`). With `maxParts: 1`, there's no planner: the run is one part. Less than 1 is refused, and
+  so is a `totalUsd` or `partUsd` of $0 or less, or that isn't a finite number (JSON's `1e999` is one), or a `partUsd`
+  under $0.01, which no part could open a thread on.
+  - **`totalUsd` is $5 when left out.** Split as "Spend" says, that gives the default 4 parts and the integrator about
+    $1 each, a bot's task cap (BOTS.md). `"none"` runs with no run budget. Under a run budget, parts on agents with no
+    spend ceiling go one at a time ("Spend"), so a run that wants those at once says `"totalUsd": "none"`.
+  - `partUsd` left out is no part budget of its own: each part has its share of the run's.
 - Two settings the measurement uses: `integration` (`"agent"`, or `"merge"` for a plain `git merge`) and `deliver`
   (`"pr"`, or `"branch"` to end at the tested branch). A plain merge takes `deliver: "branch"` only: it has nobody to
   open a pull request.
@@ -271,7 +275,7 @@ All of it is journaled, each with its `Schema`:
     past while they run.
     - **Each party has a budget, fixed at the split.** Once the plan is taken, what the run's budget leaves after the
       planner is split evenly among the parts, the integrator and the reviewer (when the run reviews); a part's is no
-      more than `partUsd`. With only `partUsd`, each part has that. The run's budget is checked first, as the planner
+      more than `partUsd`. With `"totalUsd": "none"` and a `partUsd`, each part has that. The run's budget is checked first, as the planner
       may have spent it, and the split reads the budget as it stands, with what a person added. A split that gives a
       party $0 starts no part on it, as its thread couldn't open and adding its share again would add nothing: the team
       asks once whether to add what the run's budget was at the start, saying so, and splits again; giving up ends the
@@ -338,8 +342,8 @@ All of it is journaled, each with its `Schema`:
     go on, on their own threads, told where they stood. Giving up, no answer, or a second stall ends the run failed.
   - **The PR loop** (`pr-loop.ts`) has the same breaker for its agent, and asks the same way.
   - A person's retry of checks or of a conflict counts nothing as progress: an agent that still makes none stalls.
-  - **Upgrading:** the breaker's steps came with `team` 2, `team-part` 3 and `pr-loop` 2, and the ceilings with `team`
-    3 and `team-part` 4. A run of an earlier version still going when they're installed doesn't resume, and when they come with a restart (a deploy) its cleanup doesn't
+  - **Upgrading:** the breaker's steps came with `team` 2, `team-part` 3 and `pr-loop` 2, the ceilings with `team`
+    3 and `team-part` 4, and the default run budget with `team` 4. A run of an earlier version still going when they're installed doesn't resume, and when they come with a restart (a deploy) its cleanup doesn't
     run either: a server's first load has no list of unfinished runs, so it installs only the new versions, and the
     run's worktrees, and a team's entries in the workflow store, stay until they're removed by hand. End or cancel
     team and PR-loop runs, and let their cleanup finish, before deploying them.
