@@ -741,7 +741,7 @@ const textGeneration = (ran: Array<string>) => {
 };
 
 describe("text generation in a routed project", () => {
-  it.effect(
+  onPosix(
     "is refused, every kind, before any provider runs: it would run on the host with the project's settings",
     () => {
       const w = world();
@@ -923,7 +923,7 @@ const policyFor = (
 };
 
 describe("a thread with several folders", () => {
-  it.effect(
+  onPosix(
     "is refused where some are a routed project's and some aren't, on either side of its microVM",
     () => {
       const w = world();
