@@ -184,6 +184,15 @@ function placeIn(at, routes) {
 }
 
 /**
+ * The routed project `cwd` is in (its folders, or a worktree of its repository wherever it is), or null: what the host
+ * runs there runs what its VM wrote. Throws, saying why, where that can't be told.
+ */
+export function routedProject(cwd) {
+  const routes = routedProjects();
+  return routes.length === 0 ? null : (placeIn(real(cwd) ?? cwd, routes)?.route.project ?? null);
+}
+
+/**
  * git's environment in `cwd`: `env` as it is where no route names the project, else told its repository as the project
  * records it, hardened. Throws, saying why, for what host git there would read that the VM could have written.
  */

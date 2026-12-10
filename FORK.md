@@ -705,7 +705,9 @@ an agent there reaches that project and nothing else of the zone: not its databa
   person's terminal is refused unless the route says `"terminals": "host"`, when it says so as it starts. Text
   generation there (commit messages, PR text, branch names, thread titles, review guides) is refused too: it runs a
   provider's CLI on the host, in the project's folder, with the project's own settings and instructions, and tools
-  that read the host's files. A thread there keeps its first title and its worktree's temporary branch name.
+  that read the host's files. A thread there keeps its first title and its worktree's temporary branch name. The
+  checks gate's commands there are refused as well (`fork/workflows/lib/run-checks.mjs`): they run what the VM wrote, so
+  they wait for checks in the VM (sandbox step 4). The gate stops, broken, saying why, and asks no agent for a fix.
 - **A route not taken is a launch refused.** The file or the client not root's, or in a folder others can write, to /; a
   file named and not there, or not routes of that shape, or whose routes overlap or name a project by another path, not
   there, or no repository; a launch with no folder, or one that can't be resolved; a worktree its VM can't reach (under

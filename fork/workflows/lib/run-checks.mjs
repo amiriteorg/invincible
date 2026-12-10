@@ -4,7 +4,7 @@
 // microVM replaces this file alone. It never throws: a command that can't start comes back with its error.
 import * as NodeChildProcess from "node:child_process";
 
-import { hostGitEnv } from "./host-git.mjs";
+import { hostGitEnv, routedProject } from "./host-git.mjs";
 
 const KEEP_BYTES = 64 * 1024;
 const GRACE_MS = 3000;
@@ -58,6 +58,26 @@ export function readTree(cwd) {
 }
 
 export function runChecks({ command, cwd, timeoutMs, signal }) {
+  // A routed project's checks run what its VM wrote: on the host, never, until they run in its VM (sandbox step 4).
+  let refused = null;
+  try {
+    const project = routedProject(cwd);
+    if (project !== null) {
+      refused = `${cwd} is ${project}'s, whose agents run in its microVM: its checks would run on the host, so they're refused until they run in the VM`;
+    }
+  } catch (error) {
+    refused = error.message;
+  }
+  if (refused !== null) {
+    return Promise.resolve({
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      error: `invz-vm: ${refused}`,
+      output: "",
+      durationMs: 0,
+    });
+  }
   return new Promise((resolve) => {
     const started = Date.now();
     let output = Buffer.alloc(0);
