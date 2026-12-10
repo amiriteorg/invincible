@@ -1,6 +1,6 @@
 # 5. A zone's agents go to their project's microVM by root's route file
 
-- **Status:** Proposed (#178).
+- **Status:** Proposed (#178); the gate below set by sandbox step 2b.
 - **Decided:** 10 Dec 2026, by the orchestrator, after an independent security review of #178.
 
 ## Context
@@ -38,9 +38,8 @@ its settings, which changes the shape of its launch.
 - **Nothing falls back to the host.** Every launch the route can't take fails at once, saying why, with exit 78.
 - **Only the route's environment reaches the VM's process.** The client sends the route's `env` and the variables its
   `pass` names, nothing else of the server's. What the agent's ACP session carries is another way in (below).
-- **No VM until the host is hardened.** `client.py` ships `HOST_HARDENED = False` and starts no VM; the broker starts
-  none for an ask that doesn't say `"hostHardened": true` (#180). Sandbox step 2b sets it, once what's below under
-  "not covered today" is closed.
+- **No VM until the host is hardened.** The broker starts none for an ask that doesn't say `"hostHardened": true`
+  (#180), and `client.py` says it only with `HOST_HARDENED` set: sandbox step 2b set it, with what's below closed.
 
 ## Alternatives
 
@@ -60,21 +59,23 @@ its settings, which changes the shape of its launch.
 - Routing is per project: a zone's projects with no route still run their agents on the host, as before.
 - Threads in worktrees under the server's home are refused until worktrees move under `projects/.worktrees/<name>`
   (sandbox step 3).
-- **Covered today, by this decision alone:** which launches and sessions go to the VM, and which are refused; the VM's
-  process gets the route's environment only; nothing the route can't take runs on the host.
-- **Not covered today**, each closed before the gate opens (#180, sandbox step 2b), none of it reachable while no VM
-  can start:
-  - The project's whole folder, `.git` included, is mounted read-write in the VM. #180 pins `.git` itself and its
-    config, hooks and info read-only.
-  - The host's git in a routed project, T3's own (the diff panel, commits from the UI, `git worktree add` for a thread)
-    and the workflows', reads what the VM wrote: hooks, fsmonitor, a worktree's `commondir` and `config.worktree`,
-    submodules' git. Sandbox step 2b hardens it or refuses.
-  - Text generation (Claude's investigate mode, Codex's `exec`) runs on the host in the project's folder, with the
-    project's own settings and their hooks, never through the AgentScope. 2b refuses it or runs it without them.
-  - The checks gate runs the repository's commands on the host until checks move into the VM (sandbox step 4); 2b
-    refuses it in a routed project until then.
-  - A thread's other folders are writable roots beside its working folder, which alone is checked. 2b refuses a thread
-    any of whose folders is in a routed repository unless all of it is routed.
-  - MCP servers' environment and headers, and the T3 MCP server's bearer token, reach the agent through the ACP
-    session, around the route's environment. 2b filters MCP servers to the route's list (none by default). The egress
-    step must not let a VM reach the server's MCP endpoint unless that token is scoped to the session.
+- **Covered, by this decision:** which launches and sessions go to the VM, and which are refused; the VM's process gets
+  the route's environment only; nothing the route can't take runs on the host. **By #180:** `.git` itself, its config,
+  hooks and info pinned read-only for the VM. **By sandbox step 2b:**
+  - The host's git in a routed project, T3's own (VcsProcess's calls and the driver's: the diff panel, commits from the
+    UI, a thread's `git worktree add`) and the workflows', is told its repository as checked, runs no hook (those a
+    config names included) and none of the programs a config could name that the hardened list covers, with
+    attributes from the empty tree; or is refused (a redirected worktree, a worktree's own config or a submodule's git
+    unless the route allows them, git before 2.40).
+  - Text generation in a routed project is refused: it ran a provider's CLI on the host with the project's settings.
+  - The checks gate is refused there until checks run in the VM (sandbox step 4).
+  - A thread whose folders are some a routed project's and some not is refused, for its sessions and every turn.
+  - The routed agent's sessions get only the MCP servers its route names (`"mcp"`, none when left out), listed or
+    asked for over ACP: no other server's environment or headers, nor T3's bearer, unless named.
+- **Not covered yet:**
+  - A route's `"gitAllow"` hands the VM config the host's git reads (a worktree's `config.worktree`, a submodule's
+    config), which can name programs the hardened list doesn't cover (`gpg.ssh.program`, `core.gitProxy`, a remote's
+    `uploadpack`): allowing it trusts the VM with them.
+  - The VM's network: the egress step must not let a VM reach the server's MCP endpoint unless its route names T3's
+    own, and then only with that session's bearer.
+  - Checks in the VM (sandbox step 4), and worktrees under `projects/.worktrees/<name>` (sandbox step 3).

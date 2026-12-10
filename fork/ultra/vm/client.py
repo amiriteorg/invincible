@@ -27,12 +27,11 @@ ANSWER = 300.0
 KILL_WAIT = 10.0
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 REFUSED = 78
-# Sandbox step 2b sets it, once the host is hardened for a routed project (fork/adr/0005, "Not covered today"): the
-# host's git there, T3's and the workflows' (hooks, fsmonitor, a worktree's commondir and config.worktree, submodules'
-# git); text generation run with the project's own settings; the checks gate; a thread's other folders; and MCP servers'
-# env and headers in the ACP session. Until then no VM starts through here, and the broker starts none for an ask that
-# doesn't say so ("hostHardened").
-HOST_HARDENED = False
+# Sandbox step 2b set it, the host hardened for a routed project (fork/adr/0005): the host's git there, T3's and the
+# workflows', runs nothing the VM wrote; text generation, the checks gate and a thread with folders on both sides are
+# refused; the session's MCP servers are the route's. False again, no VM starts through here, and the broker starts
+# none for an ask that doesn't say so ("hostHardened").
+HOST_HARDENED = True
 STOPS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
 
