@@ -6,6 +6,14 @@ import * as NodePath from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
 import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ModelSelection,
+  type ServerProvider,
+  type TextGenerationError,
+} from "@t3tools/contracts";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import {
   AgentScope,
   type AgentScopeCommand,
   type AgentScopeShape,
@@ -14,7 +22,13 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
-import { routing, vmRouted } from "./vmScope.ts";
+import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
+import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import * as TextGenerators from "../textGeneration/TextGenerators.ts";
+import { RouteOwner, routing, vmRouted } from "./vmScope.ts";
 
 const ME = process.getuid?.() ?? 0;
 const IA = (version: string) =>
@@ -560,4 +574,155 @@ describe("a project's agents in its microVM", () => {
       'export const ACP_REGISTRY_PROVIDER = ProviderDriverKind.make("acpRegistry");',
     );
   });
+});
+
+/** The server's text generation (TextGeneration.make), over one ready provider that notes each call it gets. */
+const textGeneration = (ran: Array<string>) => {
+  const instanceId = ProviderInstanceId.make("claude");
+  const driver = ProviderDriverKind.make("claudeAgent");
+  const snapshot: ServerProvider = {
+    instanceId,
+    driver,
+    enabled: true,
+    installed: true,
+    status: "ready",
+    auth: { status: "authenticated" },
+    version: null,
+    checkedAt: "1970-01-01T00:00:00Z",
+    models: [],
+    slashCommands: [],
+    skills: [],
+  };
+  const noted = <A>(operation: string, result: A) =>
+    Effect.sync(() => (ran.push(operation), result));
+  const instance: ProviderInstance = {
+    instanceId,
+    driverKind: driver,
+    continuationIdentity: { driverKind: driver, continuationKey: instanceId },
+    displayName: undefined,
+    enabled: true,
+    snapshot: { getSnapshot: Effect.succeed(snapshot) } as ProviderInstance["snapshot"],
+    orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+    textGeneration: TextGeneration.TextGeneration.of({
+      generateCommitMessage: () => noted("generateCommitMessage", { subject: "s", body: "" }),
+      generatePrContent: () => noted("generatePrContent", { title: "t", body: "" }),
+      generateBranchName: () => noted("generateBranchName", { branch: "b" }),
+      generateThreadTitle: () => noted("generateThreadTitle", { title: "t" }),
+      generateReviewGuide: () => Effect.die("not asked for here"),
+      generateTranscriptionPostProcessing: () =>
+        noted("generateTranscriptionPostProcessing", { transcription: "x" }),
+    }),
+  };
+  const model: ModelSelection = { instanceId, model: "m" };
+  return TextGeneration.make.pipe(
+    Effect.map((service) => ({ service, model })),
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+          listInstances: Effect.succeed([instance]),
+          getInstance: (id) => Effect.succeed(id === instanceId ? instance : undefined),
+        }),
+        ServerSettings.layerTest(),
+        Layer.mock(TextGenerators.TextGenerators)({ runner: () => Effect.undefined }),
+        Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
+          resolveLink: () => Effect.die("not asked for here"),
+        }),
+        ProviderInstallationGate.layer,
+      ),
+    ),
+  );
+};
+
+describe("text generation in a routed project", () => {
+  it.effect(
+    "is refused, every kind, before any provider runs: it would run on the host with the project's settings",
+    () => {
+      const w = world();
+      return Effect.gen(function* () {
+        const other = NodePath.join(w.projects, "other");
+        const scratch = NodeFS.mkdtempSync(NodePath.join(w.root, "review-"));
+        // A thread's worktree, under the server's home: the project's by its repository.
+        const thread = NodePath.join(w.root, "home", "worktrees", "web", "t1");
+        git(w.project, "worktree", "add", "-q", "-b", "t1", thread);
+        const ran: Array<string> = [];
+        const { service, model } = yield* textGeneration(ran);
+        const each = (
+          cwd: string,
+        ): Record<string, Effect.Effect<unknown, TextGenerationError>> => ({
+          commit: service.generateCommitMessage({
+            cwd,
+            branch: null,
+            stagedSummary: "",
+            stagedPatch: "",
+            modelSelection: model,
+          }),
+          pr: service.generatePrContent({
+            cwd,
+            baseBranch: "main",
+            headBranch: "t1",
+            commitSummary: "",
+            diffSummary: "",
+            diffPatch: "",
+            modelSelection: model,
+          }),
+          branch: service.generateBranchName({ cwd, message: "m", modelSelection: model }),
+          title: service.generateThreadTitle({
+            cwd,
+            message: "m",
+            linkedContext: "",
+            modelSelection: model,
+          }),
+          // Its checkout is a scratch folder; the project it was made from is what's routed.
+          guide: service.generateReviewGuide({
+            cwd: scratch,
+            projectCwd: cwd,
+            number: 1,
+            title: "",
+            description: "",
+            baseBranch: "main",
+            baseCommit: "",
+            settledReview: "",
+            modelSelection: model,
+          }),
+          transcription: service.generateTranscriptionPostProcessing({
+            cwd,
+            prompt: "p",
+            modelSelection: model,
+          }),
+        });
+
+        for (const [where, cwd] of [
+          ["project", w.project],
+          ["thread's worktree", thread],
+        ] as const) {
+          for (const [kind, generate] of Object.entries(each(cwd))) {
+            const exit = yield* Effect.exit(generate);
+            assert.equal(exit._tag, "Failure", `${kind} in the ${where} wasn't refused`);
+            assert.match(
+              JSON.stringify(exit),
+              /invz-vm: .*whose agents run in its microVM: text generation runs on the host, so it's refused there/,
+            );
+          }
+        }
+        assert.deepStrictEqual(ran, []);
+
+        // Elsewhere in the zone, as before.
+        const { guide: _, ...elsewhere } = each(other);
+        for (const generate of Object.values(elsewhere)) yield* generate;
+        assert.deepStrictEqual(ran.toSorted(), [
+          "generateBranchName",
+          "generateCommitMessage",
+          "generatePrContent",
+          "generateThreadTitle",
+          "generateTranscriptionPostProcessing",
+        ]);
+      }).pipe(
+        Effect.provideService(HostProcess.Environment, {
+          ...process.env,
+          INVAPP_VM_ROUTE: w.routeFile,
+        }),
+        Effect.provideService(RouteOwner, ME),
+      );
+    },
+  );
 });

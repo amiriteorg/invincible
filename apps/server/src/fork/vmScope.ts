@@ -12,8 +12,11 @@ import {
   type AgentScopeCommand,
   type AgentScopeShape,
 } from "@t3tools/shared/AgentScope";
+import { TextGenerationError } from "@t3tools/contracts";
+import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -424,6 +427,67 @@ const zoneRouteFile = Effect.map(HostProcess.Environment, (env) => {
   const named = env.INVAPP_VM_ROUTE?.trim();
   return named === undefined || named === "" ? null : named;
 });
+
+/** Root's uid, which the route file, its client and the folders above them must have: in tests, the test's own. */
+export const RouteOwner = Context.Reference<number>("t3/fork/vmScope/RouteOwner", {
+  defaultValue: () => 0,
+});
+
+/**
+ * Why `cwd` is no place for what the server runs on the host with a project's own settings and instructions, by the
+ * zone's route file: it's a routed project's, or whose it is can't be told. Null where it may run.
+ */
+export const hostWorkRefusal = Effect.fnUntraced(function* (cwd: string) {
+  const routeFile = yield* zoneRouteFile;
+  if (routeFile === null) return null;
+  const routes = loadRoutes(routeFile, yield* RouteOwner);
+  if (routes.kind === "off") return null;
+  if (routes.kind === "refused") return routes.reason;
+  const at = real(cwd);
+  if (at === null) return `${cwd} can't be resolved, and this zone routes agents to VMs`;
+  const place = placeOf(at, routes.routes);
+  if (place === null) return null;
+  if ("ambiguous" in place) {
+    return `${place.ambiguous}, and this zone routes agents to VMs: whose repository it is can't be told`;
+  }
+  return `${cwd} is ${place.route.project}'s, whose agents run in its microVM`;
+});
+
+/**
+ * `service`, refusing every text generation in a routed project: each runs a provider's CLI on the host in the project's
+ * folder, with the project's own settings and instructions, which its VM writes, and tools that read the host's files.
+ */
+export function refusingTextGeneration(service: ProviderTextGeneration): ProviderTextGeneration {
+  const refusing =
+    <I extends { readonly cwd: string; readonly projectCwd?: string }, A>(
+      operation: string,
+      generate: (input: I) => Effect.Effect<A, TextGenerationError>,
+    ) =>
+    (input: I) =>
+      Effect.gen(function* () {
+        for (const folder of [input.cwd, input.projectCwd]) {
+          const why = folder === undefined ? null : yield* hostWorkRefusal(folder);
+          if (why !== null) {
+            return yield* new TextGenerationError({
+              operation,
+              detail: `invz-vm: ${why}: text generation runs on the host, so it's refused there`,
+            });
+          }
+        }
+        return yield* generate(input);
+      });
+  return {
+    generateCommitMessage: refusing("generateCommitMessage", service.generateCommitMessage),
+    generatePrContent: refusing("generatePrContent", service.generatePrContent),
+    generateBranchName: refusing("generateBranchName", service.generateBranchName),
+    generateThreadTitle: refusing("generateThreadTitle", service.generateThreadTitle),
+    generateReviewGuide: refusing("generateReviewGuide", service.generateReviewGuide),
+    generateTranscriptionPostProcessing: refusing(
+      "generateTranscriptionPostProcessing",
+      service.generateTranscriptionPostProcessing,
+    ),
+  };
+}
 
 /**
  * `below`, with the zone's routes: its AgentScope wrapped by `vmRouted`, which takes its place for every layer above.

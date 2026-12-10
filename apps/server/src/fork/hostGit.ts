@@ -11,10 +11,9 @@ import * as NodePath from "node:path";
 
 import { GitCommandError, VcsProcessExitError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 
-import { inside, loadRoutes, real, type Routed } from "./vmScope.ts";
+import { inside, loadRoutes, real, RouteOwner, type Routed } from "./vmScope.ts";
 
 const REFUSED = 78;
 
@@ -259,11 +258,6 @@ const atLeast = (version: ReadonlyArray<number>, [major, minor]: readonly [numbe
   version[0]! > major || (version[0] === major && version[1]! >= minor);
 // Git 2.54 and later also run the hooks a config names (`hook.<name>.command`), whatever core.hooksPath says.
 const CONFIGURED_HOOKS_SINCE = [2, 54] as const;
-
-/** Root's uid, which the route file, its client and the folders above them must have: in tests, the test's own. */
-export const RouteOwner = Context.Reference<number>("t3/fork/HostGit/RouteOwner", {
-  defaultValue: () => 0,
-});
 
 const execGit = (args: ReadonlyArray<string>, options: NodeChildProcess.ExecFileOptions = {}) =>
   Effect.callback<{
