@@ -405,14 +405,14 @@ function talk(
 }
 
 const bare = (request: unknown) => Buffer.from(`${JSON.stringify(request)}\n`);
-// As a client from sandbox step 2b on says it, an ask that starts a VM says the host's git is hardened.
+// As a client from sandbox step 2b on says it, an ask that starts a VM says the host is hardened.
 const line = (request: unknown) =>
   bare(
     request !== null &&
       typeof request === "object" &&
       ["ensure", "exec"].includes((request as { op?: unknown }).op as string) &&
-      !("hostGitHardened" in request)
-      ? { ...request, hostGitHardened: true }
+      !("hostHardened" in request)
+      ? { ...request, hostHardened: true }
       : request,
   );
 const env = (vars: Record<string, string>) => frame("E", JSON.stringify(vars));
@@ -581,14 +581,14 @@ NodeTest.test(
         // No VM for a client from before the host's git was hardened (sandbox step 2b): it doesn't say so.
         [
           bare({ op: "ensure", project }),
-          /^no VM starts for a client that doesn't say the host's git is hardened/,
+          /^no VM starts for a client that doesn't say the host is hardened/,
         ],
-        [bare(exec), /^no VM starts for a client that doesn't say the host's git is hardened/],
+        [bare(exec), /^no VM starts for a client that doesn't say the host is hardened/],
         [
-          bare({ op: "ensure", project, hostGitHardened: false }),
-          /^no VM starts for a client that doesn't say the host's git is hardened/,
+          bare({ op: "ensure", project, hostHardened: false }),
+          /^no VM starts for a client that doesn't say the host is hardened/,
         ],
-        [bare({ op: "stop", project, hostGitHardened: true }), /^not a request: /],
+        [bare({ op: "stop", project, hostHardened: true }), /^not a request: /],
       ] as const) {
         await refused(t1, request, why);
       }
