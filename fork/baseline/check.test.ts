@@ -70,6 +70,7 @@ import {
   taskTranscript,
   taskUnit,
   treeHash,
+  taskSelection,
   teamBudgetOf,
   teamFolder,
   teamRun,
@@ -2455,6 +2456,34 @@ NodeTest.test(
     const finished = await watch(fakeZone({ ends: 4 }));
     NodeAssert.equal(finished.ended, true);
     NodeAssert.equal(finished.wallMinutes, (4 * 15_000) / 60_000);
+  },
+);
+
+NodeTest.test(
+  "a batch's task selection is recorded when it starts, and a resume with another selection is refused",
+  (t) => {
+    const out = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-selection-"));
+    t.after(() => NodeFS.rmSync(out, { recursive: true, force: true }));
+    // A calibration launched alone: its resume names it again, in any order; without it, the rest would start at $5.
+    taskSelection(out, ["team-1"]);
+    taskSelection(out, ["team-1"]);
+    NodeAssert.throws(
+      () => taskSelection(out, undefined),
+      /began with --tasks team-1, not every task: resume it with --tasks team-1/u,
+    );
+    NodeAssert.throws(() => taskSelection(out, ["team-2"]), /began with --tasks team-1/u);
+    const all = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-selection-"));
+    t.after(() => NodeFS.rmSync(all, { recursive: true, force: true }));
+    taskSelection(all, undefined);
+    taskSelection(all, undefined);
+    NodeAssert.throws(
+      () => taskSelection(all, ["team-1"]),
+      /began with every task, not --tasks team-1/u,
+    );
+    const two = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-selection-"));
+    t.after(() => NodeFS.rmSync(two, { recursive: true, force: true }));
+    taskSelection(two, ["team-3", "team-2"]);
+    taskSelection(two, ["team-2", "team-3"]);
   },
 );
 

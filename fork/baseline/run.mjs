@@ -1293,6 +1293,25 @@ export function teamFolder(runId, home = HOME) {
 }
 
 /** A team batch's run budget, in dollars: what zone.sh run recorded from the launcher walls wrote. Or it can't go on. */
+/**
+ * The batch's task selection (`--tasks`, or every task), recorded in its folder when it starts: a resume with another
+ * one is refused, so a calibration launched alone can't go on as the batch at the calibration's budget.
+ */
+export function taskSelection(out, tasks) {
+  const file = NodePath.join(out, "tasks.json");
+  const chosen = tasks === undefined ? null : [...tasks].toSorted();
+  const say = (selection) => (selection === null ? "every task" : `--tasks ${selection.join(",")}`);
+  if (!NodeFS.existsSync(file)) {
+    write(file, { tasks: chosen });
+    return;
+  }
+  const began = JSON.parse(NodeFS.readFileSync(file, "utf8")).tasks ?? null;
+  if (JSON.stringify(began) !== JSON.stringify(chosen))
+    throw new Error(
+      `${out} began with ${say(began)}, not ${say(chosen)}: resume it with ${began === null ? "no --tasks" : say(began)}`,
+    );
+}
+
 export function teamBudgetOf(out) {
   let budget = null;
   try {
@@ -3546,6 +3565,7 @@ async function run(out, options) {
   const dry = options.dryRun === true;
   // A task validation left out of the set (its `excluded`, the reason) never runs, nor a team's calibration unless named:
   // it runs alone at $5, before X is set (TEAM-BENCH.md).
+  if (!dry) taskSelection(out, options.tasks);
   const named = loadManifest(options.manifest, options.tasks, { lists: !dry, calibration: !team });
   const listed = named.filter((task) => task.excluded === undefined);
   if (team && listed.some((task) => !Array.isArray(task.prs)))

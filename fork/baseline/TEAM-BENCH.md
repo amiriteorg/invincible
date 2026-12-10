@@ -162,8 +162,11 @@ A harness `team` in `run.mjs`, with the baseline's zone, walls, copies, check, s
   the exact string given to `zone.sh walls --harness team --budget` (`3.0` there and `3.00` here don't match, and the
   run refuses the folder). The commands refuse a folder that already holds a `meta.json`: that is a
   batch begun before, and a new `meta.json` would replace its commit and budget under its records. Resume such a batch
-  with its folder named again, outside the block:
-  `OUT="/var/lib/invz-baseline/runs/<seed>"; fork/baseline/zone.sh run --out "$OUT" --harness team --manifest <manifest>`. The block runs in a subshell, so a refusal stops it and leaves your shell open.
+  with its folder named again, outside the block, and the same `--tasks` it began with (none if it began with none):
+  `OUT="/var/lib/invz-baseline/runs/<seed>"; fork/baseline/zone.sh run --out "$OUT" --harness team --manifest <manifest> [--tasks <the same ids>]`.
+  The runner records a batch's selection in `tasks.json` when it starts and refuses a resume with another one, so a
+  calibration launched with `--tasks team-1` can't go on as the whole batch at the calibration's $5. The block runs in a
+  subshell, so a refusal stops it and leaves your shell open.
   ```sh
   (
   set -e
