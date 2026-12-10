@@ -72,6 +72,10 @@
       "types": "./src/workflows.ts",
       "default": "./src/workflows.ts"
     },
+    "./bots": {
+      "types": "./src/bots.ts",
+      "default": "./src/bots.ts"
+    },
     "./locales": {
       "types": "./src/locales.ts",
       "default": "./src/locales.ts"

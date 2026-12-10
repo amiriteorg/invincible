@@ -434,6 +434,37 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a rollback holds the zone: no release goes live again until a person removes the hold",
+  host,
+  async () => {
+    const z = await zone({ [A]: {}, [B]: { migrates: 131 } });
+    try {
+      z.live(A);
+      NodeAssert.equal(z.run(`switch_to ${B}`).status, 0);
+      const back = z.run("roll_back");
+      NodeAssert.equal(back.status, 0, back.stdout + back.stderr);
+      const hold = z.at("opt", "rollback.hold");
+      NodeAssert.match(NodeFS.readFileSync(hold, "utf8"), new RegExp(`left ${B}`, "u"));
+      // A gate already running for the same commit deploys it again: refused, current stays where the rollback put it.
+      const again = z.run(`switch_to ${B}`);
+      NodeAssert.equal(again.status, 1, again.stdout + again.stderr);
+      NodeAssert.match(
+        again.stderr,
+        /rolled back from .*: no release goes live until a person removes .*rollback\.hold/u,
+      );
+      NodeAssert.equal(z.read.current(), `releases/${A}`);
+      // Once a person has looked and removed it, releases go on.
+      NodeFS.rmSync(hold);
+      const after = z.run(`switch_to ${B}`);
+      NodeAssert.equal(after.status, 0, after.stdout + after.stderr);
+      NodeAssert.equal(z.read.current(), `releases/${B}`);
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test(
   "no rollback where the release before has no snapshot to put back or compare",
   host,
   async () => {
@@ -602,6 +633,12 @@ NodeTest.test(
         again.stderr,
         /no release was live before 111111111111|no snapshot of the database under/,
       );
+      // The rollback held the zone: D waits until a person removes the hold.
+      z.stage(D, { writes: "under D" });
+      const held = z.run(`switch_to ${D}`);
+      NodeAssert.equal(held.status, 1, held.stdout + held.stderr);
+      NodeAssert.equal(z.read.current(), `releases/${A}`);
+      NodeFS.rmSync(z.at("opt", "rollback.hold"));
       z.stage(D, { writes: "under D" });
       const released = z.run(`switch_to ${D}`);
       NodeAssert.equal(released.status, 0, released.stdout + released.stderr);
