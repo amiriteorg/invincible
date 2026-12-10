@@ -5,7 +5,11 @@
 /** Turns in a row without progress before a worker stops. */
 export const STALL_TURNS = 3;
 
-/** How long a run goes before it asks whether to go on: whole minutes, 1 to 1440 (240), in milliseconds. */
+/**
+ * How long a run goes before it asks whether to go on: whole minutes, 1 to 1440 (240), in milliseconds.
+ * @param {{ readonly capMinutes?: number | undefined }} payload
+ * @returns {number}
+ */
 export function capOf({ capMinutes }) {
   const minutes = Number.isFinite(capMinutes) ? Math.floor(capMinutes) : 240;
   return Math.min(1440, Math.max(1, minutes)) * 60_000;
