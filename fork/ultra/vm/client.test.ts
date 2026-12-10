@@ -39,6 +39,8 @@ function standIn(
   answer: (request: Record<string, unknown>) => Record<string, unknown>,
   /** Frames written with the answer, in the same write, as a broker's first frame can follow its answer in one read. */
   withAnswer: Buffer = Buffer.alloc(0),
+  /** What the broker does once it has answered: a broker that goes then, say. */
+  afterAnswer?: (conn: NodeNet.Socket) => void,
 ) {
   const seen = {
     connections: 0,
@@ -68,6 +70,8 @@ function standIn(
         conn.write(
           Buffer.concat([Buffer.from(`${JSON.stringify(answer(seen.request!))}\n`), withAnswer]),
         );
+        afterAnswer?.(conn);
+        if (conn.destroyed) return;
       }
       while (data.length >= 5) {
         const size = data.readUInt32BE(1);
@@ -370,6 +374,82 @@ NodeTest.test(
         const run = client(w, { signal: t.signal });
         await run.first(broker.frameOf("E"));
         broker.seen.conn!.write(sent);
+        NodeAssert.deepEqual(await run.exited, { code: 78, signal: null });
+        NodeAssert.match(run.err(), why);
+      } finally {
+        await broker.close();
+      }
+    }
+  },
+);
+
+NodeTest.test(
+  "the route's environment too large for a frame is refused before the client asks the broker anything",
+  NEEDS_PYTHON,
+  async (t) => {
+    const w = world();
+    const routes = JSON.parse(NodeFS.readFileSync(w.routeFile, "utf8"));
+    routes.routes[0].env = { ...routes.routes[0].env, LARGE: "x".repeat(70_000) };
+    NodeFS.writeFileSync(w.routeFile, JSON.stringify(routes));
+    const broker = standIn(w.socket, () => ({ ok: true }));
+    await broker.listen();
+    try {
+      const run = client(w, { signal: t.signal });
+      const first = await Promise.race([
+        run.exited.then((end) => ({ end })),
+        broker.frameOf("E").then(() => ({ sent: true })),
+      ]);
+      NodeAssert.deepEqual(first, { end: { code: 78, signal: null } });
+      NodeAssert.match(run.err(), /environment is \d+ bytes, more than a frame may hold/);
+      NodeAssert.equal(broker.seen.connections, 0, "it asked the broker all the same");
+    } finally {
+      await broker.close();
+    }
+  },
+);
+
+NodeTest.test(
+  "a broker that goes after its answer, before the environment, is a refusal, not a crash",
+  NEEDS_PYTHON,
+  async (t) => {
+    const w = world();
+    const broker = standIn(
+      w.socket,
+      () => ({ ok: true }),
+      Buffer.alloc(0),
+      (conn) => conn.destroy(),
+    );
+    await broker.listen();
+    try {
+      const run = client(w, { signal: t.signal });
+      NodeAssert.deepEqual(await run.exited, { code: 78, signal: null });
+      NodeAssert.match(run.err(), /went before the command's environment reached it/);
+      NodeAssert.doesNotMatch(run.err(), /Traceback/);
+    } finally {
+      await broker.close();
+    }
+  },
+);
+
+NodeTest.test(
+  "a frame header the client can't take ends it at once, before any body it would wait for",
+  NEEDS_PYTHON,
+  async (t) => {
+    const w = world();
+    for (const [head, why] of [
+      // A kind it doesn't know, and an exit that isn't 4 bytes: each with no body after it, and the connection open.
+      [
+        Buffer.concat([Buffer.from("Q"), Buffer.from([0, 0, 0, 10])]),
+        /a frame of type 'Q' from the broker/,
+      ],
+      [Buffer.concat([Buffer.from("Z"), Buffer.from([0, 0, 0, 2])]), /exit isn't 4 bytes but 2/],
+    ] as const) {
+      const broker = standIn(w.socket, () => ({ ok: true }));
+      await broker.listen();
+      try {
+        const run = client(w, { signal: t.signal });
+        await run.first(broker.frameOf("E"));
+        broker.seen.conn!.write(head);
         NodeAssert.deepEqual(await run.exited, { code: 78, signal: null });
         NodeAssert.match(run.err(), why);
       } finally {
