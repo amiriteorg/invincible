@@ -321,6 +321,24 @@ describe("a project's agents in its microVM", () => {
   );
 
   it.effect(
+    "a .git that's neither a file nor a folder, a FIFO say, is refused and never read: no read blocks the server",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME });
+        const folder = NodePath.join(w.root, "home", "worktrees", "web", "fifo");
+        NodeFS.mkdirSync(folder, { recursive: true });
+        NodeChildProcess.execFileSync("mkfifo", [NodePath.join(folder, ".git")]);
+        const why = /\/fifo\/\.git is neither a file nor a folder/;
+        refusedWith(yield* routed.wrap(launch(folder)), why);
+        assert.match(
+          (yield* admitOf(routed, { threadId: "t", cwd: folder, driver: "codex" })) ?? "",
+          why,
+        );
+      }),
+  );
+
+  it.effect(
     "a terminal in a routed project is refused, unless its route keeps terminals on the host, which it says",
     () =>
       Effect.gen(function* () {
