@@ -9,3 +9,12 @@ export function KeeperlessRoomNote() {
     </Text>
   );
 }
+
+/** A keeper-less room's composer placeholder; its send takes text only. */
+export const KEEPERLESS_ROOM_PLACEHOLDER = "Message the room's bots";
+
+/** A keeper-less room's empty thread: no agent answers there, so nothing to ask it. */
+export const KEEPERLESS_ROOM_EMPTY = {
+  title: "No messages yet",
+  detail: "Messages here go to this room's bots.",
+} as const;
