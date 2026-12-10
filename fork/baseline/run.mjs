@@ -25,6 +25,7 @@ import {
   judgedProblems,
   leakProblems,
   looks,
+  reachesInstall,
   manifestProblems,
   overspent,
   parseResults,
@@ -3843,6 +3844,8 @@ async function run(out, options) {
           record.transcript = "read";
           record.looks = looks(entries, {
             project: team ? [teamFolder(record.runId), copies.project] : copies.project,
+            // Reads outside the copy count against the arms that can reach the installed agent alone.
+            outside: reachesInstall(options.harness),
             zone: ZONE,
             zones: hostZones(),
             aboutZones: REPOS[task.repo].aboutZones === true,
