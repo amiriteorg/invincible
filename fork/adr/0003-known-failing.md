@@ -1,6 +1,8 @@
 # 3. The gate allows upstream's own failures on Ultra, listed one by one
 
-- **Status:** Accepted
+- **Status:** Accepted; amended 10 Dec 2026 by #173: tests are matched by suite, file and name, with the server's
+  shards (`server<n>`) as one suite, as the shard a file runs in moves when test files are added. A line naming no
+  file, a shard's exit or its unhandled errors, stays its shard's.
 - **Decided:** 3 Dec 2026, tightened on 6 Dec (#35, #53) and 10 Dec (#147). Recorded 10 Dec 2026 from FORK.md,
   `fork/ultra/` and their history.
 

@@ -44,9 +44,9 @@ Start again from upstream's main, as a thin layer over it (FORK.md):
 
 - A merge of upstream seldom meets an edit of the fork's. When it does, `fork/upstream-merge.sh` names the file and what
   FORK.md says the fork changed there.
-- The table is the cost to watch. It began at 33 files (FORK.md's first version, `4e6638052c`) and holds 153 on 10 Dec
-  2026: the phone's agent and key screens, Bitwarden Secrets Manager, the server's own push and workflow features have
-  been added as upstream files outside `fork/`. Each row is a place a merge can conflict.
+- The table is the cost to watch. It began at 33 files (FORK.md's first version, `4e6638052c`), and its count line says
+  what it holds now: the phone's agent and key screens, Bitwarden Secrets Manager, the server's own push and workflow
+  features have since been added as upstream files outside `fork/`. Each row is a place a merge can conflict.
 - Run from source, the app says T3's words; only a build says the fork's, and `fork/check-dist.mjs` fails a build that
   still names T3.
 - Some of upstream's tests fail on Ultra on upstream's own commit; the gate allows them only as listed, one by one
