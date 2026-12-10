@@ -181,6 +181,12 @@ export function planProblems(plan, { maxParts, files }) {
  * The integrator's routing by owner: a part's id, or `integration` for a failure across parts. An owner the plan
  * doesn't have goes to the integration, so no failure is dropped.
  */
+/**
+ * @template {{ readonly owner: string }} F
+ * @param {ReadonlyArray<F>} failures
+ * @param {{ readonly parts: ReadonlyArray<{ readonly id: string }> }} plan
+ * @returns {Record<string, Array<F>>}
+ */
 export function byOwner(failures, plan) {
   const ids = new Set(plan.parts.map((part) => part.id));
   // Grouped in a Map, as a part may be called `constructor`; given back as a plain object, each id an own key.
@@ -587,7 +593,11 @@ export function partFixBrief({ failures }) {
   ].join("\n");
 }
 
-/** Failures across the parts: the integrator fixes them, given the checks' output when no owner was named. */
+/**
+ * Failures across the parts: the integrator fixes them, given the checks' output when no owner was named.
+ * @param {{ readonly failures: ReadonlyArray<{ readonly owner: string, readonly summary: string, readonly files: ReadonlyArray<string> }>, readonly tail?: string | undefined }} input
+ * @returns {string}
+ */
 export function integrationFixBrief({ failures, tail }) {
   return [
     "The team's checks failed across the parts. Fix these failures in this worktree and commit.",
