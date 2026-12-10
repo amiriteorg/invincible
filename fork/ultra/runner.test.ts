@@ -1498,3 +1498,77 @@ NodeTest.test("invz-rollback refuses --from without a release after it, before a
     NodeFS.rmSync(fake, { recursive: true, force: true });
   }
 });
+
+NodeTest.test(
+  "a signal in the middle of the recovery never lets setup.sh's exit take the stage away",
+  () => {
+    // The restart fails, so the files before go back; a TERM arrives while the first one moves (setup.sh's ssh gone).
+    const mv = NodeChildProcess.spawnSync("sh", ["-c", "command -v mv"], {
+      encoding: "utf8",
+    }).stdout.trim();
+    const { result, done } = swapRun(
+      [
+        'echo before > "$ROOT/kept"',
+        'echo new | stage 644 "$ROOT/kept"',
+        "back_up",
+        // setup.sh's EXIT trap, as it decides.
+        `trap '[ -n "\${KEEP_STAGE:-}" ] && echo "stage kept" || echo "stage removed"' EXIT`,
+        "switch_runner the.service",
+      ].join("\n"),
+      {
+        systemctl:
+          'if [ "$1" = restart ] && [ ! -e "$ROOT/.recovering" ]; then : > "$ROOT/.recovering"; exit 1; fi',
+        tools: {
+          mv:
+            "#!/bin/sh\nfor last; do :; done\n" +
+            'if [ -e "$ROOT/.recovering" ] && [ "$last" = "$ROOT/kept" ] && [ ! -e "$ROOT/.signalled" ]; then : > "$ROOT/.signalled"; kill -TERM "$PPID"; fi\n' +
+            `exec ${mv} "$@"\n`,
+        },
+      },
+    );
+    try {
+      NodeAssert.ok(
+        NodeFS.existsSync(NodePath.join(result.root, ".signalled")),
+        "the signal came mid-recovery",
+      );
+      NodeAssert.match(result.stdout, /^stage kept$/mu, result.stdout + result.stderr);
+    } finally {
+      done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a runner that can't be stopped for the recovery changes no file, and keeps the stage",
+  () => {
+    const { result, done } = swapRun(
+      [
+        'echo before > "$ROOT/kept"',
+        'echo new | stage 644 "$ROOT/kept"',
+        "back_up",
+        'switch_runner the.service || { echo "kept=${KEEP_STAGE:-}"; exit 1; }',
+      ].join("\n"),
+      {
+        // The restart fails; then the stop the recovery asks for fails too.
+        systemctl: [
+          'if [ "$1" = restart ] && [ ! -e "$ROOT/.recovering" ]; then : > "$ROOT/.recovering"; exit 1; fi',
+          'if [ "$1" = stop ] && [ -e "$ROOT/.recovering" ]; then exit 1; fi',
+        ].join("\n"),
+      },
+    );
+    try {
+      NodeAssert.equal(result.status, 1, result.stderr);
+      NodeAssert.match(result.stdout, /^kept=1$/mu);
+      NodeAssert.match(
+        result.stderr,
+        /^the\.service couldn't be stopped: files left unchanged; stage kept at \/\S+$/mu,
+      );
+      // Nothing of the recovery ran past the stop: no file back, no reload, no restart.
+      NodeAssert.equal(result.read("kept"), "new\n");
+      const failed = result.calls.lastIndexOf("systemctl stop the.service");
+      NodeAssert.deepEqual(result.calls.slice(failed + 1), []);
+    } finally {
+      done();
+    }
+  },
+);

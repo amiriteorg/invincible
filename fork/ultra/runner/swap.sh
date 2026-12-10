@@ -127,16 +127,24 @@ up() { sleep 2 && systemctl is-active --quiet "$1"; }
 
 switch_back() {
   local unit=$1
+  # Kept from here until every file before is back: a signal mid-recovery ends this script (its handlers cleared below),
+  # and setup.sh's exit must leave the stage, and its way back, for a person.
+  # shellcheck disable=SC2034 # read by setup.sh's EXIT trap, which keeps $STAGE for the person
+  KEEP_STAGE=1
   trap - INT TERM HUP
   echo "the runner's new files didn't come up: the files before go back, and $unit restarts on them" >&2
+  # Stopped before any file changes, so nothing runs on a set changing under it; not stopped, nothing is touched.
+  if ! systemctl stop "$unit"; then
+    echo "$unit couldn't be stopped: files left unchanged; stage kept at $STAGE" >&2
+    return 1
+  fi
   # A partial set (some files new, some before) is never started: stopped, it alerts within 10 minutes (runner-health.sh).
   if ! put_back; then
-    # shellcheck disable=SC2034 # read by setup.sh's EXIT trap, which keeps $STAGE for the person
-    KEEP_STAGE=1
-    systemctl stop "$unit" || true
     echo "the runner is stopped on a partial set; a person restores from $STAGE/before (bash $STAGE/restore.sh puts every file before back)" >&2
-    return
+    return 1
   fi
+  # shellcheck disable=SC2034 # every file is back: setup.sh's exit may clear the stage
+  KEEP_STAGE=
   if systemctl daemon-reload && systemctl restart "$unit" && up "$unit"; then
     echo "$unit runs again, on the files before" >&2
   else
