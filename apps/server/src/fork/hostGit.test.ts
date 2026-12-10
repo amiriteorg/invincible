@@ -434,26 +434,44 @@ describe("host git in a routed project finds its repository by what it checked",
   );
 
   it.effect(
-    "no worktree is made from a .git the VM rearranged: a linked worktrees folder is refused from the project too",
+    "no worktree is made from a .git the VM rearranged: its worktrees folder a link or a file, or a commondir",
     () =>
       Effect.gen(function* () {
-        const w = world();
-        const routed = yield* hostGit(w.routeFile);
-        // A thread's worktree, as the server makes one from the project: its admin folder goes in .git/worktrees.
-        const feature = NodePath.join(w.root, "home", "worktrees", "web", "feature");
-        NodeFS.mkdirSync(NodePath.dirname(feature), { recursive: true });
-        // The VM links .git/worktrees into the project: git would keep the worktree's admin folder there.
-        const made = NodePath.join(w.project, "wt");
-        NodeFS.mkdirSync(made);
-        NodeFS.symlinkSync(made, NodePath.join(w.project, ".git", "worktrees"));
-        refusal(
-          yield* Effect.exit(
-            routed.run(w.project, ["worktree", "add", "-q", "-b", "feature", feature]),
-          ),
-          /\.git\/worktrees is a symlink/,
-        );
-        assert.deepStrictEqual(NodeFS.readdirSync(made), []);
-        assert.isFalse(NodeFS.existsSync(feature), "the worktree was made");
+        // As the review's repros: the project's folder made to pass for a git directory (a HEAD, and objects and refs
+        // leading into .git), then .git/worktrees linked into it, or .git's commondir pointed at it; or .git/worktrees a
+        // file. git worktree add would then keep the new worktree's admin folder in the project.
+        for (const [how, why] of [
+          ["link", /\.git\/worktrees is a symlink/],
+          ["file", /\.git\/worktrees isn't a folder/],
+          ["commondir", /\.git\/commondir is there/],
+        ] as const) {
+          const w = world();
+          const routed = yield* hostGit(w.routeFile);
+          NodeFS.writeFileSync(NodePath.join(w.project, "HEAD"), "ref: refs/heads/main\n");
+          NodeFS.symlinkSync(".git/objects", NodePath.join(w.project, "objects"));
+          NodeFS.symlinkSync(".git/refs", NodePath.join(w.project, "refs"));
+          const admins = NodePath.join(w.project, ".git", "worktrees");
+          NodeFS.mkdirSync(NodePath.join(w.project, "x"));
+          if (how === "link") NodeFS.symlinkSync("../x", admins);
+          if (how === "file") NodeFS.writeFileSync(admins, "");
+          if (how === "commondir")
+            NodeFS.writeFileSync(NodePath.join(w.project, ".git", "commondir"), "..\n");
+          // A thread's worktree, as the server makes one from the project.
+          const feature = NodePath.join(w.root, "home", "worktrees", "web", "feature");
+          NodeFS.mkdirSync(NodePath.dirname(feature), { recursive: true });
+          refusal(
+            yield* Effect.exit(
+              routed.run(w.project, ["worktree", "add", "-q", "-b", "feature", feature]),
+            ),
+            why,
+          );
+          assert.deepStrictEqual(NodeFS.readdirSync(NodePath.join(w.project, "x")), []);
+          assert.isFalse(
+            NodeFS.existsSync(NodePath.join(w.project, "worktrees")),
+            `${how}: admin folder made`,
+          );
+          assert.isFalse(NodeFS.existsSync(feature), `${how}: the worktree was made`);
+        }
       }),
   );
 

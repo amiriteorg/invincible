@@ -1055,27 +1055,44 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "in a routed project, the workflows' git makes no worktree from a .git whose worktrees folder the VM linked",
+  "in a routed project, the workflows' git makes no worktree from a .git the VM rearranged: its worktrees folder a link or a file, or a commondir",
   async () => {
-    const { root, project, git, cleanup } = repository();
-    try {
-      git(root, "clone", "-q", "--bare", project, NodePath.join(root, "origin.git"));
-      git(project, "remote", "add", "origin", NodePath.join(root, "origin.git"));
-      // The VM links .git/worktrees into the project: git would keep a new worktree's admin folder there.
-      const made = NodePath.join(project, "wt");
-      NodeFS.mkdirSync(made);
-      NodeFS.symlinkSync(made, NodePath.join(project, ".git", "worktrees"));
-      const path = NodePath.join(root, "w");
-      await routed(root, project, undefined, async () => {
-        await NodeAssert.rejects(
-          addWorktree({ project, path, branch: "team/run-part-1-1", base: "main", track: false }),
-          /\.git\/worktrees is a symlink/,
+    for (const [how, why] of [
+      ["link", /\.git\/worktrees is a symlink/],
+      ["file", /\.git\/worktrees isn't a folder/],
+      ["commondir", /\.git\/commondir is there/],
+    ] as const) {
+      const { root, project, git, cleanup } = repository();
+      try {
+        git(root, "clone", "-q", "--bare", project, NodePath.join(root, "origin.git"));
+        git(project, "remote", "add", "origin", NodePath.join(root, "origin.git"));
+        // As the review's repros: the project's folder made to pass for a git directory, then .git/worktrees linked
+        // into it, or .git's commondir pointed at it; or .git/worktrees a file.
+        NodeFS.writeFileSync(NodePath.join(project, "HEAD"), "ref: refs/heads/main\n");
+        NodeFS.symlinkSync(".git/objects", NodePath.join(project, "objects"));
+        NodeFS.symlinkSync(".git/refs", NodePath.join(project, "refs"));
+        const admins = NodePath.join(project, ".git", "worktrees");
+        NodeFS.mkdirSync(NodePath.join(project, "x"));
+        if (how === "link") NodeFS.symlinkSync("../x", admins);
+        if (how === "file") NodeFS.writeFileSync(admins, "");
+        if (how === "commondir")
+          NodeFS.writeFileSync(NodePath.join(project, ".git", "commondir"), "..\n");
+        const path = NodePath.join(root, "w");
+        await routed(root, project, undefined, async () => {
+          await NodeAssert.rejects(
+            addWorktree({ project, path, branch: "team/run-part-1-1", base: "main", track: false }),
+            why,
+          );
+        });
+        NodeAssert.deepEqual(NodeFS.readdirSync(NodePath.join(project, "x")), [], how);
+        NodeAssert.ok(
+          !NodeFS.existsSync(NodePath.join(project, "worktrees")),
+          `${how}: admin folder made`,
         );
-      });
-      NodeAssert.deepEqual(NodeFS.readdirSync(made), []);
-      NodeAssert.ok(!NodeFS.existsSync(path), "the worktree was made");
-    } finally {
-      cleanup();
+        NodeAssert.ok(!NodeFS.existsSync(path), `${how}: the worktree was made`);
+      } finally {
+        cleanup();
+      }
     }
   },
 );
