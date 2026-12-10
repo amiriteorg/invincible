@@ -37,6 +37,7 @@ import {
   unavailable,
   WorkflowForge,
 } from "./WorkflowForge.ts";
+import { WorkflowHome } from "./WorkflowHome.ts";
 import { unavailable as noThreads, WorkflowThreads } from "./WorkflowThreads.ts";
 import { subjectSet } from "./runReferences.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
@@ -898,8 +899,15 @@ export interface WorkflowDefinition<P = never, A = unknown> {
   // The registry holds workflows of every payload type; `workflow` is where the types are checked.
   readonly body: (
     payload: never,
-    run: { readonly id: string },
+    run: WorkflowRunInfo,
   ) => Effect.Effect<unknown, StepFailed | WorkflowStop, InRun>;
+}
+
+/** The run a body is given: its id, and the server's home, where a run keeps files of its own. */
+export interface WorkflowRunInfo {
+  readonly id: string;
+  /** Absent only for an engine whose server names none. */
+  readonly home?: string;
 }
 
 /** How a run ended, as its `onEnd` is told. A paused run has not ended. */
@@ -1019,10 +1027,7 @@ export const workflow = <P, PI, A = void, AI = void, EndError = never>(
      */
     readonly onEnd?: (payload: P, end: RunEnd) => Effect.Effect<unknown, EndError, InStep>;
   },
-  body: (
-    payload: P,
-    run: { readonly id: string },
-  ) => Effect.Effect<A, StepFailed | WorkflowStop, InRun>,
+  body: (payload: P, run: WorkflowRunInfo) => Effect.Effect<A, StepFailed | WorkflowStop, InRun>,
 ): WorkflowDefinition<P, A> => {
   checkOptions(`workflow("${name}")`, options, [
     "version",
@@ -1034,6 +1039,15 @@ export const workflow = <P, PI, A = void, AI = void, EndError = never>(
     "concurrency",
     "onEnd",
   ]);
+  // Checked here, as a codec that is missing fails the whole engine, not just this file.
+  if (!Schema.isSchema(options.payload)) {
+    throw new Error(
+      `workflow("${name}") needs a \`payload\` schema, as in { payload: Schema.Struct({}) }.`,
+    );
+  }
+  if (options.returns !== undefined && !Schema.isSchema(options.returns)) {
+    throw new Error(`workflow("${name}")'s \`returns\` must be a schema.`);
+  }
   if (options.concurrency !== undefined) {
     checkLimit(`workflow("${name}")'s concurrency`, options.concurrency);
   }
@@ -1102,6 +1116,7 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
         yield* Effect.serviceOption(WorkflowThreads),
         () => noThreads,
       );
+      const home = Option.getOrUndefined(yield* Effect.serviceOption(WorkflowHome));
       yield* Activity.make({
         name: "run/begin",
         execute: store.runStarted({
@@ -1114,7 +1129,10 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
         }),
       });
       const input = (yield* Effect.orDie(decodePayload(payload.input))) as never;
-      const body = definition.body(input, { id: runId });
+      const body = definition.body(input, {
+        id: runId,
+        ...(home === undefined ? {} : { home: home.dir }),
+      });
       const outcome = yield* (
         definition.concurrency === undefined
           ? body

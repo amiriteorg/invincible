@@ -105,12 +105,39 @@ agent_dir() {
 }
 
 # The launcher, fork/baseline/agent.sh with the zone and the agent's folder in: put in as text, never read as a program.
+# render_launcher <agent> [<budget>]: with the team's run budget, it passes that a session and T (90 minutes) a prompt in
+# place of $1 and 45 minutes, so neither cuts an arm short (TEAM-BENCH.md, "The bounds").
 render_launcher() {
-  local template
+  local template flags="--max-budget-usd 1 --timeout 2700"
   template=$(< "$HERE/agent.sh")
+  if [ -n "${2:-}" ]; then
+    [ "$(grep -c -F -e "$flags" <<< "$template")" = 1 ] \
+      || { echo "agent.sh doesn't pass its flags as one line holds them: no team launcher" >&2; return 1; }
+    template=${template/"$flags"/"--max-budget-usd $2 --timeout 5400"}
+  fi
   template=${template//@ZONE@/"$INVAPP_ZONE"}
   template=${template//@AGENT@/"$1"}
   printf '%s\n' "$template"
+}
+
+# The team's run budget, or exit 1: X, from $1.50 to $5 (TEAM-BENCH.md), in dollars and cents as the launcher passes it.
+team_budget() {
+  local cents
+  if [[ ${1:-} =~ ^([0-9])(\.([0-9]{1,2}))?$ ]]; then
+    cents=${BASH_REMATCH[3]:-0}0
+    cents=$((10#${BASH_REMATCH[1]} * 100 + 10#${cents:0:2}))
+    [ "$cents" -ge 150 ] && [ "$cents" -le 500 ] && return 0
+  fi
+  echo "--budget: the team's run budget, from 1.50 to 5 dollars, not '${1:-}'" >&2
+  return 1
+}
+
+# The fork's commands root installed (fork/ultra/setup.sh): each invz- file of <folder>, one a line.
+fork_commands() {
+  local path
+  for path in "$1"/invz-*; do
+    if [ -f "$path" ]; then printf '%s\n' "$path"; fi
+  done
 }
 
 # The lock, or exit: lock [<seconds to wait>]. A step, or the runner, that holds it is waited for that long, else refused.
@@ -482,12 +509,82 @@ filter_down() {
     || { echo "the network $FILTER_NET couldn't be removed" >&2; return 1; }
 }
 
-# Whether what the probe saw is the walls as meant: each path hidden, the server readable, the zone's own folder alone in
-# /opt, nothing found elsewhere, the scan whole, the key in reach. The differences go to stderr.
-walls_verdict() {
-  local seen=$1 server=$2 path expected=()
+# The zone's live release, resolved, and checked to sit directly under $ZONE_BASE/releases (walls overlays releases/ with an
+# empty tmpfs and binds only this folder back). current_release [<zone base>]
+current_release() {
+  local base release
+  base=$(readlink -f "${1:-$ZONE_BASE}") || { echo "no release in ${1:-$ZONE_BASE}/current: fork/release-ultra.sh first" >&2; return 1; }
+  release=$(readlink -f "$base/current") || release=""
+  [ -f "$release/apps/server/dist/bin.mjs" ] || { echo "no release in ${1:-$ZONE_BASE}/current: fork/release-ultra.sh first" >&2; return 1; }
+  case "${release#"$base/releases/"}" in
+    "$release" | "" | */*) echo "${1:-$ZONE_BASE}/current ($release) isn't a release under ${1:-$ZONE_BASE}/releases" >&2; return 1 ;;
+  esac
+  printf '%s\n' "$release"
+}
+
+# The zone unit's baseline drop-in: its credential, its /opt and releases/ walls (only its own folder in /opt, only its
+# current release in releases/, without fork/ or FORK.md, and nothing of root's scripts or of the baseline's own), its
+# baseline nft table, and the filter's lines. zone_dropin <release> <ranges> <hide...>
+zone_dropin() {
+  local release=$1 ranges=$2 IFS=' '
   shift 2
-  expected=("readable: $server" "invz-$INVAPP_ZONE" "credential: readable by the zone")
+  local hide=("$@")
+  cat << DROPIN
+# fork/baseline/zone.sh: the baseline's test zone alone. Its DeepSeek key, a credential only the zone's unit reads.
+[Unit]
+# Its headless tasks' slice, there before the zone starts: the baseline's own table below names its cgroup.
+Wants=$SLICE
+After=$SLICE
+[Service]
+LoadCredential=deepseek:$KEY
+# The tasks replay this fork's and Invincible-Agent's fixes: no newer copy of the fork in reach of the zone's agents. Of
+# /opt only the zone's own folder, and of its releases/ only the current release (older rollback copies hidden, while node
+# and current stay in place), without its fork/ or FORK.md; nothing of root's scripts or of the baseline's own.
+TemporaryFileSystem=/opt:ro
+BindReadOnlyPaths=$ZONE_BASE
+TemporaryFileSystem=$ZONE_BASE/releases:ro
+BindReadOnlyPaths=$release
+InaccessiblePaths=${hide[*]}
+# The baseline's own table: DNS through its resolver alone where the zone's agents run; the zone's port not from its tasks,
+# whose loopback connections reach their own listeners alone, as the zone's unit reaches its own.
+ExecStartPre=+/usr/local/sbin/invz-nft-load $WALLED_RULE
+$(filter_dropin "$ranges")
+DROPIN
+}
+
+# The zone's settings.json for walls: full access, no thread taken up again on restart, the baseline agent instance, and
+# workflows enabled only for the team harness (the others run threads or headless tasks, never workflows).
+# zone_settings <settings.json> <launcher> <harness>
+zone_settings() {
+  as_zone python3 -I - "$1" "$2" "$3" << 'PY'
+import json, os, sys
+path, launcher, harness = sys.argv[1], sys.argv[2], sys.argv[3]
+os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+settings = json.load(open(path)) if os.path.exists(path) else {}
+settings["defaultRuntimeMode"] = "full-access"
+settings["continueThreadsAfterServerUpdate"] = False
+settings["workflowsEnabled"] = harness == "team"
+for overrides in settings.get("projectSettingsOverrides", {}).values():
+    overrides.pop("continueThreadsAfterServerUpdate", None)
+settings.setdefault("providerInstances", {})["invincible-baseline"] = {
+    "driver": "acpRegistry",
+    "displayName": "Invincible-Agent (baseline)",
+    "enabled": True,
+    "config": {"source": "local", "commandPath": launcher, "commandArgs": [], "customModels": ["deepseek-flash"]},
+}
+with open(path + ".new", "w") as out:
+    json.dump(settings, out, indent=2)
+os.replace(path + ".new", path)
+PY
+}
+
+# Whether what the probe saw is the walls as meant: each path hidden, the server readable, the zone's own folder alone in
+# /opt, its current release alone in releases/, nothing found elsewhere, the scan whole, the key in reach. The differences go to stderr.
+walls_verdict() {
+  local seen=$1 server=$2 path release expected=()
+  shift 2
+  release=$(basename "${server%/apps/server/dist/bin.mjs}")
+  expected=("readable: $server" "invz-$INVAPP_ZONE" "release: $release" "credential: readable by the zone")
   for path in "$@"; do expected+=("hidden: $path"); done
   diff <(printf '%s\n' "${expected[@]}" | sort) <(sort <<< "$seen") >&2
 }
@@ -634,23 +731,34 @@ key() {
 }
 
 walls() {
-  local harness=wrangler release agent commit pid seen path hidden
-  case "${1:-}" in "") ;; --harness) harness=${2:-} ;; *) echo "walls [--harness <name>]" >&2; exit 1 ;; esac
+  local harness=wrangler budget="" release agent commit pid seen path hidden
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --harness | --budget)
+        [ $# -ge 2 ] || { echo "walls [--harness <name>] [--budget <usd>, the team's]" >&2; exit 1; }
+        if [ "$1" = --harness ]; then harness=$2; else budget=$2; fi
+        shift 2
+        ;;
+      *) echo "walls [--harness <name>] [--budget <usd>, the team's]" >&2; exit 1 ;;
+    esac
+  done
   case "$harness" in
-    wrangler | invincible-agent | claude-code | opencode) ;;
-    *) echo "--harness: wrangler, invincible-agent, claude-code or opencode" >&2; exit 1 ;;
+    wrangler | invincible-agent | claude-code | opencode)
+      [ -z "$budget" ] || { echo "--budget: the team harness's alone" >&2; exit 1; }
+      ;;
+    team) team_budget "$budget" || exit 1 ;;
+    *) echo "--harness: wrangler, invincible-agent, claude-code, opencode or team" >&2; exit 1 ;;
   esac
   quiet
   vm_off || exit 1
   stub_resolv || exit 1
   hidden=$(agent_hidden "$harness")
-  release=$(readlink -f "$ZONE_BASE/current")
-  [ -f "$release/apps/server/dist/bin.mjs" ] || { echo "no release in $ZONE_BASE/current: fork/release-ultra.sh first" >&2; exit 1; }
+  release=$(current_release) || exit 1
   [ -s "$KEY" ] || { echo "no key: zone.sh key <file> first" >&2; exit 1; }
   read -r agent commit <<< "$(agent_dir)" || { echo "zone.sh agent <commit> first" >&2; exit 1; }
   # Not checked from here on, until every check below has passed; and the zone is live again.
   rm -f "$WALLS_OK" "$TEARDOWN_OK"
-  render_launcher "$agent" > "$LAUNCHER.new"
+  render_launcher "$agent" "$budget" > "$LAUNCHER.new" || exit 1
   chmod 755 "$LAUNCHER.new"
   mv "$LAUNCHER.new" "$LAUNCHER"
   # The filter in front of the forges, new each time: GitHub's addresses as it publishes them, a CA and certificate, the
@@ -682,6 +790,12 @@ walls() {
     real_dirs "$agent" || exit 1
     hide+=("$agent")
   fi
+  # The team's tasks replay this fork's root scripts too, and root's installed commands are newer: hidden from the zone's
+  # unit for this harness alone (its library, $INVZ_LIB, is for every harness). The unit's ExecStartPre=+ lines run them
+  # outside these walls.
+  if [ "$harness" = team ]; then
+    while IFS= read -r path; do hide+=("$path"); done < <(fork_commands /usr/local/sbin)
+  fi
   for path in "${hide[@]}"; do there "$path" || { echo "nothing to hide at $path: the walls would miss it" >&2; exit 1; }; done
   # A headless task's unit runs in the baseline slice: made before the zone starts, which loads the table naming its cgroup.
   # Its loopback connections carry a mark of their own, from the zone's.
@@ -693,45 +807,11 @@ walls() {
   /usr/local/sbin/invz-nft-load --validate "$WALLED_RULE.new" > /dev/null || exit 1
   mv "$WALLED_RULE.new" "$WALLED_RULE"
   install -d -m 755 "$DROPIN_DIR"
-  cat > "$DROPIN_DIR/.baseline.conf" << DROPIN
-# fork/baseline/zone.sh: the baseline's test zone alone. Its DeepSeek key, a credential only the zone's unit reads.
-[Unit]
-# Its headless tasks' slice, there before the zone starts: the baseline's own table below names its cgroup.
-Wants=$SLICE
-After=$SLICE
-[Service]
-LoadCredential=deepseek:$KEY
-# The tasks replay this fork's and Invincible-Agent's fixes: no newer copy of the fork in reach of the zone's agents. Of
-# /opt only the zone's own folder, without its release's fork/; nothing of root's scripts or of the baseline's own.
-TemporaryFileSystem=/opt:ro
-BindReadOnlyPaths=$ZONE_BASE
-InaccessiblePaths=${hide[*]}
-# The baseline's own table: DNS through its resolver alone where the zone's agents run; the zone's port not from its tasks,
-# whose loopback connections reach their own listeners alone, as the zone's unit reaches its own.
-ExecStartPre=+/usr/local/sbin/invz-nft-load $WALLED_RULE
-$(filter_dropin "$FILTER_DIR/ranges")
-DROPIN
+  zone_dropin "$release" "$FILTER_DIR/ranges" "${hide[@]}" > "$DROPIN_DIR/.baseline.conf"
   mv "$DROPIN_DIR/.baseline.conf" "$DROPIN_DIR/baseline.conf"
   as_zone mkdir -p "/home/$ZONE_USER/baseline/transcripts" "/home/$ZONE_USER/baseline/sessions"
-  # Full access; and a restart, the runner's only stop, never takes a run up again.
-  as_zone python3 -I - "$ZONE_DATA/settings.json" "$LAUNCHER" << 'PY'
-import json, os, sys
-path, launcher = sys.argv[1], sys.argv[2]
-settings = json.load(open(path)) if os.path.exists(path) else {}
-settings["defaultRuntimeMode"] = "full-access"
-settings["continueThreadsAfterServerUpdate"] = False
-for overrides in settings.get("projectSettingsOverrides", {}).values():
-    overrides.pop("continueThreadsAfterServerUpdate", None)
-settings.setdefault("providerInstances", {})["invincible-baseline"] = {
-    "driver": "acpRegistry",
-    "displayName": "Invincible-Agent (baseline)",
-    "enabled": True,
-    "config": {"source": "local", "commandPath": launcher, "commandArgs": [], "customModels": ["deepseek-flash"]},
-}
-with open(path + ".new", "w") as out:
-    json.dump(settings, out, indent=2)
-os.replace(path + ".new", path)
-PY
+  # Full access; a restart, the runner's only stop, never takes a run up again; workflows on for the team harness alone.
+  zone_settings "$ZONE_DATA/settings.json" "$LAUNCHER" "$harness"
   systemctl daemon-reload
   # Stopped first: the zone's egress table goes while its unit restarts, and comes back with the filter's rule in it.
   systemctl stop "$ZONE_UNIT"
@@ -741,7 +821,7 @@ PY
   # As the zone's agents see the machine: inside its unit's mount namespace, as its user.
   pid=$(systemctl show -p MainPID --value "$ZONE_UNIT")
   [ "$pid" -gt 0 ] || { echo "the zone has no main process" >&2; exit 1; }
-  seen=$(nsenter -t "$pid" -m -S "$(id -u "$ZONE_USER")" -G "$(id -g "$ZONE_USER")" -- sh -c "$PROBE" probe / /opt 600 \
+  seen=$(nsenter -t "$pid" -m -S "$(id -u "$ZONE_USER")" -G "$(id -g "$ZONE_USER")" -- sh -c "$PROBE" probe / /opt "$ZONE_BASE/releases" 600 \
     "/run/credentials/$ZONE_UNIT/deepseek" "${hide[@]}" "$release/apps/server/dist/bin.mjs" 8>&-)
   echo "$seen"
   walls_verdict "$seen" "$release/apps/server/dist/bin.mjs" "${hide[@]}" \
@@ -770,7 +850,12 @@ run() {
   case "$harness" in
     wrangler | invincible-agent) ;;
     claude-code | opencode) version=$("$ZONE_BASE/node/bin/node" "$HERE/run.mjs" pins | awk -v h="$harness" '$1 == h {print $3}') ;;
-    *) echo "--harness: wrangler, invincible-agent, claude-code or opencode" >&2; exit 1 ;;
+    # The team's version is its launcher's run budget: a batch goes on only with the budget it began with.
+    team)
+      version=$(grep -o -E -e '--max-budget-usd [0-9.]+ --timeout 5400' "$LAUNCHER" 2> /dev/null | cut -d' ' -f2) || version=""
+      [ -n "$version" ] || { echo "the launcher isn't the team's: zone.sh walls --harness team --budget <usd>" >&2; exit 1; }
+      ;;
+    *) echo "--harness: wrangler, invincible-agent, claude-code, opencode or team" >&2; exit 1 ;;
   esac
   vm_off || exit 1
   rm -f "$TEARDOWN_OK"
@@ -804,6 +889,9 @@ run() {
       || { echo "$out began with another agent than $commit: a new run's folder for this one" >&2; exit 1; }
     [ "$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("harness", "wrangler"))' "$out/meta.json")" = "$harness" ] \
       || { echo "$out began with another harness than $harness: a new run's folder for this one" >&2; exit 1; }
+    [ "$harness" != team ] \
+      || [ "$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1])).get("budget", ""))' "$out/meta.json")" = "$version" ] \
+      || { echo "$out began with another run budget than \$$version: a new run's folder for this one" >&2; exit 1; }
   fi
   [ -f "$out/meta.json" ] || python3 -I - "$out/meta.json" "$commit" "$(cat "$WORK/egress-github" 2> /dev/null || echo unknown)" \
     "$harness" "$version" << 'PY'
@@ -814,12 +902,14 @@ agents = {
     "invincible-agent": f"invincible-agent at {commit} (0.1.0), headless (-p -), --max-budget-usd 1 --timeout 2700",
     "claude-code": f"Claude Code {version}, headless (--print), on DeepSeek's Anthropic endpoint",
     "opencode": f"OpenCode {version}, headless (run --auto), its own DeepSeek provider",
+    "team": f"invincible-agent at {commit} (0.1.0), ACP, its default mode, through the team workflow, --max-budget-usd {version} --timeout 5400",
 }
 meta = {
     "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     "commit": commit,
     "harness": harness,
     "agent": agents[harness],
+    **({"budget": version} if harness == "team" else {}),
     "egress": "the baseline filter refused the task repositories to the zone's clients, from the zone and a task's unit"
     if egress == "refused" else f"GitHub answered the zone's user with {egress}",
 }
@@ -842,6 +932,12 @@ teardown() {
   fi
   # The runner held the lock; with it stopped, this step takes it, waiting for one still running.
   lock 60
+  # A team batch's runner that stopped short of putting the zone's own data back (its mark in $WORK): back first, the zone
+  # left stopped.
+  if [ -e "$WORK/zone-aside" ]; then
+    "$ZONE_BASE/node/bin/node" "$HERE/run.mjs" zone-back 8>&- \
+      || { echo "the zone's own data couldn't be put back: nothing is removed" >&2; exit 1; }
+  fi
   systemctl disable --now "$ZONE_UNIT"
   for unit in invz-baseline.service "$ZONE_UNIT"; do
     state=$(systemctl is-active "$unit" 2> /dev/null || true)

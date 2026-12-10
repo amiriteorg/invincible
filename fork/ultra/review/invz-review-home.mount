@@ -1,0 +1,14 @@
+# The App Review zone's home on a file system of its own (fork/ultra/review/home.sh fills @IMAGE@ and @HOME@): an ext4
+# image, root's, mounted over the zone's home with no devices and no set-uid programs. The zone's unit requires it
+# (fork/ultra/review/extras.sh), so the zone never starts writing into the folder beneath.
+[Unit]
+Description=The App Review zone's home, on a file system of its own
+
+[Mount]
+What=@IMAGE@
+Where=@HOME@
+Type=ext4
+Options=loop,nodev,nosuid
+
+[Install]
+WantedBy=local-fs.target

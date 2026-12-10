@@ -36,11 +36,11 @@ bb45a524ed357d1ffc28b3b0bb5506a4df536be8  .github/scripts/set-mobile-version.cjs
 4a0498418f560c7c84c5870a352e7cbbf7adffd5  .github/scripts/test-delta.cjs
 b1724dd50612886a385c7a18d123bf7221a6e9ad  .github/scripts/thread-transfer-report.cjs
 ee3e0e529b9d3582d51d666e22a922e4fc2c03bc  .github/scripts/thread-transfer-report.test.cjs
-48320a4894802a2ca91b48dedc1fe56d8c64300c  .github/scripts/vercel-deployment-output.test.cjs
+056d3e5c85a2d1f03665e1cf3b262d2827cd3d61  .github/scripts/vercel-deployment-output.test.cjs
 36e967b2a2642460b80081c61a6b62fe0fe8b47e  .github/scripts/workflow-credentials.test.cjs
 b11731e54e8f7e118828cb6b9e37e32a62033e8a  .github/triage/PLAYBOOK.md
 a4fe7cb3e88e089adac0b5a25f476fd4c2cd6edc  .github/workflows/agent-context-budget.yml
-f396ae5ce333824b59e9649a609d489af1203e5d  .github/workflows/ci.yml
+c1919e3b1611fef6e8175fb32330429ae85d4c52  .github/workflows/ci.yml
 df54074cd15ae3faa92ba9aca214393b7b322d3f  .github/workflows/deploy-relay.yml
 88f96079b89797a2ae6e3bea321626f3936eeb50  .github/workflows/desktop-macos-preview-publish.yml
 2c54052ea66d51c62cd5a78910b7db797c74ebac  .github/workflows/desktop-macos-preview.yml
@@ -66,7 +66,7 @@ dc88f0150945bac3b3617827955b6e8b6cdc884a  .github/workflows/publish-aur.yml
 1204a527347ed876503f06edc9dc2275d2b6fe6f  .github/workflows/relay-preview.yml
 faa8ab47e24831bdc0e2e815c22d62295ed80227  .github/workflows/release-desktop.yml
 c77deb083b8abb3e84dbf9cd3449d3d8e0930737  .github/workflows/release-mac.yml
-7caf4aeb2882eddeb4391621066bf693177ae86c  .github/workflows/release.yml
+35fd7af737d19b4b5ba5fd216ece251f5cbd854a  .github/workflows/release.yml
 d885c244316e96b475f7ec57e1ef67e36b4a1a0e  .github/workflows/stale-needs-more-info.yml
 eac50261db2680787df402928317cfc44b6144cb  .github/workflows/thread-transfer-report.yml
 508176caedaea854d832522369df85a75bad5f4b  .github/workflows/ultra.yml

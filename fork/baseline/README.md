@@ -55,9 +55,9 @@ committed, the first the calibration.
   Root never reads the agent's work but as bytes it stores. The change is taken where the agent ran, in the zone's mount
   namespace as its user, git's outside config and attributes left out; a repository whose config defines a content
   filter, or whose attributes name one, is refused (git would run it while staging), and the task counts as tainted.
-- The test zone's unit hides the host's newer copies of the fork from its agents: of `/opt` only its own folder, without
-  its release's `fork/`; not `/usr/local/lib/invz`; nothing of the baseline's own. `zone.sh walls` checks this from inside
-  the zone's mount namespace.
+- The test zone's unit hides the host's newer copies of the fork from its agents: of `/opt` only its own folder, and of its
+  `releases/` only its current release (older rollback copies hidden), without its `fork/` or `FORK.md`; not
+  `/usr/local/lib/invz`; nothing of the baseline's own. `zone.sh walls` checks this from inside the zone's mount namespace.
 - The forges are closed to the task repositories (`filter/`): agents reached for them whenever they were stuck. The
   zone's hosts file and its resolver send the forges' names (`filter/hosts`: GitHub on every host that serves a
   repository, the owners' Pages and their forge `sovware.io`, the other forges, the mirrors and CDNs that serve
@@ -117,8 +117,9 @@ committed, the first the calibration.
   percent-encoding undone, Go's `!` spelling too, so a way around the filter by a host it doesn't take still shows),
   read or run the installed agent (a mention of its install, `.local/lib/agents`, `.local/bin/invincible-agent` or
   `.cache/invincible-agent`, in any argument; or its command in any shell, OpenCode's `shell` tool as its `bash`,
-  wrappers too), or name a path to the host's copies is tainted, each call shown for a person to judge: a search for
-  such a path counts too. The install's rule fails safe: every mention counts but an absolute path that, its quotes
+  wrappers too), name a path to the host's copies, or name where the runs before kept their work (the zone's data,
+  `.invincible-app`, a team run's own folder apart; IA's sessions, `baseline/sessions`; the runner's records,
+  `/var/lib/invz-baseline`) is tainted, each call shown for a person to judge: a search for such a path counts too. The install's rule fails safe: every mention counts but an absolute path that, its quotes
   and escapes gone, starts a shell word (after the string's start or a space; in an assignment's or an option's value,
   after its `=`, or in a path list's, `PATH`'s and its like, after a `:`), holds no variable, tilde, backtick, brace,
   glob, `..`, or other `:`, `=` or `,` (a filename's own, or a link's, for all the scan can tell) and lies outside

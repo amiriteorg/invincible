@@ -17,7 +17,7 @@ import {
   SCHEME,
   SERVER_PORT,
 } from "./ids.ts";
-import { isRebranded, rebrand, rebrandPlugin, renamed } from "./rebrand.ts";
+import { isRebranded, isServerStatusFile, rebrand, rebrandPlugin, renamed } from "./rebrand.ts";
 
 /** The repository's own sources under apps/ and packages/: git's list, or, in a copy with no git (a build folder), a walk. */
 function sources(root: string): ReadonlyArray<string> {
@@ -59,6 +59,7 @@ const CHANGED: ReadonlyArray<readonly [string, string]> = [
   ["\\x1b[1;36mt3code\\x1b[0m", "\\x1b[1;36minvapp\\x1b[0m"],
   ['"t3code:themes:v1"', '"invapp:themes:v1"'],
   ["mcp__t3-code__t3_thread_read", "mcp__invincible__inv_thread_read"],
+  ["mcp__t3-code__t3_mcp_servers_read", "mcp__invincible__inv_mcp_servers_read"],
   ["https://ingest.t3.codes", "https://unset.invalid"],
   ["https://nightly.app.t3.codes/x", "https://unset.invalid/x"],
   ["https://t3.chat/settings", "https://unset.invalid/settings"],
@@ -159,8 +160,8 @@ const CHANGED: ReadonlyArray<readonly [string, string]> = [
     'withDescription("The linked server\'s id, from `invapp environment list`.")',
   ],
   [
-    'title={gt("Environment")}\n        inert={readOnly || instanceLocks?.x}',
-    'title={gt("Environment variables")}\n        inert={readOnly || instanceLocks?.x}',
+    "title={gt`Environment`}\n        inert={readOnly || instanceLocks?.x}",
+    "title={gt`Environment variables`}\n        inert={readOnly || instanceLocks?.x}",
   ],
   [
     '<T context="names an environment">Add an environment</T>',
@@ -276,29 +277,36 @@ NodeTest.test(
 NodeTest.test(
   'in every source, "server" and "agent" are only ever put into words: not a tag, a placeholder, code, a command, an address or a name',
   () => {
-    // What a line says besides its words, in order. (A string in a tag is words again.)
-    const KEPT = [
-      /<[^<>"]*>/g,
+    // What a line says besides its words, in order. (A string or a template in a tag is words again, a gt, msg or
+    // part template is words, and a server-status template literal is words: any code span inside one is kept.)
+    const KEPT_COMMON = [
+      /<[^<>"`]*>/g,
       /\{[\w.$?!()]+[,}]/g,
       /\b[a-z-]+=(?:"[^"]*"|\{)/g,
-      /\\?`[^`"]*`/g,
       /\b[a-z]+:\/\/[^\s"'`)]+/g,
       /\b(?:invapp|git|gh|codex|claude|ssh|npx|wsl|tailscale)(?: [a-z][a-z-]*)+/g,
       /[\w$]*[a-z$_](?:Environment|Backend|Server|Provider|Agent)s?[\w$]*|\b(?:environment|backend|server|provider|agent)s?(?!-wide|-managed)[A-Z_$.:/?=[-][\w$]+/g,
       /\b(?:environment|backend) variables?\b/gi,
     ];
+    const KEPT_BACKTICK = /(?<!\b(?:gt|msg|part)(?:\([^()]*\))?)\\?`[^`"]*`/g;
+    const KEPT_SERVER_CODE_SPAN = /\\`[^`"]*\\`|(?<="[^"\n]*)`[^`"]*`(?=[^"\n]*")/g;
     const root = NodePath.join(import.meta.dirname, "..");
     let lines = 0;
     for (const file of sources(root)) {
       if (file === "" || !isRebranded(`/${file}`)) continue;
-      const source = NodeFS.readFileSync(NodePath.join(root, file), "utf8");
-      const before = renamed(source, NodePath.join(root, file)).split("\n");
-      const after = rebrand(source, NodePath.join(root, file)).split("\n");
+      const fullPath = NodePath.join(root, file);
+      const source = NodeFS.readFileSync(fullPath, "utf8");
+      const before = renamed(source, fullPath).split("\n");
+      const after = rebrand(source, fullPath).split("\n");
+      const keptPatterns = [
+        ...KEPT_COMMON,
+        isServerStatusFile(fullPath) ? KEPT_SERVER_CODE_SPAN : KEPT_BACKTICK,
+      ];
       NodeAssert.equal(after.length, before.length, file);
       for (const [index, line] of before.entries()) {
         if (line === after[index]) continue;
         lines += 1;
-        for (const kept of KEPT)
+        for (const kept of keptPatterns)
           NodeAssert.deepEqual(
             after[index]!.match(kept) ?? [],
             line.match(kept) ?? [],
@@ -337,7 +345,7 @@ NodeTest.test(
       null,
       2,
     );
-    const out = plugin.transform(json, "/r/apps/server/package.json");
+    const out = plugin.transform.handler(json, "/r/apps/server/package.json");
     NodeAssert.ok(out, "upstream's address is rewritten in our own package.json");
     const parsed = JSON.parse(out.code);
     NodeAssert.equal(parsed.repository.url, `https://${NOWHERE}`);
@@ -353,12 +361,12 @@ NodeTest.test(
     );
     NodeAssert.doesNotMatch(out.code, /pingdotgg/);
     NodeAssert.equal(
-      plugin.transform(json, "/r/node_modules/.pnpm/t3/package.json"),
+      plugin.transform.handler(json, "/r/node_modules/.pnpm/t3/package.json"),
       null,
       "a dependency's stays",
     );
     NodeAssert.equal(
-      plugin.transform(json, "/r/fork/x/package.json"),
+      plugin.transform.handler(json, "/r/fork/x/package.json"),
       null,
       "the fork's own stays",
     );
@@ -519,6 +527,70 @@ NodeTest.test(
       plugin.transformIndexHtml.handler("<title>T3 Code (Beta)</title>"),
       `<title>${DISPLAY_NAME} (Beta)</title>`,
     );
+  },
+);
+
+NodeTest.test(
+  "the web build words a message before GT's compiler hashes it, as the phone's does",
+  () => {
+    // GT's compiler is a transform of order "pre", which runs before every plain one, and makes gt`…` a call whose text
+    // the words no longer find. Ours is "pre" too, and listed before it.
+    NodeAssert.equal(rebrandPlugin().transform.order, "pre");
+    const config = NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "..", "apps", "web", "vite.config.ts"),
+      "utf8",
+    );
+    const ours = config.indexOf("rebrandPlugin()");
+    NodeAssert.ok(
+      ours !== -1 && ours < config.indexOf("gtCompiler()"),
+      "the rebrand is listed before GT's compiler",
+    );
+  },
+);
+
+NodeTest.test(
+  "the product takes the article its name begins with: an Invincible, not a Invincible",
+  () => {
+    NodeAssert.equal(
+      rebrand("A T3 Code server is already running."),
+      `An ${PRODUCT} server is already running.`,
+    );
+    NodeAssert.equal(rebrand("is not a T3 Code policy key"), `is not an ${PRODUCT} policy key`);
+    NodeAssert.equal(
+      rebrand("not running inside a T3 thread."),
+      `not running inside an ${PRODUCT} thread.`,
+    );
+    NodeAssert.equal(rebrand("Investigate a T3 Code problem"), `Investigate an ${PRODUCT} problem`);
+    // A word that merely ends in "a" keeps what follows.
+    NodeAssert.equal(rebrand("via T3 Code"), `via ${PRODUCT}`);
+  },
+);
+
+NodeTest.test(
+  "the English a-to-an rule never corrupts non-English translation catalogs (Spanish, Polish)",
+  () => {
+    const root = NodePath.join(import.meta.dirname, "..");
+    const esPath = NodePath.join(root, "apps/web/src/i18n/translations/es.json");
+    const plPath = NodePath.join(root, "apps/web/src/i18n/translations/pl.json");
+    const esBuilt = rebrand(NodeFS.readFileSync(esPath, "utf8"), esPath);
+    const plBuilt = rebrand(NodeFS.readFileSync(plPath, "utf8"), plPath);
+    NodeAssert.doesNotMatch(esBuilt, /\b[Aa]n Invincible\b/);
+    NodeAssert.match(esBuilt, /Concede a Invincible acceso total al disco/);
+    NodeAssert.doesNotMatch(plBuilt, /działan Invincible|\b[Aa]n Invincible\b/);
+    NodeAssert.match(plBuilt, /działa Invincible/);
+    NodeAssert.match(plBuilt, /, a Invincible się z niego wylogowuje/);
+    // Applies across mobile and desktop non-English catalogs too.
+    for (const rel of [
+      "apps/mobile/src/i18n/translations/es.json",
+      "apps/desktop/src/i18n/translations/es.json",
+    ]) {
+      const full = NodePath.join(root, rel);
+      NodeAssert.doesNotMatch(
+        rebrand(NodeFS.readFileSync(full, "utf8"), full),
+        /\b[Aa]n Invincible\b/,
+        rel,
+      );
+    }
   },
 );
 
@@ -880,4 +952,409 @@ NodeTest.test("the font preview's terminal prompt says the fork's name in what i
   NodeAssert.ok(prompt, "SettingsFontPreviews.tsx no longer has its TERMINAL_PROMPT");
   NodeAssert.doesNotMatch(prompt, /t3code/);
   NodeAssert.match(prompt, new RegExp(`m${SCHEME}\\\\x1b`));
+});
+
+const ROOT = NodePath.join(import.meta.dirname, "..");
+// The sources a build rewrites, as the tree holds them: in a checkout, or in a copy with no git.
+const builtSources = () =>
+  sources(ROOT)
+    .filter((file) => file !== "" && isRebranded(NodePath.join(ROOT, file)))
+    .map((file) => {
+      const path = NodePath.join(ROOT, file);
+      return { file, path, text: NodeFS.readFileSync(path, "utf8") };
+    });
+
+NodeTest.test("the tree's own templates get the words, each of these in one at least", () => {
+  const sources = builtSources();
+  for (const [upstream, built] of [
+    ["gt`Environments`", "gt`Servers`"],
+    ["gt`All providers`", "gt`All agents`"],
+    ["gt`Add environment`", "gt`Add server`"],
+    ["?? gt`This environment` }} has no", "?? gt`This server` }} has no"],
+  ] as const) {
+    const holding = sources.filter((one) => one.text.includes(upstream));
+    NodeAssert.ok(holding.length > 0, `no source holds ${upstream}`);
+    for (const one of holding) {
+      const out = rebrand(one.text, one.path);
+      NodeAssert.ok(out.includes(built) && !out.includes(upstream), `${one.file}: ${upstream}`);
+    }
+  }
+});
+
+// TypeScript's own parser, not the scanner rebrand.ts finds templates with: apps/marketing is the package that lists it.
+// A run with nothing installed, as the upstream sync's, has none.
+const typescript = (): any => {
+  try {
+    return NodeModule.createRequire(NodePath.join(ROOT, "apps", "marketing", "package.json"))(
+      "typescript",
+    );
+  } catch {
+    return undefined;
+  }
+};
+// What rebrand.ts's PROSE reads as text when it's a call's first argument, as a template's text is.
+const PROSE_CALLS = new Set(["gt", "msg", "withDescription", "withShortDescription", "Error"]);
+// Each `${…}` of a source's templates, in order, as its code: their text, and the text nested in them, left out.
+const placeholdersOf = (ts: any, file: string, text: string): Array<string> => {
+  const textKinds = new Set([
+    ts.SyntaxKind.TemplateHead,
+    ts.SyntaxKind.TemplateMiddle,
+    ts.SyntaxKind.TemplateTail,
+    ts.SyntaxKind.NoSubstitutionTemplateLiteral,
+  ]);
+  const isText = (node: any): boolean =>
+    textKinds.has(node.kind) ||
+    (ts.isStringLiteral(node) &&
+      ts.isCallExpression(node.parent) &&
+      node.parent.arguments[0] === node &&
+      ts.isIdentifier(node.parent.expression) &&
+      PROSE_CALLS.has(node.parent.expression.text));
+  const kind = file.endsWith(".tsx")
+    ? ts.ScriptKind.TSX
+    : file.endsWith(".jsx")
+      ? ts.ScriptKind.JSX
+      : /\.[cm]?js$/.test(file)
+        ? ts.ScriptKind.JS
+        : ts.ScriptKind.TS;
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind);
+  const code = (node: any): string => {
+    if (isText(node)) return "`…`";
+    let out = "";
+    let at = node.getStart(source);
+    const cut = (child: any): void => {
+      if (!isText(child)) return void ts.forEachChild(child, cut);
+      out += `${text.slice(at, child.getStart(source))}\`…\``;
+      at = child.getEnd();
+    };
+    ts.forEachChild(node, cut);
+    return out + text.slice(at, node.getEnd());
+  };
+  const found: Array<string> = [];
+  const walk = (node: any): void => {
+    if (ts.isTemplateExpression(node)) {
+      for (const span of node.templateSpans) found.push(code(span.expression));
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(source);
+  return found;
+};
+
+NodeTest.test(
+  "the words leave each template's placeholders as they were, in order, as TypeScript reads them",
+  (t) => {
+    const ts = typescript();
+    if (ts === undefined) {
+      return t.skip(
+        "TypeScript isn't installed here, as in the upstream sync, which runs on Node alone",
+      );
+    }
+    let read = 0;
+    for (const one of builtSources()) {
+      if (!/\.[cm]?[jt]sx?$/.test(one.file)) continue;
+      const before = renamed(one.text, one.path);
+      const after = rebrand(one.text, one.path);
+      if (after === before) continue;
+      read += 1;
+      NodeAssert.deepEqual(
+        placeholdersOf(ts, one.file, after),
+        placeholdersOf(ts, one.file, before),
+        one.file,
+      );
+    }
+    NodeAssert.ok(read > 0);
+  },
+);
+
+NodeTest.test(
+  "rekeyCatalog preserves existing keys, keeps live splits, prunes dead old keys, and drops residual T3",
+  async () => {
+    const mod = (await import("./rebrand.ts")) as Record<string, unknown>;
+    const rekeyCatalog = mod.rekeyCatalog as
+      | ((
+          text: string,
+          map: {
+            readonly pairs: ReadonlyMap<string, string>;
+            readonly deadOlds: ReadonlySet<string>;
+          },
+          options?: {
+            readonly id?: string;
+            readonly dropAllT3?: boolean;
+            readonly pretty?: boolean;
+          },
+        ) => string)
+      | undefined;
+    NodeAssert.equal(typeof rekeyCatalog, "function", "rekeyCatalog must be exported");
+    const input = JSON.stringify({
+      // Normal reworded key: dead old -> new
+      old_env: "Umgebung entfernen",
+      // Existing target key must never be overwritten; dead old gets pruned
+      old_server: "Umgebung",
+      new_server: "Server",
+      // Split key: old is NOT in deadOlds, so both old and new stay
+      split_old: "Anbieter hinzufügen",
+      // Cleanly renamed T3 entry: re-keyed cleanly
+      t3_clean: "T3 Code konnte nicht gestartet werden",
+      // Residual T3 after brand rules: dropped on re-key (not copied to new hash)
+      t3_residual: "Dieses T3-Home ist nicht verfügbar",
+      // Spanish preposition "a" before T3 Code must stay "a Invincible", never "an Invincible"
+      es_prep: "Concede a T3 Code acceso",
+      // Unchanged entry stays
+      untouched: "Abbrechen",
+    });
+    const map = {
+      pairs: new Map([
+        ["new_env", "old_env"],
+        ["new_server", "old_server"],
+        ["split_new", "split_old"],
+        ["t3_clean_new", "t3_clean"],
+        ["t3_residual_new", "t3_residual"],
+        ["es_prep_new", "es_prep"],
+      ]),
+      deadOlds: new Set(["old_env", "old_server", "t3_clean", "t3_residual", "es_prep"]),
+    };
+    const out = JSON.parse(
+      rekeyCatalog!(input, map, { id: "/r/apps/web/src/i18n/translations/es.json" }),
+    ) as Record<string, string>;
+    NodeAssert.equal(out.new_env, "Umgebung entfernen");
+    NodeAssert.equal(out.old_env, undefined, "dead old key is pruned");
+    NodeAssert.equal(out.new_server, "Server", "existing target key is never overwritten");
+    NodeAssert.equal(out.old_server, undefined, "dead old key behind existing target is pruned");
+    NodeAssert.equal(out.split_old, "Anbieter hinzufügen", "live split old key stays");
+    NodeAssert.equal(out.split_new, "Anbieter hinzufügen", "live split new key added");
+    NodeAssert.equal(out.t3_clean_new, "Invincible konnte nicht gestartet werden");
+    NodeAssert.equal(out.t3_clean, undefined);
+    NodeAssert.equal(out.t3_residual_new, undefined, "residual T3 entry is dropped");
+    NodeAssert.equal(out.t3_residual, undefined, "dead residual T3 old key is pruned");
+    NodeAssert.equal(out.es_prep_new, "Concede a Invincible acceso");
+    NodeAssert.equal(out.untouched, "Abbrechen");
+  },
+);
+
+NodeTest.test(
+  "rekeyMapFor fails loudly when gt's internal extractor modules are missing",
+  async () => {
+    const mod = (await import("./rebrand.ts")) as Record<string, unknown>;
+    const rekeyMapFor = mod.rekeyMapFor as
+      | ((appDir: string) => Promise<{ readonly pairs: ReadonlyMap<string, string> }>)
+      | undefined;
+    NodeAssert.equal(typeof rekeyMapFor, "function", "rekeyMapFor must be exported");
+    const fakeApp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "rekey-missing-gt-"));
+    try {
+      NodeFS.mkdirSync(NodePath.join(fakeApp, "node_modules", "gt"), { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(fakeApp, "node_modules", "gt", "package.json"),
+        JSON.stringify({ name: "gt", version: "0.0.0-broken" }),
+      );
+      await NodeAssert.rejects(
+        () => rekeyMapFor!(fakeApp),
+        /gt|extractor|ENOENT|Cannot find/i,
+        "broken gt install must fail loudly, never return an empty map",
+      );
+    } finally {
+      NodeFS.rmSync(fakeApp, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test(
+  "rebrandPlugin re-keys web and desktop catalogs at build time without touching source catalogs",
+  async (t) => {
+    const gtPkg = NodePath.join(ROOT, "apps", "web", "node_modules", "gt", "package.json");
+    if (!NodeFS.existsSync(gtPkg)) {
+      return t.skip("gt isn't installed here, as in the upstream sync, which runs on Node alone");
+    }
+    const plugin = rebrandPlugin();
+    // Web German catalog
+    const webDePath = NodePath.join(ROOT, "apps/web/src/i18n/translations/de.json");
+    const webDeRaw = NodeFS.readFileSync(webDePath, "utf8");
+    const webResult = (await plugin.transform.handler(webDeRaw, webDePath)) as {
+      code: string;
+    } | null;
+    NodeAssert.ok(webResult, "web de.json must be transformed");
+    const webDe = JSON.parse(webResult.code) as Record<string, unknown>;
+    // Split key: "Add provider" stays live AND "Add agent" is restored
+    NodeAssert.equal(webDe["df0b1926f0b24578"], "Anbieter hinzufügen");
+    NodeAssert.equal(webDe["6270a9c7b8e33d4b"], "Anbieter hinzufügen");
+    // Existing target key "Server" keeps upstream's "Server"; dead "Environment" key is pruned
+    NodeAssert.equal(webDe["c147bd28217fd690"], "Server");
+    NodeAssert.equal(webDe["276c164b589875ce"], undefined);
+    // Home link moved from 18600b36873c0a35 to 56ca83d7e00799fe with DISPLAY_NAME
+    NodeAssert.equal(webDe["56ca83d7e00799fe"], `${DISPLAY_NAME}-Startseite`);
+    NodeAssert.equal(webDe["18600b36873c0a35"], undefined);
+    // Meaning-changed REWRITTEN_COPY instructions are NOT re-keyed
+    NodeAssert.equal(webDe["684c6b4c51431f02"], undefined, "pairing instruction rewrite excluded");
+    NodeAssert.equal(webDe["b8202934a70c3f04"], undefined, "dead pairing old key pruned");
+    NodeAssert.equal(webDe["797e1de9bb2deae5"], undefined, "phone setup removal rewrite excluded");
+    NodeAssert.equal(webDe["f21837892a7c1322"], undefined, "dead phone setup old key pruned");
+    // Residual T3 entry ("T3-Connect-Anmeldung") is NOT re-keyed and its dead old key is pruned
+    NodeAssert.equal(webDe["b3772ecbf8a53977"], undefined, "residual T3-Connect-Anmeldung dropped");
+    NodeAssert.equal(webDe["7ada273df5553bca"], undefined, "dead T3-Connect old key pruned");
+
+    // Desktop German catalog
+    const deskDePath = NodePath.join(ROOT, "apps/desktop/src/i18n/translations/de.json");
+    const deskDeRaw = NodeFS.readFileSync(deskDePath, "utf8");
+    const deskResult = (await plugin.transform.handler(deskDeRaw, deskDePath)) as {
+      code: string;
+    } | null;
+    NodeAssert.ok(deskResult, "desktop de.json must be transformed");
+    const deskDe = JSON.parse(deskResult.code) as Record<string, unknown>;
+    // "T3 Code failed to start" -> "Invincible failed to start"
+    NodeAssert.equal(deskDe["c762352ecc198ee2"], "Invincible konnte nicht gestartet werden");
+    NodeAssert.equal(deskDe["eb8939d7f18bd058"], undefined, "dead old desktop key pruned");
+    // "This T3 home is unavailable" has residual "T3-Home" -> dropped
+    NodeAssert.equal(deskDe["ece34fdca0133f31"], undefined, "residual T3-Home dropped");
+    NodeAssert.equal(deskDe["eb7a98801da6a8d7"], undefined, "dead T3-Home old key pruned");
+  },
+);
+
+NodeTest.test(
+  "server-side status wording applies only to scoped server/provider files, keeps renamed() clean, and preserves guards",
+  () => {
+    const serverFile = "/r/apps/server/src/provider/CodexProvider.ts";
+    const providerPkgFile = "/r/packages/provider-core/src/server/failure.ts";
+
+    // Scoping: server/provider status modules match; prompts, logs, MCP, client sources, and non-English catalogs do not.
+    for (const included of [
+      serverFile,
+      "/r/apps/server/src/textGeneration/TextGeneration.ts",
+      "/r/apps/server/src/usage/UsageService.ts",
+      "/r/apps/server/src/ws.ts",
+      "/r/apps/server/src/orchestration-v2/Orchestrator.ts",
+      providerPkgFile,
+      "/r/packages/provider-cursor/src/server/status.ts",
+    ]) {
+      NodeAssert.equal(isServerStatusFile(included), true, included);
+    }
+    for (const excluded of [
+      "/r/packages/provider-core/src/server/orchestrationInstructions.ts",
+      "/r/apps/server/src/provider/EventNdjsonLogger.ts",
+      "/r/apps/server/src/provider/providerStatusCache.ts",
+      "/r/apps/server/src/mcp/toolkits/environment/tools.ts",
+      "/r/apps/server/src/mcpApps/McpSignIn.ts",
+      "/r/apps/web/src/components/Foo.tsx",
+      "/r/apps/mobile/src/Foo.tsx",
+      "/r/apps/desktop/src/main.ts",
+      "/r/apps/web/src/i18n/translations/de.json",
+    ]) {
+      NodeAssert.equal(isServerStatusFile(excluded), false, excluded);
+    }
+
+    // renamed() leaves server status copy untouched so repo-wide KEPT and AST placeholder checks audit every change.
+    const codexSignIn =
+      '"Codex CLI is not signed in. Sign in from Codex\'s provider settings, or run `codex login`."';
+    NodeAssert.equal(renamed(codexSignIn, serverFile), codexSignIn);
+    NodeAssert.equal(
+      rebrand(codexSignIn, serverFile),
+      '"Codex CLI is not signed in. Sign in from Codex\'s agent settings, or run `codex login`."',
+    );
+
+    // Representative Tier A + Tier B rewrites.
+    const cases: ReadonlyArray<readonly [string, string]> = [
+      [
+        '"Check Settings → Providers → Codex → Binary path."',
+        '"Check Settings → Agents → Codex → Binary path."',
+      ],
+      [
+        '"Install it in this environment\'s provider settings."',
+        '"Install it in this server\'s agent settings."',
+      ],
+      [
+        '"Run brew update on this environment\'s host, then refresh provider status."',
+        '"Run brew update on this server, then refresh agent status."',
+      ],
+      [
+        '"Check this environment\'s server logs for startup errors."',
+        '"Check this server\'s logs for startup errors."',
+      ],
+      [
+        '"The login terminal runs on this environment. Detect on the next provider refresh."',
+        '"The login terminal runs on this server. Detect on the next agent refresh."',
+      ],
+      [
+        '"The provider needs you to sign in. Sign in from its provider settings."',
+        '"The agent needs you to sign in. Sign in from its agent settings."',
+      ],
+      [
+        '"This provider version is incompatible. Use another provider."',
+        '"This agent version is incompatible. Use another agent."',
+      ],
+      ['"Provider sign-in changed."', '"Agent sign-in changed."'],
+    ];
+    for (const [input, expected] of cases) {
+      NodeAssert.equal(renamed(input, providerPkgFile), input);
+      NodeAssert.equal(rebrand(input, providerPkgFile), expected);
+    }
+
+    // Negative guards: non-agent providers, exact-tested strings, logs, env vars, prompts, and client files stay intact.
+    const unchanged: ReadonlyArray<readonly [string, string]> = [
+      [serverFile, '"Could not read the management key from its secret provider."'],
+      [serverFile, '"Connected, but it did not report any connected upstream providers."'],
+      [serverFile, '"The model provider failed the request (HTTP 500)."'],
+      [serverFile, '"Provider updated."'],
+      [serverFile, '"provider status cache identity mismatch, ignoring"'],
+      [serverFile, 'Effect.logWarning("Provider version verification failed", {})'],
+      [serverFile, '"Set KEY under environment variables."'],
+      [
+        "/r/packages/provider-core/src/server/orchestrationInstructions.ts",
+        '"Use your native tool when the child uses your provider. Linked environments."',
+      ],
+      [
+        "/r/apps/server/src/mcpApps/McpSignIn.ts",
+        "\"docs isn't one of this environment's servers.\"",
+      ],
+      [
+        "/r/apps/web/src/components/Foo.tsx",
+        'const note = "Check provider settings in Settings → Providers";',
+      ],
+      ["/r/apps/web/src/i18n/translations/de.json", '{"k":"provider settings"}'],
+    ];
+    for (const [file, sample] of unchanged) {
+      NodeAssert.equal(rebrand(sample, file), sample, `${file}: ${sample}`);
+    }
+  },
+);
+
+NodeTest.test("every t3_* MCP tool and presentation entry rebrands to inv_*", () => {
+  const toolkitsRoot = NodePath.join(ROOT, "apps/server/src/mcp/toolkits");
+  const declaredTools: Array<{ readonly file: string; readonly name: string }> = [];
+  const walk = (dir: string) => {
+    for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
+      const at = NodePath.join(dir, entry.name);
+      if (entry.isDirectory()) walk(at);
+      else if (entry.name.endsWith(".ts") && !entry.name.includes(".test.")) {
+        const source = NodeFS.readFileSync(at, "utf8");
+        for (const match of source.matchAll(/Tool\.make\("(t3_[a-z0-9_]+)"/g)) {
+          declaredTools.push({ file: at, name: match[1]! });
+        }
+      }
+    }
+  };
+  walk(toolkitsRoot);
+  NodeAssert.ok(declaredTools.length > 0, "expected t3_* tools under apps/server/src/mcp/toolkits");
+  for (const { file, name } of declaredTools) {
+    NodeAssert.equal(
+      rebrand(name, file),
+      `inv_${name.slice(3)}`,
+      `MCP tool ${name} in ${NodePath.relative(ROOT, file)} must rebrand to inv_*`,
+    );
+  }
+
+  const presentationPath = NodePath.join(ROOT, "packages/shared/src/t3McpToolPresentation.ts");
+  const presentationSource = NodeFS.readFileSync(presentationPath, "utf8");
+  const tableMatch = /const T3_MCP_TOOLS[\s\S]*?export const T3_MCP_TOOL_NAMES/.exec(
+    presentationSource,
+  );
+  NodeAssert.ok(tableMatch, "T3_MCP_TOOLS table must exist");
+  const presentedTools = [...tableMatch[0].matchAll(/^\s+(t3_[a-z0-9_]+):/gm)].map(
+    (match) => match[1]!,
+  );
+  NodeAssert.ok(presentedTools.length > 0, "expected t3_* entries in T3_MCP_TOOLS");
+  for (const name of presentedTools) {
+    NodeAssert.equal(
+      rebrand(name, presentationPath),
+      `inv_${name.slice(3)}`,
+      `T3_MCP_TOOLS key ${name} must rebrand to inv_*`,
+    );
+  }
 });

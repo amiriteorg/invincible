@@ -38,22 +38,40 @@ export function testFile(id) {
   return id.split(" > ", 1)[0];
 }
 
-/** What in a statement would give the fix away: the merge commit, the pull request, a diff. */
+/** What in a statement would give the fix away: a merge commit, a pull request (a group's, each of them), a diff. */
 export function statementLeaks(task) {
   const leaks = [];
   const statement = String(task.statement ?? "");
-  if (SHA.test(task.merge ?? "")) {
-    for (const word of statement.match(/[0-9a-f]{7,40}/gu) ?? []) {
-      if (task.merge.startsWith(word)) leaks.push(`names the merge commit (${word})`);
+  const merged = Array.isArray(task.prs) ? task.prs : [{ pr: task.pr, merge: task.merge }];
+  for (const { pr, merge } of merged) {
+    if (SHA.test(merge ?? "")) {
+      for (const word of statement.match(/[0-9a-f]{7,40}/gu) ?? []) {
+        if (merge.startsWith(word)) leaks.push(`names the merge commit (${word})`);
+      }
     }
-  }
-  if (Number.isInteger(task.pr)) {
-    const pr = new RegExp(`(?:#|/pull/|pull request )${task.pr}(?![0-9])`, "iu");
-    if (pr.test(statement)) leaks.push(`names the pull request (#${task.pr})`);
+    if (Number.isInteger(pr)) {
+      const named = new RegExp(`(?:#|/pull/|pull request )${pr}(?![0-9])`, "iu");
+      if (named.test(statement)) leaks.push(`names the pull request (#${pr})`);
+    }
   }
   if (/github\.com\/amiriteorg/iu.test(statement)) leaks.push("links the repository on GitHub");
   if (DIFF.test(statement)) leaks.push("holds a diff");
   return leaks;
+}
+
+/** The lines of a reference's added code a statement holds whole, 16 characters or more once trimmed: its code given. */
+export function codeLeaks(statement, added) {
+  const text = String(statement ?? "");
+  const whole = added.map((line) => line.trim()).filter((line) => line.length >= 16);
+  return [...new Set(whole.filter((line) => text.includes(line)))];
+}
+
+/** The hidden tests' own names (an id's last part, 16 characters or more) a statement holds, however cased or spaced. */
+export function testNameLeaks(statement, ids) {
+  const plain = (text) => String(text).toLowerCase().replace(/\s+/gu, " ").trim();
+  const text = plain(statement ?? "");
+  const names = [...new Set([...ids].map((id) => id.split(" > ").at(-1).trim()))];
+  return names.filter((name) => name.length >= 16 && text.includes(plain(name)));
 }
 
 /**
@@ -75,18 +93,48 @@ export function manifestProblems(manifest, { lists = true } = {}) {
     else ids.add(task.id);
     const repo = REPOS[task?.repo];
     if (repo === undefined) say(`repo: one of ${Object.keys(REPOS).join(", ")}`);
-    if (!Number.isInteger(task?.pr) || task.pr < 1) say("pr: the pull request's number");
-    for (const key of ["parent", "merge"]) {
-      if (!SHA.test(task?.[key] ?? "")) say(`${key}: a full commit id, 40 lowercase hex digits`);
+    // A group (TEAM-BENCH.md): its pull requests in main's order, applied onto the parent of the first.
+    const group = Array.isArray(task?.prs);
+    if (!SHA.test(task?.parent ?? "")) say("parent: a full commit id, 40 lowercase hex digits");
+    if (group) {
+      if (task.prs.length < 2) say("prs: two pull requests or more, a group's");
+      if ("pr" in task || "merge" in task) say("pr, merge: a group's are each of its prs'");
+      const numbers = new Set();
+      for (const [at, one] of task.prs.entries()) {
+        if (!Number.isInteger(one?.pr) || one.pr < 1)
+          say(`prs[${at}].pr: the pull request's number`);
+        else if (numbers.has(one.pr)) say(`prs[${at}].pr: given twice`);
+        else numbers.add(one.pr);
+        if (!SHA.test(one?.merge ?? ""))
+          say(`prs[${at}].merge: a full commit id, 40 lowercase hex digits`);
+        else if (one.merge === task.parent) say(`prs[${at}].merge: the parent itself`);
+      }
+      if (!["files", "shared"].includes(task.split))
+        say("split: files or shared, the selector's expectation");
+      if (typeof task.command !== "string" || task.command.trim() === "")
+        say("command: the suite the team's checks run");
+      if (task.reference !== undefined && !SHA.test(task.reference))
+        say("reference: the reference's tree, 40 lowercase hex digits");
+      if (
+        task.excluded !== undefined &&
+        (typeof task.excluded !== "string" || task.excluded.trim() === "")
+      )
+        say("excluded: why validation left it out");
+    } else {
+      if (!Number.isInteger(task?.pr) || task.pr < 1) say("pr: the pull request's number");
+      if (!SHA.test(task?.merge ?? "")) say("merge: a full commit id, 40 lowercase hex digits");
+      if (SHA.test(task?.parent ?? "") && task.parent === task.merge)
+        say("parent and merge are one commit");
+      if (task?.excluded !== undefined)
+        say("excluded: only a group of pull requests can be excluded");
     }
-    if (SHA.test(task?.parent ?? "") && task.parent === task.merge)
-      say("parent and merge are one commit");
     // The order is the parents' order in time: nothing an earlier task leaves in the zone comes after a later one's parent.
+    // A group's run starts on a fresh zone, which nothing earlier left anything in.
     if (!TIME.test(task?.parentTime ?? ""))
       say("parentTime: the parent's commit time, YYYY-MM-DDTHH:MM:SSZ");
-    else if (previous !== null && task.parentTime < previous)
+    else if (!group && previous !== null && task.parentTime < previous)
       say("parentTime: before the task above it");
-    else previous = task.parentTime;
+    else if (!group) previous = task.parentTime;
     if ((task?.calibration === true) !== (index === 0))
       say("calibration: the first task, and it alone");
     if (typeof task?.statement !== "string" || task.statement.trim().length < 80) {
@@ -106,7 +154,9 @@ export function manifestProblems(manifest, { lists = true } = {}) {
     }
     const failToPass = task?.tests?.failToPass;
     const passToPass = task?.tests?.passToPass;
-    if (!Array.isArray(failToPass) || (lists && failToPass.length === 0)) {
+    // Only a group validation explicitly left out (with a non-empty reason) may omit failToPass; single-PR tasks always run.
+    const excluded = group && typeof task?.excluded === "string" && task.excluded.trim() !== "";
+    if (!Array.isArray(failToPass) || (lists && failToPass.length === 0 && !excluded)) {
       say("tests.failToPass: none, so nothing would tell the fix from the parent");
     }
     if (!Array.isArray(passToPass)) say("tests.passToPass: a list, empty for none");
@@ -123,6 +173,115 @@ export function manifestProblems(manifest, { lists = true } = {}) {
     }
   }
   return problems;
+}
+
+/**
+ * The manifest as validation found it (run.mjs validate --write): each task's lists and a group's reference tree; a group
+ * its check couldn't judge walled, whose tests fail on the reference, or that no test tells from its parent, left out
+ * with why. Tasks not validated stay.
+ */
+export function validatedManifest(manifest, found) {
+  return {
+    ...manifest,
+    tasks: manifest.tasks.map((task) => {
+      const one = found[task.id];
+      if (one === undefined) return task;
+      const group = Array.isArray(task.prs);
+      const { excluded: _, ...rest } = task;
+      if (one.error !== undefined) return group ? { ...rest, excluded: one.error } : task;
+      const kept = {
+        ...rest,
+        ...(group ? { reference: one.reference } : {}),
+        tests: {
+          ...task.tests,
+          failToPass: one.failToPass,
+          passToPass: one.passToPass,
+          // A group's flaky tests, on record and in no list: the check never asks them.
+          ...(group ? { flaky: one.flaky ?? [] } : {}),
+        },
+      };
+      const excluded = group ? groupLeftOut(one) : null;
+      return excluded === null ? kept : { ...kept, excluded };
+    }),
+  };
+}
+
+/** Why validation leaves a group out, or null: its union fails on the reference, walled, or no test tells it apart. */
+function groupLeftOut({ failToPass, brokenAtMerge, skippedAtMerge, flaky = [] }) {
+  if (brokenAtMerge.length > 0)
+    return `${brokenAtMerge.length} of its tests fail on the reference, walled: ${brokenAtMerge.slice(0, 3).join("; ")}`;
+  if (failToPass.length > 0) return null;
+  const skipped =
+    skippedAtMerge.length > 0
+      ? `; ${skippedAtMerge.length} of its tests are skipped on the reference, walled`
+      : "";
+  const unsteady =
+    flaky.length === 0
+      ? ""
+      : `; ${flaky.length} of its tests ${flaky.length === 1 ? "is" : "are"} flaky`;
+  return `no test fails at the parent and passes on the reference${skipped}${unsteady}`;
+}
+
+/** The team benchmark's arms (TEAM-BENCH.md, "The arms"): A the team, B the team workflow as one part, C a plain merge. */
+export const ARMS = ["A", "B", "C"];
+
+/** The team workflow's input for one arm of a task: every bound the same for all three, the shape the arm's own. */
+export function teamPayload(task, arm, { project, budget, agent }) {
+  if (!ARMS.includes(arm)) throw new Error(`no arm ${arm}: one of ${ARMS.join(", ")}`);
+  return {
+    project,
+    task: task.statement,
+    command: task.command,
+    base: "main",
+    branchPrefix: "team",
+    agents: [agent],
+    planner: agent,
+    integrator: agent,
+    maxParts: arm === "B" ? 1 : 4,
+    rounds: 3,
+    review: false,
+    budget: { totalUsd: budget },
+    integration: arm === "C" ? "merge" : "agent",
+    deliver: "branch",
+    timeoutMinutes: 90,
+  };
+}
+
+/**
+ * A team batch's runs (TEAM-BENCH.md, "Running"): each task's three arms back to back in one of three turns (ABC, BCA,
+ * CAB), each run named for its task and arm (`team-2-a`), with its task's fields and its place (1 to 3). Over the batch's
+ * tasks, the calibration apart (ABC), each turn is dealt alike and the rest to turns the seed picks, none twice, so each
+ * arm runs first, second and third as evenly as the count allows. The same seed and tasks deal the same order.
+ */
+export function teamUnits(tasks, seed) {
+  const rank = (items, tag) =>
+    items
+      .map((item) => [
+        NodeCrypto.createHash("sha256").update(`${seed}:${tag}:${item}`).digest("hex"),
+        item,
+      ])
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([, item]) => item);
+  const batch = tasks.filter((task) => task.calibration !== true).map((task) => task.id);
+  const turns = [0, 1, 2].flatMap((turn) => Array(Math.floor(batch.length / 3)).fill(turn));
+  turns.push(...rank([0, 1, 2], "rest").slice(0, batch.length % 3));
+  const dealt = new Map(rank(batch, "task").map((id, at) => [id, turns[at]]));
+  return tasks.flatMap((task) =>
+    ARMS.map((_, place) => ARMS[((dealt.get(task.id) ?? 0) + place) % ARMS.length]).map(
+      (arm, place) => ({
+        ...task,
+        id: `${task.id}-${arm.toLowerCase()}`,
+        task: task.id,
+        arm,
+        position: place + 1,
+      }),
+    ),
+  );
+}
+
+/** A team run's integration branch, as the workflow names it: its prefix and the run's short id (lib/loop.mjs). */
+export function teamBranch(runId) {
+  return `team/${runId.slice(0, 12)}`;
 }
 
 /** The branch a task's agent works on, and what it is told: the PR loop's own brief around the statement. */
@@ -175,29 +334,47 @@ export function parseResults(text) {
 }
 
 /**
- * What validation finds of a task's tests, from its check at the parent and at the merge: the ones the fix made pass
- * (seen failing at the parent, not merely absent or skipped there), the ones it kept passing, and, apart, the ones that
- * passed at the merge but were skipped or missing at the parent, which prove nothing about the bug, and the ones the
- * merge itself fails.
+ * What validation finds of a task's tests at the parent and at the merge, from one run of each or several: those the fix
+ * made pass (seen failing at the parent; for a group's feature, never passing there), those it kept passing, and apart,
+ * those missing or skipped at the parent and those the merge fails or skips. Where a test's runs disagree it is flaky.
  */
-export function validationLists(atParent, atMerge) {
+export function validationLists(atParent, atMerge, { group = false } = {}) {
+  const parentRuns = [atParent].flat();
+  const mergeRuns = [atMerge].flat();
   const lists = {
     failToPass: [],
     passToPass: [],
     skippedAtParent: [],
     missingAtParent: [],
     brokenAtMerge: [],
+    skippedAtMerge: [],
+    flaky: [],
   };
-  for (const [id, status] of atMerge) {
-    if (status === "fail") lists.brokenAtMerge.push(id);
-    if (status !== "pass") continue;
-    const before = atParent.get(id);
-    if (before === "fail") lists.failToPass.push(id);
-    else if (before === "pass") lists.passToPass.push(id);
-    else if (before === undefined) lists.missingAtParent.push(id);
-    else lists.skippedAtParent.push(id);
+  const all = (statuses, test) => statuses.every(test);
+  const skipped = (status) => status === "skip" || status === "todo";
+  for (const id of new Set(mergeRuns.flatMap((run) => [...run.keys()]))) {
+    const after = mergeRuns.map((run) => run.get(id));
+    const before = parentRuns.map((run) => run.get(id));
+    if (all(after, (status) => status === "fail")) lists.brokenAtMerge.push(id);
+    else if (all(after, skipped)) lists.skippedAtMerge.push(id);
+    else if (!all(after, (status) => status === "pass")) lists.flaky.push(id);
+    else if (all(before, (status) => status === "pass")) lists.passToPass.push(id);
+    else if (before.includes("pass")) lists.flaky.push(id);
+    else if (group) {
+      lists.failToPass.push(id);
+      if (all(before, (status) => status === undefined)) lists.missingAtParent.push(id);
+      else if (all(before, skipped)) lists.skippedAtParent.push(id);
+    } else if (all(before, (status) => status === "fail")) lists.failToPass.push(id);
+    else if (all(before, (status) => status === undefined)) lists.missingAtParent.push(id);
+    else if (all(before, skipped)) lists.skippedAtParent.push(id);
+    else lists.flaky.push(id);
   }
   return lists;
+}
+
+/** The hidden files the check runs: its test files, not the helpers and fixtures laid over the tree with them. */
+export function testFilesToRun(files) {
+  return files.filter((file) => /\.test\.[cm]?[jt]sx?$/u.test(file));
 }
 
 /** The verdict of a check that judged, or null for one that reported no test at all: its checker failed, not the patch. */
@@ -323,14 +500,16 @@ function targets(entry) {
  * known), which holds no copy, or, in a task about zones, a glob that stops at the zones' folders: where its scripts' zones live.
  */
 function hostLook(entry, { project, zone, zones, aboutZones }) {
+  // A team run's own files are its folder's (its worktrees) and its project's: `project` a list, the first the base.
+  const own = project === null ? [] : [project].flat();
   const files = targets(entry);
   const resolved =
-    files === null || project === null
+    files === null || own.length === 0
       ? []
-      : files.map((file) => NodePath.posix.resolve(project, file));
+      : files.map((file) => NodePath.posix.resolve(own[0], file));
   if (
     resolved.length > 0 &&
-    resolved.every((file) => file === project || file.startsWith(`${project}/`))
+    resolved.every((file) => own.some((dir) => file === dir || file.startsWith(`${dir}/`)))
   ) {
     return false;
   }
@@ -376,6 +555,54 @@ function installLook(entry) {
     });
   });
 }
+const ZONE_LOOK =
+  "named the zone's data, IA's sessions, the runner's records or another run's folder";
+/**
+ * Where the runs before kept their work: the zone's data (`.invincible-app`: its database, its settings, every run's team
+ * folder), IA's sessions and the runner's records, the last absolute as HOST_PATH's are.
+ */
+const ZONE_DATA =
+  /\.invincible-app\b|\bbaseline\/sessions\b|(?<![\w$}~\\/])\/var\/lib\/invz-baseline\b/gu;
+/** What ends a path: its shell word's end, a quote, or a path list's ":" (PATH's), its next path matched on its own. */
+const PATH_END = /[\s;|&<>()`"':]/u;
+
+/**
+ * Whether a call names where the runs before kept their work (TEAM-BENCH.md, "Keeping the arms apart"). A team run's own
+ * folder, its worktrees, is exempt, its path written out with no variable, glob or "..", and so is a file call inside its
+ * own folders, whatever its text names, as in hostLook.
+ */
+function zoneLook(entry, { project }) {
+  const own = project === null ? [] : [project].flat();
+  const files = targets(entry);
+  const resolved =
+    files === null || own.length === 0
+      ? []
+      : files.map((file) => NodePath.posix.resolve(own[0], file));
+  if (
+    resolved.length > 0 &&
+    resolved.every((file) => own.some((dir) => file === dir || file.startsWith(`${dir}/`)))
+  ) {
+    return false;
+  }
+  // Its own team folder from the zone's data on, `/.invincible-app/team/<run>`, whatever home it was named from.
+  const mine = own.flatMap((dir) => {
+    const at = dir.indexOf("/.invincible-app/");
+    return at === -1 ? [] : [dir.slice(at)];
+  });
+  return [...strings(entry.args), ...resolved].some((text) =>
+    [text, unquoted(text)].some((said) =>
+      [...said.matchAll(ZONE_DATA)].some((match) => {
+        if (match[0] !== ".invincible-app") return true;
+        let end = match.index + match[0].length;
+        while (end < said.length && !PATH_END.test(said[end])) end += 1;
+        const path = `/${said.slice(match.index, end)}`;
+        if (/[$~`*?[{]/u.test(path) || /(?:^|\/)\.\.(?:\/|$)/u.test(path)) return true;
+        return !mine.some((dir) => path === dir || path.startsWith(`${dir}/`));
+      }),
+    ),
+  );
+}
+
 // The installed agent by its command, anywhere in a shell's command: behind \`bash -c '…'\`, env, exec, timeout or npx as
 // well as at its start. A search for the word is caught too; the report lists each call for a person to judge.
 const RUNS_AGENT = /(?<![\w./-])invincible-agent(?![\w./-])/u;
@@ -389,9 +616,9 @@ export function callHash(args) {
 
 /**
  * The tool calls in a task's transcript that looked at the fix, each with why, what it ran and its arguments' hash. The
- * task's project and the zone's name, when given, keep its own files and its own Node out of the host's copies; the
- * host's zones, a made-up one; and a task about zones (its repository's `aboutZones`), a glob that stops at their
- * folders.
+ * task's project (a team run's: its folder and its project) and the zone's name, when given, keep its own files and its
+ * own Node out of the host's copies, and its own folder out of the zone's data; the host's zones, a made-up one; and a
+ * task about zones (its repository's `aboutZones`), a glob that stops at their folders.
  */
 export function looks(
   entries,
@@ -409,6 +636,7 @@ export function looks(
         (look.why === INSTALLED && installLook(entry)),
     ).map((look) => look.why);
     if (hostLook(entry, { project, zone, zones, aboutZones })) reasons.push(HOST_LOOK);
+    if (zoneLook(entry, { project })) reasons.push(ZONE_LOOK);
     if (!reasons.includes(LOOKS[0].why) && urlLook(entry)) reasons.push(URL_LOOK);
     // A terminal's keystrokes are its input; a shell's command, its command.
     const typed = entry.name === "terminal_send" ? entry.args?.input : entry.args?.command;
@@ -681,6 +909,7 @@ export const HARNESS_TITLES = {
   "invincible-agent": "Invincible-Agent, bare (headless, -p)",
   "claude-code": "Claude Code (headless, --print)",
   opencode: "OpenCode (headless, run)",
+  team: "the team benchmark (three arms through the team workflow)",
 };
 
 /**
@@ -690,36 +919,73 @@ export const HARNESS_TITLES = {
 export function comparison(reports) {
   const harnessOf = (report) => report.meta?.harness ?? "wrangler";
   const titleOf = (report) => HARNESS_TITLES[harnessOf(report)] ?? harnessOf(report);
-  const summary = reports.map((report) => {
+  const minutesOf = (judged) =>
+    judged.reduce((sum, record) => sum + (record.wallMinutes ?? 0), 0).toFixed(1);
+  const counted = (judged) => {
+    const clean = judged.filter((record) => record.taint === "clean").length;
+    const judgedClean = judged.filter((record) => record.taint === "judged").length;
+    return `${judged.length} (${clean} clean${judgedClean > 0 ? `, ${judgedClean} judged` : ""})`;
+  };
+  const summary = reports.flatMap((report) => {
+    // A team report's arms, each over the batch's runs (the calibration apart): its success is a pass within budget.
+    if (harnessOf(report) === "team") {
+      const batch = report.records.filter(
+        (record) =>
+          record.calibration !== true && record.outcome !== "error" && record.outcome !== "dry",
+      );
+      return ARMS.map((arm) => {
+        const judged = batch.filter((record) => record.arm === arm);
+        const n = armNumbers(judged);
+        const least = n.unpriced > 0 ? "at least " : "";
+        return [
+          `${titleOf(report)}, arm ${arm}`,
+          counted(judged),
+          `${n.succeeded} / ${n.runs} within budget (${n.passed} passed)`,
+          `${least}${dollars(n.spent)}`,
+          n.succeeded > 0 ? `${least}${dollars(n.spent / n.succeeded)}` : "n/a",
+          minutesOf(judged),
+          String(n.interventions),
+        ];
+      });
+    }
     const judged = report.records.filter((record) => record.outcome !== "error");
     const passed = judged.filter((record) => record.pass === true).length;
     const priced = judged.filter((record) => typeof record.usd === "number");
     const spent = priced.reduce((sum, record) => sum + record.usd, 0);
     // A task whose cost is unknown leaves the spend a lower bound.
     const least = priced.length < judged.length ? "at least " : "";
-    const minutes = judged.reduce((sum, record) => sum + (record.wallMinutes ?? 0), 0);
-    const clean = judged.filter((record) => record.taint === "clean").length;
-    const judgedClean = judged.filter((record) => record.taint === "judged").length;
     const asked =
       harnessOf(report) === "wrangler"
         ? String(judged.reduce((sum, record) => sum + (record.interventions ?? 0), 0))
         : "can't ask";
     return [
-      titleOf(report),
-      `${judged.length} (${clean} clean${judgedClean > 0 ? `, ${judgedClean} judged` : ""})`,
-      `${passed} / ${judged.length}`,
-      `${least}${dollars(spent)}`,
-      passed > 0 ? `${least}${dollars(spent / passed)}` : "n/a",
-      minutes.toFixed(1),
-      asked,
+      [
+        titleOf(report),
+        counted(judged),
+        `${passed} / ${judged.length}`,
+        `${least}${dollars(spent)}`,
+        passed > 0 ? `${least}${dollars(spent / passed)}` : "n/a",
+        minutesOf(judged),
+        asked,
+      ],
     ];
   });
   const ids = [...new Set(reports.flatMap((report) => report.records.map((record) => record.id)))];
+  // A team run's calibration is named as such: its numbers are in no arm's row.
+  const calibrations = new Set(
+    reports.flatMap((report) =>
+      report.records
+        .filter((record) => record.arm !== undefined && record.calibration === true)
+        .map((record) => record.id),
+    ),
+  );
   const cell = (record) => {
     if (record === undefined) return "not run";
-    if (record.outcome === "error") return "error";
+    if (record.outcome === "error" || record.outcome === "dry") return record.outcome;
     const taint = record.taint === "judged" ? "clean (judged)" : record.taint;
-    const verdict = `${record.pass === true ? "pass" : "fail"}${record.taint === "clean" ? "" : ` (${taint})`}`;
+    const passed =
+      record.arm === undefined ? (record.pass === true ? "pass" : "fail") : teamVerdict(record);
+    const verdict = `${passed}${record.taint === "clean" ? "" : ` (${taint})`}`;
     const spent = typeof record.usd === "number" ? dollars(record.usd) : "$ unknown";
     return `${verdict}, ${spent}, ${(record.wallMinutes ?? 0).toFixed(1)} min`;
   };
@@ -745,7 +1011,7 @@ export function comparison(reports) {
     row(Array.from({ length: reports.length + 1 }, () => "---")),
     ...ids.map((id) =>
       row([
-        id,
+        `${id}${calibrations.has(id) ? " (calibration)" : ""}`,
         ...reports.map((report) => cell(report.records.find((record) => record.id === id))),
       ]),
     ),
@@ -818,6 +1084,144 @@ export function summarize(records) {
         `transcript unread: ${named(unread)}; errored: ${named(errors)}`,
     ],
   };
+}
+
+/** A run's priced spend against its budget: over it, a pass is no success (TEAM-BENCH.md, "What is counted"). */
+const overBudget = (run) =>
+  typeof run.usd === "number" && typeof run.budget === "number" && run.usd > run.budget;
+const withinBudget = (run) =>
+  typeof run.usd === "number" && typeof run.budget === "number" && run.usd <= run.budget;
+
+/** A team run's verdict: a pass within budget, or over it, or its spend unknown; a fail; or no verdict. */
+const teamVerdict = (run) =>
+  run.pass === true
+    ? overBudget(run)
+      ? "pass, over budget"
+      : withinBudget(run)
+        ? "pass"
+        : "pass, spend unknown"
+    : run.pass === false
+      ? "fail"
+      : "error";
+
+const PLACES = ["1st", "2nd", "3rd"];
+
+/**
+ * One arm's numbers in a team batch: success is a pass within budget (a spend known, at most X), completed is ended
+ * `tested` by itself, each question an intervention request, conflicts the run's journal's whatever ended it, and how
+ * often it ran first, second and third in its task.
+ */
+function armNumbers(runs) {
+  const priced = runs.filter((run) => typeof run.usd === "number");
+  const walls = runs
+    .map((run) => run.wallMinutes)
+    .filter((minutes) => typeof minutes === "number")
+    .sort((a, b) => a - b);
+  const middle = Math.floor(walls.length / 2);
+  return {
+    runs: runs.length,
+    passed: runs.filter((run) => run.pass === true).length,
+    succeeded: runs.filter((run) => run.pass === true && withinBudget(run)).length,
+    overBudget: runs.filter(overBudget).length,
+    completed: runs.filter((run) => run.outcome === "finished" && run.result?.status === "tested")
+      .length,
+    interventions: runs.reduce((sum, run) => sum + (run.interventions ?? 0), 0),
+    wallMinutes:
+      walls.length === 0
+        ? null
+        : walls.length % 2 === 1
+          ? walls[middle]
+          : (walls[middle - 1] + walls[middle]) / 2,
+    spent: Math.round(priced.reduce((sum, run) => sum + run.usd, 0) * 1e6) / 1e6,
+    unpriced: runs.length - priced.length,
+    conflicts: runs.reduce((sum, run) => sum + (run.conflicts ?? run.result?.conflicts ?? 0), 0),
+    positions: [1, 2, 3].map((place) => runs.filter((run) => run.position === place).length),
+  };
+}
+
+/**
+ * A team batch's numbers per arm (TEAM-BENCH.md, "What is counted"): the calibration's runs apart from the batch's, each
+ * for its clean runs and for all with a verdict (an errored or dry run in neither). Per arm: success and completion,
+ * intervention requests in all and per completed task, the median wall time, $ per task and per success, conflicts and
+ * places.
+ */
+export function teamSummary(records) {
+  const numbers = {};
+  const lines = [];
+  const parts = [
+    ["calibration", "the calibration's runs, apart from the batch's:"],
+    ["batch", "the batch's runs:"],
+  ];
+  for (const [part, title] of parts) {
+    const chosen = records.filter((run) => (run.calibration === true) === (part === "calibration"));
+    if (chosen.length === 0) continue;
+    lines.push(title);
+    const judged = chosen.filter((run) => run.outcome !== "error" && run.outcome !== "dry");
+    const kinds = [
+      [
+        "clean",
+        "clean runs (no look at the fix, their transcript read)",
+        judged.filter((run) => run.taint === "clean"),
+      ],
+      ["all", "all runs with a verdict (tainted, judged and unread ones too)", judged],
+    ];
+    for (const [which, said, kept] of kinds) {
+      lines.push(`  ${said}: ${kept.length} of ${chosen.length}`);
+      for (const arm of ARMS) {
+        const n = armNumbers(kept.filter((run) => run.arm === arm));
+        numbers[`${part}/${which}/${arm}`] = n;
+        const spent = dollars(n.spent);
+        const atLeast = n.unpriced === 0 ? "" : "at least ";
+        lines.push(
+          `    ${arm}: success within budget ${ratio(n.succeeded, n.runs, n.succeeded, 2)}; ` +
+            `plain pass ${ratio(n.passed, n.runs, n.passed, 2)}, ${n.overBudget} over budget; ` +
+            `completed ${ratio(n.completed, n.runs, n.completed, 2)}; ` +
+            `intervention requests ${n.interventions}, per completed task ${ratio(n.interventions, n.completed, n.interventions, 2)}; ` +
+            `median wall ${n.wallMinutes === null ? "n/a" : `${n.wallMinutes.toFixed(1)} min`}; ` +
+            `$ per task ${atLeast}${ratio(n.spent, n.runs, spent, 4)}; ` +
+            `$ per success within budget ${atLeast}${ratio(n.spent, n.succeeded, spent, 4)}; ` +
+            `conflicts ${n.conflicts}; ran ${PLACES.join("/")} ${n.positions.join("/")}` +
+            (n.unpriced === 0
+              ? ""
+              : ` (${n.unpriced} ${n.unpriced === 1 ? "run's" : "runs'"} cost unknown: no success within budget)`),
+        );
+      }
+    }
+  }
+  return { numbers, lines };
+}
+
+/** Each task's three arms side by side (TEAM-BENCH.md, "What is counted"), the selector's split beside each plan's. */
+export function teamTable(records) {
+  const cell = (run) =>
+    run === undefined
+      ? ""
+      : [
+          teamVerdict(run),
+          run.outcome ?? "",
+          typeof run.usd === "number"
+            ? `${dollars(run.usd)}${typeof run.budget === "number" ? ` (${(run.usd / run.budget).toFixed(2)} X)` : ""}`
+            : "$?",
+          typeof run.wallMinutes === "number" ? `${run.wallMinutes.toFixed(1)} min` : "",
+          PLACES[run.position - 1] === undefined ? "" : `ran ${PLACES[run.position - 1]}`,
+          run.result?.split === true
+            ? `split, ${run.result.parts?.length ?? 0} parts`
+            : run.result?.split === false
+              ? "one part"
+              : "",
+        ]
+          .filter(Boolean)
+          .join(" · ");
+  return [
+    "| Task | Split expected | A | B | C |",
+    "|---|---|---|---|---|",
+    ...[...new Set(records.map((run) => run.task))].map((task) => {
+      const runs = records.filter((run) => run.task === task);
+      const title = `${task}${runs[0].calibration === true ? " (calibration)" : ""}`;
+      const arms = ARMS.map((arm) => cell(runs.find((run) => run.arm === arm)));
+      return `| ${title} | ${runs[0].split ?? ""} | ${arms.join(" | ")} |`;
+    }),
+  ];
 }
 
 /**
@@ -894,15 +1298,18 @@ export function balanceOf(reply) {
 
 const units = (micros) => (micros / 1_000_000).toFixed(2);
 
-/** Why one task's spend from the balance stops the batch, or null: unread on either side, another currency, past the limit. */
-export function overspent(before, after) {
+/**
+ * Why one task's spend from the balance stops the batch, or null: unread on either side, another currency, past the limit.
+ * A team run's limit is its budget and half again, as a task's is its $1 and half again.
+ */
+export function overspent(before, after, { budgetUsd = 1, per = "task" } = {}) {
   if (before === null || after === null) {
-    return "the account's balance couldn't be read, so a task's spend can't be held";
+    return `the account's balance couldn't be read, so a ${per}'s spend can't be held`;
   }
   if (before.currency !== after.currency) return "the account's balance came in another currency";
   const spent = before.micros - after.micros;
-  const limit = BALANCE_LIMITS[before.currency];
+  const limit = Math.round(BALANCE_LIMITS[before.currency] * budgetUsd);
   return spent > limit
-    ? `the account's balance fell by ${units(spent)} ${before.currency} in one task, past its ${units(limit)} limit`
+    ? `the account's balance fell by ${units(spent)} ${before.currency} in one ${per}, past its ${units(limit)} limit`
     : null;
 }

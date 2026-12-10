@@ -1,0 +1,30 @@
+# What the App Review zone's tunnel may reach, and what may reach it (cloudflared, user @USER@): root's own,
+# /etc/invz-@ZONE@/tunnel.nft, loaded through the guard (/usr/local/sbin/invz-nft-load) by its unit before it starts, when
+# its cgroup is there to name (fork/ultra/review/tunnel.sh fills @ZONE@, @USER@, @PORT@ and @TUNNELMARK@).
+# - Out: Cloudflare's tunnel edge alone (region1 and region2.v2.argotunnel.com, 7844 over TCP and UDP, as Cloudflare's
+#   "tunnel with firewall" page lists them), DNS at 127.0.0.53, and the review zone's own port on loopback, marked
+#   @TUNNELMARK@ so it lands on the zone's server alone (invz-review-tunnel-lo.nft). Nothing else, whatever the tunnel's
+#   dashboard config names: no other host on the internet, zone, host daemon, or private, Tailscale, link-local or
+#   container network.
+# - In: no connection lands on any socket of the tunnel's (cloudflared 2026.12.0 always listens for its metrics, on
+#   loopback, and that can't be turned off); its connections out get their replies.
+table inet invz_@ZONE@_tunnel
+delete table inet invz_@ZONE@_tunnel
+table inet invz_@ZONE@_tunnel {
+  chain out {
+    type filter hook output priority 0; policy accept;
+    meta skuid "@USER@" goto confined
+  }
+  chain confined {
+    ct state established,related accept
+    ip daddr 127.0.0.53 oifname "lo" meta l4proto { tcp, udp } th dport 53 accept
+    oifname "lo" ip daddr 127.0.0.1 tcp dport @PORT@ ct mark set @TUNNELMARK@ accept
+    ip daddr { 198.41.192.0/24, 198.41.200.0/24 } meta l4proto { tcp, udp } th dport 7844 accept
+    ip6 daddr { 2606:4700:a0::/48, 2606:4700:a8::/48 } meta l4proto { tcp, udp } th dport 7844 accept
+    reject
+  }
+  chain in {
+    type filter hook input priority 0; policy accept;
+    ct state new socket cgroupv2 level 2 "system.slice/invz-@ZONE@-tunnel.service" reject
+  }
+}

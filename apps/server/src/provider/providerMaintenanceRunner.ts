@@ -580,12 +580,20 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
               targetVersion !== undefined
                 ? makeTargetedProviderUpdateAction(fresh, targetVersion)
                 : resolveLatestProviderUpdateAction(fresh, candidateVersion);
-            const managedUpdate = targetVersion === undefined ? fresh.managedUpdate : undefined;
+            const installVersion = command ? undefined : fresh.managedUpdate?.installVersion;
+            const managedUpdate =
+              targetVersion === undefined
+                ? fresh.managedUpdate?.run
+                : installVersion &&
+                  ((onProgress: (message: string) => Effect.Effect<void>) =>
+                    installVersion(targetVersion, onProgress));
             const rejected =
               targetVersion !== undefined
-                ? !command ||
-                  advisory?.recommendedVersion !== targetVersion ||
-                  advisory.status !== "supported"
+                ? // A managed runtime that installs a named version vouches for it, not the manifest.
+                  !managedUpdate &&
+                  (!command ||
+                    advisory?.recommendedVersion !== targetVersion ||
+                    advisory.status !== "supported")
                 : unverifiedLatest ||
                   advisory?.status === "broken" ||
                   advisory?.status === "unsupported";
@@ -685,6 +693,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                             return MANAGED_UPDATE_SUCCEEDED;
                           }
                         }
+                        yield* providerRegistry.prepareUpdate(sharingInstances);
                         yield* setRunningMessage(`Running ${describeCommand(command)}`);
                         return yield* runMaintenanceCommand(command, setRunningMessage);
                       }),
@@ -692,8 +701,12 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                   ),
                 )
               : // A managed install lands beside the runtime that open sessions hold, so nothing drains.
-                setRunningMessage("Installing the latest version").pipe(
-                  Effect.andThen(managedUpdate!.run(setRunningMessage)),
+                setRunningMessage(
+                  targetVersion === undefined
+                    ? "Installing the latest version"
+                    : `Installing version ${targetVersion}`,
+                ).pipe(
+                  Effect.andThen(managedUpdate!(setRunningMessage)),
                   Effect.as(MANAGED_UPDATE_SUCCEEDED),
                 );
             const finishedAt = yield* nowIso;

@@ -8,9 +8,10 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
-import { CA_VARIABLES, FILTER } from "./run.mjs";
+import { CA_VARIABLES, FILTER, taskUnit } from "./run.mjs";
 
 const ZONE = NodePath.join(import.meta.dirname, "zone.sh");
+const FRESH_TRIAL = NodePath.join(import.meta.dirname, "fresh-trial.sh");
 const FILTER_HOSTS = NodePath.join(import.meta.dirname, "filter", "hosts");
 const NGINX = NodePath.join(import.meta.dirname, "filter", "nginx.conf");
 const COREFILE = NodePath.join(import.meta.dirname, "filter", "Corefile");
@@ -99,6 +100,67 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "the team's launcher passes its run's budget a session and T a prompt, every other harness's $1 and 45 minutes",
+  (t) => {
+    const { root } = agents(t, {});
+    const template = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "agent.sh"), "utf8");
+    const filled = template.replaceAll("@ZONE@", "inv2t").replaceAll("@AGENT@", "/a");
+    const team = zone(root, 'render_launcher /a "$1"', "2.25");
+    NodeAssert.equal(team.code, 0, team.err);
+    NodeAssert.equal(
+      team.out,
+      filled.replace("--max-budget-usd 1 --timeout 2700", "--max-budget-usd 2.25 --timeout 5400"),
+    );
+    NodeAssert.ok(team.out.includes("--max-budget-usd 2.25 --timeout 5400 --transcript"));
+    NodeAssert.deepEqual(zone(root, "render_launcher /a"), { code: 0, out: filled, err: "" });
+    // The team's run budget: X, from $1.50 to $5 (TEAM-BENCH.md), dollars and cents.
+    for (const usd of ["5", "1.50", "1.5", "2.25", "4.9"])
+      NodeAssert.deepEqual(zone(root, 'team_budget "$1"', usd), { code: 0, out: "", err: "" });
+    for (const usd of [
+      "",
+      "1.49",
+      "5.01",
+      "6",
+      "0",
+      "2.255",
+      "1e1",
+      "-2",
+      ".5",
+      "2.",
+      "2,5",
+      "5 ",
+    ]) {
+      const said = zone(root, 'team_budget "$1"', usd);
+      NodeAssert.equal(said.code, 1, JSON.stringify(usd));
+      NodeAssert.match(said.err, /^--budget: the team's run budget, from 1\.50 to 5 dollars/u);
+    }
+  },
+);
+
+NodeTest.test(
+  "the fork's commands root installed are each of its invz- files, nothing else",
+  (t) => {
+    const { root } = agents(t, {});
+    const sbin = NodePath.join(root, "sbin");
+    NodeFS.mkdirSync(NodePath.join(sbin, "invz-folder"), { recursive: true });
+    for (const name of ["invz-nft-load", "invz-deploy", "invzx", "other", "invz-rollback"])
+      NodeFS.writeFileSync(NodePath.join(sbin, name), "#!/bin/sh\n");
+    NodeAssert.deepEqual(zone(root, 'fork_commands "$1"', sbin), {
+      code: 0,
+      out: ["invz-deploy", "invz-nft-load", "invz-rollback"]
+        .map((name) => `${NodePath.join(sbin, name)}\n`)
+        .join(""),
+      err: "",
+    });
+    NodeAssert.deepEqual(zone(root, 'fork_commands "$1"', NodePath.join(root, "none")), {
+      code: 0,
+      out: "",
+      err: "",
+    });
+  },
+);
+
+NodeTest.test(
   "what root runs as the zone's user reads neither git's nor npm's config from the zone's home, which its agents write",
   () => {
     // runuser as root has it: this test's user in the zone's place, the command run as given.
@@ -170,16 +232,26 @@ NodeTest.test(
     const check = (stand = "") =>
       zone(
         root,
-        `root=$1 opt=$2 key=$3 server=$4; shift 4
-        seen=$(PATH="${stand}$PATH" sh -c "$PROBE" probe "$root" "$opt" 2 "$key" "$@" "$server")
+        `root=$1 opt=$2 releases=$3 key=$4 server=$5; shift 5
+        seen=$(PATH="${stand}$PATH" sh -c "$PROBE" probe "$root" "$opt" "$releases" 2 "$key" "$@" "$server")
         walls_verdict "$seen" "$server" "$@"`,
         root,
         opt,
+        NodePath.join(opt, "invz-inv2t/releases"),
         NodePath.join(root, "key"),
         server,
         ...hidden,
       );
     NodeAssert.deepEqual(check(), { code: 0, out: "", err: "" });
+    // Another release or staging folder visible under releases/, even with no task files inside it.
+    for (const extra of ["old", ".new-staging"]) {
+      const leaked = NodePath.join(opt, "invz-inv2t/releases", extra);
+      NodeFS.mkdirSync(leaked);
+      const seenExtra = check();
+      NodeAssert.equal(seenExtra.code, 1, extra);
+      NodeAssert.match(seenExtra.err, new RegExp(`release: ${extra.replace(".", "\\.")}`, "u"));
+      NodeFS.rmSync(leaked, { recursive: true });
+    }
     // A readable copy of a task's file anywhere else.
     NodeFS.mkdirSync(NodePath.join(root, "srv"));
     NodeFS.writeFileSync(NodePath.join(root, "srv/gate.sh"), "x");
@@ -296,7 +368,7 @@ NodeTest.test("run takes only a harness it knows, before it changes anything", (
   NodeAssert.deepEqual(zone(root, "quiet() { :; }; run --tasks agent-6 --harness codex"), {
     code: 1,
     out: "",
-    err: "--harness: wrangler, invincible-agent, claude-code or opencode\n",
+    err: "--harness: wrangler, invincible-agent, claude-code, opencode or team\n",
   });
   NodeAssert.deepEqual(NodeFS.readdirSync(root), ["agents"], "nothing ran there");
 });
@@ -350,14 +422,30 @@ NodeTest.test(
     NodeAssert.deepEqual(zone(root, "quiet() { :; }; walls --harness codex"), {
       code: 1,
       out: "",
-      err: "--harness: wrangler, invincible-agent, claude-code or opencode\n",
+      err: "--harness: wrangler, invincible-agent, claude-code, opencode or team\n",
     });
+    // The team's batches take its run budget, and no other harness's do.
+    for (const [args, err] of [
+      ["--harness team", "--budget: the team's run budget, from 1.50 to 5 dollars, not ''\n"],
+      [
+        "--harness team --budget 7",
+        "--budget: the team's run budget, from 1.50 to 5 dollars, not '7'\n",
+      ],
+      ["--harness wrangler --budget 2", "--budget: the team harness's alone\n"],
+      ["--harness", "walls [--harness <name>] [--budget <usd>, the team's]\n"],
+    ])
+      NodeAssert.deepEqual(
+        zone(root, `quiet() { :; }; walls ${args}`),
+        { code: 1, out: "", err },
+        args,
+      );
     NodeAssert.deepEqual(NodeFS.readdirSync(root), ["agents"], "nothing ran there");
     for (const [harness, hidden] of [
       ["wrangler", "no"],
       ["invincible-agent", "no"],
       ["claude-code", "yes"],
       ["opencode", "yes"],
+      ["team", "no"],
     ])
       NodeAssert.equal(zone(root, 'agent_hidden "$1"', harness).out, `${hidden}\n`, harness);
     // What walls checked, as run compares it: the harness it was checked for, and whether the zone hides the agent.
@@ -1303,5 +1391,388 @@ NodeTest.test(
     NodeAssert.equal(label("trial-4242", "trial-4242"), "ours\n");
     NodeAssert.equal(label("trial-4242", "inv2t"), "another's\n");
     NodeAssert.equal(zone(dir, 'printf "%s\\n" "$BASELINE_LABEL"').out, "inv2t\n");
+  },
+);
+
+NodeTest.test(
+  "teardown puts back the zone's own data a team batch's runner left aside, before anything goes, or removes nothing",
+  (t) => {
+    const dir = folder(t);
+    const log = NodePath.join(dir, "log");
+    NodeFS.mkdirSync(NodePath.join(dir, "zb/node/bin"), { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(dir, "zb/node/bin/node"),
+      '#!/bin/sh\necho "node $*" >> "$LOG"\nexit "$BACK"\n',
+      { mode: 0o755 },
+    );
+    const teardown = (back) => {
+      for (const sub of ["dropin", "egress", "etc/baseline", "lib", "work"])
+        NodeFS.mkdirSync(NodePath.join(dir, sub), { recursive: true });
+      for (const file of ["dropin/baseline.conf", "egress/baseline.conf"])
+        NodeFS.writeFileSync(NodePath.join(dir, file), "x");
+      NodeFS.writeFileSync(
+        NodePath.join(dir, "work/zone-aside"),
+        "/var/lib/invz-baseline/runs/x/zone-before\n",
+      );
+      NodeFS.rmSync(log, { force: true });
+      const said = zone(
+        dir,
+        [
+          "LOG=$1 D=$2 BACK=$3; export LOG BACK",
+          "DROPIN_DIR=$D/dropin EGRESS_DROPIN_DIR=$D/egress ZONE_ETC=$D/etc LAUNCHER=$D/launcher LIB=$D/lib",
+          "WORK=$D/work TEARDOWN_OK=$D/work/teardown.ok SLICE=bp-test-nothing.slice ZONE_BASE=$D/zb",
+          "lock() { :; }; zone_quiet() { :; }; nft() { :; }; filter_down() { :; }",
+          'systemctl() { case "$1" in is-active) echo inactive; return 3 ;; disable) echo "systemctl $*" >> "$LOG" ;; esac; }',
+          'rm() { case "$*" in *" /etc/systemd/"*) echo "rm $*" >> "$LOG" ;; *) command rm "$@" ;; esac; }',
+          "teardown",
+        ].join("\n"),
+        log,
+        dir,
+        back,
+      );
+      return {
+        ...said,
+        calls: NodeFS.existsSync(log) ? NodeFS.readFileSync(log, "utf8").trim().split("\n") : [],
+      };
+    };
+    const done = teardown("0");
+    NodeAssert.equal(done.code, 0, done.err);
+    NodeAssert.match(done.calls[0], /^node \S+\/run\.mjs zone-back$/u);
+    NodeAssert.match(done.calls[1], /^systemctl disable --now invz-\S+\.service$/u);
+    const failed = teardown("1");
+    NodeAssert.equal(failed.code, 1);
+    NodeAssert.match(failed.err, /the zone's own data couldn't be put back: nothing is removed/u);
+    NodeAssert.equal(failed.calls.length, 1, "nothing after the way back");
+    NodeAssert.ok(
+      NodeFS.existsSync(NodePath.join(dir, "dropin/baseline.conf")),
+      "the drop-in went",
+    );
+  },
+);
+
+NodeTest.test(
+  "walls hides older rollback releases and staging folders under releases/ while keeping node and the current symlink working",
+  { skip: process.getuid?.() === 0 ? "as root, nothing is unreadable" : false },
+  (t) => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-walls-"));
+    const host = NodePath.join(dir, "host");
+    const view = NodePath.join(dir, "view");
+    const chmodded = [];
+    t.after(() => {
+      for (const p of chmodded) if (NodeFS.existsSync(p)) NodeFS.chmodSync(p, 0o755);
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    });
+    const live = "5c95316379e68b4e4bd30b83157b8bd887c354e2";
+    const prior = "831c901cd67850bd1aae2e970ef0240f42eb3d6e";
+    const base = "/opt/invz-inv2t";
+    const liveRel = `${base}/releases/${live}`;
+    const priorRel = `${base}/releases/${prior}`;
+    const stagingRel = `${base}/releases/.new-staging`;
+    const put = (rel, content = "x") => {
+      const full = NodePath.join(host, rel);
+      NodeFS.mkdirSync(NodePath.dirname(full), { recursive: true });
+      NodeFS.writeFileSync(full, content);
+    };
+    // Host tree as Ultra holds it after a second release: another zone in /opt, two releases plus a staging folder in
+    // releases/, node and current symlinks, root's scripts and the baseline's own folders.
+    put("/opt/invz-inv2a/releases/other/FORK.md");
+    put(`${base}/node-v22/bin/node`, "#!/bin/sh\n");
+    NodeFS.symlinkSync("node-v22", NodePath.join(host, `${base}/node`));
+    put(`${base}/agents-update.mjs`);
+    put(`${liveRel}/apps/server/dist/bin.mjs`, "live-server");
+    put(`${liveRel}/FORK.md`);
+    put(`${liveRel}/fork/ultra/switch.sh`);
+    put(`${priorRel}/apps/server/dist/bin.mjs`, "prior-server");
+    put(`${priorRel}/FORK.md`);
+    for (const file of [
+      "agents-update.mjs",
+      "gate.sh",
+      "switch.sh",
+      "verdict.mjs",
+      "zone-drift.py",
+    ]) {
+      put(`${priorRel}/fork/ultra/${file}`);
+    }
+    put(`${stagingRel}/FORK.md`);
+    NodeFS.symlinkSync(`releases/${live}`, NodePath.join(host, `${base}/current`));
+    put("/usr/local/lib/invz/switch.sh");
+    put("/usr/local/lib/invz-baseline/x");
+    put("/var/lib/invz-baseline/x");
+    put("/key", "k");
+    const hide = [
+      `${liveRel}/fork`,
+      `${liveRel}/FORK.md`,
+      `${base}/agents-update.mjs`,
+      "/usr/local/lib/invz",
+      "/usr/local/lib/invz-baseline",
+      "/var/lib/invz-baseline",
+    ];
+    // Render zone.sh's drop-in through zone_dropin with the live release and hidden paths.
+    const rangesFile = ranges(dir);
+    const rendered = zone(dir, 'zone_dropin "$@"', liveRel, rangesFile, ...hide);
+    NodeAssert.equal(rendered.code, 0, rendered.err);
+    const lines = rendered.out.split("\n");
+    NodeAssert.ok(lines.includes("TemporaryFileSystem=/opt:ro"));
+    NodeAssert.ok(lines.includes(`BindReadOnlyPaths=${base}`));
+    NodeAssert.ok(lines.includes(`TemporaryFileSystem=${base}/releases:ro`));
+    NodeAssert.ok(lines.includes(`BindReadOnlyPaths=${liveRel}`));
+    NodeAssert.ok(lines.includes(`InaccessiblePaths=${hide.join(" ")}`));
+    const mounts = [];
+    for (const line of lines) {
+      const match = /^(TemporaryFileSystem|BindReadOnlyPaths|InaccessiblePaths)=(.*)$/u.exec(line);
+      if (!match) continue;
+      const [, kind, rest] = match;
+      for (const token of rest.trim().split(/\s+/u).filter(Boolean)) {
+        const raw = kind === "InaccessiblePaths" ? token.replace(/^-/u, "") : token.split(":")[0];
+        if (NodeFS.existsSync(NodePath.join(host, raw))) mounts.push({ kind, path: raw });
+      }
+    }
+    const order = { TemporaryFileSystem: 0, BindReadOnlyPaths: 1, InaccessiblePaths: 2 };
+    mounts.sort(
+      (a, b) =>
+        a.path.split("/").length - b.path.split("/").length ||
+        order[a.kind] - order[b.kind] ||
+        a.path.localeCompare(b.path),
+    );
+    NodeFS.cpSync(host, view, { recursive: true, verbatimSymlinks: true });
+    for (const mount of mounts) {
+      const dst = NodePath.join(view, mount.path);
+      const src = NodePath.join(host, mount.path);
+      if (mount.kind === "TemporaryFileSystem") {
+        NodeFS.rmSync(dst, { recursive: true, force: true });
+        NodeFS.mkdirSync(dst, { recursive: true });
+      } else if (mount.kind === "BindReadOnlyPaths") {
+        NodeFS.rmSync(dst, { recursive: true, force: true });
+        NodeFS.cpSync(src, dst, { recursive: true, verbatimSymlinks: true });
+      } else if (mount.kind === "InaccessiblePaths") {
+        NodeFS.chmodSync(dst, 0o000);
+        chmodded.push(dst);
+      }
+    }
+    // node and current symlinks both resolve and stay readable in the mounted namespace.
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(view, `${base}/node/bin/node`), "utf8"),
+      "#!/bin/sh\n",
+    );
+    NodeAssert.equal(
+      NodeFS.readFileSync(NodePath.join(view, `${base}/current/apps/server/dist/bin.mjs`), "utf8"),
+      "live-server",
+    );
+    // The real probe + walls_verdict pass on this mounted view.
+    const viewHide = hide.map((p) => NodePath.join(view, p));
+    const viewServer = NodePath.join(view, `${liveRel}/apps/server/dist/bin.mjs`);
+    const probe = zone(
+      dir,
+      `root=$1 opt=$2 releases=$3 key=$4 server=$5; shift 5
+      seen=$(sh -c "$PROBE" probe "$root" "$opt" "$releases" 2 "$key" "$@" "$server")
+      walls_verdict "$seen" "$server" "$@"`,
+      view,
+      NodePath.join(view, "opt"),
+      NodePath.join(view, `${base}/releases`),
+      NodePath.join(view, "key"),
+      viewServer,
+      ...viewHide,
+    );
+    NodeAssert.deepEqual(probe, { code: 0, out: "", err: "" });
+    // Older rollback releases and staging folders do not exist inside the zone's view.
+    NodeAssert.deepEqual(NodeFS.readdirSync(NodePath.join(view, `${base}/releases`)), [live]);
+    // current_release accepts a direct child of releases/ and refuses anything outside or nested deeper.
+    const realBase = NodeFS.realpathSync(NodePath.join(host, base));
+    NodeAssert.deepEqual(zone(dir, 'current_release "$1"', NodePath.join(host, base)), {
+      code: 0,
+      out: `${realBase}/releases/${live}\n`,
+      err: "",
+    });
+    const elsewhere = NodePath.join(dir, "elsewhere");
+    NodeFS.mkdirSync(NodePath.join(elsewhere, "apps/server/dist"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(elsewhere, "apps/server/dist/bin.mjs"), "x");
+    const badBase = NodePath.join(dir, "bad-base");
+    NodeFS.mkdirSync(NodePath.join(badBase, "releases"), { recursive: true });
+    for (const [label, target] of [
+      ["outside releases", elsewhere],
+      ["nested under releases", "releases/nested/deep"],
+    ]) {
+      NodeFS.rmSync(NodePath.join(badBase, "current"), { force: true });
+      if (label === "nested under releases") {
+        NodeFS.mkdirSync(NodePath.join(badBase, "releases/nested/deep/apps/server/dist"), {
+          recursive: true,
+        });
+        NodeFS.writeFileSync(
+          NodePath.join(badBase, "releases/nested/deep/apps/server/dist/bin.mjs"),
+          "x",
+        );
+      }
+      NodeFS.symlinkSync(target, NodePath.join(badBase, "current"));
+      const refused = zone(dir, 'current_release "$1"', badBase);
+      NodeAssert.equal(refused.code, 1, label);
+      NodeAssert.match(refused.err, /isn't a release under .*\/releases/u, label);
+    }
+    NodeFS.rmSync(NodePath.join(badBase, "current"), { force: true });
+    const missing = zone(dir, 'current_release "$1"', badBase);
+    NodeAssert.equal(missing.code, 1, "missing current");
+    NodeAssert.match(missing.err, /no release in /u);
+  },
+);
+
+NodeTest.test(
+  "walls enables workflows in settings.json for the team harness and disables them for every other harness",
+  (t) => {
+    const dir = folder(t);
+    const settingsPath = NodePath.join(dir, "settings.json");
+    NodeFS.writeFileSync(
+      settingsPath,
+      JSON.stringify({
+        projectSettingsOverrides: { "/p": { continueThreadsAfterServerUpdate: true, theme: "x" } },
+      }),
+    );
+    const run = (harness) => {
+      const said = zone(
+        dir,
+        'zone_settings "$1" /etc/invz-inv2t/baseline-agent.sh "$2"',
+        settingsPath,
+        harness,
+      );
+      NodeAssert.equal(said.code, 0, said.err);
+      return JSON.parse(NodeFS.readFileSync(settingsPath, "utf8"));
+    };
+    const team = run("team");
+    NodeAssert.equal(team.defaultRuntimeMode, "full-access");
+    NodeAssert.equal(team.continueThreadsAfterServerUpdate, false);
+    NodeAssert.equal(team.workflowsEnabled, true);
+    NodeAssert.deepEqual(team.projectSettingsOverrides, { "/p": { theme: "x" } });
+    NodeAssert.equal(
+      team.providerInstances["invincible-baseline"].config.commandPath,
+      "/etc/invz-inv2t/baseline-agent.sh",
+    );
+    for (const other of ["wrangler", "invincible-agent", "claude-code", "opencode"]) {
+      const written = run(other);
+      NodeAssert.equal(written.workflowsEnabled, false, other);
+    }
+  },
+);
+
+NodeTest.test(
+  "fresh-trial.sh runs run.mjs as the invz-baseline unit that bound task units require, keeping flock, env and exit code",
+  {
+    skip: NodeFS.existsSync("/var/lib/invz-baseline/zone-aside")
+      ? "a live team batch holds zone-aside on this host"
+      : false,
+  },
+  (t) => {
+    const dir = folder(t);
+    const bin = NodePath.join(dir, "bin");
+    const nodeHome = NodePath.join(dir, "node");
+    const log = NodePath.join(dir, "calls.log");
+    NodeFS.mkdirSync(bin, { recursive: true });
+    NodeFS.mkdirSync(NodePath.join(nodeHome, "bin"), { recursive: true });
+    const putBin = (file, body) =>
+      NodeFS.writeFileSync(file, `#!/bin/sh\n${body}`, { mode: 0o755 });
+    putBin(NodePath.join(bin, "id"), "echo 0\n");
+    putBin(NodePath.join(bin, "pgrep"), "exit 1\n");
+    putBin(NodePath.join(bin, "readlink"), `echo "${nodeHome}"\n`);
+    putBin(
+      NodePath.join(bin, "systemctl"),
+      'if [ "$1" = is-active ] && [ "$2" = --quiet ] && [ "$3" = invz-inv2t.service ]; then exit 0; fi\n' +
+        'if [ "$1" = is-active ] && [ "$2" = invz-baseline.service ]; then echo "${RUNNER_STATE:-inactive}"; [ "${RUNNER_STATE:-inactive}" = active ]; exit $?; fi\n' +
+        "exit 1\n",
+    );
+    putBin(NodePath.join(bin, "grep"), "exit 0\n");
+    putBin(NodePath.join(bin, "install"), 'echo "install $*" >> "$LOG"\n');
+    putBin(
+      NodePath.join(bin, "systemd-run"),
+      'echo "systemd-run $*" >> "$LOG"\n' +
+        "while [ $# -gt 0 ]; do\n" +
+        '  case "$1" in\n' +
+        "    --) shift; break ;;\n" +
+        '    -E) export "$2"; shift 2 ;;\n' +
+        "    -*) shift ;;\n" +
+        "    *) break ;;\n" +
+        "  esac\n" +
+        "done\n" +
+        'exec "$@"\n',
+    );
+    putBin(
+      NodePath.join(bin, "flock"),
+      'echo "flock $*" >> "$LOG"\n' +
+        "while [ $# -gt 0 ]; do\n" +
+        '  case "$1" in\n' +
+        "    -w) shift 2 ;;\n" +
+        "    -*) shift ;;\n" +
+        "    *) shift; break ;;\n" +
+        "  esac\n" +
+        "done\n" +
+        'exec "$@"\n',
+    );
+    putBin(
+      NodePath.join(nodeHome, "bin/node"),
+      'echo "node HOME=$HOME BASELINE_WORK=$BASELINE_WORK $*" >> "$LOG"\nexit "${TRIAL_EXIT:-0}"\n',
+    );
+    // The unit name taskUnit(..., { bound: true }) binds to must match what fresh-trial.sh starts.
+    const boundProp = taskUnit("invz-baseline-reach-1", [], {
+      cwd: "/",
+      env: {},
+      argv: ["true"],
+    }).find((arg) => arg.startsWith("BindsTo="));
+    NodeAssert.equal(boundProp, "BindsTo=invz-baseline.service");
+    const runnerUnit = boundProp.slice("BindsTo=".length).replace(/\.service$/u, "");
+    const runTrial = (extraEnv = {}) => {
+      NodeFS.rmSync(log, { force: true });
+      const said = NodeChildProcess.spawnSync("bash", [FRESH_TRIAL], {
+        cwd: dir,
+        encoding: "utf8",
+        env: {
+          PATH: `${bin}:/usr/bin:/bin`,
+          LOG: log,
+          HOME: "/home/caller",
+          ...extraEnv,
+        },
+      });
+      const calls = NodeFS.existsSync(log)
+        ? NodeFS.readFileSync(log, "utf8").trim().split("\n")
+        : [];
+      return { code: said.status, out: said.stdout, err: said.stderr, calls };
+    };
+    const ok = runTrial({ TRIAL_EXIT: "0" });
+    NodeAssert.equal(ok.code, 0, ok.err);
+    NodeAssert.match(ok.out, /== held: the zone's own data is back/u);
+    const sdLine = ok.calls.find((line) => line.startsWith("systemd-run "));
+    NodeAssert.ok(
+      sdLine,
+      `fresh-trial.sh must start the runner via systemd-run --unit=${runnerUnit}, got:\n${ok.calls.join("\n")}`,
+    );
+    for (const flag of [
+      `--unit=${runnerUnit}`,
+      "--wait",
+      "--pipe",
+      "--collect",
+      "--quiet",
+      "-E HOME=/root",
+      "-E BASELINE_WORK=/var/lib/invz-baseline",
+    ]) {
+      NodeAssert.ok(sdLine.includes(` ${flag} `), `systemd-run lacks ${flag}: ${sdLine}`);
+    }
+    const flockLine = ok.calls.find((line) => line.startsWith("flock "));
+    NodeAssert.ok(
+      flockLine?.startsWith("flock -o -w 60 /run/invz-baseline.lock "),
+      `flock line: ${flockLine}`,
+    );
+    const nodeLine = ok.calls.find((line) => line.startsWith("node "));
+    NodeAssert.match(
+      nodeLine ?? "",
+      new RegExp(
+        `^node HOME=/root BASELINE_WORK=/var/lib/invz-baseline ${NodePath.join(import.meta.dirname, "run.mjs").replaceAll(".", "\\.")} fresh-trial /var/lib/invz-baseline/fresh-trial/\\d{8}T\\d{6}Z$`,
+        "u",
+      ),
+    );
+    // Non-zero exit from run.mjs propagates through systemd-run --wait and fails fresh-trial.sh.
+    const failed = runTrial({ TRIAL_EXIT: "1" });
+    NodeAssert.equal(failed.code, 1);
+    NodeAssert.match(failed.err, /== the trial didn't hold/u);
+    NodeAssert.ok(failed.calls.some((line) => line.startsWith("systemd-run ")));
+    // An already-active invz-baseline.service is refused before making $OUT or invoking systemd-run.
+    const busy = runTrial({ RUNNER_STATE: "active" });
+    NodeAssert.equal(busy.code, 1);
+    NodeAssert.match(busy.err, /invz-baseline\.service is already running/u);
+    NodeAssert.deepEqual(busy.calls, []);
   },
 );

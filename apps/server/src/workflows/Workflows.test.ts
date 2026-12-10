@@ -40,6 +40,7 @@ import {
   type WorkflowDefinition,
 } from "./workflow.ts";
 import { type AgentResult, WorkflowAgentError, WorkflowAgents } from "./WorkflowAgents.ts";
+import { WorkflowHome } from "./WorkflowHome.ts";
 import { ThreadUsage, WorkflowThreadError, WorkflowThreads } from "./WorkflowThreads.ts";
 import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
 import WorkflowSkippedRunsMigration from "../persistence/Migrations/113_WorkflowSkippedRuns.ts";
@@ -425,7 +426,9 @@ const control = [
     "keeper",
     {
       version: 1,
-      payload: Schema.Struct({ act: Schema.Literals(["look", "open", "dismiss", "leave"]) }),
+      payload: Schema.Struct({
+        act: Schema.Literals(["look", "page", "open", "dismiss", "leave"]),
+      }),
       returns: Schema.Json,
     },
     (payload, run) =>
@@ -433,6 +436,19 @@ const control = [
         "act",
         { returns: Schema.Json, ...once },
         Effect.gen(function* () {
+          if (payload.act === "page") {
+            const keys: Array<string> = [];
+            let before: string | undefined;
+            let pages = 0;
+            while (true) {
+              const page = yield* runs({ workflow: gate, keyPrefix: "visit/", limit: 2, before });
+              pages++;
+              keys.push(...page.map((visit) => visit.key));
+              if (page.length < 2) break;
+              before = page.at(-1)!.id;
+            }
+            return { pages, keys: keys.toSorted() };
+          }
           const waiting = yield* runs({ workflow: gate, keyPrefix: "visit/" });
           if (payload.act === "open") return yield* signalAll({ channel: "north" }, "go on");
           if (payload.act === "leave") return yield* Effect.as(cancel(run.id, "done here"), null);
@@ -454,6 +470,7 @@ const control = [
         timeout: Schema.optional(Schema.Literal("1 minute")),
         /** Says which thread the first agent's failure came back with. */
         thread: Schema.optional(Schema.Boolean),
+        retry: Schema.optional(Schema.Boolean),
       }),
       returns: Schema.String,
     },
@@ -465,6 +482,7 @@ const control = [
           project: payload.project,
           returns: output,
           ...(payload.timeout === undefined ? {} : { timeout: payload.timeout }),
+          ...(payload.retry === undefined ? {} : { retry: payload.retry }),
         });
         if (first.outcome === "done") return first.value.head;
         const second = yield* agent.try("second", {
@@ -925,6 +943,15 @@ const SPENT = {
   pricedUsd: 0.25,
   unpricedTokens: 0,
 };
+// The server's home, as a run's body is given it.
+const HOME = "/srv/t3-home";
+const homeReader = workflow(
+  "homeReader",
+  { version: 1, payload: Schema.Struct({}), returns: Schema.NullOr(Schema.String) },
+  Effect.fn(function* (_, run) {
+    return run.home ?? null;
+  }),
+);
 const fakeThreads = WorkflowThreads.of({
   usage: Effect.fn(function* (threadId) {
     if (threadId !== "thread-1")
@@ -1146,12 +1173,14 @@ const harness = Effect.fnUntraced(function* (
     about,
     aboutFinder,
     usageReader,
+    homeReader,
   ];
   const engineOf = (registered: ReadonlyArray<WorkflowDefinition>) =>
     WorkflowEngine.layer(registered, store).pipe(
       Layer.provide(Layer.succeed(WorkflowAgents, agentService(agents))),
       Layer.provide(Layer.succeed(WorkflowForge, forge.service)),
       Layer.provide(Layer.succeed(WorkflowThreads, fakeThreads)),
+      Layer.provide(Layer.succeed(WorkflowHome, WorkflowHome.of({ dir: HOME }))),
       Layer.provide(database),
       Layer.provide(NodeCrypto.layer),
     );
@@ -2930,7 +2959,7 @@ it.effect("a step finds runs by their key, wakes everyone at a key, and cancels 
         const workflows = yield* Workflows.Workflows;
         const visit = (key: string, at: string) =>
           workflows.start("gate", { gate: at }, { idempotencyKey: key });
-        const keeper = Effect.fn(function* (act: "look" | "open" | "dismiss" | "leave") {
+        const keeper = Effect.fn(function* (act: "look" | "page" | "open" | "dismiss" | "leave") {
           const run = yield* workflows.start("keeper", { act }, { idempotencyKey: act });
           return yield* workflows.waitFor(run.runId, status("completed", "paused"));
         });
@@ -2948,6 +2977,23 @@ it.effect("a step finds runs by their key, wakes everyone at a key, and cancels 
           "visit/2 waiting",
           "visit/3 waiting",
         ]);
+        assert.deepStrictEqual((yield* keeper("page")).result, {
+          pages: 2,
+          keys: ["visit/1", "visit/2", "visit/3"],
+        });
+        // The server's own list pages the same way.
+        const listed = (yield* workflows.list({ limit: 500 })).map((run) => run.runId);
+        const firstPage = yield* workflows.list({ limit: 2 });
+        const rest = yield* workflows.list({ before: firstPage[1]!.runId, limit: 500 });
+        assert.deepStrictEqual(
+          [...firstPage, ...rest].map((run) => run.runId),
+          listed,
+        );
+        assert.lengthOf(listed, 6);
+        const unknown = yield* workflows
+          .list({ before: "no-such-run", limit: 2 })
+          .pipe(Effect.flip);
+        assert.equal(unknown._tag, "WorkflowInputError");
         // Both at the north gate go through on one signal; the one at the south gate stays.
         assert.equal((yield* keeper("open")).result, 2);
         for (const run of [one, two]) {
@@ -3452,6 +3498,23 @@ it.effect("a workflow can take an agent's failure as an answer and go on", () =>
             ["second", "completed"],
           ],
         );
+
+        // Asked not to, the step doesn't try a turn that died again: the second agent goes next.
+        const unretried = yield* workflows.start(
+          "fallback",
+          { project: "p1", retry: false },
+          { idempotencyKey: "unretried" },
+        );
+        yield* agents.started(unretried.runId, "first/0");
+        yield* agents.end(unretried.runId, "first/0", { ending: "failed", detail: "failed" });
+        const next = yield* Effect.raceFirst(
+          Effect.as(agents.started(unretried.runId, "second/0"), "second/0"),
+          Effect.as(agents.started(unretried.runId, "first/1"), "first/1"),
+        );
+        assert.equal(next, "second/0");
+        yield* agents.end(unretried.runId, "second/0", { output: { head: "pqr" } });
+        const second = yield* workflows.waitFor(unretried.runId, status("completed", "paused"));
+        assert.equal(second.result, "pqr after: the agent's turn was cut short: failed");
 
         // An agent that cannot be started at all is an answer too.
         const lost = yield* workflows.start(
@@ -3987,6 +4050,19 @@ it.effect("a run cancelled while its start is in flight never executes a step", 
         assert.equal(yield* Ref.get(executed), 0);
       }),
       [effects],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a run's body is given the server's home, where its files go", () =>
+  Effect.gen(function* () {
+    const { boot } = yield* harness();
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start("homeReader", {}, { idempotencyKey: "home" });
+        assert.equal((yield* workflows.waitFor(runId, status("completed"))).result, HOME);
+      }),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
