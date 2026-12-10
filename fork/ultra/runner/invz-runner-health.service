@@ -8,6 +8,10 @@ OnFailure=sovware-alert@%n.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/lib/invz/runner-health.sh actions.runner.amiriteorg.invincible-ultra.service 10
+# The last time it saw the runner run steadily, kept between looks and gone at boot.
+RuntimeDirectory=invz-runner-health
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 TimeoutStartSec=1min
 NoNewPrivileges=yes
 PrivateTmp=yes

@@ -1,17 +1,30 @@
 #!/usr/bin/env bash
 # runner-health.sh <unit> [<minutes>]: as root, by invz-runner-health.service every 5 minutes. Fails (exit 1, and Ultra's
-# sovware-alert tells the owner) when the gate runner's unit hasn't been active for more than <minutes> (10): gates queue
-# with nobody to run them. Counted from when it last stopped being active, so a runner restarting again and again, its
-# state flipping, counts as down too. INVZ_UPTIME stands for /proc/uptime in its test.
+# sovware-alert tells the owner) when the gate runner hasn't run steadily for more than <minutes> (10): gates queue with
+# nobody to run them. Steadily: active, and since 2 minutes at least. A runner that dies right after each start is
+# active for a moment at every look, so the time of the last steady look is kept, in the unit's RuntimeDirectory
+# (INVZ_RUNNER_HEALTH_STATE in its test), and counted from. INVZ_UPTIME stands for /proc/uptime in its test.
 set -uo pipefail
 UNIT=${1:?unit} MINUTES=${2:-10}
-state=$(systemctl show -p ActiveState --value "$UNIT")
-[ "$state" = active ] && exit 0
-# Microseconds since boot, when it last stopped being active: 0 when it never was since the machine started.
-exited=$(systemctl show -p ActiveExitTimestampMonotonic --value "$UNIT")
-[[ $exited =~ ^[0-9]+$ ]] || exited=0
-now=$(awk '{printf "%d", $1 * 1000000}' "${INVZ_UPTIME:-/proc/uptime}")
-down=$(((now - exited) / 60000000))
+STATE=${INVZ_RUNNER_HEALTH_STATE:-/run/invz-runner-health}/last-stable
+show() { systemctl show -p "$1" --value "$UNIT"; }
+count() { [[ $1 =~ ^[0-9]+$ ]] && echo "$1" || echo 0; }
+keep() {
+  printf '%s\n' "$1" > "$STATE.new" 2> /dev/null && mv -f "$STATE.new" "$STATE" 2> /dev/null ||
+    { echo "can't keep the runner's last steady look in $STATE: its RuntimeDirectory is missing" >&2; exit 1; }
+}
+# Seconds since boot, as systemd's monotonic timestamps count them.
+now=$(awk '{printf "%d", $1}' "${INVZ_UPTIME:-/proc/uptime}")
+state=$(show ActiveState)
+entered=$(($(count "$(show ActiveEnterTimestampMonotonic)") / 1000000))
+if [ "$state" = active ] && [ "$entered" -gt 0 ] && [ $((now - entered)) -ge 120 ]; then
+  keep "$now"
+  exit 0
+fi
+# The first look since boot (/run is new at each boot) has nothing kept: the count starts here.
+[ -s "$STATE" ] || keep "$now"
+last=$(count "$(cat "$STATE" 2> /dev/null)")
+down=$(((now - last) / 60))
 [ "$down" -le "$MINUTES" ] && exit 0
-echo "gate runner $UNIT is ${state:-unknown}, not active, for $down minutes: gates queue with nobody to run them" >&2
+echo "gate runner $UNIT hasn't run steadily for $down minutes (${state:-unknown} now, $(count "$(show NRestarts)") restarts): gates queue with nobody to run them" >&2
 exit 1

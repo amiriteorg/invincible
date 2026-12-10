@@ -767,55 +767,122 @@ NodeTest.test(
   },
 );
 
-/** runner-health.sh against a stand-in systemctl: the unit's state, when it last stopped being active, and the uptime. */
-function runnerHealth(state: string, exitedSecondsAgo: number | null, uptimeSeconds = 100_000) {
+/**
+ * runner-health.sh, sample by sample, against a stand-in systemctl and uptime, with a state folder of its own kept across
+ * samples (the unit's RuntimeDirectory). Each sample: the seconds since boot, the unit's state, when it last became
+ * active (seconds since boot, or null for never) and its restarts.
+ */
+function runnerHealth(
+  samples: ReadonlyArray<{ at: number; state: string; entered: number | null; restarts?: number }>,
+) {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-runner-health-"));
+  // Made by systemd before each look (RuntimeDirectory=), and kept between them (RuntimeDirectoryPreserve=yes).
+  NodeFS.mkdirSync(NodePath.join(dir, "state"));
   try {
-    const exited = exitedSecondsAgo === null ? 0 : (uptimeSeconds - exitedSecondsAgo) * 1_000_000;
-    NodeFS.writeFileSync(
-      NodePath.join(dir, "systemctl"),
-      `#!/bin/sh\ncase "$*" in\n*ActiveState*) echo ${state} ;;\n*ActiveExitTimestampMonotonic*) echo ${exited} ;;\nesac\n`,
-      { mode: 0o755 },
-    );
-    NodeFS.writeFileSync(NodePath.join(dir, "uptime"), `${uptimeSeconds}.25 1.00\n`);
-    return NodeChildProcess.spawnSync(
-      "bash",
-      [NodePath.join(ULTRA_DIR, "runner/runner-health.sh"), "actions.runner.x.service", "10"],
-      {
-        encoding: "utf8",
-        env: { PATH: `${dir}:/usr/bin:/bin`, INVZ_UPTIME: NodePath.join(dir, "uptime") },
-      },
-    );
+    return samples.map(({ at, state, entered, restarts = 0 }) => {
+      NodeFS.writeFileSync(
+        NodePath.join(dir, "systemctl"),
+        `#!/bin/sh\ncase "$*" in\n*ActiveState*) echo ${state} ;;\n` +
+          `*ActiveEnterTimestampMonotonic*) echo ${entered === null ? 0 : entered * 1_000_000} ;;\n` +
+          `*NRestarts*) echo ${restarts} ;;\nesac\n`,
+        { mode: 0o755 },
+      );
+      NodeFS.writeFileSync(NodePath.join(dir, "uptime"), `${at}.25 1.00\n`);
+      return NodeChildProcess.spawnSync(
+        "bash",
+        [NodePath.join(ULTRA_DIR, "runner/runner-health.sh"), "actions.runner.x.service", "10"],
+        {
+          encoding: "utf8",
+          env: {
+            PATH: `${dir}:/usr/bin:/bin`,
+            INVZ_UPTIME: NodePath.join(dir, "uptime"),
+            INVZ_RUNNER_HEALTH_STATE: NodePath.join(dir, "state"),
+          },
+        },
+      );
+    });
   } finally {
     NodeFS.rmSync(dir, { recursive: true, force: true });
   }
 }
 
 NodeTest.test(
-  "the runner's health fails once it has been down more than 10 minutes, a crash loop too",
+  "the runner's health alerts once it hasn't run steadily for 10 minutes, a crash loop too",
   () => {
-    NodeAssert.equal(runnerHealth("active", 3000).status, 0, "running");
-    NodeAssert.equal(runnerHealth("inactive", 300).status, 0, "down 5 minutes: it may come back");
-    for (const [state, ago] of [
-      ["inactive", 660],
-      ["failed", 21_600],
-      // Restarting again and again: its state flips, but it last stopped being active 15 minutes ago.
-      ["activating", 900],
-    ] as const) {
-      const ran = runnerHealth(state, ago);
-      NodeAssert.equal(ran.status, 1, `${state} ${ago}`);
-      NodeAssert.match(
-        ran.stderr,
-        new RegExp(
-          `gate runner actions\\.runner\\.x\\.service is ${state}, not active, for ${Math.floor(ago / 60)} minutes`,
-          "u",
-        ),
+    // Steady, then a restart it comes back from: never an alert.
+    const steady = runnerHealth([
+      { at: 1000, state: "active", entered: 500 },
+      { at: 1300, state: "active", entered: 1250, restarts: 1 },
+      { at: 1600, state: "active", entered: 1250, restarts: 1 },
+      { at: 1900, state: "active", entered: 1250, restarts: 1 },
+    ]);
+    NodeAssert.deepEqual(
+      steady.map((ran) => ran.status),
+      [0, 0, 0, 0],
+      steady.map((ran) => ran.stderr).join(""),
+    );
+    // A runner that dies right after it starts, restarted every 30 s: each sample sees it active for a moment, or
+    // restarting, never steady. Its last steady sample was at 1000; 11 minutes on, it alerts.
+    const loop = runnerHealth([
+      { at: 1000, state: "active", entered: 500 },
+      { at: 1300, state: "active", entered: 1295, restarts: 10 },
+      { at: 1600, state: "activating", entered: 1570, restarts: 20 },
+      { at: 1700, state: "active", entered: 1698, restarts: 23 },
+    ]);
+    NodeAssert.deepEqual(
+      loop.map((ran) => ran.status),
+      [0, 0, 0, 1],
+    );
+    NodeAssert.match(
+      loop[3]!.stderr,
+      /gate runner actions\.runner\.x\.service hasn't run steadily for 11 minutes \(active now, 23 restarts\)/u,
+    );
+    // Down for good: inactive from 1000 on, alerting from 11 minutes on.
+    const down = runnerHealth([
+      { at: 1000, state: "active", entered: 500 },
+      { at: 1300, state: "inactive", entered: 500 },
+      { at: 1601, state: "inactive", entered: 500 },
+      { at: 1700, state: "failed", entered: 500 },
+    ]);
+    NodeAssert.deepEqual(
+      down.map((ran) => ran.status),
+      [0, 0, 0, 1],
+    );
+    NodeAssert.match(
+      down[3]!.stderr,
+      /hasn't run steadily for 11 minutes \(failed now, 0 restarts\)/u,
+    );
+    // The first sample after boot has nothing kept: it starts the count, and alerts only 10 minutes on.
+    const boot = runnerHealth([
+      { at: 60, state: "activating", entered: null },
+      { at: 360, state: "activating", entered: null },
+      { at: 721, state: "inactive", entered: null },
+    ]);
+    NodeAssert.deepEqual(
+      boot.map((ran) => ran.status),
+      [0, 0, 1],
+    ); // No state folder (the unit without its RuntimeDirectory): says so, never a quiet pass.
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-runner-health-"));
+    try {
+      NodeFS.writeFileSync(NodePath.join(dir, "uptime"), "1000.25 1.00\n");
+      NodeFS.writeFileSync(NodePath.join(dir, "systemctl"), "#!/bin/sh\necho 0\n", { mode: 0o755 });
+      const ran = NodeChildProcess.spawnSync(
+        "bash",
+        [NodePath.join(ULTRA_DIR, "runner/runner-health.sh"), "actions.runner.x.service", "10"],
+        {
+          encoding: "utf8",
+          env: {
+            PATH: `${dir}:/usr/bin:/bin`,
+            INVZ_UPTIME: NodePath.join(dir, "uptime"),
+            INVZ_RUNNER_HEALTH_STATE: NodePath.join(dir, "none"),
+          },
+        },
       );
+      NodeAssert.equal(ran.status, 1);
+      NodeAssert.match(ran.stderr, /can't keep the runner's last steady look/u);
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
     }
-    // Never active since the machine started, 20 minutes ago.
-    const never = runnerHealth("inactive", null, 1200);
-    NodeAssert.equal(never.status, 1);
-    NodeAssert.match(never.stderr, /for 20 minutes/u);
   },
 );
 
@@ -833,6 +900,8 @@ NodeTest.test(
       "utf8",
     );
     NodeAssert.match(service, /^OnFailure=sovware-alert@%n\.service$/m);
+    for (const line of ["RuntimeDirectory=invz-runner-health", "RuntimeDirectoryPreserve=yes"])
+      NodeAssert.ok(service.split("\n").includes(line), line);
     NodeAssert.match(
       service,
       /^ExecStart=\/usr\/local\/lib\/invz\/runner-health\.sh actions\.runner\.amiriteorg\.invincible-ultra\.service 10$/m,
