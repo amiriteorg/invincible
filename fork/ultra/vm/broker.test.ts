@@ -1037,6 +1037,53 @@ NodeTest.test(
   },
 );
 
+// A repository at /, which only root can make: the test makes one, so it runs as root in a throwaway container alone,
+// and never where / has a .git already.
+const ROOT_REPOSITORY =
+  "skip" in MOUNTS
+    ? MOUNTS
+    : !["/.dockerenv", "/run/.containerenv"].some((file) => NodeFS.existsSync(file))
+      ? { skip: "run in a throwaway container: the test makes a repository at /" }
+      : NodeFS.existsSync("/.git")
+        ? { skip: "/ has a .git of its own, which the test leaves alone" }
+        : {};
+
+// The names a config file sets, as the broker's git reads them, or why it refused it.
+const CONFIG_NAMES = `import importlib.util, json, os, sys
+broker_path, config = sys.argv[1:3]
+spec = importlib.util.spec_from_file_location("broker", broker_path)
+broker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(broker)
+fd = os.open(config, os.O_RDONLY)
+try:
+    print(json.dumps(broker.config_names(fd, os.path.dirname(config))))
+except broker.Refused as refused:
+    print(json.dumps({"refused": str(refused)}))
+`;
+
+NodeTest.test(
+  "a repository at / whose config git can't read is never read with a project's: the project's config parses",
+  ROOT_REPOSITORY,
+  () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-vm-config-"));
+    try {
+      NodeChildProcess.execFileSync("git", ["init", "-q", "/"]);
+      NodeFS.writeFileSync("/.git/config", "[core\n");
+      const config = NodePath.join(dir, "config");
+      NodeFS.writeFileSync(config, "[core]\n\tbare = false\n");
+      const said = NodeChildProcess.spawnSync(
+        PYTHON,
+        ["-I", "-c", CONFIG_NAMES, NodePath.join(HERE, "broker.py"), config],
+        { encoding: "utf8" },
+      );
+      NodeAssert.deepEqual(JSON.parse(said.stdout), ["core.bare"], said.stderr);
+    } finally {
+      NodeFS.rmSync("/.git", { recursive: true, force: true });
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
 NodeTest.test(
   "the docker CLI's environment is the broker's own; the command's goes to it alone",
   ONLY_LINUX,

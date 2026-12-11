@@ -6,15 +6,36 @@ import * as NodePath from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
 import {
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ThreadId,
+  type ModelSelection,
+  type OrchestrationV2AppThread,
+  type ServerProvider,
+  type TextGenerationError,
+} from "@t3tools/contracts";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import {
   AgentScope,
   type AgentScopeCommand,
   type AgentScopeShape,
 } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
-import { routing, vmRouted } from "./vmScope.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as RuntimePolicy from "../orchestration-v2/RuntimePolicy.ts";
+import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
+import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import * as TextGenerators from "../textGeneration/TextGenerators.ts";
+import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
+import { RouteOwner, RouteTop, routing, vmRouted } from "./vmScope.ts";
 
 // The test's user stands in for root, and each world's own folder for /: Ultra runs these tests in a user namespace,
 // where /tmp and every other folder of root's is nobody's.
@@ -146,6 +167,8 @@ describe("a project's agents in its microVM", () => {
         const toClient = {
           command: "host:/usr/bin/python3",
           args: ["-I", w.client, w.routeFile, w.project],
+          // Its session gets no MCP server but those its route names: none here.
+          mcpServers: [],
         };
         // Another name for the same folder is the same project: a path the route doesn't spell is no way out.
         NodeFS.symlinkSync(w.projects, NodePath.join(w.root, "alias"));
@@ -167,6 +190,9 @@ describe("a project's agents in its microVM", () => {
         assert.isNull(
           yield* admitOf(routed, { threadId: "t", cwd: w.project, driver: "acpRegistry" }),
         );
+        // A route that names MCP servers gives its sessions those.
+        w.writeRoutes([{ project: w.project, argv: ["invincible-agent", "acp"], mcp: ["local"] }]);
+        assert.deepStrictEqual((yield* routed.wrap(launch(w.project))).mcpServers, ["local"]);
       }),
   );
 
@@ -486,6 +512,8 @@ describe("a project's agents in its microVM", () => {
         const toClient = {
           command: "host:/usr/bin/python3",
           args: ["-I", w.client, w.routeFile, w.project],
+          // Its session gets no MCP server but those its route names: none here.
+          mcpServers: [],
         };
         // A folder whose name only starts with the project's is another project.
         const webapp = NodePath.join(w.projects, "webapp");
@@ -606,6 +634,25 @@ describe("a project's agents in its microVM", () => {
           JSON.stringify({ client: w.client, routes: [entry(w.project)] }),
         );
         refusedWith(yield* routed.wrap(launch(other)), /can't be read as routes/);
+        // The route file and the client by their real paths only: a link on the way could be swapped by whoever can
+        // write the folder it's in, for another root's file that routes nothing.
+        w.writeRoutes([entry(w.project)]);
+        const linked = NodePath.join(w.root, "linked");
+        NodeFS.symlinkSync(w.root, linked);
+        const throughLink = vmRouted(host, {
+          routeFile: NodePath.join(linked, "vm-route.json"),
+          owner: ME,
+          top: w.root,
+        });
+        refusedWith(
+          yield* throughLink.wrap(launch(other)),
+          /the route file .*\/linked\/vm-route\.json isn't named by its real path/,
+        );
+        w.writeRoutes([entry(w.project)], { client: NodePath.join(linked, "client.py") });
+        refusedWith(
+          yield* routed.wrap(launch(other)),
+          /the client .*\/linked\/client\.py isn't named by its real path/,
+        );
         // As it should be, the same file routes again.
         w.writeRoutes([entry(w.project)]);
         assert.deepStrictEqual(yield* routed.wrap(launch(other)), yield* host.wrap(launch(other)));
@@ -626,6 +673,8 @@ describe("a project's agents in its microVM", () => {
         assert.deepStrictEqual(yield* named.wrap(launch(w.project)), {
           command: "host:/usr/bin/python3",
           args: ["-I", w.client, w.routeFile, w.project],
+          // Its session gets no MCP server but those its route names: none here.
+          mcpServers: [],
         });
         assert.match(
           (yield* admitOf(named, { threadId: "t", cwd: w.project, driver: "codex" })) ?? "",
@@ -675,4 +724,287 @@ describe("a project's agents in its microVM", () => {
       'export const ACP_REGISTRY_PROVIDER = ProviderDriverKind.make("acpRegistry");',
     );
   });
+});
+
+/** The server's text generation (TextGeneration.make), over one ready provider that notes each call it gets. */
+const textGeneration = (ran: Array<string>) => {
+  const instanceId = ProviderInstanceId.make("claude");
+  const driver = ProviderDriverKind.make("claudeAgent");
+  const snapshot: ServerProvider = {
+    instanceId,
+    driver,
+    enabled: true,
+    installed: true,
+    status: "ready",
+    auth: { status: "authenticated" },
+    version: null,
+    checkedAt: "1970-01-01T00:00:00Z",
+    models: [],
+    slashCommands: [],
+    skills: [],
+  };
+  const noted = <A>(operation: string, result: A) =>
+    Effect.sync(() => (ran.push(operation), result));
+  const instance: ProviderInstance = {
+    instanceId,
+    driverKind: driver,
+    continuationIdentity: { driverKind: driver, continuationKey: instanceId },
+    displayName: undefined,
+    enabled: true,
+    snapshot: { getSnapshot: Effect.succeed(snapshot) } as ProviderInstance["snapshot"],
+    orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+    textGeneration: TextGeneration.TextGeneration.of({
+      generateCommitMessage: () => noted("generateCommitMessage", { subject: "s", body: "" }),
+      generatePrContent: () => noted("generatePrContent", { title: "t", body: "" }),
+      generateBranchName: () => noted("generateBranchName", { branch: "b" }),
+      generateThreadTitle: () => noted("generateThreadTitle", { title: "t" }),
+      generateReviewGuide: () => Effect.die("not asked for here"),
+      generateTranscriptionPostProcessing: () =>
+        noted("generateTranscriptionPostProcessing", { transcription: "x" }),
+    }),
+  };
+  const model: ModelSelection = { instanceId, model: "m" };
+  return TextGeneration.make.pipe(
+    Effect.map((service) => ({ service, model })),
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+          listInstances: Effect.succeed([instance]),
+          getInstance: (id) => Effect.succeed(id === instanceId ? instance : undefined),
+        }),
+        ServerSettings.layerTest(),
+        Layer.mock(TextGenerators.TextGenerators)({ runner: () => Effect.undefined }),
+        Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
+          resolveLink: () => Effect.die("not asked for here"),
+        }),
+        ProviderInstallationGate.layer,
+      ),
+    ),
+  );
+};
+
+describe("text generation in a routed project", () => {
+  onPosix(
+    "is refused, every kind, before any provider runs: it would run on the host with the project's settings",
+    () => {
+      const w = world();
+      return Effect.gen(function* () {
+        const other = NodePath.join(w.projects, "other");
+        const scratch = NodeFS.mkdtempSync(NodePath.join(w.root, "review-"));
+        // A thread's worktree, under the server's home: the project's by its repository.
+        const thread = NodePath.join(w.root, "home", "worktrees", "web", "t1");
+        git(w.project, "worktree", "add", "-q", "-b", "t1", thread);
+        const ran: Array<string> = [];
+        const { service, model } = yield* textGeneration(ran);
+        const each = (
+          cwd: string,
+        ): Record<string, Effect.Effect<unknown, TextGenerationError>> => ({
+          commit: service.generateCommitMessage({
+            cwd,
+            branch: null,
+            stagedSummary: "",
+            stagedPatch: "",
+            modelSelection: model,
+          }),
+          pr: service.generatePrContent({
+            cwd,
+            baseBranch: "main",
+            headBranch: "t1",
+            commitSummary: "",
+            diffSummary: "",
+            diffPatch: "",
+            modelSelection: model,
+          }),
+          branch: service.generateBranchName({ cwd, message: "m", modelSelection: model }),
+          title: service.generateThreadTitle({
+            cwd,
+            message: "m",
+            linkedContext: "",
+            modelSelection: model,
+          }),
+          // Its checkout is a scratch folder; the project it was made from is what's routed.
+          guide: service.generateReviewGuide({
+            cwd: scratch,
+            projectCwd: cwd,
+            number: 1,
+            title: "",
+            description: "",
+            baseBranch: "main",
+            baseCommit: "",
+            settledReview: "",
+            modelSelection: model,
+          }),
+          transcription: service.generateTranscriptionPostProcessing({
+            cwd,
+            prompt: "p",
+            modelSelection: model,
+          }),
+        });
+
+        for (const [where, cwd] of [
+          ["project", w.project],
+          ["thread's worktree", thread],
+        ] as const) {
+          for (const [kind, generate] of Object.entries(each(cwd))) {
+            const exit = yield* Effect.exit(generate);
+            assert.equal(exit._tag, "Failure", `${kind} in the ${where} wasn't refused`);
+            assert.match(
+              JSON.stringify(exit),
+              /invz-vm: commit and PR text generation is off for projects that run agents in a microVM: .*whose agents run in its microVM/,
+            );
+          }
+        }
+        assert.deepStrictEqual(ran, []);
+
+        // Elsewhere in the zone, as before.
+        const { guide: _, ...elsewhere } = each(other);
+        for (const generate of Object.values(elsewhere)) yield* generate;
+        assert.deepStrictEqual(ran.toSorted(), [
+          "generateBranchName",
+          "generateCommitMessage",
+          "generatePrContent",
+          "generateThreadTitle",
+          "generateTranscriptionPostProcessing",
+        ]);
+      }).pipe(
+        Effect.provideService(HostProcess.Environment, {
+          ...process.env,
+          INVAPP_VM_ROUTE: w.routeFile,
+        }),
+        Effect.provideService(RouteOwner, ME),
+        Effect.provideService(RouteTop, w.root),
+      );
+    },
+  );
+});
+
+/** A thread's runtime policy as the server resolves it (layerFromProjectStore), in `root` with the given folders. */
+const policyFor = (
+  root: string,
+  workspace: {
+    readonly folders: ReadonlyArray<string>;
+    readonly extraRoots: ReadonlyArray<string>;
+  },
+) => {
+  const projectId = ProjectId.make("project:vm-scope");
+  const threadId = ThreadId.make("thread:vm-scope");
+  const instanceId = ProviderInstanceId.make("codex");
+  const modelSelection: ModelSelection = { instanceId, model: "m" };
+  const threadAt = (now: DateTime.Utc): OrchestrationV2AppThread => ({
+    createdBy: "user",
+    creationSource: "web",
+    id: threadId,
+    projectId,
+    title: "Folders",
+    providerInstanceId: instanceId,
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    activeProviderThreadId: null,
+    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+    forkedFrom: null,
+    createdAt: now,
+    updatedAt: now,
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    lastVisitedAt: null,
+    deletedAt: null,
+  });
+  return Effect.gen(function* () {
+    const policies = yield* RuntimePolicy.RuntimePolicyV2;
+    return yield* policies.resolve({ thread: threadAt(yield* DateTime.now), modelSelection });
+  }).pipe(
+    Effect.provide(
+      RuntimePolicy.layerFromProjectStore.pipe(
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(
+          Layer.mock(WorkspaceFolders.WorkspaceFolders)({
+            forThread: () =>
+              Effect.succeed({
+                folders: workspace.folders.map((path) => ({
+                  name: NodePath.basename(path),
+                  path,
+                  isGitRepository: true,
+                })),
+                extraRoots: workspace.extraRoots,
+              }),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+            getInstance: () => Effect.undefined,
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(ProjectStore.ProjectStoreV2)({
+            get: () =>
+              Effect.succeedSome({
+                projectId,
+                title: "Project",
+                workspaceRoot: root,
+                defaultModelSelection: null,
+                defaultThreadEnvMode: null,
+                hasCustomTitle: false,
+                autoPull: false,
+                faviconPath: null,
+                projectIcon: null,
+                scripts: [],
+                trackedFolders: [],
+                pinnedAt: null,
+                archivedAt: null,
+                createdAt: "2026-12-10T00:00:00.000Z",
+                updatedAt: "2026-12-10T00:00:00.000Z",
+                deletedAt: null,
+              }),
+          }),
+        ),
+      ),
+    ),
+  );
+};
+
+describe("a thread with several folders", () => {
+  onPosix(
+    "is refused where some are a routed project's and some aren't, on either side of its microVM",
+    () => {
+      const w = world();
+      const other = NodePath.join(w.projects, "other");
+      const elsewhere = NodePath.join(w.root, "elsewhere");
+      NodeFS.mkdirSync(elsewhere);
+      const refusedFor = (exit: { readonly _tag: string }) => {
+        assert.equal(exit._tag, "Failure", "not refused");
+        assert.match(
+          JSON.stringify(exit),
+          /invz-vm: .* is .*web's, whose agents run in its microVM, and .*, another of this thread's folders, isn't within its VM's reach/,
+        );
+      };
+      return Effect.gen(function* () {
+        // A host agent's thread given the routed project as another folder, and the project's agent given one outside.
+        refusedFor(
+          yield* Effect.exit(policyFor(other, { folders: [w.project], extraRoots: [w.project] })),
+        );
+        refusedFor(
+          yield* Effect.exit(policyFor(w.project, { folders: [other], extraRoots: [other] })),
+        );
+        // The project's own folders, and folders that are no routed project's, are a thread's as before.
+        const inside = yield* policyFor(w.project, {
+          folders: [NodePath.join(w.project, "src")],
+          extraRoots: [],
+        });
+        assert.equal(inside.cwd, w.project);
+        const apart = yield* policyFor(other, { folders: [elsewhere], extraRoots: [elsewhere] });
+        assert.deepStrictEqual(apart.workspace?.extraRoots, [elsewhere]);
+      }).pipe(
+        Effect.provideService(HostProcess.Environment, {
+          ...process.env,
+          INVAPP_VM_ROUTE: w.routeFile,
+        }),
+        Effect.provideService(RouteOwner, ME),
+        Effect.provideService(RouteTop, w.root),
+      );
+    },
+  );
 });
