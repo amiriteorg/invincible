@@ -24,7 +24,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import * as VcsDriver from "../vcs/VcsDriver.ts";
-import { CALL_DEADLINE_MS, gitVersionVerdict, objectFormatOf } from "./hostGit.ts";
+import { CALL_DEADLINE_MS, gitVersionVerdict, isWorktreeOf, objectFormatOf } from "./hostGit.ts";
 import {
   captureWorkTree,
   durableWrite,
@@ -484,13 +484,12 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
             return yield* refusal(operation, input.cwd, UNRESTORABLE);
           }
           // A capture is a whole worktree of the route's repository, as its listing's index (the VM's HEAD) and a diff's
-          // paths are: the project's root, a worktree in its worktrees folder, or one outside the VM's reach. A folder
-          // inside one, a nested repository above all (a .git of its own, not the route's), would hold another's files.
-          const worktree = NodeFS.existsSync(NodePath.join(place.at, ".git"));
+          // paths are: the project's root, or a worktree git made for it, in its worktrees folder or outside the VM's
+          // reach. A folder inside one, or a repository of its own (nested, or standalone), would hold another's files.
           const root =
             place.at === place.route.project ||
-            (worktree && NodePath.dirname(place.at) === place.route.worktrees) ||
-            (worktree && !place.reachable);
+            ((NodePath.dirname(place.at) === place.route.worktrees || !place.reachable) &&
+              isWorktreeOf(place.at, place.route));
           if (!root) {
             return yield* refusal(
               operation,

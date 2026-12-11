@@ -206,6 +206,47 @@ function oddIn(git: string): string | null {
   return null;
 }
 
+/**
+ * The git dir of `root`, whose `.git` is `kind`, as `route`'s project or a worktree git made for its repository: or why
+ * it's neither.
+ */
+function worktreeOf(root: string, kind: "link" | "folder" | "file", route: Routed) {
+  if (kind === "link") return { refused: `${root}/.git is a symlink` };
+  if (kind === "folder") {
+    if (root !== route.project || NodePath.join(root, ".git") !== route.git) {
+      return { refused: `${root} is a repository of its own in ${route.project}'s folders` };
+    }
+    return { gitDir: route.git };
+  }
+  const gitdir = gitdirOf(root);
+  if (gitdir === null || NodePath.dirname(gitdir) !== NodePath.join(route.git, "worktrees")) {
+    return {
+      refused: `${root}/.git names ${gitdir ?? "nothing"}, not one of ${route.project}'s worktrees`,
+    };
+  }
+  // The admin folder a folder of its own, as git made it: a link there takes git wherever the VM pointed it.
+  const linked = notAFolder(NodePath.join(route.git, "worktrees")) ?? notAFolder(gitdir);
+  if (linked !== null) return { refused: linked };
+  // GIT_COMMON_DIR rules config and objects, but git (2.39 to 2.55) still takes refs from the commondir file: one
+  // naming another repository, as text, is refused, not just outranked.
+  const common = small(NodePath.join(gitdir, "commondir"))?.trim();
+  const named = common === undefined ? null : NodePath.resolve(gitdir, common);
+  if (named !== route.git) {
+    return { refused: `${gitdir}/commondir names ${named ?? "nothing"}, not ${route.git}` };
+  }
+  return { gitDir: gitdir };
+}
+
+/** Whether `folder` is the top of `route`'s project, or of a worktree git made for its repository. */
+export function isWorktreeOf(folder: string, route: Routed) {
+  const repository = repositoryOf(folder);
+  return (
+    repository !== null &&
+    repository.root === folder &&
+    "gitDir" in worktreeOf(folder, repository.kind, route)
+  );
+}
+
 /** Where `at`, a real path, is for the host's git: in no routed repository, refused, or the repository it checked. */
 function placeOf(at: string, routes: ReadonlyArray<Routed>): HostGitPlace {
   const repository = repositoryOf(at);
@@ -244,31 +285,9 @@ function placeOf(at: string, routes: ReadonlyArray<Routed>): HostGitPlace {
   if (repository === null)
     return refused(`${at} is in ${route.project}'s folders but in none of its worktrees`);
   const { root } = repository;
-  let gitDir: string;
-  if (repository.kind === "link") return refused(`${root}/.git is a symlink`);
-  if (repository.kind === "folder") {
-    if (root !== route.project || NodePath.join(root, ".git") !== route.git) {
-      return refused(`${root} is a repository of its own in ${route.project}'s folders`);
-    }
-    gitDir = route.git;
-  } else {
-    if (gitdir === null || NodePath.dirname(gitdir) !== NodePath.join(route.git, "worktrees")) {
-      return refused(
-        `${root}/.git names ${gitdir ?? "nothing"}, not one of ${route.project}'s worktrees`,
-      );
-    }
-    // The admin folder a folder of its own, as git made it: a link there takes git wherever the VM pointed it.
-    const linked = notAFolder(NodePath.join(route.git, "worktrees")) ?? notAFolder(gitdir);
-    if (linked !== null) return refused(linked);
-    // GIT_COMMON_DIR rules config and objects, but git (2.39 to 2.55) still takes refs from the commondir file: one
-    // naming another repository, as text, is refused, not just outranked.
-    const common = small(NodePath.join(gitdir, "commondir"))?.trim();
-    const named = common === undefined ? null : NodePath.resolve(gitdir, common);
-    if (named !== route.git) {
-      return refused(`${gitdir}/commondir names ${named ?? "nothing"}, not ${route.git}`);
-    }
-    gitDir = gitdir;
-  }
+  const worktree = worktreeOf(root, repository.kind, route);
+  if ("refused" in worktree) return refused(worktree.refused);
+  const { gitDir } = worktree;
   if (!route.gitAllow.worktreeConfig) {
     const own = [gitDir, route.git]
       .map((folder) => NodePath.join(folder, "config.worktree"))

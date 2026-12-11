@@ -1907,6 +1907,39 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
       }),
   );
 
+  it.effect(
+    "capture a worktree git made for the project, never a repository of its own in its worktrees folder",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const worktrees = NodePath.join(w.projects, ".worktrees", "web");
+        const made = NodePath.join(worktrees, "t1");
+        git(w.project, "worktree", "add", "-q", "-b", "t1", made);
+        // A repository of its own where the project's worktrees go: its files aren't the route's index's to judge.
+        const solo = NodePath.join(worktrees, "solo");
+        NodeFS.mkdirSync(solo);
+        git(solo, "init", "-q", "-b", "main");
+        NodeFS.writeFileSync(NodePath.join(solo, "own.txt"), "own\n");
+        git(solo, "add", "own.txt");
+        git(solo, "commit", "-q", "-m", "own");
+        const said = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          Effect.forEach([made, solo], (cwd, n) =>
+            Effect.exit(
+              checkpoints.captureCheckpoint({
+                cwd,
+                checkpointRef: CheckpointRef.make(`refs/t3/orchestration-v2/checkpoints/t/${n}`),
+              }),
+            ),
+          ),
+        );
+        assert.equal(said[0]!._tag, "Success", JSON.stringify(said[0]));
+        refusal(
+          said[1]!,
+          /solo is a folder in .*'s folders, not the root of the project or of one of its worktrees/,
+        );
+      }),
+  );
+
   it.effect("leave out a repository nested in the project, which is its own checkpoint's", () =>
     Effect.gen(function* () {
       const w = world();
