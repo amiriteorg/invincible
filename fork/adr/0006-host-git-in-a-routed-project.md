@@ -144,18 +144,23 @@ names. PR 1 pins each of these with a test.
      host's repository (`fork/hostCheckpoints.ts`), and none of the git they run takes the VM's `.git` as its
      repository, index or objects: the capture reads the project's object format from the pinned `.git/config` the VM
      can't write (`git config --file`), as 2a's placement does. A capture reads the folder as data and imports it, a
-     commit with no parent: the VM's `HEAD`, a worktree's above all, would be read from its `.git`. What git ignores
-     there stays out, as `git add -A` leaves it: one host git lists it, the only one to read the VM's working tree, as
-     data and never its `.git`, which is git's own threat model (a working tree is untrusted, its `.git` the dangerous
-     part). It reads the folder's `.gitignore` files, with no link followed (git 2.32 or later; a capture needs 2.36,
-     whose `core.fsync` its writes rely on), and, to tell a nested repository, a subfolder's `.git`: a stat, its `HEAD`
-     read, a gitfile's target stat. Its index is the host's, read from the VM's `HEAD` as last fetched, so a tracked
-     file an ignore names stays in. A FIFO there holds it to its deadline, which fails the capture as a timeout; a
-     listing past 1 MiB, or one where git couldn't read a rule (but for a link it won't follow), refuses it: none takes
-     in everything. A link raced in changes only which of the VM's own paths are left out. Not applied: the VM's
-     `.git/info/exclude`, nor an excludes file a user's config names, as the host repository's git reads no user config.
-     Git's default one is: the host user's `~/.config/git/ignore` (or `$XDG_CONFIG_HOME/git/ignore`), the host's own,
-     which can only leave paths out.
+     commit with no parent: the VM's `HEAD`, a worktree's above all, would be read from its `.git`. What it takes is
+     what `git add -A` would: the files the VM's `HEAD` tracks, and the untracked ones git's rules don't ignore. One
+     host git lists them (`ls-files --cached --others --exclude-standard`), the only one to read the VM's working tree,
+     as data and never its `.git`, which is git's own threat model (a working tree is untrusted, its `.git` the
+     dangerous part). The reader reads only what its own walk finds among them, by descriptor, never through a link: a
+     listed path the walk doesn't find, or one behind a link, is never read. Listing what's ignored instead (`--others
+     --ignored --directory`) missed an ignored file in an untracked folder that also held a kept one, as git names such
+     a folder there only where all of it is ignored: a `.env` beside an `app.yaml` was captured. Git reads the folder's
+     `.gitignore` files, with no link followed (git 2.32 or later; a capture needs 2.36, whose `core.fsync` its writes
+     rely on), and, to tell a nested repository, a subfolder's `.git`: a stat, its `HEAD` read, a gitfile's target stat.
+     Its index is the host's, read from the VM's `HEAD` as last fetched, so a tracked file an ignore names stays in. A
+     FIFO there holds it to its deadline, which fails the capture as a timeout; a listing past 32 MiB or 200,000 paths,
+     or one where git couldn't read a rule (but for a link it won't follow), refuses it: none takes in everything. A
+     link raced in changes only which of the VM's own paths are kept. Not applied: the VM's `.git/info/exclude`, nor an
+     excludes file a user's config names, as the host repository's git reads no user config. Git's default one is: the
+     host user's `~/.config/git/ignore` (or `$XDG_CONFIG_HOME/git/ignore`), the host's own, which can only leave paths
+     out.
      The VM listing its own ignored paths is the long-term home (3). Diffs, copies and deletes run in the host's
      repository with the driver's own git arguments, which a test holds them to. Each git there runs within VcsProcess's
      deadline, a timeout past it; one that couldn't start, or was stopped, is an error, never a missing checkpoint; and

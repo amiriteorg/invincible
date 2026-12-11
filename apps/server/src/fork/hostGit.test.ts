@@ -1753,6 +1753,101 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
   );
 
   it.effect(
+    "keep what's tracked, or untracked and not ignored: an ignored file beside kept ones in a folder stays out",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        // No HEAD fetched, as before 2c's first fetch: every folder is untracked.
+        const at = (path: string) => NodePath.join(w.project, path);
+        NodeFS.writeFileSync(at(".gitignore"), "*.log\n.env\n");
+        for (const [path, text] of [
+          ["build/out.log", "out\n"],
+          ["build/src.c", "src\n"],
+          ["config/.env", "SECRET=1\n"],
+          ["config/app.yaml", "app\n"],
+          ["deps/node_modules/x/i.log", "i\n"],
+          ["deps/keep.c", "keep\n"],
+        ] as const) {
+          NodeFS.mkdirSync(NodePath.dirname(at(path)), { recursive: true });
+          NodeFS.writeFileSync(at(path), text);
+        }
+        const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+        yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref }),
+        );
+        const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+        assert.deepStrictEqual(
+          git(w.root, "--git-dir", host, "ls-tree", "-r", "--name-only", ref).split("\n"),
+          [".gitignore", "build/src.c", "config/app.yaml", "deps/keep.c", "file.txt"],
+        );
+      }),
+  );
+
+  it.effect(
+    "read only what the walk finds: a kept path that's a link is a link, never what it names",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const at = (path: string) => NodePath.join(w.project, path);
+        NodeFS.mkdirSync(at("dir"));
+        NodeFS.writeFileSync(at("dir/secret.txt"), "tracked\n");
+        NodeFS.writeFileSync(at("top.txt"), "tracked\n");
+        git(w.project, "add", "dir/secret.txt", "top.txt");
+        git(w.project, "commit", "-q", "-m", "tracked");
+        const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+        git(w.root, "init", "-q", "--bare", host);
+        git(w.root, "--git-dir", host, "fetch", "-q", w.project, "+HEAD:refs/invz/vm/HEAD");
+        // The host's own, outside the project: the VM puts links to it where tracked paths were.
+        const outside = NodePath.join(w.root, "outside");
+        NodeFS.mkdirSync(outside);
+        NodeFS.writeFileSync(NodePath.join(outside, "secret.txt"), "the host's own\n");
+        NodeFS.rmSync(at("dir"), { recursive: true });
+        NodeFS.symlinkSync(outside, at("dir"));
+        NodeFS.rmSync(at("top.txt"));
+        NodeFS.symlinkSync(NodePath.join(outside, "secret.txt"), at("top.txt"));
+        const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+        yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref }),
+        );
+        assert.deepStrictEqual(
+          git(w.root, "--git-dir", host, "ls-tree", "-r", ref)
+            .split("\n")
+            .map((line) => line.replace(/ [0-9a-f]{40,64}\t/, "\t")),
+          ["120000 blob\tdir", "100644 blob\tfile.txt", "120000 blob\ttop.txt"],
+        );
+        const secret = NodeChildProcess.execFileSync("git", ["hash-object", "--stdin"], {
+          input: "the host's own\n",
+          encoding: "utf8",
+        }).trim();
+        const read = (() => {
+          try {
+            git(w.root, "--git-dir", host, "cat-file", "-e", secret);
+            return true;
+          } catch {
+            return false;
+          }
+        })();
+        assert.isFalse(read, "the host's own file was read into the capture");
+      }),
+  );
+
+  it.effect(
+    "refuse a capture whose list of kept paths is past its bound, never take part of it",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        for (let n = 0; n < 8; n++) {
+          NodeFS.writeFileSync(NodePath.join(w.project, `kept-${n}.txt`), "kept\n");
+        }
+        const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+        const exit = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          Effect.exit(checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref })),
+        ).pipe(Effect.provideService(HostCheckpoints.ListingBytes, 64));
+        refusal(exit, /git keeps more paths in .* than 64 bytes may list/);
+      }),
+  );
+
+  it.effect(
     "a listing that never ends, on a FIFO where git reads a .gitignore or a nested repository's HEAD, times out the capture and stops its git",
     () =>
       Effect.gen(function* () {
@@ -2126,7 +2221,7 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
   );
 
   it.effect(
-    "refuse a capture whose listing of what's ignored needs more memory than its ceiling, never complete it",
+    "refuse a capture whose listing of what it keeps needs more memory than its ceiling, never complete it",
     () =>
       Effect.gen(function* () {
         const w = world();
@@ -2147,13 +2242,13 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
         const exit = yield* withCheckpoints(w.routeFile, (checkpoints) =>
           Effect.exit(checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref })),
         ).pipe(Effect.provideService(HostCheckpoints.ListingMemory, 64 * 1024 * 1024));
-        refusal(exit, /the paths git ignores in .* weren't listed: fatal: Out of memory/);
+        refusal(exit, /the paths a capture of .* keeps weren't listed: fatal: Out of memory/);
         assert.equal(git(w.root, "--git-dir", host, "for-each-ref", "refs/t3"), "");
       }),
   );
 
   it.effect(
-    "list what's ignored, and read the index it's listed by, with git's data memory at its ceiling, first for an OOM kill",
+    "list what's kept, and read the index it's listed by, with git's data memory at its ceiling, first for an OOM kill",
     () =>
       Effect.gen(function* () {
         const w = world();
@@ -2197,7 +2292,10 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
           Effect.exit(checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref })),
         );
         NodeFS.chmodSync(rules, 0o644);
-        refusal(exit, /git said what this check can't read while it listed what's ignored in /);
+        refusal(
+          exit,
+          /git said what this check can't read while it listed what a capture of .* keeps/,
+        );
       }),
   );
 
@@ -2619,7 +2717,10 @@ describe("a routed capture never takes a fetch it can't read for none", () => {
             }),
           ),
         );
-        refusal(exit, /git said more on stderr than is kept while it listed what's ignored/);
+        refusal(
+          exit,
+          /git said more on stderr than is kept while it listed what a capture of .* keeps/,
+        );
       }),
   );
 });

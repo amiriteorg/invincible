@@ -170,11 +170,16 @@ const made = (gitDir: string) => NodeFS.existsSync(NodePath.join(gitDir, "HEAD")
 
 // The VM's HEAD as the host's own repository last fetched it (hostRepository.ts): which files the project tracks.
 const VM_HEAD = "refs/invz/vm/HEAD";
-// The most a listing of what's ignored may say: past it, the capture is refused.
-const LISTING_BYTES = 1024 * 1024;
+/**
+ * The most the listing of what a capture keeps may say: its 200,000 entries (CAPTURE_BOUNDS) at 167 bytes a path on
+ * average, 32 MiB. Past it, or past those entries, the capture is refused.
+ */
+export const ListingBytes = Context.Reference<number>("t3/fork/HostCheckpoints/ListingBytes", {
+  defaultValue: () => 32 * 1024 * 1024,
+});
 
 /**
- * The most data memory (RLIMIT_DATA) the gits listing what a routed project ignores may take, on Linux: the read-tree of
+ * The most data memory (RLIMIT_DATA) the gits listing what a routed capture keeps may take, on Linux: the read-tree of
  * the VM's HEAD into its index, and the listing, whose rule files of short lines cost far more than their bytes, each
  * folder's held while it lists the next. Past it git fails, and the capture is refused.
  */
@@ -191,16 +196,16 @@ const UNREAD_RULES = /^warning: unable to access '.*': (.*)$/;
 const LINK_NOT_FOLLOWED = "Too many levels of symbolic links";
 
 /**
- * Which paths in `at`, a routed project's folder, git ignores there by its .gitignore files: the one git that reads the
- * folder (fork/adr/0006), only to leave paths out, never its .git. Its repository is the host's own at `gitDir`, its
- * index read from the VM's HEAD as last fetched, so a tracked file an ignore names stays in. Past its deadline it's a
- * timeout; past its bounds (`memoryBytes` too), or where git couldn't read a rule, it's refused, never all taken in.
+ * Which paths in `at`, a routed project's folder, a capture keeps, as `git add -A` would: tracked by the VM's HEAD as last
+ * fetched (an index the host reads from it), or untracked and not ignored. The one git that reads the folder, never its
+ * .git (fork/adr/0006). Past its deadline it's a timeout; past its bounds, or where git couldn't read a rule, refused.
  */
-const ignoredIn = Effect.fnUntraced(function* (
+const keptIn = Effect.fnUntraced(function* (
   call: Call,
   gitDir: string,
   at: string,
   memoryBytes: number | undefined,
+  listingBytes: number,
 ) {
   const version = yield* ran(call, gitDir, ["--version"]);
   const tooOld = gitVersionVerdict(
@@ -208,7 +213,7 @@ const ignoredIn = Effect.fnUntraced(function* (
   ).captureTooOld;
   if (tooOld !== null) return { kind: "refused", reason: tooOld } as const;
   return yield* Effect.acquireUseRelease(
-    Effect.sync(() => NodePath.join(gitDir, `invz-ignores-${NodeCrypto.randomUUID()}.index`)),
+    Effect.sync(() => NodePath.join(gitDir, `invz-kept-${NodeCrypto.randomUUID()}.index`)),
     (index) =>
       Effect.gen(function* () {
         // None before a fetch: then no file is tracked, and one an ignore names is left out with the rest. Asked by the
@@ -242,15 +247,13 @@ const ignoredIn = Effect.fnUntraced(function* (
             "core.sparseCheckout=false",
             "ls-files",
             "-z",
+            "--cached",
             "--others",
-            "--ignored",
             "--exclude-standard",
-            "--directory",
-            "--no-empty-directory",
           ],
           {
             env: { GIT_WORK_TREE: at, GIT_INDEX_FILE: index, LC_ALL: "C" },
-            stdoutBytes: LISTING_BYTES,
+            stdoutBytes: listingBytes,
             memoryBytes,
           },
         );
@@ -258,7 +261,7 @@ const ignoredIn = Effect.fnUntraced(function* (
         if (listed.stderrDropped > 0) {
           return {
             kind: "refused",
-            reason: `git said more on stderr than is kept while it listed what's ignored in ${at}, so what it couldn't read can't be told`,
+            reason: `git said more on stderr than is kept while it listed what a capture of ${at} keeps, so what it couldn't read can't be told`,
           } as const;
         }
         const unread = listed.stderr
@@ -274,7 +277,7 @@ const ignoredIn = Effect.fnUntraced(function* (
         if (listed.code !== 0) {
           return {
             kind: "refused",
-            reason: `the paths git ignores in ${at} weren't listed: ${firstLines(listed.stderr)}`,
+            reason: `the paths a capture of ${at} keeps weren't listed: ${firstLines(listed.stderr)}`,
           } as const;
         }
         // Any line but a whole warning of a link not followed, a newline in a name splitting a warning among them.
@@ -284,20 +287,32 @@ const ignoredIn = Effect.fnUntraced(function* (
         if (unknown.length > 0) {
           return {
             kind: "refused",
-            reason: `git said what this check can't read while it listed what's ignored in ${at}, so what it couldn't read can't be told: ${firstLines(unknown.join("\n"))}`,
+            reason: `git said what this check can't read while it listed what a capture of ${at} keeps, so what it couldn't read can't be told: ${firstLines(unknown.join("\n"))}`,
           } as const;
         }
         if (listed.stdoutDropped > 0) {
           return {
             kind: "refused",
-            reason: `git ignores more paths in ${at} than ${LISTING_BYTES} bytes may list`,
+            reason: `git keeps more paths in ${at} than ${listingBytes} bytes may list`,
           } as const;
         }
+        // Each folder a kept file is in is kept, that the reader's walk goes into it. One listed with its slash is a
+        // repository of its own, which git doesn't go into: what's in it stays out.
         const files = new Set<string>();
         const folders = new Set<string>();
         for (const path of listed.stdout.toString("utf8").split("\0")) {
-          if (path.endsWith("/")) folders.add(path.slice(0, -1));
-          else if (path !== "") files.add(path);
+          if (path === "" || path.endsWith("/")) continue;
+          files.add(path);
+          for (let up = NodePath.posix.dirname(path); up !== "." && !folders.has(up);) {
+            folders.add(up);
+            up = NodePath.posix.dirname(up);
+          }
+        }
+        if (files.size > CAPTURE_BOUNDS.entries) {
+          return {
+            kind: "refused",
+            reason: `git keeps ${files.size} paths in ${at}, more than the ${CAPTURE_BOUNDS.entries} a capture takes`,
+          } as const;
         }
         return { kind: "listed", files, folders } as const;
       }),
@@ -519,9 +534,8 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
           }
           const call = { operation, cwd: input.cwd };
           const ceiling = platform === "linux" ? yield* ListingMemory : undefined;
-          const ignored = yield* ignoredIn(call, place.gitDir, place.at, ceiling);
-          if (ignored.kind === "refused")
-            return yield* refusal(operation, input.cwd, ignored.reason);
+          const kept = yield* keptIn(call, place.gitDir, place.at, ceiling, yield* ListingBytes);
+          if (kept.kind === "refused") return yield* refusal(operation, input.cwd, kept.reason);
           const previous =
             input.previousCheckpointRef === undefined
               ? null
@@ -536,7 +550,7 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
             when: Math.floor((yield* Clock.currentTimeMillis) / 1000),
             leaveOut: (path, folder) =>
               excluded.some((one) => path === one || path.startsWith(`${one}/`)) ||
-              (folder ? ignored.folders : ignored.files).has(path) ||
+              !(folder ? kept.folders : kept.files).has(path) ||
               (folder && nested(NodePath.join(place.at, path))),
           });
           if (captured.kind === "refused") {
