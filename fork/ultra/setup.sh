@@ -138,6 +138,11 @@ runuser -u "$ZONE_USER" -- mkdir -p -m 750 "/home/$ZONE_USER/projects/.worktrees
 # GIT_DIR), as T3's own git doesn't: one a VM left in a project, which unroute.py refuses too, would have git run in it
 # read its config (fork/adr/0006). Its user's own config, written as that user.
 runuser -u "$ZONE_USER" -- git -C / config --file "/home/$ZONE_USER/.gitconfig" safe.bareRepository explicit
+# A filter, diff or merge driver in the git config the zone's user reads is what an attribute a VM chose would have the
+# host's git run, once its project is unrouted: unroute.py refuses while one is defined (fork/adr/0007). Said, here.
+drivers=$(runuser -u "$ZONE_USER" -- env -i HOME="/home/$ZONE_USER" PATH=/usr/bin:/bin git -C / config --list \
+  --name-only --includes 2> /dev/null | grep -E '^(filter\..*\.(clean|smudge|process)|diff\..*\.(command|textconv)|merge\..*\.driver)$' || true)
+[ -z "$drivers" ] || echo "warning: $ZONE_USER's git config defines ${drivers//$'\n'/, }: unroute.py refuses while it does" >&2
 bash "$HERE/vm/install.sh"
 for unit in vm.socket vm@.service vm.slice; do
   sed -e "s#@ZONE@#$INVAPP_ZONE#g" "$HERE/vm/invz-$unit" > "/etc/systemd/system/.invz-$INVAPP_ZONE-$unit"

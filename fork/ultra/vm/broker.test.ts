@@ -2432,6 +2432,40 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "zone setup says where its user's git config defines a driver, by unroute.py's own pattern",
+  () => {
+    const pattern = /^DRIVER = re\.compile\(r"(.*)", re\.S\)$/m.exec(
+      NodeFS.readFileSync(NodePath.join(HERE, "unroute.py"), "utf8"),
+    )?.[1];
+    NodeAssert.ok(pattern, "unroute.py's DRIVER");
+    const setup = NodeFS.readFileSync(NodePath.join(HERE, "../setup.sh"), "utf8");
+    NodeAssert.ok(setup.includes(`grep -E '^(${pattern})$'`), "setup.sh greps by it");
+    NodeAssert.match(setup, /^\[ -z "\$drivers" \] \|\| echo "warning: /m);
+    // The keys that name a driver's program, and none else.
+    const driver = new RegExp(`^(${pattern})$`, "s");
+    for (const key of [
+      "filter.lfs.clean",
+      "filter.lfs.smudge",
+      "filter.lfs.process",
+      "diff.x.textconv",
+      "diff.a.b.command",
+      "merge.x.driver",
+    ]) {
+      NodeAssert.ok(driver.test(key), key);
+    }
+    for (const key of [
+      "filter.lfs.required",
+      "diff.colormoved",
+      "diff.external",
+      "merge.tool",
+      "user.name",
+    ]) {
+      NodeAssert.ok(!driver.test(key), key);
+    }
+  },
+);
+
+NodeTest.test(
   "unroute.py touches nothing for a project its route file doesn't route, or while that file can't be trusted",
   ONLY_LINUX,
   async () => {
