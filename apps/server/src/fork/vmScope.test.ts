@@ -14,6 +14,7 @@ import {
   type OrchestrationV2AppThread,
   type ServerProvider,
   type TextGenerationError,
+  WorkspaceFoldersError,
 } from "@t3tools/contracts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import {
@@ -302,8 +303,9 @@ describe("a project's agents in its microVM", () => {
         // passes for a git directory, then links .git/worktrees into it, or points .git's commondir at it. The host's
         // git, making a thread's worktree, writes it a gitdir in the project with no .git in its path.
         for (const [how, written] of [
-          ["link", "/web/x/feature"],
-          ["commondir", "/web/worktrees/feature"],
+          // Newer git (2.49 here) writes the link's target; 2.47 and older, the path through the link.
+          ["link", /\/web\/(?:x|\.git\/worktrees)\/feature\n$/],
+          ["commondir", /\/web\/worktrees\/feature\n$/],
         ] as const) {
           const w = world();
           const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME, top: w.root });
@@ -334,7 +336,7 @@ describe("a project's agents in its microVM", () => {
           NodeFS.mkdirSync(NodePath.dirname(feature), { recursive: true });
           git(w.project, "worktree", "add", "-q", "-b", "feature", feature);
           const dotgit = NodePath.join(feature, ".git");
-          assert.match(NodeFS.readFileSync(dotgit, "utf8"), new RegExp(`${written}\\n$`));
+          assert.match(NodeFS.readFileSync(dotgit, "utf8"), written);
           // Invincible-Agent, another provider's session, a terminal: none of them on the host.
           yield* placed(feature);
           if (how !== "link") continue;
@@ -881,10 +883,12 @@ describe("text generation in a routed project", () => {
 /** A thread's runtime policy as the server resolves it (layerFromProjectStore), in `root` with the given folders. */
 const policyFor = (
   root: string,
-  workspace: {
-    readonly folders: ReadonlyArray<string>;
-    readonly extraRoots: ReadonlyArray<string>;
-  },
+  workspace:
+    | {
+        readonly folders: ReadonlyArray<string>;
+        readonly extraRoots: ReadonlyArray<string>;
+      }
+    | "unreadable",
 ) => {
   const projectId = ProjectId.make("project:vm-scope");
   const threadId = ThreadId.make("thread:vm-scope");
@@ -923,14 +927,21 @@ const policyFor = (
         Layer.provide(
           Layer.mock(WorkspaceFolders.WorkspaceFolders)({
             forThread: () =>
-              Effect.succeed({
-                folders: workspace.folders.map((path) => ({
-                  name: NodePath.basename(path),
-                  path,
-                  isGitRepository: true,
-                })),
-                extraRoots: workspace.extraRoots,
-              }),
+              workspace === "unreadable"
+                ? Effect.fail(
+                    new WorkspaceFoldersError({
+                      operation: "list",
+                      detail: "the thread's folders can't be read",
+                    }),
+                  )
+                : Effect.succeed({
+                    folders: workspace.folders.map((path) => ({
+                      name: NodePath.basename(path),
+                      path,
+                      isGitRepository: true,
+                    })),
+                    extraRoots: workspace.extraRoots,
+                  }),
           }),
         ),
         Layer.provide(
@@ -997,6 +1008,29 @@ describe("a thread with several folders", () => {
         assert.equal(inside.cwd, w.project);
         const apart = yield* policyFor(other, { folders: [elsewhere], extraRoots: [elsewhere] });
         assert.deepStrictEqual(apart.workspace?.extraRoots, [elsewhere]);
+      }).pipe(
+        Effect.provideService(HostProcess.Environment, {
+          ...process.env,
+          INVAPP_VM_ROUTE: w.routeFile,
+        }),
+        Effect.provideService(RouteOwner, ME),
+        Effect.provideService(RouteTop, w.root),
+      );
+    },
+  );
+
+  onPosix(
+    "where its folders can't be read, its turn runs in its own folder alone, placed as that folder is",
+    () => {
+      const w = world();
+      const other = NodePath.join(w.projects, "other");
+      return Effect.gen(function* () {
+        // Upstream's fallback, in a zone with a route: not refused, and handed no folder but its own, on either side.
+        for (const cwd of [w.project, other]) {
+          const policy = yield* policyFor(cwd, "unreadable");
+          assert.equal(policy.cwd, cwd);
+          assert.isUndefined(policy.workspace);
+        }
       }).pipe(
         Effect.provideService(HostProcess.Environment, {
           ...process.env,

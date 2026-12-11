@@ -1185,6 +1185,34 @@ NodeTest.test(
   },
 );
 
+// A repository at /, which only root can make: the test makes one, so it runs as root in a throwaway container alone,
+// and never where / has a .git already (as fork/ultra/vm/broker.test.ts's ROOT_REPOSITORY).
+const ROOT_REPOSITORY =
+  process.getuid?.() !== 0 ||
+  !["/.dockerenv", "/run/.containerenv"].some((file) => NodeFS.existsSync(file))
+    ? { skip: "run as root in a throwaway container: the test makes a repository at /" }
+    : NodeFS.existsSync("/.git")
+      ? { skip: "/ has a .git of its own, which the test leaves alone" }
+      : {};
+
+NodeTest.test(
+  "in a routed project, the workflows' git reads no repository above its own probes: one at / whose config git can't read",
+  ROOT_REPOSITORY,
+  async () => {
+    const { root, project, cleanup } = repository();
+    try {
+      NodeChildProcess.execFileSync("git", ["init", "-q", "/"]);
+      NodeFS.writeFileSync("/.git/config", "[core\n");
+      await routed(root, project, undefined, async () => {
+        NodeAssert.equal(hostGitEnv(project, {}).GIT_DIR, NodePath.join(project, ".git"));
+      });
+    } finally {
+      NodeFS.rmSync("/.git", { recursive: true, force: true });
+      cleanup();
+    }
+  },
+);
+
 NodeTest.test(
   "in a routed project, the workflows' git takes a worktree's record only where its checkout names it back: a repository made where a worktree was is its own",
   async () => {

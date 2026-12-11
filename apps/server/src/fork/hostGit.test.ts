@@ -192,12 +192,20 @@ describe("host git in a routed project runs nothing the VM could have written", 
         // The host's own ssh command, which routed git uses in place of the repository's: a trap of the test's, so no ssh
         // runs, and its running shows git got as far as ssh.
         const hostSsh = w.trap("host-ssh-command");
-        NodeFS.writeFileSync(USER_CONFIG, `${IDENTITY}[core]\n\tsshCommand = ${hostSsh.script}\n`);
-        try {
-          yield* routed.run(w.project, ["ls-remote", "ssh://host.invalid/x.git"]);
-        } finally {
-          NodeFS.writeFileSync(USER_CONFIG, IDENTITY);
-        }
+        yield* Effect.acquireUseRelease(
+          Effect.sync(() =>
+            NodeFS.writeFileSync(
+              USER_CONFIG,
+              `${IDENTITY}[core]\n\tsshCommand = ${hostSsh.script}\n`,
+            ),
+          ),
+          // An inherited GIT_SSH_COMMAND outranks every config's (vp hands it to tests): none for this call.
+          () =>
+            routed.run(w.project, ["ls-remote", "ssh://host.invalid/x.git"], {
+              env: { GIT_SSH_COMMAND: undefined, GIT_SSH: undefined },
+            }),
+          () => Effect.sync(() => NodeFS.writeFileSync(USER_CONFIG, IDENTITY)),
+        );
         assert.isTrue(hostSsh.ran(), "the host's own ssh command, in the repository's place");
         yield* routed.run(w.project, ["credential", "fill"], {
           stdin: "protocol=https\nhost=host.invalid\n\n",
@@ -789,6 +797,39 @@ describe("host git in a routed project finds its repository by what it checked",
   );
 });
 
+// A repository at /, which only root can make: the test makes one, so it runs as root in a throwaway container alone,
+// and never where / has a .git already (as fork/ultra/vm/broker.test.ts's ROOT_REPOSITORY).
+const ROOT_REPOSITORY =
+  ME === 0 &&
+  ["/.dockerenv", "/run/.containerenv"].some((file) => NodeFS.existsSync(file)) &&
+  !NodeFS.existsSync("/.git");
+
+describe("host git in a routed project reads no repository above its own probes", () => {
+  it.effect.runIf(ROOT_REPOSITORY)(
+    "one at / whose config git can't read: the host's own config and the repository's hash are read all the same",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const routed = yield* hostGit(w.routeFile);
+        const status = yield* Effect.acquireUseRelease(
+          Effect.sync(() => {
+            // A user config of its own, so the host's own config is read again rather than taken as read.
+            NodeFS.writeFileSync(USER_CONFIG, `${IDENTITY}# ${w.root}\n`);
+            NodeChildProcess.execFileSync("git", ["init", "-q", "/"]);
+            NodeFS.writeFileSync("/.git/config", "[core\n");
+          }),
+          () => routed.run(w.project, ["status", "--porcelain"]),
+          () =>
+            Effect.sync(() => {
+              NodeFS.rmSync("/.git", { recursive: true, force: true });
+              NodeFS.writeFileSync(USER_CONFIG, IDENTITY);
+            }),
+        );
+        assert.equal(status.exitCode, 0, status.stderr);
+      }),
+  );
+});
+
 describe("host git elsewhere is as it was", () => {
   it.effect("an unrouted project keeps its hooks; no route file, nothing changes", () =>
     Effect.gen(function* () {
@@ -964,7 +1005,7 @@ const NOT_ROUTED: ReadonlyArray<readonly [site: string, why: string]> = [
   ['apps/server/src/checkpointing/CheckpointStore.ts vcsRegistry.get("git"', "a driver's name"],
   [
     'apps/server/src/fork/hostGit.ts NodeChildProcess.execFile("git"',
-    "the layer's own: git's version and the host's own config, from / with no repository",
+    "the layer's own probes: git's version, and the host's own config and a repository's hash from an empty folder, with no repository above it read",
   ],
   ["apps/server/src/fork/hostGit.ts placementOf(", "the driver's call, which it places"],
   [
@@ -1092,9 +1133,9 @@ describe("every git the workflows run goes through their host-git.mjs", () => {
       layer,
       /export const spawnGit = \(cwd, args, env, options\) =>\s*NodeChildProcess\.spawn\(\s*"git",\s*\[\.\.\.HOST_GIT, \.\.\.args\],\s*\{\s*\.\.\.options,\s*cwd,\s*env: hostGitEnv\(cwd, env\),?\s*\},?\s*\);/,
     );
-    // Those two; git's version and the host's own config, read from / with no repository; and the repository's hash, read
-    // from its config file alone.
-    assert.strictEqual([...layer.matchAll(/NodeChildProcess\.\w+\(\s*"git"/g)].length, 5);
+    // Those two; git's version; and gitNowhere's, for the host's own config and the repository's hash, from an empty
+    // folder with no repository above it read.
+    assert.strictEqual([...layer.matchAll(/NodeChildProcess\.\w+\(\s*"git"/g)].length, 4);
   });
 
   it("the route file is root's for every caller but the tests: none of the workflows' source names its stand-in", () => {
