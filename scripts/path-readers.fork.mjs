@@ -35,6 +35,12 @@ export function pathReaderTests(root, files) {
     ],
     { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
   );
+  // Exit 1 is no match; anything else is a search that didn't run, and a check that passed on it would prove nothing.
+  if (grep.error !== undefined || (grep.status !== 0 && grep.status !== 1)) {
+    throw new Error(
+      `git grep for the tests reading the changed files failed: ${(grep.stderr ?? "").trim()}`,
+    );
+  }
   const found = new Set();
   for (const test of grep.stdout.split("\n").filter(Boolean)) {
     if (changed.has(test) || FILTERED.has(test) || !NodeFS.existsSync(NodePath.join(root, test)))
@@ -42,7 +48,7 @@ export function pathReaderTests(root, files) {
     const source = NodeFS.readFileSync(NodePath.join(root, test), "utf8");
     for (const [, imported, quoted] of source.matchAll(QUOTED)) {
       if (imported !== undefined) continue;
-      const named = quoted.startsWith(".")
+      const named = /^\.\.?\//.test(quoted)
         ? NodePath.posix.normalize(NodePath.posix.join(NodePath.posix.dirname(test), quoted))
         : NodePath.posix.normalize(quoted);
       if (changed.has(named)) {

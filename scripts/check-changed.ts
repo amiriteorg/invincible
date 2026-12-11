@@ -523,7 +523,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
         files: ReadonlyArray<string>,
       ) => ReadonlyArray<string>;
     } = yield* Effect.promise(() => import(readers.href));
-    for (const test of fork.pathReaderTests(root, present)) tests.add(test);
+    // All changed files: a test that reads one deleted or renamed away is one to run.
+    for (const test of fork.pathReaderTests(root, files)) tests.add(test);
   }
   // It reads files other than the ones beside it, so no changed file selects it.
   if (affected.includes("t3")) tests.add("apps/server/src/provider/AgentContextBudget.test.ts");
