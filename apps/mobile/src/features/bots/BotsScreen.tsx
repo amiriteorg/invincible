@@ -27,8 +27,13 @@ import { useEnvironmentPresentation } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOpenThread } from "../threads/thread-inspector-navigation";
-import { botCardSummary, botsRouteProject, botsScreenState } from "./botsScreenModel";
-import { sendToKeeperlessRoom } from "./roomSend";
+import {
+  botCardSummary,
+  botsRouteProject,
+  botsScreenState,
+  roomSentSummary,
+} from "./botsScreenModel";
+import { sendToKeeperlessRoom, warnIfRoomPostFailed } from "./roomSend";
 
 export type BotsParams = {
   readonly environmentId: string;
@@ -161,6 +166,10 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
   const [draft, setDraftState] = useState("");
   const draftRef = useRef("");
   const pendingKeyRef = useRef<PendingRoomSendKey | null>(null);
+  const [lastSent, setLastSent] = useState<{
+    readonly summary: string;
+    readonly runId: string;
+  } | null>(null);
   const setDraft = (text: string) => {
     draftRef.current = text;
     setDraftState(text);
@@ -203,6 +212,12 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
     });
     pendingKeyRef.current = outcome.pendingKey;
     setSending(false);
+    if (outcome.runId !== undefined) {
+      setLastSent({
+        summary: roomSentSummary({ kind: "message", postFailed: outcome.postFailed === true }),
+        runId: outcome.runId,
+      });
+    }
     if (outcome.sent) query.refresh();
   };
 
@@ -219,6 +234,17 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
       stoppingRef.current.delete(target);
       setStopping(new Set(stoppingRef.current));
       if (AsyncResult.isFailure(result)) Dialog.alert("Could not stop", failureText(result));
+      else {
+        setLastSent({
+          summary: roomSentSummary({
+            kind: "stop",
+            bot: botName,
+            postFailed: result.value.posted === false && result.value.postError !== undefined,
+          }),
+          runId: result.value.runId,
+        });
+        warnIfRoomPostFailed(result.value, (title, detail) => Dialog.alert(title, detail));
+      }
       query.refresh();
     });
   };
@@ -399,7 +425,27 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
                       submitTitle="Send"
                     />
                   </View>
-                  <View className="flex-row justify-end">
+                  <View className="flex-row items-center justify-between gap-2">
+                    {lastSent === null ? (
+                      <View />
+                    ) : (
+                      <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-x-1">
+                        <Text className="text-sm text-foreground-muted">{`${lastSent.summary}.`}</Text>
+                        <Button
+                          tone="text"
+                          size="compact"
+                          label="View run"
+                          onPress={() =>
+                            navigation.dispatch(
+                              StackActions.push("WorkflowRun", {
+                                environmentId,
+                                runId: lastSent.runId,
+                              }),
+                            )
+                          }
+                        />
+                      </View>
+                    )}
                     <Button
                       label={sending ? "Sending…" : "Send"}
                       loading={sending}

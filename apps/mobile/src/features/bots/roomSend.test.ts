@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { draftHasNonText, keeperlessRoomProject, sendToKeeperlessRoom } from "./roomSend";
+import {
+  draftHasNonText,
+  keeperlessRoomProject,
+  sendToKeeperlessRoom,
+  warnIfRoomPostFailed,
+} from "./roomSend";
 
 const ports = (overrides: Partial<Parameters<typeof sendToKeeperlessRoom>[0]> = {}) => {
   const log: Array<string> = [];
@@ -34,6 +39,16 @@ describe("a keeper-less room's send from the phone", () => {
     expect(outcome.pendingKey).toBeNull();
     expect(log).toEqual(["draft:", "send:@docs check the setup:room-key-1"]);
     expect(draft()).toBe("");
+  });
+
+  it("returns the run a sent message started, for the Bots screen's View run, and none when nothing was sent", async () => {
+    const sent = ports({ send: async () => ({ ok: true, runId: "run-room-1" }) });
+    expect(await sendToKeeperlessRoom(sent.input)).toMatchObject({
+      sent: true,
+      runId: "run-room-1",
+    });
+    const failed = ports({ send: async () => ({ ok: false, error: "server unreachable" }) });
+    expect(await sendToKeeperlessRoom(failed.input)).not.toHaveProperty("runId");
   });
 
   it("refuses attachments or context, keeping the draft, as bots.send takes text only", async () => {
@@ -139,5 +154,34 @@ describe("the phone composer's room branch", () => {
     expect(draftHasNonText({ attachments: [], context: undefined })).toBe(false);
     expect(draftHasNonText({ attachments: [{}], context: undefined })).toBe(true);
     expect(draftHasNonText({ attachments: [], context: {} })).toBe(true);
+  });
+});
+
+describe("a Stop sent from the Bots screen", () => {
+  it("warns, as a message does, when its run started but its post didn't reach the room", () => {
+    const log: Array<string> = [];
+    const alert = (title: string, detail: string) => log.push(`${title}:${detail}`);
+    warnIfRoomPostFailed({ runId: "run-1" }, alert);
+    warnIfRoomPostFailed({ runId: "run-2", posted: true }, alert);
+    expect(log).toEqual([]);
+    warnIfRoomPostFailed({ runId: "run-3", posted: false, postError: "room thread locked" }, alert);
+    expect(log).toEqual([
+      "Room message started, but thread post failed:Room run run-3 started, but posting to the room thread failed: room thread locked",
+    ]);
+  });
+});
+
+describe("a room message whose run started but whose post failed", () => {
+  it("says so in its outcome, for the Bots screen's line", async () => {
+    const failedPost = ports({
+      send: async () => ({ ok: true, runId: "run-1", postError: "room thread locked" }),
+    });
+    expect(await sendToKeeperlessRoom(failedPost.input)).toMatchObject({
+      sent: true,
+      runId: "run-1",
+      postFailed: true,
+    });
+    const posted = ports({ send: async () => ({ ok: true, runId: "run-2" }) });
+    expect(await sendToKeeperlessRoom(posted.input)).not.toHaveProperty("postFailed");
   });
 });
