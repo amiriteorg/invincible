@@ -25,7 +25,7 @@ import {
   resetTo,
   worktreePool,
 } from "./lib/worktree.mjs";
-import { hostGitEnv, routeOwnerForTests, tooOldForAttributes } from "./lib/host-git.mjs";
+import { execGit, hostGitEnv, routeOwnerForTests, tooOldForAttributes } from "./lib/host-git.mjs";
 import { readTree } from "./lib/run-checks.mjs";
 
 // The lib's merges commit as git's config names someone; a test machine may name nobody, or sign.
@@ -76,6 +76,26 @@ const repository = () => {
     cleanup: () => NodeFS.rmSync(root, { recursive: true, force: true }),
   };
 };
+
+NodeTest.test(
+  "the workflows' git ends at its deadline, though a loose object it opens is a FIFO the VM planted",
+  async () => {
+    const { project, git, cleanup } = repository();
+    try {
+      // HEAD's commit, a FIFO: git opens it to read, and waits for a writer that never comes.
+      const head = git(project, "rev-parse", "HEAD");
+      const loose = NodePath.join(project, ".git/objects", head.slice(0, 2), head.slice(2));
+      NodeFS.rmSync(loose);
+      NodeChildProcess.execFileSync("mkfifo", [loose]);
+      const ended = await new Promise<Error | null>((resolve) =>
+        execGit(project, ["cat-file", "-p", head], process.env, (error) => resolve(error), 1_500),
+      );
+      NodeAssert.match(String(ended?.message), /^git cat-file: no end in 2 s, so it was stopped$/);
+    } finally {
+      cleanup();
+    }
+  },
+);
 
 NodeTest.test(
   "a worktree is made from a commit that no branch is at, on a new branch",

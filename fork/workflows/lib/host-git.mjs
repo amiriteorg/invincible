@@ -534,16 +534,30 @@ export function hostGitEnv(cwd, env) {
   };
 }
 
+// What one of the workflows' git calls may take, a fetch of a large repository too: a FIFO a VM planted as a loose
+// object, which no walk of .git reads, holds git with no end of its own (ADR 6).
+export const GIT_DEADLINE_MS = 10 * 60 * 1000;
+
 /**
- * `git args` in `cwd`, as `execFile` runs it, with `env` as hostGitEnv places it there. The workflows run git here and
- * in spawnGit alone (apps/server/src/fork/hostGit.test.ts fails on any other). Throws where git there is refused.
+ * `git args` in `cwd`, as `execFile` runs it, with `env` as hostGitEnv places it there, killed past `deadlineMs`. The
+ * workflows run git here and in spawnGit alone (apps/server/src/fork/hostGit.test.ts fails on any other). Throws where
+ * git there is refused.
  */
-export const execGit = (cwd, args, env, done) =>
+export const execGit = (cwd, args, env, done, deadlineMs = GIT_DEADLINE_MS) =>
   NodeChildProcess.execFile(
     "git",
     [...HOST_GIT, ...args],
-    { cwd, env: hostGitEnv(cwd, env) },
-    done,
+    { cwd, env: hostGitEnv(cwd, env), timeout: deadlineMs, killSignal: "SIGKILL" },
+    (error, stdout, stderr) =>
+      done(
+        error?.killed
+          ? Object.assign(error, {
+              message: `git ${args[0]}: no end in ${Math.round(deadlineMs / 1000)} s, so it was stopped`,
+            })
+          : error,
+        stdout,
+        stderr,
+      ),
   );
 
 /** `git args` in `cwd`, as `spawn` starts it with `options`, with `env` as hostGitEnv places it there. Throws likewise. */
