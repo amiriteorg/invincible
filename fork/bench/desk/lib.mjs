@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
+import * as NodePath from "node:path";
 // playwright-core resolves from the checkout's scripts package.
 const require = NodeModule.createRequire(new URL("../../../scripts/package.json", import.meta.url));
 export const { chromium } = require("playwright-core");
@@ -9,7 +10,17 @@ export const APP =
   process.env.BENCH_APP ?? "/Applications/Invincible Desk.app/Contents/MacOS/Invincible";
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export function launch(home, port, extraArgs = []) {
+export function launch(homeArg, port, extraArgs = []) {
+  const home = NodePath.resolve(homeArg);
+  // A debugging port already answering could be another app's: the harness would drive that one.
+  try {
+    NodeChildProcess.execFileSync("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN"], {
+      stdio: "ignore",
+    });
+    throw new Error(`port ${port} is already listening; stop that process or pick another port`);
+  } catch (error) {
+    if (error.status !== 1) throw error;
+  }
   // Own temp dir: the backend's compile cache lives under TMPDIR, shared with the owner's app otherwise.
   NodeFS.mkdirSync(`${home}/tmp`, { recursive: true });
   const env = {

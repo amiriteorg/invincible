@@ -3,10 +3,14 @@
 set -euo pipefail
 ROOT=${1:?seed.sh <scratch-root> [turns]}; TURNS=${2:-40}
 CO=$(cd "$(dirname "$0")/../../.." && pwd)
+# A new folder only: nothing that exists is ever replaced or removed.
+if [ -e "$ROOT" ]; then echo "seed.sh: $ROOT exists; name a new folder" >&2; exit 2; fi
+mkdir -p "$ROOT"; ROOT=$(cd "$ROOT" && pwd)
 H=$ROOT/home; BASE=$H/.invincible-app; PROJ=$H/project
-# Only a root this script made (or none) is replaced: a typo must not empty someone's folder.
-if [ -e "$ROOT" ] && [ ! -f "$ROOT/seeded.txt" ]; then echo "seed.sh: $ROOT exists and isn't a seeded root" >&2; exit 2; fi
-rm -rf "$ROOT"; mkdir -p "$BASE/userdata" "$PROJ" "$H/bin" "$H/tmp"
+mkdir -p "$BASE/userdata" "$PROJ" "$H/bin" "$H/tmp"
+# Everything from here, git included, sees only the scratch home: no owner config, hooks or signing.
+export HOME=$H TMPDIR=$H/tmp/ GIT_CONFIG_NOSYSTEM=1
+unset XDG_CONFIG_HOME $(env | sed -n 's/^\(GIT_[A-Z_]*\)=.*/\1/p' | grep -vx GIT_CONFIG_NOSYSTEM)
 NODE=$(command -v node)
 printf '#!/bin/sh\necho "no model" >&2; exit 1\n' > "$H/bin/no-model"; chmod +x "$H/bin/no-model"
 cat > "$BASE/userdata/settings.json" <<JSON
@@ -18,8 +22,8 @@ cat > "$BASE/userdata/settings.json" <<JSON
   "opencode":{"driver":"opencode","enabled":false},"antigravity":{"driver":"antigravity","enabled":false},
   "devReplay":{"displayName":"Replay (dev)","driver":"acpRegistry","config":{"source":"local","commandPath":"$NODE","commandArgs":["$CO/apps/server/scripts/dev-replay-agent.ts"]}}}}
 JSON
-( cd "$PROJ" && git -c init.defaultRefFormat=files init -q -b main && echo "# bench" > README.md && git add . && git -c user.email=bench@example.invalid -c user.name=bench commit -qm init )
-export HOME=$H TMPDIR=$H/tmp/ PATH=$H/bin:$PATH T3CODE_DEV_SEED=0 T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD=0 OTEL_SDK_DISABLED=true
+( cd "$PROJ" && git -c init.defaultRefFormat=files init -q -b main && echo "# bench" > README.md && git add . && git -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.email=bench@example.invalid -c user.name=bench commit -qm init )
+export PATH=$H/bin:$PATH T3CODE_DEV_SEED=0 T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD=0 OTEL_SDK_DISABLED=true
 unset T3CODE_HOME INVAPP_HOME VITE_HTTP_URL VITE_WS_URL
 PORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
 cd $CO/apps/server
@@ -39,7 +43,8 @@ start() { # title model
   echo "$out" | python3 -c 'import sys,json,re; t=sys.stdin.read(); m=re.search(r"\{.*\}", t, re.S); print(json.loads(m.group(0))["threadId"])'
 }
 LONG=$(start "Bench long" bench-heavy)
-for t in $(seq 2 $TURNS); do cli thread send "$LONG" "Turn $t" --wait --json >/dev/null 2>&1 || true; done
+# A failed turn stops the seed (set -e) with its error shown, so seeded.txt marks only a full workload.
+for t in $(seq 2 $TURNS); do cli thread send "$LONG" "Turn $t" --wait --json >/dev/null; done
 for n in a b c; do start "Bench short $n" multi-turn >/dev/null; done
 echo "long=$LONG" > "$ROOT/seeded.txt"
 cli thread show "$LONG" --messages 0 --json | head -c 400; echo
