@@ -2081,6 +2081,58 @@ describe("a routed project's checkpoints read nothing in place", () => {
   );
 });
 
+describe("a link the VM makes in a routed project's folders never makes a call there unrouted", () => {
+  it.effect(
+    "a checkpoint capture or restore, and a git call, through one at a worktree's place or a folder's, are refused",
+    () =>
+      Effect.gen(function* () {
+        for (const at of [".worktrees/web/t1", "web/vendor"]) {
+          const w = world();
+          // A host repository elsewhere, with a file the driver's own restore would overwrite.
+          const elsewhere = NodePath.join(w.root, "elsewhere");
+          NodeFS.mkdirSync(elsewhere);
+          git(elsewhere, "init", "-q", "-b", "main");
+          NodeFS.writeFileSync(NodePath.join(elsewhere, "host.txt"), "host's own\n");
+          git(elsewhere, "add", "host.txt");
+          git(elsewhere, "commit", "-q", "-m", "host");
+          const link = NodePath.join(w.projects, at);
+          NodeFS.symlinkSync(elsewhere, link);
+          const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+          const said = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+            Effect.gen(function* () {
+              return {
+                captured: yield* Effect.exit(
+                  checkpoints.captureCheckpoint({ cwd: link, checkpointRef: ref }),
+                ),
+                restored: yield* Effect.exit(
+                  checkpoints.restoreCheckpoint({
+                    cwd: link,
+                    checkpointRef: ref,
+                    fallbackToHead: true,
+                  }),
+                ),
+              };
+            }),
+          );
+          const routed = yield* hostGit(w.routeFile);
+          const ran = yield* Effect.exit(routed.run(link, ["status", "--porcelain"]));
+          for (const exit of [said.captured, said.restored, ran]) {
+            refusal(exit, /has a link in it, which its VM could have made/);
+          }
+          assert.equal(
+            NodeFS.readFileSync(NodePath.join(elsewhere, "host.txt"), "utf8"),
+            "host's own\n",
+          );
+          assert.equal(
+            git(elsewhere, "for-each-ref", "refs/t3"),
+            "",
+            "a checkpoint was written there",
+          );
+        }
+      }),
+  );
+});
+
 describe("a routed capture never takes a fetch it can't read for none", () => {
   it.effect("the VM's HEAD, fetched, its tree gone: the capture is refused", () =>
     Effect.gen(function* () {

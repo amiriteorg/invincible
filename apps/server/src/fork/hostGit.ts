@@ -17,7 +17,16 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
-import { inside, loadRoutes, real, RouteOwner, RouteTop, small, type Routed } from "./vmScope.ts";
+import {
+  inside,
+  linkedIn,
+  loadRoutes,
+  real,
+  RouteOwner,
+  RouteTop,
+  small,
+  type Routed,
+} from "./vmScope.ts";
 
 const REFUSED = 78;
 // What a probe of the host's own git (its version, its config, a repository's object format or hooks) may take: past
@@ -706,6 +715,11 @@ const placementOf = Effect.fnUntraced(function* (input: GitInput, options: Placi
   const { folder, named, explicit } = wherever(input);
   const written = writtenIn(input, folder, platform, routes.routes);
   if (written !== null) return refused(written);
+  // A link the VM made in a route's folders would place the call outside every route, as though none named it.
+  for (const path of [folder, ...named]) {
+    const linked = linkedIn(path, real(path) ?? NodePath.resolve(path), routes.routes);
+    if (linked !== null) return refused(linked);
+  }
   const places = [folder, ...named].map((path) => placeOf(real(path) ?? path, routes.routes));
   const refusal = places.find((place) => place.kind === "refused");
   if (refusal?.kind === "refused") return refused(refusal.reason);

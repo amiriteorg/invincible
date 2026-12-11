@@ -365,7 +365,7 @@ function placeOf(
  * them, which the VM could have made, leads elsewhere. Routes are real paths, so a link above them (the zone's) is no
  * such link. Null where there's none.
  */
-function linkedIn(given: string, at: string, routes: ReadonlyArray<Routed>): string | null {
+export function linkedIn(given: string, at: string, routes: ReadonlyArray<Routed>): string | null {
   const named = NodePath.resolve(given);
   if (named === at) return null;
   const route = routes.find(
@@ -535,6 +535,9 @@ export const routedProjectOf = Effect.fnUntraced(function* (cwd: string) {
       reason: `${cwd} can't be resolved, and this zone routes agents to VMs`,
     } as const;
   }
+  // A link the VM made would lead the call outside every route, as though no route named it.
+  const linked = linkedIn(cwd, at, routes.routes);
+  if (linked !== null) return { kind: "refused", reason: linked } as const;
   const place = placeOf(at, routes.routes);
   if (place === null) return { kind: "unrouted" } as const;
   if ("ambiguous" in place) {
