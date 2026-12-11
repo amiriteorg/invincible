@@ -27,11 +27,9 @@ ANSWER = 300.0
 KILL_WAIT = 10.0
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 REFUSED = 78
-# Sandbox step 2b sets it, once the host is hardened for a routed project (fork/adr/0005, "Not covered today"): the
-# host's git there, T3's and the workflows' (hooks, fsmonitor, a worktree's commondir and config.worktree, submodules'
-# git); text generation run with the project's own settings; the checks gate; a thread's other folders; and MCP servers'
-# env and headers in the ACP session. Until then no VM starts through here, and the broker starts none for an ask that
-# doesn't say so ("hostHardened").
+# Set once the host's git is sound in a routed project (fork/adr/0005, "Not covered yet"): it follows links the VM makes
+# in .git, and the VM can race its checks, so sandbox step 2b's hardening isn't enough. Until then no VM starts through
+# here, and the broker starts none for an ask that doesn't say so ("hostHardened").
 HOST_HARDENED = False
 STOPS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
@@ -130,15 +128,20 @@ def pump_stdin(link):
         return
 
 
+def ended_later():
+    time.sleep(KILL_WAIT)
+    os._exit(1)
+
+
 def stopper(link, woken):
-    """K at the first stop, and this ended KILL_WAIT later however the kill goes, its connection with it."""
+    """K at the first stop, and this ended KILL_WAIT later however the kill goes, its connection with it: the wait starts
+    before K is sent, which a broker that reads nothing could hold, with the stdin pump's send, forever."""
     os.read(woken, 1)
+    threading.Thread(target=ended_later, daemon=True).start()
     try:
         link.send("K")
     except OSError:
         pass
-    time.sleep(KILL_WAIT)
-    os._exit(1)
 
 
 def main(argv):
@@ -146,7 +149,7 @@ def main(argv):
         refuse("usage: client.py <route file> <project>")
     route_file, project = argv[1], argv[2]
     if not HOST_HARDENED:
-        refuse("no VM until the host is hardened for it: sandbox PR 2b")
+        refuse("no VM until the host is hardened for it: fork/adr/0005, not covered yet")
     try:
         address, command, fixed, keys = route_for(route_file, project)
     except Refused as why:
@@ -157,6 +160,10 @@ def main(argv):
         refuse(f"{cwd} isn't in the project or its worktrees")
     env = dict(fixed)
     env.update({key: os.environ[key] for key in keys if key in os.environ})
+    # Sent as one frame, so checked before the broker is asked anything.
+    env_body = json.dumps(env).encode()
+    if len(env_body) > FRAME_MAX:
+        refuse(f"the route's environment is {len(env_body)} bytes, more than a frame may hold ({FRAME_MAX})")
 
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
@@ -183,7 +190,10 @@ def main(argv):
     for signum in STOPS:
         signal.signal(signum, lambda _signum, _frame: None)
     sock.settimeout(None)
-    link.send("E", json.dumps(env).encode())
+    try:
+        link.send("E", env_body)
+    except OSError as error:
+        refuse(f"the project's VM went before the command's environment reached it: {error}")
     threading.Thread(target=stopper, args=(link, woken), daemon=True).start()
     threading.Thread(target=pump_stdin, args=(link,), daemon=True).start()
 
@@ -197,9 +207,13 @@ def main(argv):
             print("invz-vm client: the broker ended the connection", file=sys.stderr, flush=True)
             return 1
         kind, size = chr(head[0]), struct.unpack(">I", head[1:])[0]
-        # Its size first: a frame longer than one may be is never read, nor waited for.
+        # Its header first: a frame the client can't take is never read, nor waited for.
         if size > FRAME_MAX:
             refuse(f"a {kind!r} frame of {size} bytes from the broker, longer than a frame may be")
+        if kind not in ("O", "X", "Z", "F", "S", "P"):
+            refuse(f"a frame of type {kind!r} from the broker, which sends none")
+        if kind == "Z" and size != 4:
+            refuse(f"the command's exit isn't 4 bytes but {size}: the broker's stream is broken")
         body = link.exact(size) if size else b""
         if body is None:
             print("invz-vm client: a broken frame from the broker", file=sys.stderr, flush=True)
@@ -211,15 +225,11 @@ def main(argv):
             err.write(body)
             err.flush()
         elif kind == "Z":
-            if size != 4:
-                refuse(f"the command's exit isn't 4 bytes but {size}: the broker's stream is broken")
             code = struct.unpack(">i", body)[0]
             return code if code >= 0 else 128 - code
         elif kind == "F":
             print(f"invz-vm client: the VM couldn't run it: {body.decode(errors='replace')}", file=sys.stderr, flush=True)
             return 1
-        elif kind not in ("S", "P"):
-            refuse(f"a frame of type {kind!r} from the broker, which sends none")
         # S and P (the supervisor's and the command's pids) are the broker's to use.
 
 

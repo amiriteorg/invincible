@@ -74,6 +74,8 @@ export interface AgentScopeCommand {
   readonly unit?: string | undefined;
   /** The POSIX shell that runs the launch script; hosts without /bin/sh resolve another. */
   readonly shell?: string | undefined;
+  /** The MCP servers, by name, a session of this launch may be given, where the scope limits them (a microVM's route). */
+  readonly mcpServers?: ReadonlyArray<string> | undefined;
 }
 
 export const AgentScope = Context.Reference<AgentScopeShape>("@t3tools/shared/AgentScope", {
