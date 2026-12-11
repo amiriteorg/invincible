@@ -3,9 +3,12 @@
 # zone's route sends to the VM (apps/server/src/fork/vmScope.ts). Root's copy, run with python3 -I. It runs nothing on the
 # host: a route it can't take ends it, saying why, with exit 78.
 #   client.py <route file> <project>
+#   client.py <route file> <project> --git-upload-pack
 # The route file is root's (/etc/invz-<zone>/vm-route.json): {"socket": ..., "routes": [{"project", "argv", "env", "pass"}]}.
 # The command is the project's entry's argv, run in the folder this was started in, which must be the project or its
 # worktrees; its environment is the entry's env, and the variables its pass names, from this process's own: nothing else.
+# With --git-upload-pack it is `git upload-pack --strict <project>` alone, in the project, with the entry's env and none
+# passed: what the host's own repository fetches the VM's commits through (fork/adr/0006, git-remote-invz).
 # It asks the zone's broker (broker.py) for it in one line and, once answered, speaks the supervisor's frames (sv.py): its
 # stdin goes as I and its end as C; O and X come back as stdout and stderr, Z as its exit. SIGTERM, SIGINT or SIGHUP send K
 # and wait for the end; however this ends, the end of its connection is the broker's sign to kill the command.
@@ -27,6 +30,7 @@ ANSWER = 300.0
 KILL_WAIT = 10.0
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 REFUSED = 78
+GIT_UPLOAD_PACK = "--git-upload-pack"
 # Set once the host's git is sound in a routed project (fork/adr/0005, "Not covered yet"): it follows links the VM makes
 # in .git, and the VM can race its checks, so sandbox step 2b's hardening isn't enough. Until then no VM starts through
 # here, and the broker starts none for an ask that doesn't say so ("hostHardened").
@@ -145,8 +149,9 @@ def stopper(link, woken):
 
 
 def main(argv):
-    if len(argv) != 3:
-        refuse("usage: client.py <route file> <project>")
+    upload_pack = len(argv) == 4 and argv[3] == GIT_UPLOAD_PACK
+    if len(argv) != 3 and not upload_pack:
+        refuse(f"usage: client.py <route file> <project> [{GIT_UPLOAD_PACK}]")
     route_file, project = argv[1], argv[2]
     if not HOST_HARDENED:
         refuse("no VM until the host is hardened for it: fork/adr/0005, not covered yet")
@@ -154,10 +159,13 @@ def main(argv):
         address, command, fixed, keys = route_for(route_file, project)
     except Refused as why:
         refuse(why)
-    cwd = os.getcwd()
-    worktrees = os.path.join(os.path.dirname(project), ".worktrees", os.path.basename(project))
-    if not (inside(cwd, project) or inside(cwd, worktrees)):
-        refuse(f"{cwd} isn't in the project or its worktrees")
+    if upload_pack:
+        command, keys, cwd = ["git", "upload-pack", "--strict", project], [], project
+    else:
+        cwd = os.getcwd()
+        worktrees = os.path.join(os.path.dirname(project), ".worktrees", os.path.basename(project))
+        if not (inside(cwd, project) or inside(cwd, worktrees)):
+            refuse(f"{cwd} isn't in the project or its worktrees")
     env = dict(fixed)
     env.update({key: os.environ[key] for key in keys if key in os.environ})
     # Sent as one frame, so checked before the broker is asked anything.

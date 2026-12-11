@@ -178,11 +178,23 @@ const SERVER_ENV = {
 
 function client(
   w: ReturnType<typeof world>,
-  options: { cwd?: string; project?: string; script?: string; signal?: AbortSignal } = {},
+  options: {
+    cwd?: string;
+    project?: string;
+    script?: string;
+    signal?: AbortSignal;
+    extra?: ReadonlyArray<string>;
+  } = {},
 ) {
   const child = NodeChildProcess.spawn(
     PYTHON,
-    ["-I", options.script ?? CLIENT, w.routeFile, options.project ?? w.project],
+    [
+      "-I",
+      options.script ?? CLIENT,
+      w.routeFile,
+      options.project ?? w.project,
+      ...(options.extra ?? []),
+    ],
     {
       cwd: options.cwd ?? w.project,
       env: SERVER_ENV,
@@ -255,6 +267,42 @@ NodeTest.test(
       NodeAssert.equal(run.out(), "out\n");
       NodeAssert.equal(run.err(), "err\n");
       NodeAssert.ok(!NodeFS.existsSync(w.marker), "the command ran on the host");
+    } finally {
+      await broker.close();
+    }
+  },
+);
+
+NodeTest.test(
+  "--git-upload-pack asks for git upload-pack --strict <project> alone, in the project, with the route's env and none passed",
+  NEEDS_PYTHON,
+  async () => {
+    const w = world();
+    const broker = standIn(w.socket, () => ({ ok: true }));
+    await broker.listen();
+    try {
+      // Started where the host's own repository is, as git starts a remote helper: no folder of the project's.
+      const run = client(w, { cwd: w.root, extra: ["--git-upload-pack"] });
+      const env = JSON.parse((await run.first(broker.frameOf("E"))).toString());
+      NodeAssert.deepEqual(env, { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/home/agent" });
+      NodeAssert.deepEqual(broker.seen.request, {
+        op: "exec",
+        project: w.project,
+        cwd: w.project,
+        argv: ["git", "upload-pack", "--strict", w.project],
+        tty: false,
+        hostHardened: true,
+      });
+      run.child.stdin.end();
+      broker.seen.conn!.write(frame("Z", status(0)));
+      NodeAssert.deepEqual(await run.exited, { code: 0, signal: null });
+      // Any other word there is no command of the client's.
+      const other = client(w, { extra: ["--git-receive-pack"] });
+      NodeAssert.deepEqual(await other.exited, { code: 78, signal: null });
+      NodeAssert.match(
+        other.err(),
+        /usage: client\.py <route file> <project> \[--git-upload-pack\]/,
+      );
     } finally {
       await broker.close();
     }
