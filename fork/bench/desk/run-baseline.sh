@@ -10,9 +10,11 @@ mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
 for i in $(seq 1 $N); do
   H=$OUT/home-$i; cp -cR "${PRISTINE:?PRISTINE names a seeded home, see README.md}" "$H" || exit 1
   echo "round $i load: $(sysctl -n vm.loadavg)" >> "$OUT/load.txt"
-  node "$B/measure.mjs" "$H" 9340 "first-$i" "$OUT/first-$i.json" >> "$OUT/log.txt" 2>&1
+  node "$B/measure.mjs" "$H" 9340 "first-$i" "$OUT/first-$i.json" >> "$OUT/log.txt" 2>&1 ||
+    { echo "run-baseline.sh: first-$i failed; see $OUT/log.txt" >&2; exit 1; }
   sleep 3
-  node "$B/measure.mjs" "$H" 9341 "relaunch-$i" "$OUT/relaunch-$i.json" >> "$OUT/log.txt" 2>&1
+  node "$B/measure.mjs" "$H" 9341 "relaunch-$i" "$OUT/relaunch-$i.json" >> "$OUT/log.txt" 2>&1 ||
+    { echo "run-baseline.sh: relaunch-$i failed; see $OUT/log.txt" >&2; exit 1; }
   rm -rf "$H"; sleep 3
 done
 echo done >> "$OUT/log.txt"
