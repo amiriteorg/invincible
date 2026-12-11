@@ -771,4 +771,32 @@ describe("ProjectBotsPanel", () => {
       );
     }
   });
+
+  it("speaks German from the catalog, its shared copy included", async () => {
+    reset({
+      ...populatedList,
+      bots: [
+        {
+          ...populatedList.bots[0]!,
+          spentToday: { pricedUsd: 1.5, unpriced: true, runs: ["run-1"] },
+        },
+      ],
+    });
+    await using _ = await desktop();
+
+    await using screen = await render(
+      <ProjectBotsPanel
+        environmentId={environmentId}
+        project={projectPath}
+        onSelectProject={vi.fn()}
+        onOpenRun={vi.fn()}
+        onOpenDefinitions={vi.fn()}
+      />,
+      { locale: "de" },
+    );
+
+    await expect.element(screen.getByRole("button", { name: "Bot hinzufügen" })).toBeVisible();
+    await expect.element(screen.getByText("Hört mit")).toBeVisible();
+    await expect.element(screen.getByText("Heute: $1.50 + ohne Preis / $5.00")).toBeVisible();
+  });
 });

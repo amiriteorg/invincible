@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
 import { useAtomValue } from "@effect/atom-react";
 import {
   botsCeilingSignature,
@@ -20,6 +19,7 @@ import {
 } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { AsyncResult } from "effect/reactivity";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   BotIcon,
   ExternalLinkIcon,
@@ -34,6 +34,7 @@ import {
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
+import { m } from "~/i18n/messages";
 import { randomUUID } from "~/lib/utils";
 import { useProjects } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
@@ -57,10 +58,10 @@ import { Textarea } from "../ui/textarea";
 import { BotFormDialog } from "./BotFormDialog";
 import { roomPostWarningCopy, validateBotRoomMessage } from "@t3tools/client-runtime/bot-room";
 
-const DELIVER_LABELS: Readonly<Record<BotRecord["deliver"], string>> = {
-  answer: "Answer",
-  branch: "Branch",
-  pr: "PR",
+const DELIVER_LABELS = {
+  answer: msg({ context: "what a bot delivers: an answer in the room" })`Answer`,
+  branch: msg({ context: "what a bot delivers: a pushed git branch" })`Branch`,
+  pr: msg({ context: "what a bot delivers: a pull request, abbreviated" })`PR`,
 };
 
 function commandFailureText(failure: unknown): string {
@@ -97,13 +98,15 @@ function BotCard({
   readonly onStop: (name: string) => void;
   readonly onOpenRun: (runId: string) => void;
 }) {
+  const gt = useGT();
+  const resolve = useMessages();
   const { name, record, problems, spentToday, dayReached, activeRuns } = item;
   const taskCap =
     record === null
       ? null
       : record.budget.taskUsd === "none"
-        ? "No task cap"
-        : `${formatBotUsd(record.budget.taskUsd)} / task`;
+        ? gt`No task cap`
+        : gt`${{ cap: formatBotUsd(record.budget.taskUsd) }} / task`;
 
   return (
     <div className="rounded-xl border bg-card p-4">
@@ -114,23 +117,27 @@ function BotCard({
             {record ? (
               <>
                 <Badge size="sm" variant="secondary">
-                  {DELIVER_LABELS[record.deliver]}
+                  {resolve(DELIVER_LABELS[record.deliver])}
                 </Badge>
                 <Badge size="sm" variant="outline">
                   {record.base}
                 </Badge>
                 <Badge size="sm" variant={record.listen ? "info" : "outline"}>
-                  {record.listen ? "Listening" : "@mention only"}
+                  {record.listen
+                    ? gt({
+                        context: "a bot hears every room message, not only its @mentions",
+                      })`Listening`
+                    : gt`@mention only`}
                 </Badge>
               </>
             ) : (
               <Badge size="sm" variant="error">
-                Invalid record
+                <T>Invalid record</T>
               </Badge>
             )}
             {dayReached !== null ? (
               <Badge size="sm" variant="warning">
-                {dayReached.unknown ? "Unpriced spend today" : "Daily cap reached"}
+                {dayReached.unknown ? gt`Unpriced spend today` : gt`Daily cap reached`}
               </Badge>
             ) : null}
           </div>
@@ -144,7 +151,9 @@ function BotCard({
               <span
                 className={dayReached !== null ? "font-medium text-warning-foreground" : undefined}
               >
-                Today: {botSpendSummary(spentToday, record.budget.dayUsd)}
+                <T>
+                  Today: <Var>{botSpendSummary(spentToday, record.budget.dayUsd, resolve)}</Var>
+                </T>
               </span>
             </div>
           ) : null}
@@ -158,7 +167,7 @@ function BotCard({
               onClick={() => onStop(name)}
             >
               <SquareIcon />
-              Stop
+              <T context="verb: stop this bot's running tasks">Stop</T>
             </Button>
           ) : null}
           {record ? (
@@ -169,14 +178,14 @@ function BotCard({
               onClick={() => onEdit(record)}
             >
               <PencilIcon />
-              Edit
+              <T context="verb: edit this bot">Edit</T>
             </Button>
           ) : null}
           <Button
             size="xs"
             variant="ghost-destructive"
             disabled={!canOperate}
-            aria-label={`Delete @${name}`}
+            aria-label={gt`Delete @${{ name }}`}
             onClick={() => onDelete(name)}
           >
             <Trash2Icon />
@@ -198,7 +207,9 @@ function BotCard({
 
       {activeRuns.length > 0 ? (
         <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t pt-2.5">
-          <span className="text-xs font-medium text-muted-foreground">Active:</span>
+          <span className="text-xs font-medium text-muted-foreground">
+            <T context="label before a bot's running tasks">Active:</T>
+          </span>
           {activeRuns.map((run) => (
             <Button
               key={run.runId}
@@ -231,6 +242,7 @@ export function ProjectBotsPanel({
   readonly onOpenRun: (runId: string) => void;
   readonly onOpenDefinitions: () => void;
 }) {
+  const gt = useGT();
   const allProjects = useProjects();
   const routed = project !== null && project.trim() !== "" ? project : null;
   // Without a project in the route the panel takes the first active one and keeps it: an archive
@@ -306,9 +318,11 @@ export function ProjectBotsPanel({
             <EmptyMedia variant="icon">
               <BotIcon />
             </EmptyMedia>
-            <EmptyTitle>No projects on this environment</EmptyTitle>
+            <EmptyTitle>
+              <T>No projects on this environment</T>
+            </EmptyTitle>
             <EmptyDescription>
-              Add a project from the sidebar to configure bots and open a project room.
+              <T>Add a project from the sidebar to configure bots and open a project room.</T>
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
@@ -328,7 +342,7 @@ export function ProjectBotsPanel({
       readonly clearFailedOnSuccess?: boolean;
     },
   ) => {
-    const validated = validateBotRoomMessage(text);
+    const validated = validateBotRoomMessage(text, m);
     if (!validated.ok) {
       if (text.trim() !== "") setActionError(validated.reason);
       return;
@@ -377,7 +391,7 @@ export function ProjectBotsPanel({
       }
       setLastSent({ summary: label, runId: result.value.runId });
       if (result.value.posted === false && result.value.postError !== undefined) {
-        setActionError(roomPostWarningCopy(result.value.runId, result.value.postError));
+        setActionError(roomPostWarningCopy(result.value.runId, result.value.postError, m));
       }
       query.refresh();
     });
@@ -385,7 +399,7 @@ export function ProjectBotsPanel({
 
   const handleRetryFailedMessage = () => {
     if (failedMessage === null || sending) return;
-    dispatchRoomText(failedMessage.text, "Sent to room", false, {
+    dispatchRoomText(failedMessage.text, m(msg("Sent to room")), false, {
       idempotencyKey: failedMessage.idempotencyKey,
       clearFailedOnSuccess: true,
     });
@@ -434,7 +448,9 @@ export function ProjectBotsPanel({
     const command = stopBotCommand(botName);
     dispatchRoomText(
       command,
-      botName === null ? "Sent stop @all to room" : `Sent stop @${botName} to room`,
+      botName === null
+        ? m(msg("Sent stop @all to room"))
+        : m(msg`Sent stop @${{ name: botName }} to room`),
       false,
     );
   };
@@ -451,7 +467,7 @@ export function ProjectBotsPanel({
     if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
       event.preventDefault();
       if (canSendNew && composerText.trim() !== "") {
-        dispatchRoomText(composerText, "Sent to room", true);
+        dispatchRoomText(composerText, m(msg("Sent to room")), true);
       }
     }
   };
@@ -486,7 +502,11 @@ export function ProjectBotsPanel({
                   }
                 }}
               >
-                <SelectTrigger size="sm" className="w-auto max-w-80 shrink-0" aria-label="Project">
+                <SelectTrigger
+                  size="sm"
+                  className="w-auto max-w-80 shrink-0"
+                  aria-label={gt`Project`}
+                >
                   <SelectValue>{selectedProjectEntry?.title ?? selectedProject}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
@@ -513,10 +533,10 @@ export function ProjectBotsPanel({
               variant="outline"
               onClick={() => query.refresh()}
               disabled={query.isPending}
-              aria-label="Refresh bots"
+              aria-label={gt`Refresh bots`}
             >
               <RefreshCwIcon />
-              Refresh
+              <T>Refresh</T>
             </Button>
             <Button
               size="sm"
@@ -524,19 +544,25 @@ export function ProjectBotsPanel({
               onClick={() => setDialogTarget({ mode: "add" })}
             >
               <PlusIcon />
-              Add bot
+              <T>Add bot</T>
             </Button>
           </div>
         </div>
 
         {query.error && botsUnsupportedByServer(query.error) ? (
           <Alert variant="warning" size="compact">
-            <AlertTitle>This server doesn't support bots yet</AlertTitle>
-            <AlertDescription>Update the server on its computer to use bots here.</AlertDescription>
+            <AlertTitle>
+              <T>This server doesn't support bots yet</T>
+            </AlertTitle>
+            <AlertDescription>
+              <T>Update the server on its computer to use bots here.</T>
+            </AlertDescription>
           </Alert>
         ) : query.error ? (
           <Alert variant="error" size="compact">
-            <AlertTitle>Could not load bots</AlertTitle>
+            <AlertTitle>
+              <T>Could not load bots</T>
+            </AlertTitle>
             <AlertDescription>{query.error}</AlertDescription>
           </Alert>
         ) : null}
@@ -551,7 +577,7 @@ export function ProjectBotsPanel({
           <Alert variant="error" size="compact">
             <AlertDescription>
               {actionError ??
-                "A room message failed to send. Retry or discard it before sending another."}
+                gt`A room message failed to send. Retry or discard it before sending another.`}
             </AlertDescription>
             {failedMessage !== null ? (
               <AlertAction>
@@ -562,7 +588,7 @@ export function ProjectBotsPanel({
                   disabled={!canSend}
                   onClick={handleRetryFailedMessage}
                 >
-                  Retry failed message
+                  <T>Retry failed message</T>
                 </Button>
                 <Button
                   size="xs"
@@ -572,7 +598,7 @@ export function ProjectBotsPanel({
                     void writeTextToClipboard(failedMessage.text).catch(() => undefined);
                   }}
                 >
-                  Copy failed message
+                  <T>Copy failed message</T>
                 </Button>
                 <Button
                   size="xs"
@@ -583,7 +609,7 @@ export function ProjectBotsPanel({
                     setActionError(null);
                   }}
                 >
-                  Discard failed message
+                  <T>Discard failed message</T>
                 </Button>
               </AlertAction>
             ) : null}
@@ -592,14 +618,18 @@ export function ProjectBotsPanel({
 
         {data !== null && !data.workflowsEnabled ? (
           <Alert variant="warning">
-            <AlertTitle>Workflows are turned off on this server</AlertTitle>
+            <AlertTitle>
+              <T>Workflows are turned off on this server</T>
+            </AlertTitle>
             <AlertDescription>
               <p>
-                Turn on Workflows in{" "}
-                <Link to="/settings/labs" className="underline underline-offset-2">
-                  Settings → Labs
-                </Link>{" "}
-                to configure and run bots.
+                <T>
+                  Turn on Workflows in{" "}
+                  <Link to="/settings/labs" className="underline underline-offset-2">
+                    Settings → Labs
+                  </Link>{" "}
+                  to configure and run bots.
+                </T>
               </p>
             </AlertDescription>
           </Alert>
@@ -609,17 +639,21 @@ export function ProjectBotsPanel({
         data.workflowsEnabled &&
         (!data.botWorkflowRegistered || !data.roomWorkflowRegistered) ? (
           <Alert variant="warning">
-            <AlertTitle>Bot workflows are not loaded yet</AlertTitle>
+            <AlertTitle>
+              <T>Bot workflows are not loaded yet</T>
+            </AlertTitle>
             <AlertDescription>
               <p>
-                Copy <code className="font-mono">bot.ts</code> and{" "}
-                <code className="font-mono">lib/</code> into this server&apos;s workflows directory
-                so room messages can run bots.
+                <T>
+                  Copy <code className="font-mono">bot.ts</code> and{" "}
+                  <code className="font-mono">lib/</code> into this server&apos;s workflows
+                  directory so room messages can run bots.
+                </T>
               </p>
             </AlertDescription>
             <AlertAction>
               <Button size="xs" variant="outline" onClick={onOpenDefinitions}>
-                Open definitions
+                <T>Open definitions</T>
               </Button>
             </AlertAction>
           </Alert>
@@ -630,22 +664,26 @@ export function ProjectBotsPanel({
             <section className="rounded-xl border bg-card p-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-sm font-semibold text-foreground">Room</h3>
+                  <h3 className="text-sm font-semibold text-foreground">
+                    <T context="a project's shared chat room for its bots">Room</T>
+                  </h3>
                   {data.room === null ? (
                     <Badge size="sm" variant="outline">
-                      {data.roomClaimedBy ? "Opening…" : "Not opened"}
+                      {data.roomClaimedBy ? gt`Opening…` : gt`Not opened`}
                     </Badge>
                   ) : (
                     <Badge size="sm" variant={data.room.keeper ? "secondary" : "success"}>
-                      {data.room.keeper ? "Keeper" : "No keeper"}
+                      {data.room.keeper
+                        ? gt({ context: "an agent that routes a room's messages" })`Keeper`
+                        : gt`No keeper`}
                     </Badge>
                   )}
                   <span className="text-xs text-muted-foreground">
                     {data.room === null
-                      ? "Opens a pinned Room thread with zero keeper LLM turns."
+                      ? gt`Opens a pinned Room thread with zero keeper LLM turns.`
                       : data.room.keeper
-                        ? "Keeper routes messages and replies in the room."
-                        : "Messages and bot reports post directly to the room with zero keeper turns."}
+                        ? gt`Keeper routes messages and replies in the room.`
+                        : gt`Messages and bot reports post directly to the room with zero keeper turns.`}
                   </span>
                 </div>
 
@@ -663,7 +701,7 @@ export function ProjectBotsPanel({
                       onClick={handleOpenRoom}
                     >
                       <MessageSquarePlusIcon />
-                      {openingRoom ? "Opening…" : "Open room"}
+                      {openingRoom ? gt`Opening…` : gt`Open room`}
                     </Button>
                   ) : (
                     <>
@@ -675,7 +713,7 @@ export function ProjectBotsPanel({
                           onClick={() => handleStop(null)}
                         >
                           <SquareIcon />
-                          {stoppingTarget === "__all__" ? "Stopping…" : "Stop all"}
+                          {stoppingTarget === "__all__" ? gt`Stopping…` : gt`Stop all`}
                         </Button>
                       ) : null}
                       <Button
@@ -691,7 +729,7 @@ export function ProjectBotsPanel({
                           />
                         }
                       >
-                        Open room thread
+                        <T>Open room thread</T>
                         <ExternalLinkIcon />
                       </Button>
                     </>
@@ -703,7 +741,9 @@ export function ProjectBotsPanel({
                 <div className="mt-3.5 space-y-2.5 border-t pt-3.5">
                   {data.bots.length > 0 ? (
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs text-muted-foreground">Mention:</span>
+                      <span className="text-xs text-muted-foreground">
+                        <T context="label before buttons that insert @mentions">Mention:</T>
+                      </span>
                       <Button
                         size="xs"
                         variant="outline"
@@ -730,7 +770,7 @@ export function ProjectBotsPanel({
 
                   <Textarea
                     rows={2}
-                    placeholder="Message the room (@name, @all, or stop @name)…"
+                    placeholder={gt`Message the room (@name, @all, or stop @name)…`}
                     value={composerText}
                     disabled={!canCompose}
                     onChange={(event) => {
@@ -740,7 +780,7 @@ export function ProjectBotsPanel({
                       setComposerText(next);
                     }}
                     onKeyDown={handleComposerKeyDown}
-                    aria-label="Room message"
+                    aria-label={gt`Room message`}
                   />
 
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -754,21 +794,23 @@ export function ProjectBotsPanel({
                             type="button"
                             onClick={() => onOpenRun(lastSent.runId)}
                           >
-                            View run
+                            <T>View run</T>
                           </Button>
                         </span>
                       ) : (
-                        <span>Press ⌘/Ctrl + Enter to send.</span>
+                        <span>
+                          <T>Press ⌘/Ctrl + Enter to send.</T>
+                        </span>
                       )}
                     </div>
                     <Button
                       size="sm"
                       type="button"
                       disabled={!canSendNew || composerText.trim() === ""}
-                      onClick={() => dispatchRoomText(composerText, "Sent to room", true)}
+                      onClick={() => dispatchRoomText(composerText, m(msg("Sent to room")), true)}
                     >
                       <SendIcon />
-                      {sending ? "Sending…" : "Send"}
+                      {sending ? gt`Sending…` : gt({ context: "verb: send a message" })`Send`}
                     </Button>
                   </div>
                 </div>
@@ -778,13 +820,17 @@ export function ProjectBotsPanel({
             <section className="space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <h3 className="text-sm font-semibold text-foreground">Bots</h3>
+                  <h3 className="text-sm font-semibold text-foreground">
+                    <T>Bots</T>
+                  </h3>
                   <Badge size="sm" variant="secondary">
                     {data.bots.length}
                   </Badge>
                   {activeRunCount > 0 ? (
                     <Badge size="sm" variant="info">
-                      {activeRunCount} active
+                      {gt({ context: "count of a project's running bot tasks" })`${{
+                        count: activeRunCount,
+                      }} active`}
                     </Badge>
                   ) : null}
                 </div>
@@ -797,9 +843,13 @@ export function ProjectBotsPanel({
                       <EmptyMedia variant="icon">
                         <BotIcon />
                       </EmptyMedia>
-                      <EmptyTitle>No bots in this project yet</EmptyTitle>
+                      <EmptyTitle>
+                        <T>No bots in this project yet</T>
+                      </EmptyTitle>
                       <EmptyDescription>
-                        Add a bot to run scoped tasks on branches, PRs, or answers from the room.
+                        <T>
+                          Add a bot to run scoped tasks on branches, PRs, or answers from the room.
+                        </T>
                       </EmptyDescription>
                     </EmptyHeader>
                   </Empty>
@@ -825,7 +875,7 @@ export function ProjectBotsPanel({
           </>
         ) : query.isPending ? (
           <p className="text-sm text-muted-foreground" role="status">
-            Loading bots…
+            <T>Loading bots…</T>
           </p>
         ) : null}
       </div>
@@ -851,19 +901,21 @@ export function ProjectBotsPanel({
         <AlertDialogPopup>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {deleteTarget ? `Delete @${deleteTarget}?` : "Delete bot?"}
+              {deleteTarget ? gt`Delete @${{ name: deleteTarget }}?` : gt`Delete bot?`}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              This removes the bot&apos;s configuration from this project. Active runs will not be
-              cancelled automatically; stop them first if needed.
+              <T>
+                This removes the bot&apos;s configuration from this project. Active runs will not be
+                cancelled automatically; stop them first if needed.
+              </T>
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogClose render={<Button variant="outline" disabled={deleting} />}>
-              Cancel
+              <T>Cancel</T>
             </AlertDialogClose>
             <Button variant="destructive" disabled={deleting} onClick={handleConfirmDelete}>
-              {deleting ? "Deleting…" : "Delete bot"}
+              {deleting ? gt`Deleting…` : gt`Delete bot`}
             </Button>
           </AlertDialogFooter>
         </AlertDialogPopup>

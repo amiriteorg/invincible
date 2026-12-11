@@ -112,10 +112,10 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 import {
-  BOT_ROOM_FAILED_KEEP_DRAFT_COPY,
-  BOT_ROOM_NON_TEXT_WARNING,
-  BOT_ROOM_POST_WARNING_TITLE,
-  BOT_ROOM_REJECTED_TITLE,
+  botRoomFailedKeepDraftCopy,
+  botRoomNonTextWarning,
+  botRoomPostWarningTitle,
+  botRoomRejectedTitle,
   keeperlessSendBlocked,
   rerouteRejectedKeeperlessSend,
   sendHasNonPromptContent,
@@ -639,8 +639,8 @@ export function useComposerSend(input: ComposerSendInput) {
         toastManager.add(
           stackedThreadToast({
             type: "warning",
-            title: BOT_ROOM_POST_WARNING_TITLE,
-            description: roomPostWarningCopy(sent.value.runId, sent.value.postError),
+            title: botRoomPostWarningTitle(m),
+            description: roomPostWarningCopy(sent.value.runId, sent.value.postError, m),
           }),
         );
       }
@@ -658,19 +658,19 @@ export function useComposerSend(input: ComposerSendInput) {
         toastManager.add(
           stackedThreadToast({
             type: "warning",
-            title: BOT_ROOM_NON_TEXT_WARNING.title,
-            description: BOT_ROOM_NON_TEXT_WARNING.description,
+            title: botRoomNonTextWarning(m).title,
+            description: botRoomNonTextWarning(m).description,
           }),
         );
         return;
       }
       if (promptAtSend.trim() === "") return;
-      const validated = validateBotRoomMessage(promptAtSend);
+      const validated = validateBotRoomMessage(promptAtSend, m);
       if (!validated.ok) {
         toastManager.add(
           stackedThreadToast({
             type: "warning",
-            title: BOT_ROOM_REJECTED_TITLE,
+            title: botRoomRejectedTitle(m),
             description: validated.reason,
           }),
         );
@@ -705,11 +705,11 @@ export function useComposerSend(input: ComposerSendInput) {
           toastManager.add(
             stackedThreadToast({
               type: "error",
-              title: BOT_ROOM_FAILED_KEEP_DRAFT_COPY.title,
-              description: BOT_ROOM_FAILED_KEEP_DRAFT_COPY.description,
+              title: botRoomFailedKeepDraftCopy(m).title,
+              description: botRoomFailedKeepDraftCopy(m).description,
               timeout: 0,
               actionProps: {
-                children: BOT_ROOM_FAILED_KEEP_DRAFT_COPY.copyLabel,
+                children: botRoomFailedKeepDraftCopy(m).copyLabel,
                 onClick: () => {
                   void writeTextToClipboard(failed.prompt).catch(() => undefined);
                 },
@@ -1908,8 +1908,8 @@ export function useComposerSend(input: ComposerSendInput) {
               toastManager.add(
                 stackedThreadToast({
                   type: "warning",
-                  title: BOT_ROOM_NON_TEXT_WARNING.title,
-                  description: BOT_ROOM_NON_TEXT_WARNING.description,
+                  title: botRoomNonTextWarning(m).title,
+                  description: botRoomNonTextWarning(m).description,
                 }),
               );
             },
@@ -1918,7 +1918,7 @@ export function useComposerSend(input: ComposerSendInput) {
               toastManager.add(
                 stackedThreadToast({
                   type: "warning",
-                  title: BOT_ROOM_REJECTED_TITLE,
+                  title: botRoomRejectedTitle(m),
                   description: reason,
                 }),
               );

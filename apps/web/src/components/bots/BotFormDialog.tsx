@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
 import {
   botDraftToRecordInput,
   botProviderSupport,
@@ -19,9 +18,11 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { InfoIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
+import { m } from "~/i18n/messages";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "~/state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -49,11 +50,19 @@ const DELIVER_OPTIONS: ReadonlyArray<{
 }> = [
   {
     value: "answer",
-    label: "Answer in room",
-    hint: "Reply directly in the room without pushing code.",
+    label: msg("Answer in room"),
+    hint: msg("Reply directly in the room without pushing code."),
   },
-  { value: "branch", label: "Push branch", hint: "Commit changes and push a branch for review." },
-  { value: "pr", label: "Open pull request", hint: "Push a branch and open a pull request." },
+  {
+    value: "branch",
+    label: msg("Push branch"),
+    hint: msg("Commit changes and push a branch for review."),
+  },
+  {
+    value: "pr",
+    label: msg("Open pull request"),
+    hint: msg("Push a branch and open a pull request."),
+  },
 ];
 
 function defaultModelFor(provider: ServerProvider | undefined): string {
@@ -127,6 +136,8 @@ export function BotFormDialog({
   readonly onClose: () => void;
   readonly onSaved: () => void;
 }) {
+  const gt = useGT();
+  const resolve = useMessages();
   const supportOptions: BotProviderSupportOptions | undefined =
     ceilingInstanceIds !== undefined ? { ceilingInstanceIds } : undefined;
   const initialProvider = pickInitialProvider(providers, supportOptions);
@@ -150,9 +161,13 @@ export function BotFormDialog({
     (provider) => String(provider.instanceId) === draft.instanceId,
   );
   const support = selectedProvider
-    ? botProviderSupport(selectedProvider, supportOptions)
+    ? botProviderSupport(selectedProvider, supportOptions, resolve)
     : draft.instanceId.trim() !== ""
-      ? botProviderSupport({ driver: "acpRegistry", instanceId: draft.instanceId }, supportOptions)
+      ? botProviderSupport(
+          { driver: "acpRegistry", instanceId: draft.instanceId },
+          supportOptions,
+          resolve,
+        )
       : null;
 
   const sortedProviders = [
@@ -181,7 +196,7 @@ export function BotFormDialog({
 
   const submit = () => {
     if (saving) return;
-    const built = botDraftToRecordInput(draft, project, selectedProvider, supportOptions);
+    const built = botDraftToRecordInput(draft, project, selectedProvider, supportOptions, m);
     if (!built.ok) {
       setError(built.error);
       return;
@@ -191,7 +206,11 @@ export function BotFormDialog({
       (built.record.deliver === "branch" || built.record.deliver === "pr")
     ) {
       setError(
-        "Source-control write permission is required to save bots that push branches or open pull requests.",
+        m(
+          msg(
+            "Source-control write permission is required to save bots that push branches or open pull requests.",
+          ),
+        ),
       );
       return;
     }
@@ -225,11 +244,11 @@ export function BotFormDialog({
     >
       <DialogPopup>
         <DialogHeader>
-          <DialogTitle>{existing ? `Edit @${existing.name}` : "Add bot"}</DialogTitle>
+          <DialogTitle>{existing ? gt`Edit @${{ name: existing.name }}` : gt`Add bot`}</DialogTitle>
           <DialogDescription>
             {existing
-              ? "Changes take effect on the next task this bot starts."
-              : "Give a bot a role, agent, delivery mode, and daily cap for this project."}
+              ? gt`Changes take effect on the next task this bot starts.`
+              : gt`Give a bot a role, agent, delivery mode, and daily cap for this project.`}
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
@@ -243,11 +262,11 @@ export function BotFormDialog({
           >
             <FormField
               id="bot-name"
-              label="Name"
+              label={gt({ context: "a bot's name" })`Name`}
               hint={
                 existing
-                  ? "Bot names cannot be changed while editing; delete and add a new bot to rename."
-                  : 'Lowercase slug used for @mentions (for example, "docs" or "triage").'
+                  ? gt`Bot names cannot be changed while editing; delete and add a new bot to rename.`
+                  : gt`Lowercase slug used for @mentions (for example, "docs" or "triage").`
               }
             >
               <Input
@@ -262,18 +281,18 @@ export function BotFormDialog({
             </FormField>
 
             <div className="grid gap-4 sm:grid-cols-2">
-              <FormField id="bot-agent" label="Agent">
+              <FormField id="bot-agent" label={gt`Agent`}>
                 <Select
                   value={draft.instanceId || null}
                   onValueChange={(value) => {
                     if (value !== null) selectProvider(value);
                   }}
                 >
-                  <SelectTrigger id="bot-agent" aria-label="Agent">
-                    <SelectValue placeholder="Choose an agent">
+                  <SelectTrigger id="bot-agent" aria-label={gt`Agent`}>
+                    <SelectValue placeholder={gt`Choose an agent`}>
                       {selectedProvider
                         ? providerDisplayName(selectedProvider)
-                        : draft.instanceId || "Choose an agent"}
+                        : draft.instanceId || gt`Choose an agent`}
                     </SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
@@ -289,7 +308,7 @@ export function BotFormDialog({
                           value={String(provider.instanceId)}
                           disabled={!info.supported}
                         >
-                          {info.supported ? label : `${label} (unsupported)`}
+                          {info.supported ? label : gt`${{ label }} (unsupported)`}
                         </SelectItem>
                       );
                     })}
@@ -297,7 +316,7 @@ export function BotFormDialog({
                 </Select>
               </FormField>
 
-              <FormField id="bot-model" label="Model">
+              <FormField id="bot-model" label={gt`Model`}>
                 {models.length > 0 ? (
                   <Select
                     value={draft.model || null}
@@ -305,10 +324,10 @@ export function BotFormDialog({
                       if (value !== null) update({ model: value });
                     }}
                   >
-                    <SelectTrigger id="bot-model" aria-label="Model">
-                      <SelectValue placeholder="Choose a model">
+                    <SelectTrigger id="bot-model" aria-label={gt`Model`}>
+                      <SelectValue placeholder={gt`Choose a model`}>
                         {models.find((model) => model.slug === draft.model)?.name ??
-                          (draft.model || "Choose a model")}
+                          (draft.model || gt`Choose a model`)}
                       </SelectValue>
                     </SelectTrigger>
                     <SelectPopup>
@@ -341,7 +360,11 @@ export function BotFormDialog({
             ) : null}
 
             <div className="grid gap-4 sm:grid-cols-2">
-              <FormField id="bot-deliver" label="Deliver" hint={deliverOption.hint}>
+              <FormField
+                id="bot-deliver"
+                label={gt({ context: "what a bot hands back when its task is done" })`Deliver`}
+                hint={resolve(deliverOption.hint)}
+              >
                 <Select
                   value={draft.deliver}
                   onValueChange={(value) => {
@@ -350,8 +373,13 @@ export function BotFormDialog({
                     }
                   }}
                 >
-                  <SelectTrigger id="bot-deliver" aria-label="Deliver">
-                    <SelectValue>{deliverOption.label}</SelectValue>
+                  <SelectTrigger
+                    id="bot-deliver"
+                    aria-label={gt({
+                      context: "what a bot hands back when its task is done",
+                    })`Deliver`}
+                  >
+                    <SelectValue>{resolve(deliverOption.label)}</SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
                     {DELIVER_OPTIONS.map((option) => {
@@ -360,8 +388,8 @@ export function BotFormDialog({
                       return (
                         <SelectItem key={option.value} value={option.value} disabled={disabled}>
                           {disabled
-                            ? `${option.label} (requires source-control write)`
-                            : option.label}
+                            ? gt`${{ label: resolve(option.label) }} (requires source-control write)`
+                            : resolve(option.label)}
                         </SelectItem>
                       );
                     })}
@@ -371,8 +399,8 @@ export function BotFormDialog({
 
               <FormField
                 id="bot-base"
-                label="Base branch"
-                hint="Worktrees branch from origin/<base>."
+                label={gt`Base branch`}
+                hint={gt`Worktrees branch from ${{ ref: "origin/<base>" }}.`}
               >
                 <Input
                   id="bot-base"
@@ -386,11 +414,11 @@ export function BotFormDialog({
             <div className="grid gap-4 sm:grid-cols-2">
               <FormField
                 id="bot-task-usd"
-                label="Per-task cap (USD)"
+                label={gt`Per-task cap (USD)`}
                 hint={
                   support && !support.holdsCeiling
-                    ? 'Fixed to "none" for this agent.'
-                    : 'Default $1.00. Switch to "none" to run uncapped.'
+                    ? gt`Fixed to "none" for this agent.`
+                    : gt`Default $1.00. Switch to "none" to run uncapped.`
                 }
               >
                 {support && !support.holdsCeiling ? (
@@ -405,14 +433,20 @@ export function BotFormDialog({
                         }
                       }}
                     >
-                      <SelectTrigger aria-label="Per-task cap mode">
+                      <SelectTrigger aria-label={gt`Per-task cap mode`}>
                         <SelectValue>
-                          {draft.taskUsdMode === "capped" ? "Capped" : "None"}
+                          {draft.taskUsdMode === "capped"
+                            ? gt({ context: "a bot's per-task spend cap is set" })`Capped`
+                            : gt({ context: "a bot's per-task spend cap: no cap" })`None`}
                         </SelectValue>
                       </SelectTrigger>
                       <SelectPopup>
-                        <SelectItem value="capped">Capped</SelectItem>
-                        <SelectItem value="none">None</SelectItem>
+                        <SelectItem value="capped">
+                          <T context="a bot's per-task spend cap is set">Capped</T>
+                        </SelectItem>
+                        <SelectItem value="none">
+                          <T context="a bot's per-task spend cap: no cap">None</T>
+                        </SelectItem>
                       </SelectPopup>
                     </Select>
                     {draft.taskUsdMode === "capped" ? (
@@ -422,14 +456,18 @@ export function BotFormDialog({
                         placeholder="1"
                         value={draft.taskUsd}
                         onChange={(event) => update({ taskUsd: event.target.value })}
-                        aria-label="Per-task cap in USD"
+                        aria-label={gt`Per-task cap in USD`}
                       />
                     ) : null}
                   </div>
                 )}
               </FormField>
 
-              <FormField id="bot-day-usd" label="Daily cap (USD)" hint="UTC day spend ceiling.">
+              <FormField
+                id="bot-day-usd"
+                label={gt`Daily cap (USD)`}
+                hint={gt`UTC day spend ceiling.`}
+              >
                 <Input
                   id="bot-day-usd"
                   inputMode="decimal"
@@ -442,9 +480,11 @@ export function BotFormDialog({
 
             <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5">
               <div className="min-w-0">
-                <Label htmlFor="bot-listen">Listen to room</Label>
+                <Label htmlFor="bot-listen">
+                  <T>Listen to room</T>
+                </Label>
                 <p className="text-xs text-muted-foreground">
-                  Respond to @all and plain room messages. Turn off for @name-only bots.
+                  <T>Respond to @all and plain room messages. Turn off for @name-only bots.</T>
                 </p>
               </div>
               <Switch
@@ -456,13 +496,13 @@ export function BotFormDialog({
 
             <FormField
               id="bot-instructions"
-              label="Instructions"
-              hint="Describe the bot's scope, boundaries, and what good work looks like."
+              label={gt`Instructions`}
+              hint={gt`Describe the bot's scope, boundaries, and what good work looks like.`}
             >
               <Textarea
                 id="bot-instructions"
                 rows={3}
-                placeholder="Keep documentation accurate, concise, and verified against the source."
+                placeholder={gt`Keep documentation accurate, concise, and verified against the source.`}
                 value={draft.instructions}
                 onChange={(event) => update({ instructions: event.target.value })}
               />
@@ -478,10 +518,10 @@ export function BotFormDialog({
         ) : null}
         <DialogFooter>
           <Button type="button" variant="outline" disabled={saving} onClick={onClose}>
-            Cancel
+            <T>Cancel</T>
           </Button>
           <Button type="submit" form="bot-record-form" disabled={saving}>
-            {saving ? "Saving…" : existing ? "Save changes" : "Add bot"}
+            {saving ? gt`Saving…` : existing ? gt`Save changes` : gt`Add bot`}
           </Button>
         </DialogFooter>
       </DialogPopup>

@@ -15083,5 +15083,41 @@
   "5a6ecd53c23f1ef1": [["address"], " · sparowano bezpośrednio"],
   "d26940b4c84bc412": "Nie udało się sparować bezpośrednio",
   "cf60d69dc03bf548": "Podczas parowania ta trasa została zmieniona lub usunięta.",
-  "20102b1884591f73": "Brak agentów"
+  "20102b1884591f73": "Brak agentów",
+  "9f375e8785e5bb7e": "Wiadomości w pokoju botów mogą zawierać tylko tekst",
+  "80497e0a14672ebe": "Usuń załączniki lub kontekst, a potem wyślij wiadomość do pokoju.",
+  "68f956880ed710d1": "Wiadomość nie została wysłana do pokoju botów",
+  "79a69bc82bd11acb": "Wiadomość w pokoju uruchomiona, ale publikacja w wątku nie powiodła się",
+  "28846ef77c2a6f87": "Wiadomość nie została wysłana",
+  "8ffd6203ffaceda4": "Twoja nowa wersja robocza została zachowana. Skopiuj nieudaną wiadomość, aby wysłać ją ponownie.",
+  "b6043bd285e3aa8d": [
+    "Uruchomienie pokoju ",
+    ["runId"],
+    " wystartowało, ale publikacja w wątku pokoju nie powiodła się: ",
+    ["postError"]
+  ],
+  "c9ae17d782c85275": "Treść wiadomości nie może być pusta.",
+  "eeab2ab4ceb69c09": ["Wiadomości w pokoju nie mogą przekraczać ", ["max"], " znaków."],
+  "7748a23526ebb163": "Wiadomości w pokoju nie mogą zaczynać się od „[bot report”.",
+  "dfcec24b098b9fde": "Codex nie jest obsługiwany przez boty.",
+  "7e717e6555656689": "Antigravity działa bez limitu kwoty na zadanie (\"taskUsd\": \"none\"): jego adapter ignoruje pole limitu i korzysta z Twojego logowania Google. Każde zadanie nadal ogranicza 2-godzinny limit czasu i limit dzienny.",
+  "108ac984f43e32ce": "Ten agent nie egzekwuje limitu kwoty na zadanie, więc zadania działają z \"taskUsd\": \"none\" w ramach 2-godzinnego limitu czasu i limitu dziennego.",
+  "aeffa0aec7574ae7": "Nazwa musi mieć 1–32 małe litery, cyfry lub myślniki i kończyć się literą lub cyfrą.",
+  "e3c1d9c88a3e46dd": "„all” jest zarezerwowane: @all trafia do każdego słuchającego bota.",
+  "d046b146bac5c99a": "Wybierz agenta i model.",
+  "60f2af9ed82d6c69": "Instrukcje są wymagane.",
+  "55485de3b816d635": ["Nieprawidłowa gałąź bazowa: ", ["base"]],
+  "9f967132121028c1": "Limit dzienny musi wynosić co najmniej $0.01.",
+  "60b041bddaa0a89f": [
+    ["agent"],
+    " nie jest znany z przestrzegania limitu na zadanie, więc zapis usunąłby limit tego bota. Otwórz ponownie Boty, aby odświeżyć możliwości agentów, albo wybierz agenta, który przestrzega limitu."
+  ],
+  "b26419046d839e28": [
+    ["agent"],
+    " nie jest znany z przestrzegania limitu na zadanie, więc zapis usunąłby limit ",
+    ["amount"],
+    " tego bota. Otwórz ponownie Boty, aby odświeżyć możliwości agentów, albo wybierz agenta, który przestrzega limitu."
+  ],
+  "5d8d21196d1b7f9b": "Limit na zadanie musi wynosić co najmniej $0.01 albo „none”.",
+  "5571068030d21dff": [["spent"], " + bez wyceny"]
 }

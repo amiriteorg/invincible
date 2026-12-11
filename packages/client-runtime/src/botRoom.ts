@@ -1,10 +1,11 @@
-/* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
 import {
   BOT_MESSAGE_MAX_CHARS,
   KEEPERLESS_ROOM_GUARD_MESSAGE,
   isBotReportText,
   type BotsListResult,
 } from "@t3tools/contracts";
+import { mFallback, msg } from "gt-i18n";
+import type { M } from "gt-i18n";
 
 export type KeeperlessRoomRoute = { readonly kind: "regular" } | { readonly kind: "keeperless" };
 
@@ -73,42 +74,53 @@ export function resolvePendingRoomSendKey(
   return { threadId, text: trimmedText, key: makeKey() };
 }
 
-export const BOT_ROOM_NON_TEXT_WARNING = {
-  title: "Bot room messages are text-only",
-  description: "Remove attachments or context, then send your message to the room.",
-} as const;
+export const botRoomNonTextWarning = (resolve: M = mFallback) => ({
+  title: resolve(msg("Bot room messages are text-only")),
+  description: resolve(msg("Remove attachments or context, then send your message to the room.")),
+});
 
-export const BOT_ROOM_REJECTED_TITLE = "Message not sent to bot room";
+export const botRoomRejectedTitle = (resolve: M = mFallback) =>
+  resolve(msg("Message not sent to bot room"));
 
-export const BOT_ROOM_POST_WARNING_TITLE = "Room message started, but thread post failed";
+export const botRoomPostWarningTitle = (resolve: M = mFallback) =>
+  resolve(msg("Room message started, but thread post failed"));
 
-export const BOT_ROOM_FAILED_KEEP_DRAFT_COPY = {
-  title: "Message not sent",
-  description: "Your new draft was kept. Copy the failed message to send it again.",
-  copyLabel: "Copy message",
-} as const;
+export const botRoomFailedKeepDraftCopy = (resolve: M = mFallback) => ({
+  title: resolve(msg("Message not sent")),
+  description: resolve(msg("Your new draft was kept. Copy the failed message to send it again.")),
+  copyLabel: resolve(msg("Copy message")),
+});
 
-export function roomPostWarningCopy(runId: string, postError: string): string {
-  return `Room run ${runId} started, but posting to the room thread failed: ${postError}`;
+export function roomPostWarningCopy(
+  runId: string,
+  postError: string,
+  resolve: M = mFallback,
+): string {
+  return resolve(
+    msg`Room run ${{ runId }} started, but posting to the room thread failed: ${{ postError }}`,
+  );
 }
 
 export function validateBotRoomMessage(
   text: string,
+  resolve: M = mFallback,
 ):
   | { readonly ok: true; readonly trimmed: string }
   | { readonly ok: false; readonly reason: string } {
   const trimmed = text.trim();
   if (trimmed === "") {
-    return { ok: false, reason: "Message text cannot be blank." };
+    return { ok: false, reason: resolve(msg("Message text cannot be blank.")) };
   }
   if (trimmed.length > BOT_MESSAGE_MAX_CHARS) {
     return {
       ok: false,
-      reason: `Room messages cannot exceed ${BOT_MESSAGE_MAX_CHARS.toLocaleString()} characters.`,
+      reason: resolve(
+        msg`Room messages cannot exceed ${{ max: BOT_MESSAGE_MAX_CHARS.toLocaleString() }} characters.`,
+      ),
     };
   }
   if (isBotReportText(trimmed)) {
-    return { ok: false, reason: 'Room messages cannot start with "[bot report".' };
+    return { ok: false, reason: resolve(msg('Room messages cannot start with "[bot report".')) };
   }
   return { ok: true, trimmed };
 }

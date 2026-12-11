@@ -1,6 +1,6 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
 import {
-  BOT_ROOM_NON_TEXT_WARNING,
+  botRoomNonTextWarning,
   rerouteRejectedKeeperlessSend,
   roomPostWarningCopy,
 } from "@t3tools/client-runtime/bot-room";
@@ -31,7 +31,7 @@ export async function rerouteRejectedQueuedMessage(input: {
     hasNonPromptContent: input.hasNonText,
     draftText: input.text,
     onRejectedNonText: () => {
-      restore = BOT_ROOM_NON_TEXT_WARNING.description;
+      restore = botRoomNonTextWarning().description;
     },
     onInvalidText: (reason) => {
       restore = reason;

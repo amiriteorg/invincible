@@ -13984,5 +13984,41 @@
   "5a6ecd53c23f1ef1": [["address"], " · pareado diretamente"],
   "d26940b4c84bc412": "Não foi possível parear diretamente",
   "cf60d69dc03bf548": "Esta rota foi alterada ou removida durante o pareamento.",
-  "20102b1884591f73": "Nenhum agente ainda"
+  "20102b1884591f73": "Nenhum agente ainda",
+  "9f375e8785e5bb7e": "Mensagens da sala de bots são só texto",
+  "80497e0a14672ebe": "Remova anexos ou contexto e envie sua mensagem para a sala.",
+  "68f956880ed710d1": "Mensagem não enviada para a sala de bots",
+  "79a69bc82bd11acb": "Mensagem da sala iniciada, mas a publicação na thread falhou",
+  "28846ef77c2a6f87": "Mensagem não enviada",
+  "8ffd6203ffaceda4": "Seu novo rascunho foi mantido. Copie a mensagem que falhou para enviá-la novamente.",
+  "b6043bd285e3aa8d": [
+    "A execução da sala ",
+    ["runId"],
+    " começou, mas a publicação na thread da sala falhou: ",
+    ["postError"]
+  ],
+  "c9ae17d782c85275": "O texto da mensagem não pode ficar em branco.",
+  "eeab2ab4ceb69c09": ["Mensagens da sala não podem passar de ", ["max"], " caracteres."],
+  "7748a23526ebb163": "Mensagens da sala não podem começar com \"[bot report\".",
+  "dfcec24b098b9fde": "O Codex não é compatível com bots.",
+  "7e717e6555656689": "O Antigravity roda sem limite em dólares por tarefa (\"taskUsd\": \"none\"): o adaptador ignora o campo de limite e usa seu login do Google. Cada tarefa continua limitada pelo tempo máximo de 2 horas e pelo limite diário.",
+  "108ac984f43e32ce": "Este agente não aplica limite em dólares por tarefa, então as tarefas rodam com \"taskUsd\": \"none\" dentro do tempo máximo de 2 horas e do limite diário.",
+  "aeffa0aec7574ae7": "O nome deve ter de 1 a 32 letras minúsculas, dígitos ou hifens e terminar em letra ou dígito.",
+  "e3c1d9c88a3e46dd": "\"all\" é reservado: @all alcança todos os bots que estão ouvindo.",
+  "d046b146bac5c99a": "Escolha um agente e um modelo.",
+  "60f2af9ed82d6c69": "As instruções são obrigatórias.",
+  "55485de3b816d635": ["Branch base inválido: ", ["base"]],
+  "9f967132121028c1": "O limite diário deve ser de $0.01 ou mais.",
+  "60b041bddaa0a89f": [
+    ["agent"],
+    " não é conhecido por aplicar um limite por tarefa, então salvar removeria o limite deste bot. Reabra Bots para atualizar os recursos dos agentes ou escolha um agente que aplique limite."
+  ],
+  "b26419046d839e28": [
+    ["agent"],
+    " não é conhecido por aplicar um limite por tarefa, então salvar removeria o limite de ",
+    ["amount"],
+    " deste bot. Reabra Bots para atualizar os recursos dos agentes ou escolha um agente que aplique limite."
+  ],
+  "5d8d21196d1b7f9b": "O limite por tarefa deve ser de $0.01 ou mais, ou \"none\".",
+  "5571068030d21dff": [["spent"], " + sem preço"]
 }

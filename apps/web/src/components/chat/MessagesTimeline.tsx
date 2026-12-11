@@ -163,7 +163,7 @@ import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from 
 import { useClientSettings } from "../../hooks/useSettings";
 import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
-import { KEEPERLESS_ROOM_EMPTY } from "../bots/KeeperlessRoomNote";
+import { KeeperlessRoomEmpty } from "../bots/KeeperlessRoomNote";
 
 function timelineListStateFor(identity: string): {
   readonly identity: string;
@@ -1698,7 +1698,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
           {hideEmptyPlaceholder ? null : (
             <p className="text-sm text-muted-foreground">
               {keeperlessRoom ? (
-                KEEPERLESS_ROOM_EMPTY
+                <KeeperlessRoomEmpty />
               ) : (
                 <T>Send a message to start the conversation.</T>
               )}

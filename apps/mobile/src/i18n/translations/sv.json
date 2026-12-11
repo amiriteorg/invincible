@@ -13846,5 +13846,41 @@
   "5a6ecd53c23f1ef1": [["address"], " · parkopplad direkt"],
   "d26940b4c84bc412": "Det gick inte att parkoppla direkt",
   "cf60d69dc03bf548": "Den här rutten ändrades eller togs bort under parkopplingen.",
-  "20102b1884591f73": "Inga agenter än"
+  "20102b1884591f73": "Inga agenter än",
+  "9f375e8785e5bb7e": "Meddelanden i botrummet är bara text",
+  "80497e0a14672ebe": "Ta bort bilagor eller kontext och skicka sedan meddelandet till rummet.",
+  "68f956880ed710d1": "Meddelandet skickades inte till botrummet",
+  "79a69bc82bd11acb": "Rumsmeddelandet startades, men inlägget i tråden misslyckades",
+  "28846ef77c2a6f87": "Meddelandet skickades inte",
+  "8ffd6203ffaceda4": "Ditt nya utkast behölls. Kopiera det misslyckade meddelandet för att skicka det igen.",
+  "b6043bd285e3aa8d": [
+    "Rumskörningen ",
+    ["runId"],
+    " startade, men inlägget i rummets tråd misslyckades: ",
+    ["postError"]
+  ],
+  "c9ae17d782c85275": "Meddelandetexten får inte vara tom.",
+  "eeab2ab4ceb69c09": ["Rumsmeddelanden får vara högst ", ["max"], " tecken."],
+  "7748a23526ebb163": "Rumsmeddelanden får inte börja med ”[bot report”.",
+  "dfcec24b098b9fde": "Codex stöds inte för botar.",
+  "7e717e6555656689": "Antigravity körs utan dollartak per uppgift (\"taskUsd\": \"none\"): adaptern ignorerar takfältet och körs med din Google-inloggning. Varje uppgift begränsas ändå av tidsgränsen på 2 timmar och dagstaket.",
+  "108ac984f43e32ce": "Den här agenten tillämpar inget dollartak per uppgift, så uppgifter körs med \"taskUsd\": \"none\" inom tidsgränsen på 2 timmar och dagstaket.",
+  "aeffa0aec7574ae7": "Namnet måste bestå av 1–32 gemener, siffror eller bindestreck och sluta med en bokstav eller siffra.",
+  "e3c1d9c88a3e46dd": "”all” är reserverat: @all når alla botar som lyssnar.",
+  "d046b146bac5c99a": "Välj en agent och en modell.",
+  "60f2af9ed82d6c69": "Instruktioner krävs.",
+  "55485de3b816d635": ["Ogiltig basgren: ", ["base"]],
+  "9f967132121028c1": "Dagstaket måste vara minst $0.01.",
+  "60b041bddaa0a89f": [
+    ["agent"],
+    " är inte känd för att hålla ett tak per uppgift, så att spara skulle ta bort botens tak. Öppna Botar igen för att uppdatera agenternas förmågor, eller välj en agent som håller ett tak."
+  ],
+  "b26419046d839e28": [
+    ["agent"],
+    " är inte känd för att hålla ett tak per uppgift, så att spara skulle ta bort botens tak på ",
+    ["amount"],
+    ". Öppna Botar igen för att uppdatera agenternas förmågor, eller välj en agent som håller ett tak."
+  ],
+  "5d8d21196d1b7f9b": "Taket per uppgift måste vara minst $0.01, eller ”none”.",
+  "5571068030d21dff": [["spent"], " + oprissatt"]
 }

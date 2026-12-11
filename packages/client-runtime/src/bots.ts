@@ -1,4 +1,3 @@
-/* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI copy stays English until its words join the catalogs (FORK.md) */
 import type {
   BotDeliver,
   BotRecord,
@@ -7,6 +6,8 @@ import type {
   ProviderDriverKind,
   ProviderInstanceId,
 } from "@t3tools/contracts";
+import { mFallback, msg } from "gt-i18n";
+import type { M } from "gt-i18n";
 
 const BOT_NAME = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/u;
 const BOT_BASE = /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/u;
@@ -51,6 +52,7 @@ export type BotProviderSupport =
 export function botProviderSupport(
   provider: BotProviderDescriptor,
   options?: BotProviderSupportOptions,
+  resolve: M = mFallback,
 ): BotProviderSupport {
   const id = String(provider.instanceId);
   const label = provider.displayName ?? "";
@@ -59,7 +61,7 @@ export function botProviderSupport(
       supported: false,
       kind: "codex",
       holdsCeiling: false,
-      reason: "Codex is not supported for bots.",
+      reason: resolve(msg("Codex is not supported for bots.")),
       note: null,
     };
   }
@@ -69,7 +71,11 @@ export function botProviderSupport(
       kind: "antigravity",
       holdsCeiling: false,
       reason: null,
-      note: 'Antigravity runs with no per-task dollar cap ("taskUsd": "none"): its adapter ignores the cap field and runs on your Google sign-in. Each task is still bounded by the 2-hour timeout and the daily cap.',
+      note: resolve(
+        msg(
+          'Antigravity runs with no per-task dollar cap ("taskUsd": "none"): its adapter ignores the cap field and runs on your Google sign-in. Each task is still bounded by the 2-hour timeout and the daily cap.',
+        ),
+      ),
     };
   }
   const hasAuthoritativeCeiling = options?.ceilingInstanceIds !== undefined;
@@ -93,7 +99,11 @@ export function botProviderSupport(
     kind: "uncapped",
     holdsCeiling: false,
     reason: null,
-    note: 'This agent does not enforce a per-task dollar cap, so tasks run with "taskUsd": "none" under the 2-hour timeout and the daily cap.',
+    note: resolve(
+      msg(
+        'This agent does not enforce a per-task dollar cap, so tasks run with "taskUsd": "none" under the 2-hour timeout and the daily cap.',
+      ),
+    ),
   };
 }
 
@@ -170,6 +180,7 @@ export function botDraftToRecordInput(
   project: string,
   provider: BotProviderDescriptor | undefined,
   options?: BotProviderSupportOptions,
+  resolve: M = mFallback,
 ):
   | { readonly ok: true; readonly name: string; readonly record: BotRecordInput }
   | { readonly ok: false; readonly error: string } {
@@ -177,24 +188,33 @@ export function botDraftToRecordInput(
   if (!BOT_NAME.test(name)) {
     return {
       ok: false,
-      error: "Name must be 1–32 lowercase letters, digits, or dashes, ending in a letter or digit.",
+      error: resolve(
+        msg("Name must be 1–32 lowercase letters, digits, or dashes, ending in a letter or digit."),
+      ),
     };
   }
   if (name === "all") {
-    return { ok: false, error: '"all" is reserved: @all reaches every listening bot.' };
+    return {
+      ok: false,
+      error: resolve(msg('"all" is reserved: @all reaches every listening bot.')),
+    };
   }
   const instanceId = draft.instanceId.trim();
   const model = draft.model.trim();
   if (instanceId === "" || model === "") {
-    return { ok: false, error: "Choose an agent and model." };
+    return { ok: false, error: resolve(msg("Choose an agent and model.")) };
   }
-  const support = botProviderSupport(provider ?? { driver: "acpRegistry", instanceId }, options);
+  const support = botProviderSupport(
+    provider ?? { driver: "acpRegistry", instanceId },
+    options,
+    resolve,
+  );
   if (!support.supported) {
     return { ok: false, error: support.reason };
   }
   const instructions = draft.instructions.trim();
   if (instructions === "") {
-    return { ok: false, error: "Instructions are required." };
+    return { ok: false, error: resolve(msg("Instructions are required.")) };
   }
   const base = draft.base.trim() || "main";
   if (
@@ -206,21 +226,21 @@ export function botDraftToRecordInput(
     /(^|\/)\./u.test(base) ||
     /\.lock(\/|$)/u.test(base)
   ) {
-    return { ok: false, error: `Invalid base branch: ${base}` };
+    return { ok: false, error: resolve(msg`Invalid base branch: ${{ base }}`) };
   }
   const dayUsd = parsePositiveUsd(draft.dayUsd);
   if (dayUsd === null) {
-    return { ok: false, error: "Daily cap must be $0.01 or more." };
+    return { ok: false, error: resolve(msg("Daily cap must be $0.01 or more.")) };
   }
   // An agent not known to hold a cap (Antigravity aside, which never does) may only look so because the capability
   // list is stale: a bot with a cap keeps it, and saving says why, rather than silently becoming "none".
   if (support.kind === "uncapped" && draft.taskUsdMode === "capped") {
     const saved = parsePositiveUsd(draft.taskUsd);
-    const amount = saved === null ? "" : `$${saved.toFixed(2)} `;
-    return {
-      ok: false,
-      error: `${instanceId} isn't known to hold a per-task cap, so saving would drop this bot's ${amount}cap. Reopen Bots to refresh the agents' capabilities, or choose an agent that holds a cap.`,
-    };
+    const error =
+      saved === null
+        ? msg`${{ agent: instanceId }} isn't known to hold a per-task cap, so saving would drop this bot's cap. Reopen Bots to refresh the agents' capabilities, or choose an agent that holds a cap.`
+        : msg`${{ agent: instanceId }} isn't known to hold a per-task cap, so saving would drop this bot's ${{ amount: formatBotUsd(saved) }} cap. Reopen Bots to refresh the agents' capabilities, or choose an agent that holds a cap.`;
+    return { ok: false, error: resolve(error) };
   }
   const forceUncapped = !support.holdsCeiling;
   const taskUsd: number | "none" =
@@ -228,7 +248,7 @@ export function botDraftToRecordInput(
       ? "none"
       : (parsePositiveUsd(draft.taskUsd) ?? Number.NaN);
   if (taskUsd !== "none" && !Number.isFinite(taskUsd)) {
-    return { ok: false, error: 'Per-task cap must be $0.01 or more, or "none".' };
+    return { ok: false, error: resolve(msg('Per-task cap must be $0.01 or more, or "none".')) };
   }
   const preservedOptions =
     draft.originalAgent !== undefined &&
@@ -261,12 +281,16 @@ export function formatBotUsd(amount: number): string {
   return `$${amount.toFixed(2)}`;
 }
 
-export function botSpendSummary(spent: BotSpentDay | null, dayUsd: number): string {
+export function botSpendSummary(
+  spent: BotSpentDay | null,
+  dayUsd: number,
+  resolve: M = mFallback,
+): string {
   const spentLabel =
     spent === null
       ? "$0.00"
       : spent.unpriced
-        ? `${formatBotUsd(spent.pricedUsd)} + unpriced`
+        ? resolve(msg`${{ spent: formatBotUsd(spent.pricedUsd) }} + unpriced`)
         : formatBotUsd(spent.pricedUsd);
   return `${spentLabel} / ${formatBotUsd(dayUsd)}`;
 }

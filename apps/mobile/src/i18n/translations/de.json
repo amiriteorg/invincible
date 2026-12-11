@@ -14038,5 +14038,41 @@
   "5a6ecd53c23f1ef1": [["address"], " · direkt gekoppelt"],
   "d26940b4c84bc412": "Direkte Kopplung fehlgeschlagen",
   "cf60d69dc03bf548": "Diese Route wurde während der Kopplung geändert oder entfernt.",
-  "20102b1884591f73": "Noch keine Agenten"
+  "20102b1884591f73": "Noch keine Agenten",
+  "9f375e8785e5bb7e": "Nachrichten im Bot-Raum sind nur Text",
+  "80497e0a14672ebe": "Entferne Anhänge oder Kontext und sende deine Nachricht dann in den Raum.",
+  "68f956880ed710d1": "Nachricht nicht an den Bot-Raum gesendet",
+  "79a69bc82bd11acb": "Raumnachricht gestartet, aber Posten im Thread fehlgeschlagen",
+  "28846ef77c2a6f87": "Nachricht nicht gesendet",
+  "8ffd6203ffaceda4": "Dein neuer Entwurf wurde behalten. Kopiere die fehlgeschlagene Nachricht, um sie erneut zu senden.",
+  "b6043bd285e3aa8d": [
+    "Die Raum-Ausführung ",
+    ["runId"],
+    " wurde gestartet, aber das Posten im Raum-Thread ist fehlgeschlagen: ",
+    ["postError"]
+  ],
+  "c9ae17d782c85275": "Der Nachrichtentext darf nicht leer sein.",
+  "eeab2ab4ceb69c09": ["Raumnachrichten dürfen höchstens ", ["max"], " Zeichen lang sein."],
+  "7748a23526ebb163": "Raumnachrichten dürfen nicht mit „[bot report“ beginnen.",
+  "dfcec24b098b9fde": "Codex wird für Bots nicht unterstützt.",
+  "7e717e6555656689": "Antigravity läuft ohne Dollar-Limit pro Aufgabe (\"taskUsd\": \"none\"): Sein Adapter ignoriert das Limit-Feld und nutzt deine Google-Anmeldung. Jede Aufgabe bleibt trotzdem durch das 2-Stunden-Timeout und das Tageslimit begrenzt.",
+  "108ac984f43e32ce": "Dieser Agent erzwingt kein Dollar-Limit pro Aufgabe, daher laufen Aufgaben mit \"taskUsd\": \"none\" unter dem 2-Stunden-Timeout und dem Tageslimit.",
+  "aeffa0aec7574ae7": "Der Name muss aus 1–32 Kleinbuchstaben, Ziffern oder Bindestrichen bestehen und mit einem Buchstaben oder einer Ziffer enden.",
+  "e3c1d9c88a3e46dd": "„all“ ist reserviert: @all erreicht jeden Bot, der mithört.",
+  "d046b146bac5c99a": "Wähle einen Agenten und ein Modell.",
+  "60f2af9ed82d6c69": "Anweisungen sind erforderlich.",
+  "55485de3b816d635": ["Ungültiger Basis-Branch: ", ["base"]],
+  "9f967132121028c1": "Das Tageslimit muss mindestens $0.01 betragen.",
+  "60b041bddaa0a89f": [
+    ["agent"],
+    " hält bekanntermaßen kein Limit pro Aufgabe, daher würde das Speichern das Limit dieses Bots verwerfen. Öffne Bots erneut, um die Fähigkeiten der Agenten zu aktualisieren, oder wähle einen Agenten, der ein Limit hält."
+  ],
+  "b26419046d839e28": [
+    ["agent"],
+    " hält bekanntermaßen kein Limit pro Aufgabe, daher würde das Speichern das Limit von ",
+    ["amount"],
+    " dieses Bots verwerfen. Öffne Bots erneut, um die Fähigkeiten der Agenten zu aktualisieren, oder wähle einen Agenten, der ein Limit hält."
+  ],
+  "5d8d21196d1b7f9b": "Das Limit pro Aufgabe muss mindestens $0.01 betragen oder „none“ sein.",
+  "5571068030d21dff": [["spent"], " + ohne Preis"]
 }

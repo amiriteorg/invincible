@@ -14045,5 +14045,41 @@
   "5a6ecd53c23f1ef1": [["address"], " · associé directement"],
   "d26940b4c84bc412": "Impossible d’associer directement",
   "cf60d69dc03bf548": "Cette route a été modifiée ou supprimée pendant l’association.",
-  "20102b1884591f73": "Pas encore d’agent"
+  "20102b1884591f73": "Pas encore d’agent",
+  "9f375e8785e5bb7e": "Les messages du salon des bots sont en texte seul",
+  "80497e0a14672ebe": "Retirez les pièces jointes ou le contexte, puis envoyez votre message au salon.",
+  "68f956880ed710d1": "Message non envoyé au salon des bots",
+  "79a69bc82bd11acb": "Message du salon lancé, mais la publication dans le fil a échoué",
+  "28846ef77c2a6f87": "Message non envoyé",
+  "8ffd6203ffaceda4": "Votre nouveau brouillon a été conservé. Copiez le message en échec pour le renvoyer.",
+  "b6043bd285e3aa8d": [
+    "L’exécution du salon ",
+    ["runId"],
+    " a démarré, mais la publication dans le fil du salon a échoué : ",
+    ["postError"]
+  ],
+  "c9ae17d782c85275": "Le texte du message ne peut pas être vide.",
+  "eeab2ab4ceb69c09": ["Les messages du salon ne peuvent pas dépasser ", ["max"], " caractères."],
+  "7748a23526ebb163": "Les messages du salon ne peuvent pas commencer par « [bot report ».",
+  "dfcec24b098b9fde": "Codex n’est pas pris en charge pour les bots.",
+  "7e717e6555656689": "Antigravity s’exécute sans plafond en dollars par tâche (\"taskUsd\": \"none\") : son adaptateur ignore le champ du plafond et utilise votre connexion Google. Chaque tâche reste limitée par le délai de 2 heures et le plafond quotidien.",
+  "108ac984f43e32ce": "Cet agent n’applique pas de plafond en dollars par tâche : les tâches s’exécutent donc avec \"taskUsd\": \"none\", dans la limite du délai de 2 heures et du plafond quotidien.",
+  "aeffa0aec7574ae7": "Le nom doit comporter de 1 à 32 lettres minuscules, chiffres ou tirets, et se terminer par une lettre ou un chiffre.",
+  "e3c1d9c88a3e46dd": "« all » est réservé : @all atteint tous les bots à l’écoute.",
+  "d046b146bac5c99a": "Choisissez un agent et un modèle.",
+  "60f2af9ed82d6c69": "Les instructions sont obligatoires.",
+  "55485de3b816d635": ["Branche de base non valide : ", ["base"]],
+  "9f967132121028c1": "Le plafond quotidien doit être d’au moins $0.01.",
+  "60b041bddaa0a89f": [
+    ["agent"],
+    " n’est pas connu pour appliquer un plafond par tâche : enregistrer supprimerait donc le plafond de ce bot. Rouvrez Bots pour actualiser les capacités des agents, ou choisissez un agent qui applique un plafond."
+  ],
+  "b26419046d839e28": [
+    ["agent"],
+    " n’est pas connu pour appliquer un plafond par tâche : enregistrer supprimerait donc le plafond de ",
+    ["amount"],
+    " de ce bot. Rouvrez Bots pour actualiser les capacités des agents, ou choisissez un agent qui applique un plafond."
+  ],
+  "5d8d21196d1b7f9b": "Le plafond par tâche doit être d’au moins $0.01, ou « none ».",
+  "5571068030d21dff": [["spent"], " + non tarifé"]
 }

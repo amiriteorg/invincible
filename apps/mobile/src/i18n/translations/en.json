@@ -13781,5 +13781,41 @@
   "5a6ecd53c23f1ef1": [["address"], " · paired directly"],
   "d26940b4c84bc412": "Could not pair directly",
   "cf60d69dc03bf548": "This route changed or was removed while pairing.",
-  "20102b1884591f73": "No agents yet"
+  "20102b1884591f73": "No agents yet",
+  "9f375e8785e5bb7e": "Bot room messages are text-only",
+  "80497e0a14672ebe": "Remove attachments or context, then send your message to the room.",
+  "68f956880ed710d1": "Message not sent to bot room",
+  "79a69bc82bd11acb": "Room message started, but thread post failed",
+  "28846ef77c2a6f87": "Message not sent",
+  "8ffd6203ffaceda4": "Your new draft was kept. Copy the failed message to send it again.",
+  "b6043bd285e3aa8d": [
+    "Room run ",
+    ["runId"],
+    " started, but posting to the room thread failed: ",
+    ["postError"]
+  ],
+  "c9ae17d782c85275": "Message text cannot be blank.",
+  "eeab2ab4ceb69c09": ["Room messages cannot exceed ", ["max"], " characters."],
+  "7748a23526ebb163": "Room messages cannot start with \"[bot report\".",
+  "dfcec24b098b9fde": "Codex is not supported for bots.",
+  "7e717e6555656689": "Antigravity runs with no per-task dollar cap (\"taskUsd\": \"none\"): its adapter ignores the cap field and runs on your Google sign-in. Each task is still bounded by the 2-hour timeout and the daily cap.",
+  "108ac984f43e32ce": "This agent does not enforce a per-task dollar cap, so tasks run with \"taskUsd\": \"none\" under the 2-hour timeout and the daily cap.",
+  "aeffa0aec7574ae7": "Name must be 1–32 lowercase letters, digits, or dashes, ending in a letter or digit.",
+  "e3c1d9c88a3e46dd": "\"all\" is reserved: @all reaches every listening bot.",
+  "d046b146bac5c99a": "Choose an agent and model.",
+  "60f2af9ed82d6c69": "Instructions are required.",
+  "55485de3b816d635": ["Invalid base branch: ", ["base"]],
+  "9f967132121028c1": "Daily cap must be $0.01 or more.",
+  "60b041bddaa0a89f": [
+    ["agent"],
+    " isn't known to hold a per-task cap, so saving would drop this bot's cap. Reopen Bots to refresh the agents' capabilities, or choose an agent that holds a cap."
+  ],
+  "b26419046d839e28": [
+    ["agent"],
+    " isn't known to hold a per-task cap, so saving would drop this bot's ",
+    ["amount"],
+    " cap. Reopen Bots to refresh the agents' capabilities, or choose an agent that holds a cap."
+  ],
+  "5d8d21196d1b7f9b": "Per-task cap must be $0.01 or more, or \"none\".",
+  "5571068030d21dff": [["spent"], " + unpriced"]
 }

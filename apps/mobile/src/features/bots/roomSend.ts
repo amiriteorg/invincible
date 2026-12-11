@@ -1,9 +1,9 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
 import {
-  BOT_ROOM_FAILED_KEEP_DRAFT_COPY,
-  BOT_ROOM_NON_TEXT_WARNING,
-  BOT_ROOM_POST_WARNING_TITLE,
-  BOT_ROOM_REJECTED_TITLE,
+  botRoomFailedKeepDraftCopy,
+  botRoomNonTextWarning,
+  botRoomPostWarningTitle,
+  botRoomRejectedTitle,
   resolvePendingRoomSendKey,
   roomPostWarningCopy,
   sendKeeperlessRoomDraft,
@@ -33,12 +33,12 @@ export async function sendToKeeperlessRoom(input: {
   readonly alert: (title: string, detail: string) => void;
 }): Promise<{ readonly sent: boolean; readonly pendingKey: PendingRoomSendKey | null }> {
   if (input.hasNonText) {
-    input.alert(BOT_ROOM_NON_TEXT_WARNING.title, BOT_ROOM_NON_TEXT_WARNING.description);
+    input.alert(botRoomNonTextWarning().title, botRoomNonTextWarning().description);
     return { sent: false, pendingKey: input.pendingKey };
   }
   const validated = validateBotRoomMessage(input.draftText);
   if (!validated.ok) {
-    input.alert(BOT_ROOM_REJECTED_TITLE, validated.reason);
+    input.alert(botRoomRejectedTitle(), validated.reason);
     return { sent: false, pendingKey: input.pendingKey };
   }
   const pending = resolvePendingRoomSendKey(
@@ -55,20 +55,17 @@ export async function sendToKeeperlessRoom(input: {
     restoreDraft: input.setDraft,
     onFailedWithNewerDraft: (failed) =>
       input.alert(
-        BOT_ROOM_FAILED_KEEP_DRAFT_COPY.title,
+        botRoomFailedKeepDraftCopy().title,
         `Your new draft was kept. The failed message was: ${failed.prompt}`,
       ),
     send: async (trimmed, idempotencyKey) => {
       const result = await input.send(trimmed, idempotencyKey);
       if (!result.ok) {
-        input.alert(BOT_ROOM_REJECTED_TITLE, result.error);
+        input.alert(botRoomRejectedTitle(), result.error);
         return false;
       }
       if (result.postError !== undefined && result.runId !== undefined) {
-        input.alert(
-          BOT_ROOM_POST_WARNING_TITLE,
-          roomPostWarningCopy(result.runId, result.postError),
-        );
+        input.alert(botRoomPostWarningTitle(), roomPostWarningCopy(result.runId, result.postError));
       }
       return true;
     },

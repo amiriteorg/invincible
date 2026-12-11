@@ -4348,7 +4348,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   ) : showProviderUnavailable && !keeperlessRoom ? (
                     gt`Enable a provider in Settings`
                   ) : keeperlessRoom ? (
-                    KEEPERLESS_ROOM_PLACEHOLDER
+                    m(KEEPERLESS_ROOM_PLACEHOLDER)
                   ) : prompt.length === 0 && offeredPromptSuggestion !== null ? (
                     <span dir="auto" className="block truncate text-start">
                       {offeredPromptSuggestion}
@@ -4552,7 +4552,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                             : showProviderUnavailable && !keeperlessRoom
                               ? gt`Enable a provider in Settings to send a message`
                               : props.keeperlessRoom
-                                ? KEEPERLESS_ROOM_PLACEHOLDER
+                                ? m(KEEPERLESS_ROOM_PLACEHOLDER)
                                 : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
                     }
                     placeholderSuffix={
