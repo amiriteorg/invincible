@@ -45,9 +45,10 @@ def write_all(fd, data):
 
 
 def relay(argv, limit):
-    """client.py as a child: what git sends goes to it as it comes, and what it sends back goes to git, counted, cut off
-    past limit bytes. Its exit is this one's."""
-    child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    """client.py as a child: what git sends goes to it as it comes, and what it sends back, on its stdout to git and on
+    its stderr to this one's, is counted against the one bound and cut off past it. Its exit is this one's."""
+    child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    sent, lock, over = [0], threading.Lock(), threading.Event()
 
     def up():
         try:
@@ -61,19 +62,30 @@ def relay(argv, limit):
             except OSError:
                 pass
 
+    def down(source, target):
+        try:
+            while data := os.read(source, CHUNK):
+                with lock:
+                    sent[0] += len(data)
+                    past = sent[0] > limit
+                if past:
+                    over.set()
+                    child.kill()
+                    return
+                write_all(target, data)
+        except OSError:
+            # Git is gone: so is what it asked for.
+            child.kill()
+
     threading.Thread(target=up, daemon=True).start()
-    sent = 0
-    try:
-        while data := os.read(child.stdout.fileno(), CHUNK):
-            sent += len(data)
-            if sent > limit:
-                child.kill()
-                refuse(f"the VM sent more than {limit} bytes, more than a fetch from it may take")
-            write_all(1, data)
-    except OSError:
-        # Git is gone: so is what it asked for.
-        child.kill()
-    return child.wait()
+    errors = threading.Thread(target=down, args=(child.stderr.fileno(), 2), daemon=True)
+    errors.start()
+    down(child.stdout.fileno(), 1)
+    code = child.wait()
+    errors.join()
+    if over.is_set():
+        refuse(f"the VM sent more than {limit} bytes, more than a fetch from it may take")
+    return code
 
 
 def main(argv):

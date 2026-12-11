@@ -127,14 +127,23 @@ else
   systemctl enable --now "invz-$INVAPP_ZONE-backup.timer" "invz-$INVAPP_ZONE-backup-drill.timer"
 fi
 [ -z "$PUBLIC" ] || printf '%s\n' "$PUBLIC" > "$ZONE_ETC/public-url"
-# The zone's microVM broker (fork/ultra/vm/broker.py, root's, beside the supervisor its VMs mount and the client the
-# server runs for an agent a route sends there) and its socket and service, installed and not enabled: the owner enables
+# The zone's microVM broker (fork/ultra/vm/broker.py, root's, beside the supervisor its VMs mount, the client the server
+# runs for an agent a route sends there, git's remote helper and unroute.py: vm/install.sh, which refuses any of them
+# changed since its last install) and its socket and service, installed and not enabled: the owner enables
 # invz-<zone>-vm.socket once a project's agents can run in a VM. The projects folder it serves is the zone's user's own,
 # made as that user, so root never writes into the zone's home.
 runuser -u "$ZONE_USER" -- mkdir -p -m 750 "/home/$ZONE_USER/projects"
 runuser -u "$ZONE_USER" -- mkdir -p -m 750 "/home/$ZONE_USER/projects/.worktrees"
-install -d -m 755 /usr/local/lib/invz/vm
-install -m 644 "$HERE/vm/broker.py" "$HERE/vm/sv.py" "$HERE/vm/client.py" /usr/local/lib/invz/vm/
+# The zone's git, in its terminals and agents and the workflows', takes no bare repository it isn't named (--git-dir,
+# GIT_DIR), as T3's own git doesn't: one a VM left in a project, which unroute.py refuses too, would have git run in it
+# read its config (fork/adr/0006). Its user's own config, written as that user.
+runuser -u "$ZONE_USER" -- git -C / config --file "/home/$ZONE_USER/.gitconfig" safe.bareRepository explicit
+# A filter, diff or merge driver in the git config the zone's user reads is what an attribute a VM chose would have the
+# host's git run, once its project is unrouted: unroute.py refuses while one is defined (fork/adr/0007). Said, here.
+drivers=$(runuser -u "$ZONE_USER" -- env -i HOME="/home/$ZONE_USER" PATH=/usr/bin:/bin git -C / config --list \
+  --name-only --includes 2> /dev/null | grep -E '^(filter\..*\.(clean|smudge|process)|diff\..*\.(command|textconv)|merge\..*\.driver)$' || true)
+[ -z "$drivers" ] || echo "warning: $ZONE_USER's git config defines ${drivers//$'\n'/, }: unroute.py refuses while it does" >&2
+bash "$HERE/vm/install.sh"
 for unit in vm.socket vm@.service vm.slice; do
   sed -e "s#@ZONE@#$INVAPP_ZONE#g" "$HERE/vm/invz-$unit" > "/etc/systemd/system/.invz-$INVAPP_ZONE-$unit"
   mv "/etc/systemd/system/.invz-$INVAPP_ZONE-$unit" "/etc/systemd/system/invz-$INVAPP_ZONE-$unit"

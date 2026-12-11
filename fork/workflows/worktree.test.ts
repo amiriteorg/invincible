@@ -1185,29 +1185,27 @@ NodeTest.test(
   },
 );
 
-// A repository at /, which only root can make: the test makes one, so it runs as root in a throwaway container alone,
-// and never where / has a .git already (as fork/ultra/vm/broker.test.ts's ROOT_REPOSITORY).
-const ROOT_REPOSITORY =
-  process.getuid?.() !== 0 ||
-  !["/.dockerenv", "/run/.containerenv"].some((file) => NodeFS.existsSync(file))
-    ? { skip: "run as root in a throwaway container: the test makes a repository at /" }
-    : NodeFS.existsSync("/.git")
-      ? { skip: "/ has a .git of its own, which the test leaves alone" }
-      : {};
-
 NodeTest.test(
-  "in a routed project, the workflows' git reads no repository above its own probes: one at / whose config git can't read",
-  ROOT_REPOSITORY,
+  "in a routed project, the workflows' git reads no repository above its own probes: one above TMPDIR whose config git can't read",
   async () => {
     const { root, project, cleanup } = repository();
+    // Each probe's own empty folder is made under TMPDIR, and git looks no further up than it.
+    const above = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "workflows-above-")),
+    );
+    const tmpdir = process.env.TMPDIR;
     try {
-      NodeChildProcess.execFileSync("git", ["init", "-q", "/"]);
-      NodeFS.writeFileSync("/.git/config", "[core\n");
+      NodeChildProcess.execFileSync("git", ["init", "-q", above]);
+      NodeFS.writeFileSync(NodePath.join(above, ".git", "config"), "[core\n");
+      NodeFS.mkdirSync(NodePath.join(above, "tmp"));
+      process.env.TMPDIR = NodePath.join(above, "tmp");
       await routed(root, project, undefined, async () => {
         NodeAssert.equal(hostGitEnv(project, {}).GIT_DIR, NodePath.join(project, ".git"));
       });
     } finally {
-      NodeFS.rmSync("/.git", { recursive: true, force: true });
+      if (tmpdir === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = tmpdir;
+      NodeFS.rmSync(above, { recursive: true, force: true });
       cleanup();
     }
   },

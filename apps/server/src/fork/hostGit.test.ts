@@ -797,33 +797,36 @@ describe("host git in a routed project finds its repository by what it checked",
   );
 });
 
-// A repository at /, which only root can make: the test makes one, so it runs as root in a throwaway container alone,
-// and never where / has a .git already (as fork/ultra/vm/broker.test.ts's ROOT_REPOSITORY).
-const ROOT_REPOSITORY =
-  ME === 0 &&
-  ["/.dockerenv", "/run/.containerenv"].some((file) => NodeFS.existsSync(file)) &&
-  !NodeFS.existsSync("/.git");
-
 describe("host git in a routed project reads no repository above its own probes", () => {
-  it.effect.runIf(ROOT_REPOSITORY)(
-    "one at / whose config git can't read: the host's own config and the repository's hash are read all the same",
+  // A repository whose config git can't read, above the folder TMPDIR names: each probe's own empty folder is made under
+  // TMPDIR, and git looks no further up than it. The world is made first, outside it, where the tests' identity holds.
+  let w: ReturnType<typeof world>;
+  const above = NodeFS.realpathSync(
+    NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "host-git-above-")),
+  );
+  const tmpdir = process.env.TMPDIR;
+  beforeAll(() => {
+    w = world();
+    git(above, "init", "-q");
+    NodeFS.writeFileSync(NodePath.join(above, ".git", "config"), "[core\n");
+    NodeFS.mkdirSync(NodePath.join(above, "tmp"));
+    process.env.TMPDIR = NodePath.join(above, "tmp");
+  });
+  afterAll(() => {
+    if (tmpdir === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = tmpdir;
+  });
+
+  it.effect(
+    "one above TMPDIR whose config git can't read: the host's own config and the repository's hash are read all the same",
     () =>
       Effect.gen(function* () {
-        const w = world();
         const routed = yield* hostGit(w.routeFile);
         const status = yield* Effect.acquireUseRelease(
-          Effect.sync(() => {
-            // A user config of its own, so the host's own config is read again rather than taken as read.
-            NodeFS.writeFileSync(USER_CONFIG, `${IDENTITY}# ${w.root}\n`);
-            NodeChildProcess.execFileSync("git", ["init", "-q", "/"]);
-            NodeFS.writeFileSync("/.git/config", "[core\n");
-          }),
+          // A user config of its own, so the host's own config is read again rather than taken as read.
+          Effect.sync(() => NodeFS.writeFileSync(USER_CONFIG, `${IDENTITY}# ${w.root}\n`)),
           () => routed.run(w.project, ["status", "--porcelain"]),
-          () =>
-            Effect.sync(() => {
-              NodeFS.rmSync("/.git", { recursive: true, force: true });
-              NodeFS.writeFileSync(USER_CONFIG, IDENTITY);
-            }),
+          () => Effect.sync(() => NodeFS.writeFileSync(USER_CONFIG, IDENTITY)),
         );
         assert.equal(status.exitCode, 0, status.stderr);
       }),

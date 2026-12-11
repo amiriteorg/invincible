@@ -15,6 +15,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import { hostWorkRefusal } from "./vmScope.ts";
 import { readWorkTree, type WorkTreeBounds, type WorkTreeEntry } from "./vmWorkTree.ts";
 
 /** Where the host's own repository for `project`, a real path, lives in the zone's `home`: named by the path's hash. */
@@ -47,6 +48,25 @@ const environmentFor = (gitDir: string): NodeJS.ProcessEnv => ({
   GIT_CEILING_DIRECTORIES: NodePath.dirname(gitDir),
 });
 
+// What the server keeps of a git call's output, whatever a VM has it print: its stdout, which it reads ids from, and
+// its stderr, a refusal's reason. Past each, the rest is counted, not kept.
+const STDOUT_KEPT = 1 << 20;
+const STDERR_KEPT = 64 * 1024;
+
+/** A stream's chunks, kept up to `bound` bytes and counted past it. */
+const keeper = (bound: number) => {
+  const chunks: Array<Buffer> = [];
+  let seen = 0;
+  return {
+    add: (chunk: Buffer) => {
+      if (seen < bound) chunks.push(chunk.subarray(0, bound - seen));
+      seen += chunk.length;
+    },
+    kept: () => Buffer.concat(chunks),
+    dropped: () => Math.max(0, seen - bound),
+  };
+};
+
 interface GitRun {
   readonly code: number | null;
   readonly pid: number | undefined;
@@ -76,8 +96,8 @@ const git = (
         detached: true,
       },
     );
-    const out: Array<Buffer> = [];
-    const err: Array<Buffer> = [];
+    const out = keeper(STDOUT_KEPT);
+    const err = keeper(STDERR_KEPT);
     let ended = false;
     const waiting: Array<() => void> = [];
     const end = (run: GitRun) => {
@@ -85,8 +105,8 @@ const git = (
       for (const done of waiting.splice(0)) done();
       resume(Effect.succeed(run));
     };
-    child.stdout?.on("data", (chunk: Buffer) => out.push(chunk));
-    child.stderr?.on("data", (chunk: Buffer) => err.push(chunk));
+    child.stdout?.on("data", out.add);
+    child.stderr?.on("data", err.add);
     child.on("error", (error) =>
       end({ code: null, pid: child.pid, stdout: Buffer.alloc(0), stderr: String(error) }),
     );
@@ -94,8 +114,10 @@ const git = (
       end({
         code,
         pid: child.pid,
-        stdout: Buffer.concat(out),
-        stderr: Buffer.concat(err).toString("utf8"),
+        stdout: out.kept(),
+        stderr:
+          err.kept().toString("utf8") +
+          (err.dropped() > 0 ? `\n… and ${err.dropped()} bytes more, not kept` : ""),
       }),
     );
     // A git that dies first closes its stdin: the error is the exit's to tell.
@@ -289,6 +311,9 @@ export const fetchFromVm = Effect.fnUntraced(function* (input: {
       "--no-tags",
       "--no-write-fetch-head",
       "--no-recurse-submodules",
+      // The VM's refs as one fetch: all of them updated or none, and none left that it no longer has.
+      "--atomic",
+      "--prune",
       `invz::${input.project}`,
       "+refs/heads/*:refs/invz/vm/heads/*",
       // HEAD where it's born: as a pattern it matches HEAD alone (upload-pack advertises HEAD and refs/ alone), and
@@ -315,6 +340,67 @@ export const fetchFromVm = Effect.fnUntraced(function* (input: {
     return {
       kind: "refused",
       reason: `the VM's commits weren't fetched: ${fetched.stderr.trim()}`,
+    } as const;
+  }
+  return { kind: "fetched" } as const;
+});
+
+// Over git's command line for a fetch from the archive, a path: the file transport alone, the rest as a fetch from a VM.
+const ARCHIVE_FETCH = [
+  ...FETCH.filter(([key]) => key !== "protocol.invz.allow"),
+  ["protocol.file.allow", "always"],
+] as const;
+
+/**
+ * `ref` from the host's own repository at `gitDir` (the archive, once the project is unrouted: fork/adr/0006) fetched
+ * into `project`'s own repository as the same ref, by path, hardened as a fetch from a VM is, every object checked: so a
+ * restore of it, staged too, runs there as T3's does in any project, and leaves a repository git can commit in. Refused
+ * while the zone's route file routes the project, or can't say it doesn't: its `.git` is then the VM's.
+ */
+export const fetchFromArchive = Effect.fnUntraced(function* (input: {
+  readonly gitDir: string;
+  readonly project: string;
+  readonly ref: string;
+  readonly deadline: Duration.Input;
+}) {
+  if (!REF.test(input.ref) || input.ref.includes("..")) {
+    return { kind: "refused", reason: `${input.ref} isn't a ref the archive gives` } as const;
+  }
+  const routed = yield* hostWorkRefusal(input.project);
+  if (routed !== null) {
+    return {
+      kind: "refused",
+      reason: `nothing is fetched from the archive into ${input.project} while it may be routed: ${routed}`,
+    } as const;
+  }
+  const deadline = Duration.fromInputUnsafe(input.deadline);
+  const run = yield* git(
+    NodePath.join(input.project, ".git"),
+    [
+      ...ARCHIVE_FETCH.flatMap(([key, value]) => ["-c", `${key}=${value}`]),
+      "fetch",
+      "--quiet",
+      "--no-tags",
+      "--no-write-fetch-head",
+      "--no-recurse-submodules",
+      input.gitDir,
+      `+${input.ref}:${input.ref}`,
+    ],
+    undefined,
+    // Over any config's protocol.<name>.allow, which the project's own may set and its command line's
+    // protocol.allow, a default, doesn't: the file transport alone, wherever a rewrite sends it.
+    { GIT_ALLOW_PROTOCOL: "file" },
+  ).pipe(Effect.timeoutOption(deadline));
+  if (Option.isNone(run)) {
+    return {
+      kind: "refused",
+      reason: `${input.ref} wasn't fetched from the archive within ${Duration.toMillis(deadline)} ms`,
+    } as const;
+  }
+  if (run.value.code !== 0) {
+    return {
+      kind: "refused",
+      reason: `${input.ref} wasn't fetched from the archive: ${run.value.stderr.trim()}`,
     } as const;
   }
   return { kind: "fetched" } as const;

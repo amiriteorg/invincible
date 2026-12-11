@@ -15,6 +15,8 @@ const NEEDS_PYTHON = PYTHON === "" ? { skip: "no python3 here" } : {};
 
 // A client.py stand-in that says how it was started.
 const SAYS_ARGV = `import json, sys\nprint(json.dumps(sys.argv[1:]), file=sys.stderr)\nsys.exit(5)\n`;
+// One that says TIMES lines on its stderr, as client.py passes on a VM's.
+const SAYS = `import os, sys\nsys.stderr.buffer.write(b"said\\n" * int(os.environ["TIMES"]))\n`;
 // One that sends back what it's sent, TIMES over.
 const ECHOES = `import os, sys\nsys.stdout.buffer.write(sys.stdin.buffer.read() * int(os.environ["TIMES"]))\n`;
 
@@ -108,6 +110,28 @@ NodeTest.test(
     );
     // What it relayed before the bound, and nothing past it.
     NodeAssert.ok(cut.out.length <= "connect\n\n\n".length + 4096, `${cut.out.length} bytes out`);
+  },
+);
+
+NodeTest.test(
+  "what the VM says on its stderr counts against the same bound: passed on, and cut off past it",
+  NEEDS_PYTHON,
+  () => {
+    const { remote } = helper(SAYS);
+    const sent = "capabilities\nconnect git-upload-pack\n";
+    const said = run(remote, ["origin", "/home/invz-z/projects/web"], sent, { ...ENV, TIMES: "2" });
+    NodeAssert.deepEqual(said, { code: 0, out: "connect\n\n\n", err: "said\nsaid\n" });
+    const cut = run(remote, ["origin", "/home/invz-z/projects/web"], sent, {
+      ...ENV,
+      INVAPP_VM_FETCH_MAX: "4096",
+      TIMES: "100000",
+    });
+    NodeAssert.equal(cut.code, 78, cut.err.slice(-200));
+    NodeAssert.match(
+      cut.err,
+      /the VM sent more than 4096 bytes, more than a fetch from it may take\n$/,
+    );
+    NodeAssert.ok(cut.err.length <= 4096 + 200, `${cut.err.length} bytes said`);
   },
 );
 
