@@ -32,12 +32,17 @@ import { RouteOwner, RouteTop } from "./vmScope.ts";
 
 const ME = process.getuid?.() ?? 0;
 
-// No git here reads the machine's own config: the user's is one the tests write, and the system's none.
+// No git here reads the machine's own config: the user's is one the tests write, and the system's none. Nor its default
+// excludes file ($XDG_CONFIG_HOME/git/ignore), which would leave a developer's ignored paths out of a capture.
 const USER_CONFIG = NodePath.join(
   NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "host-git-user-"))),
   "gitconfig",
 );
-const before = { system: process.env.GIT_CONFIG_NOSYSTEM, global: process.env.GIT_CONFIG_GLOBAL };
+const before = {
+  system: process.env.GIT_CONFIG_NOSYSTEM,
+  global: process.env.GIT_CONFIG_GLOBAL,
+  xdg: process.env.XDG_CONFIG_HOME,
+};
 // Someone to commit as, which git checks before any hook or signing: a host whose name has no domain (CI's, Ultra's)
 // has git refuse every commit with no identity before either, so a test that it ran neither would prove nothing.
 const IDENTITY = "[user]\n\tname = t\n\temail = t@t\n";
@@ -45,11 +50,13 @@ beforeAll(() => {
   NodeFS.writeFileSync(USER_CONFIG, IDENTITY);
   process.env.GIT_CONFIG_NOSYSTEM = "1";
   process.env.GIT_CONFIG_GLOBAL = USER_CONFIG;
+  process.env.XDG_CONFIG_HOME = NodePath.dirname(USER_CONFIG);
 });
 afterAll(() => {
   for (const [name, value] of [
     ["GIT_CONFIG_NOSYSTEM", before.system],
     ["GIT_CONFIG_GLOBAL", before.global],
+    ["XDG_CONFIG_HOME", before.xdg],
   ] as const) {
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
