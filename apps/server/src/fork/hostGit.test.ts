@@ -238,6 +238,48 @@ describe("the host's own config a routed call keeps is read as git reads it for 
       }),
   );
 
+  it.effect(
+    "its hasconfig rules by remotes the host wrote: one the VM could write refuses the call",
+    () =>
+      Effect.gen(function* () {
+        // The VM writes .git but its config: a remote it names reaches git only through a config.worktree, or a file
+        // the repository's config includes.
+        for (const where of ["config.worktree", "an include"] as const) {
+          const w = world();
+          const key = NodePath.join(w.root, "work.gitconfig");
+          NodeFS.writeFileSync(key, "[core]\n\tsshCommand = ssh -i work-key\n");
+          const vmWritten = NodePath.join(
+            w.project,
+            ".git",
+            where === "config.worktree" ? "config.worktree" : "vm.gitconfig",
+          );
+          NodeFS.writeFileSync(
+            vmWritten,
+            '[remote "origin"]\n\turl = https://example.com/work/web\n',
+          );
+          if (where === "config.worktree")
+            git(w.project, "config", "extensions.worktreeConfig", "true");
+          else git(w.project, "config", "include.path", "vm.gitconfig");
+          const routed = yield* hostGit(w.routeFile);
+          const exit = yield* Effect.gen(function* () {
+            NodeFS.writeFileSync(
+              USER_CONFIG,
+              `${IDENTITY}[includeIf "hasconfig:remote.*.url:https://example.com/work/**"]\n\tpath = ${key}\n`,
+            );
+            return yield* Effect.exit(
+              routed.run(w.project, ["config", "--get", "core.sshCommand"]),
+            );
+          }).pipe(Effect.ensuring(Effect.sync(() => NodeFS.writeFileSync(USER_CONFIG, IDENTITY))));
+          refusal(
+            exit,
+            where === "config.worktree"
+              ? /config\.worktree is a worktree's own config, which its VM could write/
+              : /\.git\/config includes other files \(include\.path\), which its VM could write/,
+          );
+        }
+      }),
+  );
+
   it.effect("for each call, though no file it was read from changes", () =>
     Effect.gen(function* () {
       for (const what of ["remote", "file"] as const) {

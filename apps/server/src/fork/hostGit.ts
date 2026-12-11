@@ -427,7 +427,14 @@ interface ConfigRecord {
   readonly value: string;
 }
 
-/** The host's own config records, as git reads them for the repository at `gitDir`, or why git can't. */
+/** Where a record came from: its file, or the server's environment for git's command line. */
+const originOf = ({ origin }: ConfigRecord) =>
+  origin.startsWith("file:") ? origin.slice("file:".length) : "this server's environment";
+
+/**
+ * The host's own config records, as git reads them for the repository at `gitDir`, and the first include the
+ * repository's own config makes, or why git can't read them.
+ */
 const ownRecords = (gitDir: string, commonDir: string) =>
   Effect.map(
     execGitNowhere(["config", "--list", "--includes", "--show-scope", "--show-origin", "--null"], {
@@ -440,19 +447,21 @@ const ownRecords = (gitDir: string, commonDir: string) =>
     ({ code, stdout, failure }) => {
       if (code !== 0) return { failure: failure || `exit ${code}` } as const;
       const records: Array<ConfigRecord> = [];
+      let includes: ConfigRecord | undefined;
       const tokens = stdout.split("\0");
       for (let index = 0; index + 2 < tokens.length; index += 3) {
-        if (!ownScopes.has(tokens[index]!)) continue;
         const record = tokens[index + 2]!;
         const end = record.indexOf("\n");
-        records.push({
+        const one = {
           scope: tokens[index]!,
           origin: tokens[index + 1]!,
           name: end < 0 ? record : record.slice(0, end),
           value: end < 0 ? "" : record.slice(end + 1),
-        });
+        };
+        if (ownScopes.has(one.scope)) records.push(one);
+        else if (/^include(?:if)?\./i.test(one.name)) includes ??= one;
       }
-      return { records } as const;
+      return { records, includes } as const;
     },
   );
 
@@ -476,13 +485,18 @@ const hostOwnConfig = (place: { readonly gitDir: string; readonly commonDir: str
       });
       if ("failure" in project) return unreadable(project.failure);
       if (worktree !== null && "failure" in worktree) return unreadable(worktree.failure);
+      // Every remote git reads for the call is then one the host wrote, in the .git/config the VM can't: the remotes
+      // an includeIf "hasconfig:" of the host's own matches.
+      const includes = project.includes ?? worktree?.includes;
+      if (includes !== undefined) {
+        return {
+          refused: `${originOf(includes)} includes other files (${includes.name}), which its VM could write or choose: git would read the repository's config from them, its remotes too`,
+        };
+      }
       const byBranch = project.records.find(({ name }) => BY_BRANCH.test(name));
       if (byBranch !== undefined) {
-        const where = byBranch.origin.startsWith("file:")
-          ? byBranch.origin.slice("file:".length)
-          : "this server's environment";
         return {
-          refused: `${where} has ${byBranch.name}, an include git takes by the branch checked out: the VM writes the repository's HEAD, so it would choose which of the host's own config its git takes`,
+          refused: `${originOf(byBranch)} has ${byBranch.name}, an include git takes by the branch checked out: the VM writes the repository's HEAD, so it would choose which of the host's own config its git takes`,
         };
       }
       if (

@@ -129,12 +129,15 @@ names. PR 1 pins each of these with a test.
      [on includes](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880713427), and on #213). An
      `includeIf "onbranch:…"` in it refuses the call: git takes one by the branch the repository's `HEAD` names, which
      the VM writes, so the VM would choose among the user's includes, a deploy key scoped to a branch among them
-     (#213's review). The workflows' git gets a deadline too: a FIFO the VM plants as a loose object, which 2b's walk
-     of `.git` skips, holds their git with no end today, where T3's calls end at their deadline (#199's review). A ref
-     the VM names reaches git as its full refname, or after `--end-of-options`, so one starting with `-` is never taken
-     for an option (#205's review). A capture's result is the commit fast-import wrote (`get-mark`), not its ref read
-     back, so two captures to one ref can't report each other's tree ([CodeRabbit on
-     #205](https://github.com/amiriteorg/invincible/pull/205)).
+     (#213's review). An `includeIf "hasconfig:remote.*.url:…"` stays: each remote git reads for the call is one the
+     host wrote, in the `.git/config` the VM can't write (a read-only mount, in which the broker refuses includes and
+     `extensions.worktreeConfig`), and the host's git refuses a `config.worktree` the route doesn't allow and an include
+     in the repository's own config besides (#213's review). The workflows' git gets a deadline too: a FIFO the VM
+     plants as a loose object, which 2b's walk of `.git` skips, holds their git with no end today, where T3's calls end
+     at their deadline (#199's review). A ref the VM names reaches git as its full refname, or after
+     `--end-of-options`, so one starting with `-` is never taken for an option (#205's review). A capture's result is
+     the commit fast-import wrote (`get-mark`), not its ref read back, so two captures to one ref can't report each
+     other's tree ([CodeRabbit on #205](https://github.com/amiriteorg/invincible/pull/205)).
   3. **T3's writes in the VM**: a commit from the UI, a thread's `git worktree add`, restoring a checkpoint, through
      `client.py`; refused, saying so, where the VM can't run them. A thread's worktree follows the route's `gitAllow`
      before it's set up: sparse checkout (which writes `config.worktree`) and submodules are refused, saying so, before
