@@ -31,6 +31,14 @@ import { hostRepositoryPath } from "./hostRepository.ts";
 import { RouteOwner, RouteTop } from "./vmScope.ts";
 
 const ME = process.getuid?.() ?? 0;
+// Whether this machine's temp volume takes a name in another case for the same one (APFS's default), as git's checkouts do.
+const CASE_FOLDS = (() => {
+  const folder = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "host-git-case-"));
+  NodeFS.writeFileSync(NodePath.join(folder, "a"), "");
+  const folds = NodeFS.existsSync(NodePath.join(folder, "A"));
+  NodeFS.rmSync(folder, { recursive: true, force: true });
+  return folds;
+})();
 
 // No git here reads the machine's own config: the user's is one the tests write, and the system's none. Nor its default
 // excludes file ($XDG_CONFIG_HOME/git/ignore), which would leave a developer's ignored paths out of a capture.
@@ -2657,6 +2665,104 @@ describe("a link the VM makes in a routed project's folders never makes a call t
           );
         }
       }),
+  );
+});
+
+describe("a path that isn't the kernel's never makes a call in a routed zone unrouted", () => {
+  /** A repository of the host's, with a file of its own, and folders a/b for a link the VM makes to lead to. */
+  const elsewhereIn = (root: string) => {
+    const elsewhere = NodePath.join(root, "elsewhere");
+    NodeFS.mkdirSync(NodePath.join(elsewhere, "a", "b"), { recursive: true });
+    git(elsewhere, "init", "-q", "-b", "main");
+    NodeFS.writeFileSync(NodePath.join(elsewhere, "host.txt"), "host's own\n");
+    git(elsewhere, "add", "host.txt");
+    git(elsewhere, "commit", "-q", "-m", "host");
+    return elsewhere;
+  };
+
+  it.effect("a `..` after a link the VM made is refused, wherever its text resolves to", () =>
+    Effect.gen(function* () {
+      const w = world();
+      // The kernel goes up from where the VM's link leads, two folders below the host's repository; the text from the link.
+      const elsewhere = elsewhereIn(w.root);
+      NodeFS.symlinkSync(NodePath.join(elsewhere, "a", "b"), NodePath.join(w.project, "vendor"));
+      const climbing = `${w.project}/vendor/../..`;
+      const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+      const said = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+        Effect.gen(function* () {
+          return {
+            captured: yield* Effect.exit(
+              checkpoints.captureCheckpoint({ cwd: climbing, checkpointRef: ref }),
+            ),
+            restored: yield* Effect.exit(
+              checkpoints.restoreCheckpoint({
+                cwd: climbing,
+                checkpointRef: ref,
+                fallbackToHead: true,
+              }),
+            ),
+          };
+        }),
+      );
+      const routed = yield* hostGit(w.routeFile);
+      const ran = yield* Effect.exit(routed.run(climbing, ["status", "--porcelain"]));
+      const moved = yield* Effect.exit(
+        routed.run(w.projects, ["-C", "web/vendor/../..", "status", "--porcelain"]),
+      );
+      for (const exit of [said.captured, said.restored, ran, moved]) {
+        refusal(exit, /has a \.\. in it/);
+      }
+      assert.equal(
+        NodeFS.readFileSync(NodePath.join(elsewhere, "host.txt"), "utf8"),
+        "host's own\n",
+      );
+      assert.equal(git(elsewhere, "for-each-ref", "refs/t3"), "", "a checkpoint was written there");
+    }),
+  );
+
+  it.effect.skipIf(!CASE_FOLDS)(
+    "a routed project named in another case is the project, and a link the VM made in it is refused",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const fsmonitor = w.trap("fsmonitor");
+        git(w.project, "config", "core.fsmonitor", fsmonitor.script);
+        const elsewhere = elsewhereIn(w.root);
+        NodeFS.symlinkSync(NodePath.join(elsewhere, "a", "b"), NodePath.join(w.project, "vendor"));
+        const routed = yield* hostGit(w.routeFile);
+        const status = yield* routed.run(NodePath.join(w.projects, "WEB"), [
+          "status",
+          "--porcelain",
+        ]);
+        assert.equal(status.exitCode, 0, status.stderr);
+        assert.isFalse(fsmonitor.ran(), "run as no route's call: the VM's fsmonitor ran");
+        refusal(
+          yield* Effect.exit(
+            routed.run(NodePath.join(w.projects, "WEB", "vendor"), ["status", "--porcelain"]),
+          ),
+          /has a link in it, which its VM could have made/,
+        );
+      }),
+  );
+
+  it.effect("a link of the host's own whose text goes through one the VM made is refused", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const elsewhere = elsewhereIn(w.root);
+      NodeFS.symlinkSync(NodePath.join(elsewhere, "a", "b"), NodePath.join(w.project, "vendor"));
+      // The zone's own shortcuts into the project: one naming the VM's link, one going up from where it leads.
+      const shortcut = NodePath.join(w.root, "shortcut");
+      NodeFS.symlinkSync(NodePath.join(w.project, "vendor"), shortcut);
+      const up = NodePath.join(w.root, "up");
+      NodeFS.symlinkSync("projects/web/vendor/../..", up);
+      const routed = yield* hostGit(w.routeFile);
+      for (const cwd of [shortcut, up]) {
+        refusal(
+          yield* Effect.exit(routed.run(cwd, ["status", "--porcelain"])),
+          /has a link in it, which its VM could have made/,
+        );
+      }
+    }),
   );
 });
 

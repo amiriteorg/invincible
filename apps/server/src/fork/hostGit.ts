@@ -429,11 +429,15 @@ function writtenIn(input: GitInput, platform: NodeJS.Platform, routes: ReadonlyA
   return null;
 }
 
+/** `value` from `folder`, joined as written: a `..` in it is still there for linkedIn to see. */
+const joined = (folder: string, value: string) =>
+  NodePath.isAbsolute(value) ? value : `${folder}/${value}`;
+
 /** Where a git call works, after its own `-C`s, and the repositories its options or environment name for it. */
 function wherever(input: GitInput) {
   const named = SELECTORS.flatMap((name) => {
     const value = input.env?.[name];
-    return value === undefined || value === "" ? [] : [NodePath.resolve(input.cwd, value)];
+    return value === undefined || value === "" ? [] : [joined(input.cwd, value)];
   });
   if (input.command !== "git") return { folder: input.cwd, named, explicit: named.length > 0 };
   let folder = input.cwd;
@@ -445,9 +449,9 @@ function wherever(input: GitInput) {
     const option = equals < 0 ? arg : arg.slice(0, equals);
     const attached = equals < 0 ? undefined : arg.slice(equals + 1);
     const value = TAKES_VALUE.has(option) ? (attached ?? input.args[++index] ?? "") : attached;
-    if (option === "-C") folder = NodePath.resolve(folder, value ?? "");
+    if (option === "-C") folder = joined(folder, value ?? "");
     if (option === "--git-dir" || option === "--work-tree") {
-      named.push(NodePath.resolve(folder, value ?? ""));
+      named.push(joined(folder, value ?? ""));
       explicit = true;
     }
     if (option === "--bare") explicit = true;
@@ -794,10 +798,10 @@ const placementOf = Effect.fnUntraced(function* (input: GitInput, options: Placi
   if (written !== null) return refused(written);
   // A link the VM made in a route's folders would place the call outside every route, as though none named it.
   for (const path of [folder, ...named]) {
-    const linked = linkedIn(path, real(path) ?? NodePath.resolve(path), routes.routes);
+    const linked = linkedIn(path, routes.routes);
     if (linked !== null) return refused(linked);
   }
-  const places = [folder, ...named].map((path) => placeOf(real(path) ?? path, routes.routes));
+  const places = [folder, ...named].map((path) => placeOf(resolvedAt(path), routes.routes));
   const refusal = places.find((place) => place.kind === "refused");
   if (refusal?.kind === "refused") return refused(refusal.reason);
   const place = places.find((one) => one.kind === "routed");
