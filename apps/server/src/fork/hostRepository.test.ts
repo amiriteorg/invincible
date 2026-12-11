@@ -13,6 +13,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import {
   captureWorkTree,
+  FETCH,
   fetchFromVm,
   hostRepositoryPath,
   importEntries,
@@ -361,6 +362,89 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
       );
     }),
   );
+
+  it.effect(
+    "an object fsck refuses is refused, the fetch with it, where git unchecked takes it",
+    () =>
+      Effect.gen(function* () {
+        const h = home();
+        const project = NodePath.join(h, "project");
+        NodeFS.mkdirSync(project);
+        const work = (input: string | undefined, ...args: ReadonlyArray<string>) =>
+          NodeChildProcess.execFileSync(
+            "git",
+            ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args],
+            { cwd: project, encoding: "utf8", ...(input === undefined ? {} : { input }) },
+          ).trim();
+        work(undefined, "init", "-q", "-b", "main");
+        // .gitmodules as a link, which git's own index refuses: made by plumbing, as a VM's git could make it.
+        const blob = work("../outside", "hash-object", "-w", "--stdin");
+        const tree = work(`120000 blob ${blob}\t.gitmodules\n`, "mktree");
+        work(
+          undefined,
+          "update-ref",
+          "refs/heads/main",
+          work(undefined, "commit-tree", tree, "-m", "bad"),
+        );
+        const helpers = NodePath.join(h, "helpers");
+        NodeFS.mkdirSync(helpers);
+        NodeFS.copyFileSync(
+          NodePath.join(REPO, "fork/ultra/vm/git-remote-invz"),
+          NodePath.join(helpers, "git-remote-invz"),
+        );
+        NodeFS.chmodSync(NodePath.join(helpers, "git-remote-invz"), 0o755);
+        NodeFS.writeFileSync(NodePath.join(helpers, "client.py"), STAND_IN_CLIENT);
+        const gitDir = hostRepositoryPath(h, project);
+        yield* makeHostRepository(gitDir, "sha1");
+        const fetched = yield* fetchFromVm({
+          gitDir,
+          project,
+          routeFile: NodePath.join(h, "vm-route.json"),
+          helpers,
+          ...ROOMY_FETCH,
+        });
+        assert.equal(fetched.kind, "refused");
+        assert.match(fetched.kind === "refused" ? fetched.reason : "", /gitmodulesSymlink/);
+        assert.equal(git(gitDir, "for-each-ref").trim(), "");
+        // The same, unchecked, is taken: it's the check that refuses it.
+        const unchecked = NodePath.join(h, "unchecked.git");
+        NodeChildProcess.execFileSync("git", ["init", "-q", "--bare", unchecked]);
+        NodeChildProcess.execFileSync("git", [
+          "-c",
+          "transfer.fsckObjects=false",
+          "--git-dir",
+          unchecked,
+          "fetch",
+          "-q",
+          NodePath.join(project, ".git"),
+          "+refs/heads/*:refs/heads/*",
+        ]);
+        assert.notEqual(git(unchecked, "for-each-ref").trim(), "");
+      }),
+  );
+
+  it("its config allows no transport but invz's own: without that allowance, git refuses invz", () => {
+    const h = home();
+    const gitDir = NodePath.join(h, "host.git");
+    NodeChildProcess.execFileSync("git", ["init", "-q", "--bare", gitDir]);
+    const ran = NodeChildProcess.spawnSync(
+      "git",
+      [
+        ...FETCH.filter(([key]) => key !== "protocol.invz.allow").flatMap(([key, value]) => [
+          "-c",
+          `${key}=${value}`,
+        ]),
+        "--git-dir",
+        gitDir,
+        "fetch",
+        "invz::/p",
+        "+refs/heads/*:refs/x/*",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(ran.status, 0);
+    assert.match(ran.stderr, /transport 'invz' not allowed/);
+  });
 
   /** A host's repository, and git-remote-invz beside `client` as its client.py, in a home of their own. */
   const vmServing = (client: string) => {

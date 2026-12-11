@@ -255,7 +255,7 @@ export const captureWorkTree = Effect.fnUntraced(function* (input: {
 
 // Over git's command line for a fetch from a VM: its helper the one protocol, and nothing a VM could send that the host
 // would follow elsewhere (a bundle's URI, a submodule, a packfile URI), every object checked.
-const FETCH = [
+export const FETCH = [
   ["protocol.allow", "never"],
   ["protocol.invz.allow", "always"],
   ["transfer.bundleURI", "false"],
