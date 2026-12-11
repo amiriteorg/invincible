@@ -7,7 +7,7 @@ import { EnvironmentId, type BotListItem } from "@t3tools/contracts";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { AsyncResult } from "effect/reactivity";
 import { useEffect, useRef, useState } from "react";
-import { Keyboard, View, type ScrollViewInstance } from "react-native";
+import { Keyboard, View, type ScrollViewInstance, type ViewInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppBar } from "../../components/ui/AppBar";
@@ -153,14 +153,31 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
   const stoppingRef = useRef(new Set<string>());
   const scrollRef = useRef<ScrollViewInstance>(null);
   const [editingRoom, setEditingRoom] = useState(false);
+  const scrollOffsetRef = useRef<number | null>(null);
+  const sendRowRef = useRef<ViewInstance>(null);
+  const restingOffsetRef = useRef<number | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the system keyboard so the room composer, Send included, scrolls above it
   useEffect(() => {
     if (!editingRoom) return;
-    const shown = Keyboard.addListener("keyboardDidShow", () =>
-      scrollRef.current?.scrollToEnd({ animated: true }),
+    // Only when the keyboard covers Send: a scroll the short list doesn't need is left past its end when it hides.
+    const shown = Keyboard.addListener("keyboardDidShow", (event) =>
+      sendRowRef.current?.measureInWindow((_x, y, _width, height) => {
+        if (y + height > event.endCoordinates.screenY) {
+          scrollRef.current?.scrollToEnd({ animated: true });
+        }
+      }),
     );
     return () => shown.remove();
   }, [editingRoom]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a hidden keyboard leaves the list where the composer's scroll put it, past its end and under the bar; this puts it back
+  useEffect(() => {
+    const hidden = Keyboard.addListener("keyboardDidHide", () => {
+      const resting = restingOffsetRef.current;
+      restingOffsetRef.current = null;
+      if (resting !== null) scrollRef.current?.scrollTo({ y: resting, animated: true });
+    });
+    return () => hidden.remove();
+  }, []);
   const [stopping, setStopping] = useState<ReadonlySet<string>>(() => new Set());
   const [sending, setSending] = useState(false);
   const [draft, setDraftState] = useState("");
@@ -416,7 +433,12 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
                       style={{ height: bodyText.lineHeight * 4 }}
                       textStyle={textStyle}
                       onChangeText={setDraft}
-                      onFocus={() => setEditingRoom(true)}
+                      onFocus={() => {
+                        if (restingOffsetRef.current === null) {
+                          restingOffsetRef.current = scrollOffsetRef.current;
+                        }
+                        setEditingRoom(true);
+                      }}
                       onBlur={() => setEditingRoom(false)}
                       onSubmit={() => {
                         if (state.canSend && draftRef.current.trim() !== "")
@@ -425,7 +447,7 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
                       submitTitle="Send"
                     />
                   </View>
-                  <View className="flex-row items-center justify-between gap-2">
+                  <View ref={sendRowRef} className="flex-row items-center justify-between gap-2">
                     {lastSent === null ? (
                       <View />
                     ) : (
@@ -482,6 +504,10 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
         // RN's keyboard handler clamps its scrollTo to contentInset, not the header's adjusted inset, which slid the
         // top of the list under the bar whenever iPadOS reported a keyboard frame (launch, window resize).
         scrollToOverflowEnabled
+        onScroll={(event) => {
+          scrollOffsetRef.current = event.nativeEvent.contentOffset.y;
+        }}
+        scrollEventThrottle={32}
         contentContainerStyle={{ paddingBottom: insets.bottom + 96 }}
       >
         {body}
