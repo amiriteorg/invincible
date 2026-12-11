@@ -2476,6 +2476,36 @@ describe("a routed capture never takes a fetch it can't read for none", () => {
   );
 });
 
+describe("a routed checkpoint's copy needs git 2.36, which syncs what it writes", () => {
+  it.effect("git 2.35 refuses the copy, and the ref it would make isn't made", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+      git(w.root, "init", "-q", "--bare", host);
+      const hostGit = (...args: ReadonlyArray<string>) => git(w.root, "--git-dir", host, ...args);
+      const ref = (n: number) => CheckpointRef.make(`refs/t3/orchestration-v2/checkpoints/t/${n}`);
+      hostGit("update-ref", ref(1), hostGit("commit-tree", hostGit("mktree"), "-m", "checkpoint"));
+      const bin = standInGit(w.root, `*" --version "*) echo 'git version 2.35.9'; exit 0`);
+      const exit = yield* Effect.acquireUseRelease(
+        Effect.sync(() => pathFirst(bin)),
+        () =>
+          withCheckpoints(w.routeFile, (checkpoints) =>
+            Effect.exit(
+              checkpoints.copyCheckpointRef({
+                cwd: w.project,
+                fromCheckpointRef: ref(1),
+                toCheckpointRef: ref(2),
+              }),
+            ),
+          ),
+        (putBack) => Effect.sync(putBack),
+      );
+      refusal(exit, /git version 2\.35\.9, can't write a routed checkpoint so it outlives a crash/);
+      assert.equal(hostGit("for-each-ref", "--format=%(refname)", "refs/t3"), ref(1));
+    }),
+  );
+});
+
 describe("a routed project's checkpoint read-backs are the driver's own", () => {
   it.effect(
     "each gives what the driver's gives, for the same checkpoints of a project no route names",

@@ -335,6 +335,11 @@ export const readBacks = (
     if (!made(gitDir)) return false;
     const from = yield* commitOf(call, gitDir, input.fromCheckpointRef);
     if (from === null) return false;
+    const version = yield* ran(call, gitDir, ["--version"]);
+    const tooOld = gitVersionVerdict(
+      version.stdout.toString("utf8").trim() || version.stderr.trim(),
+    ).writeTooOld;
+    if (tooOld !== null) return yield* refusal(call.operation, input.cwd, tooOld);
     // An empty old value: made only where there's none, as the driver's own copy keeps an existing one.
     const copied = yield* ran(call, gitDir, [
       ...durableWrite(yield* HostProcess.Platform),

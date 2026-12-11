@@ -518,6 +518,12 @@ export const gitVersionVerdict = (text: string) => {
         : atLeast(version, CAPTURE_SINCE)
           ? null
           : `this host's git, ${text}, can't capture a routed checkpoint: it needs git ${captureMajor}.${captureMinor} or later, which opens a worktree's .gitignore with no link followed (2.32) and syncs what a checkpoint writes (core.fsync, 2.36)`,
+    writeTooOld:
+      version === null
+        ? unread
+        : atLeast(version, CAPTURE_SINCE)
+          ? null
+          : `this host's git, ${text}, can't write a routed checkpoint so it outlives a crash: it needs git ${captureMajor}.${captureMinor} or later (core.fsync)`,
   };
 };
 
