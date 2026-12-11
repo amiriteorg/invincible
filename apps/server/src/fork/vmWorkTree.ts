@@ -261,6 +261,8 @@ export function readWorkTree(
           } catch (error) {
             return refused(`${path} can't be read: ${problem(error)}`);
           }
+          // What was read is what fstat found, or the file changed while it was read: never kept as part of itself.
+          if (read !== now.size) return refused(`${path} changed while it was read`);
           if (read > bounds.fileBytes) {
             return refused(
               `${path} holds more than ${bounds.fileBytes} bytes, more than a file may`,

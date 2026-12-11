@@ -203,6 +203,34 @@ describe.runIf(LINUX)("a routed project's working tree, read as data", () => {
     );
   });
 
+  it("a file that grows while it's read refuses the walk, never captured as part of itself", () => {
+    const w = world();
+    const grows = NodePath.join(w.project, "grows.txt");
+    NodeFS.writeFileSync(grows, "a");
+    // It grows just after the walk looked at its size, as a VM writing it meanwhile would make it.
+    const fs = NodeModule.createRequire(import.meta.url)("node:fs") as typeof NodeFS;
+    const { fstatSync } = fs;
+    fs.fstatSync = ((fd: number, ...rest: ReadonlyArray<unknown>) => {
+      const stat = (fstatSync as (...given: ReadonlyArray<unknown>) => NodeFS.Stats)(fd, ...rest);
+      if (stat.size === 1 && fs.readlinkSync(`/proc/self/fd/${fd}`) === grows) {
+        NodeFS.appendFileSync(grows, "bcdef");
+      }
+      return stat;
+    }) as typeof fstatSync;
+    NodeModule.syncBuiltinESMExports();
+    let walk: WorkTreeRead;
+    try {
+      walk = readWorkTree(w.project, ROOMY, ON_LINUX);
+    } finally {
+      fs.fstatSync = fstatSync;
+      NodeModule.syncBuiltinESMExports();
+    }
+    assert.deepStrictEqual(walk, {
+      kind: "refused",
+      reason: "grows.txt changed while it was read",
+    });
+  });
+
   it("a FIFO, a socket or a repository's own git is skipped, and a FIFO never waited on", () => {
     const w = world();
     NodeChildProcess.execFileSync("mkfifo", [NodePath.join(w.project, "pipe")]);
