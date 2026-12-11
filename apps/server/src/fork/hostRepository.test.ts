@@ -10,12 +10,26 @@ import * as Effect from "effect/Effect";
 
 import {
   captureWorkTree,
+  fetchFromVm,
   hostRepositoryPath,
   importEntries,
   makeHostRepository,
 } from "./hostRepository.ts";
 
 const LINUX = HostProcess.Platform.defaultValue() === "linux";
+const REPO = NodePath.resolve(import.meta.dirname, "../../../..");
+const PYTHON = NodeChildProcess.spawnSync("sh", ["-c", "command -v python3"], {
+  encoding: "utf8",
+}).stdout.trim();
+
+// client.py's stand-in, which git-remote-invz can't tell from it: the VM's repository served by git upload-pack, here on
+// the host, as the VM serves its own.
+const STAND_IN_CLIENT = `import os, sys
+route_file, project, mode = sys.argv[1:4]
+if mode != "--git-upload-pack":
+    sys.exit(78)
+os.execvp("git", ["git", "upload-pack", "--strict", os.path.join(project, ".git")])
+`;
 
 const home = () =>
   NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "host-repo-")));
@@ -146,6 +160,53 @@ describe("the host's own repository for a routed project", () => {
         assert.equal(imported.kind, "refused", ref);
       }
       assert.equal(git(gitDir, "for-each-ref").trim(), "");
+    }),
+  );
+});
+
+describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repository", () => {
+  it.effect("through invz:: alone: its branches and HEAD, no tag, every object checked", () =>
+    Effect.gen(function* () {
+      const h = home();
+      const project = NodePath.join(h, "project");
+      NodeFS.mkdirSync(project);
+      const work = (...args: ReadonlyArray<string>) =>
+        NodeChildProcess.execFileSync(
+          "git",
+          ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args],
+          { cwd: project, encoding: "utf8" },
+        ).trim();
+      work("init", "-q", "-b", "main");
+      work("commit", "-q", "--allow-empty", "-m", "base");
+      work("branch", "feature");
+      work("tag", "v1");
+      const head = work("rev-parse", "main");
+      const helpers = NodePath.join(h, "helpers");
+      NodeFS.mkdirSync(helpers);
+      NodeFS.copyFileSync(
+        NodePath.join(REPO, "fork/ultra/vm/git-remote-invz"),
+        NodePath.join(helpers, "git-remote-invz"),
+      );
+      NodeFS.chmodSync(NodePath.join(helpers, "git-remote-invz"), 0o755);
+      NodeFS.writeFileSync(NodePath.join(helpers, "client.py"), STAND_IN_CLIENT);
+      const gitDir = hostRepositoryPath(h, project);
+      yield* makeHostRepository(gitDir, "sha1");
+      const fetched = yield* fetchFromVm({
+        gitDir,
+        project,
+        routeFile: NodePath.join(h, "vm-route.json"),
+        helpers,
+      });
+      assert.deepStrictEqual(fetched, { kind: "fetched" });
+      assert.deepStrictEqual(
+        git(gitDir, "for-each-ref", "--format=%(refname) %(objectname)").trim().split("\n"),
+        [
+          `refs/invz/vm/HEAD ${head}`,
+          `refs/invz/vm/heads/feature ${head}`,
+          `refs/invz/vm/heads/main ${head}`,
+        ],
+      );
+      git(gitDir, "fsck", "--strict", "--no-dangling");
     }),
   );
 });

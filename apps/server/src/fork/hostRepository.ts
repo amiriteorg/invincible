@@ -48,8 +48,13 @@ const environmentFor = (gitDir: string): NodeJS.ProcessEnv => ({
   GIT_CEILING_DIRECTORIES: NodePath.dirname(gitDir),
 });
 
-/** `git args` in the host's own repository at `gitDir`, hardened, `input` its stdin: its exit, output and errors. */
-const git = (gitDir: string, args: ReadonlyArray<string>, input?: Buffer) =>
+/** `git args` in the host's own repository at `gitDir`, hardened, `input` its stdin, `env` over its own: what it did. */
+const git = (
+  gitDir: string,
+  args: ReadonlyArray<string>,
+  input?: Buffer,
+  env: NodeJS.ProcessEnv = {},
+) =>
   Effect.callback<{
     readonly code: number | null;
     readonly stdout: Buffer;
@@ -60,7 +65,7 @@ const git = (gitDir: string, args: ReadonlyArray<string>, input?: Buffer) =>
       [...HARDENED.flatMap(([key, value]) => ["-c", `${key}=${value}`]), ...args],
       {
         cwd: NodePath.dirname(gitDir),
-        env: environmentFor(gitDir),
+        env: { ...environmentFor(gitDir), ...env },
         stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       },
     );
@@ -205,4 +210,54 @@ export const captureWorkTree = Effect.fnUntraced(function* (input: {
   const imported = yield* importEntries(input.gitDir, input.ref, walk.entries, input.when);
   if (imported.kind === "refused") return imported;
   return { kind: "captured", tree: imported.tree, skipped: walk.skipped } as const;
+});
+
+// Over git's command line for a fetch from a VM: its helper the one protocol, and nothing a VM could send that the host
+// would follow elsewhere (a bundle's URI, a submodule, a packfile URI), every object checked.
+const FETCH = [
+  ["protocol.allow", "never"],
+  ["protocol.invz.allow", "always"],
+  ["transfer.bundleURI", "false"],
+  ["fetch.uriprotocols", ""],
+  ["fetch.recurseSubmodules", "false"],
+  ["transfer.fsckObjects", "true"],
+  ["fetch.fsckObjects", "true"],
+] as const;
+
+/**
+ * The VM's branches and HEAD fetched into the host's own repository at `gitDir` (refs/invz/vm/), through
+ * `invz::<project>` alone: git-remote-invz in `helpers`, which runs client.py with the route file `routeFile`.
+ */
+export const fetchFromVm = Effect.fnUntraced(function* (input: {
+  readonly gitDir: string;
+  readonly project: string;
+  readonly routeFile: string;
+  readonly helpers: string;
+}) {
+  const fetched = yield* git(
+    input.gitDir,
+    [
+      ...FETCH.flatMap(([key, value]) => ["-c", `${key}=${value}`]),
+      "fetch",
+      "--quiet",
+      "--no-tags",
+      "--no-write-fetch-head",
+      "--no-recurse-submodules",
+      `invz::${input.project}`,
+      "+refs/heads/*:refs/invz/vm/heads/*",
+      "+HEAD:refs/invz/vm/HEAD",
+    ],
+    undefined,
+    {
+      PATH: [input.helpers, process.env.PATH ?? "/usr/bin:/bin"].join(NodePath.delimiter),
+      INVAPP_VM_ROUTE: input.routeFile,
+    },
+  );
+  if (fetched.code !== 0) {
+    return {
+      kind: "refused",
+      reason: `the VM's commits weren't fetched: ${fetched.stderr.trim()}`,
+    } as const;
+  }
+  return { kind: "fetched" } as const;
 });
