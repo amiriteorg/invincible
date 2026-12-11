@@ -56,12 +56,11 @@ COLUMNS = {
     "orchestration_v2_projection_runtime_requests": ("thread_id", "kind", "created_at", "resolved_at"),
     "orchestration_v2_projection_provider_threads": ("thread_id", "payload_json"),
     "workflow_steps": ("run_id", "name", "kind", "status", "ended_at", "result_json"),
-    "workflow_waits": ("run_id", "name", "request_json"),
 }
 
-# An ask's kind lives in its wait's request, which the server deletes when the run ends; then its step's name, as
-# fork/workflows names its asks, tells it (fork/ultra/metrics.test.ts holds every ask there to this table). Only these
-# kinds are printed: any other, or a name the table doesn't know, counts as "other".
+# An ask's kind is in its wait's request, which the server deletes before the step completes (apps/server/src/workflows/
+# workflow.ts), so its step's name tells it, as fork/workflows names its asks (fork/ultra/metrics.test.ts holds every ask
+# there to this table). A name the table doesn't know counts as "other".
 ASK_NAMES = (
     (re.compile(r"(?:.*/)?after/\d+"), "checks"),
     (re.compile(r"(?:.*/)?conflict/\d+"), "conflict"),
@@ -70,7 +69,6 @@ ASK_NAMES = (
     (re.compile(r"ask/\d+"), "question"),
     (re.compile(r"spend|(?:.*/)?spend/ask|split/\d+/ask|parts/[^/]+/\d+/ask"), "spend"),
 )
-ASK_KINDS = {kind for _, kind in ASK_NAMES}
 
 TABLES = """
 SELECT name FROM sqlite_master WHERE type = 'table'
@@ -128,9 +126,7 @@ SELECT s.name,
        json_valid(s.result_json),
        CASE WHEN json_valid(s.result_json) THEN json_type(s.result_json, '$.choice') END,
        CASE WHEN json_valid(s.result_json) THEN json_type(s.result_json, '$.withdrawn') END,
-       (SELECT CASE WHEN json_valid(w.request_json) THEN json_extract(w.request_json, '$.kind') END
-          FROM workflow_waits AS w
-         WHERE w.run_id = s.run_id AND w.name = s.name)
+       s.result_json IS NULL
   FROM workflow_steps AS s
  WHERE s.kind = 'ask' AND s.status = 'completed'
 """
@@ -142,10 +138,8 @@ SELECT max(migration_id) FROM effect_sql_migrations
 """
 
 
-def ask_kind(name, asked=None):
-    """An ask's kind: its wait's while the run still has it (other unless it's one this script prints), else its name's."""
-    if asked is not None:
-        return asked if asked in ASK_KINDS else "other"
+def ask_kind(name):
+    """An ask's kind, from its step's name."""
     for pattern, kind in ASK_NAMES:
         if isinstance(name, str) and pattern.fullmatch(name):
             return kind
@@ -211,7 +205,7 @@ FOOTER = [
     "cost: each agent session at its highest reported cumulative cost, once; a task's sessions added up",
     "not counted: an agent answering a request with t3_pending_request counts as a person; a person's Stop or rollback"
     " is no intervention, and a rolled-back run's work is left out; only ACP agents report a cost",
-    "an ask's kind: its wait's while its run is open, else its step's name as fork/workflows names it, else other",
+    "an ask's kind: its step's name as fork/workflows names it, else other",
 ]
 
 
@@ -239,7 +233,7 @@ def report(db, days):
         db.execute(NOT_JSON.format(table=table)).fetchone()[0]
         for table, columns in COLUMNS.items()
         if "payload_json" in columns
-    ) + sum(1 for ask in asks if ask[2] == 0)
+    ) + sum(1 for ask in asks if not ask[5] and ask[2] == 0)
     migration = db.execute(MIGRATION).fetchone()[0] if "effect_sql_migrations" in tables else None
 
     parents, tasks, settled, merged = {}, set(), {}, {}
@@ -356,13 +350,14 @@ def report(db, days):
     unpriced = len(merged_tasks) - len(priced)
 
     answered, expired = collections.Counter(), 0
-    for name, ended_at, valid, choice, withdrawn, asked in asks:
+    for name, ended_at, valid, choice, withdrawn, missing in asks:
         if not within(when(ended_at)):
             continue
-        if valid is None:
+        # Asked outright: json_valid(NULL) is 0 on some SQLite builds, NULL on others.
+        if missing:
             expired += 1
         elif valid and choice == "text" and withdrawn is None:
-            answered[ask_kind(name, asked)] += 1
+            answered[ask_kind(name)] += 1
 
     waited = sum(kinds.values())
     replies = sum(answered.values())

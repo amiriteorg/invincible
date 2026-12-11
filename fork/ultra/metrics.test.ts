@@ -354,7 +354,8 @@ function snapshot(options: { readonly drop?: string; readonly noCreatedBy?: bool
   providerThread("p6", "t4", "session-5", { amount: 50, currency: "USD" });
   providerThread("p7", "t6", "session-6", { amount: 100, currency: "USD" });
   // A workflow's questions: answered (by a person or an agent, not told apart), expired, withdrawn, open, out of the
-  // window. An ended run's wait is gone, so its kind comes from its step's name; a running one's from its wait.
+  // window. A wait is deleted before its step completes (apps/server/src/workflows/workflow.ts), so a kind comes from
+  // the step's name alone: the waits below, of steps that also completed, mustn't count.
   const insertStep = db.prepare(
     "INSERT INTO workflow_steps VALUES (?, ?, ?, ?, 1, ?, NULL, ?, ?, NULL, ?, NULL, NULL)",
   );
@@ -454,7 +455,7 @@ NodeTest.test("prints the loop's numbers for the week to the snapshot's newest t
         "task families at work in the window that neither counts: 2",
         "stale runs (never ended, asked for over a day before the window's end): 1",
         "interventions: 12 = 3 prompts from a person + 3 waits on a person (command 1, mcp-elicitation 1, user_input 1)" +
-          " + 6 answered asks (a person or an agent, not told apart) (checks 1, merge 1, other 2, spend 1, stall 1)",
+          " + 6 answered asks (a person or an agent, not told apart) (checks 1, merge 1, other 2, question 1, stall 1)",
         "workflow asks that expired unanswered: 1",
         "interventions per completed task, A: 12 / 3 = 4.00",
         "interventions per completed task, B: 12 / 2 = 6.00",
@@ -467,7 +468,7 @@ NodeTest.test("prints the loop's numbers for the week to the snapshot's newest t
         "cost: each agent session at its highest reported cumulative cost, once; a task's sessions added up",
         "not counted: an agent answering a request with t3_pending_request counts as a person; a person's Stop or rollback" +
           " is no intervention, and a rolled-back run's work is left out; only ACP agents report a cost",
-        "an ask's kind: its wait's while its run is open, else its step's name as fork/workflows names it, else other",
+        "an ask's kind: its step's name as fork/workflows names it, else other",
         "",
       ].join("\n"),
     );
@@ -499,7 +500,6 @@ NodeTest.test("reads only the columns and JSON paths it names, never a payload w
     "$.contextUsage.cost.currency",
     "$.createdBy",
     "$.creationSource",
-    "$.kind",
     "$.lineage",
     "$.lineage.parentThreadId",
     "$.lineage.relationshipToParent",
@@ -517,13 +517,17 @@ NodeTest.test("reads only the columns and JSON paths it names, never a payload w
     "$.workStartedAt",
   ]);
   // A payload is only ever an argument of SQLite's JSON functions, and json_each's rows only of json_extract.
+  // Or only asked whether there is one: an ask that expired has no result.
   for (const match of sql.matchAll(/payload_json|result_json|request_json/g)) {
-    NodeAssert.match(
-      sql.slice(Math.max(0, match.index - 20), match.index),
-      /(?:json_extract|json_type|json_valid|json_each)\((?:[a-z]\.)?$/,
+    const before = sql.slice(Math.max(0, match.index - 20), match.index);
+    const after = sql.slice(match.index + match[0].length, match.index + match[0].length + 9);
+    NodeAssert.ok(
+      /(?:json_extract|json_type|json_valid|json_each)\((?:[a-z]\.)?$/.test(before) ||
+        after === " IS NULL\n",
       `${match[0]} at ${match.index}`,
     );
   }
+  NodeAssert.ok(!sql.includes("workflow_waits"), "an ask's wait is gone by the time it completes");
   for (const match of sql.matchAll(/\bp\.value\b/g)) {
     NodeAssert.match(sql.slice(Math.max(0, match.index - 20), match.index), /json_extract\($/);
   }
