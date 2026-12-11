@@ -692,8 +692,9 @@ an agent there reaches that project and nothing else of the zone: not its databa
   where it names. So at a VM's start, nothing the host's git reads in `config`, `hooks` or `info` is the VM's to write.
   The rest of `.git` is the VM's to write, which the host's git there checks (below). The workflows' own git on the host
   runs no hook from a hooks folder and no fsmonitor at all (`HOST_GIT`, `fork/workflows/lib/host-git.mjs`), and the
-  workflows push for their agents, by the commit's own name and never past a deadline: the PR loop and the team push
-  the commit their checks passed, and the bots their branch's head. An agent in a VM has no credentials to push with.
+  workflows push for their agents, by the commit's own name, the push itself never past a deadline (the reads of the
+  branch before it have none yet: ADR 6's PR 2): the PR loop and the team push the commit their checks passed, and the
+  bots their branch's head. An agent in a VM has no credentials to push with.
 - **The host's git in a routed project.** T3's own (every call `VcsProcess` makes, and the driver's, which spawns git
   itself for commits from the UI and a thread's `git worktree add`: `apps/server/src/fork/hostGit.ts`) and the
   workflows' (`fork/workflows/lib/host-git.mjs`) are told the repository as checked (`GIT_DIR`, `GIT_COMMON_DIR`,
