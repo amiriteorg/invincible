@@ -749,13 +749,18 @@ an agent there reaches that project and nothing else of the zone: not its databa
   and the workflows' git at each call (`fork/workflows/lib/host-git.mjs`), both only as root's, by its real path. The
   broker reads it too, as the server does, under the zone's lock (vm.conf's `route`): no VM starts, nor a command in
   one, for a project it doesn't route, and none at all while it can't be read so.
-- **A route's removal (ADR 6, 1b).** Root's `unroute.py <zone> <project>`, under the broker's lock, stops the project's
-  VM, asks Docker that it's gone, and checks the project as the VM left it, by descriptor: 2b's full check of its
-  `.git`, and what the host's git, unhardened once the route is gone, would take from the VM: a `.git` of its own
-  anywhere in the project's folders or worktrees, a `config.worktree`, a submodule's git, an operation in progress.
-  Only then is the route file written again, whole; anything else is refused, saying what, and the route stays. A
-  checkpoint the host's repository holds is fetched into the project before it's restored (`fetchFromArchive`).
-  `fork/ultra/vm/install.sh` puts `unroute.py` in place with the broker and `git-remote-invz`.
+- **A route's removal (ADR 6, 1b).** As root, `python3 -I /usr/local/lib/invz/vm/unroute.py <zone> <project>`: under
+  the broker's lock, it stops the project's VM, asks Docker that it's gone, and checks the project as the VM left it, by
+  descriptor: 2b's full check of its `.git`, and what the host's git, unhardened once the route is gone, would take from
+  the VM: a `.git` of its own anywhere in the project's folders or worktrees, or a folder git would take for a
+  repository (`HEAD` with `objects` and `refs`, or a `commondir`), a `config.worktree`, a submodule's git, a remote in
+  `.git/remotes` or `.git/branches`, an operation in progress. Only then is the route file written again, whole, at its
+  owner, group and mode; anything else is refused, saying what (exit 78), and the route stays. Once the new file is in
+  place, a failure after (syncing it, reading it back) says the route is out (exit 74). The zone's own git takes no
+  bare repository it isn't named (`safe.bareRepository=explicit`, set by `setup.sh`). A checkpoint the host's
+  repository holds is fetched into the project before it's restored (`fetchFromArchive`, ADR 7), never while it's
+  routed. `fork/ultra/vm/install.sh` puts `unroute.py` in place with the broker and `git-remote-invz`, and refuses any
+  of them changed since its last install, whose sums it keeps beside them (`installed.sha256`).
 - **What runs where.** A launch's folder, resolved (no `..`, no link), is a routed project's if it is the project or its
   worktrees folder, by whole names, or any other worktree of its repository, wherever it is: one whose `.git` file's
   gitdir, read as text (its `..` normalised, no link in or under any `.git` followed), is under the project's `.git`. A
@@ -781,7 +786,8 @@ an agent there reaches that project and nothing else of the zone: not its databa
   project by another path, not there, or no repository; a launch with no folder, or one that can't be resolved; a
   worktree its VM can't reach (under the server's home); a broker that refuses or can't be reached: the agent fails to
   start, saying why, and never runs on the host instead. Stopping the client asks the VM to kill the command; killing it
-  ends its stream, which kills it too. Taking a route back is deleting its entry, or `"routes": []`: no restart.
+  ends its stream, which kills it too. Taking a route back is `unroute.py`, a project at a time (above), never an edit
+  of the file, which stops no VM and checks nothing it left; the server reads the file at each launch, so no restart.
 - **Not in use yet.** The socket is installed, not enabled, and no zone's unit names a route file. `client.py` asks for
   a VM only with `HOST_HARDENED` set, which waits for the host's git in a routed project to be sound (ADR 5, "Not
   covered yet"); root installs it from the commit that sets it. Unset, it refuses (78) and asks the broker nothing.
