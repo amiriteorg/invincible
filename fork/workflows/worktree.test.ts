@@ -97,6 +97,67 @@ NodeTest.test(
   },
 );
 
+/**
+ * Lets whatever waits to read `fifo` go: a writer opens it and closes, and the reader sees its end. After a test, so a
+ * git a regression leaves held by it fails its test at its timeout and the file goes on.
+ */
+const release = (fifo: string) => {
+  try {
+    NodeFS.closeSync(
+      NodeFS.openSync(fifo, NodeFS.constants.O_WRONLY | NodeFS.constants.O_NONBLOCK),
+    );
+  } catch {
+    // Nothing reads it.
+  }
+};
+
+/**
+ * Whether a process whose command line holds `text` still runs after 5 s, a zombie aside (an init that reaps nothing
+ * keeps those). `text` reaches awk by its environment, so neither it nor sh is one.
+ */
+const stillRuns = (text: string) =>
+  NodeChildProcess.spawnSync(
+    "sh",
+    [
+      "-c",
+      `while ps -A -o stat=,command= | awk 'index($0, ENVIRON["TEXT"]) && $1 !~ /^Z/ { found = 1 } END { exit !found }'; do sleep 0.05; done`,
+    ],
+    { env: { ...process.env, TEXT: text }, timeout: 5_000 },
+  ).status !== 0;
+
+NodeTest.test(
+  "what the workflows' git started ends at its deadline with it, though a FIFO holds it",
+  { timeout: 30_000 },
+  async (t) => {
+    const { root, project, git, cleanup } = repository();
+    let loose = "";
+    t.after(() => {
+      release(loose);
+      cleanup();
+    });
+    const origin = NodePath.join(root, "origin.git");
+    git(root, "clone", "-q", "--bare", project, origin);
+    // origin's commit, a FIFO: the upload-pack a fetch from origin starts opens it, holding git's stderr, and waits.
+    const head = git(origin, "rev-parse", "HEAD");
+    loose = NodePath.join(origin, "objects", head.slice(0, 2), head.slice(2));
+    NodeFS.rmSync(loose);
+    NodeChildProcess.execFileSync("mkfifo", [loose]);
+    const fresh = NodePath.join(root, "fresh");
+    git(root, "init", "-q", fresh);
+    const ended = await new Promise<Error | null>((resolve) =>
+      execGit(
+        fresh,
+        ["fetch", "-q", origin, "main"],
+        process.env,
+        (error) => resolve(error),
+        1_500,
+      ),
+    );
+    NodeAssert.match(String(ended?.message), /^git fetch: no end in 2 s, so it was stopped$/);
+    NodeAssert.ok(!stillRuns(origin), `what git started for ${origin} still runs`);
+  },
+);
+
 NodeTest.test(
   "a worktree is made from a commit that no branch is at, on a new branch",
   async () => {
