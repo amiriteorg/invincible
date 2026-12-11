@@ -200,3 +200,47 @@ NodeTest.test(
     );
   },
 );
+
+NodeTest.test(
+  "as root: a file that can't be staged leaves every one installed as it was, and nothing beside them",
+  ROOT && LINUX ? {} : { skip: "installing runs as root, on Linux (stat -c)" },
+  () => {
+    const { from, dest } = source();
+    NodeAssert.equal(run(from, dest).status, 0);
+    const before = Object.fromEntries(
+      NodeFS.readdirSync(dest).map((name) => [
+        name,
+        NodeFS.readFileSync(NodePath.join(dest, name)),
+      ]),
+    );
+    for (const name of Object.keys(FILES)) {
+      NodeFS.appendFileSync(NodePath.join(from, name), "# newer\n");
+    }
+    // An install that can't stage unroute.py, the fourth file, as a full disk would leave it.
+    const bin = NodePath.join(NodePath.dirname(dest), "bin");
+    NodeFS.mkdirSync(bin);
+    const real = NodeChildProcess.spawnSync("sh", ["-c", "command -v install"], {
+      encoding: "utf8",
+    });
+    NodeFS.writeFileSync(
+      NodePath.join(bin, "install"),
+      `#!/bin/sh\ncase "$*" in *unroute.py*) echo "install: No space left on device" >&2; exit 1;; esac\nexec ${real.stdout.trim()} "$@"\n`,
+      { mode: 0o755 },
+    );
+    const failed = NodeChildProcess.spawnSync("bash", [NodePath.join(from, "install.sh")], {
+      encoding: "utf8",
+      env: { PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`, INVZ_VM_LIB: dest },
+    });
+    NodeAssert.equal(failed.status, 1, failed.stderr);
+    NodeAssert.match(failed.stderr, /No space left on device/);
+    NodeAssert.deepEqual(
+      Object.fromEntries(
+        NodeFS.readdirSync(dest).map((name) => [
+          name,
+          NodeFS.readFileSync(NodePath.join(dest, name)),
+        ]),
+      ),
+      before,
+    );
+  },
+);

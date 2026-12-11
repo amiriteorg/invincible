@@ -73,13 +73,25 @@ for entry in $FILES; do
   fi
 done
 install -d -m 755 -o root -g root "$DEST"
+# All five staged beside their places and synced before any is swapped in: one that can't be leaves what's installed
+# as it was, and nothing beside it.
+trap 'for entry in $FILES; do rm -f "$DEST/.${entry%%:*}.new"; done; rm -f "$DEST/.installed.sha256.new"' EXIT
+staged=()
 for entry in $FILES; do
   name=${entry%%:*}
   install -m "${entry#*:}" -o root -g root "$HERE/$name" "$DEST/.$name.new"
+  staged+=("$DEST/.$name.new")
+done
+sync "${staged[@]}"
+for entry in $FILES; do
+  name=${entry%%:*}
   mv -f "$DEST/.$name.new" "$DEST/$name"
 done
 cd "$DEST"
 sha256sum broker.py sv.py client.py unroute.py git-remote-invz > .installed.sha256.new
 chmod 644 .installed.sha256.new
+sync .installed.sha256.new
 mv -f .installed.sha256.new installed.sha256
+sync .
+trap - EXIT
 cat installed.sha256
