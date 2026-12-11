@@ -34,7 +34,10 @@ export interface AgentLaunch {
   readonly workspace?: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
   readonly runtimeMode?: RuntimeMode | undefined;
   readonly interactionMode?: ProviderInteractionMode | undefined;
-  /** Fork: the MCP servers the thread gets, by name; every other server the project has is off. */
+  /**
+   * Fork: the MCP servers the thread gets, by name. Every other server the project has at launch is off; one added to
+   * the project later follows its settings.
+   */
   readonly mcpServers?: ReadonlyArray<string> | undefined;
 }
 
