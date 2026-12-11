@@ -321,11 +321,9 @@ def checked(at, folder):
     return top == "/" or inside(at, top)
 
 
-def routed_projects(conf):
-    """The projects the zone's route file routes, read with the server's trust (apps/server/src/fork/vmScope.ts): by
-    its path with no link on the way, each folder above it root's alone, a regular file of root's of at most ROUTE_MAX
-    bytes, in the server's schema. Anything else refuses: no VM starts while it can't be read."""
-    route = conf["route"]
+def route_folder(route):
+    """The route file's folder, as a descriptor (O_PATH), walked from / with no link on the way, each folder checked as
+    the server's trustedFolders checks it."""
     folder = os.path.dirname(route)
     if FOLDER is None:
         raise Refused("no O_PATH here: the broker is Linux's")
@@ -337,10 +335,26 @@ def routed_projects(conf):
                 if why:
                     raise Refused(f"the zone's route file {route} can't be trusted: {why}")
             if part is None:
-                break
+                return fd
             following = os.open(part, FOLDER, dir_fd=fd)
             os.close(fd)
             fd, at = following, os.path.join(at, part)
+    except OSError as error:
+        os.close(fd)
+        why = error.strerror
+        raise Refused(f"the zone's route file {route} can't be read with no link on the way: {why}") from None
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def route_file(conf):
+    """The zone's route file, read with the server's trust (apps/server/src/fork/vmScope.ts): by its path with no link
+    on the way, each folder above it root's alone, a regular file of root's of at most ROUTE_MAX bytes, in the server's
+    schema. Its data, or refused: no VM starts while it can't be read so."""
+    route = conf["route"]
+    fd = route_folder(route)
+    try:
         file = os.open(os.path.basename(route), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
     except OSError as error:
         why = error.strerror
@@ -370,7 +384,12 @@ def routed_projects(conf):
         and all(route_taken(one) for one in routes)
     ):
         raise Refused(f"the zone's route file {route} isn't routes the server takes")
-    return [one["project"] for one in routes]
+    return data
+
+
+def routed_projects(conf):
+    """The projects the zone's route file routes (route_file)."""
+    return [one["project"] for one in route_file(conf)["routes"]]
 
 
 def owned(fd, uid, path):

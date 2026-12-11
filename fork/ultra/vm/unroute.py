@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+# Root's: takes a project's route out of its zone's route file (fork/adr/0006), so the host's git takes the project
+# back, unhardened. Under the broker's own lock (vm.conf's state, zone.lock), so no VM starts meanwhile: the project's
+# VM is stopped, Docker is asked that it's gone, and the project is checked as the VM left it. Only a project whose .git
+# and folders the host's git can open without running or reading anything the VM chose is unrouted: its route file is
+# written again, whole, without its route. Anything else is refused, saying what, and the route file stays as it was.
+# Nothing is written into the project. Run with python3 -I, broker.py beside it.
+# Usage: unroute.py <zone> <project> [<vm.conf>] (default /etc/invz-<zone>/vm.conf, the broker's).
+import importlib.util
+import json
+import os
+import pwd
+import stat
+import sys
+
+REFUSED = 78
+# Root's folder holds no cache of broker.py's: nothing is written beside it.
+sys.dont_write_bytecode = True
+_spec = importlib.util.spec_from_file_location(
+    "broker", os.path.join(os.path.dirname(os.path.realpath(__file__)), "broker.py")
+)
+broker = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(broker)
+Refused = broker.Refused
+
+LIST = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+# A repository's .git, loose objects and all, and the project's folders with its worktrees: walked once, by descriptor.
+GIT_ENTRIES_MAX = 1 << 20
+TREE_ENTRIES_MAX = 1 << 22
+DEPTH_MAX = 256
+SMALL_MAX = 4096
+# In .git, what the host's git would take its config, hooks, refs or objects from, which its VM could have written.
+NOT_IN_GIT = {
+    "commondir": "a project's own repository has none, and git would take its config, hooks and refs from where it "
+    "names",
+    "config.worktree": "a worktree's own config, which its VM could write, and the host's git would read",
+    "objects/info/alternates": "git would read objects from where it names as the project's own",
+    "objects/info/http-alternates": "git would read objects from where it names as the project's own",
+}
+
+
+def there(fd, path):
+    """Whether path, under the folder open as fd, is there, as itself: a link is, whatever it names."""
+    try:
+        os.stat(path, dir_fd=fd, follow_symlinks=False)
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def shown(path):
+    return broker.shown(path if isinstance(path, str) else path.decode("utf-8", "replace"), 200)
+
+
+def named_by(fd, name, where, prefix=b""):
+    """Where the small file name in the folder open as fd, at where, sends git: as git reads a .git file or a commondir,
+    its bytes after prefix, but for trailing CR and LF, from where if relative, resolved. Read with no link followed,
+    never waited on. None where it doesn't start with prefix."""
+    try:
+        file = os.open(name, READ, dir_fd=fd)
+    except OSError as error:
+        raise Refused(f"{shown(where)}/{name} can't be read with no link followed: {error.strerror}") from None
+    try:
+        if not stat.S_ISREG(os.fstat(file).st_mode):
+            raise Refused(f"{shown(where)}/{name} isn't a file")
+        data = os.read(file, SMALL_MAX + 1)
+    finally:
+        os.close(file)
+    if len(data) > SMALL_MAX:
+        raise Refused(f"{shown(where)}/{name} is larger than {SMALL_MAX} bytes, more than a file naming a folder holds")
+    if not data.startswith(prefix):
+        return None
+    return os.path.realpath(os.path.join(os.fsencode(where), data[len(prefix) :].rstrip(b"\r\n")))
+
+
+def walk_git(fd, where, depth=0, seen=None):
+    """Refused where the .git folder open as fd holds a link, anything but files and folders, or more than can be
+    checked: git would follow a link out of the project, and wait on a FIFO."""
+    seen = seen if seen is not None else [0]
+    with os.scandir(fd) as entries:
+        for entry in entries:
+            seen[0] += 1
+            if seen[0] > GIT_ENTRIES_MAX:
+                raise Refused(f"the .git holds more than {GIT_ENTRIES_MAX} entries, too many to check")
+            path = f"{where}/{entry.name}"
+            if entry.is_symlink():
+                raise Refused(f"{shown(path)} is a symlink, which the host's git would follow out of the project")
+            if entry.is_dir(follow_symlinks=False):
+                if depth >= DEPTH_MAX:
+                    raise Refused(f"{shown(path)} is more than {DEPTH_MAX} folders deep, too deep to check")
+                below = os.open(entry.name, LIST, dir_fd=fd)
+                try:
+                    walk_git(below, path, depth + 1, seen)
+                finally:
+                    os.close(below)
+            elif not entry.is_file(follow_symlinks=False):
+                raise Refused(f"{shown(path)} is neither a file nor a folder")
+
+
+def check_git(project, path):
+    """Refused unless the project's .git, open by descriptor from its folder, is one the host's git can take back as is:
+    nothing in NOT_IN_GIT, no submodule's own git, no include in its config, no link and nothing but files and folders,
+    and each linked worktree's folder naming this .git its common one, with no config of its own. Their names."""
+    git_path = f"{path}/.git"
+    try:
+        git = os.open(".git", LIST, dir_fd=project)
+    except OSError as error:
+        raise Refused(f"{git_path} isn't a folder with no link: {error.strerror}") from None
+    try:
+        for name, why in NOT_IN_GIT.items():
+            if there(git, name):
+                raise Refused(f"{git_path}/{name} is there: {why}")
+        if there(git, "modules"):
+            # A link or a file there is the walk's to refuse, or nothing git reads.
+            held = []
+            if stat.S_ISDIR(os.stat("modules", dir_fd=git, follow_symlinks=False).st_mode):
+                modules = os.open("modules", LIST, dir_fd=git)
+                try:
+                    held = os.listdir(modules)
+                finally:
+                    os.close(modules)
+            if held:
+                raise Refused(
+                    f"{git_path}/modules holds a submodule's own git, whose config its VM could write: "
+                    "the host's git would read it"
+                )
+        config = os.open("config", broker.FILE, dir_fd=git)
+        try:
+            if not stat.S_ISREG(os.fstat(config).st_mode):
+                raise Refused(f"{git_path}/config isn't a file")
+            if any(name.startswith(("include.", "includeif.")) for name in broker.config_names(config, path)):
+                raise Refused(
+                    f"{git_path}/config includes other files ([include] or [includeIf]), which its VM could write"
+                )
+        finally:
+            os.close(config)
+        walk_git(git, git_path)
+        admins = []
+        if there(git, "worktrees"):
+            folder = os.open("worktrees", LIST, dir_fd=git)
+            try:
+                for name in sorted(os.listdir(folder)):
+                    # Git takes a folder there for a worktree's, by a .git file naming it: anything else it doesn't.
+                    if not stat.S_ISDIR(os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode):
+                        continue
+                    admin = os.open(name, LIST, dir_fd=folder)
+                    where = f"{git_path}/worktrees/{name}"
+                    try:
+                        if there(admin, "config.worktree"):
+                            raise Refused(f"{shown(where)}/config.worktree is there: {NOT_IN_GIT['config.worktree']}")
+                        if not there(admin, "commondir"):
+                            raise Refused(
+                                f"{shown(where)} has no commondir: git would take it for a repository of its own"
+                            )
+                        named = named_by(admin, "commondir", where)
+                        if named != os.fsencode(git_path):
+                            raise Refused(f"{shown(where)}/commondir names {shown(named)}, not {git_path}")
+                    finally:
+                        os.close(admin)
+                    admins.append(name)
+            finally:
+                os.close(folder)
+        return admins
+    except OSError as error:
+        raise Refused(f"{git_path} can't be checked: {error.strerror}") from None
+    finally:
+        os.close(git)
+
+
+def check_git_file(fd, where, git_path, admins):
+    """Refused unless the .git in the folder open as fd, at where, is a file naming one of the project's worktrees by
+    gitdir, its folder in .git/worktrees, where git goes by it."""
+    path = f"{where}/.git"
+    if not stat.S_ISREG(os.stat(".git", dir_fd=fd, follow_symlinks=False).st_mode):
+        raise Refused(
+            f"{shown(path)} isn't a file naming one of the project's worktrees: a repository of its own there"
+        )
+    named = named_by(fd, ".git", where, b"gitdir: ")
+    worktrees = os.fsencode(f"{git_path}/worktrees")
+    if named is None or os.path.dirname(named) != worktrees or os.fsdecode(os.path.basename(named)) not in admins:
+        raise Refused(f"{shown(path)} names {shown(named or b'no gitdir')}, not one of the project's worktrees")
+
+
+def walk_tree(fd, where, git_path, admins, depth=0, seen=None, top=False):
+    """Refused where the project's folders, open as fd, hold a .git but its own or one naming one of its worktrees:
+    the host's git there, or in a submodule the index names, would read a config its VM wrote."""
+    seen = seen if seen is not None else [0]
+    with os.scandir(fd) as entries:
+        for entry in entries:
+            seen[0] += 1
+            if seen[0] > TREE_ENTRIES_MAX:
+                raise Refused(f"the project's folders hold more than {TREE_ENTRIES_MAX} entries, too many to check")
+            if entry.name == ".git":
+                if not top:
+                    check_git_file(fd, where, git_path, admins)
+            elif entry.is_dir(follow_symlinks=False):
+                path = f"{where}/{entry.name}"
+                if depth >= DEPTH_MAX:
+                    raise Refused(f"{shown(path)} is more than {DEPTH_MAX} folders deep, too deep to check")
+                below = os.open(entry.name, LIST, dir_fd=fd)
+                try:
+                    walk_tree(below, path, git_path, admins, depth + 1, seen)
+                finally:
+                    os.close(below)
+
+
+def check(vm):
+    """Refused unless the project, as its stopped VM left it, is one the host's git can take back as is (check_git and
+    walk_tree), its worktrees folder too."""
+    projects = broker.walk(vm.conf["projects"])
+    try:
+        project = broker.walk(vm.name, projects)
+        try:
+            admins = check_git(project, vm.path)
+            listing = os.open(".", LIST, dir_fd=project)
+            try:
+                walk_tree(listing, vm.path, f"{vm.path}/.git", admins, top=True)
+            finally:
+                os.close(listing)
+        finally:
+            os.close(project)
+        if there(projects, f".worktrees/{vm.name}"):
+            worktrees = broker.walk(f".worktrees/{vm.name}", projects)
+            try:
+                listing = os.open(".", LIST, dir_fd=worktrees)
+                try:
+                    walk_tree(listing, vm.worktrees, f"{vm.path}/.git", admins)
+                finally:
+                    os.close(listing)
+            finally:
+                os.close(worktrees)
+    except OSError as error:
+        raise Refused(f"{vm.path} can't be checked: {error.strerror}") from None
+    finally:
+        os.close(projects)
+
+
+def rewrite(conf, project):
+    """The route file again, whole, without project's route: written beside it as root's, 0644, synced, then renamed
+    over it, so a reader sees the old file or the new, never part of one."""
+    route = conf["route"]
+    data = broker.route_file(conf)
+    data["routes"] = [one for one in data["routes"] if one["project"] != project]
+    text = (json.dumps(data, indent=2) + "\n").encode()
+    name = os.path.basename(route)
+    temp = f".{name}.unroute"
+    folder = broker.route_folder(route)
+    try:
+        if there(folder, temp):
+            os.unlink(temp, dir_fd=folder)
+        file = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=folder)
+        try:
+            os.fchmod(file, 0o644)
+            view = memoryview(text)
+            while view:
+                view = view[os.write(file, view) :]
+            os.fsync(file)
+        finally:
+            os.close(file)
+        os.rename(temp, name, src_dir_fd=folder, dst_dir_fd=folder)
+        synced = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=folder)
+        try:
+            os.fsync(synced)
+        finally:
+            os.close(synced)
+    except OSError as error:
+        raise Refused(f"the zone's route file {route} couldn't be written again: {error.strerror}") from None
+    finally:
+        os.close(folder)
+
+
+def unroute(zone, project, conf_path):
+    conf = broker.config(zone, conf_path)
+    try:
+        user = pwd.getpwnam(conf["user"])
+    except KeyError:
+        raise Refused(f"no user {conf['user']}") from None
+    if user.pw_uid == 0:
+        raise Refused("the zone's user is never root")
+    vm = broker.Project(conf, zone, project, user.pw_uid, user.pw_gid)
+    vm.there()
+    with vm:
+        if project not in broker.routed_projects(conf):
+            raise Refused(f"{broker.shown(project, 200)} isn't routed: the zone's route file names no route for it")
+        vm.stop()
+        if vm.status() is not None:
+            raise Refused(f"{vm.container} is still there after it was stopped")
+        check(vm)
+        rewrite(conf, project)
+        if project in broker.routed_projects(conf):
+            raise Refused(f"the zone's route file {conf['route']} still routes {project} after it was written again")
+
+
+def main(argv):
+    if len(argv) not in (3, 4) or broker.ZONE.fullmatch(argv[1]) is None:
+        print("usage: unroute.py <zone> <project> [<vm.conf>]", file=sys.stderr)
+        return 2
+    zone, project = argv[1], argv[2]
+    try:
+        unroute(zone, project, argv[3] if len(argv) == 4 else f"/etc/invz-{zone}/vm.conf")
+    except Refused as error:
+        print(f"unroute: refused, and the route stays: {error}", file=sys.stderr)
+        return REFUSED
+    print(f"unroute: {project} is unrouted: its VM is gone, and the host's git takes it back")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

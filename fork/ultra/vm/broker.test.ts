@@ -1,7 +1,7 @@
-// Run: node --test fork/ultra/vm/broker.test.ts. The microVM broker (broker.py) and its VMs' supervisor (sv.py), hostile
-// inputs first: the broker runs as the zone's user, behind a driver that accepts as systemd does and records each bind mount
-// (root's) as the folder its descriptor names; a stand-in docker records each call with its whole environment, and its exec
-// runs sv.py here, as a VM would, for the zone's client (client.py) too. Kata itself is tried on Ultra.
+// Run: node --test fork/ultra/vm/broker.test.ts. The microVM broker (broker.py), sv.py and root's unroute.py, hostile
+// inputs first: the broker runs as the zone's user, behind a driver that accepts as systemd does and records each bind
+// mount (root's) as the folder its descriptor names; a stand-in docker records each call with its whole environment, and
+// its exec runs sv.py here, as a VM would, for the zone's client (client.py) too. Kata itself is tried on Ultra.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
@@ -46,6 +46,18 @@ if "--send-limit" in opts:
     broker.SEND_LIMIT = float(opts[opts.index("--send-limit") + 1])
 binds = [int(opts[opts.index("--bind-fails") + 1])] if "--bind-fails" in opts else []
 broker.make_private = lambda path: None
+if "--tell-lock-waits" in opts:
+    # Said before the wait, once the lock is found held: a test knows the broker waits, with no sleep.
+    import fcntl
+    flock = fcntl.flock
+    def told(fd, operation):
+        if operation == fcntl.LOCK_EX:
+            try:
+                return flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print("waits for the zone's lock", flush=True)
+        return flock(fd, operation)
+    fcntl.flock = told
 swap = [opts[opts.index("--swap") + 1]] if "--swap" in opts else []
 send_buffer = int(opts[opts.index("--send-buffer") + 1]) if "--send-buffer" in opts else 0
 if "--no-space" in opts:
@@ -357,7 +369,21 @@ function zone(
       });
       driver.on("close", () => reject(new Error(`the driver ended: ${err}`)));
     });
-    return { exits, log: () => err };
+    // Once the driver, or a broker it started, has printed text; failed if it ends first.
+    const said = (text: string) =>
+      new Promise<void>((resolve, reject) => {
+        const look = () => {
+          if (!out.includes(text)) return false;
+          resolve();
+          return true;
+        };
+        if (look()) return;
+        driver.stdout.on("data", look);
+        driver.on("close", () => {
+          if (!look()) reject(new Error(`the driver ended before "${text}": ${err}`));
+        });
+      });
+    return { exits, log: () => err, said };
   }
   const socketPath = NodePath.join(dir, "sockets/t1.sock");
   return {
@@ -1721,6 +1747,439 @@ NodeTest.test(
       } finally {
         t1.done();
       }
+    }
+  },
+);
+
+// unroute.py as root runs it, behind the fixture's stand-ins: its pins recorded, not mounted, and its route file's
+// folders checked up to the test's own tree. With --hold, it stops just before it writes the route file, holding the
+// zone's lock, until a line comes on its stdin.
+const UNROUTE = `import importlib.util, json, os, sys
+unroute_path, zone, project, conf, pins_path, *opts = sys.argv[1:]
+spec = importlib.util.spec_from_file_location("unroute", unroute_path)
+unroute = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(unroute)
+broker = unroute.broker
+broker.ROUTE_TOP = os.path.dirname(conf)
+broker.make_private = lambda path: None
+for option, name in (("--git-entries-max", "GIT_ENTRIES_MAX"), ("--tree-entries-max", "TREE_ENTRIES_MAX")):
+    if option in opts:
+        setattr(unroute, name, int(opts[opts.index(option) + 1]))
+def load():
+    try:
+        return json.load(open(pins_path))
+    except FileNotFoundError:
+        return {}
+def unbind(target):
+    pins = load()
+    pins.pop(target, None)
+    json.dump(pins, open(pins_path + ".new", "w"))
+    os.replace(pins_path + ".new", pins_path)
+broker.unbind = unbind
+broker.mounted = lambda target: target in load()
+if "--hold" in opts:
+    rewrite = unroute.rewrite
+    def held(conf, project):
+        print("holds the zone's lock", flush=True)
+        sys.stdin.readline()
+        return rewrite(conf, project)
+    unroute.rewrite = held
+sys.exit(unroute.main(["unroute.py", zone, project, conf]))
+`;
+
+function unrouting(
+  t1: ReturnType<typeof zone>,
+  project: string,
+  options: { hold?: boolean; opts?: ReadonlyArray<string> } = {},
+) {
+  const child = NodeChildProcess.spawn(
+    PYTHON,
+    [
+      "-I",
+      "-B",
+      "-c",
+      UNROUTE,
+      NodePath.join(HERE, "unroute.py"),
+      "t1",
+      project,
+      t1.conf,
+      NodePath.join(t1.dir, "pins.json"),
+      ...(options.hold ? ["--hold"] : []),
+      ...(options.opts ?? []),
+    ],
+    { stdio: ["pipe", "pipe", "pipe"] },
+  );
+  if (!options.hold) child.stdin.end();
+  let out = "";
+  let err = "";
+  child.stdout.on("data", (chunk: Buffer) => (out += chunk.toString()));
+  child.stderr.on("data", (chunk: Buffer) => (err += chunk.toString()));
+  const exited = new Promise<{ code: number | null; out: string; err: string }>((resolve) =>
+    child.on("close", (code) => resolve({ code, out, err })),
+  );
+  const said = (text: string) =>
+    new Promise<void>((resolve, reject) => {
+      const look = () => {
+        if (!out.includes(text)) return false;
+        resolve();
+        return true;
+      };
+      if (look()) return;
+      child.stdout.on("data", look);
+      child.on("close", () => {
+        if (!look()) reject(new Error(`unroute.py ended before "${text}": ${err}`));
+      });
+    });
+  return { child, exited, said };
+}
+
+const unroute = (t1: ReturnType<typeof zone>, project: string, opts: ReadonlyArray<string> = []) =>
+  unrouting(t1, project, { opts }).exited;
+
+/** Each path under `folder` with its mode, size, times and content: what unroute.py must leave as it was. */
+function snapshot(folder: string): Record<string, string> {
+  const seen: Record<string, string> = {};
+  for (const path of NodeFS.readdirSync(folder, { recursive: true, encoding: "utf8" })) {
+    const full = NodePath.join(folder, path);
+    const stat = NodeFS.lstatSync(full);
+    const content = stat.isFile()
+      ? NodeCrypto.createHash("sha256").update(NodeFS.readFileSync(full)).digest("hex")
+      : stat.isSymbolicLink()
+        ? NodeFS.readlinkSync(full)
+        : "";
+    seen[path] = [stat.mode, stat.size, stat.mtimeMs, stat.ctimeMs, content].join(" ");
+  }
+  return seen;
+}
+
+/** A linked worktree as git makes one: its folder in .git/worktrees naming the project's .git, its .git naming that. */
+function linkedWorktree(t1: ReturnType<typeof zone>, name: string, gitdir?: string) {
+  const admin = NodePath.join(t1.projects, "proj/.git/worktrees", name);
+  const worktree = NodePath.join(t1.projects, ".worktrees/proj", name);
+  NodeFS.mkdirSync(admin, { recursive: true });
+  NodeFS.mkdirSync(worktree, { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(admin, "commondir"), "../..\n");
+  NodeFS.writeFileSync(NodePath.join(admin, "gitdir"), `${worktree}/.git\n`);
+  NodeFS.writeFileSync(NodePath.join(admin, "HEAD"), `ref: refs/heads/${name}\n`);
+  NodeFS.writeFileSync(NodePath.join(worktree, ".git"), `gitdir: ${gitdir ?? admin}\n`);
+  return { admin, worktree };
+}
+
+NodeTest.test(
+  "unroute.py takes a clean project's route out: its VM stopped, the file root's and whole, nothing in the project written",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      linkedWorktree(t1, "wt");
+      // As git 2.48's worktree.useRelativePaths writes it.
+      linkedWorktree(t1, "wt2", "../../../proj/.git/worktrees/wt2");
+      NodeFS.writeFileSync(`${project}/.git/HEAD`, "ref: refs/heads/main\n");
+      const broker = await t1.start();
+      const { reply } = await talk(t1.socketPath, [line({ op: "ensure", project })], { end: true });
+      NodeAssert.deepEqual(await broker.exits, [0], broker.log());
+      NodeAssert.deepEqual(reply, { ok: true, vm: "started" });
+      NodeAssert.ok(Object.keys(t1.pins()).length > 0, "the VM's folders are pinned");
+      const before = {
+        project: snapshot(project),
+        worktrees: snapshot(`${t1.projects}/.worktrees/proj`),
+      };
+      const routes = JSON.parse(NodeFS.readFileSync(t1.routeFile, "utf8")) as Record<
+        string,
+        unknown
+      >;
+
+      const done = await unroute(t1, project);
+      NodeAssert.equal(done.code, 0, done.err);
+      NodeAssert.match(done.out, /proj is unrouted: its VM is gone/);
+      NodeAssert.deepEqual(JSON.parse(NodeFS.readFileSync(t1.routeFile, "utf8")), {
+        ...routes,
+        routes: [{ project: `${t1.projects}/proj2`, argv: ["true"] }],
+      });
+      const file = NodeFS.lstatSync(t1.routeFile);
+      NodeAssert.equal(file.mode & 0o7777, 0o644);
+      NodeAssert.equal(file.uid, NodeOS.userInfo().uid);
+      NodeAssert.deepEqual(NodeFS.readdirSync(NodePath.dirname(t1.routeFile)), ["vm-route.json"]);
+      NodeAssert.ok(
+        t1.calls().some(({ argv }) => argv[0] === "rm"),
+        "its VM was removed",
+      );
+      NodeAssert.deepEqual(t1.pins(), {});
+      NodeAssert.deepEqual(
+        { project: snapshot(project), worktrees: snapshot(`${t1.projects}/.worktrees/proj`) },
+        before,
+      );
+      await refused(
+        t1,
+        { op: "ensure", project },
+        /isn't routed: the zone's route file names no route for it$/,
+      );
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a project its VM left anything in that the host's git would follow, wait on or take config from stays routed, its route file as it was",
+  ONLY_LINUX,
+  async () => {
+    const at = (t1: ReturnType<typeof zone>, path: string) => NodePath.join(t1.projects, path);
+    const put = (path: string, text: string) => {
+      NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
+      NodeFS.writeFileSync(path, text);
+    };
+    const cases: ReadonlyArray<
+      readonly [string, (t1: ReturnType<typeof zone>) => void, RegExp, ReadonlyArray<string>?]
+    > = [
+      [
+        "commondir",
+        (t1) => put(at(t1, "proj/.git/commondir"), "/etc\n"),
+        /proj\/\.git\/commondir is there: a project's own repository has none/,
+      ],
+      [
+        "alternates",
+        (t1) => put(at(t1, "proj/.git/objects/info/alternates"), "/etc\n"),
+        /objects\/info\/alternates is there/,
+      ],
+      [
+        "http-alternates",
+        (t1) => put(at(t1, "proj/.git/objects/info/http-alternates"), "/etc\n"),
+        /objects\/info\/http-alternates is there/,
+      ],
+      [
+        "config.worktree",
+        (t1) => put(at(t1, "proj/.git/config.worktree"), "[core]\n"),
+        /proj\/\.git\/config\.worktree is there/,
+      ],
+      [
+        "a submodule's git",
+        (t1) => put(at(t1, "proj/.git/modules/sub/config"), "[core]\n"),
+        /proj\/\.git\/modules holds a submodule's own git/,
+      ],
+      [
+        "an include",
+        (t1) => NodeFS.appendFileSync(at(t1, "proj/.git/config"), "[include]\n\tpath = ../evil\n"),
+        /proj\/\.git\/config includes other files/,
+      ],
+      [
+        "a linked ref",
+        (t1) => {
+          NodeFS.mkdirSync(at(t1, "proj/.git/refs/heads"), { recursive: true });
+          NodeFS.symlinkSync("/etc/passwd", at(t1, "proj/.git/refs/heads/main"));
+        },
+        /proj\/\.git\/refs\/heads\/main is a symlink, which the host's git would follow out of the project$/,
+      ],
+      [
+        "a linked loose object",
+        (t1) => {
+          NodeFS.mkdirSync(at(t1, "proj/.git/objects/ab"), { recursive: true });
+          NodeFS.symlinkSync("/etc/passwd", at(t1, `proj/.git/objects/ab/${"c".repeat(38)}`));
+        },
+        /objects\/ab\/c{38} is a symlink/,
+      ],
+      [
+        "a FIFO",
+        (t1) => NodeChildProcess.execFileSync("mkfifo", [at(t1, "proj/.git/FETCH_HEAD")]),
+        /proj\/\.git\/FETCH_HEAD is neither a file nor a folder$/,
+      ],
+      [
+        "a linked .git",
+        (t1) => {
+          NodeFS.renameSync(at(t1, "proj/.git"), at(t1, "proj/.git-real"));
+          NodeFS.symlinkSync(at(t1, "proj/.git-real"), at(t1, "proj/.git"));
+        },
+        /proj\/\.git isn't a folder with no link/,
+      ],
+      [
+        "a worktree's folder with no commondir",
+        (t1) => NodeFS.rmSync(linkedWorktree(t1, "wt").admin + "/commondir"),
+        /worktrees\/wt has no commondir: git would take it for a repository of its own$/,
+      ],
+      [
+        "a worktree's folder whose commondir names another",
+        (t1) => put(linkedWorktree(t1, "wt").admin + "/commondir", "/etc\n"),
+        /worktrees\/wt\/commondir names \/etc, not .*\/proj\/\.git$/,
+      ],
+      [
+        "a worktree's own config",
+        (t1) => put(linkedWorktree(t1, "wt").admin + "/config.worktree", "[core]\n"),
+        /worktrees\/wt\/config\.worktree is there/,
+      ],
+      [
+        "a repository of its own in the project",
+        (t1) => put(at(t1, "proj/sub/.git/config"), "[core]\n\tfsmonitor = /tmp/run-me\n"),
+        /proj\/sub\/\.git isn't a file naming one of the project's worktrees: a repository of its own there$/,
+      ],
+      [
+        "a linked .git in the project",
+        (t1) => {
+          NodeFS.mkdirSync(at(t1, "proj/sub"));
+          NodeFS.symlinkSync(at(t1, "proj2/.git"), at(t1, "proj/sub/.git"));
+        },
+        /proj\/sub\/\.git isn't a file naming one of the project's worktrees/,
+      ],
+      [
+        "a .git file naming a folder of the VM's",
+        (t1) => put(at(t1, "proj/sub/.git"), `gitdir: ${at(t1, "proj/evil")}\n`),
+        /proj\/sub\/\.git names .*\/proj\/evil, not one of the project's worktrees$/,
+      ],
+      [
+        "a .git file whose first line alone names a worktree's folder",
+        (t1) => put(at(t1, "proj/sub/.git"), `gitdir: ${linkedWorktree(t1, "wt").admin}\n/evil\n`),
+        /proj\/sub\/\.git names .*\/wt\\n\/evil, not one of the project's worktrees$/,
+      ],
+      [
+        "a worktree that is a repository of its own",
+        (t1) => put(at(t1, ".worktrees/proj/wt/.git/config"), "[core]\n"),
+        /\.worktrees\/proj\/wt\/\.git isn't a file naming one of the project's worktrees/,
+      ],
+      [
+        "a worktree naming no worktree's folder",
+        (t1) =>
+          put(at(t1, ".worktrees/proj/wt/.git"), `gitdir: ${at(t1, "proj/.git/worktrees/gone")}\n`),
+        /\.worktrees\/proj\/wt\/\.git names .*\/worktrees\/gone, not one of the project's worktrees$/,
+      ],
+      [
+        "more in .git than may be checked",
+        () => undefined,
+        /the \.git holds more than 2 entries/,
+        ["--git-entries-max", "2"],
+      ],
+      [
+        "more in its folders than may be checked",
+        () => undefined,
+        /the project's folders hold more than 1 entries/,
+        ["--tree-entries-max", "1"],
+      ],
+    ];
+    for (const [what, make, why, opts] of cases) {
+      const t1 = zone();
+      try {
+        make(t1);
+        const before = NodeFS.readFileSync(t1.routeFile);
+        const done = await unroute(t1, `${t1.projects}/proj`, opts);
+        NodeAssert.equal(done.code, 78, `${what}: ${done.out}${done.err}`);
+        NodeAssert.match(done.err, /^unroute: refused, and the route stays: /, what);
+        NodeAssert.match(done.err.trim(), why, what);
+        NodeAssert.deepEqual(NodeFS.readFileSync(t1.routeFile), before, what);
+        NodeAssert.deepEqual(
+          NodeFS.readdirSync(NodePath.dirname(t1.routeFile)),
+          ["vm-route.json"],
+          what,
+        );
+      } finally {
+        t1.done();
+      }
+    }
+  },
+);
+
+NodeTest.test(
+  "unroute.py touches nothing for a project its route file doesn't route, or while that file can't be trusted",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone({ routed: ["proj"] });
+    try {
+      const unrouted = await unroute(t1, `${t1.projects}/proj2`);
+      NodeAssert.equal(unrouted.code, 78, unrouted.err);
+      NodeAssert.match(
+        unrouted.err.trim(),
+        /proj2 isn't routed: the zone's route file names no route for it$/,
+      );
+      NodeFS.chmodSync(t1.routeFile, 0o666);
+      const untrusted = await unroute(t1, `${t1.projects}/proj`);
+      NodeAssert.equal(untrusted.code, 78, untrusted.err);
+      NodeAssert.match(untrusted.err.trim(), /vm-route\.json isn't a file of root's alone$/);
+      NodeAssert.deepEqual(t1.calls(), [], "Docker wasn't asked anything");
+      const usage = NodeChildProcess.spawnSync(
+        PYTHON,
+        ["-I", "-B", NodePath.join(HERE, "unroute.py")],
+        {
+          encoding: "utf8",
+        },
+      );
+      NodeAssert.equal(usage.status, 2);
+      NodeAssert.match(usage.stderr, /^usage: unroute\.py <zone> <project> \[<vm\.conf>\]$/m);
+    } finally {
+      t1.done();
+    }
+    const asRoot = zone({ user: "root" });
+    try {
+      const done = await unroute(asRoot, `${asRoot.projects}/proj`);
+      NodeAssert.equal(done.code, 78, done.err);
+      NodeAssert.match(done.err.trim(), /the zone's user is never root$/);
+    } finally {
+      asRoot.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a VM Docker can't remove, or can't say is gone, keeps its project's route",
+  ONLY_LINUX,
+  async () => {
+    for (const [marker, why] of [
+      ["rm-fails", /could not kill container/],
+      ["inspect-fails", /Cannot connect to the Docker daemon/],
+    ] as const) {
+      const t1 = zone();
+      try {
+        const project = `${t1.projects}/proj`;
+        const broker = await t1.start();
+        const { reply } = await talk(t1.socketPath, [line({ op: "ensure", project })], {
+          end: true,
+        });
+        NodeAssert.deepEqual(await broker.exits, [0], broker.log());
+        NodeAssert.deepEqual(reply, { ok: true, vm: "started" });
+        NodeFS.writeFileSync(NodePath.join(t1.dir, marker), "");
+        const before = NodeFS.readFileSync(t1.routeFile);
+        const done = await unroute(t1, project);
+        NodeAssert.equal(done.code, 78, done.err);
+        NodeAssert.match(done.err, why);
+        NodeAssert.deepEqual(NodeFS.readFileSync(t1.routeFile), before);
+      } finally {
+        t1.done();
+      }
+    }
+  },
+);
+
+NodeTest.test(
+  "an ensure that comes while unroute.py holds the zone's lock waits for it, then is refused: no VM starts",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    let child: NodeChildProcess.ChildProcess | undefined;
+    try {
+      const project = `${t1.projects}/proj`;
+      const first = await t1.start();
+      const started = await talk(t1.socketPath, [line({ op: "ensure", project })], { end: true });
+      NodeAssert.deepEqual(await first.exits, [0], first.log());
+      NodeAssert.deepEqual(started.reply, { ok: true, vm: "started" });
+      const holding = unrouting(t1, project, { hold: true });
+      child = holding.child;
+      // Its VM stopped and its project checked, it holds the lock before it writes the route file.
+      await holding.said("holds the zone's lock");
+      const broker = await t1.start("--tell-lock-waits");
+      const asked = talk(t1.socketPath, [line({ op: "ensure", project })], { end: true });
+      await broker.said("waits for the zone's lock");
+      holding.child.stdin.end("go on\n");
+      const done = await holding.exited;
+      NodeAssert.equal(done.code, 0, done.err);
+      const { reply } = await asked;
+      NodeAssert.deepEqual(await broker.exits, [1], broker.log());
+      NodeAssert.equal(reply.ok, false);
+      NodeAssert.match(
+        reply.error ?? "",
+        /isn't routed: the zone's route file names no route for it$/,
+      );
+      NodeAssert.equal(t1.runs().length, 1, "no VM started after the first");
+    } finally {
+      // A failed run leaves it waiting on its stdin, which would keep this file's run alive.
+      child?.kill("SIGKILL");
+      t1.done();
     }
   },
 );
