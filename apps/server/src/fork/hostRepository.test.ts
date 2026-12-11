@@ -55,6 +55,34 @@ out.flush()
 
 const ROOMY_FETCH = { deadline: "1 minute", maxBytes: 1 << 30 } as const;
 
+// A VM's view, short of a VM: a mount namespace of its own, where a tmpfs hides what's outside it. As root that's
+// unshare --mount; otherwise a user namespace's root, where the system allows one. Neither, and the test can't run.
+const CONFINE = (() => {
+  if (!LINUX) return null;
+  const confine =
+    NodeOS.userInfo().uid === 0
+      ? ["unshare", "--mount"]
+      : ["unshare", "--user", "--map-root-user", "--mount"];
+  const tried = NodeChildProcess.spawnSync(confine[0]!, [
+    ...confine.slice(1),
+    "sh",
+    "-c",
+    "mount -t tmpfs none /mnt",
+  ]);
+  return tried.status === 0 ? confine : null;
+})();
+
+// client.py's stand-in for a confined VM: upload-pack run where the route file's "hide" folders are empty tmpfs.
+const CONFINED_CLIENT = `import json, os, shlex, sys
+route_file, project, mode = sys.argv[1:4]
+if mode != "--git-upload-pack":
+    sys.exit(78)
+route = json.load(open(route_file))
+script = "".join(f"mount -t tmpfs none {shlex.quote(folder)} && " for folder in route["hide"])
+script += "exec git upload-pack --strict " + shlex.quote(os.path.join(project, ".git"))
+os.execvp(route["confine"][0], [*route["confine"], "sh", "-c", script])
+`;
+
 /** Whether `pid` still runs: a zombie, ended but not yet reaped, doesn't. */
 const running = (pid: number) => {
   const state = NodeChildProcess.spawnSync("ps", ["-o", "stat=", "-p", String(pid)], {
@@ -444,6 +472,140 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
     );
     assert.notEqual(ran.status, 0);
     assert.match(ran.stderr, /transport 'invz' not allowed/);
+  });
+
+  describe.runIf(CONFINE !== null)("in a VM that can't see outside its project", () => {
+    it.effect(
+      "a VM whose .git reaches outside it, by a link, alternates or a commondir, gives the host nothing from there",
+      () =>
+        Effect.gen(function* () {
+          const h = home();
+          // Outside the VM: a repository holding a secret, which the VM's repository names three ways.
+          const outside = NodePath.join(h, "outside");
+          const sh = (cwd: string, input: string | undefined, ...args: ReadonlyArray<string>) =>
+            NodeChildProcess.execFileSync(
+              "git",
+              ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args],
+              { cwd, encoding: "utf8", ...(input === undefined ? {} : { input }) },
+            ).trim();
+          NodeFS.mkdirSync(outside);
+          sh(outside, undefined, "init", "-q", "-b", "main");
+          const secret = sh(outside, "SECRET\n", "hash-object", "-w", "--stdin");
+          const secretTree = sh(outside, `100644 blob ${secret}\tsecret.txt\n`, "mktree");
+          const secretCommit = sh(outside, undefined, "commit-tree", secretTree, "-m", "secret");
+          sh(outside, undefined, "update-ref", "refs/heads/main", secretCommit);
+          const looseSecret = NodePath.join(
+            outside,
+            ".git/objects",
+            secret.slice(0, 2),
+            secret.slice(2),
+          );
+          const projectFor = (
+            name: string,
+            reach: (git: string) => string,
+            then?: (git: string) => void,
+          ) => {
+            const project = NodePath.join(h, name);
+            NodeFS.mkdirSync(project);
+            sh(project, undefined, "init", "-q", "-b", "main");
+            sh(project, undefined, "commit", "-q", "--allow-empty", "-m", "base");
+            const git = NodePath.join(project, ".git");
+            sh(project, undefined, "update-ref", "refs/heads/reach", reach(git));
+            then?.(git);
+            return project;
+          };
+          const linked = projectFor("linked", (git) => {
+            // The secret's object in the VM's .git as a link to the one outside, and a commit of the VM's naming it.
+            const object = NodePath.join(git, "objects", secret.slice(0, 2), secret.slice(2));
+            NodeFS.mkdirSync(NodePath.dirname(object), { recursive: true });
+            NodeFS.symlinkSync(looseSecret, object);
+            const tree = sh(
+              NodePath.dirname(git),
+              `100644 blob ${secret}\tsecret.txt\n`,
+              "mktree",
+              "--missing",
+            );
+            return sh(NodePath.dirname(git), undefined, "commit-tree", tree, "-m", "linked");
+          });
+          const alternate = projectFor("alternate", (git) => {
+            NodeFS.writeFileSync(
+              NodePath.join(git, "objects/info/alternates"),
+              `${outside}/.git/objects\n`,
+            );
+            return secretCommit;
+          });
+          // Last, so the refs it names are outside's: what git there takes for the project's own.
+          const common = projectFor(
+            "common",
+            (git) => sh(NodePath.dirname(git), undefined, "rev-parse", "HEAD"),
+            (git) => NodeFS.writeFileSync(NodePath.join(git, "commondir"), `${outside}/.git\n`),
+          );
+          const helpers = NodePath.join(h, "helpers");
+          NodeFS.mkdirSync(helpers);
+          NodeFS.copyFileSync(
+            NodePath.join(REPO, "fork/ultra/vm/git-remote-invz"),
+            NodePath.join(helpers, "git-remote-invz"),
+          );
+          NodeFS.chmodSync(NodePath.join(helpers, "git-remote-invz"), 0o755);
+          NodeFS.writeFileSync(NodePath.join(helpers, "client.py"), CONFINED_CLIENT);
+          const routeFile = NodePath.join(h, "vm-route.json");
+          NodeFS.writeFileSync(routeFile, JSON.stringify({ confine: CONFINE, hide: [outside] }));
+          const has = (gitDir: string, object: string) =>
+            NodeChildProcess.spawnSync("git", ["--git-dir", gitDir, "cat-file", "-e", object])
+              .status === 0;
+          for (const project of [linked, alternate, common]) {
+            // The host's git reading the VM's .git itself, as before ADR 6, takes the secret from outside.
+            const direct = NodePath.join(h, `direct-${NodePath.basename(project)}.git`);
+            NodeChildProcess.execFileSync("git", ["init", "-q", "--bare", direct]);
+            NodeChildProcess.spawnSync("git", [
+              "--git-dir",
+              direct,
+              "fetch",
+              "-q",
+              NodePath.join(project, ".git"),
+              "+refs/heads/*:refs/heads/*",
+            ]);
+            assert.isTrue(has(direct, secret), `${project}: the host's own git read the secret`);
+            // Through the VM, which can't see outside: the secret never reaches the host, and what it took is whole.
+            const gitDir = hostRepositoryPath(h, project);
+            yield* makeHostRepository(gitDir, "sha1");
+            const fetched = yield* fetchFromVm({
+              gitDir,
+              project,
+              routeFile,
+              helpers,
+              ...ROOMY_FETCH,
+            });
+            assert.equal(fetched.kind, "refused", `${project}: ${JSON.stringify(fetched)}`);
+            assert.isFalse(
+              has(gitDir, secret),
+              `${project}: the secret reached the host's repository`,
+            );
+            git(gitDir, "fsck", "--strict", "--no-dangling");
+          }
+          // A VM repository that reaches nowhere is fetched through the same confinement.
+          const clean = NodePath.join(h, "clean");
+          NodeFS.mkdirSync(clean);
+          sh(clean, undefined, "init", "-q", "-b", "main");
+          sh(clean, undefined, "commit", "-q", "--allow-empty", "-m", "base");
+          const cleanDir = hostRepositoryPath(h, clean);
+          yield* makeHostRepository(cleanDir, "sha1");
+          assert.deepStrictEqual(
+            yield* fetchFromVm({
+              gitDir: cleanDir,
+              project: clean,
+              routeFile,
+              helpers,
+              ...ROOMY_FETCH,
+            }),
+            { kind: "fetched" },
+          );
+          assert.equal(
+            git(cleanDir, "rev-parse", "refs/invz/vm/heads/main").trim(),
+            sh(clean, undefined, "rev-parse", "HEAD"),
+          );
+        }),
+    );
   });
 
   /** A host's repository, and git-remote-invz beside `client` as its client.py, in a home of their own. */
