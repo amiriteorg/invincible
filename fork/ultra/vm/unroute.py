@@ -56,15 +56,15 @@ IN_PROGRESS =("rebase-merge", "rebase-apply", "sequencer", "MERGE_HEAD", "CHERRY
 # with objects and refs, or a commondir naming where they are (setup.c, is_git_directory).
 REPOSITORY = {"HEAD", "objects", "refs", "commondir"}
 # What a .gitattributes names that has the host's git run, or convert by, what its own config defines under the name
-# the VM chose: a filter's clean and smudge, a diff's command or textconv, a merge's driver, an encoding. Any form is
-# refused, set, unset or with a value: the safe side of the ones that select something.
+# the VM chose: a filter's clean and smudge, a diff's command or textconv, a merge's driver, an encoding. Only a value
+# selects one (diff=x): set or unset (diff, -diff, !diff, binary, and -diff=x, whose value git drops) selects none.
 ATTRIBUTES = {b"filter", b"diff", b"merge", b"working-tree-encoding"}
 ATTRIBUTES_MAX = 1 << 20
 
 
 def attributes(fd, name, where):
-    """Refused where the attributes file name, in the folder open as fd, at where, names one of ATTRIBUTES, or can't be
-    read so: read as git reads one, a line's blank-separated words after its pattern, with no link followed."""
+    """Refused where the attributes file name, in the folder open as fd, at where, gives one of ATTRIBUTES a value, or
+    can't be read so: read as git reads one, a line's blank-separated words after its pattern, with no link followed."""
     path = f"{where}/{name}"
     try:
         file = os.open(name, READ, dir_fd=fd)
@@ -90,7 +90,9 @@ def attributes(fd, name, where):
             continue
         # A quoted pattern may hold blanks: its words are checked too, which fails closed.
         for word in words if words[0].startswith(b'"') else words[1:]:
-            attribute = word.lstrip(b"-!").split(b"=", 1)[0].lower()
+            if word.startswith((b"-", b"!")) or b"=" not in word:
+                continue
+            attribute = word.split(b"=", 1)[0].lower()
             if attribute in ATTRIBUTES:
                 raise Refused(
                     f"{shown(path)} names {attribute.decode()}, as its VM wrote it: the host's git would run or "

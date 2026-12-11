@@ -1936,10 +1936,11 @@ NodeTest.test(
       }
       NodeFS.writeFileSync(`${project}/.git/refs/heads/main`, `${"a".repeat(40)}\n`);
       NodeFS.writeFileSync(`${project}/.git/logs/HEAD`, "");
-      // Attributes that select nothing the host's config defines: binary is -diff -merge -text, a macro git defines.
+      // Attributes that select nothing the host's config defines: none with a value (binary is -diff -merge -text, a
+      // macro git defines), and -filter=x, whose value git drops.
       NodeFS.writeFileSync(
         `${project}/.gitattributes`,
-        "* text=auto eol=lf\n*.png binary\n# filter=lfs\n",
+        "* text=auto eol=lf\n*.png binary\n*.jpg -diff\n*.c !merge diff\n*.x -filter=evil\n# filter=lfs\n",
       );
       NodeFS.writeFileSync(`${project}/.git/info/attributes`, "*.sh text eol=lf\n");
       const broker = await t1.start();
@@ -2072,11 +2073,6 @@ NodeTest.test(
         "one naming an encoding",
         (t1) => put(at(t1, "proj/.gitattributes"), "*.ps1 text working-tree-encoding=UTF-16\n"),
         /proj\/\.gitattributes names working-tree-encoding, as its VM wrote it/,
-      ],
-      [
-        "one naming diff unset, as any form is",
-        (t1) => put(at(t1, "proj/.gitattributes"), "*.png -diff\n"),
-        /proj\/\.gitattributes names diff, as its VM wrote it/,
       ],
       [
         "a macro naming a filter",
