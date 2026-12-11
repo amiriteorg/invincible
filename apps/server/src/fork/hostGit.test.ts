@@ -2001,6 +2001,25 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
       }),
   );
 
+  it.effect.skipIf(ME === 0)(
+    "refuse a capture where git said what this check can't read: a warning a newline in a name split",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const folder = NodePath.join(w.project, "a\nb");
+        NodeFS.mkdirSync(folder);
+        NodeFS.writeFileSync(NodePath.join(folder, "x.log"), "x\n");
+        const rules = NodePath.join(folder, ".gitignore");
+        NodeFS.writeFileSync(rules, "*.log\n", { mode: 0o000 });
+        const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+        const exit = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          Effect.exit(checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref })),
+        );
+        NodeFS.chmodSync(rules, 0o644);
+        refusal(exit, /git said what this check can't read while it listed what's ignored in /);
+      }),
+  );
+
   it.effect("write their objects and refs to disk before git ends, as the driver's own do", () =>
     Effect.gen(function* () {
       const w = world();

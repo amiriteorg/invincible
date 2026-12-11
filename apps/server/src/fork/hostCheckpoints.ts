@@ -276,6 +276,16 @@ const ignoredIn = Effect.fnUntraced(function* (
             reason: `the paths git ignores in ${at} weren't listed: ${firstLines(listed.stderr)}`,
           } as const;
         }
+        // Any line but a whole warning of a link not followed, a newline in a name splitting a warning among them.
+        const unknown = listed.stderr
+          .split("\n")
+          .filter((line) => line !== "" && UNREAD_RULES.exec(line)?.[1] !== LINK_NOT_FOLLOWED);
+        if (unknown.length > 0) {
+          return {
+            kind: "refused",
+            reason: `git said what this check can't read while it listed what's ignored in ${at}, so what it couldn't read can't be told: ${firstLines(unknown.join("\n"))}`,
+          } as const;
+        }
         if (listed.stdoutDropped > 0) {
           return {
             kind: "refused",
