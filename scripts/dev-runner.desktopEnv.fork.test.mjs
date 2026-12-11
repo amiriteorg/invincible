@@ -1,19 +1,56 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeVM from "node:vm";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
-import {
-  REBRANDED_PREFIX,
-  withRebrandedEnvNames,
-} from "../apps/desktop/scripts/dev-electron-env.mjs";
 import { ENV_PREFIX } from "../fork/ids.ts";
 import { rebrand } from "../fork/rebrand.ts";
 import { createDevRunnerEnv } from "./dev-runner.ts";
 
 // The fork's build rebrands the desktop's main process to read INVAPP_* (fork/rebrand.ts), and `vp run dev:desktop`
 // runs that build; the dev runner speaks T3CODE_*, and the desktop's dev launcher passes both.
+
+// Runs the real launcher with inert imports, as upstream's electron-launcher.test.mjs does, and returns the
+// environment it hands Electron.
+const launchEnvFor = async (env) => {
+  const source = NodeFS.readFileSync(
+    new URL("../apps/desktop/scripts/dev-electron.mjs", import.meta.url),
+    "utf8",
+  );
+  let launched;
+  const inertTimer = () => ({ unref: () => undefined, ref: () => undefined });
+  await NodeVM.runInNewContext(
+    `(async () => { ${source.replace(/^import\s[\s\S]*?;\n/gm, "")} })()`,
+    {
+      NodeChildProcess: {
+        execFileSync: () => undefined,
+        spawnSync: () => undefined,
+        spawn: (_command, _args, options) => {
+          launched ??= options.env;
+          return new NodeEvents.EventEmitter();
+        },
+      },
+      NodeFS: { watch: () => ({ close: () => undefined }) },
+      NodeOS: { platform: () => "linux" },
+      NodePath,
+      desktopDir: "/repo/apps/desktop",
+      resolveDevProtocolClient: () => null,
+      resolveElectronLaunchCommand: (args) => ({ electronPath: "electron", args }),
+      waitForResources: async () => undefined,
+      URL,
+      setTimeout: inertTimer,
+      setInterval: inertTimer,
+      clearTimeout: () => undefined,
+      clearInterval: () => undefined,
+      process: { env, execPath: "node", ppid: 1, once: () => undefined },
+    },
+  );
+  assert.isDefined(launched, "the launcher spawned Electron");
+  return launched;
+};
 
 // Every T3CODE_* name the desktop's main process reads, as its source spells them.
 const desktopReads = () => {
@@ -35,10 +72,6 @@ const desktopReads = () => {
 
 it.layer(NodeServices.layer)("dev:desktop's environment (fork)", (it) => {
   describe("the desktop dev launcher", () => {
-    it("names variables with the fork's rebrand prefix", () => {
-      assert.equal(REBRANDED_PREFIX, ENV_PREFIX);
-    });
-
     it.effect(
       "hands Electron every name it reads, as the rebranded main process spells it, and no stale home",
       () =>
@@ -56,7 +89,9 @@ it.layer(NodeServices.layer)("dev:desktop's environment (fork)", (it) => {
             port: undefined,
             devUrl: undefined,
           });
-          const launchEnv = withRebrandedEnvNames(runnerEnv);
+          const launchEnv = yield* Effect.promise(() =>
+            launchEnvFor({ ...runnerEnv, VITE_DEV_SERVER_URL: "http://localhost:5733" }),
+          );
           const read = desktopReads();
           assert.isTrue(read.includes("T3CODE_PORT") && read.includes("T3CODE_HOME"));
           for (const upstreamName of read) {

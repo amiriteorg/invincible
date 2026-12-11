@@ -8,7 +8,6 @@ import {
   resolveDevProtocolClient,
   resolveElectronLaunchCommand,
 } from "./electron-launcher.mjs";
-import { withRebrandedEnvNames } from "./dev-electron-env.mjs";
 import { waitForResources } from "./wait-for-resources.mjs";
 
 const devServerUrl = process.env.VITE_DEV_SERVER_URL?.trim();
@@ -80,6 +79,21 @@ const devProtocolClient = resolveDevProtocolClient();
 if (devProtocolClient) {
   childEnv.T3CODE_DESKTOP_APP_USER_MODEL_ID = devProtocolClient.appBundleId;
   childEnv.T3CODE_DESKTOP_PROTOCOL_REGISTRATION_MANAGED = "1";
+}
+
+// Fork: the built main process is rebranded to read INVAPP_* (fork/rebrand.ts), so each T3CODE_* goes along as
+// INVAPP_* too; a shell's own INVAPP_* is dropped so it can't point dev at the live home. Defined here, not imported:
+// electron-launcher.test.mjs runs this file with its imports removed.
+function withRebrandedEnvNames(env) {
+  const launch = {};
+  for (const [name, value] of Object.entries(env)) {
+    if (!name.startsWith("INVAPP_")) launch[name] = value;
+  }
+  for (const [name, value] of Object.entries(env)) {
+    if (name.startsWith("T3CODE_") && value !== undefined)
+      launch[`INVAPP_${name.slice(7)}`] = value;
+  }
+  return launch;
 }
 
 let shuttingDown = false;
