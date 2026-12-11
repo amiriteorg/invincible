@@ -1009,6 +1009,10 @@ const NOT_ROUTED: ReadonlyArray<readonly [site: string, why: string]> = [
   ],
   ["apps/server/src/fork/hostGit.ts placementOf(", "the driver's call, which it places"],
   [
+    'apps/server/src/fork/hostRepository.ts NodeChildProcess.spawn("git"',
+    "the host's own repository for a routed project (fork/adr/0006), never the VM's: hooks off, no config but its own, its input fast-import's bytes",
+  ],
+  [
     "apps/server/src/sourceControl/SourceControlDiscovery.ts value",
     "the version probe, run through VcsProcess (below)",
   ],

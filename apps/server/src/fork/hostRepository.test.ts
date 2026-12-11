@@ -1,0 +1,583 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeNet from "node:net";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
+
+import {
+  captureWorkTree,
+  FETCH,
+  fetchFromVm,
+  hostRepositoryPath,
+  importEntries,
+  makeHostRepository,
+} from "./hostRepository.ts";
+
+const LINUX = HostProcess.Platform.defaultValue() === "linux";
+const REPO = NodePath.resolve(import.meta.dirname, "../../../..");
+const PYTHON = NodeChildProcess.spawnSync("sh", ["-c", "command -v python3"], {
+  encoding: "utf8",
+}).stdout.trim();
+
+// client.py's stand-in, which git-remote-invz can't tell from it: the VM's repository served by git upload-pack, here on
+// the host, as the VM serves its own.
+const STAND_IN_CLIENT = `import os, sys
+route_file, project, mode = sys.argv[1:4]
+if mode != "--git-upload-pack":
+    sys.exit(78)
+os.execvp("git", ["git", "upload-pack", "--strict", os.path.join(project, ".git")])
+`;
+
+// One that tells the test it runs, by its pid on the socket the route file's place names, and never answers git.
+const SILENT_CLIENT = `import os, signal, socket, sys
+told = socket.socket(socket.AF_UNIX)
+told.connect(sys.argv[1])
+told.sendall(str(os.getpid()).encode())
+while True:
+    signal.pause()
+`;
+
+// One that sends more than any bound a test sets: a ref advertisement git reads to its end, which never comes.
+const ENDLESS_CLIENT = `import sys
+out = sys.stdout.buffer
+for n in range(20000):
+    line = f"{'1' * 40} refs/heads/b{n}\\n".encode()
+    out.write(b"%04x" % (len(line) + 4) + line)
+out.flush()
+`;
+
+const ROOMY_FETCH = { deadline: "1 minute", maxBytes: 1 << 30 } as const;
+
+/** Whether `pid` still runs: a zombie, ended but not yet reaped, doesn't. */
+const running = (pid: number) => {
+  const state = NodeChildProcess.spawnSync("ps", ["-o", "stat=", "-p", String(pid)], {
+    encoding: "utf8",
+  }).stdout.trim();
+  return state !== "" && !state.startsWith("Z");
+};
+
+const home = () =>
+  NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "host-repo-")));
+
+/** The test's own look into a repository. */
+const git = (gitDir: string, ...args: ReadonlyArray<string>) =>
+  NodeChildProcess.execFileSync("git", ["--git-dir", gitDir, ...args], { encoding: "utf8" });
+
+/** `ref`'s tree, recursively: each entry's mode, object and path, exactly as named. */
+const treeOf = (gitDir: string, ref: string) =>
+  git(gitDir, "ls-tree", "-r", "-z", ref)
+    .split("\0")
+    .filter((line) => line !== "")
+    .map((line) => {
+      const tab = line.indexOf("\t");
+      const [mode, , id] = line.slice(0, tab).split(" ");
+      return { mode, id: id!, path: line.slice(tab + 1) };
+    });
+
+describe("the host's own repository for a routed project", () => {
+  it.effect(
+    "is made bare in the zone's home, its folder the user's alone, every object it takes checked, no hook",
+    () =>
+      Effect.gen(function* () {
+        const h = home();
+        const gitDir = hostRepositoryPath(h, "/home/invz-z/projects/web");
+        assert.match(gitDir, new RegExp(`^${h}/\\.invz/repos/[0-9a-f]{64}\\.git$`));
+        assert.deepStrictEqual(yield* makeHostRepository(gitDir, "sha256"), {
+          kind: "made",
+          gitDir,
+        });
+        assert.equal(git(gitDir, "rev-parse", "--is-bare-repository").trim(), "true");
+        assert.equal(git(gitDir, "rev-parse", "--show-object-format").trim(), "sha256");
+        for (const [key, value] of [
+          ["transfer.fsckobjects", "true"],
+          ["fetch.fsckobjects", "true"],
+          ["receive.fsckobjects", "true"],
+          ["core.hookspath", "/dev/null"],
+        ] as const) {
+          assert.equal(git(gitDir, "config", "--get", key).trim(), value, key);
+        }
+        assert.equal(NodeFS.statSync(NodePath.dirname(gitDir)).mode & 0o777, 0o700);
+      }),
+  );
+
+  it.effect(
+    "a link is stored as a link, its target the data, never what it names; a name with a newline is that name",
+    () =>
+      Effect.gen(function* () {
+        const gitDir = hostRepositoryPath(home(), "/p");
+        yield* makeHostRepository(gitDir, "sha1");
+        const odd = 'line\nbreak "quoted" \\back.txt';
+        const imported = yield* importEntries(
+          gitDir,
+          "refs/invz/captures/test",
+          [
+            { kind: "link", path: "docs/passwd", target: Buffer.from("/etc/passwd") },
+            { kind: "link", path: "docs/odd", target: Buffer.from([0x2f, 0xff, 0x0a]) },
+            {
+              kind: "file",
+              path: "bin/run",
+              executable: true,
+              content: Buffer.from("#!/bin/sh\n"),
+            },
+            { kind: "file", path: odd, executable: false, content: Buffer.from("x\n") },
+          ],
+          0,
+        );
+        assert.equal(imported.kind, "imported", JSON.stringify(imported));
+        const tree = treeOf(gitDir, "refs/invz/captures/test");
+        assert.deepStrictEqual(
+          tree.map(({ mode, path }) => [mode, path]),
+          [
+            ["100755", "bin/run"],
+            ["120000", "docs/odd"],
+            ["120000", "docs/passwd"],
+            ["100644", odd],
+          ],
+        );
+        const blob = (id: string) =>
+          NodeChildProcess.execFileSync("git", ["--git-dir", gitDir, "cat-file", "blob", id]);
+        assert.isTrue(blob(tree[1]!.id).equals(Buffer.from([0x2f, 0xff, 0x0a])));
+        assert.equal(blob(tree[2]!.id).toString("utf8"), "/etc/passwd");
+      }),
+  );
+
+  it.effect(
+    "its folder, already there, is made the user's alone; a link there is refused, nothing made where it leads",
+    () =>
+      Effect.gen(function* () {
+        const h = home();
+        const repos = NodePath.join(h, ".invz", "repos");
+        NodeFS.mkdirSync(repos, { recursive: true });
+        NodeFS.chmodSync(repos, 0o755);
+        assert.equal((yield* makeHostRepository(hostRepositoryPath(h, "/p"), "sha1")).kind, "made");
+        assert.equal(NodeFS.statSync(repos).mode & 0o777, 0o700);
+        const other = home();
+        const elsewhere = NodePath.join(other, "elsewhere");
+        NodeFS.mkdirSync(elsewhere);
+        NodeFS.mkdirSync(NodePath.join(other, ".invz"));
+        NodeFS.symlinkSync(elsewhere, NodePath.join(other, ".invz", "repos"));
+        const linked = yield* makeHostRepository(hostRepositoryPath(other, "/p"), "sha1");
+        assert.equal(linked.kind, "refused", JSON.stringify(linked));
+        assert.deepStrictEqual(NodeFS.readdirSync(elsewhere), []);
+      }),
+  );
+
+  it.effect("an import fast-import refuses leaves no crash report in the repository", () =>
+    Effect.gen(function* () {
+      const gitDir = hostRepositoryPath(home(), "/p");
+      yield* makeHostRepository(gitDir, "sha1");
+      const imported = yield* importEntries(
+        gitDir,
+        "refs/invz/captures/bad",
+        [{ kind: "file", path: "a//b", executable: false, content: Buffer.from("x\n") }],
+        0,
+      );
+      assert.equal(imported.kind, "refused", JSON.stringify(imported));
+      assert.deepStrictEqual(
+        NodeFS.readdirSync(gitDir).filter((name) => name.startsWith("fast_import_crash_")),
+        [],
+      );
+    }),
+  );
+
+  it.effect("a ref a capture may not write is refused, and nothing is made", () =>
+    Effect.gen(function* () {
+      const gitDir = hostRepositoryPath(home(), "/p");
+      yield* makeHostRepository(gitDir, "sha1");
+      for (const ref of ["HEAD", "refs/../../x", "refs/a b", "main"]) {
+        const imported = yield* importEntries(gitDir, ref, [], 0);
+        assert.equal(imported.kind, "refused", ref);
+      }
+      assert.equal(git(gitDir, "for-each-ref").trim(), "");
+    }),
+  );
+});
+
+describe("the host's own repository reads no user's or system's config", () => {
+  // A user config naming hooks, two ways: a hooks folder, and a hook by name (git 2.54 and later).
+  const h = home();
+  const marker = NodePath.join(h, "hook-ran");
+  const before = process.env.GIT_CONFIG_GLOBAL;
+  beforeAll(() => {
+    const hook = NodePath.join(h, "hook.sh");
+    NodeFS.writeFileSync(hook, `#!/bin/sh\ntouch ${JSON.stringify(marker)}\n`, { mode: 0o755 });
+    const hooks = NodePath.join(h, "hooks");
+    NodeFS.mkdirSync(hooks);
+    NodeFS.copyFileSync(hook, NodePath.join(hooks, "reference-transaction"));
+    NodeFS.chmodSync(NodePath.join(hooks, "reference-transaction"), 0o755);
+    const user = NodePath.join(h, "gitconfig");
+    NodeFS.writeFileSync(
+      user,
+      `[core]\n\thooksPath = ${hooks}\n[hook "trap"]\n\tcommand = ${hook}\n\tevent = reference-transaction\n`,
+    );
+    process.env.GIT_CONFIG_GLOBAL = user;
+  });
+  afterAll(() => {
+    if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = before;
+  });
+
+  it.effect("a hook either names never runs, on a capture or anywhere", () =>
+    Effect.gen(function* () {
+      const gitDir = hostRepositoryPath(h, "/p");
+      yield* makeHostRepository(gitDir, "sha1");
+      const imported = yield* importEntries(gitDir, "refs/invz/captures/hooked", [], 0);
+      assert.equal(imported.kind, "imported", JSON.stringify(imported));
+      assert.isFalse(NodeFS.existsSync(marker), "a hook the user's config names ran");
+    }),
+  );
+});
+
+describe("the host's own repository takes none of the caller's GIT_* environment", () => {
+  // Each changes what git init makes, one way each: a template copied in, the default branch, shared permissions.
+  const h = home();
+  const templates = NodePath.join(h, "templates");
+  const set = {
+    GIT_TEMPLATE_DIR: templates,
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "init.defaultBranch",
+    GIT_CONFIG_VALUE_0: "from-count",
+    GIT_CONFIG_PARAMETERS: "'core.sharedrepository'='0666'",
+  };
+  const before = Object.fromEntries(Object.keys(set).map((name) => [name, process.env[name]]));
+  beforeAll(() => {
+    NodeFS.mkdirSync(templates);
+    NodeFS.writeFileSync(NodePath.join(templates, "from-template-dir"), "x\n");
+    Object.assign(process.env, set);
+  });
+  afterAll(() => {
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  it.effect("no template, config or setting of theirs reaches what git makes there", () =>
+    Effect.gen(function* () {
+      const gitDir = hostRepositoryPath(h, "/p");
+      assert.equal((yield* makeHostRepository(gitDir, "sha1")).kind, "made");
+      const text = (name: string) => NodeFS.readFileSync(NodePath.join(gitDir, name), "utf8");
+      assert.deepStrictEqual(
+        {
+          template: NodeFS.existsSync(NodePath.join(gitDir, "from-template-dir")),
+          defaultBranch: text("HEAD").includes("from-count"),
+          shared: text("config").includes("shared"),
+        },
+        { template: false, defaultBranch: false, shared: false },
+      );
+    }),
+  );
+});
+
+describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repository", () => {
+  it.effect("through invz:: alone: its branches and HEAD, no tag, every object checked", () =>
+    Effect.gen(function* () {
+      const h = home();
+      const project = NodePath.join(h, "project");
+      NodeFS.mkdirSync(project);
+      const work = (...args: ReadonlyArray<string>) =>
+        NodeChildProcess.execFileSync(
+          "git",
+          ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args],
+          { cwd: project, encoding: "utf8" },
+        ).trim();
+      work("init", "-q", "-b", "main");
+      work("commit", "-q", "--allow-empty", "-m", "base");
+      work("branch", "feature");
+      work("tag", "v1");
+      const head = work("rev-parse", "main");
+      const helpers = NodePath.join(h, "helpers");
+      NodeFS.mkdirSync(helpers);
+      NodeFS.copyFileSync(
+        NodePath.join(REPO, "fork/ultra/vm/git-remote-invz"),
+        NodePath.join(helpers, "git-remote-invz"),
+      );
+      NodeFS.chmodSync(NodePath.join(helpers, "git-remote-invz"), 0o755);
+      NodeFS.writeFileSync(NodePath.join(helpers, "client.py"), STAND_IN_CLIENT);
+      const gitDir = hostRepositoryPath(h, project);
+      yield* makeHostRepository(gitDir, "sha1");
+      const fetched = yield* fetchFromVm({
+        gitDir,
+        project,
+        routeFile: NodePath.join(h, "vm-route.json"),
+        helpers,
+        ...ROOMY_FETCH,
+      });
+      assert.deepStrictEqual(fetched, { kind: "fetched" });
+      assert.deepStrictEqual(
+        git(gitDir, "for-each-ref", "--format=%(refname) %(objectname)").trim().split("\n"),
+        [
+          `refs/invz/vm/HEAD ${head}`,
+          `refs/invz/vm/heads/feature ${head}`,
+          `refs/invz/vm/heads/main ${head}`,
+        ],
+      );
+      git(gitDir, "fsck", "--strict", "--no-dangling");
+    }),
+  );
+
+  it.effect("its HEAD unborn, the VM's branches are fetched all the same, and no HEAD", () =>
+    Effect.gen(function* () {
+      const h = home();
+      const project = NodePath.join(h, "project");
+      NodeFS.mkdirSync(project);
+      const work = (...args: ReadonlyArray<string>) =>
+        NodeChildProcess.execFileSync(
+          "git",
+          ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args],
+          { cwd: project, encoding: "utf8" },
+        ).trim();
+      work("init", "-q", "-b", "main");
+      work("commit", "-q", "--allow-empty", "-m", "base");
+      work("symbolic-ref", "HEAD", "refs/heads/gone");
+      const main = work("rev-parse", "main");
+      const helpers = NodePath.join(h, "helpers");
+      NodeFS.mkdirSync(helpers);
+      NodeFS.copyFileSync(
+        NodePath.join(REPO, "fork/ultra/vm/git-remote-invz"),
+        NodePath.join(helpers, "git-remote-invz"),
+      );
+      NodeFS.chmodSync(NodePath.join(helpers, "git-remote-invz"), 0o755);
+      NodeFS.writeFileSync(NodePath.join(helpers, "client.py"), STAND_IN_CLIENT);
+      const gitDir = hostRepositoryPath(h, project);
+      yield* makeHostRepository(gitDir, "sha1");
+      const fetched = yield* fetchFromVm({
+        gitDir,
+        project,
+        routeFile: NodePath.join(h, "vm-route.json"),
+        helpers,
+        ...ROOMY_FETCH,
+      });
+      assert.deepStrictEqual(fetched, { kind: "fetched" });
+      assert.deepStrictEqual(
+        git(gitDir, "for-each-ref", "--format=%(refname) %(objectname)").trim().split("\n"),
+        [`refs/invz/vm/heads/main ${main}`],
+      );
+    }),
+  );
+
+  it.effect(
+    "an object fsck refuses is refused, the fetch with it, where git unchecked takes it",
+    () =>
+      Effect.gen(function* () {
+        const h = home();
+        const project = NodePath.join(h, "project");
+        NodeFS.mkdirSync(project);
+        const work = (input: string | undefined, ...args: ReadonlyArray<string>) =>
+          NodeChildProcess.execFileSync(
+            "git",
+            ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args],
+            { cwd: project, encoding: "utf8", ...(input === undefined ? {} : { input }) },
+          ).trim();
+        work(undefined, "init", "-q", "-b", "main");
+        // .gitmodules as a link, which git's own index refuses: made by plumbing, as a VM's git could make it.
+        const blob = work("../outside", "hash-object", "-w", "--stdin");
+        const tree = work(`120000 blob ${blob}\t.gitmodules\n`, "mktree");
+        work(
+          undefined,
+          "update-ref",
+          "refs/heads/main",
+          work(undefined, "commit-tree", tree, "-m", "bad"),
+        );
+        const helpers = NodePath.join(h, "helpers");
+        NodeFS.mkdirSync(helpers);
+        NodeFS.copyFileSync(
+          NodePath.join(REPO, "fork/ultra/vm/git-remote-invz"),
+          NodePath.join(helpers, "git-remote-invz"),
+        );
+        NodeFS.chmodSync(NodePath.join(helpers, "git-remote-invz"), 0o755);
+        NodeFS.writeFileSync(NodePath.join(helpers, "client.py"), STAND_IN_CLIENT);
+        const gitDir = hostRepositoryPath(h, project);
+        yield* makeHostRepository(gitDir, "sha1");
+        const fetched = yield* fetchFromVm({
+          gitDir,
+          project,
+          routeFile: NodePath.join(h, "vm-route.json"),
+          helpers,
+          ...ROOMY_FETCH,
+        });
+        assert.equal(fetched.kind, "refused");
+        assert.match(fetched.kind === "refused" ? fetched.reason : "", /gitmodulesSymlink/);
+        assert.equal(git(gitDir, "for-each-ref").trim(), "");
+        // The same, unchecked, is taken: it's the check that refuses it.
+        const unchecked = NodePath.join(h, "unchecked.git");
+        NodeChildProcess.execFileSync("git", ["init", "-q", "--bare", unchecked]);
+        NodeChildProcess.execFileSync("git", [
+          "-c",
+          "transfer.fsckObjects=false",
+          "--git-dir",
+          unchecked,
+          "fetch",
+          "-q",
+          NodePath.join(project, ".git"),
+          "+refs/heads/*:refs/heads/*",
+        ]);
+        assert.notEqual(git(unchecked, "for-each-ref").trim(), "");
+      }),
+  );
+
+  it("its config allows no transport but invz's own: without that allowance, git refuses invz", () => {
+    const h = home();
+    const gitDir = NodePath.join(h, "host.git");
+    NodeChildProcess.execFileSync("git", ["init", "-q", "--bare", gitDir]);
+    const ran = NodeChildProcess.spawnSync(
+      "git",
+      [
+        ...FETCH.filter(([key]) => key !== "protocol.invz.allow").flatMap(([key, value]) => [
+          "-c",
+          `${key}=${value}`,
+        ]),
+        "--git-dir",
+        gitDir,
+        "fetch",
+        "invz::/p",
+        "+refs/heads/*:refs/x/*",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.notEqual(ran.status, 0);
+    assert.match(ran.stderr, /transport 'invz' not allowed/);
+  });
+
+  /** A host's repository, and git-remote-invz beside `client` as its client.py, in a home of their own. */
+  const vmServing = (client: string) => {
+    const h = home();
+    const helpers = NodePath.join(h, "helpers");
+    NodeFS.mkdirSync(helpers);
+    NodeFS.copyFileSync(
+      NodePath.join(REPO, "fork/ultra/vm/git-remote-invz"),
+      NodePath.join(helpers, "git-remote-invz"),
+    );
+    NodeFS.chmodSync(NodePath.join(helpers, "git-remote-invz"), 0o755);
+    NodeFS.writeFileSync(NodePath.join(helpers, "client.py"), client);
+    return { h, helpers, gitDir: hostRepositoryPath(h, "/p") };
+  };
+
+  /** A socket in `h` that resolves with the pid its first caller sends. */
+  const told = (h: string) => {
+    const path = NodePath.join(h, "told.sock");
+    const server = NodeNet.createServer();
+    const pid = new Promise<number>((resolve) =>
+      server.once("connection", (socket) =>
+        socket.once("data", (data: Buffer) => resolve(Number(data.toString("utf8")))),
+      ),
+    );
+    server.listen(path);
+    return { path, pid, close: () => server.close() };
+  };
+
+  it.effect(
+    "a VM that never answers is cut off at the deadline, and nothing git started is left",
+    () =>
+      Effect.gen(function* () {
+        const vm = vmServing(SILENT_CLIENT);
+        yield* makeHostRepository(vm.gitDir, "sha1");
+        const socket = told(vm.h);
+        const fetching = yield* fetchFromVm({
+          gitDir: vm.gitDir,
+          project: "/p",
+          routeFile: socket.path,
+          helpers: vm.helpers,
+          deadline: "1 minute",
+          maxBytes: 1 << 20,
+        }).pipe(Effect.forkChild({ startImmediately: true }));
+        const pid = yield* Effect.promise(() => socket.pid);
+        yield* TestClock.adjust("1 minute");
+        assert.deepStrictEqual(yield* Fiber.join(fetching), {
+          kind: "refused",
+          reason: "the VM's commits weren't fetched within 60000 ms",
+        });
+        assert.isFalse(running(pid), `client.py, ${pid}, still runs`);
+        socket.close();
+      }),
+  );
+
+  it.effect("interrupted, it ends once git and everything it started has", () =>
+    Effect.gen(function* () {
+      const vm = vmServing(SILENT_CLIENT);
+      yield* makeHostRepository(vm.gitDir, "sha1");
+      const socket = told(vm.h);
+      const fetching = yield* fetchFromVm({
+        gitDir: vm.gitDir,
+        project: "/p",
+        routeFile: socket.path,
+        helpers: vm.helpers,
+        ...ROOMY_FETCH,
+      }).pipe(Effect.forkChild({ startImmediately: true }));
+      const pid = yield* Effect.promise(() => socket.pid);
+      yield* Fiber.interrupt(fetching);
+      assert.isFalse(running(pid), `client.py, ${pid}, still runs`);
+      socket.close();
+    }),
+  );
+
+  it.effect(
+    "a VM that sends more than the fetch may take is cut off, and the fetch refused, saying so",
+    () =>
+      Effect.gen(function* () {
+        const vm = vmServing(ENDLESS_CLIENT);
+        yield* makeHostRepository(vm.gitDir, "sha1");
+        const fetched = yield* fetchFromVm({
+          gitDir: vm.gitDir,
+          project: "/p",
+          routeFile: NodePath.join(vm.h, "vm-route.json"),
+          helpers: vm.helpers,
+          deadline: "1 minute",
+          maxBytes: 65536,
+        });
+        assert.equal(fetched.kind, "refused");
+        assert.match(
+          fetched.kind === "refused" ? fetched.reason : "",
+          /the VM sent more than 65536 bytes, more than a fetch from it may take/,
+        );
+        assert.equal(git(vm.gitDir, "for-each-ref").trim(), "");
+      }),
+  );
+});
+
+describe.runIf(LINUX)(
+  "a routed project's working tree captured into the host's own repository",
+  () => {
+    it.effect(
+      "is read as data and imported: a link stays a link, a FIFO and .git are skipped",
+      () =>
+        Effect.gen(function* () {
+          const h = home();
+          const project = NodePath.join(h, "project");
+          NodeFS.mkdirSync(NodePath.join(project, ".git"), { recursive: true });
+          NodeFS.writeFileSync(NodePath.join(project, "main.ts"), "export {};\n");
+          NodeFS.symlinkSync("/etc/passwd", NodePath.join(project, "passwd"));
+          NodeChildProcess.execFileSync("mkfifo", [NodePath.join(project, "pipe")]);
+          const gitDir = hostRepositoryPath(h, project);
+          yield* makeHostRepository(gitDir, "sha1");
+          const captured = yield* captureWorkTree({
+            gitDir,
+            project,
+            ref: "refs/invz/captures/1",
+            bounds: { fileBytes: 1 << 20, entries: 100, totalBytes: 1 << 20 },
+            platform: "linux",
+            when: 0,
+          });
+          assert.equal(captured.kind, "captured", JSON.stringify(captured));
+          assert.deepStrictEqual(
+            treeOf(gitDir, "refs/invz/captures/1").map(({ mode, path }) => [mode, path]),
+            [
+              ["100644", "main.ts"],
+              ["120000", "passwd"],
+            ],
+          );
+          assert.deepStrictEqual(captured.kind === "captured" ? captured.skipped : [], [
+            { path: ".git", why: "a repository's own git" },
+            { path: "pipe", why: "a FIFO" },
+          ]);
+        }),
+    );
+  },
+);
