@@ -289,6 +289,25 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a failed add leaves a link that was at its path, though it names nothing",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    try {
+      const base = git(project, "rev-parse", "HEAD");
+      const path = NodePath.join(root, "part");
+      NodeFS.symlinkSync(NodePath.join(root, "nowhere"), path);
+      await NodeAssert.rejects(
+        addWorktreeAt({ project, path, branch: "team/run-part-1-1", commit: base }),
+        /already exists/,
+      );
+      NodeAssert.ok(NodeFS.lstatSync(path).isSymbolicLink(), `the link at ${path} went`);
+    } finally {
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
   "a worktree is made from a commit that no branch is at, on a new branch",
   async () => {
     const { root, project, git, cleanup } = repository();

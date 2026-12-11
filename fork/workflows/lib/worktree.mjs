@@ -244,7 +244,8 @@ async function addOrUndo({ project, path, branch, args, deadlineMs }) {
     `refs/heads/${branch}`,
   ]);
   const hadWorktree = await registered(project, path);
-  const hadFolder = NodeFS.existsSync(path);
+  // Anything there, a link that names nothing too, which existsSync would take for nothing.
+  const hadFolder = NodeFS.lstatSync(path, { throwIfNoEntry: false }) !== undefined;
   try {
     await git(project, args, own(), deadlineMs);
   } catch (error) {
