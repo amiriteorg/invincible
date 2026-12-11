@@ -348,6 +348,11 @@ def route_folder(route):
         raise
 
 
+def not_json(constant):
+    """NaN and Infinity refused, as the server's JSON.parse refuses them: Python's json takes them."""
+    raise ValueError(f"{constant} isn't JSON")
+
+
 def route_file(conf):
     """The zone's route file, read with the server's trust (apps/server/src/fork/vmScope.ts): by its path with no link
     on the way, each folder above it root's alone, a regular file of root's of at most ROUTE_MAX bytes, in the server's
@@ -372,7 +377,7 @@ def route_file(conf):
     if len(text) > ROUTE_MAX:
         raise Refused(f"the zone's route file {route} is larger than {ROUTE_MAX} bytes")
     try:
-        data = json.loads(text.decode("utf-8"))
+        data = json.loads(text.decode("utf-8"), parse_constant=not_json)
     except (ValueError, RecursionError):
         raise Refused(f"the zone's route file {route} isn't JSON") from None
     routes = data.get("routes") if isinstance(data, dict) else None

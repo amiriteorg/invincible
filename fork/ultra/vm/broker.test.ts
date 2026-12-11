@@ -1648,6 +1648,9 @@ NodeTest.test(
         ],
         [() => put("{"), /isn't JSON$/],
         [() => put(Buffer.from([0xff])), /isn't JSON$/],
+        // Nor NaN or Infinity, which Python's json takes and the server's JSON.parse doesn't.
+        [() => put(`${good.toString().slice(0, -1)},"x":NaN}`), /isn't JSON$/],
+        [() => put(`${good.toString().slice(0, -1)},"x":-Infinity}`), /isn't JSON$/],
         [() => put("null"), notRoutes],
         [() => put(JSON.stringify({ ...data, client: undefined })), notRoutes],
         [() => put(JSON.stringify({ ...data, socket: "sockets/t1.sock" })), notRoutes],
@@ -2135,6 +2138,14 @@ NodeTest.test(
             { project: at(t1, "proj2"), argv: Array.from({ length: 200_000 }, () => "a") },
           ]),
         /vm-route\.json, written again without the route, would be \d+ bytes, more than the 1048576 its readers take$/,
+      ],
+      [
+        "a number past what a float holds, which would be written again as Infinity",
+        (t1) => {
+          const text = NodeFS.readFileSync(t1.routeFile, "utf8");
+          NodeFS.writeFileSync(t1.routeFile, `${text.slice(0, -1)},"x":1e400}`);
+        },
+        /ValueError: Out of range float values are not JSON compliant/,
       ],
       [
         "a worktree naming no worktree's folder",
