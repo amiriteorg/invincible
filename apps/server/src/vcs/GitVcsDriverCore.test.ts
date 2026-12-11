@@ -2044,6 +2044,32 @@ it.effect(
     ).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("a branch whose upstream is gone has none, though its name begins refs/", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const driver = yield* makeGitVcsDriverCore().pipe(
+        Effect.provideService(VcsAutomaticFetchInterval, Effect.succeed(Duration.zero)),
+      );
+      const cwd = yield* makeTmpDir();
+      const remote = yield* makeTmpDir("git-vcs-driver-remote-");
+      const { initialBranch } = yield* initRepoWithCommit(cwd);
+      yield* git(remote, ["init", "--bare"]);
+      yield* git(cwd, ["remote", "add", "origin", remote]);
+      yield* git(cwd, ["push", "origin", initialBranch]);
+      // Its upstream names a branch the remote doesn't have: rev-parse says `refs/topic@{upstream}` back, exit 128.
+      yield* git(cwd, ["update-ref", "refs/heads/refs/topic", "HEAD"]);
+      yield* git(cwd, ["config", "branch.refs/topic.remote", "origin"]);
+      yield* git(cwd, ["config", "branch.refs/topic.merge", "refs/heads/gone"]);
+      yield* git(cwd, ["symbolic-ref", "HEAD", "refs/heads/refs/topic"]);
+
+      yield* driver.statusDetails(cwd);
+      const status = yield* driver.statusDetailsRemote(cwd);
+
+      assert.equal(status.upstreamRef, null);
+    }),
+  ).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("lets a worktree checkout that is still working run past five minutes", () =>
   Effect.gen(function* () {
     const checkoutStarted = yield* Deferred.make<void>();

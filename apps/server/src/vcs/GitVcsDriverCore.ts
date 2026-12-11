@@ -2019,7 +2019,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       true,
     ).pipe(Effect.map(trimAsciiWhitespace));
 
-    if (!named.startsWith("refs/")) {
+    // An upstream that's gone has rev-parse print the spec back, which starts `refs/` for a branch named so.
+    if (named === spec || !named.startsWith("refs/")) {
       return null;
     }
     return named.replace(/^refs\/(?:remotes|heads)\//, "");
