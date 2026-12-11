@@ -1,12 +1,15 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
 
 import {
   captureWorkTree,
@@ -30,6 +33,34 @@ if mode != "--git-upload-pack":
     sys.exit(78)
 os.execvp("git", ["git", "upload-pack", "--strict", os.path.join(project, ".git")])
 `;
+
+// One that tells the test it runs, by its pid on the socket the route file's place names, and never answers git.
+const SILENT_CLIENT = `import os, signal, socket, sys
+told = socket.socket(socket.AF_UNIX)
+told.connect(sys.argv[1])
+told.sendall(str(os.getpid()).encode())
+while True:
+    signal.pause()
+`;
+
+// One that sends more than any bound a test sets: a ref advertisement git reads to its end, which never comes.
+const ENDLESS_CLIENT = `import sys
+out = sys.stdout.buffer
+for n in range(20000):
+    line = f"{'1' * 40} refs/heads/b{n}\\n".encode()
+    out.write(b"%04x" % (len(line) + 4) + line)
+out.flush()
+`;
+
+const ROOMY_FETCH = { deadline: "1 minute", maxBytes: 1 << 30 } as const;
+
+/** Whether `pid` still runs: a zombie, ended but not yet reaped, doesn't. */
+const running = (pid: number) => {
+  const state = NodeChildProcess.spawnSync("ps", ["-o", "stat=", "-p", String(pid)], {
+    encoding: "utf8",
+  }).stdout.trim();
+  return state !== "" && !state.startsWith("Z");
+};
 
 const home = () =>
   NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "host-repo-")));
@@ -276,6 +307,7 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
         project,
         routeFile: NodePath.join(h, "vm-route.json"),
         helpers,
+        ...ROOMY_FETCH,
       });
       assert.deepStrictEqual(fetched, { kind: "fetched" });
       assert.deepStrictEqual(
@@ -288,6 +320,101 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
       );
       git(gitDir, "fsck", "--strict", "--no-dangling");
     }),
+  );
+
+  /** A host's repository, and git-remote-invz beside `client` as its client.py, in a home of their own. */
+  const vmServing = (client: string) => {
+    const h = home();
+    const helpers = NodePath.join(h, "helpers");
+    NodeFS.mkdirSync(helpers);
+    NodeFS.copyFileSync(
+      NodePath.join(REPO, "fork/ultra/vm/git-remote-invz"),
+      NodePath.join(helpers, "git-remote-invz"),
+    );
+    NodeFS.chmodSync(NodePath.join(helpers, "git-remote-invz"), 0o755);
+    NodeFS.writeFileSync(NodePath.join(helpers, "client.py"), client);
+    return { h, helpers, gitDir: hostRepositoryPath(h, "/p") };
+  };
+
+  /** A socket in `h` that resolves with the pid its first caller sends. */
+  const told = (h: string) => {
+    const path = NodePath.join(h, "told.sock");
+    const server = NodeNet.createServer();
+    const pid = new Promise<number>((resolve) =>
+      server.once("connection", (socket) =>
+        socket.once("data", (data: Buffer) => resolve(Number(data.toString("utf8")))),
+      ),
+    );
+    server.listen(path);
+    return { path, pid, close: () => server.close() };
+  };
+
+  it.effect(
+    "a VM that never answers is cut off at the deadline, and nothing git started is left",
+    () =>
+      Effect.gen(function* () {
+        const vm = vmServing(SILENT_CLIENT);
+        yield* makeHostRepository(vm.gitDir, "sha1");
+        const socket = told(vm.h);
+        const fetching = yield* fetchFromVm({
+          gitDir: vm.gitDir,
+          project: "/p",
+          routeFile: socket.path,
+          helpers: vm.helpers,
+          deadline: "1 minute",
+          maxBytes: 1 << 20,
+        }).pipe(Effect.forkChild({ startImmediately: true }));
+        const pid = yield* Effect.promise(() => socket.pid);
+        yield* TestClock.adjust("1 minute");
+        assert.deepStrictEqual(yield* Fiber.join(fetching), {
+          kind: "refused",
+          reason: "the VM's commits weren't fetched within 60000 ms",
+        });
+        assert.isFalse(running(pid), `client.py, ${pid}, still runs`);
+        socket.close();
+      }),
+  );
+
+  it.effect("interrupted, it ends once git and everything it started has", () =>
+    Effect.gen(function* () {
+      const vm = vmServing(SILENT_CLIENT);
+      yield* makeHostRepository(vm.gitDir, "sha1");
+      const socket = told(vm.h);
+      const fetching = yield* fetchFromVm({
+        gitDir: vm.gitDir,
+        project: "/p",
+        routeFile: socket.path,
+        helpers: vm.helpers,
+        ...ROOMY_FETCH,
+      }).pipe(Effect.forkChild({ startImmediately: true }));
+      const pid = yield* Effect.promise(() => socket.pid);
+      yield* Fiber.interrupt(fetching);
+      assert.isFalse(running(pid), `client.py, ${pid}, still runs`);
+      socket.close();
+    }),
+  );
+
+  it.effect(
+    "a VM that sends more than the fetch may take is cut off, and the fetch refused, saying so",
+    () =>
+      Effect.gen(function* () {
+        const vm = vmServing(ENDLESS_CLIENT);
+        yield* makeHostRepository(vm.gitDir, "sha1");
+        const fetched = yield* fetchFromVm({
+          gitDir: vm.gitDir,
+          project: "/p",
+          routeFile: NodePath.join(vm.h, "vm-route.json"),
+          helpers: vm.helpers,
+          deadline: "1 minute",
+          maxBytes: 65536,
+        });
+        assert.equal(fetched.kind, "refused");
+        assert.match(
+          fetched.kind === "refused" ? fetched.reason : "",
+          /the VM sent more than 65536 bytes, more than a fetch from it may take/,
+        );
+        assert.equal(git(vm.gitDir, "for-each-ref").trim(), "");
+      }),
   );
 });
 
