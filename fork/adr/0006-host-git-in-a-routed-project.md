@@ -154,6 +154,8 @@ names. PR 1 pins each of these with a test.
      listing past 1 MiB, or one where git couldn't read a rule (but for a link it won't follow), refuses it: none takes
      in everything. A link raced in changes only which of the VM's own paths are left out. Not applied: the VM's
      `.git/info/exclude`, nor an excludes file a user's config names, as the host repository's git reads no user config.
+     Git's default one is: the host user's `~/.config/git/ignore` (or `$XDG_CONFIG_HOME/git/ignore`), the host's own,
+     which can only leave paths out.
      The VM listing its own ignored paths is the long-term home (3). Diffs, copies and deletes run in the host's
      repository with the driver's own git arguments, which a test holds them to. Each git there runs within VcsProcess's
      deadline, a timeout past it; one that couldn't start, or was stopped, is an error, never a missing checkpoint; and
