@@ -4,6 +4,7 @@
 // attributes name but a config's hooks (git 2.54+; ADR 6); and is refused what the VM could have made config of.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 /** Over every config file, as `-c`, for each git the workflows run in a routed project. */
@@ -277,32 +278,47 @@ function oddIn(git) {
   return null;
 }
 
+/**
+ * `git args` with `env`, as execFileSync runs it, from an empty folder of its own, no further than which git looks for a
+ * repository: one at / or any folder above isn't read. Its exit code (-1 where it couldn't start) and output.
+ */
+function gitNowhere(args, env) {
+  let empty;
+  try {
+    empty = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "invz-git-probe-")),
+    );
+  } catch {
+    return { code: -1, stdout: "" };
+  }
+  try {
+    const stdout = NodeChildProcess.execFileSync("git", args, {
+      cwd: empty,
+      env: { ...env, GIT_CEILING_DIRECTORIES: NodePath.dirname(empty) },
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return { code: 0, stdout };
+  } catch (error) {
+    return { code: error.status ?? -1, stdout: error.stdout ?? "" };
+  } finally {
+    NodeFS.rmSync(empty, { recursive: true, force: true });
+  }
+}
+
 // The repository's hash, as git's own parser reads its config file alone: sha1 where it names none, null where git
 // can't read it or it names one git doesn't know. A comment after the value is git's to drop, not a regex's.
 function objectFormatOf(git) {
-  let stdout = "";
-  let code = 0;
-  try {
-    stdout = NodeChildProcess.execFileSync(
-      "git",
-      ["config", "--file", NodePath.join(git, "config"), "--get", "extensions.objectformat"],
-      {
-        cwd: "/",
-        env: {
-          ...process.env,
-          GIT_DIR: undefined,
-          GIT_WORK_TREE: undefined,
-          GIT_COMMON_DIR: undefined,
-          GIT_CONFIG: undefined,
-        },
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    );
-  } catch (error) {
-    code = error.status ?? -1;
-    stdout = error.stdout ?? "";
-  }
+  const { code, stdout } = gitNowhere(
+    ["config", "--file", NodePath.join(git, "config"), "--get", "extensions.objectformat"],
+    {
+      ...process.env,
+      GIT_DIR: undefined,
+      GIT_WORK_TREE: undefined,
+      GIT_COMMON_DIR: undefined,
+      GIT_CONFIG: undefined,
+    },
+  );
   if (code === 1 && stdout.trim() === "") return "sha1";
   const named = code === 0 ? stdout.trim().toLowerCase() : null;
   return named === "sha1" || named === "sha256" ? named : null;
@@ -357,34 +373,16 @@ function hostOwnConfig() {
   if (ownConfig.has(key)) return ownConfig.get(key);
   const named = process.env.GIT_SSH;
   const sshDefault = named ? `'${named.replaceAll("'", "'\\''")}'` : "ssh";
-  let stdout = "";
-  let code = 0;
-  try {
-    stdout = NodeChildProcess.execFileSync(
-      "git",
-      [
-        "config",
-        "--show-scope",
-        "--null",
-        "--get-regexp",
-        "^(credential\\..*helper|core\\.sshcommand)$",
-      ],
-      {
-        cwd: "/",
-        env: {
-          ...process.env,
-          GIT_DIR: undefined,
-          GIT_WORK_TREE: undefined,
-          GIT_COMMON_DIR: undefined,
-        },
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    );
-  } catch (error) {
-    code = error.status ?? -1;
-    stdout = error.stdout ?? "";
-  }
+  const { code, stdout } = gitNowhere(
+    [
+      "config",
+      "--show-scope",
+      "--null",
+      "--get-regexp",
+      "^(credential\\..*helper|core\\.sshcommand)$",
+    ],
+    { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_COMMON_DIR: undefined },
+  );
   if (code === 1 && stdout === "") {
     ownConfig.set(key, [
       ["credential.helper", ""],
