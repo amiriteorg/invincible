@@ -1363,6 +1363,7 @@ it.effect("ProviderSessionManagerV2 opens no session its agent scope refuses", (
         wrap: ({ command, args }) => Effect.succeed({ command, args }),
         oomKilled: () => Effect.succeed(false),
         stop: () => Effect.void,
+        hold: () => Effect.void,
         kill: () => Effect.succeed(false),
         controlGroups: Effect.undefined,
         clear: () => Effect.void,
