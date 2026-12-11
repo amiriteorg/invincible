@@ -174,9 +174,9 @@ const VM_HEAD = "refs/invz/vm/HEAD";
 const LISTING_BYTES = 1024 * 1024;
 
 /**
- * The most data memory (RLIMIT_DATA) the git listing what a routed project ignores may take, on Linux: rule files of
- * short lines cost it far more than their bytes, and each folder's are held while it lists the next. Past it git fails,
- * and the capture is refused.
+ * The most data memory (RLIMIT_DATA) the gits listing what a routed project ignores may take, on Linux: the read-tree of
+ * the VM's HEAD into its index, and the listing, whose rule files of short lines cost far more than their bytes, each
+ * folder's held while it lists the next. Past it git fails, and the capture is refused.
  */
 export const ListingMemory = Context.Reference<number>("t3/fork/HostCheckpoints/ListingMemory", {
   defaultValue: () => 1024 * 1024 * 1024,
@@ -223,6 +223,7 @@ const ignoredIn = Effect.fnUntraced(function* (
         if (head.code === 0) {
           const read = yield* ran(call, gitDir, ["read-tree", `${VM_HEAD}^{tree}`], {
             env: { GIT_INDEX_FILE: index },
+            memoryBytes,
           });
           if (read.code !== 0) {
             return {

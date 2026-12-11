@@ -193,10 +193,10 @@ names. PR 1 pins each of these with a test.
   where the driver's recorded a gitlink: none is recorded, and its own checkpoint is captured apart. Reading its
   `HEAD` for a gitlink would read a `.git` the VM writes (3).
 - A routed capture holds the folder it read until it's imported: past 1 GiB in all, 200,000 entries or a 64 MiB file,
-  it's refused. Its ignore listing's git has 1 GiB of data memory (`RLIMIT_DATA`, which a tracer's shared mapping
-  doesn't count against), and is the first process an OOM kill takes, not the server (Linux): rule files that need more
-  (short lines cost git far more than their bytes, and each tracked folder's are held while it lists below it) refuse
-  the capture.
+  it's refused. The gits of its ignore listing (the read-tree of the VM's `HEAD` into its index, and the listing) have 1
+  GiB of data memory each (`RLIMIT_DATA`, which a tracer's shared mapping doesn't count against), and are the first
+  processes an OOM kill takes, not the server (Linux): a tree or rule files that need more (short lines cost git far
+  more than their bytes, and each tracked folder's are held while it lists below it) refuse the capture.
 - A routed capture reads the folder synchronously, on the server's event loop (`readWorkTree`): while it reads, up to 1
   GiB in 200,000 entries, and builds fast-import's input from them, the server answers nothing else. This must be fixed
   before the PR 5 flip, in a PR of its own: a worker thread, or an asynchronous walk of the folder's descriptors.

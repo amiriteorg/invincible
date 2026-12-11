@@ -2089,14 +2089,18 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
   );
 
   it.effect(
-    "list what's ignored with git's data memory at its ceiling, and git the first an OOM kill takes",
+    "list what's ignored, and read the index it's listed by, with git's data memory at its ceiling, first for an OOM kill",
     () =>
       Effect.gen(function* () {
         const w = world();
+        // The VM's HEAD fetched, so read-tree fills the listing's index from it.
+        const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+        git(w.root, "init", "-q", "--bare", host);
+        git(w.root, "--git-dir", host, "fetch", "-q", w.project, "+HEAD:refs/invz/vm/HEAD");
         const limits = NodePath.join(w.root, "limits");
         const bin = standInGit(
           w.root,
-          `*" ls-files "*) { cat /proc/self/oom_score_adj; ulimit -d; } > '${limits}'`,
+          `*" read-tree "*|*" ls-files "*) for word in "$@"; do case "$word" in read-tree|ls-files) printf '%s %s %s\\n' "$word" "$(cat /proc/self/oom_score_adj)" "$(ulimit -d)" >> '${limits}';; esac; done`,
         );
         const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
         yield* Effect.acquireUseRelease(
@@ -2108,8 +2112,8 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
           (putBack) => Effect.sync(putBack),
         );
         assert.deepStrictEqual(NodeFS.readFileSync(limits, "utf8").trim().split("\n"), [
-          "1000",
-          String(512 * 1024),
+          `read-tree 1000 ${512 * 1024}`,
+          `ls-files 1000 ${512 * 1024}`,
         ]);
       }),
   );
