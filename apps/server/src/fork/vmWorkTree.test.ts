@@ -231,6 +231,33 @@ describe.runIf(LINUX)("a routed project's working tree, read as data", () => {
     });
   });
 
+  it("a file past what's left of the walk's bytes is refused before any of it is read", () => {
+    const w = world();
+    NodeFS.writeFileSync(NodePath.join(w.project, "big.bin"), Buffer.alloc(1 << 20, 1));
+    // How many bytes fs reads for the walk: its own readSync, passed through and counted.
+    const fs = NodeModule.createRequire(import.meta.url)("node:fs") as typeof NodeFS;
+    const { readSync } = fs;
+    let read = 0;
+    fs.readSync = ((...args: ReadonlyArray<unknown>) => {
+      const got = (readSync as (...given: ReadonlyArray<unknown>) => number)(...args);
+      read += got;
+      return got;
+    }) as typeof readSync;
+    NodeModule.syncBuiltinESMExports();
+    let walk: WorkTreeRead;
+    try {
+      walk = readWorkTree(w.project, { ...ROOMY, fileBytes: 1 << 20, totalBytes: 100 }, ON_LINUX);
+    } finally {
+      fs.readSync = readSync;
+      NodeModule.syncBuiltinESMExports();
+    }
+    assert.deepStrictEqual(walk, {
+      kind: "refused",
+      reason: `${w.project} holds more than 100 bytes, more than a walk may read`,
+    });
+    assert.equal(read, 0);
+  });
+
   it("a FIFO, a socket or a repository's own git is skipped, and a FIFO never waited on", () => {
     const w = world();
     NodeChildProcess.execFileSync("mkfifo", [NodePath.join(w.project, "pipe")]);

@@ -243,6 +243,11 @@ export function readWorkTree(
               `${path} holds more than ${bounds.fileBytes} bytes, more than a file may`,
             );
           }
+          if (now.size > bounds.totalBytes - total) {
+            return refused(
+              `${root} holds more than ${bounds.totalBytes} bytes, more than a walk may read`,
+            );
+          }
           try {
             fd = NodeFS.openSync(`/proc/self/fd/${looked}`, READ);
           } catch (error) {
