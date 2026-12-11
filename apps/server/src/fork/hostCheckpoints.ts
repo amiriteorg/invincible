@@ -399,6 +399,9 @@ export const readBacks = (
       : Effect.void,
 });
 
+const UNRESTORABLE =
+  "a checkpoint of a project whose agents run in its microVM is restored in the VM, which isn't possible yet";
+
 /** VcsDriver's checkpoint operations, a routed project's run against the host's own repository (fork/adr/0006). */
 export const routing = Effect.fn("HostCheckpoints.routing")(function* (
   checkpoints: VcsDriver.VcsCheckpointOps,
@@ -440,6 +443,11 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
       (place) =>
         Effect.gen(function* () {
           const operation = "HostCheckpoints.captureCheckpoint";
+          // A rewind's first step (CheckpointService.restore): the snapshot it puts back if the restore fails. A routed
+          // project's restore is refused, so its rewind is too, here, before it has captured anything.
+          if (input.checkpointRef.endsWith("/pre-rewind")) {
+            return yield* refusal(operation, input.cwd, UNRESTORABLE);
+          }
           // A capture is a whole worktree of the route's repository, as its listing's index (the VM's HEAD) and a diff's
           // paths are: the project's root, a worktree in its worktrees folder, or one outside the VM's reach. A folder
           // inside one, a nested repository above all (a .git of its own, not the route's), would hold another's files.
@@ -559,14 +567,7 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
       routed(
         "HostCheckpoints.restoreCheckpoint",
         input.cwd,
-        () =>
-          Effect.fail(
-            refusal(
-              "HostCheckpoints.restoreCheckpoint",
-              input.cwd,
-              "a checkpoint of a project whose agents run in its microVM is restored in the VM, which isn't possible yet",
-            ),
-          ),
+        () => Effect.fail(refusal("HostCheckpoints.restoreCheckpoint", input.cwd, UNRESTORABLE)),
         () => checkpoints.restoreCheckpoint(input),
       ),
     diffCheckpoints: (input) =>

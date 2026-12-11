@@ -7,19 +7,24 @@ import * as NodePath from "node:path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
-import { CheckpointRef } from "@t3tools/contracts";
+import { CheckpointRef, CheckpointScopeId } from "@t3tools/contracts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as CheckpointService from "../orchestration-v2/CheckpointService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import type * as VcsDriver from "../vcs/VcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as HostCheckpoints from "./hostCheckpoints.ts";
 import { gitVersionVerdict, routedRun } from "./hostGit.ts";
 import { hostRepositoryPath } from "./hostRepository.ts";
@@ -2099,6 +2104,78 @@ describe("a routed project's checkpoints read nothing in place", () => {
         assert.deepStrictEqual([said.cleanHead, said.copied, said.authored], [null, false, null]);
         refusal(said.fromHead, /captured from its files, never from its HEAD alone/);
         refusal(said.restored, /restored in the VM, which isn't possible yet/);
+      }),
+  );
+});
+
+describe.runIf(LINUX)("a routed project's rewind is refused before it captures anything", () => {
+  it.effect(
+    "no snapshot of the folder before the rewind is kept, nor is it said partly restored",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const turn = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+        const scope = {
+          id: CheckpointScopeId.make("checkpoint-scope:routed-rewind"),
+          cwd: w.project,
+        };
+        const warnings: Array<unknown> = [];
+        const rewound = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          Effect.gen(function* () {
+            yield* checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: turn });
+            const service = CheckpointService.layer.pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  IdAllocator.layer,
+                  NodeServices.layer,
+                  Layer.mock(WorkspaceFolders.WorkspaceFolders)({
+                    forThread: () => Effect.succeed({ folders: [], extraRoots: [] }),
+                    submodules: () => Effect.succeed([]),
+                  }),
+                  // The store as CheckpointStore.make is: the driver's checkpoints, routed.
+                  Layer.mock(CheckpointStore.CheckpointStore)({
+                    isGitRepository: () => Effect.succeed(true),
+                    hasCheckpointRef: checkpoints.hasCheckpointRef,
+                    captureCheckpoint: checkpoints.captureCheckpoint,
+                    restoreCheckpoint: checkpoints.restoreCheckpoint,
+                    deleteCheckpointRefs: checkpoints.deleteCheckpointRefs,
+                  }),
+                ),
+              ),
+              Layer.provideMerge(NodeCrypto.layer),
+              Layer.provideMerge(
+                Logger.layer(
+                  [
+                    Logger.make(({ logLevel, message }) => {
+                      if (logLevel === "Warn")
+                        warnings.push(Array.isArray(message) ? message[0] : message);
+                    }),
+                  ],
+                  { mergeWithExisting: false },
+                ),
+              ),
+            );
+            return yield* Effect.exit(
+              Effect.flatMap(Effect.service(CheckpointService.CheckpointServiceV2), (service) =>
+                service.restore({
+                  targets: [
+                    { scope, checkpoint: { ordinalWithinScope: 1, ref: turn, status: "ready" } },
+                  ],
+                  scopes: [scope],
+                }),
+              ).pipe(Effect.provide(service)),
+            );
+          }),
+        );
+        refusal(rewound, /restored in the VM, which isn't possible yet/);
+        const gitDir = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+        assert.deepStrictEqual(
+          {
+            warnings,
+            refs: git(w.root, "--git-dir", gitDir, "for-each-ref", "--format=%(refname)"),
+          },
+          { warnings: [], refs: turn },
+        );
       }),
   );
 });
