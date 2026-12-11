@@ -1904,10 +1904,10 @@ describe("a routed project's checkpoint read-backs never take a git that didn't 
       const started = NodePath.join(w.root, "diff-started");
       NodeChildProcess.execFileSync("mkfifo", [started]);
       const pidFile = NodePath.join(w.root, "diff.pid");
-      // git, but its diff says it has started and gives no answer for 2 s: past the deadline, or with none, the diff.
+      // git, but its diff says it has started, then never answers: only its cancellation ends it.
       const bin = standInGit(
         w.root,
-        `*" diff "*) echo $$ > '${pidFile}'; echo started > '${started}'; sleep 2`,
+        `*" diff "*) echo $$ > '${pidFile}'; echo started > '${started}'; exec sleep 600`,
       );
       const exit = yield* Effect.acquireUseRelease(
         Effect.sync(() => pathFirst(bin)),
@@ -1924,7 +1924,14 @@ describe("a routed project's checkpoint read-backs never take a git that didn't 
               ),
               { startImmediately: true },
             );
-            yield* Effect.promise(() => NodeFS.promises.readFile(started, "utf8"));
+            const first = yield* Effect.raceFirst(
+              Effect.as(
+                Effect.promise(() => NodeFS.promises.readFile(started, "utf8")),
+                "started" as const,
+              ),
+              Effect.as(Fiber.await(diff), "ended" as const),
+            );
+            assert.equal(first, "started", "the diff ended before its git started");
             yield* TestClock.adjust(Duration.millis(30_000));
             return yield* Fiber.join(diff);
           }),
