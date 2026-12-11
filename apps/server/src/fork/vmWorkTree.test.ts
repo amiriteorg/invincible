@@ -289,6 +289,31 @@ describe.runIf(LINUX)("a routed project's working tree, read as data", () => {
     },
   );
 
+  // Root reads what a mode forbids: this runs as any other user, as CI and Ultra's gate run it.
+  it.runIf(NodeOS.userInfo().uid !== 0)(
+    "a folder or a file the walk can't read refuses it, never left out in silence",
+    () => {
+      const w = world();
+      const locked = NodePath.join(w.project, "locked");
+      NodeFS.mkdirSync(locked);
+      NodeFS.chmodSync(locked, 0o000);
+      try {
+        const walk = readWorkTree(w.project, ROOMY, ON_LINUX);
+        assert.deepStrictEqual(walk, { kind: "refused", reason: "locked can't be opened: EACCES" });
+      } finally {
+        NodeFS.chmodSync(locked, 0o755);
+      }
+      const secret = NodePath.join(locked, "secret.txt");
+      NodeFS.writeFileSync(secret, "s\n");
+      NodeFS.chmodSync(secret, 0o000);
+      const walk = readWorkTree(w.project, ROOMY, ON_LINUX);
+      assert.deepStrictEqual(walk, {
+        kind: "refused",
+        reason: "locked/secret.txt can't be opened to be read: EACCES",
+      });
+    },
+  );
+
   it("reads through /proc/self/fd: an opened folder's descriptor lists it, as it does under ProtectProc=invisible", () => {
     const w = world();
     const fd = NodeFS.openSync(w.project, NodeFS.constants.O_RDONLY | NodeFS.constants.O_DIRECTORY);

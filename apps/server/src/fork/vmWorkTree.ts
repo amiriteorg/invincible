@@ -66,6 +66,11 @@ export const entryNameRefusal = (name: string) =>
 const problem = (error: unknown) =>
   error instanceof Error && "code" in error ? String(error.code) : String(error);
 
+// What the walk meets when the VM changes a name under it, which it skips; any other failure refuses the walk, so what
+// it can't read is never left out in silence.
+const RACED = new Set(["ENOENT", "ELOOP", "ENOTDIR"]);
+const raced = (error: unknown) => RACED.has(problem(error));
+
 /**
  * The working tree under `root`, a real path, as data: its files' contents and its links' targets, never what a link
  * names. `leaveOut` names what the caller leaves out (a path relative to `root`, and whether it's a folder); a
@@ -139,6 +144,7 @@ export function readWorkTree(
         try {
           stat = NodeFS.lstatSync(here);
         } catch (error) {
+          if (!raced(error)) return refused(`${path} can't be looked at: ${problem(error)}`);
           skipped.push({ path, why: `gone while read: ${problem(error)}` });
           continue;
         }
@@ -148,6 +154,10 @@ export function readWorkTree(
           try {
             target = NodeFS.readlinkSync(here, { encoding: "buffer" });
           } catch (error) {
+            // EINVAL: what the name is now isn't a link.
+            if (!raced(error) && problem(error) !== "EINVAL") {
+              return refused(`${path} can't be read as a link: ${problem(error)}`);
+            }
             skipped.push({ path, why: `no longer a link: ${problem(error)}` });
             continue;
           }
@@ -166,6 +176,7 @@ export function readWorkTree(
           try {
             fd = NodeFS.openSync(here, FOLDER);
           } catch (error) {
+            if (!raced(error)) return refused(`${path} can't be opened: ${problem(error)}`);
             skipped.push({ path, why: `no longer a folder with no link: ${problem(error)}` });
             continue;
           }
@@ -182,6 +193,7 @@ export function readWorkTree(
         try {
           looked = NodeFS.openSync(here, LOOK);
         } catch (error) {
+          if (!raced(error)) return refused(`${path} can't be looked at: ${problem(error)}`);
           skipped.push({ path, why: `gone while read: ${problem(error)}` });
           continue;
         }
@@ -202,17 +214,20 @@ export function readWorkTree(
           try {
             fd = NodeFS.openSync(`/proc/self/fd/${looked}`, READ);
           } catch (error) {
-            skipped.push({ path, why: `can't be opened to be read: ${problem(error)}` });
-            continue;
+            return refused(`${path} can't be opened to be read: ${problem(error)}`);
           }
           // A byte more than may be kept, to see a file that grows past its bound after the check.
           const buffer = Buffer.alloc(now.size + 1);
           let read = 0;
-          for (;;) {
-            const got = NodeFS.readSync(fd, buffer, read, buffer.length - read, read);
-            if (got === 0) break;
-            read += got;
-            if (read === buffer.length) break;
+          try {
+            for (;;) {
+              const got = NodeFS.readSync(fd, buffer, read, buffer.length - read, read);
+              if (got === 0) break;
+              read += got;
+              if (read === buffer.length) break;
+            }
+          } catch (error) {
+            return refused(`${path} can't be read: ${problem(error)}`);
           }
           if (read > bounds.fileBytes) {
             return refused(
