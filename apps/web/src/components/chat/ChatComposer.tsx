@@ -344,6 +344,7 @@ import {
 } from "./preparingComposerImages";
 import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
+import { KeeperlessRoomNote } from "../bots/KeeperlessRoomNote";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
 import { useFreshSessionArmed } from "./freshSessionArms";
@@ -432,6 +433,8 @@ export interface ChatComposerHandle {
 }
 
 export interface ChatComposerProps {
+  /** A keeper-less bot room's thread: its bots answer, so it shows that in place of the model and runtime pickers. */
+  keeperlessRoom?: boolean;
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   canOperateThread: boolean;
@@ -1152,14 +1155,19 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     selectedModel,
     m,
   );
+  // A keeper-less room sends to bots.send, which takes neither the model nor the mode, and the
+  // server holds the bots' threads to the ceiling; with both pickers hidden, these would strand it.
+  const keeperlessRoom = props.keeperlessRoom === true;
+  // Nor does it need a provider that can continue the room's history.
+  const sendNeedsProvider = noProviderAvailable && !keeperlessRoom;
   const sendDisabledReason =
     externalSendDisabledReason ??
     (multipleModelSelections?.length === 0 ? gt`Select at least one model.` : null) ??
     (activePendingProgress
       ? attachmentBlockReason
       : (attachmentBlockReason ??
-        runtimeModeCeilingDenial ??
-        (multipleModelSelections === null ? providerSendBlockReason : null)));
+        (keeperlessRoom ? undefined : runtimeModeCeilingDenial) ??
+        (multipleModelSelections === null && !keeperlessRoom ? providerSendBlockReason : null)));
   const isSendDisabled = sendDisabledReason !== null;
   const selectedProviderStatus = selectedProviderEntry?.snapshot ?? null;
   const selectedProviderSkills = selectedProviderStatus
@@ -1466,7 +1474,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     isSendBusy ||
     composerSendHeld ||
     isSendDisabled ||
-    noProviderAvailable ||
+    sendNeedsProvider ||
     projectSelectionRequired ||
     environmentUnavailable !== null ||
     (!hasMessageToSend && !showResumeAction);
@@ -2184,7 +2192,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const submissionTarget = activePendingProgress ? "pending-user-input" : "provider-turn";
   const submissionBlocked = isComposerSubmissionBlocked({
     submissionTarget,
-    noProviderAvailable,
+    noProviderAvailable: sendNeedsProvider,
     sendDisabledReason,
     attachmentBlockReason,
     environmentUnavailable: environmentUnavailable !== null,
@@ -2204,7 +2212,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     (speechInput.preparing ? gt`Preparing voice input` : null);
   const primaryActionEnvironmentUnavailable =
     environmentUnavailable !== null ||
-    (!activePendingProgress && (noProviderAvailable || projectSelectionRequired));
+    (!activePendingProgress && (sendNeedsProvider || projectSelectionRequired));
   const dictationShortcutLabel = useDictationShortcut({
     keybindings,
     speech: speechInput,
@@ -2919,7 +2927,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     : composerControlsCollapsed
       ? 0
       : expandedControlsIconOnlyBlockCount;
-  const composerControls = (
+  const composerControls = props.keeperlessRoom ? (
+    <KeeperlessRoomNote />
+  ) : (
     <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
       <ComposerControlsBar
         environmentId={environmentId}
@@ -4335,7 +4345,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       contextRecords={composerContextRecords}
                       theme={resolvedTheme}
                     />
-                  ) : showProviderUnavailable ? (
+                  ) : showProviderUnavailable && !keeperlessRoom ? (
                     gt`Enable a provider in Settings`
                   ) : prompt.length === 0 && offeredPromptSuggestion !== null ? (
                     <span dir="auto" className="block truncate text-start">
@@ -4537,7 +4547,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                               : gt`Type your own answer, or leave this blank to use the selected option`
                           : projectSelectionRequired
                             ? gt`Choose a project above to start a thread`
-                            : showProviderUnavailable
+                            : showProviderUnavailable && !keeperlessRoom
                               ? gt`Enable a provider in Settings to send a message`
                               : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
                     }
