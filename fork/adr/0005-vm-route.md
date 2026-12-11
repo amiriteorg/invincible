@@ -1,6 +1,6 @@
 # 5. A zone's agents go to their project's microVM by root's route file
 
-- **Status:** Proposed (#178).
+- **Status:** Proposed (#178). The gate below stays shut until the host's git is sound in a routed project.
 - **Decided:** 10 Dec 2026, by the orchestrator, after an independent security review of #178.
 
 ## Context
@@ -18,9 +18,10 @@ its settings, which changes the shape of its launch.
 
 ## Decision
 
-- **Root's route file decides.** `/etc/invz-<zone>/vm-route.json`, root's and in folders only root can write, to /, read
-  through one descriptor at each launch and session. The zone's unit names it in `INVAPP_VM_ROUTE`. Named and missing,
-  unreadable, or of the wrong shape, it refuses every agent launch and session; `"routes": []` is the way to none.
+- **Root's route file decides.** `/etc/invz-<zone>/vm-route.json`, root's and in folders only root can write, to /,
+  named by its real path, read through one descriptor at each launch and session, and at each git call the workflows
+  make. The zone's unit names it in `INVAPP_VM_ROUTE`. Named and missing, unreadable, or of the wrong shape, it refuses
+  every agent launch and session, and the workflows' git; `"routes": []` is the way to none.
 - **By repository, not by folder.** A launch or session belongs to a routed project if its folder, resolved, is the
   project or its worktrees folder, or any worktree of its repository. A folder is resolved before it's matched, so a
   link above the routed folders (the zone's own) is followed; a folder named in them with a link in it, which the VM
@@ -42,9 +43,9 @@ its settings, which changes the shape of its launch.
 - **Nothing falls back to the host.** Every launch the route can't take fails at once, saying why, with exit 78.
 - **Only the route's environment reaches the VM's process.** The client sends the route's `env` and the variables its
   `pass` names, nothing else of the server's. What the agent's ACP session carries is another way in (below).
-- **No VM until the host is hardened.** `client.py` ships `HOST_HARDENED = False` and starts no VM; the broker starts
-  none for an ask that doesn't say `"hostHardened": true` (#180). Sandbox step 2b sets it, once what's below under
-  "not covered today" is closed.
+- **No VM until the host is hardened.** The broker starts none for an ask that doesn't say `"hostHardened": true`
+  (#180), and `client.py` says it only with `HOST_HARDENED` set, which waits for the host's git in a routed project to
+  be sound: sandbox step 2b hardens it, but not against links the VM makes in `.git` or a VM racing its checks (below).
 
 ## Alternatives
 
@@ -67,28 +68,49 @@ its settings, which changes the shape of its launch.
   zone's sessions, by restarting its server, when it adds a route.
 - Threads in worktrees under the server's home are refused until worktrees move under `projects/.worktrees/<name>`
   (sandbox step 3).
-- **Covered today, by this decision alone:** which launches and sessions go to the VM, and which are refused; the VM's
-  process gets the route's environment only. A launch or session in a routed repository that the route can't place for
-  certain is refused, not run on the host: a worktree whose gitdir, as written or resolved, is in the project's folders
-  but outside its `.git` (the VM can steer the gitdir the host's git writes), and a folder named in the project's
-  folders with a link in it. So nothing the route can't take runs on the host, as far as routing reads it: the host's
-  own git in the project is the next point's.
-- **Not covered today**, each closed before the gate opens (#180, sandbox step 2b), none of it reachable while no VM
-  can start:
-  - The project's whole folder, `.git` included, is mounted read-write in the VM. #180 pins `.git` itself and its
-    config, hooks and info read-only.
-  - The host's git in a routed project, T3's own (the diff panel, commits from the UI, `git worktree add` for a thread)
-    and the workflows', reads what the VM wrote: hooks, fsmonitor, a `commondir` (the repository's own or a
-    worktree's), `config.worktree`, submodules' git. Routing refuses a worktree whose gitdir that left outside `.git`,
-    but the host's git has run by then. Sandbox step 2b's host git refuses a main repository's `commondir`, and a
-    `.git/worktrees` that isn't a folder of its own, for every call, `git worktree add` among them; it hardens the rest
-    or refuses.
-  - Text generation (Claude's investigate mode, Codex's `exec`) runs on the host in the project's folder, with the
-    project's own settings and their hooks, never through the AgentScope. 2b refuses it or runs it without them.
-  - The checks gate runs the repository's commands on the host until checks move into the VM (sandbox step 4); 2b
-    refuses it in a routed project until then.
-  - A thread's other folders are writable roots beside its working folder, which alone is checked. 2b refuses a thread
-    any of whose folders is in a routed repository unless all of it is routed.
-  - MCP servers' environment and headers, and the T3 MCP server's bearer token, reach the agent through the ACP
-    session, around the route's environment. 2b filters MCP servers to the route's list (none by default). The egress
-    step must not let a VM reach the server's MCP endpoint unless that token is scoped to the session.
+- A routed project still needs Invincible-Agent on the host, and npm, though its VM has its own: the server resolves the
+  agent's executable before its launch is routed, which on first use installs the pinned package with the host's npm and
+  sends ACP's `initialize` to it in its own folder, where nothing of the project or the VM reaches it. A known limit,
+  until someone measures what it costs.
+- **Covered, by this decision:** which launches and sessions go to the VM, and which are refused; the VM's process gets
+  the route's environment only. A launch or session in a routed repository that the route can't place for certain is
+  refused, not run on the host: a worktree whose gitdir, as written or resolved, is in the project's folders but outside
+  its `.git` (the VM can steer the gitdir the host's git writes), and a folder named in the project's folders with a
+  link in it. So nothing the route can't take runs on the host. **By #180:** `.git` itself, its config, hooks and info
+  pinned read-only for the VM. **By sandbox step 2b:**
+  - The host's git in a routed project, T3's own (VcsProcess's calls and the driver's: the diff panel, commits from the
+    UI, a thread's `git worktree add`) and the workflows', is told its repository as checked, runs no hook from a hooks
+    folder (T3's turns off those a config names too; the workflows' doesn't yet, ADR 6's PR 4) and none of the programs
+    a config could name that the hardened list covers, keeps the host's
+    own credential helpers and ssh command (never the repository's), with attributes from the empty tree; or is refused
+    (a main repository's `commondir`, from which git takes refs whatever it's told, or a linked `.git/worktrees`, for
+    every call, `git worktree add` among them; `alternates` in `objects/info`, through which git reads another
+    repository's objects as the project's own; a link or a FIFO anywhere in `.git`, loose objects' files aside; a
+    redirected worktree; a worktree's own config or a submodule's git unless the route allows them; git before 2.41),
+    each checked before git starts (below). Its cost: the repository's `.gitattributes` don't apply to the
+    host's git there: no LFS filter, line-ending conversion or textconv, so the diff panel and status show files as they
+    are in the worktree and the repository, with none of those applied.
+  - Text generation in a routed project is refused: it ran a provider's CLI on the host with the project's settings.
+  - The checks gate is refused there until checks run in the VM (sandbox step 4).
+  - A thread whose folders are some a routed project's and some not is refused, for its sessions and every turn.
+  - The routed agent's sessions get only the MCP servers its route names (`"mcp"`, none when left out), listed or
+    asked for over ACP: no other server's environment or headers, nor T3's bearer, unless named.
+- **Not covered yet:**
+  - Each refusal above, and 2b's refusal of a link or a FIFO anywhere in `.git` (loose objects' files aside), is checked
+    before git starts, so a VM writing `.git` meanwhile can race it: with a loop planting and removing a main
+    repository's `commondir`, 27 of 300 calls through the workflows' git read the other repository's `HEAD`. A link that
+    wins has host git write where it leads (`FETCH_HEAD`, a reflog: shown) or read there (`objects`, `refs`, alternates:
+    shown). So these refusals are defence in depth: ADR 6 has host git never open the VM's `.git`, the VM an untrusted
+    git remote, and no route is turned on until that's built.
+  - A route's `"gitAllow"` hands the VM config the host's git reads (a worktree's `config.worktree`, a submodule's
+    config), which can name programs the hardened list doesn't cover (`gpg.ssh.program`, `core.gitProxy`, a remote's
+    `uploadpack`): allowing it trusts the VM with them.
+  - The VM's network: the egress step must not let a VM reach the server's MCP endpoint unless its route names T3's
+    own, and then only with that session's bearer.
+  - Checks in the VM (sandbox step 4), and worktrees under `projects/.worktrees/<name>` (sandbox step 3). The VM can write
+    a workflow worktree's `HEAD` and `index` under `.git/worktrees/<run>/`, so when checks run in the VM, the commit
+    they check is the workflow's own record of it, not that worktree's `HEAD`.
+  - Read-only holds inside the VM only (inferred, #180's review): the shares behind `.git`'s `config`, `hooks` and
+    `info` are writable on the host's side, so root in the guest's kernel could remount and write them. That takes an
+    exploit of the guest kernel. The plan gives those parts read-only shares of their own (virtiofsd's read-only
+    option), or checks their hashes on the host before each host git use.

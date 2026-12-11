@@ -1549,6 +1549,8 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         });
   const scopedSpawnCommand =
     scopedLaunch === undefined ? spawnCommand : { ...scopedLaunch, shell: false };
+  // The MCP servers a scope lets this launch's sessions have, by name (a project's microVM: its route's), or any.
+  const mcpAllowed = scopedLaunch?.mcpServers;
   // Finalizers run in reverse order: reap detached work after terminating the agent.
   const scopeUnit = scopedLaunch?.unit;
   const stopScope =
@@ -2423,9 +2425,14 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           : (activationOptions?.mcpServers ?? options.mcpServers ?? []);
     // Stdio is the only transport every agent must accept; an agent that
     // does not advertise http rejects the whole session over one entry.
-    return acceptsHttpMcpServers(initializeResult, options.acceptsUnadvertisedHttpMcp)
+    const accepted = acceptsHttpMcpServers(initializeResult, options.acceptsUnadvertisedHttpMcp)
       ? selected
       : selected.filter((server) => !("type" in server) || server.type !== "http");
+    return mcpAllowed === undefined
+      ? accepted
+      : accepted.filter(
+          (server) => typeof server.name === "string" && mcpAllowed.includes(server.name),
+        );
   };
 
   const sessionSetupFields = (initializeResult: EffectAcpSchema.InitializeResponse) => {
@@ -2722,7 +2729,17 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
   return {
     handleRequestPermission: acp.handleRequestPermission,
     handleElicitation: acp.handleElicitation,
-    handleMcpConnect: acp.handleMcpConnect,
+    handleMcpConnect: (handler) =>
+      acp.handleMcpConnect((request, context) =>
+        mcpAllowed === undefined || mcpAllowed.includes(request.serverId)
+          ? handler(request, context)
+          : Effect.fail(
+              new EffectAcpErrors.AcpRequestError({
+                code: -32603,
+                errorMessage: `MCP server "${request.serverId}" isn't this session's: its launch's scope doesn't give it`,
+              }),
+            ),
+      ),
     handleMcpMessage: acp.handleMcpMessage,
     handleMcpDisconnect: acp.handleMcpDisconnect,
     handleMcpNotification: acp.handleMcpNotification,
