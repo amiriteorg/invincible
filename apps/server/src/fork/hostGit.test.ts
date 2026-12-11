@@ -1940,6 +1940,86 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
       }),
   );
 
+  it.effect(
+    "set up the host's repository one capture at a time, and write nothing to it once it's made",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const worktree = (name: string) => {
+          const path = NodePath.join(w.projects, ".worktrees", "web", name);
+          git(w.project, "worktree", "add", "-q", "-b", name, path);
+          return path;
+        };
+        const one = worktree("t1");
+        const two = worktree("t2");
+        const at = (name: string) => NodePath.join(w.root, name);
+        for (const fifo of ["holding", "second", "release"]) {
+          NodeChildProcess.execFileSync("mkfifo", [at(fifo)]);
+        }
+        const real = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
+          encoding: "utf8",
+        }).trim();
+        // The first capture's first config write holds config.lock, as git does, until released. The next setup call
+        // is the second capture's, run before it says so; objectFormatOf's read of the route's config isn't setup.
+        const bin = standInGit(
+          w.root,
+          [
+            `*" config --file "*) : ;;`,
+            `*" init "*|*" config "*)`,
+            `case " $* " in *" config core.hooksPath "*) if [ ! -e '${at("held")}' ]; then : > "$GIT_DIR/config.lock"; : > '${at("held")}'; echo held > '${at("holding")}'; cat '${at("release")}' > /dev/null; rm -f "$GIT_DIR/config.lock"; exec '${real}' "$@"; fi;; esac`,
+            `if [ -e '${at("held")}' ] && [ ! -e '${at("seen")}' ]; then : > '${at("seen")}'; '${real}' "$@"; code=$?; echo seen > '${at("second")}'; exit $code; fi`,
+          ].join("\n"),
+        );
+        const ref = (n: number) =>
+          CheckpointRef.make(`refs/t3/orchestration-v2/checkpoints/t/${n}`);
+        const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+        const [first, second, made] = yield* Effect.acquireUseRelease(
+          Effect.sync(() => pathFirst(bin)),
+          () =>
+            withCheckpoints(w.routeFile, (checkpoints) =>
+              Effect.gen(function* () {
+                const capture = (cwd: string, n: number) =>
+                  Effect.forkChild(
+                    Effect.exit(checkpoints.captureCheckpoint({ cwd, checkpointRef: ref(n) })),
+                    { startImmediately: true },
+                  );
+                const signal = (fifo: string) =>
+                  Effect.promise(() => NodeFS.promises.readFile(at(fifo), "utf8"));
+                const a = yield* capture(one, 1);
+                const held = yield* Effect.raceFirst(
+                  Effect.as(signal("holding"), "held" as const),
+                  Effect.as(Fiber.await(a), "ended" as const),
+                );
+                assert.equal(held, "held", "the first capture ended before its setup wrote config");
+                const b = yield* capture(two, 2);
+                // Its setup call ran, against the lock the first one holds, before it said so; it may end first.
+                yield* Effect.raceFirst(signal("second"), Fiber.await(b));
+                assert.isTrue(
+                  NodeFS.existsSync(at("seen")),
+                  "the second capture ended before it set anything up",
+                );
+                NodeFS.writeFileSync(at("release"), "go\n");
+                const both = [yield* Fiber.join(a), yield* Fiber.join(b)];
+                // Made: a lock another holds is no matter to a capture that writes no config.
+                NodeFS.writeFileSync(NodePath.join(host, "config.lock"), "");
+                const again = yield* Effect.exit(
+                  checkpoints.captureCheckpoint({ cwd: one, checkpointRef: ref(3) }),
+                );
+                NodeFS.rmSync(NodePath.join(host, "config.lock"), { force: true });
+                return [...both, again];
+              }),
+            ),
+          (putBack) =>
+            Effect.sync(() => {
+              putBack();
+              for (const fifo of ["holding", "second", "release"]) heldOpen(at(fifo));
+            }),
+        );
+        for (const exit of [first, second, made])
+          assert.equal(exit!._tag, "Success", JSON.stringify(exit));
+      }),
+  );
+
   it.effect("leave out a repository nested in the project, which is its own checkpoint's", () =>
     Effect.gen(function* () {
       const w = world();

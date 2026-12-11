@@ -15,6 +15,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Semaphore from "effect/Semaphore";
 
 import { CALL_DEADLINE_MS } from "./hostGit.ts";
 import { hostWorkRefusal } from "./vmScope.ts";
@@ -192,9 +193,52 @@ const madeFolder = (path: string, uid: number | undefined) => {
   }
 };
 
+// What a host repository is made with: no hook, and every object it takes from a VM checked (fsck on fetch and transfer).
+const SETTINGS = [
+  ["core.hooksPath", "/dev/null"],
+  ["transfer.fsckObjects", "true"],
+  ["fetch.fsckObjects", "true"],
+  ["receive.fsckObjects", "true"],
+] as const;
+
+// One setup of a host repository at a time: init and each config write take its config.lock, which another would find held.
+const setups = new Map<string, Semaphore.Semaphore>();
+const setupOf = (gitDir: string) => {
+  const known = setups.get(gitDir);
+  if (known !== undefined) return known;
+  const made = Semaphore.makeUnsafe(1);
+  setups.set(gitDir, made);
+  return made;
+};
+
+/** Whether `gitDir` is made already, bare, in `format`, with SETTINGS: read, which takes no lock. */
+const isMade = (gitDir: string, format: "sha1" | "sha256") =>
+  Effect.map(
+    within(gitDir, [
+      "config",
+      "--get-regexp",
+      "^(core\\.bare|core\\.hookspath|transfer\\.fsckobjects|fetch\\.fsckobjects|receive\\.fsckobjects|extensions\\.objectformat)$",
+    ]),
+    (read) => {
+      if (Option.isNone(read) || read.value.code !== 0) return false;
+      const values = new Map(
+        read.value.stdout
+          .toString("utf8")
+          .split("\n")
+          .filter((line) => line !== "")
+          .map((line) => [line.slice(0, line.indexOf(" ")), line.slice(line.indexOf(" ") + 1)]),
+      );
+      return (
+        values.get("core.bare") === "true" &&
+        (values.get("extensions.objectformat") ?? "sha1") === format &&
+        SETTINGS.every(([key, value]) => values.get(key.toLowerCase()) === value)
+      );
+    },
+  );
+
 /**
- * The host's own repository at `gitDir`, made bare in `format` if it isn't there: every object it takes from a VM checked
- * (fsck on fetch and transfer), no hook. Its folder above is made the user's alone.
+ * The host's own repository at `gitDir`, made bare in `format` if it isn't there, with SETTINGS. Once made, nothing is
+ * written to its config again. Its folder above is made the user's alone.
  */
 export const makeHostRepository = Effect.fnUntraced(function* (
   gitDir: string,
@@ -202,30 +246,39 @@ export const makeHostRepository = Effect.fnUntraced(function* (
 ) {
   const unmade = madeFolder(NodePath.dirname(gitDir), yield* HostProcess.UserId);
   if (unmade !== null) return { kind: "refused", reason: unmade } as const;
-  // GIT_DIR names it: init makes it there.
-  const making = yield* within(gitDir, ["init", "--quiet", "--bare", `--object-format=${format}`]);
-  if (Option.isNone(making)) return late("init", `${gitDir} wasn't made`);
-  const made = making.value;
-  if (made.code !== 0) {
-    return { kind: "refused", reason: `${gitDir} can't be made: ${made.stderr.trim()}` } as const;
-  }
-  for (const [key, value] of [
-    ["core.hooksPath", "/dev/null"],
-    ["transfer.fsckObjects", "true"],
-    ["fetch.fsckObjects", "true"],
-    ["receive.fsckObjects", "true"],
-  ] as const) {
-    const setting = yield* within(gitDir, ["config", key, value]);
-    if (Option.isNone(setting)) return late("config", `${gitDir}'s ${key} wasn't set`);
-    const set = setting.value;
-    if (set.code !== 0) {
-      return {
-        kind: "refused",
-        reason: `${gitDir}'s ${key} can't be set: ${set.stderr.trim()}`,
-      } as const;
-    }
-  }
-  return { kind: "made", gitDir } as const;
+  if (yield* isMade(gitDir, format)) return { kind: "made", gitDir } as const;
+  return yield* setupOf(gitDir).withPermits(1)(
+    Effect.gen(function* () {
+      if (yield* isMade(gitDir, format)) return { kind: "made", gitDir } as const;
+      // GIT_DIR names it: init makes it there.
+      const making = yield* within(gitDir, [
+        "init",
+        "--quiet",
+        "--bare",
+        `--object-format=${format}`,
+      ]);
+      if (Option.isNone(making)) return late("init", `${gitDir} wasn't made`);
+      const made = making.value;
+      if (made.code !== 0) {
+        return {
+          kind: "refused",
+          reason: `${gitDir} can't be made: ${made.stderr.trim()}`,
+        } as const;
+      }
+      for (const [key, value] of SETTINGS) {
+        const setting = yield* within(gitDir, ["config", key, value]);
+        if (Option.isNone(setting)) return late("config", `${gitDir}'s ${key} wasn't set`);
+        const set = setting.value;
+        if (set.code !== 0) {
+          return {
+            kind: "refused",
+            reason: `${gitDir}'s ${key} can't be set: ${set.stderr.trim()}`,
+          } as const;
+        }
+      }
+      return { kind: "made", gitDir } as const;
+    }),
+  );
 });
 
 /** `path` C-quoted, as fast-import takes any path: a newline, quote or backslash in a name stays what it is. */
