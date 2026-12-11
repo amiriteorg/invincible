@@ -302,8 +302,9 @@ describe("a project's agents in its microVM", () => {
         // passes for a git directory, then links .git/worktrees into it, or points .git's commondir at it. The host's
         // git, making a thread's worktree, writes it a gitdir in the project with no .git in its path.
         for (const [how, written] of [
-          ["link", "/web/x/feature"],
-          ["commondir", "/web/worktrees/feature"],
+          // Newer git (2.49 here) writes the link's target; 2.47 and older, the path through the link.
+          ["link", /\/web\/(?:x|\.git\/worktrees)\/feature\n$/],
+          ["commondir", /\/web\/worktrees\/feature\n$/],
         ] as const) {
           const w = world();
           const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME, top: w.root });
@@ -334,7 +335,7 @@ describe("a project's agents in its microVM", () => {
           NodeFS.mkdirSync(NodePath.dirname(feature), { recursive: true });
           git(w.project, "worktree", "add", "-q", "-b", "feature", feature);
           const dotgit = NodePath.join(feature, ".git");
-          assert.match(NodeFS.readFileSync(dotgit, "utf8"), new RegExp(`${written}\\n$`));
+          assert.match(NodeFS.readFileSync(dotgit, "utf8"), written);
           // Invincible-Agent, another provider's session, a terminal: none of them on the host.
           yield* placed(feature);
           if (how !== "link") continue;
