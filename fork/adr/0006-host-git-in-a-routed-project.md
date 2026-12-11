@@ -126,12 +126,15 @@ names. PR 1 pins each of these with a test.
      git reads it for that repository, its `includeIf "gitdir:…"` rules too but none of the repository's settings, and
      read again when a file it includes changes ([CodeRabbit on
      #199](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880713435), and
-     [on includes](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880713427)). The workflows' git gets
-     a deadline too: a FIFO the VM plants as a loose object, which 2b's walk of `.git` skips, holds their git with no
-     end today, where T3's calls end at their deadline (#199's review). A ref the VM names reaches git as its full
-     refname, or after `--end-of-options`, so one starting with `-` is never taken for an option (#205's review). A
-     capture's result is the commit fast-import wrote (`get-mark`), not its ref read back, so two captures to one ref
-     can't report each other's tree ([CodeRabbit on #205](https://github.com/amiriteorg/invincible/pull/205)).
+     [on includes](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880713427)). An
+     `includeIf "onbranch:…"` in it refuses the call: git takes one by the branch the repository's `HEAD` names, which
+     the VM writes, so the VM would choose among the user's includes, a deploy key scoped to a branch among them
+     (#213's review). The workflows' git gets a deadline too: a FIFO the VM plants as a loose object, which 2b's walk
+     of `.git` skips, holds their git with no end today, where T3's calls end at their deadline (#199's review). A ref
+     the VM names reaches git as its full refname, or after `--end-of-options`, so one starting with `-` is never taken
+     for an option (#205's review). A capture's result is the commit fast-import wrote (`get-mark`), not its ref read
+     back, so two captures to one ref can't report each other's tree ([CodeRabbit on
+     #205](https://github.com/amiriteorg/invincible/pull/205)).
   3. **T3's writes in the VM**: a commit from the UI, a thread's `git worktree add`, restoring a checkpoint, through
      `client.py`; refused, saying so, where the VM can't run them. A thread's worktree follows the route's `gitAllow`
      before it's set up: sparse checkout (which writes `config.worktree`) and submodules are refused, saying so, before

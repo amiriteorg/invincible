@@ -405,10 +405,13 @@ const hostGitVersion = Effect.suspend(() =>
 // reads them for that repository (its includeIf "gitdir:" rules too), from the system's, the user's and the server's
 // environment's config, never the repository's own. Read again once a file one came from, or the user's, changes.
 const OWN_KEYS = /^(credential\..*helper|core\.sshcommand)$/;
+// Git takes an includeIf "onbranch:" by the branch the repository's HEAD names, which the VM writes: one in that config
+// would have the VM choose which of the host's own config its git takes (a deploy key, say), so it refuses the call.
+const BY_BRANCH = /^includeif\.onbranch:/i;
 const ownScopes = new Set(["system", "global", "command"]);
 type HostOwn =
   | { readonly config: ReadonlyArray<readonly [string, string]> }
-  | { readonly unreadable: string };
+  | { readonly refused: string };
 type FileNow = readonly [string, number | null, number | null];
 const ownConfig = new Map<
   string,
@@ -471,28 +474,36 @@ const hostOwnConfig = (place: { readonly gitDir: string; readonly commonDir: str
         if (code !== 0) {
           // A read that failed refuses its call alone: the next reads again.
           const unreadable: HostOwn = {
-            unreadable: `the host's own git config can't be read: ${failure || `exit ${code}`}`,
+            refused: `the host's own git config can't be read: ${failure || `exit ${code}`}`,
           };
           return unreadable;
         }
         // The helpers cleared first, then the host's own put back in their order; the ssh command the last one named.
         const config: Array<readonly [string, string]> = [["credential.helper", ""]];
         let ssh: string | undefined;
+        let byBranch: string | undefined;
         const origins = new Set(userConfigFiles());
         const tokens = stdout.split("\0");
         for (let index = 0; index + 2 < tokens.length; index += 3) {
           if (!ownScopes.has(tokens[index]!)) continue;
           const origin = tokens[index + 1]!;
-          if (origin.startsWith("file:")) origins.add(origin.slice("file:".length));
+          const file = origin.startsWith("file:") ? origin.slice("file:".length) : null;
+          if (file !== null) origins.add(file);
           const record = tokens[index + 2]!;
           const end = record.indexOf("\n");
           const name = end < 0 ? record : record.slice(0, end);
           const value = end < 0 ? "" : record.slice(end + 1);
+          if (BY_BRANCH.test(name)) {
+            byBranch ??= `${file ?? "this server's environment"} has ${name}, an include git takes by the branch checked out: the VM writes the repository's HEAD, so it would choose which of the host's own config its git takes`;
+          }
           if (!OWN_KEYS.test(name)) continue;
           if (name === "core.sshcommand") ssh = value;
           else config.push([name, value]);
         }
-        const own: HostOwn = { config: [...config, ["core.sshCommand", ssh ?? sshDefault()]] };
+        const own: HostOwn =
+          byBranch !== undefined
+            ? { refused: byBranch }
+            : { config: [...config, ["core.sshCommand", ssh ?? sshDefault()]] };
         ownConfig.set(key, { own, files: filesNow([...origins]) });
         return own;
       },
@@ -618,7 +629,7 @@ const placementOf = Effect.fnUntraced(function* (input: GitInput, options: Placi
   }
   const countless = "GIT_CONFIG_COUNT in this server's environment isn't a count";
   const own = yield* hostOwnConfig(place);
-  if ("unreadable" in own) return refused(own.unreadable);
+  if ("refused" in own) return refused(own.refused);
   for (const [key, value] of [...HARDENED_GIT_CONFIG, ...own.config]) {
     if (!hardened(key, value)) return refused(countless);
   }

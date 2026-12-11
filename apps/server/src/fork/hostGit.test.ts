@@ -198,6 +198,39 @@ describe("the host's own config a routed call keeps is read as git reads it for 
       assert.deepStrictEqual(said, ["ssh -i first-key", "ssh -i second-key"]);
     }),
   );
+
+  it.effect(
+    "none of it chosen by the branch the VM checks out: an includeIf onbranch refuses",
+    () =>
+      Effect.gen(function* () {
+        // The user's deploy key, scoped to the branch they release from: in their own config, or a file it includes.
+        for (const where of ["own", "included"] as const) {
+          const w = world();
+          const deploy = NodePath.join(w.root, "deploy.gitconfig");
+          NodeFS.writeFileSync(deploy, "[core]\n\tsshCommand = ssh -i deploy-key\n");
+          const byBranch = `[includeIf "onbranch:release"]\n\tpath = ${deploy}\n`;
+          const included = NodePath.join(w.root, "included.gitconfig");
+          NodeFS.writeFileSync(included, byBranch);
+          // The VM checks that branch out: it writes the repository's HEAD.
+          git(w.project, "checkout", "-q", "-b", "release");
+          const routed = yield* hostGit(w.routeFile);
+          const exit = yield* Effect.gen(function* () {
+            NodeFS.writeFileSync(
+              USER_CONFIG,
+              IDENTITY + (where === "own" ? byBranch : `[include]\n\tpath = ${included}\n`),
+            );
+            return yield* Effect.exit(
+              routed.run(w.project, ["config", "--get", "core.sshCommand"]),
+            );
+          }).pipe(Effect.ensuring(Effect.sync(() => NodeFS.writeFileSync(USER_CONFIG, IDENTITY))));
+          const file = (where === "own" ? USER_CONFIG : included).replace(
+            /[.*+?^${}()|[\]\\]/g,
+            "\\$&",
+          );
+          refusal(exit, new RegExp(`${file} has includeif\\.onbranch:release\\.path,`));
+        }
+      }),
+  );
 });
 
 describe("a routed call's deadline covers its placement", () => {
