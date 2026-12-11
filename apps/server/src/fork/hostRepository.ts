@@ -319,3 +319,49 @@ export const fetchFromVm = Effect.fnUntraced(function* (input: {
   }
   return { kind: "fetched" } as const;
 });
+
+// Over git's command line for a fetch from the archive, a path: the file transport alone, the rest as a fetch from a VM.
+const ARCHIVE_FETCH = [
+  ...FETCH.filter(([key]) => key !== "protocol.invz.allow"),
+  ["protocol.file.allow", "always"],
+] as const;
+
+/**
+ * `ref` from the host's own repository at `gitDir` (the archive, once the project is unrouted: fork/adr/0006) fetched
+ * into `project`'s own repository as the same ref, by path, hardened as a fetch from a VM is, every object checked: so a
+ * restore of it, staged too, runs there as T3's does in any project, and leaves a repository git can commit in.
+ */
+export const fetchFromArchive = Effect.fnUntraced(function* (input: {
+  readonly gitDir: string;
+  readonly project: string;
+  readonly ref: string;
+  readonly deadline: Duration.Input;
+}) {
+  if (!REF.test(input.ref) || input.ref.includes("..")) {
+    return { kind: "refused", reason: `${input.ref} isn't a ref the archive gives` } as const;
+  }
+  const deadline = Duration.fromInputUnsafe(input.deadline);
+  const run = yield* git(NodePath.join(input.project, ".git"), [
+    ...ARCHIVE_FETCH.flatMap(([key, value]) => ["-c", `${key}=${value}`]),
+    "fetch",
+    "--quiet",
+    "--no-tags",
+    "--no-write-fetch-head",
+    "--no-recurse-submodules",
+    input.gitDir,
+    `+${input.ref}:${input.ref}`,
+  ]).pipe(Effect.timeoutOption(deadline));
+  if (Option.isNone(run)) {
+    return {
+      kind: "refused",
+      reason: `${input.ref} wasn't fetched from the archive within ${Duration.toMillis(deadline)} ms`,
+    } as const;
+  }
+  if (run.value.code !== 0) {
+    return {
+      kind: "refused",
+      reason: `${input.ref} wasn't fetched from the archive: ${run.value.stderr.trim()}`,
+    } as const;
+  }
+  return { kind: "fetched" } as const;
+});

@@ -14,6 +14,7 @@ import * as TestClock from "effect/testing/TestClock";
 import {
   captureWorkTree,
   FETCH,
+  fetchFromArchive,
   fetchFromVm,
   hostRepositoryPath,
   importEntries,
@@ -90,6 +91,12 @@ const running = (pid: number) => {
   }).stdout.trim();
   return state !== "" && !state.startsWith("Z");
 };
+
+/** The test's environment, with git reading the objects in `objects` as a repository's own too. */
+const withAlternates = (objects: string) => ({
+  ...process.env,
+  GIT_ALTERNATE_OBJECT_DIRECTORIES: objects,
+});
 
 const home = () =>
   NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "host-repo-")));
@@ -743,3 +750,88 @@ describe.runIf(LINUX)(
     );
   },
 );
+
+describe("a checkpoint the archive holds, once its project is unrouted", () => {
+  it.effect("is fetched into the project, so a staged restore of it can be committed there", () =>
+    Effect.gen(function* () {
+      const h = home();
+      const project = NodePath.join(h, "project");
+      NodeFS.mkdirSync(project);
+      const identity = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"];
+      const work = (...args: ReadonlyArray<string>) =>
+        NodeChildProcess.execFileSync("git", [...identity, ...args], {
+          cwd: project,
+          encoding: "utf8",
+        }).trim();
+      work("init", "-q", "-b", "main");
+      NodeFS.writeFileSync(NodePath.join(project, "a.txt"), "one\n");
+      work("add", "a.txt");
+      work("commit", "-q", "-m", "base");
+      const archive = hostRepositoryPath(h, project);
+      yield* makeHostRepository(archive, "sha1");
+      const ref = "refs/t3/checkpoints/thread/turn/1";
+      const imported = yield* importEntries(
+        archive,
+        ref,
+        [
+          { kind: "file", path: "a.txt", executable: false, content: Buffer.from("two\n") },
+          { kind: "file", path: "b.txt", executable: false, content: Buffer.from("new\n") },
+        ],
+        0,
+      );
+      assert.equal(imported.kind, "imported", JSON.stringify(imported));
+      const commit = git(archive, "rev-parse", `${ref}^{commit}`).trim();
+      // Restored from the archive's objects as alternates alone, the index names blobs the project hasn't: no commit.
+      NodeChildProcess.execFileSync(
+        "git",
+        ["restore", "--source", commit, "--worktree", "--staged", "--", "."],
+        { cwd: project, env: withAlternates(NodePath.join(archive, "objects")) },
+      );
+      const unfetched = NodeChildProcess.spawnSync(
+        "git",
+        [...identity, "commit", "-q", "-m", "restored"],
+        {
+          cwd: project,
+          encoding: "utf8",
+        },
+      );
+      assert.notEqual(unfetched.status, 0);
+      assert.match(unfetched.stderr, /invalid object|unable to read/);
+      work("reset", "-q", "--hard", "main");
+      // Fetched into it first, as the same ref: restored as T3 restores a checkpoint, then committed, all whole.
+      assert.deepStrictEqual(
+        yield* fetchFromArchive({ gitDir: archive, project, ref, deadline: "1 minute" }),
+        { kind: "fetched" },
+      );
+      work("restore", "--source", ref, "--worktree", "--staged", "--", ".");
+      work("commit", "-q", "-m", "restored");
+      assert.equal(
+        work("rev-parse", "HEAD^{tree}"),
+        git(archive, "rev-parse", `${ref}^{tree}`).trim(),
+      );
+      assert.equal(NodeFS.readFileSync(NodePath.join(project, "b.txt"), "utf8"), "new\n");
+      work("fsck", "--strict", "--no-dangling");
+    }),
+  );
+
+  it.effect("a ref the archive doesn't give is refused, and nothing is fetched", () =>
+    Effect.gen(function* () {
+      const h = home();
+      const project = NodePath.join(h, "project");
+      NodeFS.mkdirSync(project);
+      NodeChildProcess.execFileSync("git", ["init", "-q", project]);
+      const archive = hostRepositoryPath(h, project);
+      yield* makeHostRepository(archive, "sha1");
+      for (const ref of ["HEAD", "refs/../x", "-c", "refs/t3/a b"]) {
+        const fetched = yield* fetchFromArchive({
+          gitDir: archive,
+          project,
+          ref,
+          deadline: "1 minute",
+        });
+        assert.equal(fetched.kind, "refused", ref);
+      }
+      assert.equal(git(NodePath.join(project, ".git"), "for-each-ref").trim(), "");
+    }),
+  );
+});
