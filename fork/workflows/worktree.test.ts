@@ -162,7 +162,6 @@ NodeTest.test(
 
 NodeTest.test(
   "a worktree its add left half-made at the deadline goes, with the branch the add made",
-  { timeout: 30_000 },
   async (t) => {
     const { root, project, git, cleanup } = repository();
     let loose = "";
@@ -195,7 +194,6 @@ NodeTest.test(
 
 NodeTest.test(
   "a worktree its add left before git wrote its .git goes too, by name, as git can't remove it",
-  { timeout: 30_000 },
   async () => {
     const { root, project, git, cleanup } = repository();
     const { PATH: path0 } = process.env;
