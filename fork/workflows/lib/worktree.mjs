@@ -190,7 +190,26 @@ export async function addWorktreeAt({ project, path, branch, commit, deadlineMs 
   });
 }
 
-/** Whether the repository at `project` has a worktree registered at `path`, its folder there or not. */
+// core.ignorecase's value in the repository at `cwd`: unset, git's default, is false.
+const ignoresCase = (cwd) =>
+  new Promise((resolve, reject) =>
+    execGit(
+      cwd,
+      ["config", "--type=bool", "--get", "core.ignorecase"],
+      own(),
+      (error, stdout, stderr) =>
+        error === null
+          ? resolve(stdout.trim() === "true")
+          : error.code === 1
+            ? resolve(false)
+            : reject(new Error(`git config: ${(stderr || error.message).trim()}`)),
+    ),
+  );
+
+/**
+ * Whether the repository at `project` has a worktree registered at `path`, its folder there or not, as git matches a
+ * path to one (fspathcmp): by ASCII letters in either case where core.ignorecase is set.
+ */
 async function registered(project, path) {
   let parent = NodePath.dirname(path);
   try {
@@ -198,10 +217,17 @@ async function registered(project, path) {
   } catch {
     // Gone: git registered the path as it was given.
   }
-  const forms = new Set([NodePath.resolve(path), NodePath.join(parent, NodePath.basename(path))]);
+  const fold = (await ignoresCase(project))
+    ? (text) => text.replace(/[A-Z]+/g, (letters) => letters.toLowerCase())
+    : (text) => text;
+  const forms = new Set(
+    [NodePath.resolve(path), NodePath.join(parent, NodePath.basename(path))].map(fold),
+  );
   return (await git(project, ["worktree", "list", "--porcelain", "-z"]))
     .split("\0")
-    .some((field) => field.startsWith("worktree ") && forms.has(field.slice("worktree ".length)));
+    .some(
+      (field) => field.startsWith("worktree ") && forms.has(fold(field.slice("worktree ".length))),
+    );
 }
 
 /**

@@ -263,6 +263,32 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a failed add leaves another's locked worktree git takes for its path, named in another case (core.ignorecase)",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    try {
+      const base = git(project, "rev-parse", "HEAD");
+      git(project, "config", "core.ignorecase", "true");
+      const theirs = NodePath.join(root, "Part");
+      git(project, "worktree", "add", "-q", "-b", "theirs", theirs, base);
+      git(project, "worktree", "lock", "--reason", "on a drive that's out", theirs);
+      NodeFS.renameSync(theirs, NodePath.join(root, "moved"));
+      const path = NodePath.join(root, "part");
+      await NodeAssert.rejects(
+        addWorktreeAt({ project, path, branch: "team/run-part-1-1", commit: base }),
+        /missing but locked worktree/,
+      );
+      NodeAssert.ok(
+        git(project, "worktree", "list", "--porcelain").split("\n").includes(`worktree ${theirs}`),
+        `${theirs}'s registration went`,
+      );
+    } finally {
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
   "a worktree is made from a commit that no branch is at, on a new branch",
   async () => {
     const { root, project, git, cleanup } = repository();
