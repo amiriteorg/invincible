@@ -113,6 +113,15 @@ const withAlternates = (objects: string) => ({
   GIT_ALTERNATE_OBJECT_DIRECTORIES: objects,
 });
 
+/** PATH with `bin` first, for a stand-in git a test puts there: set, and a way to put it back. */
+const pathFirst = (bin: string) => {
+  const was = process.env.PATH;
+  process.env.PATH = `${bin}:${was ?? "/usr/bin:/bin"}`;
+  return () => {
+    process.env.PATH = was;
+  };
+};
+
 const home = () =>
   NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "host-repo-")));
 
@@ -240,6 +249,59 @@ describe("the host's own repository for a routed project", () => {
         [],
       );
     }),
+  );
+
+  it.effect(
+    "a capture says the commit it wrote, though another capture moves its ref meanwhile",
+    () =>
+      Effect.gen(function* () {
+        const h = home();
+        const gitDir = hostRepositoryPath(h, "/projects/p");
+        yield* makeHostRepository(gitDir, "sha1");
+        const ref = "refs/invz/captures/raced";
+        const file = (path: string, text: string) =>
+          ({ kind: "file", path, executable: false, content: Buffer.from(text) }) as const;
+        yield* importEntries(
+          gitDir,
+          "refs/invz/captures/other",
+          [file("theirs.txt", "theirs\n")],
+          0,
+        );
+        const theirs = git(gitDir, "rev-parse", "refs/invz/captures/other").trim();
+        // git as it is, but that once fast-import has written, another capture moves the same ref to its commit.
+        const real = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
+          encoding: "utf8",
+        }).trim();
+        const bin = NodePath.join(h, "bin");
+        NodeFS.mkdirSync(bin);
+        NodeFS.writeFileSync(
+          NodePath.join(bin, "git"),
+          [
+            "#!/bin/sh",
+            `case " $* " in *" fast-import "*) '${real}' "$@"; said=$?; '${real}' update-ref ${ref} ${theirs}; exit $said;; esac`,
+            `exec '${real}' "$@"`,
+            "",
+          ].join("\n"),
+          { mode: 0o755 },
+        );
+        const mine = yield* Effect.acquireUseRelease(
+          Effect.sync(() => pathFirst(bin)),
+          () => importEntries(gitDir, ref, [file("mine.txt", "mine\n")], 0),
+          (putBack) => Effect.sync(putBack),
+        );
+        assert.equal(mine.kind, "imported", JSON.stringify(mine));
+        assert.equal(
+          git(gitDir, "rev-parse", ref).trim(),
+          theirs,
+          "the other capture moved the ref",
+        );
+        const said = mine.kind === "imported" ? mine : null;
+        assert.deepStrictEqual(
+          treeOf(gitDir, said?.tree ?? "").map(({ path: named }) => named),
+          ["mine.txt"],
+        );
+        assert.equal(git(gitDir, "rev-parse", `${said?.commit ?? ""}^{tree}`).trim(), said?.tree);
+      }),
   );
 
   it.effect("a ref a capture may not write is refused, and nothing is made", () =>
