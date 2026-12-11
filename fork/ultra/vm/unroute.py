@@ -292,10 +292,11 @@ def check(vm):
 
 
 def rewrite(conf, project):
-    """The route file again, whole, without project's route: written beside it as root's, 0644, synced, then renamed
-    over it, so a reader sees the old file or the new, never part of one."""
+    """The route file again, whole, without project's route: written beside it with the owner, group and mode the file
+    has, readable by no one else meanwhile, synced, then renamed over it, so a reader sees the old file or the new,
+    never part of one."""
     route = conf["route"]
-    data = broker.route_file(conf)
+    data, held = broker.route_file(conf)
     data["routes"] = [one for one in data["routes"] if one["project"] != project]
     text = (json.dumps(data, indent=2) + "\n").encode()
     name = os.path.basename(route)
@@ -304,9 +305,10 @@ def rewrite(conf, project):
     try:
         if there(folder, temp):
             os.unlink(temp, dir_fd=folder)
-        file = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=folder)
+        file = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=folder)
         try:
-            os.fchmod(file, 0o644)
+            os.fchown(file, held.st_uid, held.st_gid)
+            os.fchmod(file, stat.S_IMODE(held.st_mode))
             view = memoryview(text)
             while view:
                 view = view[os.write(file, view) :]

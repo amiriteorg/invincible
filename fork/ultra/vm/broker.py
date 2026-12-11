@@ -351,7 +351,7 @@ def route_folder(route):
 def route_file(conf):
     """The zone's route file, read with the server's trust (apps/server/src/fork/vmScope.ts): by its path with no link
     on the way, each folder above it root's alone, a regular file of root's of at most ROUTE_MAX bytes, in the server's
-    schema. Its data, or refused: no VM starts while it can't be read so."""
+    schema. Its data and the stat of what was read, or refused: no VM starts while it can't be read so."""
     route = conf["route"]
     fd = route_folder(route)
     try:
@@ -384,12 +384,12 @@ def route_file(conf):
         and all(route_taken(one) for one in routes)
     ):
         raise Refused(f"the zone's route file {route} isn't routes the server takes")
-    return data
+    return data, st
 
 
 def routed_projects(conf):
     """The projects the zone's route file routes (route_file)."""
-    return [one["project"] for one in route_file(conf)["routes"]]
+    return [one["project"] for one in route_file(conf)[0]["routes"]]
 
 
 def owned(fd, uid, path):

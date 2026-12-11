@@ -1900,6 +1900,9 @@ NodeTest.test(
         string,
         unknown
       >;
+      // Readable by its group alone, the zone's, as root may keep it: the file written again is so too.
+      NodeFS.chmodSync(t1.routeFile, 0o640);
+      const held = NodeFS.lstatSync(t1.routeFile);
 
       const done = await unroute(t1, project);
       NodeAssert.equal(done.code, 0, done.err);
@@ -1909,8 +1912,7 @@ NodeTest.test(
         routes: [{ project: `${t1.projects}/proj2`, argv: ["true"] }],
       });
       const file = NodeFS.lstatSync(t1.routeFile);
-      NodeAssert.equal(file.mode & 0o7777, 0o644);
-      NodeAssert.equal(file.uid, NodeOS.userInfo().uid);
+      NodeAssert.deepEqual([file.mode & 0o7777, file.uid, file.gid], [0o640, held.uid, held.gid]);
       NodeAssert.deepEqual(NodeFS.readdirSync(NodePath.dirname(t1.routeFile)), ["vm-route.json"]);
       NodeAssert.ok(
         t1.calls().some(({ argv }) => argv[0] === "rm"),
