@@ -124,6 +124,9 @@ public class T3ComposerEditorModule: Module {
       Prop("placeholderHint") { (view: T3ComposerEditorView, placeholderHint: String) in
         view.setPlaceholderHint(placeholderHint)
       }
+      Prop("fieldAccessibilityLabel") { (view: T3ComposerEditorView, label: String) in
+        view.setFieldAccessibilityLabel(label)
+      }
       Prop("fontFamily") { (view: T3ComposerEditorView, fontFamily: String) in
         view.setFontFamily(fontFamily)
       }

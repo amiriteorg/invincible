@@ -1,0 +1,277 @@
+import { describe, expect, it } from "vite-plus/test";
+import { ProviderInstanceId } from "@t3tools/contracts";
+
+import {
+  botDraftToRecordInput,
+  botProviderSupport,
+  botsCeilingSignature,
+  botsListRefreshSignature,
+  botsUnsupportedByServer,
+  draftFromBotRecord,
+  emptyBotDraft,
+} from "./bots.ts";
+
+describe("client-runtime bots helpers", () => {
+  it("classifies Codex as refused, Antigravity as uncapped, and Claude/Invincible-Agent as ceiling-capable", () => {
+    const codex = botProviderSupport({
+      driver: "codex",
+      instanceId: ProviderInstanceId.make("codex"),
+    });
+    expect(codex.supported).toBe(false);
+    expect(codex.reason).toMatch(/Codex/i);
+
+    const agy = botProviderSupport({
+      driver: "antigravity",
+      instanceId: ProviderInstanceId.make("antigravity"),
+    });
+    expect(agy.supported).toBe(true);
+    expect(agy.holdsCeiling).toBe(false);
+    expect(agy.note).toMatch(/per-task/i);
+    expect(agy.note).toMatch(/Google sign-in/i);
+
+    const claude = botProviderSupport({
+      driver: "claudeAgent",
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+    });
+    expect(claude.supported).toBe(true);
+    expect(claude.holdsCeiling).toBe(true);
+    expect(claude.note).toBeNull();
+
+    const invAgent = botProviderSupport({
+      driver: "acpRegistry",
+      instanceId: ProviderInstanceId.make("invincible-agent"),
+      displayName: "Invincible-Agent",
+    });
+    expect(invAgent.supported).toBe(true);
+    expect(invAgent.holdsCeiling).toBe(true);
+
+    // Authoritative ceilingInstanceIds from bots.list overrides displayName/instanceId heuristics.
+    const renamedInvAgent = {
+      driver: "acpRegistry" as const,
+      instanceId: ProviderInstanceId.make("work"),
+      displayName: "Work",
+    };
+    const renamedSupport = botProviderSupport(renamedInvAgent, { ceilingInstanceIds: ["work"] });
+    expect(renamedSupport.supported).toBe(true);
+    expect(renamedSupport.holdsCeiling).toBe(true);
+    const editedRenamed = botDraftToRecordInput(
+      {
+        ...emptyBotDraft({ instanceId: "work", model: "inv-1", holdsCeiling: true }),
+        name: "docs",
+        instructions: "Keep docs right.",
+        taskUsdMode: "capped",
+        taskUsd: "2.5",
+      },
+      "/repos/web",
+      renamedInvAgent,
+      { ceilingInstanceIds: ["work"] },
+    );
+    expect(editedRenamed.ok).toBe(true);
+    if (editedRenamed.ok) {
+      expect(editedRenamed.record.agent.ceiling).toBe(true);
+      expect(editedRenamed.record.budget).toEqual({ taskUsd: 2.5, dayUsd: 5 });
+    }
+
+    // A capped bot whose agent a stale capability list no longer shows as holding a cap keeps its saved cap: saving
+    // is refused with the reason, never silently turned into "none" (CodeRabbit r4866338879).
+    const stale = botDraftToRecordInput(
+      {
+        ...emptyBotDraft({ instanceId: "work", model: "inv-1", holdsCeiling: true }),
+        name: "docs",
+        instructions: "Keep docs right.",
+        taskUsdMode: "capped",
+        taskUsd: "2.5",
+      },
+      "/repos/web",
+      renamedInvAgent,
+      { ceilingInstanceIds: [] },
+    );
+    expect(stale.ok).toBe(false);
+    if (!stale.ok) expect(stale.error).toContain("$2.50");
+
+    // A base git wouldn't take as a branch name is refused before saving (CodeRabbit r4866666180).
+    const badBase = botDraftToRecordInput(
+      {
+        ...emptyBotDraft({ instanceId: "work", model: "inv-1", holdsCeiling: true }),
+        name: "docs",
+        instructions: "Keep docs right.",
+        base: "release.",
+      },
+      "/repos/web",
+      renamedInvAgent,
+      { ceilingInstanceIds: ["work"] },
+    );
+    expect(badBase).toEqual({ ok: false, error: "Invalid base branch: release." });
+  });
+
+  it("builds valid BotRecordInput payloads for Claude (ceiling: true) and Antigravity (taskUsd: none)", () => {
+    const claudeBuilt = botDraftToRecordInput(
+      {
+        ...emptyBotDraft({
+          instanceId: "claudeAgent",
+          model: "claude-sonnet-4-5",
+          holdsCeiling: true,
+        }),
+        name: "docs",
+        instructions: "Keep docs right.",
+      },
+      "/repos/web",
+      { driver: "claudeAgent", instanceId: ProviderInstanceId.make("claudeAgent") },
+    );
+    expect(claudeBuilt.ok).toBe(true);
+    if (claudeBuilt.ok) {
+      expect(claudeBuilt.name).toBe("docs");
+      expect(claudeBuilt.record.agent.ceiling).toBe(true);
+      expect(claudeBuilt.record.budget).toEqual({ taskUsd: 1, dayUsd: 5 });
+    }
+
+    const agyBuilt = botDraftToRecordInput(
+      {
+        ...emptyBotDraft({
+          instanceId: "antigravity",
+          model: "gemini-3-pro",
+          holdsCeiling: false,
+        }),
+        name: "triage",
+        instructions: "Triage incoming issues.",
+        taskUsdMode: "capped",
+        taskUsd: "2",
+      },
+      "/repos/web",
+      { driver: "antigravity", instanceId: ProviderInstanceId.make("antigravity") },
+    );
+    expect(agyBuilt.ok).toBe(true);
+    if (agyBuilt.ok) {
+      expect(agyBuilt.record.agent.ceiling).toBeUndefined();
+      expect(agyBuilt.record.budget).toEqual({ taskUsd: "none", dayUsd: 5 });
+    }
+
+    const codexBuilt = botDraftToRecordInput(
+      {
+        ...emptyBotDraft({ instanceId: "codex", model: "gpt-5", holdsCeiling: false }),
+        name: "docs",
+        instructions: "Help.",
+      },
+      "/repos/web",
+      { driver: "codex", instanceId: ProviderInstanceId.make("codex") },
+    );
+    expect(codexBuilt.ok).toBe(false);
+    if (!codexBuilt.ok) expect(codexBuilt.error).toMatch(/Codex/i);
+  });
+
+  it("preserves saved agent.options on Edit when agent/model stay unchanged, and drops them when switched", () => {
+    const saved = {
+      name: "docs",
+      project: "/repos/web",
+      agent: {
+        instanceId: "claudeAgent",
+        model: "claude-sonnet-4-5",
+        ceiling: true as const,
+        options: [{ id: "reasoningEffort", value: "high" }],
+      },
+      instructions: "Original instructions.",
+      base: "main",
+      deliver: "answer" as const,
+      budget: { taskUsd: 1, dayUsd: 5 },
+      listen: true,
+    };
+    const draft = draftFromBotRecord(saved);
+    const sameAgent = botDraftToRecordInput(
+      { ...draft, dayUsd: "10", instructions: "Updated instructions." },
+      "/repos/web",
+      { driver: "claudeAgent", instanceId: ProviderInstanceId.make("claudeAgent") },
+    );
+    expect(sameAgent.ok).toBe(true);
+    if (sameAgent.ok) {
+      expect(sameAgent.record.agent.options).toEqual([{ id: "reasoningEffort", value: "high" }]);
+    }
+
+    const switchedModel = botDraftToRecordInput(
+      { ...draft, model: "claude-opus-4-1" },
+      "/repos/web",
+      { driver: "claudeAgent", instanceId: ProviderInstanceId.make("claudeAgent") },
+    );
+    expect(switchedModel.ok).toBe(true);
+    if (switchedModel.ok) {
+      expect(switchedModel.record.agent.options).toBeUndefined();
+    }
+  });
+
+  it("changes botsListRefreshSignature when a cancelled bot run updates updatedAt after onEnd accounting", () => {
+    const before = botsListRefreshSignature({
+      definition: { revision: 3 },
+      runs: [
+        {
+          runId: "bot-1",
+          workflow: "bot",
+          status: "cancelled",
+          endedAt: "2026-12-10T00:10:00.000Z",
+          updatedAt: "2026-12-10T00:10:00.000Z",
+        },
+      ],
+    });
+    const afterAccounting = botsListRefreshSignature({
+      definition: { revision: 3 },
+      runs: [
+        {
+          runId: "bot-1",
+          workflow: "bot",
+          status: "cancelled",
+          endedAt: "2026-12-10T00:10:00.000Z",
+          updatedAt: "2026-12-10T00:10:05.000Z",
+        },
+      ],
+    });
+    expect(afterAccounting).not.toBe(before);
+  });
+});
+
+describe("botsUnsupportedByServer", () => {
+  it("reads both ways a server without bots.list refuses it as unsupported, and nothing else", () => {
+    // A server from before the Bots RPC: its auth layer has no scope for the method and refuses first.
+    expect(
+      botsUnsupportedByServer("RPC method bots.list has no declared authorization scope."),
+    ).toBe(true);
+    expect(botsUnsupportedByServer("Unknown request tag: bots.list")).toBe(true);
+    expect(
+      botsUnsupportedByServer("RPC method threads.list has no declared authorization scope."),
+    ).toBe(false);
+    expect(botsUnsupportedByServer("Server unreachable")).toBe(false);
+  });
+});
+
+describe("botsCeilingSignature", () => {
+  const config = (agentId: string, extra: Record<string, unknown> = {}) => ({
+    providers: [
+      { instanceId: "claude", driver: "claudeAgent", version: "1.0.0", ...extra },
+      { instanceId: "acp", driver: "acpRegistry", version: "1.0.0", ...extra },
+    ],
+    settings: {
+      providerInstances: {
+        acp: { driver: "acpRegistry", config: { source: "registry", agentId } },
+      },
+    },
+  });
+
+  it("changes when what bots.list derives ceilingInstanceIds from changes, and only then", () => {
+    const base = botsCeilingSignature(config("invincible-agent"));
+    // An ACP instance switching agents changes whether it holds the per-task ceiling.
+    expect(botsCeilingSignature(config("other-agent"))).not.toBe(base);
+    // Provider version and status churn don't.
+    expect(botsCeilingSignature(config("invincible-agent", { version: "2.0.0" }))).toBe(base);
+    // Order doesn't matter.
+    const reversed = config("invincible-agent");
+    expect(
+      botsCeilingSignature({ ...reversed, providers: [...reversed.providers].reverse() }),
+    ).toBe(base);
+    // A new provider does.
+    const added = config("invincible-agent");
+    expect(
+      botsCeilingSignature({
+        ...added,
+        providers: [...added.providers, { instanceId: "pi", driver: "pi", version: "1" }],
+      }),
+    ).not.toBe(base);
+    expect(botsCeilingSignature(null)).toBe("");
+  });
+});

@@ -5,7 +5,12 @@
 #                                 database is snapshotted, the unit the release brings goes in (staged beside the zone's by
 #                                 the caller), current moves, and the server restarts: it must answer and run 2 minutes with
 #                                 no restart, or the release before comes back, with the unit before (go_back)
-#   roll_back                     the release live before current comes back (invz-rollback)
+#   roll_back [--now] [--from <sha>]
+#                                 the release live before current comes back (invz-rollback), and the zone is held:
+#                                 $ZONE_BASE/rollback.hold, root's, names what it left, and switch_to refuses while it is
+#                                 there (a gate still running for that commit deploys nothing), as roll_back does (a
+#                                 rollback run again, its answer lost, never goes back twice); a person removes it.
+#                                 --from: only where current is <sha>
 #   go_back <to> <from> [<snap>]  current -> <to> (where it can't move, nothing else changes); the server stopped; the
 #                                 database as <from> left it snapshotted (the next second, where its name is taken), and
 #                                 <to>'s snapshot put back where <from> migrated
@@ -389,10 +394,29 @@ go_back() {
 }
 
 roll_back() {
-  local now=${1:-} current previous kept
-  case "$now" in "" | --now) ;; *) echo "roll_back [--now]" >&2; return 2 ;; esac
+  local now= from= current previous kept
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      "") ;;
+      --now) now=--now ;;
+      --from)
+        [ -n "${2:-}" ] || { echo "--from: a release's sha after it" >&2; return 2; }
+        from=$2 && shift
+        ;;
+      *) echo "roll_back [--now] [--from <sha>]" >&2; return 2 ;;
+    esac
+    shift
+  done
+  [ -z "$from" ] || [[ $from =~ ^[0-9a-f]{40}$ ]] || { echo "--from: not a commit id: $from" >&2; return 2; }
+  if [ -e "$ZONE_BASE/rollback.hold" ]; then
+    echo "nothing goes back: zone $INVAPP_ZONE was already rolled back from" \
+      "$(awk '{print $3; exit}' "$ZONE_BASE/rollback.hold" 2> /dev/null); a person removes $ZONE_BASE/rollback.hold first" >&2
+    return 1
+  fi
   current=$(readlink "$ZONE_BASE/current" 2> /dev/null | sed -n 's#^releases/\([0-9a-f]\{40\}\)$#\1#p' || true)
   [ -n "$current" ] || { echo "current isn't a release this reads: nothing goes back" >&2; return 1; }
+  [ -z "$from" ] || [ "$from" = "$current" ] ||
+    { echo "nothing goes back: current is ${current:0:12}, not ${from:0:12} (--from)" >&2; return 1; }
   # A rollback brings no unit: one a release cut short left staged goes.
   rm -f "$ZONE_UNIT_STAGED"
   # A history that may miss an event (a left line among them) could send it back to a release it shouldn't.
@@ -429,7 +453,14 @@ roll_back() {
   fi
   # Going back ends every thread's turn: those under way end first (bounded, as a release waits), unless it is --now.
   if [ "$now" = --now ]; then echo "--now: going back at once, with any turn under way"; else wait_idle; fi
-  go_back "$previous" "$current" "${kept:+$ZONE_BACKUPS/$kept}"
+  go_back "$previous" "$current" "${kept:+$ZONE_BACKUPS/$kept}" || return
+  # Held, so a gate still running for the commit gone back from can't put it live again; written whole, root's.
+  printf '%s left %s for %s\n' "$(date -u +%Y%m%dT%H%M%SZ)" "$current" "$previous" > "$ZONE_BASE/rollback.hold.new" &&
+    chmod 600 "$ZONE_BASE/rollback.hold.new" && mv -f "$ZONE_BASE/rollback.hold.new" "$ZONE_BASE/rollback.hold" || {
+    echo "gone back to ${previous:0:12}, but the zone couldn't be held ($ZONE_BASE/rollback.hold): a person holds it" >&2
+    return 1
+  }
+  echo "zone $INVAPP_ZONE is held: no release goes live until a person removes $ZONE_BASE/rollback.hold"
 }
 
 # <current's release>: the release the server runs. The one this last started, while its process runs; else current's. Since
@@ -504,6 +535,12 @@ still_runs() {
 
 switch_to() {
   local sha=$1 old runs kept= alias= t0
+  if [ -e "$ZONE_BASE/rollback.hold" ]; then
+    rm -f "$ZONE_UNIT_STAGED"
+    echo "no release of $sha: zone $INVAPP_ZONE was rolled back from $(awk '{print $3; exit}' "$ZONE_BASE/rollback.hold" 2> /dev/null):" \
+      "no release goes live until a person removes $ZONE_BASE/rollback.hold" >&2
+    return 1
+  fi
   old=$(readlink "$ZONE_BASE/current" 2> /dev/null | sed -n 's#^releases/##p' || true)
   [ -f "$ZONE_UNIT_STAGED" ] || { echo "no release of $sha: no unit staged for it ($ZONE_UNIT_STAGED)" >&2; return 1; }
   [ $# = 1 ] || { echo "switch_to <sha>" >&2; return 2; }

@@ -21,6 +21,7 @@ import * as SourceControlProviderRegistry from "../sourceControl/SourceControlPr
 import * as ThreadTitleLinks from "./ThreadTitleLinks.ts";
 import * as TextGenerators from "./TextGenerators.ts";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
+import * as VmScope from "../fork/vmScope.ts";
 
 export type {
   BranchNameGenerationInput,
@@ -173,7 +174,7 @@ export const make = Effect.gen(function* () {
       ),
     );
   });
-  return TextGeneration.of({
+  const service = TextGeneration.of({
     generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {
       return generate(
         "generateCommitMessage",
@@ -241,6 +242,8 @@ export const make = Effect.gen(function* () {
       );
     }),
   });
+  // The fork's: in a project whose agents run in its microVM, refused (fork/vmScope.ts).
+  return TextGeneration.of(VmScope.refusingTextGeneration(service));
 });
 
 export const layer = Layer.effect(TextGeneration, make).pipe(

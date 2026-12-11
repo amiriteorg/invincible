@@ -1,0 +1,105 @@
+/* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
+import { botsUnsupportedByServer } from "@t3tools/client-runtime/bots";
+import type { BotsListResult } from "@t3tools/contracts";
+
+export type BotsScreenState =
+  | { readonly kind: "loading" }
+  | { readonly kind: "offline" }
+  | { readonly kind: "unsupported" }
+  | { readonly kind: "error"; readonly message: string }
+  | { readonly kind: "workflowsOff" }
+  | { readonly kind: "unregistered"; readonly message: string }
+  | {
+      readonly kind: "ready";
+      readonly list: BotsListResult;
+      readonly readOnly: boolean;
+      readonly offline: boolean;
+      readonly roomCanOpen: boolean;
+      readonly canSend: boolean;
+    };
+
+/**
+ * What the phone's Bots screen shows for `bots.list` as it stands. A server older than the Bots RPC refuses the
+ * method (its auth layer has no scope for it, or routing has no handler), which no retry fixes, so it reads as
+ * unsupported rather than an error. While the environment is
+ * disconnected the last list stays, but nothing that needs the server is offered.
+ */
+export function botsScreenState(input: {
+  readonly data: BotsListResult | null;
+  readonly error: string | null;
+  readonly isPending: boolean;
+  readonly canOperate: boolean;
+  readonly connected: boolean;
+}): BotsScreenState {
+  if (input.data === null) {
+    if (!input.connected) return { kind: "offline" };
+    if (input.error !== null) {
+      return botsUnsupportedByServer(input.error)
+        ? { kind: "unsupported" }
+        : { kind: "error", message: input.error };
+    }
+    return { kind: "loading" };
+  }
+  const list = input.data;
+  if (list.unregistered !== undefined) return { kind: "unregistered", message: list.unregistered };
+  if (!list.workflowsEnabled) return { kind: "workflowsOff" };
+  return {
+    kind: "ready",
+    list,
+    readOnly: !input.canOperate,
+    offline: !input.connected,
+    roomCanOpen:
+      input.canOperate &&
+      input.connected &&
+      list.room === null &&
+      list.roomClaimedBy === null &&
+      list.roomWorkflowRegistered,
+    canSend:
+      input.canOperate && input.connected && list.room !== null && list.roomWorkflowRegistered,
+  };
+}
+
+/** The project a Bots link names, or null when `?project=` is missing or blank. */
+export function botsRouteProject(project: string | undefined): string | null {
+  return project === undefined || project.trim() === "" ? null : project;
+}
+
+type BotRecordOf = NonNullable<BotsListResult["bots"][number]["record"]>;
+
+export type BotFormState =
+  | { readonly kind: "loading" }
+  | { readonly kind: "unavailable"; readonly message: string }
+  | {
+      readonly kind: "form";
+      readonly existing: BotRecordOf | null;
+      readonly canSave: boolean;
+      readonly canDelete: boolean;
+    };
+
+/**
+ * What the bot form shows. Editing needs the bot's loaded record (a blank form would save over it); saving and
+ * deleting need the right to change bots and a live connection, re-checked while the sheet is open.
+ */
+export function botFormState(input: {
+  readonly name: string | undefined;
+  readonly data: BotsListResult | null;
+  readonly error: string | null;
+  readonly canOperate: boolean;
+  readonly connected: boolean;
+}): BotFormState {
+  const canChange = input.canOperate && input.connected;
+  if (input.name === undefined) {
+    return { kind: "form", existing: null, canSave: canChange, canDelete: false };
+  }
+  if (input.data === null) {
+    return input.error === null
+      ? { kind: "loading" }
+      : { kind: "unavailable", message: input.error };
+  }
+  const bot = input.data.bots.find((entry) => entry.name === input.name);
+  if (bot === undefined) {
+    return { kind: "unavailable", message: `@${input.name} is no longer in this project.` };
+  }
+  if (bot.record === null) return { kind: "unavailable", message: bot.problems.join(" ") };
+  return { kind: "form", existing: bot.record, canSave: canChange, canDelete: canChange };
+}

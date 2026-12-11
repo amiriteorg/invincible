@@ -25,6 +25,7 @@ import {
   judgedProblems,
   leakProblems,
   looks,
+  reachesInstall,
   manifestProblems,
   overspent,
   parseResults,
@@ -2254,6 +2255,17 @@ export function taskSandbox(sandbox) {
 }
 
 /**
+ * Whether a batch may run held-out tasks (ho-*): only where walls' record says the installed agent's hide from the team's
+ * tool commands is proven (TEAM-BENCH.md, "What is counted": the taint scan is the backstop). Null, or why not.
+ */
+export function heldoutHide(tasks, record) {
+  if (!tasks.some((task) => String(task.id).startsWith("ho-"))) return null;
+  return record?.hide === "proven"
+    ? null
+    : `a held-out batch runs only with the installed agent hidden from the team's tool commands, proven by walls (its record: hide ${record?.hide ?? "none"}): TEAM-BENCH.md, "What is counted"`;
+}
+
+/**
  * Whether the zone's walls hide the installed agent as a harness's batch needs: for Claude Code and OpenCode, the zone's
  * own drop-in hides it (zone.sh walls --harness), so no process of the zone's shows it to them; the bare agent and
  * Wrangler run it. Null, or why not.
@@ -3572,6 +3584,14 @@ async function run(out, options) {
     throw new Error(
       `a team batch runs groups of pull requests: ${options.manifest} isn't the team's`,
     );
+  // A held-out batch only where walls proved the installed agent hidden from the team's tool commands; a dry run runs no
+  // agent.
+  const unhidden = dry ? null : heldoutHide(listed, wallsRecord());
+  if (unhidden !== null) {
+    console.error(unhidden);
+    process.exitCode = 1;
+    return;
+  }
   // A team batch runs each task's three arms, at the run budget zone.sh run recorded from the launcher walls wrote, in an
   // order its folder's name deals: a resume of the same tasks runs it as it began.
   const tasks = team ? teamUnits(listed, NodePath.basename(out)) : listed;
@@ -3824,6 +3844,8 @@ async function run(out, options) {
           record.transcript = "read";
           record.looks = looks(entries, {
             project: team ? [teamFolder(record.runId), copies.project] : copies.project,
+            // Reads outside the copy count against the arms that can reach the installed agent alone.
+            outside: reachesInstall(options.harness),
             zone: ZONE,
             zones: hostZones(),
             aboutZones: REPOS[task.repo].aboutZones === true,

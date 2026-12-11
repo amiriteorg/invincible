@@ -2030,6 +2030,25 @@ function OpenCommandPaletteDialog(props: {
         await navigate({ to: "/workflows" });
       },
     });
+    actionItems.push({
+      kind: "action",
+      value: "action:bots",
+      searchTerms: ["bots", "bot", "room", "workflows", "automation"],
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- the fork's words, in English until it translates them (FORK.md)
+      title: "Open bots",
+      icon: <BotIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({
+          to: "/workflows",
+          search: {
+            view: "bots",
+            ...(currentProject && currentProjectEnvironmentId
+              ? { env: currentProjectEnvironmentId, project: currentProject.workspaceRoot }
+              : {}),
+          },
+        });
+      },
+    });
   }
 
   actionItems.push({

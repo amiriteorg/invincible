@@ -53,7 +53,7 @@ const worktreeOf = (runId: string) => NodePath.join(HOME, "loop", runId);
 export default workflow(
   "pr-loop",
   {
-    version: 2,
+    version: 3,
     payload: LoopPayload,
     returns: LoopResult,
     asks: {
@@ -84,7 +84,7 @@ export default workflow(
     const cap = capOf(payload);
     let deadline = started + cap;
     let stalled = false;
-    let working: { threadId: string; environment?: string } | null = null;
+    let working: { threadId: string; environment?: string | undefined } | null = null;
     const stall = breaker({ cwd: path, record: freshStall() });
     const mayStart = (turn: string, seen?: Record<string, ReadonlyArray<string>>) =>
       Effect.gen(function* () {
@@ -140,7 +140,7 @@ export default workflow(
         return { status, pr, rounds, asks, reason, warnings };
       });
     // The commit the checks passed; a pull request takes no other.
-    const checks = (n: number, thread: { threadId: string; environment?: string }) =>
+    const checks = (n: number, thread: { threadId: string; environment?: string | undefined }) =>
       Effect.map(
         gate(
           {

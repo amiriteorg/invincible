@@ -181,8 +181,14 @@ NodeTest.test("the runner's egress rule loads through the guard alone", () => {
     setup,
     /^ExecStartPre=\+\/usr\/local\/sbin\/invz-nft-load \/etc\/\$U\/egress\.nft$/m,
   );
-  NodeAssert.match(setup, /invz-nft-load --validate "\/etc\/\$U\/egress\.nft"/);
-  NodeAssert.doesNotMatch(setup, /nft (-f|--file)/);
+  // Checked by the staged guard before anything changes (swap.sh's check_staged), and never loaded by hand.
+  NodeAssert.match(
+    setup,
+    /^check_staged \/usr\/local\/sbin\/invz-nft-load "\/etc\/\$U\/egress\.nft" \/etc\/sudoers\.d\/invci$/m,
+  );
+  const swap = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "runner/swap.sh"), "utf8");
+  NodeAssert.match(swap, /^ {2}bash "\$guard" --validate "\$nft" > \/dev\/null \|\| /m);
+  for (const text of [setup, swap]) NodeAssert.doesNotMatch(text, /nft (-f|--file)/);
 });
 
 // A release's build folder is a whole install (5 GB on 6 Dec), and every deploy left its own behind.
@@ -259,7 +265,7 @@ NodeTest.test(
       .filter((copy) => copy.startsWith("/usr/local/lib/invz/"));
     const installs = `${read("setup.sh")}\n${read("runner/setup.sh")}`
       .split("\n")
-      .filter((line) => /\binstall -m\b/.test(line))
+      .filter((line) => /\binstall -m\b|^(for .*; do )?stage \d{3} /.test(line))
       .join("\n");
     NodeAssert.ok(listed.length > 0);
     for (const copy of listed) NodeAssert.ok(installs.includes(NodePath.basename(copy)), copy);
@@ -285,7 +291,7 @@ NodeTest.test(
       /^::warning title=Root's copy drifted::\/usr\/local\/lib\/invz\/release\.sh isn't there$/m,
     );
     NodeAssert.equal(ran.stdout.match(/^::warning /gm)?.length, 2);
-    NodeAssert.match(ran.stdout, /^root's copies: 26 of 28 as /m);
+    NodeAssert.match(ran.stdout, /^root's copies: 29 of 31 as /m);
     NodeAssert.match(
       ran.summary,
       /^- `\/usr\/local\/lib\/invz\/gate\.sh` isn't fork\/ultra\/gate\.sh as /m,
@@ -318,7 +324,7 @@ NodeTest.test(
       "/etc/systemd/system/invz-inv2a-health.service isn't there",
       "/etc/systemd/system/invz-inv2a-health.timer isn't fork/ultra/invz-health.timer",
     ]);
-    NodeAssert.match(ran.stdout, /^root's copies: 22 of 28 as /m);
+    NodeAssert.match(ran.stdout, /^root's copies: 25 of 31 as /m);
   },
 );
 
@@ -595,10 +601,15 @@ NodeTest.test("the wait for a quiet machine ends, and the tests run all the same
   const tests = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "tests.sh"), "utf8");
   NodeAssert.ok(tests.indexOf("bash fork/ultra/quiet.sh 1200") < tests.indexOf("run web apps/web"));
   NodeAssert.match(tests, /^node -v > "\$OUT\/node-version"$/m);
-  // Four of the web's test files at a time, as upstream's CI runs them, not Vitest's default for Ultra's threads.
+  // Four of the web's test files at a time, as upstream's CI runs them, not Vitest's default for Ultra's threads;
+  // and the stall reporter, which run's own --reporter flags would otherwise drop.
   NodeAssert.match(
     tests,
-    /^run web apps\/web pnpm run --silent test --maxWorkers="\$WEB_WORKERS"$/m,
+    /^run web apps\/web pnpm run --silent test --maxWorkers="\$WEB_WORKERS" \$stall$/m,
+  );
+  NodeAssert.match(
+    tests,
+    /^stall=; \[ -f apps\/web\/test\/stalledTestReporter\.ts \] && stall=--reporter=\.\/test\/stalledTestReporter\.ts$/m,
   );
   NodeAssert.match(tests, /\bWEB_WORKERS=\$\{TESTS_WEB_WORKERS:-4\}/);
 });
@@ -694,7 +705,12 @@ NodeTest.test(
         NodePath.join(import.meta.dirname, "runner/setup.sh"),
         "utf8",
       );
-      NodeAssert.match(setup, /^visudo -cqf \/etc\/sudoers\.d\/\.invci$/m);
+      NodeAssert.match(setup, /^check_staged .* \/etc\/sudoers\.d\/invci$/m);
+      const swap = NodeFS.readFileSync(
+        NodePath.join(import.meta.dirname, "runner/swap.sh"),
+        "utf8",
+      );
+      NodeAssert.match(swap, /^ {2}visudo -cqf "\$sudoers" \|\| /m);
     } finally {
       NodeFS.rmSync(dir, { recursive: true, force: true });
     }
@@ -710,11 +726,11 @@ NodeTest.test(
     );
     NodeAssert.match(
       setup,
-      /^bash "\$HERE\/sudoers\.sh" "\$U" \/etc\/invz-deploy\.zones > \/etc\/sudoers\.d\/\.invci$/m,
+      /^bash "\$HERE\/sudoers\.sh" "\$U" \/etc\/invz-deploy\.zones \| stage 440 \/etc\/sudoers\.d\/invci$/m,
     );
     NodeAssert.match(
       setup,
-      /^install -m 755 "\$HERE\/rollback\.sh" \/usr\/local\/sbin\/invz-rollback$/m,
+      /^stage 755 \/usr\/local\/sbin\/invz-rollback < "\$HERE\/rollback\.sh"$/m,
     );
     const workflow = NodeFS.readFileSync(
       NodePath.join(import.meta.dirname, "../../.github/workflows/ultra.yml"),
@@ -752,5 +768,857 @@ NodeTest.test(
       top,
       /^concurrency:\n {2}group: ultra-\$\{\{ inputs\.rollback && 'rollback' \|\| 'gate' \}\}\n {2}cancel-in-progress: false$/m,
     );
+  },
+);
+
+// 10 Dec: the machine's OOM killer took a test the runner had started, systemd stopped the whole unit (OOMPolicy=stop) and
+// nothing started it again (no Restart=), so gates queued for six hours with no runner.
+NodeTest.test(
+  "the runner's unit outlives an OOM kill of a job, and comes back when it fails itself",
+  () => {
+    const setup = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "runner/setup.sh"), "utf8");
+    const dropIn = setup.slice(setup.indexOf("<< CONF"), setup.indexOf("\nCONF\n")).split("\n");
+    for (const line of ["OOMPolicy=continue", "Restart=on-failure", "RestartSec=30s"])
+      NodeAssert.ok(dropIn.includes(line), line);
+  },
+);
+
+// The gate runner stops or restarts only when no job of its lives: setup.sh refuses while one runs, and a restart comes after
+// the runner itself died, its job lost. A dead job's leftover processes (ports, CPU) make the next gate flaky.
+NodeTest.test(
+  "the runner's unit leaves nothing of an instance behind when it stops or restarts",
+  () => {
+    const setup = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "runner/setup.sh"), "utf8");
+    const dropIn = setup.slice(setup.indexOf("<< CONF"), setup.indexOf("\nCONF\n")).split("\n");
+    NodeAssert.ok(dropIn.includes("KillMode=mixed"), "the drop-in's KillMode");
+    // The drop-in's, after the unit's own KillMode=process (svc.sh's), is the one systemd takes.
+    const lines = setup.split("\n");
+    NodeAssert.ok(lines.indexOf("KillMode=process") < lines.indexOf("KillMode=mixed"));
+    // And setup.sh holds every zone's lock and refuses while a deploy, rollback or job of this runner's runs (mixed would end
+    // a running job), before anything is installed; then stages and checks every file before the one stop (switch_runner).
+    const at = (line: string) => lines.indexOf(line);
+    const locks = at("hold_zone_locks /etc/invz-deploy.zones /run");
+    const busy = at('refuse_busy "$U"');
+    const installs = lines.findIndex((line) => /^(install|useradd|id "\$U")\b/u.test(line));
+    NodeAssert.ok(
+      locks > 0 && locks < busy && busy < installs,
+      "locks, then the refusal, then installs",
+    );
+    const checked = lines.findIndex((line) => line.startsWith("check_staged "));
+    const kept = at("back_up");
+    const switched = at('switch_runner "$UNIT" egress_loaded');
+    NodeAssert.ok(
+      busy < checked && checked < kept && kept < switched,
+      "checked, kept, then switched",
+    );
+    // The one other stop is a first registration's, which has no runner to keep.
+    const stops = lines.flatMap((line, n) =>
+      /systemctl (stop|restart) "\$UNIT"/u.test(line) ? [n] : [],
+    );
+    NodeAssert.deepEqual(
+      stops.map((n) => lines[n]),
+      ['  if systemctl is-active --quiet "$UNIT"; then systemctl stop "$UNIT"; fi'],
+    );
+    NodeAssert.ok(
+      lines.slice(0, stops[0]).some((line) => line === 'if [ ! -e "$R/.runner" ]; then'),
+    );
+    NodeAssert.ok(
+      !lines.some((line) => /^(install -m|cat >|mv) /u.test(line)),
+      "every file goes through stage",
+    );
+  },
+);
+
+/**
+ * runner-health.sh, sample by sample, against a stand-in systemctl and uptime, with a state folder of its own kept across
+ * samples (the unit's RuntimeDirectory). Each sample: the seconds since boot, the unit's state, when it last became
+ * active (seconds since boot, or null for never) and its restarts.
+ */
+function runnerHealth(
+  samples: ReadonlyArray<{
+    at: number;
+    state: string;
+    entered: number | null;
+    restarts?: number;
+    memoryMax?: string;
+  }>,
+) {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-runner-health-"));
+  // Made by systemd before each look (RuntimeDirectory=), and kept between them (RuntimeDirectoryPreserve=yes).
+  NodeFS.mkdirSync(NodePath.join(dir, "state"));
+  try {
+    return samples.map(({ at, state, entered, restarts = 0, memoryMax = "68719476736" }) => {
+      NodeFS.writeFileSync(
+        NodePath.join(dir, "systemctl"),
+        `#!/bin/sh\ncase "$*" in\n*ActiveState*) echo ${state} ;;\n` +
+          `*ActiveEnterTimestampMonotonic*) echo ${entered === null ? 0 : entered * 1_000_000} ;;\n` +
+          `*NRestarts*) echo ${restarts} ;;\n*MemoryMax*) echo ${memoryMax} ;;\nesac\n`,
+        { mode: 0o755 },
+      );
+      NodeFS.writeFileSync(NodePath.join(dir, "uptime"), `${at}.25 1.00\n`);
+      return NodeChildProcess.spawnSync(
+        "bash",
+        [NodePath.join(ULTRA_DIR, "runner/runner-health.sh"), "actions.runner.x.service", "10"],
+        {
+          encoding: "utf8",
+          env: {
+            PATH: `${dir}:/usr/bin:/bin`,
+            INVZ_UPTIME: NodePath.join(dir, "uptime"),
+            INVZ_RUNNER_HEALTH_STATE: NodePath.join(dir, "state"),
+          },
+        },
+      );
+    });
+  } finally {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+NodeTest.test(
+  "the runner's health alerts once it hasn't run steadily for 10 minutes, a crash loop too",
+  () => {
+    // Steady, then a restart it comes back from: never an alert.
+    const steady = runnerHealth([
+      { at: 1000, state: "active", entered: 500 },
+      { at: 1300, state: "active", entered: 1250, restarts: 1 },
+      { at: 1600, state: "active", entered: 1250, restarts: 1 },
+      { at: 1900, state: "active", entered: 1250, restarts: 1 },
+    ]);
+    NodeAssert.deepEqual(
+      steady.map((ran) => ran.status),
+      [0, 0, 0, 0],
+      steady.map((ran) => ran.stderr).join(""),
+    );
+    // A runner that dies right after it starts, restarted every 30 s: each sample sees it active for a moment, or
+    // restarting, never steady. Its last steady sample was at 1000; 11 minutes on, it alerts.
+    const loop = runnerHealth([
+      { at: 1000, state: "active", entered: 500 },
+      { at: 1300, state: "active", entered: 1295, restarts: 10 },
+      { at: 1600, state: "activating", entered: 1570, restarts: 20 },
+      { at: 1700, state: "active", entered: 1698, restarts: 23 },
+    ]);
+    NodeAssert.deepEqual(
+      loop.map((ran) => ran.status),
+      [0, 0, 0, 1],
+    );
+    NodeAssert.match(
+      loop[3]!.stderr,
+      /gate runner actions\.runner\.x\.service hasn't run steadily for 11 minutes \(active now, 23 restarts\)/u,
+    );
+    // Down for good: inactive from 1000 on, alerting from 11 minutes on.
+    const down = runnerHealth([
+      { at: 1000, state: "active", entered: 500 },
+      { at: 1300, state: "inactive", entered: 500 },
+      { at: 1601, state: "inactive", entered: 500 },
+      { at: 1700, state: "failed", entered: 500 },
+    ]);
+    NodeAssert.deepEqual(
+      down.map((ran) => ran.status),
+      [0, 0, 0, 1],
+    );
+    NodeAssert.match(
+      down[3]!.stderr,
+      /hasn't run steadily for 11 minutes \(failed now, 0 restarts\)/u,
+    );
+    // The first sample after boot has nothing kept: it starts the count, and alerts only 10 minutes on.
+    const boot = runnerHealth([
+      { at: 60, state: "activating", entered: null },
+      { at: 360, state: "activating", entered: null },
+      { at: 721, state: "inactive", entered: null },
+    ]);
+    NodeAssert.deepEqual(
+      boot.map((ran) => ran.status),
+      [0, 0, 1],
+    ); // No state folder (the unit without its RuntimeDirectory): says so, never a quiet pass.
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-runner-health-"));
+    try {
+      NodeFS.writeFileSync(NodePath.join(dir, "uptime"), "1000.25 1.00\n");
+      NodeFS.writeFileSync(NodePath.join(dir, "systemctl"), "#!/bin/sh\necho 0\n", { mode: 0o755 });
+      const ran = NodeChildProcess.spawnSync(
+        "bash",
+        [NodePath.join(ULTRA_DIR, "runner/runner-health.sh"), "actions.runner.x.service", "10"],
+        {
+          encoding: "utf8",
+          env: {
+            PATH: `${dir}:/usr/bin:/bin`,
+            INVZ_UPTIME: NodePath.join(dir, "uptime"),
+            INVZ_RUNNER_HEALTH_STATE: NodePath.join(dir, "none"),
+          },
+        },
+      );
+      NodeAssert.equal(ran.status, 1);
+      NodeAssert.match(ran.stderr, /can't keep the runner's last steady look/u);
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+// 10 Dec: two global OOMs (01:55, 22:03) each killed a gate worker while the gate's unit had no memory cap at all, unlike
+// the machine's other runners. The cap is setup.sh's, and the health check alerts while it isn't in place.
+NodeTest.test(
+  "the gate runner's unit is capped (MemoryHigh 56G, MemoryMax 64G), and its health alerts while it isn't",
+  () => {
+    const setup = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "runner/setup.sh"), "utf8");
+    const dropIn = setup.slice(setup.indexOf("<< CONF"), setup.indexOf("\nCONF\n")).split("\n");
+    for (const line of ["MemoryHigh=56G", "MemoryMax=64G"])
+      NodeAssert.ok(dropIn.includes(line), line);
+    // Uncapped (systemd shows infinity) or unreadable: an alert, even while the runner runs steadily.
+    for (const memoryMax of ["infinity", ""]) {
+      const uncapped = runnerHealth([
+        { at: 1000, state: "active", entered: 500, memoryMax },
+        { at: 1300, state: "active", entered: 500, memoryMax },
+      ]);
+      NodeAssert.deepEqual(
+        uncapped.map((ran) => ran.status),
+        [1, 1],
+      );
+      NodeAssert.match(
+        uncapped[1]!.stderr,
+        /gate runner actions\.runner\.x\.service has no memory cap \(MemoryMax [^)]*\): setup\.sh's drop-in isn't in place/u,
+      );
+    }
+    // Down and uncapped: both said. Capped again: steady, no alert, the steady look kept all along.
+    const both = runnerHealth([
+      { at: 1000, state: "active", entered: 500, memoryMax: "infinity" },
+      { at: 1700, state: "failed", entered: 500, memoryMax: "infinity" },
+      { at: 1800, state: "active", entered: 500 },
+    ]);
+    NodeAssert.deepEqual(
+      both.map((ran) => ran.status),
+      [1, 1, 0],
+    );
+    NodeAssert.match(both[1]!.stderr, /hasn't run steadily for 11 minutes/u);
+    NodeAssert.match(both[1]!.stderr, /has no memory cap/u);
+  },
+);
+
+NodeTest.test(
+  "the runner's setup installs its health check and its timer, and the deploy watches them for drift",
+  () => {
+    const setup = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "runner/setup.sh"), "utf8");
+    NodeAssert.match(
+      setup,
+      /^stage 755 \/usr\/local\/lib\/invz\/runner-health\.sh < "\$HERE\/runner-health\.sh"$/m,
+    );
+    NodeAssert.match(setup, /^systemctl enable --now --quiet invz-runner-health\.timer$/m);
+    const service = NodeFS.readFileSync(
+      NodePath.join(ULTRA_DIR, "runner/invz-runner-health.service"),
+      "utf8",
+    );
+    NodeAssert.match(service, /^OnFailure=sovware-alert@%n\.service$/m);
+    for (const line of ["RuntimeDirectory=invz-runner-health", "RuntimeDirectoryPreserve=yes"])
+      NodeAssert.ok(service.split("\n").includes(line), line);
+    NodeAssert.match(
+      service,
+      /^ExecStart=\/usr\/local\/lib\/invz\/runner-health\.sh actions\.runner\.amiriteorg\.invincible-ultra\.service 10$/m,
+    );
+    const timer = NodeFS.readFileSync(
+      NodePath.join(ULTRA_DIR, "runner/invz-runner-health.timer"),
+      "utf8",
+    );
+    NodeAssert.match(timer, /^OnUnitActiveSec=5min$/m);
+    const drift = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "runner/drift.sh"), "utf8");
+    for (const line of [
+      "/usr/local/lib/invz/runner-health.sh fork/ultra/runner/runner-health.sh",
+      "/etc/systemd/system/invz-runner-health.service fork/ultra/runner/invz-runner-health.service",
+      "/etc/systemd/system/invz-runner-health.timer fork/ultra/runner/invz-runner-health.timer",
+    ])
+      NodeAssert.ok(drift.split("\n").includes(line) || drift.includes(`${line}"`), line);
+  },
+);
+
+// 10 Dec: a deploy or rollback the runner's job started ran in the runner's cgroup, so a stop or restart of the runner
+// (KillMode=mixed) would SIGKILL it between go_back's steps and leave the zone half-switched. Each runs in a unit of its own.
+NodeTest.test(
+  "the deploy and the rollback run in a unit of their own, outside the runner's cgroup",
+  () => {
+    for (const [script, args] of [
+      ["deploy.sh", ["inv2a", "0123456789abcdef0123456789abcdef01234567"]],
+      ["rollback.sh", ["inv2a", "--now"]],
+      ["rollback.sh", ["inv2a"]],
+    ] as const) {
+      const text = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "runner", script), "utf8").split(
+        "\n",
+      );
+      const reexec = text.findIndex((line) => line.includes("INVZ_OWN_UNIT"));
+      const work = text.findIndex((line) => line.startsWith('[ "$(id -u)" = 0 ]'));
+      NodeAssert.ok(reexec > 0 && reexec < work, `${script}: the re-exec before any work`);
+      const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-own-unit-"));
+      try {
+        const called = NodePath.join(dir, "called");
+        NodeFS.writeFileSync(
+          NodePath.join(dir, "systemd-run"),
+          `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a"; done > '${called}'\nexit 3\n`,
+          { mode: 0o755 },
+        );
+        NodeFS.writeFileSync(
+          NodePath.join(dir, "journalctl"),
+          "#!/bin/sh\necho 'what the unit said'\n",
+          {
+            mode: 0o755,
+          },
+        );
+        const ran = NodeChildProcess.spawnSync(
+          "bash",
+          [NodePath.join(ULTRA_DIR, "runner", script), ...args],
+          {
+            encoding: "utf8",
+            env: { PATH: `${dir}:/usr/bin:/bin` },
+          },
+        );
+        // Its unit's exit code, and what it said, are the job's.
+        NodeAssert.equal(ran.status, 3, `${script} ${args.join(" ")}: ${ran.stderr}`);
+        NodeAssert.match(ran.stdout, /^what the unit said$/mu);
+        const argv = NodeFS.readFileSync(called, "utf8").trimEnd().split("\n");
+        for (const flag of [
+          "--wait",
+          "--collect",
+          "--quiet",
+          "--expand-environment=no",
+          "--setenv=INVZ_OWN_UNIT=1",
+          "KillMode=control-group",
+          "StandardOutput=journal",
+          "StandardError=journal",
+        ])
+          NodeAssert.ok(argv.includes(flag), `${script}: ${flag}`);
+        NodeAssert.ok(
+          argv.some((one) => /^--unit=invz-(deploy|rollback)-\d+$/u.test(one)),
+          argv.join(" "),
+        );
+        // The script itself, then its arguments exactly as given.
+        const at = argv.findIndex((one) => one.endsWith(`runner/${script}`));
+        NodeAssert.deepEqual(argv.slice(at + 1), [...args]);
+      } finally {
+        NodeFS.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    // Inside its own unit it doesn't go again: it gets on with its work (here, refused as no root). A stand-in id says
+    // so even where the suite runs as root, so this never reaches a real rollback.
+    const fake = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-own-unit-id-"));
+    try {
+      const asked = NodePath.join(fake, "asked");
+      NodeFS.writeFileSync(
+        NodePath.join(fake, "id"),
+        `#!/bin/sh\nprintf '%s\\n' "$*" >> '${asked}'\necho 1000\n`,
+        { mode: 0o755 },
+      );
+      const inside = NodeChildProcess.spawnSync(
+        "bash",
+        [NodePath.join(ULTRA_DIR, "runner/rollback.sh"), "inv2a"],
+        {
+          encoding: "utf8",
+          env: { PATH: `${fake}:/usr/bin:/bin`, INVZ_OWN_UNIT: "1" },
+        },
+      );
+      NodeAssert.equal(inside.status, 1);
+      NodeAssert.match(inside.stderr, /as root/u);
+      NodeAssert.equal(NodeFS.readFileSync(asked, "utf8"), "-u\n", "the stand-in id answered");
+    } finally {
+      NodeFS.rmSync(fake, { recursive: true, force: true });
+    }
+  },
+);
+
+/** flock(1)'s two forms this needs (-n <fd>, -n <file> <command>), where the host has none (macOS): flock(2) alike. */
+const FLOCK_STAND_IN = `#!/usr/bin/env python3
+import fcntl, os, sys
+args = sys.argv[1:]
+flags = fcntl.LOCK_EX
+if args[:1] == ["-n"]:
+    flags |= fcntl.LOCK_NB
+    args = args[1:]
+fd = int(args[0]) if len(args) == 1 and args[0].isdigit() else os.open(args[0], os.O_RDONLY | os.O_CREAT, 0o600)
+try:
+    fcntl.flock(fd, flags)
+except BlockingIOError:
+    sys.exit(1)
+if len(args) > 1:
+    os.execvp(args[1], args[1:])
+`;
+/** A Bash with {fd} redirections (4.1+), as Ultra's: macOS's own /bin/bash is 3.2. */
+const BASH4 = ["/opt/homebrew/bin/bash", "/usr/local/bin/bash", "/usr/bin/bash", "/bin/bash"].find(
+  (bash) =>
+    NodeFS.existsSync(bash) &&
+    NodeChildProcess.spawnSync(bash, ["-c", "exec {fd}> /dev/null"]).status === 0,
+);
+const HOST_FLOCK =
+  NodeChildProcess.spawnSync("sh", ["-c", "command -v flock"], { encoding: "utf8" }).status === 0;
+
+/**
+ * swap.sh's functions run as setup.sh runs them, in a folder of their own ($ROOT), against stand-ins: systemctl (each call
+ * logged to $LOG; `systemctl` is the shell its body runs, "$1" the verb), pgrep, visudo and sleep.
+ */
+function swapRun(
+  body: string,
+  {
+    systemctl = "",
+    pgrep = 1,
+    visudo = 0,
+    tools = {},
+  }: { systemctl?: string; pgrep?: number; visudo?: number; tools?: Record<string, string> } = {},
+) {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-swap-"));
+  const bin = NodePath.join(dir, "bin");
+  const root = NodePath.join(dir, "root");
+  for (const one of [bin, root, NodePath.join(root, "run"), NodePath.join(dir, "stage")])
+    NodeFS.mkdirSync(one, { recursive: true });
+  const log = NodePath.join(dir, "calls");
+  NodeFS.writeFileSync(log, "");
+  const tool = (name: string, text: string) =>
+    NodeFS.writeFileSync(NodePath.join(bin, name), text, { mode: 0o755 });
+  tool(
+    "systemctl",
+    `#!/bin/bash\nprintf 'systemctl %s\\n' "$*" >> "$LOG"\n${systemctl}\ncase "$1" in list-units) exit 0 ;; esac\nexit 0\n`,
+  );
+  tool("pgrep", `#!/bin/sh\nexit ${pgrep}\n`);
+  tool("visudo", `#!/bin/sh\nexit ${visudo}\n`);
+  tool("sleep", "#!/bin/sh\nexit 0\n");
+  if (!HOST_FLOCK) tool("flock", FLOCK_STAND_IN);
+  for (const [name, text] of Object.entries(tools)) tool(name, text);
+  if (BASH4 === undefined)
+    throw new Error(
+      "no Bash 4.1+ ({fd} redirections) here: swap.sh's tests need one, as Ultra's Bash 5",
+    );
+  const ran = NodeChildProcess.spawnSync(
+    BASH4,
+    [
+      "-c",
+      `set -euo pipefail\n. "${NodePath.join(ULTRA_DIR, "runner/swap.sh")}"\nSTAGE="$1"\n: > "$STAGE/plan"\n${body}`,
+      "swap",
+      NodePath.join(dir, "stage"),
+    ],
+    {
+      encoding: "utf8",
+      env: {
+        PATH: `${bin}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin`,
+        ROOT: root,
+        LOG: log,
+        ULTRA: ULTRA_DIR,
+      },
+    },
+  );
+  const at = (rel: string) => NodePath.join(root, rel);
+  const result = {
+    ...ran,
+    root,
+    bin,
+    calls: NodeFS.readFileSync(log, "utf8").trimEnd().split("\n").filter(Boolean),
+    read: (rel: string) =>
+      NodeFS.existsSync(at(rel)) ? NodeFS.readFileSync(at(rel), "utf8") : null,
+    lockFree: (zone: string) =>
+      NodeChildProcess.spawnSync(HOST_FLOCK ? "flock" : NodePath.join(bin, "flock"), [
+        "-n",
+        at(`run/invz-${zone}.lock`),
+        "true",
+      ]).status === 0,
+  };
+  return { result, done: () => NodeFS.rmSync(dir, { recursive: true, force: true }) };
+}
+
+// A deploy or rollback now outlives the job that started it, so setup.sh can't take "no job" for "no
+// deploy": it refuses while either kind of unit runs, and holds every zone's release lock while the files change.
+NodeTest.test(
+  "the runner's setup refuses while a deploy or a rollback runs, or a job of its runner's",
+  () => {
+    const cases: [string, { systemctl?: string; pgrep?: number }, RegExp | null][] = [
+      [
+        "a deploy",
+        {
+          systemctl:
+            'if [ "$1" = list-units ]; then echo "invz-deploy-1733.service loaded active running x"; exit 0; fi',
+        },
+        /a deploy or rollback runs \(invz-deploy-1733\.service\): again when it's done/u,
+      ],
+      [
+        "a rollback, still starting",
+        {
+          systemctl:
+            'if [ "$1" = list-units ]; then echo "invz-rollback-9.service loaded activating start x"; exit 0; fi',
+        },
+        /a deploy or rollback runs \(invz-rollback-9\.service\)/u,
+      ],
+      [
+        "units that can't be listed",
+        { systemctl: 'if [ "$1" = list-units ]; then exit 1; fi' },
+        /systemd's units can't be listed: nothing changes/u,
+      ],
+      ["a job of its runner's", { pgrep: 0 }, /a gate's job runs \(Runner\.Worker\)/u],
+      ["nothing", {}, null],
+    ];
+    for (const [why, stubs, refused] of cases) {
+      const { result, done } = swapRun("refuse_busy invci", stubs);
+      try {
+        if (refused === null) NodeAssert.equal(result.status, 0, `${why}: ${result.stderr}`);
+        else {
+          NodeAssert.equal(result.status, 1, why);
+          NodeAssert.match(result.stderr, refused, why);
+        }
+        const listed = result.calls[0] ?? "";
+        for (const part of [
+          "list-units",
+          "invz-deploy-*",
+          "invz-rollback-*",
+          "--state=active,activating,",
+        ])
+          NodeAssert.ok(listed.includes(part), `${why}: ${listed}`);
+      } finally {
+        done();
+      }
+    }
+  },
+);
+
+NodeTest.test(
+  "the runner's setup holds every zone's release lock from before the stop to after the restart, and refuses where one is held",
+  () => {
+    // The lock a deploy and a rollback take (zone.sh's ZONE_LOCK, in /run), each zone that setup.sh's sudo rule names.
+    NodeAssert.match(
+      NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "zone.sh"), "utf8"),
+      /^ZONE_LOCK="\/run\/invz-\$INVAPP_ZONE\.lock"$/m,
+    );
+    const zones = 'printf "inv2a 7490\\ninv3b 7491" > "$ROOT/zones"\n';
+    const probe = (verb: string) =>
+      `if [ "$1" = ${verb} ]; then for z in inv2a inv3b; do flock -n "$ROOT/run/invz-$z.lock" true && echo "$1 $z free" >> "$LOG" || echo "$1 $z held" >> "$LOG"; done; fi`;
+    const held = swapRun(
+      `${zones}hold_zone_locks "$ROOT/zones" "$ROOT/run"\necho new | stage 644 "$ROOT/file"\nback_up\nswitch_runner the.service`,
+      { systemctl: `${probe("stop")}\n${probe("restart")}` },
+    );
+    try {
+      NodeAssert.equal(held.result.status, 0, held.result.stderr);
+      for (const line of [
+        "stop inv2a held",
+        "stop inv3b held",
+        "restart inv2a held",
+        "restart inv3b held",
+      ])
+        NodeAssert.ok(held.result.calls.includes(line), held.result.calls.join("\n"));
+      NodeAssert.ok(
+        held.result.lockFree("inv2a") && held.result.lockFree("inv3b"),
+        "free once setup ends",
+      );
+      NodeAssert.equal(
+        NodeFS.statSync(NodePath.join(held.result.root, "run/invz-inv2a.lock")).mode & 0o777,
+        0o600,
+      );
+    } finally {
+      held.done();
+    }
+    // A deploy holds inv3b's: refused, and nothing is stopped.
+    const taken = swapRun(
+      `${zones}: > "$ROOT/run/invz-inv3b.lock"\nexec 8> "$ROOT/run/invz-inv3b.lock"\nflock -n 8\nhold_zone_locks "$ROOT/zones" "$ROOT/run"\nswitch_runner the.service`,
+    );
+    try {
+      NodeAssert.equal(taken.result.status, 1);
+      NodeAssert.match(
+        taken.result.stderr,
+        /zone inv3b's release lock is held \(a deploy or a rollback\)/u,
+      );
+      NodeAssert.deepEqual(taken.result.calls, []);
+    } finally {
+      taken.done();
+    }
+  },
+);
+
+/** A runner's files as setup.sh stages them, a few: the guard, an egress rule with <rule>, a sudo rule and a script. */
+const stageFiles = (rule: string, script = "#!/usr/bin/env bash\necho deploy\n") =>
+  [
+    'echo before > "$ROOT/deploy"',
+    'stage 755 "$ROOT/guard" < "$ULTRA/nft-load.sh"',
+    `printf 'table inet t {\\n  chain out {\\n    type filter hook output priority 0; policy accept;\\n${rule}\\n  }\\n}\\n' | stage 644 "$ROOT/egress.nft"`,
+    'echo "invci ALL=(root) NOPASSWD: /usr/local/sbin/invz-deploy inv2a *" | stage 440 "$ROOT/sudoers"',
+    `printf '%s' '${script}' | stage 755 "$ROOT/deploy"`,
+    'check_staged "$ROOT/guard" "$ROOT/egress.nft" "$ROOT/sudoers"',
+    "back_up",
+    "switch_runner the.service",
+  ].join("\n");
+
+NodeTest.test(
+  "a staged file that doesn't check leaves every file and the runner as they were",
+  () => {
+    const cases: [string, string, string, number, RegExp][] = [
+      [
+        "an egress rule the guard refuses",
+        "    meta skuid 0 goto confined",
+        "#!/usr/bin/env bash\necho deploy\n",
+        0,
+        /the staged egress rule is refused/u,
+      ],
+      [
+        "a sudo rule visudo refuses",
+        "    meta skuid 1010 goto confined",
+        "#!/usr/bin/env bash\necho deploy\n",
+        1,
+        /the staged sudo rule doesn't check/u,
+      ],
+      [
+        "a script that doesn't parse",
+        "    meta skuid 1010 goto confined",
+        "#!/usr/bin/env bash\nif then\n",
+        0,
+        /deploy as staged doesn't parse \(bash -n\)/u,
+      ],
+    ];
+    for (const [why, rule, script, visudo, said] of cases) {
+      const { result, done } = swapRun(stageFiles(rule, script), { visudo });
+      try {
+        NodeAssert.equal(result.status, 1, why);
+        NodeAssert.match(result.stderr, said, why);
+        NodeAssert.deepEqual(result.calls, [], `${why}: systemctl untouched`);
+        NodeAssert.equal(result.read("deploy"), "before\n", why);
+        for (const file of ["guard", "egress.nft", "sudoers"])
+          NodeAssert.equal(result.read(file), null, `${why}: ${file}`);
+      } finally {
+        done();
+      }
+    }
+    // All checked: each in place, the runner stopped once, reloaded, restarted.
+    const { result, done } = swapRun(stageFiles("    meta skuid 1010 goto confined"));
+    try {
+      NodeAssert.equal(result.status, 0, result.stderr);
+      NodeAssert.equal(result.read("deploy"), "#!/usr/bin/env bash\necho deploy\n");
+      NodeAssert.equal(NodeFS.statSync(NodePath.join(result.root, "sudoers")).mode & 0o777, 0o440);
+      NodeAssert.deepEqual(result.calls, [
+        "systemctl is-active --quiet the.service",
+        "systemctl stop the.service",
+        "systemctl daemon-reload",
+        "systemctl enable --quiet the.service",
+        "systemctl restart the.service",
+        "systemctl is-active --quiet the.service",
+      ]);
+      NodeAssert.deepEqual(
+        NodeFS.readdirSync(result.root).filter((name) => name.endsWith(".invz-new")),
+        [],
+      );
+    } finally {
+      done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a failure or an end after the runner stopped puts the files before back and restarts the runner on them",
+  () => {
+    const body = (check = "") =>
+      [
+        'echo before > "$ROOT/kept"',
+        'echo new | stage 644 "$ROOT/kept"',
+        'echo new | stage 644 "$ROOT/added"',
+        "back_up",
+        `${check}switch_runner the.service ${check === "" ? "" : "fails"}`,
+      ].join("\n");
+    const firstOnly = (verb: string, then: string) =>
+      `if [ "$1" = ${verb} ] && [ ! -e "$ROOT/.${verb}-once" ]; then : > "$ROOT/.${verb}-once"; ${then}; fi`;
+    const cases: [string, string, { systemctl?: string }][] = [
+      ["its restart fails", body(), { systemctl: firstOnly("restart", "exit 1") }],
+      [
+        "it doesn't stay up",
+        body(),
+        {
+          systemctl: [
+            'if [ "$1" = is-active ] && [ -e "$ROOT/.restarted" ] && [ ! -e "$ROOT/.down" ]; then : > "$ROOT/.down"; exit 3; fi',
+            'if [ "$1" = restart ]; then : > "$ROOT/.restarted"; fi',
+          ].join("\n"),
+        },
+      ],
+      ["a check after it fails", body("fails() { false; }\n"), {}],
+      [
+        "setup is ended mid-way (its ssh gone)",
+        body(),
+        { systemctl: firstOnly("daemon-reload", 'kill -HUP "$PPID"') },
+      ],
+    ];
+    for (const [why, script, stubs] of cases) {
+      const { result, done } = swapRun(script, stubs);
+      try {
+        NodeAssert.equal(result.status, 1, `${why}: ${result.stderr}`);
+        NodeAssert.match(
+          result.stderr,
+          /the files before go back, and the\.service restarts on them/u,
+          why,
+        );
+        NodeAssert.match(result.stderr, /the\.service runs again, on the files before/u, why);
+        NodeAssert.equal(result.read("kept"), "before\n", why);
+        NodeAssert.equal(result.read("added"), null, `${why}: a file that wasn't there goes`);
+        NodeAssert.ok(result.calls.includes("systemctl stop the.service"), why);
+        const last = result.calls.lastIndexOf("systemctl restart the.service");
+        NodeAssert.ok(
+          last > result.calls.lastIndexOf("systemctl daemon-reload"),
+          `${why}: reloaded, then restarted`,
+        );
+        NodeAssert.equal(result.calls.at(-1), "systemctl is-active --quiet the.service", why);
+      } finally {
+        done();
+      }
+    }
+  },
+);
+
+NodeTest.test(
+  "an incomplete restore leaves the runner stopped on it, and keeps the files before with a way to put them back",
+  () => {
+    // The restart fails, then a file before can't go back: a stand-in mv refuses that one destination while $ROOT/.locked
+    // is there (root passes a read-only folder, so the failure is the command's, the same as root or not).
+    const mv = NodeChildProcess.spawnSync("sh", ["-c", "command -v mv"], {
+      encoding: "utf8",
+    }).stdout.trim();
+    const { result, done } = swapRun(
+      [
+        'mkdir -p "$ROOT/sub"',
+        'echo before > "$ROOT/kept"',
+        'echo before > "$ROOT/sub/locked"',
+        'echo new | stage 644 "$ROOT/kept"',
+        'echo new | stage 644 "$ROOT/sub/locked"',
+        "back_up",
+        'switch_runner the.service || { echo "kept=${KEEP_STAGE:-}"; exit 1; }',
+      ].join("\n"),
+      {
+        systemctl:
+          'if [ "$1" = restart ] && [ ! -e "$ROOT/.locked" ]; then : > "$ROOT/.locked"; exit 1; fi',
+        tools: {
+          mv:
+            "#!/bin/sh\nfor last; do :; done\n" +
+            'if [ -e "$ROOT/.locked" ] && [ "$last" = "$ROOT/sub/locked" ]; then echo "mv: refused $last" >&2; exit 1; fi\n' +
+            `exec ${mv} "$@"\n`,
+        },
+      },
+    );
+    try {
+      NodeAssert.equal(result.status, 1, result.stderr);
+      NodeAssert.match(result.stdout, /^kept=1$/mu, "setup.sh's exit keeps the stage");
+      NodeAssert.match(
+        result.stderr,
+        /the runner is stopped on a partial set; a person restores from \/.+\/before \(bash \/.+\/restore\.sh puts every file before back\)/u,
+      );
+      // No restart after the failed restore, and the unit left stopped.
+      const failed = result.calls.indexOf("systemctl restart the.service");
+      NodeAssert.deepEqual(result.calls.slice(failed + 1), ["systemctl stop the.service"]);
+      NodeAssert.equal(result.read("kept"), "before\n", "what could go back did");
+      NodeAssert.equal(result.read("sub/locked"), "new\n");
+      // restore.sh, while that file still can't go back: it does the rest, and fails naming it.
+      const stage = /restores from (\/\S+)\/before/u.exec(result.stderr)![1]!;
+      const restore = () =>
+        NodeChildProcess.spawnSync("bash", [NodePath.join(stage, "restore.sh")], {
+          encoding: "utf8",
+          env: { PATH: `${result.bin}:/usr/bin:/bin`, ROOT: result.root },
+        });
+      const partial = restore();
+      NodeAssert.equal(partial.status, 1, partial.stdout + partial.stderr);
+      NodeAssert.match(
+        partial.stderr,
+        new RegExp(`^not put back: ${result.root}/sub/locked$`, "mu"),
+      );
+      NodeAssert.match(partial.stderr, /still a partial set: put those back, then run this again/u);
+      NodeAssert.doesNotMatch(partial.stdout, /every file before is back/u);
+      // Once it can, the same script puts every file back and says so.
+      NodeFS.rmSync(NodePath.join(result.root, ".locked"));
+      const back = restore();
+      NodeAssert.equal(back.status, 0, back.stderr);
+      NodeAssert.match(back.stdout, /^every file before is back/mu);
+      NodeAssert.equal(result.read("sub/locked"), "before\n");
+      NodeAssert.equal(result.read("kept"), "before\n");
+    } finally {
+      done();
+    }
+    // setup.sh's exit removes the stage only where no partial restore needs it.
+    const setup = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "runner/setup.sh"), "utf8");
+    NodeAssert.match(
+      setup,
+      /^trap '\[ -z "\$T" \] \|\| rm -rf "\$T"; \[ -z "\$STAGE" \] \|\| \[ -n "\$\{KEEP_STAGE:-\}" \] \|\| rm -rf "\$STAGE"' EXIT$/mu,
+    );
+  },
+);
+
+NodeTest.test("invz-rollback refuses --from without a release after it, before anything", () => {
+  const fake = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-rollback-args-"));
+  try {
+    // As root by a stand-in id, in its own unit: the arguments are the first thing read after that.
+    NodeFS.writeFileSync(NodePath.join(fake, "id"), "#!/bin/sh\necho 0\n", { mode: 0o755 });
+    for (const args of [["--now", "--from", ""], ["--from", ""], ["--from"], ["--now", "--from"]]) {
+      const ran = NodeChildProcess.spawnSync(
+        "bash",
+        [NodePath.join(ULTRA_DIR, "runner/rollback.sh"), "t1", ...args],
+        { encoding: "utf8", env: { PATH: `${fake}:/usr/bin:/bin`, INVZ_OWN_UNIT: "1" } },
+      );
+      NodeAssert.equal(ran.status, 2, `${JSON.stringify(args)}: ${ran.stderr}`);
+      NodeAssert.match(ran.stderr, /^usage: invz-rollback <zone> \[--now\] \[--from <sha>\]$/mu);
+    }
+  } finally {
+    NodeFS.rmSync(fake, { recursive: true, force: true });
+  }
+});
+
+NodeTest.test(
+  "a signal in the middle of the recovery never lets setup.sh's exit take the stage away",
+  () => {
+    // The restart fails, so the files before go back; a TERM arrives while the first one moves (setup.sh's ssh gone).
+    const mv = NodeChildProcess.spawnSync("sh", ["-c", "command -v mv"], {
+      encoding: "utf8",
+    }).stdout.trim();
+    const { result, done } = swapRun(
+      [
+        'echo before > "$ROOT/kept"',
+        'echo new | stage 644 "$ROOT/kept"',
+        "back_up",
+        // setup.sh's EXIT trap, as it decides.
+        `trap '[ -n "\${KEEP_STAGE:-}" ] && echo "stage kept" || echo "stage removed"' EXIT`,
+        "switch_runner the.service",
+      ].join("\n"),
+      {
+        systemctl:
+          'if [ "$1" = restart ] && [ ! -e "$ROOT/.recovering" ]; then : > "$ROOT/.recovering"; exit 1; fi',
+        tools: {
+          mv:
+            "#!/bin/sh\nfor last; do :; done\n" +
+            'if [ -e "$ROOT/.recovering" ] && [ "$last" = "$ROOT/kept" ] && [ ! -e "$ROOT/.signalled" ]; then : > "$ROOT/.signalled"; kill -TERM "$PPID"; fi\n' +
+            `exec ${mv} "$@"\n`,
+        },
+      },
+    );
+    try {
+      NodeAssert.ok(
+        NodeFS.existsSync(NodePath.join(result.root, ".signalled")),
+        "the signal came mid-recovery",
+      );
+      NodeAssert.match(result.stdout, /^stage kept$/mu, result.stdout + result.stderr);
+    } finally {
+      done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a runner that can't be stopped for the recovery changes no file, and keeps the stage",
+  () => {
+    const { result, done } = swapRun(
+      [
+        'echo before > "$ROOT/kept"',
+        'echo new | stage 644 "$ROOT/kept"',
+        "back_up",
+        'switch_runner the.service || { echo "kept=${KEEP_STAGE:-}"; exit 1; }',
+      ].join("\n"),
+      {
+        // The restart fails; then the stop the recovery asks for fails too.
+        systemctl: [
+          'if [ "$1" = restart ] && [ ! -e "$ROOT/.recovering" ]; then : > "$ROOT/.recovering"; exit 1; fi',
+          'if [ "$1" = stop ] && [ -e "$ROOT/.recovering" ]; then exit 1; fi',
+        ].join("\n"),
+      },
+    );
+    try {
+      NodeAssert.equal(result.status, 1, result.stderr);
+      NodeAssert.match(result.stdout, /^kept=1$/mu);
+      NodeAssert.match(
+        result.stderr,
+        /^the\.service couldn't be stopped: files left unchanged; stage kept at \/\S+$/mu,
+      );
+      // Nothing of the recovery ran past the stop: no file back, no reload, no restart.
+      NodeAssert.equal(result.read("kept"), "new\n");
+      const failed = result.calls.lastIndexOf("systemctl stop the.service");
+      NodeAssert.deepEqual(result.calls.slice(failed + 1), []);
+    } finally {
+      done();
+    }
   },
 );

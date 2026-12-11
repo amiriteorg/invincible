@@ -4,6 +4,8 @@
 // microVM replaces this file alone. It never throws: a command that can't start comes back with its error.
 import * as NodeChildProcess from "node:child_process";
 
+import { execGit, routedProject } from "./host-git.mjs";
+
 const KEEP_BYTES = 64 * 1024;
 const GRACE_MS = 3000;
 // The server's secrets stay out of the checks, and so out of their output, which goes to the agent.
@@ -31,12 +33,16 @@ export const environment = () =>
 
 /** What is checked: the commit, and whether the tree holds nothing beside it. A tree git can't read is no commit, unclean. */
 export function readTree(cwd) {
+  const env = environment();
   const git = (args) =>
-    new Promise((resolve) =>
-      NodeChildProcess.execFile("git", args, { cwd, env: environment() }, (error, stdout) =>
-        resolve(error ? null : stdout),
-      ),
-    );
+    new Promise((resolve) => {
+      try {
+        execGit(cwd, args, env, (error, stdout) => resolve(error ? null : stdout));
+      } catch {
+        // Refused (a routed project's git that could read what its VM wrote): no commit, as any tree git can't read.
+        resolve(null);
+      }
+    });
   return Promise.all([
     git(["rev-parse", "HEAD"]),
     git(["status", "--porcelain", "--untracked-files=all"]),
@@ -47,6 +53,26 @@ export function readTree(cwd) {
 }
 
 export function runChecks({ command, cwd, timeoutMs, signal }) {
+  // A routed project's checks run what its VM wrote: on the host, never, until they run in its VM (sandbox step 4).
+  let refused = null;
+  try {
+    const project = routedProject(cwd);
+    if (project !== null) {
+      refused = `${cwd} is ${project}'s, whose agents run in its microVM: its checks would run on the host, so they're refused until they run in the VM`;
+    }
+  } catch (error) {
+    refused = error.message;
+  }
+  if (refused !== null) {
+    return Promise.resolve({
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      error: `invz-vm: ${refused}`,
+      output: "",
+      durationMs: 0,
+    });
+  }
   return new Promise((resolve) => {
     const started = Date.now();
     let output = Buffer.alloc(0);

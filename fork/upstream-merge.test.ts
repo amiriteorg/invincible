@@ -50,14 +50,14 @@ const lines = (from: number, to: number, change: Readonly<Record<number, string>
     .map((line) => `${line}\n`)
     .join("");
 
-/** FORK.md as the script reads it: the table of upstream files the fork edits, and its count. */
+/** FORK.md as the script reads it: the table of upstream files the fork edits. */
 const forkMd = (edited: ReadonlyArray<string>) =>
   [
     "# The fork",
     "",
     "## Upstream files edited",
     "",
-    `${edited.length} files, one row each.`,
+    "One row each.",
     "",
     "| File | Why |",
     "| ---- | --- |",
@@ -193,6 +193,32 @@ NodeTest.test("every file under .github/ read as it is passes the check", () => 
   NodeAssert.match(checked.stdout, /^\.github\/: 3 files, 0 of them unread$/m);
 });
 
+NodeTest.test(
+  "two branches that each list a file they edit merge cleanly, and the merge passes the check",
+  () => {
+    const files = ["a.txt", "k.txt", "m.txt", "r.txt", "w.txt"];
+    const { fork } = world({
+      upstream: Object.fromEntries([...files, "b.txt", "y.txt"].map((file) => [file, "one\n"])),
+      fork: Object.fromEntries(files.map((file) => [file, "the fork's\n"])),
+      edited: files,
+      reviewed: {},
+    });
+    const branch = (name: string, file: string) => {
+      git(fork, "switch", "-qc", name, "main");
+      write(fork, { [file]: "the fork's\n", "FORK.md": forkMd([...files, file].toSorted()) });
+      git(fork, "commit", "-qam", `${name} edits ${file}`);
+    };
+    branch("one", "b.txt");
+    branch("two", "y.txt");
+    git(fork, "switch", "-q", "main");
+    git(fork, "merge", "-q", "--no-edit", "one");
+    git(fork, "merge", "-q", "--no-edit", "two");
+    const checked = merge(fork, "--check");
+    NodeAssert.equal(checked.status, 0, checked.stdout + checked.stderr);
+    NodeAssert.match(checked.stdout, /^upstream files edited: 7$/m);
+  },
+);
+
 for (const [why, files, named] of [
   [
     "adds a workflow",
@@ -240,6 +266,120 @@ for (const [why, files, named] of [
     const checked = merge(fork, "--check");
     NodeAssert.equal(checked.status, 0, checked.stdout + checked.stderr);
   });
+
+// --check type-checks fork/workflows with the repository's own compiler, which the daily sync's merge job (Node alone)
+// hasn't installed: there this test has nothing to run the check with.
+const TSGO = NodePath.join(import.meta.dirname, "..", "node_modules", ".bin", "effect-tsgo");
+
+NodeTest.test(
+  "--check fails where the fork's workflows don't type-check, by file and line, and passes where they do",
+  NodeFS.existsSync(TSGO) ? {} : { skip: "the repository's dependencies aren't installed" },
+  () => {
+    const { fork } = world({
+      upstream: { "a.txt": "one\n" },
+      edited: ["a.txt"],
+      fork: {
+        "a.txt": "one, the fork's\n",
+        "fork/workflows/tsconfig.json": `${JSON.stringify({
+          compilerOptions: { strict: true, noEmit: true, types: [] },
+          include: ["*.ts"],
+        })}\n`,
+        "fork/workflows/flow.ts": "export const runs: number = 1;\n",
+      },
+      reviewed: {},
+    });
+    // The compiler the check runs is the repository's: here, this checkout's.
+    NodeFS.symlinkSync(
+      NodePath.join(import.meta.dirname, "..", "node_modules"),
+      NodePath.join(fork, "node_modules"),
+    );
+    const typed = merge(fork, "--check");
+    NodeAssert.equal(typed.status, 0, typed.stdout + typed.stderr);
+    NodeAssert.match(typed.stdout, /^fork\/workflows: type-checked$/m);
+
+    write(fork, { "fork/workflows/flow.ts": 'export const runs: number = "one";\n' });
+    git(fork, "commit", "-qam", "a type error");
+    const wrong = merge(fork, "--check");
+    NodeAssert.equal(wrong.status, 1, wrong.stdout + wrong.stderr);
+    NodeAssert.match(wrong.stdout, /^ {2}fork\/workflows\/flow\.ts\(1,14\): error TS2322: /m);
+    NodeAssert.match(wrong.stdout, /^merge checks failed$/m);
+
+    // No tsconfig is no pass, and no compiler isn't either.
+    git(fork, "rm", "-q", "fork/workflows/tsconfig.json");
+    git(fork, "commit", "-qm", "no tsconfig");
+    const unconfigured = merge(fork, "--check");
+    NodeAssert.equal(unconfigured.status, 1, unconfigured.stdout + unconfigured.stderr);
+    NodeAssert.match(unconfigured.stdout, /^fork\/workflows doesn't type-check /m);
+    NodeFS.rmSync(NodePath.join(fork, "node_modules"));
+    const untyped = merge(fork, "--check");
+    NodeAssert.equal(untyped.status, 1, untyped.stdout + untyped.stderr);
+    NodeAssert.match(untyped.stdout, /fork\/workflows can't be type-checked: .*vp i/);
+  },
+);
+
+NodeTest.test(
+  "--check fails where an upstream sync moves a server module the workflows' globals import, under the fork's own config",
+  NodeFS.existsSync(TSGO) ? {} : { skip: "the repository's dependencies aren't installed" },
+  () => {
+    // fork/workflows/tsconfig.json as it is, but for its `extends`: what it checks, and how, with the base's skipLibCheck,
+    // which takes no error from a .d.ts, an import it can't resolve among them. The globals' file is named as the fork's.
+    const workflows = NodePath.join(import.meta.dirname, "workflows");
+    const config = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(workflows, "tsconfig.json"), "utf8").replace(
+        /^\s*\/\/.*$/gm,
+        "",
+      ),
+    );
+    const globals = NodeFS.readdirSync(NodePath.join(workflows, "types")).find((name) =>
+      name.startsWith("globals."),
+    )!;
+    const { up, fork } = world({
+      upstream: { "a.txt": "one\n", "server/api.ts": 'export const name: string = "api";\n' },
+      edited: ["a.txt"],
+      fork: {
+        "a.txt": "one, the fork's\n",
+        "fork/workflows/tsconfig.json": `${JSON.stringify({
+          compilerOptions: {
+            ...config.compilerOptions,
+            strict: true,
+            noEmit: true,
+            types: [],
+            skipLibCheck: true,
+            module: "NodeNext",
+            moduleResolution: "NodeNext",
+            allowImportingTsExtensions: true,
+          },
+          include: config.include,
+          exclude: config.exclude,
+        })}\n`,
+        [`fork/workflows/types/${globals}`]:
+          'import * as Api from "../../../server/api.ts";\n\ndeclare global {\n  const T3: typeof Api;\n}\n',
+        "fork/workflows/flow.ts": "export const named: string = T3.name;\n",
+      },
+      reviewed: {},
+    });
+    NodeFS.symlinkSync(
+      NodePath.join(import.meta.dirname, "..", "node_modules"),
+      NodePath.join(fork, "node_modules"),
+    );
+    const typed = merge(fork, "--check");
+    NodeAssert.equal(typed.status, 0, typed.stdout + typed.stderr);
+
+    // The daily sync (Node alone, no type-check) takes upstream's move; the Fork job's --check after it must see it.
+    upstreamCommits(up, {}, { "server/api.ts": "server/moved.ts" });
+    const synced = merge(fork);
+    NodeAssert.equal(synced.status, 0, synced.stdout + synced.stderr);
+    const checked = merge(fork, "--check");
+    NodeAssert.equal(checked.status, 1, checked.stdout + checked.stderr);
+    NodeAssert.match(
+      checked.stdout,
+      new RegExp(
+        `^ {2}fork/workflows/types/${globals.replaceAll(".", "\\.")}\\(1,\\d+\\): error TS2307: `,
+        "m",
+      ),
+    );
+  },
+);
 
 // fork/sync-ultra.sh --baseline runs these tests on upstream's own tree with fork/ alone: there is no FORK.md, and .github/
 // is upstream's, which no list of the fork's holds. Only there is FORK.md missing.

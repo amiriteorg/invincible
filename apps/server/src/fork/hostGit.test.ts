@@ -1,0 +1,1147 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+
+import * as ServerConfig from "../config.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
+import { gitVersionVerdict, routedRun } from "./hostGit.ts";
+import { RouteOwner, RouteTop } from "./vmScope.ts";
+
+const ME = process.getuid?.() ?? 0;
+
+// No git here reads the machine's own config: the user's is one the tests write, and the system's none.
+const USER_CONFIG = NodePath.join(
+  NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "host-git-user-"))),
+  "gitconfig",
+);
+const before = { system: process.env.GIT_CONFIG_NOSYSTEM, global: process.env.GIT_CONFIG_GLOBAL };
+// Someone to commit as, which git checks before any hook or signing: a host whose name has no domain (CI's, Ultra's)
+// has git refuse every commit with no identity before either, so a test that it ran neither would prove nothing.
+const IDENTITY = "[user]\n\tname = t\n\temail = t@t\n";
+beforeAll(() => {
+  NodeFS.writeFileSync(USER_CONFIG, IDENTITY);
+  process.env.GIT_CONFIG_NOSYSTEM = "1";
+  process.env.GIT_CONFIG_GLOBAL = USER_CONFIG;
+});
+afterAll(() => {
+  for (const [name, value] of [
+    ["GIT_CONFIG_NOSYSTEM", before.system],
+    ["GIT_CONFIG_GLOBAL", before.global],
+  ] as const) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+});
+
+const git = (cwd: string, ...args: ReadonlyArray<string>) =>
+  NodeChildProcess.execFileSync(
+    "git",
+    ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args],
+    { cwd, encoding: "utf8" },
+  ).trim();
+
+/** A zone's projects folder with one routed project, a repository, and a stand-in for root's route file. */
+function world(gitAllow?: { worktreeConfig?: boolean; submodules?: ReadonlyArray<string> }) {
+  const root = NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "host-git-")));
+  const projects = NodePath.join(root, "projects");
+  const project = NodePath.join(projects, "web");
+  const other = NodePath.join(projects, "other");
+  NodeFS.mkdirSync(NodePath.join(projects, ".worktrees", "web"), { recursive: true });
+  for (const one of [project, other]) {
+    NodeFS.mkdirSync(one, { recursive: true });
+    git(one, "init", "-q", "-b", "main");
+    NodeFS.writeFileSync(NodePath.join(one, "file.txt"), "base\n");
+    git(one, "add", "file.txt");
+    git(one, "commit", "-q", "-m", "base");
+  }
+  const client = NodePath.join(root, "client.py");
+  NodeFS.writeFileSync(client, "# the broker's client\n", { mode: 0o644 });
+  const routeFile = NodePath.join(root, "vm-route.json");
+  NodeFS.writeFileSync(
+    routeFile,
+    JSON.stringify({
+      client,
+      socket: NodePath.join(root, "vm.sock"),
+      routes: [{ project, argv: ["invincible-agent", "acp"], ...(gitAllow ? { gitAllow } : {}) }],
+    }),
+    { mode: 0o644 },
+  );
+  /** A command the repository's config or attributes could name: it leaves `name` behind if it ever runs. */
+  const trap = (name: string, exitCode = 1) => {
+    const marker = NodePath.join(root, `${name}-ran`);
+    const script = NodePath.join(root, `${name}.sh`);
+    NodeFS.writeFileSync(script, `#!/bin/sh\ntouch ${JSON.stringify(marker)}\nexit ${exitCode}\n`, {
+      mode: 0o755,
+    });
+    return { script, ran: () => NodeFS.existsSync(marker) };
+  };
+  return { root, projects, project, other, routeFile, trap };
+}
+
+const vcsLayer = VcsProcess.layer.pipe(Layer.provide(NodeServices.layer));
+
+/** T3's own git (VcsProcess) as it would run in `world`: routed by its route file, or as it is. */
+const hostGit = (routeFile: string | null) =>
+  Effect.gen(function* () {
+    const vcs = yield* Effect.service(VcsProcess.VcsProcess);
+    const platform = yield* HostProcess.Platform;
+    return {
+      run: (
+        cwd: string,
+        args: ReadonlyArray<string>,
+        extra: Partial<VcsProcess.VcsProcessInput> = {},
+      ) =>
+        routedRun(vcs.run, {
+          routeFile,
+          owner: ME,
+          // Its world's own folder, which holds the route file, as the walk's top (vmScope.ts, trustedFolders).
+          top: routeFile === null ? "/" : NodePath.dirname(routeFile),
+          platform,
+          configEnv: VcsProcess.gitConfigEnv,
+        })({
+          operation: "HostGit.test",
+          command: "git",
+          args,
+          cwd,
+          allowNonZeroExit: true,
+          ...extra,
+        }),
+    };
+  }).pipe(Effect.provide(vcsLayer));
+
+const driverLayer = GitVcsDriver.layer.pipe(
+  Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-host-git-" })),
+  Layer.provideMerge(VcsProcess.layer),
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+);
+
+/** T3's own git (GitVcsDriver, which spawns git itself) in a zone whose unit names `routeFile`. */
+const withDriver = <A, E>(
+  routeFile: string,
+  body: (driver: GitVcsDriver.GitVcsDriver["Service"]) => Effect.Effect<A, E>,
+) =>
+  Effect.flatMap(Effect.service(GitVcsDriver.GitVcsDriver), body).pipe(
+    Effect.provide(driverLayer),
+    Effect.provideService(HostProcess.Environment, { ...process.env, INVAPP_VM_ROUTE: routeFile }),
+    Effect.provideService(RouteOwner, ME),
+    Effect.provideService(RouteTop, NodePath.dirname(routeFile)),
+  );
+
+const [gitMajor, gitMinor] = /git version (\d+)\.(\d+)/
+  .exec(NodeChildProcess.execFileSync("git", ["--version"], { encoding: "utf8" }))!
+  .slice(1, 3)
+  .map(Number);
+// Git 2.54 and later also run the hooks a config names (`hook.<name>.command`).
+const CONFIGURED_HOOKS = gitMajor! > 2 || (gitMajor === 2 && gitMinor! >= 54);
+
+const refusal = (exit: { readonly _tag: string }, why: RegExp) => {
+  assert.equal(exit._tag, "Failure", "not refused");
+  const text = JSON.stringify(exit);
+  assert.match(text, /"exitCode":78/);
+  assert.match(text, /invz-vm: /);
+  assert.match(text, why);
+};
+
+describe("host git in a routed project needs git 2.41", () => {
+  it("refuses 2.40, which reads a worktree's attributes whatever GIT_ATTR_SOURCE says", () => {
+    assert.match(
+      gitVersionVerdict("git version 2.40.4").tooOld ?? "",
+      /git version 2\.40\.4, reads a worktree's attributes whatever it's told: it needs git 2\.41 or later/,
+    );
+    assert.isNull(gitVersionVerdict("git version 2.41.0").tooOld);
+    assert.isNull(gitVersionVerdict("git version 3.0.0").tooOld);
+  });
+});
+
+describe("host git in a routed project runs nothing the VM could have written", () => {
+  it.effect(
+    "no hook, no fsmonitor, no external diff, no ssh command, credential helper or gpg",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const routed = yield* hostGit(w.routeFile);
+        const hook = w.trap("pre-commit");
+        NodeFS.copyFileSync(hook.script, NodePath.join(w.project, ".git", "hooks", "pre-commit"));
+        NodeFS.chmodSync(NodePath.join(w.project, ".git", "hooks", "pre-commit"), 0o755);
+        const fsmonitor = w.trap("fsmonitor");
+        const diff = w.trap("diff-external");
+        const ssh = w.trap("ssh-command");
+        const credential = w.trap("credential-helper");
+        const gpg = w.trap("gpg-program");
+        git(w.project, "config", "core.fsmonitor", fsmonitor.script);
+        git(w.project, "config", "diff.external", diff.script);
+        git(w.project, "config", "core.sshCommand", ssh.script);
+        git(w.project, "config", "credential.helper", `!${credential.script}`);
+        git(w.project, "config", "gpg.program", gpg.script);
+        NodeFS.writeFileSync(NodePath.join(w.project, "file.txt"), "changed\n");
+
+        yield* routed.run(w.project, ["status", "--porcelain"]);
+        const diffed = yield* routed.run(w.project, ["diff"]);
+        assert.equal(diffed.exitCode, 0, diffed.stderr);
+        assert.include(diffed.stdout, "+changed");
+        // The host's own ssh command, which routed git uses in place of the repository's: a trap of the test's, so no ssh
+        // runs, and its running shows git got as far as ssh.
+        const hostSsh = w.trap("host-ssh-command");
+        yield* Effect.acquireUseRelease(
+          Effect.sync(() =>
+            NodeFS.writeFileSync(
+              USER_CONFIG,
+              `${IDENTITY}[core]\n\tsshCommand = ${hostSsh.script}\n`,
+            ),
+          ),
+          // An inherited GIT_SSH_COMMAND outranks every config's (vp hands it to tests): none for this call.
+          () =>
+            routed.run(w.project, ["ls-remote", "ssh://host.invalid/x.git"], {
+              env: { GIT_SSH_COMMAND: undefined, GIT_SSH: undefined },
+            }),
+          () => Effect.sync(() => NodeFS.writeFileSync(USER_CONFIG, IDENTITY)),
+        );
+        assert.isTrue(hostSsh.ran(), "the host's own ssh command, in the repository's place");
+        yield* routed.run(w.project, ["credential", "fill"], {
+          stdin: "protocol=https\nhost=host.invalid\n\n",
+          env: { GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "" },
+        });
+        // Past the hook, which a trap here fails, so signing is reached.
+        yield* routed.run(w.project, ["commit", "-S", "--no-verify", "-q", "-am", "signed?"]);
+        // It must get past where hooks run: a commit refused before them would leave the hook unrun all the same.
+        const plain = yield* routed.run(w.project, [
+          "commit",
+          "--no-gpg-sign",
+          "-q",
+          "-am",
+          "plain",
+        ]);
+        assert.equal(plain.exitCode, 0, plain.stderr);
+
+        assert.deepStrictEqual(
+          {
+            fsmonitor: fsmonitor.ran(),
+            "diff.external": diff.ran(),
+            "core.sshCommand": ssh.ran(),
+            "credential.helper": credential.ran(),
+            "gpg.program": gpg.ran(),
+            "pre-commit hook": hook.ran(),
+          },
+          {
+            fsmonitor: false,
+            "diff.external": false,
+            "core.sshCommand": false,
+            "credential.helper": false,
+            "gpg.program": false,
+            "pre-commit hook": false,
+          },
+        );
+      }),
+  );
+
+  it.effect("no merge driver, filter or textconv a worktree's attributes name", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const routed = yield* hostGit(w.routeFile);
+      const merge = w.trap("merge-driver");
+      const clean = w.trap("clean-filter");
+      const textconv = w.trap("textconv");
+      git(w.project, "checkout", "-q", "-b", "side");
+      NodeFS.writeFileSync(NodePath.join(w.project, "file.txt"), "side\n");
+      git(w.project, "commit", "-q", "-am", "side");
+      git(w.project, "checkout", "-q", "main");
+      NodeFS.writeFileSync(NodePath.join(w.project, "file.txt"), "main\n");
+      git(w.project, "commit", "-q", "-am", "main");
+      NodeFS.writeFileSync(
+        NodePath.join(w.project, ".gitattributes"),
+        "* merge=evil filter=evil diff=evil\n",
+      );
+      git(w.project, "config", "merge.evil.driver", merge.script);
+      git(w.project, "config", "filter.evil.clean", clean.script);
+      git(w.project, "config", "diff.evil.textconv", textconv.script);
+
+      NodeFS.writeFileSync(NodePath.join(w.project, "file.txt"), "main, changed\n");
+      yield* routed.run(w.project, ["status", "--porcelain"]);
+      // It must get as far as a diff's textconv: a diff that died first would leave it unrun all the same.
+      const diffed = yield* routed.run(w.project, ["diff"]);
+      assert.equal(diffed.exitCode, 0, diffed.stderr);
+      assert.include(diffed.stdout, "+main, changed");
+      git(w.project, "checkout", "-q", "--", "file.txt");
+      yield* routed.run(w.project, ["merge", "-q", "--no-edit", "side"]);
+
+      assert.deepStrictEqual(
+        { "merge driver": merge.ran(), "clean filter": clean.ran(), textconv: textconv.ran() },
+        { "merge driver": false, "clean filter": false, textconv: false },
+      );
+    }),
+  );
+});
+
+describe("T3's own git (GitVcsDriver) in a routed project runs no hook", () => {
+  const HOOKS = [
+    "pre-commit",
+    "commit-msg",
+    "post-commit",
+    "post-checkout",
+    "reference-transaction",
+  ];
+  /** Every hook armed in `project`, a hook its config names, and an fsmonitor: which of them ran. */
+  const armed = (w: ReturnType<typeof world>, project: string, label: string) => {
+    const hooks = HOOKS.map((name) => {
+      const hook = w.trap(`${label}-${name}`, 0);
+      const at = NodePath.join(project, ".git", "hooks", name);
+      NodeFS.copyFileSync(hook.script, at);
+      NodeFS.chmodSync(at, 0o755);
+      return [name, hook] as const;
+    });
+    const configured = w.trap(`${label}-configured`, 0);
+    git(project, "config", "hook.trap.command", configured.script);
+    git(project, "config", "--add", "hook.trap.event", "pre-commit");
+    git(project, "config", "--add", "hook.trap.event", "post-checkout");
+    git(project, "config", "user.name", "t");
+    git(project, "config", "user.email", "t@t");
+    git(project, "config", "commit.gpgsign", "false");
+    const fsmonitor = w.trap(`${label}-fsmonitor`);
+    git(project, "config", "core.fsmonitor", fsmonitor.script);
+    // A hooks folder a call names on git's command line, as the driver does for push hooks someone approved.
+    const hooksPath = NodePath.join(w.root, `${label}-hooks`);
+    const named = w.trap(`${label}-named-hooks-path`, 0);
+    NodeFS.mkdirSync(hooksPath);
+    NodeFS.copyFileSync(named.script, NodePath.join(hooksPath, "pre-commit"));
+    NodeFS.chmodSync(NodePath.join(hooksPath, "pre-commit"), 0o755);
+    return {
+      hooksPath,
+      ran: () => ({
+        ...Object.fromEntries(hooks.map(([name, hook]) => [name, hook.ran()])),
+        "configured hook": configured.ran(),
+        fsmonitor: fsmonitor.ran(),
+        "hooks path on the command line": named.ran(),
+      }),
+    };
+  };
+  /** What the UI does there: a status, a commit, a thread's worktree, and a commit naming its own hooks. */
+  const fromTheUi =
+    (project: string, thread: string, hooksPath: string) =>
+    (driver: GitVcsDriver.GitVcsDriver["Service"]) =>
+      Effect.gen(function* () {
+        NodeFS.writeFileSync(NodePath.join(project, "file.txt"), "changed\n");
+        const execute = (args: ReadonlyArray<string>) =>
+          driver.execute({ operation: "HostGit.test", cwd: project, args });
+        yield* execute(["status", "--porcelain"]);
+        yield* execute(["add", "file.txt"]);
+        yield* driver.commit(project, "from the UI", "");
+        yield* execute(["worktree", "add", "-q", "-b", "thread", thread]);
+        const own = [
+          "-c",
+          `core.hooksPath=${hooksPath}`,
+          "commit",
+          "--allow-empty",
+          "-q",
+          "-m",
+          "own",
+        ];
+        yield* execute(own);
+      });
+
+  it.effect("a commit from the UI, a thread's worktree and a status run none of them", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const routed = armed(w, w.project, "routed");
+      const unrouted = armed(w, w.other, "unrouted");
+      const thread = NodePath.join(w.projects, ".worktrees", "web", "thread");
+      yield* withDriver(w.routeFile, fromTheUi(w.project, thread, routed.hooksPath));
+      const otherThread = NodePath.join(w.root, "other-thread");
+      yield* withDriver(w.routeFile, fromTheUi(w.other, otherThread, unrouted.hooksPath));
+
+      assert.deepStrictEqual(routed.ran(), {
+        ...Object.fromEntries(HOOKS.map((name) => [name, false])),
+        "configured hook": false,
+        fsmonitor: false,
+        "hooks path on the command line": false,
+      });
+      assert.equal(git(w.project, "log", "-2", "--format=%s"), "own\nfrom the UI");
+      assert.equal(NodeFS.readFileSync(NodePath.join(thread, "file.txt"), "utf8"), "changed\n");
+      // The same calls in a project no route names run every one, as before.
+      assert.deepStrictEqual(unrouted.ran(), {
+        ...Object.fromEntries(HOOKS.map((name) => [name, true])),
+        "configured hook": CONFIGURED_HOOKS,
+        fsmonitor: true,
+        "hooks path on the command line": true,
+      });
+    }),
+  );
+
+  it.effect("a worktree its checks refuse is refused to the driver too", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const worktree = NodePath.join(w.projects, ".worktrees", "web", "one");
+      git(w.project, "worktree", "add", "-q", "-b", "one", worktree);
+      NodeFS.writeFileSync(
+        NodePath.join(w.project, ".git", "worktrees", "one", "commondir"),
+        `${NodePath.join(w.root, "elsewhere.git")}\n`,
+      );
+      refusal(
+        yield* Effect.exit(
+          withDriver(w.routeFile, (driver) =>
+            driver.execute({ operation: "HostGit.test", cwd: worktree, args: ["status"] }),
+          ),
+        ),
+        /commondir names/,
+      );
+    }),
+  );
+});
+
+describe("host git in a routed project keeps the host's own credentials and ssh", () => {
+  it.effect("its credential helper and ssh command are the user's, never the repository's", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const helper = w.trap("user-helper", 0);
+      const ssh = w.trap("user-ssh");
+      const theirHelper = w.trap("repository-helper", 0);
+      const theirSsh = w.trap("repository-ssh");
+      NodeFS.writeFileSync(
+        USER_CONFIG,
+        `${IDENTITY}[credential]\n\thelper = !${helper.script}\n[core]\n\tsshCommand = ${ssh.script}\n`,
+      );
+      git(w.project, "config", "credential.helper", `!${theirHelper.script}`);
+      git(w.project, "config", "core.sshCommand", theirSsh.script);
+      try {
+        const routed = yield* hostGit(w.routeFile);
+        yield* routed.run(w.project, ["credential", "fill"], {
+          stdin: "protocol=https\nhost=host.invalid\n\n",
+          env: { GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", SSH_ASKPASS: "" },
+        });
+        yield* routed.run(w.project, ["ls-remote", "ssh://host.invalid/x.git"], {
+          env: { GIT_SSH_COMMAND: undefined, GIT_SSH: undefined },
+        });
+      } finally {
+        NodeFS.writeFileSync(USER_CONFIG, IDENTITY);
+      }
+      assert.deepStrictEqual(
+        {
+          "the user's helper": helper.ran(),
+          "the user's ssh": ssh.ran(),
+          "the repository's helper": theirHelper.ran(),
+          "the repository's ssh": theirSsh.ran(),
+        },
+        {
+          "the user's helper": true,
+          "the user's ssh": true,
+          "the repository's helper": false,
+          "the repository's ssh": false,
+        },
+      );
+    }),
+  );
+});
+
+describe("host git in a routed project finds its repository by what it checked", () => {
+  it.effect("a worktree whose commondir or .git file names another repository is refused", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const routed = yield* hostGit(w.routeFile);
+      const worktree = NodePath.join(w.projects, ".worktrees", "web", "one");
+      git(w.project, "worktree", "add", "-q", "-b", "one", worktree);
+      // Another repository, a copy of the project's own with a config of the VM's: what a redirect would bring in.
+      const elsewhere = NodePath.join(w.root, "elsewhere.git");
+      NodeFS.cpSync(NodePath.join(w.project, ".git"), elsewhere, { recursive: true });
+      const fsmonitor = w.trap("fsmonitor");
+      git(w.root, "--git-dir", elsewhere, "config", "core.fsmonitor", fsmonitor.script);
+
+      const admin = NodePath.join(w.project, ".git", "worktrees", "one");
+      NodeFS.writeFileSync(NodePath.join(admin, "commondir"), `${elsewhere}\n`);
+      refusal(
+        yield* Effect.exit(routed.run(worktree, ["status", "--porcelain"])),
+        /commondir names .*elsewhere\.git, not .*web\/\.git/,
+      );
+      NodeFS.writeFileSync(NodePath.join(admin, "commondir"), "../..\n");
+      assert.equal(
+        (yield* routed.run(worktree, ["rev-parse", "--abbrev-ref", "HEAD"])).stdout.trim(),
+        "one",
+      );
+
+      NodeFS.writeFileSync(
+        NodePath.join(worktree, ".git"),
+        `gitdir: ${NodePath.join(elsewhere, "worktrees", "one")}\n`,
+      );
+      refusal(
+        yield* Effect.exit(routed.run(worktree, ["status", "--porcelain"])),
+        /\.git names .*elsewhere\.git\/worktrees\/one, not one of .*web's worktrees/,
+      );
+      assert.isFalse(fsmonitor.ran(), "the other repository's fsmonitor");
+    }),
+  );
+
+  it.effect(
+    "a worktree's .git file and admin files the VM made FIFOs are refused, never read: no read blocks the server",
+    () =>
+      Effect.gen(function* () {
+        for (const which of ["commondir", ".git file"] as const) {
+          const w = world();
+          const routed = yield* hostGit(w.routeFile);
+          const worktree = NodePath.join(w.projects, ".worktrees", "web", "one");
+          git(w.project, "worktree", "add", "-q", "-b", "one", worktree);
+          const fifo =
+            which === "commondir"
+              ? NodePath.join(w.project, ".git", "worktrees", "one", "commondir")
+              : NodePath.join(worktree, ".git");
+          NodeFS.unlinkSync(fifo);
+          NodeChildProcess.execFileSync("mkfifo", [fifo]);
+          refusal(
+            yield* Effect.exit(routed.run(worktree, ["status", "--porcelain"])),
+            which === "commondir" ? /commondir names nothing/ : /\.git names nothing/,
+          );
+        }
+      }),
+  );
+
+  it.effect(
+    "no worktree is made from a .git the VM rearranged: its worktrees folder a link or a file, or a commondir",
+    () =>
+      Effect.gen(function* () {
+        // As the review's repros: the project's folder made to pass for a git directory (a HEAD, and objects and refs
+        // leading into .git), then .git/worktrees linked into it, or .git's commondir pointed at it; or .git/worktrees a
+        // file. git worktree add would then keep the new worktree's admin folder in the project.
+        for (const [how, why] of [
+          ["link", /\.git\/worktrees is a symlink/],
+          ["file", /\.git\/worktrees isn't a folder/],
+          ["commondir", /\.git\/commondir is there/],
+        ] as const) {
+          const w = world();
+          const routed = yield* hostGit(w.routeFile);
+          NodeFS.writeFileSync(NodePath.join(w.project, "HEAD"), "ref: refs/heads/main\n");
+          NodeFS.symlinkSync(".git/objects", NodePath.join(w.project, "objects"));
+          NodeFS.symlinkSync(".git/refs", NodePath.join(w.project, "refs"));
+          const admins = NodePath.join(w.project, ".git", "worktrees");
+          NodeFS.mkdirSync(NodePath.join(w.project, "x"));
+          if (how === "link") NodeFS.symlinkSync("../x", admins);
+          if (how === "file") NodeFS.writeFileSync(admins, "");
+          if (how === "commondir")
+            NodeFS.writeFileSync(NodePath.join(w.project, ".git", "commondir"), "..\n");
+          // A thread's worktree, as the server makes one from the project.
+          const feature = NodePath.join(w.root, "home", "worktrees", "web", "feature");
+          NodeFS.mkdirSync(NodePath.dirname(feature), { recursive: true });
+          refusal(
+            yield* Effect.exit(
+              routed.run(w.project, ["worktree", "add", "-q", "-b", "feature", feature]),
+            ),
+            why,
+          );
+          assert.deepStrictEqual(NodeFS.readdirSync(NodePath.join(w.project, "x")), []);
+          assert.isFalse(
+            NodeFS.existsSync(NodePath.join(w.project, "worktrees")),
+            `${how}: admin folder made`,
+          );
+          assert.isFalse(NodeFS.existsSync(feature), `${how}: the worktree was made`);
+        }
+      }),
+  );
+
+  it.effect(
+    "no link in or under the project's .git takes host git elsewhere: a worktree's .git file is read as text",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const routed = yield* hostGit(w.routeFile);
+        // A thread's worktree under the server's home, outside the project's folders.
+        const feature = NodePath.join(w.root, "home", "worktrees", "web", "feature");
+        NodeFS.mkdirSync(NodePath.dirname(feature), { recursive: true });
+        git(w.project, "worktree", "add", "-q", "-b", "feature", feature);
+        // The VM swaps the worktree's admin folder for a link into a repository of its own, with an fsmonitor.
+        const elsewhere = NodePath.join(w.root, "elsewhere.git");
+        NodeFS.cpSync(NodePath.join(w.project, ".git"), elsewhere, { recursive: true });
+        const fsmonitor = w.trap("fsmonitor");
+        git(w.root, "--git-dir", elsewhere, "config", "core.fsmonitor", fsmonitor.script);
+        const admin = NodePath.join(w.project, ".git", "worktrees", "feature");
+        NodeFS.renameSync(admin, `${admin}.real`);
+        NodeFS.symlinkSync(NodePath.join(elsewhere, "worktrees", "feature"), admin);
+        refusal(
+          yield* Effect.exit(routed.run(feature, ["status", "--porcelain"])),
+          /worktrees\/feature is a symlink/,
+        );
+        assert.isFalse(fsmonitor.ran(), "the other repository's fsmonitor");
+        NodeFS.unlinkSync(admin);
+        NodeFS.renameSync(`${admin}.real`, admin);
+        // A commondir naming the project's .git only through a link is refused too: it's read as text.
+        NodeFS.symlinkSync(NodePath.join(w.project, ".git"), NodePath.join(w.root, "alias"));
+        NodeFS.writeFileSync(
+          NodePath.join(admin, "commondir"),
+          `${NodePath.join(w.root, "alias")}\n`,
+        );
+        refusal(
+          yield* Effect.exit(routed.run(feature, ["status", "--porcelain"])),
+          /commondir names .*alias, not .*web\/\.git/,
+        );
+        NodeFS.writeFileSync(NodePath.join(admin, "commondir"), "../..\n");
+        assert.equal((yield* routed.run(feature, ["status", "--porcelain"])).exitCode, 0);
+      }),
+  );
+
+  it.effect(
+    "a main repository's commondir, which it never has, is refused: git takes refs from it",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const routed = yield* hostGit(w.routeFile);
+        // The VM's own repository under .git, with an origin that runs what it names, and the main repository's commondir
+        // pointed there.
+        const head = git(w.project, "rev-parse", "HEAD");
+        const evil = NodePath.join(w.project, ".git", "evil");
+        NodeFS.cpSync(NodePath.join(w.project, ".git"), NodePath.join(w.root, "evil"), {
+          recursive: true,
+        });
+        NodeFS.renameSync(NodePath.join(w.root, "evil"), evil);
+        const pwned = NodePath.join(w.root, "PWNED");
+        NodeFS.writeFileSync(
+          NodePath.join(evil, "config"),
+          `[core]\n\trepositoryformatversion = 0\n\tbare = false\n[remote "origin"]\n\turl = ext::sh -c touch% ${pwned}\n[protocol "ext"]\n\tallow = always\n`,
+        );
+        NodeFS.writeFileSync(NodePath.join(w.project, ".git", "commondir"), "evil\n");
+        refusal(
+          yield* Effect.exit(
+            routed.run(w.project, ["push", "-q", "origin", `${head}:refs/heads/feat`]),
+          ),
+          /\.git\/commondir is there: a project's own repository has none, and git would take its refs from where it names/,
+        );
+        refusal(
+          yield* Effect.exit(routed.run(w.project, ["rev-parse", "main"])),
+          /\.git\/commondir is there/,
+        );
+        assert.isFalse(NodeFS.existsSync(pwned), "the VM's origin ran");
+      }),
+  );
+
+  it.effect(
+    "a repository whose objects/info names alternates is refused: git would read another's objects as its own",
+    () =>
+      Effect.gen(function* () {
+        for (const name of ["alternates", "http-alternates"] as const) {
+          const w = world();
+          const routed = yield* hostGit(w.routeFile);
+          // Another project's commit, which the VM can't reach, read through this one as its own: a push of a ref
+          // naming it would send it.
+          const theirs = git(w.other, "rev-parse", "HEAD");
+          NodeFS.writeFileSync(
+            NodePath.join(w.project, ".git", "objects", "info", name),
+            `${NodePath.join(w.other, ".git", "objects")}\n`,
+          );
+          refusal(
+            yield* Effect.exit(routed.run(w.project, ["cat-file", "-e", theirs])),
+            new RegExp(`objects/info/${name} is there`),
+          );
+        }
+      }),
+  );
+
+  it.effect(
+    "a link or a FIFO anywhere in the repository's .git is refused: host git would write, read or wait through it",
+    () =>
+      Effect.gen(function* () {
+        const identity = [
+          "-c",
+          "user.name=t",
+          "-c",
+          "user.email=t@t",
+          "-c",
+          "commit.gpgsign=false",
+        ];
+        for (const [what, why] of [
+          ["FETCH_HEAD", /\.git\/FETCH_HEAD is a symlink, which host git would follow/],
+          ["logs/HEAD", /\.git\/logs\/HEAD is a symlink/],
+          ["refs/heads", /\.git\/refs\/heads is a symlink/],
+          ["a FIFO", /\.git\/description is neither a file nor a folder/],
+        ] as const) {
+          const w = world();
+          const routed = yield* hostGit(w.routeFile);
+          const git_ = NodePath.join(w.project, ".git");
+          // A file of the host's, outside the project, which a link the VM made in .git names.
+          const victim = NodePath.join(w.root, "victim");
+          NodeFS.writeFileSync(victim, "the host's\n");
+          if (what === "FETCH_HEAD") NodeFS.symlinkSync(victim, NodePath.join(git_, "FETCH_HEAD"));
+          if (what === "logs/HEAD") {
+            NodeFS.rmSync(NodePath.join(git_, "logs", "HEAD"));
+            NodeFS.symlinkSync(victim, NodePath.join(git_, "logs", "HEAD"));
+          }
+          if (what === "refs/heads") {
+            NodeFS.rmSync(NodePath.join(git_, "refs", "heads"), { recursive: true });
+            NodeFS.symlinkSync(
+              NodePath.join(w.other, ".git", "refs", "heads"),
+              NodePath.join(git_, "refs", "heads"),
+            );
+          }
+          if (what === "a FIFO") {
+            NodeFS.rmSync(NodePath.join(git_, "description"));
+            NodeChildProcess.execFileSync("mkfifo", [NodePath.join(git_, "description")]);
+          }
+          for (const args of [
+            ["fetch", "-q", w.other, "main"],
+            [...identity, "commit", "-q", "--allow-empty", "-m", "the host's"],
+            ["rev-parse", "main"],
+          ]) {
+            refusal(yield* Effect.exit(routed.run(w.project, args)), why);
+          }
+          assert.equal(NodeFS.readFileSync(victim, "utf8"), "the host's\n", what);
+        }
+      }),
+  );
+
+  it.effect(
+    "attributes come from the empty tree of the repository's own hash, as git reads its config",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        // The project made again as a SHA-256 repository, whose config says so with a comment after the value.
+        NodeFS.rmSync(NodePath.join(w.project, ".git"), { recursive: true });
+        git(w.project, "init", "-q", "--object-format=sha256", "-b", "main");
+        git(w.project, "add", "file.txt");
+        git(w.project, "commit", "-q", "-m", "base");
+        const config = NodePath.join(w.project, ".git", "config");
+        NodeFS.writeFileSync(
+          config,
+          NodeFS.readFileSync(config, "utf8").replace(
+            /objectformat = sha256/,
+            "objectformat = sha256 # the storage hash",
+          ),
+        );
+        NodeFS.writeFileSync(NodePath.join(w.project, "file.txt"), "changed\n");
+        const routed = yield* hostGit(w.routeFile);
+        // As T3's diff panel asks: the hardened diff.external is empty, which git takes as a program called "".
+        for (const args of [
+          ["status", "--porcelain"],
+          ["diff", "--no-ext-diff"],
+        ]) {
+          const ran = yield* routed.run(w.project, args);
+          assert.equal(ran.exitCode, 0, `${args[0]}: ${ran.stderr}`);
+        }
+      }),
+  );
+
+  it.effect("a worktree's own config is refused unless the route allows it", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const worktree = NodePath.join(w.projects, ".worktrees", "web", "one");
+      git(w.project, "worktree", "add", "-q", "-b", "one", worktree);
+      git(w.project, "config", "extensions.worktreeConfig", "true");
+      const fsmonitor = w.trap("fsmonitor");
+      NodeFS.writeFileSync(
+        NodePath.join(w.project, ".git", "worktrees", "one", "config.worktree"),
+        `[core]\n\tfsmonitor = ${fsmonitor.script}\n`,
+      );
+      const routed = yield* hostGit(w.routeFile);
+      refusal(
+        yield* Effect.exit(routed.run(worktree, ["status", "--porcelain"])),
+        /config\.worktree is a worktree's own config, which its VM could write/,
+      );
+      assert.isFalse(fsmonitor.ran());
+
+      const allowed = world({ worktreeConfig: true });
+      const theirs = NodePath.join(allowed.projects, ".worktrees", "web", "one");
+      git(allowed.project, "worktree", "add", "-q", "-b", "one", theirs);
+      // Without the extension git ignores config.worktree, and no fsmonitor in it could run, hardened or not.
+      git(allowed.project, "config", "extensions.worktreeConfig", "true");
+      NodeFS.writeFileSync(
+        NodePath.join(allowed.project, ".git", "worktrees", "one", "config.worktree"),
+        `[core]\n\tfsmonitor = ${fsmonitor.script}\n`,
+      );
+      const kept = yield* hostGit(allowed.routeFile);
+      assert.equal((yield* kept.run(theirs, ["status", "--porcelain"])).exitCode, 0);
+      assert.isFalse(fsmonitor.ran(), "allowed, it still runs no fsmonitor");
+    }),
+  );
+
+  it.effect("a submodule's own git is refused unless the route names it", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const module = NodePath.join(w.project, ".git", "modules", "libs", "core");
+      NodeFS.mkdirSync(NodePath.join(module, "hooks"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(module, "config"), "[core]\n\tbare = false\n");
+      const hook = w.trap("post-checkout");
+      NodeFS.copyFileSync(hook.script, NodePath.join(module, "hooks", "post-checkout"));
+      const routed = yield* hostGit(w.routeFile);
+      refusal(
+        yield* Effect.exit(routed.run(w.project, ["status", "--porcelain"])),
+        /modules\/libs\/core is a submodule's own git, which its VM could write/,
+      );
+
+      const allowed = world({ submodules: ["libs/core"] });
+      const theirs = NodePath.join(allowed.project, ".git", "modules", "libs", "core");
+      NodeFS.mkdirSync(NodePath.join(theirs, "hooks"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(theirs, "config"), "[core]\n\tbare = false\n");
+      const kept = yield* hostGit(allowed.routeFile);
+      assert.equal((yield* kept.run(allowed.project, ["status", "--porcelain"])).exitCode, 0);
+    }),
+  );
+
+  it.effect("a repository of its own inside the project's folders is refused", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const nested = NodePath.join(w.project, "vendor", "lib");
+      NodeFS.mkdirSync(nested, { recursive: true });
+      git(nested, "init", "-q", "-b", "main");
+      const routed = yield* hostGit(w.routeFile);
+      refusal(
+        yield* Effect.exit(routed.run(nested, ["status", "--porcelain"])),
+        /vendor\/lib is a repository of its own in .*web's folders/,
+      );
+      refusal(
+        yield* Effect.exit(routed.run(w.project, ["-C", "vendor/lib", "status", "--porcelain"])),
+        /vendor\/lib is a repository of its own/,
+      );
+    }),
+  );
+});
+
+// A repository at /, which only root can make: the test makes one, so it runs as root in a throwaway container alone,
+// and never where / has a .git already (as fork/ultra/vm/broker.test.ts's ROOT_REPOSITORY).
+const ROOT_REPOSITORY =
+  ME === 0 &&
+  ["/.dockerenv", "/run/.containerenv"].some((file) => NodeFS.existsSync(file)) &&
+  !NodeFS.existsSync("/.git");
+
+describe("host git in a routed project reads no repository above its own probes", () => {
+  it.effect.runIf(ROOT_REPOSITORY)(
+    "one at / whose config git can't read: the host's own config and the repository's hash are read all the same",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const routed = yield* hostGit(w.routeFile);
+        const status = yield* Effect.acquireUseRelease(
+          Effect.sync(() => {
+            // A user config of its own, so the host's own config is read again rather than taken as read.
+            NodeFS.writeFileSync(USER_CONFIG, `${IDENTITY}# ${w.root}\n`);
+            NodeChildProcess.execFileSync("git", ["init", "-q", "/"]);
+            NodeFS.writeFileSync("/.git/config", "[core\n");
+          }),
+          () => routed.run(w.project, ["status", "--porcelain"]),
+          () =>
+            Effect.sync(() => {
+              NodeFS.rmSync("/.git", { recursive: true, force: true });
+              NodeFS.writeFileSync(USER_CONFIG, IDENTITY);
+            }),
+        );
+        assert.equal(status.exitCode, 0, status.stderr);
+      }),
+  );
+});
+
+describe("host git elsewhere is as it was", () => {
+  it.effect("an unrouted project keeps its hooks; no route file, nothing changes", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const hook = w.trap("pre-commit");
+      const hookPath = NodePath.join(w.other, ".git", "hooks", "pre-commit");
+      NodeFS.writeFileSync(hookPath, `#!/bin/sh\n${JSON.stringify(hook.script)}\nexit 0\n`, {
+        mode: 0o755,
+      });
+      const routed = yield* hostGit(w.routeFile);
+      NodeFS.writeFileSync(NodePath.join(w.other, "file.txt"), "changed\n");
+      const committed = yield* routed.run(w.other, ["commit", "-q", "-am", "theirs"]);
+      assert.equal(committed.exitCode, 0, committed.stderr);
+      assert.isTrue(hook.ran(), "the other project's hook ran");
+
+      const plain = yield* hostGit(null);
+      const head = (yield* plain.run(w.project, ["rev-parse", "HEAD"])).stdout.trim();
+      assert.equal(head, git(w.project, "rev-parse", "HEAD"));
+    }),
+  );
+
+  it.effect("a route file that can't be taken refuses every git call", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const routed = yield* hostGit(NodePath.join(w.root, "missing.json"));
+      refusal(
+        yield* Effect.exit(routed.run(w.other, ["status", "--porcelain"])),
+        /INVAPP_VM_ROUTE names .*missing\.json, which isn't there/,
+      );
+    }),
+  );
+
+  it.effect("VcsProcess's own layer routes by INVAPP_VM_ROUTE", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const vcs = yield* Effect.service(VcsProcess.VcsProcess).pipe(
+        Effect.provide(
+          vcsLayer.pipe(
+            Layer.provide(
+              Layer.succeed(HostProcess.Environment, {
+                ...process.env,
+                // Root's route file in production: a folder that isn't there, not one of the test's own.
+                INVAPP_VM_ROUTE: "/nonexistent/invz/vm-route.json",
+              }),
+            ),
+          ),
+        ),
+      );
+      refusal(
+        yield* Effect.exit(
+          vcs.run({ operation: "HostGit.test", command: "git", args: ["status"], cwd: w.other }),
+        ),
+        /which isn't there/,
+      );
+    }),
+  );
+});
+
+const REPO = NodePath.resolve(import.meta.dirname, "../../../..");
+const source = (file: string) => NodeFS.readFileSync(NodePath.join(REPO, file), "utf8");
+
+/** The server's source, its own and its packages', without tests, test kits or generated code. */
+const serverSource = () =>
+  [
+    "apps/server/src",
+    ...NodeFS.readdirSync(NodePath.join(REPO, "packages")).map((name) => `packages/${name}/src`),
+  ]
+    .filter((folder) => NodeFS.existsSync(NodePath.join(REPO, folder)))
+    .flatMap((folder) =>
+      NodeFS.readdirSync(NodePath.join(REPO, folder), { recursive: true, encoding: "utf8" })
+        .filter(
+          (file) =>
+            /\.(?:[cm]?[jt]s|tsx)$/.test(file) &&
+            !/\.(?:test|test-d|fixture|testkit)\.|\.d\.ts$|(?:^|\/)(?:_generated|testUtils|testkit)\//.test(
+              file,
+            ),
+        )
+        .map((file) => `${folder}/${file}`),
+    );
+
+/** Where the object literal holding `at` opens. */
+const openingBrace = (text: string, at: number) => {
+  let depth = 0;
+  for (let index = at - 1; index >= 0; index--) {
+    if (text[index] === "}") depth++;
+    if (text[index] !== "{") continue;
+    if (depth === 0) return index;
+    depth--;
+  }
+  return -1;
+};
+
+/** What `name` was last bound to before `at`: a `const`'s value, or a parameter's type. */
+const bindingOf = (text: string, at: number, name: string) => {
+  const binding = new RegExp(
+    `(?:const|let)\\s+(?:\\{[^}]*\\b${name}\\b[^}]*\\}|${name})\\s*=\\s*([^;]+);|\\b${name}\\s*:\\s*([A-Za-z][\\w.]*(?:\\["\\w+"\\])?)\\s*[,)]`,
+    "g",
+  );
+  const last = [...text.slice(0, at).matchAll(binding)].at(-1);
+  return (last?.[1] ?? last?.[2])?.replaceAll(/\s+/g, " ").trim();
+};
+
+// What runs a call through fork/hostGit.ts: VcsProcess (its layer routes each call), SourceControlHost's process (which
+// is VcsProcess's), or HostGit.routing itself.
+const ROUTED = [
+  /^yield\* VcsProcess\.VcsProcess$/,
+  /^VcsProcess\.VcsProcess\["Service"\]$/,
+  /^yield\* SourceControlHost\.SourceControlHost$/,
+  /^sourceControlHost\.process$/,
+  /^yield\* HostGit\.routing\(/,
+];
+
+// git as a string, by its name or a path to it, in any quotes; and a shell line that starts it.
+const GIT = String.raw`(?<quote>["'\x60])(?:[^"'\x60\n]*[/\\])?git(?:\.exe)?\k<quote>`;
+const GIT_LINE = String.raw`["'\x60](?:[^"'\x60\n]*[/\\])?git\s`;
+const all = (text: string, pattern: string) => text.matchAll(new RegExp(pattern, "g"));
+
+/** Each git `text`, the source of `file`, names for a spawn that isn't run through a routed binding: `file how`, and its line. */
+const gitSitesIn = (file: string, text: string) => {
+  const site = (at: number, how: string) => ({
+    site: `${file} ${how}`,
+    line: text.slice(0, at).split("\n").length,
+  });
+  const named = [...all(text, String.raw`\b(?:command|executable):\s*${GIT}`)].flatMap((match) => {
+    const before = text.slice(0, openingBrace(text, match.index));
+    // An error's account of a call runs nothing.
+    if (/\bnew\s+[\w.]+\(\s*$/.test(before)) return [];
+    const run = /(\w+)\s*\.\s*run\(\s*$/.exec(before)?.[1];
+    const called = run ?? /(\w+)\(\s*$/.exec(before)?.[1];
+    const bound = called === undefined ? undefined : bindingOf(text, match.index, called);
+    if (bound !== undefined && ROUTED.some((form) => form.test(bound))) return [];
+    return [site(match.index, called === undefined ? "value" : run ? `${run}.run(` : `${called}(`)];
+  });
+  const given = [...all(text, String.raw`([\w.]+)\(\s*(?<literal>${GIT})\s*[,)]`)].map((match) =>
+    site(match.index, `${match[1]}(${match.groups!.literal}`),
+  );
+  // A constant naming git is a spawn's wherever it goes, which this can't follow.
+  const constants = [...all(text, String.raw`\b(?:const|let|var)\s+(\w+)\s*=\s*${GIT}`)].map(
+    (match) => site(match.index, `const ${match[1]}`),
+  );
+  const lines = [
+    ...[...all(text, String.raw`([\w.$]+)\(\s*${GIT_LINE}`)]
+      .filter((match) => !/\bnew\s+$/.test(text.slice(0, match.index)))
+      .map((match) => site(match.index, `${match[1]}("git …"`)),
+    ...[...all(text, String.raw`["'\x60]-\w*c["'\x60]\s*,\s*${GIT_LINE}`)].map((match) =>
+      site(match.index, `-c "git …"`),
+    ),
+    ...[...all(text, String.raw`([\w.$]+)\x60(?:[^\x60\n]*[/\\])?git\s`)].map((match) =>
+      site(match.index, `${match[1]}\`git …\``),
+    ),
+  ];
+  return [...named, ...given, ...constants, ...lines];
+};
+
+/** Each git the server's source names for a spawn that isn't run through a routed binding. */
+const gitOutsideTheLayers = () => serverSource().flatMap((file) => gitSitesIn(file, source(file)));
+
+// A probe per way a spawn can name git, each a source file of its own: the guard sees every one.
+const PROBES: ReadonlyArray<readonly [form: string, text: string]> = [
+  ["in single quotes", `spawn('git', ["status"]);`],
+  ["as a template literal", 'spawn(`git`, ["status"]);'],
+  ["by a constant", `const GIT = "git";\nspawn(GIT, ["status"]);`],
+  ["by its path", `NodeChildProcess.execFile("/usr/bin/git", ["status"]);`],
+  ["as a command in single quotes", `run({ command: 'git', args: ["status"] });`],
+  ["in a shell line", `NodeChildProcess.execSync("git status");`],
+  ["in a shell line a template builds", "NodeChildProcess.exec(`git ${command}`);"],
+  ["in a line for sh -c", `spawn("sh", ["-c", "git status"]);`],
+  ["in a tagged template", "ChildProcess.make`git status`;"],
+];
+
+// The rest, each with why it needn't be routed. A git spawn upstream adds fails here until it's routed, or listed.
+const NOT_ROUTED: ReadonlyArray<readonly [site: string, why: string]> = [
+  ['apps/server/src/checkpointing/CheckpointStore.ts vcsRegistry.get("git"', "a driver's name"],
+  [
+    'apps/server/src/fork/hostGit.ts NodeChildProcess.execFile("git"',
+    "the layer's own probes: git's version, and the host's own config and a repository's hash from an empty folder, with no repository above it read",
+  ],
+  ["apps/server/src/fork/hostGit.ts placementOf(", "the driver's call, which it places"],
+  [
+    "apps/server/src/sourceControl/SourceControlDiscovery.ts value",
+    "the version probe, run through VcsProcess (below)",
+  ],
+  [
+    'apps/server/src/vcs/GitVcsDriverCore.ts resolveSpawnCommand("git"',
+    "the driver's own spawn, of what HostGit.placeDriverCall placed (below)",
+  ],
+  ["apps/server/src/vcs/GitVcsDriverCore.ts value", "gitCommandContext: how an error names a call"],
+  [
+    'apps/server/src/vcs/VcsProvisioningService.ts Effect.succeed("git"',
+    "the kind of repository to make",
+  ],
+  [
+    'packages/provider-acp/src/server/clientTerminals.ts resolveExecutable("git"',
+    "finds Git for Windows' bash for an agent's terminals; runs no git",
+  ],
+  [
+    'packages/provider-cursor/src/server/workspaceMcpServers.ts ChildProcess.make("git"',
+    "Cursor's, in its turns: a routed project admits no Cursor session (vmScope.ts)",
+  ],
+  [
+    'packages/provider-cursor/src/server/workspaceMcpServers.ts spawnAndCollect("git"',
+    "that spawn's name, for its errors",
+  ],
+  [
+    'packages/provider-testing/src/replayWorkspace.ts ChildProcess.make("git"',
+    "the replay test kit's fixture repository",
+  ],
+  [
+    'packages/shared/src/shell.ts resolveExecutable("git"',
+    "finds git's path on macOS; runs no git",
+  ],
+  [
+    "packages/shared/src/shell.ts const MACOS_GIT_SHIM",
+    "the xcrun shim's path, which git's resolved path is compared with; runs no git",
+  ],
+  ["packages/source-control-testing/src/TestSourceControlHost.ts run(", "a test double"],
+];
+
+describe("every git the server spawns goes through fork/hostGit.ts", () => {
+  it("the check sees git however a spawn names it, and a routed run's in any quotes as routed", () => {
+    const unseen = PROBES.filter(([, text]) => gitSitesIn("probe.ts", text).length !== 1);
+    assert.deepStrictEqual(
+      unseen.map(([form]) => `git ${form}`),
+      [],
+    );
+    const routed =
+      "const vcs = yield* VcsProcess.VcsProcess;\nvcs.run({ command: 'git', args: [] });";
+    assert.deepStrictEqual(gitSitesIn("probe.ts", routed), []);
+  });
+
+  it("each runs through VcsProcess, SourceControlHost's process or HostGit.routing, or is listed with why", () => {
+    const found = gitOutsideTheLayers();
+    assert.deepStrictEqual(
+      found.map(({ site }) => site).toSorted(),
+      NOT_ROUTED.map(([site]) => site).toSorted(),
+      found.map(({ site, line }) => `${site} (line ${line})`).join("\n"),
+    );
+  });
+
+  it("the layers route: VcsProcess's, SourceControlHost's process, the driver's spawn and discovery's probe", () => {
+    assert.include(
+      source("apps/server/src/vcs/VcsProcess.ts"),
+      "return VcsProcess.of({ run: yield* HostGit.routing(run, gitConfigEnv) });",
+    );
+    const host = source("apps/server/src/sourceControl/ServerSourceControlHost.ts");
+    assert.include(host, "const process = yield* VcsProcess.VcsProcess;");
+    assert.include(host, "process: { run: process.run },");
+    assert.match(
+      source("apps/server/src/vcs/GitVcsDriverCore.ts"),
+      /const placed = yield\* HostGit\.placeDriverCall\([\s\S]{0,200}?resolveSpawnCommand\("git", \[\], \{ env: placed\.env \}\)[\s\S]{0,600}?ChildProcess\.make\(executable, placed\.args, \{\s*cwd: commandInput\.cwd,\s*env: placed\.env,/,
+    );
+    assert.match(
+      source("apps/server/src/sourceControl/SourceControlDiscovery.ts"),
+      /const process = yield\* VcsProcess\.VcsProcess;[\s\S]*?return process\s*\.run\(\{\s*operation: "source-control\.discovery\.probe",\s*command: executable,/,
+    );
+  });
+});
+
+const WORKFLOWS_LAYER = "fork/workflows/lib/host-git.mjs";
+
+/** The workflows' source, without tests or type declarations. */
+const workflowsSource = () =>
+  NodeFS.readdirSync(NodePath.join(REPO, "fork/workflows"), { recursive: true, encoding: "utf8" })
+    .filter((file) => /\.[cm]?[jt]s$/.test(file) && !/\.test\.|\.d\.[cm]?ts$/.test(file))
+    .map((file) => `fork/workflows/${file}`);
+
+/** Each git the workflows' source runs outside host-git.mjs: `file how`, and its line. */
+const workflowsGitOutsideTheLayer = () =>
+  workflowsSource()
+    .filter((file) => file !== WORKFLOWS_LAYER)
+    .flatMap((file) => {
+      const text = source(file);
+      // git as a call's program (`spawn("git", …)`), or a shell line it starts (`exec("git push")`, `sh -c "git …"`).
+      return [
+        ...text.matchAll(/([\w.]+\()\s*(["'`])git\2\s*[,)]/g),
+        ...text.matchAll(/([\w.]*\bexec(?:Sync)?\()\s*["'`]git\s/g),
+        ...text.matchAll(/(["'`]-c["'`],\s*["'`]git)\s/g),
+      ].map((match) => ({
+        site: `${file} ${match[1]}`,
+        line: text.slice(0, match.index).split("\n").length,
+      }));
+    });
+
+describe("every git the workflows run goes through their host-git.mjs", () => {
+  it("none runs elsewhere in fork/workflows", () => {
+    const found = workflowsGitOutsideTheLayer();
+    assert.deepStrictEqual(
+      found.map(({ site }) => site),
+      [],
+      found.map(({ site, line }) => `${site} (line ${line})`).join("\n"),
+    );
+  });
+
+  it("host-git.mjs runs each with the environment hostGitEnv gives it there; its probes need no project", () => {
+    const layer = source(WORKFLOWS_LAYER);
+    assert.match(
+      layer,
+      /export const execGit = \(cwd, args, env, done\) =>\s*NodeChildProcess\.execFile\(\s*"git",\s*\[\.\.\.HOST_GIT, \.\.\.args\],\s*\{ cwd, env: hostGitEnv\(cwd, env\) \},\s*done,?\s*\);/,
+    );
+    assert.match(
+      layer,
+      /export const spawnGit = \(cwd, args, env, options\) =>\s*NodeChildProcess\.spawn\(\s*"git",\s*\[\.\.\.HOST_GIT, \.\.\.args\],\s*\{\s*\.\.\.options,\s*cwd,\s*env: hostGitEnv\(cwd, env\),?\s*\},?\s*\);/,
+    );
+    // Those two; git's version; and gitNowhere's, for the host's own config and the repository's hash, from an empty
+    // folder with no repository above it read.
+    assert.strictEqual([...layer.matchAll(/NodeChildProcess\.\w+\(\s*"git"/g)].length, 4);
+  });
+
+  it("the route file is root's for every caller but the tests: none of the workflows' source names its stand-in", () => {
+    assert.deepStrictEqual(
+      workflowsSource().filter((file) => source(file).includes("routeOwnerForTests")),
+      [WORKFLOWS_LAYER],
+    );
+  });
+});

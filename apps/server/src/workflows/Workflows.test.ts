@@ -958,6 +958,8 @@ const fakeThreads = WorkflowThreads.of({
       return yield* new WorkflowThreadError({ reason: `no thread ${threadId}` });
     return SPENT;
   }),
+  post: () => Effect.void,
+  provider: () => Effect.succeed(null),
 });
 const triage = workflow(
   "triage",

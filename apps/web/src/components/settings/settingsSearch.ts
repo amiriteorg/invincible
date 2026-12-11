@@ -19,6 +19,8 @@ import type { ResolvedSettingsScope } from "./settingsScope";
 
 /** This fork collects no product usage data, and T3 Code's privacy policy isn't this app's (FORK.md). */
 const FORK_USAGE_NOTICE: boolean = false;
+/** Guest links need T3 Connect, which this fork turns off, so Labs hides their row (FORK.md). */
+const FORK_GUEST_LINKS: boolean = false;
 
 export type SettingsPath =
   | "/settings/projects"
@@ -1813,7 +1815,8 @@ export function filterAvailableSettingsSearchItems(
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&
       (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true) &&
       (!item.mcpGatewayOnly || availability.hasMcpGatewayEnvironment === true) &&
-      (FORK_USAGE_NOTICE || item.id !== "privacy-policy"),
+      (FORK_USAGE_NOTICE || item.id !== "privacy-policy") &&
+      (FORK_GUEST_LINKS || item.id !== "guest-links"),
   );
 }
 

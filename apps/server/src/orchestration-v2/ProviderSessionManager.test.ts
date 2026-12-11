@@ -2,6 +2,7 @@ import * as NetAddress from "effect/net/NetAddress";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   EnvironmentId,
@@ -1324,6 +1325,53 @@ it.effect("ProviderSessionManagerV2 closes every live session for a provider ins
           eventStreamsEnded,
         }),
       ),
+    );
+  }),
+);
+
+it.effect("ProviderSessionManagerV2 opens no session its agent scope refuses", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const asked: Array<{ readonly cwd: string | null; readonly driver: string }> = [];
+    const effect = Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("thread-provider-session-manager-refused");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      yield* eventSink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      const refused = yield* Effect.flip(
+        manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy }),
+      );
+      assert.equal(refused._tag, "ProviderSessionOpenError");
+      assert.include(String((refused as { readonly cause?: unknown }).cause), "refused here");
+      // Asked once, with the session's folder and the adapter's driver, before the adapter opened anything.
+      assert.deepStrictEqual(asked, [{ cwd: runtimePolicy.cwd, driver: CODEX_DRIVER }]);
+      assert.equal((yield* Ref.get(state)).openCount, 0);
+      assert.isTrue(Option.isNone(yield* manager.get(providerSessionId)));
+    });
+
+    yield* effect.pipe(
+      Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })),
+      Effect.provideService(AgentScope, {
+        wrap: ({ command, args }) => Effect.succeed({ command, args }),
+        oomKilled: () => Effect.succeed(false),
+        stop: () => Effect.void,
+        kill: () => Effect.succeed(false),
+        controlGroups: Effect.undefined,
+        clear: () => Effect.void,
+        admit: ({ cwd, driver }) =>
+          Effect.sync(() => {
+            asked.push({ cwd, driver });
+            return "refused here";
+          }),
+      }),
     );
   }),
 );

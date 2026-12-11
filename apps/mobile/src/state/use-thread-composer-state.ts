@@ -151,6 +151,9 @@ import { enqueueThreadOutboxMessage } from "./thread-outbox";
 import { hasComposerDraftOperations } from "./composerDraftOperations";
 import { dispatchingQueuedMessageIdsAtom, useThreadOutboxMessages } from "./use-thread-outbox";
 import { threadEnvironment } from "./threads";
+import type { PendingRoomSendKey } from "@t3tools/client-runtime/bot-room";
+import { draftHasNonText, sendToKeeperlessRoom } from "../features/bots/roomSend";
+import type { KeeperlessRoom } from "../features/bots/useKeeperlessRoom";
 import { useAtomCommand } from "./use-atom-command";
 
 const EMPTY_QUEUE_WORKFLOW_ATOM = Atom.make<null>(null).pipe(
@@ -243,6 +246,8 @@ export function useThreadComposerState(input: {
     message: SideChatMessage,
     settings: { readonly runtimeMode: RuntimeMode; readonly modelSelection: ModelSelection },
   ) => Promise<boolean>;
+  /** The open thread's keeper-less room (`useKeeperlessRoom`); without it every send goes as a turn. */
+  readonly room?: KeeperlessRoom;
 }) {
   const {
     selectedThread: selectedThreadShell,
@@ -268,6 +273,7 @@ export function useThreadComposerState(input: {
     reportFailure: false,
   });
   const [isSavingQueuedEdit, setIsSavingQueuedEdit] = useState(false);
+  const pendingRoomKeyRef = useRef<PendingRoomSendKey | null>(null);
   const savingQueuedEditRef = useRef(false);
   const startingSideChatRef = useRef(false);
 
@@ -704,6 +710,26 @@ export function useThreadComposerState(input: {
     )
       return null;
     if (text.length === 0 && attachments.length === 0) {
+      return null;
+    }
+    const room = input.room;
+    // A failed lookup would route every room send the long way until something refreshed it.
+    if (room?.lookupFailed) room.refresh();
+    const roomRoot = room?.projectRoot ?? null;
+    if (room && roomRoot !== null) {
+      const outcome = await sendToKeeperlessRoom({
+        draftText: draft.text,
+        hasNonText: draftHasNonText(draft),
+        pendingKey: pendingRoomKeyRef.current,
+        threadId: thread.id,
+        makeKey: () => `room-${uuidv4()}`,
+        readDraft: () => getComposerDraftSnapshot(threadKey).text,
+        setDraft: (next) => setComposerDraftText(threadKey, next),
+        send: (roomText, idempotencyKey) => room.send(roomRoot, roomText, idempotencyKey),
+        alert: (title, detail) => Dialog.alert(title, detail),
+      });
+      pendingRoomKeyRef.current = outcome.pendingKey;
+      if (outcome.sent) room.refresh();
       return null;
     }
     const serverConfig = selectedEnvironmentRuntime?.serverConfig;

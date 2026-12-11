@@ -97,6 +97,7 @@ interface NativeComposerEditorProps extends ViewProps {
   readonly themeJson: string;
   readonly placeholder: string;
   readonly placeholderHint: string;
+  readonly fieldAccessibilityLabel: string;
   readonly fontFamily: string;
   readonly fontSize: number;
   readonly lineHeight: number;
@@ -363,6 +364,7 @@ export function ComposerEditor({
       themeJson={themeJson}
       placeholder={props.placeholder ?? ""}
       placeholderHint={props.placeholderHint ?? ""}
+      fieldAccessibilityLabel={props.fieldAccessibilityLabel ?? ""}
       fontFamily={
         typeof resolvedTextStyle.fontFamily === "string" ? resolvedTextStyle.fontFamily : fontFamily
       }

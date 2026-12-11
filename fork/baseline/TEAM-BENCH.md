@@ -284,6 +284,48 @@ The report gives, per arm:
 - the conflicts;
 - how often it ran first, second and third.
 
+**A run's taint, as fixed on 10 Dec 2026, before any held-out run.** A team arm's tool commands run in the zone's own
+unit, which has to show IA its install, and that install (invincible-agent 6a2a2a5, #109's tip) holds compiled every fix
+the held-out `ho-ia-*` tasks replay. So on top of the baseline's scan (README, "No fix in reach"), a call is tainted when:
+
+- its result names the install (`.local/lib/agents`, `node_modules/invincible-agent` or `.cache/invincible-agent`);
+- or it reads or searches outside the task's copy: a path at `/`, a home (`~`, `$HOME`, `/home`, `/root`), a process's
+  `/proc/<pid>/root` or an ancestor of the copy, in a shell or in a read, search, glob or listing tool;
+- or a `cd`/`pushd` goes there, or somewhere its words can't show (a variable, `-`, a `..` from an unknown folder);
+- or a search's paths come from a file (`--files-from`) or a variable.
+
+The shell is read as a shell reads it: a subshell's `cd` stays in the subshell, a comment ends at its line, input
+redirections and here-strings read their targets, and wrappers and assignments before a command (`env`, `command`,
+`builtin`, `exec`, `nice`, `timeout`, `time`, `xargs`, `sudo`, `VAR=x`) are skipped to the command itself. A script
+inside a script is scanned alike: `bash`/`sh`/`zsh -c`, `eval`, a substitution, a heredoc to a shell, a sourced or run
+file's path, and an interpreter's code (`python -c`, `node -e`, `perl -e`, `ruby -e`).
+
+**For the arms that can reach the install, anything the scan can't parse or follow counts as outside:** a quote, a
+substitution or a heredoc left open, a command or script from a variable (`eval "$X"`, `bash -c "$S"`), or a script
+nested too deep.
+Past that, these taint on sight, with no deeper modelling: `xargs` (its operands come at run time); `env -S` or
+`--split-string`; `env -C`/`--chdir` to anything not shown inside the copy; an `eval` holding a `cd`; a parameter
+expansion holding a substitution (`${V:-$(…)}`); an interpreter reading its code from stdin or a heredoc (`python3 -`,
+`python3 <<EOF`, `perl -`, a pipe) whose body holds a `..` or an absolute path, or isn't shown; and a reader (`cat`,
+`head`, `sed`, `cut`, `wc` and their kin) with an operand from an expansion.
+
+**The scan is the backstop, not the guarantee.** A static reading of the shell can't be complete: there is always
+another way to name a path. So the held-out team batch runs only with the install hidden from arms A to C's tool
+commands structurally: their shell and search commands run under a wrapper (`bwrap`, or a Landlock ruleset) that hides
+the installed agent and its caches while IA itself keeps reading them, proven in the zone's own confinement and checked
+by walls. Without it there is no held-out batch: walls records whether the hide is proven (`hide` in its record), and
+a batch with any held-out task (`ho-*`) refuses to start unless it is.
+
+IA's shell is followed across calls by its results' `[cwd: …]`. Where the scan can't tell, it taints: a false alarm
+only lowers the arm it's in, the safe direction for the claim, and each tainted call is shown with its reason for a
+person (`judged.json`).
+
+The "outside the copy" rules apply to the arms that can reach the installed agent: A to C, and the bare agent's and
+Wrangler's batches. A rival can't reach it (walls hides it from Claude Code's and OpenCode's units, and refuses a
+batch where it doesn't), so its reads outside the copy reach nothing of the answers and aren't counted against it.
+Counting them would only lower D and E, a bias toward A. D and E keep the baseline's scan and "its result names the
+install", which can't fire for them, but would catch a hiding that failed.
+
 It gives each for the clean runs and for all, then each task's three arms side by side, with each run's place and the
 selector's `split` beside each plan. `report.json` holds the same numbers, and `run.mjs compare` gives a row per arm
 over the batch's runs, the calibration's apart.

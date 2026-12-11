@@ -20,6 +20,8 @@ const BASE = /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/u;
 // A mention: an @ that no word, address or path runs into, and the name after it.
 const MENTION = /(?<![\p{L}\p{N}_.@/+-])@([A-Za-z][A-Za-z0-9-]*)/gu;
 const REPORT = /^\s*\[bot report/iu;
+const ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF]/gu;
+export const STALE_RPC_CLAIM_MS = 5 * 60 * 1_000;
 const BARE_STOP = /^stop[.!]?$/iu;
 const STOP_ALL = /^stop\s+@?all[.!]?$/iu;
 const STOP_TARGETS =
@@ -106,6 +108,7 @@ function agentProblems(agent) {
 }
 
 const isAntigravity = (agent) => agent.instanceId.toLowerCase().startsWith("antigravity");
+const ABSOLUTE_PATH = /^(?:\/|[A-Za-z]:[/\\]|\\\\[^\\/]+[/\\][^\\/]+)/u;
 
 /**
  * The bot `name`'s record (`bots/<name>` in the workflow store), checked, with its defaults: `{ bot, problems }`, the bot
@@ -119,7 +122,7 @@ export function readBot(name, raw) {
   for (const key of Object.keys(raw)) {
     if (!FIELDS.has(key)) problems.push(`a bot's record has no field ${key}`);
   }
-  if (typeof raw.project !== "string" || !raw.project.startsWith("/")) {
+  if (typeof raw.project !== "string" || !ABSOLUTE_PATH.test(raw.project)) {
     problems.push("project is the repository's folder, an absolute path");
   }
   problems.push(...agentProblems(raw.agent));
@@ -131,7 +134,10 @@ export function readBot(name, raw) {
     base.includes("..") ||
     base.includes("//") ||
     base.endsWith("/") ||
-    base.endsWith(".lock")
+    // As git refuses a branch name: none ends with a dot, or has a part starting with one or ending in .lock.
+    base.endsWith(".") ||
+    /(^|\/)\./u.test(base) ||
+    /\.lock(\/|$)/u.test(base)
   ) {
     problems.push(`base is a branch of origin: not ${JSON.stringify(raw.base)}`);
   }
@@ -177,19 +183,93 @@ export function readBot(name, raw) {
   };
 }
 
+/** Normalizes a project path for equality checks (strips trailing slashes except filesystem roots). */
+export function normalizeProjectPath(project) {
+  if (typeof project !== "string") return "";
+  const trimmed = project.trim();
+  if (/^[A-Za-z]:[/\\]/u.test(trimmed) || /^\\\\[^\\/]+[/\\][^\\/]+/u.test(trimmed)) {
+    const slashed = trimmed.replace(/\\/gu, "/").replace(/\/+$/u, "");
+    return /^[A-Za-z]:$/u.test(slashed) ? `${slashed}/`.toLowerCase() : slashed.toLowerCase();
+  }
+  const stripped = trimmed.replace(/\/+$/u, "");
+  return stripped === "" && trimmed.startsWith("/") ? "/" : stripped;
+}
+
+export function sameProject(a, b) {
+  return normalizeProjectPath(a) === normalizeProjectPath(b);
+}
+
 /** The project's bots, from the store's entries under `bots/`: each record's name and whether it listens. */
 export function rosterOf(entries, project) {
   const roster = [];
   for (const { key, value } of entries) {
     const name = RECORD_KEY.exec(key)?.[1];
     if (name === undefined || nameProblem(name) !== null) continue;
-    if (!isObject(value) || value.project !== project) continue;
+    if (!isObject(value) || !sameProject(value.project, project)) continue;
     roster.push({ name, listen: value.listen !== false });
   }
   return roster;
 }
 
-const isReport = (text) => REPORT.test(text);
+const isReport = (text) =>
+  typeof text === "string" && REPORT.test(text.normalize("NFKC").replace(ZERO_WIDTH, ""));
+
+export const isBotReport = isReport;
+
+/**
+ * Checks a parsed bot record against its resolved server provider driver.
+ * Enforces owner agent rules by real driver rather than user-chosen instanceId.
+ */
+export function agentDriverProblems(bot, provider) {
+  const problems = [];
+  if (provider === null || provider === undefined) {
+    problems.push(`agent instance "${bot.agent.instanceId}" is not configured on this server`);
+    return problems;
+  }
+  const driver = String(provider.driver);
+  if (driver === "codex") {
+    problems.push("codex is not supported for bots");
+    return problems;
+  }
+  const holdsCeiling =
+    driver === "claudeAgent" ||
+    (driver === "acpRegistry" && provider.acpAgentId === "invincible-agent");
+  if (driver === "antigravity") {
+    if (bot.agent.ceiling === true) {
+      problems.push(
+        'antigravity does not hold a spend ceiling; omit ceiling and set budget.taskUsd to "none"',
+      );
+    }
+    if (bot.budget.taskUsd !== "none") {
+      problems.push('antigravity bots must set budget.taskUsd to "none"');
+    }
+    return problems;
+  }
+  if (!holdsCeiling) {
+    if (bot.agent.ceiling === true) {
+      problems.push(
+        `agent "${bot.agent.instanceId}" (driver "${driver}") does not hold a spend ceiling; omit ceiling and set budget.taskUsd to "none"`,
+      );
+    }
+    if (bot.budget.taskUsd !== "none") {
+      problems.push(
+        `agent "${bot.agent.instanceId}" (driver "${driver}") does not hold a spend ceiling; set budget.taskUsd to "none"`,
+      );
+    }
+  }
+  return problems;
+}
+
+/** Checks a room-open keeper model against its resolved server provider driver. */
+export function keeperDriverProblem(instanceId, provider) {
+  if (provider === null || provider === undefined) {
+    return `keeper instance "${instanceId}" is not configured on this server`;
+  }
+  if (String(provider.driver) === "codex") {
+    return "codex is not supported as a room keeper";
+  }
+  return null;
+}
 
 function mentionsOf(text) {
   const names = [];
@@ -626,7 +706,7 @@ export function planHandoff({
 export function handoffTargetProblem({ to, raw, project }) {
   const read = readBot(to, raw);
   if (read.bot === null) return read.problems.join("; ");
-  if (read.bot.project !== project) return `@${to} belongs to another project`;
+  if (!sameProject(read.bot.project, project)) return `@${to} belongs to another project`;
   return null;
 }
 
@@ -945,6 +1025,7 @@ export function roomThread(entry) {
   return {
     threadId: entry.threadId,
     ...(typeof entry.environment === "string" ? { environment: entry.environment } : {}),
+    ...(entry.keeper === false ? { keeper: false } : {}),
   };
 }
 
@@ -955,12 +1036,33 @@ const claimOf = (entry, runId) =>
  * A room-open run's claim on `rooms/<project>`, for one store update: what the entry becomes (`next`), and whether the
  * run goes on. A claim is written only where nothing is; a run that finds its own claim, as after a restart, goes on.
  */
-export function claimRoom(current, runId) {
+export function claimRoom(current, runId, options = {}) {
+  const nowMs = typeof options?.nowMs === "number" ? options.nowMs : undefined;
+  const staleAfterMs =
+    typeof options?.staleAfterMs === "number" ? options.staleAfterMs : STALE_RPC_CLAIM_MS;
+  const freshClaim = {
+    claimedBy: runId,
+    ...(nowMs === undefined ? {} : { claimedAt: nowMs }),
+    ...(typeof options?.pendingThreadId === "string" && options.pendingThreadId.trim() !== ""
+      ? { pendingThreadId: options.pendingThreadId }
+      : {}),
+    ...(options?.keeper === false ? { keeper: false } : {}),
+  };
   if (current === null || current === undefined) {
-    return { next: { claimedBy: runId }, go: true, held: null };
+    return { next: freshClaim, go: true, held: null };
   }
   if (claimOf(current, runId)) return { next: current, go: true, held: null };
   const thread = roomThread(current);
+  if (
+    thread === null &&
+    nowMs !== undefined &&
+    isObject(current) &&
+    typeof current.claimedBy === "string" &&
+    current.claimedBy.startsWith("rpc:") &&
+    (typeof current.claimedAt !== "number" || nowMs - current.claimedAt >= staleAfterMs)
+  ) {
+    return { next: freshClaim, go: true, held: null };
+  }
   const held =
     thread !== null
       ? `the room is open already, in thread ${thread.threadId}`

@@ -3514,6 +3514,22 @@ export const layerWithOptions = (
                 instanceId: input.modelSelection.instanceId,
                 expectedDriver: input.expectedDriver,
               };
+              // A scope that places agents by project may refuse a session in this folder, opened or attached.
+              const refusal =
+                agentScope.admit === undefined
+                  ? null
+                  : yield* agentScope.admit({
+                      threadId: input.threadId,
+                      cwd,
+                      driver: existing?.runtime.driver ?? (yield* lookupAdapter(target)).driver,
+                    });
+              if (refusal !== null) {
+                return yield* new ProviderSessionOpenError({
+                  instanceId: input.modelSelection.instanceId,
+                  providerSessionId: input.providerSessionId,
+                  cause: refusal,
+                });
+              }
               if (existing !== undefined) {
                 yield* checkDriver(target, existing.runtime.driver);
                 const attached = existing.attachedThreadIds.has(input.threadId);

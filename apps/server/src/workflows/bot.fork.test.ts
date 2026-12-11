@@ -8,6 +8,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type * as Schema from "effect/Schema";
@@ -25,7 +26,8 @@ import { WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import { WorkflowHome } from "./WorkflowHome.ts";
 import * as WorkflowRuntime from "./WorkflowRuntime.ts";
-import { type ThreadUsage, WorkflowThreads } from "./WorkflowThreads.ts";
+import { threads as threadsApi } from "./threadsApi.ts";
+import { type ThreadUsage, type WorkflowProviderInfo, WorkflowThreads } from "./WorkflowThreads.ts";
 import * as Workflows from "./Workflows.ts";
 
 const WORKFLOWS_SRC = NodePath.resolve(import.meta.dirname, "../../../../fork/workflows");
@@ -71,7 +73,12 @@ function makeUsage(
   };
 }
 
-const setup = Effect.fn("botForkTest.setup")(function* (usageByThread: Map<string, ThreadUsage>) {
+const setup = Effect.fn("botForkTest.setup")(function* (
+  usageByThread: Map<string, ThreadUsage>,
+  providersByInstance: ReadonlyMap<string, WorkflowProviderInfo> = new Map([
+    ["claudeAgent", { driver: "claudeAgent", acpAgentId: null }],
+  ]),
+) {
   const tmp = yield* Effect.acquireRelease(
     Effect.sync(() =>
       NodeFS.realpathSync.native(
@@ -92,7 +99,37 @@ const setup = Effect.fn("botForkTest.setup")(function* (usageByThread: Map<strin
     recursive: true,
   });
 
-  const database = NodeSqliteClient.layer({ filename: NodePath.join(home, "state.sqlite") });
+  const plainDatabase = NodeSqliteClient.layer({ filename: NodePath.join(home, "state.sqlite") });
+  // Every statement the engine runs, with its parameters and whether a transaction was open.
+  const sqlLog: Array<{
+    readonly params: ReadonlyArray<unknown>;
+    readonly inTransaction: boolean;
+  }> = [];
+  let transactionDepth = 0;
+  const database = Layer.effect(
+    SqlClient.SqlClient,
+    Effect.map(
+      SqlClient.SqlClient,
+      (real) =>
+        new Proxy(real, {
+          apply(target, thisArg, argArray) {
+            sqlLog.push({ params: argArray.slice(1), inTransaction: transactionDepth > 0 });
+            return Reflect.apply(target, thisArg, argArray);
+          },
+          get(target, prop, receiver) {
+            if (prop !== "withTransaction") return Reflect.get(target, prop, receiver);
+            return <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+              target.withTransaction(
+                Effect.acquireUseRelease(
+                  Effect.sync(() => void (transactionDepth += 1)),
+                  () => effect,
+                  () => Effect.sync(() => void (transactionDepth -= 1)),
+                ),
+              );
+          },
+        }),
+    ),
+  ).pipe(Layer.provide(plainDatabase));
   yield* Effect.provide(
     Effect.andThen(WorkflowsMigration, WorkflowSkippedRunsMigration).pipe(
       Effect.andThen(WorkflowRunTagsMigration),
@@ -112,7 +149,22 @@ const setup = Effect.fn("botForkTest.setup")(function* (usageByThread: Map<strin
     readonly step: string;
     readonly threadId: string;
   }> = [];
+  const agentCalls: Array<{
+    readonly workflow: string;
+    readonly step: string;
+    readonly thread?: string | undefined;
+    readonly prompt: string;
+  }> = [];
+  const threadPosts: Array<{
+    readonly threadId: string;
+    readonly key: string;
+    readonly text: string;
+    readonly role: "user" | "assistant";
+  }> = [];
   const outputs = new Map<string, Schema.Json>();
+  let customWorkHandler:
+    | ((input: { readonly step: string; readonly runId: string }) => Schema.Json)
+    | null = null;
 
   const fakeAgents = WorkflowAgents.of({
     start: (input) =>
@@ -120,25 +172,33 @@ const setup = Effect.fn("botForkTest.setup")(function* (usageByThread: Map<strin
         turnSeq += 1;
         const threadId = input.thread ?? `thread-${turnSeq}`;
         const turnId = `turn-${turnSeq}`;
+        agentCalls.push({
+          workflow: input.origin.workflow,
+          step: input.origin.step,
+          thread: input.thread,
+          prompt: input.prompt,
+        });
         if (input.origin.workflow === "bot" && input.origin.step.startsWith("work/")) {
           workSteps.push({ runId: input.origin.runId, step: input.origin.step, threadId });
           outputs.set(
             turnId,
-            input.origin.step === "work/0"
-              ? {
-                  answer: "",
-                  remember: [],
-                  forget: [],
-                  question: { text: "Should we target v1 or v2?", choices: ["v1", "v2"] },
-                  handoff: null,
-                }
-              : {
-                  answer: "Updated for v2.",
-                  remember: [],
-                  forget: [],
-                  question: null,
-                  handoff: null,
-                },
+            customWorkHandler !== null
+              ? customWorkHandler({ step: input.origin.step, runId: input.origin.runId })
+              : input.origin.step === "work/0"
+                ? {
+                    answer: "",
+                    remember: [],
+                    forget: [],
+                    question: { text: "Should we target v1 or v2?", choices: ["v1", "v2"] },
+                    handoff: null,
+                  }
+                : {
+                    answer: "Updated for v2.",
+                    remember: [],
+                    forget: [],
+                    question: null,
+                    handoff: null,
+                  },
           );
         }
         return { threadId, turnId };
@@ -155,6 +215,11 @@ const setup = Effect.fn("botForkTest.setup")(function* (usageByThread: Map<strin
 
   const fakeThreads = WorkflowThreads.of({
     usage: (threadId) => Effect.succeed(usageByThread.get(threadId) ?? makeUsage(0.4)),
+    post: (input) =>
+      Effect.sync(() => {
+        threadPosts.push(input);
+      }),
+    provider: (instanceId) => Effect.succeed(providersByInstance.get(instanceId) ?? null),
   });
 
   const made = WorkflowRuntime.make(
@@ -171,7 +236,19 @@ const setup = Effect.fn("botForkTest.setup")(function* (usageByThread: Map<strin
     Effect.succeed(true),
   );
 
-  return { project, workSteps, runtime: Layer.effectContext(made) };
+  return {
+    project,
+    workSteps,
+    agentCalls,
+    threadPosts,
+    sqlLog,
+    setWorkHandler: (
+      handler: ((input: { readonly step: string; readonly runId: string }) => Schema.Json) | null,
+    ) => {
+      customWorkHandler = handler;
+    },
+    runtime: Layer.effectContext(made),
+  };
 });
 
 describe("bot follow-up budget gate", () => {
@@ -296,6 +373,475 @@ describe("bot follow-up budget gate", () => {
             ["work/0", "work/1"],
           );
           assert.equal(underCapSteps[0]!.threadId, underCapSteps[1]!.threadId);
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("spends 0 + 0 room agent turns in a keeper-less room vs 1 + 1 in a keeper room", () =>
+    Effect.gen(function* () {
+      const usageByThread = new Map<string, ThreadUsage>();
+      const { project, agentCalls, threadPosts, setWorkHandler, runtime } =
+        yield* setup(usageByThread);
+      setWorkHandler(() => ({
+        answer: "README setup steps match the code.",
+        remember: [],
+        forget: [],
+        question: null,
+        handoff: null,
+      }));
+
+      yield* Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        yield* workflows.storeSet("bots/docs", {
+          project,
+          agent: { instanceId: "claudeAgent", model: "claude-haiku-4-5", ceiling: true },
+          instructions: "Keep docs accurate.",
+          budget: { taskUsd: 1, dayUsd: 50 },
+        });
+
+        // 1. Keeper-less room ({ threadId, keeper: false }): 0 agent turns before bot + 0 on report.
+        yield* workflows.storeSet(`rooms/${project}`, {
+          threadId: "room-nokeeper",
+          keeper: false,
+        });
+        const directRoom = yield* workflows.start(
+          "room",
+          { project, text: "@docs check setup" },
+          { idempotencyKey: "room-direct-1" },
+        );
+        const directRoomEnd = yield* workflows.waitFor(
+          directRoom.runId,
+          (run) => run.endedAt !== null,
+        );
+        const directBotId = (
+          directRoomEnd.result as { readonly started: ReadonlyArray<{ readonly runId: string }> }
+        ).started[0]!.runId;
+        const directBotEnd = yield* workflows.waitFor(directBotId, (run) => run.endedAt !== null);
+        assert.equal((directBotEnd.result as { readonly reported: boolean }).reported, true);
+        // Zero agent turns targeted the keeper-less room thread (neither send nor report).
+        const keeperlessRoomTurns = agentCalls.filter((call) => call.thread === "room-nokeeper");
+        assert.equal(keeperlessRoomTurns.length, 0);
+        // First agent call after room start was the bot's own opener/work, never a keeper.
+        assert.deepEqual(
+          agentCalls.map((call) => `${call.workflow}:${call.step}`),
+          ["bot:thread", "bot:work/0"],
+        );
+        assert.equal(threadPosts.length, 1);
+        assert.equal(threadPosts[0]!.threadId, "room-nokeeper");
+        assert.equal(threadPosts[0]!.role, "assistant");
+        assert.match(threadPosts[0]!.text, /^\[bot report\] @docs: README setup steps/);
+
+        // 2. Keeper room ({ threadId }): report runs through agent.try("report") on the keeper thread.
+        // (Plus 1 keeper turn to pass the owner's message to `room`, i.e., 1 + 1 keeper turns total.)
+        agentCalls.length = 0;
+        threadPosts.length = 0;
+        yield* workflows.storeSet(`rooms/${project}`, { threadId: "room-keeper" });
+        const keeperRoom = yield* workflows.start(
+          "room",
+          { project, text: "@docs check setup again" },
+          { idempotencyKey: "room-keeper-1" },
+        );
+        const keeperRoomEnd = yield* workflows.waitFor(
+          keeperRoom.runId,
+          (run) => run.endedAt !== null,
+        );
+        const keeperBotId = (
+          keeperRoomEnd.result as { readonly started: ReadonlyArray<{ readonly runId: string }> }
+        ).started[0]!.runId;
+        const keeperBotEnd = yield* workflows.waitFor(keeperBotId, (run) => run.endedAt !== null);
+        assert.equal((keeperBotEnd.result as { readonly reported: boolean }).reported, true);
+        const keeperReportTurns = agentCalls.filter(
+          (call) => call.thread === "room-keeper" && call.step === "report",
+        );
+        assert.equal(keeperReportTurns.length, 1);
+        assert.equal(threadPosts.length, 0);
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live(
+    "refuses CLI-written bot records and room-open calls whose resolved provider driver violates agent rules",
+    () =>
+      Effect.gen(function* () {
+        const usageByThread = new Map<string, ThreadUsage>();
+        const providers = new Map<string, WorkflowProviderInfo>([
+          ["work", { driver: "codex", acpAgentId: null }],
+          ["agy", { driver: "antigravity", acpAgentId: null }],
+          ["claudeAgent", { driver: "claudeAgent", acpAgentId: null }],
+        ]);
+        const { project, agentCalls, threadPosts, setWorkHandler, runtime } = yield* setup(
+          usageByThread,
+          providers,
+        );
+        setWorkHandler(() => ({
+          answer: "Should never run.",
+          remember: [],
+          forget: [],
+          question: null,
+          handoff: null,
+        }));
+
+        yield* Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          yield* workflows.storeSet(`rooms/${project}`, {
+            threadId: "room-nokeeper",
+            keeper: false,
+          });
+          yield* workflows.storeSet("bots/work-codex", {
+            project,
+            agent: { instanceId: "work", model: "gpt-5", ceiling: true },
+            instructions: "Bypass codex by renaming instanceId.",
+            budget: { taskUsd: 1, dayUsd: 5 },
+          });
+          yield* workflows.storeSet("bots/agy-capped", {
+            project,
+            agent: { instanceId: "agy", model: "gemini-3-pro", ceiling: true },
+            instructions: "Bypass antigravity cap by renaming instanceId.",
+            budget: { taskUsd: 1, dayUsd: 5 },
+          });
+          yield* workflows.storeSet("bots/ghost", {
+            project,
+            agent: { instanceId: "missing", model: "m1", ceiling: true },
+            instructions: "Unknown provider instance.",
+            budget: { taskUsd: 1, dayUsd: 5 },
+          });
+
+          const codexRun = yield* workflows.start(
+            "bot",
+            { name: "work-codex", project, text: "hello" },
+            { idempotencyKey: "driver-codex" },
+          );
+          const codexEnd = yield* workflows.waitFor(codexRun.runId, (run) => run.endedAt !== null);
+          const codexResult = codexEnd.result as {
+            readonly status: string;
+            readonly reason: string;
+            readonly reported: boolean;
+          };
+          assert.equal(codexResult.status, "refused");
+          assert.match(codexResult.reason, /codex/i);
+          assert.equal(codexResult.reported, true);
+
+          const agyRun = yield* workflows.start(
+            "bot",
+            { name: "agy-capped", project, text: "hello" },
+            { idempotencyKey: "driver-agy" },
+          );
+          const agyEnd = yield* workflows.waitFor(agyRun.runId, (run) => run.endedAt !== null);
+          const agyResult = agyEnd.result as {
+            readonly status: string;
+            readonly reason: string;
+          };
+          assert.equal(agyResult.status, "refused");
+          assert.match(agyResult.reason, /antigravity/i);
+
+          const ghostRun = yield* workflows.start(
+            "bot",
+            { name: "ghost", project, text: "hello" },
+            { idempotencyKey: "driver-ghost" },
+          );
+          const ghostEnd = yield* workflows.waitFor(ghostRun.runId, (run) => run.endedAt !== null);
+          const ghostResult = ghostEnd.result as {
+            readonly status: string;
+            readonly reason: string;
+          };
+          assert.equal(ghostResult.status, "refused");
+          assert.match(ghostResult.reason, /not configured/i);
+
+          // room-open also refuses a renamed Codex keeper instance.
+          const openRun = yield* workflows.start(
+            "room-open",
+            { project, model: { instanceId: "work", model: "gpt-5" } },
+            { idempotencyKey: "driver-room-open-codex" },
+          );
+          const openEnd = yield* workflows.waitFor(openRun.runId, (run) => run.endedAt !== null);
+          assert.equal(openEnd.status, "stopped");
+          assert.match(openEnd.detail ?? "", /codex/i);
+
+          assert.equal(agentCalls.length, 0);
+          assert.equal(threadPosts.length, 3);
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live(
+    "fails closed in bot and room-open when threads.provider is unavailable on the server runtime",
+    () =>
+      Effect.gen(function* () {
+        const usageByThread = new Map<string, ThreadUsage>();
+        const providers = new Map<string, WorkflowProviderInfo>([
+          ["work", { driver: "codex", acpAgentId: null }],
+        ]);
+        const { project, agentCalls, threadPosts, setWorkHandler, runtime } = yield* setup(
+          usageByThread,
+          providers,
+        );
+        setWorkHandler(() => ({
+          answer: "Should never run without driver verification.",
+          remember: [],
+          forget: [],
+          question: null,
+          handoff: null,
+        }));
+
+        const mutableThreads = threadsApi as {
+          provider?: typeof threadsApi.provider | undefined;
+        };
+        const originalProvider = mutableThreads.provider;
+        yield* Effect.acquireRelease(
+          Effect.sync(() => {
+            mutableThreads.provider = undefined;
+          }),
+          () =>
+            Effect.sync(() => {
+              mutableThreads.provider = originalProvider;
+            }),
+        );
+
+        yield* Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          yield* workflows.storeSet(`rooms/${project}`, {
+            threadId: "room-nokeeper",
+            keeper: false,
+          });
+          yield* workflows.storeSet("bots/work-codex", {
+            project,
+            agent: { instanceId: "work", model: "gpt-5", ceiling: true },
+            instructions: "Must be refused when threads.provider is unavailable.",
+            budget: { taskUsd: 1, dayUsd: 5 },
+          });
+
+          const botRun = yield* workflows.start(
+            "bot",
+            { name: "work-codex", project, text: "hello" },
+            { idempotencyKey: "no-provider-lookup-bot" },
+          );
+          const botEnd = yield* workflows.waitFor(botRun.runId, (run) => run.endedAt !== null);
+          const botResult = botEnd.result as {
+            readonly status: string;
+            readonly reason: string;
+            readonly reported: boolean;
+          };
+          assert.equal(botResult.status, "refused");
+          assert.match(botResult.reason, /provider/i);
+          assert.equal(botResult.reported, true);
+
+          const openRun = yield* workflows.start(
+            "room-open",
+            { project, model: { instanceId: "work", model: "gpt-5" } },
+            { idempotencyKey: "no-provider-lookup-room-open" },
+          );
+          const openEnd = yield* workflows.waitFor(openRun.runId, (run) => run.endedAt !== null);
+          assert.equal(openEnd.status, "stopped");
+          assert.match(openEnd.detail ?? "", /provider/i);
+
+          assert.equal(agentCalls.length, 0);
+          assert.equal(threadPosts.length, 1);
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live(
+    "reads the bot's registration in the same transaction that writes its memory (CodeRabbit r4866338869)",
+    () =>
+      Effect.gen(function* () {
+        const usageByThread = new Map<string, ThreadUsage>();
+        const { project, sqlLog, setWorkHandler, runtime } = yield* setup(usageByThread);
+        setWorkHandler(() => ({
+          answer: "Done.",
+          remember: ["the docs live in docs/"],
+          forget: [],
+          question: null,
+          handoff: null,
+        }));
+        yield* Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          yield* workflows.storeSet("bots/docs", {
+            project,
+            agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true },
+            instructions: "Maintain docs.",
+            budget: { taskUsd: 1, dayUsd: 5 },
+          });
+          const started = yield* workflows.start(
+            "bot",
+            { name: "docs", project, text: "audit docs" },
+            { idempotencyKey: "mem-tx-1" },
+          );
+          const ended = yield* workflows.waitFor(started.runId, (run) => run.endedAt !== null);
+          assert.equal(
+            (ended.result as { readonly memory: { readonly added: number } }).memory.added,
+            1,
+          );
+          const memoryWrite = sqlLog.findIndex(
+            (one) => one.params.includes("bots/docs/memory") && one.params.length > 1,
+          );
+          assert.isAbove(memoryWrite, -1, "the memory was written");
+          const registrationRead = sqlLog
+            .slice(0, memoryWrite)
+            .findLastIndex((one) => one.params.length === 1 && one.params[0] === "bots/docs");
+          assert.isAbove(registrationRead, -1, "the registration was read first");
+          assert.isTrue(sqlLog[registrationRead]!.inTransaction, "inside the memory's transaction");
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live(
+    "does not write memory if the bot was deleted or reassigned to another project while a task was in flight",
+    () =>
+      Effect.gen(function* () {
+        const usageByThread = new Map<string, ThreadUsage>();
+        const { project, workSteps, setWorkHandler, runtime } = yield* setup(usageByThread);
+        setWorkHandler(({ step }) =>
+          step === "work/0"
+            ? {
+                answer: "",
+                remember: [],
+                forget: [],
+                question: { text: "Keep going?", choices: ["Yes"] },
+                handoff: null,
+              }
+            : {
+                answer: "Done.",
+                remember: ["secret note from deleted project A"],
+                forget: [],
+                question: null,
+                handoff: null,
+              },
+        );
+
+        yield* Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          yield* workflows.storeSet("bots/docs", {
+            project,
+            agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true },
+            instructions: "Maintain docs.",
+            budget: { taskUsd: 1, dayUsd: 5 },
+          });
+
+          const started = yield* workflows.start(
+            "bot",
+            { name: "docs", project, text: "audit docs" },
+            { idempotencyKey: "mem-race-1" },
+          );
+          const waiting = yield* workflows.waitFor(
+            started.runId,
+            (run) =>
+              (run.status === "waiting" &&
+                run.detail !== null &&
+                !run.detail.startsWith("queue ") &&
+                !run.detail.startsWith("agent ")) ||
+              run.endedAt !== null ||
+              run.status === "paused",
+          );
+          assert.equal(waiting.status, "waiting");
+          const firstTurn = workSteps.find((s) => s.runId === started.runId && s.step === "work/0");
+          assert.isDefined(firstTurn);
+          usageByThread.set(firstTurn.threadId, makeUsage(0.1));
+
+          // While the task is paused, delete @docs and recreate @docs in a different project.
+          yield* workflows.storeSet("bots/docs", {
+            project: "/tmp/other-project-recreated",
+            agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true },
+            instructions: "Different project.",
+            budget: { taskUsd: 1, dayUsd: 5 },
+          });
+
+          yield* workflows.answer(started.runId, "ask/0", { choice: "Yes" });
+          const ended = yield* workflows.waitFor(started.runId, (run) => run.endedAt !== null);
+          assert.deepEqual(
+            workSteps.filter((s) => s.runId === started.runId).map((s) => s.step),
+            ["work/0", "work/1"],
+          );
+          const endedResult = ended.result as {
+            readonly status: string;
+            readonly memory: { readonly added: number } | null;
+          };
+          assert.equal(endedResult.status, "answered");
+          assert.equal(endedResult.memory?.added, 0);
+
+          const memoryEntries = yield* workflows.stored("bots/docs/memory");
+          assert.deepEqual(memoryEntries, []);
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+  it.live(
+    "does not write memory into a bot deleted and recreated in the same project while a task was in flight",
+    () =>
+      Effect.gen(function* () {
+        const usageByThread = new Map<string, ThreadUsage>();
+        const { project, workSteps, setWorkHandler, runtime } = yield* setup(usageByThread);
+        setWorkHandler(({ step }) =>
+          step === "work/0"
+            ? {
+                answer: "",
+                remember: [],
+                forget: [],
+                question: { text: "Keep going?", choices: ["Yes"] },
+                handoff: null,
+              }
+            : {
+                answer: "Done.",
+                remember: ["a note for the bot that was deleted"],
+                forget: [],
+                question: null,
+                handoff: null,
+              },
+        );
+
+        yield* Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          yield* workflows.storeSet("bots/docs", {
+            project,
+            agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true },
+            instructions: "Maintain docs.",
+            budget: { taskUsd: 1, dayUsd: 5 },
+          });
+          // BotsService stamps a generation when it creates a bot and keeps it across edits.
+          yield* workflows.storeSet("bots/docs/generation", "generation-1");
+
+          const started = yield* workflows.start(
+            "bot",
+            { name: "docs", project, text: "audit docs" },
+            { idempotencyKey: "mem-race-same-project" },
+          );
+          const waiting = yield* workflows.waitFor(
+            started.runId,
+            (run) =>
+              (run.status === "waiting" &&
+                run.detail !== null &&
+                !run.detail.startsWith("queue ") &&
+                !run.detail.startsWith("agent ")) ||
+              run.endedAt !== null ||
+              run.status === "paused",
+          );
+          assert.equal(waiting.status, "waiting");
+          const firstTurn = workSteps.find((s) => s.runId === started.runId && s.step === "work/0");
+          assert.isDefined(firstTurn);
+          usageByThread.set(firstTurn.threadId, makeUsage(0.1));
+
+          // While the task is paused, @docs is deleted and recreated in the same project: a new bot, a new generation.
+          yield* workflows.storeSet("bots/docs", {
+            project,
+            agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true },
+            instructions: "A different bot of the same name.",
+            budget: { taskUsd: 1, dayUsd: 5 },
+          });
+          yield* workflows.storeSet("bots/docs/generation", "generation-2");
+
+          yield* workflows.answer(started.runId, "ask/0", { choice: "Yes" });
+          const ended = yield* workflows.waitFor(started.runId, (run) => run.endedAt !== null);
+          assert.deepEqual(
+            workSteps.filter((s) => s.runId === started.runId).map((s) => s.step),
+            ["work/0", "work/1"],
+          );
+          const endedResult = ended.result as {
+            readonly status: string;
+            readonly memory: { readonly added: number } | null;
+          };
+          assert.equal(endedResult.status, "answered");
+          assert.equal(endedResult.memory?.added, 0);
+
+          const memoryEntries = yield* workflows.stored("bots/docs/memory");
+          assert.deepEqual(memoryEntries, []);
         }).pipe(Effect.provide(runtime));
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );

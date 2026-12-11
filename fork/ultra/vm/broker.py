@@ -2,14 +2,19 @@
 # A zone's microVM broker, as root: one process for each connection to /run/invz-vm/<zone>.sock (invz-<zone>-vm.socket,
 # Accept=yes, which only the zone's user can open; the connection is its stdin), run with python3 -I. The zone never gets
 # Docker's socket: it asks this, in one JSON line, and gets one line back, {"ok": true} or {"ok": false, "error": "..."}:
-#   {"op": "ensure", "project": P}   the project's VM (Kata+CLH, made by Docker), started if it doesn't run
+#   {"op": "ensure", "project": P, "hostHardened": true}   the project's VM (Kata+CLH, made by Docker), started if it
+#                                     doesn't run; an ask that starts a VM says the host is hardened for it (sandbox 2b)
 #   {"op": "stop", "project": P}     the project's VM stopped and removed, its folders unpinned
-#   {"op": "exec", "project": P, "cwd": C, "argv": [...], "tty": false}
+#   {"op": "exec", "project": P, "cwd": C, "argv": [...], "tty": false, "hostHardened": true}
 #                                    a command in the project's VM, as the zone's user, through its supervisor (sv.py),
 #                                    which takes the connection after the reply: frames both ways (see sv.py)
 # P is <projects>/<name>: a folder of the zone's user, with no symlink on the way to it, whose worktrees are
-# <projects>/.worktrees/<name>. Each is pinned by the descriptor that was checked, bind-mounted onto a folder of root's, so
-# the VM mounts what was checked whatever the zone does to the names after. The docker CLI runs with an environment of
+# <projects>/.worktrees/<name>. Each is pinned by the descriptor that was checked, bind-mounted onto a folder of root's,
+# so the VM mounts what was checked whatever the zone does to the names after. So are P's .git, which the VM writes but
+# can't move, and its config, hooks and info, which it gets read-only. They hold nothing the VM could write through
+# another name (no symlink, no other hard link), and the config has git read no file it could write: no include, no
+# extensions.worktreeConfig, and .git has no commondir. The rest of .git (refs, objects, what git keeps for a worktree)
+# is the VM's to write, and the host's git reads it hardened (sandbox 2b). The docker CLI runs with an environment of
 # its own, never one the zone chose; a command's environment goes to its supervisor in a frame, in memory.
 # Usage: broker.py <zone> [<vm.conf>] (default /etc/invz-<zone>/vm.conf; vm.conf.example says what it holds).
 import ctypes
@@ -25,6 +30,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -43,6 +49,13 @@ CLIENT_FRAMES = frozenset(b"EICRK")
 VM_FRAMES = frozenset(b"SPOXZF")
 SETTINGS = {"image", "runtime", "cpus", "memory", "pids", "vms", "network", "projects", "user", "docker", "state", "supervisor"}
 FOLDER = (os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC) if hasattr(os, "O_PATH") else None
+FILE = (os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC) if hasattr(os, "O_PATH") else None
+# What of a project's .git its VM gets read-only, each pinned beside the project.
+GIT_READ_ONLY = ("config", "hooks", "info")
+CONFIG_MAX = 1 << 20
+# How much a read-only folder (hooks, info) may hold for its check: git makes a dozen files and no folder.
+PART_ENTRIES_MAX = 4096
+PART_DEPTH_MAX = 8
 
 
 class Refused(Exception):
@@ -171,6 +184,10 @@ def text(value):
 
 
 KEYS = {"ensure": {"op", "project"}, "stop": {"op", "project"}, "exec": {"op", "project", "cwd", "argv", "tty"}}
+# Said by a client from sandbox step 2b on, whose server is hardened for a routed project (fork/adr/0005, "Not covered
+# today"): no VM starts for one from before it, so no route is turned on before the host is.
+HARDENED = "hostHardened"
+STARTS_A_VM = {"ensure", "exec"}
 
 
 def request(line):
@@ -179,8 +196,18 @@ def request(line):
     except (ValueError, UnicodeDecodeError):
         raise Refused("not a JSON request") from None
     op = req.get("op") if isinstance(req, dict) else None
-    if not isinstance(op, str) or op not in KEYS or set(req) != KEYS[op]:
+    if (
+        not isinstance(op, str)
+        or op not in KEYS
+        or set(req) - {HARDENED} != KEYS[op]
+        or (HARDENED in req and op not in STARTS_A_VM)
+    ):
         raise Refused("not a request: op is ensure, exec or stop, with its own keys only")
+    if op in STARTS_A_VM and req.get(HARDENED) is not True:
+        raise Refused(
+            "no VM starts for a client that doesn't say the host is hardened "
+            '("hostHardened": true, sandbox step 2b): install client.py from the broker\'s own commit'
+        )
     if not text(req["project"]):
         raise Refused("project is a path")
     if req["op"] == "exec":
@@ -241,6 +268,174 @@ def worktrees(root, name, uid, path):
         raise Refused(f"no worktrees folder to pin: {error}") from None
 
 
+def config_names(fd, path):
+    """The names the config file at fd sets, lowercased, read through fd itself as git reads it: by git's own parser (a
+    header after another on its line, a byte order mark), which reads only, following no include."""
+    with open(os.open(f"/proc/self/fd/{fd}", os.O_RDONLY | os.O_CLOEXEC), "rb") as file:
+        text = file.read(CONFIG_MAX + 1)
+    if len(text) > CONFIG_MAX:
+        raise Refused(f"{shown(path)}/.git/config is larger than {CONFIG_MAX} bytes, too large to check")
+    try:
+        # From an empty folder of its own, no further than which git looks for a repository: one at / isn't read.
+        with tempfile.TemporaryDirectory(prefix="invz-vm-config-") as empty:
+            ran = subprocess.run(
+                ["git", "config", "--file", "-", "--no-includes", "--null", "--name-only", "--list"],
+                input=text,
+                capture_output=True,
+                timeout=30,
+                cwd=empty,
+                env={
+                    "PATH": "/usr/bin:/bin",
+                    "HOME": "/nonexistent",
+                    "LANG": "C.UTF-8",
+                    "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_CEILING_DIRECTORIES": os.path.dirname(empty),
+                },
+            )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Refused(f"{shown(path)}/.git/config can't be read by git here: {error}") from None
+    if ran.returncode != 0:
+        why = ran.stderr.decode("utf-8", "replace").strip()[-200:] or f"exit {ran.returncode}"
+        raise Refused(f"{shown(path)}/.git/config isn't config git can read: {why}")
+    return [name.lower() for name in ran.stdout.decode("utf-8", "replace").split("\0") if name]
+
+
+def plain(fd, name, path):
+    """Refused unless all the folder at fd holds is files with no other name and folders: a symlink there names what its
+    read-only mount doesn't cover, and another name for a file in the project is the VM's to write it through."""
+    seen = 0
+
+    def check(at, where, depth):
+        nonlocal seen
+        with os.scandir(at) as entries:
+            for entry in entries:
+                seen += 1
+                if seen > PART_ENTRIES_MAX:
+                    raise Refused(
+                        f"{shown(path)}/.git/{name} holds more than {PART_ENTRIES_MAX} entries, too many to check"
+                    )
+                inside = f"{where}/{entry.name}"
+                why = None
+                info = os.stat(entry.name, dir_fd=at, follow_symlinks=False)
+                if stat.S_ISLNK(info.st_mode):
+                    why = "it's a symlink, which a read-only mount doesn't cover"
+                elif stat.S_ISDIR(info.st_mode):
+                    if depth >= PART_DEPTH_MAX:
+                        why = f"it's more than {PART_DEPTH_MAX} folders deep, too deep to check"
+                    else:
+                        below = os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=at)
+                        try:
+                            check(below, inside, depth + 1)
+                        finally:
+                            os.close(below)
+                elif not stat.S_ISREG(info.st_mode):
+                    why = "it's neither a file nor a folder"
+                elif info.st_nlink != 1:
+                    why = "it has other hard links, which its VM could write it through"
+                if why is not None:
+                    raise Refused(f"{shown(path)}/.git/{shown(inside, 200)} can't be pinned read-only for its VM: {why}")
+
+    top = os.open(f"/proc/self/fd/{fd}", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        check(top, name, 0)
+    except OSError as error:
+        raise Refused(f"{shown(path)}/.git/{name} can't be checked for its VM: {error.strerror}") from None
+    finally:
+        os.close(top)
+
+
+def git_parts(project, uid, path):
+    """The project's .git, then its config, hooks and info, each the zone's user's with no symlink on the way, as
+    descriptors, in GIT_READ_ONLY's order after .git. A project without them is refused: a VM could make them, and the
+    host's git run what it made. So is one whose config includes other files, which its VM could write."""
+    def refused(name, why):
+        return Refused(f"{shown(path)}/.git{'/' + name if name else ''} can't be pinned read-only for its VM: {why}")
+
+    def missing(name, at):
+        """Refused, saying how to make it, where name isn't there at all: the zone makes it, never the VM."""
+        try:
+            os.stat(name, dir_fd=at, follow_symlinks=False)
+            return None
+        except FileNotFoundError:
+            fix = "run `git init` in the project"
+            if name in ("hooks", "info"):
+                fix += ", or create .git/hooks and .git/info"
+            where = f"{shown(path)}/.git{'' if name == '.git' else '/' + name}"
+            return Refused(f"{where} is missing, so it can't be pinned read-only for its VM: {fix}")
+        except OSError:
+            return None
+
+    absent = missing(".git", project)
+    if absent is not None:
+        raise absent
+    try:
+        git = owned(walk(".git", project), uid, f"{path}/.git")
+    except Refused as error:
+        raise refused("", error) from None
+    # A main repository's .git has none: one there would send git's config, hooks and refs where it names.
+    try:
+        os.stat("commondir", dir_fd=git, follow_symlinks=False)
+        common = True
+    except FileNotFoundError:
+        common = False
+    except OSError as error:
+        os.close(git)
+        raise refused("commondir", error.strerror) from None
+    if common:
+        os.close(git)
+        raise Refused(
+            f"{shown(path)}/.git/commondir is there: a project's own repository has none, and git would take its config, "
+            "hooks and refs from where it names: remove it for a VM"
+        )
+    parts = [git]
+    try:
+        for name in GIT_READ_ONLY:
+            absent = missing(name, git)
+            if absent is not None:
+                raise absent
+            if name == "config":
+                try:
+                    fd = os.open(name, FILE, dir_fd=git)
+                except OSError as error:
+                    raise refused(name, error.strerror) from None
+                # O_NOFOLLOW with O_PATH opens a symlink itself: anything but a file is refused.
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    os.close(fd)
+                    raise refused(name, "not a file")
+                # Another name for it elsewhere in the project would be the VM's to write; none can be made from there.
+                if os.fstat(fd).st_nlink != 1:
+                    os.close(fd)
+                    raise refused(name, "it has other hard links, which its VM could write it through")
+            else:
+                try:
+                    fd = walk(name, git)
+                except Refused as error:
+                    raise refused(name, error) from None
+            try:
+                parts.append(owned(fd, uid, f"{path}/.git/{name}"))
+            except Refused as error:
+                raise refused(name, error) from None
+            if name != "config":
+                plain(parts[-1], name, path)
+            if name == "config":
+                names = config_names(parts[-1], path)
+                if any(one.startswith(("include.", "includeif.")) for one in names):
+                    raise Refused(
+                        f"{shown(path)}/.git/config includes other files ([include] or [includeIf]), which its VM could "
+                        "write: remove them for a VM"
+                    )
+                if "extensions.worktreeconfig" in names:
+                    raise Refused(
+                        f"{shown(path)}/.git/config sets extensions.worktreeConfig, with which git reads a worktree's "
+                        "config.worktree, which its VM could write: remove it for a VM"
+                    )
+    except BaseException:
+        for fd in parts:
+            os.close(fd)
+        raise
+    return parts
+
+
 def libc():
     return ctypes.CDLL(None, use_errno=True)
 
@@ -281,9 +476,14 @@ def pinned(target, fd):
 
 def pin(fd, target):
     try:
-        os.makedirs(target, mode=0o700, exist_ok=True)
         if mounted(target):
             unbind(target)
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            os.makedirs(target, mode=0o700, exist_ok=True)
+        else:
+            # A file is pinned onto a file of root's.
+            os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
+            os.close(os.open(target, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600))
     except OSError as error:
         raise Refused(f"couldn't pin {target}: {error.strerror or error}") from None
     bind(f"/proc/self/fd/{fd}", target)
@@ -329,7 +529,12 @@ class Project:
         self.worktrees = f"{conf['projects']}/.worktrees/{self.name}"
         ident = hashlib.sha256(project.encode()).hexdigest()[:12]
         self.container = f"invz-{zone}-{ident}"
-        self.pins = (f"{conf['state']}/{ident}/project", f"{conf['state']}/{ident}/worktrees")
+        self.pins = (
+            f"{conf['state']}/{ident}/project",
+            f"{conf['state']}/{ident}/worktrees",
+            f"{conf['state']}/{ident}/git",
+            *(f"{conf['state']}/{ident}/git-{name}" for name in GIT_READ_ONLY),
+        )
         self.id = None
         self.made_with = None
 
@@ -370,6 +575,7 @@ class Project:
         try:
             folders.append(owned(walk(self.name, root), self.uid, self.path))
             folders.append(worktrees(root, self.name, self.uid, self.worktrees))
+            folders.extend(git_parts(folders[0], self.uid, self.path))
             status = self.status()
             # A VM made with other settings (vm.conf changed since) is made again, so a change always holds.
             current = status == "running" and self.made_with == self.settings()
@@ -429,6 +635,10 @@ class Project:
             "--label", f"invz.zone={self.zone}", "--label", f"invz.project={self.path}",
             "--mount", f"type=bind,source={self.pins[0]},target={self.path}",
             "--mount", f"type=bind,source={self.pins[1]},target={self.worktrees}",
+            # .git a mount of its own: no rename or rmdir in the VM moves it, nor puts another .git where it was.
+            "--mount", f"type=bind,source={self.pins[2]},target={self.path}/.git",
+            *(arg for name, source in zip(GIT_READ_ONLY, self.pins[3:])
+              for arg in ("--mount", f"type=bind,source={source},target={self.path}/.git/{name},readonly")),
             "--mount", f"type=bind,source={conf['supervisor']},target=/invz/sv.py,readonly",
             *made_with,
             conf["image"], "sleep", "infinity",
@@ -448,10 +658,12 @@ class Project:
         failed = None
         for target in self.pins:
             try:
-                if os.path.isdir(target) and mounted(target):
+                if os.path.lexists(target) and mounted(target):
                     unbind(target)
                 if os.path.isdir(target):
                     os.rmdir(target)
+                elif os.path.lexists(target):
+                    os.unlink(target)
             except (Refused, OSError) as error:
                 failed = failed or error
         folder = os.path.dirname(self.pins[0])

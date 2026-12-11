@@ -13,6 +13,9 @@ COPIES="/usr/local/sbin/invz-deploy fork/ultra/runner/deploy.sh
 /usr/local/sbin/invz-rollback fork/ultra/runner/rollback.sh
 /usr/local/sbin/invz-nft-load fork/ultra/nft-load.sh
 /etc/invci/job-started.sh fork/ultra/runner/job-started.sh
+/usr/local/lib/invz/runner-health.sh fork/ultra/runner/runner-health.sh
+/etc/systemd/system/invz-runner-health.service fork/ultra/runner/invz-runner-health.service
+/etc/systemd/system/invz-runner-health.timer fork/ultra/runner/invz-runner-health.timer
 /usr/local/lib/invz/zone.sh fork/ultra/zone.sh
 /usr/local/lib/invz/switch.sh fork/ultra/switch.sh
 /usr/local/lib/invz/release.sh fork/ultra/release.sh

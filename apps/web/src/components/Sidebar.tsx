@@ -10,6 +10,7 @@ import {
   endThreadContextDrag,
   moveThreadContextDrag as moveThreadContextDragGhost,
 } from "./chat/threadContextDrag";
+import { readWorkflowEnvironmentIds } from "./workflows/useWorkflowEnvironmentIds";
 import { discardComposerDraft } from "../lib/discardComposerDraft";
 import { requestCustomSnooze } from "./customSnoozeDialogStore";
 import { useAtomValue } from "@effect/atom-react";
@@ -1309,6 +1310,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     ) => {
       const api = readLocalApi();
       if (!api) return;
+      const workflowEnvIds = readWorkflowEnvironmentIds();
+      const botsMember =
+        group.memberProjects.find((member) => workflowEnvIds.includes(member.environmentId)) ??
+        (workflowEnvIds.includes(group.environmentId)
+          ? { environmentId: group.environmentId, workspaceRoot: group.workspaceRoot }
+          : null);
       void (async () => {
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
@@ -1320,6 +1327,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     group.pinned
                       ? { id: "unpin", label: gt`Unpin project`, icon: "pin-off" }
                       : { id: "pin", label: gt`Pin project`, icon: "pin" },
+                  ]
+                : []),
+              ...(botsMember
+                ? [
+                    {
+                      id: "bots",
+                      // oxlint-disable-next-line t3code/no-untranslated-copy -- the fork's words, in English until it translates them (FORK.md)
+                      label: "Bots",
+                    },
                   ]
                 : []),
               { id: "project-settings", label: gt`Project settings`, icon: "settings" },
@@ -1339,6 +1355,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           case "pin":
           case "unpin":
             setProjectGroupPinned(group, clicked.value === "pin");
+            return;
+          case "bots":
+            if (botsMember) {
+              if (isMobile) setOpenMobile(false);
+              void router.navigate({
+                to: "/workflows",
+                search: {
+                  view: "bots",
+                  env: botsMember.environmentId,
+                  project: botsMember.workspaceRoot,
+                },
+              });
+            }
             return;
           case "project-settings":
             openProjectSettings(group);

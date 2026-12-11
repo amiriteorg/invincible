@@ -533,6 +533,7 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
   private let placeholderLabel = UILabel()
   private var placeholder = ""
   private var placeholderHint = ""
+  private var fieldAccessibilityLabel = ""
   private var value = ""
   private var tokensJson = "[]"
   private var tokens: [ComposerTokenPayload] = []
@@ -833,6 +834,11 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
     applyPlaceholder()
   }
 
+  func setFieldAccessibilityLabel(_ label: String) {
+    fieldAccessibilityLabel = label
+    applyPlaceholder()
+  }
+
   // A hinted placeholder is an offer the user can take, so it wraps to show whole, and an empty
   // draft reports its size. A plain one stays on the first line.
   private func applyPlaceholder() {
@@ -854,6 +860,9 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
       placeholderLabel.lineBreakMode = .byTruncatingTail
       placeholderLabel.attributedText = text
       textView.accessibilityLabel = placeholder + ", " + placeholderHint
+    }
+    if !fieldAccessibilityLabel.isEmpty {
+      textView.accessibilityLabel = fieldAccessibilityLabel
     }
     setNeedsLayout()
   }
