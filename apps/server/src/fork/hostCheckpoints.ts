@@ -116,6 +116,15 @@ const commitOf = Effect.fnUntraced(function* (call: Call, gitDir: string, ref: s
   return commit === "" ? null : commit;
 });
 
+/** A git the host's repository ran past VcsProcess's deadline (hostRepository.ts), as the timeout VcsProcess gives. */
+const late = (operation: string, cwd: string, command: string) =>
+  new VcsProcessTimeoutError({
+    operation,
+    cwd,
+    command: `git ${command}`,
+    timeoutMs: CALL_DEADLINE_MS,
+  });
+
 /** `ref`'s commit, its tree and its time, as commitOf reads it. */
 const capturedOf = Effect.fnUntraced(function* (call: Call, gitDir: string, ref: string) {
   const commit = yield* commitOf(call, gitDir, ref);
@@ -443,6 +452,8 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
           }
           const repository = yield* makeHostRepository(place.gitDir, format);
           if (repository.kind === "refused") {
+            if ("timedOut" in repository)
+              return yield* late(operation, input.cwd, repository.timedOut);
             return yield* refusal(operation, input.cwd, repository.reason);
           }
           const call = { operation, cwd: input.cwd };
@@ -465,8 +476,11 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
               excluded.some((one) => path === one || path.startsWith(`${one}/`)) ||
               (folder ? ignored.folders : ignored.files).has(path),
           });
-          if (captured.kind === "refused")
+          if (captured.kind === "refused") {
+            if ("timedOut" in captured && typeof captured.timedOut === "string")
+              return yield* late(operation, input.cwd, captured.timedOut);
             return yield* refusal(operation, input.cwd, captured.reason);
+          }
           if (previous === null) return null;
           // A routed checkpoint has no parent: its HEAD would be read from the VM's .git.
           const range: VcsDriver.VcsCheckpointRange = {

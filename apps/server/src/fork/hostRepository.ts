@@ -16,6 +16,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import { CALL_DEADLINE_MS } from "./hostGit.ts";
 import { hostWorkRefusal } from "./vmScope.ts";
 import { readWorkTree, type WorkTreeBounds, type WorkTreeEntry } from "./vmWorkTree.ts";
 
@@ -150,6 +151,18 @@ export const git = (
     });
   });
 
+/** `git args` in the host's own repository at `gitDir`, as `git` runs it, within VcsProcess's deadline: none past it. */
+const within = (gitDir: string, args: ReadonlyArray<string>, input?: Buffer) =>
+  git(gitDir, args, input).pipe(Effect.timeoutOption(Duration.millis(CALL_DEADLINE_MS)));
+
+/** The refusal a git past its deadline is, its group stopped: `timedOut`, the git command, for a caller's timeout. */
+const late = (command: string, what: string) =>
+  ({
+    kind: "refused",
+    reason: `${what}: git ${command} gave no answer within ${CALL_DEADLINE_MS} ms`,
+    timedOut: command,
+  }) as const;
+
 /**
  * Why the folder at `path` can't be made `uid`'s alone, or null once it is: one already there is made 0700, and refused
  * where it's a link or another's.
@@ -179,7 +192,9 @@ export const makeHostRepository = Effect.fnUntraced(function* (
   const unmade = madeFolder(NodePath.dirname(gitDir), yield* HostProcess.UserId);
   if (unmade !== null) return { kind: "refused", reason: unmade } as const;
   // GIT_DIR names it: init makes it there.
-  const made = yield* git(gitDir, ["init", "--quiet", "--bare", `--object-format=${format}`]);
+  const making = yield* within(gitDir, ["init", "--quiet", "--bare", `--object-format=${format}`]);
+  if (Option.isNone(making)) return late("init", `${gitDir} wasn't made`);
+  const made = making.value;
   if (made.code !== 0) {
     return { kind: "refused", reason: `${gitDir} can't be made: ${made.stderr.trim()}` } as const;
   }
@@ -189,7 +204,9 @@ export const makeHostRepository = Effect.fnUntraced(function* (
     ["fetch.fsckObjects", "true"],
     ["receive.fsckObjects", "true"],
   ] as const) {
-    const set = yield* git(gitDir, ["config", key, value]);
+    const setting = yield* within(gitDir, ["config", key, value]);
+    if (Option.isNone(setting)) return late("config", `${gitDir}'s ${key} wasn't set`);
+    const set = setting.value;
     if (set.code !== 0) {
       return {
         kind: "refused",
@@ -257,11 +274,13 @@ export const importEntries = Effect.fnUntraced(function* (
   if (!REF.test(ref) || ref.includes("..")) {
     return { kind: "refused", reason: `${ref} isn't a ref a capture may write` } as const;
   }
-  const imported = yield* git(
+  const importing = yield* within(
     gitDir,
     [...durableWrite(yield* HostProcess.Platform), "fast-import", "--quiet", "--force"],
     fastImportStream(ref, entries, when),
   );
+  if (Option.isNone(importing)) return late("fast-import", `${ref} wasn't imported`);
+  const imported = importing.value;
   if (imported.code !== 0) {
     // A fast-import that fails leaves its crash report in the repository, which nothing else removes.
     const report = NodePath.join(gitDir, `fast_import_crash_${imported.pid}`);
@@ -283,12 +302,16 @@ export const importEntries = Effect.fnUntraced(function* (
       reason: `fast-import named no commit for ${ref}: ${commit}`,
     } as const;
   }
-  const tree = yield* git(gitDir, [
+  const reading = yield* within(gitDir, [
     "rev-parse",
     "--verify",
     "--end-of-options",
     `${commit}^{tree}`,
   ]);
+  // fast-import has written `ref` by now: timed out, it's left as written, and the next capture to it replaces it.
+  if (Option.isNone(reading))
+    return late("rev-parse", `${ref}'s tree, written as ${commit}, wasn't read`);
+  const tree = reading.value;
   if (tree.code !== 0) {
     return { kind: "refused", reason: `${ref} wasn't made: ${tree.stderr.trim()}` } as const;
   }

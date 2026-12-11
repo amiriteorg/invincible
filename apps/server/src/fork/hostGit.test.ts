@@ -1772,6 +1772,59 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
       }),
   );
 
+  it.effect(
+    "a git that never answers in making the host's repository or importing the capture times it out, stopped",
+    () =>
+      Effect.gen(function* () {
+        for (const command of ["init", "fast-import"]) {
+          const w = world();
+          const started = NodePath.join(w.root, "git-started");
+          NodeChildProcess.execFileSync("mkfifo", [started]);
+          const pidFile = NodePath.join(w.root, "git.pid");
+          const bin = standInGit(
+            w.root,
+            `*" ${command} "*) echo $$ > '${pidFile}'; echo started > '${started}'; exec sleep 600`,
+          );
+          const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+          const exit = yield* Effect.acquireUseRelease(
+            Effect.sync(() => pathFirst(bin)),
+            () =>
+              withCheckpoints(w.routeFile, (checkpoints) =>
+                Effect.gen(function* () {
+                  const capture = yield* Effect.forkChild(
+                    Effect.exit(
+                      checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref }),
+                    ),
+                    { startImmediately: true },
+                  );
+                  const first = yield* Effect.raceFirst(
+                    Effect.as(
+                      Effect.promise(() => NodeFS.promises.readFile(started, "utf8")),
+                      "started" as const,
+                    ),
+                    Effect.as(Fiber.await(capture), "ended" as const),
+                  );
+                  assert.equal(first, "started", `the capture ended before git ${command} started`);
+                  yield* TestClock.adjust(Duration.millis(30_000));
+                  return yield* Fiber.join(capture);
+                }),
+              ),
+            (putBack) =>
+              Effect.sync(() => {
+                putBack();
+                heldOpen(started);
+              }),
+          );
+          const text = JSON.stringify(exit);
+          assert.equal(exit._tag, "Failure", `git ${command} wasn't stopped`);
+          assert.match(text, /"_tag":"VcsProcessTimeoutError"/);
+          assert.match(text, new RegExp(`"command":"git ${command}"`));
+          const pid = Number(NodeFS.readFileSync(pidFile, "utf8"));
+          assert.throws(() => process.kill(pid, 0), /ESRCH/, `git ${command}, ${pid}, still runs`);
+        }
+      }),
+  );
+
   // Root reads a file its mode closes.
   it.effect.skipIf(ME === 0)(
     "refuse a capture where git couldn't read a rule for what's ignored, rather than take what it ignores",
