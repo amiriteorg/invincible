@@ -479,6 +479,9 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         automaticallyAdjustKeyboardInsets
+        // RN's keyboard handler clamps its scrollTo to contentInset, not the header's adjusted inset, which slid the
+        // top of the list under the bar whenever iPadOS reported a keyboard frame (launch, window resize).
+        scrollToOverflowEnabled
         contentContainerStyle={{ paddingBottom: insets.bottom + 96 }}
       >
         {body}
