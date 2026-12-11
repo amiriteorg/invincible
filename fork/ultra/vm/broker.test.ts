@@ -2346,10 +2346,16 @@ NodeTest.test(
   "a VM Docker can't remove, or can't say is gone, keeps its project's route",
   ONLY_LINUX,
   async () => {
-    for (const [marker, why] of [
-      ["rm-fails", /could not kill container/],
-      ["inspect-fails", /Cannot connect to the Docker daemon/],
-    ] as const) {
+    const looks = (t1: ReturnType<typeof zone>) =>
+      t1.calls().filter(({ argv }) => argv[0] === "inspect").length;
+    for (const [marker, from, why] of [
+      ["rm-fails", () => "", /could not kill container/],
+      ["inspect-fails", () => "", /Cannot connect to the Docker daemon/],
+      // Its removal goes through, and the look that it's gone, the second of unroute.py's, fails.
+      ["inspect-fails-from", (t1) => String(looks(t1) + 2), /Cannot connect to the Docker daemon/],
+    ] as const satisfies ReadonlyArray<
+      readonly [string, (t1: ReturnType<typeof zone>) => string, RegExp]
+    >) {
       const t1 = zone();
       try {
         const project = `${t1.projects}/proj`;
@@ -2359,12 +2365,18 @@ NodeTest.test(
         });
         NodeAssert.deepEqual(await broker.exits, [0], broker.log());
         NodeAssert.deepEqual(reply, { ok: true, vm: "started" });
-        NodeFS.writeFileSync(NodePath.join(t1.dir, marker), "");
+        NodeFS.writeFileSync(NodePath.join(t1.dir, marker), from(t1));
         const before = NodeFS.readFileSync(t1.routeFile);
         const done = await unroute(t1, project);
-        NodeAssert.equal(done.code, 78, done.err);
-        NodeAssert.match(done.err, why);
-        NodeAssert.deepEqual(NodeFS.readFileSync(t1.routeFile), before);
+        NodeAssert.equal(done.code, 78, `${marker}: ${done.err}`);
+        NodeAssert.match(done.err, why, marker);
+        NodeAssert.deepEqual(NodeFS.readFileSync(t1.routeFile), before, marker);
+        if (marker === "inspect-fails-from") {
+          NodeAssert.ok(
+            t1.calls().some(({ argv }) => argv[0] === "rm"),
+            "its VM was removed before the look failed",
+          );
+        }
       } finally {
         t1.done();
       }
