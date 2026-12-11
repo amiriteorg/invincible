@@ -141,23 +141,27 @@ names. PR 1 pins each of these with a test.
      with `-` is never taken for an option (#205's review). A capture's result is the commit fast-import wrote
      (`get-mark`), not its ref read back, so two captures to one ref can't report each other's tree ([CodeRabbit on
      #205](https://github.com/amiriteorg/invincible/pull/205)). **2b:** a routed project's checkpoints live in the
-     host's repository (`fork/hostCheckpoints.ts`), and no git they run names a path in the VM's `.git`. A capture reads
-     the folder as data and imports it, a commit with no parent: the VM's `HEAD`, a worktree's above all, would be read
-     from its `.git`. What git ignores there stays out, as `git add -A` leaves it: one host git lists it, the only one
-     to read the VM's working tree, as data and never its `.git`, which is git's own threat model (a working tree is
-     untrusted, its `.git` the dangerous part). It reads the folder's `.gitignore` files, with no link followed (git
-     2.32 or later, which a capture needs), and, to tell a nested repository, a subfolder's `.git`: a stat, its `HEAD`
-     read, a gitfile's target stat. Its index is the host's, read from the VM's `HEAD` as last fetched, so a tracked
-     file an ignore names stays in. A FIFO there holds it to its deadline, and a listing past 1 MiB is cut: either
-     refuses the capture rather than take in everything. A link raced in changes only which of the VM's own paths are
-     left out. Not applied: the VM's `.git/info/exclude`, nor an excludes file a user's config names, as the host
-     repository's git reads no user config. The VM listing its own ignored paths is the long-term home (3). Diffs,
-     copies and deletes run in the host's repository with the driver's own git arguments, which a test holds them to.
-     The shortcuts that read the project in place (a clean `HEAD`, a copy where nothing changed) give way to a capture;
-     every path a turn changed is its own, as which commits it fetched is told by the VM's reflogs and remote refs; a
-     restore is refused until it runs in the VM (3). A call whose index, objects or borrowed objects (`GIT_INDEX_FILE`,
-     `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`) are in a routed project's folders is refused, whatever
-     folder it works in.
+     host's repository (`fork/hostCheckpoints.ts`), and none of the git they run takes the VM's `.git` as its
+     repository, index or objects: the capture reads the project's object format from the pinned `.git/config` the VM
+     can't write (`git config --file`), as 2a's placement does. A capture reads the folder as data and imports it, a
+     commit with no parent: the VM's `HEAD`, a worktree's above all, would be read from its `.git`. What git ignores
+     there stays out, as `git add -A` leaves it: one host git lists it, the only one to read the VM's working tree, as
+     data and never its `.git`, which is git's own threat model (a working tree is untrusted, its `.git` the dangerous
+     part). It reads the folder's `.gitignore` files, with no link followed (git 2.32 or later, which a capture needs),
+     and, to tell a nested repository, a subfolder's `.git`: a stat, its `HEAD` read, a gitfile's target stat. Its index
+     is the host's, read from the VM's `HEAD` as last fetched, so a tracked file an ignore names stays in. A FIFO there
+     holds it to its deadline, which fails the capture as a timeout; a listing past 1 MiB, or one where git couldn't
+     read a rule (but for a link it won't follow), refuses it: none takes in everything. A link raced in changes only
+     which of the VM's own paths are left out. Not applied: the VM's `.git/info/exclude`, nor an excludes file a user's
+     config names, as the host repository's git reads no user config. The VM listing its own ignored paths is the
+     long-term home (3). Diffs, copies and deletes run in the host's repository with the driver's own git arguments,
+     which a test holds them to. Each git there runs within VcsProcess's deadline, a timeout past it; one that couldn't
+     start, or was stopped, is an error, never a missing checkpoint; and its writes are synced to disk as the driver's
+     are. The shortcuts that read the project in place (a clean `HEAD`, a copy where nothing changed) give way to a
+     capture; every path a turn changed is its own, as which commits it fetched is told by the VM's reflogs and remote
+     refs; a restore is refused until it runs in the VM (3). A call whose index, objects or borrowed objects
+     (`GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`) are in a routed project's folders is
+     refused, whatever folder it works in.
   3. **T3's writes in the VM**: a commit from the UI, a thread's `git worktree add`, restoring a checkpoint, through
      `client.py`; refused, saying so, where the VM can't run them. A thread's worktree follows the route's `gitAllow`
      before it's set up: sparse checkout (which writes `config.worktree`) and submodules are refused, saying so, before
@@ -182,3 +186,12 @@ names. PR 1 pins each of these with a test.
   it's refused.
 - A routed checkpoint's diff reads no user config, as the host repository's git reads none: a user's `diff.context`
   or `diff.algorithm` shows in an unrouted project's diff, not in a routed one's.
+- A route turned on leaves the project's earlier checkpoints where they were, in its own `.git`, which a routed diff
+  doesn't read: a diff to one fails. PR 5's design note chooses; the lean is to copy the project's checkpoint refs into
+  the host's repository as the route is turned on, while the project is still host-written and before its VM starts,
+  with a comparison shown as unavailable, never as no changes, for anything missing ([CodeRabbit on
+  #220](https://github.com/amiriteorg/invincible/pull/220#pullrequestreview-6299538822)).
+- A route taken off leaves its checkpoints in the host's repository: the checkpoint service looks for a ref in the
+  project's own and stops before a restore, and nothing fetches from the archive (`fetchFromArchive`) for it. Bringing
+  them back is PR 3's, with ADR 7's unroute
+  ([CodeRabbit on #220](https://github.com/amiriteorg/invincible/pull/220#pullrequestreview-6299538822)).
