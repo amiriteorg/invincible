@@ -2021,8 +2021,19 @@ it.effect(
   () =>
     Effect.scoped(
       Effect.gen(function* () {
+        // Each git the driver runs, by what it's asked.
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const spawnedArgs: Array<string> = [];
+        const spawner = ChildProcessSpawner.make((command) =>
+          Effect.suspend(() => {
+            if (ChildProcess.isStandardCommand(command))
+              spawnedArgs.push(...command.args.map(String));
+            return delegate.spawn(command);
+          }),
+        );
         const driver = yield* makeGitVcsDriverCore().pipe(
           Effect.provideService(VcsAutomaticFetchInterval, Effect.succeed(Duration.zero)),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         );
         const cwd = yield* makeTmpDir();
         const remote = yield* makeTmpDir("git-vcs-driver-remote-");
@@ -2040,6 +2051,11 @@ it.effect(
         const status = yield* driver.statusDetailsRemote(cwd);
 
         assert.equal(status.upstreamRef, null);
+        // Nor is git asked for it: only a ref rev-parse prints is taken, which would hide a name that reached it.
+        assert.deepStrictEqual(
+          spawnedArgs.filter((arg) => arg.startsWith("-") && arg.endsWith("@{upstream}")),
+          [],
+        );
       }),
     ).pipe(Effect.provide(layerTest)),
 );
