@@ -9,6 +9,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 
 import { readWorkTree, type WorkTreeBounds, type WorkTreeEntry } from "./vmWorkTree.ts";
@@ -91,6 +92,16 @@ const git = (
     return Effect.sync(() => child.kill("SIGKILL"));
   });
 
+/** Why the folder at `path` can't be made the user's alone, or null once it is. */
+const madeFolder = (path: string) => {
+  try {
+    NodeFS.mkdirSync(path, { recursive: true, mode: 0o700 });
+    return null;
+  } catch (error) {
+    return `${path} can't be made: ${String(error)}`;
+  }
+};
+
 /**
  * The host's own repository at `gitDir`, made bare in `format` if it isn't there: every object it takes from a VM checked
  * (fsck on fetch and transfer), no hook. Its folder above is made the user's alone.
@@ -99,14 +110,8 @@ export const makeHostRepository = Effect.fnUntraced(function* (
   gitDir: string,
   format: "sha1" | "sha256",
 ) {
-  try {
-    NodeFS.mkdirSync(NodePath.dirname(gitDir), { recursive: true, mode: 0o700 });
-  } catch (error) {
-    return {
-      kind: "refused",
-      reason: `${NodePath.dirname(gitDir)} can't be made: ${String(error)}`,
-    } as const;
-  }
+  const unmade = madeFolder(NodePath.dirname(gitDir));
+  if (unmade !== null) return { kind: "refused", reason: unmade } as const;
   // GIT_DIR names it: init makes it there.
   const made = yield* git(gitDir, ["init", "--quiet", "--bare", `--object-format=${format}`]);
   if (made.code !== 0) {
@@ -137,7 +142,7 @@ const quoted = (path: string) =>
  * The fast-import stream that makes `ref` one commit holding `entries` alone, at `when` (seconds): a file as a blob,
  * 100755 where it's executable, and a link as a link (120000, its target the blob), never what it names.
  */
-export function fastImportStream(
+function fastImportStream(
   ref: string,
   entries: ReadonlyArray<WorkTreeEntry>,
   when: number,
@@ -249,7 +254,9 @@ export const fetchFromVm = Effect.fnUntraced(function* (input: {
     ],
     undefined,
     {
-      PATH: [input.helpers, process.env.PATH ?? "/usr/bin:/bin"].join(NodePath.delimiter),
+      PATH: [input.helpers, (yield* HostProcess.Environment).PATH ?? "/usr/bin:/bin"].join(
+        NodePath.delimiter,
+      ),
       INVAPP_VM_ROUTE: input.routeFile,
     },
   );

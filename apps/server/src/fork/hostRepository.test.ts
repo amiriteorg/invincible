@@ -4,7 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { assert, describe, it } from "@effect/vitest";
+import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 
@@ -111,46 +111,6 @@ describe("the host's own repository for a routed project", () => {
       }),
   );
 
-  it.effect(
-    "its git reads no user's or system's config: a hook either names never runs, on a capture or anywhere",
-    () =>
-      Effect.acquireUseRelease(
-        Effect.sync(() => {
-          const h = home();
-          const marker = NodePath.join(h, "hook-ran");
-          const hook = NodePath.join(h, "hook.sh");
-          NodeFS.writeFileSync(hook, `#!/bin/sh\ntouch ${JSON.stringify(marker)}\n`, {
-            mode: 0o755,
-          });
-          const hooks = NodePath.join(h, "hooks");
-          NodeFS.mkdirSync(hooks);
-          NodeFS.copyFileSync(hook, NodePath.join(hooks, "reference-transaction"));
-          NodeFS.chmodSync(NodePath.join(hooks, "reference-transaction"), 0o755);
-          const user = NodePath.join(h, "gitconfig");
-          NodeFS.writeFileSync(
-            user,
-            `[core]\n\thooksPath = ${hooks}\n[hook "trap"]\n\tcommand = ${hook}\n\tevent = reference-transaction\n`,
-          );
-          const before = process.env.GIT_CONFIG_GLOBAL;
-          process.env.GIT_CONFIG_GLOBAL = user;
-          return { h, marker, before };
-        }),
-        ({ h, marker }) =>
-          Effect.gen(function* () {
-            const gitDir = hostRepositoryPath(h, "/p");
-            yield* makeHostRepository(gitDir, "sha1");
-            const imported = yield* importEntries(gitDir, "refs/invz/captures/hooked", [], 0);
-            assert.equal(imported.kind, "imported", JSON.stringify(imported));
-            assert.isFalse(NodeFS.existsSync(marker), "a hook the user's config names ran");
-          }),
-        ({ before }) =>
-          Effect.sync(() => {
-            if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL;
-            else process.env.GIT_CONFIG_GLOBAL = before;
-          }),
-      ),
-  );
-
   it.effect("a ref a capture may not write is refused, and nothing is made", () =>
     Effect.gen(function* () {
       const gitDir = hostRepositoryPath(home(), "/p");
@@ -160,6 +120,41 @@ describe("the host's own repository for a routed project", () => {
         assert.equal(imported.kind, "refused", ref);
       }
       assert.equal(git(gitDir, "for-each-ref").trim(), "");
+    }),
+  );
+});
+
+describe("the host's own repository reads no user's or system's config", () => {
+  // A user config naming hooks, two ways: a hooks folder, and a hook by name (git 2.54 and later).
+  const h = home();
+  const marker = NodePath.join(h, "hook-ran");
+  const before = process.env.GIT_CONFIG_GLOBAL;
+  beforeAll(() => {
+    const hook = NodePath.join(h, "hook.sh");
+    NodeFS.writeFileSync(hook, `#!/bin/sh\ntouch ${JSON.stringify(marker)}\n`, { mode: 0o755 });
+    const hooks = NodePath.join(h, "hooks");
+    NodeFS.mkdirSync(hooks);
+    NodeFS.copyFileSync(hook, NodePath.join(hooks, "reference-transaction"));
+    NodeFS.chmodSync(NodePath.join(hooks, "reference-transaction"), 0o755);
+    const user = NodePath.join(h, "gitconfig");
+    NodeFS.writeFileSync(
+      user,
+      `[core]\n\thooksPath = ${hooks}\n[hook "trap"]\n\tcommand = ${hook}\n\tevent = reference-transaction\n`,
+    );
+    process.env.GIT_CONFIG_GLOBAL = user;
+  });
+  afterAll(() => {
+    if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = before;
+  });
+
+  it.effect("a hook either names never runs, on a capture or anywhere", () =>
+    Effect.gen(function* () {
+      const gitDir = hostRepositoryPath(h, "/p");
+      yield* makeHostRepository(gitDir, "sha1");
+      const imported = yield* importEntries(gitDir, "refs/invz/captures/hooked", [], 0);
+      assert.equal(imported.kind, "imported", JSON.stringify(imported));
+      assert.isFalse(NodeFS.existsSync(marker), "a hook the user's config names ran");
     }),
   );
 });
