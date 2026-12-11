@@ -1976,14 +1976,14 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
   );
 
   it.effect(
-    "list what's ignored with git's address space at its ceiling, and git the first an OOM kill takes",
+    "list what's ignored with git's data memory at its ceiling, and git the first an OOM kill takes",
     () =>
       Effect.gen(function* () {
         const w = world();
         const limits = NodePath.join(w.root, "limits");
         const bin = standInGit(
           w.root,
-          `*" ls-files "*) { cat /proc/self/oom_score_adj; ulimit -v; } > '${limits}'`,
+          `*" ls-files "*) { cat /proc/self/oom_score_adj; ulimit -d; } > '${limits}'`,
         );
         const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
         yield* Effect.acquireUseRelease(

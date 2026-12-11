@@ -174,9 +174,9 @@ const VM_HEAD = "refs/invz/vm/HEAD";
 const LISTING_BYTES = 1024 * 1024;
 
 /**
- * The most address space the git listing what a routed project ignores may take, on Linux: rule files of short lines
- * cost it far more than their bytes, and each folder's are held while it lists the next. Past it git fails, and the
- * capture is refused.
+ * The most data memory (RLIMIT_DATA) the git listing what a routed project ignores may take, on Linux: rule files of
+ * short lines cost it far more than their bytes, and each folder's are held while it lists the next. Past it git fails,
+ * and the capture is refused.
  */
 export const ListingMemory = Context.Reference<number>("t3/fork/HostCheckpoints/ListingMemory", {
   defaultValue: () => 1024 * 1024 * 1024,
