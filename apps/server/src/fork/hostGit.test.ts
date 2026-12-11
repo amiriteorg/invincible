@@ -2041,6 +2041,33 @@ describe("a routed capture never takes a fetch it can't read for none", () => {
       refusal(exit, /the VM's HEAD, as last fetched, can't be read/);
     }),
   );
+
+  it.effect(
+    "a listing that said more than its stderr keeps is refused: what it couldn't read is past it",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        NodeFS.writeFileSync(NodePath.join(w.root, "patterns"), "*.log\n");
+        // A .gitignore that's a link in each of 1,100 folders: git declines each, a warning each, past 64 KiB in all.
+        for (let n = 0; n < 1_100; n++) {
+          const folder = NodePath.join(w.project, `d${String(n).padStart(4, "0")}`);
+          NodeFS.mkdirSync(folder);
+          NodeFS.symlinkSync(
+            NodePath.join(w.root, "patterns"),
+            NodePath.join(folder, ".gitignore"),
+          );
+        }
+        const exit = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          Effect.exit(
+            checkpoints.captureCheckpoint({
+              cwd: w.project,
+              checkpointRef: CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1"),
+            }),
+          ),
+        );
+        refusal(exit, /git said more on stderr than is kept while it listed what's ignored/);
+      }),
+  );
 });
 
 describe("a routed project's checkpoint read-backs are the driver's own", () => {

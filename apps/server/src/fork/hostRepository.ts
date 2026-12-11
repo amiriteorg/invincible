@@ -75,6 +75,8 @@ interface GitRun {
   /** What git said on its stdout past `stdoutBytes`, counted, not kept. */
   readonly stdoutDropped: number;
   readonly stderr: string;
+  /** What git said on its stderr past what's kept, counted, not kept. */
+  readonly stderrDropped: number;
 }
 
 /**
@@ -119,6 +121,7 @@ export const git = (
         stdout: Buffer.alloc(0),
         stdoutDropped: 0,
         stderr: String(error),
+        stderrDropped: 0,
       }),
     );
     child.on("close", (code) =>
@@ -130,6 +133,7 @@ export const git = (
         stderr:
           err.kept().toString("utf8") +
           (err.dropped() > 0 ? `\n… and ${err.dropped()} bytes more, not kept` : ""),
+        stderrDropped: err.dropped(),
       }),
     );
     // A git that dies first closes its stdin: the error is the exit's to tell.

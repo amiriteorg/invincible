@@ -204,6 +204,13 @@ const ignoredIn = Effect.fnUntraced(function* (call: Call, gitDir: string, at: s
             stdoutBytes: LISTING_BYTES,
           },
         );
+        // A warning past what's kept could be one this check refuses for.
+        if (listed.stderrDropped > 0) {
+          return {
+            kind: "refused",
+            reason: `git said more on stderr than is kept while it listed what's ignored in ${at}, so what it couldn't read can't be told`,
+          } as const;
+        }
         const unread = listed.stderr
           .split("\n")
           .map((line) => UNREAD_RULES.exec(line))
