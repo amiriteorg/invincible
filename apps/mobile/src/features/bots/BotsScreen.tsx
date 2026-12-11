@@ -434,7 +434,9 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
                       textStyle={textStyle}
                       onChangeText={setDraft}
                       onFocus={() => {
-                        restingOffsetRef.current ??= scrollOffsetRef.current;
+                        if (restingOffsetRef.current === null) {
+                          restingOffsetRef.current = scrollOffsetRef.current;
+                        }
                         setEditingRoom(true);
                       }}
                       onBlur={() => setEditingRoom(false)}
