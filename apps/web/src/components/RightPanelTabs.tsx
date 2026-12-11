@@ -700,8 +700,11 @@ function surfaceTitle(
   }
 }
 
+/** This fork asks no third party for a page's icon (FORK.md): the page's own, as captured, or the globe. */
+const FORK_PROVIDER_FAVICONS: boolean = false;
+
 function PreviewFavicon({ capturedUrl, url }: { capturedUrl: string | null; url: string | null }) {
-  const publicProviderUrl = faviconUrlForOrigin(url, 32);
+  const publicProviderUrl = FORK_PROVIDER_FAVICONS ? faviconUrlForOrigin(url, 32) : null;
   return (
     <FaviconImage
       sources={[capturedUrl, publicProviderUrl]}
