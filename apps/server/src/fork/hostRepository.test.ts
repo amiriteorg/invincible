@@ -116,6 +116,24 @@ describe("the host's own repository for a routed project", () => {
       }),
   );
 
+  it.effect("an import fast-import refuses leaves no crash report in the repository", () =>
+    Effect.gen(function* () {
+      const gitDir = hostRepositoryPath(home(), "/p");
+      yield* makeHostRepository(gitDir, "sha1");
+      const imported = yield* importEntries(
+        gitDir,
+        "refs/invz/captures/bad",
+        [{ kind: "file", path: "a//b", executable: false, content: Buffer.from("x\n") }],
+        0,
+      );
+      assert.equal(imported.kind, "refused", JSON.stringify(imported));
+      assert.deepStrictEqual(
+        NodeFS.readdirSync(gitDir).filter((name) => name.startsWith("fast_import_crash_")),
+        [],
+      );
+    }),
+  );
+
   it.effect("a ref a capture may not write is refused, and nothing is made", () =>
     Effect.gen(function* () {
       const gitDir = hostRepositoryPath(home(), "/p");

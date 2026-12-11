@@ -58,6 +58,7 @@ const git = (
 ) =>
   Effect.callback<{
     readonly code: number | null;
+    readonly pid: number | undefined;
     readonly stdout: Buffer;
     readonly stderr: string;
   }>((resume) => {
@@ -75,12 +76,20 @@ const git = (
     child.stdout?.on("data", (chunk: Buffer) => out.push(chunk));
     child.stderr?.on("data", (chunk: Buffer) => err.push(chunk));
     child.on("error", (error) =>
-      resume(Effect.succeed({ code: null, stdout: Buffer.alloc(0), stderr: String(error) })),
+      resume(
+        Effect.succeed({
+          code: null,
+          pid: child.pid,
+          stdout: Buffer.alloc(0),
+          stderr: String(error),
+        }),
+      ),
     );
     child.on("close", (code) =>
       resume(
         Effect.succeed({
           code,
+          pid: child.pid,
           stdout: Buffer.concat(out),
           stderr: Buffer.concat(err).toString("utf8"),
         }),
@@ -182,6 +191,11 @@ export const importEntries = Effect.fnUntraced(function* (
     fastImportStream(ref, entries, when),
   );
   if (imported.code !== 0) {
+    // A fast-import that fails leaves its crash report in the repository, which nothing else removes.
+    const report = NodePath.join(gitDir, `fast_import_crash_${imported.pid}`);
+    if (imported.pid !== undefined) {
+      yield* Effect.try(() => NodeFS.rmSync(report, { force: true })).pipe(Effect.ignore);
+    }
     return {
       kind: "refused",
       reason: `fast-import refused it: ${imported.stderr.trim()}`,
