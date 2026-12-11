@@ -263,8 +263,15 @@ async function addOrUndo({ project, path, branch, args, deadlineMs }) {
         );
       }
     }
-    if (!hadBranch) await git(project, ["branch", "-D", branch]).catch(() => {});
-    if (left !== null) throw new Error(`${error.message}\n${left}`, { cause: error });
+    // A branch git still holds locked (killed holding it) stays, and is said: its lock is git's to take back.
+    const unbranched = hadBranch
+      ? null
+      : await git(project, ["branch", "-D", branch]).then(
+          () => null,
+          (failure) => `the branch ${branch} it made can't be deleted: ${failure.message}`,
+        );
+    const said = [left, unbranched].filter((one) => one !== null);
+    if (said.length > 0) throw new Error([error.message, ...said].join("\n"), { cause: error });
     throw error;
   }
 }

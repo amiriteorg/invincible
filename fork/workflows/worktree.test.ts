@@ -349,6 +349,53 @@ await addWorktreeAt(JSON.parse(process.argv[1])).then(() => console.log("added")
 );
 
 NodeTest.test(
+  "a failed add whose branch can't be deleted says so with its own error, and leaves git's lock to git",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    const { PATH: path0 } = process.env;
+    try {
+      const base = git(project, "rev-parse", "HEAD");
+      const path = NodePath.join(root, "part");
+      const branch = "team/run-part-1-1";
+      const lock = NodePath.join(project, ".git", "refs", "heads", `${branch}.lock`);
+      const realGit = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
+        encoding: "utf8",
+      }).trim();
+      const shims = NodePath.join(root, "shims");
+      NodeFS.mkdirSync(shims);
+      // git, but an add killed while it holds the branch it made locked: the branch is there, and its lock.
+      NodeFS.writeFileSync(
+        NodePath.join(shims, "git"),
+        [
+          "#!/bin/sh",
+          `case " $* " in *" worktree add "*) ${JSON.stringify(realGit)} branch '${branch}' '${base}' && : > '${lock}'; echo "fatal: killed, holding the branch's lock" >&2; exit 128;; esac`,
+          `exec ${JSON.stringify(realGit)} "$@"`,
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      process.env.PATH = `${shims}:${path0}`;
+      await NodeAssert.rejects(
+        addWorktreeAt({ project, path, branch, commit: base }),
+        (error: Error) => {
+          NodeAssert.match(error.message, /killed, holding the branch's lock/);
+          NodeAssert.match(
+            error.message,
+            /the branch team\/run-part-1-1 it made can't be deleted: .*\.lock/,
+          );
+          return true;
+        },
+      );
+      process.env.PATH = path0;
+      NodeAssert.ok(NodeFS.existsSync(lock), "git's lock was taken back");
+    } finally {
+      process.env.PATH = path0;
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
   "a failed add leaves what it didn't make: a locked worktree whose folder is gone, and its branch",
   async () => {
     const { root, project, git, cleanup } = repository();
