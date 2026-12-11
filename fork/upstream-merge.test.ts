@@ -50,14 +50,14 @@ const lines = (from: number, to: number, change: Readonly<Record<number, string>
     .map((line) => `${line}\n`)
     .join("");
 
-/** FORK.md as the script reads it: the table of upstream files the fork edits, and its count. */
+/** FORK.md as the script reads it: the table of upstream files the fork edits. */
 const forkMd = (edited: ReadonlyArray<string>) =>
   [
     "# The fork",
     "",
     "## Upstream files edited",
     "",
-    `${edited.length} files, one row each.`,
+    "One row each.",
     "",
     "| File | Why |",
     "| ---- | --- |",
@@ -192,6 +192,32 @@ NodeTest.test("every file under .github/ read as it is passes the check", () => 
   NodeAssert.equal(checked.status, 0, checked.stdout + checked.stderr);
   NodeAssert.match(checked.stdout, /^\.github\/: 3 files, 0 of them unread$/m);
 });
+
+NodeTest.test(
+  "two branches that each list a file they edit merge cleanly, and the merge passes the check",
+  () => {
+    const files = ["a.txt", "k.txt", "m.txt", "r.txt", "w.txt"];
+    const { fork } = world({
+      upstream: Object.fromEntries([...files, "b.txt", "y.txt"].map((file) => [file, "one\n"])),
+      fork: Object.fromEntries(files.map((file) => [file, "the fork's\n"])),
+      edited: files,
+      reviewed: {},
+    });
+    const branch = (name: string, file: string) => {
+      git(fork, "switch", "-qc", name, "main");
+      write(fork, { [file]: "the fork's\n", "FORK.md": forkMd([...files, file].toSorted()) });
+      git(fork, "commit", "-qam", `${name} edits ${file}`);
+    };
+    branch("one", "b.txt");
+    branch("two", "y.txt");
+    git(fork, "switch", "-q", "main");
+    git(fork, "merge", "-q", "--no-edit", "one");
+    git(fork, "merge", "-q", "--no-edit", "two");
+    const checked = merge(fork, "--check");
+    NodeAssert.equal(checked.status, 0, checked.stdout + checked.stderr);
+    NodeAssert.match(checked.stdout, /^upstream files edited: 7$/m);
+  },
+);
 
 for (const [why, files, named] of [
   [

@@ -73,10 +73,6 @@ if [ "$edited" != "$listed" ]; then
   fail=1
 fi
 echo "upstream files edited: $(printf '%s\n' "$edited" | grep -c .)"
-# The count FORK.md gives above the table is the table's.
-said=$(edited_table | sed -n 's/^\([0-9][0-9]*\) files, one row each.*/\1/p')
-rows=$(printf '%s\n' "$listed" | grep -c .)
-[ "$said" = "$rows" ] || { echo "FORK.md says ${said:-no number of} files above a table of $rows"; fail=1; }
 
 # Every file under .github/ is one a person has read as it is: its content (git's blob id) and path are a line of
 # fork/reviewed-github.txt. Workflows choose their runners and rights, and run the composite actions and scripts beside them;
