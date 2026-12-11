@@ -1,0 +1,64 @@
+#!/usr/bin/python3 -I
+# The host's own repository fetches a routed project's commits from its microVM through git's protocol, served in the VM
+# (fork/adr/0006): `git fetch invz::<project>` runs this, which git finds on PATH. It offers git one thing, a connection to
+# git-upload-pack, and makes it by running client.py beside it with --git-upload-pack, so `git upload-pack --strict
+# <project>/.git` runs in the project's VM and its stream is git's. No push, no other service. Root's copy, as client.py.
+#   git-remote-invz <remote> <project>    the route file: INVAPP_VM_ROUTE, as the server's own environment names it
+import os
+import sys
+
+REFUSED = 78
+SERVICE = "git-upload-pack"
+LINE_MAX = 4096
+
+
+def refuse(why):
+    print(f"invz-vm remote: {why}", file=sys.stderr, flush=True)
+    sys.exit(REFUSED)
+
+
+def line():
+    """One line of git's, read a byte at a time: what follows the connect line is the service's, never read here."""
+    data = b""
+    while not data.endswith(b"\n"):
+        byte = os.read(0, 1)
+        if not byte:
+            refuse("git ended the conversation")
+        data += byte
+        if len(data) > LINE_MAX:
+            refuse("a line from git longer than one may be")
+    return data[:-1].decode("utf-8", "replace")
+
+
+def answer(text):
+    os.write(1, text.encode())
+
+
+def main(argv):
+    if len(argv) != 3:
+        refuse("usage: git-remote-invz <remote> <project>")
+    project = argv[2]
+    if not (project.startswith("/") and "\0" not in project and os.path.normpath(project) == project):
+        refuse(f"{project!r} isn't a project's path")
+    route_file = os.environ.get("INVAPP_VM_ROUTE", "")
+    if not route_file.startswith("/"):
+        refuse("no route file: INVAPP_VM_ROUTE names none")
+    client = os.path.join(os.path.dirname(os.path.realpath(__file__)), "client.py")
+    while True:
+        command = line()
+        if command == "capabilities":
+            answer("connect\n\n")
+        elif command == f"connect {SERVICE}":
+            # Git's next bytes are the service's: client.py, in this process's place, carries them both ways.
+            answer("\n")
+            os.execv(sys.executable, [sys.executable, "-I", client, route_file, project, "--git-upload-pack"])
+        elif command.startswith("connect "):
+            refuse(f"{command[len('connect '):]!r} isn't a service of this remote's: it serves {SERVICE} alone")
+        elif command == "":
+            return 0
+        else:
+            refuse(f"{command!r} isn't a command of this remote's")
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
