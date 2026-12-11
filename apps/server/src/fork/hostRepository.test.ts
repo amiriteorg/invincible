@@ -1,0 +1,191 @@
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import { assert, describe, it } from "@effect/vitest";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Effect from "effect/Effect";
+
+import {
+  captureWorkTree,
+  hostRepositoryPath,
+  importEntries,
+  makeHostRepository,
+} from "./hostRepository.ts";
+
+const LINUX = HostProcess.Platform.defaultValue() === "linux";
+
+const home = () =>
+  NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "host-repo-")));
+
+/** The test's own look into a repository. */
+const git = (gitDir: string, ...args: ReadonlyArray<string>) =>
+  NodeChildProcess.execFileSync("git", ["--git-dir", gitDir, ...args], { encoding: "utf8" });
+
+/** `ref`'s tree, recursively: each entry's mode, object and path, exactly as named. */
+const treeOf = (gitDir: string, ref: string) =>
+  git(gitDir, "ls-tree", "-r", "-z", ref)
+    .split("\0")
+    .filter((line) => line !== "")
+    .map((line) => {
+      const tab = line.indexOf("\t");
+      const [mode, , id] = line.slice(0, tab).split(" ");
+      return { mode, id: id!, path: line.slice(tab + 1) };
+    });
+
+describe("the host's own repository for a routed project", () => {
+  it.effect(
+    "is made bare in the zone's home, its folder the user's alone, every object it takes checked, no hook",
+    () =>
+      Effect.gen(function* () {
+        const h = home();
+        const gitDir = hostRepositoryPath(h, "/home/invz-z/projects/web");
+        assert.match(gitDir, new RegExp(`^${h}/\\.invz/repos/[0-9a-f]{64}\\.git$`));
+        assert.deepStrictEqual(yield* makeHostRepository(gitDir, "sha256"), {
+          kind: "made",
+          gitDir,
+        });
+        assert.equal(git(gitDir, "rev-parse", "--is-bare-repository").trim(), "true");
+        assert.equal(git(gitDir, "rev-parse", "--show-object-format").trim(), "sha256");
+        for (const [key, value] of [
+          ["transfer.fsckobjects", "true"],
+          ["fetch.fsckobjects", "true"],
+          ["receive.fsckobjects", "true"],
+          ["core.hookspath", "/dev/null"],
+        ] as const) {
+          assert.equal(git(gitDir, "config", "--get", key).trim(), value, key);
+        }
+        assert.equal(NodeFS.statSync(NodePath.dirname(gitDir)).mode & 0o777, 0o700);
+      }),
+  );
+
+  it.effect(
+    "a link is stored as a link, its target the data, never what it names; a name with a newline is that name",
+    () =>
+      Effect.gen(function* () {
+        const gitDir = hostRepositoryPath(home(), "/p");
+        yield* makeHostRepository(gitDir, "sha1");
+        const odd = 'line\nbreak "quoted" \\back.txt';
+        const imported = yield* importEntries(
+          gitDir,
+          "refs/invz/captures/test",
+          [
+            { kind: "link", path: "docs/passwd", target: "/etc/passwd" },
+            {
+              kind: "file",
+              path: "bin/run",
+              executable: true,
+              content: Buffer.from("#!/bin/sh\n"),
+            },
+            { kind: "file", path: odd, executable: false, content: Buffer.from("x\n") },
+          ],
+          0,
+        );
+        assert.equal(imported.kind, "imported", JSON.stringify(imported));
+        const tree = treeOf(gitDir, "refs/invz/captures/test");
+        assert.deepStrictEqual(
+          tree.map(({ mode, path }) => [mode, path]),
+          [
+            ["100755", "bin/run"],
+            ["120000", "docs/passwd"],
+            ["100644", odd],
+          ],
+        );
+        assert.equal(git(gitDir, "cat-file", "blob", tree[1]!.id), "/etc/passwd");
+      }),
+  );
+
+  it.effect(
+    "its git reads no user's or system's config: a hook either names never runs, on a capture or anywhere",
+    () =>
+      Effect.acquireUseRelease(
+        Effect.sync(() => {
+          const h = home();
+          const marker = NodePath.join(h, "hook-ran");
+          const hook = NodePath.join(h, "hook.sh");
+          NodeFS.writeFileSync(hook, `#!/bin/sh\ntouch ${JSON.stringify(marker)}\n`, {
+            mode: 0o755,
+          });
+          const hooks = NodePath.join(h, "hooks");
+          NodeFS.mkdirSync(hooks);
+          NodeFS.copyFileSync(hook, NodePath.join(hooks, "reference-transaction"));
+          NodeFS.chmodSync(NodePath.join(hooks, "reference-transaction"), 0o755);
+          const user = NodePath.join(h, "gitconfig");
+          NodeFS.writeFileSync(
+            user,
+            `[core]\n\thooksPath = ${hooks}\n[hook "trap"]\n\tcommand = ${hook}\n\tevent = reference-transaction\n`,
+          );
+          const before = process.env.GIT_CONFIG_GLOBAL;
+          process.env.GIT_CONFIG_GLOBAL = user;
+          return { h, marker, before };
+        }),
+        ({ h, marker }) =>
+          Effect.gen(function* () {
+            const gitDir = hostRepositoryPath(h, "/p");
+            yield* makeHostRepository(gitDir, "sha1");
+            const imported = yield* importEntries(gitDir, "refs/invz/captures/hooked", [], 0);
+            assert.equal(imported.kind, "imported", JSON.stringify(imported));
+            assert.isFalse(NodeFS.existsSync(marker), "a hook the user's config names ran");
+          }),
+        ({ before }) =>
+          Effect.sync(() => {
+            if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+            else process.env.GIT_CONFIG_GLOBAL = before;
+          }),
+      ),
+  );
+
+  it.effect("a ref a capture may not write is refused, and nothing is made", () =>
+    Effect.gen(function* () {
+      const gitDir = hostRepositoryPath(home(), "/p");
+      yield* makeHostRepository(gitDir, "sha1");
+      for (const ref of ["HEAD", "refs/../../x", "refs/a b", "main"]) {
+        const imported = yield* importEntries(gitDir, ref, [], 0);
+        assert.equal(imported.kind, "refused", ref);
+      }
+      assert.equal(git(gitDir, "for-each-ref").trim(), "");
+    }),
+  );
+});
+
+describe.runIf(LINUX)(
+  "a routed project's working tree captured into the host's own repository",
+  () => {
+    it.effect(
+      "is read as data and imported: a link stays a link, a FIFO and .git are skipped",
+      () =>
+        Effect.gen(function* () {
+          const h = home();
+          const project = NodePath.join(h, "project");
+          NodeFS.mkdirSync(NodePath.join(project, ".git"), { recursive: true });
+          NodeFS.writeFileSync(NodePath.join(project, "main.ts"), "export {};\n");
+          NodeFS.symlinkSync("/etc/passwd", NodePath.join(project, "passwd"));
+          NodeChildProcess.execFileSync("mkfifo", [NodePath.join(project, "pipe")]);
+          const gitDir = hostRepositoryPath(h, project);
+          yield* makeHostRepository(gitDir, "sha1");
+          const captured = yield* captureWorkTree({
+            gitDir,
+            project,
+            ref: "refs/invz/captures/1",
+            bounds: { fileBytes: 1 << 20, entries: 100, totalBytes: 1 << 20 },
+            platform: "linux",
+            when: 0,
+          });
+          assert.equal(captured.kind, "captured", JSON.stringify(captured));
+          assert.deepStrictEqual(
+            treeOf(gitDir, "refs/invz/captures/1").map(({ mode, path }) => [mode, path]),
+            [
+              ["100644", "main.ts"],
+              ["120000", "passwd"],
+            ],
+          );
+          assert.deepStrictEqual(captured.kind === "captured" ? captured.skipped : [], [
+            { path: ".git", why: "a repository's own git" },
+            { path: "pipe", why: "a FIFO" },
+          ]);
+        }),
+    );
+  },
+);

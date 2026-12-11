@@ -1,0 +1,208 @@
+// @effect-diagnostics nodeBuiltinImport:off
+/**
+ * The host's own repository for a routed project (fork/adr/0006): bare, in the zone's home outside its projects, which
+ * no VM can write. Its git runs as 2b's routed git does, hooks off and nothing of the project's, and takes the VM's work
+ * as data only: its working tree captured from the reader's entries (vmWorkTree.ts), never read by git itself.
+ */
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
+
+import * as Effect from "effect/Effect";
+
+import { readWorkTree, type WorkTreeBounds, type WorkTreeEntry } from "./vmWorkTree.ts";
+
+/** Where the host's own repository for `project`, a real path, lives in the zone's `home`: named by the path's hash. */
+export const hostRepositoryPath = (home: string, project: string) =>
+  NodePath.join(
+    home,
+    ".invz",
+    "repos",
+    `${NodeCrypto.createHash("sha256").update(project).digest("hex")}.git`,
+  );
+
+// On git's command line for each call, over every config file: no hook, fsmonitor or program a config could name runs.
+const HARDENED = [
+  ["core.hooksPath", "/dev/null"],
+  ["core.fsmonitor", "false"],
+  ["gpg.program", "false"],
+  ["protocol.ext.allow", "never"],
+] as const;
+
+/**
+ * The environment of git in the host's own repository `gitDir`: told it, nothing that points it elsewhere, and no config
+ * but its own (no user's or system's, so no hook one names runs).
+ */
+const environmentFor = (gitDir: string): NodeJS.ProcessEnv => ({
+  ...process.env,
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_DIR: gitDir,
+  GIT_WORK_TREE: undefined,
+  GIT_COMMON_DIR: undefined,
+  GIT_INDEX_FILE: undefined,
+  GIT_OBJECT_DIRECTORY: undefined,
+  GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
+  GIT_CONFIG: undefined,
+  GIT_CEILING_DIRECTORIES: NodePath.dirname(gitDir),
+});
+
+/** `git args` in the host's own repository at `gitDir`, hardened, `input` its stdin: its exit, output and errors. */
+const git = (gitDir: string, args: ReadonlyArray<string>, input?: Buffer) =>
+  Effect.callback<{
+    readonly code: number | null;
+    readonly stdout: Buffer;
+    readonly stderr: string;
+  }>((resume) => {
+    const child = NodeChildProcess.spawn(
+      "git",
+      [...HARDENED.flatMap(([key, value]) => ["-c", `${key}=${value}`]), ...args],
+      {
+        cwd: NodePath.dirname(gitDir),
+        env: environmentFor(gitDir),
+        stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+      },
+    );
+    const out: Array<Buffer> = [];
+    const err: Array<Buffer> = [];
+    child.stdout?.on("data", (chunk: Buffer) => out.push(chunk));
+    child.stderr?.on("data", (chunk: Buffer) => err.push(chunk));
+    child.on("error", (error) =>
+      resume(Effect.succeed({ code: null, stdout: Buffer.alloc(0), stderr: String(error) })),
+    );
+    child.on("close", (code) =>
+      resume(
+        Effect.succeed({
+          code,
+          stdout: Buffer.concat(out),
+          stderr: Buffer.concat(err).toString("utf8"),
+        }),
+      ),
+    );
+    // A git that dies first closes its stdin: the error is the exit's to tell.
+    child.stdin?.on("error", () => undefined);
+    if (input !== undefined) child.stdin?.end(input);
+    return Effect.sync(() => child.kill("SIGKILL"));
+  });
+
+/**
+ * The host's own repository at `gitDir`, made bare in `format` if it isn't there: every object it takes from a VM checked
+ * (fsck on fetch and transfer), no hook. Its folder above is made the user's alone.
+ */
+export const makeHostRepository = Effect.fnUntraced(function* (
+  gitDir: string,
+  format: "sha1" | "sha256",
+) {
+  try {
+    NodeFS.mkdirSync(NodePath.dirname(gitDir), { recursive: true, mode: 0o700 });
+  } catch (error) {
+    return {
+      kind: "refused",
+      reason: `${NodePath.dirname(gitDir)} can't be made: ${String(error)}`,
+    } as const;
+  }
+  // GIT_DIR names it: init makes it there.
+  const made = yield* git(gitDir, ["init", "--quiet", "--bare", `--object-format=${format}`]);
+  if (made.code !== 0) {
+    return { kind: "refused", reason: `${gitDir} can't be made: ${made.stderr.trim()}` } as const;
+  }
+  for (const [key, value] of [
+    ["core.hooksPath", "/dev/null"],
+    ["transfer.fsckObjects", "true"],
+    ["fetch.fsckObjects", "true"],
+    ["receive.fsckObjects", "true"],
+  ] as const) {
+    const set = yield* git(gitDir, ["config", key, value]);
+    if (set.code !== 0) {
+      return {
+        kind: "refused",
+        reason: `${gitDir}'s ${key} can't be set: ${set.stderr.trim()}`,
+      } as const;
+    }
+  }
+  return { kind: "made", gitDir } as const;
+});
+
+/** `path` C-quoted, as fast-import takes any path: a newline, quote or backslash in a name stays what it is. */
+const quoted = (path: string) =>
+  `"${path.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("\n", "\\n")}"`;
+
+/**
+ * The fast-import stream that makes `ref` one commit holding `entries` alone, at `when` (seconds): a file as a blob,
+ * 100755 where it's executable, and a link as a link (120000, its target the blob), never what it names.
+ */
+export function fastImportStream(
+  ref: string,
+  entries: ReadonlyArray<WorkTreeEntry>,
+  when: number,
+): Buffer {
+  const parts: Array<Buffer> = [
+    Buffer.from(
+      `reset ${ref}\ncommit ${ref}\ncommitter invz <invz@localhost> ${when} +0000\ndata 0\n`,
+    ),
+  ];
+  for (const entry of entries) {
+    const mode = entry.kind === "link" ? "120000" : entry.executable ? "100755" : "100644";
+    const data = entry.kind === "link" ? Buffer.from(entry.target, "utf8") : entry.content;
+    parts.push(Buffer.from(`M ${mode} inline ${quoted(entry.path)}\ndata ${data.length}\n`), data);
+    parts.push(Buffer.from("\n"));
+  }
+  return Buffer.concat(parts);
+}
+
+const REF = /^refs\/[A-Za-z0-9._/-]+$/;
+
+/**
+ * `entries` imported into the host's own repository at `gitDir` as `ref`'s one commit, at `when` (seconds), replacing
+ * what `ref` named: its tree, or why they weren't.
+ */
+export const importEntries = Effect.fnUntraced(function* (
+  gitDir: string,
+  ref: string,
+  entries: ReadonlyArray<WorkTreeEntry>,
+  when: number,
+) {
+  if (!REF.test(ref) || ref.includes("..")) {
+    return { kind: "refused", reason: `${ref} isn't a ref a capture may write` } as const;
+  }
+  const imported = yield* git(
+    gitDir,
+    ["fast-import", "--quiet", "--force"],
+    fastImportStream(ref, entries, when),
+  );
+  if (imported.code !== 0) {
+    return {
+      kind: "refused",
+      reason: `fast-import refused it: ${imported.stderr.trim()}`,
+    } as const;
+  }
+  const tree = yield* git(gitDir, ["rev-parse", "--verify", `${ref}^{tree}`]);
+  if (tree.code !== 0) {
+    return { kind: "refused", reason: `${ref} wasn't made: ${tree.stderr.trim()}` } as const;
+  }
+  return { kind: "imported", tree: tree.stdout.toString("utf8").trim() } as const;
+});
+
+/**
+ * The working tree of `project` captured into the host's own repository at `gitDir` as `ref`'s one commit: read as data
+ * (vmWorkTree.ts), then imported, so git never reads the project itself. Its tree and what was skipped, or why not.
+ */
+export const captureWorkTree = Effect.fnUntraced(function* (input: {
+  readonly gitDir: string;
+  readonly project: string;
+  readonly ref: string;
+  readonly bounds: WorkTreeBounds;
+  readonly platform: NodeJS.Platform;
+  readonly when: number;
+  readonly leaveOut?: (path: string, folder: boolean) => boolean;
+}) {
+  const walk = readWorkTree(input.project, input.bounds, {
+    platform: input.platform,
+    ...(input.leaveOut === undefined ? {} : { leaveOut: input.leaveOut }),
+  });
+  if (walk.kind === "refused") return walk;
+  const imported = yield* importEntries(input.gitDir, input.ref, walk.entries, input.when);
+  if (imported.kind === "refused") return imported;
+  return { kind: "captured", tree: imported.tree, skipped: walk.skipped } as const;
+});
