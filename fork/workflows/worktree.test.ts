@@ -7,6 +7,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
+import * as NodeURL from "node:url";
 
 import {
   addWorktree,
@@ -270,6 +271,78 @@ NodeTest.test(
       NodeAssert.equal(NodeFS.readFileSync(NodePath.join(path, "theirs.txt"), "utf8"), "theirs\n");
     } finally {
       process.env.PATH = path0;
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
+  "a failed add reads an admin entry's gitdir only as a regular file, with no link followed and no wait",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    let fifo = "";
+    try {
+      const base = git(project, "rev-parse", "HEAD");
+      const path = NodePath.join(root, "part");
+      const branch = "team/run-part-1-1";
+      // The branch is there already, so no branch -D, a git that reads every admin entry, runs after `unmade`.
+      git(project, "branch", branch, base);
+      const admins = NodePath.join(project, ".git", "worktrees");
+      const admin = NodePath.join(admins, "part");
+      fifo = NodePath.join(admins, "fifo", "gitdir");
+      const naming = NodePath.join(root, "naming");
+      NodeFS.writeFileSync(naming, `${path}/.git\n`);
+      const realGit = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
+        encoding: "utf8",
+      }).trim();
+      const shims = NodePath.join(root, "shims");
+      NodeFS.mkdirSync(shims);
+      // git, but an add that stops as one killed before it wrote the worktree's .git, and a remove that fails as git's
+      // does for it, once the VM has planted two admin entries: a gitdir that's a FIFO, which a read waits on for a
+      // writer, and one that's a link to a file naming this add's path.
+      NodeFS.writeFileSync(
+        NodePath.join(shims, "git"),
+        [
+          "#!/bin/sh",
+          'case " $* " in',
+          `  *" worktree add "*) mkdir -p '${path}' '${admin}'; echo initializing > '${admin}/locked'; echo '${path}/.git' > '${admin}/gitdir'; exec sleep 600;;`,
+          `  *" worktree remove "*) mkdir -p '${admins}/fifo' '${admins}/link'; mkfifo '${fifo}'; ln -s '${naming}' '${admins}/link/gitdir'; echo "fatal: '${path}' is not a working tree" >&2; exit 128;;`,
+          "esac",
+          `exec ${JSON.stringify(realGit)} "$@"`,
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      // The add runs in a process of its own: a read that waits would hold this one too.
+      const lib = NodeURL.pathToFileURL(
+        NodePath.join(import.meta.dirname, "lib/worktree.mjs"),
+      ).href;
+      const ran = NodeChildProcess.spawnSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `const { addWorktreeAt } = await import(${JSON.stringify(lib)});
+await addWorktreeAt(JSON.parse(process.argv[1])).then(() => console.log("added"), () => console.log("refused"));`,
+          JSON.stringify({ project, path, branch, commit: base, deadlineMs: 1_500 }),
+        ],
+        {
+          env: { ...process.env, PATH: `${shims}:${process.env.PATH}` },
+          encoding: "utf8",
+          timeout: 30_000,
+        },
+      );
+      NodeAssert.equal(ran.signal, null, "the add waited on the FIFO until it was stopped");
+      NodeAssert.equal(ran.stdout.trim(), "refused", ran.stderr);
+      NodeAssert.ok(!NodeFS.existsSync(admin), `${admin} is left`);
+      for (const planted of ["fifo", "link"]) {
+        NodeAssert.ok(
+          NodeFS.existsSync(NodePath.join(admins, planted)),
+          `the ${planted} entry went`,
+        );
+      }
+    } finally {
+      release(fifo);
       cleanup();
     }
   },

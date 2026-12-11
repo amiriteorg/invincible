@@ -269,6 +269,34 @@ async function addOrUndo({ project, path, branch, args, deadlineMs }) {
   }
 }
 
+// The most of an admin entry's gitdir `unmade` reads: a path, as git writes one, is far less.
+const GITDIR_BYTES = 8192;
+
+/**
+ * `path`'s text, at most GITDIR_BYTES of it, where it's a regular file: opened with no link followed and no wait, as the
+ * VM writes a routed repository's admin entries (a FIFO holds a plain read for a writer that never comes). Null else.
+ */
+function smallFile(path) {
+  let fd;
+  try {
+    fd = NodeFS.openSync(
+      path,
+      NodeFS.constants.O_RDONLY | NodeFS.constants.O_NONBLOCK | NodeFS.constants.O_NOFOLLOW,
+    );
+  } catch {
+    return null;
+  }
+  try {
+    if (!NodeFS.fstatSync(fd).isFile()) return null;
+    const text = Buffer.alloc(GITDIR_BYTES);
+    return text.subarray(0, NodeFS.readSync(fd, text, 0, GITDIR_BYTES, 0)).toString("utf8");
+  } catch {
+    return null;
+  } finally {
+    NodeFS.closeSync(fd);
+  }
+}
+
 /**
  * What an add killed before git wrote the worktree's .git leaves, which git can't remove: the admin entry naming `path`,
  * and the folder there, empty as git made it, removed by name (neither was there before the add). A folder with
@@ -281,13 +309,8 @@ async function unmade(project, path) {
     NodePath.join(NodeFS.realpathSync(NodePath.dirname(path)), NodePath.basename(path), ".git"),
   ]);
   for (const name of NodeFS.existsSync(admins) ? NodeFS.readdirSync(admins) : []) {
-    let gitdir;
-    try {
-      gitdir = NodeFS.readFileSync(NodePath.join(admins, name, "gitdir"), "utf8").trim();
-    } catch {
-      continue;
-    }
-    if (named.has(gitdir))
+    const gitdir = smallFile(NodePath.join(admins, name, "gitdir"))?.trim();
+    if (gitdir !== undefined && named.has(gitdir))
       NodeFS.rmSync(NodePath.join(admins, name), { recursive: true, force: true });
   }
   try {
