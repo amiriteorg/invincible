@@ -122,6 +122,16 @@ const browserTestApiPort = 20_000 + ((Hash.string(import.meta.dirname) >>> 0) % 
 
 const browserTestProject = {
   extends: true,
+  // Modules tests reach lazily (a worker's graph, an import inside a test) are transformed on first
+  // request, inside the test's 15 s; under load that alone used most of it. Transform them at start.
+  server: {
+    warmup: {
+      clientFiles: [
+        "./src/components/files/office/*.worker.ts",
+        "./src/components/pullRequest/PullRequestDetailActions.tsx",
+      ],
+    },
+  },
   // Pre-bundle lazy browser and worker dependencies to avoid mid-run reloads.
   optimizeDeps: {
     include: [

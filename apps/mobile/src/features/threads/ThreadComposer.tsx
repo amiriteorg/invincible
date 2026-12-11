@@ -81,6 +81,7 @@ import { fileRoutePathSegments } from "../files/filePath";
 import { ComposerActionButton, ComposerInlineControl } from "../../components/ComposerToolbar";
 import { formatTokens } from "@t3tools/shared/usageFormat";
 import { ComposerModelControl } from "../../components/ComposerModelControl";
+import { KeeperlessRoomNote } from "../bots/KeeperlessRoomNote";
 import {
   composerStripAttachments,
   type DraftComposerFileAttachment,
@@ -131,6 +132,7 @@ export const THREAD_COMPOSER_BOTTOM_GUTTER = COMPOSER_BOTTOM_GUTTER;
 const NO_MACHINES: ReadonlyArray<ComposerEnvironmentCandidate> = [];
 
 export interface ThreadComposerProps {
+  readonly keeperlessRoom?: boolean | undefined;
   readonly isDraft?: boolean;
   readonly canOperateThread: boolean;
   readonly placeholder: string;
@@ -740,7 +742,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     </>
   ) : null;
 
-  const modelControl = (
+  const modelControl = props.keeperlessRoom ? (
+    <KeeperlessRoomNote />
+  ) : (
     // Only the expanded label can truncate; shrinking the icon-only control clips the icon.
     <View className={compactEditor.isExpanded ? "min-w-0 shrink" : "shrink-0"}>
       <ComposerModelControl

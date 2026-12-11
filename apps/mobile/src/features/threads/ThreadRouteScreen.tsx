@@ -1538,6 +1538,7 @@ function ThreadRouteContent(
           )
         }
         canOperateThread={canOperateThread}
+        keeperlessRoom={room.projectRoot !== null}
         selectedThread={selectedThreadWithDraftSettings ?? selectedThread}
         selectedThreadDetailRef={selectedThreadDetailRef}
         onOpenAgentsInspector={props.inspectorPresentation ? undefined : handleOpenAgentsInspector}

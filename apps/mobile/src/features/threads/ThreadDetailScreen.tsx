@@ -264,6 +264,8 @@ export interface ThreadDetailScreenProps {
   };
   readonly worktreeSetup?: WorktreeSetupCardProps | null;
   readonly canOperateThread: boolean;
+  /** A keeper-less bot room's thread: the composer says its bots answer, in place of the model control. */
+  readonly keeperlessRoom?: boolean;
   readonly selectedThread: EnvironmentThreadShell;
   /** Use this for detail reads; it stays null until queued creation reaches the server. */
   readonly selectedThreadDetailRef: ScopedThreadRef | null;
@@ -2112,6 +2114,7 @@ function ThreadDetailBody(
                   ) : (
                     <>
                       <ThreadComposer
+                        keeperlessRoom={props.keeperlessRoom}
                         isDraft={Boolean(props.draftMode)}
                         canOperateThread={props.canOperateThread}
                         reportedModelSelection={reportedModelSelection}
