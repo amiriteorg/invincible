@@ -150,3 +150,11 @@ names. PR 1 pins each of these with a test.
      in the VM, with checks (sandbox step 4). Their host git turns off each hook a config names, as T3's does
      ([CodeRabbit on #199](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880713472)).
   5. **The gate**: 2b's refusals narrowed to what the host still reads, and `HOST_HARDENED` set.
+
+## Known limits
+
+- A routed call's deadline covers its placement and its run, not the wait between them for one of VcsProcess's
+  permits (eight git processes at once, and keyed ones): a call placed within its deadline can wait for a permit and
+  still start with what was left at its placement. Before 2a neither counted. Counting the wait needs the deadline
+  inside VcsProcess, an upstream file, so it's 2c's or later ([CodeRabbit on
+  #213](https://github.com/amiriteorg/invincible/pull/213#pullrequestreview-6296993512)).
