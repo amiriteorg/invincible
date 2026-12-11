@@ -1,6 +1,7 @@
 # 5. A zone's agents go to their project's microVM by root's route file
 
-- **Status:** Proposed (#178). The gate below stays shut until the host's git is sound in a routed project.
+- **Status:** Accepted: #178 carried it, merged 10 Dec 2026 at 22:00 UTC. The gate below stays shut until the host's
+  git is sound in a routed project.
 - **Decided:** 10 Dec 2026, by the orchestrator, after an independent security review of #178.
 
 ## Context
