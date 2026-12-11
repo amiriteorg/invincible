@@ -24,8 +24,11 @@ if (cmd === "list") {
 } else {
   let n = j;
   for (const s of arg.split("/")) n = n.files[s];
-  const o = Number(n.offset);
-  const out = Buffer.alloc(n.size);
-  fs.readSync(fd, out, 0, n.size, base + o);
-  process.stdout.write(out);
+  // An unpacked entry has no offset: its file sits beside the archive, under app.asar.unpacked/.
+  if (n.unpacked) process.stdout.write(fs.readFileSync(`${file}.unpacked/${arg}`));
+  else {
+    const out = Buffer.alloc(n.size);
+    fs.readSync(fd, out, 0, n.size, base + Number(n.offset));
+    process.stdout.write(out);
+  }
 }

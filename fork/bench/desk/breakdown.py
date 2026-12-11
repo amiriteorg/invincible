@@ -34,4 +34,4 @@ for i in range(1, n + 1):
 print("| phase (ms from spawn) | median [min–max], n=%d |" % n); print("|---|---|")
 for k, v in rows.items():
     v = [x for x in v if x is not None]
-    print(f"| {k} | {statistics.median(v):.0f} [{min(v):.0f}–{max(v):.0f}] |")
+    print(f"| {k} | {statistics.median(v):.0f} [{min(v):.0f}–{max(v):.0f}] (n={len(v)}) |" if v else f"| {k} | — (n=0) |")

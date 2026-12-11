@@ -2,7 +2,8 @@
 
 Measures the installed Mac app (or `BENCH_APP`) on a scratch HOME: nothing of the owner's is read or written. Each
 launch gets its own HOME, `INVAPP_HOME`, TMPDIR (the backend's compile cache lives there), mock keychain and updates
-off, with a debugging port for the measurements.
+off, with a debugging port for the measurements. Run the commands from the repository root. Each script that makes a
+folder wants a new one and refuses one that exists, so nothing is ever replaced or removed.
 
 1. Seed a home with one long replayed thread (the checkout's server from source, the free replay agent):
    `fork/bench/desk/seed.sh <dir> 30`, then disable its replay agent so no agent starts with the app:
@@ -10,8 +11,9 @@ off, with a debugging port for the measurements.
    and `rm -f <dir>/home/.invincible-app/userdata/server-runtime.json`.
 2. Baseline: `PRISTINE=<dir>/home fork/bench/desk/run-baseline.sh <out> 5`, then `python3 fork/bench/desk/summary.py <out>`.
    Each round copies the home (APFS clone) and launches twice: a first launch on a fresh profile, then a relaunch.
-3. Startup phases: `measure.mjs <home> <port> <label> <out.json> --startup-only` on fresh copies named `<d>/h<i>` with
-   results `<d>/r<i>.json`, then `python3 breakdown.py <d> <n>` (from the app's own desktop and server traces).
+3. Startup phases: `node fork/bench/desk/measure.mjs <home> <port> <label> <out.json> --startup-only` on fresh copies
+   named `<d>/h<i>` with results `<d>/r<i>.json`, then `python3 fork/bench/desk/breakdown.py <d> <n>` (from the app's own
+   desktop and server traces).
 4. Diagnostics: `idle-decay.mjs` (CPU per process kind in 30 s windows), `idle-diag.mjs` (renderer CPU profile and
    network while idle), `reload-prof.mjs` (renderer boot with the backend up), `server-prof.sh` (the server from source
    under `--cpu-prof`; `prof2.py` splits its time into upstream, fork-edited and fork-added files), `census.py` (spans

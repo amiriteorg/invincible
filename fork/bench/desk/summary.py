@@ -1,4 +1,4 @@
-# summary.py <dir> [prefix...]: median [min-max] (n) of each metric over <dir>/<prefix>-*.json.
+# summary.py <dir> [prefix...]: median [min-max] (n, the runs that reported it) of each metric over <dir>/<prefix>-*.json.
 import json, sys, glob, statistics
 d = sys.argv[1]; prefixes = sys.argv[2:] or ["first", "relaunch"]
 M = [
@@ -32,7 +32,7 @@ M = [
  ("idle CPU % with long thread open (15 s)", lambda r: r["idleLong"]["pct"]),
 ]
 runs = {p: [json.load(open(f)) for f in sorted(glob.glob(f"{d}/{p}-*.json"))] for p in prefixes}
-print("| metric | " + " | ".join(f"{p} (n={len(runs[p])})" for p in prefixes) + " |")
+print("| metric | " + " | ".join(f"{p} ({len(runs[p])} runs)" for p in prefixes) + " |")
 print("|---|" + "---|" * len(prefixes))
 for name, f in M:
     cells = []
@@ -43,7 +43,7 @@ for name, f in M:
                 x = f(r)
                 if x is not None: v.append(x)
             except Exception: pass
-        cells.append(f"{statistics.median(v):g} [{min(v):g}–{max(v):g}]" if v else "—")
+        cells.append(f"{statistics.median(v):g} [{min(v):g}–{max(v):g}] (n={len(v)})" if v else "— (n=0)")
     print(f"| {name} | " + " | ".join(cells) + " |")
 for p in prefixes:
     errs = [r["label"] for r in runs[p] if "error" in r]
