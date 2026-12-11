@@ -291,7 +291,9 @@ export const fetchFromVm = Effect.fnUntraced(function* (input: {
       "--no-recurse-submodules",
       `invz::${input.project}`,
       "+refs/heads/*:refs/invz/vm/heads/*",
-      "+HEAD:refs/invz/vm/HEAD",
+      // HEAD where it's born: as a pattern it matches HEAD alone (upload-pack advertises HEAD and refs/ alone), and
+      // nothing where HEAD is unborn, which a fetch of HEAD itself fails on, heads and all.
+      "+HEAD*:refs/invz/vm/HEAD*",
     ],
     undefined,
     {

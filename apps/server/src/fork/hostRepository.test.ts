@@ -322,6 +322,46 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
     }),
   );
 
+  it.effect("its HEAD unborn, the VM's branches are fetched all the same, and no HEAD", () =>
+    Effect.gen(function* () {
+      const h = home();
+      const project = NodePath.join(h, "project");
+      NodeFS.mkdirSync(project);
+      const work = (...args: ReadonlyArray<string>) =>
+        NodeChildProcess.execFileSync(
+          "git",
+          ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args],
+          { cwd: project, encoding: "utf8" },
+        ).trim();
+      work("init", "-q", "-b", "main");
+      work("commit", "-q", "--allow-empty", "-m", "base");
+      work("symbolic-ref", "HEAD", "refs/heads/gone");
+      const main = work("rev-parse", "main");
+      const helpers = NodePath.join(h, "helpers");
+      NodeFS.mkdirSync(helpers);
+      NodeFS.copyFileSync(
+        NodePath.join(REPO, "fork/ultra/vm/git-remote-invz"),
+        NodePath.join(helpers, "git-remote-invz"),
+      );
+      NodeFS.chmodSync(NodePath.join(helpers, "git-remote-invz"), 0o755);
+      NodeFS.writeFileSync(NodePath.join(helpers, "client.py"), STAND_IN_CLIENT);
+      const gitDir = hostRepositoryPath(h, project);
+      yield* makeHostRepository(gitDir, "sha1");
+      const fetched = yield* fetchFromVm({
+        gitDir,
+        project,
+        routeFile: NodePath.join(h, "vm-route.json"),
+        helpers,
+        ...ROOMY_FETCH,
+      });
+      assert.deepStrictEqual(fetched, { kind: "fetched" });
+      assert.deepStrictEqual(
+        git(gitDir, "for-each-ref", "--format=%(refname) %(objectname)").trim().split("\n"),
+        [`refs/invz/vm/heads/main ${main}`],
+      );
+    }),
+  );
+
   /** A host's repository, and git-remote-invz beside `client` as its client.py, in a home of their own. */
   const vmServing = (client: string) => {
     const h = home();
