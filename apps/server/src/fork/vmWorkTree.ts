@@ -1,0 +1,220 @@
+// @effect-diagnostics nodeBuiltinImport:off
+/**
+ * A routed project's working tree, read on the host as data its VM wrote (fork/adr/0006). The VM may swap a folder for a
+ * link meanwhile, so each name is opened relative to its folder's descriptor (/proc/self/fd: Node has no openat); no link
+ * is followed, only regular files are opened, never waited on, each file and the walk bounded, and nothing written.
+ */
+import * as NodeFS from "node:fs";
+
+export interface WorkTreeBounds {
+  /** The most one file may hold: a larger one refuses the walk. */
+  readonly fileBytes: number;
+  /** The most entries the walk may meet: files, links, folders and what it skips. */
+  readonly entries: number;
+  /** The most bytes the walk may read in all. */
+  readonly totalBytes: number;
+}
+
+export type WorkTreeEntry =
+  | {
+      readonly kind: "file";
+      readonly path: string;
+      readonly executable: boolean;
+      readonly content: Buffer;
+    }
+  | { readonly kind: "link"; readonly path: string; readonly target: string };
+
+export type WorkTreeRead =
+  | {
+      readonly kind: "read";
+      readonly entries: ReadonlyArray<WorkTreeEntry>;
+      readonly skipped: ReadonlyArray<{ readonly path: string; readonly why: string }>;
+    }
+  | { readonly kind: "refused"; readonly reason: string };
+
+const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK } = NodeFS.constants;
+const FOLDER = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK;
+const FILE = O_RDONLY | O_NOFOLLOW | O_NONBLOCK;
+
+/** `name` in the folder open as `fd`: only `name` is looked up, and the folder is the one opened, whatever its path is now. */
+const under = (fd: number, name: Buffer) =>
+  Buffer.concat([Buffer.from(`/proc/self/fd/${fd}/`), name]);
+
+const kindOf = (stat: NodeFS.Stats) =>
+  stat.isFIFO()
+    ? "a FIFO"
+    : stat.isSocket()
+      ? "a socket"
+      : stat.isCharacterDevice() || stat.isBlockDevice()
+        ? "a device"
+        : "not a file, folder or link";
+
+const problem = (error: unknown) =>
+  error instanceof Error && "code" in error ? String(error.code) : String(error);
+
+/**
+ * The working tree under `root`, a real path, as data: its files' contents and its links' targets, never what a link
+ * names. `leaveOut` names what the caller leaves out (a path relative to `root`, and whether it's a folder); a
+ * repository's own git (`.git`, anywhere, in any case) is never read. Refused, saying why, past a bound or off Linux.
+ */
+export function readWorkTree(
+  root: string,
+  bounds: WorkTreeBounds,
+  options: {
+    readonly platform: NodeJS.Platform;
+    readonly leaveOut?: (path: string, folder: boolean) => boolean;
+  },
+): WorkTreeRead {
+  const leaveOut = options.leaveOut ?? (() => false);
+  if (options.platform !== "linux") {
+    return {
+      kind: "refused",
+      reason: "a routed project's working tree is read on Linux alone, through /proc/self/fd",
+    };
+  }
+  const refused = (reason: string): WorkTreeRead => ({ kind: "refused", reason });
+  let rootFd: number;
+  try {
+    rootFd = NodeFS.openSync(root, FOLDER);
+  } catch (error) {
+    return refused(`${root} isn't a folder that can be opened with no link: ${problem(error)}`);
+  }
+  const opened = [rootFd];
+  const entries: Array<WorkTreeEntry> = [];
+  const skipped: Array<{ readonly path: string; readonly why: string }> = [];
+  let met = 0;
+  let total = 0;
+  try {
+    const folders: Array<{ readonly fd: number; readonly path: string }> = [
+      { fd: rootFd, path: "" },
+    ];
+    for (let folder = folders.pop(); folder !== undefined; folder = folders.pop()) {
+      let names: Array<NodeFS.Dirent<Buffer>>;
+      try {
+        names = NodeFS.readdirSync(`/proc/self/fd/${folder.fd}`, {
+          withFileTypes: true,
+          encoding: "buffer",
+        });
+      } catch (error) {
+        return refused(`${folder.path || root} can't be listed: ${problem(error)}`);
+      }
+      names.sort((one, other) => Buffer.compare(one.name, other.name));
+      // Its folders are walked in its names' order, after its other entries.
+      const below: Array<{ readonly fd: number; readonly path: string }> = [];
+      for (const dirent of names) {
+        met += 1;
+        if (met > bounds.entries) {
+          return refused(
+            `${root} holds more than ${bounds.entries} entries, more than a walk may meet`,
+          );
+        }
+        const name = dirent.name.toString("utf8");
+        const path = folder.path === "" ? name : `${folder.path}/${name}`;
+        if (!Buffer.from(name, "utf8").equals(dirent.name)) {
+          skipped.push({ path, why: "its name isn't UTF-8" });
+          continue;
+        }
+        if (name.toLowerCase() === ".git") {
+          skipped.push({ path, why: "a repository's own git" });
+          continue;
+        }
+        const here = under(folder.fd, dirent.name);
+        let stat: NodeFS.Stats;
+        try {
+          stat = NodeFS.lstatSync(here);
+        } catch (error) {
+          skipped.push({ path, why: `gone while read: ${problem(error)}` });
+          continue;
+        }
+        if (stat.isSymbolicLink()) {
+          if (leaveOut(path, false)) continue;
+          let target: Buffer;
+          try {
+            target = NodeFS.readlinkSync(here, { encoding: "buffer" });
+          } catch (error) {
+            skipped.push({ path, why: `no longer a link: ${problem(error)}` });
+            continue;
+          }
+          total += target.length;
+          if (total > bounds.totalBytes) {
+            return refused(
+              `${root} holds more than ${bounds.totalBytes} bytes, more than a walk may read`,
+            );
+          }
+          entries.push({ kind: "link", path, target: target.toString("utf8") });
+          continue;
+        }
+        if (stat.isDirectory()) {
+          if (leaveOut(path, true)) continue;
+          let fd: number;
+          try {
+            fd = NodeFS.openSync(here, FOLDER);
+          } catch (error) {
+            skipped.push({ path, why: `no longer a folder with no link: ${problem(error)}` });
+            continue;
+          }
+          opened.push(fd);
+          below.push({ fd, path });
+          continue;
+        }
+        if (!stat.isFile()) {
+          skipped.push({ path, why: kindOf(stat) });
+          continue;
+        }
+        if (leaveOut(path, false)) continue;
+        let fd: number;
+        try {
+          fd = NodeFS.openSync(here, FILE);
+        } catch (error) {
+          skipped.push({ path, why: `no longer a file with no link: ${problem(error)}` });
+          continue;
+        }
+        try {
+          // What was opened, not what the name was: a FIFO swapped in since is skipped, and was never waited on.
+          const now = NodeFS.fstatSync(fd);
+          if (!now.isFile()) {
+            skipped.push({ path, why: `${kindOf(now)} once opened` });
+            continue;
+          }
+          if (now.size > bounds.fileBytes) {
+            return refused(
+              `${path} holds more than ${bounds.fileBytes} bytes, more than a file may`,
+            );
+          }
+          // A byte more than may be kept, to see a file that grows past its bound after the check.
+          const buffer = Buffer.alloc(now.size + 1);
+          let read = 0;
+          for (;;) {
+            const got = NodeFS.readSync(fd, buffer, read, buffer.length - read, read);
+            if (got === 0) break;
+            read += got;
+            if (read === buffer.length) break;
+          }
+          if (read > bounds.fileBytes) {
+            return refused(
+              `${path} holds more than ${bounds.fileBytes} bytes, more than a file may`,
+            );
+          }
+          total += read;
+          if (total > bounds.totalBytes) {
+            return refused(
+              `${root} holds more than ${bounds.totalBytes} bytes, more than a walk may read`,
+            );
+          }
+          entries.push({
+            kind: "file",
+            path,
+            executable: (now.mode & 0o100) !== 0,
+            content: buffer.subarray(0, read),
+          });
+        } finally {
+          NodeFS.closeSync(fd);
+        }
+      }
+      folders.push(...below.toReversed());
+    }
+  } finally {
+    for (const fd of opened) NodeFS.closeSync(fd);
+  }
+  return { kind: "read", entries, skipped };
+}
