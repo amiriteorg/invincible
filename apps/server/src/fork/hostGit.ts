@@ -401,15 +401,19 @@ const hostGitVersion = Effect.suspend(() =>
       }),
 );
 
-// The config of the host's own that a routed repository's git keeps: its credential helpers and its ssh command, from the
-// system's, the user's and the server's environment's config, never the repository's. Read once for an environment and
-// the user's config files as they are; the system's, a restart reads again.
-const OWN_KEYS = "^(credential\\..*helper|core\\.sshcommand)$";
+// The config of the host's own that a routed repository's git keeps: its credential helpers and its ssh command, as git
+// reads them for that repository (its includeIf "gitdir:" rules too), from the system's, the user's and the server's
+// environment's config, never the repository's own. Read again once a file one came from, or the user's, changes.
+const OWN_KEYS = /^(credential\..*helper|core\.sshcommand)$/;
 const ownScopes = new Set(["system", "global", "command"]);
 type HostOwn =
   | { readonly config: ReadonlyArray<readonly [string, string]> }
   | { readonly unreadable: string };
-const ownConfig = new Map<string, HostOwn>();
+type FileNow = readonly [string, number | null, number | null];
+const ownConfig = new Map<
+  string,
+  { readonly own: HostOwn; readonly files: ReadonlyArray<FileNow> }
+>();
 
 /** git's own ssh command where no config names one: `GIT_SSH`, as a command line, or ssh. */
 const sshDefault = () => {
@@ -417,75 +421,83 @@ const sshDefault = () => {
   return named === undefined || named === "" ? "ssh" : `'${named.replaceAll("'", "'\\''")}'`;
 };
 
-/** The user's config files as they are now (git reads GIT_CONFIG_GLOBAL alone where it's set): read again on a change. */
-const userConfigNow = () => {
+/** The user's config files (git reads GIT_CONFIG_GLOBAL alone where it's set), there or not. */
+const userConfigFiles = () => {
   const home = process.env.HOME ?? "";
-  const files =
-    process.env.GIT_CONFIG_GLOBAL !== undefined
-      ? [process.env.GIT_CONFIG_GLOBAL]
-      : [`${home}/.gitconfig`, `${process.env.XDG_CONFIG_HOME || `${home}/.config`}/git/config`];
-  return files.map((file) => {
+  return process.env.GIT_CONFIG_GLOBAL !== undefined
+    ? [process.env.GIT_CONFIG_GLOBAL]
+    : [`${home}/.gitconfig`, `${process.env.XDG_CONFIG_HOME || `${home}/.config`}/git/config`];
+};
+
+/** Each file as it is now: its mtime and size, or nulls where it isn't there. */
+const filesNow = (files: ReadonlyArray<string>): ReadonlyArray<FileNow> =>
+  files.map((file) => {
     try {
       const stat = NodeFS.statSync(file);
       return [file, stat.mtimeMs, stat.size];
     } catch {
-      return [file, null];
+      return [file, null, null];
     }
   });
-};
 
-const hostOwnConfig = Effect.suspend(() => {
-  const key = [
-    ...Object.entries(process.env)
-      .filter(([name]) => /^(HOME|XDG_CONFIG_HOME|GIT_CONFIG.*|GIT_SSH)$/.test(name))
-      .map(([name, value]) => `${name}=${value ?? ""}`)
-      .sort(),
-    ...userConfigNow().map((parts) => parts.join(":")),
-  ].join("\0");
-  const known = ownConfig.get(key);
-  if (known !== undefined) return Effect.succeed(known);
-  return Effect.map(
-    execGitNowhere(["config", "--show-scope", "--null", "--get-regexp", OWN_KEYS], {
-      ...process.env,
-      GIT_DIR: undefined,
-      GIT_WORK_TREE: undefined,
-      GIT_COMMON_DIR: undefined,
-    }),
-    ({ code, stdout, failure }) => {
-      let own: HostOwn;
-      if (code === 1 && stdout === "") {
-        own = {
-          config: [
-            ["credential.helper", ""],
-            ["core.sshCommand", sshDefault()],
-          ],
-        };
-      } else if (code !== 0) {
-        own = {
-          unreadable: `the host's own git config can't be read: ${failure || `exit ${code}`}`,
-        };
-      } else {
+const sameFiles = (read: ReadonlyArray<FileNow>) =>
+  filesNow(read.map(([file]) => file)).every(
+    ([, mtime, size], index) => mtime === read[index]![1] && size === read[index]![2],
+  );
+
+const hostOwnConfig = (place: { readonly gitDir: string; readonly commonDir: string }) =>
+  Effect.suspend(() => {
+    const key = [
+      ...Object.entries(process.env)
+        .filter(([name]) => /^(HOME|XDG_CONFIG_HOME|GIT_CONFIG.*|GIT_SSH)$/.test(name))
+        .map(([name, value]) => `${name}=${value ?? ""}`)
+        .sort(),
+      place.gitDir,
+    ].join("\0");
+    const known = ownConfig.get(key);
+    if (known !== undefined && sameFiles(known.files)) return Effect.succeed(known.own);
+    return Effect.map(
+      execGitNowhere(
+        ["config", "--list", "--includes", "--show-scope", "--show-origin", "--null"],
+        {
+          ...process.env,
+          GIT_DIR: place.gitDir,
+          GIT_COMMON_DIR: place.commonDir,
+          GIT_WORK_TREE: undefined,
+          GIT_CONFIG: undefined,
+        },
+      ),
+      ({ code, stdout, failure }) => {
+        if (code !== 0) {
+          // A read that failed refuses its call alone: the next reads again.
+          const unreadable: HostOwn = {
+            unreadable: `the host's own git config can't be read: ${failure || `exit ${code}`}`,
+          };
+          return unreadable;
+        }
         // The helpers cleared first, then the host's own put back in their order; the ssh command the last one named.
         const config: Array<readonly [string, string]> = [["credential.helper", ""]];
         let ssh: string | undefined;
+        const origins = new Set(userConfigFiles());
         const tokens = stdout.split("\0");
-        for (let index = 0; index + 1 < tokens.length; index += 2) {
+        for (let index = 0; index + 2 < tokens.length; index += 3) {
           if (!ownScopes.has(tokens[index]!)) continue;
-          const record = tokens[index + 1]!;
+          const origin = tokens[index + 1]!;
+          if (origin.startsWith("file:")) origins.add(origin.slice("file:".length));
+          const record = tokens[index + 2]!;
           const end = record.indexOf("\n");
           const name = end < 0 ? record : record.slice(0, end);
           const value = end < 0 ? "" : record.slice(end + 1);
+          if (!OWN_KEYS.test(name)) continue;
           if (name === "core.sshcommand") ssh = value;
           else config.push([name, value]);
         }
-        own = { config: [...config, ["core.sshCommand", ssh ?? sshDefault()]] };
-      }
-      // A read that failed refuses its call alone: the next reads again.
-      if (!("unreadable" in own)) ownConfig.set(key, own);
-      return own;
-    },
-  );
-});
+        const own: HostOwn = { config: [...config, ["core.sshCommand", ssh ?? sshDefault()]] };
+        ownConfig.set(key, { own, files: filesNow([...origins]) });
+        return own;
+      },
+    );
+  });
 
 type RoutedCall = Extract<HostGitPlace, { readonly kind: "routed" }> & {
   readonly env: NodeJS.ProcessEnv;
@@ -605,7 +617,7 @@ const placementOf = Effect.fnUntraced(function* (input: GitInput, options: Placi
     };
   }
   const countless = "GIT_CONFIG_COUNT in this server's environment isn't a count";
-  const own = yield* hostOwnConfig;
+  const own = yield* hostOwnConfig(place);
   if ("unreadable" in own) return refused(own.unreadable);
   for (const [key, value] of [...HARDENED_GIT_CONFIG, ...own.config]) {
     if (!hardened(key, value)) return refused(countless);

@@ -175,6 +175,31 @@ describe("host git in a routed project needs git 2.41", () => {
   });
 });
 
+describe("the host's own config a routed call keeps is read as git reads it for the repository", () => {
+  it.effect("its includeIf gitdir rules too, and again once a file it includes changes", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const included = NodePath.join(w.root, "projects.gitconfig");
+      NodeFS.writeFileSync(included, "[core]\n\tsshCommand = ssh -i first-key\n");
+      const routed = yield* hostGit(w.routeFile);
+      const sshCommand = routed
+        .run(w.project, ["config", "--get", "core.sshCommand"])
+        .pipe(Effect.map(({ stdout }) => stdout.trim()));
+      const said = yield* Effect.gen(function* () {
+        NodeFS.writeFileSync(
+          USER_CONFIG,
+          `${IDENTITY}[includeIf "gitdir:${w.projects}/"]\n\tpath = ${included}\n`,
+        );
+        const first = yield* sshCommand;
+        // The included file alone changes; the user's own stays as it was.
+        NodeFS.writeFileSync(included, "[core]\n\tsshCommand = ssh -i second-key\n");
+        return [first, yield* sshCommand];
+      }).pipe(Effect.ensuring(Effect.sync(() => NodeFS.writeFileSync(USER_CONFIG, IDENTITY))));
+      assert.deepStrictEqual(said, ["ssh -i first-key", "ssh -i second-key"]);
+    }),
+  );
+});
+
 describe("a routed call's deadline covers its placement", () => {
   it.effect("a probe placing it that never answers refuses it at its deadline", () =>
     Effect.gen(function* () {
