@@ -145,7 +145,9 @@ names. PR 1 pins each of these with a test.
      the folder as data and imports it, a commit with no parent: the VM's `HEAD`, a worktree's above all, would be read
      from its `.git`. Diffs, copies and deletes run there. The shortcuts that read the project in place (a clean
      `HEAD`, a copy where nothing changed) give way to a capture; every path a turn changed is its own, as which commits
-     it fetched is told by the VM's reflogs and remote refs; a restore is refused until it runs in the VM (3).
+     it fetched is told by the VM's reflogs and remote refs; a restore is refused until it runs in the VM (3). A call
+     whose index, objects or borrowed objects (`GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
+     `GIT_ALTERNATE_OBJECT_DIRECTORIES`) are in a routed project's folders is refused, whatever folder it works in.
   3. **T3's writes in the VM**: a commit from the UI, a thread's `git worktree add`, restoring a checkpoint, through
      `client.py`; refused, saying so, where the VM can't run them. A thread's worktree follows the route's `gitAllow`
      before it's set up: sparse checkout (which writes `config.worktree`) and submodules are refused, saying so, before

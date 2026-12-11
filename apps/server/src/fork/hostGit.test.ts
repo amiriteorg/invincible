@@ -1624,3 +1624,34 @@ describe("a routed project's checkpoints read nothing in place", () => {
       }),
   );
 });
+
+describe("a call's index and objects are never in a routed project's folders", () => {
+  it.effect("an index, objects or alternates named there refuse it, from any folder", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const routed = yield* hostGit(w.routeFile);
+      const vmGit = NodePath.join(w.project, ".git");
+      const vmCommit = git(w.project, "rev-parse", "HEAD");
+      const cases = [
+        ["GIT_INDEX_FILE", NodePath.join(vmGit, "vm-index"), ["read-tree", "--empty"]],
+        ["GIT_OBJECT_DIRECTORY", NodePath.join(vmGit, "objects"), ["write-tree"]],
+        [
+          "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+          `"${NodePath.join(vmGit, "objects")}"`,
+          ["cat-file", "-e", vmCommit],
+        ],
+      ] as const;
+      for (const [name, value, args] of cases) {
+        // From another project's folder, which no route names: only where git writes or reads is the VM's.
+        refusal(
+          yield* Effect.exit(routed.run(w.other, args, { env: { [name]: value } })),
+          new RegExp(`${name} names .*, in .*/projects/web's folders, which its VM writes`),
+        );
+      }
+      assert.isFalse(
+        NodeFS.existsSync(NodePath.join(vmGit, "vm-index")),
+        "an index was written there",
+      );
+    }),
+  );
+});

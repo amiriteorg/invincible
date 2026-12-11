@@ -288,6 +288,67 @@ function placeOf(at: string, routes: ReadonlyArray<Routed>): HostGitPlace {
   return { kind: "routed", gitDir, commonDir: route.git, workTree: root };
 }
 
+// Where git writes or reads besides its repository: its index, its objects, and the objects it borrows.
+const ELSEWHERE = [
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+] as const;
+
+/** A path list as git reads GIT_ALTERNATE_OBJECT_DIRECTORIES: separated, each entry quoted or not. */
+const pathList = (value: string, platform: NodeJS.Platform) => {
+  const separator = platform === "win32" ? ";" : ":";
+  const entries: Array<string> = [];
+  let entry = "";
+  let quoted = false;
+  for (let index = 0; index < value.length; index++) {
+    const char = value[index]!;
+    if (quoted && char === "\\" && index + 1 < value.length) entry += value[++index];
+    else if (char === '"' && (quoted || entry === "")) quoted = !quoted;
+    else if (!quoted && char === separator) {
+      entries.push(entry);
+      entry = "";
+    } else entry += char;
+  }
+  return [...entries, entry].filter((one) => one !== "");
+};
+
+/** `path` resolved as far as it's there: a file git would make is named by its folder's real path. */
+const resolvedAt = (path: string): string => {
+  const found = real(path);
+  if (found !== null) return found;
+  const parent = NodePath.dirname(path);
+  return parent === path ? path : NodePath.join(resolvedAt(parent), NodePath.basename(path));
+};
+
+/**
+ * Why a call's index, objects or borrowed objects, by its environment, are in a routed project's folders, which its VM
+ * writes, a link there taking git's write or read wherever it points: or null. Whatever folder the call works in.
+ */
+function writtenIn(
+  input: GitInput,
+  folder: string,
+  platform: NodeJS.Platform,
+  routes: ReadonlyArray<Routed>,
+) {
+  for (const name of ELSEWHERE) {
+    const value = input.env?.[name];
+    if (value === undefined || value === "") continue;
+    const paths = name === "GIT_ALTERNATE_OBJECT_DIRECTORIES" ? pathList(value, platform) : [value];
+    for (const one of paths) {
+      const at = resolvedAt(NodePath.resolve(folder, one));
+      const route = routes.find(
+        ({ project, worktrees, git }) =>
+          inside(at, project) || inside(at, worktrees) || inside(at, git),
+      );
+      if (route !== undefined) {
+        return `${name} names ${one}, in ${route.project}'s folders, which its VM writes`;
+      }
+    }
+  }
+  return null;
+}
+
 /** Where a git call works, after its own `-C`s, and the repositories its options or environment name for it. */
 function wherever(input: GitInput) {
   const named = SELECTORS.flatMap((name) => {
@@ -629,6 +690,8 @@ const placementOf = Effect.fnUntraced(function* (input: GitInput, options: Placi
   if (routes.kind === "off") return unrouted;
   if (routes.kind === "refused") return refused(routes.reason);
   const { folder, named, explicit } = wherever(input);
+  const written = writtenIn(input, folder, platform, routes.routes);
+  if (written !== null) return refused(written);
   const places = [folder, ...named].map((path) => placeOf(real(path) ?? path, routes.routes));
   const refusal = places.find((place) => place.kind === "refused");
   if (refusal?.kind === "refused") return refused(refusal.reason);
