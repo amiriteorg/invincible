@@ -104,13 +104,19 @@ names. PR 1 pins each of these with a test.
        (no `--filter`). Git bounds nothing a fetch takes, so the helper relays the VM's stream and counts it, cut off
        past the caller's bound, and the fetch has a deadline, past which git's process group goes whole, the helper and
        `client.py` with it (#205's review). Nothing uses it yet.
-     - **1b:** a route's removal. Root's `unroute.py` stops the project's VM, takes the broker's lock, confirms the VM
-       is gone and runs 2b's full check of its `.git`; only a clean `.git` is unrouted, and the broker starts no VM for
-       a project its route file doesn't route. Nothing is written into the project's `.git`: the host's repository stays
-       as the archive a thread's restore reads ([CodeRabbit on
-       #199](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880713490)). Red: a VM repository whose
-       `.git` holds a link, alternates or a `commondir` gives the host only reachable, checked objects, and nothing
-       outside the VM is read.
+     - **1b:** a route's removal. The broker reads the zone's route file as the server does (by descriptor, root's
+       alone, bounded, the server's schema), under the zone's lock, and starts no VM, nor a command in one, for a
+       project it doesn't route; a file it can't read so refuses every ensure. Root's `unroute.py`, under that lock,
+       stops the project's VM, confirms it's gone and runs 2b's full check of its `.git`, by descriptor. It also
+       refuses what the host's git, unhardened once the route is gone, would take from the VM: a `.git` of its own
+       anywhere in the project's folders or worktrees (a submodule the index names would have git read its config),
+       a `config.worktree`, a submodule's git, and an operation in progress (an `exec` in a rebase's todo list runs on
+       `--continue`). Only a clean project is unrouted. The host's repository stays as the archive of its checkpoints
+       ([CodeRabbit on #199](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880713490)); one restored
+       after the unroute is first fetched from it into the project, hardened and checked, as decided in 1b: restoring
+       from the archive's objects as alternates alone would leave an index naming blobs the project hasn't, and git
+       refuses to commit it. Red: a VM repository whose `.git` holds a link, alternates or a `commondir` gives the
+       host only reachable, checked objects, and nothing outside the VM is read.
   2. **T3's reads on the host's repository**: VcsProcess and the driver place a routed project's reads (the diff panel,
      status, checkpoints) on it, fetching when the VM's `HEAD` or a branch moves (read as data). Red: the `FETCH_HEAD`
      link, the `commondir` race (27 of 300 today) and alternates reach nothing, since no host git opens the VM's `.git`.
@@ -123,7 +129,10 @@ names. PR 1 pins each of these with a test.
      [on includes](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880713427)). The workflows' git gets
      a deadline too: a FIFO the VM plants as a loose object, which 2b's walk of `.git` skips, holds their git with no
      end today, where T3's calls end at their deadline (#199's review). A ref the VM names reaches git as its full
-     refname, or after `--end-of-options`, so one starting with `-` is never taken for an option (#205's review).
+     refname, or after `--end-of-options`, so one starting with `-` is never taken for an option (#205's review). A
+     capture's result is the commit fast-import wrote (`get-mark`), not its ref read back, so two captures to one ref
+     can't report each other's tree ([CodeRabbit on #205](https://github.com/amiriteorg/invincible/pull/205)). T3's
+     restore of a checkpoint the archive holds, once its project is unrouted, fetches it in first (`fetchFromArchive`).
   3. **T3's writes in the VM**: a commit from the UI, a thread's `git worktree add`, restoring a checkpoint, through
      `client.py`; refused, saying so, where the VM can't run them. A thread's worktree follows the route's `gitAllow`
      before it's set up: sparse checkout (which writes `config.worktree`) and submodules are refused, saying so, before
