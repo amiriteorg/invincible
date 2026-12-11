@@ -138,4 +138,31 @@ it.layer(NodeServices.layer)("dev:desktop's environment (fork)", (it) => {
       assert.equal(env[`${ENV_PREFIX}HOME`], "/tmp/scratch-home");
     },
   );
+
+  // A runner told not to export traces says so to a dev desktop a link opens later, as it does to the one it launches.
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- The file is a POSIX shell script; native Windows has no /bin/sh.
+  it.skipIf(NodeOS.platform() === "win32")(
+    "keeps trace export off for a link-opened dev desktop when the runner turned it off",
+    () => {
+      const script = makeDevelopmentEnvironmentScript({
+        VITE_DEV_SERVER_URL: "http://localhost:5764",
+        T3CODE_PORT: "17511",
+        T3CODE_OTLP_TRACES_URL: "http://127.0.0.1:4318/v1/traces",
+        T3CODE_OTEL_SDK_DISABLED: "true",
+        OTEL_SDK_DISABLED: "true",
+      });
+      const sourced = NodeChildProcess.execFileSync("/bin/sh", ["-c", `${script}\nenv`], {
+        env: { PATH: "/usr/bin:/bin" },
+        encoding: "utf8",
+      });
+      const lines = new Set(sourced.split("\n"));
+      for (const name of [
+        "T3CODE_OTEL_SDK_DISABLED",
+        `${ENV_PREFIX}OTEL_SDK_DISABLED`,
+        "OTEL_SDK_DISABLED",
+      ]) {
+        assert.isTrue(lines.has(`${name}=true`), `${name}=true`);
+      }
+    },
+  );
 });

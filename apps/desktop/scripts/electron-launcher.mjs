@@ -116,6 +116,9 @@ export function makeDevelopmentEnvironmentScript(environment) {
     ["T3CODE_OTLP_EXPORT_INTERVAL_MS", environment.T3CODE_OTLP_EXPORT_INTERVAL_MS],
     ["T3CODE_OTLP_HEADERS", environment.T3CODE_OTLP_HEADERS],
     ["T3CODE_OTLP_PROTOCOL", environment.T3CODE_OTLP_PROTOCOL],
+    // Fork: the trace URL goes along, so an opt-out goes with it.
+    ["T3CODE_OTEL_SDK_DISABLED", environment.T3CODE_OTEL_SDK_DISABLED],
+    ["OTEL_SDK_DISABLED", environment.OTEL_SDK_DISABLED],
     ["T3CODE_DESKTOP_APP_USER_MODEL_ID", APP_BUNDLE_ID],
   ]
     .filter((entry) => typeof entry[1] === "string" && entry[1].trim().length > 0)
