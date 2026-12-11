@@ -1007,6 +1007,108 @@ describe("a checkpoint the archive holds, once its project is unrouted", () => {
       }),
   );
 
+  it.effect(
+    "an object fsck refuses isn't taken, whatever the project's own config says, where git unchecked takes it",
+    () =>
+      Effect.gen(function* () {
+        const h = home();
+        const project = NodePath.join(h, "project");
+        const projectGit = NodePath.join(project, ".git");
+        NodeFS.mkdirSync(project);
+        NodeChildProcess.execFileSync("git", ["init", "-q", project], { env: OWN_GIT_ENV });
+        // The project's config turning the check off: the fetch's command line is over it.
+        for (const key of ["fetch.fsckObjects", "transfer.fsckObjects"]) {
+          git(projectGit, "config", key, "false");
+        }
+        const archive = hostRepositoryPath(h, project);
+        yield* makeHostRepository(archive, "sha1");
+        const plumb = (input: string | undefined, ...args: ReadonlyArray<string>) =>
+          NodeChildProcess.execFileSync(
+            "git",
+            ["--git-dir", archive, "-c", "user.name=t", "-c", "user.email=t@t", ...args],
+            { encoding: "utf8", env: OWN_GIT_ENV, ...(input === undefined ? {} : { input }) },
+          ).trim();
+        // .gitmodules as a link, which git's own index refuses: made by plumbing.
+        const blob = plumb("../outside", "hash-object", "-w", "--stdin");
+        const tree = plumb(`120000 blob ${blob}\t.gitmodules\n`, "mktree");
+        const ref = "refs/t3/checkpoints/thread/turn/1";
+        plumb(undefined, "update-ref", ref, plumb(undefined, "commit-tree", tree, "-m", "bad"));
+        const fetched = yield* fetchFromArchive({
+          gitDir: archive,
+          project,
+          ref,
+          deadline: "1 minute",
+        });
+        assert.equal(fetched.kind, "refused");
+        assert.match(fetched.kind === "refused" ? fetched.reason : "", /gitmodulesSymlink/);
+        assert.equal(git(projectGit, "for-each-ref", "refs/t3").trim(), "");
+        // The same, as the project's config has it, is taken: it's the fetch's own check that refuses it.
+        NodeChildProcess.execFileSync(
+          "git",
+          ["--git-dir", projectGit, "fetch", "-q", archive, `+${ref}:${ref}`],
+          { env: OWN_GIT_ENV },
+        );
+        assert.notEqual(git(projectGit, "for-each-ref", "refs/t3").trim(), "");
+      }),
+  );
+
+  it.effect("no hook of the project's runs, where a fetch as git makes it runs one", () =>
+    Effect.gen(function* () {
+      const h = home();
+      const project = NodePath.join(h, "project");
+      const projectGit = NodePath.join(project, ".git");
+      NodeFS.mkdirSync(project);
+      NodeChildProcess.execFileSync("git", ["init", "-q", project], { env: OWN_GIT_ENV });
+      const archive = hostRepositoryPath(h, project);
+      yield* makeHostRepository(archive, "sha1");
+      const ref = "refs/t3/checkpoints/thread/turn/1";
+      const content = Buffer.from("one\n");
+      const imported = yield* importEntries(
+        archive,
+        ref,
+        [{ kind: "file", path: "a.txt", executable: false, content }],
+        0,
+      );
+      assert.equal(imported.kind, "imported", JSON.stringify(imported));
+      const ran = NodePath.join(h, "ran");
+      const hook = NodePath.join(projectGit, "hooks", "reference-transaction");
+      NodeFS.mkdirSync(NodePath.dirname(hook), { recursive: true });
+      NodeFS.writeFileSync(hook, `#!/bin/sh\necho "$1" >> '${ran}'\n`);
+      NodeFS.chmodSync(hook, 0o755);
+      assert.deepStrictEqual(
+        yield* fetchFromArchive({ gitDir: archive, project, ref, deadline: "1 minute" }),
+        { kind: "fetched" },
+      );
+      assert.ok(!NodeFS.existsSync(ran), "the project's hook ran");
+      NodeChildProcess.execFileSync(
+        "git",
+        ["--git-dir", projectGit, "fetch", "-q", archive, `+${ref}:refs/t3/plain`],
+        { env: OWN_GIT_ENV },
+      );
+      assert.ok(NodeFS.existsSync(ran), "the hook is one a fetch runs");
+    }),
+  );
+
+  it.effect("from no transport but the file one: an archive named by another is refused", () =>
+    Effect.gen(function* () {
+      const h = home();
+      const project = NodePath.join(h, "project");
+      NodeFS.mkdirSync(project);
+      NodeChildProcess.execFileSync("git", ["init", "-q", project], { env: OWN_GIT_ENV });
+      const fetched = yield* fetchFromArchive({
+        gitDir: "http://127.0.0.1:9/archive.git",
+        project,
+        ref: "refs/t3/checkpoints/thread/turn/1",
+        deadline: "1 minute",
+      });
+      assert.equal(fetched.kind, "refused");
+      assert.match(
+        fetched.kind === "refused" ? fetched.reason : "",
+        /transport 'http' not allowed/,
+      );
+    }),
+  );
+
   it.effect("a ref the archive doesn't give is refused, and nothing is fetched", () =>
     Effect.gen(function* () {
       const h = home();
