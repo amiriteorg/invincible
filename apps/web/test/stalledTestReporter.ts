@@ -2,7 +2,7 @@
 // job's limit kills the run without naming anything. This names the files still running and fails.
 
 /** Longer than any test or hook may run (15 s), so only a run that is stuck goes this long silent. */
-export const STALL_MS = 120_000;
+const STALL_MS = 120_000;
 
 interface TestModule {
   readonly moduleId: string;
