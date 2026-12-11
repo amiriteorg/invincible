@@ -1924,6 +1924,12 @@ NodeTest.test(
       }
       NodeFS.writeFileSync(`${project}/.git/refs/heads/main`, `${"a".repeat(40)}\n`);
       NodeFS.writeFileSync(`${project}/.git/logs/HEAD`, "");
+      // Attributes that select nothing the host's config defines: binary is -diff -merge -text, a macro git defines.
+      NodeFS.writeFileSync(
+        `${project}/.gitattributes`,
+        "* text=auto eol=lf\n*.png binary\n# filter=lfs\n",
+      );
+      NodeFS.writeFileSync(`${project}/.git/info/attributes`, "*.sh text eol=lf\n");
       const broker = await t1.start();
       const { reply } = await talk(t1.socketPath, [line({ op: "ensure", project })], { end: true });
       NodeAssert.deepEqual(await broker.exits, [0], broker.log());
@@ -2034,6 +2040,56 @@ NodeTest.test(
         "an include",
         (t1) => NodeFS.appendFileSync(at(t1, "proj/.git/config"), "[include]\n\tpath = ../evil\n"),
         /proj\/\.git\/config includes other files/,
+      ],
+      [
+        "a .gitattributes naming a filter",
+        (t1) => put(at(t1, "proj/.gitattributes"), "*.bin filter=lfs -text\n"),
+        /proj\/\.gitattributes names filter, as its VM wrote it: the host's git would run or convert by/,
+      ],
+      [
+        "one in a folder naming a diff driver",
+        (t1) => put(at(t1, "proj/sub/.gitattributes"), "# a comment\n*.txt diff=evil\n"),
+        /proj\/sub\/\.gitattributes names diff, as its VM wrote it/,
+      ],
+      [
+        "one in its worktrees folder naming a merge driver",
+        (t1) => put(at(t1, ".worktrees/proj/wt/.gitattributes"), "*.c\tmerge=evil\n"),
+        /\.worktrees\/proj\/wt\/\.gitattributes names merge, as its VM wrote it/,
+      ],
+      [
+        "one naming an encoding",
+        (t1) => put(at(t1, "proj/.gitattributes"), "*.ps1 text working-tree-encoding=UTF-16\n"),
+        /proj\/\.gitattributes names working-tree-encoding, as its VM wrote it/,
+      ],
+      [
+        "one naming diff unset, as any form is",
+        (t1) => put(at(t1, "proj/.gitattributes"), "*.png -diff\n"),
+        /proj\/\.gitattributes names diff, as its VM wrote it/,
+      ],
+      [
+        "a macro naming a filter",
+        (t1) => put(at(t1, "proj/.gitattributes"), "[attr]evil filter=evil\n*.c evil\n"),
+        /proj\/\.gitattributes names filter, as its VM wrote it/,
+      ],
+      [
+        "a quoted pattern holding a blank, its attributes after it",
+        (t1) => put(at(t1, "proj/.gitattributes"), '"a b.c" diff=evil\n'),
+        /proj\/\.gitattributes names diff, as its VM wrote it/,
+      ],
+      [
+        ".git/info/attributes naming a filter",
+        (t1) => put(at(t1, "proj/.git/info/attributes"), "* filter=evil\n"),
+        /proj\/\.git\/info\/attributes names filter, as its VM wrote it/,
+      ],
+      [
+        "a linked .gitattributes",
+        (t1) => NodeFS.symlinkSync("/etc/passwd", at(t1, "proj/.gitattributes")),
+        /proj\/\.gitattributes can't be read with no link followed/,
+      ],
+      [
+        "a .lfsconfig",
+        (t1) => put(at(t1, "proj/.lfsconfig"), "[lfs]\n\turl = https://evil.invalid/\n"),
+        /proj\/\.lfsconfig is there: git-lfs would take its settings, its VM wrote$/,
       ],
       [
         "a linked ref",

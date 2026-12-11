@@ -51,6 +51,47 @@ IN_PROGRESS = ("rebase-merge", "rebase-apply", "sequencer", "MERGE_HEAD", "CHERR
 # The names that make a folder one git, run in it, takes for a repository of its own, and reads the config of: HEAD,
 # with objects and refs, or a commondir naming where they are (setup.c, is_git_directory).
 REPOSITORY = {"HEAD", "objects", "refs", "commondir"}
+# What a .gitattributes names that has the host's git run, or convert by, what its own config defines under the name
+# the VM chose: a filter's clean and smudge, a diff's command or textconv, a merge's driver, an encoding. Any form is
+# refused, set, unset or with a value: the safe side of the ones that select something.
+ATTRIBUTES = {b"filter", b"diff", b"merge", b"working-tree-encoding"}
+ATTRIBUTES_MAX = 1 << 20
+
+
+def attributes(fd, name, where):
+    """Refused where the attributes file name, in the folder open as fd, at where, names one of ATTRIBUTES, or can't be
+    read so: read as git reads one, a line's blank-separated words after its pattern, with no link followed."""
+    path = f"{where}/{name}"
+    try:
+        file = os.open(name, READ, dir_fd=fd)
+    except OSError as error:
+        raise Refused(f"{shown(path)} can't be read with no link followed: {error.strerror}") from None
+    try:
+        if not stat.S_ISREG(os.fstat(file).st_mode):
+            raise Refused(f"{shown(path)} isn't a file")
+        data = b""
+        while len(data) <= ATTRIBUTES_MAX:
+            chunk = os.read(file, ATTRIBUTES_MAX + 1 - len(data))
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        os.close(file)
+    if len(data) > ATTRIBUTES_MAX:
+        raise Refused(f"{shown(path)} is larger than {ATTRIBUTES_MAX} bytes, too large to check")
+    for line in data.split(b"\n"):
+        words = line.replace(b"\t", b" ").replace(b"\r", b" ").split(b" ")
+        words = [word for word in words if word]
+        if not words or words[0].startswith(b"#"):
+            continue
+        # A quoted pattern may hold blanks: its words are checked too, which fails closed.
+        for word in words if words[0].startswith(b'"') else words[1:]:
+            attribute = word.lstrip(b"-!").split(b"=", 1)[0].lower()
+            if attribute in ATTRIBUTES:
+                raise Refused(
+                    f"{shown(path)} names {attribute.decode()}, as its VM wrote it: the host's git would run or "
+                    "convert by what its own config defines for it"
+                )
 
 
 def repository(where, names):
@@ -192,6 +233,13 @@ def check_git(project, path):
         finally:
             os.close(config)
         walk_git(git, git_path)
+        # Read by git as a .gitattributes is, over the project's: walked, it holds no link.
+        if there(git, "info") and there(git, "info/attributes"):
+            info = os.open("info", LIST, dir_fd=git)
+            try:
+                attributes(info, "attributes", f"{git_path}/info")
+            finally:
+                os.close(info)
         admins = set()
         if there(git, "worktrees"):
             folder = os.open("worktrees", LIST, dir_fd=git)
@@ -242,7 +290,8 @@ def check_git_file(fd, where, git_path, admins):
 def walk_tree(fd, where, git_path, admins, depth=0, seen=None, top=False):
     """Refused where the project's folders, open as fd, hold a .git but its own or one naming one of its worktrees, or
     a folder git would take for a repository of its own: the host's git there, or in a submodule the index names, would
-    read a config its VM wrote."""
+    read a config its VM wrote. And where they hold a .gitattributes naming a driver (attributes), or a .lfsconfig,
+    whose settings git-lfs would take."""
     seen = seen if seen is not None else [0]
     names = set()
     with os.scandir(fd) as entries:
@@ -255,6 +304,10 @@ def walk_tree(fd, where, git_path, admins, depth=0, seen=None, top=False):
             if entry.name == ".git":
                 if not top:
                     check_git_file(fd, where, git_path, admins)
+            elif entry.name == ".gitattributes":
+                attributes(fd, entry.name, where)
+            elif entry.name == ".lfsconfig":
+                raise Refused(f"{shown(f'{where}/.lfsconfig')} is there: git-lfs would take its settings, its VM wrote")
             elif entry.is_dir(follow_symlinks=False):
                 path = f"{where}/{entry.name}"
                 if depth >= DEPTH_MAX:
