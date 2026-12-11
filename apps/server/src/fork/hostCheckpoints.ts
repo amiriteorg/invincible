@@ -24,7 +24,13 @@ import * as Option from "effect/Option";
 
 import * as VcsDriver from "../vcs/VcsDriver.ts";
 import { CALL_DEADLINE_MS, gitVersionVerdict, objectFormatOf } from "./hostGit.ts";
-import { captureWorkTree, git, hostRepositoryPath, makeHostRepository } from "./hostRepository.ts";
+import {
+  captureWorkTree,
+  durableWrite,
+  git,
+  hostRepositoryPath,
+  makeHostRepository,
+} from "./hostRepository.ts";
 import { routedProjectOf, type Routed } from "./vmScope.ts";
 import type { WorkTreeBounds } from "./vmWorkTree.ts";
 
@@ -267,7 +273,13 @@ export const readBacks = (
     const from = yield* commitOf(call, gitDir, input.fromCheckpointRef);
     if (from === null) return false;
     // An empty old value: made only where there's none, as the driver's own copy keeps an existing one.
-    const copied = yield* ran(call, gitDir, ["update-ref", input.toCheckpointRef, from, ""]);
+    const copied = yield* ran(call, gitDir, [
+      ...durableWrite(yield* HostProcess.Platform),
+      "update-ref",
+      input.toCheckpointRef,
+      from,
+      "",
+    ]);
     if (copied.code === 0) return true;
     if ((yield* commitOf(call, gitDir, input.toCheckpointRef)) !== null) return true;
     return yield* new VcsProcessExitError({

@@ -228,6 +228,18 @@ function fastImportStream(
 const REF = /^refs\/[A-Za-z0-9._/-]+$/;
 
 /**
+ * Over git's command line for a write a checkpoint relies on (its import, a copy of its ref), as GitVcsDriver's own
+ * checkpoint writes: objects and refs synced before git ends, so a checkpoint reported made outlives a crash.
+ */
+export const durableWrite = (platform: NodeJS.Platform) => [
+  "-c",
+  "core.fsync=objects,reference",
+  "-c",
+  "core.fsyncMethod=fsync",
+  ...(platform === "darwin" || platform === "win32" ? ["-c", "core.fsyncMethod=batch"] : []),
+];
+
+/**
  * `entries` imported into the host's own repository at `gitDir` as `ref`'s one commit, at `when` (seconds), replacing
  * what `ref` named: the commit fast-import wrote and its tree, never `ref` read back, which another capture to it may
  * have moved since; or why they weren't.
@@ -243,7 +255,7 @@ export const importEntries = Effect.fnUntraced(function* (
   }
   const imported = yield* git(
     gitDir,
-    ["fast-import", "--quiet", "--force"],
+    [...durableWrite(yield* HostProcess.Platform), "fast-import", "--quiet", "--force"],
     fastImportStream(ref, entries, when),
   );
   if (imported.code !== 0) {

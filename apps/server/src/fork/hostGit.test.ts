@@ -1786,6 +1786,41 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
         refusal(exit, /git couldn't read 1 of the rules for what's ignored in .*Permission denied/);
       }),
   );
+
+  it.effect("write their objects and refs to disk before git ends, as the driver's own do", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const logged = NodePath.join(w.root, "git-args.log");
+      const bin = standInGit(
+        w.root,
+        `*" fast-import "*|*" update-ref "*) printf '%s\\n' "$*" >> '${logged}'`,
+      );
+      const ref = (n: number) => CheckpointRef.make(`refs/t3/orchestration-v2/checkpoints/t/${n}`);
+      yield* Effect.acquireUseRelease(
+        Effect.sync(() => pathFirst(bin)),
+        () =>
+          withCheckpoints(w.routeFile, (checkpoints) =>
+            Effect.gen(function* () {
+              yield* checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref(1) });
+              yield* checkpoints.copyCheckpointRef({
+                cwd: w.project,
+                fromCheckpointRef: ref(1),
+                toCheckpointRef: ref(2),
+              });
+            }),
+          ),
+        (putBack) => Effect.sync(putBack),
+      );
+      const lines = NodeFS.readFileSync(logged, "utf8").split("\n");
+      for (const command of ["fast-import", "update-ref"]) {
+        const line = lines.find((one) => one.includes(` ${command} `));
+        assert.match(
+          line ?? `no ${command}`,
+          /-c core\.fsync=objects,reference -c core\.fsyncMethod=fsync /,
+        );
+      }
+    }),
+  );
 });
 
 describe("a routed project's checkpoint read-backs never take a git that didn't answer for an answer", () => {
