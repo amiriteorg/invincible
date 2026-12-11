@@ -33,6 +33,19 @@ NodeTest.after(() => NodeAssert.deepEqual(outlived, [], "no zone's process outli
 const A = sha(1);
 const B = sha(2);
 
+/** Whether `pid` still runs: a zombie doesn't, though `kill -0` finds it (an init that reaps nothing keeps those). */
+const running = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+  const state = NodeChildProcess.spawnSync("ps", ["-o", "stat=", "-p", String(pid)], {
+    encoding: "utf8",
+  }).stdout.trim();
+  return state !== "" && !state.startsWith("Z");
+};
+
 /**
  * systemctl for one unit: start runs the supervisor below in a process group of its own, stop ends that group. A start
  * replaces a supervisor still waiting to start its server again, as systemd's replaces a pending restart. Its start
@@ -42,7 +55,8 @@ const SYSTEMCTL = `#!/usr/bin/env node
 const fs = require("node:fs"), path = require("node:path"), { spawn } = require("node:child_process");
 const state = process.env.STATE, at = (name) => path.join(state, name);
 const read = (name) => (fs.existsSync(at(name)) ? fs.readFileSync(at(name), "utf8").trim() : "");
-const alive = (pid) => { try { return pid > 0 && (process.kill(pid, 0), true); } catch { return false; } };
+// A zombie isn't alive, though kill -0 finds it: an init that reaps nothing keeps those.
+const alive = (pid) => { try { if (!(pid > 0)) return false; process.kill(pid, 0); } catch { return false; } const stat = require("node:child_process").spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim(); return stat !== "" && !stat.startsWith("Z"); };
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.CALLS, "systemctl " + args.join(" ") + "\\n");
@@ -1602,7 +1616,7 @@ NodeTest.test(
       waiting = Number(NodeFS.readFileSync(z.at("state/supervisor"), "utf8"));
       const started = z.run('systemctl start "$ZONE_UNIT" && answers');
       NodeAssert.equal(started.status, 0, started.stdout + started.stderr);
-      NodeAssert.throws(() => process.kill(waiting, 0), "the supervisor that waited is gone");
+      NodeAssert.ok(!running(waiting), "the supervisor that waited is gone");
     } finally {
       // Ended here too, so a failing run leaves nothing behind.
       if (waiting > 0) {
