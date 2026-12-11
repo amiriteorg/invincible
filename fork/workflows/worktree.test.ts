@@ -237,6 +237,45 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a failed add leaves a folder another made at its path meanwhile, with what's in it, and says so",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    const { PATH: path0 } = process.env;
+    try {
+      const base = git(project, "rev-parse", "HEAD");
+      const path = NodePath.join(root, "part");
+      const realGit = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
+        encoding: "utf8",
+      }).trim();
+      const shims = NodePath.join(root, "shims");
+      NodeFS.mkdirSync(shims);
+      // git, but after the add looked at `path`, another process makes a folder there with a file in it, and git refuses
+      // the path, as it does one that's there.
+      NodeFS.writeFileSync(
+        NodePath.join(shims, "git"),
+        [
+          "#!/bin/sh",
+          `case " $* " in *" worktree add "*) mkdir -p '${path}'; echo theirs > '${path}/theirs.txt'; echo "fatal: '${path}' already exists" >&2; exit 128;; esac`,
+          `exec ${JSON.stringify(realGit)} "$@"`,
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      process.env.PATH = `${shims}:${path0}`;
+      await NodeAssert.rejects(
+        addWorktreeAt({ project, path, branch: "team/run-part-1-1", commit: base }),
+        /has something in it, which may be another's/,
+      );
+      process.env.PATH = path0;
+      NodeAssert.equal(NodeFS.readFileSync(NodePath.join(path, "theirs.txt"), "utf8"), "theirs\n");
+    } finally {
+      process.env.PATH = path0;
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
   "a failed add leaves what it didn't make: a locked worktree whose folder is gone, and its branch",
   async () => {
     const { root, project, git, cleanup } = repository();

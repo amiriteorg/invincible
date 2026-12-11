@@ -256,21 +256,23 @@ async function addOrUndo({ project, path, branch, args, deadlineMs }) {
         () => true,
         () => false,
       );
-      if (!removed && !hadFolder) left = await unmade(project, path).catch((cleanup) => cleanup);
+      if (!removed && !hadFolder) {
+        left = await unmade(project, path).catch(
+          (cleanup) =>
+            `what the add left at ${path} can't be removed: ${cleanup.message ?? cleanup}`,
+        );
+      }
     }
     if (!hadBranch) await git(project, ["branch", "-D", branch]).catch(() => {});
-    if (left !== null) {
-      throw new Error(`${error.message}\nwhat the add left at ${path} can't be removed: ${left}`, {
-        cause: error,
-      });
-    }
+    if (left !== null) throw new Error(`${error.message}\n${left}`, { cause: error });
     throw error;
   }
 }
 
 /**
- * What an add killed before git wrote the worktree's .git leaves, which git can't remove: the folder at `path` and the
- * admin entry naming it, both this add's (neither was there before it), removed by name. Null once gone.
+ * What an add killed before git wrote the worktree's .git leaves, which git can't remove: the admin entry naming `path`,
+ * and the folder there, empty as git made it, removed by name (neither was there before the add). A folder with
+ * something in it may be another's, made since: it stays, and is said. Null once gone.
  */
 async function unmade(project, path) {
   const admins = NodePath.join(await commonDir(project), "worktrees");
@@ -288,7 +290,13 @@ async function unmade(project, path) {
     if (named.has(gitdir))
       NodeFS.rmSync(NodePath.join(admins, name), { recursive: true, force: true });
   }
-  NodeFS.rmSync(path, { recursive: true, force: true });
+  try {
+    NodeFS.rmdirSync(path);
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    if (error.code !== "ENOTEMPTY" && error.code !== "EEXIST") throw error;
+    return `${path} has something in it, which may be another's, made since: it stays`;
+  }
   return null;
 }
 
