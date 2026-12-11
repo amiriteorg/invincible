@@ -1825,6 +1825,28 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
       }),
   );
 
+  it.effect("leave out a repository nested in the project, which is its own checkpoint's", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const vendor = NodePath.join(w.project, "vendor");
+      NodeFS.mkdirSync(vendor);
+      git(vendor, "init", "-q", "-b", "main");
+      NodeFS.writeFileSync(NodePath.join(vendor, "lib.js"), "lib\n");
+      git(vendor, "add", "lib.js");
+      git(vendor, "commit", "-q", "-m", "lib");
+      NodeFS.writeFileSync(NodePath.join(vendor, "uncommitted.txt"), "mine\n");
+      const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+      const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+      yield* withCheckpoints(w.routeFile, (checkpoints) =>
+        checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref }),
+      );
+      assert.deepStrictEqual(
+        git(w.root, "--git-dir", host, "ls-tree", "-r", "--name-only", ref).split("\n"),
+        ["file.txt"],
+      );
+    }),
+  );
+
   // Root reads a file its mode closes.
   it.effect.skipIf(ME === 0)(
     "refuse a capture where git couldn't read a rule for what's ignored, rather than take what it ignores",

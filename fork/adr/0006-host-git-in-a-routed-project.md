@@ -186,6 +186,9 @@ names. PR 1 pins each of these with a test.
   project opened at a subfolder of a routed repository), or in a repository nested in the project (a nested checkout,
   which the checkpoint service captures apart), is refused, as its ignore listing's index and a diff's paths are the
   route's repository's ([CodeRabbit on #220](https://github.com/amiriteorg/invincible/pull/220#discussion_r4888407742)).
+- A repository nested in a routed project (a folder with a `.git` of its own) stays out of the parent's checkpoint,
+  where the driver's recorded a gitlink: none is recorded, and its own checkpoint is captured apart. Reading its
+  `HEAD` for a gitlink would read a `.git` the VM writes (3).
 - A routed capture holds the folder it read until it's imported: past 1 GiB in all, 200,000 entries or a 64 MiB file,
   it's refused.
 - A routed checkpoint's diff reads no user config, as the host repository's git reads none: a user's `diff.context`

@@ -142,6 +142,19 @@ const capturedOf = Effect.fnUntraced(function* (call: Call, gitDir: string, ref:
   return { commit, tree, capturedAt };
 });
 
+/**
+ * Whether the folder at `path` is a repository nested in the project (a .git of its own, which the checkpoint service
+ * captures apart): its files stay out of the parent's checkpoint, where the driver recorded no more than a gitlink.
+ */
+const nested = (path: string) => {
+  try {
+    NodeFS.lstatSync(NodePath.join(path, ".git"));
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /** Whether `gitDir` is a host repository yet: none before the project's first capture. */
 const made = (gitDir: string) => NodeFS.existsSync(NodePath.join(gitDir, "HEAD"));
 
@@ -474,7 +487,8 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
             when: Math.floor((yield* Clock.currentTimeMillis) / 1000),
             leaveOut: (path, folder) =>
               excluded.some((one) => path === one || path.startsWith(`${one}/`)) ||
-              (folder ? ignored.folders : ignored.files).has(path),
+              (folder ? ignored.folders : ignored.files).has(path) ||
+              (folder && nested(NodePath.join(place.at, path))),
           });
           if (captured.kind === "refused") {
             if ("timedOut" in captured && typeof captured.timedOut === "string")
