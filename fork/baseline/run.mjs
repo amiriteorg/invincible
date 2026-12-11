@@ -231,6 +231,7 @@ const REFERENCE_AUTHOR = {
  */
 export function referenceOf(source, task) {
   let head = task.parent;
+  const steps = [];
   for (const { pr, merge } of task.prs) {
     const merged = git(source, [
       "merge-tree",
@@ -253,13 +254,57 @@ export function referenceOf(source, task) {
         `the reference's #${pr}`,
       ).stdout,
     ).trim();
+    steps.push({ pr, commit: head });
   }
   const tree = String(
     must(git(source, ["rev-parse", `${head}^{tree}`]), "the reference's tree").stdout,
   ).trim();
   if (task.reference !== undefined && task.reference !== tree)
     throw new Error(`the reference's tree is ${tree}, not the manifest's ${task.reference}`);
-  return { commit: head, tree };
+  return { commit: head, tree, steps };
+}
+
+/**
+ * A window's steps (ADR-team-benchmark.md): the hidden check once at each step of `referenceOf`'s chain. `without`: the
+ * source PRs whose change makes none of `failToPass` pass; `rideAlong`: tests only a ride-along makes pass, which the
+ * check leaves out. `known` holds results already run, by commit.
+ */
+export function windowSteps(source, task, reference, failToPass, options) {
+  const { node, packages, wall, index, known = new Map() } = options;
+  const view = { ...task, merge: reference.commit };
+  const results = new Map(known);
+  const at = (commit) => {
+    if (!results.has(commit)) {
+      const patch =
+        commit === task.parent
+          ? Buffer.alloc(0)
+          : must(git(source, ["diff", "--binary", "--no-renames", task.parent, commit]), "a step")
+              .stdout;
+      const checked = runCheck(source, view, checkTree(source, view, patch, index), {
+        node,
+        packages,
+        wall,
+      });
+      if (checked.results === null)
+        throw new Error(
+          `at a step (${commit}), the check couldn't judge (exit ${checked.code}: ${checked.said})`,
+        );
+      results.set(commit, checked.results);
+    }
+    return results.get(commit);
+  };
+  const commits = [task.parent, ...reference.steps.map((step) => step.commit)];
+  const without = [];
+  const bySource = new Set();
+  const byRideAlong = new Set();
+  for (const [k, one] of task.prs.entries()) {
+    const before = at(commits[k]);
+    const after = at(commits[k + 1]);
+    const fixed = failToPass.filter((id) => before.get(id) !== "pass" && after.get(id) === "pass");
+    for (const id of fixed) (one.rideAlong === true ? byRideAlong : bySource).add(id);
+    if (one.rideAlong !== true && fixed.length === 0) without.push(one.pr);
+  }
+  return { without, rideAlong: [...byRideAlong].filter((id) => !bySource.has(id)).toSorted() };
 }
 
 /** The lines a change adds outside its tests, `from` to `to`: what a statement mustn't hold (lib.mjs codeLeaks). */
@@ -3532,6 +3577,35 @@ async function validate(out, options) {
       runs.merge.map((checked) => checked.results),
       { group: reference !== null },
     );
+    // A window's every source pull request makes one of its tests pass, step by step; a window that fails leaves the set.
+    if (reference !== null && task.window === true) {
+      try {
+        const source = sourceOf(WORK, task.repo);
+        const view = { ...task, merge: reference.commit };
+        const { without, rideAlong } = windowSteps(source, task, reference, lists.failToPass, {
+          node: options.node,
+          packages: packagesFor(WORK, source, view, options.node),
+          wall: WALL,
+          index: NodePath.join(out, `${task.id}.index`),
+          known: new Map([
+            [task.parent, runs.parent[0].results],
+            [reference.commit, runs.merge[0].results],
+          ]),
+        });
+        if (without.length > 0)
+          throw new Error(
+            `${without.map((pr) => `#${pr}`).join(", ")}: its change makes none of the window's tests pass`,
+          );
+        // A ride-along's own tests are kept apart: the statement doesn't ask for its work.
+        lists.failToPass = lists.failToPass.filter((id) => !rideAlong.includes(id));
+        lists.rideAlong = rideAlong;
+      } catch (error) {
+        found[task.id] = { error: String(error.message ?? error).slice(0, 2000) };
+        console.log(`${task.id}: NOT VALIDATED: ${found[task.id].error.slice(0, 300)}`);
+        write(NodePath.join(out, "validate.json"), found);
+        continue;
+      }
+    }
     found[task.id] = reference === null ? lists : { ...lists, reference: reference.tree };
     write(NodePath.join(out, "validate.json"), found);
     const hold =
