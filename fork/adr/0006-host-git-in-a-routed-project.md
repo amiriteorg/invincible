@@ -1,8 +1,7 @@
 # 6. Host git in a routed project never opens the VM's .git: the VM is an untrusted git remote
 
-- **Status:** Accepted: #199 carried it, merged 11 Dec 2026 at 00:58 UTC; amended 11 Dec 2026 by #208: a checkpoint
-  the host's repository holds is fetched into its project, once unrouted, before it's restored, where the record had
-  nothing written into the project's `.git`. Not built yet; no route is turned on until it is.
+- **Status:** Accepted: #199 carried it, merged 11 Dec 2026 at 00:58 UTC. Its restore after a route's removal is
+  changed by [7](0007-restore-after-unroute.md). Not built yet; no route is turned on until it is.
 - **Decided:** 10 Dec 2026, by the orchestrator, from the call counts below, after sandbox step 2b found the host's git
   unsound in a routed project.
 
@@ -113,12 +112,11 @@ names. PR 1 pins each of these with a test.
        refuses what the host's git, unhardened once the route is gone, would take from the VM: a `.git` of its own
        anywhere in the project's folders or worktrees (a submodule the index names would have git read its config),
        a `config.worktree`, a submodule's git, and an operation in progress (an `exec` in a rebase's todo list runs on
-       `--continue`). Only a clean project is unrouted. The host's repository stays as the archive of its checkpoints
-       ([CodeRabbit on #199](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880713490)); one restored
-       after the unroute is first fetched from it into the project, hardened and checked, as decided in 1b: restoring
-       from the archive's objects as alternates alone would leave an index naming blobs the project hasn't, and git
-       refuses to commit it. Red: a VM repository whose `.git` holds a link, alternates or a `commondir` gives the
-       host only reachable, checked objects, and nothing outside the VM is read.
+       `--continue`). Only a clean project is unrouted. Nothing is written into the project's `.git`: the host's
+       repository stays as the archive a thread's restore reads ([CodeRabbit on
+       #199](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880713490)). Red: a VM repository whose
+       `.git` holds a link, alternates or a `commondir` gives the host only reachable, checked objects, and nothing
+       outside the VM is read.
   2. **T3's reads on the host's repository**: VcsProcess and the driver place a routed project's reads (the diff panel,
      status, checkpoints) on it, fetching when the VM's `HEAD` or a branch moves (read as data). Red: the `FETCH_HEAD`
      link, the `commondir` race (27 of 300 today) and alternates reach nothing, since no host git opens the VM's `.git`.
@@ -133,8 +131,7 @@ names. PR 1 pins each of these with a test.
      end today, where T3's calls end at their deadline (#199's review). A ref the VM names reaches git as its full
      refname, or after `--end-of-options`, so one starting with `-` is never taken for an option (#205's review). A
      capture's result is the commit fast-import wrote (`get-mark`), not its ref read back, so two captures to one ref
-     can't report each other's tree ([CodeRabbit on #205](https://github.com/amiriteorg/invincible/pull/205)). T3's
-     restore of a checkpoint the archive holds, once its project is unrouted, fetches it in first (`fetchFromArchive`).
+     can't report each other's tree ([CodeRabbit on #205](https://github.com/amiriteorg/invincible/pull/205)).
   3. **T3's writes in the VM**: a commit from the UI, a thread's `git worktree add`, restoring a checkpoint, through
      `client.py`; refused, saying so, where the VM can't run them. A thread's worktree follows the route's `gitAllow`
      before it's set up: sparse checkout (which writes `config.worktree`) and submodules are refused, saying so, before
