@@ -192,12 +192,20 @@ describe("host git in a routed project runs nothing the VM could have written", 
         // The host's own ssh command, which routed git uses in place of the repository's: a trap of the test's, so no ssh
         // runs, and its running shows git got as far as ssh.
         const hostSsh = w.trap("host-ssh-command");
-        NodeFS.writeFileSync(USER_CONFIG, `${IDENTITY}[core]\n\tsshCommand = ${hostSsh.script}\n`);
-        try {
-          yield* routed.run(w.project, ["ls-remote", "ssh://host.invalid/x.git"]);
-        } finally {
-          NodeFS.writeFileSync(USER_CONFIG, IDENTITY);
-        }
+        yield* Effect.acquireUseRelease(
+          Effect.sync(() =>
+            NodeFS.writeFileSync(
+              USER_CONFIG,
+              `${IDENTITY}[core]\n\tsshCommand = ${hostSsh.script}\n`,
+            ),
+          ),
+          // An inherited GIT_SSH_COMMAND outranks every config's (vp hands it to tests): none for this call.
+          () =>
+            routed.run(w.project, ["ls-remote", "ssh://host.invalid/x.git"], {
+              env: { GIT_SSH_COMMAND: undefined, GIT_SSH: undefined },
+            }),
+          () => Effect.sync(() => NodeFS.writeFileSync(USER_CONFIG, IDENTITY)),
+        );
         assert.isTrue(hostSsh.ran(), "the host's own ssh command, in the repository's place");
         yield* routed.run(w.project, ["credential", "fill"], {
           stdin: "protocol=https\nhost=host.invalid\n\n",
