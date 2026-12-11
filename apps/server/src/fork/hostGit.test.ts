@@ -8,6 +8,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -304,6 +305,55 @@ describe("a routed call's deadline covers its placement", () => {
         (putBack) => Effect.sync(putBack),
       );
       refusal(exit, /it wasn't placed within 1500 ms, its deadline/);
+    }),
+  );
+
+  it.effect("placed past it before its timer could say so, it's refused and never started", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const real = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
+        encoding: "utf8",
+      }).trim();
+      // git, but that its read of the repository's object format, the last probe placing a call, leaves `probed`
+      // behind, and the call itself, a status, `ran`.
+      const probed = NodePath.join(w.root, "probed");
+      const ran = NodePath.join(w.root, "ran");
+      const bin = NodePath.join(w.root, "bin");
+      NodeFS.mkdirSync(bin);
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "git"),
+        [
+          "#!/bin/sh",
+          `case " $* " in *" extensions.objectformat "*) touch '${probed}';; *" status "*) touch '${ran}';; esac`,
+          `exec '${real}' "$@"`,
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      // A clock at the call's deadline once that probe has run, whose timers never fire: as when placing it runs on
+      // past its deadline in work no timer interrupts.
+      const now = () => (NodeFS.existsSync(probed) ? 1_500 : 0);
+      const nanos = () => BigInt(now()) * 1_000_000n;
+      const clock: Clock.Clock = {
+        currentTimeMillisUnsafe: now,
+        currentTimeMillis: Effect.sync(now),
+        currentTimeNanosUnsafe: nanos,
+        currentTimeNanos: Effect.sync(nanos),
+        monotonicTimeNanosUnsafe: nanos,
+        monotonicTimeNanos: Effect.sync(nanos),
+        sleep: () => Effect.never,
+      };
+      const routed = yield* hostGit(w.routeFile);
+      const exit = yield* Effect.acquireUseRelease(
+        Effect.sync(() => pathFirst(bin)),
+        () =>
+          Effect.exit(routed.run(w.project, ["status", "--porcelain"], { timeoutMs: 1_500 })).pipe(
+            Effect.provideService(Clock.Clock, clock),
+          ),
+        (putBack) => Effect.sync(putBack),
+      );
+      refusal(exit, /it wasn't placed within 1500 ms, its deadline/);
+      assert.isFalse(NodeFS.existsSync(ran), "the call ran");
     }),
   );
 });

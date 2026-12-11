@@ -635,10 +635,13 @@ export function routedRun<I extends GitInput, A, E>(
   return (input) =>
     Effect.gen(function* () {
       const deadline = input.timeoutMs ?? CALL_DEADLINE_MS;
-      const started = yield* Clock.currentTimeMillis;
+      const started = yield* Clock.monotonicTimeNanos;
       const placement = yield* placementOf(input, placing).pipe(
         Effect.timeoutOption(Duration.millis(deadline)),
       );
+      // What's left of it once placed: none where placing ran on past it in work its timer couldn't interrupt.
+      const elapsed = Number((yield* Clock.monotonicTimeNanos) - started) / 1_000_000;
+      const timeoutMs = Math.floor(deadline - elapsed);
       const refuse = (reason: string) =>
         new VcsProcessExitError({
           operation: input.operation,
@@ -648,12 +651,11 @@ export function routedRun<I extends GitInput, A, E>(
           exitCode: REFUSED,
           detail: `invz-vm: ${reason}`,
         });
-      if (Option.isNone(placement)) {
+      if (Option.isNone(placement) || timeoutMs <= 0) {
         return yield* refuse(`it wasn't placed within ${deadline} ms, its deadline`);
       }
       const placed = placement.value;
       if (placed.kind === "refused") return yield* refuse(placed.reason);
-      const timeoutMs = Math.max(1, deadline - ((yield* Clock.currentTimeMillis) - started));
       if (placed.kind === "unrouted") return yield* run({ ...input, timeoutMs });
       const args = input.command === "git" ? routedArgs(input.args) : input.args;
       return yield* run({ ...input, args, env: placed.env, timeoutMs });
