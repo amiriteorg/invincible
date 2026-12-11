@@ -106,7 +106,7 @@ function shellSingleQuote(value) {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-function makeDevelopmentEnvironmentScript(environment) {
+export function makeDevelopmentEnvironmentScript(environment) {
   const envEntries = [
     ["VITE_DEV_SERVER_URL", environment.VITE_DEV_SERVER_URL],
     ["T3CODE_PORT", environment.T3CODE_PORT],
@@ -117,7 +117,17 @@ function makeDevelopmentEnvironmentScript(environment) {
     ["T3CODE_OTLP_HEADERS", environment.T3CODE_OTLP_HEADERS],
     ["T3CODE_OTLP_PROTOCOL", environment.T3CODE_OTLP_PROTOCOL],
     ["T3CODE_DESKTOP_APP_USER_MODEL_ID", APP_BUNDLE_ID],
-  ].filter((entry) => typeof entry[1] === "string" && entry[1].trim().length > 0);
+  ]
+    .filter((entry) => typeof entry[1] === "string" && entry[1].trim().length > 0)
+    // Fork: a link-opened dev bundle runs the rebranded main process, which reads INVAPP_* (fork/rebrand.ts).
+    .flatMap(([name, value]) =>
+      name.startsWith("T3CODE_")
+        ? [
+            [name, value],
+            [`INVAPP_${name.slice("T3CODE_".length)}`, value],
+          ]
+        : [[name, value]],
+    );
   return [
     ...envEntries.map(
       ([name, value]) =>

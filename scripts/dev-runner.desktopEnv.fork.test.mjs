@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeChildProcess from "node:child_process";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -6,6 +7,7 @@ import * as NodeVM from "node:vm";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
+import { makeDevelopmentEnvironmentScript } from "../apps/desktop/scripts/electron-launcher.mjs";
 import { ENV_PREFIX } from "../fork/ids.ts";
 import { rebrand } from "../fork/rebrand.ts";
 import { createDevRunnerEnv } from "./dev-runner.ts";
@@ -104,5 +106,31 @@ it.layer(NodeServices.layer)("dev:desktop's environment (fork)", (it) => {
           assert.equal(launchEnv[`${ENV_PREFIX}HOME`], "/tmp/scratch-home");
         }),
     );
+  });
+
+  // A link opens the dev bundle without the dev runner; its launcher script sources this file instead.
+  it("gives a link-opened dev desktop the rebranded names from its fallback environment file", () => {
+    const script = makeDevelopmentEnvironmentScript({
+      VITE_DEV_SERVER_URL: "http://localhost:5764",
+      T3CODE_PORT: "17511",
+      T3CODE_HOME: "/tmp/scratch-home",
+    });
+    const sourced = NodeChildProcess.execFileSync("/bin/sh", ["-c", `${script}\nenv`], {
+      env: { PATH: "/usr/bin:/bin" },
+      encoding: "utf8",
+    });
+    const env = Object.fromEntries(
+      sourced.split("\n").flatMap((line) => {
+        const at = line.indexOf("=");
+        return at > 0 ? [[line.slice(0, at), line.slice(at + 1)]] : [];
+      }),
+    );
+    for (const upstreamName of desktopReads()) {
+      if (env[upstreamName] === undefined) continue;
+      const rebrandedName = JSON.parse(rebrand(`"${upstreamName}"`));
+      assert.equal(env[rebrandedName], env[upstreamName], `${rebrandedName} for ${upstreamName}`);
+    }
+    assert.equal(env[`${ENV_PREFIX}PORT`], "17511");
+    assert.equal(env[`${ENV_PREFIX}HOME`], "/tmp/scratch-home");
   });
 });
