@@ -265,6 +265,34 @@ describe.runIf(LINUX)("a routed project's working tree, read as data", () => {
     assert.equal(read, 0);
   });
 
+  it("a folder's descriptor is closed once it's walked: a deep tree is read under a low descriptor limit", () => {
+    const w = world();
+    // 150 folders, each holding one with a file in it: 301 descriptors at once, kept to the walk's end.
+    for (let index = 0; index < 150; index++) {
+      NodeFS.mkdirSync(NodePath.join(w.project, `d${index}`, "s"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(w.project, `d${index}`, "s", "f.txt"), "f\n");
+    }
+    const script = `const { readWorkTree } = await import(process.argv[1]);
+const walk = readWorkTree(process.argv[2], { fileBytes: 1024, entries: 1000, totalBytes: 1 << 20 }, { platform: "linux" });
+console.log(JSON.stringify(walk.kind === "read" ? walk.entries.length : walk.reason));`;
+    const ran = NodeChildProcess.spawnSync(
+      "sh",
+      [
+        "-c",
+        'ulimit -n 256 && exec "$0" "$@"',
+        process.execPath,
+        "--input-type=module",
+        "-e",
+        script,
+        NodePath.join(import.meta.dirname, "vmWorkTree.ts"),
+        w.project,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.equal(JSON.parse(ran.stdout), 151);
+  });
+
   it("a FIFO, a socket or a repository's own git is skipped, and a FIFO never waited on", () => {
     const w = world();
     NodeChildProcess.execFileSync("mkfifo", [NodePath.join(w.project, "pipe")]);

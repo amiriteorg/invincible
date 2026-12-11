@@ -117,7 +117,8 @@ export function readWorkTree(
   } catch (error) {
     return refused(`${root} isn't a folder that can be opened with no link: ${problem(error)}`);
   }
-  const opened = [rootFd];
+  // Each folder's descriptor, from its opening to its walk's end: a folder queued stays the one it was when listed.
+  const opened = new Set([rootFd]);
   const entries: Array<WorkTreeEntry> = [];
   const skipped: Array<{ readonly path: string; readonly why: string }> = [];
   let met = 0;
@@ -220,7 +221,7 @@ export function readWorkTree(
             skipped.push({ path, why: `no longer a folder with no link: ${problem(error)}` });
             continue;
           }
-          opened.push(fd);
+          opened.add(fd);
           below.push({ fd, path });
           continue;
         }
@@ -299,6 +300,8 @@ export function readWorkTree(
         }
       }
       folders.push(...below.toReversed());
+      NodeFS.closeSync(folder.fd);
+      opened.delete(folder.fd);
     }
   } finally {
     for (const fd of opened) NodeFS.closeSync(fd);
