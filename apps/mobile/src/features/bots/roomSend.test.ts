@@ -36,6 +36,16 @@ describe("a keeper-less room's send from the phone", () => {
     expect(draft()).toBe("");
   });
 
+  it("returns the run a sent message started, for the Bots screen's View run, and none when nothing was sent", async () => {
+    const sent = ports({ send: async () => ({ ok: true, runId: "run-room-1" }) });
+    expect(await sendToKeeperlessRoom(sent.input)).toMatchObject({
+      sent: true,
+      runId: "run-room-1",
+    });
+    const failed = ports({ send: async () => ({ ok: false, error: "server unreachable" }) });
+    expect(await sendToKeeperlessRoom(failed.input)).not.toHaveProperty("runId");
+  });
+
   it("refuses attachments or context, keeping the draft, as bots.send takes text only", async () => {
     const { input, log } = ports({ hasNonText: true });
     const outcome = await sendToKeeperlessRoom(input);

@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 import { ThreadId, type BotsListResult } from "@t3tools/contracts";
 
-import { botCardSummary, botFormState, botsRouteProject, botsScreenState } from "./botsScreenModel";
+import {
+  botCardSummary,
+  botFormState,
+  botsRouteProject,
+  botsScreenState,
+  roomSentSummary,
+} from "./botsScreenModel";
 
 const list: BotsListResult = {
   project: "/repos/web",
@@ -265,5 +271,13 @@ describe("a bot card's summary", () => {
     expect(botCardSummary({ ...record, listen: true, deliver: "pr" })).toBe(
       "claude-opus-5-5 · Opens a pull request · Listening",
     );
+  });
+});
+
+describe("the line after a room send", () => {
+  it("says what went to the room, as the web's Bots panel does", () => {
+    expect(roomSentSummary({ kind: "message" })).toBe("Sent to room");
+    expect(roomSentSummary({ kind: "stop", bot: null })).toBe("Sent stop @all to room");
+    expect(roomSentSummary({ kind: "stop", bot: "docs" })).toBe("Sent stop @docs to room");
   });
 });

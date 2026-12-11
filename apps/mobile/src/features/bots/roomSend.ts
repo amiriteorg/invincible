@@ -31,7 +31,11 @@ export async function sendToKeeperlessRoom(input: {
   readonly setDraft: (text: string) => void;
   readonly send: (text: string, idempotencyKey: string) => Promise<RoomSendResult>;
   readonly alert: (title: string, detail: string) => void;
-}): Promise<{ readonly sent: boolean; readonly pendingKey: PendingRoomSendKey | null }> {
+}): Promise<{
+  readonly sent: boolean;
+  readonly pendingKey: PendingRoomSendKey | null;
+  readonly runId?: string;
+}> {
   if (input.hasNonText) {
     input.alert(BOT_ROOM_NON_TEXT_WARNING.title, BOT_ROOM_NON_TEXT_WARNING.description);
     return { sent: false, pendingKey: input.pendingKey };
@@ -47,6 +51,7 @@ export async function sendToKeeperlessRoom(input: {
     validated.trimmed,
     input.makeKey,
   );
+  let runId: string | undefined;
   const sent = await sendKeeperlessRoomDraft({
     promptAtSend: input.draftText,
     idempotencyKey: pending.key,
@@ -64,6 +69,7 @@ export async function sendToKeeperlessRoom(input: {
         input.alert(BOT_ROOM_REJECTED_TITLE, result.error);
         return false;
       }
+      runId = result.runId;
       if (result.postError !== undefined && result.runId !== undefined) {
         input.alert(
           BOT_ROOM_POST_WARNING_TITLE,
@@ -73,7 +79,11 @@ export async function sendToKeeperlessRoom(input: {
       return true;
     },
   });
-  return { sent, pendingKey: sent ? null : pending };
+  return {
+    sent,
+    pendingKey: sent ? null : pending,
+    ...(sent && runId !== undefined ? { runId } : {}),
+  };
 }
 
 /** The project root a composer send goes to as a room message, or null for an ordinary send. */

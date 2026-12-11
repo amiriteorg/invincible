@@ -80,6 +80,14 @@ export function botCardSummary(record: BotRecordOf): string {
   return `${record.agent.model} · ${DELIVER_LABELS[record.deliver]} · ${record.listen ? "Listening" : "@mention\u00a0only"}`;
 }
 
+/** The line the Bots screen shows after a room send, beside View run: the web Bots panel's words. */
+export function roomSentSummary(
+  sent: { readonly kind: "message" } | { readonly kind: "stop"; readonly bot: string | null },
+): string {
+  if (sent.kind === "message") return "Sent to room";
+  return `Sent stop @${sent.bot ?? "all"} to room`;
+}
+
 export type BotFormState =
   | { readonly kind: "loading" }
   | { readonly kind: "unavailable"; readonly message: string }
