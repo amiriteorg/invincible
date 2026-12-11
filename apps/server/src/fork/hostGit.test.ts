@@ -1525,19 +1525,63 @@ const withCheckpoints = <A, E>(
     Effect.provideService(RouteTop, NodePath.dirname(routeFile)),
   );
 
-/** A git in `root`/bin that runs `when`, a case of its arguments, then the real git. */
-const standInGit = (root: string, when: string) => {
+/** A git in `root`/bin that logs each call (gitCalls), runs `when`, a case of its arguments, then the real git. */
+const standInGit = (root: string, when = "never) :") => {
   const real = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
     encoding: "utf8",
   }).trim();
   const bin = NodePath.join(root, "bin");
   NodeFS.mkdirSync(bin);
+  const log = NodePath.join(root, "git-calls.log");
   NodeFS.writeFileSync(
     NodePath.join(bin, "git"),
-    ["#!/bin/sh", `case " $* " in ${when};; esac`, `exec '${real}' "$@"`, ""].join("\n"),
+    [
+      "#!/bin/sh",
+      `{ printf 'cwd %s\\n' "$(pwd -P)"; for arg in "$@"; do printf 'arg %s\\n' "$arg"; done; env | grep '^GIT_' | sed 's/^/env /'; printf 'end\\n'; } >> '${log}'`,
+      `case " $* " in ${when};; esac`,
+      `exec '${real}' "$@"`,
+      "",
+    ].join("\n"),
     { mode: 0o755 },
   );
   return bin;
+};
+
+/** Each call a standInGit in `root` logged: the folder it ran in, its arguments and its GIT_ variables. */
+const gitCalls = (root: string) => {
+  const calls: Array<{ cwd: string; args: Array<string>; env: Array<string> }> = [];
+  let call = { cwd: "", args: new Array<string>(), env: new Array<string>() };
+  for (const line of NodeFS.readFileSync(NodePath.join(root, "git-calls.log"), "utf8").split(
+    "\n",
+  )) {
+    if (line === "end") {
+      calls.push(call);
+      call = { cwd: "", args: [], env: [] };
+    } else if (line.startsWith("cwd ")) call.cwd = line.slice(4);
+    else if (line.startsWith("arg ")) call.args.push(line.slice(4));
+    else if (line.startsWith("env ")) call.env.push(line.slice(4));
+  }
+  return calls;
+};
+
+/**
+ * The calls that name a path in `vmGit`, the VM's .git, by their folder, arguments or GIT_ variables: all but
+ * objectFormatOf's read of its config, from an empty folder, which a routed capture reads its object format by.
+ */
+const namingVmGit = (calls: ReturnType<typeof gitCalls>, vmGit: string) => {
+  const there = new RegExp(`${vmGit.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[/:;\\s])`);
+  const format = [
+    "config",
+    "--file",
+    NodePath.join(vmGit, "config"),
+    "--get",
+    "extensions.objectformat",
+  ];
+  return calls.filter(
+    (call) =>
+      !(call.args.join("\0") === format.join("\0") && /invz-git-probe-/.test(call.cwd)) &&
+      [call.cwd, ...call.args, ...call.env].some((field) => there.test(field)),
+  );
 };
 
 /** Whether a process has the FIFO `fifo` open to read, or waits to: a writer that doesn't wait lets it go. */
@@ -1555,75 +1599,104 @@ const heldOpen = (fifo: string) => {
 };
 
 describe.runIf(LINUX)("a routed project's checkpoints", () => {
-  it.effect("no git they run names a path in the VM's .git", () =>
-    Effect.gen(function* () {
-      const w = world();
-      const real = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
-        encoding: "utf8",
-      }).trim();
-      // Each git started from PATH logs its environment's GIT_ variables, a line each.
-      const logged = NodePath.join(w.root, "git-env.log");
-      const bin = NodePath.join(w.root, "bin");
-      NodeFS.mkdirSync(bin);
-      NodeFS.writeFileSync(
-        NodePath.join(bin, "git"),
-        `#!/bin/sh\nenv | grep '^GIT_' >> '${logged}'\nexec '${real}' "$@"\n`,
-        { mode: 0o755 },
-      );
-      const ref = (n: number) => CheckpointRef.make(`refs/t3/orchestration-v2/checkpoints/t/${n}`);
-      const ran = yield* Effect.acquireUseRelease(
-        Effect.sync(() => pathFirst(bin)),
-        () =>
-          withCheckpoints(w.routeFile, (checkpoints) =>
-            Effect.exit(
-              Effect.gen(function* () {
-                yield* checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref(1) });
-                NodeFS.writeFileSync(NodePath.join(w.project, "file.txt"), "changed\n");
-                const range = yield* checkpoints.captureCheckpoint({
-                  cwd: w.project,
-                  checkpointRef: ref(2),
-                  previousCheckpointRef: ref(1),
-                });
-                const diff = yield* checkpoints.diffCheckpoints({
-                  cwd: w.project,
-                  fromCheckpointRef: ref(1),
-                  toCheckpointRef: ref(2),
-                  ignoreWhitespace: false,
-                  format: "numstat",
-                });
-                const copied = yield* checkpoints.copyCheckpointRef({
-                  cwd: w.project,
-                  fromCheckpointRef: ref(2),
-                  toCheckpointRef: ref(3),
-                });
-                const there = yield* checkpoints.hasCheckpointRef({
-                  cwd: w.project,
-                  checkpointRef: ref(3),
-                });
-                yield* checkpoints.deleteCheckpointRefs({
-                  cwd: w.project,
-                  checkpointRefs: [ref(1), ref(2), ref(3)],
-                });
-                const gone = !(yield* checkpoints.hasCheckpointRef({
-                  cwd: w.project,
-                  checkpointRef: ref(3),
-                }));
-                return { unchanged: range?.unchanged, diff, copied, there, gone };
-              }),
-            ),
-          ),
-        (putBack) => Effect.sync(putBack),
-      );
-      const vmGit = NodePath.join(w.project, ".git");
-      const naming = NodeFS.readFileSync(logged, "utf8")
-        .split("\n")
-        .filter((line) => line.includes(vmGit));
-      assert.deepStrictEqual([...new Set(naming)], []);
-      assert.deepStrictEqual(
-        ran._tag === "Success" ? { ...ran.value, diff: ran.value.diff.split("\0") } : ran,
-        { unchanged: false, diff: ["1\t1\tfile.txt", ""], copied: true, there: true, gone: true },
-      );
-    }),
+  it.effect(
+    "no git they run names a path in the VM's .git, by its folder, arguments or environment, however it ends",
+    () =>
+      Effect.gen(function* () {
+        const ref = (n: number) =>
+          CheckpointRef.make(`refs/t3/orchestration-v2/checkpoints/t/${n}`);
+        // The VM's HEAD fetched into the host's repository, so a capture reads its tree into the listing's index.
+        const fetched = () => {
+          const w = world();
+          const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+          git(w.root, "init", "-q", "--bare", host);
+          git(w.root, "--git-dir", host, "fetch", "-q", w.project, "+HEAD:refs/invz/vm/HEAD");
+          return { w, host };
+        };
+        const logged = <A, E>(
+          w: ReturnType<typeof world>,
+          when: string | undefined,
+          body: (checkpoints: VcsDriver.VcsCheckpointOps) => Effect.Effect<A, E>,
+        ) =>
+          Effect.acquireUseRelease(
+            Effect.sync(() => pathFirst(standInGit(w.root, when))),
+            () => withCheckpoints(w.routeFile, (checkpoints) => Effect.exit(body(checkpoints))),
+            (putBack) => Effect.sync(putBack),
+          );
+        const done = fetched();
+        const ran = yield* logged(done.w, undefined, (checkpoints) =>
+          Effect.gen(function* () {
+            yield* checkpoints.captureCheckpoint({ cwd: done.w.project, checkpointRef: ref(1) });
+            NodeFS.writeFileSync(NodePath.join(done.w.project, "file.txt"), "changed\n");
+            const range = yield* checkpoints.captureCheckpoint({
+              cwd: done.w.project,
+              checkpointRef: ref(2),
+              previousCheckpointRef: ref(1),
+            });
+            const diff = yield* checkpoints.diffCheckpoints({
+              cwd: done.w.project,
+              fromCheckpointRef: ref(1),
+              toCheckpointRef: ref(2),
+              ignoreWhitespace: false,
+              format: "numstat",
+            });
+            const copied = yield* checkpoints.copyCheckpointRef({
+              cwd: done.w.project,
+              fromCheckpointRef: ref(2),
+              toCheckpointRef: ref(3),
+            });
+            const there = yield* checkpoints.hasCheckpointRef({
+              cwd: done.w.project,
+              checkpointRef: ref(3),
+            });
+            yield* checkpoints.deleteCheckpointRefs({
+              cwd: done.w.project,
+              checkpointRefs: [ref(1), ref(2), ref(3)],
+            });
+            const gone = !(yield* checkpoints.hasCheckpointRef({
+              cwd: done.w.project,
+              checkpointRef: ref(3),
+            }));
+            return { unchanged: range?.unchanged, diff, copied, there, gone };
+          }),
+        );
+        assert.deepStrictEqual(
+          ran._tag === "Success" ? { ...ran.value, diff: ran.value.diff.split("\0") } : ran,
+          { unchanged: false, diff: ["1\t1\tfile.txt", ""], copied: true, there: true, gone: true },
+        );
+        // Refused: the fetched HEAD's tree is gone, so read-tree fails.
+        const unread = fetched();
+        const tree = git(
+          unread.w.root,
+          "--git-dir",
+          unread.host,
+          "rev-parse",
+          "refs/invz/vm/HEAD^{tree}",
+        );
+        NodeFS.rmSync(NodePath.join(unread.host, "objects", tree.slice(0, 2), tree.slice(2)));
+        const refused = yield* logged(unread.w, undefined, (checkpoints) =>
+          checkpoints.captureCheckpoint({ cwd: unread.w.project, checkpointRef: ref(1) }),
+        );
+        refusal(refused, /the VM's HEAD, as last fetched, can't be read/);
+        // Failed: fast-import ends before it imports anything.
+        const broken = fetched();
+        const failed = yield* logged(broken.w, `*" fast-import "*) exit 1`, (checkpoints) =>
+          checkpoints.captureCheckpoint({ cwd: broken.w.project, checkpointRef: ref(1) }),
+        );
+        assert.equal(failed._tag, "Failure", "a capture whose import failed was taken");
+        for (const [w, command] of [
+          [done.w, "read-tree"],
+          [unread.w, "read-tree"],
+          [broken.w, "fast-import"],
+        ] as const) {
+          const calls = gitCalls(w.root);
+          assert.isTrue(
+            calls.some((call) => call.args.includes(command)),
+            `no git ${command} ran`,
+          );
+          assert.deepStrictEqual(namingVmGit(calls, NodePath.join(w.project, ".git")), []);
+        }
+      }),
   );
 
   it.effect(
@@ -1826,6 +1899,10 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
           assert.match(text, new RegExp(`"command":"git ${command}"`));
           const pid = Number(NodeFS.readFileSync(pidFile, "utf8"));
           assert.throws(() => process.kill(pid, 0), /ESRCH/, `git ${command}, ${pid}, still runs`);
+          assert.deepStrictEqual(
+            namingVmGit(gitCalls(w.root), NodePath.join(w.project, ".git")),
+            [],
+          );
         }
       }),
   );
