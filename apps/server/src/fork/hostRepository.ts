@@ -289,6 +289,9 @@ export const fetchFromVm = Effect.fnUntraced(function* (input: {
       "--no-tags",
       "--no-write-fetch-head",
       "--no-recurse-submodules",
+      // The VM's refs as one fetch: all of them updated or none, and none left that it no longer has.
+      "--atomic",
+      "--prune",
       `invz::${input.project}`,
       "+refs/heads/*:refs/invz/vm/heads/*",
       // HEAD where it's born: as a pattern it matches HEAD alone (upload-pack advertises HEAD and refs/ alone), and
