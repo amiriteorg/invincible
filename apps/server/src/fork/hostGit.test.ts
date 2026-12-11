@@ -242,24 +242,29 @@ describe("the host's own config a routed call keeps is read as git reads it for 
     "its hasconfig rules by remotes the host wrote: one the VM could write refuses the call",
     () =>
       Effect.gen(function* () {
-        // The VM writes .git but its config: a remote it names reaches git only through a config.worktree, or a file
-        // the repository's config includes.
-        for (const where of ["config.worktree", "an include"] as const) {
-          const w = world();
+        // The VM writes .git but its config: a remote it names reaches git only through a config.worktree, the route
+        // allowing one or not, or a file the repository's config includes.
+        for (const where of [
+          "config.worktree",
+          "a config.worktree the route allows",
+          "an include",
+        ] as const) {
+          const w = world(
+            where === "a config.worktree the route allows" ? { worktreeConfig: true } : undefined,
+          );
           const key = NodePath.join(w.root, "work.gitconfig");
           NodeFS.writeFileSync(key, "[core]\n\tsshCommand = ssh -i work-key\n");
           const vmWritten = NodePath.join(
             w.project,
             ".git",
-            where === "config.worktree" ? "config.worktree" : "vm.gitconfig",
+            where === "an include" ? "vm.gitconfig" : "config.worktree",
           );
           NodeFS.writeFileSync(
             vmWritten,
             '[remote "origin"]\n\turl = https://example.com/work/web\n',
           );
-          if (where === "config.worktree")
-            git(w.project, "config", "extensions.worktreeConfig", "true");
-          else git(w.project, "config", "include.path", "vm.gitconfig");
+          if (where === "an include") git(w.project, "config", "include.path", "vm.gitconfig");
+          else git(w.project, "config", "extensions.worktreeConfig", "true");
           const routed = yield* hostGit(w.routeFile);
           const exit = yield* Effect.gen(function* () {
             NodeFS.writeFileSync(
@@ -272,9 +277,14 @@ describe("the host's own config a routed call keeps is read as git reads it for 
           }).pipe(Effect.ensuring(Effect.sync(() => NodeFS.writeFileSync(USER_CONFIG, IDENTITY))));
           refusal(
             exit,
-            where === "config.worktree"
-              ? /config\.worktree is a worktree's own config, which its VM could write/
-              : /\.git\/config includes other files \(include\.path\), which its VM could write/,
+            {
+              "config.worktree":
+                /config\.worktree is a worktree's own config, which its VM could write/,
+              "a config.worktree the route allows":
+                /config\.worktree names remote\.origin\.url, a remote its VM wrote/,
+              "an include":
+                /\.git\/config includes other files \(include\.path\), which its VM could write/,
+            }[where],
           );
         }
       }),

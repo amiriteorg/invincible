@@ -438,8 +438,8 @@ const originOf = ({ origin }: ConfigRecord) =>
   origin.startsWith("file:") ? origin.slice("file:".length) : "this server's environment";
 
 /**
- * The host's own config records, as git reads them for the repository at `gitDir`, and the first include the
- * repository's own config makes, or why git can't read them.
+ * The host's own config records, as git reads them for the repository at `gitDir`, the first include the repository's
+ * own config makes and the first remote a worktree's config names, or why git can't read them.
  */
 const ownRecords = (gitDir: string, commonDir: string) =>
   Effect.map(
@@ -454,6 +454,7 @@ const ownRecords = (gitDir: string, commonDir: string) =>
       if (code !== 0) return { failure: failure || `exit ${code}` } as const;
       const records: Array<ConfigRecord> = [];
       let includes: ConfigRecord | undefined;
+      let worktreeRemote: ConfigRecord | undefined;
       const tokens = stdout.split("\0");
       for (let index = 0; index + 2 < tokens.length; index += 3) {
         const record = tokens[index + 2]!;
@@ -466,8 +467,9 @@ const ownRecords = (gitDir: string, commonDir: string) =>
         };
         if (ownScopes.has(one.scope)) records.push(one);
         else if (/^include(?:if)?\./i.test(one.name)) includes ??= one;
+        else if (one.scope === "worktree" && /^remote\./i.test(one.name)) worktreeRemote ??= one;
       }
-      return { records, includes } as const;
+      return { records, includes, worktreeRemote } as const;
     },
   );
 
@@ -497,6 +499,13 @@ const hostOwnConfig = (place: { readonly gitDir: string; readonly commonDir: str
       if (includes !== undefined) {
         return {
           refused: `${originOf(includes)} includes other files (${includes.name}), which its VM could write or choose: git would read the repository's config from them, its remotes too`,
+        };
+      }
+      // A config.worktree a route allows is the VM's to write.
+      const worktreeRemote = project.worktreeRemote ?? worktree?.worktreeRemote;
+      if (worktreeRemote !== undefined) {
+        return {
+          refused: `${originOf(worktreeRemote)} names ${worktreeRemote.name}, a remote its VM wrote, which an includeIf "hasconfig:" of the host's own would match`,
         };
       }
       const byBranch = project.records.find(({ name }) => BY_BRANCH.test(name));
