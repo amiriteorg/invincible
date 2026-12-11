@@ -180,3 +180,5 @@ names. PR 1 pins each of these with a test.
   `HEAD`'s, the one a fetch reads.
 - A routed capture holds the folder it read until it's imported: past 1 GiB in all, 200,000 entries or a 64 MiB file,
   it's refused.
+- A routed checkpoint's diff reads no user config, as the host repository's git reads none: a user's `diff.context`
+  or `diff.algorithm` shows in an unrouted project's diff, not in a routed one's.
