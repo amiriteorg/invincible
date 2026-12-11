@@ -1791,7 +1791,7 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
                       Effect.promise(() => NodeFS.promises.readFile(started, "utf8")),
                       "listing" as const,
                     ),
-                    Effect.as(Fiber.await(capture), "ended" as const),
+                    Effect.map(Fiber.await(capture), (exit) => JSON.stringify(exit)),
                   );
                   assert.equal(
                     first,
@@ -1887,7 +1887,7 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
                       Effect.promise(() => NodeFS.promises.readFile(started, "utf8")),
                       "started" as const,
                     ),
-                    Effect.as(Fiber.await(capture), "ended" as const),
+                    Effect.map(Fiber.await(capture), (exit) => JSON.stringify(exit)),
                   );
                   assert.equal(first, "started", `the capture ended before git ${command} started`);
                   yield* TestClock.adjust(Duration.millis(30_000));
@@ -1995,7 +1995,7 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
                 const a = yield* capture(one, 1);
                 const held = yield* Effect.raceFirst(
                   Effect.as(signal("holding"), "held" as const),
-                  Effect.as(Fiber.await(a), "ended" as const),
+                  Effect.map(Fiber.await(a), (exit) => JSON.stringify(exit)),
                 );
                 assert.equal(held, "held", "the first capture ended before its setup wrote config");
                 const b = yield* capture(two, 2);
@@ -2062,7 +2062,7 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
                     Effect.promise(() => NodeFS.promises.readFile(started, "utf8")),
                     "started" as const,
                   ),
-                  Effect.as(Fiber.await(capture), "ended" as const),
+                  Effect.map(Fiber.await(capture), (exit) => JSON.stringify(exit)),
                 );
                 assert.equal(first, "started", "the capture ended before its tree was looked up");
                 yield* TestClock.adjust(Duration.millis(30_000));
@@ -2343,7 +2343,7 @@ describe("a routed project's checkpoint read-backs never take a git that didn't 
                 Effect.promise(() => NodeFS.promises.readFile(started, "utf8")),
                 "started" as const,
               ),
-              Effect.as(Fiber.await(diff), "ended" as const),
+              Effect.map(Fiber.await(diff), (exit) => JSON.stringify(exit)),
             );
             assert.equal(first, "started", "the diff ended before its git started");
             yield* TestClock.adjust(Duration.millis(30_000));
