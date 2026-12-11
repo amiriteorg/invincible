@@ -342,7 +342,7 @@ export const importEntries = Effect.fnUntraced(function* (
   }
   const durable = durableWrite(yield* HostProcess.Platform);
   const staged = `refs/invz/import/${NodeCrypto.randomUUID()}`;
-  const imported = yield* Effect.gen(function* () {
+  return yield* Effect.gen(function* () {
     const importing = yield* within(
       gitDir,
       [...durable, "fast-import", "--quiet", "--force"],
@@ -392,10 +392,11 @@ export const importEntries = Effect.fnUntraced(function* (
       } as const;
     }
     return { kind: "imported", commit, tree: tree.stdout.toString("utf8").trim() } as const;
-  });
-  // Its own ref goes, whatever became of the import: `ref` names its commit where it was published.
-  yield* within(gitDir, ["update-ref", "-d", staged]);
-  return imported;
+  }).pipe(
+    // Its own ref goes, whatever became of the import, interrupted too, within the deadline: `ref` names its commit
+    // where it was published.
+    Effect.ensuring(within(gitDir, ["update-ref", "-d", staged])),
+  );
 });
 
 /**
