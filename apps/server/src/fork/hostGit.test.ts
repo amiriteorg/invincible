@@ -1359,8 +1359,8 @@ const NOT_ROUTED: ReadonlyArray<readonly [site: string, why: string]> = [
   ],
   ["apps/server/src/fork/hostGit.ts placementOf(", "the driver's call, which it places"],
   [
-    'apps/server/src/fork/hostRepository.ts NodeChildProcess.spawn("git"',
-    "the host's own repository for a routed project (fork/adr/0006), never the VM's: hooks off, no config but its own, its input fast-import's bytes",
+    "apps/server/src/fork/hostRepository.ts const GIT",
+    "the host's own repository for a routed project (fork/adr/0006), never the VM's: hooks off, no config but its own, its input fast-import's bytes; its ignore listing under a memory ceiling, which sh sets before it execs git",
   ],
   [
     "apps/server/src/sourceControl/SourceControlDiscovery.ts value",
@@ -1868,6 +1868,59 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
         );
         NodeFS.chmodSync(rules, 0o644);
         refusal(exit, /git couldn't read 1 of the rules for what's ignored in .*Permission denied/);
+      }),
+  );
+
+  it.effect(
+    "refuse a capture whose listing of what's ignored needs more memory than its ceiling, never complete it",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        // Rules of short lines cost git far more than their bytes, and each tracked folder's are held below it.
+        let folder = w.project;
+        for (const name of ["d0", "d1", "d2"]) {
+          folder = NodePath.join(folder, name);
+          NodeFS.mkdirSync(folder);
+          NodeFS.writeFileSync(NodePath.join(folder, ".gitignore"), "x\n".repeat(1024 * 1024));
+          NodeFS.writeFileSync(NodePath.join(folder, "file.txt"), "kept\n");
+        }
+        git(w.project, "add", ".");
+        git(w.project, "commit", "-q", "-m", "rules");
+        const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+        git(w.root, "init", "-q", "--bare", host);
+        git(w.root, "--git-dir", host, "fetch", "-q", w.project, "+HEAD:refs/invz/vm/HEAD");
+        const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+        const exit = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          Effect.exit(checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref })),
+        ).pipe(Effect.provideService(HostCheckpoints.ListingMemory, 64 * 1024 * 1024));
+        refusal(exit, /the paths git ignores in .* weren't listed: fatal: Out of memory/);
+        assert.equal(git(w.root, "--git-dir", host, "for-each-ref", "refs/t3"), "");
+      }),
+  );
+
+  it.effect(
+    "list what's ignored with git's address space at its ceiling, and git the first an OOM kill takes",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const limits = NodePath.join(w.root, "limits");
+        const bin = standInGit(
+          w.root,
+          `*" ls-files "*) { cat /proc/self/oom_score_adj; ulimit -v; } > '${limits}'`,
+        );
+        const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+        yield* Effect.acquireUseRelease(
+          Effect.sync(() => pathFirst(bin)),
+          () =>
+            withCheckpoints(w.routeFile, (checkpoints) =>
+              checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref }),
+            ).pipe(Effect.provideService(HostCheckpoints.ListingMemory, 512 * 1024 * 1024)),
+          (putBack) => Effect.sync(putBack),
+        );
+        assert.deepStrictEqual(NodeFS.readFileSync(limits, "utf8").trim().split("\n"), [
+          "1000",
+          String(512 * 1024),
+        ]);
       }),
   );
 

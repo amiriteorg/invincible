@@ -18,6 +18,7 @@ import {
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -75,13 +76,22 @@ const ran = Effect.fnUntraced(function* (
   call: Call,
   gitDir: string,
   args: ReadonlyArray<string>,
-  options: { readonly env?: NodeJS.ProcessEnv; readonly stdoutBytes?: number } = {},
+  options: {
+    readonly env?: NodeJS.ProcessEnv;
+    readonly stdoutBytes?: number;
+    readonly memoryBytes?: number | undefined;
+  } = {},
 ) {
   const named = args.find((arg, index) => !arg.startsWith("-") && args[index - 1] !== "-c");
   const command = named === undefined ? "git" : `git ${named}`;
-  const run = yield* git(gitDir, args, undefined, options.env ?? {}, options.stdoutBytes).pipe(
-    Effect.timeoutOption(Duration.millis(CALL_DEADLINE_MS)),
-  );
+  const run = yield* git(
+    gitDir,
+    args,
+    undefined,
+    options.env ?? {},
+    options.stdoutBytes,
+    options.memoryBytes,
+  ).pipe(Effect.timeoutOption(Duration.millis(CALL_DEADLINE_MS)));
   if (Option.isNone(run)) {
     return yield* new VcsProcessTimeoutError({ ...call, command, timeoutMs: CALL_DEADLINE_MS });
   }
@@ -163,6 +173,15 @@ const VM_HEAD = "refs/invz/vm/HEAD";
 // The most a listing of what's ignored may say: past it, the capture is refused.
 const LISTING_BYTES = 1024 * 1024;
 
+/**
+ * The most address space the git listing what a routed project ignores may take, on Linux: rule files of short lines
+ * cost it far more than their bytes, and each folder's are held while it lists the next. Past it git fails, and the
+ * capture is refused.
+ */
+export const ListingMemory = Context.Reference<number>("t3/fork/HostCheckpoints/ListingMemory", {
+  defaultValue: () => 1024 * 1024 * 1024,
+});
+
 /** The first lines of what git said: a refusal shows a few of the names a VM chose, never all of them. */
 const firstLines = (said: string) => said.trim().split("\n").slice(0, 3).join("\n");
 
@@ -175,9 +194,14 @@ const LINK_NOT_FOLLOWED = "Too many levels of symbolic links";
  * Which paths in `at`, a routed project's folder, git ignores there by its .gitignore files: the one git that reads the
  * folder (fork/adr/0006), only to leave paths out, never its .git. Its repository is the host's own at `gitDir`, its
  * index read from the VM's HEAD as last fetched, so a tracked file an ignore names stays in. Past its deadline it's a
- * timeout; past its bound, or where git couldn't read a rule, the capture is refused, never made of everything.
+ * timeout; past its bounds (`memoryBytes` too), or where git couldn't read a rule, it's refused, never all taken in.
  */
-const ignoredIn = Effect.fnUntraced(function* (call: Call, gitDir: string, at: string) {
+const ignoredIn = Effect.fnUntraced(function* (
+  call: Call,
+  gitDir: string,
+  at: string,
+  memoryBytes: number | undefined,
+) {
   const version = yield* ran(call, gitDir, ["--version"]);
   const tooOld = gitVersionVerdict(
     version.stdout.toString("utf8").trim() || version.stderr.trim(),
@@ -226,6 +250,7 @@ const ignoredIn = Effect.fnUntraced(function* (call: Call, gitDir: string, at: s
           {
             env: { GIT_WORK_TREE: at, GIT_INDEX_FILE: index, LC_ALL: "C" },
             stdoutBytes: LISTING_BYTES,
+            memoryBytes,
           },
         );
         // A warning past what's kept could be one this check refuses for.
@@ -478,7 +503,8 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
             return yield* refusal(operation, input.cwd, repository.reason);
           }
           const call = { operation, cwd: input.cwd };
-          const ignored = yield* ignoredIn(call, place.gitDir, place.at);
+          const ceiling = platform === "linux" ? yield* ListingMemory : undefined;
+          const ignored = yield* ignoredIn(call, place.gitDir, place.at, ceiling);
           if (ignored.kind === "refused")
             return yield* refusal(operation, input.cwd, ignored.reason);
           const previous =

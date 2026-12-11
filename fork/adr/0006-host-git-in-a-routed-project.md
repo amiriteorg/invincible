@@ -191,7 +191,9 @@ names. PR 1 pins each of these with a test.
   where the driver's recorded a gitlink: none is recorded, and its own checkpoint is captured apart. Reading its
   `HEAD` for a gitlink would read a `.git` the VM writes (3).
 - A routed capture holds the folder it read until it's imported: past 1 GiB in all, 200,000 entries or a 64 MiB file,
-  it's refused.
+  it's refused. Its ignore listing's git has 1 GiB of address space, and is the first process an OOM kill takes, not the
+  server (Linux): rule files that need more (short lines cost git far more than their bytes, and each tracked folder's
+  are held while it lists below it) refuse the capture.
 - A routed checkpoint's diff reads no user config, as the host repository's git reads none: a user's `diff.context`
   or `diff.algorithm` shows in an unrouted project's diff, not in a routed one's.
 - A route turned on leaves the project's earlier checkpoints where they were, in its own `.git`, which a routed diff

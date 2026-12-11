@@ -55,6 +55,12 @@ const environmentFor = (gitDir: string): NodeJS.ProcessEnv => ({
 const STDOUT_KEPT = 1 << 20;
 const STDERR_KEPT = 64 * 1024;
 
+// The git `git` below spawns: as it is, or under a memory ceiling, which sh sets before it execs git ($0).
+const GIT = "git";
+// Its address space at $1 KiB, and the first process an OOM kill takes, not the server: 125 where either can't be set.
+const CEILING =
+  'echo 1000 > /proc/self/oom_score_adj && ulimit -v "$1" || exit 125; shift; exec "$0" "$@"';
+
 /** A stream's chunks, kept up to `bound` bytes and counted past it. */
 const keeper = (bound: number) => {
   const chunks: Array<Buffer> = [];
@@ -82,9 +88,9 @@ interface GitRun {
 
 /**
  * `git args` in the host's own repository at `gitDir`, hardened, `input` its stdin, `env` over its own: what it did, its
- * stdout kept to `stdoutBytes`. Git leads a process group of its own, so what it starts (a remote helper, the client.py
- * that one runs) goes with it: interrupted, the group is killed, and the call ends once every process holding git's
- * output has.
+ * stdout kept to `stdoutBytes`, its address space to `memoryBytes` where it's given (Linux). Git leads a process group of
+ * its own, so what it starts (a remote helper, the client.py that one runs) goes with it: interrupted, the group is
+ * killed, and the call ends once every process holding git's output has.
  */
 export const git = (
   gitDir: string,
@@ -92,11 +98,15 @@ export const git = (
   input?: Buffer,
   env: NodeJS.ProcessEnv = {},
   stdoutBytes = STDOUT_KEPT,
+  memoryBytes?: number,
 ) =>
   Effect.callback<GitRun>((resume) => {
+    const argv = [...HARDENED.flatMap(([key, value]) => ["-c", `${key}=${value}`]), ...args];
     const child = NodeChildProcess.spawn(
-      "git",
-      [...HARDENED.flatMap(([key, value]) => ["-c", `${key}=${value}`]), ...args],
+      memoryBytes === undefined ? GIT : "/bin/sh",
+      memoryBytes === undefined
+        ? argv
+        : ["-c", CEILING, GIT, String(Math.ceil(memoryBytes / 1024)), ...argv],
       {
         cwd: NodePath.dirname(gitDir),
         env: { ...environmentFor(gitDir), ...env },
