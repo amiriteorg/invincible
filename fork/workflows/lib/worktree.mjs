@@ -218,16 +218,51 @@ async function addOrUndo({ project, path, branch, args, deadlineMs }) {
     `refs/heads/${branch}`,
   ]);
   const hadWorktree = await registered(project, path);
+  const hadFolder = NodeFS.existsSync(path);
   try {
     await git(project, args, own(), deadlineMs);
   } catch (error) {
-    // Forced twice: git locks a worktree while it fills it, and one --force stops at a lock.
+    let left = null;
     if (!hadWorktree) {
-      await git(project, ["worktree", "remove", "--force", "--force", path]).catch(() => {});
+      // Forced twice: git locks a worktree while it fills it, and one --force stops at a lock.
+      const removed = await git(project, ["worktree", "remove", "--force", "--force", path]).then(
+        () => true,
+        () => false,
+      );
+      if (!removed && !hadFolder) left = await unmade(project, path).catch((cleanup) => cleanup);
     }
     if (!hadBranch) await git(project, ["branch", "-D", branch]).catch(() => {});
+    if (left !== null) {
+      throw new Error(`${error.message}\nwhat the add left at ${path} can't be removed: ${left}`, {
+        cause: error,
+      });
+    }
     throw error;
   }
+}
+
+/**
+ * What an add killed before git wrote the worktree's .git leaves, which git can't remove: the folder at `path` and the
+ * admin entry naming it, both this add's (neither was there before it), removed by name. Null once gone.
+ */
+async function unmade(project, path) {
+  const admins = NodePath.join(await commonDir(project), "worktrees");
+  const named = new Set([
+    NodePath.join(NodePath.resolve(path), ".git"),
+    NodePath.join(NodeFS.realpathSync(NodePath.dirname(path)), NodePath.basename(path), ".git"),
+  ]);
+  for (const name of NodeFS.existsSync(admins) ? NodeFS.readdirSync(admins) : []) {
+    let gitdir;
+    try {
+      gitdir = NodeFS.readFileSync(NodePath.join(admins, name, "gitdir"), "utf8").trim();
+    } catch {
+      continue;
+    }
+    if (named.has(gitdir))
+      NodeFS.rmSync(NodePath.join(admins, name), { recursive: true, force: true });
+  }
+  NodeFS.rmSync(path, { recursive: true, force: true });
+  return null;
 }
 
 /**

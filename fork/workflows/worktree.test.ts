@@ -194,6 +194,51 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a worktree its add left before git wrote its .git goes too, by name, as git can't remove it",
+  { timeout: 30_000 },
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    const { PATH: path0 } = process.env;
+    try {
+      const base = git(project, "rev-parse", "HEAD");
+      const path = NodePath.join(root, "part");
+      const branch = "team/run-part-1-1";
+      const admin = NodePath.join(project, ".git", "worktrees", "part");
+      const realGit = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
+        encoding: "utf8",
+      }).trim();
+      const shims = NodePath.join(root, "shims");
+      NodeFS.mkdirSync(shims);
+      // git, but an add that stops as one killed before it wrote the worktree's .git does: its folder, and an admin entry,
+      // locked, naming it; then it waits for its deadline.
+      NodeFS.writeFileSync(
+        NodePath.join(shims, "git"),
+        [
+          "#!/bin/sh",
+          `case " $* " in *" worktree add "*) mkdir -p '${path}' '${admin}'; echo initializing > '${admin}/locked'; echo '${path}/.git' > '${admin}/gitdir'; exec sleep 600;; esac`,
+          `exec ${JSON.stringify(realGit)} "$@"`,
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      process.env.PATH = `${shims}:${path0}`;
+      await NodeAssert.rejects(
+        addWorktreeAt({ project, path, branch, commit: base, deadlineMs: 1_500 }),
+      );
+      process.env.PATH = path0;
+      NodeAssert.ok(!NodeFS.existsSync(path), `${path} is left`);
+      NodeAssert.ok(!NodeFS.existsSync(admin), `${admin} is left`);
+      // The step runs again, and makes it.
+      await addWorktreeAt({ project, path, branch, commit: base });
+      NodeAssert.equal(git(path, "rev-parse", "HEAD"), base);
+    } finally {
+      process.env.PATH = path0;
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
   "a failed add leaves what it didn't make: a locked worktree whose folder is gone, and its branch",
   async () => {
     const { root, project, git, cleanup } = repository();
