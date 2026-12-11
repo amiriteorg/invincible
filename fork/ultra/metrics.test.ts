@@ -34,6 +34,12 @@ CREATE TABLE orchestration_v2_projection_provider_threads (
   provider_session_id TEXT, status TEXT NOT NULL, first_run_ordinal INTEGER, last_run_ordinal INTEGER,
   updated_at TEXT NOT NULL, payload_json TEXT NOT NULL);
 CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, created_at TEXT, name TEXT);
+CREATE TABLE workflow_runs (
+  run_id TEXT PRIMARY KEY, workflow TEXT NOT NULL, version INTEGER NOT NULL, engine_tag TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL, detail TEXT, result_json TEXT,
+  pauses INTEGER NOT NULL DEFAULT 0, started_at TEXT NOT NULL, updated_at TEXT NOT NULL, ended_at TEXT,
+  input_json TEXT, parent_run_id TEXT, parent_wait TEXT, held INTEGER NOT NULL DEFAULT 0, engine_pruned_at TEXT,
+  tags_json TEXT NOT NULL DEFAULT '[]');
 CREATE TABLE workflow_steps (
   run_id TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL,
   detail TEXT, thread_id TEXT, started_at TEXT NOT NULL, ended_at TEXT, environment_id TEXT, result_json TEXT,
@@ -429,6 +435,30 @@ function snapshot(options: { readonly drop?: string; readonly noCreatedBy?: bool
   step("w4", "split/5/ask", "ask", "completed", at("12-02", "13:00"), `not json ${SECRET}`);
   step("w5", "after/1", "ask", "completed", at("11-20", "11:00"), answered("retry"));
   step("w5", "after/1/note", "step", "completed", at("12-05", "11:00"), answered("retry"));
+  // Workflow runs: a bot's is a task of its own, its asks with it; the team's and the PR loop's are steps of a thread's.
+  const insertWorkflowRun = db.prepare(
+    "INSERT INTO workflow_runs (run_id, workflow, version, engine_tag, idempotency_key, title, status, started_at," +
+      " updated_at, ended_at, result_json, input_json) VALUES (?, ?, 1, 'v1', ?, ?, ?, ?, ?, ?, ?, ?)",
+  );
+  const workflowRun = (id: string, workflow: string, status: string, endedAt: string | null) =>
+    insertWorkflowRun.run(
+      `${SECRET}-${id}`,
+      workflow,
+      `${SECRET}-key-${id}`,
+      `${SECRET} run title`,
+      status,
+      at("12-01", "08:00"),
+      endedAt ?? at("12-01", "08:00"),
+      endedAt,
+      JSON.stringify({ answer: `${SECRET} answer` }),
+      JSON.stringify({ text: `${SECRET} prompt` }),
+    );
+  workflowRun("w1", "team", "completed", at("12-05", "12:30"));
+  workflowRun("w2", "pr-loop", "completed", at("12-04", "11:30"));
+  workflowRun("w3", "bot", "completed", at("12-03", "13:30"));
+  workflowRun("w4", "bot", "failed", at("12-02", "13:30"));
+  workflowRun("w6", "bot", "completed", at("12-05", "16:00"));
+  workflowRun("w7", "bot", "completed", at("11-20", "12:00"));
   const insertMigration = db.prepare("INSERT INTO effect_sql_migrations VALUES (?, ?, ?)");
   for (const id of [1, 2, 129]) insertMigration.run(id, at("11-01", "08:00"), `migration ${id}`);
   if (options.drop !== undefined) db.exec(options.drop);
@@ -459,6 +489,10 @@ NodeTest.test("prints the loop's numbers for the week to the snapshot's newest t
         "workflow asks that expired unanswered: 1",
         "interventions per completed task, A: 12 / 3 = 4.00",
         "interventions per completed task, B: 12 / 2 = 6.00",
+        "completed bot tasks (bot workflow runs that ended completed in the window): 2",
+        "answered asks of those bot tasks: 3",
+        "interventions per completed task, A with bot tasks: 12 / 5 = 2.40",
+        "interventions per completed task, B with bot tasks: 12 / 4 = 3.00",
         "agent minutes unattended: 265",
         "minutes unattended per intervention: 265 / 12 = 22.1",
         "automatic wakes from pull request watches: 1",

@@ -18,7 +18,8 @@
 # and immutable, and one with a -wal beside it is a live one, which it refuses. fork/ultra/metrics.test.ts holds it to this.
 #
 #   a task           a thread its project lists (no subagent, side chat or workflow step), not deleted; the threads under it
-#                    (subagents, side chats) are its family
+#                    (subagents, side chats) are its family. A bot's run (workflow "bot") is a task too, on its own lines:
+#                    its thread is a workflow step; completed when the run ended completed, its asks its interventions
 #   completed        A: settled in the window. B: the family's last run ended completed in the window, and none ran in the
 #                    window's last hour. Settling is a person's tidying up, so A alone undercounts where they don't
 #   merged           its last merged pull request merged in the window
@@ -55,6 +56,7 @@ COLUMNS = {
     "orchestration_v2_projection_runs": ("thread_id", "status", "requested_at", "completed_at", "payload_json"),
     "orchestration_v2_projection_runtime_requests": ("thread_id", "kind", "created_at", "resolved_at"),
     "orchestration_v2_projection_provider_threads": ("thread_id", "payload_json"),
+    "workflow_runs": ("run_id", "workflow", "status", "ended_at"),
     "workflow_steps": ("run_id", "name", "kind", "status", "ended_at", "result_json"),
 }
 
@@ -121,7 +123,8 @@ SELECT thread_id,
  WHERE thread_id IS NOT NULL AND json_valid(payload_json)
 """
 ASKS = """
-SELECT s.name,
+SELECT s.run_id,
+       s.name,
        s.ended_at,
        json_valid(s.result_json),
        CASE WHEN json_valid(s.result_json) THEN json_type(s.result_json, '$.choice') END,
@@ -129,6 +132,9 @@ SELECT s.name,
        s.result_json IS NULL
   FROM workflow_steps AS s
  WHERE s.kind = 'ask' AND s.status = 'completed'
+"""
+BOT_RUNS = """
+SELECT run_id, status, ended_at FROM workflow_runs WHERE workflow = 'bot'
 """
 NOT_JSON = """
 SELECT count(*) FROM {table} WHERE NOT json_valid(payload_json)
@@ -225,6 +231,7 @@ def report(db, days):
     requests = db.execute(REQUESTS).fetchall()
     sessions = db.execute(SESSIONS).fetchall()
     asks = db.execute(ASKS).fetchall()
+    bot_runs = db.execute(BOT_RUNS).fetchall()
     if threads and all(row[1] is None for row in threads):
         fail("no thread has a lineage: a schema this script doesn't know")
     if messages and all(row[3] is None for row in messages):
@@ -233,7 +240,7 @@ def report(db, days):
         db.execute(NOT_JSON.format(table=table)).fetchone()[0]
         for table, columns in COLUMNS.items()
         if "payload_json" in columns
-    ) + sum(1 for ask in asks if not ask[5] and ask[2] == 0)
+    ) + sum(1 for ask in asks if not ask[6] and ask[3] == 0)
     migration = db.execute(MIGRATION).fetchone()[0] if "effect_sql_migrations" in tables else None
 
     parents, tasks, settled, merged = {}, set(), {}, {}
@@ -263,7 +270,7 @@ def report(db, days):
     times = [settled[thread] for thread in tasks] + [merged[thread] for thread in tasks]
     times += [when(row[1]) for row in messages] + [when(row[2]) for row in runs] + [when(row[3]) for row in runs]
     times += [when(row[2]) for row in requests] + [when(row[3]) for row in requests]
-    times += [when(row[1]) for row in asks]
+    times += [when(row[2]) for row in asks] + [when(row[2]) for row in bot_runs]
     times = [moment for moment in times if moment is not None]
     if not times:
         fail("nothing in the snapshot has a time: no history to count")
@@ -349,8 +356,10 @@ def report(db, days):
     dollars = sum(sum(costs[thread].values()) for thread in priced)
     unpriced = len(merged_tasks) - len(priced)
 
-    answered, expired = collections.Counter(), 0
-    for name, ended_at, valid, choice, withdrawn, missing in asks:
+    # A bot's run is a task of its own: its thread is a workflow step, which counts as no task above.
+    bot_tasks = {run for run, status, ended_at in bot_runs if status == "completed" and within(when(ended_at))}
+    answered, expired, bot_answered = collections.Counter(), 0, 0
+    for run, name, ended_at, valid, choice, withdrawn, missing in asks:
         if not within(when(ended_at)):
             continue
         # Asked outright: json_valid(NULL) is 0 on some SQLite builds, NULL on others.
@@ -358,6 +367,7 @@ def report(db, days):
             expired += 1
         elif valid and choice == "text" and withdrawn is None:
             answered[ask_kind(name)] += 1
+            bot_answered += run in bot_tasks
 
     waited = sum(kinds.values())
     replies = sum(answered.values())
@@ -378,6 +388,12 @@ def report(db, days):
         f"workflow asks that expired unanswered: {expired}",
         f"interventions per completed task, A: {ratio(interventions, len(settled_tasks), interventions, 2)}",
         f"interventions per completed task, B: {ratio(interventions, len(finished_tasks), interventions, 2)}",
+        f"completed bot tasks (bot workflow runs that ended completed in the window): {len(bot_tasks)}",
+        f"answered asks of those bot tasks: {bot_answered}",
+        "interventions per completed task, A with bot tasks:"
+        f" {ratio(interventions, len(settled_tasks) + len(bot_tasks), interventions, 2)}",
+        "interventions per completed task, B with bot tasks:"
+        f" {ratio(interventions, len(finished_tasks) + len(bot_tasks), interventions, 2)}",
         f"agent minutes unattended: {minutes:.0f}",
         f"minutes unattended per intervention: {ratio(minutes, interventions, f'{minutes:.0f}', 1)}",
         f"automatic wakes from pull request watches: {wakes}",
