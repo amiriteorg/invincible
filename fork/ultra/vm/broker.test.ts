@@ -1787,6 +1787,13 @@ if "--hold" in opts:
         sys.stdin.readline()
         return rewrite(conf, project)
     unroute.rewrite = held
+# The zone's user's home, whose git config its git reads, and the system's: the test's own, /dev/null unless named.
+unroute.home_of = lambda user: opts[opts.index("--home") + 1]
+unroute.GIT_ENV["GIT_CONFIG_SYSTEM"] = (
+    os.path.join(os.path.dirname(conf), opts[opts.index("--system-config") + 1])
+    if "--system-config" in opts
+    else os.devnull
+)
 if "--check-breaks" in opts:
     def broken(vm):
         raise RuntimeError("the check broke")
@@ -1857,6 +1864,8 @@ function unrouting(
       project,
       t1.conf,
       NodePath.join(t1.dir, "pins.json"),
+      "--home",
+      NodePath.dirname(t1.projects),
       ...(options.hold ? ["--hold"] : []),
       ...(options.opts ?? []),
     ],
@@ -1943,6 +1952,11 @@ NodeTest.test(
         "* text=auto eol=lf\n*.png binary\n*.jpg -diff\n*.c !merge diff\n*.x -filter=evil\n# filter=lfs\n",
       );
       NodeFS.writeFileSync(`${project}/.git/info/attributes`, "*.sh text eol=lf\n");
+      // Its user's git config, naming no driver: lfs's required alone runs nothing, nor diff's colorMoved.
+      NodeFS.writeFileSync(
+        NodePath.join(NodePath.dirname(t1.projects), ".gitconfig"),
+        '[safe]\n\tbareRepository = explicit\n[filter "lfs"]\n\trequired = true\n[diff]\n\tcolorMoved = zebra\n',
+      );
       const broker = await t1.start();
       const { reply } = await talk(t1.socketPath, [line({ op: "ensure", project })], { end: true });
       NodeAssert.deepEqual(await broker.exits, [0], broker.log());
@@ -1999,6 +2013,17 @@ NodeTest.test(
       NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
       NodeFS.writeFileSync(path, text);
     };
+    // The test's own git, apart from the caller's config.
+    const own = (cwd: string, ...args: string[]) =>
+      NodeChildProcess.execFileSync("git", args, {
+        cwd,
+        env: {
+          PATH: process.env.PATH ?? "/usr/bin:/bin",
+          HOME: cwd,
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          GIT_CONFIG_NOSYSTEM: "1",
+        },
+      });
     // A bare repository as git init makes one, whose config has git, run in it, take its parent for a worktree and run
     // a program of the VM's.
     const bare = (path: string) => {
@@ -2093,6 +2118,46 @@ NodeTest.test(
         "a linked .gitattributes",
         (t1) => NodeFS.symlinkSync("/etc/passwd", at(t1, "proj/.gitattributes")),
         /proj\/\.gitattributes can't be read with no link followed/,
+      ],
+      [
+        "a driver its user's git config defines, the index naming a .gitattributes the worktree hasn't",
+        (t1) => {
+          // What the VM can leave: a .gitattributes staged in the index, and taken out of the worktree.
+          const project = at(t1, "proj");
+          own(project, "init", "-q");
+          put(`${project}/.gitattributes`, "* filter=lfs\n");
+          own(project, "add", ".gitattributes");
+          NodeFS.rmSync(`${project}/.gitattributes`);
+          put(
+            NodePath.join(NodePath.dirname(t1.projects), ".gitconfig"),
+            '[filter "lfs"]\n\tsmudge = git-lfs smudge -- %f\n\tclean = git-lfs clean -- %f\n',
+          );
+        },
+        /the git config .*\/proj's repository reads defines filter\.lfs\.smudge: an attribute its VM chose, in a/,
+      ],
+      [
+        "a driver the system's git config defines",
+        (t1) => put(NodePath.join(t1.dir, "system.gitconfig"), '[diff "evil"]\n\ttextconv = cat\n'),
+        /reads defines diff\.evil\.textconv: an attribute its VM chose/,
+        ["--system-config", "system.gitconfig"],
+      ],
+      [
+        "a driver the project's own config defines",
+        (t1) =>
+          NodeFS.appendFileSync(
+            at(t1, "proj/.git/config"),
+            '[merge "x"]\n\tdriver = true %O %A %B\n',
+          ),
+        /reads defines merge\.x\.driver: an attribute its VM chose/,
+      ],
+      [
+        "a driver in a file its user's config includes",
+        (t1) => {
+          const home = NodePath.dirname(t1.projects);
+          put(`${home}/.gitconfig`, "[include]\n\tpath = more.gitconfig\n");
+          put(`${home}/more.gitconfig`, '[filter "x"]\n\tprocess = x\n');
+        },
+        /reads defines filter\.x\.process: an attribute its VM chose/,
       ],
       [
         "a .lfsconfig",

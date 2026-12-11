@@ -13,6 +13,7 @@ import os
 import pwd
 import re
 import stat
+import subprocess
 import sys
 
 REFUSED = 78
@@ -60,6 +61,12 @@ REPOSITORY = {"HEAD", "objects", "refs", "commondir"}
 # selects one (diff=x): set or unset (diff, -diff, !diff, binary, and -diff=x, whose value git drops) selects none.
 ATTRIBUTES = {b"filter", b"diff", b"merge", b"working-tree-encoding"}
 ATTRIBUTES_MAX = 1 << 20
+# The config keys that name what git runs for an attribute's value: a filter's, a diff's or a merge's driver. With none
+# defined, no attribute the VM chose runs anything, in a .gitattributes, an index or a commit; setup.sh warns of one by
+# this pattern.
+DRIVER = re.compile(r"filter\..*\.(clean|smudge|process)|diff\..*\.(command|textconv)|merge\..*\.driver", re.S)
+# The environment of git reading that config, the zone's user's home added: nothing of the caller's.
+GIT_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
 
 
 def attributes(fd, name, where):
@@ -98,6 +105,39 @@ def attributes(fd, name, where):
                     f"{shown(path)} names {attribute.decode()}, as its VM wrote it: the host's git would run or "
                     "convert by what its own config defines for it"
                 )
+
+
+def home_of(user):
+    return user.pw_dir
+
+
+def drivers(vm, home):
+    """Refused where the config the host's git reads for the project's repository (the system's, its user's own and
+    the project's .git/config, includes followed) defines a driver an attribute's value selects: one the VM chose, in a
+    .gitattributes, its index or a commit, would have it run. Read by git, as the zone's user, for that repository."""
+    as_user = {"user": vm.uid, "group": vm.gid, "extra_groups": []} if os.geteuid() == 0 else {}
+    read = ["git", f"--git-dir={vm.path}/.git", "config", "--list", "--name-only", "--null", "--includes"]
+    try:
+        ran = subprocess.run(read, capture_output=True, timeout=30, cwd="/", env={**GIT_ENV, "HOME": home}, **as_user)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Refused(f"the git config {shown(vm.path)}'s repository reads can't be read: {error}") from None
+    if ran.returncode != 0:
+        why = ran.stderr.decode("utf-8", "replace").strip()[-200:] or f"exit {ran.returncode}"
+        raise Refused(f"the git config {shown(vm.path)}'s repository reads isn't one git can read: {why}")
+    names = ran.stdout.decode("utf-8", "replace").split("\0")
+    # The project's own, read as itself too: git reads it only while it takes .git for a repository, which a VM that
+    # took HEAD away keeps it from now, and not once the user puts it back.
+    config = os.open(f"{vm.path}/.git/config", broker.FILE)
+    try:
+        names += broker.config_names(config, vm.path)
+    finally:
+        os.close(config)
+    for name in names:
+        if DRIVER.fullmatch(name):
+            raise Refused(
+                f"the git config {shown(vm.path)}'s repository reads defines {name}: an attribute its VM chose, in a "
+                ".gitattributes, its index or a commit, would have the host's git run it"
+            )
 
 
 def repository(where, names):
@@ -437,6 +477,7 @@ def unroute(zone, project, conf_path):
         if vm.status() is not None:
             raise Refused(f"{vm.container} is still there after it was stopped")
         check(vm)
+        drivers(vm, home_of(user))
         rewrite(conf, project)
         try:
             still = project in broker.routed_projects(conf)
