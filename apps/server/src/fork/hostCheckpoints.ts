@@ -163,22 +163,19 @@ const ignoredIn = Effect.fnUntraced(function* (call: Call, gitDir: string, at: s
     Effect.sync(() => NodePath.join(gitDir, `invz-ignores-${NodeCrypto.randomUUID()}.index`)),
     (index) =>
       Effect.gen(function* () {
-        const head = yield* ran(call, gitDir, [
-          "rev-parse",
-          "--verify",
-          "--quiet",
-          `${VM_HEAD}^{tree}`,
-        ]);
-        // None before a fetch: then no file is tracked, and one an ignore names is left out with the rest.
+        // None before a fetch: then no file is tracked, and one an ignore names is left out with the rest. Asked by the
+        // ref alone, as a ref whose tree is gone resolves no more than one that isn't there.
+        const head = yield* ran(call, gitDir, ["show-ref", "--verify", "--quiet", VM_HEAD]);
+        if (head.code !== 0 && head.code !== 1) {
+          return {
+            kind: "refused",
+            reason: `whether the VM's HEAD was fetched can't be told: ${firstLines(head.stderr)}`,
+          } as const;
+        }
         if (head.code === 0) {
-          const read = yield* ran(
-            call,
-            gitDir,
-            ["read-tree", head.stdout.toString("utf8").trim()],
-            {
-              env: { GIT_INDEX_FILE: index },
-            },
-          );
+          const read = yield* ran(call, gitDir, ["read-tree", `${VM_HEAD}^{tree}`], {
+            env: { GIT_INDEX_FILE: index },
+          });
           if (read.code !== 0) {
             return {
               kind: "refused",

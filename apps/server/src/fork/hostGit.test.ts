@@ -2008,6 +2008,41 @@ describe("a routed project's checkpoints read nothing in place", () => {
   );
 });
 
+describe("a routed capture never takes a fetch it can't read for none", () => {
+  it.effect("the VM's HEAD, fetched, its tree gone: the capture is refused", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+      git(w.root, "init", "-q", "--bare", host);
+      const hostGit = (...args: ReadonlyArray<string>) => git(w.root, "--git-dir", host, ...args);
+      // A fetched HEAD whose commit names a tree the host's repository no longer has.
+      const blob = NodeChildProcess.execFileSync(
+        "git",
+        ["--git-dir", host, "hash-object", "-w", "--stdin"],
+        {
+          input: "tracked\n",
+          encoding: "utf8",
+        },
+      ).trim();
+      const tree = NodeChildProcess.execFileSync("git", ["--git-dir", host, "mktree"], {
+        input: `100644 blob ${blob}\ttracked.log\n`,
+        encoding: "utf8",
+      }).trim();
+      hostGit("update-ref", "refs/invz/vm/HEAD", hostGit("commit-tree", tree, "-m", "vm"));
+      NodeFS.rmSync(NodePath.join(host, "objects", tree.slice(0, 2), tree.slice(2)));
+      const exit = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+        Effect.exit(
+          checkpoints.captureCheckpoint({
+            cwd: w.project,
+            checkpointRef: CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1"),
+          }),
+        ),
+      );
+      refusal(exit, /the VM's HEAD, as last fetched, can't be read/);
+    }),
+  );
+});
+
 describe("a routed project's checkpoint read-backs are the driver's own", () => {
   it.effect(
     "each gives what the driver's gives, for the same checkpoints of a project no route names",
