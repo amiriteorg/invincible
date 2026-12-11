@@ -116,6 +116,27 @@ describe("the host's own repository for a routed project", () => {
       }),
   );
 
+  it.effect(
+    "its folder, already there, is made the user's alone; a link there is refused, nothing made where it leads",
+    () =>
+      Effect.gen(function* () {
+        const h = home();
+        const repos = NodePath.join(h, ".invz", "repos");
+        NodeFS.mkdirSync(repos, { recursive: true });
+        NodeFS.chmodSync(repos, 0o755);
+        assert.equal((yield* makeHostRepository(hostRepositoryPath(h, "/p"), "sha1")).kind, "made");
+        assert.equal(NodeFS.statSync(repos).mode & 0o777, 0o700);
+        const other = home();
+        const elsewhere = NodePath.join(other, "elsewhere");
+        NodeFS.mkdirSync(elsewhere);
+        NodeFS.mkdirSync(NodePath.join(other, ".invz"));
+        NodeFS.symlinkSync(elsewhere, NodePath.join(other, ".invz", "repos"));
+        const linked = yield* makeHostRepository(hostRepositoryPath(other, "/p"), "sha1");
+        assert.equal(linked.kind, "refused", JSON.stringify(linked));
+        assert.deepStrictEqual(NodeFS.readdirSync(elsewhere), []);
+      }),
+  );
+
   it.effect("an import fast-import refuses leaves no crash report in the repository", () =>
     Effect.gen(function* () {
       const gitDir = hostRepositoryPath(home(), "/p");

@@ -96,10 +96,18 @@ const git = (
     return Effect.sync(() => child.kill("SIGKILL"));
   });
 
-/** Why the folder at `path` can't be made the user's alone, or null once it is. */
-const madeFolder = (path: string) => {
+/**
+ * Why the folder at `path` can't be made `uid`'s alone, or null once it is: one already there is made 0700, and refused
+ * where it's a link or another's.
+ */
+const madeFolder = (path: string, uid: number | undefined) => {
   try {
     NodeFS.mkdirSync(path, { recursive: true, mode: 0o700 });
+    const stat = NodeFS.lstatSync(path);
+    if (!stat.isDirectory())
+      return `${path} isn't a folder of its own, but ${stat.isSymbolicLink() ? "a link" : "a file"}`;
+    if (uid !== undefined && stat.uid !== uid) return `${path} isn't the user's`;
+    if ((stat.mode & 0o777) !== 0o700) NodeFS.chmodSync(path, 0o700);
     return null;
   } catch (error) {
     return `${path} can't be made: ${String(error)}`;
@@ -114,7 +122,7 @@ export const makeHostRepository = Effect.fnUntraced(function* (
   gitDir: string,
   format: "sha1" | "sha256",
 ) {
-  const unmade = madeFolder(NodePath.dirname(gitDir));
+  const unmade = madeFolder(NodePath.dirname(gitDir), yield* HostProcess.UserId);
   if (unmade !== null) return { kind: "refused", reason: unmade } as const;
   // GIT_DIR names it: init makes it there.
   const made = yield* git(gitDir, ["init", "--quiet", "--bare", `--object-format=${format}`]);
