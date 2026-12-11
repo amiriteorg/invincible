@@ -134,6 +134,10 @@ fi
 # made as that user, so root never writes into the zone's home.
 runuser -u "$ZONE_USER" -- mkdir -p -m 750 "/home/$ZONE_USER/projects"
 runuser -u "$ZONE_USER" -- mkdir -p -m 750 "/home/$ZONE_USER/projects/.worktrees"
+# The zone's git, in its terminals and agents and the workflows', takes no bare repository it isn't named (--git-dir,
+# GIT_DIR), as T3's own git doesn't: one a VM left in a project, which unroute.py refuses too, would have git run in it
+# read its config (fork/adr/0006). Its user's own config, written as that user.
+runuser -u "$ZONE_USER" -- git -C / config --file "/home/$ZONE_USER/.gitconfig" safe.bareRepository explicit
 bash "$HERE/vm/install.sh"
 for unit in vm.socket vm@.service vm.slice; do
   sed -e "s#@ZONE@#$INVAPP_ZONE#g" "$HERE/vm/invz-$unit" > "/etc/systemd/system/.invz-$INVAPP_ZONE-$unit"

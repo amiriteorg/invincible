@@ -2166,6 +2166,60 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "the zone's git, as setup.sh sets it, takes no bare repository it isn't named: one a VM left runs nothing of its config",
+  () => {
+    NodeAssert.match(
+      NodeFS.readFileSync(NodePath.join(HERE, "../setup.sh"), "utf8"),
+      /^runuser -u "\$ZONE_USER" -- git -C \/ config --file "\/home\/\$ZONE_USER\/\.gitconfig" safe\.bareRepository explicit$/m,
+    );
+    const dir = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-bare-")),
+    );
+    try {
+      const home = NodePath.join(dir, "home");
+      NodeFS.mkdirSync(home);
+      const evil = NodePath.join(dir, "project/sub/evil");
+      const ran = NodePath.join(dir, "ran");
+      const git = (cwd: string, ...args: string[]) =>
+        NodeChildProcess.spawnSync("git", args, {
+          cwd,
+          encoding: "utf8",
+          env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, GIT_CONFIG_NOSYSTEM: "1" },
+        });
+      NodeAssert.equal(git(dir, "init", "--quiet", "--bare", evil).status, 0);
+      for (const [key, value] of [
+        ["core.bare", "false"],
+        ["core.worktree", ".."],
+        ["core.fsmonitor", `touch '${ran}'; false`],
+      ]) {
+        NodeAssert.equal(git(evil, "config", key, value).status, 0);
+      }
+      // As any git, run in it: it takes the folder for a repository, and runs the VM's program.
+      git(evil, "status");
+      NodeAssert.ok(NodeFS.existsSync(ran), "git ran the VM's fsmonitor");
+      NodeFS.rmSync(ran);
+      NodeAssert.equal(
+        git(
+          dir,
+          "config",
+          "--file",
+          NodePath.join(home, ".gitconfig"),
+          "safe.bareRepository",
+          "explicit",
+        ).status,
+        0,
+      );
+      const refused = git(evil, "status");
+      NodeAssert.notEqual(refused.status, 0);
+      NodeAssert.match(refused.stderr, /cannot use bare repository/);
+      NodeAssert.ok(!NodeFS.existsSync(ran), "git ran nothing of the VM's");
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test(
   "unroute.py touches nothing for a project its route file doesn't route, or while that file can't be trusted",
   ONLY_LINUX,
   async () => {
