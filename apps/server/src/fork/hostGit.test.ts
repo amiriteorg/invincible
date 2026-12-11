@@ -1747,24 +1747,28 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
   );
 
   it.effect(
-    "git before 2.32, which follows a link where a .gitignore is, refuses the capture",
+    "git before 2.36 refuses the capture: before 2.32 it follows a link where a .gitignore is, before 2.36 it can't sync",
     () =>
       Effect.gen(function* () {
-        const w = world();
-        const bin = standInGit(w.root, `*" --version "*) echo 'git version 2.31.8'; exit 0`);
-        const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
-        const exit = yield* Effect.acquireUseRelease(
-          Effect.sync(() => pathFirst(bin)),
-          () =>
-            withCheckpoints(w.routeFile, (checkpoints) =>
-              Effect.exit(checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref })),
+        for (const version of ["2.31.8", "2.35.9"]) {
+          const w = world();
+          const bin = standInGit(w.root, `*" --version "*) echo 'git version ${version}'; exit 0`);
+          const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+          const exit = yield* Effect.acquireUseRelease(
+            Effect.sync(() => pathFirst(bin)),
+            () =>
+              withCheckpoints(w.routeFile, (checkpoints) =>
+                Effect.exit(checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref })),
+              ),
+            (putBack) => Effect.sync(putBack),
+          );
+          refusal(
+            exit,
+            new RegExp(
+              `git version ${version.replaceAll(".", "\\.")}, can't capture .*: it needs git 2\\.36 or later`,
             ),
-          (putBack) => Effect.sync(putBack),
-        );
-        refusal(
-          exit,
-          /git version 2\.31\.8, follows a link where .*: a routed capture needs git 2\.32/,
-        );
+          );
+        }
       }),
   );
 

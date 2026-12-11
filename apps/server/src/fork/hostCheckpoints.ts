@@ -159,7 +159,7 @@ const ignoredIn = Effect.fnUntraced(function* (call: Call, gitDir: string, at: s
   const version = yield* ran(call, gitDir, ["--version"]);
   const tooOld = gitVersionVerdict(
     version.stdout.toString("utf8").trim() || version.stderr.trim(),
-  ).ignoresTooOld;
+  ).captureTooOld;
   if (tooOld !== null) return { kind: "refused", reason: tooOld } as const;
   return yield* Effect.acquireUseRelease(
     Effect.sync(() => NodePath.join(gitDir, `invz-ignores-${NodeCrypto.randomUUID()}.index`)),

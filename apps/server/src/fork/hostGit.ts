@@ -381,9 +381,9 @@ const atLeast = (version: ReadonlyArray<number>, [major, minor]: readonly [numbe
   version[0]! > major || (version[0] === major && version[1]! >= minor);
 // Git 2.54 and later also run the hooks a config names (`hook.<name>.command`), whatever core.hooksPath says.
 const CONFIGURED_HOOKS_SINCE = [2, 54] as const;
-// The first git to open a worktree's .gitignore with no link followed: an older one takes what a link there names for
-// the project's own patterns, wherever it is.
-const IGNORES_NO_LINK_SINCE = [2, 32] as const;
+// What a routed capture needs of git: 2.32 opens a worktree's .gitignore with no link followed (an older one takes what a
+// link there names for the project's own patterns), and 2.36 brought core.fsync, which its writes rely on.
+const CAPTURE_SINCE = [2, 36] as const;
 
 interface Probed {
   readonly code: number | null;
@@ -417,13 +417,13 @@ const execGit = (args: ReadonlyArray<string>, options: NodeChildProcess.ExecFile
 
 /**
  * What a git, by its `git --version`, can do in a routed repository: why it can't, whether it runs config's hooks, and
- * why it can't list what a routed project's folder ignores (hostCheckpoints.ts).
+ * why it can't capture a routed project's checkpoint (hostCheckpoints.ts).
  */
 export const gitVersionVerdict = (text: string) => {
   const version = versionOf(text);
   const unread = `git's version can't be read from "${text}"`;
   const [needMajor, needMinor] = ATTR_SOURCE_SINCE;
-  const [ignoresMajor, ignoresMinor] = IGNORES_NO_LINK_SINCE;
+  const [captureMajor, captureMinor] = CAPTURE_SINCE;
   return {
     tooOld:
       version === null
@@ -432,12 +432,12 @@ export const gitVersionVerdict = (text: string) => {
           ? null
           : `this host's git, ${text}, reads a worktree's attributes whatever it's told: it needs git ${needMajor}.${needMinor} or later`,
     configuredHooks: version !== null && atLeast(version, CONFIGURED_HOOKS_SINCE),
-    ignoresTooOld:
+    captureTooOld:
       version === null
         ? unread
-        : atLeast(version, IGNORES_NO_LINK_SINCE)
+        : atLeast(version, CAPTURE_SINCE)
           ? null
-          : `this host's git, ${text}, follows a link where a worktree's .gitignore is: a routed capture needs git ${ignoresMajor}.${ignoresMinor} or later`,
+          : `this host's git, ${text}, can't capture a routed checkpoint: it needs git ${captureMajor}.${captureMinor} or later, which opens a worktree's .gitignore with no link followed (2.32) and syncs what a checkpoint writes (core.fsync, 2.36)`,
   };
 };
 
