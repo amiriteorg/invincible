@@ -274,7 +274,7 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "--git-upload-pack asks for git upload-pack --strict <project> alone, in the project, with the route's env and none passed",
+  "--git-upload-pack asks for git upload-pack --strict <project>/.git alone, in the project, with the route's env and none passed",
   NEEDS_PYTHON,
   async () => {
     const w = world();
@@ -289,7 +289,7 @@ NodeTest.test(
         op: "exec",
         project: w.project,
         cwd: w.project,
-        argv: ["git", "upload-pack", "--strict", w.project],
+        argv: ["git", "upload-pack", "--strict", NodePath.join(w.project, ".git")],
         tty: false,
         hostHardened: true,
       });

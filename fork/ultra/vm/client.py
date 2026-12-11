@@ -7,7 +7,7 @@
 # The route file is root's (/etc/invz-<zone>/vm-route.json): {"socket": ..., "routes": [{"project", "argv", "env", "pass"}]}.
 # The command is the project's entry's argv, run in the folder this was started in, which must be the project or its
 # worktrees; its environment is the entry's env, and the variables its pass names, from this process's own: nothing else.
-# With --git-upload-pack it is `git upload-pack --strict <project>` alone, in the project, with the entry's env and none
+# With --git-upload-pack it is `git upload-pack --strict <project>/.git` alone, in the project, with the entry's env and none
 # passed: what the host's own repository fetches the VM's commits through (fork/adr/0006, git-remote-invz).
 # It asks the zone's broker (broker.py) for it in one line and, once answered, speaks the supervisor's frames (sv.py): its
 # stdin goes as I and its end as C; O and X come back as stdout and stderr, Z as its exit. SIGTERM, SIGINT or SIGHUP send K
@@ -160,7 +160,8 @@ def main(argv):
     except Refused as why:
         refuse(why)
     if upload_pack:
-        command, keys, cwd = ["git", "upload-pack", "--strict", project], [], project
+        # --strict takes no folder for its git directory: the project's own .git, named.
+        command, keys, cwd = ["git", "upload-pack", "--strict", os.path.join(project, ".git")], [], project
     else:
         cwd = os.getcwd()
         worktrees = os.path.join(os.path.dirname(project), ".worktrees", os.path.basename(project))
