@@ -18,6 +18,11 @@ still applies. Where it and this file differ, this file wins. The bar is the own
   reset or force-push a branch you have pushed, and never stash, clean or discard work that isn't yours.
 - **Baseline first.** Before changing anything, run the checks you will rely on (`fork/upstream-merge.sh --check` and the
   tests near your change) and record what already fails as pre-existing.
+- **Red on a Mac only.** Two of upstream's tests fail on macOS and pass on Linux, whose CI is authoritative; they're
+  upstream's, so they stay as they are. `GitVcsDriverCore.test.ts`'s "runs background Git in its own lane…": on darwin,
+  `resolveSpawnCommand` awaits real filesystem I/O before each spawn, which the test's `TestClock` doesn't wait for.
+  `GitVcsDriver.test.ts`'s three "checkpoint bulk staging cleans operation-owned packs…": darwin's durable writes add
+  `core.fsyncMethod=batch`, so git nests the bulk pack in `tmp_objdir-bulk-fsync-*`, not where the tests look.
 - **Smallest change, red first.** Fix the cause with the smallest change that does it. A change in behaviour comes with a
   test shown failing before it and passing after. Never skip, delete or loosen a test, or edit expected output, to get
   green.
