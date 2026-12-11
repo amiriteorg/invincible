@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 import pwd
+import re
 import stat
 import sys
 
@@ -45,9 +46,11 @@ NOT_IN_GIT = {
     "objects/info/alternates": "git would read objects from where it names as the project's own",
     "objects/info/http-alternates": "git would read objects from where it names as the project's own",
 }
+# A lone surrogate, as a route file may hold (\ud800, which the server takes), has no UTF-8: written back as its escape.
+SURROGATE = re.compile("[\ud800-\udfff]")
 # What an operation in progress keeps in a git folder, the project's or a worktree's, which the VM wrote: what it does
 # next (an exec in a rebase's todo list, say) runs on the host at the user's next --continue.
-IN_PROGRESS = ("rebase-merge", "rebase-apply", "sequencer", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG")
+IN_PROGRESS =("rebase-merge", "rebase-apply", "sequencer", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG")
 # The names that make a folder one git, run in it, takes for a repository of its own, and reads the config of: HEAD,
 # with objects and refs, or a commondir naming where they are (setup.c, is_git_directory).
 REPOSITORY = {"HEAD", "objects", "refs", "commondir"}
@@ -359,7 +362,8 @@ def rewrite(conf, project):
     data, held = broker.route_file(conf)
     data["routes"] = [one for one in data["routes"] if one["project"] != project]
     # As UTF-8, not \u escapes, which could make a file within the bound one past it; and no Infinity, which isn't JSON.
-    text = (json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode()
+    text = json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False)
+    text = (SURROGATE.sub(lambda one: f"\\u{ord(one.group()):04x}", text) + "\n").encode()
     if len(text) > broker.ROUTE_MAX:
         raise Refused(
             f"the zone's route file {route}, written again without the route, would be {len(text)} bytes, more than "

@@ -2467,6 +2467,31 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a lone surrogate in a route that stays, which the server takes, is written back as its escape, the same string",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      // JSON.stringify writes it as \ud800, as root's file may hold it.
+      const kept = {
+        project: `${t1.projects}/proj2`,
+        argv: ["true"],
+        env: { A: "\ud800", B: "é" },
+      };
+      t1.route([{ project: `${t1.projects}/proj`, argv: ["true"] }, kept]);
+      const done = await unroute(t1, `${t1.projects}/proj`);
+      NodeAssert.equal(done.code, 0, done.err);
+      const text = NodeFS.readFileSync(t1.routeFile, "utf8");
+      NodeAssert.match(text, /"A": "\\ud800"/);
+      NodeAssert.match(text, /"B": "é"/);
+      NodeAssert.deepEqual((JSON.parse(text) as { routes: unknown }).routes, [kept]);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
   "what fails once the route file is renamed over is said as that: the route is out, exit 74, never 'the route stays'",
   ONLY_LINUX,
   async () => {
