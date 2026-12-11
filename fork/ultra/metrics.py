@@ -289,8 +289,8 @@ def report(db, days):
     prompts = wakes = rooms = 0
     for index, (thread, created_at, wake, created_by, source, scheduled, posted) in enumerate(messages):
         moment = when(created_at)
-        # The owner's message to a keeper-less bot room (bots.send posts it run-lessly, keeperlessRoomGuard.ts names the
-        # room): recorded room activity, which may or may not start a bot, on its own line and not an intervention.
+        # A user post to a keeper-less bot room (keeperlessRoomGuard.ts names the room): the owner's bots.send, or a
+        # workflow's own user post, not told apart. Room activity that may or may not start a bot; not an intervention.
         if posted and created_by == "user" and not scheduled and within(moment):
             rooms += 1
         if family(thread) is None or not within(moment):
@@ -396,8 +396,8 @@ def report(db, days):
         f"interventions per completed task, B: {ratio(interventions, len(finished_tasks), interventions, 2)}",
         f"completed bot tasks (bot workflow runs that ended completed in the window): {len(bot_tasks)}",
         f"answered asks of those bot tasks: {bot_answered}",
-        f"owner messages to bot rooms (recorded room activity, not counted as interventions): {rooms}",
-        f"owner messages per bot task: {ratio(rooms, len(bot_tasks), rooms, 2)}",
+        f"user posts to bot rooms (recorded room activity, the owner's or a workflow's; not counted as interventions): {rooms}",
+        f"user posts to bot rooms per bot task: {ratio(rooms, len(bot_tasks), rooms, 2)}",
         "interventions per completed task, A with bot tasks:"
         f" {ratio(interventions, len(settled_tasks) + len(bot_tasks), interventions, 2)}",
         "interventions per completed task, B with bot tasks:"
