@@ -9,3 +9,16 @@ export function KeeperlessRoomNote() {
     </Text>
   );
 }
+
+/** The copy a keeper-less room shows in place of a thread's; undefined for every other thread. */
+export function keeperlessRoomCopy(keeperlessRoom: boolean | undefined) {
+  return keeperlessRoom === true
+    ? {
+        // Its send takes text only, and no agent answers there.
+        // Short enough for the compact row beside the note, which already names the bots.
+        placeholder: "Message the room",
+        emptyTitle: "No messages yet",
+        emptyDetail: "Messages here go to this room's bots.",
+      }
+    : undefined;
+}
