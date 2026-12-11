@@ -16,15 +16,15 @@ import { createDevRunnerEnv } from "./dev-runner.ts";
 // runs that build; the dev runner speaks T3CODE_*, and the desktop's dev launcher passes both.
 
 // Every T3CODE_* name the desktop's main process reads, as its source spells them.
-const desktopReads = (): ReadonlyArray<string> => {
-  const names = new Set<string>();
-  const walk = (dir: string) => {
+const desktopReads = () => {
+  const names = new Set();
+  const walk = (dir) => {
     for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
       const path = NodePath.join(dir, entry.name);
       if (entry.isDirectory()) walk(path);
       else if (entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts")) {
         for (const match of NodeFS.readFileSync(path, "utf8").matchAll(/"(T3CODE_[A-Z0-9_]+)"/g)) {
-          names.add(match[1]!);
+          names.add(match[1]);
         }
       }
     }
@@ -62,7 +62,7 @@ it.layer(NodeServices.layer)("dev:desktop's environment (fork)", (it) => {
           for (const upstreamName of read) {
             const value = runnerEnv[upstreamName];
             if (value === undefined) continue;
-            const rebrandedName = JSON.parse(rebrand(`"${upstreamName}"`)) as string;
+            const rebrandedName = JSON.parse(rebrand(`"${upstreamName}"`));
             assert.equal(launchEnv[rebrandedName], value, `${rebrandedName} for ${upstreamName}`);
           }
           assert.equal(launchEnv[`${ENV_PREFIX}PORT`], runnerEnv.T3CODE_PORT);
