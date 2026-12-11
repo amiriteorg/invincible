@@ -1109,6 +1109,35 @@ describe("a checkpoint the archive holds, once its project is unrouted", () => {
     }),
   );
 
+  it.effect(
+    "the file transport alone, over the project's own config: a rewrite of the archive to http it allows is refused",
+    () =>
+      Effect.gen(function* () {
+        const h = home();
+        const project = NodePath.join(h, "project");
+        const projectGit = NodePath.join(project, ".git");
+        NodeFS.mkdirSync(project);
+        NodeChildProcess.execFileSync("git", ["init", "-q", project], { env: OWN_GIT_ENV });
+        const archive = hostRepositoryPath(h, project);
+        yield* makeHostRepository(archive, "sha1");
+        // The user's own, in the project's config: http allowed by name, over the fetch's default of never, and the
+        // archive's path rewritten to an address there.
+        git(projectGit, "config", "protocol.http.allow", "always");
+        git(projectGit, "config", "url.http://127.0.0.1:9/archive.git.insteadOf", archive);
+        const fetched = yield* fetchFromArchive({
+          gitDir: archive,
+          project,
+          ref: "refs/t3/checkpoints/thread/turn/1",
+          deadline: "1 minute",
+        });
+        assert.equal(fetched.kind, "refused");
+        assert.match(
+          fetched.kind === "refused" ? fetched.reason : "",
+          /transport 'http' not allowed/,
+        );
+      }),
+  );
+
   it.effect("a ref the archive doesn't give is refused, and nothing is fetched", () =>
     Effect.gen(function* () {
       const h = home();

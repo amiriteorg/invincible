@@ -374,16 +374,23 @@ export const fetchFromArchive = Effect.fnUntraced(function* (input: {
     } as const;
   }
   const deadline = Duration.fromInputUnsafe(input.deadline);
-  const run = yield* git(NodePath.join(input.project, ".git"), [
-    ...ARCHIVE_FETCH.flatMap(([key, value]) => ["-c", `${key}=${value}`]),
-    "fetch",
-    "--quiet",
-    "--no-tags",
-    "--no-write-fetch-head",
-    "--no-recurse-submodules",
-    input.gitDir,
-    `+${input.ref}:${input.ref}`,
-  ]).pipe(Effect.timeoutOption(deadline));
+  const run = yield* git(
+    NodePath.join(input.project, ".git"),
+    [
+      ...ARCHIVE_FETCH.flatMap(([key, value]) => ["-c", `${key}=${value}`]),
+      "fetch",
+      "--quiet",
+      "--no-tags",
+      "--no-write-fetch-head",
+      "--no-recurse-submodules",
+      input.gitDir,
+      `+${input.ref}:${input.ref}`,
+    ],
+    undefined,
+    // Over any config's protocol.<name>.allow, which the project's own may set and its command line's
+    // protocol.allow, a default, doesn't: the file transport alone, wherever a rewrite sends it.
+    { GIT_ALLOW_PROTOCOL: "file" },
+  ).pipe(Effect.timeoutOption(deadline));
   if (Option.isNone(run)) {
     return {
       kind: "refused",
