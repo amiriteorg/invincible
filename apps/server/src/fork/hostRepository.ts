@@ -260,12 +260,13 @@ function fastImportStream(
 const REF = /^refs\/[A-Za-z0-9._/-]+$/;
 
 /**
- * Over git's command line for a write a checkpoint relies on (its import, a copy of its ref), as GitVcsDriver's own
- * checkpoint writes: objects and refs synced before git ends, so a checkpoint reported made outlives a crash.
+ * Over git's command line for a write a checkpoint relies on (its import, a copy of its ref): objects, a pack's index
+ * (pack-metadata, which GitVcsDriver's own flags leave out) and refs synced before git ends, so a checkpoint reported
+ * made outlives a crash. A pack whose index was lost can't be read.
  */
 export const durableWrite = (platform: NodeJS.Platform) => [
   "-c",
-  "core.fsync=objects,reference",
+  "core.fsync=objects,pack-metadata,reference",
   "-c",
   "core.fsyncMethod=fsync",
   ...(platform === "darwin" || platform === "win32" ? ["-c", "core.fsyncMethod=batch"] : []),

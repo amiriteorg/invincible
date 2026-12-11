@@ -2053,7 +2053,7 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
       }),
   );
 
-  it.effect("write their objects and refs to disk before git ends, as the driver's own do", () =>
+  it.effect("write their objects, their packs' indexes and refs to disk before git ends", () =>
     Effect.gen(function* () {
       const w = world();
       const logged = NodePath.join(w.root, "git-args.log");
@@ -2082,7 +2082,7 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
         const line = lines.find((one) => one.includes(` ${command} `));
         assert.match(
           line ?? `no ${command}`,
-          /-c core\.fsync=objects,reference -c core\.fsyncMethod=fsync /,
+          /-c core\.fsync=objects,pack-metadata,reference -c core\.fsyncMethod=fsync /,
         );
       }
     }),
