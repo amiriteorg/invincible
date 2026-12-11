@@ -8,8 +8,12 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -42,6 +46,15 @@ afterAll(() => {
     else process.env[name] = value;
   }
 });
+
+/** PATH with `bin` first, for a stand-in git a test puts there: set, and a way to put it back. */
+const pathFirst = (bin: string) => {
+  const was = process.env.PATH;
+  process.env.PATH = `${bin}:${was ?? "/usr/bin:/bin"}`;
+  return () => {
+    process.env.PATH = was;
+  };
+};
 
 const git = (cwd: string, ...args: ReadonlyArray<string>) =>
   NodeChildProcess.execFileSync(
@@ -161,6 +174,312 @@ describe("host git in a routed project needs git 2.41", () => {
     assert.isNull(gitVersionVerdict("git version 2.41.0").tooOld);
     assert.isNull(gitVersionVerdict("git version 3.0.0").tooOld);
   });
+});
+
+describe("the host's own config a routed call keeps is read as git reads it for the repository", () => {
+  it.effect("its includeIf gitdir rules too, and again once a file it includes changes", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const included = NodePath.join(w.root, "projects.gitconfig");
+      NodeFS.writeFileSync(included, "[core]\n\tsshCommand = ssh -i first-key\n");
+      const routed = yield* hostGit(w.routeFile);
+      const sshCommand = routed
+        .run(w.project, ["config", "--get", "core.sshCommand"])
+        .pipe(Effect.map(({ stdout }) => stdout.trim()));
+      const said = yield* Effect.gen(function* () {
+        NodeFS.writeFileSync(
+          USER_CONFIG,
+          `${IDENTITY}[includeIf "gitdir:${w.projects}/"]\n\tpath = ${included}\n`,
+        );
+        const first = yield* sshCommand;
+        // The included file alone changes; the user's own stays as it was.
+        NodeFS.writeFileSync(included, "[core]\n\tsshCommand = ssh -i second-key\n");
+        return [first, yield* sshCommand];
+      }).pipe(Effect.ensuring(Effect.sync(() => NodeFS.writeFileSync(USER_CONFIG, IDENTITY))));
+      assert.deepStrictEqual(said, ["ssh -i first-key", "ssh -i second-key"]);
+    }),
+  );
+
+  it.effect(
+    "never by a worktree's folder, which the VM names: a call where its name would change it is refused",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        // Whoever makes a worktree names the folder git keeps for it under .git/worktrees: the VM, for its own.
+        const [evil, fine] = ["evil", "fine"].map((name) => {
+          const worktree = NodePath.join(w.projects, ".worktrees", "web", name);
+          git(w.project, "worktree", "add", "-q", "-b", name, worktree);
+          return worktree;
+        });
+        // What a call keeps of the host's own (a helper, the ssh command), and what git takes from the user's config
+        // itself: a header it sends with each request over http.
+        const picked = NodePath.join(w.root, "evil.gitconfig");
+        NodeFS.writeFileSync(
+          picked,
+          "[credential]\n\thelper = !evil-helper\n[core]\n\tsshCommand = ssh -i evil-key\n[http]\n\textraHeader = Authorization: Bearer evil-token\n",
+        );
+        const routed = yield* hostGit(w.routeFile);
+        const header = (worktree: string) =>
+          Effect.exit(routed.run(worktree, ["config", "--get", "http.extraHeader"]));
+        const exits = yield* Effect.gen(function* () {
+          NodeFS.writeFileSync(
+            USER_CONFIG,
+            `${IDENTITY}[includeIf "gitdir:**/evil"]\n\tpath = ${picked}\n`,
+          );
+          return [yield* header(evil!), yield* header(fine!)] as const;
+        }).pipe(Effect.ensuring(Effect.sync(() => NodeFS.writeFileSync(USER_CONFIG, IDENTITY))));
+        const [inEvil, inFine] = exits;
+        refusal(inEvil, /isn't the same for .*\/\.git\/worktrees\/evil as for .*\/web\/\.git: /);
+        // A worktree whose folder's name changes nothing runs: no header is the user's there.
+        assert.deepStrictEqual(
+          inFine._tag === "Success" ? [Number(inFine.value.exitCode), inFine.value.stdout] : inFine,
+          [1, ""],
+        );
+      }),
+  );
+
+  it.effect(
+    "its hasconfig rules by remotes the host wrote: one the VM could write refuses the call",
+    () =>
+      Effect.gen(function* () {
+        // The VM writes .git but its config: a remote it names reaches git only through a config.worktree, or a file
+        // the repository's config includes.
+        for (const where of ["config.worktree", "an include"] as const) {
+          const w = world();
+          const key = NodePath.join(w.root, "work.gitconfig");
+          NodeFS.writeFileSync(key, "[core]\n\tsshCommand = ssh -i work-key\n");
+          const vmWritten = NodePath.join(
+            w.project,
+            ".git",
+            where === "config.worktree" ? "config.worktree" : "vm.gitconfig",
+          );
+          NodeFS.writeFileSync(
+            vmWritten,
+            '[remote "origin"]\n\turl = https://example.com/work/web\n',
+          );
+          if (where === "config.worktree")
+            git(w.project, "config", "extensions.worktreeConfig", "true");
+          else git(w.project, "config", "include.path", "vm.gitconfig");
+          const routed = yield* hostGit(w.routeFile);
+          const exit = yield* Effect.gen(function* () {
+            NodeFS.writeFileSync(
+              USER_CONFIG,
+              `${IDENTITY}[includeIf "hasconfig:remote.*.url:https://example.com/work/**"]\n\tpath = ${key}\n`,
+            );
+            return yield* Effect.exit(
+              routed.run(w.project, ["config", "--get", "core.sshCommand"]),
+            );
+          }).pipe(Effect.ensuring(Effect.sync(() => NodeFS.writeFileSync(USER_CONFIG, IDENTITY))));
+          refusal(
+            exit,
+            where === "config.worktree"
+              ? /config\.worktree is a worktree's own config, which its VM could write/
+              : /\.git\/config includes other files \(include\.path\), which its VM could write/,
+          );
+        }
+      }),
+  );
+
+  it.effect("for each call, though no file it was read from changes", () =>
+    Effect.gen(function* () {
+      for (const what of ["remote", "file"] as const) {
+        const w = world();
+        const key = NodePath.join(w.root, "key.gitconfig");
+        const keyed = "[core]\n\tsshCommand = ssh -i the-key\n";
+        if (what === "remote") NodeFS.writeFileSync(key, keyed);
+        const routed = yield* hostGit(w.routeFile);
+        const sshCommand = routed
+          .run(w.project, ["config", "--get", "core.sshCommand"])
+          .pipe(Effect.map(({ stdout }) => stdout.trim()));
+        const said = yield* Effect.gen(function* () {
+          NodeFS.writeFileSync(
+            USER_CONFIG,
+            IDENTITY +
+              (what === "remote"
+                ? `[includeIf "hasconfig:remote.*.url:https://example.com/work/**"]\n\tpath = ${key}\n`
+                : `[include]\n\tpath = ${key}\n`),
+          );
+          const first = yield* sshCommand;
+          // The repository gets the remote that selects the include (in its own config, which the VM can't write), or
+          // the file the include names is made.
+          if (what === "remote") {
+            git(w.project, "remote", "add", "origin", "https://example.com/work/web.git");
+          } else NodeFS.writeFileSync(key, keyed);
+          return [first, yield* sshCommand];
+        }).pipe(Effect.ensuring(Effect.sync(() => NodeFS.writeFileSync(USER_CONFIG, IDENTITY))));
+        assert.deepStrictEqual(said, ["ssh", "ssh -i the-key"], what);
+      }
+    }),
+  );
+
+  it.effect(
+    "none of it chosen by the branch the VM checks out: an includeIf onbranch refuses",
+    () =>
+      Effect.gen(function* () {
+        // The user's deploy key, scoped to the branch they release from: in their own config, or a file it includes.
+        for (const where of ["own", "included"] as const) {
+          const w = world();
+          const deploy = NodePath.join(w.root, "deploy.gitconfig");
+          NodeFS.writeFileSync(deploy, "[core]\n\tsshCommand = ssh -i deploy-key\n");
+          const byBranch = `[includeIf "onbranch:release"]\n\tpath = ${deploy}\n`;
+          const included = NodePath.join(w.root, "included.gitconfig");
+          NodeFS.writeFileSync(included, byBranch);
+          // The VM checks that branch out: it writes the repository's HEAD.
+          git(w.project, "checkout", "-q", "-b", "release");
+          const routed = yield* hostGit(w.routeFile);
+          const exit = yield* Effect.gen(function* () {
+            NodeFS.writeFileSync(
+              USER_CONFIG,
+              IDENTITY + (where === "own" ? byBranch : `[include]\n\tpath = ${included}\n`),
+            );
+            return yield* Effect.exit(
+              routed.run(w.project, ["config", "--get", "core.sshCommand"]),
+            );
+          }).pipe(Effect.ensuring(Effect.sync(() => NodeFS.writeFileSync(USER_CONFIG, IDENTITY))));
+          const file = (where === "own" ? USER_CONFIG : included).replace(
+            /[.*+?^${}()|[\]\\]/g,
+            "\\$&",
+          );
+          refusal(exit, new RegExp(`${file} has includeif\\.onbranch:release\\.path,`));
+        }
+      }),
+  );
+});
+
+describe("a routed call's deadline covers its placement", () => {
+  it.effect("a probe placing it that never answers refuses it at its deadline", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const real = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
+        encoding: "utf8",
+      }).trim();
+      // git, but that its read of the repository's object format, a probe placing a call, says it has started and
+      // never answers.
+      const started = NodePath.join(w.root, "probe-started");
+      NodeChildProcess.execFileSync("mkfifo", [started]);
+      const bin = NodePath.join(w.root, "bin");
+      NodeFS.mkdirSync(bin);
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "git"),
+        [
+          "#!/bin/sh",
+          `case " $* " in *" extensions.objectformat "*) echo started > '${started}'; exec sleep 600;; esac`,
+          `exec '${real}' "$@"`,
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      const routed = yield* hostGit(w.routeFile);
+      const exit = yield* Effect.acquireUseRelease(
+        Effect.sync(() => pathFirst(bin)),
+        () =>
+          Effect.gen(function* () {
+            const call = yield* Effect.forkChild(
+              Effect.exit(routed.run(w.project, ["status", "--porcelain"], { timeoutMs: 1_500 })),
+              { startImmediately: true },
+            );
+            yield* Effect.promise(() => NodeFS.promises.readFile(started, "utf8"));
+            yield* TestClock.adjust(Duration.millis(1_500));
+            return yield* Fiber.join(call);
+          }),
+        (putBack) => Effect.sync(putBack),
+      );
+      refusal(exit, /it wasn't placed within 1500 ms, its deadline/);
+    }),
+  );
+
+  it.effect(
+    "a probe of the host's own git that never answers ends at 30 s, though the call may run longer",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const real = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
+          encoding: "utf8",
+        }).trim();
+        // git, but that its read of the host's own config, a probe placing a call, says it has started and never answers.
+        const started = NodePath.join(w.root, "probe-started");
+        NodeChildProcess.execFileSync("mkfifo", [started]);
+        const bin = NodePath.join(w.root, "bin");
+        NodeFS.mkdirSync(bin);
+        NodeFS.writeFileSync(
+          NodePath.join(bin, "git"),
+          [
+            "#!/bin/sh",
+            `case " $* " in *" --show-origin "*) echo started > '${started}'; exec sleep 60;; esac`,
+            `exec '${real}' "$@"`,
+            "",
+          ].join("\n"),
+          { mode: 0o755 },
+        );
+        const routed = yield* hostGit(w.routeFile);
+        const exit = yield* Effect.acquireUseRelease(
+          Effect.sync(() => pathFirst(bin)),
+          () =>
+            Effect.gen(function* () {
+              const call = yield* Effect.forkChild(
+                Effect.exit(
+                  routed.run(w.project, ["status", "--porcelain"], { timeoutMs: 120_000 }),
+                ),
+                { startImmediately: true },
+              );
+              yield* Effect.promise(() => NodeFS.promises.readFile(started, "utf8"));
+              yield* TestClock.adjust(Duration.millis(30_000));
+              return yield* Fiber.join(call);
+            }),
+          (putBack) => Effect.sync(putBack),
+        );
+        refusal(exit, /the host's own git config can't be read: git gave no answer in 30 s/);
+      }),
+  );
+
+  it.effect("placed past it before its timer could say so, it's refused and never started", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const real = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
+        encoding: "utf8",
+      }).trim();
+      // git, but that its read of the repository's object format, the last probe placing a call, leaves `probed`
+      // behind, and the call itself, a status, `ran`.
+      const probed = NodePath.join(w.root, "probed");
+      const ran = NodePath.join(w.root, "ran");
+      const bin = NodePath.join(w.root, "bin");
+      NodeFS.mkdirSync(bin);
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "git"),
+        [
+          "#!/bin/sh",
+          `case " $* " in *" extensions.objectformat "*) touch '${probed}';; *" status "*) touch '${ran}';; esac`,
+          `exec '${real}' "$@"`,
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      // A clock at the call's deadline once that probe has run, whose timers never fire: as when placing it runs on
+      // past its deadline in work no timer interrupts.
+      const now = () => (NodeFS.existsSync(probed) ? 1_500 : 0);
+      const nanos = () => BigInt(now()) * 1_000_000n;
+      const clock: Clock.Clock = {
+        currentTimeMillisUnsafe: now,
+        currentTimeMillis: Effect.sync(now),
+        currentTimeNanosUnsafe: nanos,
+        currentTimeNanos: Effect.sync(nanos),
+        monotonicTimeNanosUnsafe: nanos,
+        monotonicTimeNanos: Effect.sync(nanos),
+        sleep: () => Effect.never,
+      };
+      const routed = yield* hostGit(w.routeFile);
+      const exit = yield* Effect.acquireUseRelease(
+        Effect.sync(() => pathFirst(bin)),
+        () =>
+          Effect.exit(routed.run(w.project, ["status", "--porcelain"], { timeoutMs: 1_500 })).pipe(
+            Effect.provideService(Clock.Clock, clock),
+          ),
+        (putBack) => Effect.sync(putBack),
+      );
+      refusal(exit, /it wasn't placed within 1500 ms, its deadline/);
+      assert.isFalse(NodeFS.existsSync(ran), "the call ran");
+    }),
+  );
 });
 
 describe("host git in a routed project runs nothing the VM could have written", () => {
@@ -1134,7 +1453,7 @@ describe("every git the workflows run goes through their host-git.mjs", () => {
     const layer = source(WORKFLOWS_LAYER);
     assert.match(
       layer,
-      /export const execGit = \(cwd, args, env, done\) =>\s*NodeChildProcess\.execFile\(\s*"git",\s*\[\.\.\.HOST_GIT, \.\.\.args\],\s*\{ cwd, env: hostGitEnv\(cwd, env\) \},\s*done,?\s*\);/,
+      /export const execGit = \(cwd, args, env, done, deadlineMs = GIT_DEADLINE_MS\) => \{\s*const child = NodeChildProcess\.spawn\("git", \[\.\.\.HOST_GIT, \.\.\.args\], \{\s*cwd,\s*env: hostGitEnv\(cwd, env\),\s*detached: true,\s*\}\);/,
     );
     assert.match(
       layer,
