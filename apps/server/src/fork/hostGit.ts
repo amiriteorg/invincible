@@ -24,7 +24,7 @@ const REFUSED = 78;
 // it, git is killed and the call it places refused.
 const PROBE_DEADLINE_MS = 30_000;
 // A call's deadline where its caller names none, VcsProcess's own: its placement and its run both within it.
-const CALL_DEADLINE_MS = 30_000;
+export const CALL_DEADLINE_MS = 30_000;
 
 /**
  * Over every config file (as `-c`), for each git the host runs in a routed repository. Its credential helpers and ssh
@@ -381,6 +381,9 @@ const atLeast = (version: ReadonlyArray<number>, [major, minor]: readonly [numbe
   version[0]! > major || (version[0] === major && version[1]! >= minor);
 // Git 2.54 and later also run the hooks a config names (`hook.<name>.command`), whatever core.hooksPath says.
 const CONFIGURED_HOOKS_SINCE = [2, 54] as const;
+// The first git to open a worktree's .gitignore with no link followed: an older one takes what a link there names for
+// the project's own patterns, wherever it is.
+const IGNORES_NO_LINK_SINCE = [2, 32] as const;
 
 interface Probed {
   readonly code: number | null;
@@ -412,18 +415,29 @@ const execGit = (args: ReadonlyArray<string>, options: NodeChildProcess.ExecFile
     ),
   );
 
-/** What a git, by its `git --version`, can do in a routed repository: why it can't, and whether it runs config's hooks. */
+/**
+ * What a git, by its `git --version`, can do in a routed repository: why it can't, whether it runs config's hooks, and
+ * why it can't list what a routed project's folder ignores (hostCheckpoints.ts).
+ */
 export const gitVersionVerdict = (text: string) => {
   const version = versionOf(text);
+  const unread = `git's version can't be read from "${text}"`;
   const [needMajor, needMinor] = ATTR_SOURCE_SINCE;
+  const [ignoresMajor, ignoresMinor] = IGNORES_NO_LINK_SINCE;
   return {
     tooOld:
       version === null
-        ? `git's version can't be read from "${text}"`
+        ? unread
         : atLeast(version, ATTR_SOURCE_SINCE)
           ? null
           : `this host's git, ${text}, reads a worktree's attributes whatever it's told: it needs git ${needMajor}.${needMinor} or later`,
     configuredHooks: version !== null && atLeast(version, CONFIGURED_HOOKS_SINCE),
+    ignoresTooOld:
+      version === null
+        ? unread
+        : atLeast(version, IGNORES_NO_LINK_SINCE)
+          ? null
+          : `this host's git, ${text}, follows a link where a worktree's .gitignore is: a routed capture needs git ${ignoresMajor}.${ignoresMinor} or later`,
   };
 };
 

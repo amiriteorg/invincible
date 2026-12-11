@@ -143,11 +143,21 @@ names. PR 1 pins each of these with a test.
      #205](https://github.com/amiriteorg/invincible/pull/205)). **2b:** a routed project's checkpoints live in the
      host's repository (`fork/hostCheckpoints.ts`), and no git they run names a path in the VM's `.git`. A capture reads
      the folder as data and imports it, a commit with no parent: the VM's `HEAD`, a worktree's above all, would be read
-     from its `.git`. Diffs, copies and deletes run there. The shortcuts that read the project in place (a clean
-     `HEAD`, a copy where nothing changed) give way to a capture; every path a turn changed is its own, as which commits
-     it fetched is told by the VM's reflogs and remote refs; a restore is refused until it runs in the VM (3). A call
-     whose index, objects or borrowed objects (`GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`,
-     `GIT_ALTERNATE_OBJECT_DIRECTORIES`) are in a routed project's folders is refused, whatever folder it works in.
+     from its `.git`. What git ignores there stays out, as `git add -A` leaves it: one host git lists it, the only one
+     to read the VM's working tree, as data and never its `.git`, which is git's own threat model (a working tree is
+     untrusted, its `.git` the dangerous part). It reads the folder's `.gitignore` files, with no link followed (git
+     2.32 or later, which a capture needs), and, to tell a nested repository, a subfolder's `.git`: a stat, its `HEAD`
+     read, a gitfile's target stat. Its index is the host's, read from the VM's `HEAD` as last fetched, so a tracked
+     file an ignore names stays in. A FIFO there holds it to its deadline, and a listing past 1 MiB is cut: either
+     refuses the capture rather than take in everything. A link raced in changes only which of the VM's own paths are
+     left out. Not applied: the VM's `.git/info/exclude`, nor an excludes file a user's config names, as the host
+     repository's git reads no user config. The VM listing its own ignored paths is the long-term home (3). Diffs,
+     copies and deletes run in the host's repository with the driver's own git arguments, which a test holds them to.
+     The shortcuts that read the project in place (a clean `HEAD`, a copy where nothing changed) give way to a capture;
+     every path a turn changed is its own, as which commits it fetched is told by the VM's reflogs and remote refs; a
+     restore is refused until it runs in the VM (3). A call whose index, objects or borrowed objects (`GIT_INDEX_FILE`,
+     `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`) are in a routed project's folders is refused, whatever
+     folder it works in.
   3. **T3's writes in the VM**: a commit from the UI, a thread's `git worktree add`, restoring a checkpoint, through
      `client.py`; refused, saying so, where the VM can't run them. A thread's worktree follows the route's `gitAllow`
      before it's set up: sparse checkout (which writes `config.worktree`) and submodules are refused, saying so, before
@@ -165,3 +175,8 @@ names. PR 1 pins each of these with a test.
   still start with what was left at its placement. Before 2a neither counted. Counting the wait needs the deadline
   inside VcsProcess, an upstream file, so it's 2c's or later ([CodeRabbit on
   #213](https://github.com/amiriteorg/invincible/pull/213#pullrequestreview-6296993512)).
+- A routed capture tells which files are tracked by the VM's `HEAD` as the host last fetched it. Before the first
+  fetch (2c fetches) none is, so a tracked file an ignore names is left out; a linked worktree's are its project's
+  `HEAD`'s, the one a fetch reads.
+- A routed capture holds the folder it read until it's imported: past 1 GiB in all, 200,000 entries or a 64 MiB file,
+  it's refused.

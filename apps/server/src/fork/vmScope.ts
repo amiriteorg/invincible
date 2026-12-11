@@ -518,7 +518,10 @@ export const RouteTop = Context.Reference<string>("t3/fork/vmScope/RouteTop", {
   defaultValue: () => "/",
 });
 
-/** The routed project `cwd` is, by the zone's route file, with its route file and client: none, or why it can't be told. */
+/**
+ * The routed project `cwd` is, by the zone's route file, with its route file, its client and the real folder placed
+ * (`at`): none, or why it can't be told.
+ */
 export const routedProjectOf = Effect.fnUntraced(function* (cwd: string) {
   const routeFile = yield* zoneRouteFile;
   if (routeFile === null) return { kind: "unrouted" } as const;
@@ -540,7 +543,7 @@ export const routedProjectOf = Effect.fnUntraced(function* (cwd: string) {
       reason: `${place.ambiguous}, and this zone routes agents to VMs: whose repository it is can't be told`,
     } as const;
   }
-  return { kind: "routed", route: place.route, routeFile, client: routes.client } as const;
+  return { kind: "routed", route: place.route, routeFile, client: routes.client, at } as const;
 });
 
 /**

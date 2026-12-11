@@ -1,20 +1,23 @@
 // @effect-diagnostics nodeBuiltinImport:off
 /**
  * A routed project's checkpoints (fork/adr/0006, PR 2b), in the host's own repository, never in or through the VM's
- * .git. A capture reads the folder as data and imports it (hostRepository.ts); each read-back runs against that
- * repository; the shortcuts that read the project in place give way to a capture; a restore is refused until it runs
- * in the VM (PR 3). A folder no route names goes to the driver's own operations, as it was.
+ * .git. A capture reads the folder as data and imports it (hostRepository.ts), but for what git ignores there; each
+ * read-back runs against that repository; the shortcuts that read the project in place give way to a capture; a
+ * restore is refused until it runs in the VM (PR 3). A folder no route names goes to the driver's own operations.
  */
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
 import { VcsProcessExitError, VcsProcessOutputLimitError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import * as VcsDriver from "../vcs/VcsDriver.ts";
-import { objectFormatOf } from "./hostGit.ts";
+import { CALL_DEADLINE_MS, gitVersionVerdict, objectFormatOf } from "./hostGit.ts";
 import { captureWorkTree, git, hostRepositoryPath, makeHostRepository } from "./hostRepository.ts";
 import { routedProjectOf, type Routed } from "./vmScope.ts";
 import type { WorkTreeBounds } from "./vmWorkTree.ts";
@@ -30,6 +33,8 @@ const CAPTURE_BOUNDS: WorkTreeBounds = {
 
 interface HostPlace {
   readonly route: Routed;
+  /** The real folder the call names, as it was placed: the one git lists and the capture reads. */
+  readonly at: string;
   /** The host's own repository for the route's project. */
   readonly gitDir: string;
 }
@@ -58,6 +63,99 @@ const commitOf = (gitDir: string, ref: string) =>
 
 /** Whether `gitDir` is a host repository yet: none before the project's first capture. */
 const made = (gitDir: string) => NodeFS.existsSync(NodePath.join(gitDir, "HEAD"));
+
+// The VM's HEAD as the host's own repository last fetched it (hostRepository.ts): which files the project tracks.
+const VM_HEAD = "refs/invz/vm/HEAD";
+// The most a listing of what's ignored may say: past it, the capture is refused.
+const LISTING_BYTES = 1024 * 1024;
+
+/** The first lines of what git said: a refusal shows a few of the names a VM chose, never all of them. */
+const firstLines = (said: string) => said.trim().split("\n").slice(0, 3).join("\n");
+
+/**
+ * Which paths in `at`, a routed project's folder, git ignores there by its .gitignore files: the one git that reads the
+ * folder (fork/adr/0006), only to leave paths out, never its .git. Its repository is the host's own at `gitDir`, its
+ * index read from the VM's HEAD as last fetched, so a tracked file an ignore names stays in. Past its deadline or bound,
+ * the capture is refused, never made of everything.
+ */
+const ignoredIn = Effect.fnUntraced(function* (gitDir: string, at: string) {
+  const version = yield* git(gitDir, ["--version"]);
+  const tooOld = gitVersionVerdict(
+    version.stdout.toString("utf8").trim() || version.stderr.trim(),
+  ).ignoresTooOld;
+  if (tooOld !== null) return { kind: "refused", reason: tooOld } as const;
+  return yield* Effect.acquireUseRelease(
+    Effect.sync(() => NodePath.join(gitDir, `invz-ignores-${NodeCrypto.randomUUID()}.index`)),
+    (index) =>
+      Effect.gen(function* () {
+        const head = yield* git(gitDir, ["rev-parse", "--verify", "--quiet", `${VM_HEAD}^{tree}`]);
+        // None before a fetch: then no file is tracked, and one an ignore names is left out with the rest.
+        if (head.code === 0) {
+          const read = yield* git(
+            gitDir,
+            ["read-tree", head.stdout.toString("utf8").trim()],
+            undefined,
+            { GIT_INDEX_FILE: index },
+          );
+          if (read.code !== 0) {
+            return {
+              kind: "refused",
+              reason: `the VM's HEAD, as last fetched, can't be read: ${firstLines(read.stderr)}`,
+            } as const;
+          }
+        }
+        const listing = yield* git(
+          gitDir,
+          [
+            "-c",
+            "core.untrackedCache=false",
+            "-c",
+            "core.sparseCheckout=false",
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "--no-empty-directory",
+          ],
+          undefined,
+          { GIT_WORK_TREE: at, GIT_INDEX_FILE: index },
+          LISTING_BYTES,
+        ).pipe(Effect.timeoutOption(Duration.millis(CALL_DEADLINE_MS)));
+        if (Option.isNone(listing)) {
+          return {
+            kind: "refused",
+            reason: `the paths git ignores in ${at} weren't listed within ${CALL_DEADLINE_MS} ms`,
+          } as const;
+        }
+        const listed = listing.value;
+        if (listed.code !== 0) {
+          return {
+            kind: "refused",
+            reason: `the paths git ignores in ${at} weren't listed: ${firstLines(listed.stderr)}`,
+          } as const;
+        }
+        if (listed.stdoutDropped > 0) {
+          return {
+            kind: "refused",
+            reason: `git ignores more paths in ${at} than ${LISTING_BYTES} bytes may list`,
+          } as const;
+        }
+        const files = new Set<string>();
+        const folders = new Set<string>();
+        for (const path of listed.stdout.toString("utf8").split("\0")) {
+          if (path.endsWith("/")) folders.add(path.slice(0, -1));
+          else if (path !== "") files.add(path);
+        }
+        return { kind: "listed", files, folders } as const;
+      }),
+    (index) =>
+      Effect.sync(() => {
+        for (const one of [index, `${index}.lock`]) NodeFS.rmSync(one, { force: true });
+      }),
+  );
+});
 
 /**
  * The driver's read-backs of checkpoints, its git arguments and its results, run in the host's own repository at
@@ -194,6 +292,7 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
     }
     return yield* run({
       route: place.route,
+      at: place.at,
       gitDir: hostRepositoryPath(home, place.route.project),
     });
   });
@@ -217,6 +316,9 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
           if (repository.kind === "refused") {
             return yield* refusal(operation, input.cwd, repository.reason);
           }
+          const ignored = yield* ignoredIn(place.gitDir, place.at);
+          if (ignored.kind === "refused")
+            return yield* refusal(operation, input.cwd, ignored.reason);
           const previous =
             input.previousCheckpointRef === undefined
               ? null
@@ -224,12 +326,14 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
           const excluded = (input.excludePaths ?? []).map((path) => path.replace(/\/+$/, ""));
           const captured = yield* captureWorkTree({
             gitDir: place.gitDir,
-            project: input.cwd,
+            project: place.at,
             ref: input.checkpointRef,
             bounds: CAPTURE_BOUNDS,
             platform,
             when: Math.floor((yield* Clock.currentTimeMillis) / 1000),
-            leaveOut: (path) => excluded.some((one) => path === one || path.startsWith(`${one}/`)),
+            leaveOut: (path, folder) =>
+              excluded.some((one) => path === one || path.startsWith(`${one}/`)) ||
+              (folder ? ignored.folders : ignored.files).has(path),
           });
           if (captured.kind === "refused")
             return yield* refusal(operation, input.cwd, captured.reason);
