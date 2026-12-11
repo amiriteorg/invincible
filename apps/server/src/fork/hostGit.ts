@@ -304,22 +304,71 @@ const ELSEWHERE = [
   "GIT_ALTERNATE_OBJECT_DIRECTORIES",
 ] as const;
 
-/** A path list as git reads GIT_ALTERNATE_OBJECT_DIRECTORIES: separated, each entry quoted or not. */
-const pathList = (value: string, platform: NodeJS.Platform) => {
-  const separator = platform === "win32" ? ";" : ":";
-  const entries: Array<string> = [];
-  let entry = "";
-  let quoted = false;
-  for (let index = 0; index < value.length; index++) {
-    const char = value[index]!;
-    if (quoted && char === "\\" && index + 1 < value.length) entry += value[++index];
-    else if (char === '"' && (quoted || entry === "")) quoted = !quoted;
-    else if (!quoted && char === separator) {
-      entries.push(entry);
-      entry = "";
-    } else entry += char;
+// unquote_c_style's one-letter escapes (git's quote.c); three octal digits, the first 0-3, are a byte.
+const C_ESCAPES: Readonly<Record<string, number>> = {
+  a: 7,
+  b: 8,
+  f: 12,
+  n: 10,
+  r: 13,
+  t: 9,
+  v: 11,
+  "\\": 92,
+  '"': 34,
+};
+
+/** unquote_c_style on `raw` from the quote at `from`: the bytes, and where the closing quote ends. Null if it's broken. */
+const unquotedAt = (raw: Buffer, from: number) => {
+  const bytes: Array<number> = [];
+  for (let index = from + 1; index < raw.length;) {
+    const byte = raw[index]!;
+    if (byte === 0x22) return { bytes: Buffer.from(bytes), end: index + 1 };
+    if (byte !== 0x5c) {
+      bytes.push(byte);
+      index += 1;
+      continue;
+    }
+    const escape = String.fromCharCode(raw[index + 1] ?? 0);
+    const octal = /^[0-3][0-7]{2}$/.exec(raw.toString("latin1", index + 1, index + 4));
+    if (Object.hasOwn(C_ESCAPES, escape)) {
+      bytes.push(C_ESCAPES[escape]!);
+      index += 2;
+    } else if (octal !== null) {
+      bytes.push(Number.parseInt(octal[0], 8));
+      index += 4;
+    } else return null;
   }
-  return [...entries, entry].filter((one) => one !== "");
+  return null;
+};
+
+/**
+ * GIT_ALTERNATE_OBJECT_DIRECTORIES's entries as git reads its bytes (parse_alt_odb_entry): separated, one starting `#` a
+ * comment, one starting `"` unquoted, the byte after its closing quote skipped. Null where git would take a quoted one as
+ * it is (its quoting broken), or an entry holds a NUL, where git's path ends, or isn't UTF-8: what git reads can't be told.
+ */
+const alternatesOf = (value: string, platform: NodeJS.Platform) => {
+  const raw = Buffer.from(value, "utf8");
+  const separator = platform === "win32" ? 0x3b : 0x3a;
+  const entries: Array<string> = [];
+  let at = 0;
+  while (at < raw.length) {
+    let bytes: Buffer;
+    if (raw[at] === 0x22) {
+      const quoted = unquotedAt(raw, at);
+      if (quoted === null) return null;
+      bytes = quoted.bytes;
+      at = quoted.end + 1;
+    } else {
+      const next = raw.indexOf(separator, at);
+      const end = next < 0 ? raw.length : next;
+      bytes = raw[at] === 0x23 ? Buffer.alloc(0) : raw.subarray(at, end);
+      at = end + 1;
+    }
+    const entry = bytes.toString("utf8");
+    if (bytes.includes(0) || !Buffer.from(entry, "utf8").equals(bytes)) return null;
+    if (entry !== "") entries.push(entry);
+  }
+  return entries;
 };
 
 /** `path` resolved as far as it's there: a file git would make is named by its folder's real path. */
@@ -334,18 +383,21 @@ const resolvedAt = (path: string): string => {
  * Why a call's index, objects or borrowed objects, by its environment, are in a routed project's folders, which its VM
  * writes, a link there taking git's write or read wherever it points: or null. Whatever folder the call works in.
  */
-function writtenIn(
-  input: GitInput,
-  folder: string,
-  platform: NodeJS.Platform,
-  routes: ReadonlyArray<Routed>,
-) {
+function writtenIn(input: GitInput, platform: NodeJS.Platform, routes: ReadonlyArray<Routed>) {
   for (const name of ELSEWHERE) {
     const value = input.env?.[name];
     if (value === undefined || value === "") continue;
-    const paths = name === "GIT_ALTERNATE_OBJECT_DIRECTORIES" ? pathList(value, platform) : [value];
+    const paths =
+      name === "GIT_ALTERNATE_OBJECT_DIRECTORIES" ? alternatesOf(value, platform) : [value];
+    if (paths === null) {
+      return `${name} is ${value}, where git reads what this check can't tell: quoting git takes as it is, a NUL, or bytes that aren't UTF-8`;
+    }
     for (const one of paths) {
-      const at = resolvedAt(NodePath.resolve(folder, one));
+      // git takes a relative one from its worktree's top, not from the folder the call names.
+      if (!NodePath.isAbsolute(one)) {
+        return `${name} names ${one}, a relative path, which git reads from a folder this check can't tell`;
+      }
+      const at = resolvedAt(one);
       const route = routes.find(
         ({ project, worktrees, git }) =>
           inside(at, project) || inside(at, worktrees) || inside(at, git),
@@ -713,7 +765,7 @@ const placementOf = Effect.fnUntraced(function* (input: GitInput, options: Placi
   if (routes.kind === "off") return unrouted;
   if (routes.kind === "refused") return refused(routes.reason);
   const { folder, named, explicit } = wherever(input);
-  const written = writtenIn(input, folder, platform, routes.routes);
+  const written = writtenIn(input, platform, routes.routes);
   if (written !== null) return refused(written);
   // A link the VM made in a route's folders would place the call outside every route, as though none named it.
   for (const path of [folder, ...named]) {

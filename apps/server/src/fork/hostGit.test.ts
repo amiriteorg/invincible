@@ -2339,6 +2339,73 @@ describe("a routed project's checkpoint read-backs are the driver's own", () => 
   );
 });
 
+describe("a call's index and objects are read as git reads them, or refused", () => {
+  it.effect(
+    "a relative path, an alternate quoted with escapes, a NUL or wide characters, or unclosed, is read as git does",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const routed = yield* hostGit(w.routeFile);
+        // A folder below another project's top: git takes a relative path from that top, not from here.
+        const sub = NodePath.join(w.other, "sub");
+        NodeFS.mkdirSync(sub);
+        const vmObjects = NodePath.join(w.project, ".git", "objects");
+        const octal = `"\\057${vmObjects.slice(1)}"`;
+        // git's path ends at the NUL: the VM's project, whatever follows.
+        const nul = `"${w.project}\\000/../other"`;
+        // A character outside the BMP, read as its UTF-8 bytes, names the link to the VM's project.
+        NodeFS.symlinkSync(w.project, NodePath.join(w.other, "\u{1F600}"));
+        const wide = `"${NodePath.join(w.other, "\u{1F600}", ".git", "objects")}"`;
+        const cases = [
+          [
+            "GIT_INDEX_FILE",
+            "../web/.git/vm-index",
+            ["read-tree", "--empty"],
+            /names \.\.\/web\/\.git\/vm-index, a relative path/,
+          ],
+          ["GIT_OBJECT_DIRECTORY", "../web/.git/objects", ["write-tree"], /a relative path/],
+          [
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "../web/.git/objects",
+            ["write-tree"],
+            /a relative path/,
+          ],
+          [
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            octal,
+            ["write-tree"],
+            /in .*projects\/web's folders, which its VM writes/,
+          ],
+          [
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            `"${vmObjects}`,
+            ["write-tree"],
+            /git reads what this check can't tell/,
+          ],
+          [
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            nul,
+            ["write-tree"],
+            /git reads what this check can't tell/,
+          ],
+          [
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            wide,
+            ["write-tree"],
+            /in .*projects\/web's folders, which its VM writes/,
+          ],
+        ] as const;
+        for (const [name, value, args, why] of cases) {
+          refusal(yield* Effect.exit(routed.run(sub, args, { env: { [name]: value } })), why);
+        }
+        assert.isFalse(
+          NodeFS.existsSync(NodePath.join(w.project, ".git", "vm-index")),
+          "an index was written in the VM's .git",
+        );
+      }),
+  );
+});
+
 describe("a call's index and objects are never in a routed project's folders", () => {
   it.effect("an index, objects or alternates named there refuse it, from any folder", () =>
     Effect.gen(function* () {
