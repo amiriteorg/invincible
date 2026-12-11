@@ -195,8 +195,11 @@ names. PR 1 pins each of these with a test.
   which the checkpoint service captures apart), is refused, as its ignore listing's index and a diff's paths are the
   route's repository's ([CodeRabbit on #220](https://github.com/amiriteorg/invincible/pull/220#discussion_r4888407742)).
 - A repository nested in a routed project (a folder with a `.git` of its own) stays out of the parent's checkpoint,
-  where the driver's recorded a gitlink: none is recorded, and its own checkpoint is captured apart. Reading its
-  `HEAD` for a gitlink would read a `.git` the VM writes (3).
+  where the driver's recorded a gitlink: none is recorded. Reading its `HEAD` for a gitlink would read a `.git` the VM
+  writes (3). Its own scope, which the checkpoint service captures apart (a nested checkout, a populated submodule), is
+  refused too, as a routed capture is a whole worktree of the route's repository: such a scope has no checkpoint. Before
+  PR 5 turns a route on, it's either reported as unsupported or captured through a path of its own the host trusts
+  ([CodeRabbit on #220](https://github.com/amiriteorg/invincible/pull/220#pullrequestreview-6302789726)).
 - A routed capture holds the folder it read until it's imported: past 1 GiB in all, 200,000 entries or a 64 MiB file,
   it's refused. The gits of its ignore listing (the read-tree of the VM's `HEAD` into its index, and the listing) have 1
   GiB of data memory each (`RLIMIT_DATA`, which a tracer's shared mapping doesn't count against), and are the first
