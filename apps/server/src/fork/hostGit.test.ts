@@ -1792,6 +1792,38 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
   );
 
   it.effect(
+    "refuse a capture where a kept name isn't UTF-8, saying how many, which it would lose; an ignored one stays out",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        // A name as its bytes: latin1's é, 0xe9, is no UTF-8.
+        const named = (path: string) => Buffer.from(NodePath.join(w.project, path), "latin1");
+        NodeFS.writeFileSync(NodePath.join(w.project, ".gitignore"), "*.log\n");
+        NodeFS.writeFileSync(named("ignored\xe9.log"), "ignored\n");
+        const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+        const first = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+        yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: first }),
+        );
+        assert.deepStrictEqual(
+          git(w.root, "--git-dir", host, "ls-tree", "-r", "--name-only", first).split("\n"),
+          [".gitignore", "file.txt"],
+        );
+        NodeFS.writeFileSync(named("latin\xe9.txt"), "kept\n");
+        NodeFS.mkdirSync(named("caf\xe9"));
+        NodeFS.writeFileSync(named("caf\xe9/a.txt"), "kept\n");
+        const second = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/2");
+        refusal(
+          yield* withCheckpoints(w.routeFile, (checkpoints) =>
+            Effect.exit(checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: second })),
+          ),
+          /holds names that aren't UTF-8 \(2\)/,
+        );
+        assert.equal(git(w.root, "--git-dir", host, "for-each-ref", second), "");
+      }),
+  );
+
+  it.effect(
     "read only what the walk finds: a kept path that's a link is a link, never what it names",
     () =>
       Effect.gen(function* () {

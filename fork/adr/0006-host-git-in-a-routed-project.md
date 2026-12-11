@@ -205,6 +205,9 @@ names. PR 1 pins each of these with a test.
   GiB of data memory each (`RLIMIT_DATA`, which a tracer's shared mapping doesn't count against), and are the first
   processes an OOM kill takes, not the server (Linux): a tree or rule files that need more (short lines cost git far
   more than their bytes, and each tracked folder's are held while it lists below it) refuse the capture.
+- A routed capture names a path by its UTF-8 text, so it can't take a name that isn't UTF-8 as its bytes: one it would
+  keep (a file, link or folder git takes) refuses the capture, which says how many there are, and one git ignores stays
+  out, as git leaves it. Byte-exact names, from the walk through fast-import, come before PR 5 turns a route on.
 - A routed capture reads the folder synchronously, on the server's event loop (`readWorkTree`): while it reads, up to 1
   GiB in 200,000 entries, and builds fast-import's input from them, the server answers nothing else. This must be fixed
   before the PR 5 flip, in a PR of its own: a worker thread, or an asynchronous walk of the folder's descriptors.
