@@ -7,6 +7,7 @@ import * as NodePath from "node:path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
+import { CheckpointRef } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
@@ -17,6 +18,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import type * as VcsDriver from "../vcs/VcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { gitVersionVerdict, routedRun } from "./hostGit.ts";
 import { RouteOwner, RouteTop } from "./vmScope.ts";
@@ -1480,4 +1482,145 @@ describe("every git the workflows run goes through their host-git.mjs", () => {
       [WORKFLOWS_LAYER],
     );
   });
+});
+
+// A routed capture reads the folder through /proc/self/fd, on Linux alone (vmWorkTree.ts).
+const LINUX = HostProcess.Platform.defaultValue() === "linux";
+
+const checkpointsLayer = GitVcsDriver.layer.pipe(
+  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-host-checkpoints-" })),
+  Layer.provideMerge(VcsProcess.layer),
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+);
+
+/** T3's checkpoints (the driver's) in a zone whose unit names `routeFile`, its home beside it. */
+const withCheckpoints = <A, E>(
+  routeFile: string,
+  body: (checkpoints: VcsDriver.VcsCheckpointOps) => Effect.Effect<A, E>,
+) =>
+  Effect.flatMap(GitVcsDriver.makeVcsDriverShape(), (driver) => body(driver.checkpoints)).pipe(
+    Effect.provide(checkpointsLayer),
+    Effect.provideService(HostProcess.Environment, {
+      ...process.env,
+      HOME: NodePath.join(NodePath.dirname(routeFile), "home"),
+      INVAPP_VM_ROUTE: routeFile,
+    }),
+    Effect.provideService(RouteOwner, ME),
+    Effect.provideService(RouteTop, NodePath.dirname(routeFile)),
+  );
+
+describe.runIf(LINUX)("a routed project's checkpoints", () => {
+  it.effect("no git they run names a path in the VM's .git", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const real = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
+        encoding: "utf8",
+      }).trim();
+      // Each git started from PATH logs its environment's GIT_ variables, a line each.
+      const logged = NodePath.join(w.root, "git-env.log");
+      const bin = NodePath.join(w.root, "bin");
+      NodeFS.mkdirSync(bin);
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "git"),
+        `#!/bin/sh\nenv | grep '^GIT_' >> '${logged}'\nexec '${real}' "$@"\n`,
+        { mode: 0o755 },
+      );
+      const ref = (n: number) => CheckpointRef.make(`refs/t3/orchestration-v2/checkpoints/t/${n}`);
+      const ran = yield* Effect.acquireUseRelease(
+        Effect.sync(() => pathFirst(bin)),
+        () =>
+          withCheckpoints(w.routeFile, (checkpoints) =>
+            Effect.exit(
+              Effect.gen(function* () {
+                yield* checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref(1) });
+                NodeFS.writeFileSync(NodePath.join(w.project, "file.txt"), "changed\n");
+                const range = yield* checkpoints.captureCheckpoint({
+                  cwd: w.project,
+                  checkpointRef: ref(2),
+                  previousCheckpointRef: ref(1),
+                });
+                const diff = yield* checkpoints.diffCheckpoints({
+                  cwd: w.project,
+                  fromCheckpointRef: ref(1),
+                  toCheckpointRef: ref(2),
+                  ignoreWhitespace: false,
+                  format: "numstat",
+                });
+                const copied = yield* checkpoints.copyCheckpointRef({
+                  cwd: w.project,
+                  fromCheckpointRef: ref(2),
+                  toCheckpointRef: ref(3),
+                });
+                const there = yield* checkpoints.hasCheckpointRef({
+                  cwd: w.project,
+                  checkpointRef: ref(3),
+                });
+                yield* checkpoints.deleteCheckpointRefs({
+                  cwd: w.project,
+                  checkpointRefs: [ref(1), ref(2), ref(3)],
+                });
+                const gone = !(yield* checkpoints.hasCheckpointRef({
+                  cwd: w.project,
+                  checkpointRef: ref(3),
+                }));
+                return { unchanged: range?.unchanged, diff, copied, there, gone };
+              }),
+            ),
+          ),
+        (putBack) => Effect.sync(putBack),
+      );
+      const vmGit = NodePath.join(w.project, ".git");
+      const naming = NodeFS.readFileSync(logged, "utf8")
+        .split("\n")
+        .filter((line) => line.includes(vmGit));
+      assert.deepStrictEqual([...new Set(naming)], []);
+      assert.deepStrictEqual(
+        ran._tag === "Success" ? { ...ran.value, diff: ran.value.diff.split("\0") } : ran,
+        { unchanged: false, diff: ["1\t1\tfile.txt", ""], copied: true, there: true, gone: true },
+      );
+    }),
+  );
+});
+
+describe("a routed project's checkpoints read nothing in place", () => {
+  it.effect(
+    "no clean HEAD nor unchanged copy, every path the turn's, no capture of HEAD alone, no restore",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const head = git(w.project, "rev-parse", "HEAD");
+        const ref = (n: number) =>
+          CheckpointRef.make(`refs/t3/orchestration-v2/checkpoints/t/${n}`);
+        const said = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          Effect.gen(function* () {
+            return {
+              cleanHead: yield* checkpoints.resolveCleanHead(w.project),
+              copied: yield* checkpoints.copyCheckpointRefIfUnchanged({
+                cwd: w.project,
+                fromCheckpointRef: ref(1),
+                toCheckpointRef: ref(2),
+              }),
+              authored: yield* checkpoints.listAuthoredPaths({
+                cwd: w.project,
+                fromCheckpointRef: ref(1),
+                toCheckpointRef: ref(2),
+              }),
+              fromHead: yield* Effect.exit(
+                checkpoints.captureHeadCheckpoint({ cwd: w.project, checkpointRef: ref(3), head }),
+              ),
+              restored: yield* Effect.exit(
+                checkpoints.restoreCheckpoint({
+                  cwd: w.project,
+                  checkpointRef: ref(1),
+                  fallbackToHead: true,
+                }),
+              ),
+            };
+          }),
+        );
+        assert.deepStrictEqual([said.cleanHead, said.copied, said.authored], [null, false, null]);
+        refusal(said.fromHead, /captured from its files, never from its HEAD alone/);
+        refusal(said.restored, /restored in the VM, which isn't possible yet/);
+      }),
+  );
 });

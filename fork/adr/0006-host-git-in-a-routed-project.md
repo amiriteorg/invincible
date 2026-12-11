@@ -140,7 +140,12 @@ names. PR 1 pins each of these with a test.
      (#199's review). A ref the VM names reaches git as its full refname, or after `--end-of-options`, so one starting
      with `-` is never taken for an option (#205's review). A capture's result is the commit fast-import wrote
      (`get-mark`), not its ref read back, so two captures to one ref can't report each other's tree ([CodeRabbit on
-     #205](https://github.com/amiriteorg/invincible/pull/205)).
+     #205](https://github.com/amiriteorg/invincible/pull/205)). **2b:** a routed project's checkpoints live in the
+     host's repository (`fork/hostCheckpoints.ts`), and no git they run names a path in the VM's `.git`. A capture reads
+     the folder as data and imports it, a commit with no parent: the VM's `HEAD`, a worktree's above all, would be read
+     from its `.git`. Diffs, copies and deletes run there. The shortcuts that read the project in place (a clean
+     `HEAD`, a copy where nothing changed) give way to a capture; every path a turn changed is its own, as which commits
+     it fetched is told by the VM's reflogs and remote refs; a restore is refused until it runs in the VM (3).
   3. **T3's writes in the VM**: a commit from the UI, a thread's `git worktree add`, restoring a checkpoint, through
      `client.py`; refused, saying so, where the VM can't run them. A thread's worktree follows the route's `gitAllow`
      before it's set up: sparse checkout (which writes `config.worktree`) and submodules are refused, saying so, before

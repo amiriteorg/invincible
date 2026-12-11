@@ -518,23 +518,39 @@ export const RouteTop = Context.Reference<string>("t3/fork/vmScope/RouteTop", {
   defaultValue: () => "/",
 });
 
+/** The routed project `cwd` is, by the zone's route file, with its route file and client: none, or why it can't be told. */
+export const routedProjectOf = Effect.fnUntraced(function* (cwd: string) {
+  const routeFile = yield* zoneRouteFile;
+  if (routeFile === null) return { kind: "unrouted" } as const;
+  const routes = loadRoutes(routeFile, yield* RouteOwner, yield* RouteTop);
+  if (routes.kind === "off") return { kind: "unrouted" } as const;
+  if (routes.kind === "refused") return { kind: "refused", reason: routes.reason } as const;
+  const at = real(cwd);
+  if (at === null) {
+    return {
+      kind: "refused",
+      reason: `${cwd} can't be resolved, and this zone routes agents to VMs`,
+    } as const;
+  }
+  const place = placeOf(at, routes.routes);
+  if (place === null) return { kind: "unrouted" } as const;
+  if ("ambiguous" in place) {
+    return {
+      kind: "refused",
+      reason: `${place.ambiguous}, and this zone routes agents to VMs: whose repository it is can't be told`,
+    } as const;
+  }
+  return { kind: "routed", route: place.route, routeFile, client: routes.client } as const;
+});
+
 /**
  * Why `cwd` is no place for what the server runs on the host with a project's own settings and instructions, by the
  * zone's route file: it's a routed project's, or whose it is can't be told. Null where it may run.
  */
 export const hostWorkRefusal = Effect.fnUntraced(function* (cwd: string) {
-  const routeFile = yield* zoneRouteFile;
-  if (routeFile === null) return null;
-  const routes = loadRoutes(routeFile, yield* RouteOwner, yield* RouteTop);
-  if (routes.kind === "off") return null;
-  if (routes.kind === "refused") return routes.reason;
-  const at = real(cwd);
-  if (at === null) return `${cwd} can't be resolved, and this zone routes agents to VMs`;
-  const place = placeOf(at, routes.routes);
-  if (place === null) return null;
-  if ("ambiguous" in place) {
-    return `${place.ambiguous}, and this zone routes agents to VMs: whose repository it is can't be told`;
-  }
+  const place = yield* routedProjectOf(cwd);
+  if (place.kind === "unrouted") return null;
+  if (place.kind === "refused") return place.reason;
   return `${cwd} is ${place.route.project}'s, whose agents run in its microVM`;
 });
 

@@ -71,19 +71,23 @@ interface GitRun {
   readonly code: number | null;
   readonly pid: number | undefined;
   readonly stdout: Buffer;
+  /** What git said on its stdout past `stdoutBytes`, counted, not kept. */
+  readonly stdoutDropped: number;
   readonly stderr: string;
 }
 
 /**
- * `git args` in the host's own repository at `gitDir`, hardened, `input` its stdin, `env` over its own: what it did. Git
- * leads a process group of its own, so what it starts (a remote helper, the client.py that one runs) goes with it:
- * interrupted, the group is killed, and the call ends once every process holding git's output has.
+ * `git args` in the host's own repository at `gitDir`, hardened, `input` its stdin, `env` over its own: what it did, its
+ * stdout kept to `stdoutBytes`. Git leads a process group of its own, so what it starts (a remote helper, the client.py
+ * that one runs) goes with it: interrupted, the group is killed, and the call ends once every process holding git's
+ * output has.
  */
-const git = (
+export const git = (
   gitDir: string,
   args: ReadonlyArray<string>,
   input?: Buffer,
   env: NodeJS.ProcessEnv = {},
+  stdoutBytes = STDOUT_KEPT,
 ) =>
   Effect.callback<GitRun>((resume) => {
     const child = NodeChildProcess.spawn(
@@ -96,7 +100,7 @@ const git = (
         detached: true,
       },
     );
-    const out = keeper(STDOUT_KEPT);
+    const out = keeper(stdoutBytes);
     const err = keeper(STDERR_KEPT);
     let ended = false;
     const waiting: Array<() => void> = [];
@@ -108,13 +112,20 @@ const git = (
     child.stdout?.on("data", out.add);
     child.stderr?.on("data", err.add);
     child.on("error", (error) =>
-      end({ code: null, pid: child.pid, stdout: Buffer.alloc(0), stderr: String(error) }),
+      end({
+        code: null,
+        pid: child.pid,
+        stdout: Buffer.alloc(0),
+        stdoutDropped: 0,
+        stderr: String(error),
+      }),
     );
     child.on("close", (code) =>
       end({
         code,
         pid: child.pid,
         stdout: out.kept(),
+        stdoutDropped: out.dropped(),
         stderr:
           err.kept().toString("utf8") +
           (err.dropped() > 0 ? `\n… and ${err.dropped()} bytes more, not kept` : ""),

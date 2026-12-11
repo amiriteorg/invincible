@@ -540,7 +540,7 @@ type RoutedCall = Extract<HostGitPlace, { readonly kind: "routed" }> & {
 
 // The repository's hash, as git's own parser reads its config file alone: sha1 where it names none, null where git
 // can't read it or it names one git doesn't know. A comment after the value is git's to drop, not a regex's.
-const objectFormatOf = (commonDir: string) =>
+export const objectFormatOf = (commonDir: string) =>
   Effect.map(
     execGitNowhere(
       ["config", "--file", NodePath.join(commonDir, "config"), "--get", "extensions.objectformat"],
