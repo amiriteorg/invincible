@@ -37,6 +37,27 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
 
 // Its own file: the app's shell subscription outlives a test, and it must list both threads.
 it("a keeper-less room's empty thread and placeholder speak of its bots, and other threads keep theirs", async () => {
+  const viewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _viewport = {
+    [Symbol.asyncDispose]: () => page.viewport(viewport.width, viewport.height),
+  };
+  // Touch-only, as upstream's collapsed-composer test does, so a phone width collapses it.
+  const realMatchMedia = window.matchMedia.bind(window);
+  using _touchOnly = vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+    query === "(any-pointer: fine)" || query === "(pointer: coarse)"
+      ? ({
+          matches: query === "(pointer: coarse)",
+          media: query,
+          onchange: null,
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          addListener: () => {},
+          removeListener: () => {},
+          dispatchEvent: () => false,
+        } as MediaQueryList)
+      : realMatchMedia(query),
+  );
+  await page.viewport(1280, 900);
   const room = threadWithHistory("bot-room:copy", 0);
   const other = threadWithHistory("thread-copy", 0);
   using _environment = installFakeEnvironment([room, other], {
@@ -69,6 +90,13 @@ it("a keeper-less room's empty thread and placeholder speak of its bots, and oth
   await expect.element(page.getByText("Messages here go to this room's bots.")).toBeVisible();
   await expect.element(page.getByText("Message the room's bots")).toBeVisible();
   await expect.element(page.getByText(/^Ask anything/)).not.toBeInTheDocument();
+
+  // A touch-only phone's composer collapses while empty, with a placeholder of its own.
+  await page.viewport(390, 844);
+  await expect
+    .element(page.getByRole("button", { name: "Expand composer" }))
+    .toHaveTextContent("Message the room's bots");
+  await page.viewport(1280, 900);
 
   await router.navigate({ href: `/${ENVIRONMENT_ID}/${other.id}` });
   await expect.element(page.getByText("Send a message to start the conversation.")).toBeVisible();
