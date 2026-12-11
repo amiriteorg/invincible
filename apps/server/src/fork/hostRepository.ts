@@ -154,7 +154,7 @@ function fastImportStream(
   ];
   for (const entry of entries) {
     const mode = entry.kind === "link" ? "120000" : entry.executable ? "100755" : "100644";
-    const data = entry.kind === "link" ? Buffer.from(entry.target, "utf8") : entry.content;
+    const data = entry.kind === "link" ? entry.target : entry.content;
     parts.push(Buffer.from(`M ${mode} inline ${quoted(entry.path)}\ndata ${data.length}\n`), data);
     parts.push(Buffer.from("\n"));
   }

@@ -22,7 +22,7 @@ export type WorkTreeEntry =
       readonly executable: boolean;
       readonly content: Buffer;
     }
-  | { readonly kind: "link"; readonly path: string; readonly target: string };
+  | { readonly kind: "link"; readonly path: string; readonly target: Buffer };
 
 export type WorkTreeRead =
   | {
@@ -167,7 +167,7 @@ export function readWorkTree(
               `${root} holds more than ${bounds.totalBytes} bytes, more than a walk may read`,
             );
           }
-          entries.push({ kind: "link", path, target: target.toString("utf8") });
+          entries.push({ kind: "link", path, target });
           continue;
         }
         if (stat.isDirectory()) {

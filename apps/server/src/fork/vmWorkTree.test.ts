@@ -118,7 +118,7 @@ describe.runIf(LINUX)("a routed project's working tree, read as data", () => {
     const walk = read(readWorkTree(w.project, ROOMY, ON_LINUX));
     assert.deepStrictEqual(
       walk.entries.map((entry) =>
-        entry.kind === "link" ? [entry.path, entry.target] : [entry.path, "file"],
+        entry.kind === "link" ? [entry.path, entry.target.toString("utf8")] : [entry.path, "file"],
       ),
       [
         ["file-link", NodePath.join(w.outside, "secret.txt")],
@@ -127,6 +127,19 @@ describe.runIf(LINUX)("a routed project's working tree, read as data", () => {
       ],
     );
     assert.notInclude(contents(readWorkTree(w.project, ROOMY, ON_LINUX)).join("\n"), "SECRET");
+  });
+
+  it("a link's target is kept as its bytes, whatever they are, never decoded", () => {
+    const w = world();
+    const raw = Buffer.from([0x2f, 0x74, 0xff, 0xfe, 0x0a, 0x78]);
+    NodeFS.symlinkSync(raw, NodePath.join(w.project, "odd-link"));
+    const link = read(readWorkTree(w.project, ROOMY, ON_LINUX)).entries.find(
+      (entry) => entry.path === "odd-link",
+    );
+    assert.isTrue(
+      link?.kind === "link" && Buffer.isBuffer(link.target) && link.target.equals(raw),
+      `read as ${JSON.stringify(link)}`,
+    );
   });
 
   it("a FIFO, a socket or a repository's own git is skipped, and a FIFO never waited on", () => {

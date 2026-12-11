@@ -86,7 +86,8 @@ describe("the host's own repository for a routed project", () => {
           gitDir,
           "refs/invz/captures/test",
           [
-            { kind: "link", path: "docs/passwd", target: "/etc/passwd" },
+            { kind: "link", path: "docs/passwd", target: Buffer.from("/etc/passwd") },
+            { kind: "link", path: "docs/odd", target: Buffer.from([0x2f, 0xff, 0x0a]) },
             {
               kind: "file",
               path: "bin/run",
@@ -103,11 +104,15 @@ describe("the host's own repository for a routed project", () => {
           tree.map(({ mode, path }) => [mode, path]),
           [
             ["100755", "bin/run"],
+            ["120000", "docs/odd"],
             ["120000", "docs/passwd"],
             ["100644", odd],
           ],
         );
-        assert.equal(git(gitDir, "cat-file", "blob", tree[1]!.id), "/etc/passwd");
+        const blob = (id: string) =>
+          NodeChildProcess.execFileSync("git", ["--git-dir", gitDir, "cat-file", "blob", id]);
+        assert.isTrue(blob(tree[1]!.id).equals(Buffer.from([0x2f, 0xff, 0x0a])));
+        assert.equal(blob(tree[2]!.id).toString("utf8"), "/etc/passwd");
       }),
   );
 
