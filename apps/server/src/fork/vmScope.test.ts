@@ -14,6 +14,7 @@ import {
   type OrchestrationV2AppThread,
   type ServerProvider,
   type TextGenerationError,
+  WorkspaceFoldersError,
 } from "@t3tools/contracts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import {
@@ -882,10 +883,12 @@ describe("text generation in a routed project", () => {
 /** A thread's runtime policy as the server resolves it (layerFromProjectStore), in `root` with the given folders. */
 const policyFor = (
   root: string,
-  workspace: {
-    readonly folders: ReadonlyArray<string>;
-    readonly extraRoots: ReadonlyArray<string>;
-  },
+  workspace:
+    | {
+        readonly folders: ReadonlyArray<string>;
+        readonly extraRoots: ReadonlyArray<string>;
+      }
+    | "unreadable",
 ) => {
   const projectId = ProjectId.make("project:vm-scope");
   const threadId = ThreadId.make("thread:vm-scope");
@@ -924,14 +927,21 @@ const policyFor = (
         Layer.provide(
           Layer.mock(WorkspaceFolders.WorkspaceFolders)({
             forThread: () =>
-              Effect.succeed({
-                folders: workspace.folders.map((path) => ({
-                  name: NodePath.basename(path),
-                  path,
-                  isGitRepository: true,
-                })),
-                extraRoots: workspace.extraRoots,
-              }),
+              workspace === "unreadable"
+                ? Effect.fail(
+                    new WorkspaceFoldersError({
+                      operation: "list",
+                      detail: "the thread's folders can't be read",
+                    }),
+                  )
+                : Effect.succeed({
+                    folders: workspace.folders.map((path) => ({
+                      name: NodePath.basename(path),
+                      path,
+                      isGitRepository: true,
+                    })),
+                    extraRoots: workspace.extraRoots,
+                  }),
           }),
         ),
         Layer.provide(
@@ -998,6 +1008,29 @@ describe("a thread with several folders", () => {
         assert.equal(inside.cwd, w.project);
         const apart = yield* policyFor(other, { folders: [elsewhere], extraRoots: [elsewhere] });
         assert.deepStrictEqual(apart.workspace?.extraRoots, [elsewhere]);
+      }).pipe(
+        Effect.provideService(HostProcess.Environment, {
+          ...process.env,
+          INVAPP_VM_ROUTE: w.routeFile,
+        }),
+        Effect.provideService(RouteOwner, ME),
+        Effect.provideService(RouteTop, w.root),
+      );
+    },
+  );
+
+  onPosix(
+    "where its folders can't be read, its turn runs in its own folder alone, placed as that folder is",
+    () => {
+      const w = world();
+      const other = NodePath.join(w.projects, "other");
+      return Effect.gen(function* () {
+        // Upstream's fallback, in a zone with a route: not refused, and handed no folder but its own, on either side.
+        for (const cwd of [w.project, other]) {
+          const policy = yield* policyFor(cwd, "unreadable");
+          assert.equal(policy.cwd, cwd);
+          assert.isUndefined(policy.workspace);
+        }
       }).pipe(
         Effect.provideService(HostProcess.Environment, {
           ...process.env,

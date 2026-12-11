@@ -739,7 +739,8 @@ an agent there reaches that project and nothing else of the zone: not its databa
   (`fork/workflows/lib/run-checks.mjs`): they run what the VM wrote, so they wait for checks in the VM (sandbox step 4).
   The gate stops, broken, saying why, and asks no agent for a fix. A thread whose folders are some a routed project's
   and some not (a project's tracked folders, a task's repositories) is refused for its sessions and every turn: an agent
-  on either side would be handed a folder of the other. The routed agent's sessions get only the MCP servers its route
+  on either side would be handed a folder of the other. Where a thread's folders can't be read, its turn runs in its own
+  folder alone, placed as that folder is. The routed agent's sessions get only the MCP servers its route
   names (`"mcp"`, none when left out; `"t3-code"` is T3's own): the others' environment and headers, and T3's own
   bearer, stay out of the VM, listed or asked for over ACP.
 - **A route not taken is a launch refused.** The file or the client not root's, or in a folder others can write, to /,
