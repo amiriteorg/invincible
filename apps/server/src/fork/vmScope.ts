@@ -12,8 +12,11 @@ import {
   type AgentScopeCommand,
   type AgentScopeShape,
 } from "@t3tools/shared/AgentScope";
+import { TextGenerationError } from "@t3tools/contracts";
+import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -39,6 +42,15 @@ const AbsolutePath = Schema.String.check(
 );
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 const VariableName = Schema.String.check(Schema.isPattern(NAME));
+// A submodule's name as git keeps its folder under .git/modules: path parts, none empty, . or ..
+const ModuleName = Schema.String.check(
+  Schema.makeFilter(
+    (name: string) =>
+      !name.includes("\0") &&
+      name.split("/").every((part) => part !== "" && part !== "." && part !== ".."),
+    { expected: "a submodule's name: path parts, none of them empty, . or .." },
+  ),
+);
 // A record drops a key its key schema refuses, where a variable that can't be named must refuse the file.
 const Variables = Schema.Record(Schema.String, Schema.String).check(
   Schema.makeFilter(
@@ -60,6 +72,23 @@ const Route = Schema.Struct({
   pass: Schema.optional(Schema.Array(VariableName)),
   /** A person's terminal in the project: on the host, saying so, or refused (when left out). */
   terminals: Schema.optional(Schema.Literals(["host", "refuse"])),
+  /** The MCP servers, by name, its agent's session is given ("t3-code" is T3's own): none, when left out. */
+  mcp: Schema.optional(
+    Schema.Array(
+      Schema.String.check(
+        Schema.makeFilter((name: string) => name !== "" && !name.includes("\0"), {
+          expected: "an MCP server's name",
+        }),
+      ),
+    ),
+  ),
+  /** What of .git the VM can write that the host's git may still read: none of it, when left out (hostGit.ts). */
+  gitAllow: Schema.optional(
+    Schema.Struct({
+      worktreeConfig: Schema.optional(Schema.Boolean),
+      submodules: Schema.optional(Schema.Array(ModuleName)),
+    }),
+  ),
 });
 const RouteFile = Schema.Struct({
   client: AbsolutePath,
@@ -68,24 +97,29 @@ const RouteFile = Schema.Struct({
 });
 const decodeRouteFile = Schema.decodeUnknownExit(Schema.fromJsonString(RouteFile));
 
-interface Routed {
+export interface Routed {
   readonly project: string;
   readonly worktrees: string;
   /** The project's own git directory, its common one: what its worktrees, wherever they are, name. */
   readonly git: string;
   readonly terminals: "host" | "refuse";
+  readonly mcp: ReadonlyArray<string>;
+  readonly gitAllow: {
+    readonly worktreeConfig: boolean;
+    readonly submodules: ReadonlyArray<string>;
+  };
 }
 
-type Routes =
+export type Routes =
   | { readonly kind: "off" }
   | { readonly kind: "refused"; readonly reason: string }
   | { readonly kind: "on"; readonly client: string; readonly routes: ReadonlyArray<Routed> };
 
 /** Whole names: `/p/a` holds `/p/a/b`, never `/p/ab`. Both paths real ones, so no `..` or link is left in either. */
-const inside = (path: string, folder: string) =>
+export const inside = (path: string, folder: string) =>
   path === folder || path.startsWith(folder === "/" ? "/" : `${folder}/`);
 
-const real = (path: string) => {
+export const real = (path: string) => {
   try {
     return NodeFS.realpathSync(path);
   } catch {
@@ -128,6 +162,12 @@ function rootsFile(
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { missing: true };
     return { refused: `${what} ${path} can't be read: ${String(error)}` };
   }
+  // A link on the way would be checked only where it leads, and whoever can write its folder could swap it.
+  if (folder !== NodePath.dirname(path)) {
+    return {
+      refused: `${what} ${path} isn't named by its real path, ${NodePath.join(folder, NodePath.basename(path))}`,
+    };
+  }
   const problem = trustedFolders(folder, owner, what, top);
   if (problem !== null) return { refused: problem };
   let fd: number;
@@ -157,7 +197,7 @@ function rootsFile(
 }
 
 /** A small file's text, or null where there is none to read. */
-const small = (path: string) => {
+export const small = (path: string) => {
   let fd: number;
   try {
     // Never waits: a FIFO opened so returns at once, and is no file to read.
@@ -169,8 +209,11 @@ const small = (path: string) => {
     return null;
   }
   try {
-    const stat = NodeFS.fstatSync(fd);
-    return stat.isFile() && stat.size <= 4096 ? NodeFS.readFileSync(fd, "utf8") : null;
+    if (!NodeFS.fstatSync(fd).isFile()) return null;
+    // At most a byte more than may be kept, whatever the file does after the check: more is none to read.
+    const buffer = Buffer.alloc(4097);
+    const read = NodeFS.readSync(fd, buffer, 0, buffer.length, 0);
+    return read > 4096 ? null : buffer.toString("utf8", 0, read);
   } catch {
     return null;
   } finally {
@@ -230,7 +273,7 @@ function repositoryOf(
 
 const refused = (reason: string): Routes => ({ kind: "refused", reason });
 
-function loadRoutes(routeFile: string, owner: number, top: string): Routes {
+export function loadRoutes(routeFile: string, owner: number, top = "/"): Routes {
   if (!plainPath(routeFile)) return refused(`the route file ${routeFile} isn't an absolute path`);
   const file = rootsFile(routeFile, owner, "the route file", top);
   if ("missing" in file) {
@@ -246,7 +289,7 @@ function loadRoutes(routeFile: string, owner: number, top: string): Routes {
   }
   if (decoded.value.routes.length === 0) return { kind: "off" };
   const routes: Array<Routed> = [];
-  for (const { project, terminals } of decoded.value.routes) {
+  for (const { project, terminals, mcp, gitAllow } of decoded.value.routes) {
     const there = real(project);
     if (there === null)
       return refused(`the route for ${project} can't be resolved: no such folder`);
@@ -280,7 +323,17 @@ function loadRoutes(routeFile: string, owner: number, top: string): Routes {
     }
     if (stat.isSymbolicLink()) return refused(`the route for ${project}: its .git is a symlink`);
     if (!stat.isDirectory()) return refused(`the route for ${project}: its .git isn't a folder`);
-    routes.push({ project, worktrees, git, terminals: terminals ?? "refuse" });
+    routes.push({
+      project,
+      worktrees,
+      git,
+      terminals: terminals ?? "refuse",
+      mcp: mcp ?? [],
+      gitAllow: {
+        worktreeConfig: gitAllow?.worktreeConfig ?? false,
+        submodules: gitAllow?.submodules ?? [],
+      },
+    });
   }
   const client = rootsFile(decoded.value.client, owner, "the client", top);
   if ("missing" in client) return refused(`the client ${decoded.value.client} isn't there`);
@@ -415,11 +468,15 @@ export function vmRouted(
             ),
           );
         }
-        return inner.wrap({
-          ...input,
-          command: PYTHON,
-          args: ["-I", routes.client, routeFile, project],
-        });
+        return Effect.map(
+          inner.wrap({
+            ...input,
+            command: PYTHON,
+            args: ["-I", routes.client, routeFile, project],
+          }),
+          // Its session's MCP servers carry their env and headers, T3's own its bearer: the route's alone go in.
+          (launch) => ({ ...launch, mcpServers: place.route.mcp }),
+        );
       }),
     admit: ({ cwd, driver }) =>
       Effect.sync(() => {
@@ -450,6 +507,121 @@ const zoneRouteFile = Effect.map(HostProcess.Environment, (env) => {
   const named = env.INVAPP_VM_ROUTE?.trim();
   return named === undefined || named === "" ? null : named;
 });
+
+/** Root's uid, which the route file, its client and the folders above them must have: in tests, the test's own. */
+export const RouteOwner = Context.Reference<number>("t3/fork/vmScope/RouteOwner", {
+  defaultValue: () => 0,
+});
+
+/** Where the walk of the folders above them stops: /, but in tests their own tree (see trustedFolders). */
+export const RouteTop = Context.Reference<string>("t3/fork/vmScope/RouteTop", {
+  defaultValue: () => "/",
+});
+
+/**
+ * Why `cwd` is no place for what the server runs on the host with a project's own settings and instructions, by the
+ * zone's route file: it's a routed project's, or whose it is can't be told. Null where it may run.
+ */
+const hostWorkRefusal = Effect.fnUntraced(function* (cwd: string) {
+  const routeFile = yield* zoneRouteFile;
+  if (routeFile === null) return null;
+  const routes = loadRoutes(routeFile, yield* RouteOwner, yield* RouteTop);
+  if (routes.kind === "off") return null;
+  if (routes.kind === "refused") return routes.reason;
+  const at = real(cwd);
+  if (at === null) return `${cwd} can't be resolved, and this zone routes agents to VMs`;
+  const place = placeOf(at, routes.routes);
+  if (place === null) return null;
+  if ("ambiguous" in place) {
+    return `${place.ambiguous}, and this zone routes agents to VMs: whose repository it is can't be told`;
+  }
+  return `${cwd} is ${place.route.project}'s, whose agents run in its microVM`;
+});
+
+/**
+ * Why a thread's folders can't be one agent's, by the zone's route file: some are a routed project's, within its VM's
+ * reach, and some aren't, so the agent, in the VM or on the host, would be given a folder of the other side. Null where
+ * all are one routed project's, within its VM's reach, or none are; a thread of one folder is the AgentScope's to admit.
+ */
+export const threadFoldersRefusal = Effect.fnUntraced(function* (
+  cwd: string,
+  workspace:
+    | {
+        readonly folders: ReadonlyArray<{ readonly path: string }>;
+        readonly extraRoots: ReadonlyArray<string>;
+      }
+    | undefined,
+) {
+  const folders = new Set([
+    cwd,
+    ...(workspace?.folders.map((folder) => folder.path) ?? []),
+    ...(workspace?.extraRoots ?? []),
+  ]);
+  if (folders.size < 2) return null;
+  const routeFile = yield* zoneRouteFile;
+  if (routeFile === null) return null;
+  const routes = loadRoutes(routeFile, yield* RouteOwner, yield* RouteTop);
+  if (routes.kind === "off") return null;
+  if (routes.kind === "refused") return routes.reason;
+  const placed: Array<{
+    readonly folder: string;
+    readonly project: string | null;
+    readonly reachable: boolean;
+  }> = [];
+  for (const folder of folders) {
+    // A folder not there yet is placed where it would be.
+    const place = placeOf(real(folder) ?? NodePath.resolve(folder), routes.routes);
+    if (place !== null && "ambiguous" in place) {
+      return `${place.ambiguous}, and this zone routes agents to VMs: whose repository it is can't be told`;
+    }
+    placed.push({
+      folder,
+      project: place === null ? null : place.route.project,
+      reachable: place !== null && place.reachable,
+    });
+  }
+  const routed = placed.find((one) => one.reachable) ?? placed.find((one) => one.project !== null);
+  if (routed === undefined) return null;
+  const apart = placed.find((one) => one.project !== routed.project || !one.reachable);
+  if (apart === undefined) return null;
+  return `${routed.folder} is ${routed.project}'s, whose agents run in its microVM, and ${apart.folder}, another of this thread's folders, isn't within its VM's reach: a thread's folders are all one routed project's, or none are`;
+});
+
+/**
+ * `service`, refusing every text generation in a routed project: each runs a provider's CLI on the host in the project's
+ * folder, with the project's own settings and instructions, which its VM writes, and tools that read the host's files.
+ */
+export function refusingTextGeneration(service: ProviderTextGeneration): ProviderTextGeneration {
+  const refusing =
+    <I extends { readonly cwd: string; readonly projectCwd?: string }, A>(
+      operation: string,
+      generate: (input: I) => Effect.Effect<A, TextGenerationError>,
+    ) =>
+    (input: I) =>
+      Effect.gen(function* () {
+        for (const folder of [input.cwd, input.projectCwd]) {
+          const why = folder === undefined ? null : yield* hostWorkRefusal(folder);
+          if (why !== null) {
+            return yield* new TextGenerationError({
+              operation,
+              detail: `invz-vm: commit and PR text generation is off for projects that run agents in a microVM: ${why}`,
+            });
+          }
+        }
+        return yield* generate(input);
+      });
+  return {
+    generateCommitMessage: refusing("generateCommitMessage", service.generateCommitMessage),
+    generatePrContent: refusing("generatePrContent", service.generatePrContent),
+    generateBranchName: refusing("generateBranchName", service.generateBranchName),
+    generateThreadTitle: refusing("generateThreadTitle", service.generateThreadTitle),
+    generateReviewGuide: refusing("generateReviewGuide", service.generateReviewGuide),
+    generateTranscriptionPostProcessing: refusing(
+      "generateTranscriptionPostProcessing",
+      service.generateTranscriptionPostProcessing,
+    ),
+  };
+}
 
 /**
  * `below`, with the zone's routes: its AgentScope wrapped by `vmRouted`, which takes its place for every layer above.

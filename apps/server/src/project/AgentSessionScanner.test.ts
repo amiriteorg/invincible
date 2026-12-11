@@ -34,6 +34,7 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AgentSessionScanner from "./AgentSessionScanner.ts";
+import { RouteOwner, RouteTop } from "../fork/vmScope.ts";
 
 const makeProjectShell = (workspaceRoot: string): OrchestrationProjectShell => ({
   id: ProjectId.make("project-1"),
@@ -44,6 +45,18 @@ const makeProjectShell = (workspaceRoot: string): OrchestrationProjectShell => (
   createdAt: "2026-01-01T00:00:00.000Z",
   updatedAt: "2026-01-01T00:00:00.000Z",
 });
+
+// Git 2.45 and later can keep a repository's refs in a reftable.
+const REFTABLE = (() => {
+  const dir = NodeFS.mkdtempSync(`${NodeOS.tmpdir()}/t3code-reftable-`);
+  try {
+    return (
+      NodeChildProcess.spawnSync("git", ["init", "-q", "--ref-format=reftable", dir]).status === 0
+    );
+  } finally {
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  }
+})();
 
 const layerProjectStore = (importedWorkspaceRoots: ReadonlyArray<string>) =>
   Layer.mock(ProjectStore.ProjectStoreV2)({
@@ -828,6 +841,98 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
           { sessionId: "in-worktree", worktree: { path: worktree, branch } },
         ]);
       }),
+    );
+
+    // Git 2.45 and later keep refs in a reftable, where HEAD is a placeholder and only git knows a worktree's branch.
+    it.effect.runIf(REFTABLE)(
+      "a reftable worktree's branch, in a project routed to its microVM, comes from the host's git as it runs there",
+      () =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const nowMs = Date.parse("2026-08-24T12:00:00.000Z");
+          yield* TestClock.setTime(nowMs);
+          const claudeHomePath = yield* makeTempDir("t3code-claude-home-");
+          const codexHomePath = yield* makeTempDir("t3code-codex-home-");
+          const repo = NodeFS.realpathSync(yield* makeTempDir("t3code-workspace-repo-"));
+          const routes = NodeFS.realpathSync(yield* makeTempDir("t3code-vm-route-"));
+          const worktree = path.join(repo, ".claude", "worktrees", "routed");
+          const git = (...args: string[]) =>
+            NodeChildProcess.execFileSync("git", ["-C", repo, ...args], { stdio: "ignore" });
+          git("init", "--ref-format=reftable");
+          git(
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "Initial commit",
+          );
+          git("worktree", "add", "-b", "feat", worktree);
+          for (const [index, [cwd, sessionId]] of [
+            [repo, "at-root"],
+            [worktree, "in-worktree"],
+          ].entries()) {
+            yield* writeTranscript({
+              filePath: path.join(
+                claudeHomePath,
+                "projects",
+                `-slug-${index}`,
+                `${sessionId}.jsonl`,
+              ),
+              contents: `${JSON.stringify({
+                type: "user",
+                cwd,
+                sessionId,
+                message: { role: "user", content: "Fix the project" },
+              })}\n`,
+              mtimeMs: nowMs - (index + 1) * 60 * 60 * 1000,
+            });
+          }
+          // Root's route file, as the zone's unit names it: here the test's own, in a folder of the test's.
+          const client = path.join(routes, "client.py");
+          NodeFS.writeFileSync(client, "# the broker's client\n", { mode: 0o644 });
+          const routeFile = path.join(routes, "vm-route.json");
+          NodeFS.writeFileSync(
+            routeFile,
+            JSON.stringify({
+              client,
+              socket: path.join(routes, "vm.sock"),
+              routes: [{ project: repo, argv: ["invincible-agent", "acp"] }],
+            }),
+            { mode: 0o644 },
+          );
+          const branchOf = Effect.gen(function* () {
+            const outcomes = yield* runRecentThreadOutcomes({
+              claudeHomePath,
+              codexHomePath,
+              workspaceRoot: repo,
+            });
+            return outcomes.flatMap((outcome) =>
+              outcome._tag === "Importable" && outcome.worktree !== null
+                ? [outcome.worktree.branch]
+                : [],
+            );
+          }).pipe(
+            Effect.provideService(HostProcess.Environment, {
+              ...process.env,
+              INVAPP_VM_ROUTE: routeFile,
+            }),
+            Effect.provideService(RouteOwner, process.getuid?.() ?? 0),
+            Effect.provideService(RouteTop, routes),
+          );
+
+          expect(yield* branchOf).toEqual(["feat"]);
+          // The VM gives the worktree a config of its own, which the host's git there would read: refused, so no branch.
+          NodeFS.writeFileSync(
+            path.join(repo, ".git", "worktrees", "routed", "config.worktree"),
+            "[core]\n\tfsmonitor = /nonexistent/run-me\n",
+          );
+          expect(yield* branchOf).toEqual([null]);
+        }),
     );
 
     it.effect("finds the cwd on a later line when the first records carry none", () =>
