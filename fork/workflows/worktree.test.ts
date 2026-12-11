@@ -161,6 +161,39 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a worktree its add left half-made at the deadline goes, with the branch the add made",
+  { timeout: 30_000 },
+  async (t) => {
+    const { root, project, git, cleanup } = repository();
+    let loose = "";
+    t.after(() => {
+      release(loose);
+      cleanup();
+    });
+    // A commit whose file's object is a FIFO: the add's checkout opens it, and waits.
+    NodeFS.writeFileSync(NodePath.join(project, "held.ts"), "held\n");
+    git(project, "add", "held.ts");
+    git(project, "commit", "-qm", "held");
+    const commit = git(project, "rev-parse", "HEAD");
+    const blob = git(project, "rev-parse", "HEAD:held.ts");
+    loose = NodePath.join(project, ".git/objects", blob.slice(0, 2), blob.slice(2));
+    NodeFS.rmSync(loose);
+    NodeChildProcess.execFileSync("mkfifo", [loose]);
+    const path = NodePath.join(root, "part");
+    const branch = "team/run-part-1-1";
+    await NodeAssert.rejects(addWorktreeAt({ project, path, branch, commit, deadlineMs: 1_500 }));
+    NodeAssert.ok(!NodeFS.existsSync(path), `${path} is left`);
+    NodeAssert.deepStrictEqual(
+      git(project, "worktree", "list", "--porcelain")
+        .split("\n")
+        .filter((line) => line.startsWith("worktree ")),
+      [`worktree ${project}`],
+    );
+    NodeAssert.equal(git(project, "branch", "--list", branch), "");
+  },
+);
+
+NodeTest.test(
   "a worktree is made from a commit that no branch is at, on a new branch",
   async () => {
     const { root, project, git, cleanup } = repository();

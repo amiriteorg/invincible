@@ -26,12 +26,17 @@ const own = () =>
   Object.fromEntries(Object.entries(process.env).filter(([name]) => !GIT_LOCATION.has(name)));
 
 // execGit throws a refusal (host-git.mjs) before git starts; in a promise's executor, it rejects that promise.
-const git = (cwd, args, env = own()) =>
+const git = (cwd, args, env = own(), deadlineMs = undefined) =>
   new Promise((resolve, reject) =>
-    execGit(cwd, args, env, (error, stdout, stderr) =>
-      error
-        ? reject(new Error(`git ${args[0]}: ${(stderr || error.message).trim()}`))
-        : resolve(stdout.trim()),
+    execGit(
+      cwd,
+      args,
+      env,
+      (error, stdout, stderr) =>
+        error
+          ? reject(new Error(`git ${args[0]}: ${(stderr || error.message).trim()}`))
+          : resolve(stdout.trim()),
+      deadlineMs,
     ),
   );
 
@@ -142,28 +147,70 @@ async function madeBefore({ project, path, branch, commit }) {
  * repository's worktrees are made one at a time in `worktreePool(project)`: git's `worktree add` fills a new worktree's
  * admin files after making them, and another git process reading them meanwhile fails ("failed to read .../commondir").
  */
-export async function addWorktree({ project, path, branch, base, track = true }) {
+export async function addWorktree({
+  project,
+  path,
+  branch,
+  base,
+  track = true,
+  deadlineMs = undefined,
+}) {
   if (await madeBefore({ project, path, branch, commit: `origin/${base}` })) return;
   await git(project, ["fetch", "--quiet", "origin", base]);
-  await git(project, [
-    "worktree",
-    "add",
-    "--quiet",
-    ...(track ? [] : ["--no-track"]),
-    "-b",
-    branch,
+  await addOrUndo({
+    project,
     path,
-    `origin/${base}`,
-  ]);
+    branch,
+    deadlineMs,
+    args: [
+      "worktree",
+      "add",
+      "--quiet",
+      ...(track ? [] : ["--no-track"]),
+      "-b",
+      branch,
+      path,
+      `origin/${base}`,
+    ],
+  });
 }
 
 /**
  * A new worktree at `path` on a new `branch`, from `commit`, which the repository has: a team part's base. Safe to run
  * again: one its step made before a restart is reused. Made one at a time per repository in `worktreePool(project)`.
  */
-export async function addWorktreeAt({ project, path, branch, commit }) {
+export async function addWorktreeAt({ project, path, branch, commit, deadlineMs = undefined }) {
   if (await madeBefore({ project, path, branch, commit })) return;
-  await git(project, ["worktree", "add", "--quiet", "-b", branch, path, commit]);
+  await addOrUndo({
+    project,
+    path,
+    branch,
+    deadlineMs,
+    args: ["worktree", "add", "--quiet", "-b", branch, path, commit],
+  });
+}
+
+/**
+ * `git worktree add` (`args`), making `branch` and the worktree at `path`, where nothing is. Stopped at its deadline,
+ * by a signal git's own cleanup can't catch, it leaves the worktree half-made and locked, and the branch made: on a
+ * failure both go, the branch if this add made it, so the step can run again.
+ */
+async function addOrUndo({ project, path, branch, args, deadlineMs }) {
+  const hadBranch = await yes(project, [
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    `refs/heads/${branch}`,
+  ]);
+  try {
+    await git(project, args, own(), deadlineMs);
+  } catch (error) {
+    // Forced twice: git locks a worktree while it fills it, and one --force stops at a lock.
+    await git(project, ["worktree", "remove", "--force", "--force", path]).catch(() => {});
+    await git(project, ["worktree", "prune"]).catch(() => {});
+    if (!hadBranch) await git(project, ["branch", "-D", branch]).catch(() => {});
+    throw error;
+  }
 }
 
 /**
