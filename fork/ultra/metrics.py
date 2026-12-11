@@ -24,7 +24,9 @@
 #   merged           its last merged pull request merged in the window
 #   an intervention  a prompt a person typed (web or mobile, not a schedule's) after its thread's first, or a request that
 #                    waited on a person, as the milestones count needing input (apps/server/src/milestones/
-#                    OrchestrationMilestones.ts), made in the window; a pull request watch's wake is not one
+#                    OrchestrationMilestones.ts), made in the window; or a workflow's ask answered in the window, by a
+#                    person or an agent (not told apart, so it errs high); a pull request watch's wake is not one. An ask
+#                    that expired unanswered is counted beside them, as a stall
 #   unattended       per family, the time its runs that started and ended worked, together, less the time they waited
 #                    on a person; a rolled-back run's work is left out, as the rollback writes its own time as its end
 #   running          a run that never ended, asked for within a day of the window's end; an older one is stale
@@ -35,6 +37,7 @@ import argparse
 import collections
 import datetime
 import pathlib
+import re
 import sqlite3
 import sys
 
@@ -52,7 +55,22 @@ COLUMNS = {
     "orchestration_v2_projection_runs": ("thread_id", "status", "requested_at", "completed_at", "payload_json"),
     "orchestration_v2_projection_runtime_requests": ("thread_id", "kind", "created_at", "resolved_at"),
     "orchestration_v2_projection_provider_threads": ("thread_id", "payload_json"),
+    "workflow_steps": ("run_id", "name", "kind", "status", "ended_at", "result_json"),
+    "workflow_waits": ("run_id", "name", "request_json"),
 }
+
+# An ask's kind lives in its wait's request, which the server deletes when the run ends; then its step's name, as
+# fork/workflows names its asks, tells it (fork/ultra/metrics.test.ts holds every ask there to this table). Only these
+# kinds are printed: any other, or a name the table doesn't know, counts as "other".
+ASK_NAMES = (
+    (re.compile(r"(?:.*/)?after/\d+"), "checks"),
+    (re.compile(r"(?:.*/)?conflict/\d+"), "conflict"),
+    (re.compile(r"(?:.*/)?ready"), "merge"),
+    (re.compile(r"(?:.*/)?stall(?:/\d+)?/ask"), "stall"),
+    (re.compile(r"ask/\d+"), "question"),
+    (re.compile(r"spend|(?:.*/)?spend/ask|split/\d+/ask|parts/[^/]+/\d+/ask"), "spend"),
+)
+ASK_KINDS = {kind for _, kind in ASK_NAMES}
 
 TABLES = """
 SELECT name FROM sqlite_master WHERE type = 'table'
@@ -104,12 +122,34 @@ SELECT thread_id,
   FROM orchestration_v2_projection_provider_threads
  WHERE thread_id IS NOT NULL AND json_valid(payload_json)
 """
+ASKS = """
+SELECT s.name,
+       s.ended_at,
+       json_valid(s.result_json),
+       CASE WHEN json_valid(s.result_json) THEN json_type(s.result_json, '$.choice') END,
+       CASE WHEN json_valid(s.result_json) THEN json_type(s.result_json, '$.withdrawn') END,
+       (SELECT CASE WHEN json_valid(w.request_json) THEN json_extract(w.request_json, '$.kind') END
+          FROM workflow_waits AS w
+         WHERE w.run_id = s.run_id AND w.name = s.name)
+  FROM workflow_steps AS s
+ WHERE s.kind = 'ask' AND s.status = 'completed'
+"""
 NOT_JSON = """
 SELECT count(*) FROM {table} WHERE NOT json_valid(payload_json)
 """
 MIGRATION = """
 SELECT max(migration_id) FROM effect_sql_migrations
 """
+
+
+def ask_kind(name, asked=None):
+    """An ask's kind: its wait's while the run still has it (other unless it's one this script prints), else its name's."""
+    if asked is not None:
+        return asked if asked in ASK_KINDS else "other"
+    for pattern, kind in ASK_NAMES:
+        if isinstance(name, str) and pattern.fullmatch(name):
+            return kind
+    return "other"
 
 
 def fail(message):
@@ -171,6 +211,7 @@ FOOTER = [
     "cost: each agent session at its highest reported cumulative cost, once; a task's sessions added up",
     "not counted: an agent answering a request with t3_pending_request counts as a person; a person's Stop or rollback"
     " is no intervention, and a rolled-back run's work is left out; only ACP agents report a cost",
+    "an ask's kind: its wait's while its run is open, else its step's name as fork/workflows names it, else other",
 ]
 
 
@@ -189,6 +230,7 @@ def report(db, days):
     runs = db.execute(RUNS).fetchall()
     requests = db.execute(REQUESTS).fetchall()
     sessions = db.execute(SESSIONS).fetchall()
+    asks = db.execute(ASKS).fetchall()
     if threads and all(row[1] is None for row in threads):
         fail("no thread has a lineage: a schema this script doesn't know")
     if messages and all(row[3] is None for row in messages):
@@ -197,7 +239,7 @@ def report(db, days):
         db.execute(NOT_JSON.format(table=table)).fetchone()[0]
         for table, columns in COLUMNS.items()
         if "payload_json" in columns
-    )
+    ) + sum(1 for ask in asks if ask[2] == 0)
     migration = db.execute(MIGRATION).fetchone()[0] if "effect_sql_migrations" in tables else None
 
     parents, tasks, settled, merged = {}, set(), {}, {}
@@ -227,6 +269,7 @@ def report(db, days):
     times = [settled[thread] for thread in tasks] + [merged[thread] for thread in tasks]
     times += [when(row[1]) for row in messages] + [when(row[2]) for row in runs] + [when(row[3]) for row in runs]
     times += [when(row[2]) for row in requests] + [when(row[3]) for row in requests]
+    times += [when(row[1]) for row in asks]
     times = [moment for moment in times if moment is not None]
     if not times:
         fail("nothing in the snapshot has a time: no history to count")
@@ -312,9 +355,20 @@ def report(db, days):
     dollars = sum(sum(costs[thread].values()) for thread in priced)
     unpriced = len(merged_tasks) - len(priced)
 
+    answered, expired = collections.Counter(), 0
+    for name, ended_at, valid, choice, withdrawn, asked in asks:
+        if not within(when(ended_at)):
+            continue
+        if valid is None:
+            expired += 1
+        elif valid and choice == "text" and withdrawn is None:
+            answered[ask_kind(name, asked)] += 1
+
     waited = sum(kinds.values())
-    interventions = prompts + waited
+    replies = sum(answered.values())
+    interventions = prompts + waited + replies
     by_kind = ", ".join(f"{kind} {n}" for kind, n in sorted(kinds.items()))
+    by_ask = ", ".join(f"{kind} {n}" for kind, n in sorted(answered.items()))
     lines = [
         f"schema: migration {migration if migration is not None else 'unknown'}",
         f"window: {days} days to {end.astimezone(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}",
@@ -323,7 +377,10 @@ def report(db, days):
         f"task families at work in the window that neither counts: {len(neither)}",
         f"stale runs (never ended, asked for over a day before the window's end): {stale}",
         f"interventions: {interventions} = {count(prompts, 'prompt from a person', 'prompts from a person')}"
-        f" + {count(waited, 'wait on a person', 'waits on a person')}{f' ({by_kind})' if by_kind else ''}",
+        f" + {count(waited, 'wait on a person', 'waits on a person')}{f' ({by_kind})' if by_kind else ''}"
+        f" + {count(replies, 'answered ask', 'answered asks')} (a person or an agent, not told apart)"
+        f"{f' ({by_ask})' if by_ask else ''}",
+        f"workflow asks that expired unanswered: {expired}",
         f"interventions per completed task, A: {ratio(interventions, len(settled_tasks), interventions, 2)}",
         f"interventions per completed task, B: {ratio(interventions, len(finished_tasks), interventions, 2)}",
         f"agent minutes unattended: {minutes:.0f}",
