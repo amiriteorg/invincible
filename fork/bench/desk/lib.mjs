@@ -86,9 +86,9 @@ export function kindOf(command) {
   return "other";
 }
 
-// phys_footprint per pid in bytes, via footprint -j.
-export function footprints(pids) {
-  const file = `${process.env.TMPDIR}/fp-${process.pid}.json`;
+// phys_footprint per pid in bytes, via footprint -j, its file in `dir` (the scratch home's tmp, not the owner's).
+export function footprints(pids, dir) {
+  const file = `${dir}/fp-${process.pid}.json`;
   try {
     NodeChildProcess.execFileSync(
       "footprint",
@@ -97,6 +97,7 @@ export function footprints(pids) {
     );
   } catch {}
   const j = JSON.parse(NodeFS.readFileSync(file, "utf8"));
+  NodeFS.rmSync(file, { force: true });
   const res = {};
   for (const p of j.processes ?? []) res[p.pid] = p.footprint;
   return { res, raw: j };

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # run-baseline.sh <outdir> <runs> [app]: per round, a fresh copy of the pristine home launched twice (first launch, relaunch).
 set -u
-OUT=$1; N=$2; export BENCH_APP=${3:-/Applications/Invincible Desk.app/Contents/MacOS/Invincible}
+OUT=${1:?run-baseline.sh <outdir> <runs> [app]}; N=${2:?runs}; export BENCH_APP=${3:-/Applications/Invincible Desk.app/Contents/MacOS/Invincible}
 B=$(cd "$(dirname "$0")" && pwd); mkdir -p "$OUT"
 for i in $(seq 1 $N); do
   H=$OUT/home-$i; rm -rf "$H"; cp -cR "${PRISTINE:?PRISTINE names a seeded home, see README.md}" "$H"

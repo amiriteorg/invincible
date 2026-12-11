@@ -24,7 +24,7 @@ const ms = (x) => Math.round(x);
 function snapshotTree(root) {
   const pids = descendants(root);
   const info = procInfo(pids);
-  const fp = footprints(pids).res;
+  const fp = footprints(pids, `${home}/tmp`).res;
   const byKind = {};
   let total = 0,
     rss = 0,

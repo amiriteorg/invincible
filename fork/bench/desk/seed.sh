@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # seed.sh <scratch-root> <long-turns>: a scratch HOME whose ~/.invincible-app holds one long replayed thread.
 set -euo pipefail
-ROOT=$1; TURNS=${2:-40}
+ROOT=${1:?seed.sh <scratch-root> [turns]}; TURNS=${2:-40}
 CO=$(cd "$(dirname "$0")/../../.." && pwd)
 H=$ROOT/home; BASE=$H/.invincible-app; PROJ=$H/project
-rm -rf "$ROOT"; mkdir -p "$BASE/userdata" "$PROJ" "$H/bin"
+# Only a root this script made (or none) is replaced: a typo must not empty someone's folder.
+if [ -e "$ROOT" ] && [ ! -f "$ROOT/seeded.txt" ]; then echo "seed.sh: $ROOT exists and isn't a seeded root" >&2; exit 2; fi
+rm -rf "$ROOT"; mkdir -p "$BASE/userdata" "$PROJ" "$H/bin" "$H/tmp"
 NODE=$(command -v node)
 printf '#!/bin/sh\necho "no model" >&2; exit 1\n' > "$H/bin/no-model"; chmod +x "$H/bin/no-model"
 cat > "$BASE/userdata/settings.json" <<JSON
@@ -17,7 +19,7 @@ cat > "$BASE/userdata/settings.json" <<JSON
   "devReplay":{"displayName":"Replay (dev)","driver":"acpRegistry","config":{"source":"local","commandPath":"$NODE","commandArgs":["$CO/apps/server/scripts/dev-replay-agent.ts"]}}}}
 JSON
 ( cd "$PROJ" && git -c init.defaultRefFormat=files init -q -b main && echo "# bench" > README.md && git add . && git -c user.email=bench@example.invalid -c user.name=bench commit -qm init )
-export HOME=$H PATH=$H/bin:$PATH T3CODE_DEV_SEED=0 T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD=0 OTEL_SDK_DISABLED=true
+export HOME=$H TMPDIR=$H/tmp/ PATH=$H/bin:$PATH T3CODE_DEV_SEED=0 T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD=0 OTEL_SDK_DISABLED=true
 unset T3CODE_HOME INVAPP_HOME VITE_HTTP_URL VITE_WS_URL
 PORT=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
 cd $CO/apps/server
