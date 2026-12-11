@@ -97,7 +97,7 @@ SELECT thread_id,
        json_extract(payload_json, '$.createdBy'),
        json_extract(payload_json, '$.creationSource'),
        json_type(payload_json, '$.scheduledTaskId') IS NOT NULL,
-       message_id LIKE 'workflow-post:%'
+       message_id LIKE 'workflow-post:%' AND thread_id LIKE 'bot-room:%'
   FROM orchestration_v2_projection_messages
  WHERE role = 'user' AND json_valid(payload_json)
 """
@@ -272,7 +272,7 @@ def report(db, days):
     times = [settled[thread] for thread in tasks] + [merged[thread] for thread in tasks]
     times += [when(row[1]) for row in messages] + [when(row[2]) for row in runs] + [when(row[3]) for row in runs]
     times += [when(row[2]) for row in requests] + [when(row[3]) for row in requests]
-    times += [when(row[2]) for row in asks] + [when(row[2]) for row in bot_runs]
+    times += [when(row[2]) for row in asks]
     times = [moment for moment in times if moment is not None]
     if not times:
         fail("nothing in the snapshot has a time: no history to count")
@@ -289,8 +289,8 @@ def report(db, days):
     prompts = wakes = rooms = 0
     for index, (thread, created_at, wake, created_by, source, scheduled, posted) in enumerate(messages):
         moment = when(created_at)
-        # The owner's message to a keeper-less bot room (bots.send posts it run-lessly) starts bot work, as a thread's
-        # first prompt starts its task: counted on its own line, not as an intervention.
+        # The owner's message to a keeper-less bot room (bots.send posts it run-lessly, keeperlessRoomGuard.ts names the
+        # room): recorded room activity, which may or may not start a bot, on its own line and not an intervention.
         if posted and created_by == "user" and not scheduled and within(moment):
             rooms += 1
         if family(thread) is None or not within(moment):
@@ -396,7 +396,7 @@ def report(db, days):
         f"interventions per completed task, B: {ratio(interventions, len(finished_tasks), interventions, 2)}",
         f"completed bot tasks (bot workflow runs that ended completed in the window): {len(bot_tasks)}",
         f"answered asks of those bot tasks: {bot_answered}",
-        f"owner messages to bot rooms (each starts bot work, not counted as an intervention): {rooms}",
+        f"owner messages to bot rooms (recorded room activity, not counted as interventions): {rooms}",
         f"owner messages per bot task: {ratio(rooms, len(bot_tasks), rooms, 2)}",
         "interventions per completed task, A with bot tasks:"
         f" {ratio(interventions, len(settled_tasks) + len(bot_tasks), interventions, 2)}",

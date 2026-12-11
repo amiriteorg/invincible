@@ -13,6 +13,10 @@ import * as NodeTest from "node:test";
 const SCRIPT = NodePath.join(import.meta.dirname, "metrics.py");
 /** In every id and every text of the stand-in, so the output may never hold it. */
 const SECRET = "zz-secret";
+const ROOM = `bot-room:${SECRET}-room`;
+/** A bot room's id keeps its `bot-room:` prefix, which marks it; every other thread's starts with the secret. */
+const threadId = (thread: string) =>
+  thread.startsWith("bot-room:") ? thread : `${SECRET}-${thread}`;
 
 const SCHEMA = `
 CREATE TABLE orchestration_v2_projection_threads (
@@ -102,14 +106,14 @@ function snapshot(options: { readonly drop?: string; readonly noCreatedBy?: bool
     { id: "t8", payload: `not json ${SECRET}` },
     { id: "t9" },
     { id: "t10" },
-    { id: "t11" },
+    { id: ROOM },
   ];
   const insertThread = db.prepare(
     "INSERT INTO orchestration_v2_projection_threads VALUES (?, 'project', ?, ?, ?, NULL, ?, ?)",
   );
   for (const thread of threads) {
-    const id = `${SECRET}-${thread.id}`;
-    const root = `${SECRET}-${thread.root ?? thread.id}`;
+    const id = threadId(thread.id);
+    const root = threadId(thread.root ?? thread.id);
     const payload = {
       id,
       title: `${SECRET} thread title`,
@@ -151,7 +155,7 @@ function snapshot(options: { readonly drop?: string; readonly noCreatedBy?: bool
   ) =>
     insertMessage.run(
       id,
-      `${SECRET}-${thread}`,
+      threadId(thread),
       role,
       createdAt,
       createdAt,
@@ -185,23 +189,24 @@ function snapshot(options: { readonly drop?: string; readonly noCreatedBy?: bool
   message(`${SECRET}-m-t6-2`, "t6", at("12-02", "09:30"), "user", "web");
   message(`${SECRET}-m-t9-1`, "t9", at("12-06", "11:00"), "user", "web");
   message(`${SECRET}-m-t10-1`, "t10", at("12-04", "13:00"), "agent", "mcp");
-  // A keeper-less bot room (t11): bots.send posts the owner's message run-lessly, a task's start like a first prompt;
-  // a bot's report and a schedule's post aren't the owner's.
-  message(`workflow-post:${SECRET}-r1`, "t11", at("12-03", "09:00"), "user", "server");
-  message(`workflow-post:${SECRET}-r2`, "t11", at("12-05", "15:00"), "user", "server");
-  message(`workflow-post:${SECRET}-r0`, "t11", at("11-20", "09:00"), "user", "server");
+  // A keeper-less bot room: bots.send posts the owner's message run-lessly, recorded as room activity; a bot's report, a
+  // schedule's post and a custom workflow's user post to an ordinary thread (c1) aren't the owner's room messages.
+  message(`workflow-post:${SECRET}-r1`, ROOM, at("12-03", "09:00"), "user", "server");
+  message(`workflow-post:${SECRET}-r2`, ROOM, at("12-05", "15:00"), "user", "server");
+  message(`workflow-post:${SECRET}-r0`, ROOM, at("11-20", "09:00"), "user", "server");
   message(
     `workflow-post:${SECRET}-r3`,
-    "t11",
+    ROOM,
     at("12-03", "13:40"),
     "agent",
     "server",
     {},
     "assistant",
   );
-  message(`workflow-post:${SECRET}-r4`, "t11", at("12-04", "09:00"), "user", "server", {
+  message(`workflow-post:${SECRET}-r4`, ROOM, at("12-04", "09:00"), "user", "server", {
     scheduledTaskId: `${SECRET}-task`,
   });
+  message(`workflow-post:${SECRET}-c1`, "t9", at("12-06", "11:30"), "user", "server");
   const insertRun = db.prepare(
     "INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, 1, 'acp', NULL, ?, ?, ?, ?)",
   );
@@ -477,6 +482,8 @@ function snapshot(options: { readonly drop?: string; readonly noCreatedBy?: bool
   workflowRun("w4", "bot", "failed", at("12-02", "13:30"));
   workflowRun("w6", "bot", "completed", at("12-05", "16:00"));
   workflowRun("w7", "bot", "completed", at("11-20", "12:00"));
+  // A bot run ending after everything else leaves the window where the other numbers put it.
+  workflowRun("w8", "bot", "completed", at("12-07", "09:00"));
   const insertMigration = db.prepare("INSERT INTO effect_sql_migrations VALUES (?, ?, ?)");
   for (const id of [1, 2, 129]) insertMigration.run(id, at("11-01", "08:00"), `migration ${id}`);
   if (options.drop !== undefined) db.exec(options.drop);
@@ -509,7 +516,7 @@ NodeTest.test("prints the loop's numbers for the week to the snapshot's newest t
         "interventions per completed task, B: 12 / 2 = 6.00",
         "completed bot tasks (bot workflow runs that ended completed in the window): 2",
         "answered asks of those bot tasks: 3",
-        "owner messages to bot rooms (each starts bot work, not counted as an intervention): 2",
+        "owner messages to bot rooms (recorded room activity, not counted as interventions): 2",
         "owner messages per bot task: 2 / 2 = 1.00",
         "interventions per completed task, A with bot tasks: 12 / 5 = 2.40",
         "interventions per completed task, B with bot tasks: 12 / 4 = 3.00",
