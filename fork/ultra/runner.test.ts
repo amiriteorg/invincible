@@ -601,10 +601,11 @@ NodeTest.test("the wait for a quiet machine ends, and the tests run all the same
   const tests = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "tests.sh"), "utf8");
   NodeAssert.ok(tests.indexOf("bash fork/ultra/quiet.sh 1200") < tests.indexOf("run web apps/web"));
   NodeAssert.match(tests, /^node -v > "\$OUT\/node-version"$/m);
-  // Four of the web's test files at a time, as upstream's CI runs them, not Vitest's default for Ultra's threads.
+  // Four of the web's test files at a time, as upstream's CI runs them, not Vitest's default for Ultra's threads;
+  // and the stall reporter, which run's own --reporter flags would otherwise drop.
   NodeAssert.match(
     tests,
-    /^run web apps\/web pnpm run --silent test --maxWorkers="\$WEB_WORKERS"$/m,
+    /^run web apps\/web pnpm run --silent test --maxWorkers="\$WEB_WORKERS" --reporter=\.\/test\/stalledTestReporter\.ts$/m,
   );
   NodeAssert.match(tests, /\bWEB_WORKERS=\$\{TESTS_WEB_WORKERS:-4\}/);
 });
