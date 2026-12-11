@@ -190,10 +190,25 @@ export async function addWorktreeAt({ project, path, branch, commit, deadlineMs 
   });
 }
 
+/** Whether the repository at `project` has a worktree registered at `path`, its folder there or not. */
+async function registered(project, path) {
+  let parent = NodePath.dirname(path);
+  try {
+    parent = NodeFS.realpathSync(parent);
+  } catch {
+    // Gone: git registered the path as it was given.
+  }
+  const forms = new Set([NodePath.resolve(path), NodePath.join(parent, NodePath.basename(path))]);
+  return (await git(project, ["worktree", "list", "--porcelain", "-z"]))
+    .split("\0")
+    .some((field) => field.startsWith("worktree ") && forms.has(field.slice("worktree ".length)));
+}
+
 /**
  * `git worktree add` (`args`), making `branch` and the worktree at `path`, where nothing is. Stopped at its deadline,
  * by a signal git's own cleanup can't catch, it leaves the worktree half-made and locked, and the branch made: on a
- * failure both go, the branch if this add made it, so the step can run again.
+ * failure what this add made goes, so the step can run again, and nothing else. A worktree already registered at `path`
+ * (one locked, its folder moved away) and a branch already there are another's.
  */
 async function addOrUndo({ project, path, branch, args, deadlineMs }) {
   const hadBranch = await yes(project, [
@@ -202,12 +217,14 @@ async function addOrUndo({ project, path, branch, args, deadlineMs }) {
     "--quiet",
     `refs/heads/${branch}`,
   ]);
+  const hadWorktree = await registered(project, path);
   try {
     await git(project, args, own(), deadlineMs);
   } catch (error) {
     // Forced twice: git locks a worktree while it fills it, and one --force stops at a lock.
-    await git(project, ["worktree", "remove", "--force", "--force", path]).catch(() => {});
-    await git(project, ["worktree", "prune"]).catch(() => {});
+    if (!hadWorktree) {
+      await git(project, ["worktree", "remove", "--force", "--force", path]).catch(() => {});
+    }
     if (!hadBranch) await git(project, ["branch", "-D", branch]).catch(() => {});
     throw error;
   }

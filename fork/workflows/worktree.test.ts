@@ -194,6 +194,30 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a failed add leaves what it didn't make: a locked worktree whose folder is gone, and its branch",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    try {
+      const base = git(project, "rev-parse", "HEAD");
+      const path = NodePath.join(root, "part");
+      const branch = "team/run-part-1-1";
+      // Another's worktree at `path`, locked, its folder moved away (a drive that's out): git keeps it registered.
+      git(project, "worktree", "add", "-q", "-b", branch, path, base);
+      git(project, "worktree", "lock", "--reason", "on a drive that's out", path);
+      NodeFS.renameSync(path, NodePath.join(root, "moved"));
+      await NodeAssert.rejects(addWorktreeAt({ project, path, branch, commit: base }));
+      NodeAssert.ok(
+        git(project, "worktree", "list", "--porcelain").split("\n").includes(`worktree ${path}`),
+        `${path}'s registration went`,
+      );
+      NodeAssert.notEqual(git(project, "branch", "--list", branch), "", `${branch} went`);
+    } finally {
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
   "a worktree is made from a commit that no branch is at, on a new branch",
   async () => {
     const { root, project, git, cleanup } = repository();
