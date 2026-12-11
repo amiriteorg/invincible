@@ -20,9 +20,28 @@ import {
 const ROOMY: WorkTreeBounds = { fileBytes: 1 << 20, entries: 1000, totalBytes: 8 << 20 };
 const LINUX = HostProcess.Platform.defaultValue() === "linux";
 const ON_LINUX = { platform: "linux" } as const;
-const PYTHON = NodeChildProcess.spawnSync("sh", ["-c", "command -v python3"], {
-  encoding: "utf8",
-}).stdout.trim();
+// python3's path, asked on Linux alone, where the tests that use it run: none where there's no sh to ask either.
+const PYTHON = LINUX
+  ? (
+      NodeChildProcess.spawnSync("sh", ["-c", "command -v python3"], { encoding: "utf8" }).stdout ??
+      ""
+    ).trim()
+  : "";
+// Root alone makes a device node, and a container may not let even root: tried once, in a folder of its own.
+const MKNOD =
+  LINUX &&
+  NodeOS.userInfo().uid === 0 &&
+  (() => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vm-tree-mknod-"));
+    try {
+      return (
+        NodeChildProcess.spawnSync("mknod", [NodePath.join(dir, "null"), "c", "1", "3"]).status ===
+        0
+      );
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  })();
 
 // The names opened in a folder, by inotify's IN_OPEN: a look by O_PATH opens nothing and makes none.
 const WATCH = `import ctypes, json, os, struct, sys
@@ -421,8 +440,8 @@ console.log(JSON.stringify(walk.kind === "read" ? walk.entries.length : walk.rea
     },
   );
 
-  // Only root makes a device node: run as root to try this one, in a container that may (mknod), where it's skipped.
-  it.runIf(PYTHON !== "" && NodeOS.userInfo().uid === 0)(
+  // Only root makes a device node, where its container lets it: elsewhere this one is skipped.
+  it.runIf(PYTHON !== "" && MKNOD)(
     "a device swapped in after the walk looked is skipped, its driver never asked to open it",
     async () => {
       const w = world();
