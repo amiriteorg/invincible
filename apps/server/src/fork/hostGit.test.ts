@@ -60,6 +60,15 @@ const pathFirst = (bin: string) => {
   };
 };
 
+/** PATH as `bin` alone, where no git is: set, and a way to put it back. */
+const pathOnly = (bin: string) => {
+  const was = process.env.PATH;
+  process.env.PATH = bin;
+  return () => {
+    process.env.PATH = was;
+  };
+};
+
 const git = (cwd: string, ...args: ReadonlyArray<string>) =>
   NodeChildProcess.execFileSync(
     "git",
@@ -1659,20 +1668,27 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
   );
 
   it.effect(
-    "a FIFO where git reads a .gitignore or a nested repository's HEAD refuses the capture at its deadline",
+    "a listing that never ends, on a FIFO where git reads a .gitignore or a nested repository's HEAD, times out the capture and stops its git",
     () =>
       Effect.gen(function* () {
-        for (const planted of ["sub/.gitignore", "nested/.git/HEAD"]) {
+        // The two FIFOs real git blocks on, and a stand-in that blocks itself once it has said so, whose end is seen.
+        for (const planted of ["sub/.gitignore", "nested/.git/HEAD", null] as const) {
           const w = world();
-          const fifo = NodePath.join(w.project, planted);
+          const fifo = planted === null ? null : NodePath.join(w.project, planted);
           // A nested repository to git by its objects and refs, which it looks for once it has read its HEAD.
           for (const folder of ["sub", "nested/.git/objects", "nested/.git/refs"]) {
             NodeFS.mkdirSync(NodePath.join(w.project, folder), { recursive: true });
           }
-          NodeChildProcess.execFileSync("mkfifo", [fifo]);
+          if (fifo !== null) NodeChildProcess.execFileSync("mkfifo", [fifo]);
           const started = NodePath.join(w.root, "listing-started");
           NodeChildProcess.execFileSync("mkfifo", [started]);
-          const bin = standInGit(w.root, `*" ls-files "*) echo started > '${started}'`);
+          const pidFile = NodePath.join(w.root, "listing.pid");
+          const bin = standInGit(
+            w.root,
+            fifo === null
+              ? `*" ls-files "*) echo $$ > '${pidFile}'; echo started > '${started}'; exec sleep 600`
+              : `*" ls-files "*) echo started > '${started}'`,
+          );
           const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
           const said = yield* Effect.acquireUseRelease(
             Effect.sync(() => pathFirst(bin)),
@@ -1698,18 +1714,34 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
                     "the capture ended before git listed what it ignores",
                   );
                   yield* TestClock.adjust(Duration.millis(30_000));
-                  return { exit: yield* Fiber.join(capture), waiting: heldOpen(fifo) };
+                  return {
+                    exit: yield* Fiber.join(capture),
+                    waiting: fifo !== null && heldOpen(fifo),
+                  };
                 }),
               ),
             (putBack) =>
               Effect.sync(() => {
                 putBack();
-                heldOpen(fifo);
+                if (fifo !== null) heldOpen(fifo);
                 heldOpen(started);
               }),
           );
-          refusal(said.exit, /weren't listed within 30000 ms/);
-          assert.isFalse(said.waiting, `a git still waits on ${planted}`);
+          const text = JSON.stringify(said.exit);
+          assert.equal(said.exit._tag, "Failure", `${planted}: not stopped`);
+          assert.match(text, /"_tag":"VcsProcessTimeoutError"/);
+          assert.match(text, /"operation":"HostCheckpoints\.captureCheckpoint"/);
+          assert.match(text, /"command":"git ls-files"/);
+          assert.match(text, /"timeoutMs":30000/);
+          if (fifo !== null) assert.isFalse(said.waiting, `a git still waits on ${planted}`);
+          else {
+            const pid = Number(NodeFS.readFileSync(pidFile, "utf8"));
+            assert.throws(
+              () => process.kill(pid, 0),
+              /ESRCH/,
+              `the listing's git, ${pid}, still runs`,
+            );
+          }
         }
       }),
   );
@@ -1734,6 +1766,128 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
           /git version 2\.31\.8, follows a link where .*: a routed capture needs git 2\.32/,
         );
       }),
+  );
+});
+
+describe("a routed project's checkpoint read-backs never take a git that didn't answer for an answer", () => {
+  it.effect("one killed, or none to start: an error, never a missing ref or a deleted one", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const gitDir = NodePath.join(w.root, "host.git");
+      git(w.root, "clone", "-q", "--bare", w.project, gitDir);
+      const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+      git(w.root, "--git-dir", gitDir, "update-ref", ref, "HEAD");
+      const host = HostCheckpoints.readBacks(gitDir);
+      const cwd = w.project;
+      const each = Effect.gen(function* () {
+        return {
+          has: yield* Effect.exit(host.hasCheckpointRef({ cwd, checkpointRef: ref })),
+          copied: yield* Effect.exit(
+            host.copyCheckpointRef({
+              cwd,
+              fromCheckpointRef: ref,
+              toCheckpointRef: CheckpointRef.make(`${ref}-copy`),
+            }),
+          ),
+          deleted: yield* Effect.exit(host.deleteCheckpointRefs({ cwd, checkpointRefs: [ref] })),
+        };
+      });
+      const tags = (said: Record<string, { readonly _tag: string }>) =>
+        Object.fromEntries(
+          Object.entries(said).map(([name, exit]) => [
+            name,
+            exit._tag === "Success"
+              ? "answered"
+              : (/"_tag":"(Vcs[A-Za-z]+Error)"/.exec(JSON.stringify(exit))?.[1] ?? "failed"),
+          ]),
+        );
+      // git, but killed as it looks a ref up or deletes one.
+      const killing = standInGit(
+        w.root,
+        `*" rev-parse --verify --quiet "*|*" update-ref -d "*) kill -9 $$`,
+      );
+      const killed = yield* Effect.acquireUseRelease(
+        Effect.sync(() => pathFirst(killing)),
+        () => each,
+        (putBack) => Effect.sync(putBack),
+      );
+      const none = NodePath.join(w.root, "no-git");
+      NodeFS.mkdirSync(none);
+      const missing = yield* Effect.acquireUseRelease(
+        Effect.sync(() => pathOnly(none)),
+        () => each,
+        (putBack) => Effect.sync(putBack),
+      );
+      assert.deepStrictEqual(
+        { killed: tags(killed), missing: tags(missing) },
+        {
+          killed: {
+            has: "VcsProcessMissingExitCodeError",
+            copied: "VcsProcessMissingExitCodeError",
+            deleted: "VcsProcessMissingExitCodeError",
+          },
+          missing: {
+            has: "VcsProcessSpawnError",
+            copied: "VcsProcessSpawnError",
+            deleted: "VcsProcessSpawnError",
+          },
+        },
+      );
+      assert.equal(
+        git(w.root, "--git-dir", gitDir, "rev-parse", ref),
+        git(w.project, "rev-parse", "HEAD"),
+      );
+    }),
+  );
+
+  it.effect("one that never ends: a timeout at VcsProcess's deadline, its git stopped", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const gitDir = NodePath.join(w.root, "host.git");
+      git(w.root, "clone", "-q", "--bare", w.project, gitDir);
+      const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+      git(w.root, "--git-dir", gitDir, "update-ref", ref, "HEAD");
+      const started = NodePath.join(w.root, "diff-started");
+      NodeChildProcess.execFileSync("mkfifo", [started]);
+      const pidFile = NodePath.join(w.root, "diff.pid");
+      // git, but its diff says it has started and gives no answer for 2 s: past the deadline, or with none, the diff.
+      const bin = standInGit(
+        w.root,
+        `*" diff "*) echo $$ > '${pidFile}'; echo started > '${started}'; sleep 2`,
+      );
+      const exit = yield* Effect.acquireUseRelease(
+        Effect.sync(() => pathFirst(bin)),
+        () =>
+          Effect.gen(function* () {
+            const diff = yield* Effect.forkChild(
+              Effect.exit(
+                HostCheckpoints.readBacks(gitDir).diffCheckpoints({
+                  cwd: w.project,
+                  fromCheckpointRef: ref,
+                  toCheckpointRef: ref,
+                  ignoreWhitespace: false,
+                }),
+              ),
+              { startImmediately: true },
+            );
+            yield* Effect.promise(() => NodeFS.promises.readFile(started, "utf8"));
+            yield* TestClock.adjust(Duration.millis(30_000));
+            return yield* Fiber.join(diff);
+          }),
+        (putBack) =>
+          Effect.sync(() => {
+            putBack();
+            heldOpen(started);
+          }),
+      );
+      const text = JSON.stringify(exit);
+      assert.equal(exit._tag, "Failure", "the diff wasn't stopped");
+      assert.match(text, /"_tag":"VcsProcessTimeoutError"/);
+      assert.match(text, /"command":"git diff"/);
+      assert.match(text, /"timeoutMs":30000/);
+      const pid = Number(NodeFS.readFileSync(pidFile, "utf8"));
+      assert.throws(() => process.kill(pid, 0), /ESRCH/, `the diff's git, ${pid}, still runs`);
+    }),
   );
 });
 

@@ -9,7 +9,13 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { VcsProcessExitError, VcsProcessOutputLimitError } from "@t3tools/contracts";
+import {
+  VcsProcessExitError,
+  VcsProcessMissingExitCodeError,
+  VcsProcessOutputLimitError,
+  VcsProcessSpawnError,
+  VcsProcessTimeoutError,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
@@ -48,18 +54,76 @@ const refusal = (operation: string, cwd: string, reason: string) =>
     detail: `invz-vm: ${reason}`,
   });
 
-/** `ref`'s commit in the host's own repository at `gitDir`, its tree and its time: null where there's none. */
-const commitOf = (gitDir: string, ref: string) =>
-  Effect.map(
-    git(gitDir, ["log", "--no-walk", "--format=%H %T %ct", `${ref}^{commit}`, "--"]),
-    (run) => {
-      const [commit = "", tree = "", capturedAt = ""] = run.stdout
-        .toString("utf8")
-        .trim()
-        .split(" ");
-      return run.code === 0 && commit !== "" ? { commit, tree, capturedAt } : null;
-    },
+interface Call {
+  readonly operation: string;
+  readonly cwd: string;
+}
+
+/**
+ * `git args` in the host's own repository at `gitDir`, for `call`, as VcsProcess runs the driver's own git: within its
+ * deadline, a timeout past it; one that couldn't start, or was stopped, an error, never an answer.
+ */
+const ran = Effect.fnUntraced(function* (
+  call: Call,
+  gitDir: string,
+  args: ReadonlyArray<string>,
+  options: { readonly env?: NodeJS.ProcessEnv; readonly stdoutBytes?: number } = {},
+) {
+  const named = args.find((arg, index) => !arg.startsWith("-") && args[index - 1] !== "-c");
+  const command = named === undefined ? "git" : `git ${named}`;
+  const run = yield* git(gitDir, args, undefined, options.env ?? {}, options.stdoutBytes).pipe(
+    Effect.timeoutOption(Duration.millis(CALL_DEADLINE_MS)),
   );
+  if (Option.isNone(run)) {
+    return yield* new VcsProcessTimeoutError({ ...call, command, timeoutMs: CALL_DEADLINE_MS });
+  }
+  const { code, pid, stderr } = run.value;
+  if (code === null) {
+    return yield* pid === undefined
+      ? new VcsProcessSpawnError({ ...call, command, cause: stderr })
+      : new VcsProcessMissingExitCodeError({ ...call, command });
+  }
+  return { ...run.value, code };
+});
+
+/**
+ * `ref`'s commit in the host's own repository at `gitDir`, as the driver's own lookup reads it: null where git says
+ * there's none (exit 1, with no error), an error where it can't say.
+ */
+const commitOf = Effect.fnUntraced(function* (call: Call, gitDir: string, ref: string) {
+  const run = yield* ran(call, gitDir, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], {
+    env: { LC_ALL: "C" },
+  });
+  const failed = run.stderr.split("\n").some((line) => /^(error|fatal):/.test(line));
+  if (run.code === 1 && !failed) return null;
+  if (run.code !== 0) {
+    return yield* new VcsProcessExitError({
+      ...call,
+      command: "git rev-parse",
+      exitCode: run.code,
+      detail: run.stderr.trim() || "git rev-parse failed",
+    });
+  }
+  const commit = run.stdout.toString("utf8").trim();
+  return commit === "" ? null : commit;
+});
+
+/** `ref`'s commit, its tree and its time, as commitOf reads it. */
+const capturedOf = Effect.fnUntraced(function* (call: Call, gitDir: string, ref: string) {
+  const commit = yield* commitOf(call, gitDir, ref);
+  if (commit === null) return null;
+  const run = yield* ran(call, gitDir, ["log", "--no-walk", "--format=%T %ct", commit, "--"]);
+  const [tree = "", capturedAt = ""] = run.stdout.toString("utf8").trim().split(" ");
+  if (run.code !== 0 || tree === "") {
+    return yield* new VcsProcessExitError({
+      ...call,
+      command: "git log",
+      exitCode: run.code,
+      detail: run.stderr.trim() || `${ref}'s commit ${commit} can't be read`,
+    });
+  }
+  return { commit, tree, capturedAt };
+});
 
 /** Whether `gitDir` is a host repository yet: none before the project's first capture. */
 const made = (gitDir: string) => NodeFS.existsSync(NodePath.join(gitDir, "HEAD"));
@@ -75,11 +139,11 @@ const firstLines = (said: string) => said.trim().split("\n").slice(0, 3).join("\
 /**
  * Which paths in `at`, a routed project's folder, git ignores there by its .gitignore files: the one git that reads the
  * folder (fork/adr/0006), only to leave paths out, never its .git. Its repository is the host's own at `gitDir`, its
- * index read from the VM's HEAD as last fetched, so a tracked file an ignore names stays in. Past its deadline or bound,
- * the capture is refused, never made of everything.
+ * index read from the VM's HEAD as last fetched, so a tracked file an ignore names stays in. Past its deadline it's a
+ * timeout; past its bound, the capture is refused, never made of everything.
  */
-const ignoredIn = Effect.fnUntraced(function* (gitDir: string, at: string) {
-  const version = yield* git(gitDir, ["--version"]);
+const ignoredIn = Effect.fnUntraced(function* (call: Call, gitDir: string, at: string) {
+  const version = yield* ran(call, gitDir, ["--version"]);
   const tooOld = gitVersionVerdict(
     version.stdout.toString("utf8").trim() || version.stderr.trim(),
   ).ignoresTooOld;
@@ -88,14 +152,21 @@ const ignoredIn = Effect.fnUntraced(function* (gitDir: string, at: string) {
     Effect.sync(() => NodePath.join(gitDir, `invz-ignores-${NodeCrypto.randomUUID()}.index`)),
     (index) =>
       Effect.gen(function* () {
-        const head = yield* git(gitDir, ["rev-parse", "--verify", "--quiet", `${VM_HEAD}^{tree}`]);
+        const head = yield* ran(call, gitDir, [
+          "rev-parse",
+          "--verify",
+          "--quiet",
+          `${VM_HEAD}^{tree}`,
+        ]);
         // None before a fetch: then no file is tracked, and one an ignore names is left out with the rest.
         if (head.code === 0) {
-          const read = yield* git(
+          const read = yield* ran(
+            call,
             gitDir,
             ["read-tree", head.stdout.toString("utf8").trim()],
-            undefined,
-            { GIT_INDEX_FILE: index },
+            {
+              env: { GIT_INDEX_FILE: index },
+            },
           );
           if (read.code !== 0) {
             return {
@@ -104,7 +175,8 @@ const ignoredIn = Effect.fnUntraced(function* (gitDir: string, at: string) {
             } as const;
           }
         }
-        const listing = yield* git(
+        const listed = yield* ran(
+          call,
           gitDir,
           [
             "-c",
@@ -119,17 +191,11 @@ const ignoredIn = Effect.fnUntraced(function* (gitDir: string, at: string) {
             "--directory",
             "--no-empty-directory",
           ],
-          undefined,
-          { GIT_WORK_TREE: at, GIT_INDEX_FILE: index },
-          LISTING_BYTES,
-        ).pipe(Effect.timeoutOption(Duration.millis(CALL_DEADLINE_MS)));
-        if (Option.isNone(listing)) {
-          return {
-            kind: "refused",
-            reason: `the paths git ignores in ${at} weren't listed within ${CALL_DEADLINE_MS} ms`,
-          } as const;
-        }
-        const listed = listing.value;
+          {
+            env: { GIT_WORK_TREE: at, GIT_INDEX_FILE: index },
+            stdoutBytes: LISTING_BYTES,
+          },
+        );
         if (listed.code !== 0) {
           return {
             kind: "refused",
@@ -170,22 +236,29 @@ export const readBacks = (
 > => ({
   hasCheckpointRef: (input) =>
     made(gitDir)
-      ? Effect.map(commitOf(gitDir, input.checkpointRef), (commit) => commit !== null)
+      ? Effect.map(
+          commitOf(
+            { operation: "HostCheckpoints.hasCheckpointRef", cwd: input.cwd },
+            gitDir,
+            input.checkpointRef,
+          ),
+          (commit) => commit !== null,
+        )
       : Effect.succeed(false),
 
   copyCheckpointRef: Effect.fn("HostCheckpoints.copyCheckpointRef")(function* (input) {
+    const call = { operation: "HostCheckpoints.copyCheckpointRef", cwd: input.cwd };
     if (!made(gitDir)) return false;
-    const from = yield* commitOf(gitDir, input.fromCheckpointRef);
+    const from = yield* commitOf(call, gitDir, input.fromCheckpointRef);
     if (from === null) return false;
     // An empty old value: made only where there's none, as the driver's own copy keeps an existing one.
-    const copied = yield* git(gitDir, ["update-ref", input.toCheckpointRef, from.commit, ""]);
+    const copied = yield* ran(call, gitDir, ["update-ref", input.toCheckpointRef, from, ""]);
     if (copied.code === 0) return true;
-    if ((yield* commitOf(gitDir, input.toCheckpointRef)) !== null) return true;
+    if ((yield* commitOf(call, gitDir, input.toCheckpointRef)) !== null) return true;
     return yield* new VcsProcessExitError({
-      operation: "HostCheckpoints.copyCheckpointRef",
+      ...call,
       command: "git update-ref",
-      cwd: input.cwd,
-      exitCode: copied.code ?? 1,
+      exitCode: copied.code,
       detail: copied.stderr.trim() || "The checkpoint ref couldn't be copied.",
     });
   }),
@@ -205,7 +278,8 @@ export const readBacks = (
     const from = input.range?.from ?? input.fromCheckpointRef;
     const exclusions = (input.excludePaths ?? []).map((path) => `:(exclude,literal)${path}`);
     const maxBytes = input.maxOutputBytes ?? VcsDriver.CHECKPOINT_DIFF_MAX_OUTPUT_BYTES;
-    const diffed = yield* git(
+    const diffed = yield* ran(
+      { operation, cwd: input.cwd },
       gitDir,
       [
         "-c",
@@ -229,16 +303,14 @@ export const readBacks = (
             ? ["--", ":(top)", ...exclusions]
             : []),
       ],
-      undefined,
-      {},
-      maxBytes,
+      { stdoutBytes: maxBytes },
     );
     if (diffed.code !== 0) {
       return yield* new VcsProcessExitError({
         operation,
         command: "git diff",
         cwd: input.cwd,
-        exitCode: diffed.code ?? 1,
+        exitCode: diffed.code,
         detail: diffed.stderr.trim() || unavailable.detail,
       });
     }
@@ -256,11 +328,19 @@ export const readBacks = (
     return diffed.stdout.toString("utf8");
   }),
 
+  // A ref that isn't there is deleted already, as the driver's own delete takes it; a git that couldn't run isn't.
   deleteCheckpointRefs: (input) =>
     made(gitDir)
-      ? Effect.forEach(input.checkpointRefs, (ref) => git(gitDir, ["update-ref", "-d", ref]), {
-          discard: true,
-        })
+      ? Effect.forEach(
+          input.checkpointRefs,
+          (ref) =>
+            ran({ operation: "HostCheckpoints.deleteCheckpointRefs", cwd: input.cwd }, gitDir, [
+              "update-ref",
+              "-d",
+              ref,
+            ]),
+          { discard: true },
+        )
       : Effect.void,
 });
 
@@ -316,13 +396,14 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
           if (repository.kind === "refused") {
             return yield* refusal(operation, input.cwd, repository.reason);
           }
-          const ignored = yield* ignoredIn(place.gitDir, place.at);
+          const call = { operation, cwd: input.cwd };
+          const ignored = yield* ignoredIn(call, place.gitDir, place.at);
           if (ignored.kind === "refused")
             return yield* refusal(operation, input.cwd, ignored.reason);
           const previous =
             input.previousCheckpointRef === undefined
               ? null
-              : yield* commitOf(place.gitDir, input.previousCheckpointRef);
+              : yield* capturedOf(call, place.gitDir, input.previousCheckpointRef);
           const excluded = (input.excludePaths ?? []).map((path) => path.replace(/\/+$/, ""));
           const captured = yield* captureWorkTree({
             gitDir: place.gitDir,
