@@ -96,9 +96,12 @@ names. PR 1 pins each of these with a test.
        (`git-remote-invz`) alone: `client.py --git-upload-pack` runs `git upload-pack --strict <project>/.git` in the VM
        (`--strict` takes the git directory itself), with every other protocol, bundle and packfile URI and submodule off
        and every object checked. With it, how the host reads the working tree (by descriptor, Linux's `/proc/self/fd`,
-       since a walk by path follows a link in any folder on the way), and a test for each part of the condition above:
-       a link read as a link, a FIFO skipped, a file or a walk past its bound refused, nothing written into the project,
-       a captured link stored as a link. Nothing uses it yet.
+       since a walk by path follows a link in any folder on the way), and a test for each part of the condition above: a
+       link read as a link, a FIFO skipped, a file or a walk past its bound refused, nothing written into the project, a
+       captured link stored as a link. Bundle and packfile URIs are protocol v2's, which the helper's stream never
+       negotiates (`client.py` passes none of the caller's environment, `GIT_PROTOCOL` included, into the VM), and the
+       fetch closes them anyway (`transfer.bundleURI=false`, `fetch.uriprotocols` empty); no promisor or partial clone
+       (no `--filter`). Nothing uses it yet.
      - **1b:** a route's removal. Root's `unroute.py` stops the project's VM, takes the broker's lock, confirms the VM
        is gone and runs 2b's full check of its `.git`; only a clean `.git` is unrouted, and the broker starts no VM for
        a project its route file doesn't route. Nothing is written into the project's `.git`: the host's repository stays
