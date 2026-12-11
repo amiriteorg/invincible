@@ -34,6 +34,8 @@ export interface AgentLaunch {
   readonly workspace?: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
   readonly runtimeMode?: RuntimeMode | undefined;
   readonly interactionMode?: ProviderInteractionMode | undefined;
+  /** Fork: the MCP servers the thread gets, by name; every other server the project has is off. */
+  readonly mcpServers?: ReadonlyArray<string> | undefined;
 }
 
 export const AgentTurn = Schema.Struct({
