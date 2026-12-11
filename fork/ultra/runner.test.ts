@@ -263,10 +263,14 @@ NodeTest.test(
       .split("\n")
       .map((line) => line.split(" ")[0]!)
       .filter((copy) => copy.startsWith("/usr/local/lib/invz/"));
-    const installs = `${read("setup.sh")}\n${read("runner/setup.sh")}`
-      .split("\n")
-      .filter((line) => /\binstall -m\b|^(for .*; do )?stage \d{3} /.test(line))
-      .join("\n");
+    // setup.sh runs vm/install.sh, which installs each file its FILES names.
+    NodeAssert.match(read("setup.sh"), /^bash "\$HERE\/vm\/install\.sh"$/m);
+    const installs = [
+      ...`${read("setup.sh")}\n${read("runner/setup.sh")}`
+        .split("\n")
+        .filter((line) => /\binstall -m\b|^(for .*; do )?stage \d{3} /.test(line)),
+      /^FILES="([^"]*)"/m.exec(read("vm/install.sh"))![1]!,
+    ].join("\n");
     NodeAssert.ok(listed.length > 0);
     for (const copy of listed) NodeAssert.ok(installs.includes(NodePath.basename(copy)), copy);
   },
@@ -291,7 +295,7 @@ NodeTest.test(
       /^::warning title=Root's copy drifted::\/usr\/local\/lib\/invz\/release\.sh isn't there$/m,
     );
     NodeAssert.equal(ran.stdout.match(/^::warning /gm)?.length, 2);
-    NodeAssert.match(ran.stdout, /^root's copies: 29 of 31 as /m);
+    NodeAssert.match(ran.stdout, /^root's copies: 32 of 34 as /m);
     NodeAssert.match(
       ran.summary,
       /^- `\/usr\/local\/lib\/invz\/gate\.sh` isn't fork\/ultra\/gate\.sh as /m,
@@ -324,7 +328,7 @@ NodeTest.test(
       "/etc/systemd/system/invz-inv2a-health.service isn't there",
       "/etc/systemd/system/invz-inv2a-health.timer isn't fork/ultra/invz-health.timer",
     ]);
-    NodeAssert.match(ran.stdout, /^root's copies: 25 of 31 as /m);
+    NodeAssert.match(ran.stdout, /^root's copies: 28 of 34 as /m);
   },
 );
 
