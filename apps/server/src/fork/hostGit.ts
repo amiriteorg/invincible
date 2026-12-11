@@ -321,29 +321,35 @@ const atLeast = (version: ReadonlyArray<number>, [major, minor]: readonly [numbe
 // Git 2.54 and later also run the hooks a config names (`hook.<name>.command`), whatever core.hooksPath says.
 const CONFIGURED_HOOKS_SINCE = [2, 54] as const;
 
+interface Probed {
+  readonly code: number | null;
+  readonly stdout: string;
+  readonly failure: string;
+}
+
+// Its deadline on Effect's clock: past it, the probe is interrupted, which kills its git.
 const execGit = (args: ReadonlyArray<string>, options: NodeChildProcess.ExecFileOptions = {}) =>
-  Effect.callback<{
-    readonly code: number | null;
-    readonly stdout: string;
-    readonly failure: string;
-  }>((resume) => {
+  Effect.callback<Probed>((resume) => {
     const child = NodeChildProcess.execFile(
       "git",
       [...args],
-      {
-        ...options,
-        encoding: "utf8",
-        maxBuffer: 1024 * 1024,
-        timeout: PROBE_DEADLINE_MS,
-        killSignal: "SIGKILL",
-      },
+      { ...options, encoding: "utf8", maxBuffer: 1024 * 1024 },
       (error, stdout) => {
         const code = error === null ? 0 : typeof error.code === "number" ? error.code : null;
         resume(Effect.succeed({ code, stdout, failure: error === null ? "" : String(error) }));
       },
     );
     return Effect.sync(() => child.kill("SIGKILL"));
-  });
+  }).pipe(
+    Effect.timeoutOption(Duration.millis(PROBE_DEADLINE_MS)),
+    Effect.map(
+      Option.getOrElse((): Probed => ({
+        code: null,
+        stdout: "",
+        failure: `git gave no answer in ${PROBE_DEADLINE_MS / 1000} s, so it was stopped`,
+      })),
+    ),
+  );
 
 /** What a git, by its `git --version`, can do in a routed repository: why it can't, and whether it runs config's hooks. */
 export const gitVersionVerdict = (text: string) => {

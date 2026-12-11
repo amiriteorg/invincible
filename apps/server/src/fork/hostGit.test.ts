@@ -388,6 +388,50 @@ describe("a routed call's deadline covers its placement", () => {
     }),
   );
 
+  it.effect(
+    "a probe of the host's own git that never answers ends at 30 s, though the call may run longer",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const real = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
+          encoding: "utf8",
+        }).trim();
+        // git, but that its read of the host's own config, a probe placing a call, says it has started and never answers.
+        const started = NodePath.join(w.root, "probe-started");
+        NodeChildProcess.execFileSync("mkfifo", [started]);
+        const bin = NodePath.join(w.root, "bin");
+        NodeFS.mkdirSync(bin);
+        NodeFS.writeFileSync(
+          NodePath.join(bin, "git"),
+          [
+            "#!/bin/sh",
+            `case " $* " in *" --show-origin "*) echo started > '${started}'; exec sleep 60;; esac`,
+            `exec '${real}' "$@"`,
+            "",
+          ].join("\n"),
+          { mode: 0o755 },
+        );
+        const routed = yield* hostGit(w.routeFile);
+        const exit = yield* Effect.acquireUseRelease(
+          Effect.sync(() => pathFirst(bin)),
+          () =>
+            Effect.gen(function* () {
+              const call = yield* Effect.forkChild(
+                Effect.exit(
+                  routed.run(w.project, ["status", "--porcelain"], { timeoutMs: 120_000 }),
+                ),
+                { startImmediately: true },
+              );
+              yield* Effect.promise(() => NodeFS.promises.readFile(started, "utf8"));
+              yield* TestClock.adjust(Duration.millis(30_000));
+              return yield* Fiber.join(call);
+            }),
+          (putBack) => Effect.sync(putBack),
+        );
+        refusal(exit, /the host's own git config can't be read: git gave no answer in 30 s/);
+      }),
+  );
+
   it.effect("placed past it before its timer could say so, it's refused and never started", () =>
     Effect.gen(function* () {
       const w = world();
