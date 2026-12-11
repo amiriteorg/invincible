@@ -5,7 +5,10 @@ import StalledTestReporter from "../../apps/web/test/stalledTestReporter.ts";
 
 const stalled = () => {
   const failures: string[] = [];
-  const reporter = new StalledTestReporter(1_000, (message) => failures.push(message));
+  const reporter = new StalledTestReporter({
+    stallMs: 1_000,
+    fail: (message) => failures.push(message),
+  });
   return { reporter, failures };
 };
 
@@ -38,4 +41,15 @@ NodeTest.test("a slow file that keeps reporting results, and a finished run, nev
   reporter.onTestRunEnd();
   t.mock.timers.tick(5_000);
   NodeAssert.deepEqual(failures, []);
+});
+
+NodeTest.test("built as vitest builds a command-line reporter, it waits the full 120 s", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const failures: string[] = [];
+  const reporter = new StalledTestReporter({ fail: (message) => failures.push(message) });
+  reporter.onTestModuleStart({ moduleId: "/web/src/stuck.browser.test.tsx" });
+  t.mock.timers.tick(119_999);
+  NodeAssert.deepEqual(failures, []);
+  t.mock.timers.tick(1);
+  NodeAssert.match(failures[0]!, /for 120 s;/);
 });

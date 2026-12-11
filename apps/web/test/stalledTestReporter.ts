@@ -14,15 +14,13 @@ export default class StalledTestReporter {
   private readonly stallMs: number;
   private readonly fail: (message: string) => void;
 
+  // Vitest builds a reporter named on the command line with its own options object.
   constructor(
-    stallMs = STALL_MS,
-    fail = (message: string): void => {
-      process.stderr.write(message);
-      process.exit(1);
-    },
+    options: { readonly stallMs?: number; readonly fail?: (message: string) => void } = {},
   ) {
-    this.stallMs = stallMs;
-    this.fail = fail;
+    this.stallMs = options.stallMs ?? STALL_MS;
+    // Exit once stderr has taken the message: on a pipe the write can still be pending.
+    this.fail = options.fail ?? ((message) => process.stderr.write(message, () => process.exit(1)));
   }
 
   private heard(): void {
