@@ -88,6 +88,24 @@ NodeTest.test(
     const folder = run(from, NodePath.join(NodePath.dirname(dest), "lib3"));
     NodeAssert.equal(folder.status, 1);
     NodeAssert.match(folder.stderr, /isn't a folder of root's alone/);
+    // A folder above it that others can write, or that isn't root's: refused; a sticky one of root's isn't.
+    NodeFS.chmodSync(from, 0o755);
+    const above = NodePath.dirname(from);
+    NodeFS.chmodSync(above, 0o777);
+    const writable = run(from, NodePath.join(above, "lib4"));
+    NodeAssert.equal(writable.status, 1);
+    NodeAssert.match(
+      writable.stderr,
+      /^install\.sh: \/.*\/vm-install-\w+, above \/.*\/vm, isn't a folder of root's that no one else can write$/m,
+    );
+    NodeFS.chmodSync(above, 0o1777);
+    NodeAssert.equal(run(from, NodePath.join(above, "lib5")).status, 0, "below a sticky folder");
+    NodeFS.chmodSync(above, 0o755);
+    NodeFS.chownSync(above, 1000, 1000);
+    NodeAssert.match(
+      run(from, NodePath.join(above, "lib6")).stderr,
+      /vm-install-\w+, above \/.*\/vm, isn't a folder of root's that no one else can write$/m,
+    );
   },
 );
 
@@ -160,8 +178,25 @@ NodeTest.test(
       NodeFS.readFileSync(NodePath.join(dest, "client.py"), "utf8"),
       "# a newer client\n",
     );
-    // A known file others can write is no list of what's known.
+    // A known file others can write is no list of what's known, nor one in a folder they can.
     NodeFS.chmodSync(known, 0o666);
     NodeAssert.match(run2().stderr, /known\.sha256 isn't a file of root's alone/);
+    NodeFS.chmodSync(known, 0o644);
+    const open = NodePath.join(NodePath.dirname(dest), "open");
+    NodeFS.mkdirSync(open);
+    NodeFS.chmodSync(open, 0o777);
+    NodeFS.writeFileSync(NodePath.join(open, "known.sha256"), NodeFS.readFileSync(known), {
+      mode: 0o644,
+    });
+    const inOpen = NodeChildProcess.spawnSync(
+      "bash",
+      [NodePath.join(from, "install.sh"), NodePath.join(open, "known.sha256")],
+      { encoding: "utf8", env: { PATH: process.env.PATH ?? "/usr/bin:/bin", INVZ_VM_LIB: dest } },
+    );
+    NodeAssert.equal(inOpen.status, 1);
+    NodeAssert.match(
+      inOpen.stderr,
+      /\/open, above \/.*\/open\/known\.sha256, isn't a folder of root's that no one else can write$/m,
+    );
   },
 );

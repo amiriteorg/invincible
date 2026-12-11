@@ -16,10 +16,24 @@ FILES="broker.py:644 sv.py:644 client.py:644 unroute.py:644 git-remote-invz:755"
 KEPT="$DEST/installed.sha256"
 # Root's alone, so no other user can change a file between its check and its copy.
 untrusted() { [ "$(stat -c %u "$1")" != 0 ] || [ $((8#$(stat -c %a "$1") & 8#022)) != 0 ]; }
+# And each folder above it root's, written by no one else but a sticky one, whose entries only their owners move: no
+# other user can swap it, or a folder on its way, for another between its check and its read.
+above() {
+  local at=$1 mode
+  while [ "$at" != / ]; do
+    at=$(dirname "$at")
+    mode=$((8#$(stat -c %a "$at")))
+    if [ "$(stat -c %u "$at")" != 0 ] || { [ $((mode & 8#022)) != 0 ] && [ $((mode & 8#1000)) = 0 ]; }; then
+      echo "install.sh: $at, above $1, isn't a folder of root's that no one else can write" >&2
+      exit 1
+    fi
+  done
+}
 if untrusted "$HERE"; then
   echo "install.sh: $HERE isn't a folder of root's alone" >&2
   exit 1
 fi
+above "$HERE"
 for entry in $FILES; do
   name=${entry%%:*}
   if [ -L "$HERE/$name" ] || [ ! -f "$HERE/$name" ] || untrusted "$HERE/$name"; then
@@ -32,6 +46,10 @@ sums() { ! [ -L "$1" ] && [ -f "$1" ] && ! untrusted "$1"; }
 if [ -n "$KNOWN" ] && ! sums "$KNOWN"; then
   echo "install.sh: $KNOWN isn't a file of root's alone" >&2
   exit 1
+fi
+if [ -n "$KNOWN" ]; then
+  KNOWN="$(cd "$(dirname "$KNOWN")" && pwd -P)/$(basename "$KNOWN")"
+  above "$KNOWN"
 fi
 if { [ -e "$KEPT" ] || [ -L "$KEPT" ]; } && ! sums "$KEPT"; then
   echo "install.sh: $KEPT isn't a file of root's alone" >&2
