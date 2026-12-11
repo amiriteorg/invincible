@@ -46,6 +46,15 @@ afterAll(() => {
   }
 });
 
+/** PATH with `bin` first, for a stand-in git a test puts there: set, and a way to put it back. */
+const pathFirst = (bin: string) => {
+  const was = process.env.PATH;
+  process.env.PATH = `${bin}:${was ?? "/usr/bin:/bin"}`;
+  return () => {
+    process.env.PATH = was;
+  };
+};
+
 const git = (cwd: string, ...args: ReadonlyArray<string>) =>
   NodeChildProcess.execFileSync(
     "git",
@@ -189,23 +198,20 @@ describe("a routed call's deadline covers its placement", () => {
         ].join("\n"),
         { mode: 0o755 },
       );
-      const path = process.env.PATH;
-      process.env.PATH = `${bin}:${path ?? "/usr/bin:/bin"}`;
       const routed = yield* hostGit(w.routeFile);
-      const exit = yield* Effect.gen(function* () {
-        const call = yield* Effect.forkChild(
-          Effect.exit(routed.run(w.project, ["status", "--porcelain"], { timeoutMs: 1_500 })),
-          { startImmediately: true },
-        );
-        yield* Effect.promise(() => NodeFS.promises.readFile(started, "utf8"));
-        yield* TestClock.adjust(Duration.millis(1_500));
-        return yield* Fiber.join(call);
-      }).pipe(
-        Effect.ensuring(
-          Effect.sync(() => {
-            process.env.PATH = path;
+      const exit = yield* Effect.acquireUseRelease(
+        Effect.sync(() => pathFirst(bin)),
+        () =>
+          Effect.gen(function* () {
+            const call = yield* Effect.forkChild(
+              Effect.exit(routed.run(w.project, ["status", "--porcelain"], { timeoutMs: 1_500 })),
+              { startImmediately: true },
+            );
+            yield* Effect.promise(() => NodeFS.promises.readFile(started, "utf8"));
+            yield* TestClock.adjust(Duration.millis(1_500));
+            return yield* Fiber.join(call);
           }),
-        ),
+        (putBack) => Effect.sync(putBack),
       );
       refusal(exit, /it wasn't placed within 1500 ms, its deadline/);
     }),

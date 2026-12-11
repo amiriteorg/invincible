@@ -113,6 +113,15 @@ const withAlternates = (objects: string) => ({
   GIT_ALTERNATE_OBJECT_DIRECTORIES: objects,
 });
 
+/** PATH with `bin` first, for a stand-in git a test puts there: set, and a way to put it back. */
+const pathFirst = (bin: string) => {
+  const was = process.env.PATH;
+  process.env.PATH = `${bin}:${was ?? "/usr/bin:/bin"}`;
+  return () => {
+    process.env.PATH = was;
+  };
+};
+
 const home = () =>
   NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "host-repo-")));
 
@@ -275,14 +284,10 @@ describe("the host's own repository for a routed project", () => {
           ].join("\n"),
           { mode: 0o755 },
         );
-        const path = process.env.PATH;
-        process.env.PATH = `${bin}:${path ?? "/usr/bin:/bin"}`;
-        const mine = yield* importEntries(gitDir, ref, [file("mine.txt", "mine\n")], 0).pipe(
-          Effect.ensuring(
-            Effect.sync(() => {
-              process.env.PATH = path;
-            }),
-          ),
+        const mine = yield* Effect.acquireUseRelease(
+          Effect.sync(() => pathFirst(bin)),
+          () => importEntries(gitDir, ref, [file("mine.txt", "mine\n")], 0),
+          (putBack) => Effect.sync(putBack),
         );
         assert.equal(mine.kind, "imported", JSON.stringify(mine));
         assert.equal(
