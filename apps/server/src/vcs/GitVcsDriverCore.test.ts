@@ -2016,6 +2016,34 @@ it.effect("does not fetch for status when the automatic fetch interval is zero",
   ).pipe(Effect.provide(layerTest)),
 );
 
+it.effect(
+  "a branch named like an option, as a VM can write one into its .git, is never taken for its upstream's name",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(VcsAutomaticFetchInterval, Effect.succeed(Duration.zero)),
+        );
+        const cwd = yield* makeTmpDir();
+        const remote = yield* makeTmpDir("git-vcs-driver-remote-");
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        yield* git(remote, ["init", "--bare"]);
+        yield* git(cwd, ["remote", "add", "origin", remote]);
+        yield* git(cwd, ["push", "--set-upstream", "origin", initialBranch]);
+        // rev-parse reads `--since=x@{upstream}` as its --since option, and says `--max-age=<time>`.
+        yield* git(cwd, ["update-ref", "refs/heads/--since=x", "HEAD"]);
+        yield* git(cwd, ["config", "branch.--since=x.remote", "origin"]);
+        yield* git(cwd, ["config", "branch.--since=x.merge", `refs/heads/${initialBranch}`]);
+        yield* git(cwd, ["symbolic-ref", "HEAD", "refs/heads/--since=x"]);
+
+        yield* driver.statusDetails(cwd);
+        const status = yield* driver.statusDetailsRemote(cwd);
+
+        assert.equal(status.upstreamRef, null);
+      }),
+    ).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("lets a worktree checkout that is still working run past five minutes", () =>
   Effect.gen(function* () {
     const checkoutStarted = yield* Deferred.make<void>();
