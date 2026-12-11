@@ -328,7 +328,8 @@ export const durableWrite = (platform: NodeJS.Platform) => [
 /**
  * `entries` imported into the host's own repository at `gitDir` as `ref`'s one commit, at `when` (seconds), replacing
  * what `ref` named: the commit fast-import wrote and its tree, never `ref` read back, which another capture to it may
- * have moved since; or why they weren't.
+ * have moved since; or why they weren't. The import goes to a ref of its own, and `ref` is moved to it only once its
+ * tree is read: one that fails leaves `ref` as it was.
  */
 export const importEntries = Effect.fnUntraced(function* (
   gitDir: string,
@@ -339,48 +340,62 @@ export const importEntries = Effect.fnUntraced(function* (
   if (!REF.test(ref) || ref.includes("..")) {
     return { kind: "refused", reason: `${ref} isn't a ref a capture may write` } as const;
   }
-  const importing = yield* within(
-    gitDir,
-    [...durableWrite(yield* HostProcess.Platform), "fast-import", "--quiet", "--force"],
-    fastImportStream(ref, entries, when),
-  );
-  if (Option.isNone(importing)) return late("fast-import", `${ref} wasn't imported`);
-  const imported = importing.value;
-  if (imported.code !== 0) {
-    // A fast-import that fails leaves its crash report in the repository, which nothing else removes.
-    const report = NodePath.join(gitDir, `fast_import_crash_${imported.pid}`);
-    if (imported.pid !== undefined) {
-      yield* Effect.try({
-        try: () => NodeFS.rmSync(report, { force: true }),
-        catch: (cause) => String(cause),
-      }).pipe(Effect.ignore);
+  const durable = durableWrite(yield* HostProcess.Platform);
+  const staged = `refs/invz/import/${NodeCrypto.randomUUID()}`;
+  const imported = yield* Effect.gen(function* () {
+    const importing = yield* within(
+      gitDir,
+      [...durable, "fast-import", "--quiet", "--force"],
+      fastImportStream(staged, entries, when),
+    );
+    if (Option.isNone(importing)) return late("fast-import", `${ref} wasn't imported`);
+    const done = importing.value;
+    if (done.code !== 0) {
+      // A fast-import that fails leaves its crash report in the repository, which nothing else removes.
+      const report = NodePath.join(gitDir, `fast_import_crash_${done.pid}`);
+      if (done.pid !== undefined) {
+        yield* Effect.try({
+          try: () => NodeFS.rmSync(report, { force: true }),
+          catch: (cause) => String(cause),
+        }).pipe(Effect.ignore);
+      }
+      return {
+        kind: "refused",
+        reason: `fast-import refused it: ${done.stderr.trim()}`,
+      } as const;
     }
-    return {
-      kind: "refused",
-      reason: `fast-import refused it: ${imported.stderr.trim()}`,
-    } as const;
-  }
-  const commit = imported.stdout.toString("utf8").trim();
-  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) {
-    return {
-      kind: "refused",
-      reason: `fast-import named no commit for ${ref}: ${commit}`,
-    } as const;
-  }
-  const reading = yield* within(gitDir, [
-    "rev-parse",
-    "--verify",
-    "--end-of-options",
-    `${commit}^{tree}`,
-  ]);
-  // fast-import has written `ref` by now: timed out, it's left as written, and the next capture to it replaces it.
-  if (Option.isNone(reading))
-    return late("rev-parse", `${ref}'s tree, written as ${commit}, wasn't read`);
-  const tree = reading.value;
-  if (tree.code !== 0) {
-    return { kind: "refused", reason: `${ref} wasn't made: ${tree.stderr.trim()}` } as const;
-  }
-  return { kind: "imported", commit, tree: tree.stdout.toString("utf8").trim() } as const;
+    const commit = done.stdout.toString("utf8").trim();
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) {
+      return {
+        kind: "refused",
+        reason: `fast-import named no commit for ${ref}: ${commit}`,
+      } as const;
+    }
+    const reading = yield* within(gitDir, [
+      "rev-parse",
+      "--verify",
+      "--end-of-options",
+      `${commit}^{tree}`,
+    ]);
+    if (Option.isNone(reading))
+      return late("rev-parse", `${ref}'s tree, imported as ${commit}, wasn't read`);
+    const tree = reading.value;
+    if (tree.code !== 0) {
+      return { kind: "refused", reason: `${ref} wasn't made: ${tree.stderr.trim()}` } as const;
+    }
+    const publishing = yield* within(gitDir, [...durable, "update-ref", ref, commit]);
+    if (Option.isNone(publishing)) return late("update-ref", `${ref} wasn't moved to ${commit}`);
+    if (publishing.value.code !== 0) {
+      return {
+        kind: "refused",
+        reason: `${ref} wasn't moved to ${commit}: ${publishing.value.stderr.trim()}`,
+      } as const;
+    }
+    return { kind: "imported", commit, tree: tree.stdout.toString("utf8").trim() } as const;
+  });
+  // Its own ref goes, whatever became of the import: `ref` names its commit where it was published.
+  yield* within(gitDir, ["update-ref", "-d", staged]);
+  return imported;
 });
 
 /**

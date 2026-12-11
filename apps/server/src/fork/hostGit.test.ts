@@ -2020,6 +2020,63 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
       }),
   );
 
+  it.effect(
+    "a capture whose tree isn't read in time leaves its ref as it was: no failed import is published",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+        const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+        yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref }),
+        );
+        const before = git(w.root, "--git-dir", host, "rev-parse", ref);
+        NodeFS.writeFileSync(NodePath.join(w.project, "file.txt"), "changed\n");
+        const started = NodePath.join(w.root, "lookup-started");
+        NodeChildProcess.execFileSync("mkfifo", [started]);
+        // The lookup of the imported commit's tree never answers.
+        const bin = standInGit(
+          w.root,
+          `*" rev-parse --verify --end-of-options "*) echo started > '${started}'; exec sleep 600`,
+        );
+        const exit = yield* Effect.acquireUseRelease(
+          Effect.sync(() => pathFirst(bin)),
+          () =>
+            withCheckpoints(w.routeFile, (checkpoints) =>
+              Effect.gen(function* () {
+                const capture = yield* Effect.forkChild(
+                  Effect.exit(
+                    checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref }),
+                  ),
+                  { startImmediately: true },
+                );
+                const first = yield* Effect.raceFirst(
+                  Effect.as(
+                    Effect.promise(() => NodeFS.promises.readFile(started, "utf8")),
+                    "started" as const,
+                  ),
+                  Effect.as(Fiber.await(capture), "ended" as const),
+                );
+                assert.equal(first, "started", "the capture ended before its tree was looked up");
+                yield* TestClock.adjust(Duration.millis(30_000));
+                return yield* Fiber.join(capture);
+              }),
+            ),
+          (putBack) =>
+            Effect.sync(() => {
+              putBack();
+              heldOpen(started);
+            }),
+        );
+        assert.match(JSON.stringify(exit), /"_tag":"VcsProcessTimeoutError"/);
+        assert.equal(
+          git(w.root, "--git-dir", host, "rev-parse", ref),
+          before,
+          "the failed import was published",
+        );
+      }),
+  );
+
   it.effect("leave out a repository nested in the project, which is its own checkpoint's", () =>
     Effect.gen(function* () {
       const w = world();

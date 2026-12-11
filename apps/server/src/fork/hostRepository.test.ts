@@ -268,7 +268,7 @@ describe("the host's own repository for a routed project", () => {
           0,
         );
         const theirs = git(gitDir, "rev-parse", "refs/invz/captures/other").trim();
-        // git as it is, but that once fast-import has written, another capture moves the same ref to its commit.
+        // git as it is, but once this capture has moved its ref, another capture moves the same ref to its commit.
         const real = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
           encoding: "utf8",
         }).trim();
@@ -278,7 +278,7 @@ describe("the host's own repository for a routed project", () => {
           NodePath.join(bin, "git"),
           [
             "#!/bin/sh",
-            `case " $* " in *" fast-import "*) '${real}' "$@"; said=$?; '${real}' update-ref ${ref} ${theirs}; exit $said;; esac`,
+            `case " $* " in *" update-ref ${ref} "*) '${real}' "$@"; said=$?; '${real}' update-ref ${ref} ${theirs}; exit $said;; esac`,
             `exec '${real}' "$@"`,
             "",
           ].join("\n"),
