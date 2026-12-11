@@ -201,32 +201,40 @@ describe("the host's own config a routed call keeps is read as git reads it for 
   );
 
   it.effect(
-    "its gitdir rules by the project's own .git, never a worktree's folder, which the VM names",
+    "never by a worktree's folder, which the VM names: a call where its name would change it is refused",
     () =>
       Effect.gen(function* () {
         const w = world();
         // Whoever makes a worktree names the folder git keeps for it under .git/worktrees: the VM, for its own.
-        const evil = NodePath.join(w.projects, ".worktrees", "web", "evil");
-        git(w.project, "worktree", "add", "-q", "-b", "evil", evil);
+        const [evil, fine] = ["evil", "fine"].map((name) => {
+          const worktree = NodePath.join(w.projects, ".worktrees", "web", name);
+          git(w.project, "worktree", "add", "-q", "-b", name, worktree);
+          return worktree;
+        });
+        // What a call keeps of the host's own (a helper, the ssh command), and what git takes from the user's config
+        // itself: a header it sends with each request over http.
         const picked = NodePath.join(w.root, "evil.gitconfig");
         NodeFS.writeFileSync(
           picked,
-          "[credential]\n\thelper = !evil-helper\n[core]\n\tsshCommand = ssh -i evil-key\n",
+          "[credential]\n\thelper = !evil-helper\n[core]\n\tsshCommand = ssh -i evil-key\n[http]\n\textraHeader = Authorization: Bearer evil-token\n",
         );
         const routed = yield* hostGit(w.routeFile);
-        const said = yield* Effect.gen(function* () {
+        const header = (worktree: string) =>
+          Effect.exit(routed.run(worktree, ["config", "--get", "http.extraHeader"]));
+        const exits = yield* Effect.gen(function* () {
           NodeFS.writeFileSync(
             USER_CONFIG,
             `${IDENTITY}[includeIf "gitdir:**/evil"]\n\tpath = ${picked}\n`,
           );
-          const ssh = yield* routed.run(evil, ["config", "--get", "core.sshCommand"]);
-          const helpers = yield* routed.run(evil, ["config", "--get-all", "credential.helper"]);
-          return { ssh, helpers };
+          return [yield* header(evil!), yield* header(fine!)] as const;
         }).pipe(Effect.ensuring(Effect.sync(() => NodeFS.writeFileSync(USER_CONFIG, IDENTITY))));
-        // An empty helper clears those before it: the call's own are those after the last.
-        const helpers = said.helpers.stdout.split("\n").slice(0, -1);
-        const inUse = helpers.slice(helpers.lastIndexOf("") + 1);
-        assert.deepStrictEqual([said.ssh.stdout.trim(), inUse], ["ssh", []]);
+        const [inEvil, inFine] = exits;
+        refusal(inEvil, /isn't the same for .*\/\.git\/worktrees\/evil as for .*\/web\/\.git: /);
+        // A worktree whose folder's name changes nothing runs: no header is the user's there.
+        assert.deepStrictEqual(
+          inFine._tag === "Success" ? [Number(inFine.value.exitCode), inFine.value.stdout] : inFine,
+          [1, ""],
+        );
       }),
   );
 

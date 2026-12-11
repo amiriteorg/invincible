@@ -420,38 +420,83 @@ const sshDefault = () => {
   return named === undefined || named === "" ? "ssh" : `'${named.replaceAll("'", "'\\''")}'`;
 };
 
-const hostOwnConfig = (place: { readonly gitDir: string; readonly commonDir: string }) =>
+interface ConfigRecord {
+  readonly scope: string;
+  readonly origin: string;
+  readonly name: string;
+  readonly value: string;
+}
+
+/** The host's own config records, as git reads them for the repository at `gitDir`, or why git can't. */
+const ownRecords = (gitDir: string, commonDir: string) =>
   Effect.map(
-    // Read for the project's own .git, never a worktree's folder under .git/worktrees: whoever made the worktree named
-    // that, the VM too, and an includeIf "gitdir:" would match the name.
     execGitNowhere(["config", "--list", "--includes", "--show-scope", "--show-origin", "--null"], {
       ...process.env,
-      GIT_DIR: place.commonDir,
-      GIT_COMMON_DIR: place.commonDir,
+      GIT_DIR: gitDir,
+      GIT_COMMON_DIR: commonDir,
       GIT_WORK_TREE: undefined,
       GIT_CONFIG: undefined,
     }),
-    ({ code, stdout, failure }): HostOwn => {
-      if (code !== 0) {
-        return { refused: `the host's own git config can't be read: ${failure || `exit ${code}`}` };
+    ({ code, stdout, failure }) => {
+      if (code !== 0) return { failure: failure || `exit ${code}` } as const;
+      const records: Array<ConfigRecord> = [];
+      const tokens = stdout.split("\0");
+      for (let index = 0; index + 2 < tokens.length; index += 3) {
+        if (!ownScopes.has(tokens[index]!)) continue;
+        const record = tokens[index + 2]!;
+        const end = record.indexOf("\n");
+        records.push({
+          scope: tokens[index]!,
+          origin: tokens[index + 1]!,
+          name: end < 0 ? record : record.slice(0, end),
+          value: end < 0 ? "" : record.slice(end + 1),
+        });
+      }
+      return { records } as const;
+    },
+  );
+
+const hostOwnConfig = (place: { readonly gitDir: string; readonly commonDir: string }) =>
+  Effect.map(
+    // Read for the project's own .git, never a worktree's folder under .git/worktrees: whoever made the worktree named
+    // that, the VM too, and an includeIf "gitdir:" would match the name. A worktree's is read for its folder as well,
+    // as its git reads it: where the two differ, its folder's name would choose what the call takes.
+    Effect.all(
+      [
+        ownRecords(place.commonDir, place.commonDir),
+        place.gitDir === place.commonDir
+          ? Effect.succeed(null)
+          : ownRecords(place.gitDir, place.commonDir),
+      ],
+      { concurrency: "unbounded" },
+    ),
+    ([project, worktree]): HostOwn => {
+      const unreadable = (why: string) => ({
+        refused: `the host's own git config can't be read: ${why}`,
+      });
+      if ("failure" in project) return unreadable(project.failure);
+      if (worktree !== null && "failure" in worktree) return unreadable(worktree.failure);
+      const byBranch = project.records.find(({ name }) => BY_BRANCH.test(name));
+      if (byBranch !== undefined) {
+        const where = byBranch.origin.startsWith("file:")
+          ? byBranch.origin.slice("file:".length)
+          : "this server's environment";
+        return {
+          refused: `${where} has ${byBranch.name}, an include git takes by the branch checked out: the VM writes the repository's HEAD, so it would choose which of the host's own config its git takes`,
+        };
+      }
+      if (
+        worktree !== null &&
+        JSON.stringify(worktree.records) !== JSON.stringify(project.records)
+      ) {
+        return {
+          refused: `the host's own git config isn't the same for ${place.gitDir} as for ${place.commonDir}: an includeIf "gitdir:" tells the project's worktrees apart by their folders' names, which the VM can choose, and git in this one would take it so`,
+        };
       }
       // The helpers cleared first, then the host's own put back in their order; the ssh command the last one named.
       const config: Array<readonly [string, string]> = [["credential.helper", ""]];
       let ssh: string | undefined;
-      const tokens = stdout.split("\0");
-      for (let index = 0; index + 2 < tokens.length; index += 3) {
-        if (!ownScopes.has(tokens[index]!)) continue;
-        const origin = tokens[index + 1]!;
-        const record = tokens[index + 2]!;
-        const end = record.indexOf("\n");
-        const name = end < 0 ? record : record.slice(0, end);
-        const value = end < 0 ? "" : record.slice(end + 1);
-        if (BY_BRANCH.test(name)) {
-          const where = origin.startsWith("file:") ? origin.slice("file:".length) : null;
-          return {
-            refused: `${where ?? "this server's environment"} has ${name}, an include git takes by the branch checked out: the VM writes the repository's HEAD, so it would choose which of the host's own config its git takes`,
-          };
-        }
+      for (const { name, value } of project.records) {
         if (!OWN_KEYS.test(name)) continue;
         if (name === "core.sshcommand") ssh = value;
         else config.push([name, value]);
