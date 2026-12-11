@@ -23,8 +23,10 @@ restores any checkpoint: index and worktree.
 - Once the route is gone, and only then: `unroute.py` has stopped the VM and checked the project, so its `.git` is the
   host's again. `fetchFromArchive` (`apps/server/src/fork/hostRepository.ts`) refuses while the zone's route file
   routes the project, or can't be read to say it doesn't.
-- By path, from the archive alone, hardened as a fetch from a VM is: the file transport alone, no hook, every object
-  checked, whatever the project's config says.
+- By path, hardened as a fetch from a VM is: the file transport alone, no hook, and every object checked, whatever the
+  project's `fetch.fsckObjects` and `transfer.fsckObjects` say. The project's own config otherwise applies, as to any
+  fetch there: it's the host's, never the VM's (read-only in it, its includes refused by `unroute.py`), so a URL
+  rewrite in it is the user's own.
 
 ## Alternatives
 

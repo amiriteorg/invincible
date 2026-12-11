@@ -1008,7 +1008,7 @@ describe("a checkpoint the archive holds, once its project is unrouted", () => {
   );
 
   it.effect(
-    "an object fsck refuses isn't taken, whatever the project's own config says, where git unchecked takes it",
+    "an object fsck refuses isn't taken, though the project's own config turns fsck off, where git unchecked takes it",
     () =>
       Effect.gen(function* () {
         const h = home();
