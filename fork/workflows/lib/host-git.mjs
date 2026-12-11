@@ -177,19 +177,29 @@ const notAFolder = (path) => {
   }
 };
 
-/** The gitdir a `.git` file in `folder` names, as text (its `..` normalised, no link followed), or null. */
+/**
+ * The gitdir a `.git` file in `folder` names, as the server reads it: its `..` normalised, no link in or under any
+ * `.git` followed, only the folder holding that `.git` resolved. Null where it names none.
+ */
 const gitdirIn = (folder) => {
   const named = /^gitdir: (.+)$/m.exec(small(NodePath.join(folder, ".git")) ?? "")?.[1]?.trim();
-  return named === undefined ? null : NodePath.resolve(folder, named);
+  if (named === undefined) return null;
+  const parts = NodePath.resolve(folder, named).split("/");
+  const index = parts.indexOf(".git");
+  if (index < 0) return parts.join("/");
+  const holder = real(parts.slice(0, index).join("/") || "/");
+  return holder === null ? parts.join("/") : NodePath.join(holder, ...parts.slice(index));
 };
 
 /**
  * The project's own record of the worktree at `worktree`: its folder under .git/worktrees whose gitdir names
- * `worktree`'s .git, as text, or null. Throws where a record is a link, or the worktree's own .git file names the
- * project's .git with no record to match.
+ * `worktree`'s .git, as text, and which that .git file names back, or null. Throws where a record is a link, or the
+ * worktree's own .git file names the project's .git with no record to match.
  */
 function recordOf(git, worktree) {
   const own = NodePath.join(worktree, ".git");
+  // A record outlives a checkout removed without a prune: another repository at its path isn't that worktree.
+  const pointed = gitdirIn(worktree);
   let ids = [];
   try {
     ids = NodeFS.readdirSync(NodePath.join(git, "worktrees"));
@@ -199,15 +209,14 @@ function recordOf(git, worktree) {
   for (const id of ids) {
     const admin = NodePath.join(git, "worktrees", id);
     const named = small(NodePath.join(admin, "gitdir"))?.trim();
-    if (named && NodePath.resolve(admin, named) === own) {
+    if (named && NodePath.resolve(admin, named) === own && pointed === admin) {
       const linked = notAFolder(NodePath.join(git, "worktrees")) ?? notAFolder(admin);
       if (linked !== null) throw new Error(linked);
       return admin;
     }
   }
-  const named = gitdirIn(worktree);
-  if (named !== null && inside(named, git)) {
-    throw new Error(`${own} names ${named}, which ${git} records as no worktree of its own`);
+  if (pointed !== null && inside(pointed, git)) {
+    throw new Error(`${own} names ${pointed}, which ${git} records as no worktree of its own`);
   }
   return null;
 }

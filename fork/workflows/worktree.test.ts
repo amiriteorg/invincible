@@ -1186,6 +1186,28 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "in a routed project, the workflows' git takes a worktree's record only where its checkout names it back: a repository made where a worktree was is its own",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    try {
+      const path = NodePath.join(root, "w");
+      git(project, "worktree", "add", "-q", "-b", "part", path);
+      // The checkout goes without a prune, so the project still records it, and a repository of its own takes its path.
+      NodeFS.rmSync(path, { recursive: true, force: true });
+      NodeFS.mkdirSync(path);
+      git(path, "init", "-q", "-b", "main");
+      git(path, "commit", "-q", "--allow-empty", "-m", "its own");
+      await routed(root, project, undefined, async () => {
+        NodeAssert.deepEqual(hostGitEnv(path, {}), {});
+        NodeAssert.equal(await currentBranch(path), "main");
+      });
+    } finally {
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
   "in a routed project, the workflows' git refuses a link or a FIFO anywhere in .git: it would write, read or wait through it",
   async () => {
     for (const [what, why] of [
@@ -1281,7 +1303,7 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "in a routed project, the workflows' git never waits on a worktree file the VM made a FIFO: an admin file is refused",
+  "in a routed project, the workflows' git never waits on a worktree file the VM made a FIFO: each is refused",
   async () => {
     for (const which of ["commondir", "gitdir", ".git file"] as const) {
       const { root, project, git, cleanup } = repository();
@@ -1300,8 +1322,9 @@ NodeTest.test(
         NodeChildProcess.execFileSync("mkfifo", [fifo]);
         await routed(root, project, undefined, async () => {
           const head = branchHead({ path: worktree, branch: "one" });
-          // The worktree's own .git is never read: git is told its repository from the project's records.
-          if (which === ".git file") NodeAssert.match(await head, /^[0-9a-f]{40}$/);
+          // The worktree's own .git is read without waiting, and a FIFO names no record back: refused, as the server does.
+          if (which === ".git file")
+            await NodeAssert.rejects(head, /not a worktree its \.git records/);
           else await NodeAssert.rejects(head, Error, which);
         });
       } finally {
