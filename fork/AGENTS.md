@@ -21,6 +21,8 @@ still applies. Where it and this file differ, this file wins. The bar is the own
 - **Smallest change, red first.** Fix the cause with the smallest change that does it. A change in behaviour comes with a
   test shown failing before it and passing after. Never skip, delete or loosen a test, or edit expected output, to get
   green.
+- **Cleanup in Effect tests.** In `Effect.gen`, a `finally` around a `yield*` that fails never runs (effect 4.2.0): a
+  test's cleanup goes in `Effect.acquireUseRelease` or `Effect.ensuring`, or a failed test leaves its mess to the next.
 - **Evidence.** Claim only what you ran, and quote the command and its result. A skipped, blocked or unavailable check is
   unverified, and the report says so. A compile, a build log or another agent's report is not proof.
 - **Private data.** The repository is public. Keys, tokens and credentials never enter it, its fixtures or its logs; if you
