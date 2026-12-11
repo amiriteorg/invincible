@@ -108,6 +108,8 @@ def named_by(fd, name, where, prefix=b""):
         os.close(file)
     if len(data) > SMALL_MAX:
         raise Refused(f"{shown(where)}/{name} is larger than {SMALL_MAX} bytes, more than a file naming a folder holds")
+    if b"\0" in data:
+        raise Refused(f"{shown(where)}/{name} holds a NUL, where git would cut the path it names short")
     if not data.startswith(prefix):
         return None
     return os.path.realpath(os.path.join(os.fsencode(where), data[len(prefix) :].rstrip(b"\r\n")))
@@ -354,6 +356,9 @@ def main(argv):
         unroute(zone, project, argv[3] if len(argv) == 4 else f"/etc/invz-{zone}/vm.conf")
     except Refused as error:
         print(f"unroute: refused, and the route stays: {error}", file=sys.stderr)
+        return REFUSED
+    except Exception as error:
+        print(f"unroute: refused, and the route stays: {type(error).__name__}: {error}", file=sys.stderr)
         return REFUSED
     print(f"unroute: {project} is unrouted: its VM is gone, and the host's git takes it back")
     return 0

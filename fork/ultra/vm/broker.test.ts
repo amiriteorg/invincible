@@ -1784,6 +1784,10 @@ if "--hold" in opts:
         sys.stdin.readline()
         return rewrite(conf, project)
     unroute.rewrite = held
+if "--check-breaks" in opts:
+    def broken(vm):
+        raise RuntimeError("the check broke")
+    unroute.check = broken
 sys.exit(unroute.main(["unroute.py", zone, project, conf]))
 `;
 
@@ -2063,6 +2067,22 @@ NodeTest.test(
         "a worktree that is a repository of its own",
         (t1) => put(at(t1, ".worktrees/proj/wt/.git/config"), "[core]\n"),
         /\.worktrees\/proj\/wt\/\.git isn't a file naming one of the project's worktrees/,
+      ],
+      [
+        "a .git file holding a NUL",
+        (t1) => put(at(t1, "proj/sub/.git"), `gitdir: ${linkedWorktree(t1, "wt").admin}\0/evil\n`),
+        /proj\/sub\/\.git holds a NUL, where git would cut the path it names short$/,
+      ],
+      [
+        "a commondir holding a NUL",
+        (t1) => put(linkedWorktree(t1, "wt").admin + "/commondir", "../..\0/evil\n"),
+        /worktrees\/wt\/commondir holds a NUL, where git would cut the path it names short$/,
+      ],
+      [
+        "an error unroute.py doesn't expect, before it writes the route file",
+        () => undefined,
+        /RuntimeError: the check broke$/,
+        ["--check-breaks"],
       ],
       [
         "a worktree naming no worktree's folder",
