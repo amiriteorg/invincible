@@ -422,9 +422,11 @@ const sshDefault = () => {
 
 const hostOwnConfig = (place: { readonly gitDir: string; readonly commonDir: string }) =>
   Effect.map(
+    // Read for the project's own .git, never a worktree's folder under .git/worktrees: whoever made the worktree named
+    // that, the VM too, and an includeIf "gitdir:" would match the name.
     execGitNowhere(["config", "--list", "--includes", "--show-scope", "--show-origin", "--null"], {
       ...process.env,
-      GIT_DIR: place.gitDir,
+      GIT_DIR: place.commonDir,
       GIT_COMMON_DIR: place.commonDir,
       GIT_WORK_TREE: undefined,
       GIT_CONFIG: undefined,
