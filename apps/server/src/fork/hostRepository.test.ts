@@ -92,14 +92,6 @@ script += "exec git upload-pack --strict " + shlex.quote(os.path.join(project, "
 os.execvp(route["confine"][0], [*route["confine"], "sh", "-c", script])
 `;
 
-/** Whether `pid` still runs: a zombie, ended but not yet reaped, doesn't. */
-const running = (pid: number) => {
-  const state = NodeChildProcess.spawnSync("ps", ["-o", "stat=", "-p", String(pid)], {
-    encoding: "utf8",
-  }).stdout.trim();
-  return state !== "" && !state.startsWith("Z");
-};
-
 // The tests' own git, on their own repositories alone: none of the caller's GIT_*, and no user's or system's config.
 const OWN_GIT_ENV: NodeJS.ProcessEnv = {
   ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
@@ -811,17 +803,21 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
     return { h, helpers, gitDir: hostRepositoryPath(h, "/p") };
   };
 
-  /** A socket in `h` that resolves with the pid its first caller sends. */
+  /**
+   * A socket in `h` the silent client tells it runs on, held open by it, so it closes as client.py ends. Killed with
+   * git's group, client.py holds none of git's output, so the fetch can end before it has, and under load does.
+   */
   const told = (h: string) => {
     const path = NodePath.join(h, "told.sock");
     const server = NodeNet.createServer();
-    const pid = new Promise<number>((resolve) =>
-      server.once("connection", (socket) =>
-        socket.once("data", (data: Buffer) => resolve(Number(data.toString("utf8")))),
-      ),
+    const running = new Promise<{ readonly ended: Promise<void> }>((resolve) =>
+      server.once("connection", (socket) => {
+        const ended = new Promise<void>((closed) => socket.once("close", () => closed()));
+        socket.once("data", () => resolve({ ended }));
+      }),
     );
     server.listen(path);
-    return { path, pid, close: () => server.close() };
+    return { path, running, close: () => server.close() };
   };
 
   it.effect(
@@ -842,20 +838,20 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
                 deadline: "1 minute",
                 maxBytes: 1 << 20,
               }).pipe(Effect.forkChild({ startImmediately: true }));
-              const pid = yield* Effect.promise(() => socket.pid);
+              const client = yield* Effect.promise(() => socket.running);
               yield* TestClock.adjust("1 minute");
               assert.deepStrictEqual(yield* Fiber.join(fetching), {
                 kind: "refused",
                 reason: "the VM's commits weren't fetched within 60000 ms",
               });
-              assert.isFalse(running(pid), `client.py, ${pid}, still runs`);
+              yield* Effect.promise(() => client.ended);
             }),
           (socket) => Effect.sync(() => socket.close()),
         );
       }),
   );
 
-  it.effect("interrupted, it ends once git and everything it started has", () =>
+  it.effect("interrupted, it ends once git has, and nothing git started is left", () =>
     Effect.gen(function* () {
       const vm = vmServing(SILENT_CLIENT);
       yield* makeHostRepository(vm.gitDir, "sha1");
@@ -870,9 +866,9 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
               helpers: vm.helpers,
               ...ROOMY_FETCH,
             }).pipe(Effect.forkChild({ startImmediately: true }));
-            const pid = yield* Effect.promise(() => socket.pid);
+            const client = yield* Effect.promise(() => socket.running);
             yield* Fiber.interrupt(fetching);
-            assert.isFalse(running(pid), `client.py, ${pid}, still runs`);
+            yield* Effect.promise(() => client.ended);
           }),
         (socket) => Effect.sync(() => socket.close()),
       );
