@@ -7,6 +7,7 @@
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { GitCommandError, VcsProcessExitError } from "@t3tools/contracts";
@@ -344,6 +345,34 @@ export const gitVersionVerdict = (text: string) => {
   };
 };
 
+/**
+ * `git args` with `env` from an empty folder of its own, no further than which git looks for a repository: one at / or
+ * any folder above isn't read. As execGit, or a failure where no such folder can be made.
+ */
+const execGitNowhere = (args: ReadonlyArray<string>, env: NodeJS.ProcessEnv) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => {
+      try {
+        return NodeFS.realpathSync(
+          NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "invz-git-probe-")),
+        );
+      } catch (error) {
+        return { failure: String(error) };
+      }
+    }),
+    (empty) =>
+      typeof empty === "string"
+        ? execGit(args, {
+            cwd: empty,
+            env: { ...env, GIT_CEILING_DIRECTORIES: NodePath.dirname(empty) },
+          })
+        : Effect.succeed({ code: null, stdout: "", failure: empty.failure }),
+    (empty) =>
+      Effect.sync(() => {
+        if (typeof empty === "string") NodeFS.rmSync(empty, { recursive: true, force: true });
+      }),
+  );
+
 // What this host's git is, for a routed repository: asked until it answers, the first time one is placed. A probe that
 // read no version refuses its call alone.
 let asked: ReturnType<typeof gitVersionVerdict> | undefined;
@@ -401,14 +430,11 @@ const hostOwnConfig = Effect.suspend(() => {
   const known = ownConfig.get(key);
   if (known !== undefined) return Effect.succeed(known);
   return Effect.map(
-    execGit(["config", "--show-scope", "--null", "--get-regexp", OWN_KEYS], {
-      cwd: "/",
-      env: {
-        ...process.env,
-        GIT_DIR: undefined,
-        GIT_WORK_TREE: undefined,
-        GIT_COMMON_DIR: undefined,
-      },
+    execGitNowhere(["config", "--show-scope", "--null", "--get-regexp", OWN_KEYS], {
+      ...process.env,
+      GIT_DIR: undefined,
+      GIT_WORK_TREE: undefined,
+      GIT_COMMON_DIR: undefined,
     }),
     ({ code, stdout, failure }) => {
       let own: HostOwn;
@@ -454,17 +480,14 @@ type RoutedCall = Extract<HostGitPlace, { readonly kind: "routed" }> & {
 // can't read it or it names one git doesn't know. A comment after the value is git's to drop, not a regex's.
 const objectFormatOf = (commonDir: string) =>
   Effect.map(
-    execGit(
+    execGitNowhere(
       ["config", "--file", NodePath.join(commonDir, "config"), "--get", "extensions.objectformat"],
       {
-        cwd: "/",
-        env: {
-          ...process.env,
-          GIT_DIR: undefined,
-          GIT_WORK_TREE: undefined,
-          GIT_COMMON_DIR: undefined,
-          GIT_CONFIG: undefined,
-        },
+        ...process.env,
+        GIT_DIR: undefined,
+        GIT_WORK_TREE: undefined,
+        GIT_COMMON_DIR: undefined,
+        GIT_CONFIG: undefined,
       },
     ),
     ({ code, stdout }) => {

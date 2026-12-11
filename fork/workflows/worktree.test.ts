@@ -1186,6 +1186,32 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "in a routed project, the workflows' git reads no repository above its own probes: one above TMPDIR whose config git can't read",
+  async () => {
+    const { root, project, cleanup } = repository();
+    // Each probe's own empty folder is made under TMPDIR, and git looks no further up than it.
+    const above = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "workflows-above-")),
+    );
+    const tmpdir = process.env.TMPDIR;
+    try {
+      NodeChildProcess.execFileSync("git", ["init", "-q", above]);
+      NodeFS.writeFileSync(NodePath.join(above, ".git", "config"), "[core\n");
+      NodeFS.mkdirSync(NodePath.join(above, "tmp"));
+      process.env.TMPDIR = NodePath.join(above, "tmp");
+      await routed(root, project, undefined, async () => {
+        NodeAssert.equal(hostGitEnv(project, {}).GIT_DIR, NodePath.join(project, ".git"));
+      });
+    } finally {
+      if (tmpdir === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = tmpdir;
+      NodeFS.rmSync(above, { recursive: true, force: true });
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
   "in a routed project, the workflows' git takes a worktree's record only where its checkout names it back: a repository made where a worktree was is its own",
   async () => {
     const { root, project, git, cleanup } = repository();
