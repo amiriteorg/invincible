@@ -22,7 +22,7 @@ export type WorkTreeEntry =
       readonly executable: boolean;
       readonly content: Buffer;
     }
-  | { readonly kind: "link"; readonly path: string; readonly target: string };
+  | { readonly kind: "link"; readonly path: string; readonly target: Buffer };
 
 export type WorkTreeRead =
   | {
@@ -32,9 +32,13 @@ export type WorkTreeRead =
     }
   | { readonly kind: "refused"; readonly reason: string };
 
-const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK } = NodeFS.constants;
+const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, O_NOCTTY } = NodeFS.constants;
+// Linux's O_PATH, which fs.constants leaves out (asm-generic's value, x86-64's and arm64's): a descriptor of what a name
+// is that opens nothing, so no device's driver runs and no FIFO is joined before the walk knows what it found.
+const O_PATH = 0o10000000;
 const FOLDER = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK;
-const FILE = O_RDONLY | O_NOFOLLOW | O_NONBLOCK;
+const LOOK = O_PATH | O_NOFOLLOW;
+const READ = O_RDONLY | O_NOCTTY | O_NONBLOCK;
 
 /** `name` in the folder open as `fd`: only `name` is looked up, and the folder is the one opened, whatever its path is now. */
 const under = (fd: number, name: Buffer) =>
@@ -47,7 +51,11 @@ const kindOf = (stat: NodeFS.Stats) =>
       ? "a socket"
       : stat.isCharacterDevice() || stat.isBlockDevice()
         ? "a device"
-        : "not a file, folder or link";
+        : stat.isSymbolicLink()
+          ? "a link"
+          : stat.isDirectory()
+            ? "a folder"
+            : "not a file, folder or link";
 
 /** Why `name`, from a folder's listing, is no single name in it, or null: never one to open, whatever a listing says. */
 export const entryNameRefusal = (name: string) =>
@@ -55,8 +63,32 @@ export const entryNameRefusal = (name: string) =>
     ? `${JSON.stringify(name)} is no name of one entry in a folder`
     : null;
 
+// Git's names for .git (and, for a link, .gitmodules) on HFS+ and NTFS, which it refuses in a tree whatever the platform
+// it runs on may say (verify_path with core.protectHFS and core.protectNTFS on), and newer git's fast-import refuses.
+const HFS_IGNORED = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/gu;
+const NTFS_GIT = /^(?:\.git|git~1)[. ]*(?:$|[:\\])/i;
+const NTFS_GITMODULES =
+  /^(?:\.gitmodules|gitmod~[1-4]|~[1-9]\d{6}|g~[1-9]\d{5}|gi~[1-9]\d{4}|gi7~[1-9]\d{3}|gi7e~[1-9]\d{2}|gi7eb~[1-9]\d|gi7eba~[1-9])[. ]*(?:$|:)/i;
+
+/** Whether git refuses `name`, one entry's, in a tree: a form of .git, or, for a link, of .gitmodules. */
+export const gitRefusesName = (name: string, link: boolean) => {
+  const hfs = name.replace(HFS_IGNORED, "");
+  // To NTFS a backslash separates: what follows each is a name of its own too.
+  const tails = [name, ...[...name.matchAll(/\\/g)].map((match) => name.slice(match.index + 1))];
+  return (
+    /^\.git$/i.test(hfs) ||
+    tails.some((tail) => NTFS_GIT.test(tail)) ||
+    (link && (/^\.gitmodules$/i.test(hfs) || tails.some((tail) => NTFS_GITMODULES.test(tail))))
+  );
+};
+
 const problem = (error: unknown) =>
   error instanceof Error && "code" in error ? String(error.code) : String(error);
+
+// What the walk meets when the VM changes a name under it, which it skips; any other failure refuses the walk, so what
+// it can't read is never left out in silence.
+const RACED = new Set(["ENOENT", "ELOOP", "ENOTDIR"]);
+const raced = (error: unknown) => RACED.has(problem(error));
 
 /**
  * The working tree under `root`, a real path, as data: its files' contents and its links' targets, never what a link
@@ -95,30 +127,35 @@ export function readWorkTree(
       { fd: rootFd, path: "" },
     ];
     for (let folder = folders.pop(); folder !== undefined; folder = folders.pop()) {
-      let names: Array<NodeFS.Dirent<Buffer>>;
+      const names: Array<Buffer> = [];
+      let listing: NodeFS.Dir | undefined;
       try {
-        names = NodeFS.readdirSync(`/proc/self/fd/${folder.fd}`, {
-          withFileTypes: true,
-          encoding: "buffer",
-        });
+        // A name at a time, counted as it's read: a folder past the walk's bound is refused before it's read whole.
+        listing = NodeFS.opendirSync(`/proc/self/fd/${folder.fd}`, { encoding: "latin1" });
+        for (let dirent = listing.readSync(); dirent !== null; dirent = listing.readSync()) {
+          met += 1;
+          if (met > bounds.entries) {
+            return refused(
+              `${root} holds more than ${bounds.entries} entries, more than a walk may meet`,
+            );
+          }
+          // latin1 gives each byte a code unit of its own: the name's bytes, whatever they are.
+          names.push(Buffer.from(dirent.name, "latin1"));
+        }
       } catch (error) {
         return refused(`${folder.path || root} can't be listed: ${problem(error)}`);
+      } finally {
+        listing?.closeSync();
       }
-      names.sort((one, other) => Buffer.compare(one.name, other.name));
+      names.sort(Buffer.compare);
       // Its folders are walked in its names' order, after its other entries.
       const below: Array<{ readonly fd: number; readonly path: string }> = [];
-      for (const dirent of names) {
-        met += 1;
-        if (met > bounds.entries) {
-          return refused(
-            `${root} holds more than ${bounds.entries} entries, more than a walk may meet`,
-          );
-        }
-        const name = dirent.name.toString("utf8");
+      for (const raw of names) {
+        const name = raw.toString("utf8");
         const unnamed = entryNameRefusal(name);
         if (unnamed !== null) return refused(`${folder.path || root} lists ${unnamed}`);
         const path = folder.path === "" ? name : `${folder.path}/${name}`;
-        if (!Buffer.from(name, "utf8").equals(dirent.name)) {
+        if (!Buffer.from(name, "utf8").equals(raw)) {
           skipped.push({ path, why: "its name isn't UTF-8" });
           continue;
         }
@@ -126,20 +163,33 @@ export function readWorkTree(
           skipped.push({ path, why: "a repository's own git" });
           continue;
         }
-        const here = under(folder.fd, dirent.name);
+        if (gitRefusesName(name, false)) {
+          skipped.push({ path, why: "a name git takes for .git, which it refuses in a tree" });
+          continue;
+        }
+        const here = under(folder.fd, raw);
         let stat: NodeFS.Stats;
         try {
           stat = NodeFS.lstatSync(here);
         } catch (error) {
+          if (!raced(error)) return refused(`${path} can't be looked at: ${problem(error)}`);
           skipped.push({ path, why: `gone while read: ${problem(error)}` });
           continue;
         }
         if (stat.isSymbolicLink()) {
+          if (gitRefusesName(name, true)) {
+            skipped.push({ path, why: "a link named as .gitmodules, which git refuses in a tree" });
+            continue;
+          }
           if (leaveOut(path, false)) continue;
           let target: Buffer;
           try {
             target = NodeFS.readlinkSync(here, { encoding: "buffer" });
           } catch (error) {
+            // EINVAL: what the name is now isn't a link.
+            if (!raced(error) && problem(error) !== "EINVAL") {
+              return refused(`${path} can't be read as a link: ${problem(error)}`);
+            }
             skipped.push({ path, why: `no longer a link: ${problem(error)}` });
             continue;
           }
@@ -149,7 +199,7 @@ export function readWorkTree(
               `${root} holds more than ${bounds.totalBytes} bytes, more than a walk may read`,
             );
           }
-          entries.push({ kind: "link", path, target: target.toString("utf8") });
+          entries.push({ kind: "link", path, target });
           continue;
         }
         if (stat.isDirectory()) {
@@ -158,6 +208,7 @@ export function readWorkTree(
           try {
             fd = NodeFS.openSync(here, FOLDER);
           } catch (error) {
+            if (!raced(error)) return refused(`${path} can't be opened: ${problem(error)}`);
             skipped.push({ path, why: `no longer a folder with no link: ${problem(error)}` });
             continue;
           }
@@ -170,18 +221,21 @@ export function readWorkTree(
           continue;
         }
         if (leaveOut(path, false)) continue;
-        let fd: number;
+        let looked: number;
         try {
-          fd = NodeFS.openSync(here, FILE);
+          looked = NodeFS.openSync(here, LOOK);
         } catch (error) {
-          skipped.push({ path, why: `no longer a file with no link: ${problem(error)}` });
+          if (!raced(error)) return refused(`${path} can't be looked at: ${problem(error)}`);
+          skipped.push({ path, why: `gone while read: ${problem(error)}` });
           continue;
         }
+        let fd: number | undefined;
         try {
-          // What was opened, not what the name was: a FIFO swapped in since is skipped, and was never waited on.
-          const now = NodeFS.fstatSync(fd);
+          // What the name is now, looked at by a descriptor that opened nothing: a link, FIFO, socket or device swapped
+          // in since is skipped unopened. A file is opened to be read through that descriptor, so it's the one looked at.
+          const now = NodeFS.fstatSync(looked);
           if (!now.isFile()) {
-            skipped.push({ path, why: `${kindOf(now)} once opened` });
+            skipped.push({ path, why: `no longer a file: ${kindOf(now)}` });
             continue;
           }
           if (now.size > bounds.fileBytes) {
@@ -189,15 +243,31 @@ export function readWorkTree(
               `${path} holds more than ${bounds.fileBytes} bytes, more than a file may`,
             );
           }
+          if (now.size > bounds.totalBytes - total) {
+            return refused(
+              `${root} holds more than ${bounds.totalBytes} bytes, more than a walk may read`,
+            );
+          }
+          try {
+            fd = NodeFS.openSync(`/proc/self/fd/${looked}`, READ);
+          } catch (error) {
+            return refused(`${path} can't be opened to be read: ${problem(error)}`);
+          }
           // A byte more than may be kept, to see a file that grows past its bound after the check.
           const buffer = Buffer.alloc(now.size + 1);
           let read = 0;
-          for (;;) {
-            const got = NodeFS.readSync(fd, buffer, read, buffer.length - read, read);
-            if (got === 0) break;
-            read += got;
-            if (read === buffer.length) break;
+          try {
+            for (;;) {
+              const got = NodeFS.readSync(fd, buffer, read, buffer.length - read, read);
+              if (got === 0) break;
+              read += got;
+              if (read === buffer.length) break;
+            }
+          } catch (error) {
+            return refused(`${path} can't be read: ${problem(error)}`);
           }
+          // What was read is what fstat found, or the file changed while it was read: never kept as part of itself.
+          if (read !== now.size) return refused(`${path} changed while it was read`);
           if (read > bounds.fileBytes) {
             return refused(
               `${path} holds more than ${bounds.fileBytes} bytes, more than a file may`,
@@ -216,7 +286,8 @@ export function readWorkTree(
             content: buffer.subarray(0, read),
           });
         } finally {
-          NodeFS.closeSync(fd);
+          if (fd !== undefined) NodeFS.closeSync(fd);
+          NodeFS.closeSync(looked);
         }
       }
       folders.push(...below.toReversed());

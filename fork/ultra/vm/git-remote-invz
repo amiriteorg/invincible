@@ -2,14 +2,18 @@
 # The host's own repository fetches a routed project's commits from its microVM through git's protocol, served in the VM
 # (fork/adr/0006): `git fetch invz::<project>` runs this, which git finds on PATH. It offers git one thing, a connection to
 # git-upload-pack, and makes it by running client.py beside it with --git-upload-pack, so `git upload-pack --strict
-# <project>/.git` runs in the project's VM and its stream is git's. No push, no other service. Root's copy, as client.py.
+# <project>/.git` runs in the project's VM, and relays its stream: git has no bound on what a fetch takes, so this counts
+# what the VM sends and cuts it off past INVAPP_VM_FETCH_MAX bytes. No push, no other service. Root's copy, as client.py.
 #   git-remote-invz <remote> <project>    the route file: INVAPP_VM_ROUTE, as the server's own environment names it
 import os
+import subprocess
 import sys
+import threading
 
 REFUSED = 78
 SERVICE = "git-upload-pack"
 LINE_MAX = 4096
+CHUNK = 1 << 16
 
 
 def refuse(why):
@@ -34,6 +38,44 @@ def answer(text):
     os.write(1, text.encode())
 
 
+def write_all(fd, data):
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view) :]
+
+
+def relay(argv, limit):
+    """client.py as a child: what git sends goes to it as it comes, and what it sends back goes to git, counted, cut off
+    past limit bytes. Its exit is this one's."""
+    child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    def up():
+        try:
+            while data := os.read(0, CHUNK):
+                write_all(child.stdin.fileno(), data)
+        except OSError:
+            pass
+        finally:
+            try:
+                child.stdin.close()
+            except OSError:
+                pass
+
+    threading.Thread(target=up, daemon=True).start()
+    sent = 0
+    try:
+        while data := os.read(child.stdout.fileno(), CHUNK):
+            sent += len(data)
+            if sent > limit:
+                child.kill()
+                refuse(f"the VM sent more than {limit} bytes, more than a fetch from it may take")
+            write_all(1, data)
+    except OSError:
+        # Git is gone: so is what it asked for.
+        child.kill()
+    return child.wait()
+
+
 def main(argv):
     if len(argv) != 3:
         refuse("usage: git-remote-invz <remote> <project>")
@@ -43,15 +85,18 @@ def main(argv):
     route_file = os.environ.get("INVAPP_VM_ROUTE", "")
     if not route_file.startswith("/"):
         refuse("no route file: INVAPP_VM_ROUTE names none")
+    limit = os.environ.get("INVAPP_VM_FETCH_MAX", "")
+    if not limit.isascii() or not limit.isdigit() or int(limit) == 0:
+        refuse("no bound on what a fetch may take: INVAPP_VM_FETCH_MAX names none")
     client = os.path.join(os.path.dirname(os.path.realpath(__file__)), "client.py")
     while True:
         command = line()
         if command == "capabilities":
             answer("connect\n\n")
         elif command == f"connect {SERVICE}":
-            # Git's next bytes are the service's: client.py, in this process's place, carries them both ways.
+            # Git's next bytes are the service's, which client.py carries both ways, through this.
             answer("\n")
-            os.execv(sys.executable, [sys.executable, "-I", client, route_file, project, "--git-upload-pack"])
+            return relay([sys.executable, "-I", client, route_file, project, "--git-upload-pack"], int(limit))
         elif command.startswith("connect "):
             refuse(f"{command[len('connect '):]!r} isn't a service of this remote's: it serves {SERVICE} alone")
         elif command == "":

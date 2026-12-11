@@ -101,7 +101,9 @@ names. PR 1 pins each of these with a test.
        captured link stored as a link. Bundle and packfile URIs are protocol v2's, which the helper's stream never
        negotiates (`client.py` passes none of the caller's environment, `GIT_PROTOCOL` included, into the VM), and the
        fetch closes them anyway (`transfer.bundleURI=false`, `fetch.uriprotocols` empty); no promisor or partial clone
-       (no `--filter`). Nothing uses it yet.
+       (no `--filter`). Git bounds nothing a fetch takes, so the helper relays the VM's stream and counts it, cut off
+       past the caller's bound, and the fetch has a deadline, past which git's process group goes whole, the helper and
+       `client.py` with it (#205's review). Nothing uses it yet.
      - **1b:** a route's removal. Root's `unroute.py` stops the project's VM, takes the broker's lock, confirms the VM
        is gone and runs 2b's full check of its `.git`; only a clean `.git` is unrouted, and the broker starts no VM for
        a project its route file doesn't route. Nothing is written into the project's `.git`: the host's repository stays
@@ -120,7 +122,8 @@ names. PR 1 pins each of these with a test.
      #199](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880713435), and
      [on includes](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880713427)). The workflows' git gets
      a deadline too: a FIFO the VM plants as a loose object, which 2b's walk of `.git` skips, holds their git with no
-     end today, where T3's calls end at their deadline (#199's review).
+     end today, where T3's calls end at their deadline (#199's review). A ref the VM names reaches git as its full
+     refname, or after `--end-of-options`, so one starting with `-` is never taken for an option (#205's review).
   3. **T3's writes in the VM**: a commit from the UI, a thread's `git worktree add`, restoring a checkpoint, through
      `client.py`; refused, saying so, where the VM can't run them. A thread's worktree follows the route's `gitAllow`
      before it's set up: sparse checkout (which writes `config.worktree`) and submodules are refused, saying so, before

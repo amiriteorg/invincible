@@ -9,8 +9,11 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import { readWorkTree, type WorkTreeBounds, type WorkTreeEntry } from "./vmWorkTree.ts";
 
@@ -32,35 +35,37 @@ const HARDENED = [
 ] as const;
 
 /**
- * The environment of git in the host's own repository `gitDir`: told it, nothing that points it elsewhere, and no config
- * but its own (no user's or system's, so no hook one names runs).
+ * The environment of git in the host's own repository `gitDir`: told it, and no config but its own (no user's or system's,
+ * so no hook one names runs). None of the caller's GIT_*: no config they carry (GIT_CONFIG_COUNT and its keys,
+ * GIT_CONFIG_PARAMETERS), templates, protocols allowed or repository named elsewhere. Only what's set here.
  */
 const environmentFor = (gitDir: string): NodeJS.ProcessEnv => ({
-  ...process.env,
+  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_DIR: gitDir,
-  GIT_WORK_TREE: undefined,
-  GIT_COMMON_DIR: undefined,
-  GIT_INDEX_FILE: undefined,
-  GIT_OBJECT_DIRECTORY: undefined,
-  GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
-  GIT_CONFIG: undefined,
   GIT_CEILING_DIRECTORIES: NodePath.dirname(gitDir),
 });
 
-/** `git args` in the host's own repository at `gitDir`, hardened, `input` its stdin, `env` over its own: what it did. */
+interface GitRun {
+  readonly code: number | null;
+  readonly pid: number | undefined;
+  readonly stdout: Buffer;
+  readonly stderr: string;
+}
+
+/**
+ * `git args` in the host's own repository at `gitDir`, hardened, `input` its stdin, `env` over its own: what it did. Git
+ * leads a process group of its own, so what it starts (a remote helper, the client.py that one runs) goes with it:
+ * interrupted, the group is killed, and the call ends once every process holding git's output has.
+ */
 const git = (
   gitDir: string,
   args: ReadonlyArray<string>,
   input?: Buffer,
   env: NodeJS.ProcessEnv = {},
 ) =>
-  Effect.callback<{
-    readonly code: number | null;
-    readonly stdout: Buffer;
-    readonly stderr: string;
-  }>((resume) => {
+  Effect.callback<GitRun>((resume) => {
     const child = NodeChildProcess.spawn(
       "git",
       [...HARDENED.flatMap(([key, value]) => ["-c", `${key}=${value}`]), ...args],
@@ -68,34 +73,57 @@ const git = (
         cwd: NodePath.dirname(gitDir),
         env: { ...environmentFor(gitDir), ...env },
         stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+        detached: true,
       },
     );
     const out: Array<Buffer> = [];
     const err: Array<Buffer> = [];
+    let ended = false;
+    const waiting: Array<() => void> = [];
+    const end = (run: GitRun) => {
+      ended = true;
+      for (const done of waiting.splice(0)) done();
+      resume(Effect.succeed(run));
+    };
     child.stdout?.on("data", (chunk: Buffer) => out.push(chunk));
     child.stderr?.on("data", (chunk: Buffer) => err.push(chunk));
     child.on("error", (error) =>
-      resume(Effect.succeed({ code: null, stdout: Buffer.alloc(0), stderr: String(error) })),
+      end({ code: null, pid: child.pid, stdout: Buffer.alloc(0), stderr: String(error) }),
     );
     child.on("close", (code) =>
-      resume(
-        Effect.succeed({
-          code,
-          stdout: Buffer.concat(out),
-          stderr: Buffer.concat(err).toString("utf8"),
-        }),
-      ),
+      end({
+        code,
+        pid: child.pid,
+        stdout: Buffer.concat(out),
+        stderr: Buffer.concat(err).toString("utf8"),
+      }),
     );
     // A git that dies first closes its stdin: the error is the exit's to tell.
     child.stdin?.on("error", () => undefined);
     if (input !== undefined) child.stdin?.end(input);
-    return Effect.sync(() => child.kill("SIGKILL"));
+    return Effect.callback<void>((done) => {
+      try {
+        signalProcessGroup(child.pid ?? 0, "SIGKILL");
+      } catch {
+        // Ended already, or never started: no process of its is left to kill.
+      }
+      if (ended) done(Effect.void);
+      else waiting.push(() => done(Effect.void));
+    });
   });
 
-/** Why the folder at `path` can't be made the user's alone, or null once it is. */
-const madeFolder = (path: string) => {
+/**
+ * Why the folder at `path` can't be made `uid`'s alone, or null once it is: one already there is made 0700, and refused
+ * where it's a link or another's.
+ */
+const madeFolder = (path: string, uid: number | undefined) => {
   try {
     NodeFS.mkdirSync(path, { recursive: true, mode: 0o700 });
+    const stat = NodeFS.lstatSync(path);
+    if (!stat.isDirectory())
+      return `${path} isn't a folder of its own, but ${stat.isSymbolicLink() ? "a link" : "a file"}`;
+    if (uid !== undefined && stat.uid !== uid) return `${path} isn't the user's`;
+    if ((stat.mode & 0o777) !== 0o700) NodeFS.chmodSync(path, 0o700);
     return null;
   } catch (error) {
     return `${path} can't be made: ${String(error)}`;
@@ -110,7 +138,7 @@ export const makeHostRepository = Effect.fnUntraced(function* (
   gitDir: string,
   format: "sha1" | "sha256",
 ) {
-  const unmade = madeFolder(NodePath.dirname(gitDir));
+  const unmade = madeFolder(NodePath.dirname(gitDir), yield* HostProcess.UserId);
   if (unmade !== null) return { kind: "refused", reason: unmade } as const;
   // GIT_DIR names it: init makes it there.
   const made = yield* git(gitDir, ["init", "--quiet", "--bare", `--object-format=${format}`]);
@@ -154,7 +182,7 @@ function fastImportStream(
   ];
   for (const entry of entries) {
     const mode = entry.kind === "link" ? "120000" : entry.executable ? "100755" : "100644";
-    const data = entry.kind === "link" ? Buffer.from(entry.target, "utf8") : entry.content;
+    const data = entry.kind === "link" ? entry.target : entry.content;
     parts.push(Buffer.from(`M ${mode} inline ${quoted(entry.path)}\ndata ${data.length}\n`), data);
     parts.push(Buffer.from("\n"));
   }
@@ -182,6 +210,14 @@ export const importEntries = Effect.fnUntraced(function* (
     fastImportStream(ref, entries, when),
   );
   if (imported.code !== 0) {
+    // A fast-import that fails leaves its crash report in the repository, which nothing else removes.
+    const report = NodePath.join(gitDir, `fast_import_crash_${imported.pid}`);
+    if (imported.pid !== undefined) {
+      yield* Effect.try({
+        try: () => NodeFS.rmSync(report, { force: true }),
+        catch: (cause) => String(cause),
+      }).pipe(Effect.ignore);
+    }
     return {
       kind: "refused",
       reason: `fast-import refused it: ${imported.stderr.trim()}`,
@@ -219,7 +255,7 @@ export const captureWorkTree = Effect.fnUntraced(function* (input: {
 
 // Over git's command line for a fetch from a VM: its helper the one protocol, and nothing a VM could send that the host
 // would follow elsewhere (a bundle's URI, a submodule, a packfile URI), every object checked.
-const FETCH = [
+export const FETCH = [
   ["protocol.allow", "never"],
   ["protocol.invz.allow", "always"],
   ["transfer.bundleURI", "false"],
@@ -238,8 +274,13 @@ export const fetchFromVm = Effect.fnUntraced(function* (input: {
   readonly project: string;
   readonly routeFile: string;
   readonly helpers: string;
+  /** How long it may take: past it, git and every process it started are killed. */
+  readonly deadline: Duration.Input;
+  /** The most the VM may send: git-remote-invz cuts its stream past it, git having no bound of its own. */
+  readonly maxBytes: number;
 }) {
-  const fetched = yield* git(
+  const deadline = Duration.fromInputUnsafe(input.deadline);
+  const run = yield* git(
     input.gitDir,
     [
       ...FETCH.flatMap(([key, value]) => ["-c", `${key}=${value}`]),
@@ -250,7 +291,9 @@ export const fetchFromVm = Effect.fnUntraced(function* (input: {
       "--no-recurse-submodules",
       `invz::${input.project}`,
       "+refs/heads/*:refs/invz/vm/heads/*",
-      "+HEAD:refs/invz/vm/HEAD",
+      // HEAD where it's born: as a pattern it matches HEAD alone (upload-pack advertises HEAD and refs/ alone), and
+      // nothing where HEAD is unborn, which a fetch of HEAD itself fails on, heads and all.
+      "+HEAD*:refs/invz/vm/HEAD*",
     ],
     undefined,
     {
@@ -258,8 +301,16 @@ export const fetchFromVm = Effect.fnUntraced(function* (input: {
         NodePath.delimiter,
       ),
       INVAPP_VM_ROUTE: input.routeFile,
+      INVAPP_VM_FETCH_MAX: String(input.maxBytes),
     },
-  );
+  ).pipe(Effect.timeoutOption(deadline));
+  if (Option.isNone(run)) {
+    return {
+      kind: "refused",
+      reason: `the VM's commits weren't fetched within ${Duration.toMillis(deadline)} ms`,
+    } as const;
+  }
+  const fetched = run.value;
   if (fetched.code !== 0) {
     return {
       kind: "refused",

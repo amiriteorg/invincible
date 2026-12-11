@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
@@ -10,6 +11,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import {
   entryNameRefusal,
+  gitRefusesName,
   readWorkTree,
   type WorkTreeBounds,
   type WorkTreeRead,
@@ -18,6 +20,54 @@ import {
 const ROOMY: WorkTreeBounds = { fileBytes: 1 << 20, entries: 1000, totalBytes: 8 << 20 };
 const LINUX = HostProcess.Platform.defaultValue() === "linux";
 const ON_LINUX = { platform: "linux" } as const;
+const PYTHON = NodeChildProcess.spawnSync("sh", ["-c", "command -v python3"], {
+  encoding: "utf8",
+}).stdout.trim();
+
+// The names opened in a folder, by inotify's IN_OPEN: a look by O_PATH opens nothing and makes none.
+const WATCH = `import ctypes, json, os, struct, sys
+libc = ctypes.CDLL(None, use_errno=True)
+fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+if fd < 0 or libc.inotify_add_watch(fd, os.fsencode(sys.argv[1]), 0x20) < 0:
+    sys.exit("inotify: " + os.strerror(ctypes.get_errno()))
+print("watching", flush=True)
+sys.stdin.readline()
+names = []
+while True:
+    try:
+        data = os.read(fd, 65536)
+    except BlockingIOError:
+        break
+    at = 0
+    while at < len(data):
+        size = struct.unpack_from("iIII", data, at)[3]
+        names.append(data[at + 16 : at + 16 + size].rstrip(b"\\0").decode("utf-8", "replace"))
+        at += 16 + size
+print(json.dumps(names), flush=True)
+`;
+
+/** What `run` opened in `folder`, by name, as inotify saw it: each open is queued before the open returns. */
+async function openedWhile(folder: string, run: () => void): Promise<ReadonlyArray<string>> {
+  const watcher = NodeChildProcess.spawn(PYTHON, ["-I", "-c", WATCH, folder], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  let out = "";
+  const ended = new Promise<number | null>((resolve) => watcher.on("close", resolve));
+  await new Promise<void>((resolve, reject) => {
+    watcher.stdout.on("data", (chunk: Buffer) => {
+      out += chunk.toString("utf8");
+      if (out.startsWith("watching\n")) resolve();
+    });
+    void ended.then((code) => reject(new Error(`the watcher ended first (${code})`)));
+  });
+  try {
+    run();
+  } finally {
+    watcher.stdin.end("\n");
+  }
+  assert.equal(await ended, 0);
+  return JSON.parse(out.slice("watching\n".length)) as ReadonlyArray<string>;
+}
 
 /** A project's folder, as its VM would leave it, beside a folder outside it that holds what no read may reach. */
 function world() {
@@ -70,7 +120,7 @@ describe.runIf(LINUX)("a routed project's working tree, read as data", () => {
     const walk = read(readWorkTree(w.project, ROOMY, ON_LINUX));
     assert.deepStrictEqual(
       walk.entries.map((entry) =>
-        entry.kind === "link" ? [entry.path, entry.target] : [entry.path, "file"],
+        entry.kind === "link" ? [entry.path, entry.target.toString("utf8")] : [entry.path, "file"],
       ),
       [
         ["file-link", NodePath.join(w.outside, "secret.txt")],
@@ -79,6 +129,133 @@ describe.runIf(LINUX)("a routed project's working tree, read as data", () => {
       ],
     );
     assert.notInclude(contents(readWorkTree(w.project, ROOMY, ON_LINUX)).join("\n"), "SECRET");
+  });
+
+  it("a link's target is kept as its bytes, whatever they are, never decoded", () => {
+    const w = world();
+    const raw = Buffer.from([0x2f, 0x74, 0xff, 0xfe, 0x0a, 0x78]);
+    NodeFS.symlinkSync(raw, NodePath.join(w.project, "odd-link"));
+    const link = read(readWorkTree(w.project, ROOMY, ON_LINUX)).entries.find(
+      (entry) => entry.path === "odd-link",
+    );
+    assert.isTrue(
+      link?.kind === "link" && Buffer.isBuffer(link.target) && link.target.equals(raw),
+      `read as ${JSON.stringify(link)}`,
+    );
+  });
+
+  it("a folder past the walk's entries is refused as its names are read, never read whole", () => {
+    const w = world();
+    const many = NodePath.join(w.project, "many");
+    NodeFS.mkdirSync(many);
+    for (let index = 0; index < 2000; index++) {
+      NodeFS.writeFileSync(NodePath.join(many, `f${index}`), "");
+    }
+    // How many names fs hands out, however the walk asks: its own functions, each passed through and counted.
+    const fs = NodeModule.createRequire(import.meta.url)("node:fs") as typeof NodeFS;
+    const { readdirSync } = fs;
+    const { readSync } = fs.Dir.prototype;
+    let named = 0;
+    fs.readdirSync = ((...args: ReadonlyArray<unknown>) => {
+      const listed = (readdirSync as (...given: ReadonlyArray<unknown>) => Array<unknown>)(...args);
+      named += listed.length;
+      return listed;
+    }) as typeof readdirSync;
+    fs.Dir.prototype.readSync = function (this: NodeFS.Dir) {
+      const one = readSync.call(this);
+      if (one !== null) named += 1;
+      return one;
+    };
+    NodeModule.syncBuiltinESMExports();
+    let walk: WorkTreeRead;
+    try {
+      walk = readWorkTree(w.project, { ...ROOMY, entries: 10 }, ON_LINUX);
+    } finally {
+      fs.readdirSync = readdirSync;
+      fs.Dir.prototype.readSync = readSync;
+      NodeModule.syncBuiltinESMExports();
+    }
+    assert.deepStrictEqual(walk, {
+      kind: "refused",
+      reason: `${w.project} holds more than 10 entries, more than a walk may meet`,
+    });
+    // The project's two names, then nine of "many"'s 2000: the eleventh is past the bound.
+    assert.equal(named, 11);
+  });
+
+  it("a name git refuses in a tree is skipped, so no one name can fail every capture", () => {
+    const w = world();
+    for (const name of [".git.", "git~1", "a\\.git"]) {
+      NodeFS.writeFileSync(NodePath.join(w.project, name), "x\n");
+    }
+    NodeFS.symlinkSync("target", NodePath.join(w.project, ".gitmodules"));
+    NodeFS.writeFileSync(NodePath.join(w.project, "src", ".gitmodules"), "[submodule]\n");
+    const walk = read(readWorkTree(w.project, ROOMY, ON_LINUX));
+    assert.deepStrictEqual(walk.skipped, [
+      { path: ".git.", why: "a name git takes for .git, which it refuses in a tree" },
+      { path: ".gitmodules", why: "a link named as .gitmodules, which git refuses in a tree" },
+      { path: "a\\.git", why: "a name git takes for .git, which it refuses in a tree" },
+      { path: "git~1", why: "a name git takes for .git, which it refuses in a tree" },
+    ]);
+    assert.deepStrictEqual(
+      walk.entries.map((entry) => entry.path),
+      ["src/.gitmodules", "src/main.ts"],
+    );
+  });
+
+  it("a file that grows while it's read refuses the walk, never captured as part of itself", () => {
+    const w = world();
+    const grows = NodePath.join(w.project, "grows.txt");
+    NodeFS.writeFileSync(grows, "a");
+    // It grows just after the walk looked at its size, as a VM writing it meanwhile would make it.
+    const fs = NodeModule.createRequire(import.meta.url)("node:fs") as typeof NodeFS;
+    const { fstatSync } = fs;
+    fs.fstatSync = ((fd: number, ...rest: ReadonlyArray<unknown>) => {
+      const stat = (fstatSync as (...given: ReadonlyArray<unknown>) => NodeFS.Stats)(fd, ...rest);
+      if (stat.size === 1 && fs.readlinkSync(`/proc/self/fd/${fd}`) === grows) {
+        NodeFS.appendFileSync(grows, "bcdef");
+      }
+      return stat;
+    }) as typeof fstatSync;
+    NodeModule.syncBuiltinESMExports();
+    let walk: WorkTreeRead;
+    try {
+      walk = readWorkTree(w.project, ROOMY, ON_LINUX);
+    } finally {
+      fs.fstatSync = fstatSync;
+      NodeModule.syncBuiltinESMExports();
+    }
+    assert.deepStrictEqual(walk, {
+      kind: "refused",
+      reason: "grows.txt changed while it was read",
+    });
+  });
+
+  it("a file past what's left of the walk's bytes is refused before any of it is read", () => {
+    const w = world();
+    NodeFS.writeFileSync(NodePath.join(w.project, "big.bin"), Buffer.alloc(1 << 20, 1));
+    // How many bytes fs reads for the walk: its own readSync, passed through and counted.
+    const fs = NodeModule.createRequire(import.meta.url)("node:fs") as typeof NodeFS;
+    const { readSync } = fs;
+    let read = 0;
+    fs.readSync = ((...args: ReadonlyArray<unknown>) => {
+      const got = (readSync as (...given: ReadonlyArray<unknown>) => number)(...args);
+      read += got;
+      return got;
+    }) as typeof readSync;
+    NodeModule.syncBuiltinESMExports();
+    let walk: WorkTreeRead;
+    try {
+      walk = readWorkTree(w.project, { ...ROOMY, fileBytes: 1 << 20, totalBytes: 100 }, ON_LINUX);
+    } finally {
+      fs.readSync = readSync;
+      NodeModule.syncBuiltinESMExports();
+    }
+    assert.deepStrictEqual(walk, {
+      kind: "refused",
+      reason: `${w.project} holds more than 100 bytes, more than a walk may read`,
+    });
+    assert.equal(read, 0);
   });
 
   it("a FIFO, a socket or a repository's own git is skipped, and a FIFO never waited on", () => {
@@ -167,7 +344,7 @@ describe.runIf(LINUX)("a routed project's working tree, read as data", () => {
       walk.skipped.map(({ path, why }) => [path, why.replace(/: \w+$/, "")]),
       [
         ["b", "no longer a folder with no link"],
-        ["c.txt", "no longer a file with no link"],
+        ["c.txt", "no longer a file: a link"],
       ],
     );
     assert.deepStrictEqual(
@@ -175,6 +352,96 @@ describe.runIf(LINUX)("a routed project's working tree, read as data", () => {
       ["src/main.ts"],
     );
   });
+
+  it.runIf(PYTHON !== "")(
+    "a FIFO swapped in after the walk looked, for a file or a folder, is skipped and never opened",
+    async () => {
+      const w = world();
+      NodeFS.writeFileSync(NodePath.join(w.project, "c.txt"), "c\n");
+      NodeFS.mkdirSync(NodePath.join(w.project, "d"));
+      let walk: WorkTreeRead | undefined;
+      // No writer is waiting: a FIFO opened to be read without O_NONBLOCK would hold the walk for good.
+      const opened = await openedWhile(w.project, () => {
+        walk = readWorkTree(w.project, ROOMY, {
+          ...ON_LINUX,
+          leaveOut: (path) => {
+            if (path === "c.txt" || path === "d") {
+              NodeFS.renameSync(NodePath.join(w.project, path), NodePath.join(w.root, path));
+              NodeChildProcess.execFileSync("mkfifo", [NodePath.join(w.project, path)]);
+            }
+            return false;
+          },
+        });
+      });
+      assert.notInclude(opened, "c.txt");
+      assert.notInclude(opened, "d");
+      assert.deepStrictEqual(
+        read(walk!).skipped.map(({ path, why }) => [path, why.replace(/: \w+$/, "")]),
+        [
+          ["c.txt", "no longer a file: a FIFO"],
+          ["d", "no longer a folder with no link"],
+        ],
+      );
+      assert.deepStrictEqual(contents(walk!), ["src/main.ts: export {};\n"]);
+    },
+  );
+
+  // Only root makes a device node: run as root to try this one, in a container that may (mknod), where it's skipped.
+  it.runIf(PYTHON !== "" && NodeOS.userInfo().uid === 0)(
+    "a device swapped in after the walk looked is skipped, its driver never asked to open it",
+    async () => {
+      const w = world();
+      NodeFS.writeFileSync(NodePath.join(w.project, "d.txt"), "d\n");
+      let walk: WorkTreeRead | undefined;
+      const opened = await openedWhile(w.project, () => {
+        walk = readWorkTree(w.project, ROOMY, {
+          ...ON_LINUX,
+          leaveOut: (path) => {
+            if (path === "d.txt") {
+              NodeFS.rmSync(NodePath.join(w.project, path));
+              // The null device's numbers: whatever opens it is seen, and nothing else happens.
+              NodeChildProcess.execFileSync("mknod", [
+                NodePath.join(w.project, path),
+                "c",
+                "1",
+                "3",
+              ]);
+            }
+            return false;
+          },
+        });
+      });
+      assert.notInclude(opened, "d.txt");
+      assert.deepStrictEqual(read(walk!).skipped, [
+        { path: "d.txt", why: "no longer a file: a device" },
+      ]);
+    },
+  );
+
+  // Root reads what a mode forbids: this runs as any other user, as CI and Ultra's gate run it.
+  it.runIf(NodeOS.userInfo().uid !== 0)(
+    "a folder or a file the walk can't read refuses it, never left out in silence",
+    () => {
+      const w = world();
+      const locked = NodePath.join(w.project, "locked");
+      NodeFS.mkdirSync(locked);
+      NodeFS.chmodSync(locked, 0o000);
+      try {
+        const walk = readWorkTree(w.project, ROOMY, ON_LINUX);
+        assert.deepStrictEqual(walk, { kind: "refused", reason: "locked can't be opened: EACCES" });
+      } finally {
+        NodeFS.chmodSync(locked, 0o755);
+      }
+      const secret = NodePath.join(locked, "secret.txt");
+      NodeFS.writeFileSync(secret, "s\n");
+      NodeFS.chmodSync(secret, 0o000);
+      const walk = readWorkTree(w.project, ROOMY, ON_LINUX);
+      assert.deepStrictEqual(walk, {
+        kind: "refused",
+        reason: "locked/secret.txt can't be opened to be read: EACCES",
+      });
+    },
+  );
 
   it("reads through /proc/self/fd: an opened folder's descriptor lists it, as it does under ProtectProc=invisible", () => {
     const w = world();
@@ -216,6 +483,30 @@ describe("a folder's listing", () => {
     }
     for (const name of ["main.ts", "..hidden", ".env", "a b", "line\nbreak"]) {
       assert.isNull(entryNameRefusal(name), name);
+    }
+  });
+});
+
+describe("a name git refuses in a tree", () => {
+  it("is each form git takes for .git on HFS+ or NTFS and, for a link, for .gitmodules; never a name like them", () => {
+    const refused = [".git", ".GIT", "git~1", "GIT~1", ".git.", ".git ", ".git. .", ".git:stream"];
+    refused.push(".g\u200cit", "\ufeff.git", ".gi\u206at", "a\\.git", "a\\git~1", "a\\.git\\b");
+    for (const name of refused) assert.isTrue(gitRefusesName(name, false), JSON.stringify(name));
+    const links = [
+      ".gitmodules",
+      ".GITMODULES",
+      ".gitmodules.",
+      ".gitmodules:x",
+      "gitmod~1",
+      "GITMOD~4",
+    ];
+    for (const name of [...links, "gi7eba~1", "gi7eb~12", "~1234567", "a\\.gitmodules"]) {
+      assert.isTrue(gitRefusesName(name, true), JSON.stringify(name));
+      assert.isFalse(gitRefusesName(name, false), `${JSON.stringify(name)} as a file`);
+    }
+    const taken = ["git", ".gitx", ".github", "git~1x", "git~2", "a.git", "x.git ", ".gitignore"];
+    for (const name of [...taken, "gitmod~5", "gi7eba~0", ".gitmodulesx", "a\\.gitmodules\\x"]) {
+      assert.isFalse(gitRefusesName(name, true), JSON.stringify(name));
     }
   });
 });
