@@ -48,7 +48,7 @@ const refreshed = (enabled: boolean) =>
       instanceId: ProviderInstanceId.make(enabled ? "muse-on" : "muse-off"),
       displayName: "Muse",
       enabled,
-      environment: [],
+      environment: [{ name: "MUSE_CHANNEL", value: "muse-stable", sensitive: false }],
       config: { ...MuseDriver.defaultConfig(), binaryPath: process.execPath },
     });
     yield* instance.snapshot.refresh;
