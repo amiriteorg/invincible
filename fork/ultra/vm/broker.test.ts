@@ -36,6 +36,8 @@ spec = importlib.util.spec_from_file_location("broker", broker_path)
 broker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(broker)
 broker.SOCKETS = opts[opts.index("--expect") + 1] if "--expect" in opts else sockets
+# The route file's folders are checked up to the test's own tree: above it, they may be anyone's (a user namespace's).
+broker.ROUTE_TOP = os.path.dirname(conf)
 if "--grace" in opts:
     broker.GRACE = float(opts[opts.index("--grace") + 1])
 if "--idle" in opts:
@@ -238,7 +240,9 @@ function frames(data: Buffer): Frame[] {
   return out;
 }
 
-function zone(options: { user?: string; settings?: string[] } = {}) {
+function zone(
+  options: { user?: string; settings?: string[]; routed?: ReadonlyArray<string> } = {},
+) {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-vm-"));
   const home = NodePath.join(dir, "home");
   const projects = NodePath.join(home, "projects");
@@ -260,6 +264,29 @@ function zone(options: { user?: string; settings?: string[] } = {}) {
     NodeFS.writeFileSync(NodePath.join(git, "config"), "[core]\n\trepositoryformatversion = 0\n");
   }
   NodeFS.mkdirSync(NodePath.join(dir, "sockets"));
+  // Root's route file, as the server reads it (vmScope.ts): the broker starts a VM for a project it routes alone.
+  const routeFile = NodePath.join(dir, "etc", "vm-route.json");
+  NodeFS.mkdirSync(NodePath.dirname(routeFile));
+  NodeFS.chmodSync(NodePath.dirname(routeFile), 0o755);
+  const route = (
+    routes: ReadonlyArray<{ readonly project: string; readonly [key: string]: unknown }>,
+  ) => {
+    NodeFS.writeFileSync(
+      routeFile,
+      JSON.stringify({
+        client: NodePath.join(dir, "client.py"),
+        socket: NodePath.join(dir, "sockets/t1.sock"),
+        routes,
+      }),
+    );
+    NodeFS.chmodSync(routeFile, 0o644);
+  };
+  route(
+    (options.routed ?? ["proj", "proj2"]).map((name) => ({
+      project: NodePath.join(projects, name),
+      argv: ["true"],
+    })),
+  );
   NodeFS.writeFileSync(NodePath.join(dir, "driver.py"), DRIVER);
   NodeFS.writeFileSync(
     NodePath.join(dir, "docker"),
@@ -278,6 +305,7 @@ function zone(options: { user?: string; settings?: string[] } = {}) {
       `docker = ${NodePath.join(dir, "docker")}`,
       `state = ${NodePath.join(dir, "state")}`,
       `supervisor = ${NodePath.join(HERE, "sv.py")}`,
+      `route = ${routeFile}`,
       ...(options.settings ?? []),
       "",
     ].join("\n"),
@@ -337,6 +365,8 @@ function zone(options: { user?: string; settings?: string[] } = {}) {
     home,
     projects,
     conf,
+    routeFile,
+    route,
     calls,
     runs,
     pins,
@@ -1217,15 +1247,10 @@ function zoneClient(dir: string) {
 
 // The server's side of a routed agent: the zone's client (client.py), which vmScope.ts runs in the agent's place.
 function routedClient(t1: ReturnType<typeof zone>, project: string, argv: string[]) {
-  const routeFile = NodePath.join(t1.dir, "vm-route.json");
-  NodeFS.writeFileSync(
-    routeFile,
-    JSON.stringify({
-      socket: t1.socketPath,
-      routes: [{ project, argv, env: { PATH: "/usr/bin:/bin" }, pass: [] }],
-    }),
-  );
-  const child = NodeChildProcess.spawn(PYTHON, ["-I", zoneClient(t1.dir), routeFile, project], {
+  // The one route file, as on a zone: the client's, and the broker's that starts a VM for what it routes.
+  const client = zoneClient(t1.dir);
+  t1.route([{ project, argv, env: { PATH: "/usr/bin:/bin" }, pass: [] }]);
+  const child = NodeChildProcess.spawn(PYTHON, ["-I", client, t1.routeFile, project], {
     cwd: project,
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -1483,6 +1508,222 @@ NodeTest.test("nothing is made for a project that isn't there", ONLY_LINUX, asyn
     t1.done();
   }
 });
+
+NodeTest.test(
+  "a VM starts, and a command runs in it, for a project the zone's route file routes alone: once its route is gone, neither",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone({ routed: ["proj"] });
+    try {
+      const ask = async (request: Record<string, unknown>) => {
+        const broker = await t1.start();
+        const { reply } = await talk(t1.socketPath, [line(request)], { end: true });
+        NodeAssert.deepEqual(await broker.exits, [0], broker.log());
+        return reply;
+      };
+      const unrouted = /isn't routed: the zone's route file names no route for it$/;
+      for (const project of [`${t1.projects}/proj2`, `${t1.projects}/proj`]) {
+        if (project.endsWith("/proj")) {
+          NodeAssert.deepEqual(await ask({ op: "ensure", project }), { ok: true, vm: "started" });
+          // Its route gone, as unroute.py takes it: the VM still runs, and is used no more.
+          t1.route([]);
+        }
+        await refused(t1, { op: "ensure", project }, unrouted);
+        await refused(
+          t1,
+          { op: "exec", project, cwd: project, argv: ["true"], tty: false },
+          unrouted,
+        );
+      }
+      // A VM is stopped whatever the route file says.
+      NodeAssert.deepEqual(await ask({ op: "stop", project: `${t1.projects}/proj` }), {
+        ok: true,
+        vm: "stopped",
+      });
+      NodeAssert.equal(t1.runs().length, 1);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "while the zone's route file can't be read as the server reads it, every ensure is refused: no VM starts",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const folder = NodePath.dirname(t1.routeFile);
+      const good = NodeFS.readFileSync(t1.routeFile);
+      const data = JSON.parse(good.toString()) as {
+        readonly client: string;
+        readonly socket: string;
+        readonly routes: ReadonlyArray<Record<string, unknown>>;
+      };
+      const put = (content: string | Buffer, mode = 0o644) => {
+        NodeFS.rmSync(t1.routeFile, { recursive: true, force: true });
+        NodeFS.writeFileSync(t1.routeFile, content);
+        NodeFS.chmodSync(t1.routeFile, mode);
+      };
+      const restore = () => {
+        if (NodeFS.lstatSync(folder).isSymbolicLink()) {
+          NodeFS.rmSync(folder);
+          NodeFS.renameSync(`${folder}.real`, folder);
+        }
+        NodeFS.chmodSync(folder, 0o755);
+        put(good);
+      };
+      const route = (change: Record<string, unknown>) =>
+        JSON.stringify({ ...data, routes: [{ ...data.routes[0], ...change }] });
+      const unreadable = (why: string) =>
+        new RegExp(
+          `the zone's route file .*/etc/vm-route\\.json can't be read with no link on the way: ${why}$`,
+        );
+      const notRoutes = /the zone's route file .* isn't routes the server takes$/;
+      const cases: ReadonlyArray<readonly [() => void, RegExp]> = [
+        [() => NodeFS.rmSync(t1.routeFile), unreadable("No such file or directory")],
+        [
+          () => {
+            NodeFS.renameSync(t1.routeFile, NodePath.join(folder, "real.json"));
+            NodeFS.symlinkSync(NodePath.join(folder, "real.json"), t1.routeFile);
+          },
+          unreadable("Too many levels of symbolic links"),
+        ],
+        [
+          () => {
+            NodeFS.renameSync(folder, `${folder}.real`);
+            NodeFS.symlinkSync(`${folder}.real`, folder);
+          },
+          unreadable("Not a directory"),
+        ],
+        [
+          () => NodeFS.chmodSync(folder, 0o777),
+          /route file .* can't be trusted: the folder .*\/etc above it is root's, but others can write it$/,
+        ],
+        [() => put(good, 0o664), /isn't a file of root's alone$/],
+        [() => put(good, 0o646), /isn't a file of root's alone$/],
+        [
+          () => {
+            NodeFS.rmSync(t1.routeFile);
+            NodeChildProcess.execFileSync("mkfifo", [t1.routeFile]);
+          },
+          /isn't a file of root's alone$/,
+        ],
+        [
+          () => {
+            NodeFS.rmSync(t1.routeFile);
+            NodeFS.mkdirSync(t1.routeFile);
+          },
+          /isn't a file of root's alone$/,
+        ],
+        [
+          () => put(Buffer.concat([good, Buffer.alloc((1 << 20) + 1 - good.length, 0x20)])),
+          /is larger than 1048576 bytes$/,
+        ],
+        [() => put("{"), /isn't JSON$/],
+        [() => put(Buffer.from([0xff])), /isn't JSON$/],
+        [() => put("null"), notRoutes],
+        [() => put(JSON.stringify({ ...data, client: undefined })), notRoutes],
+        [() => put(JSON.stringify({ ...data, socket: "sockets/t1.sock" })), notRoutes],
+        [() => put(JSON.stringify({ ...data, routes: {} })), notRoutes],
+        [() => put(route({ project: "proj" })), notRoutes],
+        [() => put(route({ project: `${t1.projects}//proj` })), notRoutes],
+        [() => put(route({ argv: [] })), notRoutes],
+        [() => put(route({ argv: ["a\0b"] })), notRoutes],
+        [() => put(route({ env: { "1X": "y" } })), notRoutes],
+        [() => put(route({ pass: ["A-B"] })), notRoutes],
+        [() => put(route({ terminals: "always" })), notRoutes],
+        [() => put(route({ mcp: [""] })), notRoutes],
+        [() => put(route({ gitAllow: { worktreeConfig: 1 } })), notRoutes],
+        [() => put(route({ gitAllow: { submodules: ["../x"] } })), notRoutes],
+      ];
+      for (const [make, why] of cases) {
+        make();
+        await refused(t1, { op: "ensure", project: `${t1.projects}/proj` }, why);
+        restore();
+      }
+      // At its bound, every field the server takes: read, and the VM starts.
+      const full = route({
+        env: { A: "b" },
+        pass: ["HOME"],
+        terminals: "host",
+        mcp: ["t3-code"],
+        gitAllow: { worktreeConfig: true, submodules: ["lib/a"] },
+      });
+      put(full + " ".repeat((1 << 20) - Buffer.byteLength(full)));
+      const broker = await t1.start();
+      const { reply } = await talk(
+        t1.socketPath,
+        [line({ op: "ensure", project: `${t1.projects}/proj` })],
+        { end: true },
+      );
+      NodeAssert.deepEqual(await broker.exits, [0], broker.log());
+      NodeAssert.deepEqual(reply, { ok: true, vm: "started" });
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+// Which folders on the way to each route file's folder the broker checks, with ROUTE_TOP as production's and as tests'.
+const CHECKED = `import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("broker", sys.argv[1])
+broker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(broker)
+def above(folder):
+    parts = [part for part in folder.split("/") if part]
+    return ["/"] + ["/" + "/".join(parts[: i + 1]) for i in range(len(parts))]
+seen = {}
+for top, folders in (("/", ["/etc/invz-z"]), ("/t", ["/t/etc", "/etc/invz-z", "/tx/etc"])):
+    broker.ROUTE_TOP = top
+    seen[top] = {folder: [at for at in above(folder) if broker.checked(at, folder)] for folder in folders}
+print(json.dumps(seen))
+`;
+
+NodeTest.test(
+  "every folder above the route file is checked, up to / or, in tests, to their own tree: never / alone",
+  PYTHON === "" ? { skip: "no python3 here" } : {},
+  () => {
+    const ran = NodeChildProcess.spawnSync(
+      PYTHON,
+      ["-I", "-B", "-c", CHECKED, NodePath.join(HERE, "broker.py")],
+      { encoding: "utf8" },
+    );
+    NodeAssert.equal(ran.status, 0, ran.stderr);
+    NodeAssert.deepEqual(JSON.parse(ran.stdout), {
+      "/": { "/etc/invz-z": ["/", "/etc", "/etc/invz-z"] },
+      "/t": {
+        "/t/etc": ["/t", "/t/etc"],
+        "/etc/invz-z": ["/", "/etc", "/etc/invz-z"],
+        "/tx/etc": ["/", "/tx", "/tx/etc"],
+      },
+    });
+  },
+);
+
+NodeTest.test(
+  "vm.conf's route is a plain absolute path, or the broker serves nothing",
+  ONLY_LINUX,
+  async () => {
+    for (const value of [
+      "vm-route.json",
+      "./vm-route.json",
+      "/etc/../etc/vm-route.json",
+      "/etc//vm-route.json",
+    ]) {
+      const t1 = zone({ settings: [`route = ${value}`] });
+      try {
+        await refused(
+          t1,
+          { op: "ensure", project: `${t1.projects}/proj` },
+          /vm\.conf: route is not a plain absolute path$/,
+        );
+      } finally {
+        t1.done();
+      }
+    }
+  },
+);
 
 NodeTest.test(
   "what a client sends never makes a line of the broker's log",
