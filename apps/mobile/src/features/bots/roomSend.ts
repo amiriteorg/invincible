@@ -35,6 +35,7 @@ export async function sendToKeeperlessRoom(input: {
   readonly sent: boolean;
   readonly pendingKey: PendingRoomSendKey | null;
   readonly runId?: string;
+  readonly postFailed?: true;
 }> {
   if (input.hasNonText) {
     input.alert(BOT_ROOM_NON_TEXT_WARNING.title, BOT_ROOM_NON_TEXT_WARNING.description);
@@ -52,6 +53,7 @@ export async function sendToKeeperlessRoom(input: {
     input.makeKey,
   );
   let runId: string | undefined;
+  let postFailed = false;
   const sent = await sendKeeperlessRoomDraft({
     promptAtSend: input.draftText,
     idempotencyKey: pending.key,
@@ -71,6 +73,7 @@ export async function sendToKeeperlessRoom(input: {
       }
       runId = result.runId;
       if (result.postError !== undefined && result.runId !== undefined) {
+        postFailed = true;
         warnIfRoomPostFailed(
           { runId: result.runId, posted: false, postError: result.postError },
           input.alert,
@@ -83,6 +86,7 @@ export async function sendToKeeperlessRoom(input: {
     sent,
     pendingKey: sent ? null : pending,
     ...(sent && runId !== undefined ? { runId } : {}),
+    ...(sent && postFailed ? { postFailed: true as const } : {}),
   };
 }
 

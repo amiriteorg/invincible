@@ -281,3 +281,14 @@ describe("the line after a room send", () => {
     expect(roomSentSummary({ kind: "stop", bot: "docs" })).toBe("Sent stop @docs to room");
   });
 });
+
+describe("the line after a room send whose post failed", () => {
+  it("keeps saying the post didn't reach the room thread after the alert closes, as web's warning stays", () => {
+    expect(roomSentSummary({ kind: "message", postFailed: true })).toBe(
+      "Sent to room, but its post didn't reach the room thread",
+    );
+    expect(roomSentSummary({ kind: "stop", bot: "docs", postFailed: true })).toBe(
+      "Sent stop @docs to room, but its post didn't reach the room thread",
+    );
+  });
+});

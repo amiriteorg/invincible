@@ -213,7 +213,10 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
     pendingKeyRef.current = outcome.pendingKey;
     setSending(false);
     if (outcome.runId !== undefined) {
-      setLastSent({ summary: roomSentSummary({ kind: "message" }), runId: outcome.runId });
+      setLastSent({
+        summary: roomSentSummary({ kind: "message", postFailed: outcome.postFailed === true }),
+        runId: outcome.runId,
+      });
     }
     if (outcome.sent) query.refresh();
   };
@@ -233,7 +236,11 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
       if (AsyncResult.isFailure(result)) Dialog.alert("Could not stop", failureText(result));
       else {
         setLastSent({
-          summary: roomSentSummary({ kind: "stop", bot: botName }),
+          summary: roomSentSummary({
+            kind: "stop",
+            bot: botName,
+            postFailed: result.value.posted === false && result.value.postError !== undefined,
+          }),
           runId: result.value.runId,
         });
         warnIfRoomPostFailed(result.value, (title, detail) => Dialog.alert(title, detail));

@@ -170,3 +170,18 @@ describe("a Stop sent from the Bots screen", () => {
     ]);
   });
 });
+
+describe("a room message whose run started but whose post failed", () => {
+  it("says so in its outcome, for the Bots screen's line", async () => {
+    const failedPost = ports({
+      send: async () => ({ ok: true, runId: "run-1", postError: "room thread locked" }),
+    });
+    expect(await sendToKeeperlessRoom(failedPost.input)).toMatchObject({
+      sent: true,
+      runId: "run-1",
+      postFailed: true,
+    });
+    const posted = ports({ send: async () => ({ ok: true, runId: "run-2" }) });
+    expect(await sendToKeeperlessRoom(posted.input)).not.toHaveProperty("postFailed");
+  });
+});

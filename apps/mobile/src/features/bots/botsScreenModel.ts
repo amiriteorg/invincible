@@ -82,10 +82,12 @@ export function botCardSummary(record: BotRecordOf): string {
 
 /** The line the Bots screen shows after a room send, beside View run: the web Bots panel's words. */
 export function roomSentSummary(
-  sent: { readonly kind: "message" } | { readonly kind: "stop"; readonly bot: string | null },
+  sent: ({ readonly kind: "message" } | { readonly kind: "stop"; readonly bot: string | null }) & {
+    readonly postFailed?: boolean;
+  },
 ): string {
-  if (sent.kind === "message") return "Sent to room";
-  return `Sent stop @${sent.bot ?? "all"} to room`;
+  const what = sent.kind === "message" ? "Sent to room" : `Sent stop @${sent.bot ?? "all"} to room`;
+  return sent.postFailed === true ? `${what}, but its post didn't reach the room thread` : what;
 }
 
 export type BotFormState =
