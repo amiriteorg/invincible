@@ -42,3 +42,9 @@ restores any checkpoint: index and worktree.
 - The project's `.git` gains the checkpoint's ref and objects, as a restore in any project has them.
 - Nothing calls it yet: ADR 6's PR 2 places T3's checkpoints in the archive, and T3's restore of one, once its project
   is unrouted, fetches it in first.
+- A checkpoint is the VM's working tree, so a restore brings the attributes the VM chose, as can the project's index,
+  `HEAD` and any commit checked out, and git-lfs reads `.lfsconfig` from them too. `unroute.py` parses none of these:
+  an attribute runs nothing unless the config git reads for the repository defines a driver (a filter's `clean`,
+  `smudge` or `process`, a diff's `command` or `textconv`, a merge's `driver`), so it refuses while one is defined,
+  naming the key, and zone setup warns of one. Against a driver defined later, it also refuses a `.gitattributes` in the
+  project's folders giving `filter`, `diff`, `merge` or `working-tree-encoding` a value, and any `.lfsconfig`.
