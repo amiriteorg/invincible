@@ -2041,6 +2041,34 @@ NodeTest.test(
           put(at(t1, ".worktrees/proj/wt/.git"), `gitdir: ${at(t1, "proj/.git/worktrees/gone")}\n`),
         /\.worktrees\/proj\/wt\/\.git names .*\/worktrees\/gone, not one of the project's worktrees$/,
       ],
+      ...[
+        "rebase-merge/git-rebase-todo",
+        "rebase-apply/patch",
+        "sequencer/todo",
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "BISECT_LOG",
+      ].map(
+        (state) =>
+          [
+            `an operation in progress: ${state}`,
+            (t1: ReturnType<typeof zone>) =>
+              put(at(t1, `proj/.git/${state}`), "exec touch /tmp/run-me\n"),
+            new RegExp(
+              `proj/\\.git/${state.split("/")[0]} is there: an operation the VM left in progress, whose next step would run on the host`,
+            ),
+          ] as const,
+      ),
+      [
+        "an operation in progress in a worktree",
+        (t1) =>
+          put(
+            `${linkedWorktree(t1, "wt").admin}/rebase-merge/git-rebase-todo`,
+            "exec touch /tmp/run-me\n",
+          ),
+        /worktrees\/wt\/rebase-merge is there: an operation the VM left in progress/,
+      ],
       [
         "more in .git than may be checked",
         () => undefined,

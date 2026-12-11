@@ -38,6 +38,19 @@ NOT_IN_GIT = {
     "objects/info/alternates": "git would read objects from where it names as the project's own",
     "objects/info/http-alternates": "git would read objects from where it names as the project's own",
 }
+# What an operation in progress keeps in a git folder, the project's or a worktree's, which the VM wrote: what it does
+# next (an exec in a rebase's todo list, say) runs on the host at the user's next --continue.
+IN_PROGRESS = ("rebase-merge", "rebase-apply", "sequencer", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG")
+
+
+def in_progress(fd, where):
+    """Refused where the git folder open as fd, at where, holds an operation in progress."""
+    for name in IN_PROGRESS:
+        if there(fd, name):
+            raise Refused(
+                f"{shown(where)}/{name} is there: an operation the VM left in progress, whose next step would run on "
+                "the host: finish or abort it in the VM first"
+            )
 
 
 def there(fd, path):
@@ -111,6 +124,7 @@ def check_git(project, path):
         for name, why in NOT_IN_GIT.items():
             if there(git, name):
                 raise Refused(f"{git_path}/{name} is there: {why}")
+        in_progress(git, git_path)
         if there(git, "modules"):
             # A link or a file there is the walk's to refuse, or nothing git reads.
             held = []
@@ -147,6 +161,7 @@ def check_git(project, path):
                     admin = os.open(name, LIST, dir_fd=folder)
                     where = f"{git_path}/worktrees/{name}"
                     try:
+                        in_progress(admin, where)
                         if there(admin, "config.worktree"):
                             raise Refused(f"{shown(where)}/config.worktree is there: {NOT_IN_GIT['config.worktree']}")
                         if not there(admin, "commondir"):
