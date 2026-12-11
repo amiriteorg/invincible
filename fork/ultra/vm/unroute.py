@@ -192,7 +192,7 @@ def check_git(project, path):
         finally:
             os.close(config)
         walk_git(git, git_path)
-        admins = []
+        admins = set()
         if there(git, "worktrees"):
             folder = os.open("worktrees", LIST, dir_fd=git)
             try:
@@ -215,7 +215,7 @@ def check_git(project, path):
                             raise Refused(f"{shown(where)}/commondir names {shown(named)}, not {git_path}")
                     finally:
                         os.close(admin)
-                    admins.append(name)
+                    admins.add(name)
             finally:
                 os.close(folder)
         return admins
