@@ -197,7 +197,10 @@ export const importEntries = Effect.fnUntraced(function* (
     // A fast-import that fails leaves its crash report in the repository, which nothing else removes.
     const report = NodePath.join(gitDir, `fast_import_crash_${imported.pid}`);
     if (imported.pid !== undefined) {
-      yield* Effect.try(() => NodeFS.rmSync(report, { force: true })).pipe(Effect.ignore);
+      yield* Effect.try({
+        try: () => NodeFS.rmSync(report, { force: true }),
+        catch: (cause) => String(cause),
+      }).pipe(Effect.ignore);
     }
     return {
       kind: "refused",
