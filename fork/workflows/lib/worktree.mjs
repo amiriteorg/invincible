@@ -182,6 +182,19 @@ export async function changedFiles({ path, base, head = "HEAD" }) {
     .toSorted();
 }
 
+/** The files a delivered `head` changes against `base` on origin, from their merge base: what its pull request shows. */
+export async function deliveredFiles({ project, base, head }) {
+  const named = await git(
+    project,
+    ["diff", "--name-only", "--no-renames", "-z", `origin/${base}...${head}`],
+    environment(),
+  );
+  return named
+    .split("\0")
+    .filter((file) => file !== "")
+    .toSorted();
+}
+
 /** Of `commits`, those the worktree's HEAD doesn't hold: a merge an agent's reset dropped, say. */
 export async function missingFrom({ path, commits }) {
   const missing = [];

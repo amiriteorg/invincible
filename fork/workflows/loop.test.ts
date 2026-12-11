@@ -6,6 +6,8 @@ import * as NodeAssert from "node:assert/strict";
 import * as NodeTest from "node:test";
 
 import {
+  autoMergeMethod,
+  autoMergeRefusal,
   branchName,
   ciBrief,
   failingChecks,
@@ -201,5 +203,45 @@ NodeTest.test(
       rounds: 2,
       asks: 1,
     });
+  },
+);
+
+NodeTest.test("auto-merge is off unless a project's setting names a merge method", () => {
+  NodeAssert.equal(autoMergeMethod(null), null);
+  NodeAssert.equal(autoMergeMethod({}), null);
+  NodeAssert.equal(autoMergeMethod({ autoMerge: false }), null);
+  NodeAssert.equal(autoMergeMethod({ autoMerge: "yes" }), null);
+  NodeAssert.equal(autoMergeMethod("squash"), null);
+  for (const method of ["squash", "merge", "rebase"]) {
+    NodeAssert.equal(autoMergeMethod({ autoMerge: method }), method);
+  }
+});
+
+NodeTest.test(
+  "a pull request touching CI, release tooling or a dependency manifest stays a person's to merge",
+  () => {
+    NodeAssert.equal(autoMergeRefusal(["src/app.ts", "docs/guide.md", "README.md"]), null);
+    for (const file of [
+      ".github/workflows/ci.yml",
+      "scripts/ci/run.sh",
+      "scripts/release-smoke.ts",
+      "fork/release-ultra.sh",
+      "tools/release/notes.ts",
+      "package.json",
+      "apps/web/package.json",
+      "pnpm-lock.yaml",
+      "pnpm-workspace.yaml",
+      "Cargo.toml",
+      "native/x/Cargo.lock",
+      "go.mod",
+      "requirements-dev.txt",
+      "pyproject.toml",
+      "apps/mobile/ios/Podfile.lock",
+      "Package.resolved",
+    ]) {
+      const reason = autoMergeRefusal(["src/app.ts", file]);
+      NodeAssert.ok(reason?.startsWith(`${file} `), `${file}: ${reason}`);
+    }
+    NodeAssert.ok(autoMergeRefusal([]) !== null, "no files read: a person merges");
   },
 );

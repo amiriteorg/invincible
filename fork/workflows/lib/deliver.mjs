@@ -2,8 +2,17 @@
 // its pull request opened, its CI and reviews taken in rounds, each change checked before it is pushed, then a person
 // handed it to merge. It uses the globals a workflow file is handed (T3, Effect, Schema, Option), so only a workflow
 // imports it; loop.mjs holds the logic node --test reaches.
-import { ciBrief, failingChecks, headRefusal, openBrief, prRefusal, reviewBrief } from "./loop.mjs";
-import { pushBranch } from "./worktree.mjs";
+import {
+  autoMergeMethod,
+  autoMergeRefusal,
+  ciBrief,
+  failingChecks,
+  headRefusal,
+  openBrief,
+  prRefusal,
+  reviewBrief,
+} from "./loop.mjs";
+import { deliveredFiles, pushBranch } from "./worktree.mjs";
 
 const ROUNDS = 3;
 
@@ -29,7 +38,7 @@ export function deliver(
   { project, branch, base, head, thread, origin, reviewWaitMinutes, body },
   { checks, beforeTurn, retry },
 ) {
-  const { step, agent, ask, subject, sleep, pullRequests } = T3;
+  const { step, agent, ask, subject, sleep, pullRequests, store } = T3;
   const once = retry === false ? { retry: false } : {};
   return Effect.gen(function* () {
     let pr = null;
@@ -163,6 +172,38 @@ export function deliver(
       return end("broken", `the pull request couldn't be read: ${handing.reason}`);
     }
     if (handing.value !== null) return end("failed", handing.value);
+
+    // A project whose delivery setting says so has its host merge it once its checks pass, unless it changes what CI
+    // can't vouch for. Off by default; anything that goes wrong here leaves the merge to a person.
+    const method = yield* step(
+      "ready/setting",
+      { returns: Schema.NullOr(Schema.String) },
+      Effect.map(store.entry(`delivery/${project}`, Schema.Unknown).get, (setting) =>
+        autoMergeMethod(Option.getOrNull(setting)),
+      ),
+    );
+    if (method !== null) {
+      const files = yield* step.try(
+        "ready/files",
+        { returns: Schema.Array(Schema.String) },
+        Effect.promise(() => deliveredFiles({ project, base, head: at })),
+      );
+      const refused =
+        files.outcome === "done"
+          ? autoMergeRefusal(files.value)
+          : `its files couldn't be read: ${files.reason}`;
+      if (refused === null) {
+        const queued = yield* step.try(
+          "ready/auto-merge",
+          { returns: Schema.Boolean },
+          Effect.as(
+            pullRequests.act({ project, url: pr }, "enable-auto-merge", { mergeMethod: method }),
+            true,
+          ),
+        );
+        if (queued.outcome === "done") return end("ready", `auto-merge queued (${method})`);
+      }
+    }
 
     // v1 stops here: a person merges. The question hands it over, and counts as the run's last intervention.
     asks += 1;
