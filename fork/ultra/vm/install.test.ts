@@ -68,7 +68,17 @@ NodeTest.test(
       const sum = NodeCrypto.createHash("sha256").update(content).digest("hex");
       NodeAssert.match(ran.stdout, new RegExp(`^${sum}  ${name.replaceAll(".", "\\.")}$`, "m"));
     }
-    NodeAssert.deepEqual(NodeFS.readdirSync(dest).toSorted(), Object.keys(FILES).toSorted());
+    // What it printed is kept beside them, root's, for the next install to know.
+    const kept = NodePath.join(dest, "installed.sha256");
+    NodeAssert.equal(NodeFS.readFileSync(kept, "utf8"), ran.stdout);
+    NodeAssert.deepEqual(
+      [NodeFS.lstatSync(kept).mode & 0o7777, NodeFS.lstatSync(kept).uid],
+      [0o644, 0],
+    );
+    NodeAssert.deepEqual(
+      NodeFS.readdirSync(dest).toSorted(),
+      [...Object.keys(FILES), "installed.sha256"].toSorted(),
+    );
     NodeFS.chmodSync(NodePath.join(from, "client.py"), 0o664);
     const file = run(from, NodePath.join(NodePath.dirname(dest), "lib2"));
     NodeAssert.equal(file.status, 1);
@@ -78,6 +88,33 @@ NodeTest.test(
     const folder = run(from, NodePath.join(NodePath.dirname(dest), "lib3"));
     NodeAssert.equal(folder.status, 1);
     NodeAssert.match(folder.stderr, /isn't a folder of root's alone/);
+  },
+);
+
+NodeTest.test(
+  "as root, with no sums named, as setup.sh runs it: a file installed is the last install's or the new one, or nothing is installed",
+  ROOT && LINUX ? {} : { skip: "installing runs as root, on Linux (stat -c)" },
+  () => {
+    const { from, dest } = source();
+    NodeAssert.equal(run(from, dest).status, 0);
+    NodeAssert.equal(run(from, dest).status, 0, "again: nothing has drifted");
+    // Changed by hand since: refused, and nothing installed.
+    NodeFS.appendFileSync(NodePath.join(dest, "broker.py"), "# changed by hand\n");
+    NodeFS.writeFileSync(NodePath.join(from, "client.py"), "# a newer client\n");
+    const drifted = run(from, dest);
+    NodeAssert.equal(drifted.status, 1);
+    NodeAssert.match(
+      drifted.stderr,
+      /broker\.py has drifted: its sum, [0-9a-f]{64}, is neither a known one nor the new one/,
+    );
+    NodeAssert.notEqual(
+      NodeFS.readFileSync(NodePath.join(dest, "client.py"), "utf8"),
+      "# a newer client\n",
+    );
+    // Installed with no sums kept, as before install.sh kept any: refused unless a file of them is named.
+    NodeFS.rmSync(NodePath.join(dest, "installed.sha256"));
+    NodeFS.writeFileSync(NodePath.join(dest, "broker.py"), "# the broker as it was\n");
+    NodeAssert.match(run(from, dest).stderr, /broker\.py has drifted/);
   },
 );
 
@@ -117,7 +154,7 @@ NodeTest.test(
     NodeAssert.equal(drifted.status, 1);
     NodeAssert.match(
       drifted.stderr,
-      /broker\.py has drifted: its sum, [0-9a-f]{64}, is neither its known one nor the new one/,
+      /broker\.py has drifted: its sum, [0-9a-f]{64}, is neither a known one nor the new one/,
     );
     NodeAssert.notEqual(
       NodeFS.readFileSync(NodePath.join(dest, "client.py"), "utf8"),

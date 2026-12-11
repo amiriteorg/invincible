@@ -128,8 +128,8 @@ else
 fi
 [ -z "$PUBLIC" ] || printf '%s\n' "$PUBLIC" > "$ZONE_ETC/public-url"
 # The zone's microVM broker (fork/ultra/vm/broker.py, root's, beside the supervisor its VMs mount, the client the server
-# runs for an agent a route sends there, git's remote helper and unroute.py: vm/install.sh) and its socket and service,
-# installed and not enabled: the owner enables
+# runs for an agent a route sends there, git's remote helper and unroute.py: vm/install.sh, which refuses any of them
+# changed since its last install) and its socket and service, installed and not enabled: the owner enables
 # invz-<zone>-vm.socket once a project's agents can run in a VM. The projects folder it serves is the zone's user's own,
 # made as that user, so root never writes into the zone's home.
 runuser -u "$ZONE_USER" -- mkdir -p -m 750 "/home/$ZONE_USER/projects"
