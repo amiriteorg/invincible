@@ -17,7 +17,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
 import { WorkflowAgents } from "./WorkflowAgents.ts";
-import { WorkflowForge } from "./WorkflowForge.ts";
+import { WorkflowForge, unavailable } from "./WorkflowForge.ts";
 
 const projectId = ProjectId.make("project-1");
 
@@ -57,7 +57,7 @@ it.effect(
             }),
             Layer.mock(PeerLinks.PeerLinks)({ enabled: Effect.succeed(false) }),
             Layer.mock(PeerMcpClient.PeerMcpClient)({}),
-            Layer.mock(WorkflowForge)({}),
+            Layer.succeed(WorkflowForge, unavailable),
             Layer.mock(ThreadIssueService.ThreadIssueService)({}),
             NodeCrypto.layer,
           ),
