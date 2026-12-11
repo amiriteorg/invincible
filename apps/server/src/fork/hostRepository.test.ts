@@ -56,6 +56,13 @@ out.flush()
 
 const ROOMY_FETCH = { deadline: "1 minute", maxBytes: 1 << 30 } as const;
 
+// One that says 1 MB on its stderr, within the fetch's byte bound, and ends refused.
+const LOUD_CLIENT = `import sys
+sys.stderr.buffer.write(b"said\\n" * 200000)
+sys.stderr.flush()
+sys.exit(1)
+`;
+
 // A VM's view, short of a VM: a mount namespace of its own, where a tmpfs hides what's outside it. As root that's
 // unshare --mount; otherwise a user namespace's root, where the system allows one. Neither, and the test can't run.
 const CONFINE = (() => {
@@ -704,6 +711,26 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
         work("symbolic-ref", "HEAD", "refs/heads/gone");
         assert.deepStrictEqual(yield* fetch, { kind: "fetched" });
         assert.deepStrictEqual(refs(), [`refs/invz/vm/heads/main ${work("rev-parse", "main")}`]);
+      }),
+  );
+
+  it.effect(
+    "what a VM has git print, the server keeps a bounded part of: a refusal's reason stays small",
+    () =>
+      Effect.gen(function* () {
+        const vm = vmServing(LOUD_CLIENT);
+        yield* makeHostRepository(vm.gitDir, "sha1");
+        const fetched = yield* fetchFromVm({
+          gitDir: vm.gitDir,
+          project: "/p",
+          routeFile: NodePath.join(vm.h, "vm-route.json"),
+          helpers: vm.helpers,
+          ...ROOMY_FETCH,
+        });
+        assert.equal(fetched.kind, "refused");
+        const reason = fetched.kind === "refused" ? fetched.reason : "";
+        assert.isAtMost(reason.length, 64 * 1024 + 200, `${reason.length} characters kept`);
+        assert.match(reason, /… and \d+ bytes more, not kept$/);
       }),
   );
 

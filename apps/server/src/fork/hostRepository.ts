@@ -47,6 +47,25 @@ const environmentFor = (gitDir: string): NodeJS.ProcessEnv => ({
   GIT_CEILING_DIRECTORIES: NodePath.dirname(gitDir),
 });
 
+// What the server keeps of a git call's output, whatever a VM has it print: its stdout, which it reads ids from, and
+// its stderr, a refusal's reason. Past each, the rest is counted, not kept.
+const STDOUT_KEPT = 1 << 20;
+const STDERR_KEPT = 64 * 1024;
+
+/** A stream's chunks, kept up to `bound` bytes and counted past it. */
+const keeper = (bound: number) => {
+  const chunks: Array<Buffer> = [];
+  let seen = 0;
+  return {
+    add: (chunk: Buffer) => {
+      if (seen < bound) chunks.push(chunk.subarray(0, bound - seen));
+      seen += chunk.length;
+    },
+    kept: () => Buffer.concat(chunks),
+    dropped: () => Math.max(0, seen - bound),
+  };
+};
+
 interface GitRun {
   readonly code: number | null;
   readonly pid: number | undefined;
@@ -76,8 +95,8 @@ const git = (
         detached: true,
       },
     );
-    const out: Array<Buffer> = [];
-    const err: Array<Buffer> = [];
+    const out = keeper(STDOUT_KEPT);
+    const err = keeper(STDERR_KEPT);
     let ended = false;
     const waiting: Array<() => void> = [];
     const end = (run: GitRun) => {
@@ -85,8 +104,8 @@ const git = (
       for (const done of waiting.splice(0)) done();
       resume(Effect.succeed(run));
     };
-    child.stdout?.on("data", (chunk: Buffer) => out.push(chunk));
-    child.stderr?.on("data", (chunk: Buffer) => err.push(chunk));
+    child.stdout?.on("data", out.add);
+    child.stderr?.on("data", err.add);
     child.on("error", (error) =>
       end({ code: null, pid: child.pid, stdout: Buffer.alloc(0), stderr: String(error) }),
     );
@@ -94,8 +113,10 @@ const git = (
       end({
         code,
         pid: child.pid,
-        stdout: Buffer.concat(out),
-        stderr: Buffer.concat(err).toString("utf8"),
+        stdout: out.kept(),
+        stderr:
+          err.kept().toString("utf8") +
+          (err.dropped() > 0 ? `\n… and ${err.dropped()} bytes more, not kept` : ""),
       }),
     );
     // A git that dies first closes its stdin: the error is the exit's to tell.
