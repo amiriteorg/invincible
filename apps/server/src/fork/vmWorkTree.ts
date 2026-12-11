@@ -32,9 +32,13 @@ export type WorkTreeRead =
     }
   | { readonly kind: "refused"; readonly reason: string };
 
-const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK } = NodeFS.constants;
+const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK, O_NOCTTY } = NodeFS.constants;
+// Linux's O_PATH, which fs.constants leaves out (asm-generic's value, x86-64's and arm64's): a descriptor of what a name
+// is that opens nothing, so no device's driver runs and no FIFO is joined before the walk knows what it found.
+const O_PATH = 0o10000000;
 const FOLDER = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_NONBLOCK;
-const FILE = O_RDONLY | O_NOFOLLOW | O_NONBLOCK;
+const LOOK = O_PATH | O_NOFOLLOW;
+const READ = O_RDONLY | O_NOCTTY | O_NONBLOCK;
 
 /** `name` in the folder open as `fd`: only `name` is looked up, and the folder is the one opened, whatever its path is now. */
 const under = (fd: number, name: Buffer) =>
@@ -47,7 +51,11 @@ const kindOf = (stat: NodeFS.Stats) =>
       ? "a socket"
       : stat.isCharacterDevice() || stat.isBlockDevice()
         ? "a device"
-        : "not a file, folder or link";
+        : stat.isSymbolicLink()
+          ? "a link"
+          : stat.isDirectory()
+            ? "a folder"
+            : "not a file, folder or link";
 
 /** Why `name`, from a folder's listing, is no single name in it, or null: never one to open, whatever a listing says. */
 export const entryNameRefusal = (name: string) =>
@@ -170,24 +178,32 @@ export function readWorkTree(
           continue;
         }
         if (leaveOut(path, false)) continue;
-        let fd: number;
+        let looked: number;
         try {
-          fd = NodeFS.openSync(here, FILE);
+          looked = NodeFS.openSync(here, LOOK);
         } catch (error) {
-          skipped.push({ path, why: `no longer a file with no link: ${problem(error)}` });
+          skipped.push({ path, why: `gone while read: ${problem(error)}` });
           continue;
         }
+        let fd: number | undefined;
         try {
-          // What was opened, not what the name was: a FIFO swapped in since is skipped, and was never waited on.
-          const now = NodeFS.fstatSync(fd);
+          // What the name is now, looked at by a descriptor that opened nothing: a link, FIFO, socket or device swapped
+          // in since is skipped unopened. A file is opened to be read through that descriptor, so it's the one looked at.
+          const now = NodeFS.fstatSync(looked);
           if (!now.isFile()) {
-            skipped.push({ path, why: `${kindOf(now)} once opened` });
+            skipped.push({ path, why: `no longer a file: ${kindOf(now)}` });
             continue;
           }
           if (now.size > bounds.fileBytes) {
             return refused(
               `${path} holds more than ${bounds.fileBytes} bytes, more than a file may`,
             );
+          }
+          try {
+            fd = NodeFS.openSync(`/proc/self/fd/${looked}`, READ);
+          } catch (error) {
+            skipped.push({ path, why: `can't be opened to be read: ${problem(error)}` });
+            continue;
           }
           // A byte more than may be kept, to see a file that grows past its bound after the check.
           const buffer = Buffer.alloc(now.size + 1);
@@ -216,7 +232,8 @@ export function readWorkTree(
             content: buffer.subarray(0, read),
           });
         } finally {
-          NodeFS.closeSync(fd);
+          if (fd !== undefined) NodeFS.closeSync(fd);
+          NodeFS.closeSync(looked);
         }
       }
       folders.push(...below.toReversed());

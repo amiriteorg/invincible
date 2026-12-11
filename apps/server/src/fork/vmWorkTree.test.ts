@@ -18,6 +18,54 @@ import {
 const ROOMY: WorkTreeBounds = { fileBytes: 1 << 20, entries: 1000, totalBytes: 8 << 20 };
 const LINUX = HostProcess.Platform.defaultValue() === "linux";
 const ON_LINUX = { platform: "linux" } as const;
+const PYTHON = NodeChildProcess.spawnSync("sh", ["-c", "command -v python3"], {
+  encoding: "utf8",
+}).stdout.trim();
+
+// The names opened in a folder, by inotify's IN_OPEN: a look by O_PATH opens nothing and makes none.
+const WATCH = `import ctypes, json, os, struct, sys
+libc = ctypes.CDLL(None, use_errno=True)
+fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+if fd < 0 or libc.inotify_add_watch(fd, os.fsencode(sys.argv[1]), 0x20) < 0:
+    sys.exit("inotify: " + os.strerror(ctypes.get_errno()))
+print("watching", flush=True)
+sys.stdin.readline()
+names = []
+while True:
+    try:
+        data = os.read(fd, 65536)
+    except BlockingIOError:
+        break
+    at = 0
+    while at < len(data):
+        size = struct.unpack_from("iIII", data, at)[3]
+        names.append(data[at + 16 : at + 16 + size].rstrip(b"\\0").decode("utf-8", "replace"))
+        at += 16 + size
+print(json.dumps(names), flush=True)
+`;
+
+/** What `run` opened in `folder`, by name, as inotify saw it: each open is queued before the open returns. */
+async function openedWhile(folder: string, run: () => void): Promise<ReadonlyArray<string>> {
+  const watcher = NodeChildProcess.spawn(PYTHON, ["-I", "-c", WATCH, folder], {
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  let out = "";
+  const ended = new Promise<number | null>((resolve) => watcher.on("close", resolve));
+  await new Promise<void>((resolve, reject) => {
+    watcher.stdout.on("data", (chunk: Buffer) => {
+      out += chunk.toString("utf8");
+      if (out.startsWith("watching\n")) resolve();
+    });
+    void ended.then((code) => reject(new Error(`the watcher ended first (${code})`)));
+  });
+  try {
+    run();
+  } finally {
+    watcher.stdin.end("\n");
+  }
+  assert.equal(await ended, 0);
+  return JSON.parse(out.slice("watching\n".length)) as ReadonlyArray<string>;
+}
 
 /** A project's folder, as its VM would leave it, beside a folder outside it that holds what no read may reach. */
 function world() {
@@ -167,7 +215,7 @@ describe.runIf(LINUX)("a routed project's working tree, read as data", () => {
       walk.skipped.map(({ path, why }) => [path, why.replace(/: \w+$/, "")]),
       [
         ["b", "no longer a folder with no link"],
-        ["c.txt", "no longer a file with no link"],
+        ["c.txt", "no longer a file: a link"],
       ],
     );
     assert.deepStrictEqual(
@@ -175,6 +223,71 @@ describe.runIf(LINUX)("a routed project's working tree, read as data", () => {
       ["src/main.ts"],
     );
   });
+
+  it.runIf(PYTHON !== "")(
+    "a FIFO swapped in after the walk looked, for a file or a folder, is skipped and never opened",
+    async () => {
+      const w = world();
+      NodeFS.writeFileSync(NodePath.join(w.project, "c.txt"), "c\n");
+      NodeFS.mkdirSync(NodePath.join(w.project, "d"));
+      let walk: WorkTreeRead | undefined;
+      // No writer is waiting: a FIFO opened to be read without O_NONBLOCK would hold the walk for good.
+      const opened = await openedWhile(w.project, () => {
+        walk = readWorkTree(w.project, ROOMY, {
+          ...ON_LINUX,
+          leaveOut: (path) => {
+            if (path === "c.txt" || path === "d") {
+              NodeFS.renameSync(NodePath.join(w.project, path), NodePath.join(w.root, path));
+              NodeChildProcess.execFileSync("mkfifo", [NodePath.join(w.project, path)]);
+            }
+            return false;
+          },
+        });
+      });
+      assert.notInclude(opened, "c.txt");
+      assert.notInclude(opened, "d");
+      assert.deepStrictEqual(
+        read(walk!).skipped.map(({ path, why }) => [path, why.replace(/: \w+$/, "")]),
+        [
+          ["c.txt", "no longer a file: a FIFO"],
+          ["d", "no longer a folder with no link"],
+        ],
+      );
+      assert.deepStrictEqual(contents(walk!), ["src/main.ts: export {};\n"]);
+    },
+  );
+
+  // Only root makes a device node: run as root to try this one, in a container that may (mknod), where it's skipped.
+  it.runIf(PYTHON !== "" && NodeOS.userInfo().uid === 0)(
+    "a device swapped in after the walk looked is skipped, its driver never asked to open it",
+    async () => {
+      const w = world();
+      NodeFS.writeFileSync(NodePath.join(w.project, "d.txt"), "d\n");
+      let walk: WorkTreeRead | undefined;
+      const opened = await openedWhile(w.project, () => {
+        walk = readWorkTree(w.project, ROOMY, {
+          ...ON_LINUX,
+          leaveOut: (path) => {
+            if (path === "d.txt") {
+              NodeFS.rmSync(NodePath.join(w.project, path));
+              // The null device's numbers: whatever opens it is seen, and nothing else happens.
+              NodeChildProcess.execFileSync("mknod", [
+                NodePath.join(w.project, path),
+                "c",
+                "1",
+                "3",
+              ]);
+            }
+            return false;
+          },
+        });
+      });
+      assert.notInclude(opened, "d.txt");
+      assert.deepStrictEqual(read(walk!).skipped, [
+        { path: "d.txt", why: "no longer a file: a device" },
+      ]);
+    },
+  );
 
   it("reads through /proc/self/fd: an opened folder's descriptor lists it, as it does under ProtectProc=invisible", () => {
     const w = world();
