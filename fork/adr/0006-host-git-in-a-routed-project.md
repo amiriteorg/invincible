@@ -123,7 +123,9 @@ names. PR 1 pins each of these with a test.
      The probes the host makes of its own git (its version, its own config) get a deadline, and a caller's deadline
      covers placement as well as the call ([CodeRabbit on
      #199](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880278090)). The host's own config is read as
-     git reads it for that repository, its `includeIf "gitdir:…"` rules too but none of the repository's settings, and
+     git reads it for that repository, its `includeIf "gitdir:…"` rules too but none of the repository's settings: for
+     the project's own `.git`, never a worktree's folder under it, which whoever made the worktree named, and a call in
+     a worktree whose folder's name would change it is refused, as git there would take it so (#213's review). It's
      read for each call, since an include can hang on a file made later or on the repository's remotes ([CodeRabbit on
      #199](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880713435),
      [on includes](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880713427), and on #213). An
