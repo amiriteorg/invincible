@@ -28,7 +28,11 @@ function source() {
   NodeFS.mkdirSync(from, { mode: 0o755 });
   NodeFS.chmodSync(from, 0o755);
   for (const name of [...Object.keys(FILES), "install.sh"]) {
-    NodeFS.copyFileSync(NodePath.join(import.meta.dirname, name), NodePath.join(from, name));
+    // Written, not copied: copyFileSync keeps the checkout's owner, whoever runs the test.
+    NodeFS.writeFileSync(
+      NodePath.join(from, name),
+      NodeFS.readFileSync(NodePath.join(import.meta.dirname, name)),
+    );
     NodeFS.chmodSync(NodePath.join(from, name), 0o644);
   }
   return { from, dest: NodePath.join(dir, "lib") };
