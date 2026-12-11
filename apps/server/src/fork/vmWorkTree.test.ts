@@ -8,7 +8,12 @@ import * as NodePath from "node:path";
 import { assert, describe, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
-import { readWorkTree, type WorkTreeBounds, type WorkTreeRead } from "./vmWorkTree.ts";
+import {
+  entryNameRefusal,
+  readWorkTree,
+  type WorkTreeBounds,
+  type WorkTreeRead,
+} from "./vmWorkTree.ts";
 
 const ROOMY: WorkTreeBounds = { fileBytes: 1 << 20, entries: 1000, totalBytes: 8 << 20 };
 const LINUX = HostProcess.Platform.defaultValue() === "linux";
@@ -136,6 +141,54 @@ describe.runIf(LINUX)("a routed project's working tree, read as data", () => {
     ]);
   });
 
+  it("a folder or a file the VM swaps for a link between its listing and its opening is refused, never followed", () => {
+    const w = world();
+    NodeFS.mkdirSync(NodePath.join(w.project, "b"));
+    NodeFS.writeFileSync(NodePath.join(w.project, "b", "kept.txt"), "kept\n");
+    NodeFS.writeFileSync(NodePath.join(w.project, "c.txt"), "c\n");
+    // Asked about each once it's listed and lstat'd, just before it's opened: the swap's moment.
+    const swap = (name: string) => {
+      NodeFS.renameSync(NodePath.join(w.project, name), NodePath.join(w.root, `${name}-moved`));
+      NodeFS.symlinkSync(
+        name === "b" ? w.outside : NodePath.join(w.outside, "secret.txt"),
+        NodePath.join(w.project, name),
+      );
+    };
+    const walk = read(
+      readWorkTree(w.project, ROOMY, {
+        ...ON_LINUX,
+        leaveOut: (path) => {
+          if (path === "b" || path === "c.txt") swap(path);
+          return false;
+        },
+      }),
+    );
+    assert.deepStrictEqual(
+      walk.skipped.map(({ path, why }) => [path, why.replace(/: \w+$/, "")]),
+      [
+        ["b", "no longer a folder with no link"],
+        ["c.txt", "no longer a file with no link"],
+      ],
+    );
+    assert.deepStrictEqual(
+      walk.entries.map((entry) => entry.path),
+      ["src/main.ts"],
+    );
+  });
+
+  it("reads through /proc/self/fd: an opened folder's descriptor lists it, as it does under ProtectProc=invisible", () => {
+    const w = world();
+    const fd = NodeFS.openSync(w.project, NodeFS.constants.O_RDONLY | NodeFS.constants.O_DIRECTORY);
+    try {
+      assert.deepStrictEqual(
+        NodeFS.readdirSync(`/proc/self/fd/${fd}`).toSorted(),
+        NodeFS.readdirSync(w.project).toSorted(),
+      );
+    } finally {
+      NodeFS.closeSync(fd);
+    }
+  });
+
   it("nothing is written into the project: every entry's mode, size, times and content are as they were", () => {
     const w = world();
     NodeChildProcess.execFileSync("mkfifo", [NodePath.join(w.project, "pipe")]);
@@ -153,6 +206,17 @@ describe.runIf(LINUX)("a routed project's working tree, read as data", () => {
         ["src/main.ts", false],
       ],
     );
+  });
+});
+
+describe("a folder's listing", () => {
+  it("names no entry that holds a /, is . or .., or is empty: each is refused before anything is opened", () => {
+    for (const name of ["a/b", "/", ".", "..", "", "nul\0"]) {
+      assert.match(entryNameRefusal(name) ?? "", /is no name of one entry in a folder/, name);
+    }
+    for (const name of ["main.ts", "..hidden", ".env", "a b", "line\nbreak"]) {
+      assert.isNull(entryNameRefusal(name), name);
+    }
   });
 });
 

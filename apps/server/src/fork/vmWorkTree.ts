@@ -49,6 +49,12 @@ const kindOf = (stat: NodeFS.Stats) =>
         ? "a device"
         : "not a file, folder or link";
 
+/** Why `name`, from a folder's listing, is no single name in it, or null: never one to open, whatever a listing says. */
+export const entryNameRefusal = (name: string) =>
+  name === "" || name === "." || name === ".." || name.includes("/") || name.includes("\0")
+    ? `${JSON.stringify(name)} is no name of one entry in a folder`
+    : null;
+
 const problem = (error: unknown) =>
   error instanceof Error && "code" in error ? String(error.code) : String(error);
 
@@ -109,6 +115,8 @@ export function readWorkTree(
           );
         }
         const name = dirent.name.toString("utf8");
+        const unnamed = entryNameRefusal(name);
+        if (unnamed !== null) return refused(`${folder.path || root} lists ${unnamed}`);
         const path = folder.path === "" ? name : `${folder.path}/${name}`;
         if (!Buffer.from(name, "utf8").equals(dirent.name)) {
           skipped.push({ path, why: "its name isn't UTF-8" });
