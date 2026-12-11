@@ -1077,13 +1077,14 @@ export const layer = Layer.effectContext(
         Effect.map(
           Effect.promise((): Promise<typeof WorkflowEngine> => import("./WorkflowEngine.ts")),
           (engine) => (definitions) =>
-            engine.layer(definitions).pipe(
-              Layer.provide(WorkflowAgentThreads.layer),
-              // Fork: steps also read a linked machine's threads (fork/peerThreadUsage.ts).
-              Layer.provide(PeerThreadUsage.layerWorkflowThreads),
-              Layer.provide(WorkflowHome.layer),
-              Layer.provide(forge),
-            ),
+            engine
+              .layer(definitions)
+              .pipe(
+                Layer.provide(WorkflowAgentThreads.layer),
+                Layer.provide(PeerThreadUsage.layerWorkflowThreads),
+                Layer.provide(WorkflowHome.layer),
+                Layer.provide(forge),
+              ),
         ),
         where,
         sql`SELECT 1 FROM workflow_runs LIMIT 1`.pipe(
