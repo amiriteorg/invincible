@@ -20,5 +20,9 @@ NodeTest.test("a changed file selects the tests that read it by path", () => {
 });
 
 NodeTest.test("a path that only shares the file's name selects nothing", () => {
-  NodeAssert.deepEqual(pathReaderTests(ROOT, ["fork/ultra/no-such-dir/dev-electron.mjs"]), []);
+  // Joined here, so this file doesn't name the path itself.
+  NodeAssert.deepEqual(
+    pathReaderTests(ROOT, [["fork", "no-such-dir", "dev-electron.mjs"].join("/")]),
+    [],
+  );
 });
