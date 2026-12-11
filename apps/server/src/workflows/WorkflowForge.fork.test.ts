@@ -46,3 +46,52 @@ it.effect("a pull request action passes the head a workflow expects on to the se
     assert.equal(actions[0]!.expectedHeadSha, "a".repeat(40));
   }),
 );
+
+it.effect(
+  "a pull request retargeted since a workflow checked its base is refused, not acted on",
+  () =>
+    Effect.gen(function* () {
+      const actions: Array<Record<string, unknown>> = [];
+      const forge = WorkflowForge.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(IssueService.IssueService)({}),
+            Layer.mock(PullRequestService.PullRequestService)({
+              runAction: (input) => Effect.sync(() => void actions.push({ ...input })) as never,
+              detail: () =>
+                Effect.succeed({
+                  projectId,
+                  repository: "Me/App",
+                  number: 7,
+                  url: "https://github.com/Me/App/pull/7",
+                  state: "open",
+                  baseBranch: "release",
+                } as never),
+            }),
+            Layer.mock(ProjectService.ProjectService)({
+              getByWorkspaceRoot: () => Effect.succeedSome({ id: projectId } as never),
+            }),
+          ),
+        ),
+      );
+      const outcome = yield* Effect.provide(
+        Effect.gen(function* () {
+          const { pullRequests } = yield* WorkflowForge.WorkflowForge;
+          return yield* Effect.result(
+            pullRequests.act(
+              { project: "/home/me/app", url: "https://github.com/Me/App/pull/7" },
+              "enable-auto-merge",
+              {
+                mergeMethod: "squash",
+                expectedHeadSha: "a".repeat(40),
+                expectedBaseBranch: "main",
+              },
+            ),
+          );
+        }),
+        forge,
+      );
+      assert.isTrue(outcome._tag === "Failure");
+      assert.deepStrictEqual(actions, []);
+    }),
+);

@@ -192,7 +192,9 @@ names unchanged.
 - **Auto-merge, off by default.** A project whose workflow-store key `delivery/<project folder>` is
   `{ "autoMerge": "squash" }` (or `"merge"`, `"rebase"`) has its host merge the pull request once its checks pass
   instead: the workflow turns on the host's auto-merge, and the run ends `ready` without the question (`t3 workflow store
-  set`). The host is told the head the checks passed, so a head pushed after them is refused, not merged. A pull request
+  set`). The host is told the head the checks passed, so a head pushed after them is refused, not merged, and the base
+  is read again just before, so a pull request retargeted since is refused too. A rebase is auto-merged on GitHub only,
+  the one host that binds it to that head. A pull request
   that changes `.github/`, `scripts/ci/`, release or build tooling or a dependency manifest is asked about all the same,
   since a pull request runs its own copy of CI and CI can't vouch for those; so is one into another base than the run
   delivered to, one whose base or files can't be read, and one whose auto-merge the host refuses. Turning it on for a

@@ -3,6 +3,7 @@
 // handed it to merge. It uses the globals a workflow file is handed (T3, Effect, Schema, Option), so only a workflow
 // imports it; loop.mjs holds the logic node --test reaches.
 import {
+  autoMergeHostRefusal,
   autoMergeMethod,
   autoMergeRefusal,
   baseRefusal,
@@ -195,13 +196,14 @@ export function deliver(
         Effect.promise(() => deliveredFiles({ project, base, head: at })),
       );
       const refused =
-        into.outcome !== "done"
+        autoMergeHostRefusal(method, origin.host) ??
+        (into.outcome !== "done"
           ? `its base couldn't be read: ${into.reason}`
           : into.value !== null
             ? into.value
             : files.outcome === "done"
               ? autoMergeRefusal(files.value)
-              : `its files couldn't be read: ${files.reason}`;
+              : `its files couldn't be read: ${files.reason}`);
       if (refused === null) {
         const queued = yield* step.try(
           "ready/auto-merge",
@@ -211,6 +213,8 @@ export function deliver(
               mergeMethod: method,
               // The host merges only this head: one pushed after the checks passed is refused, not merged.
               expectedHeadSha: at,
+              // And only into the base checked here: one retargeted since is refused.
+              expectedBaseBranch: base,
             }),
             true,
           ),

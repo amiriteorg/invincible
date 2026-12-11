@@ -145,6 +145,7 @@ const setup = Effect.fn("prLoopForkTest.setup")(function* (
     readonly action: string;
     readonly method?: string;
     readonly head?: string;
+    readonly base?: string;
   }> = [];
   const forge = WorkflowForge.of({
     ...unavailable,
@@ -184,6 +185,9 @@ const setup = Effect.fn("prLoopForkTest.setup")(function* (
             ...(actOptions?.expectedHeadSha === undefined
               ? {}
               : { head: actOptions.expectedHeadSha }),
+            ...(actOptions?.expectedBaseBranch === undefined
+              ? {}
+              : { base: actOptions.expectedBaseBranch }),
           });
         }),
     },
@@ -362,6 +366,7 @@ describe("the PR loop in the engine", () => {
               action: "enable-auto-merge",
               method: "squash",
               head: git(origin, "rev-parse", `refs/heads/inv/${runId.slice(0, 12)}`),
+              base: "main",
             },
           ]);
         }).pipe(Effect.provide(runtime));

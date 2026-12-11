@@ -189,6 +189,7 @@ const RELEASE = [
   /^fork\/(?:sync-ultra|release-ultra|mini-build)\.sh$/,
   /^fork\/check-dist\.mjs$/,
   /^scripts\/(?:build|sign)-/,
+  /^scripts\/apply-web-brand-assets\.ts$/,
 ];
 
 /** Why the pull request `detail` reads isn't into `base`, the branch the run delivered to; null if it is. */
@@ -217,4 +218,14 @@ export function autoMergeRefusal(files) {
     if (what !== null) return `${file} is ${what}: a person merges it`;
   }
   return null;
+}
+
+/**
+ * Why `method` can't auto-merge on `host`, null where it can: only GitHub binds a rebase merge to the head the checks
+ * passed; GitLab rebases the source branch first and merges whatever head that left.
+ */
+export function autoMergeHostRefusal(method, host) {
+  return method === "rebase" && host !== "github.com"
+    ? `a rebase merge on ${host} isn't bound to the head the checks passed: a person merges it`
+    : null;
 }

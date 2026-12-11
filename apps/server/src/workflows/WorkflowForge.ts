@@ -332,6 +332,8 @@ export class WorkflowForge extends Context.Service<
           readonly mergeMethod?: PullRequestMergeMethod | undefined;
           /** Fork: the head the action is for; the service refuses it once the head has moved. */
           readonly expectedHeadSha?: string | undefined;
+          /** Fork: the base the action is for; a pull request retargeted since is refused. */
+          readonly expectedBaseBranch?: string | undefined;
         },
       ) => Effect.Effect<void, WorkflowForgeError>;
     };
@@ -607,6 +609,22 @@ export const layer = Layer.effect(
         }),
         act: Effect.fn("WorkflowForge.pullRequests.act")(function* (pullRequest, action, options) {
           const ref = yield* pullRequestRef(pullRequest);
+          // The host takes no base to pin: read it fresh just before the action, so a retarget since is refused.
+          if (options?.expectedBaseBranch !== undefined) {
+            const detail = yield* pullRequests
+              .detail({ ...ref, allowStale: false })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new WorkflowForgeError({ reason: "Could not read the pull request", cause }),
+                ),
+              );
+            if (detail.baseBranch !== options.expectedBaseBranch) {
+              return yield* new WorkflowForgeError({
+                reason: `The pull request targets ${detail.baseBranch}, not ${options.expectedBaseBranch}`,
+              });
+            }
+          }
           yield* pullRequests
             .runAction({
               ...ref,

@@ -6,6 +6,7 @@ import * as NodeAssert from "node:assert/strict";
 import * as NodeTest from "node:test";
 
 import {
+  autoMergeHostRefusal,
   autoMergeMethod,
   autoMergeRefusal,
   branchName,
@@ -247,10 +248,21 @@ NodeTest.test(
       "scripts/build-desktop-artifact.ts",
       "scripts/sign-macos.ts",
       "scripts/generate-release-notes.ts",
+      "scripts/apply-web-brand-assets.ts",
     ]) {
       const reason = autoMergeRefusal(["src/app.ts", file]);
       NodeAssert.ok(reason?.startsWith(`${file} `), `${file}: ${reason}`);
     }
     NodeAssert.ok(autoMergeRefusal([]) !== null, "no files read: a person merges");
+  },
+);
+
+NodeTest.test(
+  "a rebase auto-merge is GitHub's only, where the merge is bound to the head the checks passed",
+  () => {
+    NodeAssert.equal(autoMergeHostRefusal("rebase", "github.com"), null);
+    NodeAssert.equal(autoMergeHostRefusal("squash", "gitlab.com"), null);
+    NodeAssert.equal(autoMergeHostRefusal("merge", "gitlab.example.org"), null);
+    NodeAssert.ok(autoMergeHostRefusal("rebase", "gitlab.com")?.includes("gitlab.com"));
   },
 );
