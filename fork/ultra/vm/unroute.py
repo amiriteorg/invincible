@@ -305,7 +305,13 @@ def rewrite(conf, project):
     route = conf["route"]
     data, held = broker.route_file(conf)
     data["routes"] = [one for one in data["routes"] if one["project"] != project]
-    text = (json.dumps(data, indent=2) + "\n").encode()
+    # As UTF-8, not \u escapes, which could make a file within the bound one past it.
+    text = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode()
+    if len(text) > broker.ROUTE_MAX:
+        raise Refused(
+            f"the zone's route file {route}, written again without the route, would be {len(text)} bytes, more than "
+            f"the {broker.ROUTE_MAX} its readers take"
+        )
     name = os.path.basename(route)
     temp = f".{name}.unroute"
     folder = broker.route_folder(route)

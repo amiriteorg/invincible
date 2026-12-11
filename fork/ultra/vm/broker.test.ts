@@ -2127,6 +2127,16 @@ NodeTest.test(
         ["--write-fails"],
       ],
       [
+        "a route file that, written again, would be larger than its readers take",
+        // Within the bound as written, 4 bytes for each of proj2's 200000 arguments; past it with each on a line.
+        (t1) =>
+          t1.route([
+            { project: at(t1, "proj"), argv: ["true"] },
+            { project: at(t1, "proj2"), argv: Array.from({ length: 200_000 }, () => "a") },
+          ]),
+        /vm-route\.json, written again without the route, would be \d+ bytes, more than the 1048576 its readers take$/,
+      ],
+      [
         "a worktree naming no worktree's folder",
         (t1) =>
           put(at(t1, ".worktrees/proj/wt/.git"), `gitdir: ${at(t1, "proj/.git/worktrees/gone")}\n`),
@@ -2347,6 +2357,32 @@ NodeTest.test(
       } finally {
         t1.done();
       }
+    }
+  },
+);
+
+NodeTest.test(
+  "the route file is written again as UTF-8: one within its bound stays so, where \\u escapes would take it past",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      // 360000 bytes as UTF-8, 1080000 as é.
+      const kept = {
+        project: `${t1.projects}/proj2`,
+        argv: ["true"],
+        env: { A: "é".repeat(180_000) },
+      };
+      t1.route([{ project: `${t1.projects}/proj`, argv: ["true"] }, kept]);
+      const done = await unroute(t1, `${t1.projects}/proj`);
+      NodeAssert.equal(done.code, 0, done.err);
+      const text = NodeFS.readFileSync(t1.routeFile);
+      NodeAssert.ok(text.length <= 1 << 20, `${text.length} bytes`);
+      NodeAssert.deepEqual((JSON.parse(text.toString("utf8")) as { routes: unknown }).routes, [
+        kept,
+      ]);
+    } finally {
+      t1.done();
     }
   },
 );
