@@ -1134,7 +1134,7 @@ describe("every git the workflows run goes through their host-git.mjs", () => {
     const layer = source(WORKFLOWS_LAYER);
     assert.match(
       layer,
-      /export const execGit = \(cwd, args, env, done\) =>\s*NodeChildProcess\.execFile\(\s*"git",\s*\[\.\.\.HOST_GIT, \.\.\.args\],\s*\{ cwd, env: hostGitEnv\(cwd, env\) \},\s*done,?\s*\);/,
+      /export const execGit = \(cwd, args, env, done, deadlineMs = GIT_DEADLINE_MS\) =>\s*NodeChildProcess\.execFile\(\s*"git",\s*\[\.\.\.HOST_GIT, \.\.\.args\],\s*\{ cwd, env: hostGitEnv\(cwd, env\), timeout: deadlineMs, killSignal: "SIGKILL" \},/,
     );
     assert.match(
       layer,
