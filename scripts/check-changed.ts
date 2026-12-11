@@ -513,9 +513,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     }
   }
   for (const test of docReaderTests(files)) tests.add(test);
-  // Fork: and the tests that read a changed file by path from elsewhere. A copy of this script without fork/ (its own
-  // tests' fixtures) has none.
-  const readers = new URL("../fork/path-readers.ts", import.meta.url);
+  // Fork: and the tests that read a changed file by path from elsewhere. A copy of this script without the fork's
+  // module (its own tests' fixtures) has none.
+  const readers = new URL("./path-readers.fork.mjs", import.meta.url);
   if (yield* fs.exists(yield* path.fromFileUrl(readers))) {
     const fork: {
       readonly pathReaderTests: (

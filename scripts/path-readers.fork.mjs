@@ -17,7 +17,8 @@ const QUOTED = /(\bfrom\s+|\bimport\s*\(\s*|\bimport\s+)?["'`]([^"'`\s$]+)["'`]/
  * "./x.mjs", …))`, a script a test spawns, a path from the repository's root. check:changed runs the tests beside a
  * changed file; these read it from elsewhere, and CI would otherwise be the first to run them. Repository-relative.
  */
-export function pathReaderTests(root: string, files: ReadonlyArray<string>): ReadonlyArray<string> {
+/** @param {string} root @param {ReadonlyArray<string>} files @returns {ReadonlyArray<string>} */
+export function pathReaderTests(root, files) {
   const changed = new Set(files.filter((file) => CODE.test(file)));
   const names = [...new Set([...changed].map((file) => NodePath.posix.basename(file)))];
   if (names.length === 0) return [];
@@ -34,16 +35,16 @@ export function pathReaderTests(root: string, files: ReadonlyArray<string>): Rea
     ],
     { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
   );
-  const found = new Set<string>();
+  const found = new Set();
   for (const test of grep.stdout.split("\n").filter(Boolean)) {
     if (changed.has(test) || FILTERED.has(test) || !NodeFS.existsSync(NodePath.join(root, test)))
       continue;
     const source = NodeFS.readFileSync(NodePath.join(root, test), "utf8");
     for (const [, imported, quoted] of source.matchAll(QUOTED)) {
       if (imported !== undefined) continue;
-      const named = quoted!.startsWith(".")
-        ? NodePath.posix.normalize(NodePath.posix.join(NodePath.posix.dirname(test), quoted!))
-        : NodePath.posix.normalize(quoted!);
+      const named = quoted.startsWith(".")
+        ? NodePath.posix.normalize(NodePath.posix.join(NodePath.posix.dirname(test), quoted))
+        : NodePath.posix.normalize(quoted);
       if (changed.has(named)) {
         found.add(test);
         break;
