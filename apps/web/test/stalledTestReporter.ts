@@ -34,6 +34,8 @@ export default class StalledTestReporter {
         `No test reported anything for ${this.stallMs / 1000} s; still running:\n${files}\n`,
       );
     }, this.stallMs);
+    // Never the reason the process stays up: a run that ends without onTestRunEnd still exits.
+    this.timer.unref?.();
   }
 
   onTestModuleStart(module: TestModule): void {
