@@ -190,7 +190,8 @@ const quoted = (path: string) =>
 
 /**
  * The fast-import stream that makes `ref` one commit holding `entries` alone, at `when` (seconds): a file as a blob,
- * 100755 where it's executable, and a link as a link (120000, its target the blob), never what it names.
+ * 100755 where it's executable, and a link as a link (120000, its target the blob), never what it names. It ends by
+ * asking for that commit (get-mark), which fast-import says on its stdout.
  */
 function fastImportStream(
   ref: string,
@@ -199,7 +200,7 @@ function fastImportStream(
 ): Buffer {
   const parts: Array<Buffer> = [
     Buffer.from(
-      `reset ${ref}\ncommit ${ref}\ncommitter invz <invz@localhost> ${when} +0000\ndata 0\n`,
+      `reset ${ref}\ncommit ${ref}\nmark :1\ncommitter invz <invz@localhost> ${when} +0000\ndata 0\n`,
     ),
   ];
   for (const entry of entries) {
@@ -208,6 +209,7 @@ function fastImportStream(
     parts.push(Buffer.from(`M ${mode} inline ${quoted(entry.path)}\ndata ${data.length}\n`), data);
     parts.push(Buffer.from("\n"));
   }
+  parts.push(Buffer.from("get-mark :1\n"));
   return Buffer.concat(parts);
 }
 
@@ -215,7 +217,8 @@ const REF = /^refs\/[A-Za-z0-9._/-]+$/;
 
 /**
  * `entries` imported into the host's own repository at `gitDir` as `ref`'s one commit, at `when` (seconds), replacing
- * what `ref` named: its tree, or why they weren't.
+ * what `ref` named: the commit fast-import wrote and its tree, never `ref` read back, which another capture to it may
+ * have moved since; or why they weren't.
  */
 export const importEntries = Effect.fnUntraced(function* (
   gitDir: string,
@@ -245,16 +248,29 @@ export const importEntries = Effect.fnUntraced(function* (
       reason: `fast-import refused it: ${imported.stderr.trim()}`,
     } as const;
   }
-  const tree = yield* git(gitDir, ["rev-parse", "--verify", `${ref}^{tree}`]);
+  const commit = imported.stdout.toString("utf8").trim();
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) {
+    return {
+      kind: "refused",
+      reason: `fast-import named no commit for ${ref}: ${commit}`,
+    } as const;
+  }
+  const tree = yield* git(gitDir, [
+    "rev-parse",
+    "--verify",
+    "--end-of-options",
+    `${commit}^{tree}`,
+  ]);
   if (tree.code !== 0) {
     return { kind: "refused", reason: `${ref} wasn't made: ${tree.stderr.trim()}` } as const;
   }
-  return { kind: "imported", tree: tree.stdout.toString("utf8").trim() } as const;
+  return { kind: "imported", commit, tree: tree.stdout.toString("utf8").trim() } as const;
 });
 
 /**
  * The working tree of `project` captured into the host's own repository at `gitDir` as `ref`'s one commit: read as data
- * (vmWorkTree.ts), then imported, so git never reads the project itself. Its tree and what was skipped, or why not.
+ * (vmWorkTree.ts), then imported, so git never reads the project itself. Its commit, tree and what was skipped, or why
+ * not.
  */
 export const captureWorkTree = Effect.fnUntraced(function* (input: {
   readonly gitDir: string;
@@ -272,7 +288,12 @@ export const captureWorkTree = Effect.fnUntraced(function* (input: {
   if (walk.kind === "refused") return walk;
   const imported = yield* importEntries(input.gitDir, input.ref, walk.entries, input.when);
   if (imported.kind === "refused") return imported;
-  return { kind: "captured", tree: imported.tree, skipped: walk.skipped } as const;
+  return {
+    kind: "captured",
+    commit: imported.commit,
+    tree: imported.tree,
+    skipped: walk.skipped,
+  } as const;
 });
 
 // Over git's command line for a fetch from a VM: its helper the one protocol, and nothing a VM could send that the host
