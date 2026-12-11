@@ -1876,6 +1876,12 @@ NodeTest.test(
       // As git 2.48's worktree.useRelativePaths writes it.
       linkedWorktree(t1, "wt2", "../../../proj/.git/worktrees/wt2");
       NodeFS.writeFileSync(`${project}/.git/HEAD`, "ref: refs/heads/main\n");
+      // As git keeps a repository: HEAD, objects and refs in .git, and HEAD and refs again in its logs.
+      for (const folder of ["objects/pack", "refs/heads", "logs/refs/heads"]) {
+        NodeFS.mkdirSync(`${project}/.git/${folder}`, { recursive: true });
+      }
+      NodeFS.writeFileSync(`${project}/.git/refs/heads/main`, `${"a".repeat(40)}\n`);
+      NodeFS.writeFileSync(`${project}/.git/logs/HEAD`, "");
       const broker = await t1.start();
       const { reply } = await talk(t1.socketPath, [line({ op: "ensure", project })], { end: true });
       NodeAssert.deepEqual(await broker.exits, [0], broker.log());
@@ -1929,6 +1935,17 @@ NodeTest.test(
     const put = (path: string, text: string) => {
       NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
       NodeFS.writeFileSync(path, text);
+    };
+    // A bare repository as git init makes one, whose config has git, run in it, take its parent for a worktree and run
+    // a program of the VM's.
+    const bare = (path: string) => {
+      put(`${path}/HEAD`, "ref: refs/heads/main\n");
+      NodeFS.mkdirSync(`${path}/objects`);
+      NodeFS.mkdirSync(`${path}/refs`);
+      put(
+        `${path}/config`,
+        "[core]\n\tbare = false\n\tworktree = ..\n\tfsmonitor = touch /tmp/run-me; false\n",
+      );
     };
     const cases: ReadonlyArray<
       readonly [string, (t1: ReturnType<typeof zone>) => void, RegExp, ReadonlyArray<string>?]
@@ -2040,6 +2057,38 @@ NodeTest.test(
         (t1) =>
           put(at(t1, ".worktrees/proj/wt/.git"), `gitdir: ${at(t1, "proj/.git/worktrees/gone")}\n`),
         /\.worktrees\/proj\/wt\/\.git names .*\/worktrees\/gone, not one of the project's worktrees$/,
+      ],
+      [
+        "a bare repository in the project",
+        (t1) => bare(at(t1, "proj/sub/evil")),
+        /proj\/sub\/evil holds HEAD, objects and refs: git run in it would take it for a repository of its own/,
+      ],
+      [
+        "a bare repository in its worktrees folder",
+        (t1) => bare(at(t1, ".worktrees/proj/sub2")),
+        /\.worktrees\/proj\/sub2 holds HEAD, objects and refs: git run in it would take it/,
+      ],
+      [
+        "a folder a commondir makes a repository",
+        (t1) => {
+          // Objects, refs and a config with no HEAD: no repository alone, but the common one of a folder naming it.
+          NodeFS.mkdirSync(at(t1, "proj/common/objects"), { recursive: true });
+          NodeFS.mkdirSync(at(t1, "proj/common/refs"));
+          put(at(t1, "proj/common/config"), "[core]\n\tfsmonitor = touch /tmp/run-me; false\n");
+          put(at(t1, "proj/sub/x/HEAD"), "ref: refs/heads/main\n");
+          put(at(t1, "proj/sub/x/commondir"), "../../common\n");
+        },
+        /proj\/sub\/x holds HEAD and a commondir: git run in it would take it/,
+      ],
+      [
+        "a bare repository in .git",
+        (t1) => bare(at(t1, "proj/.git/lfs/evil")),
+        /proj\/\.git\/lfs\/evil holds HEAD, objects and refs: git run in it would take it/,
+      ],
+      [
+        "a bare repository in a worktree's folder in .git",
+        (t1) => bare(`${linkedWorktree(t1, "wt").admin}/evil`),
+        /\.git\/worktrees\/wt\/evil holds HEAD, objects and refs: git run in it would take it/,
       ],
       ...[
         "rebase-merge/git-rebase-todo",

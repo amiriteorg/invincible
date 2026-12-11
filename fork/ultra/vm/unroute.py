@@ -41,6 +41,19 @@ NOT_IN_GIT = {
 # What an operation in progress keeps in a git folder, the project's or a worktree's, which the VM wrote: what it does
 # next (an exec in a rebase's todo list, say) runs on the host at the user's next --continue.
 IN_PROGRESS = ("rebase-merge", "rebase-apply", "sequencer", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG")
+# The names that make a folder one git, run in it, takes for a repository of its own, and reads the config of: HEAD,
+# with objects and refs, or a commondir naming where they are (setup.c, is_git_directory).
+REPOSITORY = {"HEAD", "objects", "refs", "commondir"}
+
+
+def repository(where, names):
+    """Refused where the folder at where holds names (of REPOSITORY's) that git would take it for a repository by."""
+    if "HEAD" in names and ("commondir" in names or {"objects", "refs"} <= names):
+        held = "HEAD and a commondir" if "commondir" in names else "HEAD, objects and refs"
+        raise Refused(
+            f"{shown(where)} holds {held}: git run in it would take it for a repository of its own, and read a config "
+            "its VM wrote"
+        )
 
 
 def in_progress(fd, where):
@@ -87,28 +100,38 @@ def named_by(fd, name, where, prefix=b""):
     return os.path.realpath(os.path.join(os.fsencode(where), data[len(prefix) :].rstrip(b"\r\n")))
 
 
-def walk_git(fd, where, depth=0, seen=None):
-    """Refused where the .git folder open as fd holds a link, anything but files and folders, or more than can be
-    checked: git would follow a link out of the project, and wait on a FIFO."""
+def walk_git(fd, where, depth=0, seen=None, role="git"):
+    """Refused where the .git folder open as fd holds a link, anything but files and folders, a folder git would take
+    for a repository of its own but .git and its worktrees' folders (role), or more than can be checked: git would
+    follow a link out of the project, wait on a FIFO, and read such a folder's config."""
     seen = seen if seen is not None else [0]
+    names = set()
     with os.scandir(fd) as entries:
         for entry in entries:
             seen[0] += 1
             if seen[0] > GIT_ENTRIES_MAX:
                 raise Refused(f"the .git holds more than {GIT_ENTRIES_MAX} entries, too many to check")
+            if entry.name in REPOSITORY:
+                names.add(entry.name)
             path = f"{where}/{entry.name}"
             if entry.is_symlink():
                 raise Refused(f"{shown(path)} is a symlink, which the host's git would follow out of the project")
             if entry.is_dir(follow_symlinks=False):
                 if depth >= DEPTH_MAX:
                     raise Refused(f"{shown(path)} is more than {DEPTH_MAX} folders deep, too deep to check")
+                # A worktree's folder, in .git/worktrees, is check_git's to check.
+                held = "admin" if role == "worktrees" else None
+                if role == "git" and entry.name == "worktrees":
+                    held = "worktrees"
                 below = os.open(entry.name, LIST, dir_fd=fd)
                 try:
-                    walk_git(below, path, depth + 1, seen)
+                    walk_git(below, path, depth + 1, seen, held)
                 finally:
                     os.close(below)
             elif not entry.is_file(follow_symlinks=False):
                 raise Refused(f"{shown(path)} is neither a file nor a folder")
+    if role not in ("git", "admin"):
+        repository(where, names)
 
 
 def check_git(project, path):
@@ -198,14 +221,18 @@ def check_git_file(fd, where, git_path, admins):
 
 
 def walk_tree(fd, where, git_path, admins, depth=0, seen=None, top=False):
-    """Refused where the project's folders, open as fd, hold a .git but its own or one naming one of its worktrees:
-    the host's git there, or in a submodule the index names, would read a config its VM wrote."""
+    """Refused where the project's folders, open as fd, hold a .git but its own or one naming one of its worktrees, or
+    a folder git would take for a repository of its own: the host's git there, or in a submodule the index names, would
+    read a config its VM wrote."""
     seen = seen if seen is not None else [0]
+    names = set()
     with os.scandir(fd) as entries:
         for entry in entries:
             seen[0] += 1
             if seen[0] > TREE_ENTRIES_MAX:
                 raise Refused(f"the project's folders hold more than {TREE_ENTRIES_MAX} entries, too many to check")
+            if entry.name in REPOSITORY:
+                names.add(entry.name)
             if entry.name == ".git":
                 if not top:
                     check_git_file(fd, where, git_path, admins)
@@ -218,6 +245,7 @@ def walk_tree(fd, where, git_path, admins, depth=0, seen=None, top=False):
                     walk_tree(below, path, git_path, admins, depth + 1, seen)
                 finally:
                     os.close(below)
+    repository(where, names)
 
 
 def check(vm):
