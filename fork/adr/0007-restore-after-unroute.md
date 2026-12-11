@@ -1,6 +1,7 @@
 # 7. A checkpoint restored after a route's removal is fetched into the project first
 
-- **Status:** Proposed (#208). Changes ADR 6's restore after a route's removal.
+- **Status:** Accepted: #208 carried it, merged 11 Dec 2026 at 08:20 UTC. Changes ADR 6's restore after a route's
+  removal.
 - **Decided:** 11 Dec 2026, by the orchestrator, while #208 (ADR 6's PR 1b) was built.
 
 ## Context
@@ -48,3 +49,11 @@ restores any checkpoint: index and worktree.
   `smudge` or `process`, a diff's `command` or `textconv`, a merge's `driver`), so it refuses while one is defined,
   naming the key, and zone setup warns of one. Against a driver defined later, it also refuses a `.gitattributes` in the
   project's folders giving `filter`, `diff`, `merge` or `working-tree-encoding` a value, and any `.lfsconfig`.
+
+## Known limits
+
+- An attribute that runs no program passes: a macro the host's own attributes define (`core.attributesFile`, the
+  system's) setting `working-tree-encoding`, which a `.gitattributes` the VM wrote names, has the host's git re-encode
+  those files once the project is unrouted. It needs no driver, so the config-side refusal doesn't see it, and
+  `unroute.py` reads the names in a `.gitattributes`, not what the host's macros expand them to. No zone defines such
+  a macro (11 Dec 2026).
