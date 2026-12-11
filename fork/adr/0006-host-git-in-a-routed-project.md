@@ -1,6 +1,6 @@
 # 6. Host git in a routed project never opens the VM's .git: the VM is an untrusted git remote
 
-- **Status:** Accepted. Not built yet; no route is turned on until it is.
+- **Status:** Proposed (#199). Not built yet; no route is turned on until it is.
 - **Decided:** 10 Dec 2026, by the orchestrator, from the call counts below, after sandbox step 2b found the host's git
   unsound in a routed project.
 
