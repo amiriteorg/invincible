@@ -74,6 +74,7 @@ import {
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
 import * as ServerConfig from "../config.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
+import * as HostGit from "../fork/hostGit.ts";
 
 const CHECKPOINT_REFS_PREFIX_SLASH = `${CHECKPOINT_REFS_PREFIX}/`;
 
@@ -1610,7 +1611,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             ? commandInput.args
             : ["-c", `core.hooksPath=${limits.hooksPath}`, ...commandInput.args];
         const spawnEnv = { ...env, ...windowsLongPathConfigEnv(hostPlatform, env) };
-        const resolved = yield* resolveSpawnCommand("git", [], { env: spawnEnv });
+        // The fork's: in a repository whose agents run in its microVM, git hardened, or refused (fork/hostGit.ts).
+        const placed = yield* HostGit.placeDriverCall(
+          gitCommandContext(commandInput),
+          { args: spawnArgs, env: spawnEnv },
+          gitConfigEnv,
+        );
+        const resolved = yield* resolveSpawnCommand("git", [], { env: placed.env });
         const spawnError = (cause: unknown) =>
           new GitCommandError({
             ...gitCommandContext(commandInput),
@@ -1621,9 +1628,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         const executable = resolved.shell ? "git" : resolved.command;
         const child = yield* commandSpawner
           .spawn(
-            ChildProcess.make(executable, spawnArgs, {
+            ChildProcess.make(executable, placed.args, {
               cwd: commandInput.cwd,
-              env: spawnEnv,
+              env: placed.env,
               // SIGTERM first lets git remove its lock files; SIGKILL ends one that ignores it.
               forceKillAfter: "1 second",
               ...(runsGitWithoutConsole(hostPlatform, executable, commandInput.args)
