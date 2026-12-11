@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import { ThreadId, type BotsListResult } from "@t3tools/contracts";
 
-import { botFormState, botsRouteProject, botsScreenState } from "./botsScreenModel";
+import { botCardSummary, botFormState, botsRouteProject, botsScreenState } from "./botsScreenModel";
 
 const list: BotsListResult = {
   project: "/repos/web",
@@ -248,5 +248,22 @@ describe("the bot form's state", () => {
       kind: "unavailable",
       message: "bad budget",
     });
+  });
+});
+
+describe("a bot card's summary", () => {
+  const record = {
+    agent: { instanceId: "claude", model: "claude-opus-5-5" },
+    deliver: "answer",
+    listen: false,
+  } as unknown as NonNullable<BotsListResult["bots"][number]["record"]>;
+
+  it("says whether the bot answers only when named, as the web's card does", () => {
+    expect(botCardSummary(record)).toBe(
+      "claude-opus-5-5 · Answers in the room · @mention\u00a0only",
+    );
+    expect(botCardSummary({ ...record, listen: true, deliver: "pr" })).toBe(
+      "claude-opus-5-5 · Opens a pull request · Listening",
+    );
   });
 });

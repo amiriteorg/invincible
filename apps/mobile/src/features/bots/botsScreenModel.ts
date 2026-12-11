@@ -66,6 +66,20 @@ export function botsRouteProject(project: string | undefined): string | null {
 
 type BotRecordOf = NonNullable<BotsListResult["bots"][number]["record"]>;
 
+const DELIVER_LABELS = {
+  answer: "Answers in the room",
+  branch: "Pushes a branch",
+  pr: "Opens a pull request",
+} as const;
+
+/**
+ * A bot card's summary line: its model, what it delivers, and whether it answers unnamed messages. A no-break space
+ * keeps "@mention only" on one line when the summary wraps.
+ */
+export function botCardSummary(record: BotRecordOf): string {
+  return `${record.agent.model} · ${DELIVER_LABELS[record.deliver]} · ${record.listen ? "Listening" : "@mention\u00a0only"}`;
+}
+
 export type BotFormState =
   | { readonly kind: "loading" }
   | { readonly kind: "unavailable"; readonly message: string }

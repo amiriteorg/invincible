@@ -27,7 +27,7 @@ import { useEnvironmentPresentation } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOpenThread } from "../threads/thread-inspector-navigation";
-import { botsRouteProject, botsScreenState } from "./botsScreenModel";
+import { botCardSummary, botsRouteProject, botsScreenState } from "./botsScreenModel";
 import { sendToKeeperlessRoom } from "./roomSend";
 
 export type BotsParams = {
@@ -68,7 +68,7 @@ function BotRow(props: {
         <Text className="text-sm text-danger-foreground">{bot.problems.join(" ")}</Text>
       ) : (
         <>
-          <Text className="text-sm text-foreground-muted">{`${record.agent.model} · ${record.deliver === "answer" ? "Answers in the room" : record.deliver === "branch" ? "Pushes a branch" : "Opens a pull request"}`}</Text>
+          <Text className="text-sm text-foreground-muted">{botCardSummary(record)}</Text>
           {caps === null ? null : <Text className="text-sm text-foreground-muted">{caps}</Text>}
         </>
       )}
