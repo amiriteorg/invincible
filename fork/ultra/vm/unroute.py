@@ -75,6 +75,19 @@ def there(fd, path):
         return False
 
 
+def holds_any(fd, name):
+    """Whether the folder name, under the folder open as fd, holds anything: a link or a file there is the walk's to
+    refuse, or nothing git reads."""
+    if not there(fd, name) or not stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+        return False
+    folder = os.open(name, LIST, dir_fd=fd)
+    try:
+        with os.scandir(folder) as entries:
+            return next(entries, None) is not None
+    finally:
+        os.close(folder)
+
+
 def shown(path):
     return broker.shown(path if isinstance(path, str) else path.decode("utf-8", "replace"), 200)
 
@@ -148,19 +161,16 @@ def check_git(project, path):
             if there(git, name):
                 raise Refused(f"{git_path}/{name} is there: {why}")
         in_progress(git, git_path)
-        if there(git, "modules"):
-            # A link or a file there is the walk's to refuse, or nothing git reads.
-            held = []
-            if stat.S_ISDIR(os.stat("modules", dir_fd=git, follow_symlinks=False).st_mode):
-                modules = os.open("modules", LIST, dir_fd=git)
-                try:
-                    held = os.listdir(modules)
-                finally:
-                    os.close(modules)
-            if held:
+        if holds_any(git, "modules"):
+            raise Refused(
+                f"{git_path}/modules holds a submodule's own git, whose config its VM could write: "
+                "the host's git would read it"
+            )
+        for name in ("remotes", "branches"):
+            if holds_any(git, name):
                 raise Refused(
-                    f"{git_path}/modules holds a submodule's own git, whose config its VM could write: "
-                    "the host's git would read it"
+                    f"{git_path}/{name} isn't empty: the host's git takes a remote its config doesn't name from a "
+                    "file there, which its VM could write, and would fetch from or push to where it says"
                 )
         config = os.open("config", broker.FILE, dir_fd=git)
         try:

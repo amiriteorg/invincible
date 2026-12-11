@@ -1876,8 +1876,9 @@ NodeTest.test(
       // As git 2.48's worktree.useRelativePaths writes it.
       linkedWorktree(t1, "wt2", "../../../proj/.git/worktrees/wt2");
       NodeFS.writeFileSync(`${project}/.git/HEAD`, "ref: refs/heads/main\n");
-      // As git keeps a repository: HEAD, objects and refs in .git, and HEAD and refs again in its logs.
-      for (const folder of ["objects/pack", "refs/heads", "logs/refs/heads"]) {
+      // As git keeps a repository: HEAD, objects and refs in .git, and HEAD and refs again in its logs. An empty
+      // branches folder, as git 2.47's init makes (2.55's makes none).
+      for (const folder of ["objects/pack", "refs/heads", "logs/refs/heads", "branches"]) {
         NodeFS.mkdirSync(`${project}/.git/${folder}`, { recursive: true });
       }
       NodeFS.writeFileSync(`${project}/.git/refs/heads/main`, `${"a".repeat(40)}\n`);
@@ -1974,6 +1975,17 @@ NodeTest.test(
         "a submodule's git",
         (t1) => put(at(t1, "proj/.git/modules/sub/config"), "[core]\n"),
         /proj\/\.git\/modules holds a submodule's own git/,
+      ],
+      [
+        "a remote of the VM's in .git/remotes",
+        (t1) =>
+          put(at(t1, "proj/.git/remotes/origin"), "URL: /evil\nPull: refs/heads/*:refs/heads/*\n"),
+        /proj\/\.git\/remotes isn't empty: the host's git takes a remote its config doesn't name from a file there/,
+      ],
+      [
+        "a remote of the VM's in .git/branches",
+        (t1) => put(at(t1, "proj/.git/branches/origin"), "/evil#main\n"),
+        /proj\/\.git\/branches isn't empty: the host's git takes a remote its config doesn't name/,
       ],
       [
         "an include",
