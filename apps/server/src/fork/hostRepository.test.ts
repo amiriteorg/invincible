@@ -92,9 +92,16 @@ const running = (pid: number) => {
   return state !== "" && !state.startsWith("Z");
 };
 
-/** The test's environment, with git reading the objects in `objects` as a repository's own too. */
+// The tests' own git, on their own repositories alone: none of the caller's GIT_*, and no user's or system's config.
+const OWN_GIT_ENV: NodeJS.ProcessEnv = {
+  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+};
+
+/** The tests' own git's environment, with git reading the objects in `objects` as a repository's own too. */
 const withAlternates = (objects: string) => ({
-  ...process.env,
+  ...OWN_GIT_ENV,
   GIT_ALTERNATE_OBJECT_DIRECTORIES: objects,
 });
 
@@ -103,7 +110,10 @@ const home = () =>
 
 /** The test's own look into a repository. */
 const git = (gitDir: string, ...args: ReadonlyArray<string>) =>
-  NodeChildProcess.execFileSync("git", ["--git-dir", gitDir, ...args], { encoding: "utf8" });
+  NodeChildProcess.execFileSync("git", ["--git-dir", gitDir, ...args], {
+    encoding: "utf8",
+    env: OWN_GIT_ENV,
+  });
 
 /** `ref`'s tree, recursively: each entry's mode, object and path, exactly as named. */
 const treeOf = (gitDir: string, ref: string) =>
@@ -177,7 +187,9 @@ describe("the host's own repository for a routed project", () => {
           ],
         );
         const blob = (id: string) =>
-          NodeChildProcess.execFileSync("git", ["--git-dir", gitDir, "cat-file", "blob", id]);
+          NodeChildProcess.execFileSync("git", ["--git-dir", gitDir, "cat-file", "blob", id], {
+            env: OWN_GIT_ENV,
+          });
         assert.isTrue(blob(tree[1]!.id).equals(Buffer.from([0x2f, 0xff, 0x0a])));
         assert.equal(blob(tree[2]!.id).toString("utf8"), "/etc/passwd");
       }),
@@ -321,7 +333,7 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
         NodeChildProcess.execFileSync(
           "git",
           ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args],
-          { cwd: project, encoding: "utf8" },
+          { cwd: project, encoding: "utf8", env: OWN_GIT_ENV },
         ).trim();
       work("init", "-q", "-b", "main");
       work("commit", "-q", "--allow-empty", "-m", "base");
@@ -367,7 +379,7 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
         NodeChildProcess.execFileSync(
           "git",
           ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args],
-          { cwd: project, encoding: "utf8" },
+          { cwd: project, encoding: "utf8", env: OWN_GIT_ENV },
         ).trim();
       work("init", "-q", "-b", "main");
       work("commit", "-q", "--allow-empty", "-m", "base");
@@ -409,7 +421,12 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
           NodeChildProcess.execFileSync(
             "git",
             ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args],
-            { cwd: project, encoding: "utf8", ...(input === undefined ? {} : { input }) },
+            {
+              cwd: project,
+              encoding: "utf8",
+              env: OWN_GIT_ENV,
+              ...(input === undefined ? {} : { input }),
+            },
           ).trim();
         work(undefined, "init", "-q", "-b", "main");
         // .gitmodules as a link, which git's own index refuses: made by plumbing, as a VM's git could make it.
@@ -443,17 +460,25 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
         assert.equal(git(gitDir, "for-each-ref").trim(), "");
         // The same, unchecked, is taken: it's the check that refuses it.
         const unchecked = NodePath.join(h, "unchecked.git");
-        NodeChildProcess.execFileSync("git", ["init", "-q", "--bare", unchecked]);
-        NodeChildProcess.execFileSync("git", [
-          "-c",
-          "transfer.fsckObjects=false",
-          "--git-dir",
-          unchecked,
-          "fetch",
-          "-q",
-          NodePath.join(project, ".git"),
-          "+refs/heads/*:refs/heads/*",
-        ]);
+        NodeChildProcess.execFileSync("git", ["init", "-q", "--bare", unchecked], {
+          env: OWN_GIT_ENV,
+        });
+        NodeChildProcess.execFileSync(
+          "git",
+          [
+            "-c",
+            "transfer.fsckObjects=false",
+            "-c",
+            "fetch.fsckObjects=false",
+            "--git-dir",
+            unchecked,
+            "fetch",
+            "-q",
+            NodePath.join(project, ".git"),
+            "+refs/heads/*:refs/heads/*",
+          ],
+          { env: OWN_GIT_ENV },
+        );
         assert.notEqual(git(unchecked, "for-each-ref").trim(), "");
       }),
   );
@@ -461,7 +486,7 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
   it("its config allows no transport but invz's own: without that allowance, git refuses invz", () => {
     const h = home();
     const gitDir = NodePath.join(h, "host.git");
-    NodeChildProcess.execFileSync("git", ["init", "-q", "--bare", gitDir]);
+    NodeChildProcess.execFileSync("git", ["init", "-q", "--bare", gitDir], { env: OWN_GIT_ENV });
     const ran = NodeChildProcess.spawnSync(
       "git",
       [
@@ -475,7 +500,7 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
         "invz::/p",
         "+refs/heads/*:refs/x/*",
       ],
-      { encoding: "utf8" },
+      { encoding: "utf8", env: OWN_GIT_ENV },
     );
     assert.notEqual(ran.status, 0);
     assert.match(ran.stderr, /transport 'invz' not allowed/);
@@ -493,7 +518,12 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
             NodeChildProcess.execFileSync(
               "git",
               ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args],
-              { cwd, encoding: "utf8", ...(input === undefined ? {} : { input }) },
+              {
+                cwd,
+                encoding: "utf8",
+                env: OWN_GIT_ENV,
+                ...(input === undefined ? {} : { input }),
+              },
             ).trim();
           NodeFS.mkdirSync(outside);
           sh(outside, undefined, "init", "-q", "-b", "main");
@@ -558,20 +588,27 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
           const routeFile = NodePath.join(h, "vm-route.json");
           NodeFS.writeFileSync(routeFile, JSON.stringify({ confine: CONFINE, hide: [outside] }));
           const has = (gitDir: string, object: string) =>
-            NodeChildProcess.spawnSync("git", ["--git-dir", gitDir, "cat-file", "-e", object])
-              .status === 0;
+            NodeChildProcess.spawnSync("git", ["--git-dir", gitDir, "cat-file", "-e", object], {
+              env: OWN_GIT_ENV,
+            }).status === 0;
           for (const project of [linked, alternate, common]) {
             // The host's git reading the VM's .git itself, as before ADR 6, takes the secret from outside.
             const direct = NodePath.join(h, `direct-${NodePath.basename(project)}.git`);
-            NodeChildProcess.execFileSync("git", ["init", "-q", "--bare", direct]);
-            NodeChildProcess.spawnSync("git", [
-              "--git-dir",
-              direct,
-              "fetch",
-              "-q",
-              NodePath.join(project, ".git"),
-              "+refs/heads/*:refs/heads/*",
-            ]);
+            NodeChildProcess.execFileSync("git", ["init", "-q", "--bare", direct], {
+              env: OWN_GIT_ENV,
+            });
+            NodeChildProcess.spawnSync(
+              "git",
+              [
+                "--git-dir",
+                direct,
+                "fetch",
+                "-q",
+                NodePath.join(project, ".git"),
+                "+refs/heads/*:refs/heads/*",
+              ],
+              { env: OWN_GIT_ENV },
+            );
             assert.isTrue(has(direct, secret), `${project}: the host's own git read the secret`);
             // Through the VM, which can't see outside: the secret never reaches the host, and what it took is whole.
             const gitDir = hostRepositoryPath(h, project);
@@ -626,7 +663,7 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
           NodeChildProcess.execFileSync(
             "git",
             ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args],
-            { cwd: project, encoding: "utf8" },
+            { cwd: project, encoding: "utf8", env: OWN_GIT_ENV },
           ).trim();
         work("init", "-q", "-b", "main");
         work("commit", "-q", "--allow-empty", "-m", "base");
@@ -703,23 +740,28 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
       Effect.gen(function* () {
         const vm = vmServing(SILENT_CLIENT);
         yield* makeHostRepository(vm.gitDir, "sha1");
-        const socket = told(vm.h);
-        const fetching = yield* fetchFromVm({
-          gitDir: vm.gitDir,
-          project: "/p",
-          routeFile: socket.path,
-          helpers: vm.helpers,
-          deadline: "1 minute",
-          maxBytes: 1 << 20,
-        }).pipe(Effect.forkChild({ startImmediately: true }));
-        const pid = yield* Effect.promise(() => socket.pid);
-        yield* TestClock.adjust("1 minute");
-        assert.deepStrictEqual(yield* Fiber.join(fetching), {
-          kind: "refused",
-          reason: "the VM's commits weren't fetched within 60000 ms",
-        });
-        assert.isFalse(running(pid), `client.py, ${pid}, still runs`);
-        socket.close();
+        yield* Effect.acquireUseRelease(
+          Effect.sync(() => told(vm.h)),
+          (socket) =>
+            Effect.gen(function* () {
+              const fetching = yield* fetchFromVm({
+                gitDir: vm.gitDir,
+                project: "/p",
+                routeFile: socket.path,
+                helpers: vm.helpers,
+                deadline: "1 minute",
+                maxBytes: 1 << 20,
+              }).pipe(Effect.forkChild({ startImmediately: true }));
+              const pid = yield* Effect.promise(() => socket.pid);
+              yield* TestClock.adjust("1 minute");
+              assert.deepStrictEqual(yield* Fiber.join(fetching), {
+                kind: "refused",
+                reason: "the VM's commits weren't fetched within 60000 ms",
+              });
+              assert.isFalse(running(pid), `client.py, ${pid}, still runs`);
+            }),
+          (socket) => Effect.sync(() => socket.close()),
+        );
       }),
   );
 
@@ -727,18 +769,23 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
     Effect.gen(function* () {
       const vm = vmServing(SILENT_CLIENT);
       yield* makeHostRepository(vm.gitDir, "sha1");
-      const socket = told(vm.h);
-      const fetching = yield* fetchFromVm({
-        gitDir: vm.gitDir,
-        project: "/p",
-        routeFile: socket.path,
-        helpers: vm.helpers,
-        ...ROOMY_FETCH,
-      }).pipe(Effect.forkChild({ startImmediately: true }));
-      const pid = yield* Effect.promise(() => socket.pid);
-      yield* Fiber.interrupt(fetching);
-      assert.isFalse(running(pid), `client.py, ${pid}, still runs`);
-      socket.close();
+      yield* Effect.acquireUseRelease(
+        Effect.sync(() => told(vm.h)),
+        (socket) =>
+          Effect.gen(function* () {
+            const fetching = yield* fetchFromVm({
+              gitDir: vm.gitDir,
+              project: "/p",
+              routeFile: socket.path,
+              helpers: vm.helpers,
+              ...ROOMY_FETCH,
+            }).pipe(Effect.forkChild({ startImmediately: true }));
+            const pid = yield* Effect.promise(() => socket.pid);
+            yield* Fiber.interrupt(fetching);
+            assert.isFalse(running(pid), `client.py, ${pid}, still runs`);
+          }),
+        (socket) => Effect.sync(() => socket.close()),
+      );
     }),
   );
 
@@ -817,6 +864,7 @@ describe("a checkpoint the archive holds, once its project is unrouted", () => {
         NodeChildProcess.execFileSync("git", [...identity, ...args], {
           cwd: project,
           encoding: "utf8",
+          env: OWN_GIT_ENV,
         }).trim();
       work("init", "-q", "-b", "main");
       NodeFS.writeFileSync(NodePath.join(project, "a.txt"), "one\n");
@@ -848,6 +896,7 @@ describe("a checkpoint the archive holds, once its project is unrouted", () => {
         {
           cwd: project,
           encoding: "utf8",
+          env: OWN_GIT_ENV,
         },
       );
       assert.notEqual(unfetched.status, 0);
@@ -874,7 +923,7 @@ describe("a checkpoint the archive holds, once its project is unrouted", () => {
       const h = home();
       const project = NodePath.join(h, "project");
       NodeFS.mkdirSync(project);
-      NodeChildProcess.execFileSync("git", ["init", "-q", project]);
+      NodeChildProcess.execFileSync("git", ["init", "-q", project], { env: OWN_GIT_ENV });
       const archive = hostRepositoryPath(h, project);
       yield* makeHostRepository(archive, "sha1");
       for (const ref of ["HEAD", "refs/../x", "-c", "refs/t3/a b"]) {
