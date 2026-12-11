@@ -9,8 +9,10 @@
 ADR 5 sends a routed project's agents to its microVM, which writes the project as the zone's user: all of `.git` but
 the config, hooks and info that #180's broker pins read-only. The host still runs git there: T3's own (the diff panel,
 checkpoints and status, commits from the UI, a thread's `git worktree add`) and the workflows' (fetches, worktrees,
-merges, pushes). Sandbox step 2b tells that git its repository as checked, runs no hook or program a config names, and
-refuses what the VM could have pointed elsewhere. It found two things it can't close that way, each shown on git 2.55.0:
+merges, pushes). Sandbox step 2b tells that git its repository as checked, runs no hook from a hooks folder and none of
+the programs its hardened list covers that a config names (T3's turns off the hooks a config names too; the workflows'
+doesn't yet, PR 4 below), and refuses what the VM could have pointed elsewhere. It found two things it can't close that
+way, each shown on git 2.55.0:
 
 - **Links.** Git follows a link the VM makes in `.git`. The host's fetch overwrote the file a `FETCH_HEAD` link named;
   its commit appended a reflog line through a linked `logs/HEAD`; a linked `refs/heads` or `objects`, or an alternates

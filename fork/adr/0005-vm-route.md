@@ -79,8 +79,9 @@ its settings, which changes the shape of its launch.
   link in it. So nothing the route can't take runs on the host. **By #180:** `.git` itself, its config, hooks and info
   pinned read-only for the VM. **By sandbox step 2b:**
   - The host's git in a routed project, T3's own (VcsProcess's calls and the driver's: the diff panel, commits from the
-    UI, a thread's `git worktree add`) and the workflows', is told its repository as checked, runs no hook (those a
-    config names included) and none of the programs a config could name that the hardened list covers, keeps the host's
+    UI, a thread's `git worktree add`) and the workflows', is told its repository as checked, runs no hook from a hooks
+    folder (T3's turns off those a config names too; the workflows' doesn't yet, ADR 6's PR 4) and none of the programs
+    a config could name that the hardened list covers, keeps the host's
     own credential helpers and ssh command (never the repository's), with attributes from the empty tree; or is refused
     (a main repository's `commondir`, from which git takes refs whatever it's told, or a linked `.git/worktrees`, for
     every call, `git worktree add` among them; `alternates` in `objects/info`, through which git reads another
