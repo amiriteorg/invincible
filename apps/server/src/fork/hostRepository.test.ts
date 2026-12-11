@@ -182,6 +182,47 @@ describe("the host's own repository reads no user's or system's config", () => {
   );
 });
 
+describe("the host's own repository takes none of the caller's GIT_* environment", () => {
+  // Each changes what git init makes, one way each: a template copied in, the default branch, shared permissions.
+  const h = home();
+  const templates = NodePath.join(h, "templates");
+  const set = {
+    GIT_TEMPLATE_DIR: templates,
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "init.defaultBranch",
+    GIT_CONFIG_VALUE_0: "from-count",
+    GIT_CONFIG_PARAMETERS: "'core.sharedrepository'='0666'",
+  };
+  const before = Object.fromEntries(Object.keys(set).map((name) => [name, process.env[name]]));
+  beforeAll(() => {
+    NodeFS.mkdirSync(templates);
+    NodeFS.writeFileSync(NodePath.join(templates, "from-template-dir"), "x\n");
+    Object.assign(process.env, set);
+  });
+  afterAll(() => {
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+
+  it.effect("no template, config or setting of theirs reaches what git makes there", () =>
+    Effect.gen(function* () {
+      const gitDir = hostRepositoryPath(h, "/p");
+      assert.equal((yield* makeHostRepository(gitDir, "sha1")).kind, "made");
+      const text = (name: string) => NodeFS.readFileSync(NodePath.join(gitDir, name), "utf8");
+      assert.deepStrictEqual(
+        {
+          template: NodeFS.existsSync(NodePath.join(gitDir, "from-template-dir")),
+          defaultBranch: text("HEAD").includes("from-count"),
+          shared: text("config").includes("shared"),
+        },
+        { template: false, defaultBranch: false, shared: false },
+      );
+    }),
+  );
+});
+
 describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repository", () => {
   it.effect("through invz:: alone: its branches and HEAD, no tag, every object checked", () =>
     Effect.gen(function* () {

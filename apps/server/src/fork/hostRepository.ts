@@ -32,20 +32,15 @@ const HARDENED = [
 ] as const;
 
 /**
- * The environment of git in the host's own repository `gitDir`: told it, nothing that points it elsewhere, and no config
- * but its own (no user's or system's, so no hook one names runs).
+ * The environment of git in the host's own repository `gitDir`: told it, and no config but its own (no user's or system's,
+ * so no hook one names runs). None of the caller's GIT_*: no config they carry (GIT_CONFIG_COUNT and its keys,
+ * GIT_CONFIG_PARAMETERS), templates, protocols allowed or repository named elsewhere. Only what's set here.
  */
 const environmentFor = (gitDir: string): NodeJS.ProcessEnv => ({
-  ...process.env,
+  ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_DIR: gitDir,
-  GIT_WORK_TREE: undefined,
-  GIT_COMMON_DIR: undefined,
-  GIT_INDEX_FILE: undefined,
-  GIT_OBJECT_DIRECTORY: undefined,
-  GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
-  GIT_CONFIG: undefined,
   GIT_CEILING_DIRECTORIES: NodePath.dirname(gitDir),
 });
 
