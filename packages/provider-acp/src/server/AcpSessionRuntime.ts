@@ -1536,7 +1536,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         });
   const agentScope = yield* AgentScope;
   const scopedLaunch =
-    linuxCgroupLease !== undefined || spawnCommand.shell
+    linuxCgroupLease !== undefined
       ? undefined
       : yield* agentScope.wrap({
           command: spawnCommand.command,
@@ -1547,8 +1547,11 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
           cwd: options.spawn.cwd ?? options.cwd,
           agent: options.spawn.agent,
         });
+  // A shell launch (a Windows .cmd) keeps its command line; its scope can only hold it once it runs.
   const scopedSpawnCommand =
-    scopedLaunch === undefined ? spawnCommand : { ...scopedLaunch, shell: false };
+    scopedLaunch === undefined || spawnCommand.shell
+      ? spawnCommand
+      : { ...scopedLaunch, shell: false };
   // The MCP servers a scope lets this launch's sessions have, by name (a project's microVM: its route's), or any.
   const mcpAllowed = scopedLaunch?.mcpServers;
   // Finalizers run in reverse order: reap detached work after terminating the agent.
@@ -1600,6 +1603,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
 
   // Detached children can keep stdout open, delaying protocol termination.
   if (scopeUnit !== undefined) {
+    yield* agentScope.hold(scopeUnit, child.pid);
     yield* child.exitCode.pipe(
       Effect.matchEffect({ onFailure: () => stopScope, onSuccess: () => stopScope }),
       Effect.forkIn(runtimeScope),
