@@ -754,7 +754,9 @@ an agent there reaches that project and nothing else of the zone: not its databa
   descriptor: 2b's full check of its `.git`, and what the host's git, unhardened once the route is gone, would take from
   the VM: a `.git` of its own anywhere in the project's folders or worktrees, or a folder git would take for a
   repository (`HEAD` with `objects` and `refs`, or a `commondir`), a `config.worktree`, a submodule's git, a remote in
-  `.git/remotes` or `.git/branches`, an operation in progress. Only then is the route file written again, whole, at its
+  `.git/remotes` or `.git/branches`, an operation in progress, a `.gitattributes` (or `.git/info/attributes`) naming
+  `filter`, `diff`, `merge` or `working-tree-encoding`, which would have the host's git run its own drivers by the
+  VM's choice, and any `.lfsconfig`. Only then is the route file written again, whole, at its
   owner, group and mode; anything else is refused, saying what (exit 78), and the route stays. Once the new file is in
   place, a failure after (syncing it, reading it back) says the route is out (exit 74). The zone's own git takes no
   bare repository it isn't named (`safe.bareRepository=explicit`, set by `setup.sh`). A checkpoint the host's
