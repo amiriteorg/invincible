@@ -71,9 +71,9 @@ export async function sendToKeeperlessRoom(input: {
       }
       runId = result.runId;
       if (result.postError !== undefined && result.runId !== undefined) {
-        input.alert(
-          BOT_ROOM_POST_WARNING_TITLE,
-          roomPostWarningCopy(result.runId, result.postError),
+        warnIfRoomPostFailed(
+          { runId: result.runId, posted: false, postError: result.postError },
+          input.alert,
         );
       }
       return true;
@@ -84,6 +84,16 @@ export async function sendToKeeperlessRoom(input: {
     pendingKey: sent ? null : pending,
     ...(sent && runId !== undefined ? { runId } : {}),
   };
+}
+
+/** A room send whose run started but whose post didn't reach the room thread says so, as the web's Bots panel does. */
+export function warnIfRoomPostFailed(
+  sent: { readonly runId: string; readonly posted?: boolean; readonly postError?: string },
+  alert: (title: string, detail: string) => void,
+): void {
+  if (sent.posted === false && sent.postError !== undefined) {
+    alert(BOT_ROOM_POST_WARNING_TITLE, roomPostWarningCopy(sent.runId, sent.postError));
+  }
 }
 
 /** The project root a composer send goes to as a room message, or null for an ordinary send. */

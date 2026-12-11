@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { draftHasNonText, keeperlessRoomProject, sendToKeeperlessRoom } from "./roomSend";
+import {
+  draftHasNonText,
+  keeperlessRoomProject,
+  sendToKeeperlessRoom,
+  warnIfRoomPostFailed,
+} from "./roomSend";
 
 const ports = (overrides: Partial<Parameters<typeof sendToKeeperlessRoom>[0]> = {}) => {
   const log: Array<string> = [];
@@ -149,5 +154,19 @@ describe("the phone composer's room branch", () => {
     expect(draftHasNonText({ attachments: [], context: undefined })).toBe(false);
     expect(draftHasNonText({ attachments: [{}], context: undefined })).toBe(true);
     expect(draftHasNonText({ attachments: [], context: {} })).toBe(true);
+  });
+});
+
+describe("a Stop sent from the Bots screen", () => {
+  it("warns, as a message does, when its run started but its post didn't reach the room", () => {
+    const log: Array<string> = [];
+    const alert = (title: string, detail: string) => log.push(`${title}:${detail}`);
+    warnIfRoomPostFailed({ runId: "run-1" }, alert);
+    warnIfRoomPostFailed({ runId: "run-2", posted: true }, alert);
+    expect(log).toEqual([]);
+    warnIfRoomPostFailed({ runId: "run-3", posted: false, postError: "room thread locked" }, alert);
+    expect(log).toEqual([
+      "Room message started, but thread post failed:Room run run-3 started, but posting to the room thread failed: room thread locked",
+    ]);
   });
 });

@@ -33,7 +33,7 @@ import {
   botsScreenState,
   roomSentSummary,
 } from "./botsScreenModel";
-import { sendToKeeperlessRoom } from "./roomSend";
+import { sendToKeeperlessRoom, warnIfRoomPostFailed } from "./roomSend";
 
 export type BotsParams = {
   readonly environmentId: string;
@@ -236,6 +236,7 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
           summary: roomSentSummary({ kind: "stop", bot: botName }),
           runId: result.value.runId,
         });
+        warnIfRoomPostFailed(result.value, (title, detail) => Dialog.alert(title, detail));
       }
       query.refresh();
     });
