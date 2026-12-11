@@ -15,6 +15,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import { hostWorkRefusal } from "./vmScope.ts";
 import { readWorkTree, type WorkTreeBounds, type WorkTreeEntry } from "./vmWorkTree.ts";
 
 /** Where the host's own repository for `project`, a real path, lives in the zone's `home`: named by the path's hash. */
@@ -353,7 +354,8 @@ const ARCHIVE_FETCH = [
 /**
  * `ref` from the host's own repository at `gitDir` (the archive, once the project is unrouted: fork/adr/0006) fetched
  * into `project`'s own repository as the same ref, by path, hardened as a fetch from a VM is, every object checked: so a
- * restore of it, staged too, runs there as T3's does in any project, and leaves a repository git can commit in.
+ * restore of it, staged too, runs there as T3's does in any project, and leaves a repository git can commit in. Refused
+ * while the zone's route file routes the project, or can't say it doesn't: its `.git` is then the VM's.
  */
 export const fetchFromArchive = Effect.fnUntraced(function* (input: {
   readonly gitDir: string;
@@ -363,6 +365,13 @@ export const fetchFromArchive = Effect.fnUntraced(function* (input: {
 }) {
   if (!REF.test(input.ref) || input.ref.includes("..")) {
     return { kind: "refused", reason: `${input.ref} isn't a ref the archive gives` } as const;
+  }
+  const routed = yield* hostWorkRefusal(input.project);
+  if (routed !== null) {
+    return {
+      kind: "refused",
+      reason: `nothing is fetched from the archive into ${input.project} while it may be routed: ${routed}`,
+    } as const;
   }
   const deadline = Duration.fromInputUnsafe(input.deadline);
   const run = yield* git(NodePath.join(input.project, ".git"), [

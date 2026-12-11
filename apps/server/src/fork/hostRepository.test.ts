@@ -20,6 +20,7 @@ import {
   importEntries,
   makeHostRepository,
 } from "./hostRepository.ts";
+import { RouteOwner, RouteTop } from "./vmScope.ts";
 
 const LINUX = HostProcess.Platform.defaultValue() === "linux";
 const REPO = NodePath.resolve(import.meta.dirname, "../../../..");
@@ -943,6 +944,67 @@ describe("a checkpoint the archive holds, once its project is unrouted", () => {
       assert.equal(NodeFS.readFileSync(NodePath.join(project, "b.txt"), "utf8"), "new\n");
       work("fsck", "--strict", "--no-dangling");
     }),
+  );
+
+  it.effect(
+    "while the zone's route file routes its project, or can't be read, nothing is fetched into it",
+    () =>
+      Effect.gen(function* () {
+        const h = home();
+        const project = NodePath.join(h, "project");
+        NodeFS.mkdirSync(project);
+        NodeChildProcess.execFileSync("git", ["init", "-q", project], { env: OWN_GIT_ENV });
+        const archive = hostRepositoryPath(h, project);
+        yield* makeHostRepository(archive, "sha1");
+        const ref = "refs/t3/checkpoints/thread/turn/1";
+        const content = Buffer.from("one\n");
+        const imported = yield* importEntries(
+          archive,
+          ref,
+          [{ kind: "file", path: "a.txt", executable: false, content }],
+          0,
+        );
+        assert.equal(imported.kind, "imported", JSON.stringify(imported));
+        const client = NodePath.join(h, "client.py");
+        NodeFS.writeFileSync(client, "# the broker's client\n", { mode: 0o644 });
+        const routeFile = NodePath.join(h, "vm-route.json");
+        const route = (routes: ReadonlyArray<unknown>) =>
+          NodeFS.writeFileSync(
+            routeFile,
+            JSON.stringify({ client, socket: NodePath.join(h, "vm.sock"), routes }),
+            { mode: 0o644 },
+          );
+        const fetch = fetchFromArchive({
+          gitDir: archive,
+          project,
+          ref,
+          deadline: "1 minute",
+        }).pipe(
+          Effect.provideService(HostProcess.Environment, {
+            ...process.env,
+            INVAPP_VM_ROUTE: routeFile,
+          }),
+          Effect.provideService(RouteOwner, NodeOS.userInfo().uid),
+          Effect.provideService(RouteTop, h),
+        );
+        const why = (done: { readonly kind: string; readonly reason?: string }) =>
+          done.kind === "refused" ? (done.reason ?? "") : done.kind;
+        route([{ project, argv: ["true"] }]);
+        assert.match(
+          why(yield* fetch),
+          /^nothing is fetched from the archive into .*\/project while it may be routed: .*\/project is .*\/project's, whose agents run in its microVM$/,
+        );
+        NodeFS.chmodSync(routeFile, 0o666);
+        assert.match(
+          why(yield* fetch),
+          /while it may be routed: .*vm-route\.json is root's, but others/,
+        );
+        assert.equal(git(NodePath.join(project, ".git"), "for-each-ref").trim(), "");
+        // Unrouted, it is.
+        NodeFS.chmodSync(routeFile, 0o644);
+        route([]);
+        assert.deepStrictEqual(yield* fetch, { kind: "fetched" });
+      }),
   );
 
   it.effect("a ref the archive doesn't give is refused, and nothing is fetched", () =>
