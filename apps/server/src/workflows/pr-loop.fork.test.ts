@@ -62,6 +62,10 @@ const setup = Effect.fn("prLoopForkTest.setup")(function* (
   options: {
     /** The agent pushes one more commit as it opens the pull request, one the checks never saw. */
     readonly openPushesUnchecked?: boolean;
+    /** Files the agent's work commits besides the one the checks look for. */
+    readonly workFiles?: ReadonlyArray<string>;
+    /** The base branch the pull request the agent opens says it targets; main. */
+    readonly prBase?: string;
   } = {},
 ) {
   const home = yield* Effect.acquireRelease(
@@ -136,6 +140,13 @@ const setup = Effect.fn("prLoopForkTest.setup")(function* (
   // passes on any other.
   const pulls = new Map<string, { readonly branch: string; readonly failsOn: string | null }>();
   const headOf = (branch: string) => git(origin, "rev-parse", `refs/heads/${branch}`);
+  const acted: Array<{
+    readonly url: string;
+    readonly action: string;
+    readonly method?: string;
+    readonly head?: string;
+    readonly base?: string;
+  }> = [];
   const forge = WorkflowForge.of({
     ...unavailable,
     pullRequests: {
@@ -151,6 +162,7 @@ const setup = Effect.fn("prLoopForkTest.setup")(function* (
             number: 1,
             state: "open",
             headBranch: pull.branch,
+            baseBranch: options.prBase ?? "main",
             headSha,
             mergeability: "mergeable",
             checks: [
@@ -162,6 +174,21 @@ const setup = Effect.fn("prLoopForkTest.setup")(function* (
               },
             ],
           } as never;
+        }),
+      act: (address, action, actOptions) =>
+        Effect.sync(() => {
+          const url = (address as { readonly url: string }).url;
+          acted.push({
+            url,
+            action,
+            ...(actOptions?.mergeMethod === undefined ? {} : { method: actOptions.mergeMethod }),
+            ...(actOptions?.expectedHeadSha === undefined
+              ? {}
+              : { head: actOptions.expectedHeadSha }),
+            ...(actOptions?.expectedBaseBranch === undefined
+              ? {}
+              : { base: actOptions.expectedBaseBranch }),
+          });
         }),
     },
   });
@@ -193,6 +220,7 @@ const setup = Effect.fn("prLoopForkTest.setup")(function* (
         const tree = worktreeOf.get(threadId)!;
         const branch = git(tree, "rev-parse", "--abbrev-ref", "HEAD");
         if (step === "work") {
+          for (const file of options.workFiles ?? []) commit(tree, file, `the task's ${file}`);
           commit(tree, "done", "the task");
         } else if (step === "open") {
           // An agent that pushes all the same, a commit the checks never saw.
@@ -249,7 +277,7 @@ const setup = Effect.fn("prLoopForkTest.setup")(function* (
       Effect.succeed(true),
     ),
   );
-  return { home, project, origin, git, steps, briefs, runtime };
+  return { home, project, origin, git, steps, briefs, acted, runtime };
 });
 
 const start = (project: string, key: string) =>
@@ -314,6 +342,83 @@ describe("the PR loop in the engine", () => {
             "the CI fix",
           );
           assert.isFalse(NodeFS.existsSync(NodePath.join(home, "loop", runId)));
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live(
+    "with the project's delivery setting on, queues auto-merge instead of asking a person",
+    () =>
+      Effect.gen(function* () {
+        const { project, origin, git, acted, runtime } = yield* setup();
+        yield* Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          yield* workflows.storeSet(`delivery/${project}`, { autoMerge: "squash" });
+          const runId = yield* start(project, "auto");
+          const result = yield* ended(runId);
+          assert.equal(result.status, "ready");
+          assert.equal(result.asks, 0);
+          assert.include(result.reason, "auto-merge");
+          // Bound to the head the checks passed: a head pushed after it isn't what the host merges.
+          assert.deepStrictEqual(acted, [
+            {
+              url: "https://github.com/acme/web/pull/1",
+              action: "enable-auto-merge",
+              method: "squash",
+              head: git(origin, "rev-parse", `refs/heads/inv/${runId.slice(0, 12)}`),
+              base: "main",
+            },
+          ]);
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live(
+    "with the setting on, a pull request changing a dependency manifest is still a person's to merge",
+    () =>
+      Effect.gen(function* () {
+        const { project, acted, runtime } = yield* setup({ workFiles: ["package.json"] });
+        yield* Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          yield* workflows.storeSet(`delivery/${project}`, { autoMerge: "squash" });
+          const runId = yield* start(project, "manifest");
+          const waiting = yield* workflows.waitFor(
+            runId,
+            (one) =>
+              (one.status === "waiting" && one.detail === "ready") ||
+              one.endedAt !== null ||
+              one.status === "paused",
+          );
+          assert.equal(waiting.status, "waiting", `${waiting.status}: ${String(waiting.detail)}`);
+          assert.equal(
+            (yield* workflows.get(runId)).questions.find((one) => one.name === "ready")?.kind,
+            "merge",
+          );
+          assert.deepStrictEqual(acted, []);
+          yield* workflows.cancel(runId, "done looking");
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live(
+    "with the setting on, a pull request that targets another base is still a person's to merge",
+    () =>
+      Effect.gen(function* () {
+        const { project, acted, runtime } = yield* setup({ prBase: "release" });
+        yield* Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          yield* workflows.storeSet(`delivery/${project}`, { autoMerge: "squash" });
+          const runId = yield* start(project, "other-base");
+          const waiting = yield* workflows.waitFor(
+            runId,
+            (one) =>
+              (one.status === "waiting" && one.detail === "ready") ||
+              one.endedAt !== null ||
+              one.status === "paused",
+          );
+          assert.equal(waiting.status, "waiting", `${waiting.status}: ${String(waiting.detail)}`);
+          assert.deepStrictEqual(acted, []);
+          yield* workflows.cancel(runId, "done looking");
         }).pipe(Effect.provide(runtime));
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );

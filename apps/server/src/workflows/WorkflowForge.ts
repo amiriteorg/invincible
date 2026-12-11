@@ -328,7 +328,13 @@ export class WorkflowForge extends Context.Service<
       readonly act: (
         pullRequest: PullRequestAddress,
         action: PullRequestAction,
-        options?: { readonly mergeMethod?: PullRequestMergeMethod | undefined },
+        options?: {
+          readonly mergeMethod?: PullRequestMergeMethod | undefined;
+          /** Fork: the head the action is for; the service refuses it once the head has moved. */
+          readonly expectedHeadSha?: string | undefined;
+          /** Fork: the base the action is for; a pull request retargeted since is refused. */
+          readonly expectedBaseBranch?: string | undefined;
+        },
       ) => Effect.Effect<void, WorkflowForgeError>;
     };
   }
@@ -603,11 +609,30 @@ export const layer = Layer.effect(
         }),
         act: Effect.fn("WorkflowForge.pullRequests.act")(function* (pullRequest, action, options) {
           const ref = yield* pullRequestRef(pullRequest);
+          // The host takes no base to pin: read it fresh just before the action, so a retarget since is refused.
+          if (options?.expectedBaseBranch !== undefined) {
+            const detail = yield* pullRequests
+              .detail({ ...ref, allowStale: false })
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new WorkflowForgeError({ reason: "Could not read the pull request", cause }),
+                ),
+              );
+            if (detail.baseBranch !== options.expectedBaseBranch) {
+              return yield* new WorkflowForgeError({
+                reason: `The pull request targets ${detail.baseBranch}, not ${options.expectedBaseBranch}`,
+              });
+            }
+          }
           yield* pullRequests
             .runAction({
               ...ref,
               action,
               ...(options?.mergeMethod === undefined ? {} : { mergeMethod: options.mergeMethod }),
+              ...(options?.expectedHeadSha === undefined
+                ? {}
+                : { expectedHeadSha: options.expectedHeadSha }),
             })
             .pipe(
               Effect.mapError(

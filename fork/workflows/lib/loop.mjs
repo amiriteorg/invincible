@@ -138,3 +138,94 @@ export function reviewBrief({ url }) {
 export function loopLine({ at, run, status, pr, rounds, asks }) {
   return `${JSON.stringify({ at, run, status, pr, rounds, asks })}\n`;
 }
+
+const MERGE_METHODS = ["squash", "merge", "rebase"];
+
+/**
+ * The merge method a project's delivery setting turns auto-merge on with, or null: off. The setting is the workflow
+ * store's `delivery/<project>`, `{ "autoMerge": "squash" }` say, and none is set by default (fork/workflows/TEAM.md).
+ */
+export function autoMergeMethod(setting) {
+  const method = typeof setting === "object" && setting !== null ? setting.autoMerge : undefined;
+  return MERGE_METHODS.includes(method) ? method : null;
+}
+
+const MANIFESTS = new Set([
+  "package.json",
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "pnpm-workspace.yaml",
+  "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
+  "Cargo.toml",
+  "Cargo.lock",
+  "go.mod",
+  "go.sum",
+  "pyproject.toml",
+  "poetry.lock",
+  "uv.lock",
+  "Pipfile",
+  "Pipfile.lock",
+  "Gemfile",
+  "Gemfile.lock",
+  "Podfile",
+  "Podfile.lock",
+  "Package.swift",
+  "Package.resolved",
+  "composer.json",
+  "composer.lock",
+  "build.gradle",
+  "build.gradle.kts",
+  "libs.versions.toml",
+]);
+
+// Release and deploy tooling: anything named for a release, the fork's Mac and zone builds, and upstream's build and
+// signing scripts.
+const RELEASE = [
+  /(?:^|\/)release[^/]*\//i,
+  /release[^/]*$/i,
+  /^fork\/(?:mac|ultra)\//,
+  /^fork\/(?:sync-ultra|release-ultra|mini-build)\.sh$/,
+  /^fork\/check-dist\.mjs$/,
+  /^scripts\/(?:build|sign)-/,
+  /^scripts\/apply-web-brand-assets\.ts$/,
+];
+
+/** Why the pull request `detail` reads isn't into `base`, the branch the run delivered to; null if it is. */
+export function baseRefusal(detail, base) {
+  return detail.baseBranch === base ? null : `it targets ${String(detail.baseBranch)}, not ${base}`;
+}
+
+/**
+ * Why a pull request changing `files` is a person's to merge whatever the setting says, or null: CI and the host's
+ * settings (.github/, scripts/ci/), release tooling, a dependency manifest. A pull request runs its own copy of CI,
+ * so CI can't vouch for these. No files read is a person's too.
+ */
+export function autoMergeRefusal(files) {
+  if (files.length === 0) return "no changed files could be read: a person merges it";
+  for (const file of files) {
+    const name = file.split("/").at(-1);
+    const what = /^\.github\//.test(file)
+      ? "CI or the host's settings"
+      : /^scripts\/ci\//.test(file)
+        ? "CI"
+        : RELEASE.some((pattern) => pattern.test(file))
+          ? "release tooling"
+          : MANIFESTS.has(name) || /^requirements.*\.txt$/.test(name)
+            ? "a dependency manifest"
+            : null;
+    if (what !== null) return `${file} is ${what}: a person merges it`;
+  }
+  return null;
+}
+
+/**
+ * Why `method` can't auto-merge on `host`, null where it can: only GitHub binds a rebase merge to the head the checks
+ * passed; GitLab rebases the source branch first and merges whatever head that left.
+ */
+export function autoMergeHostRefusal(method, host) {
+  return method === "rebase" && host !== "github.com"
+    ? `a rebase merge on ${host} isn't bound to the head the checks passed: a person merges it`
+    : null;
+}
