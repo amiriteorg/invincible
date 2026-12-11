@@ -43,13 +43,16 @@ for entry in $FILES; do
 done
 KNOWN=${1:-}
 sums() { ! [ -L "$1" ] && [ -f "$1" ] && ! untrusted "$1"; }
-if [ -n "$KNOWN" ] && ! sums "$KNOWN"; then
-  echo "install.sh: $KNOWN isn't a file of root's alone" >&2
-  exit 1
-fi
 if [ -n "$KNOWN" ]; then
-  KNOWN="$(cd "$(dirname "$KNOWN")" && pwd -P)/$(basename "$KNOWN")"
-  above "$KNOWN"
+  # Its folder resolved first, and each one on its way checked, then the file there: the one checked is the one read,
+  # whatever a link on the way named meanwhile.
+  folder=$(cd "$(dirname "$KNOWN")" 2> /dev/null && pwd -P) || folder=
+  KNOWN="$folder/$(basename "$KNOWN")"
+  [ -z "$folder" ] || above "$KNOWN"
+  if [ -z "$folder" ] || ! sums "$KNOWN"; then
+    echo "install.sh: $1 isn't a file of root's alone" >&2
+    exit 1
+  fi
 fi
 if { [ -e "$KEPT" ] || [ -L "$KEPT" ]; } && ! sums "$KEPT"; then
   echo "install.sh: $KEPT isn't a file of root's alone" >&2

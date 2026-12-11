@@ -244,3 +244,70 @@ NodeTest.test(
     );
   },
 );
+
+NodeTest.test(
+  "as root: the file of known sums read is the one checked, though a link on its way is pointed elsewhere between",
+  ROOT && LINUX ? {} : { skip: "installing runs as root, on Linux (stat -c)" },
+  () => {
+    const { from, dest } = source();
+    NodeAssert.equal(run(from, dest).status, 0);
+    NodeFS.appendFileSync(NodePath.join(dest, "broker.py"), "# changed by hand\n");
+    const drifted = NodeCrypto.createHash("sha256")
+      .update(NodeFS.readFileSync(NodePath.join(dest, "broker.py")))
+      .digest("hex");
+    const top = NodePath.dirname(dest);
+    // Root's sums, which don't know the hand-changed broker, named through another user's link in a sticky folder.
+    const sums = NodePath.join(top, "sums");
+    NodeFS.mkdirSync(sums, { mode: 0o755 });
+    NodeFS.writeFileSync(NodePath.join(sums, "known.sha256"), `${"0".repeat(64)}  broker.py\n`, {
+      mode: 0o644,
+    });
+    const sticky = NodePath.join(top, "sticky");
+    NodeFS.mkdirSync(sticky);
+    NodeFS.chmodSync(sticky, 0o1777);
+    // That user's own file there, which does.
+    const theirs = NodePath.join(sticky, "known.sha256");
+    NodeFS.writeFileSync(theirs, `${drifted}  broker.py\n`, { mode: 0o644 });
+    NodeFS.chownSync(theirs, 1000, 1000);
+    const link = NodePath.join(sticky, "via");
+    NodeFS.symlinkSync(sums, link);
+    NodeFS.lchownSync(link, 1000, 1000);
+    // As that user could, between install.sh's look at the file and its read: the link pointed at the sticky folder,
+    // when install.sh asks for the folder the file is in.
+    const bin = NodePath.join(top, "bin");
+    NodeFS.mkdirSync(bin);
+    const dirname = NodeChildProcess.spawnSync("sh", ["-c", "command -v dirname"], {
+      encoding: "utf8",
+    });
+    NodeFS.writeFileSync(
+      NodePath.join(bin, "dirname"),
+      [
+        "#!/bin/sh",
+        `if [ "$1" = '${link}/known.sha256' ] && [ ! -e '${top}/pointed' ]; then`,
+        `  touch '${top}/pointed'; ln -sfn '${sticky}' '${link}'`,
+        "fi",
+        `exec ${dirname.stdout.trim()} "$@"`,
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const ran = NodeChildProcess.spawnSync(
+      "bash",
+      [NodePath.join(from, "install.sh"), `${link}/known.sha256`],
+      {
+        encoding: "utf8",
+        env: { PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`, INVZ_VM_LIB: dest },
+      },
+    );
+    NodeAssert.ok(
+      NodeFS.existsSync(NodePath.join(top, "pointed")),
+      "the link was pointed elsewhere",
+    );
+    NodeAssert.equal(ran.status, 1, ran.stderr);
+    NodeAssert.match(ran.stderr, /via\/known\.sha256 isn't a file of root's alone$/m);
+    NodeAssert.match(
+      NodeFS.readFileSync(NodePath.join(dest, "broker.py"), "utf8"),
+      /# changed by hand\n$/,
+    );
+  },
+);
