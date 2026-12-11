@@ -119,7 +119,8 @@ export function makeDevelopmentEnvironmentScript(environment) {
     ["T3CODE_DESKTOP_APP_USER_MODEL_ID", APP_BUNDLE_ID],
   ]
     .filter((entry) => typeof entry[1] === "string" && entry[1].trim().length > 0)
-    // Fork: a link-opened dev bundle runs the rebranded main process, which reads INVAPP_* (fork/rebrand.ts).
+    // Fork: a link-opened dev bundle runs the rebranded main process, which reads INVAPP_* (fork/rebrand.ts); those are
+    // set outright, as dev-electron.mjs does, so an inherited INVAPP_HOME can't point dev at the live home.
     .flatMap(([name, value]) =>
       name.startsWith("T3CODE_")
         ? [
@@ -129,9 +130,10 @@ export function makeDevelopmentEnvironmentScript(environment) {
         : [[name, value]],
     );
   return [
-    ...envEntries.map(
-      ([name, value]) =>
-        `if [ -z "\${${name}:-}" ]; then export ${name}=${shellSingleQuote(value)}; fi`,
+    ...envEntries.map(([name, value]) =>
+      name.startsWith("INVAPP_")
+        ? `export ${name}=${shellSingleQuote(value)}`
+        : `if [ -z "\${${name}:-}" ]; then export ${name}=${shellSingleQuote(value)}; fi`,
     ),
     "",
   ].join("\n");
