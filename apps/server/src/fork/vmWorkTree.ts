@@ -108,30 +108,35 @@ export function readWorkTree(
       { fd: rootFd, path: "" },
     ];
     for (let folder = folders.pop(); folder !== undefined; folder = folders.pop()) {
-      let names: Array<NodeFS.Dirent<Buffer>>;
+      const names: Array<Buffer> = [];
+      let listing: NodeFS.Dir | undefined;
       try {
-        names = NodeFS.readdirSync(`/proc/self/fd/${folder.fd}`, {
-          withFileTypes: true,
-          encoding: "buffer",
-        });
+        // A name at a time, counted as it's read: a folder past the walk's bound is refused before it's read whole.
+        listing = NodeFS.opendirSync(`/proc/self/fd/${folder.fd}`, { encoding: "latin1" });
+        for (let dirent = listing.readSync(); dirent !== null; dirent = listing.readSync()) {
+          met += 1;
+          if (met > bounds.entries) {
+            return refused(
+              `${root} holds more than ${bounds.entries} entries, more than a walk may meet`,
+            );
+          }
+          // latin1 gives each byte a code unit of its own: the name's bytes, whatever they are.
+          names.push(Buffer.from(dirent.name, "latin1"));
+        }
       } catch (error) {
         return refused(`${folder.path || root} can't be listed: ${problem(error)}`);
+      } finally {
+        listing?.closeSync();
       }
-      names.sort((one, other) => Buffer.compare(one.name, other.name));
+      names.sort(Buffer.compare);
       // Its folders are walked in its names' order, after its other entries.
       const below: Array<{ readonly fd: number; readonly path: string }> = [];
-      for (const dirent of names) {
-        met += 1;
-        if (met > bounds.entries) {
-          return refused(
-            `${root} holds more than ${bounds.entries} entries, more than a walk may meet`,
-          );
-        }
-        const name = dirent.name.toString("utf8");
+      for (const raw of names) {
+        const name = raw.toString("utf8");
         const unnamed = entryNameRefusal(name);
         if (unnamed !== null) return refused(`${folder.path || root} lists ${unnamed}`);
         const path = folder.path === "" ? name : `${folder.path}/${name}`;
-        if (!Buffer.from(name, "utf8").equals(dirent.name)) {
+        if (!Buffer.from(name, "utf8").equals(raw)) {
           skipped.push({ path, why: "its name isn't UTF-8" });
           continue;
         }
@@ -139,7 +144,7 @@ export function readWorkTree(
           skipped.push({ path, why: "a repository's own git" });
           continue;
         }
-        const here = under(folder.fd, dirent.name);
+        const here = under(folder.fd, raw);
         let stat: NodeFS.Stats;
         try {
           stat = NodeFS.lstatSync(here);

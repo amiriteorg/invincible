@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
@@ -140,6 +141,45 @@ describe.runIf(LINUX)("a routed project's working tree, read as data", () => {
       link?.kind === "link" && Buffer.isBuffer(link.target) && link.target.equals(raw),
       `read as ${JSON.stringify(link)}`,
     );
+  });
+
+  it("a folder past the walk's entries is refused as its names are read, never read whole", () => {
+    const w = world();
+    const many = NodePath.join(w.project, "many");
+    NodeFS.mkdirSync(many);
+    for (let index = 0; index < 2000; index++) {
+      NodeFS.writeFileSync(NodePath.join(many, `f${index}`), "");
+    }
+    // How many names fs hands out, however the walk asks: its own functions, each passed through and counted.
+    const fs = NodeModule.createRequire(import.meta.url)("node:fs") as typeof NodeFS;
+    const { readdirSync } = fs;
+    const { readSync } = fs.Dir.prototype;
+    let named = 0;
+    fs.readdirSync = ((...args: ReadonlyArray<unknown>) => {
+      const listed = (readdirSync as (...given: ReadonlyArray<unknown>) => Array<unknown>)(...args);
+      named += listed.length;
+      return listed;
+    }) as typeof readdirSync;
+    fs.Dir.prototype.readSync = function (this: NodeFS.Dir) {
+      const one = readSync.call(this);
+      if (one !== null) named += 1;
+      return one;
+    };
+    NodeModule.syncBuiltinESMExports();
+    let walk: WorkTreeRead;
+    try {
+      walk = readWorkTree(w.project, { ...ROOMY, entries: 10 }, ON_LINUX);
+    } finally {
+      fs.readdirSync = readdirSync;
+      fs.Dir.prototype.readSync = readSync;
+      NodeModule.syncBuiltinESMExports();
+    }
+    assert.deepStrictEqual(walk, {
+      kind: "refused",
+      reason: `${w.project} holds more than 10 entries, more than a walk may meet`,
+    });
+    // The project's two names, then nine of "many"'s 2000: the eleventh is past the bound.
+    assert.equal(named, 11);
   });
 
   it("a FIFO, a socket or a repository's own git is skipped, and a FIFO never waited on", () => {
