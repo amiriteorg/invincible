@@ -196,6 +196,9 @@ names. PR 1 pins each of these with a test.
   it's refused. Its ignore listing's git has 1 GiB of address space, and is the first process an OOM kill takes, not the
   server (Linux): rule files that need more (short lines cost git far more than their bytes, and each tracked folder's
   are held while it lists below it) refuse the capture.
+- A routed capture reads the folder synchronously, on the server's event loop (`readWorkTree`): while it reads, up to 1
+  GiB in 200,000 entries, and builds fast-import's input from them, the server answers nothing else. This must be fixed
+  before the PR 5 flip, in a PR of its own: a worker thread, or an asynchronous walk of the folder's descriptors.
 - A routed checkpoint's diff reads no user config, as the host repository's git reads none: a user's `diff.context`
   or `diff.algorithm` shows in an unrouted project's diff, not in a routed one's.
 - A route turned on leaves the project's earlier checkpoints where they were, in its own `.git`, which a routed diff
