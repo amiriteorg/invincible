@@ -47,6 +47,8 @@ interface HostPlace {
   readonly route: Routed;
   /** The real folder the call names, as it was placed: the one git lists and the capture reads. */
   readonly at: string;
+  /** Whether it's in the route's folders, which its VM reaches, or a worktree of its repository elsewhere. */
+  readonly reachable: boolean;
   /** The host's own repository for the route's project. */
   readonly gitDir: string;
 }
@@ -404,6 +406,7 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
     return yield* run({
       route: place.route,
       at: place.at,
+      reachable: place.reachable,
       gitDir: hostRepositoryPath(home, place.route.project),
     });
   });
@@ -415,13 +418,19 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
       (place) =>
         Effect.gen(function* () {
           const operation = "HostCheckpoints.captureCheckpoint";
-          // A capture is a worktree's whole, as its listing's index and the diff's repository paths are: one placed in
-          // a folder inside it would hold that folder alone.
-          if (!NodeFS.existsSync(NodePath.join(place.at, ".git"))) {
+          // A capture is a whole worktree of the route's repository, as its listing's index (the VM's HEAD) and a diff's
+          // paths are: the project's root, a worktree in its worktrees folder, or one outside the VM's reach. A folder
+          // inside one, a nested repository above all (a .git of its own, not the route's), would hold another's files.
+          const worktree = NodeFS.existsSync(NodePath.join(place.at, ".git"));
+          const root =
+            place.at === place.route.project ||
+            (worktree && NodePath.dirname(place.at) === place.route.worktrees) ||
+            (worktree && !place.reachable);
+          if (!root) {
             return yield* refusal(
               operation,
               input.cwd,
-              `${input.cwd} is a folder inside its worktree, not its root, which a routed checkpoint is captured from`,
+              `${input.cwd} is a folder in ${place.route.project}'s folders, not the root of the project or of one of its worktrees, which a routed checkpoint is captured from`,
             );
           }
           const format = yield* objectFormatOf(place.route.git);

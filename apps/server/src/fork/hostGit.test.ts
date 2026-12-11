@@ -1946,22 +1946,31 @@ describe("a routed project's checkpoint read-backs never take a git that didn't 
 });
 
 describe("a routed project's checkpoint is its worktree's whole", () => {
-  it.effect("a capture placed in a folder inside the project is refused", () =>
-    Effect.gen(function* () {
-      const w = world();
-      const sub = NodePath.join(w.project, "sub");
-      NodeFS.mkdirSync(sub);
-      NodeFS.writeFileSync(NodePath.join(sub, "file.txt"), "sub\n");
-      const exit = yield* withCheckpoints(w.routeFile, (checkpoints) =>
-        Effect.exit(
-          checkpoints.captureCheckpoint({
-            cwd: sub,
-            checkpointRef: CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1"),
-          }),
-        ),
-      );
-      refusal(exit, /sub is a folder inside its worktree, not its root/);
-    }),
+  it.effect(
+    "a capture placed in a folder inside the project, or in a repository nested there, is refused",
+    () =>
+      Effect.gen(function* () {
+        for (const nested of [false, true]) {
+          const w = world();
+          const sub = NodePath.join(w.project, nested ? "vendor" : "sub");
+          NodeFS.mkdirSync(sub);
+          NodeFS.writeFileSync(NodePath.join(sub, "file.txt"), "sub\n");
+          // A repository of its own inside the project, as a nested checkout is: its .git isn't the route's.
+          if (nested) git(sub, "init", "-q", "-b", "main");
+          const exit = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+            Effect.exit(
+              checkpoints.captureCheckpoint({
+                cwd: sub,
+                checkpointRef: CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1"),
+              }),
+            ),
+          );
+          refusal(
+            exit,
+            /(sub|vendor) is a folder in .*'s folders, not the root of the project or of one of its worktrees/,
+          );
+        }
+      }),
   );
 });
 
