@@ -107,8 +107,10 @@ wrote=$?
 # Four test files at a time, as upstream's CI runs them (its Test Web shards, on 4-vCPU runners): Vitest's default for 32
 # threads made a click take 4 s, and a confirm that disarms after 3 s failed 3 of 17 gates (5-6 Dec).
 bash fork/ultra/quiet.sh 1200 | tee "$OUT/quiet.log"
-# run's --reporter flags replace the config's list, so the web stall reporter is named again here.
-run web apps/web pnpm run --silent test --maxWorkers="$WEB_WORKERS" --reporter=./test/stalledTestReporter.ts
+# run's --reporter flags replace the config's list, so the web stall reporter is named again here; upstream's own tree
+# (fork/sync-ultra.sh --baseline) has none.
+stall=; [ -f apps/web/test/stalledTestReporter.ts ] && stall=--reporter=./test/stalledTestReporter.ts
+run web apps/web pnpm run --silent test --maxWorkers="$WEB_WORKERS" $stall
 # Then the workspaces' tests and the server's shards side by side: one after the other they took 7.5 minutes on Ultra's 32
 # threads, the server's 4 shards 6 of them, while most of the machine sat idle (gate of 88f7494d4b, 3 Dec).
 printf '%s\n' "${workspaces[@]}" | xargs -P 4 -I{} bash -c 'run "pkg-$(echo {} | tr / -)" {} pnpm run --silent test' | sort &

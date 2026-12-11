@@ -605,7 +605,11 @@ NodeTest.test("the wait for a quiet machine ends, and the tests run all the same
   // and the stall reporter, which run's own --reporter flags would otherwise drop.
   NodeAssert.match(
     tests,
-    /^run web apps\/web pnpm run --silent test --maxWorkers="\$WEB_WORKERS" --reporter=\.\/test\/stalledTestReporter\.ts$/m,
+    /^run web apps\/web pnpm run --silent test --maxWorkers="\$WEB_WORKERS" \$stall$/m,
+  );
+  NodeAssert.match(
+    tests,
+    /^stall=; \[ -f apps\/web\/test\/stalledTestReporter\.ts \] && stall=--reporter=\.\/test\/stalledTestReporter\.ts$/m,
   );
   NodeAssert.match(tests, /\bWEB_WORKERS=\$\{TESTS_WEB_WORKERS:-4\}/);
 });
