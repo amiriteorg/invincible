@@ -77,26 +77,6 @@ const repository = () => {
   };
 };
 
-NodeTest.test(
-  "the workflows' git ends at its deadline, though a loose object it opens is a FIFO the VM planted",
-  async () => {
-    const { project, git, cleanup } = repository();
-    try {
-      // HEAD's commit, a FIFO: git opens it to read, and waits for a writer that never comes.
-      const head = git(project, "rev-parse", "HEAD");
-      const loose = NodePath.join(project, ".git/objects", head.slice(0, 2), head.slice(2));
-      NodeFS.rmSync(loose);
-      NodeChildProcess.execFileSync("mkfifo", [loose]);
-      const ended = await new Promise<Error | null>((resolve) =>
-        execGit(project, ["cat-file", "-p", head], process.env, (error) => resolve(error), 1_500),
-      );
-      NodeAssert.match(String(ended?.message), /^git cat-file: no end in 2 s, so it was stopped$/);
-    } finally {
-      cleanup();
-    }
-  },
-);
-
 /**
  * Lets whatever waits to read `fifo` go: a writer opens it and closes, and the reader sees its end. After a test, so a
  * git a regression leaves held by it fails its test at its timeout and the file goes on.
@@ -110,6 +90,28 @@ const release = (fifo: string) => {
     // Nothing reads it.
   }
 };
+
+NodeTest.test(
+  "the workflows' git ends at its deadline, though a loose object it opens is a FIFO the VM planted",
+  { timeout: 30_000 },
+  async (t) => {
+    const { project, git, cleanup } = repository();
+    let loose = "";
+    t.after(() => {
+      release(loose);
+      cleanup();
+    });
+    // HEAD's commit, a FIFO: git opens it to read, and waits for a writer that never comes.
+    const head = git(project, "rev-parse", "HEAD");
+    loose = NodePath.join(project, ".git/objects", head.slice(0, 2), head.slice(2));
+    NodeFS.rmSync(loose);
+    NodeChildProcess.execFileSync("mkfifo", [loose]);
+    const ended = await new Promise<Error | null>((resolve) =>
+      execGit(project, ["cat-file", "-p", head], process.env, (error) => resolve(error), 1_500),
+    );
+    NodeAssert.match(String(ended?.message), /^git cat-file: no end in 2 s, so it was stopped$/);
+  },
+);
 
 /**
  * Whether a process whose command line holds `text` still runs after 5 s, a zombie aside (an init that reaps nothing
