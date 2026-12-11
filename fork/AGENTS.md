@@ -46,8 +46,8 @@ still applies. Where it and this file differ, this file wins. The bar is the own
   call site (`const FORK_RELEASE_LOOKUP: boolean = false`), so upstream's own tests of the module still run and a merge
   seldom meets it.
 - **FORK.md's table is the list.** Every file outside `fork/` that differs from upstream, whether edited, added or
-  removed, is a row of "Upstream files edited" saying why, FORK.md itself aside, and the count above the table is the
-  table's. A file you add
+  removed, is a row of "Upstream files edited" saying why, FORK.md itself aside. The table has no count above it: two
+  branches that each add a row would both change it, and git would merge the clash silently. A file you add
   in `fork/` goes in "The fork's own files".
 - **`fork/upstream-merge.sh --check` passes before you push.** It is the Fork check on every pull request: it holds the
   table to the edits, checks `.github/` against what a person has read, runs every `fork/**/*.test.ts` with
