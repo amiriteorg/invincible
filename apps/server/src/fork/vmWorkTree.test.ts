@@ -190,16 +190,23 @@ describe.runIf(LINUX)("a routed project's working tree, read as data", () => {
     }
     NodeFS.symlinkSync("target", NodePath.join(w.project, ".gitmodules"));
     NodeFS.writeFileSync(NodePath.join(w.project, "src", ".gitmodules"), "[submodule]\n");
+    NodeFS.mkdirSync(NodePath.join(w.project, "vendor", ".GITMODULES"), { recursive: true });
+    NodeFS.symlinkSync("target", NodePath.join(w.project, "vendor", ".GITMODULES", "link"));
+    NodeFS.writeFileSync(NodePath.join(w.project, "vendor", ".GITMODULES", "file.txt"), "f\n");
     const walk = read(readWorkTree(w.project, ROOMY, ON_LINUX));
     assert.deepStrictEqual(walk.skipped, [
       { path: ".git.", why: "a name git takes for .git, which it refuses in a tree" },
       { path: ".gitmodules", why: "a link named as .gitmodules, which git refuses in a tree" },
       { path: "a\\.git", why: "a name git takes for .git, which it refuses in a tree" },
       { path: "git~1", why: "a name git takes for .git, which it refuses in a tree" },
+      {
+        path: "vendor/.GITMODULES/link",
+        why: "a link in a folder named as .gitmodules, which git refuses in a tree",
+      },
     ]);
     assert.deepStrictEqual(
       walk.entries.map((entry) => entry.path),
-      ["src/.gitmodules", "src/main.ts"],
+      ["src/.gitmodules", "src/main.ts", "vendor/.GITMODULES/file.txt"],
     );
   });
 

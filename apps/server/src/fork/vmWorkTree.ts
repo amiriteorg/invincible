@@ -181,6 +181,14 @@ export function readWorkTree(
             skipped.push({ path, why: "a link named as .gitmodules, which git refuses in a tree" });
             continue;
           }
+          // Git checks a link's whole path: one in a folder named as .gitmodules is refused too, where a file isn't.
+          if (path.split("/").some((part) => gitRefusesName(part, true))) {
+            skipped.push({
+              path,
+              why: "a link in a folder named as .gitmodules, which git refuses in a tree",
+            });
+            continue;
+          }
           if (leaveOut(path, false)) continue;
           let target: Buffer;
           try {
