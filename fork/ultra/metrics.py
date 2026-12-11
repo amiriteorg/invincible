@@ -19,7 +19,8 @@
 #
 #   a task           a thread its project lists (no subagent, side chat or workflow step), not deleted; the threads under it
 #                    (subagents, side chats) are its family. A bot's run (workflow "bot") is a task too, on its own lines:
-#                    its thread is a workflow step; completed when the run ended completed, its asks its interventions
+#                    its thread is a workflow step; completed when the run ended completed, its asks its interventions.
+#                    The owner's message to a bot room starts bot work, as a first prompt does: its own line
 #   completed        A: settled in the window. B: the family's last run ended completed in the window, and none ran in the
 #                    window's last hour. Settling is a person's tidying up, so A alone undercounts where they don't
 #   merged           its last merged pull request merged in the window
@@ -95,7 +96,8 @@ SELECT thread_id,
        message_id LIKE 'message:pr-watch:%',
        json_extract(payload_json, '$.createdBy'),
        json_extract(payload_json, '$.creationSource'),
-       json_type(payload_json, '$.scheduledTaskId') IS NOT NULL
+       json_type(payload_json, '$.scheduledTaskId') IS NOT NULL,
+       message_id LIKE 'workflow-post:%'
   FROM orchestration_v2_projection_messages
  WHERE role = 'user' AND json_valid(payload_json)
 """
@@ -284,9 +286,13 @@ def report(db, days):
         moment = when(created_at)
         if moment is not None and (thread not in first or (moment, index) < first[thread]):
             first[thread] = (moment, index)
-    prompts = wakes = 0
-    for index, (thread, created_at, wake, created_by, source, scheduled) in enumerate(messages):
+    prompts = wakes = rooms = 0
+    for index, (thread, created_at, wake, created_by, source, scheduled, posted) in enumerate(messages):
         moment = when(created_at)
+        # The owner's message to a keeper-less bot room (bots.send posts it run-lessly) starts bot work, as a thread's
+        # first prompt starts its task: counted on its own line, not as an intervention.
+        if posted and created_by == "user" and not scheduled and within(moment):
+            rooms += 1
         if family(thread) is None or not within(moment):
             continue
         if wake:
@@ -390,6 +396,8 @@ def report(db, days):
         f"interventions per completed task, B: {ratio(interventions, len(finished_tasks), interventions, 2)}",
         f"completed bot tasks (bot workflow runs that ended completed in the window): {len(bot_tasks)}",
         f"answered asks of those bot tasks: {bot_answered}",
+        f"owner messages to bot rooms (each starts bot work, not counted as an intervention): {rooms}",
+        f"owner messages per bot task: {ratio(rooms, len(bot_tasks), rooms, 2)}",
         "interventions per completed task, A with bot tasks:"
         f" {ratio(interventions, len(settled_tasks) + len(bot_tasks), interventions, 2)}",
         "interventions per completed task, B with bot tasks:"

@@ -102,6 +102,7 @@ function snapshot(options: { readonly drop?: string; readonly noCreatedBy?: bool
     { id: "t8", payload: `not json ${SECRET}` },
     { id: "t9" },
     { id: "t10" },
+    { id: "t11" },
   ];
   const insertThread = db.prepare(
     "INSERT INTO orchestration_v2_projection_threads VALUES (?, 'project', ?, ?, ?, NULL, ?, ?)",
@@ -184,6 +185,23 @@ function snapshot(options: { readonly drop?: string; readonly noCreatedBy?: bool
   message(`${SECRET}-m-t6-2`, "t6", at("12-02", "09:30"), "user", "web");
   message(`${SECRET}-m-t9-1`, "t9", at("12-06", "11:00"), "user", "web");
   message(`${SECRET}-m-t10-1`, "t10", at("12-04", "13:00"), "agent", "mcp");
+  // A keeper-less bot room (t11): bots.send posts the owner's message run-lessly, a task's start like a first prompt;
+  // a bot's report and a schedule's post aren't the owner's.
+  message(`workflow-post:${SECRET}-r1`, "t11", at("12-03", "09:00"), "user", "server");
+  message(`workflow-post:${SECRET}-r2`, "t11", at("12-05", "15:00"), "user", "server");
+  message(`workflow-post:${SECRET}-r0`, "t11", at("11-20", "09:00"), "user", "server");
+  message(
+    `workflow-post:${SECRET}-r3`,
+    "t11",
+    at("12-03", "13:40"),
+    "agent",
+    "server",
+    {},
+    "assistant",
+  );
+  message(`workflow-post:${SECRET}-r4`, "t11", at("12-04", "09:00"), "user", "server", {
+    scheduledTaskId: `${SECRET}-task`,
+  });
   const insertRun = db.prepare(
     "INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, 1, 'acp', NULL, ?, ?, ?, ?)",
   );
@@ -491,6 +509,8 @@ NodeTest.test("prints the loop's numbers for the week to the snapshot's newest t
         "interventions per completed task, B: 12 / 2 = 6.00",
         "completed bot tasks (bot workflow runs that ended completed in the window): 2",
         "answered asks of those bot tasks: 3",
+        "owner messages to bot rooms (each starts bot work, not counted as an intervention): 2",
+        "owner messages per bot task: 2 / 2 = 1.00",
         "interventions per completed task, A with bot tasks: 12 / 5 = 2.40",
         "interventions per completed task, B with bot tasks: 12 / 4 = 3.00",
         "agent minutes unattended: 265",
