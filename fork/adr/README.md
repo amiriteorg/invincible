@@ -12,7 +12,7 @@ old one's status names it.
 | [4](0004-keeperless-rooms.md)             | Bot rooms without a keeper                                          | Accepted                  |
 | [5](0005-vm-route.md)                     | A zone's agents go to their project's microVM by root's route file  | Accepted                  |
 | [6](0006-host-git-in-a-routed-project.md) | Host git in a routed project never opens the VM's .git              | Accepted, changed by 7    |
-| [7](0007-restore-after-unroute.md)        | A checkpoint restored after unroute is fetched into the project     | Proposed                  |
+| [7](0007-restore-after-unroute.md)        | A checkpoint restored after unroute is fetched into the project     | Accepted                  |
 
 Records 1 to 4 were written on 10 Dec 2026, after the decisions, from FORK.md, the code and its history, and the
 agents' notes; the orchestrator confirmed the facts of 2 and 4. Their alternatives are the ones those sources show, or
