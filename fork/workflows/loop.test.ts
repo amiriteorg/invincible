@@ -238,6 +238,15 @@ NodeTest.test(
       "pyproject.toml",
       "apps/mobile/ios/Podfile.lock",
       "Package.resolved",
+      "fork/mac/build.sh",
+      "fork/mac/sign.sh",
+      "fork/ultra/switch.sh",
+      "fork/sync-ultra.sh",
+      "fork/mini-build.sh",
+      "fork/check-dist.mjs",
+      "scripts/build-desktop-artifact.ts",
+      "scripts/sign-macos.ts",
+      "scripts/generate-release-notes.ts",
     ]) {
       const reason = autoMergeRefusal(["src/app.ts", file]);
       NodeAssert.ok(reason?.startsWith(`${file} `), `${file}: ${reason}`);

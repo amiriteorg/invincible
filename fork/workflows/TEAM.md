@@ -192,9 +192,11 @@ names unchanged.
 - **Auto-merge, off by default.** A project whose workflow-store key `delivery/<project folder>` is
   `{ "autoMerge": "squash" }` (or `"merge"`, `"rebase"`) has its host merge the pull request once its checks pass
   instead: the workflow turns on the host's auto-merge, and the run ends `ready` without the question (`t3 workflow store
-  set`). A pull request that changes `.github/`, `scripts/ci/`, release tooling or a dependency manifest is asked about
-  all the same, since a pull request runs its own copy of CI and CI can't vouch for those; so is one whose files can't be
-  read, or whose auto-merge the host refuses. Turning it on for a repository is its owner's decision.
+  set`). The host is told the head the checks passed, so a head pushed after them is refused, not merged. A pull request
+  that changes `.github/`, `scripts/ci/`, release or build tooling or a dependency manifest is asked about all the same,
+  since a pull request runs its own copy of CI and CI can't vouch for those; so is one into another base than the run
+  delivered to, one whose base or files can't be read, and one whose auto-merge the host refuses. Turning it on for a
+  repository is its owner's decision.
 - **Its body** is the workflow's, built from the run's record:
   - the task;
   - the parts, each with its scope, agent, state, rounds and cost, and the attempt that failed where one was retried;

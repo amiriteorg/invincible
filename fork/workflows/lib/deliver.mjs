@@ -5,6 +5,7 @@
 import {
   autoMergeMethod,
   autoMergeRefusal,
+  baseRefusal,
   ciBrief,
   failingChecks,
   headRefusal,
@@ -183,21 +184,34 @@ export function deliver(
       ),
     );
     if (method !== null) {
+      const into = yield* step.try(
+        "ready/base",
+        { returns: Schema.NullOr(Schema.String) },
+        Effect.map(pullRequests.read({ project, url: pr }), (detail) => baseRefusal(detail, base)),
+      );
       const files = yield* step.try(
         "ready/files",
         { returns: Schema.Array(Schema.String) },
         Effect.promise(() => deliveredFiles({ project, base, head: at })),
       );
       const refused =
-        files.outcome === "done"
-          ? autoMergeRefusal(files.value)
-          : `its files couldn't be read: ${files.reason}`;
+        into.outcome !== "done"
+          ? `its base couldn't be read: ${into.reason}`
+          : into.value !== null
+            ? into.value
+            : files.outcome === "done"
+              ? autoMergeRefusal(files.value)
+              : `its files couldn't be read: ${files.reason}`;
       if (refused === null) {
         const queued = yield* step.try(
           "ready/auto-merge",
           { returns: Schema.Boolean },
           Effect.as(
-            pullRequests.act({ project, url: pr }, "enable-auto-merge", { mergeMethod: method }),
+            pullRequests.act({ project, url: pr }, "enable-auto-merge", {
+              mergeMethod: method,
+              // The host merges only this head: one pushed after the checks passed is refused, not merged.
+              expectedHeadSha: at,
+            }),
             true,
           ),
         );

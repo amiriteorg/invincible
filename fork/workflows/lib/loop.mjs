@@ -180,6 +180,22 @@ const MANIFESTS = new Set([
   "libs.versions.toml",
 ]);
 
+// Release and deploy tooling: anything named for a release, the fork's Mac and zone builds, and upstream's build and
+// signing scripts.
+const RELEASE = [
+  /(?:^|\/)release[^/]*\//i,
+  /release[^/]*$/i,
+  /^fork\/(?:mac|ultra)\//,
+  /^fork\/(?:sync-ultra|release-ultra|mini-build)\.sh$/,
+  /^fork\/check-dist\.mjs$/,
+  /^scripts\/(?:build|sign)-/,
+];
+
+/** Why the pull request `detail` reads isn't into `base`, the branch the run delivered to; null if it is. */
+export function baseRefusal(detail, base) {
+  return detail.baseBranch === base ? null : `it targets ${String(detail.baseBranch)}, not ${base}`;
+}
+
 /**
  * Why a pull request changing `files` is a person's to merge whatever the setting says, or null: CI and the host's
  * settings (.github/, scripts/ci/), release tooling, a dependency manifest. A pull request runs its own copy of CI,
@@ -193,7 +209,7 @@ export function autoMergeRefusal(files) {
       ? "CI or the host's settings"
       : /^scripts\/ci\//.test(file)
         ? "CI"
-        : /(?:^|\/)release[^/]*(?:\/|$)/i.test(file)
+        : RELEASE.some((pattern) => pattern.test(file))
           ? "release tooling"
           : MANIFESTS.has(name) || /^requirements.*\.txt$/.test(name)
             ? "a dependency manifest"
