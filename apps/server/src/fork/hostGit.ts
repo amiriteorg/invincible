@@ -12,11 +12,19 @@ import * as NodePath from "node:path";
 
 import { GitCommandError, VcsProcessExitError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import { inside, loadRoutes, real, RouteOwner, RouteTop, small, type Routed } from "./vmScope.ts";
 
 const REFUSED = 78;
+// What a probe of the host's own git (its version, its config, a repository's object format or hooks) may take: past
+// it, git is killed and the call it places refused.
+const PROBE_DEADLINE_MS = 30_000;
+// A call's deadline where its caller names none, VcsProcess's own: its placement and its run both within it.
+const CALL_DEADLINE_MS = 30_000;
 
 /**
  * Over every config file (as `-c`), for each git the host runs in a routed repository. Its credential helpers and ssh
@@ -57,6 +65,7 @@ export interface GitInput {
   readonly args: ReadonlyArray<string>;
   readonly cwd: string;
   readonly env?: NodeJS.ProcessEnv | undefined;
+  readonly timeoutMs?: number | undefined;
 }
 
 type ConfigEnv = (
@@ -321,7 +330,13 @@ const execGit = (args: ReadonlyArray<string>, options: NodeChildProcess.ExecFile
     const child = NodeChildProcess.execFile(
       "git",
       [...args],
-      { ...options, encoding: "utf8", maxBuffer: 1024 * 1024 },
+      {
+        ...options,
+        encoding: "utf8",
+        maxBuffer: 1024 * 1024,
+        timeout: PROBE_DEADLINE_MS,
+        killSignal: "SIGKILL",
+      },
       (error, stdout) => {
         const code = error === null ? 0 : typeof error.code === "number" ? error.code : null;
         resume(Effect.succeed({ code, stdout, failure: error === null ? "" : String(error) }));
@@ -636,7 +651,10 @@ const routedArgs = (args: ReadonlyArray<string>) => {
   return [...args.slice(0, index), "-c", "core.hooksPath=/dev/null", ...command];
 };
 
-/** `run`, VcsProcess's own, with each call placed by the route file: as it is, refused, or run hardened. */
+/**
+ * `run`, VcsProcess's own, with each call placed by the route file: as it is, refused, or run hardened. The call's
+ * deadline covers its placement too: placed past it, refused; placed within it, run in what's left of it.
+ */
 export function routedRun<I extends GitInput, A, E>(
   run: (input: I) => Effect.Effect<A, E>,
   options: Omit<Placing, "owner" | "top"> & { readonly owner?: number; readonly top?: string },
@@ -645,20 +663,29 @@ export function routedRun<I extends GitInput, A, E>(
   const placing = { ...options, owner: options.owner ?? 0, top: options.top ?? "/" };
   return (input) =>
     Effect.gen(function* () {
-      const placed = yield* placementOf(input, placing);
-      if (placed.kind === "unrouted") return yield* run(input);
-      if (placed.kind === "refused") {
-        return yield* new VcsProcessExitError({
+      const deadline = input.timeoutMs ?? CALL_DEADLINE_MS;
+      const started = yield* Clock.currentTimeMillis;
+      const placement = yield* placementOf(input, placing).pipe(
+        Effect.timeoutOption(Duration.millis(deadline)),
+      );
+      const refuse = (reason: string) =>
+        new VcsProcessExitError({
           operation: input.operation,
           command: input.command,
           cwd: input.cwd,
           argumentCount: input.args.length,
           exitCode: REFUSED,
-          detail: `invz-vm: ${placed.reason}`,
+          detail: `invz-vm: ${reason}`,
         });
+      if (Option.isNone(placement)) {
+        return yield* refuse(`it wasn't placed within ${deadline} ms, its deadline`);
       }
+      const placed = placement.value;
+      if (placed.kind === "refused") return yield* refuse(placed.reason);
+      const timeoutMs = Math.max(1, deadline - ((yield* Clock.currentTimeMillis) - started));
+      if (placed.kind === "unrouted") return yield* run({ ...input, timeoutMs });
       const args = input.command === "git" ? routedArgs(input.args) : input.args;
-      return yield* run({ ...input, args, env: placed.env });
+      return yield* run({ ...input, args, env: placed.env, timeoutMs });
     });
 }
 

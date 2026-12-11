@@ -8,8 +8,11 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -161,6 +164,52 @@ describe("host git in a routed project needs git 2.41", () => {
     assert.isNull(gitVersionVerdict("git version 2.41.0").tooOld);
     assert.isNull(gitVersionVerdict("git version 3.0.0").tooOld);
   });
+});
+
+describe("a routed call's deadline covers its placement", () => {
+  it.effect("a probe placing it that never answers refuses it at its deadline", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const real = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
+        encoding: "utf8",
+      }).trim();
+      // git, but that its read of the repository's object format, a probe placing a call, says it has started and
+      // never answers.
+      const started = NodePath.join(w.root, "probe-started");
+      NodeChildProcess.execFileSync("mkfifo", [started]);
+      const bin = NodePath.join(w.root, "bin");
+      NodeFS.mkdirSync(bin);
+      NodeFS.writeFileSync(
+        NodePath.join(bin, "git"),
+        [
+          "#!/bin/sh",
+          `case " $* " in *" extensions.objectformat "*) echo started > '${started}'; exec sleep 600;; esac`,
+          `exec '${real}' "$@"`,
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      const path = process.env.PATH;
+      process.env.PATH = `${bin}:${path ?? "/usr/bin:/bin"}`;
+      const routed = yield* hostGit(w.routeFile);
+      const exit = yield* Effect.gen(function* () {
+        const call = yield* Effect.forkChild(
+          Effect.exit(routed.run(w.project, ["status", "--porcelain"], { timeoutMs: 1_500 })),
+          { startImmediately: true },
+        );
+        yield* Effect.promise(() => NodeFS.promises.readFile(started, "utf8"));
+        yield* TestClock.adjust(Duration.millis(1_500));
+        return yield* Fiber.join(call);
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            process.env.PATH = path;
+          }),
+        ),
+      );
+      refusal(exit, /it wasn't placed within 1500 ms, its deadline/);
+    }),
+  );
 });
 
 describe("host git in a routed project runs nothing the VM could have written", () => {
