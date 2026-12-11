@@ -1788,6 +1788,40 @@ if "--check-breaks" in opts:
     def broken(vm):
         raise RuntimeError("the check broke")
     unroute.check = broken
+# Faults in writing the route file: its write, its folder's sync once it's renamed, or reading it back.
+def during_rewrite(name, fault):
+    rewrite = unroute.rewrite
+    def faulty(conf, project):
+        real = getattr(os, name)
+        setattr(os, name, fault(real))
+        try:
+            return rewrite(conf, project)
+        finally:
+            setattr(os, name, real)
+    unroute.rewrite = faulty
+if "--write-fails" in opts:
+    def full(real):
+        def write(fd, data):
+            raise OSError(28, "No space left on device")
+        return write
+    during_rewrite("write", full)
+if "--folder-sync-fails" in opts:
+    import stat
+    def failing(real):
+        def fsync(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(5, "Input/output error")
+            return real(fd)
+        return fsync
+    during_rewrite("fsync", failing)
+if "--read-back-fails" in opts:
+    routed, reads = broker.routed_projects, []
+    def reading(conf):
+        reads.append(1)
+        if len(reads) > 1:
+            raise broker.Refused("the disk went away")
+        return routed(conf)
+    broker.routed_projects = reading
 sys.exit(unroute.main(["unroute.py", zone, project, conf]))
 `;
 
@@ -2087,6 +2121,12 @@ NodeTest.test(
         ["--check-breaks"],
       ],
       [
+        "a write of the route file that fails",
+        () => undefined,
+        /vm-route\.json couldn't be written again: No space left on device$/,
+        ["--write-fails"],
+      ],
+      [
         "a worktree naming no worktree's folder",
         (t1) =>
           put(at(t1, ".worktrees/proj/wt/.git"), `gitdir: ${at(t1, "proj/.git/worktrees/gone")}\n`),
@@ -2304,6 +2344,43 @@ NodeTest.test(
         NodeAssert.equal(done.code, 78, done.err);
         NodeAssert.match(done.err, why);
         NodeAssert.deepEqual(NodeFS.readFileSync(t1.routeFile), before);
+      } finally {
+        t1.done();
+      }
+    }
+  },
+);
+
+NodeTest.test(
+  "what fails once the route file is renamed over is said as that: the route is out, exit 74, never 'the route stays'",
+  ONLY_LINUX,
+  async () => {
+    for (const [fault, why] of [
+      [
+        "--folder-sync-fails",
+        /its folder couldn't be synced \(Input\/output error\): a crash before it is could/,
+      ],
+      ["--read-back-fails", /reading it back failed: the disk went away$/],
+    ] as const) {
+      const t1 = zone();
+      try {
+        const project = `${t1.projects}/proj`;
+        const done = await unroute(t1, project, [fault]);
+        NodeAssert.equal(done.code, 74, `${fault}: ${done.err}`);
+        NodeAssert.match(
+          done.err.trim(),
+          /^unroute: \/.*\/proj's route is out of the zone's route file, its VM gone, but /,
+          fault,
+        );
+        NodeAssert.match(done.err.trim(), why, fault);
+        const routes = JSON.parse(NodeFS.readFileSync(t1.routeFile, "utf8")) as {
+          routes: Array<{ project: string }>;
+        };
+        NodeAssert.deepEqual(
+          routes.routes.map((one) => one.project),
+          [`${t1.projects}/proj2`],
+          fault,
+        );
       } finally {
         t1.done();
       }

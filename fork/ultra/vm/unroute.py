@@ -14,6 +14,8 @@ import stat
 import sys
 
 REFUSED = 78
+# The route is out of the route file, but what follows its rename failed: the file is to be looked at, and synced.
+UNCONFIRMED = 74
 # Root's folder holds no cache of broker.py's: nothing is written beside it.
 sys.dont_write_bytecode = True
 _spec = importlib.util.spec_from_file_location(
@@ -23,7 +25,12 @@ broker = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(broker)
 Refused = broker.Refused
 
-LIST = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+class Removed(Exception):
+    """The route is out of the route file, renamed over it, but what follows failed: never said as a refusal."""
+
+
+LIST =os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 # A repository's .git, loose objects and all, and the project's folders with its worktrees: walked once, by descriptor.
 GIT_ENTRIES_MAX = 1 << 20
@@ -294,7 +301,7 @@ def check(vm):
 def rewrite(conf, project):
     """The route file again, whole, without project's route: written beside it with the owner, group and mode the file
     has, readable by no one else meanwhile, synced, then renamed over it, so a reader sees the old file or the new,
-    never part of one."""
+    never part of one. Refused, with nothing left beside it, until the rename; Removed where what follows it fails."""
     route = conf["route"]
     data, held = broker.route_file(conf)
     data["routes"] = [one for one in data["routes"] if one["project"] != project]
@@ -303,24 +310,37 @@ def rewrite(conf, project):
     temp = f".{name}.unroute"
     folder = broker.route_folder(route)
     try:
-        if there(folder, temp):
-            os.unlink(temp, dir_fd=folder)
-        file = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=folder)
         try:
-            os.fchown(file, held.st_uid, held.st_gid)
-            os.fchmod(file, stat.S_IMODE(held.st_mode))
-            view = memoryview(text)
-            while view:
-                view = view[os.write(file, view) :]
-            os.fsync(file)
-        finally:
-            os.close(file)
-        os.rename(temp, name, src_dir_fd=folder, dst_dir_fd=folder)
-        synced = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=folder)
+            if there(folder, temp):
+                os.unlink(temp, dir_fd=folder)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+            file = os.open(temp, flags, 0o600, dir_fd=folder)
+            try:
+                os.fchown(file, held.st_uid, held.st_gid)
+                os.fchmod(file, stat.S_IMODE(held.st_mode))
+                view = memoryview(text)
+                while view:
+                    view = view[os.write(file, view) :]
+                os.fsync(file)
+            finally:
+                os.close(file)
+            os.rename(temp, name, src_dir_fd=folder, dst_dir_fd=folder)
+        except BaseException:
+            try:
+                os.unlink(temp, dir_fd=folder)
+            except OSError:
+                pass
+            raise
         try:
-            os.fsync(synced)
-        finally:
-            os.close(synced)
+            synced = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=folder)
+            try:
+                os.fsync(synced)
+            finally:
+                os.close(synced)
+        except OSError as error:
+            raise Removed(
+                f"its folder couldn't be synced ({error.strerror}): a crash before it is could bring the route back"
+            ) from None
     except OSError as error:
         raise Refused(f"the zone's route file {route} couldn't be written again: {error.strerror}") from None
     finally:
@@ -345,7 +365,11 @@ def unroute(zone, project, conf_path):
             raise Refused(f"{vm.container} is still there after it was stopped")
         check(vm)
         rewrite(conf, project)
-        if project in broker.routed_projects(conf):
+        try:
+            still = project in broker.routed_projects(conf)
+        except Exception as error:
+            raise Removed(f"reading it back failed: {error}") from None
+        if still:
             raise Refused(f"the zone's route file {conf['route']} still routes {project} after it was written again")
 
 
@@ -359,6 +383,9 @@ def main(argv):
     except Refused as error:
         print(f"unroute: refused, and the route stays: {error}", file=sys.stderr)
         return REFUSED
+    except Removed as error:
+        print(f"unroute: {project}'s route is out of the zone's route file, its VM gone, but {error}", file=sys.stderr)
+        return UNCONFIRMED
     except Exception as error:
         print(f"unroute: refused, and the route stays: {type(error).__name__}: {error}", file=sys.stderr)
         return REFUSED
