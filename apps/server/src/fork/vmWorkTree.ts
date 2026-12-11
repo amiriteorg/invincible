@@ -63,6 +63,25 @@ export const entryNameRefusal = (name: string) =>
     ? `${JSON.stringify(name)} is no name of one entry in a folder`
     : null;
 
+// Git's names for .git (and, for a link, .gitmodules) on HFS+ and NTFS, which it refuses in a tree whatever the platform
+// it runs on may say (verify_path with core.protectHFS and core.protectNTFS on), and newer git's fast-import refuses.
+const HFS_IGNORED = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/gu;
+const NTFS_GIT = /^(?:\.git|git~1)[. ]*(?:$|[:\\])/i;
+const NTFS_GITMODULES =
+  /^(?:\.gitmodules|gitmod~[1-4]|~[1-9]\d{6}|g~[1-9]\d{5}|gi~[1-9]\d{4}|gi7~[1-9]\d{3}|gi7e~[1-9]\d{2}|gi7eb~[1-9]\d|gi7eba~[1-9])[. ]*(?:$|:)/i;
+
+/** Whether git refuses `name`, one entry's, in a tree: a form of .git, or, for a link, of .gitmodules. */
+export const gitRefusesName = (name: string, link: boolean) => {
+  const hfs = name.replace(HFS_IGNORED, "");
+  // To NTFS a backslash separates: what follows each is a name of its own too.
+  const tails = [name, ...[...name.matchAll(/\\/g)].map((match) => name.slice(match.index + 1))];
+  return (
+    /^\.git$/i.test(hfs) ||
+    tails.some((tail) => NTFS_GIT.test(tail)) ||
+    (link && (/^\.gitmodules$/i.test(hfs) || tails.some((tail) => NTFS_GITMODULES.test(tail))))
+  );
+};
+
 const problem = (error: unknown) =>
   error instanceof Error && "code" in error ? String(error.code) : String(error);
 
@@ -144,6 +163,10 @@ export function readWorkTree(
           skipped.push({ path, why: "a repository's own git" });
           continue;
         }
+        if (gitRefusesName(name, false)) {
+          skipped.push({ path, why: "a name git takes for .git, which it refuses in a tree" });
+          continue;
+        }
         const here = under(folder.fd, raw);
         let stat: NodeFS.Stats;
         try {
@@ -154,6 +177,10 @@ export function readWorkTree(
           continue;
         }
         if (stat.isSymbolicLink()) {
+          if (gitRefusesName(name, true)) {
+            skipped.push({ path, why: "a link named as .gitmodules, which git refuses in a tree" });
+            continue;
+          }
           if (leaveOut(path, false)) continue;
           let target: Buffer;
           try {

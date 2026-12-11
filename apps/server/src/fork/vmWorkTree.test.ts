@@ -11,6 +11,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import {
   entryNameRefusal,
+  gitRefusesName,
   readWorkTree,
   type WorkTreeBounds,
   type WorkTreeRead,
@@ -180,6 +181,26 @@ describe.runIf(LINUX)("a routed project's working tree, read as data", () => {
     });
     // The project's two names, then nine of "many"'s 2000: the eleventh is past the bound.
     assert.equal(named, 11);
+  });
+
+  it("a name git refuses in a tree is skipped, so no one name can fail every capture", () => {
+    const w = world();
+    for (const name of [".git.", "git~1", "a\\.git"]) {
+      NodeFS.writeFileSync(NodePath.join(w.project, name), "x\n");
+    }
+    NodeFS.symlinkSync("target", NodePath.join(w.project, ".gitmodules"));
+    NodeFS.writeFileSync(NodePath.join(w.project, "src", ".gitmodules"), "[submodule]\n");
+    const walk = read(readWorkTree(w.project, ROOMY, ON_LINUX));
+    assert.deepStrictEqual(walk.skipped, [
+      { path: ".git.", why: "a name git takes for .git, which it refuses in a tree" },
+      { path: ".gitmodules", why: "a link named as .gitmodules, which git refuses in a tree" },
+      { path: "a\\.git", why: "a name git takes for .git, which it refuses in a tree" },
+      { path: "git~1", why: "a name git takes for .git, which it refuses in a tree" },
+    ]);
+    assert.deepStrictEqual(
+      walk.entries.map((entry) => entry.path),
+      ["src/.gitmodules", "src/main.ts"],
+    );
   });
 
   it("a FIFO, a socket or a repository's own git is skipped, and a FIFO never waited on", () => {
@@ -407,6 +428,30 @@ describe("a folder's listing", () => {
     }
     for (const name of ["main.ts", "..hidden", ".env", "a b", "line\nbreak"]) {
       assert.isNull(entryNameRefusal(name), name);
+    }
+  });
+});
+
+describe("a name git refuses in a tree", () => {
+  it("is each form git takes for .git on HFS+ or NTFS and, for a link, for .gitmodules; never a name like them", () => {
+    const refused = [".git", ".GIT", "git~1", "GIT~1", ".git.", ".git ", ".git. .", ".git:stream"];
+    refused.push(".g\u200cit", "\ufeff.git", ".gi\u206at", "a\\.git", "a\\git~1", "a\\.git\\b");
+    for (const name of refused) assert.isTrue(gitRefusesName(name, false), JSON.stringify(name));
+    const links = [
+      ".gitmodules",
+      ".GITMODULES",
+      ".gitmodules.",
+      ".gitmodules:x",
+      "gitmod~1",
+      "GITMOD~4",
+    ];
+    for (const name of [...links, "gi7eba~1", "gi7eb~12", "~1234567", "a\\.gitmodules"]) {
+      assert.isTrue(gitRefusesName(name, true), JSON.stringify(name));
+      assert.isFalse(gitRefusesName(name, false), `${JSON.stringify(name)} as a file`);
+    }
+    const taken = ["git", ".gitx", ".github", "git~1x", "git~2", "a.git", "x.git ", ".gitignore"];
+    for (const name of [...taken, "gitmod~5", "gi7eba~0", ".gitmodulesx", "a\\.gitmodules\\x"]) {
+      assert.isFalse(gitRefusesName(name, true), JSON.stringify(name));
     }
   });
 });
