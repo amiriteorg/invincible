@@ -2,6 +2,7 @@
 // stays unpriced otherwise, which the bot's day cap still counts as reached (BOTS.md, "Spend").
 import {
   EnvironmentId,
+  ExecutionEnvironmentCapabilities,
   NodeId,
   ProviderThreadId,
   ProviderTurnId,
@@ -10,6 +11,7 @@ import {
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import { McpSchema, McpServer } from "effect/ai";
 
 import { dayReached } from "../../../../fork/workflows/lib/bot.mjs";
@@ -199,4 +201,15 @@ it.effect("the thread's machine prices its usage for a link, and offers it to no
     const other = yield* Effect.flip(callUsage(caller(false)));
     assert.include(other.message, "not found");
   }).pipe(Effect.provide(served)),
+);
+
+it.effect("a server's capabilities decode with and without `linkThreadUsage`", () =>
+  Effect.gen(function* () {
+    const decode = Schema.decodeUnknownEffect(ExecutionEnvironmentCapabilities);
+    // An older server's, which names no such flag: never asked.
+    const older = yield* decode({ repositoryIdentity: true });
+    assert.isUndefined(older.linkThreadUsage);
+    const newer = yield* decode({ repositoryIdentity: true, linkThreadUsage: true });
+    assert.isTrue(newer.linkThreadUsage);
+  }),
 );
