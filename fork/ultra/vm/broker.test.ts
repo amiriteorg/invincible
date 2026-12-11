@@ -1817,6 +1817,15 @@ if "--folder-sync-fails" in opts:
             return real(fd)
         return fsync
     during_rewrite("fsync", failing)
+# How much of the route file's JSON unroute.py makes, said once it's done.
+made = [0]
+if "--count-made" in opts:
+    iterencode = json.JSONEncoder.iterencode
+    def counted(self, o, _one_shot=False):
+        for chunk in iterencode(self, o, _one_shot):
+            made[0] += len(chunk)
+            yield chunk
+    json.JSONEncoder.iterencode = counted
 if "--read-back-fails" in opts:
     routed, reads = broker.routed_projects, []
     def reading(conf):
@@ -1825,7 +1834,10 @@ if "--read-back-fails" in opts:
             raise broker.Refused("the disk went away")
         return routed(conf)
     broker.routed_projects = reading
-sys.exit(unroute.main(["unroute.py", zone, project, conf]))
+code = unroute.main(["unroute.py", zone, project, conf])
+if "--count-made" in opts:
+    print(f"made {made[0]}", file=sys.stderr)
+sys.exit(code)
 `;
 
 function unrouting(
@@ -2193,7 +2205,7 @@ NodeTest.test(
             { project: at(t1, "proj"), argv: ["true"] },
             { project: at(t1, "proj2"), argv: Array.from({ length: 200_000 }, () => "a") },
           ]),
-        /vm-route\.json, written again without the route, would be \d+ bytes, more than the 1048576 its readers take$/,
+        /vm-route\.json, written again without the route, would be more than the 1048576 bytes its readers take$/,
       ],
       [
         "a number past what a float holds, which would be written again as Infinity",
@@ -2460,6 +2472,29 @@ NodeTest.test(
       NodeAssert.deepEqual((JSON.parse(text.toString("utf8")) as { routes: unknown }).routes, [
         kept,
       ]);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a route file that, written again, would be past its bound is refused as it's made, never made whole first",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      // 400 KB as written: 200000 zeroes in a field nested 50 deep, which the readers keep; indented, 21 MB.
+      const text = NodeFS.readFileSync(t1.routeFile, "utf8");
+      const nested = `${"[".repeat(50)}${Array.from({ length: 200_000 }, () => "0").join(",")}${"]".repeat(50)}`;
+      NodeFS.writeFileSync(t1.routeFile, `${text.slice(0, -1)},"x":${nested}}`);
+      const before = NodeFS.readFileSync(t1.routeFile);
+      const done = await unroute(t1, `${t1.projects}/proj`, ["--count-made"]);
+      NodeAssert.equal(done.code, 78, done.err);
+      const made = Number(/^made (\d+)$/m.exec(done.err)?.[1]);
+      NodeAssert.ok(made <= 2 * (1 << 20), `${made} characters of JSON made`);
+      NodeAssert.match(done.err, /would be more than the 1048576 bytes its readers take$/m);
+      NodeAssert.deepEqual(NodeFS.readFileSync(t1.routeFile), before);
     } finally {
       t1.done();
     }

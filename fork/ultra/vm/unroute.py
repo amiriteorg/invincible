@@ -7,6 +7,7 @@
 # Nothing is written into the project. Run with python3 -I, broker.py beside it.
 # Usage: unroute.py <zone> <project> [<vm.conf>] (default /etc/invz-<zone>/vm.conf, the broker's).
 import importlib.util
+import itertools
 import json
 import os
 import pwd
@@ -362,13 +363,20 @@ def rewrite(conf, project):
     data, held = broker.route_file(conf)
     data["routes"] = [one for one in data["routes"] if one["project"] != project]
     # As UTF-8, not \u escapes, which could make a file within the bound one past it; and no Infinity, which isn't JSON.
-    text = json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False)
-    text = (SURROGATE.sub(lambda one: f"\\u{ord(one.group()):04x}", text) + "\n").encode()
-    if len(text) > broker.ROUTE_MAX:
-        raise Refused(
-            f"the zone's route file {route}, written again without the route, would be {len(text)} bytes, more than "
-            f"the {broker.ROUTE_MAX} its readers take"
-        )
+    # Counted as it's made, and refused once past the readers' bound: a nested field, indented, could make one far
+    # larger, held whole while the zone's lock is.
+    encoder = json.JSONEncoder(indent=2, ensure_ascii=False, allow_nan=False)
+    parts, size = [], 0
+    for chunk in itertools.chain(encoder.iterencode(data), ["\n"]):
+        part = SURROGATE.sub(lambda one: f"\\u{ord(one.group()):04x}", chunk).encode()
+        size += len(part)
+        if size > broker.ROUTE_MAX:
+            raise Refused(
+                f"the zone's route file {route}, written again without the route, would be more than the "
+                f"{broker.ROUTE_MAX} bytes its readers take"
+            )
+        parts.append(part)
+    text = b"".join(parts)
     name = os.path.basename(route)
     temp = f".{name}.unroute"
     folder = broker.route_folder(route)
