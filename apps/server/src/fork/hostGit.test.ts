@@ -20,6 +20,7 @@ import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import type * as VcsDriver from "../vcs/VcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import * as HostCheckpoints from "./hostCheckpoints.ts";
 import { gitVersionVerdict, routedRun } from "./hostGit.ts";
 import { RouteOwner, RouteTop } from "./vmScope.ts";
 
@@ -1621,6 +1622,128 @@ describe("a routed project's checkpoints read nothing in place", () => {
         assert.deepStrictEqual([said.cleanHead, said.copied, said.authored], [null, false, null]);
         refusal(said.fromHead, /captured from its files, never from its HEAD alone/);
         refusal(said.restored, /restored in the VM, which isn't possible yet/);
+      }),
+  );
+});
+
+describe("a routed project's checkpoint read-backs are the driver's own", () => {
+  it.effect(
+    "each gives what the driver's gives, for the same checkpoints of a project no route names",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const cwd = w.other;
+        const at = (path: string) => NodePath.join(cwd, path);
+        const ref = (name: string) =>
+          CheckpointRef.make(`refs/t3/orchestration-v2/checkpoints/t/${name}`);
+        type ReadBacks = ReturnType<typeof HostCheckpoints.readBacks>;
+        /** Each read-back of `ops` on the two checkpoints: a copy of them made as `mine`, then deleted. */
+        const readBack = (
+          ops: ReadBacks,
+          mine: string,
+          range: VcsDriver.VcsCheckpointRange | null,
+        ) =>
+          Effect.gen(function* () {
+            const outcome = <A, E extends { readonly _tag: string }>(effect: Effect.Effect<A, E>) =>
+              Effect.map(Effect.result(effect), (result) =>
+                result._tag === "Success" ? result.success : `failed: ${result.failure._tag}`,
+              );
+            const diff = (input: Partial<VcsDriver.VcsDiffCheckpointsInput>) =>
+              outcome(
+                ops.diffCheckpoints({
+                  cwd,
+                  fromCheckpointRef: ref("1"),
+                  toCheckpointRef: ref("2"),
+                  ignoreWhitespace: false,
+                  ...input,
+                }),
+              );
+            const copy = (from: string) =>
+              outcome(
+                ops.copyCheckpointRef({
+                  cwd,
+                  fromCheckpointRef: ref(from),
+                  toCheckpointRef: ref(mine),
+                }),
+              );
+            return {
+              numstat: yield* diff({ format: "numstat" }),
+              patch: yield* diff({ format: "patch" }),
+              spaces: yield* diff({ ignoreWhitespace: true }),
+              onePath: yield* diff({ filePaths: ["naïve.txt"] }),
+              noPath: yield* diff({ filePaths: [] }),
+              excluded: yield* diff({ excludePaths: ["sub"] }),
+              ...(range === null
+                ? {}
+                : {
+                    ranged: yield* diff({
+                      range,
+                      fromCheckpointRef: ref("9"),
+                      toCheckpointRef: ref("9"),
+                    }),
+                  }),
+              cut: yield* diff({ maxOutputBytes: 64 }),
+              overflowed: yield* diff({ format: "numstat", maxOutputBytes: 8 }),
+              unknown: yield* diff({ fromCheckpointRef: ref("9") }),
+              has: yield* outcome(ops.hasCheckpointRef({ cwd, checkpointRef: ref("2") })),
+              hasNot: yield* outcome(ops.hasCheckpointRef({ cwd, checkpointRef: ref("9") })),
+              copied: yield* copy("2"),
+              kept: yield* copy("1"),
+              copiedIs2: git(cwd, "rev-parse", ref(mine)) === git(cwd, "rev-parse", ref("2")),
+              fromNone: yield* copy("9"),
+              deleted: yield* outcome(
+                Effect.andThen(
+                  ops.deleteCheckpointRefs({ cwd, checkpointRefs: [ref(mine)] }),
+                  ops.hasCheckpointRef({ cwd, checkpointRef: ref(mine) }),
+                ),
+              ),
+            };
+          });
+        const said = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          Effect.gen(function* () {
+            NodeFS.mkdirSync(at("sub"));
+            NodeFS.writeFileSync(at("sub/inner.txt"), "inner\n");
+            NodeFS.writeFileSync(at("spaced.txt"), "a b\n");
+            NodeFS.writeFileSync(at("naïve.txt"), "one\n");
+            yield* checkpoints.captureCheckpoint({ cwd, checkpointRef: ref("1") });
+            NodeFS.writeFileSync(at("file.txt"), "changed\n");
+            NodeFS.writeFileSync(at("sub/inner.txt"), "inner, changed\n");
+            NodeFS.writeFileSync(at("spaced.txt"), "a  b\n");
+            NodeFS.writeFileSync(at("naïve.txt"), "two\n");
+            NodeFS.writeFileSync(at("new.txt"), "new\n");
+            const range = yield* checkpoints.captureCheckpoint({
+              cwd,
+              checkpointRef: ref("2"),
+              previousCheckpointRef: ref("1"),
+            });
+            return {
+              driver: yield* readBack(checkpoints, "driver", range),
+              host: yield* readBack(
+                HostCheckpoints.readBacks(NodePath.join(cwd, ".git")),
+                "host",
+                range,
+              ),
+            };
+          }),
+        );
+        assert.deepStrictEqual(said.host, said.driver);
+        // Each case read something: a diff where one was asked, and the refs' answers.
+        assert.match(String(said.driver.numstat), /naïve\.txt/);
+        assert.match(String(said.driver.cut), /^diff --git /);
+        assert.deepStrictEqual(
+          [said.driver.overflowed, said.driver.unknown, said.driver.has, said.driver.hasNot],
+          ["failed: VcsProcessOutputLimitError", "failed: VcsProcessExitError", true, false],
+        );
+        assert.deepStrictEqual(
+          [
+            said.driver.copied,
+            said.driver.kept,
+            said.driver.copiedIs2,
+            said.driver.fromNone,
+            said.driver.deleted,
+          ],
+          [true, true, true, false, false],
+        );
       }),
   );
 });

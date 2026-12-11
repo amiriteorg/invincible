@@ -56,6 +56,116 @@ const commitOf = (gitDir: string, ref: string) =>
     },
   );
 
+/** Whether `gitDir` is a host repository yet: none before the project's first capture. */
+const made = (gitDir: string) => NodeFS.existsSync(NodePath.join(gitDir, "HEAD"));
+
+/**
+ * The driver's read-backs of checkpoints, its git arguments and its results, run in the host's own repository at
+ * `gitDir`, which VcsProcess's git, opening no bare repository it isn't named, can't run in. hostGit.test.ts holds
+ * them to the driver's own.
+ */
+export const readBacks = (
+  gitDir: string,
+): Pick<
+  VcsDriver.VcsCheckpointOps,
+  "hasCheckpointRef" | "copyCheckpointRef" | "diffCheckpoints" | "deleteCheckpointRefs"
+> => ({
+  hasCheckpointRef: (input) =>
+    made(gitDir)
+      ? Effect.map(commitOf(gitDir, input.checkpointRef), (commit) => commit !== null)
+      : Effect.succeed(false),
+
+  copyCheckpointRef: Effect.fn("HostCheckpoints.copyCheckpointRef")(function* (input) {
+    if (!made(gitDir)) return false;
+    const from = yield* commitOf(gitDir, input.fromCheckpointRef);
+    if (from === null) return false;
+    // An empty old value: made only where there's none, as the driver's own copy keeps an existing one.
+    const copied = yield* git(gitDir, ["update-ref", input.toCheckpointRef, from.commit, ""]);
+    if (copied.code === 0) return true;
+    if ((yield* commitOf(gitDir, input.toCheckpointRef)) !== null) return true;
+    return yield* new VcsProcessExitError({
+      operation: "HostCheckpoints.copyCheckpointRef",
+      command: "git update-ref",
+      cwd: input.cwd,
+      exitCode: copied.code ?? 1,
+      detail: copied.stderr.trim() || "The checkpoint ref couldn't be copied.",
+    });
+  }),
+
+  diffCheckpoints: Effect.fn("HostCheckpoints.diffCheckpoints")(function* (input) {
+    const operation = "HostCheckpoints.diffCheckpoints";
+    if (input.filePaths?.length === 0) return "";
+    const unavailable = new VcsProcessExitError({
+      operation,
+      command: "git diff",
+      cwd: input.cwd,
+      exitCode: 1,
+      detail: "Checkpoint ref is unavailable for diff operation.",
+    });
+    if (!made(gitDir)) return yield* unavailable;
+    // No checkpoint here has a turn start, nor a HEAD to fall back to: the VM's own reflog and HEAD aren't read.
+    const from = input.range?.from ?? input.fromCheckpointRef;
+    const exclusions = (input.excludePaths ?? []).map((path) => `:(exclude,literal)${path}`);
+    const maxBytes = input.maxOutputBytes ?? VcsDriver.CHECKPOINT_DIFF_MAX_OUTPUT_BYTES;
+    const diffed = yield* git(
+      gitDir,
+      [
+        "-c",
+        "diff.relative=false",
+        "-c",
+        "diff.suppressBlankEmpty=false",
+        "diff",
+        ...(input.format === "numstat" ? ["--numstat", "-z"] : ["--patch"]),
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--submodule=short",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        ...(input.ignoreWhitespace ? ["--ignore-all-space"] : []),
+        `${from}^{commit}`,
+        `${input.range?.to ?? input.toCheckpointRef}^{commit}`,
+        ...(input.filePaths
+          ? ["--", ...input.filePaths.map((file) => `:(top,literal)${file}`), ...exclusions]
+          : exclusions.length > 0
+            ? ["--", ":(top)", ...exclusions]
+            : []),
+      ],
+      undefined,
+      {},
+      maxBytes,
+    );
+    if (diffed.code !== 0) {
+      return yield* new VcsProcessExitError({
+        operation,
+        command: "git diff",
+        cwd: input.cwd,
+        exitCode: diffed.code ?? 1,
+        detail: diffed.stderr.trim() || unavailable.detail,
+      });
+    }
+    // As the driver's own: numstat past the bound fails, a patch is cut at it.
+    if (input.format === "numstat" && diffed.stdoutDropped > 0) {
+      return yield* new VcsProcessOutputLimitError({
+        operation,
+        command: "git diff",
+        cwd: input.cwd,
+        stream: "stdout",
+        maxBytes,
+        observedBytes: diffed.stdout.length + diffed.stdoutDropped,
+      });
+    }
+    return diffed.stdout.toString("utf8");
+  }),
+
+  deleteCheckpointRefs: (input) =>
+    made(gitDir)
+      ? Effect.forEach(input.checkpointRefs, (ref) => git(gitDir, ["update-ref", "-d", ref]), {
+          discard: true,
+        })
+      : Effect.void,
+});
+
 /** VcsDriver's checkpoint operations, a routed project's run against the host's own repository (fork/adr/0006). */
 export const routing = Effect.fn("HostCheckpoints.routing")(function* (
   checkpoints: VcsDriver.VcsCheckpointOps,
@@ -87,9 +197,6 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
       gitDir: hostRepositoryPath(home, place.route.project),
     });
   });
-
-  /** Whether `gitDir` is a host repository yet: none before the project's first capture. */
-  const made = (gitDir: string) => NodeFS.existsSync(NodePath.join(gitDir, "HEAD"));
 
   const captureCheckpoint = (input: VcsDriver.VcsCaptureCheckpointInput) =>
     routed(
@@ -141,134 +248,6 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
       () => checkpoints.captureCheckpoint(input),
     );
 
-  const hasCheckpointRef: VcsDriver.VcsCheckpointOps["hasCheckpointRef"] = (input) =>
-    routed(
-      "HostCheckpoints.hasCheckpointRef",
-      input.cwd,
-      (place) =>
-        made(place.gitDir)
-          ? Effect.map(commitOf(place.gitDir, input.checkpointRef), (commit) => commit !== null)
-          : Effect.succeed(false),
-      () => checkpoints.hasCheckpointRef(input),
-    );
-
-  const copyCheckpointRef: VcsDriver.VcsCheckpointOps["copyCheckpointRef"] = (input) =>
-    routed(
-      "HostCheckpoints.copyCheckpointRef",
-      input.cwd,
-      (place) =>
-        Effect.gen(function* () {
-          if (!made(place.gitDir)) return false;
-          const from = yield* commitOf(place.gitDir, input.fromCheckpointRef);
-          if (from === null) return false;
-          // An empty old value: made only where there's none, as the driver's own copy keeps an existing one.
-          const copied = yield* git(place.gitDir, [
-            "update-ref",
-            input.toCheckpointRef,
-            from.commit,
-            "",
-          ]);
-          if (copied.code === 0) return true;
-          if ((yield* commitOf(place.gitDir, input.toCheckpointRef)) !== null) return true;
-          return yield* new VcsProcessExitError({
-            operation: "HostCheckpoints.copyCheckpointRef",
-            command: "git update-ref",
-            cwd: input.cwd,
-            exitCode: copied.code ?? 1,
-            detail: copied.stderr.trim() || "The checkpoint ref couldn't be copied.",
-          });
-        }),
-      () => checkpoints.copyCheckpointRef(input),
-    );
-
-  const diffCheckpoints: VcsDriver.VcsCheckpointOps["diffCheckpoints"] = (input) =>
-    routed(
-      "HostCheckpoints.diffCheckpoints",
-      input.cwd,
-      (place) =>
-        Effect.gen(function* () {
-          const operation = "HostCheckpoints.diffCheckpoints";
-          if (input.filePaths?.length === 0) return "";
-          const unavailable = new VcsProcessExitError({
-            operation,
-            command: "git diff",
-            cwd: input.cwd,
-            exitCode: 1,
-            detail: "Checkpoint ref is unavailable for diff operation.",
-          });
-          if (!made(place.gitDir)) return yield* unavailable;
-          // No checkpoint here has a turn start, nor a HEAD to fall back to: the VM's own reflog and HEAD aren't read.
-          const from = input.range?.from ?? input.fromCheckpointRef;
-          const exclusions = (input.excludePaths ?? []).map((path) => `:(exclude,literal)${path}`);
-          const maxBytes = input.maxOutputBytes ?? VcsDriver.CHECKPOINT_DIFF_MAX_OUTPUT_BYTES;
-          const diffed = yield* git(
-            place.gitDir,
-            [
-              "-c",
-              "diff.relative=false",
-              "-c",
-              "diff.suppressBlankEmpty=false",
-              "diff",
-              ...(input.format === "numstat" ? ["--numstat", "-z"] : ["--patch"]),
-              "--no-color",
-              "--no-ext-diff",
-              "--no-textconv",
-              "--submodule=short",
-              "--src-prefix=a/",
-              "--dst-prefix=b/",
-              ...(input.ignoreWhitespace ? ["--ignore-all-space"] : []),
-              `${from}^{commit}`,
-              `${input.range?.to ?? input.toCheckpointRef}^{commit}`,
-              ...(input.filePaths
-                ? ["--", ...input.filePaths.map((file) => `:(top,literal)${file}`), ...exclusions]
-                : exclusions.length > 0
-                  ? ["--", ":(top)", ...exclusions]
-                  : []),
-            ],
-            undefined,
-            {},
-            maxBytes,
-          );
-          if (diffed.code !== 0) {
-            return yield* new VcsProcessExitError({
-              operation,
-              command: "git diff",
-              cwd: input.cwd,
-              exitCode: diffed.code ?? 1,
-              detail: diffed.stderr.trim() || unavailable.detail,
-            });
-          }
-          // As the driver's own: numstat past the bound fails, a patch is cut at it.
-          if (input.format === "numstat" && diffed.stdoutDropped > 0) {
-            return yield* new VcsProcessOutputLimitError({
-              operation,
-              command: "git diff",
-              cwd: input.cwd,
-              stream: "stdout",
-              maxBytes,
-              observedBytes: diffed.stdout.length + diffed.stdoutDropped,
-            });
-          }
-          return diffed.stdout.toString("utf8");
-        }),
-      () => checkpoints.diffCheckpoints(input),
-    );
-
-  const deleteCheckpointRefs: VcsDriver.VcsCheckpointOps["deleteCheckpointRefs"] = (input) =>
-    routed(
-      "HostCheckpoints.deleteCheckpointRefs",
-      input.cwd,
-      (place) =>
-        made(place.gitDir)
-          ? Effect.forEach(
-              input.checkpointRefs,
-              (ref) => git(place.gitDir, ["update-ref", "-d", ref]),
-              { discard: true },
-            )
-          : Effect.void,
-      () => checkpoints.deleteCheckpointRefs(input),
-    );
-
   const ops: VcsDriver.VcsCheckpointOps = {
     captureCheckpoint,
     // Each would read the project in place (its status, its HEAD): a routed checkpoint is always a capture.
@@ -300,8 +279,20 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
           ),
         () => checkpoints.captureHeadCheckpoint(input),
       ),
-    hasCheckpointRef,
-    copyCheckpointRef,
+    hasCheckpointRef: (input) =>
+      routed(
+        "HostCheckpoints.hasCheckpointRef",
+        input.cwd,
+        (place) => readBacks(place.gitDir).hasCheckpointRef(input),
+        () => checkpoints.hasCheckpointRef(input),
+      ),
+    copyCheckpointRef: (input) =>
+      routed(
+        "HostCheckpoints.copyCheckpointRef",
+        input.cwd,
+        (place) => readBacks(place.gitDir).copyCheckpointRef(input),
+        () => checkpoints.copyCheckpointRef(input),
+      ),
     restoreCheckpoint: (input) =>
       routed(
         "HostCheckpoints.restoreCheckpoint",
@@ -316,7 +307,13 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
           ),
         () => checkpoints.restoreCheckpoint(input),
       ),
-    diffCheckpoints,
+    diffCheckpoints: (input) =>
+      routed(
+        "HostCheckpoints.diffCheckpoints",
+        input.cwd,
+        (place) => readBacks(place.gitDir).diffCheckpoints(input),
+        () => checkpoints.diffCheckpoints(input),
+      ),
     // Which commits a turn made itself, and which it fetched, is told by the VM's reflogs and remote refs, which the
     // host's repository doesn't hold: none, so every changed path is the turn's own.
     listAuthoredPaths: (input) =>
@@ -326,7 +323,13 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
         () => Effect.succeed(null),
         () => checkpoints.listAuthoredPaths(input),
       ),
-    deleteCheckpointRefs,
+    deleteCheckpointRefs: (input) =>
+      routed(
+        "HostCheckpoints.deleteCheckpointRefs",
+        input.cwd,
+        (place) => readBacks(place.gitDir).deleteCheckpointRefs(input),
+        () => checkpoints.deleteCheckpointRefs(input),
+      ),
   };
   return ops;
 });
