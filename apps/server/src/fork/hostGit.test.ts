@@ -199,6 +199,38 @@ describe("the host's own config a routed call keeps is read as git reads it for 
     }),
   );
 
+  it.effect("for each call, though no file it was read from changes", () =>
+    Effect.gen(function* () {
+      for (const what of ["remote", "file"] as const) {
+        const w = world();
+        const key = NodePath.join(w.root, "key.gitconfig");
+        const keyed = "[core]\n\tsshCommand = ssh -i the-key\n";
+        if (what === "remote") NodeFS.writeFileSync(key, keyed);
+        const routed = yield* hostGit(w.routeFile);
+        const sshCommand = routed
+          .run(w.project, ["config", "--get", "core.sshCommand"])
+          .pipe(Effect.map(({ stdout }) => stdout.trim()));
+        const said = yield* Effect.gen(function* () {
+          NodeFS.writeFileSync(
+            USER_CONFIG,
+            IDENTITY +
+              (what === "remote"
+                ? `[includeIf "hasconfig:remote.*.url:https://example.com/work/**"]\n\tpath = ${key}\n`
+                : `[include]\n\tpath = ${key}\n`),
+          );
+          const first = yield* sshCommand;
+          // The repository gets the remote that selects the include (in its own config, which the VM can't write), or
+          // the file the include names is made.
+          if (what === "remote") {
+            git(w.project, "remote", "add", "origin", "https://example.com/work/web.git");
+          } else NodeFS.writeFileSync(key, keyed);
+          return [first, yield* sshCommand];
+        }).pipe(Effect.ensuring(Effect.sync(() => NodeFS.writeFileSync(USER_CONFIG, IDENTITY))));
+        assert.deepStrictEqual(said, ["ssh", "ssh -i the-key"], what);
+      }
+    }),
+  );
+
   it.effect(
     "none of it chosen by the branch the VM checks out: an includeIf onbranch refuses",
     () =>

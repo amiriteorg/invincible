@@ -124,9 +124,9 @@ names. PR 1 pins each of these with a test.
      covers placement as well as the call ([CodeRabbit on
      #199](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880278090)). The host's own config is read as
      git reads it for that repository, its `includeIf "gitdir:…"` rules too but none of the repository's settings, and
-     read again when a file it includes changes ([CodeRabbit on
-     #199](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880713435), and
-     [on includes](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880713427)). An
+     read for each call, since an include can hang on a file made later or on the repository's remotes ([CodeRabbit on
+     #199](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880713435),
+     [on includes](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880713427), and on #213). An
      `includeIf "onbranch:…"` in it refuses the call: git takes one by the branch the repository's `HEAD` names, which
      the VM writes, so the VM would choose among the user's includes, a deploy key scoped to a branch among them
      (#213's review). The workflows' git gets a deadline too: a FIFO the VM plants as a loose object, which 2b's walk
