@@ -182,6 +182,9 @@ names. PR 1 pins each of these with a test.
 - A routed capture tells which files are tracked by the VM's `HEAD` as the host last fetched it. Before the first
   fetch (2c fetches) none is, so a tracked file an ignore names is left out; a linked worktree's are its project's
   `HEAD`'s, the one a fetch reads.
+- A routed checkpoint is its worktree's whole: a capture placed in a folder inside one (a project opened at a
+  subfolder of a routed repository) is refused, as its ignore listing's index and a diff's paths are the repository's
+  ([CodeRabbit on #220](https://github.com/amiriteorg/invincible/pull/220#discussion_r4888407742)).
 - A routed capture holds the folder it read until it's imported: past 1 GiB in all, 200,000 entries or a 64 MiB file,
   it's refused.
 - A routed checkpoint's diff reads no user config, as the host repository's git reads none: a user's `diff.context`

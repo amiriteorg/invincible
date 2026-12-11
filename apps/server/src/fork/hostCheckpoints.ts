@@ -411,6 +411,15 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
       (place) =>
         Effect.gen(function* () {
           const operation = "HostCheckpoints.captureCheckpoint";
+          // A capture is a worktree's whole, as its listing's index and the diff's repository paths are: one placed in
+          // a folder inside it would hold that folder alone.
+          if (!NodeFS.existsSync(NodePath.join(place.at, ".git"))) {
+            return yield* refusal(
+              operation,
+              input.cwd,
+              `${input.cwd} is a folder inside its worktree, not its root, which a routed checkpoint is captured from`,
+            );
+          }
           const format = yield* objectFormatOf(place.route.git);
           if (format === null) {
             return yield* refusal(

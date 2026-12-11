@@ -1945,6 +1945,26 @@ describe("a routed project's checkpoint read-backs never take a git that didn't 
   );
 });
 
+describe("a routed project's checkpoint is its worktree's whole", () => {
+  it.effect("a capture placed in a folder inside the project is refused", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const sub = NodePath.join(w.project, "sub");
+      NodeFS.mkdirSync(sub);
+      NodeFS.writeFileSync(NodePath.join(sub, "file.txt"), "sub\n");
+      const exit = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+        Effect.exit(
+          checkpoints.captureCheckpoint({
+            cwd: sub,
+            checkpointRef: CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1"),
+          }),
+        ),
+      );
+      refusal(exit, /sub is a folder inside its worktree, not its root/);
+    }),
+  );
+});
+
 describe("a routed project's checkpoints read nothing in place", () => {
   it.effect(
     "no clean HEAD nor unchanged copy, every path the turn's, no capture of HEAD alone, no restore",
