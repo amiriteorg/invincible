@@ -76,3 +76,51 @@ NodeTest.test(
     NodeAssert.match(folder.stderr, /isn't a folder of root's alone/);
   },
 );
+
+NodeTest.test(
+  "as root, with known sums: a file installed is its known one or the new one, or nothing is installed",
+  ROOT && LINUX ? {} : { skip: "installing runs as root, on Linux (stat -c)" },
+  () => {
+    const { from, dest } = source();
+    const sum = (text: string | Buffer) =>
+      NodeCrypto.createHash("sha256").update(text).digest("hex");
+    // What the last install put in place: the broker as it was, and nothing yet of what's new.
+    NodeFS.mkdirSync(dest, { mode: 0o755 });
+    NodeFS.writeFileSync(NodePath.join(dest, "broker.py"), "# the broker as it was\n", {
+      mode: 0o644,
+    });
+    const known = NodePath.join(NodePath.dirname(dest), "known.sha256");
+    NodeFS.writeFileSync(known, `${sum("# the broker as it was\n")}  broker.py\n`, { mode: 0o644 });
+    NodeFS.chmodSync(known, 0o644);
+    const run2 = () =>
+      NodeChildProcess.spawnSync("bash", [NodePath.join(from, "install.sh"), known], {
+        encoding: "utf8",
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", INVZ_VM_LIB: dest },
+      });
+    const upgraded = run2();
+    NodeAssert.equal(upgraded.status, 0, upgraded.stderr);
+    NodeAssert.ok(
+      NodeFS.readFileSync(NodePath.join(dest, "broker.py")).equals(
+        NodeFS.readFileSync(NodePath.join(from, "broker.py")),
+      ),
+    );
+    // Again, with the new one in place: nothing has drifted.
+    NodeAssert.equal(run2().status, 0);
+    // Changed since by anything else: refused, and nothing installed.
+    NodeFS.appendFileSync(NodePath.join(dest, "broker.py"), "# changed by hand\n");
+    NodeFS.writeFileSync(NodePath.join(from, "client.py"), "# a newer client\n");
+    const drifted = run2();
+    NodeAssert.equal(drifted.status, 1);
+    NodeAssert.match(
+      drifted.stderr,
+      /broker\.py has drifted: its sum, [0-9a-f]{64}, is neither its known one nor the new one/,
+    );
+    NodeAssert.notEqual(
+      NodeFS.readFileSync(NodePath.join(dest, "client.py"), "utf8"),
+      "# a newer client\n",
+    );
+    // A known file others can write is no list of what's known.
+    NodeFS.chmodSync(known, 0o666);
+    NodeAssert.match(run2().stderr, /known\.sha256 isn't a file of root's alone/);
+  },
+);
