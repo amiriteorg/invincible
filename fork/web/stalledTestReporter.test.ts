@@ -1,7 +1,7 @@
 import * as NodeAssert from "node:assert/strict";
 import * as NodeTest from "node:test";
 
-import StalledTestReporter from "./stalledTestReporter.ts";
+import StalledTestReporter from "../../apps/web/test/stalledTestReporter.ts";
 
 const stalled = () => {
   const failures: string[] = [];

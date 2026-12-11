@@ -23,7 +23,7 @@ import { loadRepoEnv } from "../../scripts/lib/public-config";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version";
 import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses";
 import { rebrandPlugin } from "../../fork/rebrand";
-import StalledTestReporter from "../../fork/web/stalledTestReporter";
+import StalledTestReporter from "./test/stalledTestReporter";
 import { desktopFrontendPlugin } from "./vite/desktopFrontend";
 import { tailwindPlugins } from "./vite/tailwind";
 import { warmBundledDevPlugin } from "./vite/warmBundledDev";
