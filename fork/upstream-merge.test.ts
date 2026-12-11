@@ -223,6 +223,24 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "--check measures against the fork's remote main, not a stale local main a checkout kept from upstream",
+  () => {
+    const { up, fork } = world({ ...EDITS, reviewed: {} });
+    // The fork's main is on its own remote; the checkout's local main is upstream's old one, tracking nothing.
+    git(fork, "update-ref", "refs/remotes/gh/main", git(fork, "rev-parse", "HEAD"));
+    git(fork, "checkout", "-q", "-b", "small");
+    git(fork, "branch", "-f", "main", git(up, "rev-parse", "HEAD"));
+    git(fork, "branch", "--unset-upstream", "main");
+    write(fork, { "fork/notes.txt": lines(1, 40) });
+    git(fork, "add", "-A");
+    git(fork, "commit", "-qm", "a small change");
+    const small = merge(fork, "--check");
+    NodeAssert.equal(small.status, 0, small.stdout + small.stderr);
+    NodeAssert.match(small.stdout, /^branch size: 40 lines changed in 1 file against gh\/main$/m);
+  },
+);
+
+NodeTest.test(
   "two branches that each list a file they edit merge cleanly, and the merge passes the check",
   () => {
     const files = ["a.txt", "k.txt", "m.txt", "r.txt", "w.txt"];

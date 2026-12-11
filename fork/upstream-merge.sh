@@ -96,8 +96,11 @@ echo ".github/: $(printf '%s\n' "$present" | grep -c .) files, $(printf '%s\n' "
 if [ "${1:-}" = --check ]; then
   tracked=$(git rev-parse --abbrev-ref --symbolic-full-name 'main@{upstream}' 2> /dev/null || true)
   [ "${tracked%%/*}" = upstream ] && tracked=
+  # The fork's own remote, when it has one main besides upstream's: a checkout's local main can be upstream's, kept.
+  remote=$(git for-each-ref --format='%(refname:short)' 'refs/remotes/*/main' | grep -vx 'upstream/main' || true)
+  [ "$(printf '%s\n' "$remote" | grep -c .)" = 1 ] || remote=
   main=
-  for ref in origin/main "$tracked" main; do
+  for ref in origin/main "$tracked" "$remote" main; do
     if [ -n "$ref" ] && git rev-parse --verify --quiet "$ref^{commit}" > /dev/null; then main=$ref && break; fi
   done
   if [ -n "$main" ] && [ "$(git rev-parse HEAD)" != "$(git rev-parse "$main^{commit}")" ]; then
