@@ -136,11 +136,16 @@ const LISTING_BYTES = 1024 * 1024;
 /** The first lines of what git said: a refusal shows a few of the names a VM chose, never all of them. */
 const firstLines = (said: string) => said.trim().split("\n").slice(0, 3).join("\n");
 
+// What git says, in the C locale, of a rule file it couldn't read. A link is the one reason a listing goes on: git
+// declines to follow one where a worktree's .gitignore is, by design.
+const UNREAD_RULES = /^warning: unable to access '.*': (.*)$/;
+const LINK_NOT_FOLLOWED = "Too many levels of symbolic links";
+
 /**
  * Which paths in `at`, a routed project's folder, git ignores there by its .gitignore files: the one git that reads the
  * folder (fork/adr/0006), only to leave paths out, never its .git. Its repository is the host's own at `gitDir`, its
  * index read from the VM's HEAD as last fetched, so a tracked file an ignore names stays in. Past its deadline it's a
- * timeout; past its bound, the capture is refused, never made of everything.
+ * timeout; past its bound, or where git couldn't read a rule, the capture is refused, never made of everything.
  */
 const ignoredIn = Effect.fnUntraced(function* (call: Call, gitDir: string, at: string) {
   const version = yield* ran(call, gitDir, ["--version"]);
@@ -192,10 +197,20 @@ const ignoredIn = Effect.fnUntraced(function* (call: Call, gitDir: string, at: s
             "--no-empty-directory",
           ],
           {
-            env: { GIT_WORK_TREE: at, GIT_INDEX_FILE: index },
+            env: { GIT_WORK_TREE: at, GIT_INDEX_FILE: index, LC_ALL: "C" },
             stdoutBytes: LISTING_BYTES,
           },
         );
+        const unread = listed.stderr
+          .split("\n")
+          .map((line) => UNREAD_RULES.exec(line))
+          .filter((match) => match !== null && match[1] !== LINK_NOT_FOLLOWED);
+        if (unread.length > 0) {
+          return {
+            kind: "refused",
+            reason: `git couldn't read ${unread.length} of the rules for what's ignored in ${at}, so what it ignores can't be told: ${firstLines(unread.map((match) => match![0]).join("\n"))}`,
+          } as const;
+        }
         if (listed.code !== 0) {
           return {
             kind: "refused",

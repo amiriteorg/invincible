@@ -1767,6 +1767,25 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
         );
       }),
   );
+
+  // Root reads a file its mode closes.
+  it.effect.skipIf(ME === 0)(
+    "refuse a capture where git couldn't read a rule for what's ignored, rather than take what it ignores",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        NodeFS.mkdirSync(NodePath.join(w.project, "sub"));
+        NodeFS.writeFileSync(NodePath.join(w.project, "sub/x.log"), "x\n");
+        const rules = NodePath.join(w.project, "sub/.gitignore");
+        NodeFS.writeFileSync(rules, "*.log\n", { mode: 0o000 });
+        const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+        const exit = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          Effect.exit(checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref })),
+        );
+        NodeFS.chmodSync(rules, 0o644);
+        refusal(exit, /git couldn't read 1 of the rules for what's ignored in .*Permission denied/);
+      }),
+  );
 });
 
 describe("a routed project's checkpoint read-backs never take a git that didn't answer for an answer", () => {
