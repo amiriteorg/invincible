@@ -19,7 +19,21 @@ const bot = (extra: Record<string, unknown> = {}) => {
 
 type Candidate = Parameters<typeof placeBot>[1][number];
 
-const roomy = { pressure: { memory: "none", cpu: "none", io: "none", disk: "none" } } as const;
+/** A machine's room: free memory, cores, how busy they are, free disk, and any pressured axes. */
+const room = (
+  memoryAvailableGb: number,
+  cpuCount: number,
+  cpuUsedPercent: number,
+  diskFreeGb: number,
+  pressured: Partial<Record<"memory" | "cpu" | "io" | "disk", string>> = {},
+) => ({
+  pressure: { memory: "none", cpu: "none", io: "none", disk: "none", ...pressured },
+  memoryAvailableGb,
+  cpuCount,
+  cpuUsedPercent,
+  diskFreeGb,
+});
+const big = room(99, 99, 0, 999);
 /** A machine that has everything a bot can ask of it, and some room. */
 const machine = (id: string, extra: Partial<Candidate> = {}): Candidate => ({
   machine: id,
@@ -30,7 +44,7 @@ const machine = (id: string, extra: Partial<Candidate> = {}): Candidate => ({
   capabilities: { launchToolScope: true, linkThreadUsage: true },
   hasProject: true,
   hasAgent: true,
-  room: { ...roomy, memoryAvailableGb: 8, cpuCount: 8, cpuUsedPercent: 50, diskFreeGb: 100 },
+  room: room(8, 8, 50, 100),
   ...extra,
 });
 
@@ -65,7 +79,7 @@ NodeTest.test("a record's pin and platform are read, and an old record has neith
 NodeTest.test("auto picks the machine with the most room, and here on a tie", () => {
   const ultra = machine("environment-ultra", {
     label: "Ultra",
-    room: { ...roomy, memoryAvailableGb: 54, cpuCount: 32, cpuUsedPercent: 10, diskFreeGb: 400 },
+    room: room(54, 32, 10, 400),
   });
   const placed = placeBot(bot(), [machine("here"), ultra]);
   NodeAssert.equal("refused" in placed, false);
@@ -75,15 +89,7 @@ NodeTest.test("auto picks the machine with the most room, and here on a tie", ()
   // The same room: no hop.
   NodeAssert.equal(placeBot(bot(), [machine("environment-b"), machine("here")]).machine, "here");
   // Elevated pressure counts before free memory.
-  const busy = machine("environment-busy", {
-    room: {
-      pressure: { memory: "elevated", cpu: "none", io: "none", disk: "none" },
-      memoryAvailableGb: 100,
-      cpuCount: 64,
-      cpuUsedPercent: 0,
-      diskFreeGb: 400,
-    },
-  });
+  const busy = machine("environment-busy", { room: room(100, 64, 0, 400, { memory: "elevated" }) });
   NodeAssert.equal(placeBot(bot(), [busy, machine("here")]).machine, "here");
   // A machine whose room can't be read qualifies, after those whose room is known.
   NodeAssert.equal(
@@ -91,9 +97,7 @@ NodeTest.test("auto picks the machine with the most room, and here on a tie", ()
     "here",
   );
   // Free memory ties: idle cores decide.
-  const cores = machine("environment-cores", {
-    room: { ...roomy, memoryAvailableGb: 8, cpuCount: 32, cpuUsedPercent: 50, diskFreeGb: 100 },
-  });
+  const cores = machine("environment-cores", { room: room(8, 32, 50, 100) });
   NodeAssert.equal(placeBot(bot(), [machine("here"), cores]).machine, "environment-cores");
 });
 
@@ -102,34 +106,9 @@ NodeTest.test("each hard filter refuses a machine with its reason", () => {
     [{ reachable: false }, /not reachable/u],
     [{ hasProject: false }, /doesn't have the project/u],
     [{ hasAgent: false }, /doesn't have agent "ia"/u],
-    [
-      {
-        room: {
-          pressure: { memory: "severe", cpu: "none", io: "none", disk: "none" },
-          memoryAvailableGb: 1,
-          cpuCount: 8,
-          cpuUsedPercent: 99,
-          diskFreeGb: 100,
-        },
-      },
-      /memory pressure is severe/u,
-    ],
-    [
-      {
-        room: {
-          pressure: { memory: "none", cpu: "none", io: "none", disk: "severe" },
-          memoryAvailableGb: 8,
-          cpuCount: 8,
-          cpuUsedPercent: 0,
-          diskFreeGb: 100,
-        },
-      },
-      /disk pressure is severe/u,
-    ],
-    [
-      { room: { ...roomy, memoryAvailableGb: 8, cpuCount: 8, cpuUsedPercent: 0, diskFreeGb: 4 } },
-      /4 GB of disk free/u,
-    ],
+    [{ room: room(1, 8, 99, 100, { memory: "severe" }) }, /memory pressure is severe/u],
+    [{ room: room(8, 8, 0, 100, { disk: "severe" }) }, /disk pressure is severe/u],
+    [{ room: room(8, 8, 0, 4) }, /4 GB of disk free/u],
   ];
   for (const [extra, reason] of cases) {
     const placed = placeBot(bot(), [machine("environment-b", extra), machine("here")]);
@@ -160,7 +139,7 @@ NodeTest.test(
     const walled = bot({ tools: { mcp: ["github"] } });
     const noWall = machine("environment-b", {
       capabilities: { launchToolScope: false, linkThreadUsage: true },
-      room: { ...roomy, memoryAvailableGb: 99, cpuCount: 99, cpuUsedPercent: 0, diskFreeGb: 999 },
+      room: big,
     });
     const walledPlaced = placeBot(walled, [noWall, machine("here")]);
     NodeAssert.equal(walledPlaced.machine, "here");
@@ -169,7 +148,7 @@ NodeTest.test(
     NodeAssert.equal(placeBot(bot(), [noWall, machine("here")]).machine, "environment-b");
     const noUsage = machine("environment-b", {
       capabilities: { launchToolScope: true, linkThreadUsage: false },
-      room: { ...roomy, memoryAvailableGb: 99, cpuCount: 99, cpuUsedPercent: 0, diskFreeGb: 999 },
+      room: big,
     });
     const capped = placeBot(bot(), [noUsage, machine("here")]);
     NodeAssert.equal(capped.machine, "here");
@@ -191,7 +170,7 @@ NodeTest.test(
   "a branch or pull request is delivered from another machine only once that's on, pinned, and unwalled",
   () => {
     const roomier = machine("environment-b", {
-      room: { ...roomy, memoryAvailableGb: 99, cpuCount: 99, cpuUsedPercent: 0, diskFreeGb: 999 },
+      room: big,
     });
     for (const deliver of ["branch", "pr"]) {
       // Until linked delivery is on, only here.
@@ -233,7 +212,7 @@ NodeTest.test(
     NodeAssert.equal(placeBot(pinned, [machine("here"), mac]).machine, "environment-mac");
     // Pinned beats room.
     const roomier = machine("environment-b", {
-      room: { ...roomy, memoryAvailableGb: 99, cpuCount: 99, cpuUsedPercent: 0, diskFreeGb: 999 },
+      room: big,
     });
     NodeAssert.equal(placeBot(pinned, [roomier, mac, machine("here")]).machine, "environment-mac");
     const down = placeBot(pinned, [machine("here"), { ...mac, reachable: false }]);
