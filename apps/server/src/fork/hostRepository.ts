@@ -286,7 +286,7 @@ export const makeHostRepository = Effect.fnUntraced(function* (
 const quoted = (path: string) =>
   `"${path.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("\n", "\\n")}"`;
 
-/** The most a capture's walk, or its stream's build, runs before the event loop turns: other work runs between. */
+/** How long a capture's walk, or its stream's build, runs before the event loop turns: a target, not a bound. */
 export const SliceMillis = Context.Reference<number>("t3/fork/hostRepository/SliceMillis", {
   defaultValue: () => 10,
 });
@@ -298,9 +298,10 @@ const turn = Effect.callback<void>((resume) => {
 });
 
 /**
- * `steps` run to their end in slices of at most SliceMillis, the event loop turning between them, so a large capture
- * never holds the server. Stopped early, they're ended by return(), which runs their finally: a walk closes what it
- * opened.
+ * `steps` run to their end in slices, the event loop turning between them, so a large capture doesn't hold the server.
+ * A slice ends at the first step to find SliceMillis spent, so one step runs whole: the longest, one folder's sort,
+ * takes about 250 ms for 200,000 names, the walk's bound. Stopped early, they're ended by return(), which runs their
+ * finally: a walk closes what it opened.
  */
 const inSlices = <A>(steps: () => Iterator<void, A, void>) =>
   Effect.acquireUseRelease(
