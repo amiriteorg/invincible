@@ -190,16 +190,17 @@ names. PR 1 pins each of these with a test.
 - A routed capture tells which files are tracked by the VM's `HEAD` as the host last fetched it. Before the first
   fetch (2c fetches) none is, so a tracked file an ignore names is left out; a linked worktree's are its project's
   `HEAD`'s, the one a fetch reads.
-- A routed checkpoint is a whole worktree of the route's repository: a capture placed in a folder inside one (a
-  project opened at a subfolder of a routed repository), or in a repository nested in the project (a nested checkout,
-  which the checkpoint service captures apart), is refused, as its ignore listing's index and a diff's paths are the
-  route's repository's ([CodeRabbit on #220](https://github.com/amiriteorg/invincible/pull/220#discussion_r4888407742)).
+- A routed checkpoint is a whole worktree of the route's repository: a capture placed in a folder inside one (a project
+  opened at a subfolder of a routed repository), or in a repository nested in the project (a nested checkout, which the
+  checkpoint service captures apart), is unsupported, as its ignore listing's index and a diff's paths are the route's
+  repository's: the checkpoint service records its checkpoint missing and skips its baseline, as for a folder its
+  repository ignores ([CodeRabbit on #220](https://github.com/amiriteorg/invincible/pull/220#discussion_r4888407742)).
 - A repository nested in a routed project (a folder with a `.git` of its own) stays out of the parent's checkpoint,
   where the driver's recorded a gitlink: none is recorded. Reading its `HEAD` for a gitlink would read a `.git` the VM
   writes (3). Its own scope, which the checkpoint service captures apart (a nested checkout, a populated submodule), is
-  refused too, as a routed capture is a whole worktree of the route's repository: such a scope has no checkpoint. Before
-  PR 5 turns a route on, it's either reported as unsupported or captured through a path of its own the host trusts
-  ([CodeRabbit on #220](https://github.com/amiriteorg/invincible/pull/220#pullrequestreview-6302789726)).
+  unsupported too, as a routed capture is a whole worktree of the route's repository: such a scope's checkpoint is
+  missing (2c). Capturing it through a path of its own the host trusts is PR 5's choice ([CodeRabbit on
+  #220](https://github.com/amiriteorg/invincible/pull/220#pullrequestreview-6302789726)).
 - A routed capture holds the folder it read until it's imported: past 1 GiB in all, 200,000 entries or a 64 MiB file,
   it's refused. The gits of its ignore listing (the read-tree of the VM's `HEAD` into its index, and the listing) have 1
   GiB of data memory each (`RLIMIT_DATA`, which a tracer's shared mapping doesn't count against), and are the first

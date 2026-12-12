@@ -7,10 +7,17 @@ import * as NodePath from "node:path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
-import { CheckpointRef, CheckpointScopeId } from "@t3tools/contracts";
+import {
+  CheckpointRef,
+  CheckpointScopeId,
+  NodeId,
+  type OrchestrationV2CheckpointScope,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -197,6 +204,47 @@ const refusal = (exit: { readonly _tag: string }, why: RegExp) => {
   assert.match(text, /invz-vm: /);
   assert.match(text, why);
 };
+
+/** Unsupported: what the checkpoint service records as a missing checkpoint, never a failure it warns of. */
+const unsupported = (exit: { readonly _tag: string }, why: RegExp) => {
+  assert.equal(exit._tag, "Failure", "not refused");
+  const text = JSON.stringify(exit);
+  assert.match(text, /"_tag":"VcsUnsupportedOperationError"/);
+  assert.match(text, why);
+};
+
+/** The checkpoint service over `checkpoints` as its store, as CheckpointStore.make is, its warnings kept in `warnings`. */
+const checkpointServiceOver = (checkpoints: VcsDriver.VcsCheckpointOps, warnings: Array<unknown>) =>
+  CheckpointService.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        IdAllocator.layer,
+        NodeServices.layer,
+        Layer.mock(WorkspaceFolders.WorkspaceFolders)({
+          forThread: () => Effect.succeed({ folders: [], extraRoots: [] }),
+          submodules: () => Effect.succeed([]),
+        }),
+        Layer.mock(CheckpointStore.CheckpointStore)({
+          isGitRepository: () => Effect.succeed(true),
+          hasCheckpointRef: checkpoints.hasCheckpointRef,
+          captureCheckpoint: checkpoints.captureCheckpoint,
+          restoreCheckpoint: checkpoints.restoreCheckpoint,
+          deleteCheckpointRefs: checkpoints.deleteCheckpointRefs,
+        }),
+      ),
+    ),
+    Layer.provideMerge(NodeCrypto.layer),
+    Layer.provideMerge(
+      Logger.layer(
+        [
+          Logger.make(({ logLevel, message }) => {
+            if (logLevel === "Warn") warnings.push(Array.isArray(message) ? message[0] : message);
+          }),
+        ],
+        { mergeWithExisting: false },
+      ),
+    ),
+  );
 
 describe("host git in a routed project needs git 2.41", () => {
   it("refuses 2.40, which reads a worktree's attributes whatever GIT_ATTR_SOURCE says", () => {
@@ -2075,7 +2123,7 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
           ),
         );
         assert.equal(said[0]!._tag, "Success", JSON.stringify(said[0]));
-        refusal(
+        unsupported(
           said[1]!,
           /solo is a folder in .*'s folders, not the root of the project or of one of its worktrees/,
         );
@@ -2506,7 +2554,7 @@ describe("a routed project's checkpoint read-backs never take a git that didn't 
 
 describe("a routed project's checkpoint is its worktree's whole", () => {
   it.effect(
-    "a capture placed in a folder inside the project, or in a repository nested there, is refused",
+    "a capture placed in a folder inside the project, or in a repository nested there, is unsupported",
     () =>
       Effect.gen(function* () {
         for (const nested of [false, true]) {
@@ -2524,9 +2572,60 @@ describe("a routed project's checkpoint is its worktree's whole", () => {
               }),
             ),
           );
-          refusal(
+          unsupported(
             exit,
             /(sub|vendor) is a folder in .*'s folders, not the root of the project or of one of its worktrees/,
+          );
+        }
+      }),
+  );
+
+  it.effect(
+    "the checkpoint service skips such a scope's baseline and records its checkpoint missing, warning of nothing",
+    () =>
+      Effect.gen(function* () {
+        for (const nested of [false, true]) {
+          const w = world();
+          const name = nested ? "vendor" : "sub";
+          const sub = NodePath.join(w.project, name);
+          NodeFS.mkdirSync(sub);
+          NodeFS.writeFileSync(NodePath.join(sub, "file.txt"), "sub\n");
+          if (nested) git(sub, "init", "-q", "-b", "main");
+          const scope: OrchestrationV2CheckpointScope = {
+            id: CheckpointScopeId.make(`checkpoint-scope:routed-${name}`),
+            threadId: ThreadId.make("thread:routed"),
+            runId: null,
+            nodeId: NodeId.make("node:routed"),
+            parentScopeId: null,
+            providerThreadId: null,
+            kind: "root_run",
+            ordinalWithinParent: 0,
+            advancesAppRunCount: true,
+            cwd: sub,
+            createdAt: DateTime.makeUnsafe(0),
+          };
+          const warnings: Array<unknown> = [];
+          const said = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+            Effect.gen(function* () {
+              const service = yield* CheckpointService.CheckpointServiceV2;
+              const baseline = yield* Effect.exit(
+                service.captureBaseline({ scope, ordinalWithinScope: 0 }),
+              );
+              const checkpoint = yield* service.capture({
+                scope,
+                runId: null,
+                nodeId: scope.nodeId,
+                ordinalWithinScope: 1,
+                appRunOrdinal: null,
+                capturedAt: scope.createdAt,
+              });
+              return { baseline: baseline._tag, turn: checkpoint.status, warnings };
+            }).pipe(Effect.provide(checkpointServiceOver(checkpoints, warnings))),
+          );
+          assert.deepStrictEqual(
+            said,
+            { baseline: "Success", turn: "missing", warnings: [] },
+            name,
           );
         }
       }),
@@ -2591,38 +2690,7 @@ describe.runIf(LINUX)("a routed project's rewind is refused before it captures a
         const rewound = yield* withCheckpoints(w.routeFile, (checkpoints) =>
           Effect.gen(function* () {
             yield* checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: turn });
-            const service = CheckpointService.layer.pipe(
-              Layer.provide(
-                Layer.mergeAll(
-                  IdAllocator.layer,
-                  NodeServices.layer,
-                  Layer.mock(WorkspaceFolders.WorkspaceFolders)({
-                    forThread: () => Effect.succeed({ folders: [], extraRoots: [] }),
-                    submodules: () => Effect.succeed([]),
-                  }),
-                  // The store as CheckpointStore.make is: the driver's checkpoints, routed.
-                  Layer.mock(CheckpointStore.CheckpointStore)({
-                    isGitRepository: () => Effect.succeed(true),
-                    hasCheckpointRef: checkpoints.hasCheckpointRef,
-                    captureCheckpoint: checkpoints.captureCheckpoint,
-                    restoreCheckpoint: checkpoints.restoreCheckpoint,
-                    deleteCheckpointRefs: checkpoints.deleteCheckpointRefs,
-                  }),
-                ),
-              ),
-              Layer.provideMerge(NodeCrypto.layer),
-              Layer.provideMerge(
-                Logger.layer(
-                  [
-                    Logger.make(({ logLevel, message }) => {
-                      if (logLevel === "Warn")
-                        warnings.push(Array.isArray(message) ? message[0] : message);
-                    }),
-                  ],
-                  { mergeWithExisting: false },
-                ),
-              ),
-            );
+            const service = checkpointServiceOver(checkpoints, warnings);
             return yield* Effect.exit(
               Effect.flatMap(Effect.service(CheckpointService.CheckpointServiceV2), (service) =>
                 service.restore({
