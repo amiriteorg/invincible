@@ -253,7 +253,7 @@ export const writesThreads = <P, A, E, R>(
             yield* assertSameLink(caller, target);
             // Fork: a walled thread writes only where its wall covers (apps/server/src/fork/botTools.ts).
             yield* refuseLessWalledTarget(caller.caller, target);
-          }
+          } else yield* refuseLessWalledTarget(caller.caller, null);
         }
         // Modes can rise after this check; the orchestrator rechecks under lock and records refusal before handlers wrap errors.
         const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
