@@ -255,18 +255,22 @@ A bot keeps up to 50 lines of up to 200 characters each.
 
 ## Tools
 
-A record may name the MCP servers its tasks get: `"tools": { "mcp": ["github", "search"] }`. The task's thread then
-starts with every other server the project has turned off (`apps/server/src/fork/botTools.ts`). That's worked out as
-each task's thread starts, so a server the project adds while a task runs follows its settings for that task. A server
-it names follows settings, and `bots.set` refuses one the project doesn't have or has turned off, which would otherwise
-be skipped without a word. `"mcp": []` is no servers at all. A thread so limited can't change the environment's settings
-(`t3_mcp_server_update` and the other tools that write them are refused there), so it can't add a server under a new
-name to widen its own.
+A record may name the MCP servers its tasks get: `"tools": { "mcp": ["github", "search"] }`. Those names are the task
+thread's wall (`apps/server/src/fork/botTools.ts`): every session it starts gets only them, in whatever project it runs
+and whatever servers are added later, and the threads it starts inherit the same wall. A server it names follows
+settings, and `bots.set` refuses one the project doesn't have or has turned off, which would otherwise be skipped
+without a word. `"mcp": []` is no servers at all. A walled thread changes no environment settings: the tools that write
+them (MCP servers, projects and their clones, the theme and preferences, linked machines, running a scheduled task now)
+are refused there.
 Without `tools`, a task gets the project's servers, as before.
 
 `tools` governs the MCP servers in the project's settings only. Servers a provider loads from its own profile or config
 aren't turned off by it (Antigravity's profile catalog, for one), so `"mcp": []` doesn't make such a provider's task
 tool-free.
+
+A wall limits the tools a thread's own sessions are given, nothing more. It isn't a sandbox: an agent with a full-access
+shell can still edit the server's settings files. And it holds only for the walled thread and those it starts: asking
+another, unwalled thread to act (`t3_thread_send`) is outside it, though that needs the other agent to go along.
 
 ## Spend
 

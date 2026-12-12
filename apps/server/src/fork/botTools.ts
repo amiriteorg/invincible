@@ -1,16 +1,27 @@
 import { OrchestratorMcpFailure, type ThreadToolOverrides } from "@t3tools/contracts";
+import { applyThreadToolOverrides as applyOverrides } from "@t3tools/shared/agentTools";
 import * as Effect from "effect/Effect";
 
-/**
- * Marks a thread whose servers were limited at launch. No server can have this name (they start with a letter), so
- * tool resolution skips it; it travels with the switches to the threads that inherit them.
- */
+// A tool wall lives in a thread's own switches, under names no server can have (they start with a letter), so
+// upstream's resolution skips them and they travel with the switches to every thread that copies them.
+/** Marks a thread whose MCP servers were limited at launch: only those `ALLOWED` names may be on, anywhere. */
 export const LIMITED_AT_LAUNCH = "*limited-at-launch";
+const ALLOWED = "*allowed:";
+
+const isWalled = (overrides: ThreadToolOverrides | undefined) =>
+  overrides?.mcpServers?.[LIMITED_AT_LAUNCH] === false;
+
+const allowedOf = (overrides: ThreadToolOverrides | undefined) =>
+  new Set(
+    Object.entries(overrides?.mcpServers ?? {})
+      .filter(([key, on]) => key.startsWith(ALLOWED) && on)
+      .map(([key]) => key.slice(ALLOWED.length)),
+  );
 
 /**
- * A thread launched naming the MCP servers it gets: every other server the project has is turned off. One it names
- * follows settings, so a server turned off there stays off. Worked out at launch, from the settings then: a server
- * added to the project later has no entry here and follows its settings.
+ * A thread launched naming the MCP servers it gets: those names are its wall, and no other server is on for it, in any
+ * project it runs in and whatever is added later. One it names follows settings, so a server off there stays off. The
+ * project's other servers are also switched off by name, as threads launched before the wall read them.
  */
 export function onlyMcpServers(
   settings: { readonly mcpServers: Readonly<Record<string, unknown>> },
@@ -24,7 +35,43 @@ export function onlyMcpServers(
           .map((name) => [name, false]),
       ),
       [LIMITED_AT_LAUNCH]: false,
+      ...Object.fromEntries(names.map((name) => [`${ALLOWED}${name}`, true])),
     },
+  };
+}
+
+/** A thread's switches, as walls only ever narrow them: under both, a server is allowed only if both allow it. */
+export function narrowed(
+  caller: ThreadToolOverrides | undefined,
+  walls: ThreadToolOverrides,
+): ThreadToolOverrides {
+  const both = { ...caller?.mcpServers, ...walls.mcpServers };
+  if (isWalled(caller) && isWalled(walls)) {
+    const inCaller = allowedOf(caller);
+    for (const name of allowedOf(walls)) if (!inCaller.has(name)) delete both[`${ALLOWED}${name}`];
+  }
+  return { ...caller, ...walls, mcpServers: both };
+}
+
+/**
+ * Upstream's `applyThreadToolOverrides`, which every session start, the gateway and a client's list resolve a thread's
+ * tools through (`mcp/resolveAgentTools.ts`), then the wall: a walled thread's servers not on its list are off.
+ */
+export function applyThreadToolOverrides<Tools extends Parameters<typeof applyOverrides>[0]>(
+  effective: Tools,
+  overrides: ThreadToolOverrides | undefined,
+): Tools {
+  const applied = applyOverrides(effective, overrides);
+  if (!isWalled(overrides)) return applied;
+  const allowed = allowedOf(overrides);
+  return {
+    ...applied,
+    mcpServers: Object.fromEntries(
+      Object.entries(applied.mcpServers).map(([name, server]) => [
+        name,
+        allowed.has(name) ? server : { ...server, enabled: false },
+      ]),
+    ),
   };
 }
 
@@ -35,7 +82,7 @@ export function onlyMcpServers(
 export const refuseLimitedThread = (
   thread: { readonly toolOverrides?: ThreadToolOverrides | undefined } | undefined,
 ) =>
-  thread?.toolOverrides?.mcpServers?.[LIMITED_AT_LAUNCH] === false
+  isWalled(thread?.toolOverrides)
     ? Effect.fail(
         new OrchestratorMcpFailure({
           code: "capability_denied",

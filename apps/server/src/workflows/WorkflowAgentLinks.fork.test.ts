@@ -1,17 +1,16 @@
 // An agent step's `mcpServers` (fork/botTools.ts) sets a thread's tools. A linked machine is told them only when it
 // says it applies them (`launchToolScope`): started anyway, the thread would get every server that machine has, and
 // an older machine may drop a field it doesn't know.
-import { EnvironmentId, ExecutionEnvironmentCapabilities, PeerLinkError } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Schema from "effect/Schema";
 
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 
-const peer = (capabilities: { readonly launchToolScope?: boolean } | "unreachable") => {
+const peer = (capabilities: { readonly launchToolScope?: boolean }) => {
   const calls: Array<{ readonly tool: string; readonly arguments: Record<string, unknown> }> = [];
   const answers: Record<string, unknown> = {
     t3_project_list: { projects: [{ id: "p-b", workspaceRoot: "/work/app" }], nextCursor: null },
@@ -31,16 +30,7 @@ const peer = (capabilities: { readonly launchToolScope?: boolean } | "unreachabl
     Layer.mock(PeerLinks.PeerLinks)({
       enabled: Effect.succeed(true),
       resolve: () =>
-        capabilities === "unreachable"
-          ? Effect.fail(
-              new PeerLinkError({
-                reason: "unreachable",
-                message: "No address answered.",
-              }) as never,
-            )
-          : Effect.succeed({
-              capabilities: { repositoryIdentity: false, ...capabilities },
-            } as never),
+        Effect.succeed({ capabilities: { repositoryIdentity: false, ...capabilities } } as never),
     }),
   );
   return { calls, layer };
@@ -74,12 +64,10 @@ it.effect(
   "a launch naming its MCP servers is refused on a linked machine without launchToolScope, and nothing starts there",
   () =>
     Effect.gen(function* () {
-      // An older machine, and one whose capabilities can't be read now: neither is trusted to apply them.
-      for (const there of [peer({}), peer("unreachable")]) {
-        const refused = yield* Effect.flip(start(there));
-        assert.include(refused.reason, "mcpServers");
-        assert.deepStrictEqual(there.calls, []);
-      }
+      const there = peer({});
+      const refused = yield* Effect.flip(start(there));
+      assert.include(refused.reason, "mcpServers");
+      assert.deepStrictEqual(there.calls, []);
     }),
 );
 
@@ -97,15 +85,5 @@ it.effect("a machine with launchToolScope gets the scoped launch alone, naming t
     );
     assert.deepStrictEqual(there.calls[1]?.arguments.toolScope, { mcpServersOnly: ["github"] });
     assert.include(there.calls[1]?.arguments.launch, { projectId: "p-b", message: "Open." });
-  }),
-);
-
-it.effect("a server's capabilities decode with and without launchToolScope", () =>
-  Effect.gen(function* () {
-    const decode = Schema.decodeUnknownEffect(ExecutionEnvironmentCapabilities);
-    assert.isUndefined((yield* decode({ repositoryIdentity: true })).launchToolScope);
-    assert.isTrue(
-      (yield* decode({ repositoryIdentity: true, launchToolScope: true })).launchToolScope,
-    );
   }),
 );

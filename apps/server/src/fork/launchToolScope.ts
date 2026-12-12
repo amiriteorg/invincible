@@ -23,9 +23,10 @@ import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as Project from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { onlyMcpServers } from "./botTools.ts";
+import { narrowed, onlyMcpServers } from "./botTools.ts";
 
 export const SCOPED_LAUNCH_TOOL = "t3_thread_launch_scoped";
+const SCOPED_KEY = "scoped:";
 
 const launchTool = ProjectToolkit.tools.t3_thread_launch;
 
@@ -86,14 +87,8 @@ export const toolOverrides = Effect.fn("launchToolScope.toolOverrides")(function
     return yield* refuse(
       `This machine has no enabled MCP server named ${missing.map((name) => JSON.stringify(name)).join(", ")} for the project, so the thread isn't started.`,
     );
-  const scoped = onlyMcpServers(effective, names);
-  // Off in either stays off: the scope only narrows what the caller would have had.
-  return {
-    toolOverrides: {
-      ...caller,
-      mcpServers: { ...caller?.mcpServers, ...scoped.mcpServers },
-    } satisfies ThreadToolOverrides,
-  };
+  // The scope only narrows what the caller would have had.
+  return { toolOverrides: narrowed(caller, onlyMcpServers(effective, names)) };
 });
 
 /**
@@ -111,7 +106,7 @@ const scopedKey = Effect.fn("launchToolScope.scopedKey")(function* (
   const digest = yield* crypto
     .digest(Digest.sha256, bytes)
     .pipe(Effect.mapError(() => refuse("The launch's retry key can't be made.")));
-  return { clientRequestId: `scoped:${Hex.encode(digest)}` };
+  return { clientRequestId: `${SCOPED_KEY}${Hex.encode(digest)}` };
 });
 
 const ScopedLaunchTool = Tool.make(SCOPED_LAUNCH_TOOL, {

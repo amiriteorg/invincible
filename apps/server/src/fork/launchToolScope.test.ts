@@ -169,7 +169,7 @@ it.effect("a server only this machine has stays off; a named one follows its set
     assert.isDefined(result.launched);
     assert.strictEqual(launched.length, 1);
     assert.deepStrictEqual(launched[0]?.toolOverrides, {
-      mcpServers: { mail: false, off: false, [LIMITED_AT_LAUNCH]: false },
+      mcpServers: { mail: false, off: false, [LIMITED_AT_LAUNCH]: false, "*allowed:github": true },
     });
     // The thread is stamped with the link, as a launch over a link is.
     assert.strictEqual(launched[0]?.linkOrigin?.sessionId, "link-session");

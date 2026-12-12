@@ -23,7 +23,8 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as Projects from "../project/ProjectService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as Settings from "../serverSettings.ts";
-import { onlyMcpServers } from "./botTools.ts";
+import { resolveAgentTools } from "../mcp/resolveAgentTools.ts";
+import { narrowed, onlyMcpServers } from "./botTools.ts";
 
 const servers = {
   github: { enabled: true },
@@ -112,3 +113,49 @@ it.effect("a thread whose MCP servers were limited at launch can't add one under
     }
   }),
 );
+
+it("a walled thread gets only the servers it names, in any project and whatever is added later", () => {
+  const http = (url: string) => ({
+    enabled: true,
+    transport: { type: "http" as const, url, headers: [] },
+  });
+  const settings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    mcpServers: { github: http("https://github.invalid"), search: http("https://search.invalid") },
+    projectSettingsOverrides: {
+      "project:b": { mcpServers: { "b-only": http("https://b.invalid") } },
+    },
+  } as never;
+  // Walled where project A had github and search; it names github.
+  const walls = onlyMcpServers({ mcpServers: { github: {}, search: {} } }, ["github"]);
+  const names = (projectId: string | null, more = {}) =>
+    resolveAgentTools(
+      {
+        ...(settings as object),
+        mcpServers: { ...(settings as { mcpServers: object }).mcpServers, ...more },
+      } as never,
+      projectId as never,
+      walls,
+    ).servers.map((server) => server.name);
+  assert.deepStrictEqual(names(null), ["github"]);
+  // Another project's own server, and one added after the launch, stay off.
+  assert.deepStrictEqual(names("project:b"), ["github"]);
+  assert.deepStrictEqual(names(null, { mail: http("https://mail.invalid") }), ["github"]);
+  // A thread with a server switched off by hand is as before.
+  assert.deepStrictEqual(
+    resolveAgentTools(settings, null, { mcpServers: { search: false } }).servers.map(
+      (server) => server.name,
+    ),
+    ["github"],
+  );
+});
+
+it("walls on walls only narrow: a server is allowed only if both allow it", () => {
+  const settings = { mcpServers: { github: {}, search: {} } };
+  const both = narrowed(
+    onlyMcpServers(settings, ["github"]),
+    onlyMcpServers(settings, ["github", "search"]),
+  );
+  assert.include(both.mcpServers, { "*allowed:github": true });
+  assert.notProperty(both.mcpServers, "*allowed:search");
+});

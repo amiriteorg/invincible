@@ -86,7 +86,12 @@ it.effect(
         layer,
       );
       assert.deepStrictEqual(launched[0]?.toolOverrides, {
-        mcpServers: { search: false, mail: false, [LIMITED_AT_LAUNCH]: false },
+        mcpServers: {
+          search: false,
+          mail: false,
+          [LIMITED_AT_LAUNCH]: false,
+          "*allowed:github": true,
+        },
       });
       assert.isFalse("toolOverrides" in (launched[1] ?? {}));
     }),
