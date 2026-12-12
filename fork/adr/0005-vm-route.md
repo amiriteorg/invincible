@@ -24,15 +24,16 @@ its settings, which changes the shape of its launch.
   make. The zone's unit names it in `INVAPP_VM_ROUTE`. Named and missing, unreadable, or of the wrong shape, it refuses
   every agent launch and session, and the workflows' git; `"routes": []` is the way to none.
 - **By repository, not by folder.** A launch or session belongs to a routed project if its folder, resolved, is the
-  project or its worktrees folder, or any worktree of its repository. A folder is resolved before it's matched, so a
-  link above the routed folders (the zone's own) is followed; a folder named in them with a link in it, which the VM
-  could have made, is refused. The repository is the project's own `.git`, a folder (a link, or a file naming another's,
-  refuses the route). A worktree elsewhere is the project's if its `.git` file's gitdir, read as text with its `..`
-  normalised, is under that `.git`: no link in or under any `.git` is followed, since the VM can write a routed
-  project's, and no git runs. A gitdir in the project's folders but outside its `.git`, as written or resolved, is
-  refused: the VM can have the host's git write one, from a `commondir` it planted or a `.git/worktrees` it linked
-  elsewhere. A worktree the VM can't reach (a thread's, under the server's home) is refused, as is a folder whose `.git`
-  is a link or names no gitdir.
+  project or its worktrees folder, or any worktree of its repository. A folder is resolved as the kernel walks it, in
+  the case its volume keeps, before it's matched: a link outside the routed folders (the zone's own) is followed, its
+  text walked the same way; one in them, which the VM could have made, is refused, as is a folder named with a `..`,
+  which the kernel takes from wherever a link before it leads. The repository is the project's own `.git`, a folder (a
+  link, or a file naming another's, refuses the route). A worktree elsewhere is the project's if its `.git` file's
+  gitdir, read as text with its `..` normalised, is under that `.git`: no link in or under any `.git` is followed, since
+  the VM can write a routed project's, and no git runs. A gitdir in the project's folders but outside its `.git`, as
+  written or resolved, is refused: the VM can have the host's git write one, from a `commondir` it planted or a
+  `.git/worktrees` it linked elsewhere. A worktree the VM can't reach (a thread's, under the server's home) is refused,
+  as is a folder whose `.git` is a link or names no gitdir.
 - **Invincible-Agent alone is routed, by who it is.** Its launch names itself (`agent`, set where it is resolved), so an
   overridden executable is routed too. Any other ACP agent's launch in a routed project is refused, and no other
   provider's session opens there: the AgentScope is asked (`admit`) before every session opens, by the adapter registry

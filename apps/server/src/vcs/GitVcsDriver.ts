@@ -49,6 +49,7 @@ import {
   PATCH_RENDER_PREFIX_ARGS,
   splitNullSeparatedGitStdoutPaths,
 } from "./GitVcsDriverCore.ts";
+import * as HostCheckpoints from "../fork/hostCheckpoints.ts";
 import * as CheckoutCloner from "./CheckoutCloner.ts";
 import * as CheckpointCaptureIndex from "./checkpointCaptureIndex.ts";
 import * as VcsDriver from "./VcsDriver.ts";
@@ -2227,7 +2228,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     }, Effect.scoped),
   };
 
-  const checkpoints: VcsDriver.VcsCheckpointOps = {
+  // A routed project's go to the host's own repository (fork/hostCheckpoints.ts); the rest as written here.
+  const checkpoints: VcsDriver.VcsCheckpointOps = yield* HostCheckpoints.routing({
     // A kept index that turns out stale costs one more capture, rebuilt as before.
     captureCheckpoint: (input) =>
       capture.once(input).pipe(
@@ -3026,7 +3028,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         }
       },
     ),
-  };
+  });
 
   return {
     execute,
