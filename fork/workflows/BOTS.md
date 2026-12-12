@@ -259,7 +259,9 @@ A record may name the MCP servers its tasks get: `"tools": { "mcp": ["github", "
 starts with every other server the project has turned off (`apps/server/src/fork/botTools.ts`). That's worked out as
 each task's thread starts, so a server the project adds while a task runs follows its settings for that task. A server
 it names follows settings, and `bots.set` refuses one the project doesn't have or has turned off, which would otherwise
-be skipped without a word. `"mcp": []` is no servers at all.
+be skipped without a word. `"mcp": []` is no servers at all. A thread so limited can't change the environment's settings
+(`t3_mcp_server_update` and the other tools that write them are refused there), so it can't add a server under a new
+name to widen its own.
 Without `tools`, a task gets the project's servers, as before.
 
 ## Spend
