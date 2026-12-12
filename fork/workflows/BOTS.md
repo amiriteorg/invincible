@@ -256,9 +256,10 @@ A bot keeps up to 50 lines of up to 200 characters each.
 ## Tools
 
 A record may name the MCP servers its tasks get: `"tools": { "mcp": ["github", "search"] }`. The task's thread then
-starts with every other server the project has turned off (`apps/server/src/fork/botTools.ts`), worked out at launch, so
-a server added since isn't on for the bot. A server it names follows settings, and `bots.set` refuses one the project
-doesn't have or has turned off, which would otherwise be skipped without a word. `"mcp": []` is no servers at all.
+starts with every other server the project has turned off (`apps/server/src/fork/botTools.ts`). That's worked out as
+each task's thread starts, so a server the project adds while a task runs follows its settings for that task. A server
+it names follows settings, and `bots.set` refuses one the project doesn't have or has turned off, which would otherwise
+be skipped without a word. `"mcp": []` is no servers at all.
 Without `tools`, a task gets the project's servers, as before.
 
 ## Spend
