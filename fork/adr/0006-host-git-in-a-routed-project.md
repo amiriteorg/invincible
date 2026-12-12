@@ -225,3 +225,6 @@ names. PR 1 pins each of these with a test.
   project's own and stops before a restore, and nothing fetches from the archive (`fetchFromArchive`) for it. Bringing
   them back is PR 3's, with ADR 7's unroute
   ([CodeRabbit on #220](https://github.com/amiriteorg/invincible/pull/220#pullrequestreview-6299538822)).
+- A host repository keeps every checkpoint's objects, and nothing prunes them yet: a bounded gc is planned, and no
+  budget caps their size. Each look of the zone's health check reports them, as a count, a total and each one's size
+  largest first, never a name (`fork/ultra/zone-health.sh`), so growth shows before it fills a disk.
