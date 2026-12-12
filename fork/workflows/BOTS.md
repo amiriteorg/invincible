@@ -260,7 +260,10 @@ config of its own in ACP mode. Any other agent is treated as one that loads serv
 otherwise, so `bots.set` refuses `tools` on it rather than promise a wall it can't hold, and a workflow `agent()` step
 naming `mcpServers` on it is refused before it launches. Not enforceable yet: Claude Code (it loads its user and project
 MCP config and plugins), Antigravity (its profile's `mcp_config.json`), and Cursor, OpenCode, Pi, Kiro, Muse and other
-ACP agents, which haven't been checked.
+ACP agents, which haven't been checked. A Claude Code thread with any `toolOverrides.mcpServers` now launches walled all
+the same (strict MCP config and a hook that denies MCP calls to servers T3 didn't pass it); `tools` stays refused on
+Claude until it joins the allowlist. Any such override walls it, a single per-server switch-off too, which also drops
+the user's own project and user MCP config: accepted, as the safe direction.
 
 A record may name the MCP servers its tasks get: `"tools": { "mcp": ["github", "search"] }`. The list is of MCP servers,
 not tools: the agent's own tools (files, a shell) and Invincible's built-in tools stay available whatever it says. Those
@@ -282,9 +285,9 @@ tool-free.
 
 A walled thread writes only to threads its wall covers: those walled at least as tightly, whose allowed servers are all
 among its own (its own children are). A message, a queue edit, a switch of agent, an interrupt or any other write to an
-unwalled thread, a more widely walled one, or a thread on a linked machine is refused, since that thread would act on it
-with servers the walled one can't have. A wall isn't a sandbox, though: an agent with a full-access shell can still edit
-the server's settings files.
+unwalled thread, a more widely walled one, a thread on a linked machine, or one it can't find (gone or deleted) is
+refused, since that thread would act on it with servers the walled one can't have. Nor does it delete a saved task. A
+wall isn't a sandbox, though: an agent with a full-access shell can still edit the server's settings files.
 
 ## Spend
 
