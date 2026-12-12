@@ -67,3 +67,48 @@ NodeTest.test(
     }
   },
 );
+
+// A server prints its pairing link, its token and a QR code; none of it may reach a log, passed or not.
+const secrets = [
+  'console.log("Pairing link: http://127.0.0.1:1/pair#token=test-not-real");',
+  'console.log("Token: test-token-not-real");',
+  'console.log("█▀▀▀▀▀█ ▄▀▄ █▀▀▀▀▀█\\n█ ███ █ ▀▄▀ █ ███ █");',
+].join("\n");
+
+NodeTest.test(
+  "nothing the server prints reaches what it says, when it dies or when it passes",
+  async () => {
+    const died = await check(`${secrets}\nthrow new TypeError("boom at load");`);
+    NodeAssert.equal(died.ok, false);
+    NodeAssert.match(died.said, /exited \(1\) before it answered/);
+    NodeAssert.match(died.said, /TypeError: boom at load/);
+    const passed = await check(`${secrets}\n${serve}`);
+    NodeAssert.deepEqual(passed, { ok: true, said: "" });
+    for (const said of [died.said, passed.said])
+      NodeAssert.doesNotMatch(said, /token|pair|test-not-real|[▀▄█]/i);
+  },
+);
+
+// A built server answers its own routes as it serves them; one that isn't the zone's probe path still counts.
+NodeTest.test("a server that answers / with any response under 500 passes", async () => {
+  const { ok } = await check(
+    `NodeHttp.createServer((request, response) => { response.statusCode = request.url === "/" ? 302 : 404; response.end(); }).listen(port, "127.0.0.1");`,
+  );
+  NodeAssert.equal(ok, true);
+});
+
+// A server's child that outlives it, still writing in its home, must not stop the check, which cleans up after both.
+NodeTest.test(
+  "a child still writing after the server stops leaves the check's verdict as it was",
+  async () => {
+    const child = `
+    process.on("SIGTERM", () => {});
+    const NodeFS = await import("node:fs");
+    for (let n = 0; ; n++) { try { NodeFS.mkdirSync(process.env.HOME + "/d" + n, { recursive: true }); NodeFS.writeFileSync(process.env.HOME + "/d" + n + "/f", "x"); } catch {} }
+  `;
+    const { ok } = await check(
+      `import * as NodeChildProcess from "node:child_process";\nNodeChildProcess.spawn(process.execPath, ["--input-type=module", "-e", ${JSON.stringify(child)}], { stdio: "ignore" });\nprocess.on("SIGTERM", () => process.exit(0));\n${serve}`,
+    );
+    NodeAssert.equal(ok, true);
+  },
+);
