@@ -217,8 +217,8 @@ export function keptWall(
 }
 
 /**
- * Why a launch naming its MCP servers can't run on this agent, or null when it can: the agent must take its MCP servers
- * from T3 alone (`enforcesTools`), or the narrowed list would be a wall with a hole in it.
+ * Why a launch naming its MCP servers can't run on this agent, or null when it can: the agent must hold the wall
+ * (`enforcesTools`), or the narrowed list would be a wall with a hole in it.
  */
 export function mcpServersRefusal(
   instanceId: string,
@@ -241,13 +241,13 @@ export function mcpServersRefusal(
     : toolsRefusal(
         instanceId,
         String(provider.driver),
-        "drop `mcpServers` or run the step on Invincible-Agent",
+        "drop `mcpServers` or run the step on Invincible-Agent or Claude Code",
       );
 }
 
 /**
- * A walled thread's work runs only on an agent that takes its MCP servers from T3 alone (`mcpServersRefusal`, which an
- * agent it doesn't know fails too): on any other, the wall would have a hole in it. Settings that can't be read refuse.
+ * A walled thread's work runs only on an agent that holds the wall (`mcpServersRefusal`, which an agent it doesn't
+ * know fails too): on any other, the wall would have a hole in it. Settings that can't be read refuse.
  */
 export const refuseLimitedAgent = Effect.fn("botTools.refuseLimitedAgent")(function* <E, R>(
   overrides: ThreadToolOverrides | undefined,

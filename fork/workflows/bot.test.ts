@@ -1660,7 +1660,7 @@ NodeTest.test(
 );
 
 NodeTest.test(
-  "a bot's tools are refused on every agent but one that takes its MCP servers from T3 alone",
+  "a bot's tools are refused on every agent but those whose MCP wall holds: Invincible-Agent and Claude Code",
   () => {
     const withTools = (agent: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
       readBot("docs", record({ agent, tools: { mcp: [] }, ...extra })).bot!;
@@ -1670,8 +1670,8 @@ NodeTest.test(
       agentDriverProblems(capped, { driver: "acpRegistry", acpAgentId: "invincible-agent" }),
       [],
     );
+    NodeAssert.deepEqual(agentDriverProblems(capped, { driver: "claudeAgent" }), []);
     for (const [bot, provider] of [
-      [capped, { driver: "claudeAgent" }],
       [uncapped, { driver: "antigravity" }],
       [uncapped, { driver: "acpRegistry", acpAgentId: "other-agent" }],
       [uncapped, { driver: "opencode" }],
