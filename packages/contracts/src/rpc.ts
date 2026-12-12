@@ -464,6 +464,7 @@ import {
   BotsSetInput,
   BotsSetResult,
 } from "./bots.ts";
+import { YourMachinesListResult } from "./yourMachines.ts";
 import {
   WorkflowAnswerInput,
   WorkflowRequestError,
@@ -653,6 +654,7 @@ export const WS_METHODS = {
   serverReclaimDatabaseSpace: "server.reclaimDatabaseSpace",
   peerLinksList: "peerLinks.list",
   peerLinksNames: "peerLinks.names",
+  yourMachinesList: "yourMachines.list",
   threadHandoffOptions: "threadHandoff.options",
   threadHandoffStart: "threadHandoff.start",
   threadHandoffCancel: "threadHandoff.cancel",
@@ -1110,6 +1112,13 @@ const WsServerReclaimDatabaseSpaceRpc = Rpc.make(WS_METHODS.serverReclaimDatabas
 const WsPeerLinksListRpc = Rpc.make(WS_METHODS.peerLinksList, {
   payload: Schema.Struct({}),
   success: Schema.Struct({ links: Schema.Array(PeerLinkSummary) }),
+  error: Schema.Union([PeerLinkError, EnvironmentAuthorizationError]),
+});
+
+/** The fork's Your machines: each link joined with what its machine says of itself. */
+const WsYourMachinesListRpc = Rpc.make(WS_METHODS.yourMachinesList, {
+  payload: Schema.Struct({}),
+  success: YourMachinesListResult,
   error: Schema.Union([PeerLinkError, EnvironmentAuthorizationError]),
 });
 
@@ -2794,6 +2803,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerReclaimDatabaseSpaceRpc,
   WsServerUpdateSettingsRpc,
   WsPeerLinksListRpc,
+  WsYourMachinesListRpc,
   WsPeerLinksNamesRpc,
   WsThreadHandoffOptionsRpc,
   WsThreadHandoffStartRpc,
