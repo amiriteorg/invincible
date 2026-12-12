@@ -26,7 +26,69 @@ export interface BotRecord {
   readonly listen: boolean;
   /** The MCP servers its tasks get, by name; absent, the project's own. */
   readonly tools?: { readonly mcp: ReadonlyArray<string> };
+  /** The machine its runs go to: a linked machine's environment id, or "here"; absent, auto. */
+  readonly machine?: string;
+  /** The platform its runs need; absent, any. */
+  readonly runsOn?: "macos" | "linux";
 }
+
+/** A machine a bot's run could go to, as the run reads it: here, or a linked one. */
+export interface PlacementCandidate {
+  /** "here", or the linked machine's environment id. */
+  readonly machine: string;
+  readonly label: string;
+  readonly here: boolean;
+  readonly reachable: boolean;
+  readonly platform: { readonly os: string } | null;
+  readonly capabilities: {
+    readonly launchToolScope?: boolean | undefined;
+    readonly linkThreadUsage?: boolean | undefined;
+  } | null;
+  readonly hasProject: boolean;
+  readonly hasAgent: boolean;
+  /** Its room, as `t3_environment_read` reports it; null when it can't be read. */
+  readonly room: {
+    readonly pressure: {
+      readonly memory: string;
+      readonly cpu: string;
+      readonly io: string;
+      readonly disk: string;
+    };
+    readonly memoryAvailableGb: number;
+    readonly cpuCount: number;
+    readonly cpuUsedPercent: number | null;
+    readonly diskFreeGb: number | null;
+  } | null;
+}
+
+export interface PlacementRow {
+  readonly machine: string;
+  readonly label: string;
+  /** "qualifies", or why not. */
+  readonly verdict: string;
+}
+
+export type Placement =
+  | {
+      readonly machine: string;
+      readonly label: string;
+      readonly reason: string;
+      readonly considered: ReadonlyArray<PlacementRow>;
+      readonly refused?: undefined;
+    }
+  | {
+      readonly refused: string;
+      readonly considered: ReadonlyArray<PlacementRow>;
+      readonly machine?: undefined;
+      readonly label?: undefined;
+      readonly reason?: undefined;
+    };
+
+export function placeBot(
+  bot: BotRecord,
+  candidates: ReadonlyArray<PlacementCandidate>,
+  options?: { readonly linkedDelivery?: boolean },
+): Placement;
 
 export interface ReadBotResult {
   readonly bot: BotRecord | null;
