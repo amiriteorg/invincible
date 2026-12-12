@@ -1,4 +1,5 @@
 import * as DocumentText from "../../provider/DocumentText.ts";
+import { claudeMcpWallHook } from "../../fork/claudeMcpWall.ts";
 import {
   compactDynamicToolOutput,
   mcpToolResultOutput,
@@ -2746,6 +2747,8 @@ export function makeClaudeQueryOptions(input: {
   readonly appendSystemPromptFileText?: string;
   // Flag settings, because a user's settings.json env beats the process env in Claude Code.
   readonly toolSearchOverride?: "true";
+  /** Fork: a narrowed thread's MCP servers, by the names passed here; strict MCP config and a hook hold it. */
+  readonly mcpWall?: ReadonlyArray<string>;
 }): ClaudeAgentSdkQueryOptions {
   const compiledSelection = compileClaudeModelSelection(input.modelSelection, input.modelCatalog);
   const maxBudgetUsd = spendCeilingUsd(input.modelSelection);
@@ -2911,9 +2914,16 @@ export function makeClaudeQueryOptions(input: {
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },
-    ...(deviceInstructions || browserInstructions || input.onStop !== undefined
+    ...(input.mcpWall === undefined ? {} : { strictMcpConfig: true }),
+    ...(deviceInstructions ||
+    browserInstructions ||
+    input.onStop !== undefined ||
+    input.mcpWall !== undefined
       ? {
           hooks: {
+            ...(input.mcpWall === undefined
+              ? {}
+              : { PreToolUse: [{ hooks: [claudeMcpWallHook(input.mcpWall)] }] }),
             ...(deviceInstructions || browserInstructions
               ? {
                   SubagentStart: [
@@ -4393,6 +4403,7 @@ export function claudeEffectiveQueryPolicyKey(
     readonly allowedTools?: ReadonlyArray<string>;
     readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
     readonly sdkSettings?: ClaudeSdkSettings;
+    readonly mcpWall?: ReadonlyArray<string>;
   },
   // Folders are fixed when a query starts, so a changed list needs a new one.
   workspace?: ProviderAdapter.ProviderAdapterV2RuntimePolicy["workspace"],
@@ -4408,6 +4419,8 @@ export function claudeEffectiveQueryPolicyKey(
     mcpServers: mcpOverrides.mcpServers,
     // Skill switches load at process start, so a change reopens the query.
     sdkSettings: mcpOverrides.sdkSettings,
+    // Fork: strict MCP config and the wall's hook are fixed at start too.
+    mcpWall: mcpOverrides.mcpWall,
   });
 }
 
@@ -14919,14 +14932,21 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? {}
               : { allowedTools: queryPolicy.allowedTools }),
           });
+          // Fork: a thread whose tool overrides narrow MCP gets a wall of the servers passed here, none if none.
+          const mcpWall =
+            turnInput.appThread.toolOverrides?.mcpServers === undefined
+              ? undefined
+              : Object.keys(mcpOverrides.mcpServers ?? {});
+          const walledOverrides =
+            mcpWall === undefined ? mcpOverrides : { ...mcpOverrides, mcpWall };
           const openedQueryPolicyKey = claudeEffectiveQueryPolicyKey(
             queryPolicy,
-            mcpOverrides,
+            walledOverrides,
             turnInput.runtimePolicy.workspace,
           );
           const queryPolicyKeyWithoutWorkspace = claudeEffectiveQueryPolicyKey(
             queryPolicy,
-            mcpOverrides,
+            walledOverrides,
           );
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
           const existing = yield* Ref.get(queryContext);
@@ -15183,6 +15203,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(mcpOverrides.mcpServers === undefined
               ? {}
               : { mcpServers: mcpOverrides.mcpServers }),
+            ...(mcpWall === undefined ? {} : { mcpWall }),
             browserToolsAvailable: mcpSession?.capabilities?.has("preview") === true,
             deviceToolsAvailable: mcpSession?.capabilities?.has("device") === true,
             permissionMode: queryPolicy.permissionMode,
