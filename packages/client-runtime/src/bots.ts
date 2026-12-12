@@ -116,6 +116,8 @@ export interface BotFormDraft {
         readonly options?: BotRecord["agent"]["options"];
       }
     | undefined;
+  /** The record's tools, kept as they were: the form doesn't edit them, and an empty list means no servers. */
+  readonly tools?: BotRecord["tools"];
 }
 
 export function emptyBotDraft(initial: {
@@ -154,6 +156,7 @@ export function draftFromBotRecord(record: BotRecord): BotFormDraft {
       model: record.agent.model,
       ...(record.agent.options !== undefined ? { options: record.agent.options } : {}),
     },
+    ...(record.tools !== undefined ? { tools: record.tools } : {}),
   };
 }
 
@@ -253,6 +256,7 @@ export function botDraftToRecordInput(
       deliver: draft.deliver,
       budget: { taskUsd, dayUsd },
       listen: draft.listen,
+      ...(draft.tools !== undefined ? { tools: draft.tools } : {}),
     },
   };
 }
