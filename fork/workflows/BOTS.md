@@ -260,7 +260,10 @@ config of its own in ACP mode. Any other agent is treated as one that loads serv
 otherwise, so `bots.set` refuses `tools` on it rather than promise a wall it can't hold, and a workflow `agent()` step
 naming `mcpServers` on it is refused before it launches. Not enforceable yet: Claude Code (it loads its user and project
 MCP config and plugins), Antigravity (its profile's `mcp_config.json`), and Cursor, OpenCode, Pi, Kiro, Muse and other
-ACP agents, which haven't been checked.
+ACP agents, which haven't been checked. A Claude Code thread with any `toolOverrides.mcpServers` now launches walled all
+the same (strict MCP config and a hook that denies MCP calls to servers T3 didn't pass it); `tools` stays refused on
+Claude until it joins the allowlist. Any such override walls it, a single per-server switch-off too, which also drops
+the user's own project and user MCP config: accepted, as the safe direction.
 
 A record may name the MCP servers its tasks get: `"tools": { "mcp": ["github", "search"] }`. The task's thread then
 starts with every other server the project has turned off (`apps/server/src/fork/botTools.ts`). That's worked out as

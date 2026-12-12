@@ -1,5 +1,5 @@
 import * as DocumentText from "../../provider/DocumentText.ts";
-import { claudeMcpWallHook } from "../../fork/claudeMcpWall.ts";
+import { claudeMcpWall, claudeMcpWallHook } from "../../fork/claudeMcpWall.ts";
 import {
   compactDynamicToolOutput,
   mcpToolResultOutput,
@@ -14932,11 +14932,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? {}
               : { allowedTools: queryPolicy.allowedTools }),
           });
-          // Fork: a thread whose tool overrides narrow MCP gets a wall of the servers passed here, none if none.
-          const mcpWall =
-            turnInput.appThread.toolOverrides?.mcpServers === undefined
-              ? undefined
-              : Object.keys(mcpOverrides.mcpServers ?? {});
+          // Fork: any MCP override walls the thread to the servers passed here (none if none), a per-server
+          // switch-off too, which also drops the user's own MCP config: accepted, the safe direction.
+          const mcpWall = claudeMcpWall(turnInput.appThread.toolOverrides, mcpOverrides.mcpServers);
           const walledOverrides =
             mcpWall === undefined ? mcpOverrides : { ...mcpOverrides, mcpWall };
           const openedQueryPolicyKey = claudeEffectiveQueryPolicyKey(
