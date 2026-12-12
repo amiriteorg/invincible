@@ -193,12 +193,15 @@ const madeFolder = (path: string, uid: number | undefined) => {
   }
 };
 
-// What a host repository is made with: no hook, and every object it takes from a VM checked (fsck on fetch and transfer).
+// What a host repository is made with: no hook, every object it takes from a VM checked (fsck on fetch and transfer),
+// and no maintenance or gc a git that writes it would start detached, past its deadline and out of its process group.
 const SETTINGS = [
   ["core.hooksPath", "/dev/null"],
   ["transfer.fsckObjects", "true"],
   ["fetch.fsckObjects", "true"],
   ["receive.fsckObjects", "true"],
+  ["gc.auto", "0"],
+  ["maintenance.auto", "false"],
 ] as const;
 
 // One setup of a host repository at a time: init and each config write take its config.lock, which another would find held.
@@ -217,7 +220,7 @@ const isMade = (gitDir: string, format: "sha1" | "sha256") =>
     within(gitDir, [
       "config",
       "--get-regexp",
-      "^(core\\.bare|core\\.hookspath|transfer\\.fsckobjects|fetch\\.fsckobjects|receive\\.fsckobjects|extensions\\.objectformat)$",
+      "^(core\\.bare|core\\.hookspath|transfer\\.fsckobjects|fetch\\.fsckobjects|receive\\.fsckobjects|gc\\.auto|maintenance\\.auto|extensions\\.objectformat)$",
     ]),
     (read) => {
       if (Option.isNone(read) || read.value.code !== 0) return false;
@@ -477,6 +480,8 @@ export const fetchFromVm = Effect.fnUntraced(function* (input: {
         "--no-tags",
         "--no-write-fetch-head",
         "--no-recurse-submodules",
+        // No maintenance after it, which git would start detached (setsid), past the deadline and the process group.
+        "--no-auto-maintenance",
         // The VM's refs as one fetch: all of them updated or none, and none left that it no longer has.
         "--atomic",
         "--prune",
