@@ -53,6 +53,7 @@ import * as Projects from "../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import {
+  isLimitedAgentRefusal,
   LIMITED_DEPARTURE,
   onOwnAgentIfLimited,
   onlyMcpServers,
@@ -168,7 +169,7 @@ it.effect(
         yield* walled.message(onCodex),
       ]) {
         assert.include(refused, "OrchestratorDispatchError");
-        assert.include(refused, "only Invincible-Agent can hold that limit");
+        assert.include(refused, "only Invincible-Agent or Claude Code can hold that limit");
       }
       assert.strictEqual((yield* walled.thread()).modelSelection.instanceId, ia);
       // On Invincible-Agent, which takes its MCP servers from T3 alone, it goes ahead.
@@ -203,7 +204,10 @@ it.effect(
           text: "Go on.",
           modelSelection: { instanceId, model: "model" },
         });
-      assert.include(yield* edit(codex), "only Invincible-Agent can hold that limit");
+      assert.include(
+        yield* edit(codex),
+        "only Invincible-Agent or Claude Code can hold that limit",
+      );
       assert.strictEqual(yield* edit(ia), "done");
     }).pipe(Effect.provide(orchestratorLayer)),
 );
@@ -214,7 +218,7 @@ it.effect("a wall doesn't arrive on a thread whose agent can't hold it", () =>
     const onCodex = yield* threadOnIa("codex-open", undefined, codex);
     assert.include(
       yield* onCodex.outcome({ type: "thread.tool-overrides.set", toolOverrides: walls }),
-      "only Invincible-Agent can hold that limit",
+      "only Invincible-Agent or Claude Code can hold that limit",
     );
     assert.isUndefined((yield* onCodex.thread()).toolOverrides);
     // A server switched off by hand is no wall.
@@ -293,8 +297,13 @@ it.effect("a walled thread's refusal says what to do, not a workflow step's reme
     const refused = yield* Effect.flip(refuseLimitedAgent(walls, "codex", providers, settings));
     assert.strictEqual(refused.code, "capability_denied");
     assert.include(refused.message, "This thread's MCP servers are limited");
-    assert.include(refused.message, "only Invincible-Agent can hold that limit");
+    assert.include(refused.message, "only Invincible-Agent or Claude Code can hold that limit");
     assert.include(refused.message, 'agent "codex" (driver "codex")');
+    // Every agent that holds a wall is named, and the delegated-result fallback still knows the refusal.
+    assert.include(refused.message, "Run this thread's work on Invincible-Agent or Claude Code.");
+    const dispatchFailure = (cause: string) => ({ _tag: "OrchestratorDispatchError", cause });
+    assert.isTrue(isLimitedAgentRefusal(dispatchFailure(refused.message)));
+    assert.isFalse(isLimitedAgentRefusal(dispatchFailure("Thread thread:gone is deleted.")));
     assert.notInclude(refused.message, "step");
     assert.notInclude(refused.message, "`mcpServers`");
     const unknown = yield* Effect.flip(refuseLimitedAgent(walls, "nope", providers, settings));
@@ -582,7 +591,7 @@ it.effect("a walled thread's new switches are judged as they'd be kept, its wall
         type: "thread.tool-overrides.set",
         toolOverrides: { mcpServers: { github: false } },
       }),
-      "only Invincible-Agent can hold that limit",
+      "only Invincible-Agent or Claude Code can hold that limit",
     );
   }).pipe(
     Effect.provide(orchestratorOf([adapter(codex, "codex"), adapter(ia, "acpRegistry"), legacy])),

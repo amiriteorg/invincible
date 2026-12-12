@@ -264,8 +264,8 @@ export function mcpServersRefusal(
   );
 }
 
-const LIMITED_AGENT =
-  "This thread's MCP servers are limited, and only Invincible-Agent can hold that limit";
+/** How `limitedAgentRefusal` opens, before the agents it names, so a check can know it whichever agents those are. */
+export const LIMITED_AGENT_PREFIX = "This thread's MCP servers are limited, and only ";
 
 /**
  * Whether a dispatch failed on `limitedSwitchRefusal`. Settings it reads can change (an agent configured, settings read
@@ -273,7 +273,7 @@ const LIMITED_AGENT =
  */
 export const isLimitedAgentRefusal = (error: unknown) =>
   (error as { readonly _tag?: unknown })._tag === "OrchestratorDispatchError" &&
-  String((error as { readonly cause?: unknown }).cause).startsWith(LIMITED_AGENT);
+  String((error as { readonly cause?: unknown }).cause).startsWith(LIMITED_AGENT_PREFIX);
 
 /**
  * A message the server sends for a walled thread on its own (a delegated result sent again after the steer missed its
@@ -333,7 +333,7 @@ const limitedAgentRefusal = Effect.fn("botTools.limitedAgentRefusal")(function* 
       : found === "unknown"
         ? `agent "${instanceId}" isn't configured on this server`
         : `agent "${instanceId}" (driver "${found.driver}") can load MCP servers of its own`;
-  return `${LIMITED_AGENT}: ${why}. Run this thread's work on Invincible-Agent.`;
+  return `${LIMITED_AGENT_PREFIX}${WALL_HOLDER_NAMES} can hold that limit: ${why}. Run this thread's work on ${WALL_HOLDER_NAMES}.`;
 });
 
 /** A walled thread's work, refused on an agent that can't hold its wall (`limitedAgentRefusal`). */
