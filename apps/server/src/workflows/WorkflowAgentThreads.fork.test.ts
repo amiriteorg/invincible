@@ -119,7 +119,7 @@ it.effect(
           start("run-1/thread/3", "claudeAgent"),
           Effect.suspend(() => {
             alreadyStarted = true;
-            return start("run-1/thread/4", "claudeAgent", ["github"]);
+            return start("run-1/thread/4", "antigravity", ["github"]);
           }),
         ]),
         layer,
