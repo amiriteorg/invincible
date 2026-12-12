@@ -2901,6 +2901,41 @@ describe("a routed baseline's 5 s, the checkpoint service's", () => {
   );
 });
 
+describe("a routed baseline through the real driver", () => {
+  // Live: the 5 s is the checkpoint service's own timeout, which a TestClock would never run out.
+  it.live(
+    "holds its capture turn, which the routed capture takes as its own: it reaches the walk, never waits out its 5 s",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const scope: OrchestrationV2CheckpointScope = {
+          id: CheckpointScopeId.make("checkpoint-scope:routed-baseline"),
+          threadId: ThreadId.make("thread:routed-baseline"),
+          runId: null,
+          nodeId: NodeId.make("node:routed-baseline"),
+          parentScopeId: null,
+          providerThreadId: null,
+          kind: "root_run",
+          ordinalWithinParent: 0,
+          advancesAppRunCount: true,
+          cwd: w.project,
+          createdAt: DateTime.makeUnsafe(0),
+        };
+        const warnings: Array<unknown> = [];
+        const result = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          Effect.flatMap(Effect.service(CheckpointService.CheckpointServiceV2), (service) =>
+            Effect.result(service.captureBaseline({ scope, ordinalWithinScope: 0 })),
+          ).pipe(Effect.provide(checkpointServiceOver(checkpoints, warnings))),
+        );
+        const cause = result._tag === "Failure" ? result.failure.cause : undefined;
+        assert.isFalse(Cause.isTimeoutError(cause), "it waited out its 5 s on the turn it held");
+        // On Linux the capture is made; elsewhere the walk, in the turn, refuses at once.
+        if (LINUX) assert.equal(result._tag, "Success", JSON.stringify(cause));
+        else assert.match(JSON.stringify(cause), /read on Linux alone/);
+      }),
+  );
+});
+
 describe("a link the VM makes in a routed project's folders never makes a call there unrouted", () => {
   it.effect(
     "a checkpoint capture or restore, and a git call, through one at a worktree's place or a folder's, are refused",
