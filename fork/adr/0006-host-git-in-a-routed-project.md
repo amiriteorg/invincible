@@ -224,9 +224,11 @@ names. PR 1 pins each of these with a test.
   (`baselineTurn`), which it waits for at most 30 s: a routed thread's first turn can start that much later, as
   upstream's baseline waits, with no bound, for a capture holding its folder's lock. Past 30 s the baseline is refused,
   and the thread's turn starts without one. It's a refusal, not a timeout: the checkpoint service counts a timeout as
-  the folder's own capture being slow, and after two it skips the folder's baselines. A routed repository baselined in
-  a thread's batch (a task folder's checkout) gets the same 5 s of its own after its turn (`repositoryBaselineTurn`),
-  and that batch's budget grows by the turn's 30 s wait: upstream's 5 s for all would cut it short while it queues.
+  the folder's own capture being slow, and after two it skips the folder's baselines. As on any failure but a timeout,
+  the service resets that count on a refusal, so one between two timeouts puts the skip off: keeping the count would be
+  a third upstream edit, for a corner case. A routed repository baselined in a thread's batch (a task folder's
+  checkout) gets the same 5 s of its own after its turn (`repositoryBaselineTurn`), and that batch's budget grows by the
+  turn's 30 s wait: upstream's 5 s for all would cut it short while it queues.
 - A routed checkpoint's diff reads no user config, as the host repository's git reads none: a user's `diff.context`
   or `diff.algorithm` shows in an unrouted project's diff, not in a routed one's.
 - A route turned on leaves the project's earlier checkpoints where they were, in its own `.git`, which a routed diff
