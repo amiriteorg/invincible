@@ -64,22 +64,12 @@ const machine = (launched: Array<ThreadLaunch.ThreadLaunchInput>) =>
         }),
         Layer.mock(ThreadLaunch.ThreadLaunchService)({
           checkWorktreeBase: () => Effect.void,
-          launch: (launch) => {
-            launched.push(launch);
-            return Effect.succeed({
-              threadId: launch.threadId,
-              projection: {
-                thread: {
-                  id: launch.threadId,
-                  projectId: launch.projectId,
-                  title: launch.title,
-                  modelSelection: launch.modelSelection,
-                },
-                runs: [],
-              },
-              resumed: false,
-            } as unknown as ThreadLaunch.ThreadLaunchResult);
-          },
+          launch: (launch) =>
+            Effect.sync(() => {
+              launched.push(launch);
+              const thread = { ...launch, id: launch.threadId };
+              return { threadId: launch.threadId, projection: { thread, runs: [] } } as never;
+            }),
         }),
         Layer.mock(Project.ProjectService)({
           getById: (id) =>
@@ -125,16 +115,12 @@ const caller = (
   capabilities: new Set(options.orchestration === false ? [] : ["orchestration" as const]),
 });
 
+const hello = { protocolVersion: "2025-06-18", clientInfo: { name: "env-a", version: "1" } };
 const mcpClient = McpSchema.McpServerClient.of({
+  ...hello,
   clientId: 1,
-  protocolVersion: "2025-06-18",
   clientCapabilities: {},
-  clientInfo: { name: "env-a", version: "1" },
-  initializePayload: {
-    protocolVersion: "2025-06-18",
-    capabilities: {},
-    clientInfo: { name: "env-a", version: "1" },
-  },
+  initializePayload: { ...hello, capabilities: {} },
   getClient: Effect.die("unused"),
 });
 

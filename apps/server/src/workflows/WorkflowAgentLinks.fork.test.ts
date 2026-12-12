@@ -1,6 +1,6 @@
-// An agent step's `mcpServers` (fork/botTools.ts) sets a thread's tools. A thread on a linked machine gets them only
-// from a machine that says it applies them (`launchToolScope`): started anywhere else, it would get every MCP server
-// the project has there, and an older machine may drop a field it doesn't know, which is never trusted.
+// An agent step's `mcpServers` (fork/botTools.ts) sets a thread's tools. A linked machine is told them only when it
+// says it applies them (`launchToolScope`): started anyway, the thread would get every server that machine has, and
+// an older machine may drop a field it doesn't know.
 import { EnvironmentId } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -10,15 +10,11 @@ import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 
-/** The other machine, played by the test: what it advertises, and every call made to it. */
 const peer = (capabilities: { readonly launchToolScope?: boolean }) => {
   const calls: Array<{ readonly tool: string; readonly arguments: Record<string, unknown> }> = [];
   const answers: Record<string, unknown> = {
-    t3_project_list: {
-      projects: [{ id: "project-b", workspaceRoot: "/work/app" }],
-      nextCursor: null,
-    },
-    t3_thread_launch_scoped: { threadId: "thread-b", projectId: "project-b", runId: "turn-1" },
+    t3_project_list: { projects: [{ id: "p-b", workspaceRoot: "/work/app" }], nextCursor: null },
+    t3_thread_launch_scoped: { threadId: "thread-b", projectId: "p-b", runId: "turn-1" },
   };
   const layer = Layer.merge(
     Layer.succeed(
@@ -33,22 +29,14 @@ const peer = (capabilities: { readonly launchToolScope?: boolean }) => {
     ),
     Layer.mock(PeerLinks.PeerLinks)({
       enabled: Effect.succeed(true),
-      resolve: (environmentId) =>
-        Effect.succeed({
-          link: { environmentId } as never,
-          url: "http://env-b.invalid",
-          token: "test-token-not-real",
-          capabilities: { repositoryIdentity: false, ...capabilities },
-        }),
+      resolve: () =>
+        Effect.succeed({ capabilities: { repositoryIdentity: false, ...capabilities } } as never),
     }),
   );
   return { calls, layer };
 };
 
-const start = (
-  layer: Layer.Layer<PeerLinks.PeerLinks | PeerMcpClient.PeerMcpClient>,
-  launch: { readonly mcpServers?: ReadonlyArray<string> },
-) =>
+const start = ({ layer }: ReturnType<typeof peer>) =>
   Effect.provide(
     Effect.flatMap(WorkflowAgentLinks.make, (links) =>
       links.start(
@@ -62,7 +50,7 @@ const start = (
           project: "/work/app",
           environment: "env-b",
           thread: undefined,
-          launch,
+          launch: { mcpServers: ["github"] },
         },
         "env-b",
         "workflow:k",
@@ -76,34 +64,26 @@ it.effect(
   "a launch naming its MCP servers is refused on a linked machine without launchToolScope, and nothing starts there",
   () =>
     Effect.gen(function* () {
-      const { calls, layer } = peer({});
-      const refused = yield* Effect.flip(start(layer, { mcpServers: ["github"] }));
+      const there = peer({});
+      const refused = yield* Effect.flip(start(there));
       assert.include(refused.reason, "mcpServers");
-      assert.deepStrictEqual(calls, []);
+      assert.deepStrictEqual(there.calls, []);
     }),
 );
 
-it.effect(
-  "a machine with launchToolScope is asked for the scoped launch alone, with the names to check there",
-  () =>
-    Effect.gen(function* () {
-      const { calls, layer } = peer({ launchToolScope: true });
-      const started = yield* start(layer, { mcpServers: ["github"] });
-      assert.deepStrictEqual(started, {
-        threadId: "thread-b",
-        turnId: "turn-1",
-        environment: "env-b",
-      });
-      assert.deepStrictEqual(
-        calls.map((call) => call.tool),
-        ["t3_project_list", "t3_thread_launch_scoped"],
-      );
-      const scoped = calls[1]!.arguments as {
-        readonly launch: Record<string, unknown>;
-        readonly toolScope: unknown;
-      };
-      assert.deepStrictEqual(scoped.toolScope, { mcpServersOnly: ["github"] });
-      assert.strictEqual(scoped.launch.projectId, "project-b");
-      assert.strictEqual(scoped.launch.message, "Open.");
-    }),
+it.effect("a machine with launchToolScope gets the scoped launch alone, naming the servers", () =>
+  Effect.gen(function* () {
+    const there = peer({ launchToolScope: true });
+    assert.deepStrictEqual(yield* start(there), {
+      threadId: "thread-b",
+      turnId: "turn-1",
+      environment: "env-b",
+    });
+    assert.deepStrictEqual(
+      there.calls.map((call) => call.tool),
+      ["t3_project_list", "t3_thread_launch_scoped"],
+    );
+    assert.deepStrictEqual(there.calls[1]?.arguments.toolScope, { mcpServersOnly: ["github"] });
+    assert.include(there.calls[1]?.arguments.launch, { projectId: "p-b", message: "Open." });
+  }),
 );
