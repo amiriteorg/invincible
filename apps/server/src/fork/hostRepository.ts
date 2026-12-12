@@ -2,7 +2,8 @@
 /**
  * The host's own repository for a routed project (fork/adr/0006): bare, in the zone's home outside its projects, which
  * no VM can write. Its git runs as 2b's routed git does, hooks off and nothing of the project's, and takes the VM's work
- * as data only: its working tree captured from the reader's entries (vmWorkTree.ts), never read by git itself.
+ * as data only: its working tree captured from the reader's entries (vmWorkTree.ts), read by git itself only to list
+ * what it ignores (hostCheckpoints.ts).
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
@@ -14,7 +15,9 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Semaphore from "effect/Semaphore";
 
+import { CALL_DEADLINE_MS } from "./hostGit.ts";
 import { hostWorkRefusal } from "./vmScope.ts";
 import { readWorkTree, type WorkTreeBounds, type WorkTreeEntry } from "./vmWorkTree.ts";
 
@@ -53,6 +56,13 @@ const environmentFor = (gitDir: string): NodeJS.ProcessEnv => ({
 const STDOUT_KEPT = 1 << 20;
 const STDERR_KEPT = 64 * 1024;
 
+// The git `git` below spawns: as it is, or under a memory ceiling, which sh sets before it execs git ($0).
+const GIT = "git";
+// Its data (RLIMIT_DATA: heap and private mappings, not a shared one a tracer preloads) at $1 KiB, and the first process
+// an OOM kill takes, not the server: 125 where either can't be set.
+const CEILING =
+  'echo 1000 > /proc/self/oom_score_adj && ulimit -d "$1" || exit 125; shift; exec "$0" "$@"';
+
 /** A stream's chunks, kept up to `bound` bytes and counted past it. */
 const keeper = (bound: number) => {
   const chunks: Array<Buffer> = [];
@@ -71,24 +81,34 @@ interface GitRun {
   readonly code: number | null;
   readonly pid: number | undefined;
   readonly stdout: Buffer;
+  /** What git said on its stdout past `stdoutBytes`, counted, not kept. */
+  readonly stdoutDropped: number;
   readonly stderr: string;
+  /** What git said on its stderr past what's kept, counted, not kept. */
+  readonly stderrDropped: number;
 }
 
 /**
- * `git args` in the host's own repository at `gitDir`, hardened, `input` its stdin, `env` over its own: what it did. Git
- * leads a process group of its own, so what it starts (a remote helper, the client.py that one runs) goes with it:
- * interrupted, the group is killed, and the call ends once every process holding git's output has.
+ * `git args` in the host's own repository at `gitDir`, hardened, `input` its stdin, `env` over its own: what it did, its
+ * stdout kept to `stdoutBytes`, its data memory to `memoryBytes` where it's given (Linux). Git leads a process group of
+ * its own, so what it starts (a remote helper, the client.py that one runs) goes with it: interrupted, the group is
+ * killed, and the call ends once every process holding git's output has.
  */
-const git = (
+export const git = (
   gitDir: string,
   args: ReadonlyArray<string>,
   input?: Buffer,
   env: NodeJS.ProcessEnv = {},
+  stdoutBytes = STDOUT_KEPT,
+  memoryBytes?: number,
 ) =>
   Effect.callback<GitRun>((resume) => {
+    const argv = [...HARDENED.flatMap(([key, value]) => ["-c", `${key}=${value}`]), ...args];
     const child = NodeChildProcess.spawn(
-      "git",
-      [...HARDENED.flatMap(([key, value]) => ["-c", `${key}=${value}`]), ...args],
+      memoryBytes === undefined ? GIT : "/bin/sh",
+      memoryBytes === undefined
+        ? argv
+        : ["-c", CEILING, GIT, String(Math.ceil(memoryBytes / 1024)), ...argv],
       {
         cwd: NodePath.dirname(gitDir),
         env: { ...environmentFor(gitDir), ...env },
@@ -96,7 +116,7 @@ const git = (
         detached: true,
       },
     );
-    const out = keeper(STDOUT_KEPT);
+    const out = keeper(stdoutBytes);
     const err = keeper(STDERR_KEPT);
     let ended = false;
     const waiting: Array<() => void> = [];
@@ -108,16 +128,25 @@ const git = (
     child.stdout?.on("data", out.add);
     child.stderr?.on("data", err.add);
     child.on("error", (error) =>
-      end({ code: null, pid: child.pid, stdout: Buffer.alloc(0), stderr: String(error) }),
+      end({
+        code: null,
+        pid: child.pid,
+        stdout: Buffer.alloc(0),
+        stdoutDropped: 0,
+        stderr: String(error),
+        stderrDropped: 0,
+      }),
     );
     child.on("close", (code) =>
       end({
         code,
         pid: child.pid,
         stdout: out.kept(),
+        stdoutDropped: out.dropped(),
         stderr:
           err.kept().toString("utf8") +
           (err.dropped() > 0 ? `\n… and ${err.dropped()} bytes more, not kept` : ""),
+        stderrDropped: err.dropped(),
       }),
     );
     // A git that dies first closes its stdin: the error is the exit's to tell.
@@ -133,6 +162,18 @@ const git = (
       else waiting.push(() => done(Effect.void));
     });
   });
+
+/** `git args` in the host's own repository at `gitDir`, as `git` runs it, within VcsProcess's deadline: none past it. */
+const within = (gitDir: string, args: ReadonlyArray<string>, input?: Buffer) =>
+  git(gitDir, args, input).pipe(Effect.timeoutOption(Duration.millis(CALL_DEADLINE_MS)));
+
+/** The refusal a git past its deadline is, its group stopped: `timedOut`, the git command, for a caller's timeout. */
+const late = (command: string, what: string) =>
+  ({
+    kind: "refused",
+    reason: `${what}: git ${command} gave no answer within ${CALL_DEADLINE_MS} ms`,
+    timedOut: command,
+  }) as const;
 
 /**
  * Why the folder at `path` can't be made `uid`'s alone, or null once it is: one already there is made 0700, and refused
@@ -152,9 +193,52 @@ const madeFolder = (path: string, uid: number | undefined) => {
   }
 };
 
+// What a host repository is made with: no hook, and every object it takes from a VM checked (fsck on fetch and transfer).
+const SETTINGS = [
+  ["core.hooksPath", "/dev/null"],
+  ["transfer.fsckObjects", "true"],
+  ["fetch.fsckObjects", "true"],
+  ["receive.fsckObjects", "true"],
+] as const;
+
+// One setup of a host repository at a time: init and each config write take its config.lock, which another would find held.
+const setups = new Map<string, Semaphore.Semaphore>();
+const setupOf = (gitDir: string) => {
+  const known = setups.get(gitDir);
+  if (known !== undefined) return known;
+  const made = Semaphore.makeUnsafe(1);
+  setups.set(gitDir, made);
+  return made;
+};
+
+/** Whether `gitDir` is made already, bare, in `format`, with SETTINGS: read, which takes no lock. */
+const isMade = (gitDir: string, format: "sha1" | "sha256") =>
+  Effect.map(
+    within(gitDir, [
+      "config",
+      "--get-regexp",
+      "^(core\\.bare|core\\.hookspath|transfer\\.fsckobjects|fetch\\.fsckobjects|receive\\.fsckobjects|extensions\\.objectformat)$",
+    ]),
+    (read) => {
+      if (Option.isNone(read) || read.value.code !== 0) return false;
+      const values = new Map(
+        read.value.stdout
+          .toString("utf8")
+          .split("\n")
+          .filter((line) => line !== "")
+          .map((line) => [line.slice(0, line.indexOf(" ")), line.slice(line.indexOf(" ") + 1)]),
+      );
+      return (
+        values.get("core.bare") === "true" &&
+        (values.get("extensions.objectformat") ?? "sha1") === format &&
+        SETTINGS.every(([key, value]) => values.get(key.toLowerCase()) === value)
+      );
+    },
+  );
+
 /**
- * The host's own repository at `gitDir`, made bare in `format` if it isn't there: every object it takes from a VM checked
- * (fsck on fetch and transfer), no hook. Its folder above is made the user's alone.
+ * The host's own repository at `gitDir`, made bare in `format` if it isn't there, with SETTINGS. Once made, nothing is
+ * written to its config again. Its folder above is made the user's alone.
  */
 export const makeHostRepository = Effect.fnUntraced(function* (
   gitDir: string,
@@ -162,26 +246,39 @@ export const makeHostRepository = Effect.fnUntraced(function* (
 ) {
   const unmade = madeFolder(NodePath.dirname(gitDir), yield* HostProcess.UserId);
   if (unmade !== null) return { kind: "refused", reason: unmade } as const;
-  // GIT_DIR names it: init makes it there.
-  const made = yield* git(gitDir, ["init", "--quiet", "--bare", `--object-format=${format}`]);
-  if (made.code !== 0) {
-    return { kind: "refused", reason: `${gitDir} can't be made: ${made.stderr.trim()}` } as const;
-  }
-  for (const [key, value] of [
-    ["core.hooksPath", "/dev/null"],
-    ["transfer.fsckObjects", "true"],
-    ["fetch.fsckObjects", "true"],
-    ["receive.fsckObjects", "true"],
-  ] as const) {
-    const set = yield* git(gitDir, ["config", key, value]);
-    if (set.code !== 0) {
-      return {
-        kind: "refused",
-        reason: `${gitDir}'s ${key} can't be set: ${set.stderr.trim()}`,
-      } as const;
-    }
-  }
-  return { kind: "made", gitDir } as const;
+  if (yield* isMade(gitDir, format)) return { kind: "made", gitDir } as const;
+  return yield* setupOf(gitDir).withPermits(1)(
+    Effect.gen(function* () {
+      if (yield* isMade(gitDir, format)) return { kind: "made", gitDir } as const;
+      // GIT_DIR names it: init makes it there.
+      const making = yield* within(gitDir, [
+        "init",
+        "--quiet",
+        "--bare",
+        `--object-format=${format}`,
+      ]);
+      if (Option.isNone(making)) return late("init", `${gitDir} wasn't made`);
+      const made = making.value;
+      if (made.code !== 0) {
+        return {
+          kind: "refused",
+          reason: `${gitDir} can't be made: ${made.stderr.trim()}`,
+        } as const;
+      }
+      for (const [key, value] of SETTINGS) {
+        const setting = yield* within(gitDir, ["config", key, value]);
+        if (Option.isNone(setting)) return late("config", `${gitDir}'s ${key} wasn't set`);
+        const set = setting.value;
+        if (set.code !== 0) {
+          return {
+            kind: "refused",
+            reason: `${gitDir}'s ${key} can't be set: ${set.stderr.trim()}`,
+          } as const;
+        }
+      }
+      return { kind: "made", gitDir } as const;
+    }),
+  );
 });
 
 /** `path` C-quoted, as fast-import takes any path: a newline, quote or backslash in a name stays what it is. */
@@ -216,9 +313,23 @@ function fastImportStream(
 const REF = /^refs\/[A-Za-z0-9._/-]+$/;
 
 /**
+ * Over git's command line for a write a checkpoint relies on (its import, a copy of its ref): objects, a pack's index
+ * (pack-metadata, which GitVcsDriver's own flags leave out) and refs synced before git ends, so a checkpoint reported
+ * made outlives a crash. A pack whose index was lost can't be read.
+ */
+export const durableWrite = (platform: NodeJS.Platform) => [
+  "-c",
+  "core.fsync=objects,pack-metadata,reference",
+  "-c",
+  "core.fsyncMethod=fsync",
+  ...(platform === "darwin" || platform === "win32" ? ["-c", "core.fsyncMethod=batch"] : []),
+];
+
+/**
  * `entries` imported into the host's own repository at `gitDir` as `ref`'s one commit, at `when` (seconds), replacing
  * what `ref` named: the commit fast-import wrote and its tree, never `ref` read back, which another capture to it may
- * have moved since; or why they weren't.
+ * have moved since; or why they weren't. The import goes to a ref of its own, and `ref` is moved to it only once its
+ * tree is read: one that fails leaves `ref` as it was.
  */
 export const importEntries = Effect.fnUntraced(function* (
   gitDir: string,
@@ -229,42 +340,63 @@ export const importEntries = Effect.fnUntraced(function* (
   if (!REF.test(ref) || ref.includes("..")) {
     return { kind: "refused", reason: `${ref} isn't a ref a capture may write` } as const;
   }
-  const imported = yield* git(
-    gitDir,
-    ["fast-import", "--quiet", "--force"],
-    fastImportStream(ref, entries, when),
-  );
-  if (imported.code !== 0) {
-    // A fast-import that fails leaves its crash report in the repository, which nothing else removes.
-    const report = NodePath.join(gitDir, `fast_import_crash_${imported.pid}`);
-    if (imported.pid !== undefined) {
-      yield* Effect.try({
-        try: () => NodeFS.rmSync(report, { force: true }),
-        catch: (cause) => String(cause),
-      }).pipe(Effect.ignore);
+  const durable = durableWrite(yield* HostProcess.Platform);
+  const staged = `refs/invz/import/${NodeCrypto.randomUUID()}`;
+  return yield* Effect.gen(function* () {
+    const importing = yield* within(
+      gitDir,
+      [...durable, "fast-import", "--quiet", "--force"],
+      fastImportStream(staged, entries, when),
+    );
+    if (Option.isNone(importing)) return late("fast-import", `${ref} wasn't imported`);
+    const done = importing.value;
+    if (done.code !== 0) {
+      // A fast-import that fails leaves its crash report in the repository, which nothing else removes.
+      const report = NodePath.join(gitDir, `fast_import_crash_${done.pid}`);
+      if (done.pid !== undefined) {
+        yield* Effect.try({
+          try: () => NodeFS.rmSync(report, { force: true }),
+          catch: (cause) => String(cause),
+        }).pipe(Effect.ignore);
+      }
+      return {
+        kind: "refused",
+        reason: `fast-import refused it: ${done.stderr.trim()}`,
+      } as const;
     }
-    return {
-      kind: "refused",
-      reason: `fast-import refused it: ${imported.stderr.trim()}`,
-    } as const;
-  }
-  const commit = imported.stdout.toString("utf8").trim();
-  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) {
-    return {
-      kind: "refused",
-      reason: `fast-import named no commit for ${ref}: ${commit}`,
-    } as const;
-  }
-  const tree = yield* git(gitDir, [
-    "rev-parse",
-    "--verify",
-    "--end-of-options",
-    `${commit}^{tree}`,
-  ]);
-  if (tree.code !== 0) {
-    return { kind: "refused", reason: `${ref} wasn't made: ${tree.stderr.trim()}` } as const;
-  }
-  return { kind: "imported", commit, tree: tree.stdout.toString("utf8").trim() } as const;
+    const commit = done.stdout.toString("utf8").trim();
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) {
+      return {
+        kind: "refused",
+        reason: `fast-import named no commit for ${ref}: ${commit}`,
+      } as const;
+    }
+    const reading = yield* within(gitDir, [
+      "rev-parse",
+      "--verify",
+      "--end-of-options",
+      `${commit}^{tree}`,
+    ]);
+    if (Option.isNone(reading))
+      return late("rev-parse", `${ref}'s tree, imported as ${commit}, wasn't read`);
+    const tree = reading.value;
+    if (tree.code !== 0) {
+      return { kind: "refused", reason: `${ref} wasn't made: ${tree.stderr.trim()}` } as const;
+    }
+    const publishing = yield* within(gitDir, [...durable, "update-ref", ref, commit]);
+    if (Option.isNone(publishing)) return late("update-ref", `${ref} wasn't moved to ${commit}`);
+    if (publishing.value.code !== 0) {
+      return {
+        kind: "refused",
+        reason: `${ref} wasn't moved to ${commit}: ${publishing.value.stderr.trim()}`,
+      } as const;
+    }
+    return { kind: "imported", commit, tree: tree.stdout.toString("utf8").trim() } as const;
+  }).pipe(
+    // Its own ref goes, whatever became of the import, interrupted too, within the deadline: `ref` names its commit
+    // where it was published.
+    Effect.ensuring(within(gitDir, ["update-ref", "-d", staged])),
+  );
 });
 
 /**
