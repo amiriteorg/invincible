@@ -690,12 +690,15 @@ describe("bot follow-up budget gate", () => {
     "a bot whose record names its tool servers launches its task's thread with only those",
     () =>
       Effect.gen(function* () {
-        const { project, agentCalls, runtime } = yield* setup(new Map());
+        const { project, agentCalls, runtime } = yield* setup(
+          new Map(),
+          new Map([["ia", { driver: "acpRegistry", acpAgentId: "invincible-agent" }]]),
+        );
         yield* Effect.gen(function* () {
           const workflows = yield* Workflows.Workflows;
           yield* workflows.storeSet("bots/docs", {
             project,
-            agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true },
+            agent: { instanceId: "ia", model: "m1", ceiling: true },
             instructions: "Maintain docs.",
             budget: { taskUsd: 1, dayUsd: 5 },
             tools: { mcp: ["github"] },

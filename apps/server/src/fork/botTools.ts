@@ -2,6 +2,7 @@ import { OrchestratorMcpFailure, type ThreadToolOverrides } from "@t3tools/contr
 import { applyThreadToolOverrides as applyOverrides } from "@t3tools/shared/agentTools";
 import * as Effect from "effect/Effect";
 
+import { enforcesTools, toolsRefusal } from "../../../../fork/workflows/lib/bot.mjs";
 import { loadCaller } from "../mcp/threadAccess.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -174,4 +175,33 @@ export function keptWall(
       ...Object.fromEntries(narrowed.map((name) => [`${ALLOWED}${name}`, true])),
     },
   };
+}
+
+/**
+ * Why a launch naming its MCP servers can't run on this agent, or null when it can: the agent must take its MCP servers
+ * from T3 alone (`enforcesTools`), or the narrowed list would be a wall with a hole in it.
+ */
+export function mcpServersRefusal(
+  instanceId: string,
+  providers: ReadonlyArray<{ readonly driver: string; readonly instanceId: string }>,
+  providerInstances: Readonly<Record<string, { readonly config?: unknown } | undefined>>,
+): string | null {
+  const provider = providers.find((candidate) => String(candidate.instanceId) === instanceId);
+  if (provider === undefined) return `agent "${instanceId}" is not configured on this server`;
+  const config = providerInstances[instanceId]?.config as
+    | { readonly source?: unknown; readonly agentId?: unknown }
+    | undefined;
+  const acpAgentId =
+    provider.driver === "acpRegistry" &&
+    config?.source !== "local" &&
+    typeof config?.agentId === "string"
+      ? config.agentId.trim() || null
+      : null;
+  return enforcesTools({ driver: provider.driver, acpAgentId })
+    ? null
+    : toolsRefusal(
+        instanceId,
+        String(provider.driver),
+        "drop `mcpServers` or run the step on Invincible-Agent",
+      );
 }
