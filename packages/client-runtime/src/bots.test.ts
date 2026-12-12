@@ -9,6 +9,7 @@ import {
   botsUnsupportedByServer,
   draftFromBotRecord,
   emptyBotDraft,
+  isStaleBotSave,
 } from "./bots.ts";
 
 describe("client-runtime bots helpers", () => {
@@ -224,6 +225,17 @@ describe("client-runtime bots helpers", () => {
     expect(some.ok && some.record.tools).toEqual({ mcp: ["github"] });
     const absent = edited(saved);
     expect(absent.ok && "tools" in absent.record).toBe(false);
+  });
+
+  it("tells a save refused because the bot changed since it was opened from any other failure", () => {
+    expect(
+      isStaleBotSave({ _tag: "BotsRequestError", message: "@docs changed", stale: true }),
+    ).toBe(true);
+    expect(
+      isStaleBotSave({ _tag: "BotsRequestError", message: "belongs to another project" }),
+    ).toBe(false);
+    expect(isStaleBotSave(new Error("network"))).toBe(false);
+    expect(isStaleBotSave(null)).toBe(false);
   });
 
   it("changes botsListRefreshSignature when a cancelled bot run updates updatedAt after onEnd accounting", () => {
