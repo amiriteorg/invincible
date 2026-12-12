@@ -286,9 +286,14 @@ export const makeHostRepository = Effect.fnUntraced(function* (
 const quoted = (path: string) =>
   `"${path.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("\n", "\\n")}"`;
 
-/** The most a capture's walk, or its stream's build, runs before the event loop turns: other work runs between. */
+/** How long a capture's walk, or its stream's build, runs before the event loop turns: a target, not a bound. */
 export const SliceMillis = Context.Reference<number>("t3/fork/hostRepository/SliceMillis", {
   defaultValue: () => 10,
+});
+
+/** What a slice's time is read from (inSlices): the monotonic clock, but in tests one that counts its reads. */
+export const SliceClock = Context.Reference<() => number>("t3/fork/hostRepository/SliceClock", {
+  defaultValue: () => () => performance.now(),
 });
 
 /** A turn of the event loop: its timers and I/O run before this resumes. */
@@ -298,9 +303,10 @@ const turn = Effect.callback<void>((resume) => {
 });
 
 /**
- * `steps` run to their end in slices of at most SliceMillis, the event loop turning between them, so a large capture
- * never holds the server. Stopped early, they're ended by return(), which runs their finally: a walk closes what it
- * opened.
+ * `steps` run to their end in slices, the event loop turning between them, so a large capture doesn't hold the server.
+ * A slice ends at the first step to find SliceMillis spent, so one step runs whole: the longest, one folder's sort,
+ * takes about 250 ms for 200,000 names, the walk's bound. Stopped early, they're ended by return(), which runs their
+ * finally: a walk closes what it opened.
  */
 const inSlices = <A>(steps: () => Iterator<void, A, void>) =>
   Effect.acquireUseRelease(
@@ -308,11 +314,12 @@ const inSlices = <A>(steps: () => Iterator<void, A, void>) =>
     (run) =>
       Effect.gen(function* () {
         const slice = yield* SliceMillis;
+        const now = yield* SliceClock;
         for (;;) {
-          const until = performance.now() + slice;
+          const until = now() + slice;
           for (let step = run.next(); ; step = run.next()) {
             if (step.done) return step.value;
-            if (performance.now() >= until) break;
+            if (now() >= until) break;
           }
           yield* turn;
         }
@@ -454,6 +461,35 @@ const captureOf = (gitDir: string) => {
   return made;
 };
 
+// The host repository whose capture turn the effect running holds (holdCaptureTurn): a capture there runs in it.
+const HeldTurn = Context.Reference<string | null>("t3/fork/hostRepository/HeldTurn", {
+  defaultValue: () => null,
+});
+
+/** `effect` in the capture turn of the host repository at `gitDir`, once it's had it: at once where it holds it. */
+export const inCaptureTurn =
+  (gitDir: string) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.flatMap(HeldTurn, (held) =>
+      held === gitDir ? effect : captureOf(gitDir).withPermits(1)(effect),
+    );
+
+/**
+ * `effect` once it holds the capture turn of the host repository at `gitDir`, which it holds to its end, a capture there
+ * running in it (inCaptureTurn). Waiting for the turn past `wait` is a timeout, and `effect` never starts.
+ */
+export const holdCaptureTurn =
+  (gitDir: string, wait: Duration.Input) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.scoped(
+      captureOf(gitDir)
+        .takeScoped(1)
+        .pipe(
+          Effect.timeout(wait),
+          Effect.andThen(Effect.provideService(effect, HeldTurn, gitDir)),
+        ),
+    );
+
 /**
  * The working tree of `project` captured into the host's own repository at `gitDir` as `ref`'s one commit: read as data
  * (vmWorkTree.ts), then imported, so git never reads the project itself. Its commit, tree and what was skipped, or why
@@ -468,7 +504,15 @@ export const captureWorkTree = Effect.fnUntraced(function* (input: {
   readonly when: number;
   readonly leaveOut?: (path: string, folder: boolean) => boolean;
 }) {
-  return yield* captureOf(input.gitDir).withPermits(1)(
+  const held = yield* HeldTurn;
+  // Never a second turn: two fibers each holding one could each wait on the other's.
+  if (held !== null && held !== input.gitDir) {
+    return {
+      kind: "refused",
+      reason: `a capture into ${input.gitDir} can't run in ${held}'s capture turn`,
+    } as const;
+  }
+  return yield* inCaptureTurn(input.gitDir)(
     Effect.gen(function* () {
       const walk = yield* inSlices(() =>
         walkWorkTree(input.project, input.bounds, {

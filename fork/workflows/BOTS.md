@@ -283,9 +283,11 @@ Without `tools`, a task gets the project's servers, as before.
 aren't turned off by it (Antigravity's profile catalog, for one), so `"mcp": []` doesn't make such a provider's task
 tool-free.
 
-A wall limits the tools a thread's own sessions are given, nothing more. It isn't a sandbox: an agent with a full-access
-shell can still edit the server's settings files. And it holds only for the walled thread and those it starts: asking
-another, unwalled thread to act (`t3_thread_send`) is outside it, though that needs the other agent to go along.
+A walled thread writes only to threads its wall covers: those walled at least as tightly, whose allowed servers are all
+among its own (its own children are). A message, a queue edit, a switch of agent, an interrupt or any other write to an
+unwalled thread, a more widely walled one, or a thread on a linked machine is refused, since that thread would act on it
+with servers the walled one can't have. A wall isn't a sandbox, though: an agent with a full-access shell can still edit
+the server's settings files.
 
 ## Spend
 

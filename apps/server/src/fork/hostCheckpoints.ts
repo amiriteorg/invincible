@@ -30,6 +30,7 @@ import {
   captureWorkTree,
   durableWrite,
   git,
+  holdCaptureTurn,
   hostRepositoryPath,
   makeHostRepository,
 } from "./hostRepository.ts";
@@ -458,6 +459,26 @@ export const readBacks = (
 
 const UNRESTORABLE =
   "a checkpoint of a project whose agents run in its microVM is restored in the VM, which isn't possible yet";
+
+// The most a baseline waits for its host repository's capture turn, which a sibling worktree's capture can hold. The
+// agent's turn waits that long and the baseline's 5 s, as upstream's waits, with no bound, for its folder's lock.
+const BASELINE_TURN_WAIT = Duration.seconds(30);
+
+/**
+ * `capture`, a baseline under the checkpoint service's deadline (CheckpointService.ts), once it holds the capture turn of
+ * the host repository a routed `cwd` captures into, so another capture there spends none of that deadline. Elsewhere
+ * `capture` as it is: where `cwd` is no route's, and where its place is refused, which the routed capture says.
+ */
+export const baselineTurn = Effect.fn("HostCheckpoints.baselineTurn")(function* <A, E, R>(
+  cwd: string,
+  capture: Effect.Effect<A, E, R>,
+) {
+  const place = yield* routedProjectOf(cwd);
+  const home = (yield* HostProcess.Environment).HOME;
+  if (place.kind !== "routed" || home === undefined || home === "") return yield* capture;
+  const gitDir = hostRepositoryPath(home, place.route.project);
+  return yield* holdCaptureTurn(gitDir, BASELINE_TURN_WAIT)(capture);
+});
 
 /** VcsDriver's checkpoint operations, a routed project's run against the host's own repository (fork/adr/0006). */
 export const routing = Effect.fn("HostCheckpoints.routing")(function* (
