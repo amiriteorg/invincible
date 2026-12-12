@@ -244,7 +244,7 @@ import { newGroupFor } from "./threadGroups.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
-import { keptWall, limitedSwitchRefusal } from "../fork/botTools.ts";
+import { isLimitedAgentRefusal, keptWall, limitedSwitchRefusal } from "../fork/botTools.ts";
 
 const isMessageQuestionAnswer = Schema.is(
   Schema.Union([TrimmedNonEmptyString, Schema.NonEmptyArray(TrimmedNonEmptyString)]),
@@ -18092,7 +18092,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // Refusals depend on modes the user can change; a recorded rejection would block the retry.
           if (
             cause._tag === "OrchestratorThreadAboveModeLimitError" ||
-            cause._tag === "OrchestratorRuntimeModeAboveCeilingError"
+            cause._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
+            // Fork: so does a wall's, on settings (apps/server/src/fork/botTools.ts).
+            isLimitedAgentRefusal(cause)
           ) {
             return yield* cause;
           }

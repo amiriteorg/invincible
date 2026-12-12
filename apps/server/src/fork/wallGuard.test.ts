@@ -21,6 +21,7 @@ import {
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 
@@ -51,13 +52,19 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as Projects from "../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
-import { LIMITED_DEPARTURE, onlyMcpServers, refuseLimitedAgent } from "./botTools.ts";
+import {
+  LIMITED_DEPARTURE,
+  onOwnAgentIfLimited,
+  onlyMcpServers,
+  refuseLimitedAgent,
+} from "./botTools.ts";
 
 const codex = ProviderInstanceId.make("codex");
 const ia = ProviderInstanceId.make("ia");
 const walls = onlyMcpServers({ mcpServers: { github: {}, mail: {} } }, ["github"]);
 const iaSettings = {
   ia: { driver: "acpRegistry", config: { agentId: "invincible-agent" } },
+  legacy: { driver: "acpRegistry", config: { agentId: "invincible-agent" } },
 };
 
 const adapter = (instanceId: ProviderInstanceId, driver: string) =>
@@ -71,7 +78,12 @@ const adapter = (instanceId: ProviderInstanceId, driver: string) =>
 
 // The orchestrator as upstream's control-reads test builds it: a database in memory, no provider process, and an agent
 // on Invincible-Agent beside one on Codex.
-const orchestratorLayer = (() => {
+const orchestratorOf = (
+  adapters: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]> = [
+    adapter(codex, "codex"),
+    adapter(ia, "acpRegistry"),
+  ],
+) => {
   const database = SqlitePersistence.layerMemory;
   return Layer.mergeAll(
     database,
@@ -79,10 +91,7 @@ const orchestratorLayer = (() => {
     EffectOutbox.layer.pipe(Layer.provide(database)),
     ProviderReplayHarness.layerWithRegistry(
       { name: "wall-guard" },
-      ProviderAdapterRegistry.layerFromAdapters([
-        adapter(codex, "codex"),
-        adapter(ia, "acpRegistry"),
-      ]),
+      ProviderAdapterRegistry.layerFromAdapters(adapters),
       {
         databaseLayer: database,
         runEffectWorker: false,
@@ -90,7 +99,8 @@ const orchestratorLayer = (() => {
       },
     ),
   );
-})();
+};
+const orchestratorLayer = orchestratorOf();
 
 /** A thread on Invincible-Agent (or `agent`) with these switches; how to dispatch to it and read it back. */
 const threadOnIa = (
@@ -486,3 +496,95 @@ it.effect(
       assert.deepStrictEqual(sent, [onCodex, undefined]);
     }),
 );
+
+it.effect(
+  "a wall's refusal isn't kept as a rejection: the same command is judged again, so a retry is delivered",
+  () =>
+    Effect.gen(function* () {
+      const walled = yield* threadOnIa("retried", walls);
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const followUp = {
+        type: "message.dispatch",
+        commandId: CommandId.make("command:steer-follow-up:effect-1"),
+        threadId: ThreadId.make("thread:retried"),
+        messageId: MessageId.make("message:retried-result"),
+        text: "The task finished.",
+        attachments: [],
+        modelSelection: { instanceId: codex, model: "gpt-5.1-codex" },
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "system",
+        creationSource: "server",
+      } as never;
+      // The worker's first attempt: refused for the wall, and its fallback fails on something passing.
+      const flaky = {
+        dispatch: (command: {
+          readonly commandId: string;
+        }): Effect.Effect<
+          unknown,
+          Orchestrator.OrchestratorV2Error | { readonly _tag: "DatabaseLocked" }
+        > =>
+          command.commandId.endsWith(":own-agent")
+            ? Effect.fail({ _tag: "DatabaseLocked" } as const)
+            : orchestrator.dispatch(command as never),
+      };
+      assert.isTrue(
+        Exit.isFailure(yield* Effect.exit(onOwnAgentIfLimited(flaky).dispatch(followUp))),
+      );
+      // The same command again is refused for the wall again, not as one rejected before.
+      const again = yield* Effect.flip(orchestrator.dispatch(followUp));
+      assert.strictEqual(again._tag, "OrchestratorDispatchError");
+      // So the worker's retry falls back and delivers the result on the thread's own agent.
+      yield* onOwnAgentIfLimited(orchestrator).dispatch(followUp);
+      assert.isTrue(
+        (yield* walled.records()).messages.some(
+          (message) => message.id === MessageId.make("message:retried-result"),
+        ),
+      );
+    }).pipe(Effect.provide(orchestratorLayer)),
+);
+
+it.effect("only a wall's refusal is sent again without its model; any other is passed on", () =>
+  Effect.gen(function* () {
+    const sent: Array<string> = [];
+    const refusing = {
+      dispatch: (command: { readonly commandId: string; readonly modelSelection?: unknown }) =>
+        Effect.suspend(() => {
+          sent.push(command.commandId);
+          return Effect.fail(
+            new Orchestrator.OrchestratorDispatchError({
+              commandId: CommandId.make(command.commandId),
+              commandType: "message.dispatch",
+              cause: "Thread thread:gone is deleted.",
+            }),
+          );
+        }),
+    };
+    const refused = yield* Effect.flip(
+      onOwnAgentIfLimited(refusing).dispatch({
+        commandId: "command:steer-follow-up:effect-2",
+        modelSelection: { instanceId: codex, model: "gpt-5.1-codex" },
+      }),
+    );
+    assert.strictEqual(String(refused.cause), "Thread thread:gone is deleted.");
+    assert.deepStrictEqual(sent, ["command:steer-follow-up:effect-2"]);
+  }),
+);
+
+it.effect("a walled thread's new switches are judged as they'd be kept, its wall included", () => {
+  // A thread walled on an agent that held it, whose agent no longer does (as one walled before these checks).
+  const legacy = adapter(ProviderInstanceId.make("legacy"), "acpRegistry");
+  return Effect.gen(function* () {
+    const walled = yield* threadOnIa("kept", walls, ProviderInstanceId.make("legacy"));
+    (legacy as { driver: string }).driver = "codex";
+    // A tools panel's switches carry no wall, but stored they keep it: so it's judged walled, on its agent.
+    assert.include(
+      yield* walled.outcome({
+        type: "thread.tool-overrides.set",
+        toolOverrides: { mcpServers: { github: false } },
+      }),
+      "only Invincible-Agent can hold that limit",
+    );
+  }).pipe(
+    Effect.provide(orchestratorOf([adapter(codex, "codex"), adapter(ia, "acpRegistry"), legacy])),
+  );
+});

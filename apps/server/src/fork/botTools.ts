@@ -264,6 +264,14 @@ const LIMITED_AGENT =
   "This thread's MCP servers are limited, and only Invincible-Agent can hold that limit";
 
 /**
+ * Whether a dispatch failed on `limitedSwitchRefusal`. Settings it reads can change (an agent configured, settings read
+ * again), so the orchestrator keeps no rejected receipt for it: the same command sent again is judged again.
+ */
+export const isLimitedAgentRefusal = (error: unknown) =>
+  (error as { readonly _tag?: unknown })._tag === "OrchestratorDispatchError" &&
+  String((error as { readonly cause?: unknown }).cause).startsWith(LIMITED_AGENT);
+
+/**
  * A message the server sends for a walled thread on its own (a delegated result sent again after the steer missed its
  * turn), with the agent it names refused by `limitedSwitchRefusal`: sent on the thread's own agent instead, as any
  * message without one runs, and logged. Retried as it was, it would be refused until it was dropped.
@@ -279,10 +287,7 @@ export const onOwnAgentIfLimited = <
   dispatch: (command: C) =>
     threads.dispatch(command).pipe(
       Effect.catchIf(
-        (error) =>
-          command.modelSelection !== undefined &&
-          (error as { readonly _tag?: unknown })._tag === "OrchestratorDispatchError" &&
-          String((error as { readonly cause?: unknown }).cause).startsWith(LIMITED_AGENT),
+        (error) => command.modelSelection !== undefined && isLimitedAgentRefusal(error),
         () => {
           const { modelSelection: _refused, ...rest } = command;
           return Effect.logWarning("fork.walls.message-on-own-agent", {
