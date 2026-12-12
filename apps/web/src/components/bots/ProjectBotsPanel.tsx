@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
 import { useAtomValue } from "@effect/atom-react";
 import {
+  botsCeilingSignature,
   botSpendSummary,
   botsUnsupportedByServer,
   formatBotUsd,
@@ -30,7 +31,7 @@ import {
   SquareIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { randomUUID } from "~/lib/utils";
@@ -259,13 +260,33 @@ export function ProjectBotsPanel({
         }),
   );
 
+  // bots.list's ceilingInstanceIds come from the server's provider config, so a change there makes the list stale.
+  const ceilingSignature = botsCeilingSignature(
+    useAtomValue(serverEnvironment.configValueAtom(environmentId)),
+  );
+  const seenCeilingSignature = useRef(ceilingSignature);
+  const refreshList = query.refresh;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refetches bots.list when the server's provider config, which it derives ceilingInstanceIds from, changes
+  useEffect(() => {
+    if (seenCeilingSignature.current === ceilingSignature) return;
+    seenCeilingSignature.current = ceilingSignature;
+    refreshList();
+  }, [ceilingSignature, refreshList]);
+
   const deleteBot = useAtomCommand(serverEnvironment.deleteBot);
   const openBotRoom = useAtomCommand(serverEnvironment.openBotRoom);
   const sendBotMessage = useAtomCommand(serverEnvironment.sendBotMessage);
 
   const [dialogTarget, setDialogTarget] = useState<
-    { readonly mode: "add" } | { readonly mode: "edit"; readonly record: BotRecord } | null
+    | { readonly mode: "add" }
+    | { readonly mode: "edit"; readonly record: BotRecord; readonly revision?: string | undefined }
+    | null
   >(null);
+  // A save refused as stale reopens the editor on the bot's newer record once the list shows it.
+  const [reopening, setReopening] = useState<{
+    readonly name: string;
+    readonly staleRevision: string | undefined;
+  } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [openingRoom, setOpeningRoom] = useState(false);
@@ -303,6 +324,25 @@ export function ProjectBotsPanel({
   }
 
   const data = query.data;
+  const reopened =
+    reopening === null
+      ? undefined
+      : data?.bots.find(
+          (item) =>
+            item.name === reopening.name &&
+            item.record !== null &&
+            item.revision !== reopening.staleRevision,
+        );
+  const reopenedGone =
+    reopening !== null &&
+    data !== undefined &&
+    data !== null &&
+    !data.bots.some((item) => item.name === reopening.name);
+  const editor =
+    dialogTarget ??
+    (reopened?.record
+      ? { mode: "edit" as const, record: reopened.record, revision: reopened.revision }
+      : null);
   const activeRunCount = data?.bots.reduce((total, item) => total + item.activeRuns.length, 0) ?? 0;
 
   const dispatchRoomText = (
@@ -799,7 +839,9 @@ export function ProjectBotsPanel({
                       providers={providers}
                       canOperate={canOperate}
                       stopping={stoppingTarget === item.name || stoppingTarget === "__all__"}
-                      onEdit={(record) => setDialogTarget({ mode: "edit", record })}
+                      onEdit={(record) =>
+                        setDialogTarget({ mode: "edit", record, revision: item.revision })
+                      }
                       onDelete={(name) => setDeleteTarget(name)}
                       onStop={(name) => handleStop(name)}
                       onOpenRun={onOpenRun}
@@ -816,16 +858,42 @@ export function ProjectBotsPanel({
         ) : null}
       </div>
 
-      {dialogTarget !== null ? (
+      {editor !== null ? (
         <BotFormDialog
+          key={editor.mode === "edit" ? `${editor.record.name} ${editor.revision ?? ""}` : "add"}
           environmentId={environmentId}
           project={selectedProject}
           providers={providers}
           ceilingInstanceIds={data?.ceilingInstanceIds}
-          existing={dialogTarget.mode === "edit" ? dialogTarget.record : null}
-          onClose={() => setDialogTarget(null)}
+          existing={editor.mode === "edit" ? editor.record : null}
+          existingRevision={editor.mode === "edit" ? editor.revision : undefined}
+          onClose={() => {
+            setDialogTarget(null);
+            setReopening(null);
+          }}
           onSaved={() => query.refresh()}
+          onReload={
+            editor.mode === "edit"
+              ? () => {
+                  setDialogTarget(null);
+                  setReopening({ name: editor.record.name, staleRevision: editor.revision });
+                  query.refresh();
+                }
+              : undefined
+          }
         />
+      ) : null}
+      {reopenedGone ? (
+        <div className="px-4 pb-3">
+          <Alert variant="error" size="compact">
+            <AlertDescription>
+              @{reopening?.name} was deleted since you opened it.{" "}
+              <Button type="button" variant="link" size="sm" onClick={() => setReopening(null)}>
+                Dismiss
+              </Button>
+            </AlertDescription>
+          </Alert>
+        </div>
       ) : null}
 
       <AlertDialog

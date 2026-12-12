@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 import { ThreadId, type BotsListResult } from "@t3tools/contracts";
 
-import { botFormState, botsRouteProject, botsScreenState } from "./botsScreenModel";
+import {
+  botCardSummary,
+  botFormState,
+  botsRouteProject,
+  botsScreenState,
+  roomSentSummary,
+} from "./botsScreenModel";
 
 const list: BotsListResult = {
   project: "/repos/web",
@@ -205,6 +211,18 @@ describe("the bot form's state", () => {
   };
   const base = { error: null, canOperate: true, connected: true };
 
+  it("edits a bot from the revision the list gave it, which a save sends so a stale one is refused", () => {
+    const revised: BotsListResult = {
+      ...withDocs,
+      bots: [{ ...withDocs.bots[0]!, revision: "r1" }],
+    };
+    expect(botFormState({ ...base, name: "docs", data: revised })).toMatchObject({
+      kind: "form",
+      existing: record,
+      revision: "r1",
+    });
+  });
+
   it("adds a bot only while it may change bots and is connected", () => {
     expect(botFormState({ ...base, name: undefined, data: list })).toEqual({
       kind: "form",
@@ -248,5 +266,41 @@ describe("the bot form's state", () => {
       kind: "unavailable",
       message: "bad budget",
     });
+  });
+});
+
+describe("a bot card's summary", () => {
+  const record = {
+    agent: { instanceId: "claude", model: "claude-opus-5-5" },
+    deliver: "answer",
+    listen: false,
+  } as unknown as NonNullable<BotsListResult["bots"][number]["record"]>;
+
+  it("says whether the bot answers only when named, as the web's card does", () => {
+    expect(botCardSummary(record)).toBe(
+      "claude-opus-5-5 · Answers in the room · @mention\u00a0only",
+    );
+    expect(botCardSummary({ ...record, listen: true, deliver: "pr" })).toBe(
+      "claude-opus-5-5 · Opens a pull request · Listening",
+    );
+  });
+});
+
+describe("the line after a room send", () => {
+  it("says what went to the room, as the web's Bots panel does", () => {
+    expect(roomSentSummary({ kind: "message" })).toBe("Sent to room");
+    expect(roomSentSummary({ kind: "stop", bot: null })).toBe("Sent stop @all to room");
+    expect(roomSentSummary({ kind: "stop", bot: "docs" })).toBe("Sent stop @docs to room");
+  });
+});
+
+describe("the line after a room send whose post failed", () => {
+  it("keeps saying the post didn't reach the room thread after the alert closes, as web's warning stays", () => {
+    expect(roomSentSummary({ kind: "message", postFailed: true })).toBe(
+      "Sent to room, but its post didn't reach the room thread",
+    );
+    expect(roomSentSummary({ kind: "stop", bot: "docs", postFailed: true })).toBe(
+      "Sent stop @docs to room, but its post didn't reach the room thread",
+    );
   });
 });

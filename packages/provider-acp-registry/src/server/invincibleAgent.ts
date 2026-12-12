@@ -782,6 +782,8 @@ export const withInvincibleAgent = Effect.fn("withInvincibleAgent")(function* (
       spawn: {
         command,
         args: release ? [cliPath(installRoot(release)), "acp"] : ["acp"],
+        // Its launch says it is Invincible-Agent, override or not: a project's microVM route takes it (vmScope.ts).
+        agent: INVINCIBLE_AGENT_ID,
         cwd,
         env,
       },

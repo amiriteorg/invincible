@@ -14,7 +14,16 @@ import { cents, costLabel, isCodex } from "./team.mjs";
 const NAME = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/u;
 const RESERVED = new Set(["all"]);
 const RECORD_KEY = /^bots\/([^/]+)$/u;
-const FIELDS = new Set(["project", "agent", "instructions", "base", "deliver", "budget", "listen"]);
+const FIELDS = new Set([
+  "project",
+  "agent",
+  "instructions",
+  "base",
+  "deliver",
+  "budget",
+  "listen",
+  "tools",
+]);
 // A base git can't read as an option, or as a path out of refs: what `git fetch origin <base>` is given.
 const BASE = /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/u;
 // A mention: an @ that no word, address or path runs into, and the name after it.
@@ -167,6 +176,20 @@ export function readBot(name, raw) {
   if (raw.listen !== undefined && typeof raw.listen !== "boolean") {
     problems.push("listen is true or false");
   }
+  // The MCP servers its tasks get, by name, and no other of the project's; absent, the project's own.
+  const tools = raw.tools;
+  if (
+    tools !== undefined &&
+    !(
+      isObject(tools) &&
+      Object.keys(tools).every((key) => key === "mcp") &&
+      Array.isArray(tools.mcp) &&
+      tools.mcp.every(nonBlank) &&
+      new Set(tools.mcp).size === tools.mcp.length
+    )
+  ) {
+    problems.push('tools is { "mcp": [the names of MCP servers, each once] }');
+  }
   if (problems.length > 0) return { bot: null, problems };
   return {
     bot: {
@@ -178,6 +201,7 @@ export function readBot(name, raw) {
       deliver: raw.deliver ?? "answer",
       budget: { ...DEFAULT_BUDGET, ...budget },
       listen: raw.listen ?? true,
+      ...(tools === undefined ? {} : { tools: { mcp: [...tools.mcp] } }),
     },
     problems: [],
   };
@@ -220,6 +244,47 @@ export const isBotReport = isReport;
  * Checks a parsed bot record against its resolved server provider driver.
  * Enforces owner agent rules by real driver rather than user-chosen instanceId.
  */
+/**
+ * Whether a narrowed MCP list (a bot's `tools`, a step's `mcpServers`) is a wall on this agent. Invincible-Agent in ACP
+ * mode refuses MCP config of its own; Claude Code is walled by strict MCP config and a deny hook (claudeMcpWall.ts),
+ * measured live. Antigravity and the rest load their own. Fails closed: an agent joins only once it's shown to hold.
+ */
+const WALL_HOLDERS = [
+  {
+    name: "Invincible-Agent",
+    holds: (provider) =>
+      String(provider.driver) === "acpRegistry" && provider.acpAgentId === "invincible-agent",
+  },
+  {
+    name: "Claude Code",
+    // Administrator-managed MCP config (managed-mcp.json) makes Claude reject the strict config the wall needs.
+    holds: (provider) =>
+      String(provider.driver) === "claudeAgent" && provider.managedMcpConfig === false,
+  },
+];
+
+export function enforcesTools(provider) {
+  return WALL_HOLDERS.some((agent) => agent.holds(provider));
+}
+
+/** The agents `enforcesTools` lets hold a wall, for a refusal to name: "A or B". */
+export const WALL_HOLDER_NAMES = WALL_HOLDERS.map((agent) => agent.name).join(" or ");
+
+/** Why `enforcesTools` refuses this agent, in plain words. */
+export function wallRefusalReason(provider) {
+  if (String(provider.driver) !== "claudeAgent") {
+    return "it can load MCP servers of its own beyond the project's";
+  }
+  return provider.managedMcpConfig === true
+    ? "this server's Claude Code has administrator-managed MCP config (managed-mcp.json), which forbids the strict MCP config the wall needs"
+    : "this server couldn't tell whether its Claude Code has administrator-managed MCP config";
+}
+
+/** The plain reason a narrowed MCP list is refused on an agent that can't enforce it. */
+export function toolsRefusal(instanceId, driver, remedy, reason = wallRefusalReason({ driver })) {
+  return `tools can't be enforced for agent "${instanceId}" (driver "${driver}"): ${reason}; ${remedy}`;
+}
+
 export function agentDriverProblems(bot, provider) {
   const problems = [];
   if (provider === null || provider === undefined) {
@@ -234,6 +299,16 @@ export function agentDriverProblems(bot, provider) {
   const holdsCeiling =
     driver === "claudeAgent" ||
     (driver === "acpRegistry" && provider.acpAgentId === "invincible-agent");
+  if (bot.tools !== undefined && !enforcesTools(provider)) {
+    problems.push(
+      toolsRefusal(
+        bot.agent.instanceId,
+        driver,
+        `drop tools or run the bot on ${WALL_HOLDER_NAMES}`,
+        wallRefusalReason(provider),
+      ),
+    );
+  }
   if (driver === "antigravity") {
     if (bot.agent.ceiling === true) {
       problems.push(

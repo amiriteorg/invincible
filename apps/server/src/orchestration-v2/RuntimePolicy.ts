@@ -19,6 +19,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import * as VmScope from "../fork/vmScope.ts";
 
 export class RuntimePolicyResolveError extends Schema.TaggedError<RuntimePolicyResolveError>()(
   "RuntimePolicyResolveError",
@@ -190,6 +191,15 @@ export const layerFromProjectStore: Layer.Layer<
               ),
             ),
           );
+        // The fork's: a thread with folders on both sides of a project's microVM is refused (fork/vmScope.ts).
+        const apart = yield* VmScope.threadFoldersRefusal(cwd, workspace);
+        if (apart !== null) {
+          return yield* new RuntimePolicyResolveError({
+            projectId: input.thread.projectId,
+            providerInstanceId: input.modelSelection.instanceId,
+            cause: `invz-vm: ${apart}`,
+          });
+        }
         return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,

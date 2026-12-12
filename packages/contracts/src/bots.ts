@@ -108,6 +108,10 @@ export const BotBudget = Schema.Struct({
 });
 export type BotBudget = typeof BotBudget.Type;
 
+/** The MCP servers a bot's tasks get, by name, and no other of the project's. Absent, the project's own. */
+export const BotTools = Schema.Struct({ mcp: Schema.Array(TrimmedNonEmptyString) });
+export type BotTools = typeof BotTools.Type;
+
 export const BotRecordInput = refusingUnknownFields(
   Schema.Struct({
     project: BotProjectPath,
@@ -117,6 +121,7 @@ export const BotRecordInput = refusingUnknownFields(
     deliver: Schema.optional(BotDeliver),
     budget: Schema.optional(BotBudgetInput),
     listen: Schema.optional(Schema.Boolean),
+    tools: Schema.optional(refusingUnknownFields(BotTools)),
   }),
 );
 export type BotRecordInput = typeof BotRecordInput.Type;
@@ -130,6 +135,7 @@ export const BotRecord = Schema.Struct({
   deliver: BotDeliver,
   budget: BotBudget,
   listen: Schema.Boolean,
+  tools: Schema.optional(BotTools),
 });
 export type BotRecord = typeof BotRecord.Type;
 
@@ -164,6 +170,8 @@ export const BotListItem = Schema.Struct({
   spentToday: Schema.NullOr(BotSpentDay),
   dayReached: Schema.NullOr(BotDayReached),
   activeRuns: Schema.Array(BotActiveRun),
+  /** The stored record as listed: an editor hands it back to `bots.set` so a save made from an older one is refused. */
+  revision: Schema.optional(Schema.String),
 });
 export type BotListItem = typeof BotListItem.Type;
 
@@ -200,6 +208,8 @@ export type BotsListResult = typeof BotsListResult.Type;
 export const BotsSetInput = Schema.Struct({
   name: BotName,
   record: BotRecordInput,
+  /** The `revision` the edit was opened from; a bot changed or deleted since is refused (`stale`). Absent: no check. */
+  expectedRevision: Schema.optional(Schema.String),
 });
 export type BotsSetInput = typeof BotsSetInput.Type;
 
@@ -257,4 +267,6 @@ export type BotsSendResult = typeof BotsSendResult.Type;
 
 export class BotsRequestError extends Schema.TaggedError<BotsRequestError>()("BotsRequestError", {
   message: Schema.String,
+  /** The bot changed since the edit was opened: the client reloads it rather than retry the same draft. */
+  stale: Schema.optional(Schema.Literal(true)),
 }) {}

@@ -50,14 +50,14 @@ const lines = (from: number, to: number, change: Readonly<Record<number, string>
     .map((line) => `${line}\n`)
     .join("");
 
-/** FORK.md as the script reads it: the table of upstream files the fork edits, and its count. */
+/** FORK.md as the script reads it: the table of upstream files the fork edits. */
 const forkMd = (edited: ReadonlyArray<string>) =>
   [
     "# The fork",
     "",
     "## Upstream files edited",
     "",
-    `${edited.length} files, one row each.`,
+    "One row each.",
     "",
     "| File | Why |",
     "| ---- | --- |",
@@ -192,6 +192,99 @@ NodeTest.test("every file under .github/ read as it is passes the check", () => 
   NodeAssert.equal(checked.status, 0, checked.stdout + checked.stderr);
   NodeAssert.match(checked.stdout, /^\.github\/: 3 files, 0 of them unread$/m);
 });
+
+// Review rounds grow faster than a pull request's size, so a branch over the line is split before it is opened. The
+// size is shown on every --check and warned about past the line; it never fails the check: a big change can be one idea.
+NodeTest.test(
+  "--check shows a branch's size against the fork's main, and warns past the split line",
+  () => {
+    const { fork } = world({ ...EDITS, reviewed: {} });
+    git(fork, "checkout", "-q", "-b", "small");
+    write(fork, { "fork/notes.txt": lines(1, 40) });
+    git(fork, "add", "-A");
+    git(fork, "commit", "-qm", "a small change");
+    const small = merge(fork, "--check");
+    NodeAssert.equal(small.status, 0, small.stdout + small.stderr);
+    NodeAssert.match(small.stdout, /^branch size: 40 lines changed in 1 file against main$/m);
+    NodeAssert.doesNotMatch(small.stdout, /split line/);
+
+    git(fork, "checkout", "-q", "-b", "big");
+    write(fork, { "fork/big.txt": lines(1, 700) });
+    git(fork, "add", "-A");
+    git(fork, "commit", "-qm", "a big change");
+    const big = merge(fork, "--check");
+    NodeAssert.equal(big.status, 0, big.stdout + big.stderr);
+    NodeAssert.match(big.stdout, /^branch size: 740 lines changed in 2 files against main$/m);
+    NodeAssert.match(big.stdout, /over the split line \(600 lines or 10 files\)/);
+
+    git(fork, "checkout", "-q", "main");
+    NodeAssert.doesNotMatch(merge(fork, "--check").stdout, /^branch size:/m);
+  },
+);
+
+NodeTest.test(
+  "--check says a branch's size is unavailable when git can't diff it, not zero",
+  () => {
+    const { fork } = world({ ...EDITS, reviewed: {} });
+    write(fork, { "fork/notes.txt": lines(1, 40) });
+    git(fork, "add", "-A");
+    git(fork, "commit", "-qm", "notes on main");
+    git(fork, "checkout", "-q", "-b", "small");
+    write(fork, { "fork/notes.txt": lines(1, 40, { 1: "changed" }) });
+    git(fork, "add", "-A");
+    git(fork, "commit", "-qm", "a small change");
+    // The base's copy of the changed file is gone, as an unfetched blob of a partial clone is.
+    const blob = git(fork, "rev-parse", "main:fork/notes.txt");
+    NodeFS.rmSync(NodePath.join(fork, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+    const result = merge(fork, "--check");
+    NodeAssert.match(result.stdout, /^branch size: unavailable \(git diff against main failed\)$/m);
+    NodeAssert.doesNotMatch(result.stdout, /^branch size: 0 lines/m);
+  },
+);
+
+NodeTest.test(
+  "--check measures against the fork's remote main, not a stale local main a checkout kept from upstream",
+  () => {
+    const { up, fork } = world({ ...EDITS, reviewed: {} });
+    // The fork's main is on its own remote; the checkout's local main is upstream's old one, tracking nothing.
+    git(fork, "update-ref", "refs/remotes/gh/main", git(fork, "rev-parse", "HEAD"));
+    git(fork, "checkout", "-q", "-b", "small");
+    git(fork, "branch", "-f", "main", git(up, "rev-parse", "HEAD"));
+    git(fork, "branch", "--unset-upstream", "main");
+    write(fork, { "fork/notes.txt": lines(1, 40) });
+    git(fork, "add", "-A");
+    git(fork, "commit", "-qm", "a small change");
+    const small = merge(fork, "--check");
+    NodeAssert.equal(small.status, 0, small.stdout + small.stderr);
+    NodeAssert.match(small.stdout, /^branch size: 40 lines changed in 1 file against gh\/main$/m);
+  },
+);
+
+NodeTest.test(
+  "two branches that each list a file they edit merge cleanly, and the merge passes the check",
+  () => {
+    const files = ["a.txt", "k.txt", "m.txt", "r.txt", "w.txt"];
+    const { fork } = world({
+      upstream: Object.fromEntries([...files, "b.txt", "y.txt"].map((file) => [file, "one\n"])),
+      fork: Object.fromEntries(files.map((file) => [file, "the fork's\n"])),
+      edited: files,
+      reviewed: {},
+    });
+    const branch = (name: string, file: string) => {
+      git(fork, "switch", "-qc", name, "main");
+      write(fork, { [file]: "the fork's\n", "FORK.md": forkMd([...files, file].toSorted()) });
+      git(fork, "commit", "-qam", `${name} edits ${file}`);
+    };
+    branch("one", "b.txt");
+    branch("two", "y.txt");
+    git(fork, "switch", "-q", "main");
+    git(fork, "merge", "-q", "--no-edit", "one");
+    git(fork, "merge", "-q", "--no-edit", "two");
+    const checked = merge(fork, "--check");
+    NodeAssert.equal(checked.status, 0, checked.stdout + checked.stderr);
+    NodeAssert.match(checked.stdout, /^upstream files edited: 7$/m);
+  },
+);
 
 for (const [why, files, named] of [
   [

@@ -68,6 +68,7 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import {
@@ -4342,6 +4343,122 @@ describe("AcpAdapterV2", () => {
         "a notice neither joins the reply nor splits it",
       );
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "a launch whose scope names its MCP servers gets only those, listed on its session and over ACP",
+    () =>
+      Effect.gen(function* () {
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const selfInvocation = yield* resolveSelfInvocation();
+        const mockAgentPath = yield* bundledMockAgentPath;
+        const host = yield* AgentScope;
+        /** A session's MCP servers as session/new lists them, and what the agent gets asking for T3's own over ACP. */
+        const sessionOf = (label: string) =>
+          Effect.gen(function* () {
+            const protocolEvents = yield* Queue.unbounded<EffectAcpProtocol.AcpProtocolLogEvent>();
+            const instanceId = ProviderInstanceId.make(`acp-test-scoped-mcp-${label}`);
+            const adapter = yield* makeAcpAdapterV2({
+              instanceId,
+              flavor: {
+                driver: ACP_TEST_DRIVER,
+                capabilities: AcpProviderCapabilitiesV2,
+                makeRuntime: makeMockRuntime({
+                  childProcessSpawner,
+                  mockAgentPath,
+                  protocolEvents,
+                  environment: { T3_ACP_CONNECT_MCP_SERVER: "t3-code" },
+                }),
+              },
+              selfInvocation,
+            });
+            const threadId = ThreadId.make(`thread-acp-scoped-mcp-${label}`);
+            const stdio = (name: string) => ({
+              name,
+              transport: { type: "stdio" as const, command: "/bin/true", args: [], env: [] },
+            });
+            yield* (yield* McpProviderSessions.McpProviderSessions).set({
+              environmentId: EnvironmentId.make(`environment-acp-scoped-mcp-${label}`),
+              threadId,
+              providerSessionId: `mcp-session-acp-scoped-mcp-${label}`,
+              providerInstanceId: instanceId,
+              endpoint: "http://127.0.0.1:43123/mcp",
+              authorizationHeader: "Bearer scoped-mcp-token",
+              browserToolsAvailable: true,
+              tools: {
+                servers: [stdio("local"), stdio("notes")],
+                disabledSkills: [],
+                fingerprint: `scoped-mcp-${label}`,
+              },
+            });
+            const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              cwd: process.cwd(),
+            });
+            const modelSelection = { instanceId, model: "default" } as const;
+            const runtime = yield* adapter.openSession({
+              threadId,
+              providerSessionId: ProviderSessionId.make(`provider-session-acp-scoped-mcp-${label}`),
+              modelSelection,
+              runtimePolicy,
+            });
+            yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
+            const frames = Array.from(yield* Queue.takeAll(protocolEvents)).flatMap((event) =>
+              event.stage === "raw" && typeof event.payload === "string"
+                ? event.payload.split("\n").flatMap((line) => {
+                    const decoded = Option.getOrUndefined(decodeUnknownJson(line.trim()));
+                    return typeof decoded === "object" && decoded !== null
+                      ? [
+                          {
+                            direction: event.direction,
+                            message: decoded as Record<string, unknown>,
+                          },
+                        ]
+                      : [];
+                  })
+                : [],
+            );
+            const created = frames.find(
+              (frame) => frame.direction === "outgoing" && frame.message.method === "session/new",
+            );
+            const servers = Reflect.get(Object(created?.message.params), "mcpServers");
+            const asked = frames.find(
+              (frame) => frame.direction === "incoming" && frame.message.method === "mcp/connect",
+            );
+            const answer = frames.find(
+              (frame) =>
+                frame.direction === "outgoing" &&
+                !("method" in frame.message) &&
+                frame.message.id === asked?.message.id,
+            )?.message;
+            return {
+              listed: Array.isArray(servers)
+                ? servers.map((server) => Reflect.get(server, "name"))
+                : [],
+              connect:
+                answer === undefined
+                  ? "unanswered"
+                  : "error" in answer
+                    ? String(Reflect.get(Object(answer.error), "message"))
+                    : "connected",
+            };
+          });
+
+        // A scope that names no servers: every one, T3's own included, as before.
+        const open = yield* sessionOf("open");
+        assert.deepEqual(open, { listed: ["t3-code", "local", "notes"], connect: "connected" });
+        // One that names `local` alone, as a project's microVM route does.
+        const scoped = yield* sessionOf("scoped").pipe(
+          Effect.provideService(AgentScope, {
+            ...host,
+            wrap: (input) =>
+              Effect.map(host.wrap(input), (launch) => ({ ...launch, mcpServers: ["local"] })),
+          }),
+        );
+        assert.deepEqual(scoped.listed, ["local"]);
+        assert.match(scoped.connect, /MCP server "t3-code" isn't this session's/);
+      }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect.each([

@@ -31,6 +31,8 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { mcpServersRefusal, onlyMcpServers } from "../fork/botTools.ts";
+import { ClaudeManagedMcpConfig } from "../fork/claudeMcpWall.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 import {
@@ -234,6 +236,25 @@ const make = Effect.gen(function* () {
           reason: `Project ${input.project} has no default model. Give the agent step a \`model\`.`,
         });
       }
+      // Fork: a narrowed MCP list only on an agent that enforces it, refused before anything launches.
+      const refused =
+        input.launch?.mcpServers === undefined
+          ? null
+          : mcpServersRefusal(
+              modelSelection.instanceId,
+              yield* providers.getProviders,
+              defaults.providerInstances,
+              (yield* ClaudeManagedMcpConfig)(),
+            );
+      if (refused !== null) {
+        // A step asked for again after a crash finds the thread it started: the launch recovers that turn.
+        const started = yield* threads
+          .getThreadShell(ThreadId.make(id))
+          .pipe(Effect.mapError(failed("Could not read the step's thread")));
+        if (started === null || started.deletedAt !== null) {
+          return yield* new WorkflowAgentError({ reason: refused });
+        }
+      }
       const launched = yield* launches
         .launch({
           commandId,
@@ -245,6 +266,10 @@ const make = Effect.gen(function* () {
           runtimeMode: input.launch?.runtimeMode ?? defaults.defaultRuntimeMode,
           interactionMode: input.launch?.interactionMode ?? "default",
           workspaceStrategy: input.launch?.workspace ?? { type: "root" },
+          // Fork: a launch naming its MCP servers gets only those of the project's (fork/botTools.ts).
+          ...(input.launch?.mcpServers === undefined
+            ? {}
+            : { toolOverrides: onlyMcpServers(defaults, input.launch.mcpServers) }),
           initialMessage: { messageId, text: input.prompt, attachments: [], ...outputSchema },
           createdBy: "system",
           creationSource: "server",

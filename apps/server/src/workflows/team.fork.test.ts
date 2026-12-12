@@ -191,10 +191,12 @@ const setup = Effect.fn("teamForkTest.setup")(function* (
     git(tree, "add", file);
     git(tree, "commit", "-qm", message);
   };
+  const briefs: Array<readonly [string, string]> = [];
   const agents = WorkflowAgents.of({
     start: (input) =>
       Effect.gen(function* () {
         const step = input.origin.step;
+        briefs.push([step, input.prompt]);
         const threadId = input.thread ?? `thread-${input.origin.runId}-${step}`;
         const launch = input.launch as
           | { readonly workspace?: { readonly worktreePath?: string } }
@@ -240,8 +242,8 @@ const setup = Effect.fn("teamForkTest.setup")(function* (
           commit(tree, "src/index.ts", "wired\n", "the wiring");
           outputs.set(input.key, { summary: "Joined the API and the UI in src/index.ts." });
         } else if (step === "open") {
+          // It pushes nothing, as an agent in a project's microVM has no credentials to: the workflow pushed.
           const branch = git(tree, "rev-parse", "--abbrev-ref", "HEAD");
-          git(tree, "push", "-q", "origin", `HEAD:refs/heads/${branch}`);
           const url = `https://github.com/acme/web/pull/${pulls.size + 1}`;
           pulls.set(url, branch);
           outputs.set(input.key, { url });
@@ -288,7 +290,7 @@ const setup = Effect.fn("teamForkTest.setup")(function* (
       Effect.succeed(true),
     ),
   );
-  return { home, project, origin, git, runtime };
+  return { home, project, origin, git, briefs, runtime };
 });
 
 const start = (project: string, key: string, input: Record<string, unknown>) =>
@@ -332,7 +334,7 @@ describe("the team workflow in the engine", () => {
     "plans, runs its parts, merges and wires them, checks the whole and hands the pull request to a person to merge",
     () =>
       Effect.gen(function* () {
-        const { home, project, origin, git, runtime } = yield* setup();
+        const { home, project, origin, git, briefs, runtime } = yield* setup();
         yield* Effect.gen(function* () {
           const workflows = yield* Workflows.Workflows;
           const runId = yield* start(project, "happy", {
@@ -365,6 +367,9 @@ describe("the team workflow in the engine", () => {
           assert.include(merged, "the wiring");
           assert.isFalse(NodeFS.existsSync(NodePath.join(home, "team", runId)));
           assert.deepStrictEqual(yield* workflows.stored(`team/${runId}/`), []);
+          // The workflow pushed it: no agent was asked to push, and the one that opened it was told it was pushed.
+          for (const [step, brief] of briefs) assert.notMatch(brief, /\bPush the branch\b/, step);
+          assert.include(briefs.find(([step]) => step === "open")?.[1], "The workflow pushed");
         }).pipe(Effect.provide(runtime));
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );

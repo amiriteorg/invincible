@@ -154,6 +154,7 @@ const setup = Effect.fn("botForkTest.setup")(function* (
     readonly step: string;
     readonly thread?: string | undefined;
     readonly prompt: string;
+    readonly mcpServers?: ReadonlyArray<string> | undefined;
   }> = [];
   const threadPosts: Array<{
     readonly threadId: string;
@@ -177,6 +178,7 @@ const setup = Effect.fn("botForkTest.setup")(function* (
           step: input.origin.step,
           thread: input.thread,
           prompt: input.prompt,
+          mcpServers: input.launch?.mcpServers,
         });
         if (input.origin.workflow === "bot" && input.origin.step.startsWith("work/")) {
           workSteps.push({ runId: input.origin.runId, step: input.origin.step, threadId });
@@ -685,6 +687,46 @@ describe("bot follow-up budget gate", () => {
   );
 
   it.live(
+    "a bot whose record names its tool servers launches its task's thread with only those",
+    () =>
+      Effect.gen(function* () {
+        const { project, agentCalls, runtime } = yield* setup(
+          new Map(),
+          new Map([["ia", { driver: "acpRegistry", acpAgentId: "invincible-agent" }]]),
+        );
+        yield* Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          yield* workflows.storeSet("bots/docs", {
+            project,
+            agent: { instanceId: "ia", model: "m1", ceiling: true },
+            instructions: "Maintain docs.",
+            budget: { taskUsd: 1, dayUsd: 5 },
+            tools: { mcp: ["github"] },
+          });
+          const started = yield* workflows.start(
+            "bot",
+            { name: "docs", project, text: "audit docs" },
+            { idempotencyKey: "tools-1" },
+          );
+          yield* workflows.waitFor(
+            started.runId,
+            (run) =>
+              (run.status === "waiting" &&
+                run.detail !== null &&
+                !run.detail.startsWith("queue ") &&
+                !run.detail.startsWith("agent ")) ||
+              run.endedAt !== null ||
+              run.status === "paused",
+          );
+          const opened = agentCalls.find(
+            (call) => call.workflow === "bot" && call.step === "thread",
+          );
+          assert.deepStrictEqual(opened?.mcpServers, ["github"]);
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live(
     "does not write memory if the bot was deleted or reassigned to another project while a task was in flight",
     () =>
       Effect.gen(function* () {
@@ -744,6 +786,88 @@ describe("bot follow-up budget gate", () => {
             instructions: "Different project.",
             budget: { taskUsd: 1, dayUsd: 5 },
           });
+
+          yield* workflows.answer(started.runId, "ask/0", { choice: "Yes" });
+          const ended = yield* workflows.waitFor(started.runId, (run) => run.endedAt !== null);
+          assert.deepEqual(
+            workSteps.filter((s) => s.runId === started.runId).map((s) => s.step),
+            ["work/0", "work/1"],
+          );
+          const endedResult = ended.result as {
+            readonly status: string;
+            readonly memory: { readonly added: number } | null;
+          };
+          assert.equal(endedResult.status, "answered");
+          assert.equal(endedResult.memory?.added, 0);
+
+          const memoryEntries = yield* workflows.stored("bots/docs/memory");
+          assert.deepEqual(memoryEntries, []);
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+  it.live(
+    "does not write memory into a bot deleted and recreated in the same project while a task was in flight",
+    () =>
+      Effect.gen(function* () {
+        const usageByThread = new Map<string, ThreadUsage>();
+        const { project, workSteps, setWorkHandler, runtime } = yield* setup(usageByThread);
+        setWorkHandler(({ step }) =>
+          step === "work/0"
+            ? {
+                answer: "",
+                remember: [],
+                forget: [],
+                question: { text: "Keep going?", choices: ["Yes"] },
+                handoff: null,
+              }
+            : {
+                answer: "Done.",
+                remember: ["a note for the bot that was deleted"],
+                forget: [],
+                question: null,
+                handoff: null,
+              },
+        );
+
+        yield* Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          yield* workflows.storeSet("bots/docs", {
+            project,
+            agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true },
+            instructions: "Maintain docs.",
+            budget: { taskUsd: 1, dayUsd: 5 },
+          });
+          // BotsService stamps a generation when it creates a bot and keeps it across edits.
+          yield* workflows.storeSet("bots/docs/generation", "generation-1");
+
+          const started = yield* workflows.start(
+            "bot",
+            { name: "docs", project, text: "audit docs" },
+            { idempotencyKey: "mem-race-same-project" },
+          );
+          const waiting = yield* workflows.waitFor(
+            started.runId,
+            (run) =>
+              (run.status === "waiting" &&
+                run.detail !== null &&
+                !run.detail.startsWith("queue ") &&
+                !run.detail.startsWith("agent ")) ||
+              run.endedAt !== null ||
+              run.status === "paused",
+          );
+          assert.equal(waiting.status, "waiting");
+          const firstTurn = workSteps.find((s) => s.runId === started.runId && s.step === "work/0");
+          assert.isDefined(firstTurn);
+          usageByThread.set(firstTurn.threadId, makeUsage(0.1));
+
+          // While the task is paused, @docs is deleted and recreated in the same project: a new bot, a new generation.
+          yield* workflows.storeSet("bots/docs", {
+            project,
+            agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true },
+            instructions: "A different bot of the same name.",
+            budget: { taskUsd: 1, dayUsd: 5 },
+          });
+          yield* workflows.storeSet("bots/docs/generation", "generation-2");
 
           yield* workflows.answer(started.runId, "ask/0", { choice: "Yes" });
           const ended = yield* workflows.waitFor(started.runId, (run) => run.endedAt !== null);

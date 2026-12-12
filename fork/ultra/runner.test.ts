@@ -263,10 +263,14 @@ NodeTest.test(
       .split("\n")
       .map((line) => line.split(" ")[0]!)
       .filter((copy) => copy.startsWith("/usr/local/lib/invz/"));
-    const installs = `${read("setup.sh")}\n${read("runner/setup.sh")}`
-      .split("\n")
-      .filter((line) => /\binstall -m\b|^(for .*; do )?stage \d{3} /.test(line))
-      .join("\n");
+    // setup.sh runs vm/install.sh, which installs each file its FILES names.
+    NodeAssert.match(read("setup.sh"), /^bash "\$HERE\/vm\/install\.sh"$/m);
+    const installs = [
+      ...`${read("setup.sh")}\n${read("runner/setup.sh")}`
+        .split("\n")
+        .filter((line) => /\binstall -m\b|^(for .*; do )?stage \d{3} /.test(line)),
+      /^FILES="([^"]*)"/m.exec(read("vm/install.sh"))![1]!,
+    ].join("\n");
     NodeAssert.ok(listed.length > 0);
     for (const copy of listed) NodeAssert.ok(installs.includes(NodePath.basename(copy)), copy);
   },
@@ -291,7 +295,7 @@ NodeTest.test(
       /^::warning title=Root's copy drifted::\/usr\/local\/lib\/invz\/release\.sh isn't there$/m,
     );
     NodeAssert.equal(ran.stdout.match(/^::warning /gm)?.length, 2);
-    NodeAssert.match(ran.stdout, /^root's copies: 29 of 31 as /m);
+    NodeAssert.match(ran.stdout, /^root's copies: 32 of 34 as /m);
     NodeAssert.match(
       ran.summary,
       /^- `\/usr\/local\/lib\/invz\/gate\.sh` isn't fork\/ultra\/gate\.sh as /m,
@@ -324,7 +328,7 @@ NodeTest.test(
       "/etc/systemd/system/invz-inv2a-health.service isn't there",
       "/etc/systemd/system/invz-inv2a-health.timer isn't fork/ultra/invz-health.timer",
     ]);
-    NodeAssert.match(ran.stdout, /^root's copies: 25 of 31 as /m);
+    NodeAssert.match(ran.stdout, /^root's copies: 28 of 34 as /m);
   },
 );
 
@@ -601,10 +605,15 @@ NodeTest.test("the wait for a quiet machine ends, and the tests run all the same
   const tests = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "tests.sh"), "utf8");
   NodeAssert.ok(tests.indexOf("bash fork/ultra/quiet.sh 1200") < tests.indexOf("run web apps/web"));
   NodeAssert.match(tests, /^node -v > "\$OUT\/node-version"$/m);
-  // Four of the web's test files at a time, as upstream's CI runs them, not Vitest's default for Ultra's threads.
+  // Four of the web's test files at a time, as upstream's CI runs them, not Vitest's default for Ultra's threads;
+  // and the stall reporter, which run's own --reporter flags would otherwise drop.
   NodeAssert.match(
     tests,
-    /^run web apps\/web pnpm run --silent test --maxWorkers="\$WEB_WORKERS"$/m,
+    /^run web apps\/web pnpm run --silent test --maxWorkers="\$WEB_WORKERS" \$stall$/m,
+  );
+  NodeAssert.match(
+    tests,
+    /^stall=; \[ -f apps\/web\/test\/stalledTestReporter\.ts \] && stall=--reporter=\.\/test\/stalledTestReporter\.ts$/m,
   );
   NodeAssert.match(tests, /\bWEB_WORKERS=\$\{TESTS_WEB_WORKERS:-4\}/);
 });
@@ -830,18 +839,24 @@ NodeTest.test(
  * active (seconds since boot, or null for never) and its restarts.
  */
 function runnerHealth(
-  samples: ReadonlyArray<{ at: number; state: string; entered: number | null; restarts?: number }>,
+  samples: ReadonlyArray<{
+    at: number;
+    state: string;
+    entered: number | null;
+    restarts?: number;
+    memoryMax?: string;
+  }>,
 ) {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-runner-health-"));
   // Made by systemd before each look (RuntimeDirectory=), and kept between them (RuntimeDirectoryPreserve=yes).
   NodeFS.mkdirSync(NodePath.join(dir, "state"));
   try {
-    return samples.map(({ at, state, entered, restarts = 0 }) => {
+    return samples.map(({ at, state, entered, restarts = 0, memoryMax = "68719476736" }) => {
       NodeFS.writeFileSync(
         NodePath.join(dir, "systemctl"),
         `#!/bin/sh\ncase "$*" in\n*ActiveState*) echo ${state} ;;\n` +
           `*ActiveEnterTimestampMonotonic*) echo ${entered === null ? 0 : entered * 1_000_000} ;;\n` +
-          `*NRestarts*) echo ${restarts} ;;\nesac\n`,
+          `*NRestarts*) echo ${restarts} ;;\n*MemoryMax*) echo ${memoryMax} ;;\nesac\n`,
         { mode: 0o755 },
       );
       NodeFS.writeFileSync(NodePath.join(dir, "uptime"), `${at}.25 1.00\n`);
@@ -940,6 +955,45 @@ NodeTest.test(
     } finally {
       NodeFS.rmSync(dir, { recursive: true, force: true });
     }
+  },
+);
+
+// 10 Dec: two global OOMs (01:55, 22:03) each killed a gate worker while the gate's unit had no memory cap at all, unlike
+// the machine's other runners. The cap is setup.sh's, and the health check alerts while it isn't in place.
+NodeTest.test(
+  "the gate runner's unit is capped (MemoryHigh 56G, MemoryMax 64G), and its health alerts while it isn't",
+  () => {
+    const setup = NodeFS.readFileSync(NodePath.join(ULTRA_DIR, "runner/setup.sh"), "utf8");
+    const dropIn = setup.slice(setup.indexOf("<< CONF"), setup.indexOf("\nCONF\n")).split("\n");
+    for (const line of ["MemoryHigh=56G", "MemoryMax=64G"])
+      NodeAssert.ok(dropIn.includes(line), line);
+    // Uncapped (systemd shows infinity) or unreadable: an alert, even while the runner runs steadily.
+    for (const memoryMax of ["infinity", ""]) {
+      const uncapped = runnerHealth([
+        { at: 1000, state: "active", entered: 500, memoryMax },
+        { at: 1300, state: "active", entered: 500, memoryMax },
+      ]);
+      NodeAssert.deepEqual(
+        uncapped.map((ran) => ran.status),
+        [1, 1],
+      );
+      NodeAssert.match(
+        uncapped[1]!.stderr,
+        /gate runner actions\.runner\.x\.service has no memory cap \(MemoryMax [^)]*\): setup\.sh's drop-in isn't in place/u,
+      );
+    }
+    // Down and uncapped: both said. Capped again: steady, no alert, the steady look kept all along.
+    const both = runnerHealth([
+      { at: 1000, state: "active", entered: 500, memoryMax: "infinity" },
+      { at: 1700, state: "failed", entered: 500, memoryMax: "infinity" },
+      { at: 1800, state: "active", entered: 500 },
+    ]);
+    NodeAssert.deepEqual(
+      both.map((ran) => ran.status),
+      [1, 1, 0],
+    );
+    NodeAssert.match(both[1]!.stderr, /hasn't run steadily for 11 minutes/u);
+    NodeAssert.match(both[1]!.stderr, /has no memory cap/u);
   },
 );
 
