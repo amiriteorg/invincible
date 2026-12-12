@@ -557,6 +557,10 @@ const make = Effect.gen(function* () {
     if (uncertain) recovering.set(threadId, handoff.handoffId);
     const scope = scopeFor(thread);
     const result = yield* Effect.gen(function* () {
+      // Fork: a move asked for before the thread had its wall doesn't leave with it; one whose import is out is
+      // confirmed as it was sent (apps/server/src/fork/botTools.ts).
+      if (isLimitedAtLaunch(thread.toolOverrides) && handoff.confirmingImport !== true)
+        return yield* new ThreadHandoffError({ reason: "refused", message: LIMITED_MOVE });
       const projectId = yield* remoteProject(
         scope,
         handoff.environmentId,
