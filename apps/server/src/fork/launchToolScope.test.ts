@@ -7,6 +7,8 @@ import { assert, it } from "@effect/vitest";
 import {
   EnvironmentId,
   ProjectId,
+  ProviderDriverKind,
+  ThreadId,
   type Project as ProjectRecord,
   ProviderInstanceId,
   type RuntimeMode,
@@ -19,6 +21,7 @@ import { McpSchema, McpServer } from "effect/ai";
 import * as ServerConfig from "../config.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as ThreadImportService from "../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -33,10 +36,26 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as Repositories from "../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
-import { LIMITED_AT_LAUNCH } from "./botTools.ts";
+import { LIMITED_AT_LAUNCH, onlyMcpServers } from "./botTools.ts";
 import * as LaunchToolScope from "./launchToolScope.ts";
 
 const projectId = ProjectId.make("project:scoped");
+const walledCallerId = ThreadId.make("thread:walled-caller");
+const walledCaller = onlyMcpServers({ mcpServers: { github: {}, mail: {}, off: {} } }, ["github"]);
+const agent = (instanceId: string, driver: string, slug: string) =>
+  ({
+    instanceId: ProviderInstanceId.make(instanceId),
+    driver: ProviderDriverKind.make(driver),
+    enabled: true,
+    installed: true,
+    version: "test",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-12-12T00:00:00.000Z",
+    models: [{ slug, name: slug, isCustom: false, capabilities: null }],
+    slashCommands: [],
+    skills: [],
+  }) as never;
 const http = { type: "http", url: "https://mcp.invalid", headers: [] } as const;
 
 /** This machine: three servers, one of them off, and a project whose launches are recorded. */
@@ -55,18 +74,36 @@ const machine = (launched: Array<ThreadLaunch.ThreadLaunchInput>) =>
             mail: { enabled: true, transport: http },
             off: { enabled: false, transport: http },
           },
-        }),
+          // Invincible-Agent takes its MCP servers from T3 alone, so a wall holds on it; Claude Code doesn't (yet).
+          providerInstances: {
+            ia: { driver: "acpRegistry", config: { agentId: "invincible-agent" } },
+          },
+        } as never),
         Layer.mock(ProviderRegistry.ProviderRegistry)({
-          getProviders: Effect.succeed([]),
+          getProviders: Effect.succeed([
+            agent("ia", "acpRegistry", "ia-model"),
+            agent("claudeAgent", "claudeAgent", "claude-opus"),
+          ]),
           refreshWorkspaceSnapshot: () => Effect.succeed([]),
         }),
         // A launch is a thread from then on, so a retry with its key replays it.
         Layer.mock(ThreadManagement.ThreadManagementService)({
           getThreadShell: (id) =>
             Effect.succeed(
-              (launched.find((one) => one.threadId === id) === undefined
-                ? null
-                : { ...launched.find((one) => one.threadId === id), id, deletedAt: null }) as never,
+              (id === walledCallerId
+                ? {
+                    ...liveThreadShell(id),
+                    modelSelection: model,
+                    providerInstanceId: model.instanceId,
+                    toolOverrides: walledCaller,
+                  }
+                : launched.find((one) => one.threadId === id) === undefined
+                  ? null
+                  : {
+                      ...launched.find((one) => one.threadId === id),
+                      id,
+                      deletedAt: null,
+                    }) as never,
             ),
         }),
         Layer.mock(ThreadLaunch.ThreadLaunchService)({
@@ -151,7 +188,8 @@ const call = (
     Effect.provideService(McpSchema.McpServerClient, mcpClient),
   );
 
-const model = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-opus" };
+const model = { instanceId: ProviderInstanceId.make("ia"), model: "ia-model" };
+const claude = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-opus" };
 const launch = { projectId, title: "Audit", message: "Audit it.", modelSelection: model };
 const scoped = (args: Record<string, unknown>, names: ReadonlyArray<string> = ["github"]) => ({
   launch: args,
@@ -320,5 +358,36 @@ it.effect("a plain launch can't claim a scoped launch's key ahead of it", () => 
     });
     assert.strictEqual(claimed.refused?.code, "invalid_request");
     assert.deepStrictEqual(launched, []);
+  }).pipe(Effect.provide(machine(launched)));
+});
+
+it.effect("a launch behind a wall runs only on an agent that holds it", () => {
+  const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+  const fromWalledThread: McpInvocationContext.McpInvocationScope = {
+    ...caller("full-access", { linked: false }),
+    thread: {
+      threadId: walledCallerId,
+      providerSessionId: "provider:walled",
+      providerInstanceId: model.instanceId,
+    },
+    client: undefined,
+  };
+  return Effect.gen(function* () {
+    const scopedOnClaude = yield* call(
+      caller("full-access"),
+      LaunchToolScope.SCOPED_LAUNCH_TOOL,
+      scoped({ ...launch, modelSelection: claude }),
+    );
+    assert.strictEqual(scopedOnClaude.refused?.code, "capability_denied");
+    const childOnClaude = yield* call(fromWalledThread, "t3_thread_launch", {
+      ...launch,
+      modelSelection: claude,
+    });
+    assert.strictEqual(childOnClaude.refused?.code, "capability_denied");
+    assert.deepStrictEqual(launched, []);
+    // On Invincible-Agent the child starts, behind its caller's wall.
+    const child = yield* call(fromWalledThread, "t3_thread_launch", launch);
+    assert.isDefined(child.launched);
+    assert.deepStrictEqual(launched[0]?.toolOverrides, walledCaller);
   }).pipe(Effect.provide(machine(launched)));
 });

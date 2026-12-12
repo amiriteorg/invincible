@@ -509,6 +509,7 @@ const launchesThread = McpToolAccess.startsThreads(
         ...(yield* LaunchToolScope.toolOverrides(
           caller?.toolOverrides,
           projectId,
+          modelSelection,
           input.clientRequestId,
         )),
         workspaceStrategy: strategy ?? { type: "root" },

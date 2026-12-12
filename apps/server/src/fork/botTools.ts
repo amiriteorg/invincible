@@ -1,11 +1,13 @@
 import { OrchestratorMcpFailure, type ThreadToolOverrides } from "@t3tools/contracts";
 import { applyThreadToolOverrides as applyOverrides } from "@t3tools/shared/agentTools";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import { enforcesTools, toolsRefusal } from "../../../../fork/workflows/lib/bot.mjs";
 import { loadCaller } from "../mcp/threadAccess.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as ServerSettings from "../serverSettings.ts";
 
 // A tool wall lives in a thread's own switches, under names no server can have (they start with a letter), so
 // upstream's resolution skips them and they travel with the switches to every thread that copies them.
@@ -205,3 +207,43 @@ export function mcpServersRefusal(
         "drop `mcpServers` or run the step on Invincible-Agent",
       );
 }
+
+/**
+ * A walled thread's work runs only on an agent that takes its MCP servers from T3 alone (`mcpServersRefusal`, which an
+ * agent it doesn't know fails too): on any other, the wall would have a hole in it. Settings that can't be read refuse.
+ */
+export const refuseLimitedAgent = Effect.fn("botTools.refuseLimitedAgent")(function* <E, R>(
+  overrides: ThreadToolOverrides | undefined,
+  instanceId: string,
+  providers: ReadonlyArray<{ readonly driver: string; readonly instanceId: string }>,
+  settings: Effect.Effect<{ readonly providerInstances: unknown }, E, R>,
+) {
+  if (!isWalled(overrides)) return;
+  const providerInstances = yield* settings.pipe(
+    Effect.map(
+      (current) => current.providerInstances as Record<string, { readonly config?: unknown }>,
+    ),
+    Effect.orElseSucceed(() => undefined),
+  );
+  const why =
+    providerInstances === undefined
+      ? "this server's settings can't be read"
+      : mcpServersRefusal(instanceId, providers, providerInstances);
+  if (why !== null)
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: `This thread's MCP servers were limited when it started, so its work can't run on that agent: ${why}.`,
+    });
+});
+
+/**
+ * This server's settings, from a tool handler whose tool doesn't declare them: a registration hands each call every
+ * service the server was built with. Not there, it fails, so `refuseLimitedAgent` refuses.
+ */
+export const settingsHere = Effect.flatMap(
+  Effect.serviceOption(ServerSettings.ServerSettingsService),
+  (service) =>
+    Option.isNone(service)
+      ? Effect.fail("no settings" as const)
+      : service.value.getSettings.pipe(Effect.mapError(() => "no settings" as const)),
+);
