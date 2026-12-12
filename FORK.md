@@ -62,6 +62,8 @@ latest seldom meets an edit of ours.
    an `.app` too). Upstream's files and its own tests of them stay as they are.
 5. **Off**: usage data (sent only if asked for, and a built server has no host to send to), releases and self-update
    (no npm package, GitHub repository or desktop update feed is reachable; no release lookup or update check is offered),
+   agents' update checks until the user turns them on in Settings (they asked brew, npm, vendors and GitHub for newest
+   versions and the model manifest on their own),
    T3 Connect and the cloud relay (no Clerk key or relay address is ever set; their hosts are `unset.invalid`), with
    them guest links, store links, triage, agent feedback, hosted approval, the star prompt, the command installed on
    first launch, and read aloud's models that an environment downloads and runs itself, with its Word timing
@@ -112,12 +114,13 @@ latest seldom meets an edit of ours.
     into a folder of its own among the server's tools; the tarball must be the one whose integrity the file pins too,
     the copy's own `--version` must name the pinned version, and, started as its sessions start it (`acp`), it must
     answer ACP's `initialize` as that version within 30 seconds. A release moves the pin, and each of its agents takes
-    the new version at its next start. Its page in the web's and the phone's agent settings offers npm's newest version
-    (the public registry's `latest`, whatever registry the server's npm uses: one on a mirror that hasn't it yet gets
-    npm's error) with the Update button the other agents have; the server then installs and runs that version in
-    place of the pin, for every Invincible-Agent on it, until a release pins that version or a newer one
-    (`chosen.json` in its folder): a release never downgrades it. Update only moves forward, past both the version the
-    server runs and the pin, and refuses otherwise. While it runs another version, its page offers Back
+    the new version at its next start. Once the server's agent update checks are on, its page in the web's and the
+    phone's agent settings offers npm's newest version (the public registry's `latest`, whatever registry the server's
+    npm uses: one on a mirror that hasn't it yet gets npm's error) with the Update button the other agents have; the
+    server then installs and runs that version in place of the pin, for every Invincible-Agent on it, until a release
+    pins that version or a newer one (`chosen.json` in its folder): a release never downgrades it. Update only moves
+    forward, past both the version the server runs and the pin, and refuses otherwise. While it runs another version,
+    its page offers Back
     to the release's version (`releaseVersion` in its version advisory, which only the fork sets; the web's and the
     phone's button, in English until translated). Clean-up keeps the pin, the version the server runs, the one it ran
     before its last switch (`previous.json`) and any a running session started on, and removes the rest. Its model,
@@ -380,6 +383,7 @@ One row each; `fork/upstream-merge.sh` fails where this table and the edits diff
 | `packages/contracts/src/index.ts`                                               | Exports `./bots.ts`                                                                                                                                                                                                                                                                                                                                                            |
 | `packages/contracts/src/rpc.ts`                                                 | Registers the five `bots.*` RPC methods on `WsRpcGroup`                                                                                                                                                                                                                                                                                                                        |
 | `packages/contracts/src/server.ts`                                              | A version advisory can name the version the server's release installs while the agent runs another (`releaseVersion`, optional: older data and clients decode as before)                                                                                                                                                                                                       |
+| `packages/contracts/src/settings.ts`                                            | Agents' update checks are off until the user turns them on (`FORK_PROVIDER_UPDATE_CHECKS`): they asked brew, npm, Meta and other vendors for newest versions, and GitHub for the model manifest                                                                                                                                                                                |
 | `packages/provider-acp-registry/src/server/AcpRegistrySupport.ts`               | The catalog a server builds answers Invincible-Agent's id itself (`invincibleAgent.ts`, 11.), and names the agent whose version it updates itself (`managedVersion`)                                                                                                                                                                                                           |
 | `packages/provider-acp-registry/src/server/adapter.ts`                          | Invincible-agent's prompt reply gives its turn's usage: the agent is known by the name its initialize reply gives, as it may run through a wrapper                                                                                                                                                                                                                             |
 | `packages/provider-acp-registry/src/server/driver.test.ts`                      | Its test: an agent the catalog updates itself gets the catalog's maintenance and version advisory                                                                                                                                                                                                                                                                              |
