@@ -7,6 +7,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
+import * as NodeURL from "node:url";
 
 import {
   addWorktree,
@@ -157,6 +158,309 @@ NodeTest.test(
     );
     NodeAssert.match(String(ended?.message), /^git fetch: no end in 2 s, so it was stopped$/);
     NodeAssert.ok(!stillRuns(origin), `what git started for ${origin} still runs`);
+  },
+);
+
+NodeTest.test(
+  "a worktree its add left half-made at the deadline goes, with the branch the add made",
+  async (t) => {
+    const { root, project, git, cleanup } = repository();
+    let loose = "";
+    t.after(() => {
+      release(loose);
+      cleanup();
+    });
+    // A commit whose file's object is a FIFO: the add's checkout opens it, and waits.
+    NodeFS.writeFileSync(NodePath.join(project, "held.ts"), "held\n");
+    git(project, "add", "held.ts");
+    git(project, "commit", "-qm", "held");
+    const commit = git(project, "rev-parse", "HEAD");
+    const blob = git(project, "rev-parse", "HEAD:held.ts");
+    loose = NodePath.join(project, ".git/objects", blob.slice(0, 2), blob.slice(2));
+    NodeFS.rmSync(loose);
+    NodeChildProcess.execFileSync("mkfifo", [loose]);
+    const path = NodePath.join(root, "part");
+    const branch = "team/run-part-1-1";
+    await NodeAssert.rejects(addWorktreeAt({ project, path, branch, commit, deadlineMs: 1_500 }));
+    NodeAssert.ok(!NodeFS.existsSync(path), `${path} is left`);
+    NodeAssert.deepStrictEqual(
+      git(project, "worktree", "list", "--porcelain")
+        .split("\n")
+        .filter((line) => line.startsWith("worktree ")),
+      [`worktree ${project}`],
+    );
+    NodeAssert.equal(git(project, "branch", "--list", branch), "");
+  },
+);
+
+NodeTest.test(
+  "a worktree its add left before git wrote its .git goes too, by name, as git can't remove it",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    const { PATH: path0 } = process.env;
+    try {
+      const base = git(project, "rev-parse", "HEAD");
+      const path = NodePath.join(root, "part");
+      const branch = "team/run-part-1-1";
+      const admin = NodePath.join(project, ".git", "worktrees", "part");
+      const realGit = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
+        encoding: "utf8",
+      }).trim();
+      const shims = NodePath.join(root, "shims");
+      NodeFS.mkdirSync(shims);
+      // git, but an add that stops as one killed before it wrote the worktree's .git does: its folder, and an admin entry,
+      // locked, naming it; then it waits for its deadline.
+      NodeFS.writeFileSync(
+        NodePath.join(shims, "git"),
+        [
+          "#!/bin/sh",
+          `case " $* " in *" worktree add "*) mkdir -p '${path}' '${admin}'; echo initializing > '${admin}/locked'; echo '${path}/.git' > '${admin}/gitdir'; exec sleep 600;; esac`,
+          `exec ${JSON.stringify(realGit)} "$@"`,
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      process.env.PATH = `${shims}:${path0}`;
+      await NodeAssert.rejects(
+        addWorktreeAt({ project, path, branch, commit: base, deadlineMs: 1_500 }),
+      );
+      process.env.PATH = path0;
+      NodeAssert.ok(!NodeFS.existsSync(path), `${path} is left`);
+      NodeAssert.ok(!NodeFS.existsSync(admin), `${admin} is left`);
+      // The step runs again, and makes it.
+      await addWorktreeAt({ project, path, branch, commit: base });
+      NodeAssert.equal(git(path, "rev-parse", "HEAD"), base);
+    } finally {
+      process.env.PATH = path0;
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
+  "a failed add leaves a folder another made at its path meanwhile, with what's in it, and says so",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    const { PATH: path0 } = process.env;
+    try {
+      const base = git(project, "rev-parse", "HEAD");
+      const path = NodePath.join(root, "part");
+      const realGit = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
+        encoding: "utf8",
+      }).trim();
+      const shims = NodePath.join(root, "shims");
+      NodeFS.mkdirSync(shims);
+      // git, but after the add looked at `path`, another process makes a folder there with a file in it, and git refuses
+      // the path, as it does one that's there.
+      NodeFS.writeFileSync(
+        NodePath.join(shims, "git"),
+        [
+          "#!/bin/sh",
+          `case " $* " in *" worktree add "*) mkdir -p '${path}'; echo theirs > '${path}/theirs.txt'; echo "fatal: '${path}' already exists" >&2; exit 128;; esac`,
+          `exec ${JSON.stringify(realGit)} "$@"`,
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      process.env.PATH = `${shims}:${path0}`;
+      await NodeAssert.rejects(
+        addWorktreeAt({ project, path, branch: "team/run-part-1-1", commit: base }),
+        /has something in it, which may be another's/,
+      );
+      process.env.PATH = path0;
+      NodeAssert.equal(NodeFS.readFileSync(NodePath.join(path, "theirs.txt"), "utf8"), "theirs\n");
+    } finally {
+      process.env.PATH = path0;
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
+  "a failed add reads an admin entry's gitdir only as a regular file, with no link followed and no wait",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    let fifo = "";
+    try {
+      const base = git(project, "rev-parse", "HEAD");
+      const path = NodePath.join(root, "part");
+      const branch = "team/run-part-1-1";
+      // The branch is there already, so no branch -D, a git that reads every admin entry, runs after `unmade`.
+      git(project, "branch", branch, base);
+      const admins = NodePath.join(project, ".git", "worktrees");
+      const admin = NodePath.join(admins, "part");
+      fifo = NodePath.join(admins, "fifo", "gitdir");
+      const naming = NodePath.join(root, "naming");
+      NodeFS.writeFileSync(naming, `${path}/.git\n`);
+      const realGit = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
+        encoding: "utf8",
+      }).trim();
+      const shims = NodePath.join(root, "shims");
+      NodeFS.mkdirSync(shims);
+      // git, but an add that stops as one killed before it wrote the worktree's .git, and a remove that fails as git's
+      // does for it, once the VM has planted two admin entries: a gitdir that's a FIFO, which a read waits on for a
+      // writer, and one that's a link to a file naming this add's path.
+      NodeFS.writeFileSync(
+        NodePath.join(shims, "git"),
+        [
+          "#!/bin/sh",
+          'case " $* " in',
+          `  *" worktree add "*) mkdir -p '${path}' '${admin}'; echo initializing > '${admin}/locked'; echo '${path}/.git' > '${admin}/gitdir'; exec sleep 600;;`,
+          `  *" worktree remove "*) mkdir -p '${admins}/fifo' '${admins}/link'; mkfifo '${fifo}'; ln -s '${naming}' '${admins}/link/gitdir'; echo "fatal: '${path}' is not a working tree" >&2; exit 128;;`,
+          "esac",
+          `exec ${JSON.stringify(realGit)} "$@"`,
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      // The add runs in a process of its own: a read that waits would hold this one too.
+      const lib = NodeURL.pathToFileURL(
+        NodePath.join(import.meta.dirname, "lib/worktree.mjs"),
+      ).href;
+      const ran = NodeChildProcess.spawnSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `const { addWorktreeAt } = await import(${JSON.stringify(lib)});
+await addWorktreeAt(JSON.parse(process.argv[1])).then(() => console.log("added"), () => console.log("refused"));`,
+          JSON.stringify({ project, path, branch, commit: base, deadlineMs: 1_500 }),
+        ],
+        {
+          env: { ...process.env, PATH: `${shims}:${process.env.PATH}` },
+          encoding: "utf8",
+          timeout: 30_000,
+        },
+      );
+      NodeAssert.equal(ran.signal, null, "the add waited on the FIFO until it was stopped");
+      NodeAssert.equal(ran.stdout.trim(), "refused", ran.stderr);
+      NodeAssert.ok(!NodeFS.existsSync(admin), `${admin} is left`);
+      for (const planted of ["fifo", "link"]) {
+        NodeAssert.ok(
+          NodeFS.existsSync(NodePath.join(admins, planted)),
+          `the ${planted} entry went`,
+        );
+      }
+    } finally {
+      release(fifo);
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
+  "a failed add whose branch can't be deleted says so with its own error, and leaves git's lock to git",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    const { PATH: path0 } = process.env;
+    try {
+      const base = git(project, "rev-parse", "HEAD");
+      const path = NodePath.join(root, "part");
+      const branch = "team/run-part-1-1";
+      const lock = NodePath.join(project, ".git", "refs", "heads", `${branch}.lock`);
+      const realGit = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
+        encoding: "utf8",
+      }).trim();
+      const shims = NodePath.join(root, "shims");
+      NodeFS.mkdirSync(shims);
+      // git, but an add killed while it holds the branch it made locked: the branch is there, and its lock.
+      NodeFS.writeFileSync(
+        NodePath.join(shims, "git"),
+        [
+          "#!/bin/sh",
+          `case " $* " in *" worktree add "*) ${JSON.stringify(realGit)} branch '${branch}' '${base}' && : > '${lock}'; echo "fatal: killed, holding the branch's lock" >&2; exit 128;; esac`,
+          `exec ${JSON.stringify(realGit)} "$@"`,
+          "",
+        ].join("\n"),
+        { mode: 0o755 },
+      );
+      process.env.PATH = `${shims}:${path0}`;
+      await NodeAssert.rejects(
+        addWorktreeAt({ project, path, branch, commit: base }),
+        (error: Error) => {
+          NodeAssert.match(error.message, /killed, holding the branch's lock/);
+          NodeAssert.match(
+            error.message,
+            /the branch team\/run-part-1-1 it made can't be deleted: .*\.lock/,
+          );
+          return true;
+        },
+      );
+      process.env.PATH = path0;
+      NodeAssert.ok(NodeFS.existsSync(lock), "git's lock was taken back");
+    } finally {
+      process.env.PATH = path0;
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
+  "a failed add leaves what it didn't make: a locked worktree whose folder is gone, and its branch",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    try {
+      const base = git(project, "rev-parse", "HEAD");
+      const path = NodePath.join(root, "part");
+      const branch = "team/run-part-1-1";
+      // Another's worktree at `path`, locked, its folder moved away (a drive that's out): git keeps it registered.
+      git(project, "worktree", "add", "-q", "-b", branch, path, base);
+      git(project, "worktree", "lock", "--reason", "on a drive that's out", path);
+      NodeFS.renameSync(path, NodePath.join(root, "moved"));
+      await NodeAssert.rejects(addWorktreeAt({ project, path, branch, commit: base }));
+      NodeAssert.ok(
+        git(project, "worktree", "list", "--porcelain").split("\n").includes(`worktree ${path}`),
+        `${path}'s registration went`,
+      );
+      NodeAssert.notEqual(git(project, "branch", "--list", branch), "", `${branch} went`);
+    } finally {
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
+  "a failed add leaves another's locked worktree git takes for its path, named in another case (core.ignorecase)",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    try {
+      const base = git(project, "rev-parse", "HEAD");
+      git(project, "config", "core.ignorecase", "true");
+      const theirs = NodePath.join(root, "Part");
+      git(project, "worktree", "add", "-q", "-b", "theirs", theirs, base);
+      git(project, "worktree", "lock", "--reason", "on a drive that's out", theirs);
+      NodeFS.renameSync(theirs, NodePath.join(root, "moved"));
+      const path = NodePath.join(root, "part");
+      await NodeAssert.rejects(
+        addWorktreeAt({ project, path, branch: "team/run-part-1-1", commit: base }),
+        /missing but locked worktree/,
+      );
+      NodeAssert.ok(
+        git(project, "worktree", "list", "--porcelain").split("\n").includes(`worktree ${theirs}`),
+        `${theirs}'s registration went`,
+      );
+    } finally {
+      cleanup();
+    }
+  },
+);
+
+NodeTest.test(
+  "a failed add leaves a link that was at its path, though it names nothing",
+  async () => {
+    const { root, project, git, cleanup } = repository();
+    try {
+      const base = git(project, "rev-parse", "HEAD");
+      const path = NodePath.join(root, "part");
+      NodeFS.symlinkSync(NodePath.join(root, "nowhere"), path);
+      await NodeAssert.rejects(
+        addWorktreeAt({ project, path, branch: "team/run-part-1-1", commit: base }),
+        /already exists/,
+      );
+      NodeAssert.ok(NodeFS.lstatSync(path).isSymbolicLink(), `the link at ${path} went`);
+    } finally {
+      cleanup();
+    }
   },
 );
 

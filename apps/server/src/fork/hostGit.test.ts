@@ -7,28 +7,50 @@ import * as NodePath from "node:path";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
+import { CheckpointRef, CheckpointScopeId } from "@t3tools/contracts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as CheckpointService from "../orchestration-v2/CheckpointService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import type * as VcsDriver from "../vcs/VcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
+import * as HostCheckpoints from "./hostCheckpoints.ts";
 import { gitVersionVerdict, routedRun } from "./hostGit.ts";
+import { hostRepositoryPath } from "./hostRepository.ts";
 import { RouteOwner, RouteTop } from "./vmScope.ts";
 
 const ME = process.getuid?.() ?? 0;
+// Whether this machine's temp volume takes a name in another case for the same one (APFS's default), as git's checkouts do.
+const CASE_FOLDS = (() => {
+  const folder = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "host-git-case-"));
+  NodeFS.writeFileSync(NodePath.join(folder, "a"), "");
+  const folds = NodeFS.existsSync(NodePath.join(folder, "A"));
+  NodeFS.rmSync(folder, { recursive: true, force: true });
+  return folds;
+})();
 
-// No git here reads the machine's own config: the user's is one the tests write, and the system's none.
+// No git here reads the machine's own config: the user's is one the tests write, and the system's none. Nor its default
+// excludes file ($XDG_CONFIG_HOME/git/ignore), which would leave a developer's ignored paths out of a capture.
 const USER_CONFIG = NodePath.join(
   NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "host-git-user-"))),
   "gitconfig",
 );
-const before = { system: process.env.GIT_CONFIG_NOSYSTEM, global: process.env.GIT_CONFIG_GLOBAL };
+const before = {
+  system: process.env.GIT_CONFIG_NOSYSTEM,
+  global: process.env.GIT_CONFIG_GLOBAL,
+  xdg: process.env.XDG_CONFIG_HOME,
+};
 // Someone to commit as, which git checks before any hook or signing: a host whose name has no domain (CI's, Ultra's)
 // has git refuse every commit with no identity before either, so a test that it ran neither would prove nothing.
 const IDENTITY = "[user]\n\tname = t\n\temail = t@t\n";
@@ -36,11 +58,13 @@ beforeAll(() => {
   NodeFS.writeFileSync(USER_CONFIG, IDENTITY);
   process.env.GIT_CONFIG_NOSYSTEM = "1";
   process.env.GIT_CONFIG_GLOBAL = USER_CONFIG;
+  process.env.XDG_CONFIG_HOME = NodePath.dirname(USER_CONFIG);
 });
 afterAll(() => {
   for (const [name, value] of [
     ["GIT_CONFIG_NOSYSTEM", before.system],
     ["GIT_CONFIG_GLOBAL", before.global],
+    ["XDG_CONFIG_HOME", before.xdg],
   ] as const) {
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
@@ -51,6 +75,15 @@ afterAll(() => {
 const pathFirst = (bin: string) => {
   const was = process.env.PATH;
   process.env.PATH = `${bin}:${was ?? "/usr/bin:/bin"}`;
+  return () => {
+    process.env.PATH = was;
+  };
+};
+
+/** PATH as `bin` alone, where no git is: set, and a way to put it back. */
+const pathOnly = (bin: string) => {
+  const was = process.env.PATH;
+  process.env.PATH = bin;
   return () => {
     process.env.PATH = was;
   };
@@ -242,24 +275,29 @@ describe("the host's own config a routed call keeps is read as git reads it for 
     "its hasconfig rules by remotes the host wrote: one the VM could write refuses the call",
     () =>
       Effect.gen(function* () {
-        // The VM writes .git but its config: a remote it names reaches git only through a config.worktree, or a file
-        // the repository's config includes.
-        for (const where of ["config.worktree", "an include"] as const) {
-          const w = world();
+        // The VM writes .git but its config: a remote it names reaches git only through a config.worktree, the route
+        // allowing one or not, or a file the repository's config includes.
+        for (const where of [
+          "config.worktree",
+          "a config.worktree the route allows",
+          "an include",
+        ] as const) {
+          const w = world(
+            where === "a config.worktree the route allows" ? { worktreeConfig: true } : undefined,
+          );
           const key = NodePath.join(w.root, "work.gitconfig");
           NodeFS.writeFileSync(key, "[core]\n\tsshCommand = ssh -i work-key\n");
           const vmWritten = NodePath.join(
             w.project,
             ".git",
-            where === "config.worktree" ? "config.worktree" : "vm.gitconfig",
+            where === "an include" ? "vm.gitconfig" : "config.worktree",
           );
           NodeFS.writeFileSync(
             vmWritten,
             '[remote "origin"]\n\turl = https://example.com/work/web\n',
           );
-          if (where === "config.worktree")
-            git(w.project, "config", "extensions.worktreeConfig", "true");
-          else git(w.project, "config", "include.path", "vm.gitconfig");
+          if (where === "an include") git(w.project, "config", "include.path", "vm.gitconfig");
+          else git(w.project, "config", "extensions.worktreeConfig", "true");
           const routed = yield* hostGit(w.routeFile);
           const exit = yield* Effect.gen(function* () {
             NodeFS.writeFileSync(
@@ -272,9 +310,14 @@ describe("the host's own config a routed call keeps is read as git reads it for 
           }).pipe(Effect.ensuring(Effect.sync(() => NodeFS.writeFileSync(USER_CONFIG, IDENTITY))));
           refusal(
             exit,
-            where === "config.worktree"
-              ? /config\.worktree is a worktree's own config, which its VM could write/
-              : /\.git\/config includes other files \(include\.path\), which its VM could write/,
+            {
+              "config.worktree":
+                /config\.worktree is a worktree's own config, which its VM could write/,
+              "a config.worktree the route allows":
+                /config\.worktree names remote\.origin\.url, a remote its VM wrote/,
+              "an include":
+                /\.git\/config includes other files \(include\.path\), which its VM could write/,
+            }[where],
           );
         }
       }),
@@ -1331,8 +1374,8 @@ const NOT_ROUTED: ReadonlyArray<readonly [site: string, why: string]> = [
   ],
   ["apps/server/src/fork/hostGit.ts placementOf(", "the driver's call, which it places"],
   [
-    'apps/server/src/fork/hostRepository.ts NodeChildProcess.spawn("git"',
-    "the host's own repository for a routed project (fork/adr/0006), never the VM's: hooks off, no config but its own, its input fast-import's bytes",
+    "apps/server/src/fork/hostRepository.ts const GIT",
+    "the host's own repository for a routed project (fork/adr/0006), never the VM's: hooks off, no config but its own, its input fast-import's bytes; its ignore listing under a memory ceiling, which sh sets before it execs git",
   ],
   [
     "apps/server/src/sourceControl/SourceControlDiscovery.ts value",
@@ -1470,4 +1513,1602 @@ describe("every git the workflows run goes through their host-git.mjs", () => {
       [WORKFLOWS_LAYER],
     );
   });
+});
+
+// A routed capture reads the folder through /proc/self/fd, on Linux alone (vmWorkTree.ts).
+const LINUX = HostProcess.Platform.defaultValue() === "linux";
+
+const checkpointsLayer = GitVcsDriver.layer.pipe(
+  Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-host-checkpoints-" })),
+  Layer.provideMerge(VcsProcess.layer),
+  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+);
+
+/** T3's checkpoints (the driver's) in a zone whose unit names `routeFile`, its home beside it. */
+const withCheckpoints = <A, E>(
+  routeFile: string,
+  body: (checkpoints: VcsDriver.VcsCheckpointOps) => Effect.Effect<A, E>,
+) =>
+  Effect.flatMap(GitVcsDriver.makeVcsDriverShape(), (driver) => body(driver.checkpoints)).pipe(
+    Effect.provide(checkpointsLayer),
+    Effect.provideService(HostProcess.Environment, {
+      ...process.env,
+      HOME: NodePath.join(NodePath.dirname(routeFile), "home"),
+      INVAPP_VM_ROUTE: routeFile,
+    }),
+    Effect.provideService(RouteOwner, ME),
+    Effect.provideService(RouteTop, NodePath.dirname(routeFile)),
+  );
+
+/** A git in `root`/bin that logs each call (gitCalls), runs `when`, a case of its arguments, then the real git. */
+const standInGit = (root: string, when = "never) :") => {
+  const real = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
+    encoding: "utf8",
+  }).trim();
+  const bin = NodePath.join(root, "bin");
+  NodeFS.mkdirSync(bin);
+  const log = NodePath.join(root, "git-calls.log");
+  NodeFS.writeFileSync(
+    NodePath.join(bin, "git"),
+    [
+      "#!/bin/sh",
+      `{ printf 'cwd %s\\n' "$(pwd -P)"; for arg in "$@"; do printf 'arg %s\\n' "$arg"; done; env | grep '^GIT_' | sed 's/^/env /'; printf 'end\\n'; } >> '${log}'`,
+      `case " $* " in ${when};; esac`,
+      `exec '${real}' "$@"`,
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  return bin;
+};
+
+/** Each call a standInGit in `root` logged: the folder it ran in, its arguments and its GIT_ variables. */
+const gitCalls = (root: string) => {
+  const calls: Array<{ cwd: string; args: Array<string>; env: Array<string> }> = [];
+  let call = { cwd: "", args: new Array<string>(), env: new Array<string>() };
+  for (const line of NodeFS.readFileSync(NodePath.join(root, "git-calls.log"), "utf8").split(
+    "\n",
+  )) {
+    if (line === "end") {
+      calls.push(call);
+      call = { cwd: "", args: [], env: [] };
+    } else if (line.startsWith("cwd ")) call.cwd = line.slice(4);
+    else if (line.startsWith("arg ")) call.args.push(line.slice(4));
+    else if (line.startsWith("env ")) call.env.push(line.slice(4));
+  }
+  return calls;
+};
+
+/**
+ * The calls that name a path in `vmGit`, the VM's .git, by their folder, arguments or GIT_ variables: all but
+ * objectFormatOf's read of its config, from an empty folder, which a routed capture reads its object format by.
+ */
+const namingVmGit = (calls: ReturnType<typeof gitCalls>, vmGit: string) => {
+  const there = new RegExp(`${vmGit.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[/:;\\s])`);
+  const format = [
+    "config",
+    "--file",
+    NodePath.join(vmGit, "config"),
+    "--get",
+    "extensions.objectformat",
+  ];
+  return calls.filter(
+    (call) =>
+      !(call.args.join("\0") === format.join("\0") && /invz-git-probe-/.test(call.cwd)) &&
+      [call.cwd, ...call.args, ...call.env].some((field) => there.test(field)),
+  );
+};
+
+/** Whether a process has the FIFO `fifo` open to read, or waits to: a writer that doesn't wait lets it go. */
+const heldOpen = (fifo: string) => {
+  try {
+    NodeFS.closeSync(
+      NodeFS.openSync(fifo, NodeFS.constants.O_WRONLY | NodeFS.constants.O_NONBLOCK),
+    );
+    return true;
+  } catch (error) {
+    const code = error instanceof Error && "code" in error ? error.code : undefined;
+    if (code === "ENXIO" || code === "ENOENT") return false;
+    throw error;
+  }
+};
+
+describe.runIf(LINUX)("a routed project's checkpoints", () => {
+  it.effect(
+    "no git they run names a path in the VM's .git, by its folder, arguments or environment, however it ends",
+    () =>
+      Effect.gen(function* () {
+        const ref = (n: number) =>
+          CheckpointRef.make(`refs/t3/orchestration-v2/checkpoints/t/${n}`);
+        // The VM's HEAD fetched into the host's repository, so a capture reads its tree into the listing's index.
+        const fetched = () => {
+          const w = world();
+          const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+          git(w.root, "init", "-q", "--bare", host);
+          git(w.root, "--git-dir", host, "fetch", "-q", w.project, "+HEAD:refs/invz/vm/HEAD");
+          return { w, host };
+        };
+        const logged = <A, E>(
+          w: ReturnType<typeof world>,
+          when: string | undefined,
+          body: (checkpoints: VcsDriver.VcsCheckpointOps) => Effect.Effect<A, E>,
+        ) =>
+          Effect.acquireUseRelease(
+            Effect.sync(() => pathFirst(standInGit(w.root, when))),
+            () => withCheckpoints(w.routeFile, (checkpoints) => Effect.exit(body(checkpoints))),
+            (putBack) => Effect.sync(putBack),
+          );
+        const done = fetched();
+        const ran = yield* logged(done.w, undefined, (checkpoints) =>
+          Effect.gen(function* () {
+            yield* checkpoints.captureCheckpoint({ cwd: done.w.project, checkpointRef: ref(1) });
+            NodeFS.writeFileSync(NodePath.join(done.w.project, "file.txt"), "changed\n");
+            const range = yield* checkpoints.captureCheckpoint({
+              cwd: done.w.project,
+              checkpointRef: ref(2),
+              previousCheckpointRef: ref(1),
+            });
+            const diff = yield* checkpoints.diffCheckpoints({
+              cwd: done.w.project,
+              fromCheckpointRef: ref(1),
+              toCheckpointRef: ref(2),
+              ignoreWhitespace: false,
+              format: "numstat",
+            });
+            const copied = yield* checkpoints.copyCheckpointRef({
+              cwd: done.w.project,
+              fromCheckpointRef: ref(2),
+              toCheckpointRef: ref(3),
+            });
+            const there = yield* checkpoints.hasCheckpointRef({
+              cwd: done.w.project,
+              checkpointRef: ref(3),
+            });
+            yield* checkpoints.deleteCheckpointRefs({
+              cwd: done.w.project,
+              checkpointRefs: [ref(1), ref(2), ref(3)],
+            });
+            const gone = !(yield* checkpoints.hasCheckpointRef({
+              cwd: done.w.project,
+              checkpointRef: ref(3),
+            }));
+            return { unchanged: range?.unchanged, diff, copied, there, gone };
+          }),
+        );
+        assert.deepStrictEqual(
+          ran._tag === "Success" ? { ...ran.value, diff: ran.value.diff.split("\0") } : ran,
+          { unchanged: false, diff: ["1\t1\tfile.txt", ""], copied: true, there: true, gone: true },
+        );
+        // Refused: the fetched HEAD's tree is gone, so read-tree fails.
+        const unread = fetched();
+        const tree = git(
+          unread.w.root,
+          "--git-dir",
+          unread.host,
+          "rev-parse",
+          "refs/invz/vm/HEAD^{tree}",
+        );
+        NodeFS.rmSync(NodePath.join(unread.host, "objects", tree.slice(0, 2), tree.slice(2)));
+        const refused = yield* logged(unread.w, undefined, (checkpoints) =>
+          checkpoints.captureCheckpoint({ cwd: unread.w.project, checkpointRef: ref(1) }),
+        );
+        refusal(refused, /the VM's HEAD, as last fetched, can't be read/);
+        // Failed: fast-import ends before it imports anything.
+        const broken = fetched();
+        const failed = yield* logged(broken.w, `*" fast-import "*) exit 1`, (checkpoints) =>
+          checkpoints.captureCheckpoint({ cwd: broken.w.project, checkpointRef: ref(1) }),
+        );
+        assert.equal(failed._tag, "Failure", "a capture whose import failed was taken");
+        for (const [w, command] of [
+          [done.w, "read-tree"],
+          [unread.w, "read-tree"],
+          [broken.w, "fast-import"],
+        ] as const) {
+          const calls = gitCalls(w.root);
+          assert.isTrue(
+            calls.some((call) => call.args.includes(command)),
+            `no git ${command} ran`,
+          );
+          assert.deepStrictEqual(namingVmGit(calls, NodePath.join(w.project, ".git")), []);
+        }
+      }),
+  );
+
+  it.effect(
+    "leave out what the folder's .gitignore files ignore, keep what's tracked, follow no link",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const at = (path: string) => NodePath.join(w.project, path);
+        NodeFS.writeFileSync(at(".gitignore"), "*.log\n!keep.log\nnode_modules/\n");
+        NodeFS.writeFileSync(at("tracked.log"), "tracked\n");
+        git(w.project, "add", "--force", ".gitignore", "tracked.log");
+        git(w.project, "commit", "-q", "-m", "ignores");
+        // The VM's HEAD as a fetch leaves it in the host's own repository (hostRepository.ts, fetchFromVm).
+        const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+        git(w.root, "init", "-q", "--bare", host);
+        git(w.root, "--git-dir", host, "fetch", "-q", w.project, "+HEAD:refs/invz/vm/HEAD");
+        for (const path of [
+          "node_modules/a/b.js",
+          "x.log",
+          "keep.log",
+          "src/a.ts",
+          "lib/code.js",
+        ]) {
+          NodeFS.mkdirSync(NodePath.dirname(at(path)), { recursive: true });
+          NodeFS.writeFileSync(at(path), `${path}\n`);
+        }
+        // A .gitignore that's a link: followed, the patterns it names outside the project would leave lib/code.js out.
+        NodeFS.writeFileSync(NodePath.join(w.root, "patterns"), "*.js\n");
+        NodeFS.symlinkSync(NodePath.join(w.root, "patterns"), at("lib/.gitignore"));
+        const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+        yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref }),
+        );
+        assert.deepStrictEqual(
+          git(w.root, "--git-dir", host, "ls-tree", "-r", "--name-only", ref).split("\n"),
+          [
+            ".gitignore",
+            "file.txt",
+            "keep.log",
+            "lib/.gitignore",
+            "lib/code.js",
+            "src/a.ts",
+            "tracked.log",
+          ],
+        );
+      }),
+  );
+
+  it.effect(
+    "keep what's tracked, or untracked and not ignored: an ignored file beside kept ones in a folder stays out",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        // No HEAD fetched, as before 2c's first fetch: every folder is untracked.
+        const at = (path: string) => NodePath.join(w.project, path);
+        NodeFS.writeFileSync(at(".gitignore"), "*.log\n.env\n");
+        for (const [path, text] of [
+          ["build/out.log", "out\n"],
+          ["build/src.c", "src\n"],
+          ["config/.env", "SECRET=1\n"],
+          ["config/app.yaml", "app\n"],
+          ["deps/node_modules/x/i.log", "i\n"],
+          ["deps/keep.c", "keep\n"],
+        ] as const) {
+          NodeFS.mkdirSync(NodePath.dirname(at(path)), { recursive: true });
+          NodeFS.writeFileSync(at(path), text);
+        }
+        const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+        yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref }),
+        );
+        const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+        assert.deepStrictEqual(
+          git(w.root, "--git-dir", host, "ls-tree", "-r", "--name-only", ref).split("\n"),
+          [".gitignore", "build/src.c", "config/app.yaml", "deps/keep.c", "file.txt"],
+        );
+      }),
+  );
+
+  it.effect(
+    "refuse a capture where a kept name isn't UTF-8, saying how many, which it would lose; an ignored one stays out",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        // A name as its bytes: latin1's é, 0xe9, is no UTF-8.
+        const named = (path: string) => Buffer.from(NodePath.join(w.project, path), "latin1");
+        NodeFS.writeFileSync(NodePath.join(w.project, ".gitignore"), "*.log\n");
+        NodeFS.writeFileSync(named("ignored\xe9.log"), "ignored\n");
+        const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+        const first = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+        yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: first }),
+        );
+        assert.deepStrictEqual(
+          git(w.root, "--git-dir", host, "ls-tree", "-r", "--name-only", first).split("\n"),
+          [".gitignore", "file.txt"],
+        );
+        NodeFS.writeFileSync(named("latin\xe9.txt"), "kept\n");
+        NodeFS.mkdirSync(named("caf\xe9"));
+        NodeFS.writeFileSync(named("caf\xe9/a.txt"), "kept\n");
+        const second = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/2");
+        refusal(
+          yield* withCheckpoints(w.routeFile, (checkpoints) =>
+            Effect.exit(checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: second })),
+          ),
+          /holds names that aren't UTF-8 \(2\)/,
+        );
+        assert.equal(git(w.root, "--git-dir", host, "for-each-ref", second), "");
+      }),
+  );
+
+  it.effect(
+    "read only what the walk finds: a kept path that's a link is a link, never what it names",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const at = (path: string) => NodePath.join(w.project, path);
+        NodeFS.mkdirSync(at("dir"));
+        NodeFS.writeFileSync(at("dir/secret.txt"), "tracked\n");
+        NodeFS.writeFileSync(at("top.txt"), "tracked\n");
+        git(w.project, "add", "dir/secret.txt", "top.txt");
+        git(w.project, "commit", "-q", "-m", "tracked");
+        const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+        git(w.root, "init", "-q", "--bare", host);
+        git(w.root, "--git-dir", host, "fetch", "-q", w.project, "+HEAD:refs/invz/vm/HEAD");
+        // The host's own, outside the project: the VM puts links to it where tracked paths were.
+        const outside = NodePath.join(w.root, "outside");
+        NodeFS.mkdirSync(outside);
+        NodeFS.writeFileSync(NodePath.join(outside, "secret.txt"), "the host's own\n");
+        NodeFS.rmSync(at("dir"), { recursive: true });
+        NodeFS.symlinkSync(outside, at("dir"));
+        NodeFS.rmSync(at("top.txt"));
+        NodeFS.symlinkSync(NodePath.join(outside, "secret.txt"), at("top.txt"));
+        const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+        yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref }),
+        );
+        assert.deepStrictEqual(
+          git(w.root, "--git-dir", host, "ls-tree", "-r", ref)
+            .split("\n")
+            .map((line) => line.replace(/ [0-9a-f]{40,64}\t/, "\t")),
+          ["120000 blob\tdir", "100644 blob\tfile.txt", "120000 blob\ttop.txt"],
+        );
+        const secret = NodeChildProcess.execFileSync("git", ["hash-object", "--stdin"], {
+          input: "the host's own\n",
+          encoding: "utf8",
+        }).trim();
+        const read = (() => {
+          try {
+            git(w.root, "--git-dir", host, "cat-file", "-e", secret);
+            return true;
+          } catch {
+            return false;
+          }
+        })();
+        assert.isFalse(read, "the host's own file was read into the capture");
+      }),
+  );
+
+  it.effect(
+    "refuse a capture whose list of kept paths is past its bound, never take part of it",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        for (let n = 0; n < 8; n++) {
+          NodeFS.writeFileSync(NodePath.join(w.project, `kept-${n}.txt`), "kept\n");
+        }
+        const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+        const exit = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          Effect.exit(checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref })),
+        ).pipe(Effect.provideService(HostCheckpoints.ListingBytes, 64));
+        refusal(exit, /git keeps more paths in .* than 64 bytes may list/);
+      }),
+  );
+
+  it.effect(
+    "a listing that never ends, on a FIFO where git reads a .gitignore or a nested repository's HEAD, times out the capture and stops its git",
+    () =>
+      Effect.gen(function* () {
+        // The two FIFOs real git blocks on, and a stand-in that blocks itself once it has said so, whose end is seen.
+        for (const planted of ["sub/.gitignore", "nested/.git/HEAD", null] as const) {
+          const w = world();
+          const fifo = planted === null ? null : NodePath.join(w.project, planted);
+          // A nested repository to git by its objects and refs, which it looks for once it has read its HEAD.
+          for (const folder of ["sub", "nested/.git/objects", "nested/.git/refs"]) {
+            NodeFS.mkdirSync(NodePath.join(w.project, folder), { recursive: true });
+          }
+          if (fifo !== null) NodeChildProcess.execFileSync("mkfifo", [fifo]);
+          const started = NodePath.join(w.root, "listing-started");
+          NodeChildProcess.execFileSync("mkfifo", [started]);
+          const pidFile = NodePath.join(w.root, "listing.pid");
+          const bin = standInGit(
+            w.root,
+            fifo === null
+              ? `*" ls-files "*) echo $$ > '${pidFile}'; echo started > '${started}'; exec sleep 600`
+              : `*" ls-files "*) echo started > '${started}'`,
+          );
+          const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+          const said = yield* Effect.acquireUseRelease(
+            Effect.sync(() => pathFirst(bin)),
+            () =>
+              withCheckpoints(w.routeFile, (checkpoints) =>
+                Effect.gen(function* () {
+                  const capture = yield* Effect.forkChild(
+                    Effect.exit(
+                      checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref }),
+                    ),
+                    { startImmediately: true },
+                  );
+                  const first = yield* Effect.raceFirst(
+                    Effect.as(
+                      Effect.promise(() => NodeFS.promises.readFile(started, "utf8")),
+                      "listing" as const,
+                    ),
+                    Effect.map(Fiber.await(capture), (exit) => JSON.stringify(exit)),
+                  );
+                  assert.equal(
+                    first,
+                    "listing",
+                    "the capture ended before git listed what it ignores",
+                  );
+                  yield* TestClock.adjust(Duration.millis(30_000));
+                  return {
+                    exit: yield* Fiber.join(capture),
+                    waiting: fifo !== null && heldOpen(fifo),
+                  };
+                }),
+              ),
+            (putBack) =>
+              Effect.sync(() => {
+                putBack();
+                if (fifo !== null) heldOpen(fifo);
+                heldOpen(started);
+              }),
+          );
+          const text = JSON.stringify(said.exit);
+          assert.equal(said.exit._tag, "Failure", `${planted}: not stopped`);
+          assert.match(text, /"_tag":"VcsProcessTimeoutError"/);
+          assert.match(text, /"operation":"HostCheckpoints\.captureCheckpoint"/);
+          assert.match(text, /"command":"git ls-files"/);
+          assert.match(text, /"timeoutMs":30000/);
+          if (fifo !== null) assert.isFalse(said.waiting, `a git still waits on ${planted}`);
+          else {
+            const pid = Number(NodeFS.readFileSync(pidFile, "utf8"));
+            assert.throws(
+              () => process.kill(pid, 0),
+              /ESRCH/,
+              `the listing's git, ${pid}, still runs`,
+            );
+          }
+        }
+      }),
+  );
+
+  it.effect(
+    "git before 2.36 refuses the capture: before 2.32 it follows a link where a .gitignore is, before 2.36 it can't sync",
+    () =>
+      Effect.gen(function* () {
+        for (const version of ["2.31.8", "2.35.9"]) {
+          const w = world();
+          const bin = standInGit(w.root, `*" --version "*) echo 'git version ${version}'; exit 0`);
+          const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+          const exit = yield* Effect.acquireUseRelease(
+            Effect.sync(() => pathFirst(bin)),
+            () =>
+              withCheckpoints(w.routeFile, (checkpoints) =>
+                Effect.exit(checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref })),
+              ),
+            (putBack) => Effect.sync(putBack),
+          );
+          refusal(
+            exit,
+            new RegExp(
+              `git version ${version.replaceAll(".", "\\.")}, can't capture .*: it needs git 2\\.36 or later`,
+            ),
+          );
+        }
+      }),
+  );
+
+  it.effect(
+    "a git that never answers in making the host's repository or importing the capture times it out, stopped",
+    () =>
+      Effect.gen(function* () {
+        for (const command of ["init", "fast-import"]) {
+          const w = world();
+          const started = NodePath.join(w.root, "git-started");
+          NodeChildProcess.execFileSync("mkfifo", [started]);
+          const pidFile = NodePath.join(w.root, "git.pid");
+          const bin = standInGit(
+            w.root,
+            `*" ${command} "*) echo $$ > '${pidFile}'; echo started > '${started}'; exec sleep 600`,
+          );
+          const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+          const exit = yield* Effect.acquireUseRelease(
+            Effect.sync(() => pathFirst(bin)),
+            () =>
+              withCheckpoints(w.routeFile, (checkpoints) =>
+                Effect.gen(function* () {
+                  const capture = yield* Effect.forkChild(
+                    Effect.exit(
+                      checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref }),
+                    ),
+                    { startImmediately: true },
+                  );
+                  const first = yield* Effect.raceFirst(
+                    Effect.as(
+                      Effect.promise(() => NodeFS.promises.readFile(started, "utf8")),
+                      "started" as const,
+                    ),
+                    Effect.map(Fiber.await(capture), (exit) => JSON.stringify(exit)),
+                  );
+                  assert.equal(first, "started", `the capture ended before git ${command} started`);
+                  yield* TestClock.adjust(Duration.millis(30_000));
+                  return yield* Fiber.join(capture);
+                }),
+              ),
+            (putBack) =>
+              Effect.sync(() => {
+                putBack();
+                heldOpen(started);
+              }),
+          );
+          const text = JSON.stringify(exit);
+          assert.equal(exit._tag, "Failure", `git ${command} wasn't stopped`);
+          assert.match(text, /"_tag":"VcsProcessTimeoutError"/);
+          assert.match(text, new RegExp(`"command":"git ${command}"`));
+          const pid = Number(NodeFS.readFileSync(pidFile, "utf8"));
+          assert.throws(() => process.kill(pid, 0), /ESRCH/, `git ${command}, ${pid}, still runs`);
+          assert.deepStrictEqual(
+            namingVmGit(gitCalls(w.root), NodePath.join(w.project, ".git")),
+            [],
+          );
+        }
+      }),
+  );
+
+  it.effect(
+    "capture a worktree git made for the project, never a repository of its own in its worktrees folder",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const worktrees = NodePath.join(w.projects, ".worktrees", "web");
+        const made = NodePath.join(worktrees, "t1");
+        git(w.project, "worktree", "add", "-q", "-b", "t1", made);
+        // A repository of its own where the project's worktrees go: its files aren't the route's index's to judge.
+        const solo = NodePath.join(worktrees, "solo");
+        NodeFS.mkdirSync(solo);
+        git(solo, "init", "-q", "-b", "main");
+        NodeFS.writeFileSync(NodePath.join(solo, "own.txt"), "own\n");
+        git(solo, "add", "own.txt");
+        git(solo, "commit", "-q", "-m", "own");
+        const said = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          Effect.forEach([made, solo], (cwd, n) =>
+            Effect.exit(
+              checkpoints.captureCheckpoint({
+                cwd,
+                checkpointRef: CheckpointRef.make(`refs/t3/orchestration-v2/checkpoints/t/${n}`),
+              }),
+            ),
+          ),
+        );
+        assert.equal(said[0]!._tag, "Success", JSON.stringify(said[0]));
+        refusal(
+          said[1]!,
+          /solo is a folder in .*'s folders, not the root of the project or of one of its worktrees/,
+        );
+      }),
+  );
+
+  it.effect(
+    "set up the host's repository one capture at a time, and write nothing to it once it's made",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const worktree = (name: string) => {
+          const path = NodePath.join(w.projects, ".worktrees", "web", name);
+          git(w.project, "worktree", "add", "-q", "-b", name, path);
+          return path;
+        };
+        const one = worktree("t1");
+        const two = worktree("t2");
+        const at = (name: string) => NodePath.join(w.root, name);
+        for (const fifo of ["holding", "second", "release"]) {
+          NodeChildProcess.execFileSync("mkfifo", [at(fifo)]);
+        }
+        const real = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
+          encoding: "utf8",
+        }).trim();
+        // The first capture's first config write holds config.lock, as git does, until released. The next setup call
+        // is the second capture's, run before it says so; objectFormatOf's read of the route's config isn't setup.
+        const bin = standInGit(
+          w.root,
+          [
+            `*" config --file "*) : ;;`,
+            `*" init "*|*" config "*)`,
+            `case " $* " in *" config core.hooksPath "*) if [ ! -e '${at("held")}' ]; then : > "$GIT_DIR/config.lock"; : > '${at("held")}'; echo held > '${at("holding")}'; cat '${at("release")}' > /dev/null; rm -f "$GIT_DIR/config.lock"; exec '${real}' "$@"; fi;; esac`,
+            `if [ -e '${at("held")}' ] && [ ! -e '${at("seen")}' ]; then : > '${at("seen")}'; '${real}' "$@"; code=$?; echo seen > '${at("second")}'; exit $code; fi`,
+          ].join("\n"),
+        );
+        const ref = (n: number) =>
+          CheckpointRef.make(`refs/t3/orchestration-v2/checkpoints/t/${n}`);
+        const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+        const [first, second, made] = yield* Effect.acquireUseRelease(
+          Effect.sync(() => pathFirst(bin)),
+          () =>
+            withCheckpoints(w.routeFile, (checkpoints) =>
+              Effect.gen(function* () {
+                const capture = (cwd: string, n: number) =>
+                  Effect.forkChild(
+                    Effect.exit(checkpoints.captureCheckpoint({ cwd, checkpointRef: ref(n) })),
+                    { startImmediately: true },
+                  );
+                const signal = (fifo: string) =>
+                  Effect.promise(() => NodeFS.promises.readFile(at(fifo), "utf8"));
+                const a = yield* capture(one, 1);
+                const held = yield* Effect.raceFirst(
+                  Effect.as(signal("holding"), "held" as const),
+                  Effect.map(Fiber.await(a), (exit) => JSON.stringify(exit)),
+                );
+                assert.equal(held, "held", "the first capture ended before its setup wrote config");
+                const b = yield* capture(two, 2);
+                // Its setup call ran, against the lock the first one holds, before it said so; it may end first.
+                yield* Effect.raceFirst(signal("second"), Fiber.await(b));
+                assert.isTrue(
+                  NodeFS.existsSync(at("seen")),
+                  "the second capture ended before it set anything up",
+                );
+                NodeFS.writeFileSync(at("release"), "go\n");
+                const both = [yield* Fiber.join(a), yield* Fiber.join(b)];
+                // Made: a lock another holds is no matter to a capture that writes no config.
+                NodeFS.writeFileSync(NodePath.join(host, "config.lock"), "");
+                const again = yield* Effect.exit(
+                  checkpoints.captureCheckpoint({ cwd: one, checkpointRef: ref(3) }),
+                );
+                NodeFS.rmSync(NodePath.join(host, "config.lock"), { force: true });
+                return [...both, again];
+              }),
+            ),
+          (putBack) =>
+            Effect.sync(() => {
+              putBack();
+              for (const fifo of ["holding", "second", "release"]) heldOpen(at(fifo));
+            }),
+        );
+        for (const exit of [first, second, made])
+          assert.equal(exit!._tag, "Success", JSON.stringify(exit));
+      }),
+  );
+
+  it.effect(
+    "a capture whose tree isn't read in time leaves its ref as it was: no failed import is published",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+        const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+        yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref }),
+        );
+        const before = git(w.root, "--git-dir", host, "rev-parse", ref);
+        NodeFS.writeFileSync(NodePath.join(w.project, "file.txt"), "changed\n");
+        const started = NodePath.join(w.root, "lookup-started");
+        NodeChildProcess.execFileSync("mkfifo", [started]);
+        // The lookup of the imported commit's tree never answers.
+        const bin = standInGit(
+          w.root,
+          `*" rev-parse --verify --end-of-options "*) echo started > '${started}'; exec sleep 600`,
+        );
+        const exit = yield* Effect.acquireUseRelease(
+          Effect.sync(() => pathFirst(bin)),
+          () =>
+            withCheckpoints(w.routeFile, (checkpoints) =>
+              Effect.gen(function* () {
+                const capture = yield* Effect.forkChild(
+                  Effect.exit(
+                    checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref }),
+                  ),
+                  { startImmediately: true },
+                );
+                const first = yield* Effect.raceFirst(
+                  Effect.as(
+                    Effect.promise(() => NodeFS.promises.readFile(started, "utf8")),
+                    "started" as const,
+                  ),
+                  Effect.map(Fiber.await(capture), (exit) => JSON.stringify(exit)),
+                );
+                assert.equal(first, "started", "the capture ended before its tree was looked up");
+                yield* TestClock.adjust(Duration.millis(30_000));
+                return yield* Fiber.join(capture);
+              }),
+            ),
+          (putBack) =>
+            Effect.sync(() => {
+              putBack();
+              heldOpen(started);
+            }),
+        );
+        assert.match(JSON.stringify(exit), /"_tag":"VcsProcessTimeoutError"/);
+        assert.equal(
+          git(w.root, "--git-dir", host, "rev-parse", ref),
+          before,
+          "the failed import was published",
+        );
+      }),
+  );
+
+  it.effect("leave out a repository nested in the project, which is its own checkpoint's", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const vendor = NodePath.join(w.project, "vendor");
+      NodeFS.mkdirSync(vendor);
+      git(vendor, "init", "-q", "-b", "main");
+      NodeFS.writeFileSync(NodePath.join(vendor, "lib.js"), "lib\n");
+      git(vendor, "add", "lib.js");
+      git(vendor, "commit", "-q", "-m", "lib");
+      NodeFS.writeFileSync(NodePath.join(vendor, "uncommitted.txt"), "mine\n");
+      const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+      const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+      yield* withCheckpoints(w.routeFile, (checkpoints) =>
+        checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref }),
+      );
+      assert.deepStrictEqual(
+        git(w.root, "--git-dir", host, "ls-tree", "-r", "--name-only", ref).split("\n"),
+        ["file.txt"],
+      );
+    }),
+  );
+
+  // Root reads a file its mode closes.
+  it.effect.skipIf(ME === 0)(
+    "refuse a capture where git couldn't read a rule for what's ignored, rather than take what it ignores",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        NodeFS.mkdirSync(NodePath.join(w.project, "sub"));
+        NodeFS.writeFileSync(NodePath.join(w.project, "sub/x.log"), "x\n");
+        const rules = NodePath.join(w.project, "sub/.gitignore");
+        NodeFS.writeFileSync(rules, "*.log\n", { mode: 0o000 });
+        const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+        const exit = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          Effect.exit(checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref })),
+        );
+        NodeFS.chmodSync(rules, 0o644);
+        refusal(exit, /git couldn't read 1 of the rules for what's ignored in .*Permission denied/);
+      }),
+  );
+
+  it.effect(
+    "refuse a capture whose listing of what it keeps needs more memory than its ceiling, never complete it",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        // Rules of short lines cost git far more than their bytes, and each tracked folder's are held below it.
+        let folder = w.project;
+        for (const name of ["d0", "d1", "d2"]) {
+          folder = NodePath.join(folder, name);
+          NodeFS.mkdirSync(folder);
+          NodeFS.writeFileSync(NodePath.join(folder, ".gitignore"), "x\n".repeat(1024 * 1024));
+          NodeFS.writeFileSync(NodePath.join(folder, "file.txt"), "kept\n");
+        }
+        git(w.project, "add", ".");
+        git(w.project, "commit", "-q", "-m", "rules");
+        const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+        git(w.root, "init", "-q", "--bare", host);
+        git(w.root, "--git-dir", host, "fetch", "-q", w.project, "+HEAD:refs/invz/vm/HEAD");
+        const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+        const exit = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          Effect.exit(checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref })),
+        ).pipe(Effect.provideService(HostCheckpoints.ListingMemory, 64 * 1024 * 1024));
+        refusal(exit, /the paths a capture of .* keeps weren't listed: fatal: Out of memory/);
+        assert.equal(git(w.root, "--git-dir", host, "for-each-ref", "refs/t3"), "");
+      }),
+  );
+
+  it.effect(
+    "list what's kept, and read the index it's listed by, with git's data memory at its ceiling, first for an OOM kill",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        // The VM's HEAD fetched, so read-tree fills the listing's index from it.
+        const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+        git(w.root, "init", "-q", "--bare", host);
+        git(w.root, "--git-dir", host, "fetch", "-q", w.project, "+HEAD:refs/invz/vm/HEAD");
+        const limits = NodePath.join(w.root, "limits");
+        const bin = standInGit(
+          w.root,
+          `*" read-tree "*|*" ls-files "*) for word in "$@"; do case "$word" in read-tree|ls-files) printf '%s %s %s\\n' "$word" "$(cat /proc/self/oom_score_adj)" "$(ulimit -d)" >> '${limits}';; esac; done`,
+        );
+        const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+        yield* Effect.acquireUseRelease(
+          Effect.sync(() => pathFirst(bin)),
+          () =>
+            withCheckpoints(w.routeFile, (checkpoints) =>
+              checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref }),
+            ).pipe(Effect.provideService(HostCheckpoints.ListingMemory, 512 * 1024 * 1024)),
+          (putBack) => Effect.sync(putBack),
+        );
+        assert.deepStrictEqual(NodeFS.readFileSync(limits, "utf8").trim().split("\n"), [
+          `read-tree 1000 ${512 * 1024}`,
+          `ls-files 1000 ${512 * 1024}`,
+        ]);
+      }),
+  );
+
+  it.effect.skipIf(ME === 0)(
+    "refuse a capture where git said what this check can't read: a warning a newline in a name split",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const folder = NodePath.join(w.project, "a\nb");
+        NodeFS.mkdirSync(folder);
+        NodeFS.writeFileSync(NodePath.join(folder, "x.log"), "x\n");
+        const rules = NodePath.join(folder, ".gitignore");
+        NodeFS.writeFileSync(rules, "*.log\n", { mode: 0o000 });
+        const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+        const exit = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          Effect.exit(checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref })),
+        );
+        NodeFS.chmodSync(rules, 0o644);
+        refusal(
+          exit,
+          /git said what this check can't read while it listed what a capture of .* keeps/,
+        );
+      }),
+  );
+
+  it.effect("write their objects, their packs' indexes and refs to disk before git ends", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const logged = NodePath.join(w.root, "git-args.log");
+      const bin = standInGit(
+        w.root,
+        `*" fast-import "*|*" update-ref "*) printf '%s\\n' "$*" >> '${logged}'`,
+      );
+      const ref = (n: number) => CheckpointRef.make(`refs/t3/orchestration-v2/checkpoints/t/${n}`);
+      yield* Effect.acquireUseRelease(
+        Effect.sync(() => pathFirst(bin)),
+        () =>
+          withCheckpoints(w.routeFile, (checkpoints) =>
+            Effect.gen(function* () {
+              yield* checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref(1) });
+              yield* checkpoints.copyCheckpointRef({
+                cwd: w.project,
+                fromCheckpointRef: ref(1),
+                toCheckpointRef: ref(2),
+              });
+            }),
+          ),
+        (putBack) => Effect.sync(putBack),
+      );
+      const lines = NodeFS.readFileSync(logged, "utf8").split("\n");
+      for (const command of ["fast-import", "update-ref"]) {
+        const line = lines.find((one) => one.includes(` ${command} `));
+        assert.match(
+          line ?? `no ${command}`,
+          /-c core\.fsync=objects,pack-metadata,reference -c core\.fsyncMethod=fsync /,
+        );
+      }
+    }),
+  );
+});
+
+describe("a routed project's checkpoint read-backs never take a git that didn't answer for an answer", () => {
+  it.effect("one killed, or none to start: an error, never a missing ref or a deleted one", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const gitDir = NodePath.join(w.root, "host.git");
+      git(w.root, "clone", "-q", "--bare", w.project, gitDir);
+      const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+      git(w.root, "--git-dir", gitDir, "update-ref", ref, "HEAD");
+      const host = HostCheckpoints.readBacks(gitDir);
+      const cwd = w.project;
+      const each = Effect.gen(function* () {
+        return {
+          has: yield* Effect.exit(host.hasCheckpointRef({ cwd, checkpointRef: ref })),
+          copied: yield* Effect.exit(
+            host.copyCheckpointRef({
+              cwd,
+              fromCheckpointRef: ref,
+              toCheckpointRef: CheckpointRef.make(`${ref}-copy`),
+            }),
+          ),
+          deleted: yield* Effect.exit(host.deleteCheckpointRefs({ cwd, checkpointRefs: [ref] })),
+        };
+      });
+      const tags = (said: Record<string, { readonly _tag: string }>) =>
+        Object.fromEntries(
+          Object.entries(said).map(([name, exit]) => [
+            name,
+            exit._tag === "Success"
+              ? "answered"
+              : (/"_tag":"(Vcs[A-Za-z]+Error)"/.exec(JSON.stringify(exit))?.[1] ?? "failed"),
+          ]),
+        );
+      // git, but killed as it looks a ref up or deletes one.
+      const killing = standInGit(
+        w.root,
+        `*" rev-parse --verify --quiet "*|*" update-ref -d "*) kill -9 $$`,
+      );
+      const killed = yield* Effect.acquireUseRelease(
+        Effect.sync(() => pathFirst(killing)),
+        () => each,
+        (putBack) => Effect.sync(putBack),
+      );
+      const none = NodePath.join(w.root, "no-git");
+      NodeFS.mkdirSync(none);
+      const missing = yield* Effect.acquireUseRelease(
+        Effect.sync(() => pathOnly(none)),
+        () => each,
+        (putBack) => Effect.sync(putBack),
+      );
+      assert.deepStrictEqual(
+        { killed: tags(killed), missing: tags(missing) },
+        {
+          killed: {
+            has: "VcsProcessMissingExitCodeError",
+            copied: "VcsProcessMissingExitCodeError",
+            deleted: "VcsProcessMissingExitCodeError",
+          },
+          missing: {
+            has: "VcsProcessSpawnError",
+            copied: "VcsProcessSpawnError",
+            deleted: "VcsProcessSpawnError",
+          },
+        },
+      );
+      assert.equal(
+        git(w.root, "--git-dir", gitDir, "rev-parse", ref),
+        git(w.project, "rev-parse", "HEAD"),
+      );
+    }),
+  );
+
+  it.effect("one that never ends: a timeout at VcsProcess's deadline, its git stopped", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const gitDir = NodePath.join(w.root, "host.git");
+      git(w.root, "clone", "-q", "--bare", w.project, gitDir);
+      const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+      git(w.root, "--git-dir", gitDir, "update-ref", ref, "HEAD");
+      const started = NodePath.join(w.root, "diff-started");
+      NodeChildProcess.execFileSync("mkfifo", [started]);
+      const pidFile = NodePath.join(w.root, "diff.pid");
+      // git, but its diff says it has started, then never answers: only its cancellation ends it.
+      const bin = standInGit(
+        w.root,
+        `*" diff "*) echo $$ > '${pidFile}'; echo started > '${started}'; exec sleep 600`,
+      );
+      const exit = yield* Effect.acquireUseRelease(
+        Effect.sync(() => pathFirst(bin)),
+        () =>
+          Effect.gen(function* () {
+            const diff = yield* Effect.forkChild(
+              Effect.exit(
+                HostCheckpoints.readBacks(gitDir).diffCheckpoints({
+                  cwd: w.project,
+                  fromCheckpointRef: ref,
+                  toCheckpointRef: ref,
+                  ignoreWhitespace: false,
+                }),
+              ),
+              { startImmediately: true },
+            );
+            const first = yield* Effect.raceFirst(
+              Effect.as(
+                Effect.promise(() => NodeFS.promises.readFile(started, "utf8")),
+                "started" as const,
+              ),
+              Effect.map(Fiber.await(diff), (exit) => JSON.stringify(exit)),
+            );
+            assert.equal(first, "started", "the diff ended before its git started");
+            yield* TestClock.adjust(Duration.millis(30_000));
+            return yield* Fiber.join(diff);
+          }),
+        (putBack) =>
+          Effect.sync(() => {
+            putBack();
+            heldOpen(started);
+          }),
+      );
+      const text = JSON.stringify(exit);
+      assert.equal(exit._tag, "Failure", "the diff wasn't stopped");
+      assert.match(text, /"_tag":"VcsProcessTimeoutError"/);
+      assert.match(text, /"command":"git diff"/);
+      assert.match(text, /"timeoutMs":30000/);
+      const pid = Number(NodeFS.readFileSync(pidFile, "utf8"));
+      assert.throws(() => process.kill(pid, 0), /ESRCH/, `the diff's git, ${pid}, still runs`);
+    }),
+  );
+});
+
+describe("a routed project's checkpoint is its worktree's whole", () => {
+  it.effect(
+    "a capture placed in a folder inside the project, or in a repository nested there, is refused",
+    () =>
+      Effect.gen(function* () {
+        for (const nested of [false, true]) {
+          const w = world();
+          const sub = NodePath.join(w.project, nested ? "vendor" : "sub");
+          NodeFS.mkdirSync(sub);
+          NodeFS.writeFileSync(NodePath.join(sub, "file.txt"), "sub\n");
+          // A repository of its own inside the project, as a nested checkout is: its .git isn't the route's.
+          if (nested) git(sub, "init", "-q", "-b", "main");
+          const exit = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+            Effect.exit(
+              checkpoints.captureCheckpoint({
+                cwd: sub,
+                checkpointRef: CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1"),
+              }),
+            ),
+          );
+          refusal(
+            exit,
+            /(sub|vendor) is a folder in .*'s folders, not the root of the project or of one of its worktrees/,
+          );
+        }
+      }),
+  );
+});
+
+describe("a routed project's checkpoints read nothing in place", () => {
+  it.effect(
+    "no clean HEAD nor unchanged copy, every path the turn's, no capture of HEAD alone, no restore",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const head = git(w.project, "rev-parse", "HEAD");
+        const ref = (n: number) =>
+          CheckpointRef.make(`refs/t3/orchestration-v2/checkpoints/t/${n}`);
+        const said = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          Effect.gen(function* () {
+            return {
+              cleanHead: yield* checkpoints.resolveCleanHead(w.project),
+              copied: yield* checkpoints.copyCheckpointRefIfUnchanged({
+                cwd: w.project,
+                fromCheckpointRef: ref(1),
+                toCheckpointRef: ref(2),
+              }),
+              authored: yield* checkpoints.listAuthoredPaths({
+                cwd: w.project,
+                fromCheckpointRef: ref(1),
+                toCheckpointRef: ref(2),
+              }),
+              fromHead: yield* Effect.exit(
+                checkpoints.captureHeadCheckpoint({ cwd: w.project, checkpointRef: ref(3), head }),
+              ),
+              restored: yield* Effect.exit(
+                checkpoints.restoreCheckpoint({
+                  cwd: w.project,
+                  checkpointRef: ref(1),
+                  fallbackToHead: true,
+                }),
+              ),
+            };
+          }),
+        );
+        assert.deepStrictEqual([said.cleanHead, said.copied, said.authored], [null, false, null]);
+        refusal(said.fromHead, /captured from its files, never from its HEAD alone/);
+        refusal(said.restored, /restored in the VM, which isn't possible yet/);
+      }),
+  );
+});
+
+describe.runIf(LINUX)("a routed project's rewind is refused before it captures anything", () => {
+  it.effect(
+    "no snapshot of the folder before the rewind is kept, nor is it said partly restored",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const turn = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+        const scope = {
+          id: CheckpointScopeId.make("checkpoint-scope:routed-rewind"),
+          cwd: w.project,
+        };
+        const warnings: Array<unknown> = [];
+        const rewound = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          Effect.gen(function* () {
+            yield* checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: turn });
+            const service = CheckpointService.layer.pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  IdAllocator.layer,
+                  NodeServices.layer,
+                  Layer.mock(WorkspaceFolders.WorkspaceFolders)({
+                    forThread: () => Effect.succeed({ folders: [], extraRoots: [] }),
+                    submodules: () => Effect.succeed([]),
+                  }),
+                  // The store as CheckpointStore.make is: the driver's checkpoints, routed.
+                  Layer.mock(CheckpointStore.CheckpointStore)({
+                    isGitRepository: () => Effect.succeed(true),
+                    hasCheckpointRef: checkpoints.hasCheckpointRef,
+                    captureCheckpoint: checkpoints.captureCheckpoint,
+                    restoreCheckpoint: checkpoints.restoreCheckpoint,
+                    deleteCheckpointRefs: checkpoints.deleteCheckpointRefs,
+                  }),
+                ),
+              ),
+              Layer.provideMerge(NodeCrypto.layer),
+              Layer.provideMerge(
+                Logger.layer(
+                  [
+                    Logger.make(({ logLevel, message }) => {
+                      if (logLevel === "Warn")
+                        warnings.push(Array.isArray(message) ? message[0] : message);
+                    }),
+                  ],
+                  { mergeWithExisting: false },
+                ),
+              ),
+            );
+            return yield* Effect.exit(
+              Effect.flatMap(Effect.service(CheckpointService.CheckpointServiceV2), (service) =>
+                service.restore({
+                  targets: [
+                    { scope, checkpoint: { ordinalWithinScope: 1, ref: turn, status: "ready" } },
+                  ],
+                  scopes: [scope],
+                }),
+              ).pipe(Effect.provide(service)),
+            );
+          }),
+        );
+        refusal(rewound, /restored in the VM, which isn't possible yet/);
+        const gitDir = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+        assert.deepStrictEqual(
+          {
+            warnings,
+            refs: git(w.root, "--git-dir", gitDir, "for-each-ref", "--format=%(refname)"),
+          },
+          { warnings: [], refs: turn },
+        );
+      }),
+  );
+});
+
+describe("a link the VM makes in a routed project's folders never makes a call there unrouted", () => {
+  it.effect(
+    "a checkpoint capture or restore, and a git call, through one at a worktree's place or a folder's, are refused",
+    () =>
+      Effect.gen(function* () {
+        for (const at of [".worktrees/web/t1", "web/vendor"]) {
+          const w = world();
+          // A host repository elsewhere, with a file the driver's own restore would overwrite.
+          const elsewhere = NodePath.join(w.root, "elsewhere");
+          NodeFS.mkdirSync(elsewhere);
+          git(elsewhere, "init", "-q", "-b", "main");
+          NodeFS.writeFileSync(NodePath.join(elsewhere, "host.txt"), "host's own\n");
+          git(elsewhere, "add", "host.txt");
+          git(elsewhere, "commit", "-q", "-m", "host");
+          const link = NodePath.join(w.projects, at);
+          NodeFS.symlinkSync(elsewhere, link);
+          const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+          const said = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+            Effect.gen(function* () {
+              return {
+                captured: yield* Effect.exit(
+                  checkpoints.captureCheckpoint({ cwd: link, checkpointRef: ref }),
+                ),
+                restored: yield* Effect.exit(
+                  checkpoints.restoreCheckpoint({
+                    cwd: link,
+                    checkpointRef: ref,
+                    fallbackToHead: true,
+                  }),
+                ),
+              };
+            }),
+          );
+          const routed = yield* hostGit(w.routeFile);
+          const ran = yield* Effect.exit(routed.run(link, ["status", "--porcelain"]));
+          for (const exit of [said.captured, said.restored, ran]) {
+            refusal(exit, /has a link in it, which its VM could have made/);
+          }
+          assert.equal(
+            NodeFS.readFileSync(NodePath.join(elsewhere, "host.txt"), "utf8"),
+            "host's own\n",
+          );
+          assert.equal(
+            git(elsewhere, "for-each-ref", "refs/t3"),
+            "",
+            "a checkpoint was written there",
+          );
+        }
+      }),
+  );
+});
+
+describe("a path that isn't the kernel's never makes a call in a routed zone unrouted", () => {
+  /** A repository of the host's, with a file of its own, and folders a/b for a link the VM makes to lead to. */
+  const elsewhereIn = (root: string) => {
+    const elsewhere = NodePath.join(root, "elsewhere");
+    NodeFS.mkdirSync(NodePath.join(elsewhere, "a", "b"), { recursive: true });
+    git(elsewhere, "init", "-q", "-b", "main");
+    NodeFS.writeFileSync(NodePath.join(elsewhere, "host.txt"), "host's own\n");
+    git(elsewhere, "add", "host.txt");
+    git(elsewhere, "commit", "-q", "-m", "host");
+    return elsewhere;
+  };
+
+  it.effect("a `..` after a link the VM made is refused, wherever its text resolves to", () =>
+    Effect.gen(function* () {
+      const w = world();
+      // The kernel goes up from where the VM's link leads, two folders below the host's repository; the text from the link.
+      const elsewhere = elsewhereIn(w.root);
+      NodeFS.symlinkSync(NodePath.join(elsewhere, "a", "b"), NodePath.join(w.project, "vendor"));
+      const climbing = `${w.project}/vendor/../..`;
+      const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+      const said = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+        Effect.gen(function* () {
+          return {
+            captured: yield* Effect.exit(
+              checkpoints.captureCheckpoint({ cwd: climbing, checkpointRef: ref }),
+            ),
+            restored: yield* Effect.exit(
+              checkpoints.restoreCheckpoint({
+                cwd: climbing,
+                checkpointRef: ref,
+                fallbackToHead: true,
+              }),
+            ),
+          };
+        }),
+      );
+      const routed = yield* hostGit(w.routeFile);
+      const ran = yield* Effect.exit(routed.run(climbing, ["status", "--porcelain"]));
+      const moved = yield* Effect.exit(
+        routed.run(w.projects, ["-C", "web/vendor/../..", "status", "--porcelain"]),
+      );
+      for (const exit of [said.captured, said.restored, ran, moved]) {
+        refusal(exit, /has a \.\. in it/);
+      }
+      assert.equal(
+        NodeFS.readFileSync(NodePath.join(elsewhere, "host.txt"), "utf8"),
+        "host's own\n",
+      );
+      assert.equal(git(elsewhere, "for-each-ref", "refs/t3"), "", "a checkpoint was written there");
+    }),
+  );
+
+  it.effect.skipIf(!CASE_FOLDS)(
+    "a routed project named in another case is the project, and a link the VM made in it is refused",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const fsmonitor = w.trap("fsmonitor");
+        git(w.project, "config", "core.fsmonitor", fsmonitor.script);
+        const elsewhere = elsewhereIn(w.root);
+        NodeFS.symlinkSync(NodePath.join(elsewhere, "a", "b"), NodePath.join(w.project, "vendor"));
+        const routed = yield* hostGit(w.routeFile);
+        const status = yield* routed.run(NodePath.join(w.projects, "WEB"), [
+          "status",
+          "--porcelain",
+        ]);
+        assert.equal(status.exitCode, 0, status.stderr);
+        assert.isFalse(fsmonitor.ran(), "run as no route's call: the VM's fsmonitor ran");
+        refusal(
+          yield* Effect.exit(
+            routed.run(NodePath.join(w.projects, "WEB", "vendor"), ["status", "--porcelain"]),
+          ),
+          /has a link in it, which its VM could have made/,
+        );
+      }),
+  );
+
+  it.effect("a link of the host's own whose text goes through one the VM made is refused", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const elsewhere = elsewhereIn(w.root);
+      NodeFS.symlinkSync(NodePath.join(elsewhere, "a", "b"), NodePath.join(w.project, "vendor"));
+      // The zone's own shortcuts into the project: one naming the VM's link, one going up from where it leads.
+      const shortcut = NodePath.join(w.root, "shortcut");
+      NodeFS.symlinkSync(NodePath.join(w.project, "vendor"), shortcut);
+      const up = NodePath.join(w.root, "up");
+      NodeFS.symlinkSync("projects/web/vendor/../..", up);
+      const routed = yield* hostGit(w.routeFile);
+      for (const cwd of [shortcut, up]) {
+        refusal(
+          yield* Effect.exit(routed.run(cwd, ["status", "--porcelain"])),
+          /has a link in it, which its VM could have made/,
+        );
+      }
+    }),
+  );
+});
+
+describe("a routed capture never takes a fetch it can't read for none", () => {
+  it.effect("the VM's HEAD, fetched, its tree gone: the capture is refused", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+      git(w.root, "init", "-q", "--bare", host);
+      const hostGit = (...args: ReadonlyArray<string>) => git(w.root, "--git-dir", host, ...args);
+      // A fetched HEAD whose commit names a tree the host's repository no longer has.
+      const blob = NodeChildProcess.execFileSync(
+        "git",
+        ["--git-dir", host, "hash-object", "-w", "--stdin"],
+        {
+          input: "tracked\n",
+          encoding: "utf8",
+        },
+      ).trim();
+      const tree = NodeChildProcess.execFileSync("git", ["--git-dir", host, "mktree"], {
+        input: `100644 blob ${blob}\ttracked.log\n`,
+        encoding: "utf8",
+      }).trim();
+      hostGit("update-ref", "refs/invz/vm/HEAD", hostGit("commit-tree", tree, "-m", "vm"));
+      NodeFS.rmSync(NodePath.join(host, "objects", tree.slice(0, 2), tree.slice(2)));
+      const exit = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+        Effect.exit(
+          checkpoints.captureCheckpoint({
+            cwd: w.project,
+            checkpointRef: CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1"),
+          }),
+        ),
+      );
+      refusal(exit, /the VM's HEAD, as last fetched, can't be read/);
+    }),
+  );
+
+  it.effect(
+    "a listing that said more than its stderr keeps is refused: what it couldn't read is past it",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        NodeFS.writeFileSync(NodePath.join(w.root, "patterns"), "*.log\n");
+        // A .gitignore that's a link in each of 1,100 folders: git declines each, a warning each, past 64 KiB in all.
+        for (let n = 0; n < 1_100; n++) {
+          const folder = NodePath.join(w.project, `d${String(n).padStart(4, "0")}`);
+          NodeFS.mkdirSync(folder);
+          NodeFS.symlinkSync(
+            NodePath.join(w.root, "patterns"),
+            NodePath.join(folder, ".gitignore"),
+          );
+        }
+        const exit = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          Effect.exit(
+            checkpoints.captureCheckpoint({
+              cwd: w.project,
+              checkpointRef: CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1"),
+            }),
+          ),
+        );
+        refusal(
+          exit,
+          /git said more on stderr than is kept while it listed what a capture of .* keeps/,
+        );
+      }),
+  );
+});
+
+describe("a routed checkpoint's copy needs git 2.36, which syncs what it writes", () => {
+  it.effect("git 2.35 refuses the copy, and the ref it would make isn't made", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+      git(w.root, "init", "-q", "--bare", host);
+      const hostGit = (...args: ReadonlyArray<string>) => git(w.root, "--git-dir", host, ...args);
+      const ref = (n: number) => CheckpointRef.make(`refs/t3/orchestration-v2/checkpoints/t/${n}`);
+      hostGit("update-ref", ref(1), hostGit("commit-tree", hostGit("mktree"), "-m", "checkpoint"));
+      const bin = standInGit(w.root, `*" --version "*) echo 'git version 2.35.9'; exit 0`);
+      const exit = yield* Effect.acquireUseRelease(
+        Effect.sync(() => pathFirst(bin)),
+        () =>
+          withCheckpoints(w.routeFile, (checkpoints) =>
+            Effect.exit(
+              checkpoints.copyCheckpointRef({
+                cwd: w.project,
+                fromCheckpointRef: ref(1),
+                toCheckpointRef: ref(2),
+              }),
+            ),
+          ),
+        (putBack) => Effect.sync(putBack),
+      );
+      refusal(exit, /git version 2\.35\.9, can't write a routed checkpoint so it outlives a crash/);
+      assert.equal(hostGit("for-each-ref", "--format=%(refname)", "refs/t3"), ref(1));
+    }),
+  );
+});
+
+describe("a routed project's checkpoint read-backs are the driver's own", () => {
+  it.effect(
+    "each gives what the driver's gives, for the same checkpoints of a project no route names",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const cwd = w.other;
+        const at = (path: string) => NodePath.join(cwd, path);
+        const ref = (name: string) =>
+          CheckpointRef.make(`refs/t3/orchestration-v2/checkpoints/t/${name}`);
+        type ReadBacks = ReturnType<typeof HostCheckpoints.readBacks>;
+        /** Each read-back of `ops` on the two checkpoints: a copy of them made as `mine`, then deleted. */
+        const readBack = (
+          ops: ReadBacks,
+          mine: string,
+          range: VcsDriver.VcsCheckpointRange | null,
+        ) =>
+          Effect.gen(function* () {
+            const outcome = <A, E extends { readonly _tag: string }>(effect: Effect.Effect<A, E>) =>
+              Effect.map(Effect.result(effect), (result) =>
+                result._tag === "Success" ? result.success : `failed: ${result.failure._tag}`,
+              );
+            const diff = (input: Partial<VcsDriver.VcsDiffCheckpointsInput>) =>
+              outcome(
+                ops.diffCheckpoints({
+                  cwd,
+                  fromCheckpointRef: ref("1"),
+                  toCheckpointRef: ref("2"),
+                  ignoreWhitespace: false,
+                  ...input,
+                }),
+              );
+            const copy = (from: string) =>
+              outcome(
+                ops.copyCheckpointRef({
+                  cwd,
+                  fromCheckpointRef: ref(from),
+                  toCheckpointRef: ref(mine),
+                }),
+              );
+            return {
+              numstat: yield* diff({ format: "numstat" }),
+              patch: yield* diff({ format: "patch" }),
+              spaces: yield* diff({ ignoreWhitespace: true }),
+              onePath: yield* diff({ filePaths: ["naïve.txt"] }),
+              noPath: yield* diff({ filePaths: [] }),
+              excluded: yield* diff({ excludePaths: ["sub"] }),
+              ...(range === null
+                ? {}
+                : {
+                    ranged: yield* diff({
+                      range,
+                      fromCheckpointRef: ref("9"),
+                      toCheckpointRef: ref("9"),
+                    }),
+                  }),
+              cut: yield* diff({ maxOutputBytes: 64 }),
+              overflowed: yield* diff({ format: "numstat", maxOutputBytes: 8 }),
+              unknown: yield* diff({ fromCheckpointRef: ref("9") }),
+              has: yield* outcome(ops.hasCheckpointRef({ cwd, checkpointRef: ref("2") })),
+              hasNot: yield* outcome(ops.hasCheckpointRef({ cwd, checkpointRef: ref("9") })),
+              copied: yield* copy("2"),
+              kept: yield* copy("1"),
+              copiedIs2: git(cwd, "rev-parse", ref(mine)) === git(cwd, "rev-parse", ref("2")),
+              fromNone: yield* copy("9"),
+              deleted: yield* outcome(
+                Effect.andThen(
+                  ops.deleteCheckpointRefs({ cwd, checkpointRefs: [ref(mine)] }),
+                  ops.hasCheckpointRef({ cwd, checkpointRef: ref(mine) }),
+                ),
+              ),
+            };
+          });
+        const said = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          Effect.gen(function* () {
+            NodeFS.mkdirSync(at("sub"));
+            NodeFS.writeFileSync(at("sub/inner.txt"), "inner\n");
+            NodeFS.writeFileSync(at("spaced.txt"), "a b\n");
+            NodeFS.writeFileSync(at("naïve.txt"), "one\n");
+            yield* checkpoints.captureCheckpoint({ cwd, checkpointRef: ref("1") });
+            NodeFS.writeFileSync(at("file.txt"), "changed\n");
+            NodeFS.writeFileSync(at("sub/inner.txt"), "inner, changed\n");
+            NodeFS.writeFileSync(at("spaced.txt"), "a  b\n");
+            NodeFS.writeFileSync(at("naïve.txt"), "two\n");
+            NodeFS.writeFileSync(at("new.txt"), "new\n");
+            const range = yield* checkpoints.captureCheckpoint({
+              cwd,
+              checkpointRef: ref("2"),
+              previousCheckpointRef: ref("1"),
+            });
+            return {
+              driver: yield* readBack(checkpoints, "driver", range),
+              host: yield* readBack(
+                HostCheckpoints.readBacks(NodePath.join(cwd, ".git")),
+                "host",
+                range,
+              ),
+            };
+          }),
+        );
+        assert.deepStrictEqual(said.host, said.driver);
+        // Each case read something: a diff where one was asked, and the refs' answers.
+        assert.match(String(said.driver.numstat), /naïve\.txt/);
+        assert.match(String(said.driver.cut), /^diff --git /);
+        assert.deepStrictEqual(
+          [said.driver.overflowed, said.driver.unknown, said.driver.has, said.driver.hasNot],
+          ["failed: VcsProcessOutputLimitError", "failed: VcsProcessExitError", true, false],
+        );
+        assert.deepStrictEqual(
+          [
+            said.driver.copied,
+            said.driver.kept,
+            said.driver.copiedIs2,
+            said.driver.fromNone,
+            said.driver.deleted,
+          ],
+          [true, true, true, false, false],
+        );
+      }),
+  );
+});
+
+describe("a call's index and objects are read as git reads them, or refused", () => {
+  it.effect(
+    "a relative path, an alternate quoted with escapes, a NUL or wide characters, or unclosed, is read as git does",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const routed = yield* hostGit(w.routeFile);
+        // A folder below another project's top: git takes a relative path from that top, not from here.
+        const sub = NodePath.join(w.other, "sub");
+        NodeFS.mkdirSync(sub);
+        const vmObjects = NodePath.join(w.project, ".git", "objects");
+        const octal = `"\\057${vmObjects.slice(1)}"`;
+        // git's path ends at the NUL: the VM's project, whatever follows.
+        const nul = `"${w.project}\\000/../other"`;
+        // A character outside the BMP, read as its UTF-8 bytes, names the link to the VM's project.
+        NodeFS.symlinkSync(w.project, NodePath.join(w.other, "\u{1F600}"));
+        const wide = `"${NodePath.join(w.other, "\u{1F600}", ".git", "objects")}"`;
+        const cases = [
+          [
+            "GIT_INDEX_FILE",
+            "../web/.git/vm-index",
+            ["read-tree", "--empty"],
+            /names \.\.\/web\/\.git\/vm-index, a relative path/,
+          ],
+          ["GIT_OBJECT_DIRECTORY", "../web/.git/objects", ["write-tree"], /a relative path/],
+          [
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "../web/.git/objects",
+            ["write-tree"],
+            /a relative path/,
+          ],
+          [
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            octal,
+            ["write-tree"],
+            /in .*projects\/web's folders, which its VM writes/,
+          ],
+          [
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            `"${vmObjects}`,
+            ["write-tree"],
+            /git reads what this check can't tell/,
+          ],
+          [
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            nul,
+            ["write-tree"],
+            /git reads what this check can't tell/,
+          ],
+          [
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            wide,
+            ["write-tree"],
+            /in .*projects\/web's folders, which its VM writes/,
+          ],
+        ] as const;
+        for (const [name, value, args, why] of cases) {
+          refusal(yield* Effect.exit(routed.run(sub, args, { env: { [name]: value } })), why);
+        }
+        assert.isFalse(
+          NodeFS.existsSync(NodePath.join(w.project, ".git", "vm-index")),
+          "an index was written in the VM's .git",
+        );
+      }),
+  );
+});
+
+describe("a call's index and objects are never in a routed project's folders", () => {
+  it.effect("an index, objects or alternates named there refuse it, from any folder", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const routed = yield* hostGit(w.routeFile);
+      const vmGit = NodePath.join(w.project, ".git");
+      const vmCommit = git(w.project, "rev-parse", "HEAD");
+      const cases = [
+        ["GIT_INDEX_FILE", NodePath.join(vmGit, "vm-index"), ["read-tree", "--empty"]],
+        ["GIT_OBJECT_DIRECTORY", NodePath.join(vmGit, "objects"), ["write-tree"]],
+        [
+          "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+          `"${NodePath.join(vmGit, "objects")}"`,
+          ["cat-file", "-e", vmCommit],
+        ],
+      ] as const;
+      for (const [name, value, args] of cases) {
+        // From another project's folder, which no route names: only where git writes or reads is the VM's.
+        refusal(
+          yield* Effect.exit(routed.run(w.other, args, { env: { [name]: value } })),
+          new RegExp(`${name} names .*, in .*/projects/web's folders, which its VM writes`),
+        );
+      }
+      assert.isFalse(
+        NodeFS.existsSync(NodePath.join(vmGit, "vm-index")),
+        "an index was written there",
+      );
+    }),
+  );
 });

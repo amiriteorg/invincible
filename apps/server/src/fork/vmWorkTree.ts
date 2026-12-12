@@ -97,7 +97,8 @@ const raced = (error: unknown) => RACED.has(problem(error));
 /**
  * The working tree under `root`, a real path, as data: its files' contents and its links' targets, never what a link
  * names. `leaveOut` names what the caller leaves out (a path relative to `root`, and whether it's a folder); a
- * repository's own git (`.git`, anywhere, in any case) is never read. Refused, saying why, past a bound or off Linux.
+ * repository's own git (`.git`, anywhere, in any case) is never read. Refused, saying why, past a bound, off Linux, or
+ * where names it would keep aren't UTF-8, which it can't take as their bytes yet: counted, never lost in silence.
  */
 export function readWorkTree(
   root: string,
@@ -125,6 +126,7 @@ export function readWorkTree(
   const opened = new Set([rootFd]);
   const entries: Array<WorkTreeEntry> = [];
   const skipped: Array<{ readonly path: string; readonly why: string }> = [];
+  let unspelled = 0;
   let met = 0;
   let total = 0;
   try {
@@ -164,10 +166,6 @@ export function readWorkTree(
         const unnamed = entryNameRefusal(name);
         if (unnamed !== null) return refused(`${folder.path || root} lists ${unnamed}`);
         const path = folder.path === "" ? name : `${folder.path}/${name}`;
-        if (!Buffer.from(name, "utf8").equals(raw)) {
-          skipped.push({ path, why: "its name isn't UTF-8" });
-          continue;
-        }
         if (name.toLowerCase() === ".git") {
           skipped.push({ path, why: "a repository's own git" });
           continue;
@@ -183,6 +181,12 @@ export function readWorkTree(
         } catch (error) {
           if (!raced(error)) return refused(`${path} can't be looked at: ${problem(error)}`);
           skipped.push({ path, why: `gone while read: ${problem(error)}` });
+          continue;
+        }
+        // Spelled by the same decoding as the caller's paths are, so it's left out as they are, or counted.
+        if (!Buffer.from(name, "utf8").equals(raw)) {
+          const kept = stat.isFile() || stat.isSymbolicLink() || stat.isDirectory();
+          if (kept && !leaveOut(path, stat.isDirectory())) unspelled += 1;
           continue;
         }
         if (stat.isSymbolicLink()) {
@@ -334,6 +338,11 @@ export function readWorkTree(
     }
   } finally {
     for (const fd of opened) NodeFS.closeSync(fd);
+  }
+  if (unspelled > 0) {
+    return refused(
+      `${root} holds names that aren't UTF-8 (${unspelled}), which a capture can't take as their bytes yet: taken, it would lose them`,
+    );
   }
   return { kind: "read", entries, skipped };
 }
