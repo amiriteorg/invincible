@@ -2945,6 +2945,100 @@ describe("a routed baseline's 5 s, the checkpoint service's", () => {
   );
 });
 
+describe("a thread's batch of repository baselines, none of them routed", () => {
+  it.effect("runs out of time at upstream's 5 s, exactly, as before", () =>
+    Effect.gen(function* () {
+      const root = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "host-git-batch-")),
+      );
+      const task = NodePath.join(root, "task");
+      const repo = NodePath.join(task, "repo");
+      NodeFS.mkdirSync(repo, { recursive: true });
+      // Asked once the batch's folders are read (real I/O): only then does the test move the clock.
+      const asked = yield* Deferred.make<void>();
+      const warnings: Array<unknown> = [];
+      const service = CheckpointService.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            NodeServices.layer,
+            Layer.mock(WorkspaceFolders.WorkspaceFolders)({
+              forThread: () =>
+                Effect.succeed({
+                  folders: [{ name: "repo", path: repo, isGitRepository: true }],
+                  extraRoots: [],
+                }),
+              submodules: () => Effect.succeed([]),
+            }),
+            Layer.mock(CheckpointStore.CheckpointStore)({
+              isGitRepository: (cwd) => Effect.succeed(cwd !== task),
+              resolveCleanHead: () => Deferred.succeed(asked, undefined).pipe(Effect.as(null)),
+              hasCheckpointRef: () => Effect.succeed(false),
+              // A capture that never ends: the batch's budget alone ends it.
+              captureCheckpoint: () => Effect.never,
+            }),
+          ),
+        ),
+        Layer.provideMerge(NodeCrypto.layer),
+        Layer.provideMerge(
+          Logger.layer(
+            [
+              Logger.make(({ logLevel, message }) => {
+                if (logLevel === "Warn")
+                  warnings.push(Array.isArray(message) ? message[0] : message);
+              }),
+            ],
+            { mergeWithExisting: false },
+          ),
+        ),
+      );
+      const scope: OrchestrationV2CheckpointScope = {
+        id: CheckpointScopeId.make("checkpoint-scope:unrouted-task"),
+        threadId: ThreadId.make("thread:unrouted-task"),
+        runId: null,
+        nodeId: NodeId.make("node:unrouted-task"),
+        parentScopeId: null,
+        providerThreadId: null,
+        kind: "root_run",
+        ordinalWithinParent: 0,
+        advancesAppRunCount: true,
+        cwd: task,
+        createdAt: DateTime.makeUnsafe(0),
+      };
+      const ended = yield* Effect.gen(function* () {
+        const checkpoints = yield* CheckpointService.CheckpointServiceV2;
+        const from = yield* Clock.currentTimeMillis;
+        const baseline = yield* checkpoints
+          .captureBaseline({
+            scope,
+            ordinalWithinScope: 0,
+            thread: { projectId: ProjectId.make("project:unrouted"), worktreePath: task },
+          })
+          .pipe(Effect.andThen(Clock.currentTimeMillis), Effect.forkChild);
+        yield* Deferred.await(asked);
+        yield* TestClock.adjust(Duration.millis(4_999));
+        const at4999 = baseline.pollUnsafe() === undefined ? "running" : "ended";
+        yield* TestClock.adjust(Duration.millis(1));
+        const at5000 = baseline.pollUnsafe();
+        return {
+          at4999,
+          at5000: at5000 === undefined ? "running" : "ended",
+          took: at5000?._tag === "Success" ? at5000.value - from : null,
+        };
+      }).pipe(
+        Effect.provide(service),
+        // No route file: no folder of this zone is routed.
+        Effect.provideService(HostProcess.Environment, { ...process.env, INVAPP_VM_ROUTE: "" }),
+      );
+      assert.deepStrictEqual(ended, { at4999: "running", at5000: "ended", took: 5_000 });
+      assert.include(
+        warnings,
+        "orchestration V2 repository baselines ran out of time; the rest start without one",
+      );
+    }),
+  );
+});
+
 describe("a routed baseline through the real driver", () => {
   // Live: the 5 s is the checkpoint service's own timeout, which a TestClock would never run out.
   it.live(
