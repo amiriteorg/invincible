@@ -513,6 +513,18 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     }
   }
   for (const test of docReaderTests(files)) tests.add(test);
+  // Fork: and the tests that read a changed file by path from elsewhere. A copy of this script without the fork's
+  // module (its own tests' fixtures) has none.
+  const readers = new URL("./path-readers.fork.mjs", import.meta.url);
+  if (yield* fs.exists(yield* path.fromFileUrl(readers))) {
+    const fork: {
+      readonly pathReaderTests: (
+        root: string,
+        files: ReadonlyArray<string>,
+      ) => ReadonlyArray<string>;
+    } = yield* Effect.promise(() => import(readers.href));
+    for (const test of fork.pathReaderTests(root, present)) tests.add(test);
+  }
   // It reads files other than the ones beside it, so no changed file selects it.
   if (affected.includes("t3")) tests.add("apps/server/src/provider/AgentContextBudget.test.ts");
   const { vitestTests, nodeTests } = splitTests(tests);

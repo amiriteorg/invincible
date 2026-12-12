@@ -7,6 +7,7 @@ import * as NodePath from "node:path";
 
 import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
@@ -20,6 +21,7 @@ import {
   importEntries,
   makeHostRepository,
 } from "./hostRepository.ts";
+import { CALL_DEADLINE_MS } from "./hostGit.ts";
 import { RouteOwner, RouteTop } from "./vmScope.ts";
 
 const LINUX = HostProcess.Platform.defaultValue() === "linux";
@@ -92,14 +94,6 @@ script += "exec git upload-pack --strict " + shlex.quote(os.path.join(project, "
 os.execvp(route["confine"][0], [*route["confine"], "sh", "-c", script])
 `;
 
-/** Whether `pid` still runs: a zombie, ended but not yet reaped, doesn't. */
-const running = (pid: number) => {
-  const state = NodeChildProcess.spawnSync("ps", ["-o", "stat=", "-p", String(pid)], {
-    encoding: "utf8",
-  }).stdout.trim();
-  return state !== "" && !state.startsWith("Z");
-};
-
 // The tests' own git, on their own repositories alone: none of the caller's GIT_*, and no user's or system's config.
 const OWN_GIT_ENV: NodeJS.ProcessEnv = {
   ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("GIT_"))),
@@ -142,6 +136,23 @@ const treeOf = (gitDir: string, ref: string) =>
       const [mode, , id] = line.slice(0, tab).split(" ");
       return { mode, id: id!, path: line.slice(tab + 1) };
     });
+
+/**
+ * A socket in `h` the silent client tells it runs on, held open by it, so it closes as the client ends. Killed with git's
+ * group, client.py holds none of git's output, so a fetch can end before it has, and under load does.
+ */
+const told = (h: string, name = "told") => {
+  const path = NodePath.join(h, `${name}.sock`);
+  const server = NodeNet.createServer();
+  const running = new Promise<{ readonly ended: Promise<void> }>((resolve) =>
+    server.once("connection", (socket) => {
+      const ended = new Promise<void>((closed) => socket.once("close", () => closed()));
+      socket.once("data", () => resolve({ ended }));
+    }),
+  );
+  server.listen(path);
+  return { path, running, close: () => server.close() };
+};
 
 describe("the host's own repository for a routed project", () => {
   it.effect(
@@ -268,7 +279,7 @@ describe("the host's own repository for a routed project", () => {
           0,
         );
         const theirs = git(gitDir, "rev-parse", "refs/invz/captures/other").trim();
-        // git as it is, but that once fast-import has written, another capture moves the same ref to its commit.
+        // git as it is, but once this capture has moved its ref, another capture moves the same ref to its commit.
         const real = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
           encoding: "utf8",
         }).trim();
@@ -278,7 +289,7 @@ describe("the host's own repository for a routed project", () => {
           NodePath.join(bin, "git"),
           [
             "#!/bin/sh",
-            `case " $* " in *" fast-import "*) '${real}' "$@"; said=$?; '${real}' update-ref ${ref} ${theirs}; exit $said;; esac`,
+            `case " $* " in *" update-ref ${ref} "*) '${real}' "$@"; said=$?; '${real}' update-ref ${ref} ${theirs}; exit $said;; esac`,
             `exec '${real}' "$@"`,
             "",
           ].join("\n"),
@@ -301,6 +312,120 @@ describe("the host's own repository for a routed project", () => {
           ["mine.txt"],
         );
         assert.equal(git(gitDir, "rev-parse", `${said?.commit ?? ""}^{tree}`).trim(), said?.tree);
+      }),
+  );
+
+  /**
+   * In `h`'s bin, git as it is, but a call whose arguments hold one of `holds` runs the silent client on a socket of its
+   * own, which tells the test it runs, and never answers: those sockets, in order.
+   */
+  const silentWhere = (h: string, holds: ReadonlyArray<string>) => {
+    NodeFS.writeFileSync(NodePath.join(h, "silent.py"), SILENT_CLIENT);
+    const real = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
+      encoding: "utf8",
+    }).trim();
+    const sockets = holds.map((_, index) => told(h, `held-${index}`));
+    const bin = NodePath.join(h, "bin");
+    NodeFS.mkdirSync(bin);
+    NodeFS.writeFileSync(
+      NodePath.join(bin, "git"),
+      [
+        "#!/bin/sh",
+        'case " $* " in',
+        ...holds.map(
+          (held, index) =>
+            `  *" ${held} "*) exec '${PYTHON}' -I '${h}/silent.py' '${sockets[index]!.path}';;`,
+        ),
+        "esac",
+        `exec '${real}' "$@"`,
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    return sockets;
+  };
+
+  const file = (path: string, text: string) =>
+    ({ kind: "file", path, executable: false, content: Buffer.from(text) }) as const;
+
+  it.effect.skipIf(PYTHON === "")(
+    "an import interrupted once its commit is made leaves no ref of its own, and the ref it would move as it was",
+    () =>
+      Effect.gen(function* () {
+        const h = home();
+        const gitDir = hostRepositoryPath(h, "/projects/p");
+        yield* makeHostRepository(gitDir, "sha1");
+        const ref = "refs/invz/captures/interrupted";
+        yield* importEntries(gitDir, ref, [file("before.txt", "before\n")], 0);
+        const before = git(gitDir, "rev-parse", ref).trim();
+        // The tree's lookup after fast-import never answers, as one the checkpoint service's timeout cuts off.
+        const [lookup] = silentWhere(h, ["rev-parse"]);
+        yield* Effect.acquireUseRelease(
+          Effect.sync(() => pathFirst(NodePath.join(h, "bin"))),
+          () =>
+            Effect.gen(function* () {
+              const importing = yield* importEntries(
+                gitDir,
+                ref,
+                [file("after.txt", "after\n")],
+                0,
+              ).pipe(Effect.forkChild({ startImmediately: true }));
+              yield* Effect.promise(() => lookup!.running);
+              yield* Fiber.interrupt(importing);
+            }),
+          (putBack) =>
+            Effect.sync(() => {
+              putBack();
+              lookup!.close();
+            }),
+        );
+        assert.equal(
+          git(gitDir, "for-each-ref", "refs/invz/import").trim(),
+          "",
+          "its own ref is left",
+        );
+        assert.equal(
+          git(gitDir, "rev-parse", ref).trim(),
+          before,
+          "the ref it would move was moved",
+        );
+      }),
+  );
+
+  it.effect.skipIf(PYTHON === "")(
+    "an interrupted import's own ref, its deletion never answering, goes no later than the deadline, nor the interrupt",
+    () =>
+      Effect.gen(function* () {
+        const h = home();
+        const gitDir = hostRepositoryPath(h, "/projects/p");
+        yield* makeHostRepository(gitDir, "sha1");
+        const [lookup, deletion] = silentWhere(h, ["rev-parse", "update-ref -d"]);
+        yield* Effect.acquireUseRelease(
+          Effect.sync(() => pathFirst(NodePath.join(h, "bin"))),
+          () =>
+            Effect.gen(function* () {
+              const importing = yield* importEntries(
+                gitDir,
+                "refs/invz/captures/interrupted",
+                [file("a.txt", "a\n")],
+                0,
+              ).pipe(Effect.forkChild({ startImmediately: true }));
+              yield* Effect.promise(() => lookup!.running);
+              const interrupting = yield* Fiber.interrupt(importing).pipe(
+                Effect.forkChild({ startImmediately: true }),
+              );
+              // The deletion, the import's finalizer, runs and never answers: its deadline ends it, and the interrupt.
+              yield* Effect.promise(() => deletion!.running);
+              yield* TestClock.adjust(Duration.millis(CALL_DEADLINE_MS));
+              yield* Fiber.join(interrupting);
+            }),
+          (putBack) =>
+            Effect.sync(() => {
+              putBack();
+              lookup!.close();
+              deletion!.close();
+            }),
+        );
       }),
   );
 
@@ -811,19 +936,6 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
     return { h, helpers, gitDir: hostRepositoryPath(h, "/p") };
   };
 
-  /** A socket in `h` that resolves with the pid its first caller sends. */
-  const told = (h: string) => {
-    const path = NodePath.join(h, "told.sock");
-    const server = NodeNet.createServer();
-    const pid = new Promise<number>((resolve) =>
-      server.once("connection", (socket) =>
-        socket.once("data", (data: Buffer) => resolve(Number(data.toString("utf8")))),
-      ),
-    );
-    server.listen(path);
-    return { path, pid, close: () => server.close() };
-  };
-
   it.effect(
     "a VM that never answers is cut off at the deadline, and nothing git started is left",
     () =>
@@ -842,20 +954,20 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
                 deadline: "1 minute",
                 maxBytes: 1 << 20,
               }).pipe(Effect.forkChild({ startImmediately: true }));
-              const pid = yield* Effect.promise(() => socket.pid);
+              const client = yield* Effect.promise(() => socket.running);
               yield* TestClock.adjust("1 minute");
               assert.deepStrictEqual(yield* Fiber.join(fetching), {
                 kind: "refused",
                 reason: "the VM's commits weren't fetched within 60000 ms",
               });
-              assert.isFalse(running(pid), `client.py, ${pid}, still runs`);
+              yield* Effect.promise(() => client.ended);
             }),
           (socket) => Effect.sync(() => socket.close()),
         );
       }),
   );
 
-  it.effect("interrupted, it ends once git and everything it started has", () =>
+  it.effect("interrupted, it ends once git has, and nothing git started is left", () =>
     Effect.gen(function* () {
       const vm = vmServing(SILENT_CLIENT);
       yield* makeHostRepository(vm.gitDir, "sha1");
@@ -870,9 +982,9 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
               helpers: vm.helpers,
               ...ROOMY_FETCH,
             }).pipe(Effect.forkChild({ startImmediately: true }));
-            const pid = yield* Effect.promise(() => socket.pid);
+            const client = yield* Effect.promise(() => socket.running);
             yield* Fiber.interrupt(fetching);
-            assert.isFalse(running(pid), `client.py, ${pid}, still runs`);
+            yield* Effect.promise(() => client.ended);
           }),
         (socket) => Effect.sync(() => socket.close()),
       );
