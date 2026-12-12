@@ -115,7 +115,10 @@ const caller = (
   capabilities: new Set(options.orchestration === false ? [] : ["orchestration" as const]),
 });
 
-const hello = { protocolVersion: "2025-06-18", clientInfo: { name: "env-a", version: "1" } };
+const hello = {
+  protocolVersion: "2025-06-18",
+  clientInfo: { name: "env-a", version: "1" },
+} as const;
 const mcpClient = McpSchema.McpServerClient.of({
   ...hello,
   clientId: 1,
