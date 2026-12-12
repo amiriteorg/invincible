@@ -72,6 +72,25 @@ const PALETTE: ReadonlyArray<Rule> = [
   ['"connect t3-abcd', '"connect inv-abcd'],
 ];
 
+/**
+ * Agents' update checks are off until the user turns them on (`FORK_PROVIDER_UPDATE_CHECKS`): the default itself, and
+ * tests of what the checks do, which get the user's switch turned on where they relied on upstream's default.
+ */
+const UPDATE_CHECKS: ReadonlyArray<Rule> = [
+  [
+    "expect(compact.settings.enableProviderUpdateChecks).toBe(true);",
+    "expect(compact.settings.enableProviderUpdateChecks).toBe(false);",
+  ],
+  [
+    "ServerSettings.layerTest(input.settings ?? {})",
+    "ServerSettings.layerTest(input.settings ?? { enableProviderUpdateChecks: true })",
+  ],
+  [
+    "Layer.provideMerge(ServerSettings.layerTest()),",
+    "Layer.provideMerge(ServerSettings.layerTest({ enableProviderUpdateChecks: true })),",
+  ],
+];
+
 /** A chat's link draws the globe, not Google's icon of its host (`FORK_LINK_FAVICONS`): no image, before or after. */
 const LINK_FAVICONS: ReadonlyArray<Rule> = [
   [
@@ -101,6 +120,7 @@ export const GROUPS = {
   BRANCHES,
   PALETTE,
   DEV_HOME,
+  UPDATE_CHECKS,
   LINK_FAVICONS,
 };
 
@@ -135,6 +155,9 @@ export const NAMES: Readonly<Record<string, ReadonlyArray<keyof typeof GROUPS>>>
   "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts": ["BRANCHES"],
   "apps/server/src/policy/policyTemplates.test.ts": ["POLICY"],
   "apps/server/src/serverRuntimeState.test.ts": ["HOME", "UNIT"],
+  "packages/contracts/src/server.test.ts": ["UPDATE_CHECKS"],
+  "apps/server/src/provider/ModelManifest.test.ts": ["UPDATE_CHECKS"],
+  "apps/server/src/provider/Drivers/AntigravityDriver.test.ts": ["UPDATE_CHECKS"],
   "apps/web/src/components/ChatMarkdown.browser.test.tsx": ["LINK_FAVICONS"],
 };
 
