@@ -255,6 +255,10 @@ A bot keeps up to 50 lines of up to 200 characters each.
 
 ## Tools
 
+`tools` is accepted only on a bot whose agent takes its MCP servers from T3 alone: Invincible-Agent, which refuses MCP
+config of its own in ACP mode. Claude Code, Antigravity and other agents also load servers from their own config, so
+`bots.set` refuses `tools` on them rather than promise a wall it can't hold.
+
 A record may name the MCP servers its tasks get: `"tools": { "mcp": ["github", "search"] }`. The task's thread then
 starts with every other server the project has turned off (`apps/server/src/fork/botTools.ts`). That's worked out as
 each task's thread starts, so a server the project adds while a task runs follows its settings for that task. A server
