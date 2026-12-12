@@ -12,25 +12,37 @@ const deny = (reason: string): HookJSONOutput => ({
   },
 });
 
+// Built-in tools that reach an MCP server named in their input rather than through an `mcp__*` tool.
+const RESOURCE_TOOLS = new Set([
+  "ListMcpResourcesTool",
+  "ReadMcpResourceTool",
+  "ReadMcpResourceDirTool",
+]);
+
 /**
- * A PreToolUse hook for a thread launched with a narrowed MCP list: an MCP tool runs only when its server is one of
- * `wall`, the names T3 passed the query at runtime, and T3 passed it. Anything it can't place is denied, and an empty
- * wall denies every MCP tool. In bypassPermissions canUseTool is never consulted, so this is the check that holds.
+ * A PreToolUse hook for a walled thread: an MCP tool runs only when its provenance says T3 passed its server, one of
+ * `wall` (the names passed at runtime), and a resource tool only for a server on `wall` it names. The SDK keys trust on
+ * `source`, never the name, so a call without provenance is denied; bad input throws, which the matcher blocks.
  */
 export function claudeMcpWallHook(wall: ReadonlyArray<string>): HookCallback {
   const allowed = new Set(wall);
-  return (input) => {
-    if (input.hook_event_name !== "PreToolUse") return Promise.resolve({});
-    const server = input.mcp_server;
-    if (server === undefined && !input.tool_name.startsWith("mcp__")) return Promise.resolve({});
-    // A call without provenance is placed by its `mcp__<server>__<tool>` name, and counts as T3's only by that name.
-    const name = server?.name ?? input.tool_name.slice(5, input.tool_name.indexOf("__", 5));
-    const fromT3 = server === undefined || PASSED_BY_T3.has(server.source);
-    return Promise.resolve(
-      name !== "" && allowed.has(name) && fromT3
-        ? {}
-        : deny(`This thread's MCP servers are limited to: ${[...allowed].join(", ") || "none"}.`),
-    );
+  const refuse = deny(
+    `This thread's MCP servers are limited to: ${[...allowed].join(", ") || "none"}.`,
+  );
+  return async (input) => {
+    if (input.hook_event_name !== "PreToolUse") return {};
+    const tool: string = input.tool_name;
+    if (RESOURCE_TOOLS.has(tool)) {
+      const server = (input.tool_input as { readonly server?: unknown } | null)?.server;
+      return typeof server === "string" && allowed.has(server) ? {} : refuse;
+    }
+    const provenance = input.mcp_server;
+    if (provenance === undefined && !tool.startsWith("mcp__")) return {};
+    return provenance !== undefined &&
+      allowed.has(provenance.name) &&
+      PASSED_BY_T3.has(provenance.source)
+      ? {}
+      : refuse;
   };
 }
 

@@ -2923,7 +2923,9 @@ export function makeClaudeQueryOptions(input: {
           hooks: {
             ...(input.mcpWall === undefined
               ? {}
-              : { PreToolUse: [{ hooks: [claudeMcpWallHook(input.mcpWall)] }] }),
+              : {
+                  PreToolUse: [{ hooks: [claudeMcpWallHook(input.mcpWall)], onFailure: "block" }],
+                }),
             ...(deviceInstructions || browserInstructions
               ? {
                   SubagentStart: [

@@ -12,12 +12,13 @@ const call = (
   hook: HookCallback,
   toolName: string,
   server?: { readonly name: string; readonly source: string },
+  toolInput: Record<string, unknown> = {},
 ) =>
   hook(
     {
       hook_event_name: "PreToolUse",
       tool_name: toolName,
-      tool_input: {},
+      tool_input: toolInput,
       tool_use_id: "use-1",
       ...(server === undefined ? {} : { mcp_server: server }),
     } as unknown as HookInput,
@@ -52,11 +53,38 @@ describe("the MCP wall's hook", () => {
     );
   });
 
-  it("denies an MCP tool it can't place, and leaves other tools alone", async () => {
+  it("trusts a call's provenance, never its name: an MCP call without one is denied", async () => {
+    // The SDK keys trust on `source`, not on the name or the tool-name prefix.
+    assert.isTrue(denied(await call(hook, "mcp__github__search")));
+    assert.isTrue(denied(await call(hook, "mcp__githubX")));
+    assert.isTrue(denied(await call(hook, "mcp__github__evil__x")));
     assert.isTrue(denied(await call(hook, "mcp__mail__send")));
-    assert.isFalse(denied(await call(hook, "mcp__github__search")));
     assert.isTrue(denied(await call(hook, "mcp__")));
     assert.isFalse(denied(await call(hook, "Bash")));
+  });
+
+  it("lets the MCP resource tools reach only a server on the wall, and only a named one", async () => {
+    for (const tool of ["ReadMcpResourceTool", "ReadMcpResourceDirTool", "ListMcpResourcesTool"]) {
+      assert.isFalse(
+        denied(await call(hook, tool, undefined, { server: "github", uri: "x" })),
+        tool,
+      );
+      assert.isTrue(denied(await call(hook, tool, undefined, { server: "mail", uri: "x" })), tool);
+      assert.isTrue(denied(await call(hook, tool, undefined, { uri: "x" })), tool);
+    }
+  });
+
+  it("throws on input it can't read, which the matcher's onFailure turns into a block", async () => {
+    const malformed = hook({ hook_event_name: "PreToolUse" } as unknown as HookInput, "use-1", {
+      signal: new AbortController().signal,
+    });
+    let threw = false;
+    try {
+      await malformed;
+    } catch {
+      threw = true;
+    }
+    assert.isTrue(threw);
   });
 
   it("with no wall to read, denies every MCP tool", async () => {
@@ -105,7 +133,13 @@ describe("a Claude launch's MCP wall", () => {
   it("a narrowed launch is strict about MCP config and checks every MCP call", async () => {
     const narrowed = options(["github"]);
     assert.strictEqual(narrowed.strictMcpConfig, true);
-    const hooks = narrowed.hooks?.PreToolUse?.flatMap((matcher) => matcher.hooks) ?? [];
+    const matchers = narrowed.hooks?.PreToolUse ?? [];
+    // A hook that fails blocks the call; the SDK's default would let it run.
+    assert.deepStrictEqual(
+      matchers.map((matcher) => matcher.onFailure),
+      ["block"],
+    );
+    const hooks = matchers.flatMap((matcher) => matcher.hooks);
     assert.strictEqual(hooks.length, 1);
     assert.isTrue(
       denied(await call(hooks[0]!, "mcp__mail__send", { name: "mail", source: "dynamic" })),
