@@ -38,6 +38,7 @@ import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
+import * as LaunchToolScope from "../fork/launchToolScope.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
@@ -1667,6 +1668,31 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
     registrations,
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
 
+// Fork: offered to linked environments only; its launch is this server's own `t3_thread_launch` (fork/launchToolScope.ts).
+export const layerScopedLaunchToolkit = toolkitRegistration(
+  LaunchToolScope.ScopedLaunchToolkit,
+  LaunchToolScope.layerHandlers,
+).pipe(
+  Layer.provide(
+    Layer.effect(
+      LaunchToolScope.InProcessLaunch,
+      Effect.map(McpServer.McpServer, (server) =>
+        LaunchToolScope.InProcessLaunch.of({
+          // Within the scoped call, so with its client and scope.
+          call: Effect.fn("LaunchToolScope.InProcessLaunch.call")(function* (args) {
+            const client = yield* Effect.serviceOption(McpSchema.McpServerClient);
+            if (Option.isNone(client))
+              return yield* Effect.die("A launch needs its caller's client.");
+            return yield* server
+              .callTool({ name: "t3_thread_launch", arguments: args })
+              .pipe(Effect.provideService(McpSchema.McpServerClient, client.value));
+          }),
+        }),
+      ),
+    ),
+  ),
+);
+
 /** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
 export const layerTools = Layer.mergeAll(
   layerPreviewToolkit,
@@ -1685,6 +1711,7 @@ export const layerTools = Layer.mergeAll(
   layerDeviceToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
+  layerScopedLaunchToolkit,
 );
 
 const enabledWhenFallbackClient = {
