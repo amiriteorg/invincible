@@ -244,7 +244,15 @@ const make = Effect.gen(function* () {
               yield* providers.getProviders,
               defaults.providerInstances,
             );
-      if (refused !== null) return yield* new WorkflowAgentError({ reason: refused });
+      if (refused !== null) {
+        // A step asked for again after a crash finds the thread it started: the launch recovers that turn.
+        const started = yield* threads
+          .getThreadShell(ThreadId.make(id))
+          .pipe(Effect.mapError(failed("Could not read the step's thread")));
+        if (started === null || started.deletedAt !== null) {
+          return yield* new WorkflowAgentError({ reason: refused });
+        }
+      }
       const launched = yield* launches
         .launch({
           commandId,

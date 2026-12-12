@@ -33,10 +33,15 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const launched: Array<Record<string, unknown>> = [];
+      // Set while a step is asked for again after a crash: its thread was already accepted.
+      let alreadyStarted = false;
       const layer = WorkflowAgentThreads.layer.pipe(
         Layer.provide(
           Layer.mergeAll(
-            Layer.mock(ThreadManagement.ThreadManagementService)({}),
+            Layer.mock(ThreadManagement.ThreadManagementService)({
+              getThreadShell: () =>
+                Effect.sync(() => (alreadyStarted ? ({ deletedAt: null } as never) : null)),
+            }),
             Layer.mock(ThreadLaunch.ThreadLaunchService)({
               launch: (input) =>
                 Effect.suspend(() => {
@@ -101,11 +106,15 @@ it.effect(
             })
             .pipe(Effect.exit),
         );
-      const [narrowed, refused, plain] = yield* Effect.provide(
+      const [narrowed, refused, plain, recovered] = yield* Effect.provide(
         Effect.all([
           start("run-1/thread/0", "ia", ["github"]),
           start("run-1/thread/1", "claudeAgent", ["github"]),
           start("run-1/thread/2", "claudeAgent"),
+          Effect.suspend(() => {
+            alreadyStarted = true;
+            return start("run-1/thread/3", "claudeAgent", ["github"]);
+          }),
         ]),
         layer,
       );
@@ -115,8 +124,14 @@ it.effect(
       // Claude Code also loads MCP servers of its own: refused, and nothing launched for it.
       assert.isTrue(Exit.isFailure(refused));
       assert.include(String(Exit.isFailure(refused) ? refused.cause : ""), "can't be enforced");
-      assert.strictEqual(launched.length, 2);
       assert.isFalse("toolOverrides" in (launched[1] ?? {}));
       assert.isTrue(Exit.isFailure(narrowed) && Exit.isFailure(plain));
+      // A step asked for again after its thread was accepted goes on to recover that turn, not to be refused.
+      assert.isTrue(Exit.isFailure(recovered));
+      assert.notInclude(
+        String(Exit.isFailure(recovered) ? recovered.cause : ""),
+        "can't be enforced",
+      );
+      assert.strictEqual(launched.length, 3);
     }),
 );
