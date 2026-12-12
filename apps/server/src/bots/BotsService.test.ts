@@ -575,6 +575,16 @@ describe("BotsService", () => {
             bots.set({ name: "docs", record: record("Mine."), expectedRevision: beforeDelete }),
           );
           assert.strictEqual(gone.stale, true);
+
+          // Recreated with the very same settings, it's still another bot: the old editor's revision doesn't fit it.
+          yield* bots.set({ name: "docs", record: record("Older client.") });
+          const recreated = revision(yield* bots.list({ project: PROJECT_A }));
+          assert.notStrictEqual(recreated, beforeDelete);
+          const otherBot = yield* Effect.flip(
+            bots.set({ name: "docs", record: record("Mine."), expectedRevision: beforeDelete }),
+          );
+          assert.strictEqual(otherBot.stale, true);
+          yield* bots.set({ name: "docs", record: record("Mine."), expectedRevision: recreated });
         }).pipe(Effect.provide(fullLayer));
       }),
   );
@@ -2146,8 +2156,8 @@ describe("BotsService", () => {
               (${"bots/docs/memory"}, ${"{not-valid-json"}, ${"2026-12-09T00:00:00.000Z"}),
               (${"bots/docs/threads/old-run"}, ${"{not-valid-json"}, ${"2026-12-09T00:00:00.000Z"})
           `;
-          // SQL filtering (CodeRabbit r4866338819): bots.list reads the bot record and today's spend, bots.send the
-          // record alone; neither reads past spend, memory or thread rows, which the database must filter out.
+          // SQL filtering (CodeRabbit r4866338819): bots.list reads the bot record, its generation (for its revision) and
+          // today's spend, bots.send the record alone; neither reads past spend, memory or thread rows.
           yield* sql`
             INSERT INTO workflow_store (key, value_json, updated_at)
             VALUES (${`bots/docs/spent/${listed.day}`}, ${JSON.stringify({ pricedUsd: 0.1, unpriced: false, runs: [] })}, ${"2026-12-10T00:00:00.000Z"})
@@ -2156,7 +2166,7 @@ describe("BotsService", () => {
           yield* bots.list({ project: PROJECT_A });
           assert.deepStrictEqual(
             sqlRowKeys.filter((key) => key.startsWith("bots/")),
-            ["bots/docs", `bots/docs/spent/${listed.day}`],
+            ["bots/docs", "bots/docs/generation", `bots/docs/spent/${listed.day}`],
           );
           sqlRowKeys.length = 0;
           yield* bots.send({ project: PROJECT_A, text: "@docs hi" });
