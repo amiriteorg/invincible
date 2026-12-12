@@ -285,9 +285,9 @@ tool-free.
 
 A walled thread writes only to threads its wall covers: those walled at least as tightly, whose allowed servers are all
 among its own (its own children are). A message, a queue edit, a switch of agent, an interrupt or any other write to an
-unwalled thread, a more widely walled one, or a thread on a linked machine is refused, since that thread would act on it
-with servers the walled one can't have. A wall isn't a sandbox, though: an agent with a full-access shell can still edit
-the server's settings files.
+unwalled thread, a more widely walled one, a thread on a linked machine, or one it can't find (gone or deleted) is
+refused, since that thread would act on it with servers the walled one can't have. Nor does it delete a saved task. A
+wall isn't a sandbox, though: an agent with a full-access shell can still edit the server's settings files.
 
 ## Spend
 
