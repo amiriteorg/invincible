@@ -481,15 +481,49 @@ describe("BotsService", () => {
             github: { enabled: true, transport: { type: "stdio", command: "github-mcp" } },
             mail: { enabled: false, transport: { type: "stdio", command: "mail-mcp" } },
           } as never,
+          providers: [
+            {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              instanceId: ProviderInstanceId.make("claudeAgent"),
+              displayName: "Claude Code",
+              enabled: true,
+              installed: true,
+              status: "ready",
+              models: [{ slug: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" }],
+            } as never,
+            {
+              driver: ProviderDriverKind.make("acpRegistry"),
+              instanceId: ProviderInstanceId.make("my-inv"),
+              displayName: "Invincible-Agent",
+              enabled: true,
+              installed: true,
+              status: "ready",
+              models: [{ slug: "m1", name: "M1" }],
+            } as never,
+          ],
+          providerInstances: {
+            [ProviderInstanceId.make("my-inv")]: {
+              driver: ProviderDriverKind.make("acpRegistry"),
+              config: { agentId: "invincible-agent" },
+            },
+          },
         });
         yield* Effect.gen(function* () {
           const bots = yield* BotsService.BotsService;
-          const record = (mcp: ReadonlyArray<string>) => ({
+          const record = (mcp: ReadonlyArray<string>, instanceId = "my-inv", model = "m1") => ({
             project: PROJECT_A,
-            agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true },
+            agent: { instanceId, model, ceiling: true },
             instructions: "Keep the docs right.",
             tools: { mcp },
           });
+          // Claude Code also loads MCP servers of its own, so tools there would be a wall with a hole in it.
+          const claude = yield* Effect.flip(
+            bots.set({
+              name: "docs",
+              record: record(["github"], "claudeAgent", "claude-sonnet-4-5"),
+            }),
+          );
+          assert.include(claude.message, "tools can't be enforced");
           const unknown = yield* Effect.flip(bots.set({ name: "docs", record: record(["drive"]) }));
           assert.include(unknown.message, "drive");
           const off = yield* Effect.flip(bots.set({ name: "docs", record: record(["mail"]) }));
@@ -498,6 +532,49 @@ describe("BotsService", () => {
           assert.deepStrictEqual(saved.bot.tools, { mcp: ["github"] });
           const listed = yield* bots.list({ project: PROJECT_A });
           assert.deepStrictEqual(listed.bots[0]?.record?.tools, { mcp: ["github"] });
+        }).pipe(Effect.provide(fullLayer));
+      }),
+  );
+
+  it.effect(
+    "bots.set refuses an edit made from a revision the bot has moved past, and one with no revision still saves",
+    () =>
+      Effect.gen(function* () {
+        const { fullLayer } = yield* setup();
+        yield* Effect.gen(function* () {
+          const bots = yield* BotsService.BotsService;
+          const record = (instructions: string) => ({
+            project: PROJECT_A,
+            agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true },
+            instructions,
+          });
+          const revision = (listed: {
+            readonly bots: ReadonlyArray<{ readonly revision?: string | undefined }>;
+          }) => listed.bots[0]?.revision;
+          yield* bots.set({ name: "docs", record: record("First.") });
+          const opened = revision(yield* bots.list({ project: PROJECT_A }));
+          assert.isString(opened);
+
+          // Someone else saves first; the edit opened before it is refused, and theirs stays.
+          yield* bots.set({ name: "docs", record: record("Theirs."), expectedRevision: opened });
+          const stale = yield* Effect.flip(
+            bots.set({ name: "docs", record: record("Mine."), expectedRevision: opened }),
+          );
+          assert.include(stale.message, "changed since you opened it");
+          assert.strictEqual(stale.stale, true);
+          const after = yield* bots.list({ project: PROJECT_A });
+          assert.strictEqual(after.bots[0]?.record?.instructions, "Theirs.");
+          assert.notStrictEqual(revision(after), opened);
+
+          // A client that sends no revision (an older one) saves as before.
+          yield* bots.set({ name: "docs", record: record("Older client.") });
+          // A bot deleted since it was opened is refused too, rather than recreated.
+          const beforeDelete = revision(yield* bots.list({ project: PROJECT_A }));
+          yield* bots.delete({ project: PROJECT_A, name: "docs" });
+          const gone = yield* Effect.flip(
+            bots.set({ name: "docs", record: record("Mine."), expectedRevision: beforeDelete }),
+          );
+          assert.strictEqual(gone.stale, true);
         }).pipe(Effect.provide(fullLayer));
       }),
   );
