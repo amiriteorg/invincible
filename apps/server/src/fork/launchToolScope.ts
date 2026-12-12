@@ -10,7 +10,9 @@ import {
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
+import * as Hex from "effect/encoding/Hex";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
@@ -94,6 +96,24 @@ export const toolOverrides = Effect.fn("launchToolScope.toolOverrides")(function
   };
 });
 
+/**
+ * The retry key a scoped launch replays by: its caller's, with the names folded in, so a launch with walls never
+ * replays a thread launched without them (or with others) under the same key. A launch with no key replays nothing.
+ */
+const scopedKey = Effect.fn("launchToolScope.scopedKey")(function* (
+  key: string | undefined,
+  names: ReadonlyArray<string>,
+) {
+  if (key === undefined) return {};
+  const crypto = yield* Digest.Digest;
+  // @effect-diagnostics-next-line globalJsonInEffect:off - strings only, as launchCommandId keys them.
+  const bytes = new TextEncoder().encode(JSON.stringify([key, [...new Set(names)].toSorted()]));
+  const digest = yield* crypto
+    .digest(Digest.sha256, bytes)
+    .pipe(Effect.mapError(() => refuse("The launch's retry key can't be made.")));
+  return { clientRequestId: `scoped:${Hex.encode(digest)}` };
+});
+
 const ScopedLaunchTool = Tool.make(SCOPED_LAUNCH_TOOL, {
   description:
     "`t3_thread_launch`, with the new thread's MCP servers limited to `toolScope.mcpServersOnly`. For a linked environment.",
@@ -108,6 +128,7 @@ const ScopedLaunchTool = Tool.make(SCOPED_LAUNCH_TOOL, {
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
     InProcessLaunch,
+    Digest.Digest,
   ],
 })
   .annotate(Tool.Destructive, true)
@@ -140,10 +161,15 @@ export const layerHandlers = McpToolAccess.toLayer(ScopedLaunchToolkit, {
           );
         const launches = yield* InProcessLaunch;
         // The same tool, with the same caller, decoding, access checks and caps: only the names are added.
-        const result = yield* launches.call({ ...launch }).pipe(
-          Effect.provideService(RequestedMcpServers, toolScope.mcpServersOnly),
-          Effect.mapError((error) => refuse(error.message)),
-        );
+        const result = yield* launches
+          .call({
+            ...launch,
+            ...(yield* scopedKey(launch.clientRequestId, toolScope.mcpServersOnly)),
+          })
+          .pipe(
+            Effect.provideService(RequestedMcpServers, toolScope.mcpServersOnly),
+            Effect.mapError((error) => refuse(error.message)),
+          );
         const text = result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
         if (result.isError === true)
           return yield* Option.match(decodeFailure(text), {

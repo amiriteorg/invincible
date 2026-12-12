@@ -15,6 +15,7 @@ import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { LIMITED_AT_LAUNCH } from "../fork/botTools.ts";
 import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
 import { WorkflowAgents } from "./WorkflowAgents.ts";
 import { WorkflowForge, unavailable } from "./WorkflowForge.ts";
@@ -85,7 +86,7 @@ it.effect(
         layer,
       );
       assert.deepStrictEqual(launched[0]?.toolOverrides, {
-        mcpServers: { search: false, mail: false },
+        mcpServers: { search: false, mail: false, [LIMITED_AT_LAUNCH]: false },
       });
       assert.isFalse("toolOverrides" in (launched[1] ?? {}));
     }),

@@ -1669,7 +1669,7 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
     registrations,
   }).pipe(Layer.provide(layerMcpAuthMiddleware));
 
-// Fork: offered to linked environments only; its launch is this server's own `t3_thread_launch` (fork/launchToolScope.ts).
+// Fork: outside layerTools, as only a link is offered it; its launch is this server's own `t3_thread_launch`.
 export const layerScopedLaunchToolkit = toolkitRegistration(
   LaunchToolScope.ScopedLaunchToolkit,
   LaunchToolScope.layerHandlers,
@@ -1712,7 +1712,6 @@ export const layerTools = Layer.mergeAll(
   layerDeviceToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
-  layerScopedLaunchToolkit,
 );
 
 const enabledWhenFallbackClient = {
@@ -1986,7 +1985,11 @@ const layerThreadUsageToolkit = toolkitRegistration(
 );
 
 export const layer = layerMcpTransport(
-  Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents, layerThreadUsageToolkit).pipe(
-    Layer.provide(ToolFailures.layer),
-  ),
+  Layer.mergeAll(
+    layerTools,
+    layerToolSearch,
+    layerMilestoneEvents,
+    layerThreadUsageToolkit,
+    layerScopedLaunchToolkit,
+  ).pipe(Layer.provide(ToolFailures.layer)),
 );
