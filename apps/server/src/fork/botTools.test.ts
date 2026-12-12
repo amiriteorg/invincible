@@ -329,11 +329,12 @@ it.effect("a walled thread starts nothing that would run without its wall", () =
 );
 
 // The orchestrator as upstream's control-reads test builds it: a database in memory, no provider process.
+// Its agent is Invincible-Agent, as a walled thread's must be.
 const orchestratorLayer = (() => {
-  const instanceId = ProviderInstanceId.make("codex");
+  const instanceId = ProviderInstanceId.make("ia");
   const adapter = {
     instanceId,
-    driver: ProviderDriverKind.make("codex"),
+    driver: ProviderDriverKind.make("acpRegistry"),
     getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
     openSession: () => Effect.die("No provider process needed"),
@@ -346,7 +347,15 @@ const orchestratorLayer = (() => {
     ProviderReplayHarness.layerWithRegistry(
       { name: "tool-wall" },
       ProviderAdapterRegistry.layerFromAdapters([adapter]),
-      { databaseLayer: database, runEffectWorker: false },
+      {
+        databaseLayer: database,
+        runEffectWorker: false,
+        settings: {
+          providerInstances: {
+            ia: { driver: "acpRegistry", config: { agentId: "invincible-agent" } },
+          } as never,
+        },
+      },
     ),
   );
 })();
@@ -362,7 +371,7 @@ it.effect("a client's new switches narrow a walled thread's wall, and never drop
       threadId,
       projectId: ProjectId.make("project:walled"),
       title: "Walled",
-      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.1-codex" },
+      modelSelection: { instanceId: ProviderInstanceId.make("ia"), model: "model" },
       runtimeMode: "full-access",
       interactionMode: "default",
       branch: null,

@@ -11,15 +11,30 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderSessionId,
+  ProviderThreadId,
+  ProviderTurnId,
+  RunId,
   ThreadId,
   type ThreadToolOverrides,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 
 import * as Environment from "../environment/ServerEnvironment.ts";
+import * as CheckpointRollbackService from "../orchestration-v2/CheckpointRollbackService.ts";
+import * as EffectWorker from "../orchestration-v2/EffectWorker.ts";
+import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
+import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
+import * as ProviderTurnControlService from "../orchestration-v2/ProviderTurnControlService.ts";
+import * as ProviderTurnStartService from "../orchestration-v2/ProviderTurnStartService.ts";
+import * as RunFinalizationService from "../orchestration-v2/RunFinalizationService.ts";
+import * as RuntimeRequestService from "../orchestration-v2/RuntimeRequestService.ts";
+import * as ThreadTitleRegenerationService from "../orchestration-v2/ThreadTitleRegenerationService.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
@@ -36,7 +51,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as Projects from "../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
-import { LIMITED_MOVE, onlyMcpServers, refuseLimitedAgent } from "./botTools.ts";
+import { LIMITED_DEPARTURE, onlyMcpServers, refuseLimitedAgent } from "./botTools.ts";
 
 const codex = ProviderInstanceId.make("codex");
 const ia = ProviderInstanceId.make("ia");
@@ -77,8 +92,12 @@ const orchestratorLayer = (() => {
   );
 })();
 
-/** A thread on Invincible-Agent with these switches; how to dispatch to it and read it back. */
-const threadOnIa = (name: string, toolOverrides: ThreadToolOverrides | undefined) =>
+/** A thread on Invincible-Agent (or `agent`) with these switches; how to dispatch to it and read it back. */
+const threadOnIa = (
+  name: string,
+  toolOverrides: ThreadToolOverrides | undefined,
+  agent: ProviderInstanceId = ia,
+) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -89,7 +108,7 @@ const threadOnIa = (name: string, toolOverrides: ThreadToolOverrides | undefined
       threadId,
       projectId: ProjectId.make("project:walled"),
       title: name,
-      modelSelection: { instanceId: ia, model: "model" },
+      modelSelection: { instanceId: agent, model: "model" },
       runtimeMode: "full-access",
       interactionMode: "default",
       branch: null,
@@ -111,7 +130,7 @@ const threadOnIa = (name: string, toolOverrides: ThreadToolOverrides | undefined
             ),
           ),
         );
-    const message = (modelSelection?: object) =>
+    const message = (modelSelection?: object, mode = "start_immediately") =>
       outcome({
         type: "message.dispatch",
         createdBy: "user",
@@ -119,12 +138,12 @@ const threadOnIa = (name: string, toolOverrides: ThreadToolOverrides | undefined
         messageId: MessageId.make(`message:${name}-${sent + 1}`),
         text: "Go.",
         attachments: [],
-        dispatchMode: { type: "start_immediately" },
+        dispatchMode: { type: mode },
         ...(modelSelection === undefined ? {} : { modelSelection }),
       });
-    const thread = () =>
-      projections.getThreadProjection(threadId).pipe(Effect.map((records) => records.thread));
-    return { outcome, message, thread };
+    const records = () => projections.getThreadProjection(threadId);
+    const thread = () => records().pipe(Effect.map((projection) => projection.thread));
+    return { outcome, message, thread, records };
   });
 
 it.effect(
@@ -157,6 +176,56 @@ it.effect(
       );
       assert.strictEqual((yield* open.thread()).modelSelection.instanceId, codex);
     }).pipe(Effect.provide(orchestratorLayer)),
+);
+
+it.effect(
+  "a walled thread's queued message isn't edited onto an agent that can't hold its wall",
+  () =>
+    Effect.gen(function* () {
+      const walled = yield* threadOnIa("queued", walls);
+      assert.strictEqual(yield* walled.message(), "done");
+      assert.strictEqual(yield* walled.message(undefined, "queue_after_active"), "done");
+      const queued = (yield* walled.records()).runs.find((run) => run.status === "queued")!;
+      const edit = (instanceId: ProviderInstanceId) =>
+        walled.outcome({
+          type: "queued-run.edit",
+          runId: queued.id,
+          text: "Go on.",
+          modelSelection: { instanceId, model: "model" },
+        });
+      assert.include(yield* edit(codex), "only Invincible-Agent can hold that limit");
+      assert.strictEqual(yield* edit(ia), "done");
+    }).pipe(Effect.provide(orchestratorLayer)),
+);
+
+it.effect("a wall doesn't arrive on a thread whose agent can't hold it", () =>
+  Effect.gen(function* () {
+    // Switched to Codex while unwalled, then walled: the order the guard on switches alone missed.
+    const onCodex = yield* threadOnIa("codex-open", undefined, codex);
+    assert.include(
+      yield* onCodex.outcome({ type: "thread.tool-overrides.set", toolOverrides: walls }),
+      "only Invincible-Agent can hold that limit",
+    );
+    assert.isUndefined((yield* onCodex.thread()).toolOverrides);
+    // A server switched off by hand is no wall.
+    assert.strictEqual(
+      yield* onCodex.outcome({
+        type: "thread.tool-overrides.set",
+        toolOverrides: { mcpServers: { mail: false } },
+      }),
+      "done",
+    );
+    // Created walled on Codex, as a client's launch with switches and a model creates it.
+    const created = yield* Effect.flip(threadOnIa("codex-walled", walls, codex));
+    assert.include(String("cause" in created ? created.cause : created), "only Invincible-Agent");
+    // On Invincible-Agent, both go ahead.
+    const onIa = yield* threadOnIa("ia-open", undefined);
+    assert.strictEqual(
+      yield* onIa.outcome({ type: "thread.tool-overrides.set", toolOverrides: walls }),
+      "done",
+    );
+    yield* threadOnIa("ia-walled", walls);
+  }).pipe(Effect.provide(orchestratorLayer)),
 );
 
 it.effect(
@@ -305,11 +374,115 @@ it.effect("a move asked for before the thread had its wall is refused as it depa
         handoffId: "handoff-1",
         environmentId: EnvironmentId.make("env-other"),
         label: "Other",
-        lastError: LIMITED_MOVE,
+        lastError: LIMITED_DEPARTURE,
       },
     );
+    // Its wall came after the move was asked for, so it says the servers are limited, not since when.
+    assert.include(LIMITED_DEPARTURE, "MCP servers are limited");
     // One without a wall goes on to send its import.
     const open = yield* departWith(undefined);
     assert.strictEqual(open.forwarded.length, 1);
   }),
+);
+
+it.effect(
+  "a delegated result whose retry names an agent that can't hold the wall is delivered on the thread's own",
+  () =>
+    Effect.gen(function* () {
+      // A legacy walled thread on Codex: the steer missed its turn, so the result is sent again with the run's model.
+      const threadId = ThreadId.make("thread:legacy-walled");
+      const onCodex = { instanceId: codex, model: "gpt-5.1-codex" };
+      const refusal = (yield* Effect.flip(
+        refuseLimitedAgent(
+          walls,
+          "codex",
+          [{ instanceId: "codex", driver: "codex" }],
+          Effect.succeed({ providerInstances: iaSettings }),
+        ),
+      )).message;
+      const sent: Array<unknown> = [];
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const layer = EffectWorker.layerExecutor.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(ProviderTurnControlService.ProviderTurnControlServiceV2)({
+              steer: () =>
+                Effect.fail(
+                  new ProviderTurnControlService.ProviderTurnControlError({
+                    threadId,
+                    operation: "steer",
+                    providerTurnId: ProviderTurnId.make("turn:done"),
+                    turnCompleted: true,
+                  }),
+                ),
+            }),
+            Layer.mock(ThreadManagement.ThreadManagementService)({
+              getThreadRecords: () =>
+                Effect.succeed({
+                  messages: [
+                    {
+                      id: MessageId.make("message:result"),
+                      runId: RunId.make("run:old"),
+                      text: "The task finished.",
+                      attachments: [],
+                      createdBy: "system",
+                      creationSource: "server",
+                      delegatedCompletion: { taskId: "task-1" },
+                    },
+                  ],
+                  runs: [{ id: RunId.make("run:old"), modelSelection: onCodex }],
+                } as never),
+              dispatch: (command) =>
+                Effect.suspend(() => {
+                  sent.push((command as { readonly modelSelection?: unknown }).modelSelection);
+                  return (command as { readonly modelSelection?: unknown }).modelSelection ===
+                    undefined
+                    ? Effect.succeed({ sequence: 1, storedEvents: [] } as never)
+                    : Effect.fail(
+                        new Orchestrator.OrchestratorDispatchError({
+                          commandId: command.commandId,
+                          commandType: command.type,
+                          cause: refusal,
+                        }),
+                      );
+                }),
+            }),
+            Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
+            Layer.mock(RunFinalizationService.RunFinalizationService)({}),
+            Layer.mock(CheckpointRollbackService.CheckpointRollbackServiceV2)({}),
+            Layer.mock(ProviderTurnStartService.ProviderTurnStartServiceV2)({}),
+            Layer.mock(RuntimeRequestService.RuntimeRequestServiceV2)({}),
+            Layer.mock(ThreadTitleRegenerationService.ThreadTitleRegenerationService)({}),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
+            Layer.mock(ProjectionMaintenance.ProjectionMaintenanceV2)({}),
+            ServerSettings.layerTest(),
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+        yield* executor.execute({
+          id: "effect:steer",
+          commandId: CommandId.make("command:steer"),
+          threadId,
+          request: {
+            type: "provider-turn.steer",
+            providerSessionId: ProviderSessionId.make("session:old"),
+            providerThreadId: ProviderThreadId.make("provider-thread:old"),
+            providerTurnId: ProviderTurnId.make("turn:done"),
+            messageId: MessageId.make("message:result"),
+          },
+          status: "running",
+          attemptCount: 1,
+          availableAt: now,
+          leaseOwner: "test-worker",
+          createdAt: now,
+          updatedAt: now,
+          completedAt: null,
+          lastError: null,
+        });
+      }).pipe(Effect.provide(layer));
+      // Refused on Codex, then sent on the thread's own agent: not retried until it's dropped.
+      assert.deepStrictEqual(sent, [onCodex, undefined]);
+    }),
 );

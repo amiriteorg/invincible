@@ -4406,6 +4406,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: command.threadId,
       });
     }
+    yield* refuseLimitedSwitch(command, command.toolOverrides, command.modelSelection.instanceId);
 
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
@@ -4820,6 +4821,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     if (command.type === "thread.model-selection.set" || command.type === "provider.switch")
       yield* refuseLimitedSwitch(command, thread.toolOverrides, command.modelSelection.instanceId);
+    if (command.type === "thread.tool-overrides.set")
+      yield* refuseLimitedSwitch(
+        command,
+        keptWall(thread.toolOverrides, command.toolOverrides),
+        thread.modelSelection.instanceId,
+      );
     if (
       command.type === "thread.pull-request.watch" &&
       command.watching &&
@@ -13723,6 +13730,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     const modelSelection = command.modelSelection ?? queuedRunModelSelection(projection, queuedRun);
+    if (command.modelSelection !== undefined)
+      yield* refuseLimitedSwitch(
+        command,
+        projection.thread.toolOverrides,
+        modelSelection.instanceId,
+      );
     yield* ensureGoalCommandSupported(
       command,
       { text: command.text, attachments: command.attachments ?? queuedMessage.attachments },

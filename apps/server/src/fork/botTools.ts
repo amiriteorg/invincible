@@ -22,6 +22,9 @@ export const isLimitedAtLaunch = isWalled;
 /** A move to a linked machine imports a thread without its switches, so a walled one isn't moved. */
 export const LIMITED_MOVE =
   "This thread's MCP servers were limited when it started, and a move to another machine wouldn't carry that limit.";
+/** The same, as a move departs: its wall may have come after the move was asked for. */
+export const LIMITED_DEPARTURE =
+  "This thread's MCP servers are limited, and a move to another machine wouldn't carry that limit.";
 
 const allowedOf = (overrides: ThreadToolOverrides | undefined) =>
   new Set(
@@ -220,6 +223,43 @@ export function mcpServersRefusal(
   );
 }
 
+const LIMITED_AGENT =
+  "This thread's MCP servers are limited, and only Invincible-Agent can hold that limit";
+
+/**
+ * A message the server sends for a walled thread on its own (a delegated result sent again after the steer missed its
+ * turn), with the agent it names refused by `limitedSwitchRefusal`: sent on the thread's own agent instead, as any
+ * message without one runs, and logged. Retried as it was, it would be refused until it was dropped.
+ */
+export const onOwnAgentIfLimited = <
+  C extends { readonly commandId: string; readonly modelSelection?: unknown },
+  A,
+  E,
+  R,
+>(threads: {
+  readonly dispatch: (command: C) => Effect.Effect<A, E, R>;
+}) => ({
+  dispatch: (command: C) =>
+    threads.dispatch(command).pipe(
+      Effect.catchIf(
+        (error) =>
+          command.modelSelection !== undefined &&
+          (error as { readonly _tag?: unknown })._tag === "OrchestratorDispatchError" &&
+          String((error as { readonly cause?: unknown }).cause).startsWith(LIMITED_AGENT),
+        () => {
+          const { modelSelection: _refused, ...rest } = command;
+          return Effect.logWarning("fork.walls.message-on-own-agent", {
+            commandId: command.commandId,
+          }).pipe(
+            Effect.andThen(
+              threads.dispatch({ ...rest, commandId: `${command.commandId}:own-agent` } as C),
+            ),
+          );
+        },
+      ),
+    ),
+});
+
 /**
  * Why a walled thread's work can't run on this agent, or null when it can: only on one that takes its MCP servers from
  * T3 alone (`holding`, which an agent it doesn't know fails too) does the wall have no hole in it. Settings that can't
@@ -247,7 +287,7 @@ const limitedAgentRefusal = Effect.fn("botTools.limitedAgentRefusal")(function* 
       : found === "unknown"
         ? `agent "${instanceId}" isn't configured on this server`
         : `agent "${instanceId}" (driver "${found.driver}") can load MCP servers of its own`;
-  return `This thread's MCP servers are limited, and only Invincible-Agent can hold that limit: ${why}. Run this thread's work on Invincible-Agent.`;
+  return `${LIMITED_AGENT}: ${why}. Run this thread's work on Invincible-Agent.`;
 });
 
 /** A walled thread's work, refused on an agent that can't hold its wall (`limitedAgentRefusal`). */

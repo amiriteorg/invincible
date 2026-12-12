@@ -45,7 +45,7 @@ import * as TaskFolders from "../../workspace/TaskFolders.ts";
 import { projectFolders } from "../../workspace/WorkspaceFolders.ts";
 import * as PeerForwarding from "../PeerForwarding.ts";
 import * as PeerLinks from "../PeerLinks.ts";
-import { isLimitedAtLaunch, LIMITED_MOVE } from "../../fork/botTools.ts";
+import { isLimitedAtLaunch, LIMITED_DEPARTURE, LIMITED_MOVE } from "../../fork/botTools.ts";
 import * as HandoffGit from "./HandoffGit.ts";
 
 /** What the thread there starts with, unless the move names its own. */
@@ -560,7 +560,7 @@ const make = Effect.gen(function* () {
       // Fork: a move asked for before the thread had its wall doesn't leave with it; one whose import is out is
       // confirmed as it was sent (apps/server/src/fork/botTools.ts).
       if (isLimitedAtLaunch(thread.toolOverrides) && handoff.confirmingImport !== true)
-        return yield* new ThreadHandoffError({ reason: "refused", message: LIMITED_MOVE });
+        return yield* new ThreadHandoffError({ reason: "refused", message: LIMITED_DEPARTURE });
       const projectId = yield* remoteProject(
         scope,
         handoff.environmentId,
