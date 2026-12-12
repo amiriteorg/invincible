@@ -1,5 +1,9 @@
 import * as DocumentText from "../../provider/DocumentText.ts";
-import { claudeMcpWall, claudeMcpWallHook } from "../../fork/claudeMcpWall.ts";
+import {
+  claudeMcpWall,
+  claudeMcpWallHook,
+  claudeMcpWallStartFailure,
+} from "../../fork/claudeMcpWall.ts";
 import {
   compactDynamicToolOutput,
   mcpToolResultOutput,
@@ -2139,7 +2143,7 @@ export const layerQueryRunner: Layer.Layer<
                             guidance: providerProcessExitGuidance(stderrTail),
                             cause,
                           })
-                        : cause,
+                        : (claudeMcpWallStartFailure(cause) ?? cause),
                   "fromAsyncIterable",
                 );
               }),

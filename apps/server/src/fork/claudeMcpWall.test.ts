@@ -1,16 +1,30 @@
 // A Claude Code thread launched with a narrowed MCP list (toolOverrides.mcpServers) gets a wall: strictMcpConfig drops
 // the project's and the user's own MCP config, and a PreToolUse hook denies any MCP tool whose server isn't on the
 // list T3 passed. In bypassPermissions, which T3 runs full-access threads in, canUseTool is never consulted; the hook is.
-// @effect-diagnostics nodeBuiltinImport:off -- the managed config's checks read real paths.
+// @effect-diagnostics nodeBuiltinImport:off -- the old Claude Code and the managed config's checks use real paths.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import type { HookCallback, HookInput } from "@anthropic-ai/claude-agent-sdk";
-import { ProviderInstanceId, type ModelSelection } from "@t3tools/contracts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import {
+  ProviderInstanceId,
+  ProviderSessionId,
+  ThreadId,
+  type ModelSelection,
+} from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
+import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+import { ProviderEventLoggers } from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as ClaudeAdapterV2 from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import * as PortScanner from "../preview/PortScanner.ts";
 import { onlyMcpServers } from "./botTools.ts";
 import { claudeMcpWall, claudeMcpWallHook, managedMcpConfigAt } from "./claudeMcpWall.ts";
 
@@ -202,5 +216,60 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         NodeFS.rmSync(dir, { recursive: true, force: true });
       }
     });
+  },
+);
+
+describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "a walled launch on a Claude Code too old to hold the wall",
+  () => {
+    const realQueryRunner = ClaudeAdapterV2.layerQueryRunner.pipe(
+      Layer.provide(PortScanner.layerTest),
+      Layer.provide(
+        Layer.succeed(ProviderEventLoggers, { native: undefined, canonical: undefined }),
+      ),
+      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
+    // Answers initialize as a CLI from before `onFailure` does: without `hook_on_failure_supported`.
+    const reply = `{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"commands":[],"models":[],"account":{}}}}`;
+    const oldCli = [
+      "read line",
+      `id=$(printf '%s' "$line" | sed 's/.*"request_id":"\\([^"]*\\)".*/\\1/')`,
+      `printf '${reply}\\n' "$id"`,
+      "cat >/dev/null",
+    ].join("\n");
+
+    it.effect("fails its turn with a message that says to update Claude Code", () =>
+      Effect.gen(function* () {
+        const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-old-claude-"));
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true })),
+        );
+        const cli = NodePath.join(dir, "claude");
+        NodeFS.writeFileSync(cli, `#!/bin/sh\n${oldCli}\n`, { mode: 0o755 });
+        const runner = yield* ClaudeAdapterV2.ClaudeAgentSdkQueryRunner;
+        const session = yield* runner.open({
+          threadId: ThreadId.make("thread-old-claude"),
+          providerSessionId: ProviderSessionId.make("session-old-claude"),
+          options: {
+            sessionId: "native-old-claude",
+            model: "claude-sonnet-4-6",
+            tools: [],
+            permissionMode: "bypassPermissions",
+            pathToClaudeCodeExecutable: cli,
+            strictMcpConfig: true,
+            hooks: { PreToolUse: [{ hooks: [claudeMcpWallHook(["github"])], onFailure: "block" }] },
+          },
+        });
+        const exit = yield* Stream.runDrain(session.messages).pipe(Effect.exit);
+        assert.isTrue(Exit.isFailure(exit));
+        const failure = Exit.isFailure(exit)
+          ? makeProviderFailure({ cause: exit.cause, class: "transport_error" }).message
+          : "";
+        assert.include(failure, "too old to hold");
+        assert.include(failure, "Update Claude Code");
+        // The SDK's own advice, to drop the hook's onFailure, isn't the user's to take.
+        assert.notInclude(failure, "onFailure");
+      }).pipe(Effect.scoped, Effect.provide(realQueryRunner)),
+    );
   },
 );
