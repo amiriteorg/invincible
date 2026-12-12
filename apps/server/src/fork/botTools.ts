@@ -157,7 +157,7 @@ export const refuseLimitedForward = (
  * Whether a caller's wall covers a thread it writes to: always without a wall; with one, only a thread walled at least as
  * tightly (its allowed servers all the caller's), since what it's told it runs with its own servers.
  */
-export const wallCovers = (
+const wallCovers = (
   caller: ThreadToolOverrides | undefined,
   target: ThreadToolOverrides | undefined,
 ) => {
