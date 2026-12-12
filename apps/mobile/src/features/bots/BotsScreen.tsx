@@ -155,29 +155,44 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
   const [editingRoom, setEditingRoom] = useState(false);
   const scrollOffsetRef = useRef<number | null>(null);
   const sendRowRef = useRef<ViewInstance>(null);
-  const restingOffsetRef = useRef<number | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the system keyboard so the room composer, Send included, scrolls above it
+  const sendBeforeScrollRef = useRef<{ y: number; height: number } | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the system keyboard so the room composer, Send included, scrolls above it and back
   useEffect(() => {
-    if (!editingRoom) return;
-    // Only when the keyboard covers Send: a scroll the short list doesn't need is left past its end when it hides.
-    const shown = Keyboard.addListener("keyboardDidShow", (event) =>
+    // Scrolls back by as far as the composer's scroll moved Send: the resting offset sits under the header's inset,
+    // which JS can't read, and no scroll event reports it before the first scroll.
+    const scrollBack = () => {
+      const before = sendBeforeScrollRef.current;
+      sendBeforeScrollRef.current = null;
+      if (before === null) return;
+      sendRowRef.current?.measureInWindow((_x, y) => {
+        const offset = scrollOffsetRef.current;
+        if (offset !== null && before.y > y) {
+          scrollRef.current?.scrollTo({ y: offset - (before.y - y), animated: true });
+        }
+      });
+    };
+    const hidden = Keyboard.addListener("keyboardDidHide", scrollBack);
+    if (!editingRoom) return () => hidden.remove();
+    // iPadOS's hide key leaves the shortcut bar, reported as a keyboard shown low on screen rather than hidden.
+    const shown = Keyboard.addListener("keyboardDidShow", (event) => {
+      const top = event.endCoordinates.screenY;
+      const before = sendBeforeScrollRef.current;
+      if (before !== null) {
+        if (top >= before.y + before.height) scrollBack();
+        return;
+      }
       sendRowRef.current?.measureInWindow((_x, y, _width, height) => {
-        if (y + height > event.endCoordinates.screenY) {
+        if (y + height > top) {
+          sendBeforeScrollRef.current = { y, height };
           scrollRef.current?.scrollToEnd({ animated: true });
         }
-      }),
-    );
-    return () => shown.remove();
-  }, [editingRoom]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a hidden keyboard leaves the list where the composer's scroll put it, past its end and under the bar; this puts it back
-  useEffect(() => {
-    const hidden = Keyboard.addListener("keyboardDidHide", () => {
-      const resting = restingOffsetRef.current;
-      restingOffsetRef.current = null;
-      if (resting !== null) scrollRef.current?.scrollTo({ y: resting, animated: true });
+      });
     });
-    return () => hidden.remove();
-  }, []);
+    return () => {
+      hidden.remove();
+      shown.remove();
+    };
+  }, [editingRoom]);
   const [stopping, setStopping] = useState<ReadonlySet<string>>(() => new Set());
   const [sending, setSending] = useState(false);
   const [draft, setDraftState] = useState("");
@@ -433,12 +448,7 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
                       style={{ height: bodyText.lineHeight * 4 }}
                       textStyle={textStyle}
                       onChangeText={setDraft}
-                      onFocus={() => {
-                        if (restingOffsetRef.current === null) {
-                          restingOffsetRef.current = scrollOffsetRef.current;
-                        }
-                        setEditingRoom(true);
-                      }}
+                      onFocus={() => setEditingRoom(true)}
                       onBlur={() => setEditingRoom(false)}
                       onSubmit={() => {
                         if (state.canSend && draftRef.current.trim() !== "")

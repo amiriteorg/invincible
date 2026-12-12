@@ -26,12 +26,17 @@ const own = () =>
   Object.fromEntries(Object.entries(process.env).filter(([name]) => !GIT_LOCATION.has(name)));
 
 // execGit throws a refusal (host-git.mjs) before git starts; in a promise's executor, it rejects that promise.
-const git = (cwd, args, env = own()) =>
+const git = (cwd, args, env = own(), deadlineMs = undefined) =>
   new Promise((resolve, reject) =>
-    execGit(cwd, args, env, (error, stdout, stderr) =>
-      error
-        ? reject(new Error(`git ${args[0]}: ${(stderr || error.message).trim()}`))
-        : resolve(stdout.trim()),
+    execGit(
+      cwd,
+      args,
+      env,
+      (error, stdout, stderr) =>
+        error
+          ? reject(new Error(`git ${args[0]}: ${(stderr || error.message).trim()}`))
+          : resolve(stdout.trim()),
+      deadlineMs,
     ),
   );
 
@@ -142,28 +147,187 @@ async function madeBefore({ project, path, branch, commit }) {
  * repository's worktrees are made one at a time in `worktreePool(project)`: git's `worktree add` fills a new worktree's
  * admin files after making them, and another git process reading them meanwhile fails ("failed to read .../commondir").
  */
-export async function addWorktree({ project, path, branch, base, track = true }) {
+export async function addWorktree({
+  project,
+  path,
+  branch,
+  base,
+  track = true,
+  deadlineMs = undefined,
+}) {
   if (await madeBefore({ project, path, branch, commit: `origin/${base}` })) return;
   await git(project, ["fetch", "--quiet", "origin", base]);
-  await git(project, [
-    "worktree",
-    "add",
-    "--quiet",
-    ...(track ? [] : ["--no-track"]),
-    "-b",
-    branch,
+  await addOrUndo({
+    project,
     path,
-    `origin/${base}`,
-  ]);
+    branch,
+    deadlineMs,
+    args: [
+      "worktree",
+      "add",
+      "--quiet",
+      ...(track ? [] : ["--no-track"]),
+      "-b",
+      branch,
+      path,
+      `origin/${base}`,
+    ],
+  });
 }
 
 /**
  * A new worktree at `path` on a new `branch`, from `commit`, which the repository has: a team part's base. Safe to run
  * again: one its step made before a restart is reused. Made one at a time per repository in `worktreePool(project)`.
  */
-export async function addWorktreeAt({ project, path, branch, commit }) {
+export async function addWorktreeAt({ project, path, branch, commit, deadlineMs = undefined }) {
   if (await madeBefore({ project, path, branch, commit })) return;
-  await git(project, ["worktree", "add", "--quiet", "-b", branch, path, commit]);
+  await addOrUndo({
+    project,
+    path,
+    branch,
+    deadlineMs,
+    args: ["worktree", "add", "--quiet", "-b", branch, path, commit],
+  });
+}
+
+// core.ignorecase's value in the repository at `cwd`: unset, git's default, is false.
+const ignoresCase = (cwd) =>
+  new Promise((resolve, reject) =>
+    execGit(
+      cwd,
+      ["config", "--type=bool", "--get", "core.ignorecase"],
+      own(),
+      (error, stdout, stderr) =>
+        error === null
+          ? resolve(stdout.trim() === "true")
+          : error.code === 1
+            ? resolve(false)
+            : reject(new Error(`git config: ${(stderr || error.message).trim()}`)),
+    ),
+  );
+
+/**
+ * Whether the repository at `project` has a worktree registered at `path`, its folder there or not, as git matches a
+ * path to one (fspathcmp): by ASCII letters in either case where core.ignorecase is set.
+ */
+async function registered(project, path) {
+  let parent = NodePath.dirname(path);
+  try {
+    parent = NodeFS.realpathSync(parent);
+  } catch {
+    // Gone: git registered the path as it was given.
+  }
+  const fold = (await ignoresCase(project))
+    ? (text) => text.replace(/[A-Z]+/g, (letters) => letters.toLowerCase())
+    : (text) => text;
+  const forms = new Set(
+    [NodePath.resolve(path), NodePath.join(parent, NodePath.basename(path))].map(fold),
+  );
+  return (await git(project, ["worktree", "list", "--porcelain", "-z"]))
+    .split("\0")
+    .some(
+      (field) => field.startsWith("worktree ") && forms.has(fold(field.slice("worktree ".length))),
+    );
+}
+
+/**
+ * `git worktree add` (`args`), making `branch` and the worktree at `path`, where nothing is. Stopped at its deadline,
+ * by a signal git's own cleanup can't catch, it leaves the worktree half-made and locked, and the branch made: on a
+ * failure what this add made goes, so the step can run again, and nothing else. A worktree already registered at `path`
+ * (one locked, its folder moved away) and a branch already there are another's.
+ */
+async function addOrUndo({ project, path, branch, args, deadlineMs }) {
+  const hadBranch = await yes(project, [
+    "rev-parse",
+    "--verify",
+    "--quiet",
+    `refs/heads/${branch}`,
+  ]);
+  const hadWorktree = await registered(project, path);
+  // Anything there, a link that names nothing too, which existsSync would take for nothing.
+  const hadFolder = NodeFS.lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+  try {
+    await git(project, args, own(), deadlineMs);
+  } catch (error) {
+    let left = null;
+    if (!hadWorktree) {
+      // Forced twice: git locks a worktree while it fills it, and one --force stops at a lock.
+      const removed = await git(project, ["worktree", "remove", "--force", "--force", path]).then(
+        () => true,
+        () => false,
+      );
+      if (!removed && !hadFolder) {
+        left = await unmade(project, path).catch(
+          (cleanup) =>
+            `what the add left at ${path} can't be removed: ${cleanup.message ?? cleanup}`,
+        );
+      }
+    }
+    // A branch git still holds locked (killed holding it) stays, and is said: its lock is git's to take back.
+    const unbranched = hadBranch
+      ? null
+      : await git(project, ["branch", "-D", branch]).then(
+          () => null,
+          (failure) => `the branch ${branch} it made can't be deleted: ${failure.message}`,
+        );
+    const said = [left, unbranched].filter((one) => one !== null);
+    if (said.length > 0) throw new Error([error.message, ...said].join("\n"), { cause: error });
+    throw error;
+  }
+}
+
+// The most of an admin entry's gitdir `unmade` reads: a path, as git writes one, is far less.
+const GITDIR_BYTES = 8192;
+
+/**
+ * `path`'s text, at most GITDIR_BYTES of it, where it's a regular file: opened with no link followed and no wait, as the
+ * VM writes a routed repository's admin entries (a FIFO holds a plain read for a writer that never comes). Null else.
+ */
+function smallFile(path) {
+  let fd;
+  try {
+    fd = NodeFS.openSync(
+      path,
+      NodeFS.constants.O_RDONLY | NodeFS.constants.O_NONBLOCK | NodeFS.constants.O_NOFOLLOW,
+    );
+  } catch {
+    return null;
+  }
+  try {
+    if (!NodeFS.fstatSync(fd).isFile()) return null;
+    const text = Buffer.alloc(GITDIR_BYTES);
+    return text.subarray(0, NodeFS.readSync(fd, text, 0, GITDIR_BYTES, 0)).toString("utf8");
+  } catch {
+    return null;
+  } finally {
+    NodeFS.closeSync(fd);
+  }
+}
+
+/**
+ * What an add killed before git wrote the worktree's .git leaves, which git can't remove: the admin entry naming `path`,
+ * and the folder there, empty as git made it, removed by name (neither was there before the add). A folder with
+ * something in it may be another's, made since: it stays, and is said. Null once gone.
+ */
+async function unmade(project, path) {
+  const admins = NodePath.join(await commonDir(project), "worktrees");
+  const named = new Set([
+    NodePath.join(NodePath.resolve(path), ".git"),
+    NodePath.join(NodeFS.realpathSync(NodePath.dirname(path)), NodePath.basename(path), ".git"),
+  ]);
+  for (const name of NodeFS.existsSync(admins) ? NodeFS.readdirSync(admins) : []) {
+    const gitdir = smallFile(NodePath.join(admins, name, "gitdir"))?.trim();
+    if (gitdir !== undefined && named.has(gitdir))
+      NodeFS.rmSync(NodePath.join(admins, name), { recursive: true, force: true });
+  }
+  try {
+    NodeFS.rmdirSync(path);
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    if (error.code !== "ENOTEMPTY" && error.code !== "EEXIST") throw error;
+    return `${path} has something in it, which may be another's, made since: it stays`;
+  }
+  return null;
 }
 
 /**

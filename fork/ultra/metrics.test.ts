@@ -34,6 +34,14 @@ CREATE TABLE orchestration_v2_projection_provider_threads (
   provider_session_id TEXT, status TEXT NOT NULL, first_run_ordinal INTEGER, last_run_ordinal INTEGER,
   updated_at TEXT NOT NULL, payload_json TEXT NOT NULL);
 CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, created_at TEXT, name TEXT);
+CREATE TABLE workflow_steps (
+  run_id TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL,
+  detail TEXT, thread_id TEXT, started_at TEXT NOT NULL, ended_at TEXT, environment_id TEXT, result_json TEXT,
+  said TEXT, turn_id TEXT, PRIMARY KEY (run_id, name));
+CREATE TABLE workflow_waits (
+  run_id TEXT NOT NULL, name TEXT NOT NULL, workflow TEXT NOT NULL, token TEXT NOT NULL, key TEXT,
+  schema_json TEXT NOT NULL, request_json TEXT, deadline TEXT, opened_at TEXT NOT NULL, signalled_at TEXT,
+  watch_json TEXT, woke_json TEXT, PRIMARY KEY (run_id, name));
 `;
 
 const at = (day: string, time: string) => `2026-${day}T${time}:00.000Z`;
@@ -345,6 +353,82 @@ function snapshot(options: { readonly drop?: string; readonly noCreatedBy?: bool
   providerThread("p5", "t2", "session-4", { amount: 9, currency: "EUR" });
   providerThread("p6", "t4", "session-5", { amount: 50, currency: "USD" });
   providerThread("p7", "t6", "session-6", { amount: 100, currency: "USD" });
+  // A workflow's questions: answered (by a person or an agent, not told apart), expired, withdrawn, open, out of the
+  // window. A wait is deleted before its step completes (apps/server/src/workflows/workflow.ts), so a kind comes from
+  // the step's name alone: the waits below, of steps that also completed, mustn't count.
+  const insertStep = db.prepare(
+    "INSERT INTO workflow_steps VALUES (?, ?, ?, ?, 1, ?, NULL, ?, ?, NULL, ?, NULL, NULL)",
+  );
+  const insertWait = db.prepare(
+    "INSERT INTO workflow_waits VALUES (?, ?, 'team', ?, NULL, '{}', ?, NULL, ?, NULL, NULL, NULL)",
+  );
+  const answered = (choice: string) =>
+    JSON.stringify({
+      choice,
+      reason: `${SECRET} reason`,
+      answeredBy: `${SECRET} person`,
+      answeredAt: at("12-05", "11:00"),
+    });
+  const step = (
+    run: string,
+    name: string,
+    kind: string,
+    status: string,
+    endedAt: string | null,
+    result: string | null,
+  ) =>
+    insertStep.run(
+      `${SECRET}-${run}`,
+      name,
+      kind,
+      status,
+      `${SECRET} detail`,
+      at("12-01", "08:00"),
+      endedAt,
+      result,
+    );
+  step("w1", "gate/1/after/1", "ask", "completed", at("12-05", "11:00"), answered("retry"));
+  step("w1", "t2/stall/ask", "ask", "completed", at("12-05", "12:00"), answered("go on"));
+  step("w2", "ready", "ask", "completed", at("12-04", "11:00"), answered("leave it to you"));
+  step("w3", `${SECRET}-question`, "ask", "completed", at("12-03", "11:00"), answered("yes"));
+  insertWait.run(
+    `${SECRET}-w3`,
+    `${SECRET}-question`,
+    `${SECRET}-token`,
+    JSON.stringify({
+      title: `${SECRET} question title`,
+      choices: ["yes"],
+      kind: "spend",
+    }),
+    at("12-03", "10:00"),
+  );
+  step("w3", `${SECRET}-other`, "ask", "completed", at("12-03", "12:00"), answered("yes"));
+  // A kind the script doesn't know is the workflow's own text: it counts as other, and is never printed.
+  step("w3", "ask/1", "ask", "completed", at("12-03", "13:00"), answered("yes"));
+  insertWait.run(
+    `${SECRET}-w3`,
+    "ask/1",
+    `${SECRET}-token-2`,
+    JSON.stringify({
+      title: `${SECRET} question title`,
+      choices: ["yes"],
+      kind: `${SECRET}-kind`,
+    }),
+    at("12-03", "12:30"),
+  );
+  step("w4", "split/2/ask", "ask", "completed", at("12-02", "11:00"), null);
+  step(
+    "w4",
+    "split/3/ask",
+    "ask",
+    "completed",
+    at("12-02", "12:00"),
+    JSON.stringify({ withdrawn: true }),
+  );
+  step("w4", "split/4/ask", "ask", "running", null, null);
+  step("w4", "split/5/ask", "ask", "completed", at("12-02", "13:00"), `not json ${SECRET}`);
+  step("w5", "after/1", "ask", "completed", at("11-20", "11:00"), answered("retry"));
+  step("w5", "after/1/note", "step", "completed", at("12-05", "11:00"), answered("retry"));
   const insertMigration = db.prepare("INSERT INTO effect_sql_migrations VALUES (?, ?, ?)");
   for (const id of [1, 2, 129]) insertMigration.run(id, at("11-01", "08:00"), `migration ${id}`);
   if (options.drop !== undefined) db.exec(options.drop);
@@ -370,18 +454,21 @@ NodeTest.test("prints the loop's numbers for the week to the snapshot's newest t
         "completed tasks, B (last run completed in the window, then an hour without one): 2",
         "task families at work in the window that neither counts: 2",
         "stale runs (never ended, asked for over a day before the window's end): 1",
-        "interventions: 6 = 3 prompts from a person + 3 waits on a person (command 1, mcp-elicitation 1, user_input 1)",
-        "interventions per completed task, A: 6 / 3 = 2.00",
-        "interventions per completed task, B: 6 / 2 = 3.00",
+        "interventions: 12 = 3 prompts from a person + 3 waits on a person (command 1, mcp-elicitation 1, user_input 1)" +
+          " + 6 answered asks (a person or an agent, not told apart) (checks 1, merge 1, other 2, question 1, stall 1)",
+        "workflow asks that expired unanswered: 1",
+        "interventions per completed task, A: 12 / 3 = 4.00",
+        "interventions per completed task, B: 12 / 2 = 6.00",
         "agent minutes unattended: 265",
-        "minutes unattended per intervention: 265 / 6 = 44.2",
+        "minutes unattended per intervention: 265 / 12 = 22.1",
         "automatic wakes from pull request watches: 1",
         "merged tasks: 2 (1 reports a cost in USD, 1 doesn't)",
         "$ per merged task: 4.50 / 1 = 4.50 (USD, of those that report a cost)",
-        "rows left out, their payload not JSON: 1",
+        "rows left out, their payload not JSON: 2",
         "cost: each agent session at its highest reported cumulative cost, once; a task's sessions added up",
         "not counted: an agent answering a request with t3_pending_request counts as a person; a person's Stop or rollback" +
           " is no intervention, and a rolled-back run's work is left out; only ACP agents report a cost",
+        "an ask's kind: its step's name as fork/workflows names it, else other",
         "",
       ].join("\n"),
     );
@@ -405,8 +492,10 @@ NodeTest.test("reads only the columns and JSON paths it names, never a payload w
     .filter((text) => /\bSELECT\b/i.test(text))
     .join("\n");
   NodeAssert.ok(sql.includes("FROM orchestration_v2_projection_messages"), "the queries are found");
+  NodeAssert.ok(sql.includes("FROM workflow_steps"), "the asks' query is found");
   const paths = new Set([...sql.matchAll(/'(\$[^']*)'/g)].map((match) => match[1]));
   NodeAssert.deepEqual([...paths].sort(), [
+    "$.choice",
     "$.contextUsage.cost.amount",
     "$.contextUsage.cost.currency",
     "$.createdBy",
@@ -424,20 +513,37 @@ NodeTest.test("reads only the columns and JSON paths it names, never a payload w
     "$.snapshot.mergedAt",
     "$.snapshot.state",
     "$.startedAt",
+    "$.withdrawn",
     "$.workStartedAt",
   ]);
   // A payload is only ever an argument of SQLite's JSON functions, and json_each's rows only of json_extract.
-  for (const match of sql.matchAll(/payload_json/g)) {
-    NodeAssert.match(
-      sql.slice(Math.max(0, match.index - 20), match.index),
-      /(?:json_extract|json_type|json_valid|json_each)\($/,
-      `payload_json at ${match.index}`,
+  // Or only asked whether there is one: an ask that expired has no result.
+  for (const match of sql.matchAll(/payload_json|result_json|request_json/g)) {
+    const before = sql.slice(Math.max(0, match.index - 20), match.index);
+    const after = sql.slice(match.index + match[0].length, match.index + match[0].length + 9);
+    NodeAssert.ok(
+      /(?:json_extract|json_type|json_valid|json_each)\((?:[a-z]\.)?$/.test(before) ||
+        after === " IS NULL\n",
+      `${match[0]} at ${match.index}`,
     );
   }
+  NodeAssert.ok(!sql.includes("workflow_waits"), "an ask's wait is gone by the time it completes");
   for (const match of sql.matchAll(/\bp\.value\b/g)) {
     NodeAssert.match(sql.slice(Math.max(0, match.index - 20), match.index), /json_extract\($/);
   }
-  for (const word of ["search_text", "title", "answers", "feedback", "$.text", "SELECT *", ".*"]) {
+  for (const word of [
+    "search_text",
+    "title",
+    "answers",
+    "feedback",
+    "$.text",
+    "$.answeredBy",
+    "$.reason",
+    "detail",
+    "said",
+    "SELECT *",
+    ".*",
+  ]) {
     NodeAssert.ok(!sql.includes(word), word);
   }
 });
@@ -478,5 +584,79 @@ NodeTest.test(
     } finally {
       unnamed.done();
     }
+  },
+);
+
+// Every question fork/workflows asks, where it asks it, and the step names it asks under at run time. An ended run's
+// wait is gone, so metrics.py tells an ask's kind from its step's name alone: a new ask, or a new name for one, must
+// come here and to its table, or it would count as "other" without anyone noticing.
+const ASKS: ReadonlyArray<{
+  readonly file: string;
+  readonly kind: string;
+  readonly names: ReadonlyArray<string>;
+}> = [
+  { file: "bot.ts", kind: "spend", names: ["spend"] },
+  { file: "bot.ts", kind: "question", names: ["ask/1", "ask/12"] },
+  { file: "lib/breaker.mjs", kind: "stall", names: [] },
+  { file: "lib/deliver.mjs", kind: "merge", names: ["ready"] },
+  { file: "lib/gate.mjs", kind: "checks", names: ["after/1", "gate/2/after/3", "check/after/1"] },
+  {
+    file: "lib/spend.mjs",
+    kind: "spend",
+    names: ["t1/spend/ask", "split/spend/ask", "split/2/ask"],
+  },
+  { file: "lib/spend.mjs", kind: "spend", names: ["parts/ceiling/1/ask", "parts/budget/3/ask"] },
+  { file: "pr-loop.ts", kind: "stall", names: ["t4/stall/ask"] },
+  { file: "team.ts", kind: "stall", names: ["t4/stall/ask", "parts/stall/2/ask"] },
+  { file: "team.ts", kind: "checks", names: ["checks/after/2"] },
+  {
+    file: "team.ts",
+    kind: "conflict",
+    names: ["merge/p1/conflict/2", "merge/p2/3/again/1/conflict/1"],
+  },
+];
+
+NodeTest.test(
+  "tells every ask fork/workflows makes by its declared kind, from its step's name",
+  () => {
+    const root = NodePath.join(import.meta.dirname, "..", "workflows");
+    const found: Array<string> = [];
+    const walk = (dir: string) => {
+      for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
+        const path = NodePath.join(dir, entry.name);
+        if (entry.isDirectory()) walk(path);
+        else if (/\.(?:ts|mjs)$/.test(entry.name) && !/\.test\.|\.d\.m?ts$/.test(entry.name)) {
+          const source = NodeFS.readFileSync(path, "utf8");
+          for (const call of source.matchAll(/(?<!function )\b(T3\.ask|ask|askStall)\(/g)) {
+            const kind =
+              call[1] === "askStall"
+                ? "stall"
+                : (/\bkind: "([^"]+)"/.exec(source.slice(call.index, call.index + 400))?.[1] ??
+                  "none");
+            found.push(`${NodePath.relative(root, path)} ${kind}`);
+          }
+        }
+      }
+    };
+    walk(root);
+    NodeAssert.deepEqual(found.sort(), ASKS.map((ask) => `${ask.file} ${ask.kind}`).sort());
+    const names = ASKS.flatMap((ask) => ask.names.map((name) => ({ name, kind: ask.kind })));
+    const told = NodeChildProcess.spawnSync(
+      "python3",
+      [
+        "-I",
+        "-c",
+        "import json, runpy, sys\n" +
+          "kind = runpy.run_path(sys.argv[1])['ask_kind']\n" +
+          "print(json.dumps([kind(name) for name in json.load(sys.stdin)]))",
+        SCRIPT,
+      ],
+      { input: JSON.stringify(names.map((each) => each.name)), encoding: "utf8" },
+    );
+    NodeAssert.equal(told.stderr, "");
+    NodeAssert.deepEqual(
+      JSON.parse(told.stdout).map((kind: string, at: number) => `${names[at]!.name} ${kind}`),
+      names.map((each) => `${each.name} ${each.kind}`),
+    );
   },
 );
