@@ -91,3 +91,27 @@ export const refuseLimitedThread = (
         }),
       )
     : Effect.void;
+
+/**
+ * A walled thread's new switches, as `thread.tool-overrides.set` stores them: a client, such as a tools panel that knows
+ * nothing of the wall, may narrow it (allowed names it leaves out, or switches off) but never drop or widen it.
+ */
+export function keptWall(
+  current: ThreadToolOverrides | undefined,
+  next: ThreadToolOverrides,
+): ThreadToolOverrides {
+  if (!isWalled(current)) return next;
+  const allowed = allowedOf(current);
+  const asked = allowedOf(next);
+  const narrowed = isWalled(next) ? [...allowed].filter((name) => asked.has(name)) : [...allowed];
+  return {
+    ...next,
+    mcpServers: {
+      ...Object.fromEntries(
+        Object.entries(next.mcpServers ?? {}).filter(([key]) => !key.startsWith("*")),
+      ),
+      [LIMITED_AT_LAUNCH]: false,
+      ...Object.fromEntries(narrowed.map((name) => [`${ALLOWED}${name}`, true])),
+    },
+  };
+}

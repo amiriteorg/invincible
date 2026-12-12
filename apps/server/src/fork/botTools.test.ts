@@ -1,7 +1,10 @@
 import { assert, it } from "@effect/vitest";
 import {
+  CommandId,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
   type ThreadToolOverrides,
@@ -23,6 +26,15 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as Projects from "../project/ProjectService.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as Settings from "../serverSettings.ts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { resolveAgentTools } from "../mcp/resolveAgentTools.ts";
 import { narrowed, onlyMcpServers } from "./botTools.ts";
 
@@ -159,3 +171,74 @@ it("walls on walls only narrow: a server is allowed only if both allow it", () =
   assert.include(both.mcpServers, { "*allowed:github": true });
   assert.notProperty(both.mcpServers, "*allowed:search");
 });
+
+// The orchestrator as upstream's control-reads test builds it: a database in memory, no provider process.
+const orchestratorLayer = (() => {
+  const instanceId = ProviderInstanceId.make("codex");
+  const adapter = {
+    instanceId,
+    driver: ProviderDriverKind.make("codex"),
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+    planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+    openSession: () => Effect.die("No provider process needed"),
+  } as ProviderAdapter.ProviderAdapterV2["Service"];
+  const database = SqlitePersistence.layerMemory;
+  return Layer.mergeAll(
+    database,
+    ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(database)),
+    EffectOutbox.layer.pipe(Layer.provide(database)),
+    ProviderReplayHarness.layerWithRegistry(
+      { name: "tool-wall" },
+      ProviderAdapterRegistry.layerFromAdapters([adapter]),
+      { databaseLayer: database, runEffectWorker: false },
+    ),
+  );
+})();
+
+it.effect("a client's new switches narrow a walled thread's wall, and never drop or widen it", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:walled");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-walled"),
+      threadId,
+      projectId: ProjectId.make("project:walled"),
+      title: "Walled",
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.1-codex" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      toolOverrides: onlyMcpServers({ mcpServers: servers }, ["github", "search"]),
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const set = (commandId: string, mcpServers: Record<string, boolean>) =>
+      orchestrator.dispatch({
+        type: "thread.tool-overrides.set",
+        commandId: CommandId.make(commandId),
+        threadId,
+        toolOverrides: { mcpServers },
+      });
+    const wall = Effect.map(projections.getThreadProjection(threadId), ({ thread }) =>
+      Object.entries(thread.toolOverrides?.mcpServers ?? {}).filter(([name]) =>
+        name.startsWith("*"),
+      ),
+    );
+    // A tools panel that knows nothing of the wall, adding a server of its own: the wall stays as it was.
+    yield* set("panel", { mail: true, "*allowed:mail": true });
+    assert.sameDeepMembers(yield* wall, [
+      ["*limited-at-launch", false],
+      ["*allowed:github", true],
+      ["*allowed:search", true],
+    ]);
+    // One that narrows it: search is no longer allowed.
+    yield* set("narrow", { "*limited-at-launch": false, "*allowed:github": true });
+    assert.sameDeepMembers(yield* wall, [
+      ["*limited-at-launch", false],
+      ["*allowed:github", true],
+    ]);
+  }).pipe(Effect.provide(orchestratorLayer)),
+);
