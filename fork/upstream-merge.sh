@@ -104,10 +104,15 @@ if [ "${1:-}" = --check ]; then
     if [ -n "$ref" ] && git rev-parse --verify --quiet "$ref^{commit}" > /dev/null; then main=$ref && break; fi
   done
   if [ -n "$main" ] && [ "$(git rev-parse HEAD)" != "$(git rev-parse "$main^{commit}")" ]; then
-    read -r files changed < <(git diff --numstat "$main...HEAD" | awk '{f++; if ($1 != "-") n += $1 + $2} END {print f + 0, n + 0}')
-    echo "branch size: $changed lines changed in $files file$([ "$files" = 1 ] || echo s) against $main"
-    if [ "$changed" -gt 600 ] || [ "$files" -gt 10 ]; then
-      echo "  over the split line (600 lines or 10 files): split it before opening a pull request, one idea each"
+    # A diff that fails (a blob a partial clone hasn't fetched) is no size, not zero.
+    if numstat=$(git diff --numstat "$main...HEAD" 2> /dev/null); then
+      read -r files changed < <(printf '%s\n' "$numstat" | awk 'NF {f++; if ($1 != "-") n += $1 + $2} END {print f + 0, n + 0}')
+      echo "branch size: $changed lines changed in $files file$([ "$files" = 1 ] || echo s) against $main"
+      if [ "$changed" -gt 600 ] || [ "$files" -gt 10 ]; then
+        echo "  over the split line (600 lines or 10 files): split it before opening a pull request, one idea each"
+      fi
+    else
+      echo "branch size: unavailable (git diff against $main failed)"
     fi
   fi
 fi

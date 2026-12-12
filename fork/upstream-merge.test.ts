@@ -223,6 +223,26 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "--check says a branch's size is unavailable when git can't diff it, not zero",
+  () => {
+    const { fork } = world({ ...EDITS, reviewed: {} });
+    write(fork, { "fork/notes.txt": lines(1, 40) });
+    git(fork, "add", "-A");
+    git(fork, "commit", "-qm", "notes on main");
+    git(fork, "checkout", "-q", "-b", "small");
+    write(fork, { "fork/notes.txt": lines(1, 40, { 1: "changed" }) });
+    git(fork, "add", "-A");
+    git(fork, "commit", "-qm", "a small change");
+    // The base's copy of the changed file is gone, as an unfetched blob of a partial clone is.
+    const blob = git(fork, "rev-parse", "main:fork/notes.txt");
+    NodeFS.rmSync(NodePath.join(fork, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+    const result = merge(fork, "--check");
+    NodeAssert.match(result.stdout, /^branch size: unavailable \(git diff against main failed\)$/m);
+    NodeAssert.doesNotMatch(result.stdout, /^branch size: 0 lines/m);
+  },
+);
+
+NodeTest.test(
   "--check measures against the fork's remote main, not a stale local main a checkout kept from upstream",
   () => {
     const { up, fork } = world({ ...EDITS, reviewed: {} });
