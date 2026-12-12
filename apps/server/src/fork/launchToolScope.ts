@@ -50,7 +50,7 @@ export class InProcessLaunch extends Context.Service<
 >()("t3/fork/launchToolScope/InProcessLaunch") {}
 
 /** The MCP servers a launch running under it may have, by name; none set outside a scoped launch. */
-export const RequestedMcpServers = Context.Reference<ReadonlyArray<string> | undefined>(
+const RequestedMcpServers = Context.Reference<ReadonlyArray<string> | undefined>(
   "t3/fork/launchToolScope/RequestedMcpServers",
   { defaultValue: () => undefined },
 );

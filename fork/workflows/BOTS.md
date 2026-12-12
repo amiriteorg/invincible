@@ -264,6 +264,10 @@ be skipped without a word. `"mcp": []` is no servers at all. A thread so limited
 name to widen its own.
 Without `tools`, a task gets the project's servers, as before.
 
+`tools` governs the MCP servers in the project's settings only. Servers a provider loads from its own profile or config
+aren't turned off by it (Antigravity's profile catalog, for one), so `"mcp": []` doesn't make such a provider's task
+tool-free.
+
 ## Spend
 
 The day's cap is `budget.dayUsd`, $5 unless set; the task's cap, `budget.taskUsd`, $1 unless set. The day is the UTC

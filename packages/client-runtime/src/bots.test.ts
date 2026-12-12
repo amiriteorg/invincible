@@ -197,6 +197,35 @@ describe("client-runtime bots helpers", () => {
     }
   });
 
+  it("keeps a bot's tools on Edit, an empty list as empty, and adds none to a bot without them", () => {
+    const saved = {
+      name: "docs",
+      project: "/repos/web",
+      agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true as const },
+      instructions: "Original instructions.",
+      base: "main",
+      deliver: "answer" as const,
+      budget: { taskUsd: 1, dayUsd: 5 },
+      listen: true,
+    };
+    const claude = { driver: "claudeAgent", instanceId: ProviderInstanceId.make("claudeAgent") };
+    const edited = (
+      record: typeof saved & { readonly tools?: { readonly mcp: ReadonlyArray<string> } },
+    ) =>
+      botDraftToRecordInput(
+        { ...draftFromBotRecord(record), instructions: "Updated instructions." },
+        "/repos/web",
+        claude,
+      );
+
+    const none = edited({ ...saved, tools: { mcp: [] } });
+    expect(none.ok && none.record.tools).toEqual({ mcp: [] });
+    const some = edited({ ...saved, tools: { mcp: ["github"] } });
+    expect(some.ok && some.record.tools).toEqual({ mcp: ["github"] });
+    const absent = edited(saved);
+    expect(absent.ok && "tools" in absent.record).toBe(false);
+  });
+
   it("changes botsListRefreshSignature when a cancelled bot run updates updatedAt after onEnd accounting", () => {
     const before = botsListRefreshSignature({
       definition: { revision: 3 },
