@@ -209,9 +209,6 @@ export const ListingMemory = Context.Reference<number>("t3/fork/HostCheckpoints/
   defaultValue: () => 1024 * 1024 * 1024,
 });
 
-// The most of the VM's packed-refs a worktree's branch is looked up in: a project's refs take far less.
-const PACKED_REFS_BYTES = 1024 * 1024;
-
 /** Whether `name`, after refs/heads/, is a branch's name as git takes one (check-ref-format): no `..` walks out of it. */
 const branchName = (name: string) =>
   name !== "@" &&
@@ -220,33 +217,17 @@ const branchName = (name: string) =>
   name.split("/").every((part) => part !== "" && !part.startsWith(".") && !part.endsWith(".lock"));
 
 /**
- * The commit a linked worktree's HEAD names, its admin folder `admin`'s, read as data: a full object id, or `ref:
- * refs/heads/<name>` resolved from the loose ref in `common`, then its packed-refs, each bounded, no link followed. Null
- * for anything else. The VM writes all of it: its caller takes the commit only where the host's repository has it.
+ * What a linked worktree's HEAD, its admin folder `admin`'s, names, read as data where it's inside `common`, the VM's
+ * .git, as opened: a full object id, or for `ref: refs/heads/<name>` the VM's branch as the host fetched it
+ * (refs/invz/vm/heads/<name>), never the VM's own ref file. Null for anything else; its caller resolves it in the host's
+ * repository alone.
  */
-function claimedHead(admin: string, common: string, ids: RegExp) {
-  const head = small(NodePath.join(admin, "HEAD"))?.replace(/\n$/, "");
+export function claimedHead(admin: string, common: string, ids: RegExp) {
+  const head = small(NodePath.join(admin, "HEAD"), 4096, common)?.replace(/\n$/, "");
   if (head === undefined) return null;
   if (ids.test(head)) return head;
   const branch = /^ref: refs\/heads\/(.+)$/.exec(head)?.[1];
-  if (branch === undefined || !branchName(branch)) return null;
-  const parts = ["refs", "heads", ...branch.split("/")];
-  for (let at = 1; at < parts.length; at++) {
-    const stat = NodeFS.lstatSync(NodePath.join(common, ...parts.slice(0, at)), {
-      throwIfNoEntry: false,
-    });
-    if (stat === undefined) break;
-    if (!stat.isDirectory()) return null;
-  }
-  const loose = small(NodePath.join(common, ...parts))?.replace(/\n$/, "");
-  if (loose !== undefined) return ids.test(loose) ? loose : null;
-  const packed = small(NodePath.join(common, "packed-refs"), PACKED_REFS_BYTES) ?? "";
-  const named = `refs/heads/${branch}`;
-  const id = packed
-    .split("\n")
-    .map((line) => line.split(" "))
-    .find(([, ref]) => ref === named)?.[0];
-  return id !== undefined && ids.test(id) ? id : null;
+  return branch !== undefined && branchName(branch) ? `refs/invz/vm/heads/${branch}` : null;
 }
 
 /** The first lines of what git said: a refusal shows a few of the names a VM chose, never all of them. */
@@ -626,26 +607,23 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
               },
             );
           }
-          // A worktree of the project's own: its HEAD's commit, as it names it, where the host's repository has it.
-          const admin = worktreeAdminOf(place.at, place.route);
-          const claimed =
-            admin === null
+          // A worktree of the project's own: the commit its HEAD names, where the host's repository has it. Read where
+          // its folder is known as the kernel opened it (claimedHead), on Linux alone.
+          const ids = format === "sha1" ? /^[0-9a-f]{40}$/ : /^[0-9a-f]{64}$/;
+          const admin = platform === "linux" ? worktreeAdminOf(place.at, place.route) : null;
+          const claimed = admin === null ? null : claimedHead(admin, place.route.git, ids);
+          const resolved =
+            claimed === null
               ? null
-              : claimedHead(
-                  admin,
-                  place.route.git,
-                  format === "sha1" ? /^[0-9a-f]{40}$/ : /^[0-9a-f]{64}$/,
-                );
-          const head =
-            claimed !== null &&
-            (yield* ran(call, place.gitDir, [
-              "cat-file",
-              "-e",
-              "--end-of-options",
-              `${claimed}^{commit}`,
-            ])).code === 0
-              ? claimed
-              : null;
+              : yield* ran(call, place.gitDir, [
+                  "rev-parse",
+                  "--verify",
+                  "--quiet",
+                  "--end-of-options",
+                  `${claimed}^{commit}`,
+                ]);
+          const commit = resolved?.stdout.toString("utf8").trim() ?? "";
+          const head = resolved?.code === 0 && ids.test(commit) ? commit : null;
           const ceiling = platform === "linux" ? yield* ListingMemory : undefined;
           const kept = yield* keptIn(
             call,

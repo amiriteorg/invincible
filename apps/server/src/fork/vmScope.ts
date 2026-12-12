@@ -208,8 +208,12 @@ export function helperRefusal(client: string, owner: number, top: string): strin
   return "refused" in file ? file.refused : null;
 }
 
-/** A small file's text, at most `bytes` of it, or null where there is none to read, or more. */
-export const small = (path: string, bytes = 4096) => {
+/**
+ * A small file's text, at most `bytes` of it, or null where there is none to read, or more. With `inside`, a real path,
+ * null too where the file opened isn't in it as the kernel found it (Linux): O_NOFOLLOW guards the last name alone, and
+ * a folder on the way swapped for a link after a check leads out.
+ */
+export const small = (path: string, bytes = 4096, inside?: string) => {
   let fd: number;
   try {
     // Never waits: a FIFO opened so returns at once, and is no file to read.
@@ -222,6 +226,12 @@ export const small = (path: string, bytes = 4096) => {
   }
   try {
     if (!NodeFS.fstatSync(fd).isFile()) return null;
+    if (
+      inside !== undefined &&
+      !NodeFS.readlinkSync(`/proc/self/fd/${fd}`).startsWith(`${inside}/`)
+    ) {
+      return null;
+    }
     // At most a byte more than may be kept, whatever the file does after the check: more is none to read.
     const buffer = Buffer.alloc(bytes + 1);
     const read = NodeFS.readSync(fd, buffer, 0, buffer.length, 0);

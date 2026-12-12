@@ -1874,6 +1874,25 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
       }),
   );
 
+  it("a linked worktree's HEAD is read only inside the VM's .git as opened: a folder swapped for a link leads out", () => {
+    const root = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "host-git-")),
+    );
+    const vmGit = NodePath.join(root, "web", ".git");
+    NodeFS.mkdirSync(NodePath.join(vmGit, "worktrees", "t1"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(vmGit, "worktrees", "t1", "HEAD"), "ref: refs/heads/t1\n");
+    NodeFS.mkdirSync(NodePath.join(root, "outside"));
+    NodeFS.writeFileSync(NodePath.join(root, "outside", "HEAD"), `${"a".repeat(40)}\n`);
+    // What the VM can swap in after the admin folder was checked: O_NOFOLLOW guards the last name alone.
+    NodeFS.symlinkSync(NodePath.join(root, "outside"), NodePath.join(vmGit, "worktrees", "t2"));
+    const ids = /^[0-9a-f]{40}$/;
+    assert.isNull(HostCheckpoints.claimedHead(NodePath.join(vmGit, "worktrees", "t2"), vmGit, ids));
+    assert.equal(
+      HostCheckpoints.claimedHead(NodePath.join(vmGit, "worktrees", "t1"), vmGit, ids),
+      "refs/invz/vm/heads/t1",
+    );
+  });
+
   it.effect(
     "a linked worktree's capture lists its own HEAD's files, its HEAD read as data and its commit the host's own",
     () =>
@@ -1912,6 +1931,14 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
         git(w.project, "pack-refs", "--all");
         claims("ref: refs/heads/t1\n");
         assert.isTrue(yield* kept(), "its branch, packed");
+        // Its branch as the host fetched it, never the VM's own ref file: moved there, no fetch since, the fetched one.
+        const client = NodePath.join(w.root, "client.py");
+        const serving = NodeFS.readFileSync(client);
+        NodeFS.writeFileSync(client, "import sys\nsys.exit(78)\n");
+        git(w.project, "update-ref", "refs/heads/t1", git(w.project, "rev-parse", "main"));
+        assert.isTrue(yield* kept(), "its branch moved in the VM, not fetched");
+        NodeFS.writeFileSync(client, serving);
+        git(w.project, "update-ref", "refs/heads/t1", own);
         // Not taken, each: the project's HEAD's files are listed instead, as for no HEAD of its own.
         NodeFS.mkdirSync(NodePath.join(vmGit, "refs", "notes"), { recursive: true });
         NodeFS.writeFileSync(NodePath.join(vmGit, "refs", "notes", "x"), `${own}\n`);
