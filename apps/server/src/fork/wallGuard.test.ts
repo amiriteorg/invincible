@@ -54,6 +54,7 @@ import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolv
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import {
   isLimitedAgentRefusal,
+  LIMITED_AGENT_PREFIX,
   LIMITED_DEPARTURE,
   onOwnAgentIfLimited,
   onlyMcpServers,
@@ -302,6 +303,7 @@ it.effect("a walled thread's refusal says what to do, not a workflow step's reme
     // Every agent that holds a wall is named, and the delegated-result fallback still knows the refusal.
     assert.include(refused.message, "Run this thread's work on Invincible-Agent or Claude Code.");
     const dispatchFailure = (cause: string) => ({ _tag: "OrchestratorDispatchError", cause });
+    assert.isTrue(refused.message.startsWith(LIMITED_AGENT_PREFIX));
     assert.isTrue(isLimitedAgentRefusal(dispatchFailure(refused.message)));
     assert.isFalse(isLimitedAgentRefusal(dispatchFailure("Thread thread:gone is deleted.")));
     assert.notInclude(refused.message, "step");
