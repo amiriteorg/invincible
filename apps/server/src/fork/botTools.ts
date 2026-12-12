@@ -26,6 +26,9 @@ export const isLimitedAtLaunch = isWalled;
 /** A move to a linked machine imports a thread without its switches, so a walled one isn't moved. */
 export const LIMITED_MOVE =
   "This thread's MCP servers were limited when it started, and a move to another machine wouldn't carry that limit.";
+/** The same, as a move departs: its wall may have come after the move was asked for. */
+export const LIMITED_DEPARTURE =
+  "This thread's MCP servers are limited, and a move to another machine wouldn't carry that limit.";
 
 const allowedOf = (overrides: ThreadToolOverrides | undefined) =>
   new Set(
@@ -220,17 +223,14 @@ export function keptWall(
   };
 }
 
-/**
- * Why a launch naming its MCP servers can't run on this agent, or null when it can: the agent must hold the wall
- * (`enforcesTools`), or the narrowed list would be a wall with a hole in it.
- */
-export function mcpServersRefusal(
+/** Whether the agent holds the wall (`enforcesTools`); its driver when it doesn't. */
+function holding(
   instanceId: string,
   providers: ReadonlyArray<{ readonly driver: string; readonly instanceId: string }>,
   providerInstances: Readonly<Record<string, { readonly config?: unknown } | undefined>>,
-): string | null {
+): "holds" | "unknown" | { readonly driver: string } {
   const provider = providers.find((candidate) => String(candidate.instanceId) === instanceId);
-  if (provider === undefined) return `agent "${instanceId}" is not configured on this server`;
+  if (provider === undefined) return "unknown";
   const config = providerInstances[instanceId]?.config as
     | { readonly source?: unknown; readonly agentId?: unknown }
     | undefined;
@@ -241,40 +241,137 @@ export function mcpServersRefusal(
       ? config.agentId.trim() || null
       : null;
   return enforcesTools({ driver: provider.driver, acpAgentId })
-    ? null
-    : toolsRefusal(
-        instanceId,
-        String(provider.driver),
-        `drop \`mcpServers\` or run the step on ${WALL_HOLDER_NAMES}`,
-      );
+    ? "holds"
+    : { driver: String(provider.driver) };
 }
 
 /**
- * A walled thread's work runs only on an agent that holds the wall (`mcpServersRefusal`, which an agent it doesn't
- * know fails too): on any other, the wall would have a hole in it. Settings that can't be read refuse.
+ * Why a launch naming its MCP servers can't run on this agent, or null when it can: the agent must hold the wall
+ * (`enforcesTools`), or the narrowed list would be a wall with a hole in it.
  */
-export const refuseLimitedAgent = Effect.fn("botTools.refuseLimitedAgent")(function* <E, R>(
+export function mcpServersRefusal(
+  instanceId: string,
+  providers: ReadonlyArray<{ readonly driver: string; readonly instanceId: string }>,
+  providerInstances: Readonly<Record<string, { readonly config?: unknown } | undefined>>,
+): string | null {
+  const found = holding(instanceId, providers, providerInstances);
+  if (found === "holds") return null;
+  if (found === "unknown") return `agent "${instanceId}" is not configured on this server`;
+  return toolsRefusal(
+    instanceId,
+    found.driver,
+    `drop \`mcpServers\` or run the step on ${WALL_HOLDER_NAMES}`,
+  );
+}
+
+const LIMITED_AGENT =
+  "This thread's MCP servers are limited, and only Invincible-Agent can hold that limit";
+
+/**
+ * Whether a dispatch failed on `limitedSwitchRefusal`. Settings it reads can change (an agent configured, settings read
+ * again), so the orchestrator keeps no rejected receipt for it: the same command sent again is judged again.
+ */
+export const isLimitedAgentRefusal = (error: unknown) =>
+  (error as { readonly _tag?: unknown })._tag === "OrchestratorDispatchError" &&
+  String((error as { readonly cause?: unknown }).cause).startsWith(LIMITED_AGENT);
+
+/**
+ * A message the server sends for a walled thread on its own (a delegated result sent again after the steer missed its
+ * turn), with the agent it names refused by `limitedSwitchRefusal`: sent on the thread's own agent instead, as any
+ * message without one runs, and logged. Retried as it was, it would be refused until it was dropped.
+ */
+export const onOwnAgentIfLimited = <
+  C extends { readonly commandId: string; readonly modelSelection?: unknown },
+  A,
+  E,
+  R,
+>(threads: {
+  readonly dispatch: (command: C) => Effect.Effect<A, E, R>;
+}) => ({
+  dispatch: (command: C) =>
+    threads.dispatch(command).pipe(
+      Effect.catchIf(
+        (error) => command.modelSelection !== undefined && isLimitedAgentRefusal(error),
+        () => {
+          const { modelSelection: _refused, ...rest } = command;
+          return Effect.logWarning("fork.walls.message-on-own-agent", {
+            commandId: command.commandId,
+          }).pipe(
+            Effect.andThen(
+              threads.dispatch({ ...rest, commandId: `${command.commandId}:own-agent` } as C),
+            ),
+          );
+        },
+      ),
+    ),
+});
+
+/**
+ * Why a walled thread's work can't run on this agent, or null when it can: only on one that holds the wall (`holding`,
+ * which an agent it doesn't know fails too) does the wall have no hole in it. Settings that can't be read refuse. Said
+ * to whoever asked (an agent's tool call, a client's command), not as a workflow step's remedy.
+ */
+const limitedAgentRefusal = Effect.fn("botTools.limitedAgentRefusal")(function* <E, R>(
   overrides: ThreadToolOverrides | undefined,
   instanceId: string,
   providers: ReadonlyArray<{ readonly driver: string; readonly instanceId: string }>,
   settings: Effect.Effect<{ readonly providerInstances: unknown }, E, R>,
 ) {
-  if (!isWalled(overrides)) return;
+  if (!isWalled(overrides)) return null;
   const providerInstances = yield* settings.pipe(
     Effect.map(
       (current) => current.providerInstances as Record<string, { readonly config?: unknown }>,
     ),
     Effect.orElseSucceed(() => undefined),
   );
+  const found =
+    providerInstances === undefined ? "unread" : holding(instanceId, providers, providerInstances);
+  if (found === "holds") return null;
   const why =
-    providerInstances === undefined
-      ? "this server's settings can't be read"
-      : mcpServersRefusal(instanceId, providers, providerInstances);
-  if (why !== null)
-    return yield* new OrchestratorMcpFailure({
-      code: "capability_denied",
-      message: `This thread's MCP servers were limited when it started, so its work can't run on that agent: ${why}.`,
-    });
+    found === "unread"
+      ? "this server's settings can't be read, so no agent can be shown to hold it"
+      : found === "unknown"
+        ? `agent "${instanceId}" isn't configured on this server`
+        : `agent "${instanceId}" (driver "${found.driver}") can load MCP servers of its own`;
+  return `${LIMITED_AGENT}: ${why}. Run this thread's work on Invincible-Agent.`;
+});
+
+/** A walled thread's work, refused on an agent that can't hold its wall (`limitedAgentRefusal`). */
+export const refuseLimitedAgent = Effect.fn("botTools.refuseLimitedAgent")(function* <E, R>(
+  overrides: ThreadToolOverrides | undefined,
+  instanceId: string,
+  providers: ReadonlyArray<{ readonly driver: string; readonly instanceId: string }>,
+  settings: Effect.Effect<{ readonly providerInstances: unknown }, E, R>,
+) {
+  const message = yield* limitedAgentRefusal(overrides, instanceId, providers, settings);
+  if (message !== null)
+    return yield* new OrchestratorMcpFailure({ code: "capability_denied", message });
+});
+
+/**
+ * The orchestrator's own check, under every client and tool: why a command that puts a walled thread's work on this
+ * agent (`provider.switch`, `thread.model-selection.set`, a message naming its model) is refused, or null. It runs as
+ * the command is made, never on replay, so events already stored rebuild as they are.
+ */
+export const limitedSwitchRefusal = Effect.fn("botTools.limitedSwitchRefusal")(function* <
+  E1,
+  R1,
+  E2,
+  R2,
+>(
+  overrides: ThreadToolOverrides | undefined,
+  instanceId: string,
+  driver: Effect.Effect<string, E1, R1>,
+  settings: Effect.Effect<{ readonly providerInstances: unknown }, E2, R2>,
+) {
+  if (!isWalled(overrides)) return null;
+  const found = yield* Effect.option(driver);
+  return yield* limitedAgentRefusal(
+    overrides,
+    instanceId,
+    Option.isSome(found) ? [{ driver: found.value, instanceId }] : [],
+    settings,
+  );
 });
 
 /**
