@@ -261,7 +261,9 @@ and whatever servers are added later, and the threads it starts inherit the same
 settings, and `bots.set` refuses one the project doesn't have or has turned off, which would otherwise be skipped
 without a word. `"mcp": []` is no servers at all. A walled thread changes no environment settings: the tools that write
 them (MCP servers, projects and their clones, the theme and preferences, linked machines, running a scheduled task now)
-are refused there.
+are refused there. Nor does it start work its wall can't follow: a scheduled task that starts a new thread (a saved task
+carries no wall) or changes to a saved task, and a launch or task sent to a linked machine. A task bound to the thread
+itself, and threads it starts here, keep the wall.
 Without `tools`, a task gets the project's servers, as before.
 
 `tools` governs the MCP servers in the project's settings only. Servers a provider loads from its own profile or config

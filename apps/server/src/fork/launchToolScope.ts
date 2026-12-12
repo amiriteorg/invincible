@@ -62,13 +62,17 @@ const refuse = (message: string) =>
 /**
  * The tools `t3_thread_launch` gives a new thread: its caller's, as upstream's handler did, narrowed under a scoped
  * launch to the named servers, from this machine's settings for the project. A name it doesn't have, or has turned
- * off, refuses the launch rather than being skipped.
+ * off, refuses the launch rather than being skipped. A `scoped:` key is the scoped launch's own: a plain launch can't
+ * claim one ahead of it, which would make that launch's success replay a thread without its walls.
  */
 export const toolOverrides = Effect.fn("launchToolScope.toolOverrides")(function* (
   caller: ThreadToolOverrides | undefined,
   projectId: ProjectId,
+  clientRequestId?: string,
 ) {
   const names = yield* RequestedMcpServers;
+  if (names === undefined && clientRequestId?.startsWith(SCOPED_KEY))
+    return yield* refuse(`A clientRequestId starting "${SCOPED_KEY}" is a scoped launch's own.`);
   if (names === undefined) return caller === undefined ? {} : { toolOverrides: caller };
   const unavailable = () => refuse("This machine's settings or project can't be read.");
   const settings = yield* ServerSettings.ServerSettingsService.pipe(
