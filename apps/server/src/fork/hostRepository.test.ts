@@ -4,12 +4,16 @@ import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodePerfHooks from "node:perf_hooks";
 
 import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 
 import {
@@ -20,6 +24,7 @@ import {
   hostRepositoryPath,
   importEntries,
   makeHostRepository,
+  SliceMillis,
 } from "./hostRepository.ts";
 import { CALL_DEADLINE_MS } from "./hostGit.ts";
 import { RouteOwner, RouteTop } from "./vmScope.ts";
@@ -1018,6 +1023,18 @@ describe.runIf(PYTHON !== "")("the VM's commits fetched into the host's own repo
 describe.runIf(LINUX)(
   "a routed project's working tree captured into the host's own repository",
   () => {
+    /** The descriptors this process holds in `folder`, as /proc/self/fd says where each leads. */
+    const heldIn = (folder: string) => {
+      const real = NodeFS.realpathSync(folder);
+      return NodeFS.readdirSync("/proc/self/fd").filter((fd) => {
+        try {
+          return NodeFS.readlinkSync(`/proc/self/fd/${fd}`).startsWith(real);
+        } catch {
+          return false;
+        }
+      });
+    };
+
     it.effect(
       "is read as data and imported: a link stays a link, a FIFO and .git are skipped",
       () =>
@@ -1050,6 +1067,116 @@ describe.runIf(LINUX)(
             { path: ".git", why: "a repository's own git" },
             { path: "pipe", why: "a FIFO" },
           ]);
+        }),
+    );
+
+    it.effect(
+      "a large capture keeps the event loop turning: its walk and its stream are built in slices",
+      () =>
+        Effect.gen(function* () {
+          const h = home();
+          const project = NodePath.join(h, "project");
+          // A walk held the event loop for about 700 ms over 20,000 files, all at once (R6).
+          for (let i = 0; i < 20_000; i++) {
+            const folder = NodePath.join(project, `d${Math.floor(i / 100)}`);
+            if (i % 100 === 0) NodeFS.mkdirSync(folder, { recursive: true });
+            NodeFS.writeFileSync(NodePath.join(folder, `f${i}`), `file ${i}\n`);
+          }
+          const gitDir = hostRepositoryPath(h, project);
+          const delay = NodePerfHooks.monitorEventLoopDelay({ resolution: 1 });
+          delay.enable();
+          yield* makeHostRepository(gitDir, "sha1");
+          // The monitor records nothing of its first interval: it has run before what it measures starts.
+          assert.isAbove(delay.count, 0);
+          const captured = yield* captureWorkTree({
+            gitDir,
+            project,
+            ref: "refs/invz/captures/1",
+            bounds: { fileBytes: 1 << 20, entries: 100_000, totalBytes: 1 << 30 },
+            platform: "linux",
+            when: 0,
+          });
+          delay.disable();
+          assert.equal(captured.kind, "captured", JSON.stringify(captured).slice(0, 200));
+          assert.isBelow(
+            Math.round(delay.max / 1e6),
+            250,
+            "the longest the event loop waited, in ms",
+          );
+        }),
+    );
+
+    it.effect("a capture stopped in its walk closes every descriptor the walk opened", () =>
+      Effect.gen(function* () {
+        const h = home();
+        const project = NodePath.join(h, "project");
+        const deep = NodePath.join(project, "a", "b", "c", "d");
+        NodeFS.mkdirSync(deep, { recursive: true });
+        for (let i = 0; i < 50; i++) NodeFS.writeFileSync(NodePath.join(deep, `f${i}`), `${i}\n`);
+        const gitDir = hostRepositoryPath(h, project);
+        yield* makeHostRepository(gitDir, "sha1");
+        const reached = yield* Deferred.make<void>();
+        const capturing = yield* captureWorkTree({
+          gitDir,
+          project,
+          ref: "refs/invz/captures/1",
+          bounds: { fileBytes: 1 << 20, entries: 1000, totalBytes: 1 << 20 },
+          platform: "linux",
+          when: 0,
+          leaveOut: (path) => {
+            if (path === "a/b/c/d/f10") Deferred.doneUnsafe(reached, Exit.void);
+            return false;
+          },
+        }).pipe(
+          Effect.provideService(SliceMillis, 0),
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* Deferred.await(reached);
+        // Stopped in its walk, it holds descriptors in the project: its folders', and a file's it may be reading.
+        assert.isAbove(heldIn(project).length, 0);
+        yield* Fiber.interrupt(capturing);
+        assert.deepStrictEqual(heldIn(project), []);
+      }),
+    );
+
+    it.effect(
+      "a capture's deadline ends it mid-walk: no step after it, and every descriptor closed",
+      () =>
+        Effect.gen(function* () {
+          const h = home();
+          const project = NodePath.join(h, "project");
+          const deep = NodePath.join(project, "a", "b", "c", "d");
+          NodeFS.mkdirSync(deep, { recursive: true });
+          for (let i = 0; i < 50; i++) NodeFS.writeFileSync(NodePath.join(deep, `f${i}`), `${i}\n`);
+          const gitDir = hostRepositoryPath(h, project);
+          yield* makeHostRepository(gitDir, "sha1");
+          let steps = 0;
+          const reached = yield* Deferred.make<void>();
+          const capturing = yield* captureWorkTree({
+            gitDir,
+            project,
+            ref: "refs/invz/captures/1",
+            bounds: { fileBytes: 1 << 20, entries: 1000, totalBytes: 1 << 20 },
+            platform: "linux",
+            when: 0,
+            leaveOut: (path) => {
+              steps += 1;
+              if (path === "a/b/c/d/f10") Deferred.doneUnsafe(reached, Exit.void);
+              return false;
+            },
+          }).pipe(
+            Effect.timeoutOption(Duration.seconds(5)),
+            Effect.provideService(SliceMillis, 0),
+            Effect.forkChild({ startImmediately: true }),
+          );
+          yield* Deferred.await(reached);
+          yield* TestClock.adjust(Duration.seconds(5));
+          const at = steps;
+          assert.isTrue(Option.isNone(yield* Fiber.join(capturing)), "it ended at its deadline");
+          // Its walk stopped where the deadline found it, short of its 54 steps (4 folders, 50 files), and took no more.
+          assert.isBelow(at, 54, "steps the walk took before its deadline");
+          assert.isAtMost(steps - at, 1, "steps the walk took past its deadline");
+          assert.deepStrictEqual(heldIn(project), []);
         }),
     );
   },

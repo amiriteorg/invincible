@@ -12,6 +12,7 @@ import * as NodePath from "node:path";
 
 import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -19,7 +20,7 @@ import * as Semaphore from "effect/Semaphore";
 
 import { CALL_DEADLINE_MS } from "./hostGit.ts";
 import { hostWorkRefusal } from "./vmScope.ts";
-import { readWorkTree, type WorkTreeBounds, type WorkTreeEntry } from "./vmWorkTree.ts";
+import { walkWorkTree, type WorkTreeBounds, type WorkTreeEntry } from "./vmWorkTree.ts";
 
 /** Where the host's own repository for `project`, a real path, lives in the zone's `home`: named by the path's hash. */
 export const hostRepositoryPath = (home: string, project: string) =>
@@ -285,29 +286,71 @@ export const makeHostRepository = Effect.fnUntraced(function* (
 const quoted = (path: string) =>
   `"${path.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("\n", "\\n")}"`;
 
+/** The most a capture's walk, or its stream's build, runs before the event loop turns: other work runs between. */
+export const SliceMillis = Context.Reference<number>("t3/fork/hostRepository/SliceMillis", {
+  defaultValue: () => 10,
+});
+
+/** A turn of the event loop: its timers and I/O run before this resumes. */
+const turn = Effect.callback<void>((resume) => {
+  const immediate = setImmediate(() => resume(Effect.void));
+  return Effect.sync(() => clearImmediate(immediate));
+});
+
+/**
+ * `steps` run to their end in slices of at most SliceMillis, the event loop turning between them, so a large capture
+ * never holds the server. Stopped early, they're ended by return(), which runs their finally: a walk closes what it
+ * opened.
+ */
+const inSlices = <A>(steps: () => Iterator<void, A, void>) =>
+  Effect.acquireUseRelease(
+    Effect.sync(steps),
+    (run) =>
+      Effect.gen(function* () {
+        const slice = yield* SliceMillis;
+        for (;;) {
+          const until = performance.now() + slice;
+          for (let step = run.next(); ; step = run.next()) {
+            if (step.done) return step.value;
+            if (performance.now() >= until) break;
+          }
+          yield* turn;
+        }
+      }),
+    (run) => Effect.sync(() => run.return?.()),
+  );
+
 /**
  * The fast-import stream that makes `ref` one commit holding `entries` alone, at `when` (seconds): a file as a blob,
  * 100755 where it's executable, and a link as a link (120000, its target the blob), never what it names. It ends by
- * asking for that commit (get-mark), which fast-import says on its stdout.
+ * asking for that commit (get-mark), which fast-import says on its stdout. In steps, for inSlices.
  */
-function fastImportStream(
+function* fastImportStream(
   ref: string,
   entries: ReadonlyArray<WorkTreeEntry>,
   when: number,
-): Buffer {
+): Generator<void, Buffer, void> {
   const parts: Array<Buffer> = [
     Buffer.from(
       `reset ${ref}\ncommit ${ref}\nmark :1\ncommitter invz <invz@localhost> ${when} +0000\ndata 0\n`,
     ),
   ];
   for (const entry of entries) {
+    yield;
     const mode = entry.kind === "link" ? "120000" : entry.executable ? "100755" : "100644";
     const data = entry.kind === "link" ? entry.target : entry.content;
     parts.push(Buffer.from(`M ${mode} inline ${quoted(entry.path)}\ndata ${data.length}\n`), data);
     parts.push(Buffer.from("\n"));
   }
   parts.push(Buffer.from("get-mark :1\n"));
-  return Buffer.concat(parts);
+  // Buffer.concat's copy, a part at a time: every byte of the stream is one a part wrote.
+  const stream = Buffer.allocUnsafe(parts.reduce((total, part) => total + part.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    yield;
+    at += part.copy(stream, at);
+  }
+  return stream;
 }
 
 const REF = /^refs\/[A-Za-z0-9._/-]+$/;
@@ -342,11 +385,12 @@ export const importEntries = Effect.fnUntraced(function* (
   }
   const durable = durableWrite(yield* HostProcess.Platform);
   const staged = `refs/invz/import/${NodeCrypto.randomUUID()}`;
+  const stream = yield* inSlices(() => fastImportStream(staged, entries, when));
   return yield* Effect.gen(function* () {
     const importing = yield* within(
       gitDir,
       [...durable, "fast-import", "--quiet", "--force"],
-      fastImportStream(staged, entries, when),
+      stream,
     );
     if (Option.isNone(importing)) return late("fast-import", `${ref} wasn't imported`);
     const done = importing.value;
@@ -413,10 +457,12 @@ export const captureWorkTree = Effect.fnUntraced(function* (input: {
   readonly when: number;
   readonly leaveOut?: (path: string, folder: boolean) => boolean;
 }) {
-  const walk = readWorkTree(input.project, input.bounds, {
-    platform: input.platform,
-    ...(input.leaveOut === undefined ? {} : { leaveOut: input.leaveOut }),
-  });
+  const walk = yield* inSlices(() =>
+    walkWorkTree(input.project, input.bounds, {
+      platform: input.platform,
+      ...(input.leaveOut === undefined ? {} : { leaveOut: input.leaveOut }),
+    }),
+  );
   if (walk.kind === "refused") return walk;
   const imported = yield* importEntries(input.gitDir, input.ref, walk.entries, input.when);
   if (imported.kind === "refused") return imported;
