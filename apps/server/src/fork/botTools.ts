@@ -14,6 +14,11 @@ const ALLOWED = "*allowed:";
 
 const isWalled = (overrides: ThreadToolOverrides | undefined) =>
   overrides?.mcpServers?.[LIMITED_AT_LAUNCH] === false;
+/** Whether a thread's switches carry a wall: for the checks outside this file that refuse it something. */
+export const isLimitedAtLaunch = isWalled;
+/** A move to a linked machine imports a thread without its switches, so a walled one isn't moved. */
+export const LIMITED_MOVE =
+  "This thread's MCP servers were limited when it started, and a move to another machine wouldn't carry that limit.";
 
 const allowedOf = (overrides: ThreadToolOverrides | undefined) =>
   new Set(

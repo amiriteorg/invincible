@@ -41,6 +41,13 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HandoffGit from "../peer/handoff/HandoffGit.ts";
+import * as ThreadHandoff from "../peer/handoff/ThreadHandoff.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
+import * as TaskFolders from "../workspace/TaskFolders.ts";
 import { resolveAgentTools } from "../mcp/resolveAgentTools.ts";
 import { narrowed, onlyMcpServers } from "./botTools.ts";
 
@@ -246,6 +253,11 @@ it.effect("a walled thread starts nothing that would run without its wall", () =
     const elsewhere = "env-other";
     const walled = fromThread(onlyMcpServers({ mcpServers: servers }, ["github"]));
     const refused = [
+      // Another project, binding left unset: its runs would be new threads there, with no wall.
+      yield* walled.call("orchestrator", "schedule_task", {
+        ...hourly,
+        projectId: "project:other",
+      }),
       yield* walled.call("orchestrator", "schedule_task", {
         ...hourly,
         bindToCurrentThread: false,
@@ -264,13 +276,14 @@ it.effect("a walled thread starts nothing that would run without its wall", () =
         environmentId: elsewhere,
       }),
     ];
-    assert.deepStrictEqual(refused, Array(4).fill("capability_denied"));
+    assert.deepStrictEqual(refused, Array(5).fill("capability_denied"));
     // Work that keeps the wall goes ahead: a task bound to the thread, a child here.
     yield* walled.call("orchestrator", "schedule_task", hourly);
     yield* walled.call("orchestrator", "delegate_task", { task: "Go." });
     assert.deepStrictEqual(walled.reached, ["schedule", "delegate"]);
     // A thread without a wall is as before.
     const open = fromThread(undefined);
+    yield* open.call("orchestrator", "schedule_task", { ...hourly, projectId: "project:other" });
     yield* open.call("orchestrator", "schedule_task", { ...hourly, bindToCurrentThread: false });
     yield* open.call("orchestrator", "schedule_task", {
       scheduledTaskId: "task-1",
@@ -285,7 +298,7 @@ it.effect("a walled thread starts nothing that would run without its wall", () =
       message: "Go.",
       environmentId: elsewhere,
     });
-    assert.deepStrictEqual(open.reached, ["schedule", "update", "delegate", "forward"]);
+    assert.deepStrictEqual(open.reached, ["schedule", "schedule", "update", "delegate", "forward"]);
   }),
 );
 
@@ -358,4 +371,60 @@ it.effect("a client's new switches narrow a walled thread's wall, and never drop
       ["*allowed:github", true],
     ]);
   }).pipe(Effect.provide(orchestratorLayer)),
+);
+
+/** ThreadHandoff's `start` for a thread with these switches: built with stand-ins, none of them asked before its checks. */
+const moveThread = (toolOverrides: ThreadToolOverrides | undefined) =>
+  Effect.gen(function* () {
+    const handoff = yield* ThreadHandoff.ThreadHandoff;
+    return yield* handoff
+      .start({
+        threadId: ThreadId.make("thread:bot"),
+        environmentId: EnvironmentId.make("env-other"),
+      })
+      .pipe(
+        Effect.flip,
+        Effect.map((error) => error.message),
+      );
+  }).pipe(
+    Effect.provide(
+      ThreadHandoff.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(ThreadManagement.ThreadManagementService)({
+              getThreadRecords: (threadId) =>
+                Effect.succeed({
+                  thread: { ...liveThreadShell(threadId), toolOverrides, archivedAt: null },
+                  runs: [],
+                } as never),
+            }),
+            Layer.mock(PeerLinks.PeerLinks)({ list: Effect.succeed([]) }),
+            Layer.mock(Environment.ServerEnvironment)({
+              getEnvironmentId: Effect.succeed(EnvironmentId.make("env")),
+            }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
+            Layer.mock(Projects.ProjectService)({}),
+            Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({}),
+            Layer.mock(PeerForwarding.PeerForwarding)({}),
+            Layer.mock(HandoffGit.HandoffGit)({}),
+            Layer.mock(TaskFolders.TaskFolders)({}),
+            FetchHttpClient.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    ),
+    Effect.scoped,
+  );
+
+it.effect("a walled thread isn't moved to a linked machine, where its wall wouldn't follow", () =>
+  Effect.gen(function* () {
+    assert.include(
+      yield* moveThread(onlyMcpServers({ mcpServers: servers }, ["github"])),
+      "MCP servers were limited",
+    );
+    // One without a wall goes on to the move's own checks.
+    assert.strictEqual(yield* moveThread(undefined), "That environment is not linked.");
+  }),
 );
