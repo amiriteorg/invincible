@@ -477,7 +477,14 @@ export const baselineTurn = Effect.fn("HostCheckpoints.baselineTurn")(function* 
   const home = (yield* HostProcess.Environment).HOME;
   if (place.kind !== "routed" || home === undefined || home === "") return yield* capture;
   const gitDir = hostRepositoryPath(home, place.route.project);
-  return yield* holdCaptureTurn(gitDir, BASELINE_TURN_WAIT)(capture);
+  // Refused, never a timeout: the checkpoint service counts a timeout as the folder's own capture being slow.
+  const busy = () =>
+    refusal(
+      "HostCheckpoints.baselineTurn",
+      cwd,
+      `the host repository's capture turn wasn't free within ${Duration.toSeconds(BASELINE_TURN_WAIT)} s: another capture of ${place.route.project} held it`,
+    );
+  return yield* holdCaptureTurn(gitDir, BASELINE_TURN_WAIT, busy)(capture);
 });
 
 /** VcsDriver's checkpoint operations, a routed project's run against the host's own repository (fork/adr/0006). */

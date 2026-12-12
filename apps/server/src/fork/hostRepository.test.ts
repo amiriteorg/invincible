@@ -461,6 +461,7 @@ describe("the host's own repository for a routed project", () => {
         const captured = yield* holdCaptureTurn(
           other,
           Duration.seconds(1),
+          () => "busy" as const,
         )(
           captureWorkTree({
             gitDir,
@@ -1270,6 +1271,7 @@ describe.runIf(LINUX)(
           const capturing = yield* holdCaptureTurn(
             gitDir,
             Duration.seconds(30),
+            () => "busy" as const,
           )(
             captureWorkTree({
               gitDir,

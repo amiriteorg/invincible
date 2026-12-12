@@ -470,16 +470,17 @@ export const inCaptureTurn =
 
 /**
  * `effect` once it holds the capture turn of the host repository at `gitDir`, which it holds to its end, a capture there
- * running in it (inCaptureTurn). Waiting for the turn past `wait` is a timeout, and `effect` never starts.
+ * running in it (inCaptureTurn). Waiting for the turn past `wait` fails with `busy()`, never a timeout of `effect`'s own,
+ * and `effect` never starts.
  */
 export const holdCaptureTurn =
-  (gitDir: string, wait: Duration.Input) =>
+  <B>(gitDir: string, wait: Duration.Input, busy: () => B) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     Effect.scoped(
       captureOf(gitDir)
         .takeScoped(1)
         .pipe(
-          Effect.timeout(wait),
+          Effect.timeoutOrElse({ duration: wait, orElse: () => Effect.fail(busy()) }),
           Effect.andThen(Effect.provideService(effect, HeldTurn, gitDir)),
         ),
     );

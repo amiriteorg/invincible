@@ -220,8 +220,9 @@ names. PR 1 pins each of these with a test.
 - Captures into one host repository take turns, so a baseline, the snapshot a thread's turn starts from, can queue
   behind a sibling worktree's capture. Its 5 s, the checkpoint service's, starts once it has its capture turn
   (`baselineTurn`), which it waits for at most 30 s: a routed thread's first turn can start that much later, as
-  upstream's baseline waits, with no bound, for a capture holding its folder's lock. Past 30 s the baseline times out,
-  and the thread's turn starts without one.
+  upstream's baseline waits, with no bound, for a capture holding its folder's lock. Past 30 s the baseline is refused,
+  and the thread's turn starts without one. It's a refusal, not a timeout: the checkpoint service counts a timeout as
+  the folder's own capture being slow, and after two it skips the folder's baselines.
 - A routed checkpoint's diff reads no user config, as the host repository's git reads none: a user's `diff.context`
   or `diff.algorithm` shows in an unrouted project's diff, not in a routed one's.
 - A route turned on leaves the project's earlier checkpoints where they were, in its own `.git`, which a routed diff

@@ -2843,7 +2843,27 @@ describe("a routed baseline's 5 s, the checkpoint service's", () => {
                   : "died",
             capture: capture.pollUnsafe()?._tag ?? "waiting",
           };
-          return { waited, gaveUp, ordered };
+          // Two more baselines in `three` give up on a turn a long capture holds; once it's let go, the next is taken: a
+          // wait past 30 s says nothing of how fast `three`'s own captures are, so it's no timeout of its own.
+          const long = yield* holder(4, Duration.seconds(100));
+          for (const _ of [1, 2]) {
+            const waiting = yield* checkpoints
+              .captureBaseline({ scope: scopeOf(three), ordinalWithinScope: 0 })
+              .pipe(Effect.result, Effect.forkChild);
+            yield* TestClock.adjust(Duration.seconds(30));
+            yield* Fiber.join(waiting);
+          }
+          yield* TestClock.adjust(Duration.seconds(40));
+          yield* Fiber.join(long);
+          const next = yield* checkpoints
+            .captureBaseline({ scope: scopeOf(three), ordinalWithinScope: 0 })
+            .pipe(Effect.result, Effect.forkChild);
+          yield* TestClock.adjust(Duration.seconds(5));
+          const taken = {
+            result: (yield* Fiber.join(next))._tag,
+            made: [...made].some((key) => key.startsWith(`${three} `)),
+          };
+          return { waited, gaveUp, ordered, taken };
         }).pipe(
           Effect.provide(service),
           Effect.provideService(HostProcess.Environment, {
@@ -2864,13 +2884,19 @@ describe("a routed baseline's 5 s, the checkpoint service's", () => {
           baseline: "Success",
           capture: "Success",
         });
-        // A capture turn it never gets, it waits for at most 30 s: a timeout, as the checkpoint service counts one.
+        // A capture turn it never gets, it waits for at most 30 s, then is refused: said, and never a timeout of its own.
         const gaveUp = queued.gaveUp.result;
         assert.deepStrictEqual(
           { ...queued.gaveUp, result: gaveUp._tag },
           { result: "Failure", took: 30_000, sibling: "ready", made: false },
         );
-        assert.isTrue(gaveUp._tag === "Failure" && Cause.isTimeoutError(gaveUp.failure.cause));
+        assert.deepStrictEqual(queued.taken, { result: "Success", made: true });
+        const why = gaveUp._tag === "Failure" ? gaveUp.failure.cause : undefined;
+        assert.isFalse(
+          Cause.isTimeoutError(why),
+          "a timeout, which the service counts as the folder's own",
+        );
+        assert.match(JSON.stringify(why), /"exitCode":78.*capture turn wasn't free within 30 s/);
       }),
   );
 });
