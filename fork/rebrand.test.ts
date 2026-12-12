@@ -1416,24 +1416,26 @@ NodeTest.test(
     const css = NodeFS.readFileSync(file, "utf8");
     const out = restyled(css, file);
     // Light: a steel ice that takes white text (5.9:1); dark: a pale ice that takes dark text (9.8:1).
-    NodeAssert.match(
-      out,
-      /^  --primary: oklch\(0\.5 0\.07 240\);\n  --brand-mark: var\(--primary\);$/m,
-    );
+    NodeAssert.match(out, /^  --primary: oklch\(0\.5 0\.07 240\);$/m);
     NodeAssert.match(
       out,
       /^    --primary: oklch\(0\.8 0\.06 235\);\n    --primary-foreground: oklch\(0\.2 0\.02 240\);$/m,
     );
     NodeAssert.doesNotMatch(out, /oklch\(0\.488 0\.217 264\)|oklch\(0\.571 0\.21 264\)/);
-    // Selected text takes the focus colour, so it follows a theme's too.
-    NodeAssert.match(
-      out,
-      /::selection \{\n  background-color: color-mix\(in oklab, var\(--ring\) 30%, transparent\);\n\}\n$/,
-    );
-    // Only the stock palette changes: the theme layer's mapping (a picked theme's colours) is upstream's.
-    const themed = (text: string) =>
-      text.slice(text.indexOf("html[data-theme-id]"), text.indexOf("::selection"));
-    NodeAssert.equal(themed(out), themed(`${css}::selection`));
+    // With no theme picked (data-theme-id absent or empty, as the theme layer reads it) the brand mark takes the accent
+    // and selected text the focus colour, and nowhere else: a picked theme's mark keeps the text colour, its selection the
+    // browser's.
+    const stockOnly = [
+      ':root:not([data-theme-id]),\n:root[data-theme-id=""] {\n  --brand-mark: var(--primary);\n}\n',
+      ':root:not([data-theme-id]) ::selection,\n:root[data-theme-id=""] ::selection {\n',
+      "  background-color: color-mix(in oklab, var(--ring) 30%, transparent);\n}\n",
+    ].join("");
+    NodeAssert.ok(out.endsWith(stockOnly), "the stock palette's own block ends the stylesheet");
+    NodeAssert.equal(out.split("--brand-mark").length, 2, "--brand-mark is set in one place");
+    NodeAssert.equal(out.split("::selection").length, 3, "::selection only for the stock palette");
+    // The theme layer's mapping (a picked theme's colours) is upstream's, byte for byte.
+    const themed = (text: string) => text.slice(text.indexOf("html[data-theme-id]"));
+    NodeAssert.equal(themed(out.slice(0, out.length - stockOnly.length)), themed(css));
     // Any other file is left alone; an index.css whose stock accent upstream changed stops the build.
     NodeAssert.equal(restyled(css, "/x/apps/web/src/other.css"), css);
     NodeAssert.throws(
