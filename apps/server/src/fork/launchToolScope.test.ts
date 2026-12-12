@@ -310,3 +310,15 @@ it.effect("only a link is offered it, and it never passes the names on to anothe
     assert.deepStrictEqual(launched, []);
   }).pipe(Effect.provide(machine(launched)));
 });
+
+it.effect("a plain launch can't claim a scoped launch's key ahead of it", () => {
+  const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+  return Effect.gen(function* () {
+    const claimed = yield* call(caller("full-access"), "t3_thread_launch", {
+      ...launch,
+      clientRequestId: "scoped:0000000000000000000000000000000000000000000000000000000000000000",
+    });
+    assert.strictEqual(claimed.refused?.code, "invalid_request");
+    assert.deepStrictEqual(launched, []);
+  }).pipe(Effect.provide(machine(launched)));
+});
