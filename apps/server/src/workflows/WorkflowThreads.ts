@@ -69,6 +69,11 @@ export class WorkflowThreads extends Context.Service<
   WorkflowThreads,
   {
     readonly usage: (threadId: string) => Effect.Effect<ThreadUsage, WorkflowThreadError>;
+    /** A linked machine's thread, asked there (`fork/peerThreadUsage.ts`); absent where none is asked. */
+    readonly peerUsage?: (
+      environment: string,
+      threadId: string,
+    ) => Effect.Effect<ThreadUsage, WorkflowThreadError>;
     /** Append one run-less message to a local thread without starting an agent turn. Idempotent by `key`. */
     readonly post: (input: WorkflowThreadPostInput) => Effect.Effect<void, WorkflowThreadError>;
     /** Resolve a configured provider instance's driver and managed ACP agent id, or null if unknown. */

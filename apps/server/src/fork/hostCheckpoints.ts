@@ -15,6 +15,7 @@ import {
   VcsProcessOutputLimitError,
   VcsProcessSpawnError,
   VcsProcessTimeoutError,
+  VcsUnsupportedOperationError,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
@@ -506,17 +507,18 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
           }
           // A capture is a whole worktree of the route's repository, as its listing's index (the VM's HEAD) and a diff's
           // paths are: the project's root, or a worktree git made for it, in its worktrees folder or outside the VM's
-          // reach. A folder inside one, or a repository of its own (nested, or standalone), would hold another's files.
+          // reach. A folder inside one, or a repository of its own (nested, or standalone), would hold another's files:
+          // unsupported, so the checkpoint service records it missing, as it does a folder its repository ignores.
           const root =
             place.at === place.route.project ||
             ((NodePath.dirname(place.at) === place.route.worktrees || !place.reachable) &&
               isWorktreeOf(place.at, place.route));
           if (!root) {
-            return yield* refusal(
+            return yield* new VcsUnsupportedOperationError({
               operation,
-              input.cwd,
-              `${input.cwd} is a folder in ${place.route.project}'s folders, not the root of the project or of one of its worktrees, which a routed checkpoint is captured from`,
-            );
+              kind: "git",
+              detail: `${input.cwd} is a folder in ${place.route.project}'s folders, not the root of the project or of one of its worktrees, which a routed checkpoint is captured from`,
+            });
           }
           const format = yield* objectFormatOf(place.route.git);
           if (format === null) {

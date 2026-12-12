@@ -91,6 +91,32 @@ gone=$(LC_ALL=C comm -13 <(printf '%s\n' "$present") <(printf '%s\n' "$reviewed"
 [ -z "$gone" ] || { echo "lines of fork/reviewed-github.txt that no file is now (they may go):"; printf '%s\n' "$gone" | awk -F '\t' '{print "  " $1 "  " $2}'; }
 echo ".github/: $(printf '%s\n' "$present" | grep -c .) files, $(printf '%s\n' "$unread" | grep -c .) of them unread"
 
+# A branch's size against the fork's main, with --check: review rounds grow faster than a pull request does, so one over
+# the line is split before it is opened, an idea each. A warning only: a big change can still be one idea.
+if [ "${1:-}" = --check ]; then
+  tracked=$(git rev-parse --abbrev-ref --symbolic-full-name 'main@{upstream}' 2> /dev/null || true)
+  [ "${tracked%%/*}" = upstream ] && tracked=
+  # The fork's own remote, when it has one main besides upstream's: a checkout's local main can be upstream's, kept.
+  remote=$(git for-each-ref --format='%(refname:short)' 'refs/remotes/*/main' | grep -vx 'upstream/main' || true)
+  [ "$(printf '%s\n' "$remote" | grep -c .)" = 1 ] || remote=
+  main=
+  for ref in origin/main "$tracked" "$remote" main; do
+    if [ -n "$ref" ] && git rev-parse --verify --quiet "$ref^{commit}" > /dev/null; then main=$ref && break; fi
+  done
+  if [ -n "$main" ] && [ "$(git rev-parse HEAD)" != "$(git rev-parse "$main^{commit}")" ]; then
+    # A diff that fails (a blob a partial clone hasn't fetched) is no size, not zero.
+    if numstat=$(git diff --numstat "$main...HEAD" 2> /dev/null); then
+      read -r files changed < <(printf '%s\n' "$numstat" | awk 'NF {f++; if ($1 != "-") n += $1 + $2} END {print f + 0, n + 0}')
+      echo "branch size: $changed lines changed in $files file$([ "$files" = 1 ] || echo s) against $main"
+      if [ "$changed" -gt 600 ] || [ "$files" -gt 10 ]; then
+        echo "  over the split line (600 lines or 10 files): split it before opening a pull request, one idea each"
+      fi
+    else
+      echo "branch size: unavailable (git diff against $main failed)"
+    fi
+  fi
+fi
+
 # The fork's own tests: what needs nothing installed runs here.
 tests=(); while IFS= read -r one; do tests+=("$one"); done < <(find fork -name '*.test.ts' -not -path '*/node_modules/*' | sort)
 said=$(mktemp)
