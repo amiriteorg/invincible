@@ -428,10 +428,10 @@ NodeTest.test("every build that runs check-dist clears the update feed first", (
   const scripts = NodeFS.readdirSync(FORK, { recursive: true, encoding: "utf8" }).filter(
     (file) => file.endsWith(".sh") && !file.split(NodePath.sep).includes("node_modules"),
   );
-  // A check-dist line, bare or in the network of its own that Ultra's build gives it (fork/ultra/build.sh's NET).
-  const checkDist = /^\s*(?:"\$\{NET\[@\]\}"\s+)?node fork\/check-dist\.mjs\b/;
   const builds = scripts.filter((file) =>
-    new RegExp(checkDist.source, "m").test(NodeFS.readFileSync(NodePath.join(FORK, file), "utf8")),
+    /^\s*node fork\/check-dist\.mjs\b/m.test(
+      NodeFS.readFileSync(NodePath.join(FORK, file), "utf8"),
+    ),
   );
   NodeAssert.ok(
     builds.length >= 3,
@@ -439,7 +439,7 @@ NodeTest.test("every build that runs check-dist clears the update feed first", (
   );
   for (const file of builds) {
     const lines = NodeFS.readFileSync(NodePath.join(FORK, file), "utf8").split("\n");
-    const check = lines.findIndex((line) => checkDist.test(line));
+    const check = lines.findIndex((line) => /^\s*node fork\/check-dist\.mjs\b/.test(line));
     const unset = lines.findIndex((line) => /^\s*unset\b/.test(line));
     NodeAssert.ok(
       unset !== -1 && unset < check,
