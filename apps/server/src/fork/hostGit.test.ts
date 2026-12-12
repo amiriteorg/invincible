@@ -34,9 +34,15 @@ import type * as VcsDriver from "../vcs/VcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as HostCheckpoints from "./hostCheckpoints.ts";
-import { CALL_DEADLINE_MS, gitVersionVerdict, routedRun } from "./hostGit.ts";
+import {
+  CALL_DEADLINE_MS,
+  commonDirOf,
+  gitVersionVerdict,
+  routedRun,
+  worktreeAdminOf,
+} from "./hostGit.ts";
 import { hostRepositoryPath } from "./hostRepository.ts";
-import { RouteOwner, RouteTop } from "./vmScope.ts";
+import { loadRoutes, RouteOwner, RouteTop } from "./vmScope.ts";
 
 const ME = process.getuid?.() ?? 0;
 // The tests' own git, found before any test puts a stand-in first on PATH: the one the VM's stand-in serves by.
@@ -1873,6 +1879,39 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
         );
       }),
   );
+
+  it("a worktree's .git file is read only inside its folder as opened: a folder on its way swapped for a link is none", () => {
+    const w = world();
+    const t1 = NodePath.join(w.projects, ".worktrees", "web", "t1");
+    git(w.project, "worktree", "add", "-q", "-b", "t1", t1);
+    const loaded = loadRoutes(w.routeFile, ME, w.root);
+    const route = loaded.kind === "on" ? loaded.routes[0] : undefined;
+    if (route === undefined) return assert.fail(`the route file loads as ${loaded.kind}`);
+    // What a worktree's folder can be swapped for after its placement: a link to a folder whose .git names t1's admin.
+    const outside = NodePath.join(w.root, "outside");
+    NodeFS.mkdirSync(outside);
+    const admin = NodePath.join(w.project, ".git", "worktrees", "t1");
+    NodeFS.writeFileSync(NodePath.join(outside, ".git"), `gitdir: ${admin}\n`);
+    const swapped = NodePath.join(w.projects, ".worktrees", "web", "t9");
+    NodeFS.symlinkSync(outside, swapped);
+    assert.isNull(worktreeAdminOf(swapped, route, "linux"));
+    assert.equal(worktreeAdminOf(t1, route, "linux"), admin);
+  });
+
+  it("a worktree's commondir is read only inside the project's .git as opened: an admin folder swapped for a link is none", () => {
+    const root = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "host-git-")),
+    );
+    const vmGit = NodePath.join(root, "web", ".git");
+    NodeFS.mkdirSync(NodePath.join(vmGit, "worktrees", "t1"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(vmGit, "worktrees", "t1", "commondir"), "../..\n");
+    // Outside, a commondir naming the project's .git from where the link stands, which a read through it would take.
+    NodeFS.mkdirSync(NodePath.join(root, "outside"));
+    NodeFS.writeFileSync(NodePath.join(root, "outside", "commondir"), "../..\n");
+    NodeFS.symlinkSync(NodePath.join(root, "outside"), NodePath.join(vmGit, "worktrees", "t2"));
+    assert.isNull(commonDirOf(NodePath.join(vmGit, "worktrees", "t2"), vmGit, "linux"));
+    assert.equal(commonDirOf(NodePath.join(vmGit, "worktrees", "t1"), vmGit, "linux"), vmGit);
+  });
 
   it("a linked worktree's HEAD is read only inside the VM's .git as opened: a folder swapped for a link leads out", () => {
     const root = NodeFS.realpathSync(

@@ -563,7 +563,7 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
           const root =
             place.at === place.route.project ||
             ((NodePath.dirname(place.at) === place.route.worktrees || !place.reachable) &&
-              isWorktreeOf(place.at, place.route));
+              isWorktreeOf(place.at, place.route, platform));
           if (!root) {
             return yield* new VcsUnsupportedOperationError({
               operation,
@@ -612,7 +612,8 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
           // A worktree of the project's own: the commit its HEAD names, where the host's repository has it. Read where
           // its folder is known as the kernel opened it (claimedHead), on Linux alone.
           const ids = format === "sha1" ? /^[0-9a-f]{40}$/ : /^[0-9a-f]{64}$/;
-          const admin = platform === "linux" ? worktreeAdminOf(place.at, place.route) : null;
+          const admin =
+            platform === "linux" ? worktreeAdminOf(place.at, place.route, platform) : null;
           const claimed = admin === null ? null : claimedHead(admin, place.route.git, ids);
           const resolved =
             claimed === null
