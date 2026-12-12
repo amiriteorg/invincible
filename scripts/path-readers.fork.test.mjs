@@ -1,6 +1,8 @@
 // check:changed runs the tests beside a changed file. A test elsewhere that reads one by path (readFileSync, new URL)
 // wasn't run, and CI found what it would have: a change to dev-electron.mjs failed electron-launcher.test.mjs, which
 // runs that file in a VM, in CI first.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { assert, it } from "vite-plus/test";
@@ -21,4 +23,22 @@ it("a path that only shares the file's name selects nothing", () => {
     pathReaderTests(ROOT, [["fork", "no-such-dir", "dev-electron.mjs"].join("/")]),
     [],
   );
+});
+
+it("outside a git checkout, as the Ultra gate's export of the tree is, it selects the same", () => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "path-readers-"));
+  try {
+    const scripts = NodePath.join(root, "apps", "desktop", "scripts");
+    NodeFS.mkdirSync(scripts, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(scripts, "dev-electron.mjs"), "");
+    NodeFS.writeFileSync(
+      NodePath.join(scripts, "electron-launcher.test.mjs"),
+      'new URL("./dev-electron.mjs", import.meta.url);\n',
+    );
+    assert.deepEqual(pathReaderTests(root, ["apps/desktop/scripts/dev-electron.mjs"]), [
+      "apps/desktop/scripts/electron-launcher.test.mjs",
+    ]);
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
 });
