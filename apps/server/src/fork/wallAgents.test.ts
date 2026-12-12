@@ -51,6 +51,7 @@ import { onlyMcpServers } from "./botTools.ts";
 const parentThreadId = ThreadId.make("thread:walled-parent");
 const codex = ProviderInstanceId.make("codex");
 const ia = ProviderInstanceId.make("ia");
+const bare = ProviderInstanceId.make("bare");
 
 const provider = (instanceId: ProviderInstanceId, driver: string): ServerProvider => ({
   instanceId,
@@ -294,6 +295,7 @@ it.effect("a walled thread's delegated task runs behind the same wall", () =>
 const configure = (
   toolOverrides: ThreadToolOverrides | undefined,
   instanceId: ProviderInstanceId,
+  options: { readonly settings?: false } = {},
 ) => {
   const dispatched: Array<string> = [];
   return Effect.gen(function* () {
@@ -337,16 +339,24 @@ const configure = (
                 }),
             }),
             Layer.mock(ProviderRegistry.ProviderRegistry)({
-              getProviders: Effect.succeed([provider(codex, "codex"), provider(ia, "acpRegistry")]),
+              getProviders: Effect.succeed([
+                provider(codex, "codex"),
+                provider(ia, "acpRegistry"),
+                // An ACP agent whose instance names no agent: nothing says it holds a wall.
+                provider(bare, "acpRegistry"),
+              ]),
             }),
-            Layer.mock(ServerSettings.ServerSettingsService)({
-              getSettings: Effect.succeed({
-                ...DEFAULT_SERVER_SETTINGS,
-                providerInstances: {
-                  ia: { driver: "acpRegistry", config: { agentId: "invincible-agent" } },
-                },
-              } as never),
-            }),
+            options.settings === false
+              ? Layer.empty
+              : Layer.mock(ServerSettings.ServerSettingsService)({
+                  getSettings: Effect.succeed({
+                    ...DEFAULT_SERVER_SETTINGS,
+                    providerInstances: {
+                      ia: { driver: "acpRegistry", config: { agentId: "invincible-agent" } },
+                      bare: { driver: "acpRegistry", config: {} },
+                    },
+                  } as never),
+                }),
             NodeCrypto.layer,
           ),
         ),
@@ -360,5 +370,21 @@ it.effect("a walled thread isn't switched to an agent that can't enforce its wal
     assert.strictEqual(yield* configure(walls, codex), "capability_denied");
     assert.strictEqual(yield* configure(walls, ia), "dispatched");
     assert.strictEqual(yield* configure(undefined, codex), "dispatched");
+  }),
+);
+
+it.effect("a walled thread's agent switch fails closed on what it can't show holds the wall", () =>
+  Effect.gen(function* () {
+    // No settings to read: not even Invincible-Agent can be shown to hold it.
+    assert.strictEqual(yield* configure(walls, ia, { settings: false }), "capability_denied");
+    assert.strictEqual(
+      yield* configure(walls, ProviderInstanceId.make("nope")),
+      "capability_denied",
+    );
+    assert.strictEqual(yield* configure(walls, bare), "capability_denied");
+    // An empty wall is a wall: no servers at all.
+    const empty = onlyMcpServers({ mcpServers: { github: {} } }, []);
+    assert.strictEqual(yield* configure(empty, codex), "capability_denied");
+    assert.strictEqual(yield* configure(empty, ia), "dispatched");
   }),
 );

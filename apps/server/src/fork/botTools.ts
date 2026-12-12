@@ -115,7 +115,8 @@ const startsUnwalled = (what: string) =>
 
 /**
  * `schedule_task` from a walled thread: only a task bound to the thread itself, which keeps its wall. A saved task
- * carries no switches, so one that starts a new thread would start it unwalled. Changing a saved task is refused.
+ * carries no switches, so one that starts a new thread would start it unwalled. Changing or deleting a saved task (the
+ * owner's, as likely as its own) is refused.
  */
 export const refuseLimitedSchedule = Effect.fn("botTools.refuseLimitedSchedule")(function* (
   input:
@@ -123,16 +124,20 @@ export const refuseLimitedSchedule = Effect.fn("botTools.refuseLimitedSchedule")
         readonly bindToCurrentThread?: boolean | undefined;
         readonly projectId?: string | undefined;
       }
-    | "update",
+    | "update"
+    | "delete",
 ) {
   const { caller } = yield* loadCaller();
   if (caller === undefined || !isWalled(caller.toolOverrides)) return;
   if (
     input === "update" ||
+    input === "delete" ||
     input.bindToCurrentThread === false ||
     (input.projectId !== undefined && input.projectId !== caller.projectId)
   )
-    return yield* startsUnwalled("schedule a task that starts a new thread or change one");
+    return yield* startsUnwalled(
+      "schedule a task that starts a new thread, or change or delete a saved one",
+    );
 });
 
 /** Work a walled thread sends to a linked machine starts there with no wall, so it isn't sent. */
@@ -153,10 +158,42 @@ export const refuseLimitedRemote = Effect.fn("botTools.refuseLimitedRemote")(fun
 /** A thread-starting call a walled thread would forward to a linked machine, refused before it leaves. */
 export const refuseLimitedForward = (
   thread: { readonly toolOverrides?: ThreadToolOverrides | undefined } | undefined,
+  what = "start work on a linked machine",
+) => (isWalled(thread?.toolOverrides) ? Effect.fail(startsUnwalled(what)) : Effect.void);
+
+/**
+ * Whether a caller's wall covers a thread it writes to: always without a wall; with one, only a thread walled at least as
+ * tightly (its allowed servers all the caller's), since what it's told it runs with its own servers.
+ */
+const wallCovers = (
+  caller: ThreadToolOverrides | undefined,
+  target: ThreadToolOverrides | undefined,
+) => {
+  if (!isWalled(caller)) return true;
+  if (!isWalled(target)) return false;
+  const allowed = allowedOf(caller);
+  return [...allowedOf(target)].every((name) => allowed.has(name));
+};
+
+/**
+ * A walled thread's write to another thread (a message, a queue edit, its agent, …) where its wall doesn't cover it. A
+ * target it can't see (`null`: gone or deleted) has no wall it can check, so it isn't written to either.
+ */
+export const refuseLessWalledTarget = (
+  caller: { readonly toolOverrides?: ThreadToolOverrides | undefined } | undefined,
+  target: { readonly toolOverrides?: ThreadToolOverrides | undefined } | null,
 ) =>
-  isWalled(thread?.toolOverrides)
-    ? Effect.fail(startsUnwalled("start work on a linked machine"))
-    : Effect.void;
+  wallCovers(caller?.toolOverrides, target?.toolOverrides)
+    ? Effect.void
+    : Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message:
+            target === null
+              ? "This thread's MCP servers are limited, and that thread can't be found, so its limit can't be checked: this thread can't write to it."
+              : "This thread's MCP servers are limited, and that thread's aren't limited as tightly, so this thread can't write to it: what it's told would run with servers this one can't have.",
+        }),
+      );
 
 /**
  * A walled thread's new switches, as `thread.tool-overrides.set` stores them: a client, such as a tools panel that knows
