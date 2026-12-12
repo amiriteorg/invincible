@@ -534,17 +534,83 @@ export function hostGitEnv(cwd, env) {
   };
 }
 
+// What one of the workflows' git calls may take, a fetch of a large repository too: a FIFO a VM planted as a loose
+// object, which no walk of .git reads, holds git with no end of its own (ADR 6).
+export const GIT_DEADLINE_MS = 10 * 60 * 1000;
+
+// What git may say on each of stdout and stderr, execFile's own bound: past it, git is stopped and its call fails.
+const GIT_SAID_MAX = 1024 * 1024;
+
 /**
- * `git args` in `cwd`, as `execFile` runs it, with `env` as hostGitEnv places it there. The workflows run git here and
- * in spawnGit alone (apps/server/src/fork/hostGit.test.ts fails on any other). Throws where git there is refused.
+ * `git args` in `cwd`, with `env` as hostGitEnv places it there, as `execFile` runs it and calls `done`, but in a process
+ * group of its own that goes whole past `deadlineMs`: what git started (a local fetch's upload-pack, a transport) goes
+ * with it (execFile can't start one so). The workflows run git here and in spawnGit alone
+ * (apps/server/src/fork/hostGit.test.ts fails on any other). Throws where git there is refused.
  */
-export const execGit = (cwd, args, env, done) =>
-  NodeChildProcess.execFile(
-    "git",
-    [...HOST_GIT, ...args],
-    { cwd, env: hostGitEnv(cwd, env) },
-    done,
-  );
+export const execGit = (cwd, args, env, done, deadlineMs = GIT_DEADLINE_MS) => {
+  const child = NodeChildProcess.spawn("git", [...HOST_GIT, ...args], {
+    cwd,
+    env: hostGitEnv(cwd, env),
+    detached: true,
+  });
+  const said = { stdout: [], stderr: [] };
+  const sizes = { stdout: 0, stderr: 0 };
+  const text = (stream) => Buffer.concat(said[stream]).toString("utf8");
+  let stopped = null;
+  let killed = false;
+  let exited = false;
+  let settled = false;
+  // What git said is read no more, should one outside the group hold it open, and the group goes, once: its number
+  // may be another's after.
+  const stop = (why) => {
+    if (killed) return;
+    killed = true;
+    stopped = why;
+    child.stdout.destroy();
+    child.stderr.destroy();
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {
+      // None of the group is left.
+    }
+  };
+  const settle = (error) => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    done(error, text("stdout"), text("stderr"));
+  };
+  for (const stream of ["stdout", "stderr"]) {
+    child[stream].on("data", (chunk) => {
+      sizes[stream] += chunk.length;
+      if (sizes[stream] <= GIT_SAID_MAX) said[stream].push(chunk);
+      else stop(`git ${args[0]}: more than ${GIT_SAID_MAX} bytes on ${stream}, so it was stopped`);
+    });
+  }
+  const timer = setTimeout(() => {
+    // A git that ended, its output held open by what it left, ends as it did.
+    stop(
+      exited
+        ? null
+        : `git ${args[0]}: no end in ${Math.round(deadlineMs / 1000)} s, so it was stopped`,
+    );
+  }, deadlineMs);
+  child.on("exit", () => {
+    exited = true;
+  });
+  child.on("error", settle);
+  child.on("close", (code, signal) => {
+    if (stopped !== null) settle(Object.assign(new Error(stopped), { code, signal }));
+    else if (code === 0) settle(null);
+    else {
+      const command = ["git", ...HOST_GIT, ...args].join(" ");
+      settle(
+        Object.assign(new Error(`Command failed: ${command}\n${text("stderr")}`), { code, signal }),
+      );
+    }
+  });
+  return child;
+};
 
 /** `git args` in `cwd`, as `spawn` starts it with `options`, with `env` as hostGitEnv places it there. Throws likewise. */
 export const spawnGit = (cwd, args, env, options) =>

@@ -119,9 +119,10 @@ export type Routes =
 export const inside = (path: string, folder: string) =>
   path === folder || path.startsWith(folder === "/" ? "/" : `${folder}/`);
 
+/** `path` as the kernel finds it: each link followed where it is, a `..` from where one led, in the case its volume keeps. */
 export const real = (path: string) => {
   try {
-    return NodeFS.realpathSync(path);
+    return NodeFS.realpathSync.native(path);
   } catch {
     return null;
   }
@@ -361,19 +362,47 @@ function placeOf(
 }
 
 /**
- * Why `given`, a launch's folder resolved to `at`, can't be placed: it names a routed project's folders, but a link in
- * them, which the VM could have made, leads elsewhere. Routes are real paths, so a link above them (the zone's) is no
- * such link. Null where there's none.
+ * Why `given` can't be placed by where it leads, walked as the kernel walks it: it has a `..`, or a link the walk follows
+ * is in a routed project's folders, which its VM could have made. A link elsewhere (the zone's own, above them) is
+ * followed, and its text walked the same way. Null where there's none.
  */
-function linkedIn(given: string, at: string, routes: ReadonlyArray<Routed>): string | null {
-  const named = NodePath.resolve(given);
-  if (named === at) return null;
-  const route = routes.find(
-    ({ project, worktrees }) => inside(named, project) || inside(named, worktrees),
-  );
-  return route === undefined
-    ? null
-    : `the folder ${given} is in ${route.project}'s folders, but has a link in it, which its VM could have made`;
+export function linkedIn(given: string, routes: ReadonlyArray<Routed>): string | null {
+  if (given.split("/").includes("..")) {
+    return `the folder ${given} has a .. in it, which the kernel takes from wherever a link before it leads`;
+  }
+  const names = NodePath.resolve(given).split("/").reverse();
+  let here = "/";
+  for (let links = 0; names.length > 0;) {
+    const name = names.pop()!;
+    if (name === "" || name === ".") continue;
+    if (name === "..") {
+      here = NodePath.dirname(here);
+      continue;
+    }
+    const path = NodePath.join(here, name);
+    let text: string;
+    try {
+      if (!NodeFS.lstatSync(path).isSymbolicLink()) {
+        here = path;
+        continue;
+      }
+      text = NodeFS.readlinkSync(path);
+    } catch {
+      // Nothing there for the kernel to follow either.
+      return null;
+    }
+    const folder = real(here) ?? here;
+    const route = routes.find(
+      ({ project, worktrees }) => inside(folder, project) || inside(folder, worktrees),
+    );
+    if (route !== undefined) {
+      return `the folder ${given} goes through ${route.project}'s folders, and has a link in it, which its VM could have made: ${path}`;
+    }
+    if (++links > 40) return `the folder ${given} has more links in it than the kernel follows`;
+    if (text.startsWith("/")) here = "/";
+    names.push(...text.split("/").reverse());
+  }
+  return null;
 }
 
 /** A launch that fails at once, saying why on stderr: what a route that can't be taken gives in place of the agent. */
@@ -426,7 +455,7 @@ export function vmRouted(
             ),
           );
         }
-        const linked = linkedIn(input.cwd, at, routes.routes);
+        const linked = linkedIn(input.cwd, routes.routes);
         if (linked !== null) {
           return Effect.succeed(refusal(`${linked}, and this zone routes agents to VMs`));
         }
@@ -489,7 +518,7 @@ export function vmRouted(
         if (at === null) {
           return `the session's folder ${cwd} can't be resolved, and this zone routes agents to VMs`;
         }
-        const linked = linkedIn(cwd, at, routes.routes);
+        const linked = linkedIn(cwd, routes.routes);
         if (linked !== null) return `${linked}, and this zone routes agents to VMs`;
         const place = placeOf(at, routes.routes);
         if (place === null) return null;
@@ -519,22 +548,51 @@ export const RouteTop = Context.Reference<string>("t3/fork/vmScope/RouteTop", {
 });
 
 /**
+ * The routed project `cwd` is, by the zone's route file, with its route file, its client, the real folder placed (`at`)
+ * and whether its VM reaches it: none, or why it can't be told.
+ */
+export const routedProjectOf = Effect.fnUntraced(function* (cwd: string) {
+  const routeFile = yield* zoneRouteFile;
+  if (routeFile === null) return { kind: "unrouted" } as const;
+  const routes = loadRoutes(routeFile, yield* RouteOwner, yield* RouteTop);
+  if (routes.kind === "off") return { kind: "unrouted" } as const;
+  if (routes.kind === "refused") return { kind: "refused", reason: routes.reason } as const;
+  const at = real(cwd);
+  if (at === null) {
+    return {
+      kind: "refused",
+      reason: `${cwd} can't be resolved, and this zone routes agents to VMs`,
+    } as const;
+  }
+  // A link the VM made would lead the call outside every route, as though no route named it.
+  const linked = linkedIn(cwd, routes.routes);
+  if (linked !== null) return { kind: "refused", reason: linked } as const;
+  const place = placeOf(at, routes.routes);
+  if (place === null) return { kind: "unrouted" } as const;
+  if ("ambiguous" in place) {
+    return {
+      kind: "refused",
+      reason: `${place.ambiguous}, and this zone routes agents to VMs: whose repository it is can't be told`,
+    } as const;
+  }
+  return {
+    kind: "routed",
+    route: place.route,
+    routeFile,
+    client: routes.client,
+    at,
+    reachable: place.reachable,
+  } as const;
+});
+
+/**
  * Why `cwd` is no place for what the server runs on the host with a project's own settings and instructions, by the
  * zone's route file: it's a routed project's, or whose it is can't be told. Null where it may run.
  */
-const hostWorkRefusal = Effect.fnUntraced(function* (cwd: string) {
-  const routeFile = yield* zoneRouteFile;
-  if (routeFile === null) return null;
-  const routes = loadRoutes(routeFile, yield* RouteOwner, yield* RouteTop);
-  if (routes.kind === "off") return null;
-  if (routes.kind === "refused") return routes.reason;
-  const at = real(cwd);
-  if (at === null) return `${cwd} can't be resolved, and this zone routes agents to VMs`;
-  const place = placeOf(at, routes.routes);
-  if (place === null) return null;
-  if ("ambiguous" in place) {
-    return `${place.ambiguous}, and this zone routes agents to VMs: whose repository it is can't be told`;
-  }
+export const hostWorkRefusal = Effect.fnUntraced(function* (cwd: string) {
+  const place = yield* routedProjectOf(cwd);
+  if (place.kind === "unrouted") return null;
+  if (place.kind === "refused") return place.reason;
   return `${cwd} is ${place.route.project}'s, whose agents run in its microVM`;
 });
 

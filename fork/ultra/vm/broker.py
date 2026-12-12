@@ -16,6 +16,8 @@
 # extensions.worktreeConfig, and .git has no commondir. The rest of .git (refs, objects, what git keeps for a worktree)
 # is the VM's to write, and the host's git reads it hardened (sandbox 2b). The docker CLI runs with an environment of
 # its own, never one the zone chose; a command's environment goes to its supervisor in a frame, in memory.
+# An ensure, and so an exec, starts nothing for a P the zone's route file doesn't route: the server's own (vm.conf's
+# route), read as the server reads it, under the zone's lock. While it can't be read so, every ensure is refused.
 # Usage: broker.py <zone> [<vm.conf>] (default /etc/invz-<zone>/vm.conf; vm.conf.example says what it holds).
 import ctypes
 import fcntl
@@ -47,7 +49,10 @@ ZONE = re.compile(r"[a-z0-9]{2,12}")
 NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}")
 CLIENT_FRAMES = frozenset(b"EICRK")
 VM_FRAMES = frozenset(b"SPOXZF")
-SETTINGS = {"image", "runtime", "cpus", "memory", "pids", "vms", "network", "projects", "user", "docker", "state", "supervisor"}
+SETTINGS = {
+    "image", "runtime", "cpus", "memory", "pids", "vms", "network", "projects", "user", "docker", "state", "supervisor",
+    "route",
+}
 FOLDER = (os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC) if hasattr(os, "O_PATH") else None
 FILE = (os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC) if hasattr(os, "O_PATH") else None
 # What of a project's .git its VM gets read-only, each pinned beside the project.
@@ -56,6 +61,10 @@ CONFIG_MAX = 1 << 20
 # How much a read-only folder (hooks, info) may hold for its check: git makes a dozen files and no folder.
 PART_ENTRIES_MAX = 4096
 PART_DEPTH_MAX = 8
+ROUTE_MAX = 1 << 20
+# Where the walk of the folders above the route file stops: /, but in tests their own tree (as the server's RouteTop).
+ROUTE_TOP = "/"
+VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 class Refused(Exception):
@@ -96,6 +105,7 @@ def config(zone, path):
         "docker": "/usr/bin/docker",
         "state": f"{SOCKETS}/{zone}",
         "supervisor": "/usr/local/lib/invz/vm/sv.py",
+        "route": f"/etc/invz-{zone}/vm-route.json",
     }
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -129,7 +139,7 @@ def config(zone, path):
     for key, pattern in checks.items():
         if re.fullmatch(pattern, conf[key]) is None:
             raise Refused(f"{path}: {key} is not one" + (", pinned by its digest" if key == "image" else ""))
-    for key in ("projects", "docker", "state", "supervisor"):
+    for key in ("projects", "docker", "state", "supervisor", "route"):
         if not plain_path(conf[key]):
             raise Refused(f"{path}: {key} is not a plain absolute path")
     return conf
@@ -250,6 +260,141 @@ def walk(path, at=None):
         os.close(fd)
         raise
     return fd
+
+
+def absolute(value):
+    """A path the server's route schema takes (AbsolutePath): absolute, as normalized, no NUL. Python's normpath keeps a
+    leading // that Node's folds, so that is refused here as there; it drops a trailing / that Node's keeps, so that is
+    refused here alone, which fails closed."""
+    return (
+        isinstance(value, str)
+        and value.startswith("/")
+        and not value.startswith("//")
+        and "\0" not in value
+        and os.path.normpath(value) == value
+    )
+
+
+def route_taken(route):
+    """Whether one route is one the server's schema takes (apps/server/src/fork/vmScope.ts, Route)."""
+    if not isinstance(route, dict) or not absolute(route.get("project")):
+        return False
+    argv, env, passed = route.get("argv"), route.get("env", {}), route.get("pass", [])
+    mcp, allow = route.get("mcp", []), route.get("gitAllow", {})
+    modules = allow.get("submodules", []) if isinstance(allow, dict) else None
+    return (
+        isinstance(argv, list)
+        and len(argv) > 0
+        and all(isinstance(arg, str) and "\0" not in arg for arg in argv)
+        and isinstance(env, dict)
+        and all(isinstance(k, str) and VARIABLE.fullmatch(k) and isinstance(v, str) for k, v in env.items())
+        and isinstance(passed, list)
+        and all(isinstance(k, str) and VARIABLE.fullmatch(k) for k in passed)
+        and route.get("terminals", "refuse") in ("host", "refuse")
+        and isinstance(mcp, list)
+        and all(isinstance(m, str) and m != "" and "\0" not in m for m in mcp)
+        and isinstance(allow, dict)
+        and isinstance(allow.get("worktreeConfig", False), bool)
+        and isinstance(modules, list)
+        and all(
+            isinstance(m, str) and "\0" not in m and all(part not in ("", ".", "..") for part in m.split("/"))
+            for m in modules
+        )
+    )
+
+
+def untrusted_folder(fd, path):
+    """Why the folder open as fd, above the route file, can't be trusted, or None: root's (or this broker's own user's,
+    in tests) and written by no one else, but for a sticky folder of root's, as the server's trustedFolders."""
+    st = os.fstat(fd)
+    if st.st_uid not in (0, os.getuid()):
+        return f"the folder {path} above it isn't root's"
+    if st.st_mode & 0o022 and not (st.st_mode & stat.S_ISVTX and st.st_uid == 0):
+        return f"the folder {path} above it is root's, but others can write it"
+    return None
+
+
+def checked(at, folder):
+    """Whether the walk to the route file's folder checks the folder at on its way: as the server's trustedFolders, each
+    one from the file's up to ROUTE_TOP, or up to / where the file isn't below it."""
+    top = ROUTE_TOP if inside(folder, ROUTE_TOP) else "/"
+    return top == "/" or inside(at, top)
+
+
+def route_folder(route):
+    """The route file's folder, as a descriptor (O_PATH), walked from / with no link on the way, each folder checked as
+    the server's trustedFolders checks it."""
+    folder = os.path.dirname(route)
+    if FOLDER is None:
+        raise Refused("no O_PATH here: the broker is Linux's")
+    fd, at = os.open("/", FOLDER), "/"
+    try:
+        for part in [*(part for part in folder.split("/") if part), None]:
+            if checked(at, folder):
+                why = untrusted_folder(fd, at)
+                if why:
+                    raise Refused(f"the zone's route file {route} can't be trusted: {why}")
+            if part is None:
+                return fd
+            following = os.open(part, FOLDER, dir_fd=fd)
+            os.close(fd)
+            fd, at = following, os.path.join(at, part)
+    except OSError as error:
+        os.close(fd)
+        why = error.strerror
+        raise Refused(f"the zone's route file {route} can't be read with no link on the way: {why}") from None
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def not_json(constant):
+    """NaN and Infinity refused, as the server's JSON.parse refuses them: Python's json takes them."""
+    raise ValueError(f"{constant} isn't JSON")
+
+
+def route_file(conf):
+    """The zone's route file, read with the server's trust (apps/server/src/fork/vmScope.ts): by its path with no link
+    on the way, each folder above it root's alone, a regular file of root's of at most ROUTE_MAX bytes, in the server's
+    schema. Its data and the stat of what was read, or refused: no VM starts while it can't be read so."""
+    route = conf["route"]
+    fd = route_folder(route)
+    try:
+        file = os.open(os.path.basename(route), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
+    except OSError as error:
+        why = error.strerror
+        raise Refused(f"the zone's route file {route} can't be read with no link on the way: {why}") from None
+    finally:
+        os.close(fd)
+    try:
+        st = os.fstat(file)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o022:
+            raise Refused(f"the zone's route file {route} isn't a file of root's alone")
+        with open(file, "rb", closefd=False) as handle:
+            text = handle.read(ROUTE_MAX + 1)
+    finally:
+        os.close(file)
+    if len(text) > ROUTE_MAX:
+        raise Refused(f"the zone's route file {route} is larger than {ROUTE_MAX} bytes")
+    try:
+        data = json.loads(text.decode("utf-8"), parse_constant=not_json)
+    except (ValueError, RecursionError):
+        raise Refused(f"the zone's route file {route} isn't JSON") from None
+    routes = data.get("routes") if isinstance(data, dict) else None
+    if not (
+        isinstance(data, dict)
+        and absolute(data.get("client"))
+        and absolute(data.get("socket"))
+        and isinstance(routes, list)
+        and all(route_taken(one) for one in routes)
+    ):
+        raise Refused(f"the zone's route file {route} isn't routes the server takes")
+    return data, st
+
+
+def routed_projects(conf):
+    """The projects the zone's route file routes (route_file)."""
+    return [one["project"] for one in route_file(conf)[0]["routes"]]
 
 
 def owned(fd, uid, path):
@@ -570,6 +715,9 @@ class Project:
         raise Refused(f"docker inspect: {ran.stderr.strip()[-200:] or f'exit {ran.returncode}'}")
 
     def ensure(self):
+        # Under the zone's lock, as unroute.py rewrites the file: no VM starts for a project the moment it isn't routed.
+        if self.path not in routed_projects(self.conf):
+            raise Refused(f"{shown(self.path)} isn't routed: the zone's route file names no route for it")
         root = owned(walk(self.conf["projects"]), self.uid, self.conf["projects"])
         folders = []
         try:

@@ -1,11 +1,19 @@
-// Fails when a built bundle still carries a T3 host, id or name a person could meet. usage: node fork/check-dist.mjs <dist>...
+// Fails when a built bundle still carries a T3 host, id or name a person could meet, or a server's build doesn't start
+// and stay up (fork/check-start.mjs). usage: node fork/check-dist.mjs <dist>...
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+
+import { startsAndStaysUp } from "./check-start.mjs";
 
 const RULES = [
   [
     "host",
     /[a-z0-9.-]*\bt3\.(?:codes|chat|tools)\b|ingest\.t3|api\.axiom\.co|posthog\.com|phc_[A-Za-z0-9]{20}|registry\.npmjs\.org\/t3\b|apps\.apple\.com\/[a-z/]*t3-code/g,
+  ],
+  // Where analytics, crash and tracing SDKs send what they collect: a sync must not bring one in.
+  [
+    "host",
+    /\bingest\.(?:[a-z]+\.)?sentry\.io|\bapi(?:-js)?\.mixpanel\.com|\bapi2?\.amplitude\.com|\b(?:api|cdn)\.segment\.(?:io|com)|\b(?:notify|sessions)\.bugsnag\.com|browser-intake-datadoghq\.|google-analytics\.com|googletagmanager\.com/g,
   ],
   ["repository", /pingdotgg/g],
   // Names the fork doesn't own, where code or a person would fetch what is behind them.
@@ -56,4 +64,13 @@ function walk(target) {
 }
 process.argv.slice(2).forEach(walk);
 console.log(found === 0 ? "clean" : `${found} left`);
-process.exit(found === 0 ? 0 : 1);
+// A server's build must also start: some breaks show only in a build (fork/check-start.mjs).
+let starts = true;
+for (const dist of process.argv
+  .slice(2)
+  .filter((dir) => NodeFS.existsSync(NodePath.join(dir, "bin.mjs")))) {
+  const { ok, said } = await startsAndStaysUp(dist);
+  console.log(ok ? `${dist}: starts` : `${dist}: doesn't stay up: ${said}`);
+  starts &&= ok;
+}
+process.exit(found === 0 && starts ? 0 : 1);

@@ -1,7 +1,7 @@
-// Run: node --test fork/ultra/vm/broker.test.ts. The microVM broker (broker.py) and its VMs' supervisor (sv.py), hostile
-// inputs first: the broker runs as the zone's user, behind a driver that accepts as systemd does and records each bind mount
-// (root's) as the folder its descriptor names; a stand-in docker records each call with its whole environment, and its exec
-// runs sv.py here, as a VM would, for the zone's client (client.py) too. Kata itself is tried on Ultra.
+// Run: node --test fork/ultra/vm/broker.test.ts. The microVM broker (broker.py), sv.py and root's unroute.py, hostile
+// inputs first: the broker runs as the zone's user, behind a driver that accepts as systemd does and records each bind
+// mount (root's) as the folder its descriptor names; a stand-in docker records each call with its whole environment, and
+// its exec runs sv.py here, as a VM would, for the zone's client (client.py) too. Kata itself is tried on Ultra.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
@@ -36,6 +36,8 @@ spec = importlib.util.spec_from_file_location("broker", broker_path)
 broker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(broker)
 broker.SOCKETS = opts[opts.index("--expect") + 1] if "--expect" in opts else sockets
+# The route file's folders are checked up to the test's own tree: above it, they may be anyone's (a user namespace's).
+broker.ROUTE_TOP = os.path.dirname(conf)
 if "--grace" in opts:
     broker.GRACE = float(opts[opts.index("--grace") + 1])
 if "--idle" in opts:
@@ -44,6 +46,18 @@ if "--send-limit" in opts:
     broker.SEND_LIMIT = float(opts[opts.index("--send-limit") + 1])
 binds = [int(opts[opts.index("--bind-fails") + 1])] if "--bind-fails" in opts else []
 broker.make_private = lambda path: None
+if "--tell-lock-waits" in opts:
+    # Said before the wait, once the lock is found held: a test knows the broker waits, with no sleep.
+    import fcntl
+    flock = fcntl.flock
+    def told(fd, operation):
+        if operation == fcntl.LOCK_EX:
+            try:
+                return flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print("waits for the zone's lock", flush=True)
+        return flock(fd, operation)
+    fcntl.flock = told
 swap = [opts[opts.index("--swap") + 1]] if "--swap" in opts else []
 send_buffer = int(opts[opts.index("--send-buffer") + 1]) if "--send-buffer" in opts else 0
 if "--no-space" in opts:
@@ -238,7 +252,9 @@ function frames(data: Buffer): Frame[] {
   return out;
 }
 
-function zone(options: { user?: string; settings?: string[] } = {}) {
+function zone(
+  options: { user?: string; settings?: string[]; routed?: ReadonlyArray<string> } = {},
+) {
   const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-vm-"));
   const home = NodePath.join(dir, "home");
   const projects = NodePath.join(home, "projects");
@@ -260,6 +276,29 @@ function zone(options: { user?: string; settings?: string[] } = {}) {
     NodeFS.writeFileSync(NodePath.join(git, "config"), "[core]\n\trepositoryformatversion = 0\n");
   }
   NodeFS.mkdirSync(NodePath.join(dir, "sockets"));
+  // Root's route file, as the server reads it (vmScope.ts): the broker starts a VM for a project it routes alone.
+  const routeFile = NodePath.join(dir, "etc", "vm-route.json");
+  NodeFS.mkdirSync(NodePath.dirname(routeFile));
+  NodeFS.chmodSync(NodePath.dirname(routeFile), 0o755);
+  const route = (
+    routes: ReadonlyArray<{ readonly project: string; readonly [key: string]: unknown }>,
+  ) => {
+    NodeFS.writeFileSync(
+      routeFile,
+      JSON.stringify({
+        client: NodePath.join(dir, "client.py"),
+        socket: NodePath.join(dir, "sockets/t1.sock"),
+        routes,
+      }),
+    );
+    NodeFS.chmodSync(routeFile, 0o644);
+  };
+  route(
+    (options.routed ?? ["proj", "proj2"]).map((name) => ({
+      project: NodePath.join(projects, name),
+      argv: ["true"],
+    })),
+  );
   NodeFS.writeFileSync(NodePath.join(dir, "driver.py"), DRIVER);
   NodeFS.writeFileSync(
     NodePath.join(dir, "docker"),
@@ -278,6 +317,7 @@ function zone(options: { user?: string; settings?: string[] } = {}) {
       `docker = ${NodePath.join(dir, "docker")}`,
       `state = ${NodePath.join(dir, "state")}`,
       `supervisor = ${NodePath.join(HERE, "sv.py")}`,
+      `route = ${routeFile}`,
       ...(options.settings ?? []),
       "",
     ].join("\n"),
@@ -329,7 +369,21 @@ function zone(options: { user?: string; settings?: string[] } = {}) {
       });
       driver.on("close", () => reject(new Error(`the driver ended: ${err}`)));
     });
-    return { exits, log: () => err };
+    // Once the driver, or a broker it started, has printed text; failed if it ends first.
+    const said = (text: string) =>
+      new Promise<void>((resolve, reject) => {
+        const look = () => {
+          if (!out.includes(text)) return false;
+          resolve();
+          return true;
+        };
+        if (look()) return;
+        driver.stdout.on("data", look);
+        driver.on("close", () => {
+          if (!look()) reject(new Error(`the driver ended before "${text}": ${err}`));
+        });
+      });
+    return { exits, log: () => err, said };
   }
   const socketPath = NodePath.join(dir, "sockets/t1.sock");
   return {
@@ -337,6 +391,8 @@ function zone(options: { user?: string; settings?: string[] } = {}) {
     home,
     projects,
     conf,
+    routeFile,
+    route,
     calls,
     runs,
     pins,
@@ -1217,15 +1273,10 @@ function zoneClient(dir: string) {
 
 // The server's side of a routed agent: the zone's client (client.py), which vmScope.ts runs in the agent's place.
 function routedClient(t1: ReturnType<typeof zone>, project: string, argv: string[]) {
-  const routeFile = NodePath.join(t1.dir, "vm-route.json");
-  NodeFS.writeFileSync(
-    routeFile,
-    JSON.stringify({
-      socket: t1.socketPath,
-      routes: [{ project, argv, env: { PATH: "/usr/bin:/bin" }, pass: [] }],
-    }),
-  );
-  const child = NodeChildProcess.spawn(PYTHON, ["-I", zoneClient(t1.dir), routeFile, project], {
+  // The one route file, as on a zone: the client's, and the broker's that starts a VM for what it routes.
+  const client = zoneClient(t1.dir);
+  t1.route([{ project, argv, env: { PATH: "/usr/bin:/bin" }, pass: [] }]);
+  const child = NodeChildProcess.spawn(PYTHON, ["-I", client, t1.routeFile, project], {
     cwd: project,
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -1483,6 +1534,1167 @@ NodeTest.test("nothing is made for a project that isn't there", ONLY_LINUX, asyn
     t1.done();
   }
 });
+
+NodeTest.test(
+  "a VM starts, and a command runs in it, for a project the zone's route file routes alone: once its route is gone, neither",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone({ routed: ["proj"] });
+    try {
+      const ask = async (request: Record<string, unknown>) => {
+        const broker = await t1.start();
+        const { reply } = await talk(t1.socketPath, [line(request)], { end: true });
+        NodeAssert.deepEqual(await broker.exits, [0], broker.log());
+        return reply;
+      };
+      const unrouted = /isn't routed: the zone's route file names no route for it$/;
+      for (const project of [`${t1.projects}/proj2`, `${t1.projects}/proj`]) {
+        if (project.endsWith("/proj")) {
+          NodeAssert.deepEqual(await ask({ op: "ensure", project }), { ok: true, vm: "started" });
+          // Its route gone, as unroute.py takes it: the VM still runs, and is used no more.
+          t1.route([]);
+        }
+        await refused(t1, { op: "ensure", project }, unrouted);
+        await refused(
+          t1,
+          { op: "exec", project, cwd: project, argv: ["true"], tty: false },
+          unrouted,
+        );
+      }
+      // A VM is stopped whatever the route file says.
+      NodeAssert.deepEqual(await ask({ op: "stop", project: `${t1.projects}/proj` }), {
+        ok: true,
+        vm: "stopped",
+      });
+      NodeAssert.equal(t1.runs().length, 1);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "while the zone's route file can't be read as the server reads it, every ensure is refused: no VM starts",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const folder = NodePath.dirname(t1.routeFile);
+      const good = NodeFS.readFileSync(t1.routeFile);
+      const data = JSON.parse(good.toString()) as {
+        readonly client: string;
+        readonly socket: string;
+        readonly routes: ReadonlyArray<Record<string, unknown>>;
+      };
+      const put = (content: string | Buffer, mode = 0o644) => {
+        NodeFS.rmSync(t1.routeFile, { recursive: true, force: true });
+        NodeFS.writeFileSync(t1.routeFile, content);
+        NodeFS.chmodSync(t1.routeFile, mode);
+      };
+      const restore = () => {
+        if (NodeFS.lstatSync(folder).isSymbolicLink()) {
+          NodeFS.rmSync(folder);
+          NodeFS.renameSync(`${folder}.real`, folder);
+        }
+        NodeFS.chmodSync(folder, 0o755);
+        put(good);
+      };
+      const route = (change: Record<string, unknown>) =>
+        JSON.stringify({ ...data, routes: [{ ...data.routes[0], ...change }] });
+      const unreadable = (why: string) =>
+        new RegExp(
+          `the zone's route file .*/etc/vm-route\\.json can't be read with no link on the way: ${why}$`,
+        );
+      const notRoutes = /the zone's route file .* isn't routes the server takes$/;
+      const cases: ReadonlyArray<readonly [() => void, RegExp]> = [
+        [() => NodeFS.rmSync(t1.routeFile), unreadable("No such file or directory")],
+        [
+          () => {
+            NodeFS.renameSync(t1.routeFile, NodePath.join(folder, "real.json"));
+            NodeFS.symlinkSync(NodePath.join(folder, "real.json"), t1.routeFile);
+          },
+          unreadable("Too many levels of symbolic links"),
+        ],
+        [
+          () => {
+            NodeFS.renameSync(folder, `${folder}.real`);
+            NodeFS.symlinkSync(`${folder}.real`, folder);
+          },
+          unreadable("Not a directory"),
+        ],
+        [
+          () => NodeFS.chmodSync(folder, 0o777),
+          /route file .* can't be trusted: the folder .*\/etc above it is root's, but others can write it$/,
+        ],
+        [() => put(good, 0o664), /isn't a file of root's alone$/],
+        [() => put(good, 0o646), /isn't a file of root's alone$/],
+        [
+          () => {
+            NodeFS.rmSync(t1.routeFile);
+            NodeChildProcess.execFileSync("mkfifo", [t1.routeFile]);
+          },
+          /isn't a file of root's alone$/,
+        ],
+        [
+          () => {
+            NodeFS.rmSync(t1.routeFile);
+            NodeFS.mkdirSync(t1.routeFile);
+          },
+          /isn't a file of root's alone$/,
+        ],
+        [
+          () => put(Buffer.concat([good, Buffer.alloc((1 << 20) + 1 - good.length, 0x20)])),
+          /is larger than 1048576 bytes$/,
+        ],
+        [() => put("{"), /isn't JSON$/],
+        [() => put(Buffer.from([0xff])), /isn't JSON$/],
+        // Nor NaN or Infinity, which Python's json takes and the server's JSON.parse doesn't.
+        [() => put(`${good.toString().slice(0, -1)},"x":NaN}`), /isn't JSON$/],
+        [() => put(`${good.toString().slice(0, -1)},"x":-Infinity}`), /isn't JSON$/],
+        [() => put("null"), notRoutes],
+        [() => put(JSON.stringify({ ...data, client: undefined })), notRoutes],
+        [() => put(JSON.stringify({ ...data, socket: "sockets/t1.sock" })), notRoutes],
+        [() => put(JSON.stringify({ ...data, routes: {} })), notRoutes],
+        [() => put(route({ project: "proj" })), notRoutes],
+        [() => put(route({ project: `${t1.projects}//proj` })), notRoutes],
+        [() => put(route({ argv: [] })), notRoutes],
+        [() => put(route({ argv: ["a\0b"] })), notRoutes],
+        [() => put(route({ env: { "1X": "y" } })), notRoutes],
+        [() => put(route({ pass: ["A-B"] })), notRoutes],
+        [() => put(route({ terminals: "always" })), notRoutes],
+        [() => put(route({ mcp: [""] })), notRoutes],
+        [() => put(route({ gitAllow: { worktreeConfig: 1 } })), notRoutes],
+        [() => put(route({ gitAllow: { submodules: ["../x"] } })), notRoutes],
+      ];
+      for (const [make, why] of cases) {
+        make();
+        await refused(t1, { op: "ensure", project: `${t1.projects}/proj` }, why);
+        restore();
+      }
+      // At its bound, every field the server takes: read, and the VM starts.
+      const full = route({
+        env: { A: "b" },
+        pass: ["HOME"],
+        terminals: "host",
+        mcp: ["t3-code"],
+        gitAllow: { worktreeConfig: true, submodules: ["lib/a"] },
+      });
+      put(full + " ".repeat((1 << 20) - Buffer.byteLength(full)));
+      const broker = await t1.start();
+      const { reply } = await talk(
+        t1.socketPath,
+        [line({ op: "ensure", project: `${t1.projects}/proj` })],
+        { end: true },
+      );
+      NodeAssert.deepEqual(await broker.exits, [0], broker.log());
+      NodeAssert.deepEqual(reply, { ok: true, vm: "started" });
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+// Which folders on the way to each route file's folder the broker checks, with ROUTE_TOP as production's and as tests'.
+const CHECKED = `import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("broker", sys.argv[1])
+broker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(broker)
+def above(folder):
+    parts = [part for part in folder.split("/") if part]
+    return ["/"] + ["/" + "/".join(parts[: i + 1]) for i in range(len(parts))]
+seen = {}
+for top, folders in (("/", ["/etc/invz-z"]), ("/t", ["/t/etc", "/etc/invz-z", "/tx/etc"])):
+    broker.ROUTE_TOP = top
+    seen[top] = {folder: [at for at in above(folder) if broker.checked(at, folder)] for folder in folders}
+print(json.dumps(seen))
+`;
+
+NodeTest.test(
+  "every folder above the route file is checked, up to / or, in tests, to their own tree: never / alone",
+  PYTHON === "" ? { skip: "no python3 here" } : {},
+  () => {
+    const ran = NodeChildProcess.spawnSync(
+      PYTHON,
+      ["-I", "-B", "-c", CHECKED, NodePath.join(HERE, "broker.py")],
+      { encoding: "utf8" },
+    );
+    NodeAssert.equal(ran.status, 0, ran.stderr);
+    NodeAssert.deepEqual(JSON.parse(ran.stdout), {
+      "/": { "/etc/invz-z": ["/", "/etc", "/etc/invz-z"] },
+      "/t": {
+        "/t/etc": ["/t", "/t/etc"],
+        "/etc/invz-z": ["/", "/etc", "/etc/invz-z"],
+        "/tx/etc": ["/", "/tx", "/tx/etc"],
+      },
+    });
+  },
+);
+
+NodeTest.test(
+  "vm.conf's route is a plain absolute path, or the broker serves nothing",
+  ONLY_LINUX,
+  async () => {
+    for (const value of [
+      "vm-route.json",
+      "./vm-route.json",
+      "/etc/../etc/vm-route.json",
+      "/etc//vm-route.json",
+    ]) {
+      const t1 = zone({ settings: [`route = ${value}`] });
+      try {
+        await refused(
+          t1,
+          { op: "ensure", project: `${t1.projects}/proj` },
+          /vm\.conf: route is not a plain absolute path$/,
+        );
+      } finally {
+        t1.done();
+      }
+    }
+  },
+);
+
+// unroute.py as root runs it, behind the fixture's stand-ins: its pins recorded, not mounted, and its route file's
+// folders checked up to the test's own tree. With --hold, it stops just before it writes the route file, holding the
+// zone's lock, until a line comes on its stdin.
+const UNROUTE = `import importlib.util, json, os, sys
+unroute_path, zone, project, conf, pins_path, *opts = sys.argv[1:]
+spec = importlib.util.spec_from_file_location("unroute", unroute_path)
+unroute = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(unroute)
+broker = unroute.broker
+broker.ROUTE_TOP = os.path.dirname(conf)
+broker.make_private = lambda path: None
+for option, name in (("--git-entries-max", "GIT_ENTRIES_MAX"), ("--tree-entries-max", "TREE_ENTRIES_MAX")):
+    if option in opts:
+        setattr(unroute, name, int(opts[opts.index(option) + 1]))
+def load():
+    try:
+        return json.load(open(pins_path))
+    except FileNotFoundError:
+        return {}
+def unbind(target):
+    pins = load()
+    pins.pop(target, None)
+    json.dump(pins, open(pins_path + ".new", "w"))
+    os.replace(pins_path + ".new", pins_path)
+broker.unbind = unbind
+broker.mounted = lambda target: target in load()
+if "--hold" in opts:
+    rewrite = unroute.rewrite
+    def held(conf, project):
+        print("holds the zone's lock", flush=True)
+        sys.stdin.readline()
+        return rewrite(conf, project)
+    unroute.rewrite = held
+# The zone's user's home, whose git config its git reads, and the system's: the test's own, /dev/null unless named.
+unroute.home_of = lambda user: opts[opts.index("--home") + 1]
+unroute.GIT_ENV["GIT_CONFIG_SYSTEM"] = (
+    os.path.join(os.path.dirname(conf), opts[opts.index("--system-config") + 1])
+    if "--system-config" in opts
+    else os.devnull
+)
+if "--check-breaks" in opts:
+    def broken(vm):
+        raise RuntimeError("the check broke")
+    unroute.check = broken
+# Faults in writing the route file: its write, its folder's sync once it's renamed, or reading it back.
+def during_rewrite(name, fault):
+    rewrite = unroute.rewrite
+    def faulty(conf, project):
+        real = getattr(os, name)
+        setattr(os, name, fault(real))
+        try:
+            return rewrite(conf, project)
+        finally:
+            setattr(os, name, real)
+    unroute.rewrite = faulty
+if "--write-fails" in opts:
+    def full(real):
+        def write(fd, data):
+            raise OSError(28, "No space left on device")
+        return write
+    during_rewrite("write", full)
+if "--folder-sync-fails" in opts:
+    import stat
+    def failing(real):
+        def fsync(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError(5, "Input/output error")
+            return real(fd)
+        return fsync
+    during_rewrite("fsync", failing)
+# How much of the route file's JSON unroute.py makes, said once it's done.
+made = [0]
+if "--count-made" in opts:
+    iterencode = json.JSONEncoder.iterencode
+    def counted(self, o, _one_shot=False):
+        for chunk in iterencode(self, o, _one_shot):
+            made[0] += len(chunk)
+            yield chunk
+    json.JSONEncoder.iterencode = counted
+if "--read-back-fails" in opts:
+    routed, reads = broker.routed_projects, []
+    def reading(conf):
+        reads.append(1)
+        if len(reads) > 1:
+            raise broker.Refused("the disk went away")
+        return routed(conf)
+    broker.routed_projects = reading
+code = unroute.main(["unroute.py", zone, project, conf])
+if "--count-made" in opts:
+    print(f"made {made[0]}", file=sys.stderr)
+sys.exit(code)
+`;
+
+function unrouting(
+  t1: ReturnType<typeof zone>,
+  project: string,
+  options: { hold?: boolean; opts?: ReadonlyArray<string> } = {},
+) {
+  const child = NodeChildProcess.spawn(
+    PYTHON,
+    [
+      "-I",
+      "-B",
+      "-c",
+      UNROUTE,
+      NodePath.join(HERE, "unroute.py"),
+      "t1",
+      project,
+      t1.conf,
+      NodePath.join(t1.dir, "pins.json"),
+      "--home",
+      NodePath.dirname(t1.projects),
+      ...(options.hold ? ["--hold"] : []),
+      ...(options.opts ?? []),
+    ],
+    { stdio: ["pipe", "pipe", "pipe"] },
+  );
+  if (!options.hold) child.stdin.end();
+  let out = "";
+  let err = "";
+  child.stdout.on("data", (chunk: Buffer) => (out += chunk.toString()));
+  child.stderr.on("data", (chunk: Buffer) => (err += chunk.toString()));
+  const exited = new Promise<{ code: number | null; out: string; err: string }>((resolve) =>
+    child.on("close", (code) => resolve({ code, out, err })),
+  );
+  const said = (text: string) =>
+    new Promise<void>((resolve, reject) => {
+      const look = () => {
+        if (!out.includes(text)) return false;
+        resolve();
+        return true;
+      };
+      if (look()) return;
+      child.stdout.on("data", look);
+      child.on("close", () => {
+        if (!look()) reject(new Error(`unroute.py ended before "${text}": ${err}`));
+      });
+    });
+  return { child, exited, said };
+}
+
+const unroute = (t1: ReturnType<typeof zone>, project: string, opts: ReadonlyArray<string> = []) =>
+  unrouting(t1, project, { opts }).exited;
+
+/** Each path under `folder` with its mode, size, times and content: what unroute.py must leave as it was. */
+function snapshot(folder: string): Record<string, string> {
+  const seen: Record<string, string> = {};
+  for (const path of NodeFS.readdirSync(folder, { recursive: true, encoding: "utf8" })) {
+    const full = NodePath.join(folder, path);
+    const stat = NodeFS.lstatSync(full);
+    const content = stat.isFile()
+      ? NodeCrypto.createHash("sha256").update(NodeFS.readFileSync(full)).digest("hex")
+      : stat.isSymbolicLink()
+        ? NodeFS.readlinkSync(full)
+        : "";
+    seen[path] = [stat.mode, stat.size, stat.mtimeMs, stat.ctimeMs, content].join(" ");
+  }
+  return seen;
+}
+
+/** A linked worktree as git makes one: its folder in .git/worktrees naming the project's .git, its .git naming that. */
+function linkedWorktree(t1: ReturnType<typeof zone>, name: string, gitdir?: string) {
+  const admin = NodePath.join(t1.projects, "proj/.git/worktrees", name);
+  const worktree = NodePath.join(t1.projects, ".worktrees/proj", name);
+  NodeFS.mkdirSync(admin, { recursive: true });
+  NodeFS.mkdirSync(worktree, { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(admin, "commondir"), "../..\n");
+  NodeFS.writeFileSync(NodePath.join(admin, "gitdir"), `${worktree}/.git\n`);
+  NodeFS.writeFileSync(NodePath.join(admin, "HEAD"), `ref: refs/heads/${name}\n`);
+  NodeFS.writeFileSync(NodePath.join(worktree, ".git"), `gitdir: ${gitdir ?? admin}\n`);
+  return { admin, worktree };
+}
+
+NodeTest.test(
+  "unroute.py takes a clean project's route out: its VM stopped, the file root's and whole, nothing in the project written",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      const project = `${t1.projects}/proj`;
+      linkedWorktree(t1, "wt");
+      // As git 2.48's worktree.useRelativePaths writes it.
+      linkedWorktree(t1, "wt2", "../../../proj/.git/worktrees/wt2");
+      NodeFS.writeFileSync(`${project}/.git/HEAD`, "ref: refs/heads/main\n");
+      // As git keeps a repository: HEAD, objects and refs in .git, and HEAD and refs again in its logs. An empty
+      // branches folder, as git 2.47's init makes (2.55's makes none).
+      for (const folder of ["objects/pack", "refs/heads", "logs/refs/heads", "branches"]) {
+        NodeFS.mkdirSync(`${project}/.git/${folder}`, { recursive: true });
+      }
+      NodeFS.writeFileSync(`${project}/.git/refs/heads/main`, `${"a".repeat(40)}\n`);
+      NodeFS.writeFileSync(`${project}/.git/logs/HEAD`, "");
+      // Attributes that select nothing the host's config defines: none with a value (binary is -diff -merge -text, a
+      // macro git defines), and -filter=x, whose value git drops.
+      NodeFS.writeFileSync(
+        `${project}/.gitattributes`,
+        "* text=auto eol=lf\n*.png binary\n*.jpg -diff\n*.c !merge diff\n*.x -filter=evil\n# filter=lfs\n",
+      );
+      NodeFS.writeFileSync(`${project}/.git/info/attributes`, "*.sh text eol=lf\n");
+      // Its user's git config, naming no driver: lfs's required alone runs nothing, nor diff's colorMoved.
+      NodeFS.writeFileSync(
+        NodePath.join(NodePath.dirname(t1.projects), ".gitconfig"),
+        '[safe]\n\tbareRepository = explicit\n[filter "lfs"]\n\trequired = true\n[diff]\n\tcolorMoved = zebra\n',
+      );
+      const broker = await t1.start();
+      const { reply } = await talk(t1.socketPath, [line({ op: "ensure", project })], { end: true });
+      NodeAssert.deepEqual(await broker.exits, [0], broker.log());
+      NodeAssert.deepEqual(reply, { ok: true, vm: "started" });
+      NodeAssert.ok(Object.keys(t1.pins()).length > 0, "the VM's folders are pinned");
+      const before = {
+        project: snapshot(project),
+        worktrees: snapshot(`${t1.projects}/.worktrees/proj`),
+      };
+      const routes = JSON.parse(NodeFS.readFileSync(t1.routeFile, "utf8")) as Record<
+        string,
+        unknown
+      >;
+      // Readable by its group alone, the zone's, as root may keep it: the file written again is so too.
+      NodeFS.chmodSync(t1.routeFile, 0o640);
+      const held = NodeFS.lstatSync(t1.routeFile);
+
+      const done = await unroute(t1, project);
+      NodeAssert.equal(done.code, 0, done.err);
+      NodeAssert.match(done.out, /proj is unrouted: its VM is gone/);
+      NodeAssert.deepEqual(JSON.parse(NodeFS.readFileSync(t1.routeFile, "utf8")), {
+        ...routes,
+        routes: [{ project: `${t1.projects}/proj2`, argv: ["true"] }],
+      });
+      const file = NodeFS.lstatSync(t1.routeFile);
+      NodeAssert.deepEqual([file.mode & 0o7777, file.uid, file.gid], [0o640, held.uid, held.gid]);
+      NodeAssert.deepEqual(NodeFS.readdirSync(NodePath.dirname(t1.routeFile)), ["vm-route.json"]);
+      NodeAssert.ok(
+        t1.calls().some(({ argv }) => argv[0] === "rm"),
+        "its VM was removed",
+      );
+      NodeAssert.deepEqual(t1.pins(), {});
+      NodeAssert.deepEqual(
+        { project: snapshot(project), worktrees: snapshot(`${t1.projects}/.worktrees/proj`) },
+        before,
+      );
+      await refused(
+        t1,
+        { op: "ensure", project },
+        /isn't routed: the zone's route file names no route for it$/,
+      );
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a project its VM left anything in that the host's git would follow, wait on or take config from stays routed, its route file as it was",
+  ONLY_LINUX,
+  async () => {
+    const at = (t1: ReturnType<typeof zone>, path: string) => NodePath.join(t1.projects, path);
+    const put = (path: string, text: string) => {
+      NodeFS.mkdirSync(NodePath.dirname(path), { recursive: true });
+      NodeFS.writeFileSync(path, text);
+    };
+    // The test's own git, apart from the caller's config.
+    const own = (cwd: string, ...args: string[]) =>
+      NodeChildProcess.execFileSync("git", args, {
+        cwd,
+        env: {
+          PATH: process.env.PATH ?? "/usr/bin:/bin",
+          HOME: cwd,
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          GIT_CONFIG_NOSYSTEM: "1",
+        },
+      });
+    // A bare repository as git init makes one, whose config has git, run in it, take its parent for a worktree and run
+    // a program of the VM's.
+    const bare = (path: string) => {
+      put(`${path}/HEAD`, "ref: refs/heads/main\n");
+      NodeFS.mkdirSync(`${path}/objects`);
+      NodeFS.mkdirSync(`${path}/refs`);
+      put(
+        `${path}/config`,
+        "[core]\n\tbare = false\n\tworktree = ..\n\tfsmonitor = touch /tmp/run-me; false\n",
+      );
+    };
+    const cases: ReadonlyArray<
+      readonly [string, (t1: ReturnType<typeof zone>) => void, RegExp, ReadonlyArray<string>?]
+    > = [
+      [
+        "commondir",
+        (t1) => put(at(t1, "proj/.git/commondir"), "/etc\n"),
+        /proj\/\.git\/commondir is there: a project's own repository has none/,
+      ],
+      [
+        "alternates",
+        (t1) => put(at(t1, "proj/.git/objects/info/alternates"), "/etc\n"),
+        /objects\/info\/alternates is there/,
+      ],
+      [
+        "http-alternates",
+        (t1) => put(at(t1, "proj/.git/objects/info/http-alternates"), "/etc\n"),
+        /objects\/info\/http-alternates is there/,
+      ],
+      [
+        "config.worktree",
+        (t1) => put(at(t1, "proj/.git/config.worktree"), "[core]\n"),
+        /proj\/\.git\/config\.worktree is there/,
+      ],
+      [
+        "a submodule's git",
+        (t1) => put(at(t1, "proj/.git/modules/sub/config"), "[core]\n"),
+        /proj\/\.git\/modules holds a submodule's own git/,
+      ],
+      [
+        "a remote of the VM's in .git/remotes",
+        (t1) =>
+          put(at(t1, "proj/.git/remotes/origin"), "URL: /evil\nPull: refs/heads/*:refs/heads/*\n"),
+        /proj\/\.git\/remotes isn't empty: the host's git takes a remote its config doesn't name from a file there/,
+      ],
+      [
+        "a remote of the VM's in .git/branches",
+        (t1) => put(at(t1, "proj/.git/branches/origin"), "/evil#main\n"),
+        /proj\/\.git\/branches isn't empty: the host's git takes a remote its config doesn't name/,
+      ],
+      [
+        "an include",
+        (t1) => NodeFS.appendFileSync(at(t1, "proj/.git/config"), "[include]\n\tpath = ../evil\n"),
+        /proj\/\.git\/config includes other files/,
+      ],
+      [
+        "a .gitattributes naming a filter",
+        (t1) => put(at(t1, "proj/.gitattributes"), "*.bin filter=lfs -text\n"),
+        /proj\/\.gitattributes names filter, as its VM wrote it: the host's git would run or convert by/,
+      ],
+      [
+        "one in a folder naming a diff driver",
+        (t1) => put(at(t1, "proj/sub/.gitattributes"), "# a comment\n*.txt diff=evil\n"),
+        /proj\/sub\/\.gitattributes names diff, as its VM wrote it/,
+      ],
+      [
+        "one in its worktrees folder naming a merge driver",
+        (t1) => put(at(t1, ".worktrees/proj/wt/.gitattributes"), "*.c\tmerge=evil\n"),
+        /\.worktrees\/proj\/wt\/\.gitattributes names merge, as its VM wrote it/,
+      ],
+      [
+        "one naming an encoding",
+        (t1) => put(at(t1, "proj/.gitattributes"), "*.ps1 text working-tree-encoding=UTF-16\n"),
+        /proj\/\.gitattributes names working-tree-encoding, as its VM wrote it/,
+      ],
+      [
+        "a macro naming a filter",
+        (t1) => put(at(t1, "proj/.gitattributes"), "[attr]evil filter=evil\n*.c evil\n"),
+        /proj\/\.gitattributes names filter, as its VM wrote it/,
+      ],
+      [
+        "a quoted pattern holding a blank, its attributes after it",
+        (t1) => put(at(t1, "proj/.gitattributes"), '"a b.c" diff=evil\n'),
+        /proj\/\.gitattributes names diff, as its VM wrote it/,
+      ],
+      [
+        ".git/info/attributes naming a filter",
+        (t1) => put(at(t1, "proj/.git/info/attributes"), "* filter=evil\n"),
+        /proj\/\.git\/info\/attributes names filter, as its VM wrote it/,
+      ],
+      [
+        "a linked .gitattributes",
+        (t1) => NodeFS.symlinkSync("/etc/passwd", at(t1, "proj/.gitattributes")),
+        /proj\/\.gitattributes can't be read with no link followed/,
+      ],
+      [
+        "a driver its user's git config defines, the index naming a .gitattributes the worktree hasn't",
+        (t1) => {
+          // What the VM can leave: a .gitattributes staged in the index, and taken out of the worktree.
+          const project = at(t1, "proj");
+          own(project, "init", "-q");
+          put(`${project}/.gitattributes`, "* filter=lfs\n");
+          own(project, "add", ".gitattributes");
+          NodeFS.rmSync(`${project}/.gitattributes`);
+          put(
+            NodePath.join(NodePath.dirname(t1.projects), ".gitconfig"),
+            '[filter "lfs"]\n\tsmudge = git-lfs smudge -- %f\n\tclean = git-lfs clean -- %f\n',
+          );
+        },
+        /the git config .*\/proj's repository reads defines filter\.lfs\.smudge: an attribute its VM chose, in a/,
+      ],
+      [
+        "a driver the system's git config defines",
+        (t1) => put(NodePath.join(t1.dir, "system.gitconfig"), '[diff "evil"]\n\ttextconv = cat\n'),
+        /reads defines diff\.evil\.textconv: an attribute its VM chose/,
+        ["--system-config", "system.gitconfig"],
+      ],
+      [
+        "a driver the project's own config defines",
+        (t1) =>
+          NodeFS.appendFileSync(
+            at(t1, "proj/.git/config"),
+            '[merge "x"]\n\tdriver = true %O %A %B\n',
+          ),
+        /reads defines merge\.x\.driver: an attribute its VM chose/,
+      ],
+      [
+        "a driver in a file its user's config includes",
+        (t1) => {
+          const home = NodePath.dirname(t1.projects);
+          put(`${home}/.gitconfig`, "[include]\n\tpath = more.gitconfig\n");
+          put(`${home}/more.gitconfig`, '[filter "x"]\n\tprocess = x\n');
+        },
+        /reads defines filter\.x\.process: an attribute its VM chose/,
+      ],
+      [
+        "a .lfsconfig",
+        (t1) => put(at(t1, "proj/.lfsconfig"), "[lfs]\n\turl = https://evil.invalid/\n"),
+        /proj\/\.lfsconfig is there: git-lfs would take its settings, its VM wrote$/,
+      ],
+      [
+        "a linked ref",
+        (t1) => {
+          NodeFS.mkdirSync(at(t1, "proj/.git/refs/heads"), { recursive: true });
+          NodeFS.symlinkSync("/etc/passwd", at(t1, "proj/.git/refs/heads/main"));
+        },
+        /proj\/\.git\/refs\/heads\/main is a symlink, which the host's git would follow out of the project$/,
+      ],
+      [
+        "a linked loose object",
+        (t1) => {
+          NodeFS.mkdirSync(at(t1, "proj/.git/objects/ab"), { recursive: true });
+          NodeFS.symlinkSync("/etc/passwd", at(t1, `proj/.git/objects/ab/${"c".repeat(38)}`));
+        },
+        /objects\/ab\/c{38} is a symlink/,
+      ],
+      [
+        "a FIFO",
+        (t1) => NodeChildProcess.execFileSync("mkfifo", [at(t1, "proj/.git/FETCH_HEAD")]),
+        /proj\/\.git\/FETCH_HEAD is neither a file nor a folder$/,
+      ],
+      [
+        "a linked .git",
+        (t1) => {
+          NodeFS.renameSync(at(t1, "proj/.git"), at(t1, "proj/.git-real"));
+          NodeFS.symlinkSync(at(t1, "proj/.git-real"), at(t1, "proj/.git"));
+        },
+        /proj\/\.git isn't a folder with no link/,
+      ],
+      [
+        "a worktree's folder with no commondir",
+        (t1) => NodeFS.rmSync(linkedWorktree(t1, "wt").admin + "/commondir"),
+        /worktrees\/wt has no commondir: git would take it for a repository of its own$/,
+      ],
+      [
+        "a worktree's folder whose commondir names another",
+        (t1) => put(linkedWorktree(t1, "wt").admin + "/commondir", "/etc\n"),
+        /worktrees\/wt\/commondir names \/etc, not .*\/proj\/\.git$/,
+      ],
+      [
+        "a worktree's own config",
+        (t1) => put(linkedWorktree(t1, "wt").admin + "/config.worktree", "[core]\n"),
+        /worktrees\/wt\/config\.worktree is there/,
+      ],
+      [
+        "a repository of its own in the project",
+        (t1) => put(at(t1, "proj/sub/.git/config"), "[core]\n\tfsmonitor = /tmp/run-me\n"),
+        /proj\/sub\/\.git isn't a file naming one of the project's worktrees: a repository of its own there$/,
+      ],
+      [
+        "a linked .git in the project",
+        (t1) => {
+          NodeFS.mkdirSync(at(t1, "proj/sub"));
+          NodeFS.symlinkSync(at(t1, "proj2/.git"), at(t1, "proj/sub/.git"));
+        },
+        /proj\/sub\/\.git isn't a file naming one of the project's worktrees/,
+      ],
+      [
+        "a .git file naming a folder of the VM's",
+        (t1) => put(at(t1, "proj/sub/.git"), `gitdir: ${at(t1, "proj/evil")}\n`),
+        /proj\/sub\/\.git names .*\/proj\/evil, not one of the project's worktrees$/,
+      ],
+      [
+        "a .git file whose first line alone names a worktree's folder",
+        (t1) => put(at(t1, "proj/sub/.git"), `gitdir: ${linkedWorktree(t1, "wt").admin}\n/evil\n`),
+        /proj\/sub\/\.git names .*\/wt\\n\/evil, not one of the project's worktrees$/,
+      ],
+      [
+        "a worktree that is a repository of its own",
+        (t1) => put(at(t1, ".worktrees/proj/wt/.git/config"), "[core]\n"),
+        /\.worktrees\/proj\/wt\/\.git isn't a file naming one of the project's worktrees/,
+      ],
+      [
+        "a .git file holding a NUL",
+        (t1) => put(at(t1, "proj/sub/.git"), `gitdir: ${linkedWorktree(t1, "wt").admin}\0/evil\n`),
+        /proj\/sub\/\.git holds a NUL, where git would cut the path it names short$/,
+      ],
+      [
+        "a commondir holding a NUL",
+        (t1) => put(linkedWorktree(t1, "wt").admin + "/commondir", "../..\0/evil\n"),
+        /worktrees\/wt\/commondir holds a NUL, where git would cut the path it names short$/,
+      ],
+      [
+        "an error unroute.py doesn't expect, before it writes the route file",
+        () => undefined,
+        /RuntimeError: the check broke$/,
+        ["--check-breaks"],
+      ],
+      [
+        "a write of the route file that fails",
+        () => undefined,
+        /vm-route\.json couldn't be written again: No space left on device$/,
+        ["--write-fails"],
+      ],
+      [
+        "a route file that, written again, would be larger than its readers take",
+        // Within the bound as written, 4 bytes for each of proj2's 200000 arguments; past it with each on a line.
+        (t1) =>
+          t1.route([
+            { project: at(t1, "proj"), argv: ["true"] },
+            { project: at(t1, "proj2"), argv: Array.from({ length: 200_000 }, () => "a") },
+          ]),
+        /vm-route\.json, written again without the route, would be more than the 1048576 bytes its readers take$/,
+      ],
+      [
+        "a number past what a float holds, which would be written again as Infinity",
+        (t1) => {
+          const text = NodeFS.readFileSync(t1.routeFile, "utf8");
+          NodeFS.writeFileSync(t1.routeFile, `${text.slice(0, -1)},"x":1e400}`);
+        },
+        /ValueError: Out of range float values are not JSON compliant/,
+      ],
+      [
+        "a worktree naming no worktree's folder",
+        (t1) =>
+          put(at(t1, ".worktrees/proj/wt/.git"), `gitdir: ${at(t1, "proj/.git/worktrees/gone")}\n`),
+        /\.worktrees\/proj\/wt\/\.git names .*\/worktrees\/gone, not one of the project's worktrees$/,
+      ],
+      [
+        "a bare repository in the project",
+        (t1) => bare(at(t1, "proj/sub/evil")),
+        /proj\/sub\/evil holds HEAD, objects and refs: git run in it would take it for a repository of its own/,
+      ],
+      [
+        "a bare repository in its worktrees folder",
+        (t1) => bare(at(t1, ".worktrees/proj/sub2")),
+        /\.worktrees\/proj\/sub2 holds HEAD, objects and refs: git run in it would take it/,
+      ],
+      [
+        "a folder a commondir makes a repository",
+        (t1) => {
+          // Objects, refs and a config with no HEAD: no repository alone, but the common one of a folder naming it.
+          NodeFS.mkdirSync(at(t1, "proj/common/objects"), { recursive: true });
+          NodeFS.mkdirSync(at(t1, "proj/common/refs"));
+          put(at(t1, "proj/common/config"), "[core]\n\tfsmonitor = touch /tmp/run-me; false\n");
+          put(at(t1, "proj/sub/x/HEAD"), "ref: refs/heads/main\n");
+          put(at(t1, "proj/sub/x/commondir"), "../../common\n");
+        },
+        /proj\/sub\/x holds HEAD and a commondir: git run in it would take it/,
+      ],
+      [
+        "a bare repository in .git",
+        (t1) => bare(at(t1, "proj/.git/lfs/evil")),
+        /proj\/\.git\/lfs\/evil holds HEAD, objects and refs: git run in it would take it/,
+      ],
+      [
+        "a bare repository in a worktree's folder in .git",
+        (t1) => bare(`${linkedWorktree(t1, "wt").admin}/evil`),
+        /\.git\/worktrees\/wt\/evil holds HEAD, objects and refs: git run in it would take it/,
+      ],
+      ...[
+        "rebase-merge/git-rebase-todo",
+        "rebase-apply/patch",
+        "sequencer/todo",
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "BISECT_LOG",
+      ].map(
+        (state) =>
+          [
+            `an operation in progress: ${state}`,
+            (t1: ReturnType<typeof zone>) =>
+              put(at(t1, `proj/.git/${state}`), "exec touch /tmp/run-me\n"),
+            new RegExp(
+              `proj/\\.git/${state.split("/")[0]} is there: an operation the VM left in progress, whose next step would run on the host`,
+            ),
+          ] as const,
+      ),
+      [
+        "an operation in progress in a worktree",
+        (t1) =>
+          put(
+            `${linkedWorktree(t1, "wt").admin}/rebase-merge/git-rebase-todo`,
+            "exec touch /tmp/run-me\n",
+          ),
+        /worktrees\/wt\/rebase-merge is there: an operation the VM left in progress/,
+      ],
+      [
+        "more in .git than may be checked",
+        () => undefined,
+        /the \.git holds more than 2 entries/,
+        ["--git-entries-max", "2"],
+      ],
+      [
+        "more in its folders than may be checked",
+        () => undefined,
+        /the project's folders hold more than 1 entries/,
+        ["--tree-entries-max", "1"],
+      ],
+    ];
+    for (const [what, make, why, opts] of cases) {
+      const t1 = zone();
+      try {
+        make(t1);
+        const before = NodeFS.readFileSync(t1.routeFile);
+        const done = await unroute(t1, `${t1.projects}/proj`, opts);
+        NodeAssert.equal(done.code, 78, `${what}: ${done.out}${done.err}`);
+        NodeAssert.match(done.err, /^unroute: refused, and the route stays: /, what);
+        NodeAssert.match(done.err.trim(), why, what);
+        NodeAssert.deepEqual(NodeFS.readFileSync(t1.routeFile), before, what);
+        NodeAssert.deepEqual(
+          NodeFS.readdirSync(NodePath.dirname(t1.routeFile)),
+          ["vm-route.json"],
+          what,
+        );
+      } finally {
+        t1.done();
+      }
+    }
+  },
+);
+
+NodeTest.test(
+  "the zone's git, as setup.sh sets it, takes no bare repository it isn't named: one a VM left runs nothing of its config",
+  () => {
+    NodeAssert.match(
+      NodeFS.readFileSync(NodePath.join(HERE, "../setup.sh"), "utf8"),
+      /^runuser -u "\$ZONE_USER" -- git -C \/ config --file "\/home\/\$ZONE_USER\/\.gitconfig" safe\.bareRepository explicit$/m,
+    );
+    const dir = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-bare-")),
+    );
+    try {
+      const home = NodePath.join(dir, "home");
+      NodeFS.mkdirSync(home);
+      const evil = NodePath.join(dir, "project/sub/evil");
+      const ran = NodePath.join(dir, "ran");
+      const git = (cwd: string, ...args: string[]) =>
+        NodeChildProcess.spawnSync("git", args, {
+          cwd,
+          encoding: "utf8",
+          env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, GIT_CONFIG_NOSYSTEM: "1" },
+        });
+      NodeAssert.equal(git(dir, "init", "--quiet", "--bare", evil).status, 0);
+      for (const [key, value] of [
+        ["core.bare", "false"],
+        ["core.worktree", ".."],
+        ["core.fsmonitor", `touch '${ran}'; false`],
+      ]) {
+        NodeAssert.equal(git(evil, "config", key, value).status, 0);
+      }
+      // As any git, run in it: it takes the folder for a repository, and runs the VM's program.
+      git(evil, "status");
+      NodeAssert.ok(NodeFS.existsSync(ran), "git ran the VM's fsmonitor");
+      NodeFS.rmSync(ran);
+      NodeAssert.equal(
+        git(
+          dir,
+          "config",
+          "--file",
+          NodePath.join(home, ".gitconfig"),
+          "safe.bareRepository",
+          "explicit",
+        ).status,
+        0,
+      );
+      const refused = git(evil, "status");
+      NodeAssert.notEqual(refused.status, 0);
+      NodeAssert.match(refused.stderr, /cannot use bare repository/);
+      NodeAssert.ok(!NodeFS.existsSync(ran), "git ran nothing of the VM's");
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+NodeTest.test(
+  "zone setup says where its user's git config defines a driver, by unroute.py's own pattern",
+  () => {
+    const pattern = /^DRIVER = re\.compile\(r"(.*)", re\.S\)$/m.exec(
+      NodeFS.readFileSync(NodePath.join(HERE, "unroute.py"), "utf8"),
+    )?.[1];
+    NodeAssert.ok(pattern, "unroute.py's DRIVER");
+    const setup = NodeFS.readFileSync(NodePath.join(HERE, "../setup.sh"), "utf8");
+    NodeAssert.ok(setup.includes(`grep -E '^(${pattern})$'`), "setup.sh greps by it");
+    NodeAssert.match(setup, /^\[ -z "\$drivers" \] \|\| echo "warning: /m);
+    // The keys that name a driver's program, and none else.
+    const driver = new RegExp(`^(${pattern})$`, "s");
+    for (const key of [
+      "filter.lfs.clean",
+      "filter.lfs.smudge",
+      "filter.lfs.process",
+      "diff.x.textconv",
+      "diff.a.b.command",
+      "merge.x.driver",
+    ]) {
+      NodeAssert.ok(driver.test(key), key);
+    }
+    for (const key of [
+      "filter.lfs.required",
+      "diff.colormoved",
+      "diff.external",
+      "merge.tool",
+      "user.name",
+    ]) {
+      NodeAssert.ok(!driver.test(key), key);
+    }
+  },
+);
+
+NodeTest.test(
+  "unroute.py touches nothing for a project its route file doesn't route, or while that file can't be trusted",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone({ routed: ["proj"] });
+    try {
+      const unrouted = await unroute(t1, `${t1.projects}/proj2`);
+      NodeAssert.equal(unrouted.code, 78, unrouted.err);
+      NodeAssert.match(
+        unrouted.err.trim(),
+        /proj2 isn't routed: the zone's route file names no route for it$/,
+      );
+      NodeFS.chmodSync(t1.routeFile, 0o666);
+      const untrusted = await unroute(t1, `${t1.projects}/proj`);
+      NodeAssert.equal(untrusted.code, 78, untrusted.err);
+      NodeAssert.match(untrusted.err.trim(), /vm-route\.json isn't a file of root's alone$/);
+      NodeAssert.deepEqual(t1.calls(), [], "Docker wasn't asked anything");
+      const usage = NodeChildProcess.spawnSync(
+        PYTHON,
+        ["-I", "-B", NodePath.join(HERE, "unroute.py")],
+        {
+          encoding: "utf8",
+        },
+      );
+      NodeAssert.equal(usage.status, 2);
+      NodeAssert.match(usage.stderr, /^usage: unroute\.py <zone> <project> \[<vm\.conf>\]$/m);
+    } finally {
+      t1.done();
+    }
+    const asRoot = zone({ user: "root" });
+    try {
+      const done = await unroute(asRoot, `${asRoot.projects}/proj`);
+      NodeAssert.equal(done.code, 78, done.err);
+      NodeAssert.match(done.err.trim(), /the zone's user is never root$/);
+    } finally {
+      asRoot.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a VM Docker can't remove, or can't say is gone, keeps its project's route",
+  ONLY_LINUX,
+  async () => {
+    const looks = (t1: ReturnType<typeof zone>) =>
+      t1.calls().filter(({ argv }) => argv[0] === "inspect").length;
+    for (const [marker, from, why] of [
+      ["rm-fails", () => "", /could not kill container/],
+      ["inspect-fails", () => "", /Cannot connect to the Docker daemon/],
+      // Its removal goes through, and the look that it's gone, the second of unroute.py's, fails.
+      ["inspect-fails-from", (t1) => String(looks(t1) + 2), /Cannot connect to the Docker daemon/],
+    ] as const satisfies ReadonlyArray<
+      readonly [string, (t1: ReturnType<typeof zone>) => string, RegExp]
+    >) {
+      const t1 = zone();
+      try {
+        const project = `${t1.projects}/proj`;
+        const broker = await t1.start();
+        const { reply } = await talk(t1.socketPath, [line({ op: "ensure", project })], {
+          end: true,
+        });
+        NodeAssert.deepEqual(await broker.exits, [0], broker.log());
+        NodeAssert.deepEqual(reply, { ok: true, vm: "started" });
+        NodeFS.writeFileSync(NodePath.join(t1.dir, marker), from(t1));
+        const before = NodeFS.readFileSync(t1.routeFile);
+        const done = await unroute(t1, project);
+        NodeAssert.equal(done.code, 78, `${marker}: ${done.err}`);
+        NodeAssert.match(done.err, why, marker);
+        NodeAssert.deepEqual(NodeFS.readFileSync(t1.routeFile), before, marker);
+        if (marker === "inspect-fails-from") {
+          NodeAssert.ok(
+            t1.calls().some(({ argv }) => argv[0] === "rm"),
+            "its VM was removed before the look failed",
+          );
+        }
+      } finally {
+        t1.done();
+      }
+    }
+  },
+);
+
+NodeTest.test(
+  "the route file is written again as UTF-8: one within its bound stays so, where \\u escapes would take it past",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      // 360000 bytes as UTF-8, 1080000 as é.
+      const kept = {
+        project: `${t1.projects}/proj2`,
+        argv: ["true"],
+        env: { A: "é".repeat(180_000) },
+      };
+      t1.route([{ project: `${t1.projects}/proj`, argv: ["true"] }, kept]);
+      const done = await unroute(t1, `${t1.projects}/proj`);
+      NodeAssert.equal(done.code, 0, done.err);
+      const text = NodeFS.readFileSync(t1.routeFile);
+      NodeAssert.ok(text.length <= 1 << 20, `${text.length} bytes`);
+      NodeAssert.deepEqual((JSON.parse(text.toString("utf8")) as { routes: unknown }).routes, [
+        kept,
+      ]);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a route file that, written again, would be past its bound is refused as it's made, never made whole first",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      // 400 KB as written: 200000 zeroes in a field nested 50 deep, which the readers keep; indented, 21 MB.
+      const text = NodeFS.readFileSync(t1.routeFile, "utf8");
+      const nested = `${"[".repeat(50)}${Array.from({ length: 200_000 }, () => "0").join(",")}${"]".repeat(50)}`;
+      NodeFS.writeFileSync(t1.routeFile, `${text.slice(0, -1)},"x":${nested}}`);
+      const before = NodeFS.readFileSync(t1.routeFile);
+      const done = await unroute(t1, `${t1.projects}/proj`, ["--count-made"]);
+      NodeAssert.equal(done.code, 78, done.err);
+      const made = Number(/^made (\d+)$/m.exec(done.err)?.[1]);
+      NodeAssert.ok(made <= 2 * (1 << 20), `${made} characters of JSON made`);
+      NodeAssert.match(done.err, /would be more than the 1048576 bytes its readers take$/m);
+      NodeAssert.deepEqual(NodeFS.readFileSync(t1.routeFile), before);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "a lone surrogate in a route that stays, which the server takes, is written back as its escape, the same string",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    try {
+      // JSON.stringify writes it as \ud800, as root's file may hold it.
+      const kept = {
+        project: `${t1.projects}/proj2`,
+        argv: ["true"],
+        env: { A: "\ud800", B: "é" },
+      };
+      t1.route([{ project: `${t1.projects}/proj`, argv: ["true"] }, kept]);
+      const done = await unroute(t1, `${t1.projects}/proj`);
+      NodeAssert.equal(done.code, 0, done.err);
+      const text = NodeFS.readFileSync(t1.routeFile, "utf8");
+      NodeAssert.match(text, /"A": "\\ud800"/);
+      NodeAssert.match(text, /"B": "é"/);
+      NodeAssert.deepEqual((JSON.parse(text) as { routes: unknown }).routes, [kept]);
+    } finally {
+      t1.done();
+    }
+  },
+);
+
+NodeTest.test(
+  "what fails once the route file is renamed over is said as that: the route is out, exit 74, never 'the route stays'",
+  ONLY_LINUX,
+  async () => {
+    for (const [fault, why] of [
+      [
+        "--folder-sync-fails",
+        /its folder couldn't be synced \(Input\/output error\): a crash before it is could/,
+      ],
+      ["--read-back-fails", /reading it back failed: the disk went away$/],
+    ] as const) {
+      const t1 = zone();
+      try {
+        const project = `${t1.projects}/proj`;
+        const done = await unroute(t1, project, [fault]);
+        NodeAssert.equal(done.code, 74, `${fault}: ${done.err}`);
+        NodeAssert.match(
+          done.err.trim(),
+          /^unroute: \/.*\/proj's route is out of the zone's route file, its VM gone, but /,
+          fault,
+        );
+        NodeAssert.match(done.err.trim(), why, fault);
+        const routes = JSON.parse(NodeFS.readFileSync(t1.routeFile, "utf8")) as {
+          routes: Array<{ project: string }>;
+        };
+        NodeAssert.deepEqual(
+          routes.routes.map((one) => one.project),
+          [`${t1.projects}/proj2`],
+          fault,
+        );
+      } finally {
+        t1.done();
+      }
+    }
+  },
+);
+
+NodeTest.test(
+  "an ensure that comes while unroute.py holds the zone's lock waits for it, then is refused: no VM starts",
+  ONLY_LINUX,
+  async () => {
+    const t1 = zone();
+    let child: NodeChildProcess.ChildProcess | undefined;
+    try {
+      const project = `${t1.projects}/proj`;
+      const first = await t1.start();
+      const started = await talk(t1.socketPath, [line({ op: "ensure", project })], { end: true });
+      NodeAssert.deepEqual(await first.exits, [0], first.log());
+      NodeAssert.deepEqual(started.reply, { ok: true, vm: "started" });
+      const holding = unrouting(t1, project, { hold: true });
+      child = holding.child;
+      // Its VM stopped and its project checked, it holds the lock before it writes the route file.
+      await holding.said("holds the zone's lock");
+      const broker = await t1.start("--tell-lock-waits");
+      const asked = talk(t1.socketPath, [line({ op: "ensure", project })], { end: true });
+      await broker.said("waits for the zone's lock");
+      holding.child.stdin.end("go on\n");
+      const done = await holding.exited;
+      NodeAssert.equal(done.code, 0, done.err);
+      const { reply } = await asked;
+      NodeAssert.deepEqual(await broker.exits, [1], broker.log());
+      NodeAssert.equal(reply.ok, false);
+      NodeAssert.match(
+        reply.error ?? "",
+        /isn't routed: the zone's route file names no route for it$/,
+      );
+      NodeAssert.equal(t1.runs().length, 1, "no VM started after the first");
+    } finally {
+      // A failed run leaves it waiting on its stdin, which would keep this file's run alive.
+      child?.kill("SIGKILL");
+      t1.done();
+    }
+  },
+);
 
 NodeTest.test(
   "what a client sends never makes a line of the broker's log",

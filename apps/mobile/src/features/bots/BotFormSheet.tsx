@@ -235,6 +235,9 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         automaticallyAdjustKeyboardInsets
+        // RN's keyboard handler clamps its scrollTo to contentInset, not the header's adjusted inset, which slid the
+        // form under the sheet's header (and its error with it) when a field took focus on iPad.
+        scrollToOverflowEnabled
       >
         {formState.kind === "loading" ? (
           <EmptyState variant="plain" title={`Loading @${name ?? "bot"}…`} detail="One moment." />

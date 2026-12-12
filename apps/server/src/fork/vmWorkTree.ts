@@ -13,7 +13,11 @@ export interface WorkTreeBounds {
   readonly entries: number;
   /** The most bytes the walk may read in all. */
   readonly totalBytes: number;
+  /** The most folders it may hold open at once, one for each on its way down: DEPTH when left out. */
+  readonly depth?: number;
 }
+
+const DEPTH = 128;
 
 export type WorkTreeEntry =
   | {
@@ -93,7 +97,8 @@ const raced = (error: unknown) => RACED.has(problem(error));
 /**
  * The working tree under `root`, a real path, as data: its files' contents and its links' targets, never what a link
  * names. `leaveOut` names what the caller leaves out (a path relative to `root`, and whether it's a folder); a
- * repository's own git (`.git`, anywhere, in any case) is never read. Refused, saying why, past a bound or off Linux.
+ * repository's own git (`.git`, anywhere, in any case) is never read. Refused, saying why, past a bound, off Linux, or
+ * where names it would keep aren't UTF-8, which it can't take as their bytes yet: counted, never lost in silence.
  */
 export function readWorkTree(
   root: string,
@@ -117,16 +122,22 @@ export function readWorkTree(
   } catch (error) {
     return refused(`${root} isn't a folder that can be opened with no link: ${problem(error)}`);
   }
-  const opened = [rootFd];
+  // Each folder's descriptor, from its opening to the walk leaving it: closed with the rest if the walk is refused.
+  const opened = new Set([rootFd]);
   const entries: Array<WorkTreeEntry> = [];
   const skipped: Array<{ readonly path: string; readonly why: string }> = [];
+  let unspelled = 0;
   let met = 0;
   let total = 0;
   try {
-    const folders: Array<{ readonly fd: number; readonly path: string }> = [
-      { fd: rootFd, path: "" },
-    ];
-    for (let folder = folders.pop(); folder !== undefined; folder = folders.pop()) {
+    // The folders on the way down, each open: its own entries read, its folders still to walk, in its names' order.
+    const way: Array<{
+      readonly fd: number;
+      readonly path: string;
+      readonly below: Array<Buffer>;
+    }> = [];
+    /** `folder`, open: listed, its entries read, and its folders kept to walk; or why the walk is refused. */
+    const enter = (folder: { readonly fd: number; readonly path: string }): WorkTreeRead | null => {
       const names: Array<Buffer> = [];
       let listing: NodeFS.Dir | undefined;
       try {
@@ -148,17 +159,13 @@ export function readWorkTree(
         listing?.closeSync();
       }
       names.sort(Buffer.compare);
-      // Its folders are walked in its names' order, after its other entries.
-      const below: Array<{ readonly fd: number; readonly path: string }> = [];
+      // Its folders are walked in its names' order, after its other entries, each opened only as the walk gets to it.
+      const below: Array<Buffer> = [];
       for (const raw of names) {
         const name = raw.toString("utf8");
         const unnamed = entryNameRefusal(name);
         if (unnamed !== null) return refused(`${folder.path || root} lists ${unnamed}`);
         const path = folder.path === "" ? name : `${folder.path}/${name}`;
-        if (!Buffer.from(name, "utf8").equals(raw)) {
-          skipped.push({ path, why: "its name isn't UTF-8" });
-          continue;
-        }
         if (name.toLowerCase() === ".git") {
           skipped.push({ path, why: "a repository's own git" });
           continue;
@@ -176,9 +183,23 @@ export function readWorkTree(
           skipped.push({ path, why: `gone while read: ${problem(error)}` });
           continue;
         }
+        // Spelled by the same decoding as the caller's paths are, so it's left out as they are, or counted.
+        if (!Buffer.from(name, "utf8").equals(raw)) {
+          const kept = stat.isFile() || stat.isSymbolicLink() || stat.isDirectory();
+          if (kept && !leaveOut(path, stat.isDirectory())) unspelled += 1;
+          continue;
+        }
         if (stat.isSymbolicLink()) {
           if (gitRefusesName(name, true)) {
             skipped.push({ path, why: "a link named as .gitmodules, which git refuses in a tree" });
+            continue;
+          }
+          // Git checks a link's whole path: one in a folder named as .gitmodules is refused too, where a file isn't.
+          if (path.split("/").some((part) => gitRefusesName(part, true))) {
+            skipped.push({
+              path,
+              why: "a link in a folder named as .gitmodules, which git refuses in a tree",
+            });
             continue;
           }
           if (leaveOut(path, false)) continue;
@@ -203,17 +224,7 @@ export function readWorkTree(
           continue;
         }
         if (stat.isDirectory()) {
-          if (leaveOut(path, true)) continue;
-          let fd: number;
-          try {
-            fd = NodeFS.openSync(here, FOLDER);
-          } catch (error) {
-            if (!raced(error)) return refused(`${path} can't be opened: ${problem(error)}`);
-            skipped.push({ path, why: `no longer a folder with no link: ${problem(error)}` });
-            continue;
-          }
-          opened.push(fd);
-          below.push({ fd, path });
+          if (!leaveOut(path, true)) below.push(raw);
           continue;
         }
         if (!stat.isFile()) {
@@ -290,10 +301,48 @@ export function readWorkTree(
           NodeFS.closeSync(looked);
         }
       }
-      folders.push(...below.toReversed());
+      way.push({ fd: folder.fd, path: folder.path, below });
+      return null;
+    };
+    const first = enter({ fd: rootFd, path: "" });
+    if (first !== null) return first;
+    while (way.length > 0) {
+      const top = way.at(-1)!;
+      const raw = top.below.shift();
+      if (raw === undefined) {
+        // The walk leaves the folder: its descriptor goes, so it holds no more than one for each folder on its way.
+        NodeFS.closeSync(top.fd);
+        opened.delete(top.fd);
+        way.pop();
+        continue;
+      }
+      const name = raw.toString("utf8");
+      const path = top.path === "" ? name : `${top.path}/${name}`;
+      if (way.length >= (bounds.depth ?? DEPTH)) {
+        return refused(
+          `${path} is more than ${bounds.depth ?? DEPTH} folders deep, more than a walk may go`,
+        );
+      }
+      let fd: number;
+      try {
+        // Opened by name through its folder's descriptor now, as the walk gets to it: a link swapped in since is refused.
+        fd = NodeFS.openSync(under(top.fd, raw), FOLDER);
+      } catch (error) {
+        if (!raced(error)) return refused(`${path} can't be opened: ${problem(error)}`);
+        skipped.push({ path, why: `no longer a folder with no link: ${problem(error)}` });
+        continue;
+      }
+      opened.add(fd);
+      const refusal = enter({ fd, path });
+      if (refusal !== null) return refusal;
     }
   } finally {
     for (const fd of opened) NodeFS.closeSync(fd);
+  }
+  if (unspelled > 0) {
+    return refused(
+      `${root} holds names that aren't UTF-8 (${unspelled}), which a capture can't take as their bytes yet: taken, it would lose them`,
+    );
   }
   return { kind: "read", entries, skipped };
 }

@@ -7,7 +7,7 @@ import { EnvironmentId, type BotListItem } from "@t3tools/contracts";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { AsyncResult } from "effect/reactivity";
 import { useEffect, useRef, useState } from "react";
-import { Keyboard, View, type ScrollViewInstance } from "react-native";
+import { Keyboard, View, type ScrollViewInstance, type ViewInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppBar } from "../../components/ui/AppBar";
@@ -27,8 +27,13 @@ import { useEnvironmentPresentation } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOpenThread } from "../threads/thread-inspector-navigation";
-import { botsRouteProject, botsScreenState } from "./botsScreenModel";
-import { sendToKeeperlessRoom } from "./roomSend";
+import {
+  botCardSummary,
+  botsRouteProject,
+  botsScreenState,
+  roomSentSummary,
+} from "./botsScreenModel";
+import { sendToKeeperlessRoom, warnIfRoomPostFailed } from "./roomSend";
 
 export type BotsParams = {
   readonly environmentId: string;
@@ -68,7 +73,7 @@ function BotRow(props: {
         <Text className="text-sm text-danger-foreground">{bot.problems.join(" ")}</Text>
       ) : (
         <>
-          <Text className="text-sm text-foreground-muted">{`${record.agent.model} · ${record.deliver === "answer" ? "Answers in the room" : record.deliver === "branch" ? "Pushes a branch" : "Opens a pull request"}`}</Text>
+          <Text className="text-sm text-foreground-muted">{botCardSummary(record)}</Text>
           {caps === null ? null : <Text className="text-sm text-foreground-muted">{caps}</Text>}
         </>
       )}
@@ -148,19 +153,55 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
   const stoppingRef = useRef(new Set<string>());
   const scrollRef = useRef<ScrollViewInstance>(null);
   const [editingRoom, setEditingRoom] = useState(false);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the system keyboard so the room composer, Send included, scrolls above it
+  const scrollOffsetRef = useRef<number | null>(null);
+  const sendRowRef = useRef<ViewInstance>(null);
+  const sendBeforeScrollRef = useRef<{ y: number; height: number } | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- follows the system keyboard so the room composer, Send included, scrolls above it and back
   useEffect(() => {
-    if (!editingRoom) return;
-    const shown = Keyboard.addListener("keyboardDidShow", () =>
-      scrollRef.current?.scrollToEnd({ animated: true }),
-    );
-    return () => shown.remove();
+    // Scrolls back by as far as the composer's scroll moved Send: the resting offset sits under the header's inset,
+    // which JS can't read, and no scroll event reports it before the first scroll.
+    const scrollBack = () => {
+      const before = sendBeforeScrollRef.current;
+      sendBeforeScrollRef.current = null;
+      if (before === null) return;
+      sendRowRef.current?.measureInWindow((_x, y) => {
+        const offset = scrollOffsetRef.current;
+        if (offset !== null && before.y > y) {
+          scrollRef.current?.scrollTo({ y: offset - (before.y - y), animated: true });
+        }
+      });
+    };
+    const hidden = Keyboard.addListener("keyboardDidHide", scrollBack);
+    if (!editingRoom) return () => hidden.remove();
+    // iPadOS's hide key leaves the shortcut bar, reported as a keyboard shown low on screen rather than hidden.
+    const shown = Keyboard.addListener("keyboardDidShow", (event) => {
+      const top = event.endCoordinates.screenY;
+      const before = sendBeforeScrollRef.current;
+      if (before !== null) {
+        if (top >= before.y + before.height) scrollBack();
+        return;
+      }
+      sendRowRef.current?.measureInWindow((_x, y, _width, height) => {
+        if (y + height > top) {
+          sendBeforeScrollRef.current = { y, height };
+          scrollRef.current?.scrollToEnd({ animated: true });
+        }
+      });
+    });
+    return () => {
+      hidden.remove();
+      shown.remove();
+    };
   }, [editingRoom]);
   const [stopping, setStopping] = useState<ReadonlySet<string>>(() => new Set());
   const [sending, setSending] = useState(false);
   const [draft, setDraftState] = useState("");
   const draftRef = useRef("");
   const pendingKeyRef = useRef<PendingRoomSendKey | null>(null);
+  const [lastSent, setLastSent] = useState<{
+    readonly summary: string;
+    readonly runId: string;
+  } | null>(null);
   const setDraft = (text: string) => {
     draftRef.current = text;
     setDraftState(text);
@@ -203,6 +244,12 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
     });
     pendingKeyRef.current = outcome.pendingKey;
     setSending(false);
+    if (outcome.runId !== undefined) {
+      setLastSent({
+        summary: roomSentSummary({ kind: "message", postFailed: outcome.postFailed === true }),
+        runId: outcome.runId,
+      });
+    }
     if (outcome.sent) query.refresh();
   };
 
@@ -219,6 +266,17 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
       stoppingRef.current.delete(target);
       setStopping(new Set(stoppingRef.current));
       if (AsyncResult.isFailure(result)) Dialog.alert("Could not stop", failureText(result));
+      else {
+        setLastSent({
+          summary: roomSentSummary({
+            kind: "stop",
+            bot: botName,
+            postFailed: result.value.posted === false && result.value.postError !== undefined,
+          }),
+          runId: result.value.runId,
+        });
+        warnIfRoomPostFailed(result.value, (title, detail) => Dialog.alert(title, detail));
+      }
       query.refresh();
     });
   };
@@ -399,7 +457,27 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
                       submitTitle="Send"
                     />
                   </View>
-                  <View className="flex-row justify-end">
+                  <View ref={sendRowRef} className="flex-row items-center justify-between gap-2">
+                    {lastSent === null ? (
+                      <View />
+                    ) : (
+                      <View className="min-w-0 flex-1 flex-row flex-wrap items-center gap-x-1">
+                        <Text className="text-sm text-foreground-muted">{`${lastSent.summary}.`}</Text>
+                        <Button
+                          tone="text"
+                          size="compact"
+                          label="View run"
+                          onPress={() =>
+                            navigation.dispatch(
+                              StackActions.push("WorkflowRun", {
+                                environmentId,
+                                runId: lastSent.runId,
+                              }),
+                            )
+                          }
+                        />
+                      </View>
+                    )}
                     <Button
                       label={sending ? "Sending…" : "Send"}
                       loading={sending}
@@ -433,6 +511,13 @@ function BotsProjectScreen(props: { readonly environmentId: string; readonly pro
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         automaticallyAdjustKeyboardInsets
+        // RN's keyboard handler clamps its scrollTo to contentInset, not the header's adjusted inset, which slid the
+        // top of the list under the bar whenever iPadOS reported a keyboard frame (launch, window resize).
+        scrollToOverflowEnabled
+        onScroll={(event) => {
+          scrollOffsetRef.current = event.nativeEvent.contentOffset.y;
+        }}
+        scrollEventThrottle={32}
         contentContainerStyle={{ paddingBottom: insets.bottom + 96 }}
       >
         {body}

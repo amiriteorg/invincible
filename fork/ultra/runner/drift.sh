@@ -28,6 +28,9 @@ COPIES="/usr/local/sbin/invz-deploy fork/ultra/runner/deploy.sh
 /opt/invz-@ZONE@/agents-update.mjs fork/ultra/agents-update.mjs
 /usr/local/lib/invz/vm/broker.py fork/ultra/vm/broker.py
 /usr/local/lib/invz/vm/sv.py fork/ultra/vm/sv.py
+/usr/local/lib/invz/vm/client.py fork/ultra/vm/client.py
+/usr/local/lib/invz/vm/git-remote-invz fork/ultra/vm/git-remote-invz
+/usr/local/lib/invz/vm/unroute.py fork/ultra/vm/unroute.py
 /etc/systemd/system/invz-@ZONE@-egress.service fork/ultra/invz-egress.service filled
 /etc/systemd/system/invz-@ZONE@-agents.service fork/ultra/invz-agents.service filled
 /etc/systemd/system/invz-@ZONE@-agents.timer fork/ultra/invz-agents.timer filled

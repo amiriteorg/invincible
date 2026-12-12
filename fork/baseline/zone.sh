@@ -650,7 +650,8 @@ setup() {
   local pair differs=0
   for pair in nft-load.sh:/usr/local/sbin/invz-nft-load zone-health.sh:$INVZ_LIB/zone-health.sh zone.sh:$INVZ_LIB/zone.sh \
     userdata.py:$INVZ_LIB/userdata.py metrics.py:$INVZ_LIB/metrics.py backup.sh:$INVZ_LIB/backup.sh \
-    vm/broker.py:$INVZ_LIB/vm/broker.py vm/sv.py:$INVZ_LIB/vm/sv.py; do
+    vm/broker.py:$INVZ_LIB/vm/broker.py vm/sv.py:$INVZ_LIB/vm/sv.py vm/client.py:$INVZ_LIB/vm/client.py \
+    vm/unroute.py:$INVZ_LIB/vm/unroute.py vm/git-remote-invz:$INVZ_LIB/vm/git-remote-invz; do
     cmp -s "$FORK/ultra/${pair%%:*}" "${pair#*:}" || { echo "${pair#*:} isn't this copy's ${pair%%:*}" >&2; differs=1; }
   done
   [ "$differs" = 0 ] || { echo "setup.sh would change files every zone uses: install them first, or use their commit" >&2; exit 1; }

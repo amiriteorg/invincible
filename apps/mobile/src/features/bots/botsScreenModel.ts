@@ -66,6 +66,30 @@ export function botsRouteProject(project: string | undefined): string | null {
 
 type BotRecordOf = NonNullable<BotsListResult["bots"][number]["record"]>;
 
+const DELIVER_LABELS = {
+  answer: "Answers in the room",
+  branch: "Pushes a branch",
+  pr: "Opens a pull request",
+} as const;
+
+/**
+ * A bot card's summary line: its model, what it delivers, and whether it answers unnamed messages. A no-break space
+ * keeps "@mention only" on one line when the summary wraps.
+ */
+export function botCardSummary(record: BotRecordOf): string {
+  return `${record.agent.model} · ${DELIVER_LABELS[record.deliver]} · ${record.listen ? "Listening" : "@mention\u00a0only"}`;
+}
+
+/** The line the Bots screen shows after a room send, beside View run: the web Bots panel's words. */
+export function roomSentSummary(
+  sent: ({ readonly kind: "message" } | { readonly kind: "stop"; readonly bot: string | null }) & {
+    readonly postFailed?: boolean;
+  },
+): string {
+  const what = sent.kind === "message" ? "Sent to room" : `Sent stop @${sent.bot ?? "all"} to room`;
+  return sent.postFailed === true ? `${what}, but its post didn't reach the room thread` : what;
+}
+
 export type BotFormState =
   | { readonly kind: "loading" }
   | { readonly kind: "unavailable"; readonly message: string }

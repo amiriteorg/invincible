@@ -123,6 +123,15 @@ const admitOf = (
 // source checks at the end hold on every platform.
 const onPosix = it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32");
 
+// Whether this machine's temp volume takes a name in another case for the same one (APFS's default).
+const CASE_FOLDS = (() => {
+  const folder = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vm-scope-case-"));
+  NodeFS.writeFileSync(NodePath.join(folder, "a"), "");
+  const folds = NodeFS.existsSync(NodePath.join(folder, "A"));
+  NodeFS.rmSync(folder, { recursive: true, force: true });
+  return folds;
+})();
+
 describe("a project's agents in its microVM", () => {
   onPosix("no route file named, or routes [], is every launch as it was", () =>
     Effect.gen(function* () {
@@ -525,13 +534,14 @@ describe("a project's agents in its microVM", () => {
           yield* routed.wrap(launch(webapp)),
           yield* host.wrap(launch(webapp)),
         );
-        // `..` out of the project is out of it, and back in is in it.
-        const out = `${w.project}/../other`;
-        assert.deepStrictEqual(yield* routed.wrap(launch(out)), yield* host.wrap(launch(out)));
-        assert.deepStrictEqual(
-          yield* routed.wrap(launch(`${w.projects}/other/../web/src`)),
-          toClient,
-        );
+        // A `..` the kernel takes from where a link before it leads, not from its text: refused, out of the project or in.
+        for (const climbing of [`${w.project}/../other`, `${w.projects}/other/../web/src`]) {
+          refusedWith(yield* routed.wrap(launch(climbing)), /has a \.\. in it/);
+          assert.match(
+            (yield* admitOf(routed, { threadId: "t", cwd: climbing, driver: "codex" })) ?? "",
+            /has a \.\. in it/,
+          );
+        }
         // A link in a routed project's folders is one its VM could have made: refused, wherever it leads.
         const leading = NodePath.join(w.project, "elsewhere");
         NodeFS.symlinkSync(NodePath.join(w.projects, "other"), leading);
@@ -540,7 +550,10 @@ describe("a project's agents in its microVM", () => {
         NodeFS.rmSync(run1, { recursive: true });
         NodeFS.mkdirSync(NodePath.join(w.root, "host-folder"));
         NodeFS.symlinkSync(NodePath.join(w.root, "host-folder"), run1);
-        for (const linked of [leading, run1]) {
+        // Or a link of the host's own whose text goes through one of them.
+        const shortcut = NodePath.join(w.root, "shortcut");
+        NodeFS.symlinkSync(leading, shortcut);
+        for (const linked of [leading, run1, shortcut]) {
           refusedWith(yield* routed.wrap(launch(linked)), /has a link in it/);
           assert.match(
             (yield* admitOf(routed, { threadId: "t", cwd: linked, driver: "codex" })) ?? "",
@@ -562,6 +575,33 @@ describe("a project's agents in its microVM", () => {
             driver: "codex",
           })) ?? "",
           /can't be resolved/,
+        );
+      }),
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32" || !CASE_FOLDS)(
+    "a launch in a routed project named in another case is the project's, and a link the VM made in it is refused",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const routed = vmRouted(host, { routeFile: w.routeFile, owner: ME, top: w.root });
+        assert.deepStrictEqual(
+          yield* routed.wrap(launch(NodePath.join(w.projects, "WEB", "src"))),
+          {
+            command: "host:/usr/bin/python3",
+            args: ["-I", w.client, w.routeFile, w.project],
+            mcpServers: [],
+          },
+        );
+        NodeFS.symlinkSync(
+          NodePath.join(w.projects, "other"),
+          NodePath.join(w.project, "elsewhere"),
+        );
+        const linked = NodePath.join(w.projects, "WEB", "elsewhere");
+        refusedWith(yield* routed.wrap(launch(linked)), /has a link in it/);
+        assert.match(
+          (yield* admitOf(routed, { threadId: "t", cwd: linked, driver: "codex" })) ?? "",
+          /has a link in it/,
         );
       }),
   );

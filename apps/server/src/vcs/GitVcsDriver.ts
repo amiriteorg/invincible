@@ -49,6 +49,7 @@ import {
   PATCH_RENDER_PREFIX_ARGS,
   splitNullSeparatedGitStdoutPaths,
 } from "./GitVcsDriverCore.ts";
+import * as HostCheckpoints from "../fork/hostCheckpoints.ts";
 import * as CheckoutCloner from "./CheckoutCloner.ts";
 import * as CheckpointCaptureIndex from "./checkpointCaptureIndex.ts";
 import * as VcsDriver from "./VcsDriver.ts";
@@ -2229,7 +2230,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     }, Effect.scoped),
   };
 
-  const checkpoints: VcsDriver.VcsCheckpointOps = {
+  // A routed project's go to the host's own repository (fork/hostCheckpoints.ts); the rest as written here.
+  const checkpoints: VcsDriver.VcsCheckpointOps = yield* HostCheckpoints.routing({
     // A kept index that turns out stale costs one more capture, rebuilt as before.
     captureCheckpoint: (input) =>
       capture.once(input).pipe(
@@ -2493,6 +2495,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         // removing `components/a` deletes the `Components/a` it just wrote. The index now matches
         // the checkpoint, so a second pass only writes back what is missing.
         if (ignoreCase) {
+          // Fork: restoring a nested workspace's last file away removes the folder this pass runs in (FORK.md).
+          yield* recreateWorkspace;
           const missing = yield* execute({
             operation,
             cwd: input.cwd,
@@ -3028,7 +3032,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         }
       },
     ),
-  };
+  });
 
   return {
     execute,

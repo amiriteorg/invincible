@@ -2039,20 +2039,22 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     cwd: string,
     branch?: string,
   ) {
+    // rev-parse takes a name led by `-` for its option (`--since=x@{upstream}` prints `--max-age=…`); `@{upstream}`
+    // refuses a full ref, and rev-parse prints --end-of-options back. Such a name has no upstream here.
+    if (branch?.startsWith("-")) return null;
     const spec = `${branch ?? ""}@{upstream}`;
-    const upstreamRef = yield* runGitStdout(
+    const named = yield* runGitStdout(
       "GitVcsDriver.resolveCurrentUpstream",
       cwd,
       ["rev-parse", "--symbolic-full-name", spec],
       true,
-    ).pipe(
-      Effect.map((stdout) => trimAsciiWhitespace(stdout).replace(/^refs\/(?:remotes|heads)\//, "")),
-    );
+    ).pipe(Effect.map(trimAsciiWhitespace));
 
-    if (upstreamRef.length === 0 || upstreamRef === spec) {
+    // An upstream that's gone has rev-parse print the spec back, which starts `refs/` for a branch named so.
+    if (named === spec || !named.startsWith("refs/")) {
       return null;
     }
-    return upstreamRef;
+    return named.replace(/^refs\/(?:remotes|heads)\//, "");
   });
 
   const resolveCurrentUpstream = Effect.fn("resolveCurrentUpstream")(function* (
@@ -3218,6 +3220,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     cwd: string,
     refName: string,
   ) {
+    // As readCurrentUpstreamRef: a name led by `-` would be rev-parse's option.
+    if (refName.startsWith("-")) return null;
     const upstream = yield* executeGit(
       "GitVcsDriver.resolveTrackedRemoteBaseRef",
       cwd,

@@ -31,7 +31,12 @@ export async function sendToKeeperlessRoom(input: {
   readonly setDraft: (text: string) => void;
   readonly send: (text: string, idempotencyKey: string) => Promise<RoomSendResult>;
   readonly alert: (title: string, detail: string) => void;
-}): Promise<{ readonly sent: boolean; readonly pendingKey: PendingRoomSendKey | null }> {
+}): Promise<{
+  readonly sent: boolean;
+  readonly pendingKey: PendingRoomSendKey | null;
+  readonly runId?: string;
+  readonly postFailed?: true;
+}> {
   if (input.hasNonText) {
     input.alert(BOT_ROOM_NON_TEXT_WARNING.title, BOT_ROOM_NON_TEXT_WARNING.description);
     return { sent: false, pendingKey: input.pendingKey };
@@ -47,6 +52,8 @@ export async function sendToKeeperlessRoom(input: {
     validated.trimmed,
     input.makeKey,
   );
+  let runId: string | undefined;
+  let postFailed = false;
   const sent = await sendKeeperlessRoomDraft({
     promptAtSend: input.draftText,
     idempotencyKey: pending.key,
@@ -64,16 +71,33 @@ export async function sendToKeeperlessRoom(input: {
         input.alert(BOT_ROOM_REJECTED_TITLE, result.error);
         return false;
       }
+      runId = result.runId;
       if (result.postError !== undefined && result.runId !== undefined) {
-        input.alert(
-          BOT_ROOM_POST_WARNING_TITLE,
-          roomPostWarningCopy(result.runId, result.postError),
+        postFailed = true;
+        warnIfRoomPostFailed(
+          { runId: result.runId, posted: false, postError: result.postError },
+          input.alert,
         );
       }
       return true;
     },
   });
-  return { sent, pendingKey: sent ? null : pending };
+  return {
+    sent,
+    pendingKey: sent ? null : pending,
+    ...(sent && runId !== undefined ? { runId } : {}),
+    ...(sent && postFailed ? { postFailed: true as const } : {}),
+  };
+}
+
+/** A room send whose run started but whose post didn't reach the room thread says so, as the web's Bots panel does. */
+export function warnIfRoomPostFailed(
+  sent: { readonly runId: string; readonly posted?: boolean; readonly postError?: string },
+  alert: (title: string, detail: string) => void,
+): void {
+  if (sent.posted === false && sent.postError !== undefined) {
+    alert(BOT_ROOM_POST_WARNING_TITLE, roomPostWarningCopy(sent.runId, sent.postError));
+  }
 }
 
 /** The project root a composer send goes to as a room message, or null for an ordinary send. */

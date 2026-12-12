@@ -12,11 +12,28 @@ import * as NodePath from "node:path";
 
 import { GitCommandError, VcsProcessExitError } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
-import { inside, loadRoutes, real, RouteOwner, RouteTop, small, type Routed } from "./vmScope.ts";
+import {
+  inside,
+  linkedIn,
+  loadRoutes,
+  real,
+  RouteOwner,
+  RouteTop,
+  small,
+  type Routed,
+} from "./vmScope.ts";
 
 const REFUSED = 78;
+// What a probe of the host's own git (its version, its config, a repository's object format or hooks) may take: past
+// it, git is killed and the call it places refused.
+const PROBE_DEADLINE_MS = 30_000;
+// A call's deadline where its caller names none, VcsProcess's own: its placement and its run both within it.
+export const CALL_DEADLINE_MS = 30_000;
 
 /**
  * Over every config file (as `-c`), for each git the host runs in a routed repository. Its credential helpers and ssh
@@ -57,6 +74,7 @@ export interface GitInput {
   readonly args: ReadonlyArray<string>;
   readonly cwd: string;
   readonly env?: NodeJS.ProcessEnv | undefined;
+  readonly timeoutMs?: number | undefined;
 }
 
 type ConfigEnv = (
@@ -188,6 +206,47 @@ function oddIn(git: string): string | null {
   return null;
 }
 
+/**
+ * The git dir of `root`, whose `.git` is `kind`, as `route`'s project or a worktree git made for its repository: or why
+ * it's neither.
+ */
+function worktreeOf(root: string, kind: "link" | "folder" | "file", route: Routed) {
+  if (kind === "link") return { refused: `${root}/.git is a symlink` };
+  if (kind === "folder") {
+    if (root !== route.project || NodePath.join(root, ".git") !== route.git) {
+      return { refused: `${root} is a repository of its own in ${route.project}'s folders` };
+    }
+    return { gitDir: route.git };
+  }
+  const gitdir = gitdirOf(root);
+  if (gitdir === null || NodePath.dirname(gitdir) !== NodePath.join(route.git, "worktrees")) {
+    return {
+      refused: `${root}/.git names ${gitdir ?? "nothing"}, not one of ${route.project}'s worktrees`,
+    };
+  }
+  // The admin folder a folder of its own, as git made it: a link there takes git wherever the VM pointed it.
+  const linked = notAFolder(NodePath.join(route.git, "worktrees")) ?? notAFolder(gitdir);
+  if (linked !== null) return { refused: linked };
+  // GIT_COMMON_DIR rules config and objects, but git (2.39 to 2.55) still takes refs from the commondir file: one
+  // naming another repository, as text, is refused, not just outranked.
+  const common = small(NodePath.join(gitdir, "commondir"))?.trim();
+  const named = common === undefined ? null : NodePath.resolve(gitdir, common);
+  if (named !== route.git) {
+    return { refused: `${gitdir}/commondir names ${named ?? "nothing"}, not ${route.git}` };
+  }
+  return { gitDir: gitdir };
+}
+
+/** Whether `folder` is the top of `route`'s project, or of a worktree git made for its repository. */
+export function isWorktreeOf(folder: string, route: Routed) {
+  const repository = repositoryOf(folder);
+  return (
+    repository !== null &&
+    repository.root === folder &&
+    "gitDir" in worktreeOf(folder, repository.kind, route)
+  );
+}
+
 /** Where `at`, a real path, is for the host's git: in no routed repository, refused, or the repository it checked. */
 function placeOf(at: string, routes: ReadonlyArray<Routed>): HostGitPlace {
   const repository = repositoryOf(at);
@@ -226,31 +285,9 @@ function placeOf(at: string, routes: ReadonlyArray<Routed>): HostGitPlace {
   if (repository === null)
     return refused(`${at} is in ${route.project}'s folders but in none of its worktrees`);
   const { root } = repository;
-  let gitDir: string;
-  if (repository.kind === "link") return refused(`${root}/.git is a symlink`);
-  if (repository.kind === "folder") {
-    if (root !== route.project || NodePath.join(root, ".git") !== route.git) {
-      return refused(`${root} is a repository of its own in ${route.project}'s folders`);
-    }
-    gitDir = route.git;
-  } else {
-    if (gitdir === null || NodePath.dirname(gitdir) !== NodePath.join(route.git, "worktrees")) {
-      return refused(
-        `${root}/.git names ${gitdir ?? "nothing"}, not one of ${route.project}'s worktrees`,
-      );
-    }
-    // The admin folder a folder of its own, as git made it: a link there takes git wherever the VM pointed it.
-    const linked = notAFolder(NodePath.join(route.git, "worktrees")) ?? notAFolder(gitdir);
-    if (linked !== null) return refused(linked);
-    // GIT_COMMON_DIR rules config and objects, but git (2.39 to 2.55) still takes refs from the commondir file: one
-    // naming another repository, as text, is refused, not just outranked.
-    const common = small(NodePath.join(gitdir, "commondir"))?.trim();
-    const named = common === undefined ? null : NodePath.resolve(gitdir, common);
-    if (named !== route.git) {
-      return refused(`${gitdir}/commondir names ${named ?? "nothing"}, not ${route.git}`);
-    }
-    gitDir = gitdir;
-  }
+  const worktree = worktreeOf(root, repository.kind, route);
+  if ("refused" in worktree) return refused(worktree.refused);
+  const { gitDir } = worktree;
   if (!route.gitAllow.worktreeConfig) {
     const own = [gitDir, route.git]
       .map((folder) => NodePath.join(folder, "config.worktree"))
@@ -279,11 +316,128 @@ function placeOf(at: string, routes: ReadonlyArray<Routed>): HostGitPlace {
   return { kind: "routed", gitDir, commonDir: route.git, workTree: root };
 }
 
+// Where git writes or reads besides its repository: its index, its objects, and the objects it borrows.
+const ELSEWHERE = [
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+] as const;
+
+// unquote_c_style's one-letter escapes (git's quote.c); three octal digits, the first 0-3, are a byte.
+const C_ESCAPES: Readonly<Record<string, number>> = {
+  a: 7,
+  b: 8,
+  f: 12,
+  n: 10,
+  r: 13,
+  t: 9,
+  v: 11,
+  "\\": 92,
+  '"': 34,
+};
+
+/** unquote_c_style on `raw` from the quote at `from`: the bytes, and where the closing quote ends. Null if it's broken. */
+const unquotedAt = (raw: Buffer, from: number) => {
+  const bytes: Array<number> = [];
+  for (let index = from + 1; index < raw.length;) {
+    const byte = raw[index]!;
+    if (byte === 0x22) return { bytes: Buffer.from(bytes), end: index + 1 };
+    if (byte !== 0x5c) {
+      bytes.push(byte);
+      index += 1;
+      continue;
+    }
+    const escape = String.fromCharCode(raw[index + 1] ?? 0);
+    const octal = /^[0-3][0-7]{2}$/.exec(raw.toString("latin1", index + 1, index + 4));
+    if (Object.hasOwn(C_ESCAPES, escape)) {
+      bytes.push(C_ESCAPES[escape]!);
+      index += 2;
+    } else if (octal !== null) {
+      bytes.push(Number.parseInt(octal[0], 8));
+      index += 4;
+    } else return null;
+  }
+  return null;
+};
+
+/**
+ * GIT_ALTERNATE_OBJECT_DIRECTORIES's entries as git reads its bytes (parse_alt_odb_entry): separated, one starting `#` a
+ * comment, one starting `"` unquoted, the byte after its closing quote skipped. Null where git would take a quoted one as
+ * it is (its quoting broken), or an entry holds a NUL, where git's path ends, or isn't UTF-8: what git reads can't be told.
+ */
+const alternatesOf = (value: string, platform: NodeJS.Platform) => {
+  const raw = Buffer.from(value, "utf8");
+  const separator = platform === "win32" ? 0x3b : 0x3a;
+  const entries: Array<string> = [];
+  let at = 0;
+  while (at < raw.length) {
+    let bytes: Buffer;
+    if (raw[at] === 0x22) {
+      const quoted = unquotedAt(raw, at);
+      if (quoted === null) return null;
+      bytes = quoted.bytes;
+      at = quoted.end + 1;
+    } else {
+      const next = raw.indexOf(separator, at);
+      const end = next < 0 ? raw.length : next;
+      bytes = raw[at] === 0x23 ? Buffer.alloc(0) : raw.subarray(at, end);
+      at = end + 1;
+    }
+    const entry = bytes.toString("utf8");
+    if (bytes.includes(0) || !Buffer.from(entry, "utf8").equals(bytes)) return null;
+    if (entry !== "") entries.push(entry);
+  }
+  return entries;
+};
+
+/** `path` resolved as far as it's there: a file git would make is named by its folder's real path. */
+const resolvedAt = (path: string): string => {
+  const found = real(path);
+  if (found !== null) return found;
+  const parent = NodePath.dirname(path);
+  return parent === path ? path : NodePath.join(resolvedAt(parent), NodePath.basename(path));
+};
+
+/**
+ * Why a call's index, objects or borrowed objects, by its environment, are in a routed project's folders, which its VM
+ * writes, a link there taking git's write or read wherever it points: or null. Whatever folder the call works in.
+ */
+function writtenIn(input: GitInput, platform: NodeJS.Platform, routes: ReadonlyArray<Routed>) {
+  for (const name of ELSEWHERE) {
+    const value = input.env?.[name];
+    if (value === undefined || value === "") continue;
+    const paths =
+      name === "GIT_ALTERNATE_OBJECT_DIRECTORIES" ? alternatesOf(value, platform) : [value];
+    if (paths === null) {
+      return `${name} is ${value}, where git reads what this check can't tell: quoting git takes as it is, a NUL, or bytes that aren't UTF-8`;
+    }
+    for (const one of paths) {
+      // git takes a relative one from its worktree's top, not from the folder the call names.
+      if (!NodePath.isAbsolute(one)) {
+        return `${name} names ${one}, a relative path, which git reads from a folder this check can't tell`;
+      }
+      const at = resolvedAt(one);
+      const route = routes.find(
+        ({ project, worktrees, git }) =>
+          inside(at, project) || inside(at, worktrees) || inside(at, git),
+      );
+      if (route !== undefined) {
+        return `${name} names ${one}, in ${route.project}'s folders, which its VM writes`;
+      }
+    }
+  }
+  return null;
+}
+
+/** `value` from `folder`, joined as written: a `..` in it is still there for linkedIn to see. */
+const joined = (folder: string, value: string) =>
+  NodePath.isAbsolute(value) ? value : `${folder}/${value}`;
+
 /** Where a git call works, after its own `-C`s, and the repositories its options or environment name for it. */
 function wherever(input: GitInput) {
   const named = SELECTORS.flatMap((name) => {
     const value = input.env?.[name];
-    return value === undefined || value === "" ? [] : [NodePath.resolve(input.cwd, value)];
+    return value === undefined || value === "" ? [] : [joined(input.cwd, value)];
   });
   if (input.command !== "git") return { folder: input.cwd, named, explicit: named.length > 0 };
   let folder = input.cwd;
@@ -295,9 +449,9 @@ function wherever(input: GitInput) {
     const option = equals < 0 ? arg : arg.slice(0, equals);
     const attached = equals < 0 ? undefined : arg.slice(equals + 1);
     const value = TAKES_VALUE.has(option) ? (attached ?? input.args[++index] ?? "") : attached;
-    if (option === "-C") folder = NodePath.resolve(folder, value ?? "");
+    if (option === "-C") folder = joined(folder, value ?? "");
     if (option === "--git-dir" || option === "--work-tree") {
-      named.push(NodePath.resolve(folder, value ?? ""));
+      named.push(joined(folder, value ?? ""));
       explicit = true;
     }
     if (option === "--bare") explicit = true;
@@ -311,13 +465,19 @@ const atLeast = (version: ReadonlyArray<number>, [major, minor]: readonly [numbe
   version[0]! > major || (version[0] === major && version[1]! >= minor);
 // Git 2.54 and later also run the hooks a config names (`hook.<name>.command`), whatever core.hooksPath says.
 const CONFIGURED_HOOKS_SINCE = [2, 54] as const;
+// What a routed capture needs of git: 2.32 opens a worktree's .gitignore with no link followed (an older one takes what a
+// link there names for the project's own patterns), and 2.36 brought core.fsync, which its writes rely on.
+const CAPTURE_SINCE = [2, 36] as const;
 
+interface Probed {
+  readonly code: number | null;
+  readonly stdout: string;
+  readonly failure: string;
+}
+
+// Its deadline on Effect's clock: past it, the probe is interrupted, which kills its git.
 const execGit = (args: ReadonlyArray<string>, options: NodeChildProcess.ExecFileOptions = {}) =>
-  Effect.callback<{
-    readonly code: number | null;
-    readonly stdout: string;
-    readonly failure: string;
-  }>((resume) => {
+  Effect.callback<Probed>((resume) => {
     const child = NodeChildProcess.execFile(
       "git",
       [...args],
@@ -328,20 +488,46 @@ const execGit = (args: ReadonlyArray<string>, options: NodeChildProcess.ExecFile
       },
     );
     return Effect.sync(() => child.kill("SIGKILL"));
-  });
+  }).pipe(
+    Effect.timeoutOption(Duration.millis(PROBE_DEADLINE_MS)),
+    Effect.map(
+      Option.getOrElse((): Probed => ({
+        code: null,
+        stdout: "",
+        failure: `git gave no answer in ${PROBE_DEADLINE_MS / 1000} s, so it was stopped`,
+      })),
+    ),
+  );
 
-/** What a git, by its `git --version`, can do in a routed repository: why it can't, and whether it runs config's hooks. */
+/**
+ * What a git, by its `git --version`, can do in a routed repository: why it can't, whether it runs config's hooks, and
+ * why it can't capture a routed project's checkpoint (hostCheckpoints.ts).
+ */
 export const gitVersionVerdict = (text: string) => {
   const version = versionOf(text);
+  const unread = `git's version can't be read from "${text}"`;
   const [needMajor, needMinor] = ATTR_SOURCE_SINCE;
+  const [captureMajor, captureMinor] = CAPTURE_SINCE;
   return {
     tooOld:
       version === null
-        ? `git's version can't be read from "${text}"`
+        ? unread
         : atLeast(version, ATTR_SOURCE_SINCE)
           ? null
           : `this host's git, ${text}, reads a worktree's attributes whatever it's told: it needs git ${needMajor}.${needMinor} or later`,
     configuredHooks: version !== null && atLeast(version, CONFIGURED_HOOKS_SINCE),
+    captureTooOld:
+      version === null
+        ? unread
+        : atLeast(version, CAPTURE_SINCE)
+          ? null
+          : `this host's git, ${text}, can't capture a routed checkpoint: it needs git ${captureMajor}.${captureMinor} or later, which opens a worktree's .gitignore with no link followed (2.32) and syncs what a checkpoint writes (core.fsync, 2.36)`,
+    writeTooOld:
+      version === null
+        ? unread
+        : atLeast(version, CAPTURE_SINCE)
+          ? null
+          : `this host's git, ${text}, can't write a routed checkpoint so it outlives a crash: it needs git ${captureMajor}.${captureMinor} or later (core.fsync)`,
   };
 };
 
@@ -386,15 +572,18 @@ const hostGitVersion = Effect.suspend(() =>
       }),
 );
 
-// The config of the host's own that a routed repository's git keeps: its credential helpers and its ssh command, from the
-// system's, the user's and the server's environment's config, never the repository's. Read once for an environment and
-// the user's config files as they are; the system's, a restart reads again.
-const OWN_KEYS = "^(credential\\..*helper|core\\.sshcommand)$";
+// The config of the host's own that a routed repository's git keeps: its credential helpers and its ssh command, as git
+// reads them for that repository as the call is placed, from the system's, the user's and the server's environment's
+// config, never the repository's own. Read for each call: an include can hang on what changes anywhere (a file it
+// names, made later; the repository's remotes, which an includeIf "hasconfig:" reads).
+const OWN_KEYS = /^(credential\..*helper|core\.sshcommand)$/;
+// Git takes an includeIf "onbranch:" by the branch the repository's HEAD names, which the VM writes: one in that config
+// would have the VM choose which of the host's own config its git takes (a deploy key, say), so it refuses the call.
+const BY_BRANCH = /^includeif\.onbranch:/i;
 const ownScopes = new Set(["system", "global", "command"]);
 type HostOwn =
   | { readonly config: ReadonlyArray<readonly [string, string]> }
-  | { readonly unreadable: string };
-const ownConfig = new Map<string, HostOwn>();
+  | { readonly refused: string };
 
 /** git's own ssh command where no config names one: `GIT_SSH`, as a command line, or ssh. */
 const sshDefault = () => {
@@ -402,75 +591,113 @@ const sshDefault = () => {
   return named === undefined || named === "" ? "ssh" : `'${named.replaceAll("'", "'\\''")}'`;
 };
 
-/** The user's config files as they are now (git reads GIT_CONFIG_GLOBAL alone where it's set): read again on a change. */
-const userConfigNow = () => {
-  const home = process.env.HOME ?? "";
-  const files =
-    process.env.GIT_CONFIG_GLOBAL !== undefined
-      ? [process.env.GIT_CONFIG_GLOBAL]
-      : [`${home}/.gitconfig`, `${process.env.XDG_CONFIG_HOME || `${home}/.config`}/git/config`];
-  return files.map((file) => {
-    try {
-      const stat = NodeFS.statSync(file);
-      return [file, stat.mtimeMs, stat.size];
-    } catch {
-      return [file, null];
-    }
-  });
-};
+interface ConfigRecord {
+  readonly scope: string;
+  readonly origin: string;
+  readonly name: string;
+  readonly value: string;
+}
 
-const hostOwnConfig = Effect.suspend(() => {
-  const key = [
-    ...Object.entries(process.env)
-      .filter(([name]) => /^(HOME|XDG_CONFIG_HOME|GIT_CONFIG.*|GIT_SSH)$/.test(name))
-      .map(([name, value]) => `${name}=${value ?? ""}`)
-      .sort(),
-    ...userConfigNow().map((parts) => parts.join(":")),
-  ].join("\0");
-  const known = ownConfig.get(key);
-  if (known !== undefined) return Effect.succeed(known);
-  return Effect.map(
-    execGitNowhere(["config", "--show-scope", "--null", "--get-regexp", OWN_KEYS], {
+/** Where a record came from: its file, or the server's environment for git's command line. */
+const originOf = ({ origin }: ConfigRecord) =>
+  origin.startsWith("file:") ? origin.slice("file:".length) : "this server's environment";
+
+/**
+ * The host's own config records, as git reads them for the repository at `gitDir`, the first include the repository's
+ * own config makes and the first remote a worktree's config names, or why git can't read them.
+ */
+const ownRecords = (gitDir: string, commonDir: string) =>
+  Effect.map(
+    execGitNowhere(["config", "--list", "--includes", "--show-scope", "--show-origin", "--null"], {
       ...process.env,
-      GIT_DIR: undefined,
+      GIT_DIR: gitDir,
+      GIT_COMMON_DIR: commonDir,
       GIT_WORK_TREE: undefined,
-      GIT_COMMON_DIR: undefined,
+      GIT_CONFIG: undefined,
     }),
     ({ code, stdout, failure }) => {
-      let own: HostOwn;
-      if (code === 1 && stdout === "") {
-        own = {
-          config: [
-            ["credential.helper", ""],
-            ["core.sshCommand", sshDefault()],
-          ],
+      if (code !== 0) return { failure: failure || `exit ${code}` } as const;
+      const records: Array<ConfigRecord> = [];
+      let includes: ConfigRecord | undefined;
+      let worktreeRemote: ConfigRecord | undefined;
+      const tokens = stdout.split("\0");
+      for (let index = 0; index + 2 < tokens.length; index += 3) {
+        const record = tokens[index + 2]!;
+        const end = record.indexOf("\n");
+        const one = {
+          scope: tokens[index]!,
+          origin: tokens[index + 1]!,
+          name: end < 0 ? record : record.slice(0, end),
+          value: end < 0 ? "" : record.slice(end + 1),
         };
-      } else if (code !== 0) {
-        own = {
-          unreadable: `the host's own git config can't be read: ${failure || `exit ${code}`}`,
-        };
-      } else {
-        // The helpers cleared first, then the host's own put back in their order; the ssh command the last one named.
-        const config: Array<readonly [string, string]> = [["credential.helper", ""]];
-        let ssh: string | undefined;
-        const tokens = stdout.split("\0");
-        for (let index = 0; index + 1 < tokens.length; index += 2) {
-          if (!ownScopes.has(tokens[index]!)) continue;
-          const record = tokens[index + 1]!;
-          const end = record.indexOf("\n");
-          const name = end < 0 ? record : record.slice(0, end);
-          const value = end < 0 ? "" : record.slice(end + 1);
-          if (name === "core.sshcommand") ssh = value;
-          else config.push([name, value]);
-        }
-        own = { config: [...config, ["core.sshCommand", ssh ?? sshDefault()]] };
+        if (ownScopes.has(one.scope)) records.push(one);
+        else if (/^include(?:if)?\./i.test(one.name)) includes ??= one;
+        else if (one.scope === "worktree" && /^remote\./i.test(one.name)) worktreeRemote ??= one;
       }
-      // A read that failed refuses its call alone: the next reads again.
-      if (!("unreadable" in own)) ownConfig.set(key, own);
-      return own;
+      return { records, includes, worktreeRemote } as const;
     },
   );
-});
+
+const hostOwnConfig = (place: { readonly gitDir: string; readonly commonDir: string }) =>
+  Effect.map(
+    // Read for the project's own .git, never a worktree's folder under .git/worktrees: whoever made the worktree named
+    // that, the VM too, and an includeIf "gitdir:" would match the name. A worktree's is read for its folder as well,
+    // as its git reads it: where the two differ, its folder's name would choose what the call takes.
+    Effect.all(
+      [
+        ownRecords(place.commonDir, place.commonDir),
+        place.gitDir === place.commonDir
+          ? Effect.succeed(null)
+          : ownRecords(place.gitDir, place.commonDir),
+      ],
+      { concurrency: "unbounded" },
+    ),
+    ([project, worktree]): HostOwn => {
+      const unreadable = (why: string) => ({
+        refused: `the host's own git config can't be read: ${why}`,
+      });
+      if ("failure" in project) return unreadable(project.failure);
+      if (worktree !== null && "failure" in worktree) return unreadable(worktree.failure);
+      // Every remote git reads for the call is then one the host wrote, in the .git/config the VM can't: the remotes
+      // an includeIf "hasconfig:" of the host's own matches.
+      const includes = project.includes ?? worktree?.includes;
+      if (includes !== undefined) {
+        return {
+          refused: `${originOf(includes)} includes other files (${includes.name}), which its VM could write or choose: git would read the repository's config from them, its remotes too`,
+        };
+      }
+      // A config.worktree a route allows is the VM's to write.
+      const worktreeRemote = project.worktreeRemote ?? worktree?.worktreeRemote;
+      if (worktreeRemote !== undefined) {
+        return {
+          refused: `${originOf(worktreeRemote)} names ${worktreeRemote.name}, a remote its VM wrote, which an includeIf "hasconfig:" of the host's own would match`,
+        };
+      }
+      const byBranch = project.records.find(({ name }) => BY_BRANCH.test(name));
+      if (byBranch !== undefined) {
+        return {
+          refused: `${originOf(byBranch)} has ${byBranch.name}, an include git takes by the branch checked out: the VM writes the repository's HEAD, so it would choose which of the host's own config its git takes`,
+        };
+      }
+      if (
+        worktree !== null &&
+        JSON.stringify(worktree.records) !== JSON.stringify(project.records)
+      ) {
+        return {
+          refused: `the host's own git config isn't the same for ${place.gitDir} as for ${place.commonDir}: an includeIf "gitdir:" tells the project's worktrees apart by their folders' names, which the VM can choose, and git in this one would take it so`,
+        };
+      }
+      // The helpers cleared first, then the host's own put back in their order; the ssh command the last one named.
+      const config: Array<readonly [string, string]> = [["credential.helper", ""]];
+      let ssh: string | undefined;
+      for (const { name, value } of project.records) {
+        if (!OWN_KEYS.test(name)) continue;
+        if (name === "core.sshcommand") ssh = value;
+        else config.push([name, value]);
+      }
+      return { config: [...config, ["core.sshCommand", ssh ?? sshDefault()]] };
+    },
+  );
 
 type RoutedCall = Extract<HostGitPlace, { readonly kind: "routed" }> & {
   readonly env: NodeJS.ProcessEnv;
@@ -478,7 +705,7 @@ type RoutedCall = Extract<HostGitPlace, { readonly kind: "routed" }> & {
 
 // The repository's hash, as git's own parser reads its config file alone: sha1 where it names none, null where git
 // can't read it or it names one git doesn't know. A comment after the value is git's to drop, not a regex's.
-const objectFormatOf = (commonDir: string) =>
+export const objectFormatOf = (commonDir: string) =>
   Effect.map(
     execGitNowhere(
       ["config", "--file", NodePath.join(commonDir, "config"), "--get", "extensions.objectformat"],
@@ -567,7 +794,14 @@ const placementOf = Effect.fnUntraced(function* (input: GitInput, options: Placi
   if (routes.kind === "off") return unrouted;
   if (routes.kind === "refused") return refused(routes.reason);
   const { folder, named, explicit } = wherever(input);
-  const places = [folder, ...named].map((path) => placeOf(real(path) ?? path, routes.routes));
+  const written = writtenIn(input, platform, routes.routes);
+  if (written !== null) return refused(written);
+  // A link the VM made in a route's folders would place the call outside every route, as though none named it.
+  for (const path of [folder, ...named]) {
+    const linked = linkedIn(path, routes.routes);
+    if (linked !== null) return refused(linked);
+  }
+  const places = [folder, ...named].map((path) => placeOf(resolvedAt(path), routes.routes));
   const refusal = places.find((place) => place.kind === "refused");
   if (refusal?.kind === "refused") return refused(refusal.reason);
   const place = places.find((one) => one.kind === "routed");
@@ -590,8 +824,8 @@ const placementOf = Effect.fnUntraced(function* (input: GitInput, options: Placi
     };
   }
   const countless = "GIT_CONFIG_COUNT in this server's environment isn't a count";
-  const own = yield* hostOwnConfig;
-  if ("unreadable" in own) return refused(own.unreadable);
+  const own = yield* hostOwnConfig(place);
+  if ("refused" in own) return refused(own.refused);
   for (const [key, value] of [...HARDENED_GIT_CONFIG, ...own.config]) {
     if (!hardened(key, value)) return refused(countless);
   }
@@ -636,7 +870,10 @@ const routedArgs = (args: ReadonlyArray<string>) => {
   return [...args.slice(0, index), "-c", "core.hooksPath=/dev/null", ...command];
 };
 
-/** `run`, VcsProcess's own, with each call placed by the route file: as it is, refused, or run hardened. */
+/**
+ * `run`, VcsProcess's own, with each call placed by the route file: as it is, refused, or run hardened. The call's
+ * deadline covers its placement too: placed past it, refused; placed within it, run in what's left of it.
+ */
 export function routedRun<I extends GitInput, A, E>(
   run: (input: I) => Effect.Effect<A, E>,
   options: Omit<Placing, "owner" | "top"> & { readonly owner?: number; readonly top?: string },
@@ -645,20 +882,31 @@ export function routedRun<I extends GitInput, A, E>(
   const placing = { ...options, owner: options.owner ?? 0, top: options.top ?? "/" };
   return (input) =>
     Effect.gen(function* () {
-      const placed = yield* placementOf(input, placing);
-      if (placed.kind === "unrouted") return yield* run(input);
-      if (placed.kind === "refused") {
-        return yield* new VcsProcessExitError({
+      const deadline = input.timeoutMs ?? CALL_DEADLINE_MS;
+      const started = yield* Clock.monotonicTimeNanos;
+      const placement = yield* placementOf(input, placing).pipe(
+        Effect.timeoutOption(Duration.millis(deadline)),
+      );
+      // What's left of it once placed: none where placing ran on past it in work its timer couldn't interrupt.
+      const elapsed = Number((yield* Clock.monotonicTimeNanos) - started) / 1_000_000;
+      const timeoutMs = Math.floor(deadline - elapsed);
+      const refuse = (reason: string) =>
+        new VcsProcessExitError({
           operation: input.operation,
           command: input.command,
           cwd: input.cwd,
           argumentCount: input.args.length,
           exitCode: REFUSED,
-          detail: `invz-vm: ${placed.reason}`,
+          detail: `invz-vm: ${reason}`,
         });
+      if (Option.isNone(placement) || timeoutMs <= 0) {
+        return yield* refuse(`it wasn't placed within ${deadline} ms, its deadline`);
       }
+      const placed = placement.value;
+      if (placed.kind === "refused") return yield* refuse(placed.reason);
+      if (placed.kind === "unrouted") return yield* run({ ...input, timeoutMs });
       const args = input.command === "git" ? routedArgs(input.args) : input.args;
-      return yield* run({ ...input, args, env: placed.env });
+      return yield* run({ ...input, args, env: placed.env, timeoutMs });
     });
 }
 

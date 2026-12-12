@@ -361,7 +361,7 @@ import {
 } from "./preparingComposerImages";
 import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
-import { KeeperlessRoomNote } from "../bots/KeeperlessRoomNote";
+import { KEEPERLESS_ROOM_PLACEHOLDER, KeeperlessRoomNote } from "../bots/KeeperlessRoomNote";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
 import { useFreshSessionArmed } from "./freshSessionArms";
@@ -4558,6 +4558,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     />
                   ) : showProviderUnavailable && !keeperlessRoom ? (
                     gt`Enable a provider in Settings`
+                  ) : keeperlessRoom ? (
+                    KEEPERLESS_ROOM_PLACEHOLDER
                   ) : prompt.length === 0 && offeredPromptSuggestion !== null ? (
                     <span dir="auto" className="block truncate text-start">
                       {offeredPromptSuggestion}
@@ -4776,7 +4778,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                               ? gt`Choose a project above to start a thread`
                               : showProviderUnavailable && !keeperlessRoom
                                 ? gt`Enable a provider in Settings to send a message`
-                                : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
+                                : props.keeperlessRoom
+                                  ? KEEPERLESS_ROOM_PLACEHOLDER
+                                  : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
                       }
                       placeholderSuffix={
                         offeredPromptSuggestion !== null ? (

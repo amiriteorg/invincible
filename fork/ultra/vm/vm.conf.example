@@ -14,3 +14,5 @@ network = none
 # Written out here, their defaults: the zone's projects folder and its user.
 # projects = /home/invz-<zone>/projects
 # user = invz-<zone>
+# The zone's route file, the server's own (INVAPP_VM_ROUTE): a VM starts for a project it routes alone.
+# route = /etc/invz-<zone>/vm-route.json

@@ -72,6 +72,37 @@ const PALETTE: ReadonlyArray<Rule> = [
   ['"connect t3-abcd', '"connect inv-abcd'],
 ];
 
+/**
+ * Agents' update checks are off until the user turns them on (`FORK_PROVIDER_UPDATE_CHECKS`): the default itself, and
+ * tests of what the checks do, which get the user's switch turned on where they relied on upstream's default.
+ */
+const UPDATE_CHECKS: ReadonlyArray<Rule> = [
+  [
+    "expect(compact.settings.enableProviderUpdateChecks).toBe(true);",
+    "expect(compact.settings.enableProviderUpdateChecks).toBe(false);",
+  ],
+  [
+    "ServerSettings.layerTest(input.settings ?? {})",
+    "ServerSettings.layerTest(input.settings ?? { enableProviderUpdateChecks: true })",
+  ],
+  [
+    "Layer.provideMerge(ServerSettings.layerTest()),",
+    "Layer.provideMerge(ServerSettings.layerTest({ enableProviderUpdateChecks: true })),",
+  ],
+];
+
+/** A chat's link draws the globe, not Google's icon of its host (`FORK_LINK_FAVICONS`): no image, before or after. */
+const LINK_FAVICONS: ReadonlyArray<Rule> = [
+  [
+    /(\.toEqual\(\[\s*)"https:\/\/www\.google\.com\/s2\/favicons\?domain=example\.com&sz=32",(\s*\]\))/g,
+    "$1$2",
+  ],
+  [
+    'await rerender(markdown("https://example.com"));\n    expect(container.querySelectorAll("img")).toHaveLength(1);',
+    'await rerender(markdown("https://example.com"));\n    expect(container.querySelectorAll("img")).toHaveLength(0);',
+  ],
+];
+
 /** The names, by what decides them in the source. */
 export const GROUPS = {
   HOME,
@@ -89,6 +120,8 @@ export const GROUPS = {
   BRANCHES,
   PALETTE,
   DEV_HOME,
+  UPDATE_CHECKS,
+  LINK_FAVICONS,
 };
 
 /** Each test file, and the names in it that are the fork's in the source (the groups below). */
@@ -122,6 +155,10 @@ export const NAMES: Readonly<Record<string, ReadonlyArray<keyof typeof GROUPS>>>
   "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts": ["BRANCHES"],
   "apps/server/src/policy/policyTemplates.test.ts": ["POLICY"],
   "apps/server/src/serverRuntimeState.test.ts": ["HOME", "UNIT"],
+  "packages/contracts/src/server.test.ts": ["UPDATE_CHECKS"],
+  "apps/server/src/provider/ModelManifest.test.ts": ["UPDATE_CHECKS"],
+  "apps/server/src/provider/Drivers/AntigravityDriver.test.ts": ["UPDATE_CHECKS"],
+  "apps/web/src/components/ChatMarkdown.browser.test.tsx": ["LINK_FAVICONS"],
 };
 
 /** Which of NAMES a file is, wherever the checkout lies, and its rules. */

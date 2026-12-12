@@ -19,6 +19,7 @@ import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import type * as Schema from "effect/Schema";
 
+import * as LaunchToolScope from "../fork/launchToolScope.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -74,6 +75,13 @@ export const make = Effect.gen(function* () {
 
   const refused = (environment: string, tool: string, error: OrchestratorMcpFailure) =>
     `Environment ${environment} refused ${tool}: ${error.message}`;
+
+  // A lookup that fails reads as a machine that can't: the step is refused, never started unscoped.
+  const scopesLaunches = (environment: string) =>
+    links.resolve(environment as EnvironmentId).pipe(
+      Effect.map((peer) => peer.capabilities.launchToolScope === true),
+      Effect.orElseSucceed(() => false),
+    );
 
   const call = <S extends Schema.Decoder<unknown>>(
     environment: string,
@@ -197,6 +205,14 @@ export const make = Effect.gen(function* () {
     if (links.disabled !== undefined) {
       return yield* new WorkflowAgentError({ reason: links.disabled });
     }
+    // Fork: only a machine that says it applies `mcpServers` is told them. Started anywhere else, the thread would get
+    // every server the project has there, and an older machine may drop a field it doesn't know.
+    const mcpServers = input.launch?.mcpServers;
+    if (mcpServers !== undefined && !(yield* scopesLaunches(environment))) {
+      return yield* new WorkflowAgentError({
+        reason: `Environment ${environment} can't limit a thread's MCP servers, so an agent step's \`mcpServers\` isn't started there: update it, or drop \`environment\` or \`mcpServers\`.`,
+      });
+    }
     const outputSchema =
       input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema };
     if (input.thread !== undefined) {
@@ -220,9 +236,9 @@ export const make = Effect.gen(function* () {
       : input.project;
     const launched = yield* call(
       environment,
-      "t3_thread_launch",
+      mcpServers === undefined ? "t3_thread_launch" : LaunchToolScope.SCOPED_LAUNCH_TOOL,
       ProjectToolkit.tools.t3_thread_launch.successSchema,
-      {
+      LaunchToolScope.scopedArguments(mcpServers, {
         projectId,
         title: input.title,
         ...(input.model === undefined ? {} : { modelSelection: input.model }),
@@ -240,7 +256,7 @@ export const make = Effect.gen(function* () {
         clientRequestId: requestId,
         // The thread there says which run it is a step of, and where that run lives.
         workflowRun: { environmentId: here, ...input.origin },
-      },
+      }),
     );
     if (launched.runId === null) {
       return yield* new WorkflowAgentError({

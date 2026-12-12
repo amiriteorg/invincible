@@ -20,9 +20,28 @@ import {
 const ROOMY: WorkTreeBounds = { fileBytes: 1 << 20, entries: 1000, totalBytes: 8 << 20 };
 const LINUX = HostProcess.Platform.defaultValue() === "linux";
 const ON_LINUX = { platform: "linux" } as const;
-const PYTHON = NodeChildProcess.spawnSync("sh", ["-c", "command -v python3"], {
-  encoding: "utf8",
-}).stdout.trim();
+// python3's path, asked on Linux alone, where the tests that use it run: none where there's no sh to ask either.
+const PYTHON = LINUX
+  ? (
+      NodeChildProcess.spawnSync("sh", ["-c", "command -v python3"], { encoding: "utf8" }).stdout ??
+      ""
+    ).trim()
+  : "";
+// Root alone makes a device node, and a container may not let even root: tried once, in a folder of its own.
+const MKNOD =
+  LINUX &&
+  NodeOS.userInfo().uid === 0 &&
+  (() => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vm-tree-mknod-"));
+    try {
+      return (
+        NodeChildProcess.spawnSync("mknod", [NodePath.join(dir, "null"), "c", "1", "3"]).status ===
+        0
+      );
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  })();
 
 // The names opened in a folder, by inotify's IN_OPEN: a look by O_PATH opens nothing and makes none.
 const WATCH = `import ctypes, json, os, struct, sys
@@ -190,16 +209,23 @@ describe.runIf(LINUX)("a routed project's working tree, read as data", () => {
     }
     NodeFS.symlinkSync("target", NodePath.join(w.project, ".gitmodules"));
     NodeFS.writeFileSync(NodePath.join(w.project, "src", ".gitmodules"), "[submodule]\n");
+    NodeFS.mkdirSync(NodePath.join(w.project, "vendor", ".GITMODULES"), { recursive: true });
+    NodeFS.symlinkSync("target", NodePath.join(w.project, "vendor", ".GITMODULES", "link"));
+    NodeFS.writeFileSync(NodePath.join(w.project, "vendor", ".GITMODULES", "file.txt"), "f\n");
     const walk = read(readWorkTree(w.project, ROOMY, ON_LINUX));
     assert.deepStrictEqual(walk.skipped, [
       { path: ".git.", why: "a name git takes for .git, which it refuses in a tree" },
       { path: ".gitmodules", why: "a link named as .gitmodules, which git refuses in a tree" },
       { path: "a\\.git", why: "a name git takes for .git, which it refuses in a tree" },
       { path: "git~1", why: "a name git takes for .git, which it refuses in a tree" },
+      {
+        path: "vendor/.GITMODULES/link",
+        why: "a link in a folder named as .gitmodules, which git refuses in a tree",
+      },
     ]);
     assert.deepStrictEqual(
       walk.entries.map((entry) => entry.path),
-      ["src/.gitmodules", "src/main.ts"],
+      ["src/.gitmodules", "src/main.ts", "vendor/.GITMODULES/file.txt"],
     );
   });
 
@@ -258,6 +284,76 @@ describe.runIf(LINUX)("a routed project's working tree, read as data", () => {
     assert.equal(read, 0);
   });
 
+  it("a folder's descriptor is closed once it's walked: a deep tree is read under a low descriptor limit", () => {
+    const w = world();
+    // 150 folders, each holding one with a file in it: 301 descriptors at once, kept to the walk's end.
+    for (let index = 0; index < 150; index++) {
+      NodeFS.mkdirSync(NodePath.join(w.project, `d${index}`, "s"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(w.project, `d${index}`, "s", "f.txt"), "f\n");
+    }
+    const script = `const { readWorkTree } = await import(process.argv[1]);
+const walk = readWorkTree(process.argv[2], { fileBytes: 1024, entries: 1000, totalBytes: 1 << 20 }, { platform: "linux" });
+console.log(JSON.stringify(walk.kind === "read" ? walk.entries.length : walk.reason));`;
+    const ran = NodeChildProcess.spawnSync(
+      "sh",
+      [
+        "-c",
+        'ulimit -n 256 && exec "$0" "$@"',
+        process.execPath,
+        "--input-type=module",
+        "-e",
+        script,
+        NodePath.join(import.meta.dirname, "vmWorkTree.ts"),
+        w.project,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.equal(JSON.parse(ran.stdout), 151);
+  });
+
+  it("a wide folder is walked under a low descriptor limit: a folder is opened only as the walk gets to it", () => {
+    const w = world();
+    // 400 folders side by side, each with a file: all open at once, were each opened when its folder was listed.
+    for (let index = 0; index < 400; index++) {
+      NodeFS.mkdirSync(NodePath.join(w.project, "wide", `d${index}`), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(w.project, "wide", `d${index}`, "f.txt"), "f\n");
+    }
+    const script = `const { readWorkTree } = await import(process.argv[1]);
+const walk = readWorkTree(process.argv[2], { fileBytes: 1024, entries: 2000, totalBytes: 1 << 20 }, { platform: "linux" });
+console.log(JSON.stringify(walk.kind === "read" ? walk.entries.length : walk.reason));`;
+    const ran = NodeChildProcess.spawnSync(
+      "sh",
+      [
+        "-c",
+        'ulimit -n 256 && exec "$0" "$@"',
+        process.execPath,
+        "--input-type=module",
+        "-e",
+        script,
+        NodePath.join(import.meta.dirname, "vmWorkTree.ts"),
+        w.project,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(ran.status, 0, ran.stderr);
+    assert.equal(JSON.parse(ran.stdout), 401);
+  });
+
+  it("a walk deeper than its bound is refused, never holding more folders open than that", () => {
+    const w = world();
+    NodeFS.mkdirSync(NodePath.join(w.project, "a", "b", "c", "d", "e"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(w.project, "a", "b", "c", "d", "e", "deep.txt"), "deep\n");
+    assert.deepStrictEqual(readWorkTree(w.project, { ...ROOMY, depth: 5 }, ON_LINUX), {
+      kind: "refused",
+      reason: "a/b/c/d/e is more than 5 folders deep, more than a walk may go",
+    });
+    assert.deepStrictEqual(contents(readWorkTree(w.project, { ...ROOMY, depth: 6 }, ON_LINUX)), [
+      "a/b/c/d/e/deep.txt: deep\n",
+      "src/main.ts: export {};\n",
+    ]);
+  });
+
   it("a FIFO, a socket or a repository's own git is skipped, and a FIFO never waited on", () => {
     const w = world();
     NodeChildProcess.execFileSync("mkfifo", [NodePath.join(w.project, "pipe")]);
@@ -291,18 +387,18 @@ describe.runIf(LINUX)("a routed project's working tree, read as data", () => {
     );
   });
 
-  it("a folder the VM swaps for a link once the walk has it open is read as it was, never through the link", () => {
+  it("a folder the VM swaps for a link while the walk is in it is read as it was, never through the link", () => {
     const w = world();
-    // Walked in names' order: "a" first, whose file's turn makes the swap; "b" is open by then, and read after.
-    NodeFS.mkdirSync(NodePath.join(w.project, "a"));
-    NodeFS.writeFileSync(NodePath.join(w.project, "a", "trigger.txt"), "go\n");
-    NodeFS.mkdirSync(NodePath.join(w.project, "b"));
-    NodeFS.writeFileSync(NodePath.join(w.project, "b", "kept.txt"), "kept\n");
+    // Walked in names' order: "b" is open by the time its first file's turn makes the swap; the rest is read after.
+    NodeFS.mkdirSync(NodePath.join(w.project, "b", "c"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(w.project, "b", "a.txt"), "a\n");
+    NodeFS.writeFileSync(NodePath.join(w.project, "b", "z.txt"), "z\n");
+    NodeFS.writeFileSync(NodePath.join(w.project, "b", "c", "kept.txt"), "kept\n");
     let swapped = false;
     const walk = readWorkTree(w.project, ROOMY, {
       ...ON_LINUX,
       leaveOut: (path) => {
-        if (path === "a/trigger.txt") {
+        if (path === "b/a.txt") {
           NodeFS.renameSync(NodePath.join(w.project, "b"), NodePath.join(w.root, "b-moved"));
           NodeFS.symlinkSync(w.outside, NodePath.join(w.project, "b"));
           swapped = true;
@@ -312,8 +408,9 @@ describe.runIf(LINUX)("a routed project's working tree, read as data", () => {
     });
     assert.isTrue(swapped);
     assert.deepStrictEqual(contents(walk), [
-      "a/trigger.txt: go\n",
-      "b/kept.txt: kept\n",
+      "b/a.txt: a\n",
+      "b/z.txt: z\n",
+      "b/c/kept.txt: kept\n",
       "src/main.ts: export {};\n",
     ]);
   });
@@ -342,9 +439,10 @@ describe.runIf(LINUX)("a routed project's working tree, read as data", () => {
     );
     assert.deepStrictEqual(
       walk.skipped.map(({ path, why }) => [path, why.replace(/: \w+$/, "")]),
+      // A file is opened as its folder is read, a folder as the walk gets to it: so "b" is found swapped after "c.txt".
       [
-        ["b", "no longer a folder with no link"],
         ["c.txt", "no longer a file: a link"],
+        ["b", "no longer a folder with no link"],
       ],
     );
     assert.deepStrictEqual(
@@ -386,8 +484,8 @@ describe.runIf(LINUX)("a routed project's working tree, read as data", () => {
     },
   );
 
-  // Only root makes a device node: run as root to try this one, in a container that may (mknod), where it's skipped.
-  it.runIf(PYTHON !== "" && NodeOS.userInfo().uid === 0)(
+  // Only root makes a device node, where its container lets it: elsewhere this one is skipped.
+  it.runIf(PYTHON !== "" && MKNOD)(
     "a device swapped in after the walk looked is skipped, its driver never asked to open it",
     async () => {
       const w = world();
