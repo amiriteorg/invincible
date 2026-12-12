@@ -9,7 +9,8 @@ const I_BEAM =
 export function T3Wordmark(props: SVGProps<SVGSVGElement>) {
   return (
     <svg {...props} viewBox="21.5 13.5 57 73" xmlns="http://www.w3.org/2000/svg">
-      <path d={I_BEAM} className="fill-[var(--brand-mark,currentColor)]" />
+      {/* Inline: Tailwind scans apps/web, not fork/, so a class here would never be generated. */}
+      <path d={I_BEAM} style={{ fill: "var(--brand-mark, currentColor)" }} />
     </svg>
   );
 }

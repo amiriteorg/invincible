@@ -1436,6 +1436,14 @@ NodeTest.test(
     // The theme layer's mapping (a picked theme's colours) is upstream's, byte for byte.
     const themed = (text: string) => text.slice(text.indexOf("html[data-theme-id]"));
     NodeAssert.equal(themed(out.slice(0, out.length - stockOnly.length)), themed(css));
+    // The web's mark fills with it, failing over to the text colour, by an inline style: Tailwind scans apps/web, not
+    // fork/, so a class in the stand-in would never be generated and the mark would draw in SVG's default black.
+    const mark = NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "web/T3Wordmark.tsx"),
+      "utf8",
+    );
+    NodeAssert.match(mark, /style=\{\{ fill: "var\(--brand-mark, currentColor\)" \}\}/);
+    NodeAssert.doesNotMatch(mark, /className=/);
     // Any other file is left alone; an index.css whose stock accent upstream changed stops the build.
     NodeAssert.equal(restyled(css, "/x/apps/web/src/other.css"), css);
     NodeAssert.throws(
