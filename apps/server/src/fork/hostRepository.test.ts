@@ -4,7 +4,6 @@ import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import * as NodePerfHooks from "node:perf_hooks";
 
 import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -26,6 +25,7 @@ import {
   importEntries,
   makeHostRepository,
   oneFetchAtATime,
+  SliceClock,
   SliceMillis,
 } from "./hostRepository.ts";
 import { CALL_DEADLINE_MS } from "./hostGit.ts";
@@ -1214,11 +1214,32 @@ describe.runIf(LINUX)(
             NodeFS.writeFileSync(NodePath.join(folder, `f${i}`), `file ${i}\n`);
           }
           const gitDir = hostRepositoryPath(h, project);
-          const delay = NodePerfHooks.monitorEventLoopDelay({ resolution: 1 });
-          delay.enable();
           yield* makeHostRepository(gitDir, "sha1");
-          // The monitor records nothing of its first interval: it has run before what it measures starts.
-          assert.isAbove(delay.count, 0);
+          // A slice's time is counted in reads of its clock, never measured: a shared runner's stalls aren't the walk's.
+          // Each turn of the event loop closes a tally of the reads made in it, and of the paths the walk met in it.
+          const reads: Array<number> = [];
+          const paths: Array<number> = [];
+          let read = 0;
+          let met = 0;
+          let turning = false;
+          const tally = () => {
+            if (turning) return;
+            turning = true;
+            setImmediate(() => {
+              turning = false;
+              reads.push(read);
+              paths.push(met);
+              read = 0;
+              met = 0;
+            });
+          };
+          let total = 0;
+          const clock = () => {
+            tally();
+            read += 1;
+            total += 1;
+            return total;
+          };
           const captured = yield* captureWorkTree({
             gitDir,
             project,
@@ -1226,14 +1247,23 @@ describe.runIf(LINUX)(
             bounds: { fileBytes: 1 << 20, entries: 100_000, totalBytes: 1 << 30 },
             platform: "linux",
             when: 0,
-          });
-          delay.disable();
-          assert.equal(captured.kind, "captured", JSON.stringify(captured).slice(0, 200));
-          assert.isBelow(
-            Math.round(delay.max / 1e6),
-            250,
-            "the longest the event loop waited, in ms",
+            leaveOut: () => {
+              tally();
+              met += 1;
+              return false;
+            },
+          }).pipe(
+            Effect.provideService(SliceClock, clock),
+            Effect.provideService(SliceMillis, 100),
           );
+          reads.push(read);
+          paths.push(met);
+          assert.equal(captured.kind, "captured", JSON.stringify(captured).slice(0, 200));
+          // Its walk and stream read the clock at each of their steps, 20,200 paths' worth and more.
+          assert.isAbove(total, 40_000, "reads of the slice clock");
+          // A slice is its first read and 100 steps; the walk's last and the stream's first can share one turn.
+          assert.isAtMost(Math.max(...reads), 2 * 101, "the most reads one turn of the loop took");
+          assert.isAtMost(Math.max(...paths), 2 * 101, "the most paths the walk met in one turn");
         }),
     );
 

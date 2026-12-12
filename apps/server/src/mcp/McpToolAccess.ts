@@ -23,7 +23,11 @@ import {
   DispatchModeLimit,
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
-import { refuseLimitedForward, refuseLimitedThread } from "../fork/botTools.ts";
+import {
+  refuseLessWalledTarget,
+  refuseLimitedForward,
+  refuseLimitedThread,
+} from "../fork/botTools.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import {
@@ -247,6 +251,8 @@ export const writesThreads = <P, A, E, R>(
           if (target !== null && target.deletedAt === null) {
             yield* assertTargetWithinLimits(caller.limits, target, caller.scope.client);
             yield* assertSameLink(caller, target);
+            // Fork: a walled thread writes only where its wall covers (apps/server/src/fork/botTools.ts).
+            yield* refuseLessWalledTarget(caller.caller, target);
           }
         }
         // Modes can rise after this check; the orchestrator rechecks under lock and records refusal before handlers wrap errors.
@@ -262,7 +268,11 @@ export const writesThreads = <P, A, E, R>(
           ),
         );
       }),
-    () => writingCaller,
+    // Fork: a thread on a linked machine can't be seen from here, so a walled thread doesn't write to one.
+    () =>
+      Effect.tap(writingCaller, (caller) =>
+        refuseLimitedForward(caller.caller, "write to a thread on a linked machine"),
+      ),
   );
 
 const escalationDenied = (refusal: DispatchModeRefusal) =>
