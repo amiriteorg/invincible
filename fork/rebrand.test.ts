@@ -742,7 +742,7 @@ NodeTest.test("a bundle that still draws T3's mark fails the dist check; the I-b
   try {
     const drawn = (file: string) =>
       /<path\s+d="([^"]+)"/.exec(NodeFS.readFileSync(file, "utf8"))?.[1] ??
-      /const I_BEAM = "([^"]+)";/.exec(NodeFS.readFileSync(file, "utf8"))![1]!;
+      /const I_BEAM =\s*"([^"]+)";/.exec(NodeFS.readFileSync(file, "utf8"))![1]!;
     const t3 = check(
       drawn(NodePath.join(import.meta.dirname, "../apps/web/src/components/T3Wordmark.tsx")),
     );
