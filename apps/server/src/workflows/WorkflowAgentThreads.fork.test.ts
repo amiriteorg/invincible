@@ -23,6 +23,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { LIMITED_AT_LAUNCH } from "../fork/botTools.ts";
+import { ClaudeManagedMcpConfig } from "../fork/claudeMcpWall.ts";
 import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
 import { WorkflowAgents } from "./WorkflowAgents.ts";
 import { WorkflowForge, unavailable } from "./WorkflowForge.ts";
@@ -67,6 +68,10 @@ it.effect(
                 {
                   driver: ProviderDriverKind.make("antigravity"),
                   instanceId: ProviderInstanceId.make("antigravity"),
+                },
+                {
+                  driver: ProviderDriverKind.make("codex"),
+                  instanceId: ProviderInstanceId.make("codex"),
                 },
               ] as never),
             }),
@@ -121,6 +126,23 @@ it.effect(
             alreadyStarted = true;
             return start("run-1/thread/4", "antigravity", ["github"]);
           }),
+        ]).pipe(Effect.provideService(ClaudeManagedMcpConfig, () => false)),
+        layer,
+      );
+      // On a host whose administrator-managed MCP config forbids strict, Claude holds no wall: refused.
+      alreadyStarted = false;
+      const [managed, codexManaged, codexPlain] = yield* Effect.provide(
+        Effect.all([
+          start("run-1/thread/5", "claudeAgent", ["github"]).pipe(
+            Effect.provideService(ClaudeManagedMcpConfig, () => true),
+          ),
+          // Codex is refused whatever the host's config.
+          start("run-1/thread/6", "codex", ["github"]).pipe(
+            Effect.provideService(ClaudeManagedMcpConfig, () => true),
+          ),
+          start("run-1/thread/7", "codex", ["github"]).pipe(
+            Effect.provideService(ClaudeManagedMcpConfig, () => false),
+          ),
         ]),
         layer,
       );
@@ -147,6 +169,14 @@ it.effect(
         String(Exit.isFailure(recovered) ? recovered.cause : ""),
         "can't be enforced",
       );
+      assert.isTrue(Exit.isFailure(managed));
+      assert.include(String(Exit.isFailure(managed) ? managed.cause : ""), "managed-mcp.json");
+      for (const refusedCodex of [codexManaged, codexPlain]) {
+        assert.include(
+          String(Exit.isFailure(refusedCodex) ? refusedCodex.cause : ""),
+          "can't be enforced",
+        );
+      }
       assert.strictEqual(launched.length, 4);
     }),
 );

@@ -255,7 +255,12 @@ const WALL_HOLDERS = [
     holds: (provider) =>
       String(provider.driver) === "acpRegistry" && provider.acpAgentId === "invincible-agent",
   },
-  { name: "Claude Code", holds: (provider) => String(provider.driver) === "claudeAgent" },
+  {
+    name: "Claude Code",
+    // Administrator-managed MCP config (managed-mcp.json) makes Claude reject the strict config the wall needs.
+    holds: (provider) =>
+      String(provider.driver) === "claudeAgent" && provider.managedMcpConfig === false,
+  },
 ];
 
 export function enforcesTools(provider) {
@@ -265,9 +270,19 @@ export function enforcesTools(provider) {
 /** The agents `enforcesTools` lets hold a wall, for a refusal to name: "A or B". */
 export const WALL_HOLDER_NAMES = WALL_HOLDERS.map((agent) => agent.name).join(" or ");
 
+/** Why `enforcesTools` refuses this agent, in plain words. */
+export function wallRefusalReason(provider) {
+  if (String(provider.driver) !== "claudeAgent") {
+    return "it can load MCP servers of its own beyond the project's";
+  }
+  return provider.managedMcpConfig === true
+    ? "this server's Claude Code has administrator-managed MCP config (managed-mcp.json), which forbids the strict MCP config the wall needs"
+    : "this server couldn't tell whether its Claude Code has administrator-managed MCP config";
+}
+
 /** The plain reason a narrowed MCP list is refused on an agent that can't enforce it. */
-export function toolsRefusal(instanceId, driver, remedy) {
-  return `tools can't be enforced for agent "${instanceId}" (driver "${driver}"): it can load MCP servers of its own beyond the project's; ${remedy}`;
+export function toolsRefusal(instanceId, driver, remedy, reason = wallRefusalReason({ driver })) {
+  return `tools can't be enforced for agent "${instanceId}" (driver "${driver}"): ${reason}; ${remedy}`;
 }
 
 export function agentDriverProblems(bot, provider) {
@@ -290,6 +305,7 @@ export function agentDriverProblems(bot, provider) {
         bot.agent.instanceId,
         driver,
         `drop tools or run the bot on ${WALL_HOLDER_NAMES}`,
+        wallRefusalReason(provider),
       ),
     );
   }

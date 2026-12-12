@@ -1,7 +1,7 @@
 // A Claude Code thread launched with a narrowed MCP list (toolOverrides.mcpServers) gets a wall: strictMcpConfig drops
 // the project's and the user's own MCP config, and a PreToolUse hook denies any MCP tool whose server isn't on the
 // list T3 passed. In bypassPermissions, which T3 runs full-access threads in, canUseTool is never consulted; the hook is.
-// @effect-diagnostics nodeBuiltinImport:off -- the old Claude Code below is a real process.
+// @effect-diagnostics nodeBuiltinImport:off -- the old Claude Code and the managed config's checks use real paths.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -26,7 +26,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ClaudeAdapterV2 from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import { onlyMcpServers } from "./botTools.ts";
-import { claudeMcpWall, claudeMcpWallHook } from "./claudeMcpWall.ts";
+import { claudeMcpWall, claudeMcpWallHook, managedMcpConfigAt } from "./claudeMcpWall.ts";
 
 const call = (
   hook: HookCallback,
@@ -193,6 +193,31 @@ describe("a Claude launch's MCP wall", () => {
     assert.isUndefined(plain.hooks?.PreToolUse);
   });
 });
+
+describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "whether the host has administrator-managed MCP config",
+  () => {
+    it("is read at each check, so a config added later counts, and a path it can't read counts as one", () => {
+      const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-managed-mcp-"));
+      try {
+        const config = NodePath.join(dir, "managed-mcp.json");
+        assert.isFalse(managedMcpConfigAt(config));
+        NodeFS.writeFileSync(config, "{}");
+        assert.isTrue(managedMcpConfigAt(config));
+        assert.isFalse(managedMcpConfigAt(NodePath.join(config, "inside")));
+        // A folder it may not search (as a non-root user): it can't be shown missing, so it fails closed.
+        const locked = NodePath.join(dir, "locked");
+        NodeFS.mkdirSync(locked, { mode: 0o000 });
+        if (process.getuid?.() !== 0) {
+          assert.isTrue(managedMcpConfigAt(NodePath.join(locked, "managed-mcp.json")));
+        }
+        NodeFS.chmodSync(locked, 0o700);
+      } finally {
+        NodeFS.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  },
+);
 
 describe.skipIf(HostProcess.Platform.defaultValue() === "win32")(
   "a walled launch on a Claude Code too old to hold the wall",

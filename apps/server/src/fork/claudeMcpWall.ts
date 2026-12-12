@@ -1,5 +1,9 @@
+// @effect-diagnostics nodeBuiltinImport:off -- every wall check reads the host's managed MCP config without a service.
+import * as NodeFS from "node:fs";
 import type { HookCallback, HookJSONOutput } from "@anthropic-ai/claude-agent-sdk";
 import type { ThreadToolOverrides } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
 
 import { isLimitedAtLaunch } from "./botTools.ts";
@@ -59,6 +63,37 @@ export function claudeMcpWall(
   return isLimitedAtLaunch(toolOverrides) ? Object.keys(passed ?? {}) : undefined;
 }
 
+// Upstream's paths, as ClaudeHome.ts's hasClaudeManagedMcpConfig reads them.
+const managedMcpConfigPath = (platform: string) =>
+  platform === "darwin"
+    ? "/Library/Application Support/ClaudeCode/managed-mcp.json"
+    : platform === "win32"
+      ? "C:\\Program Files\\ClaudeCode\\managed-mcp.json"
+      : "/etc/claude-code/managed-mcp.json";
+
+/** Whether a managed MCP config is at `path`: only a path that's shown missing isn't, so one it can't read is. */
+export function managedMcpConfigAt(path: string): boolean {
+  try {
+    NodeFS.statSync(path);
+    return true;
+  } catch (error) {
+    const code = (error as { readonly code?: unknown }).code;
+    return code !== "ENOENT" && code !== "ENOTDIR";
+  }
+}
+
+/**
+ * Reads whether this server's host has administrator-managed Claude MCP config, which makes Claude reject the strict
+ * MCP config a wall needs: there, Claude holds no wall (`enforcesTools`). A function, so every check reads the host
+ * again (one stat) and a config added later counts; read on the server's own host, never a client's.
+ */
+export const ClaudeManagedMcpConfig = Context.Reference<() => boolean>(
+  "t3/fork/claudeMcpWall/ManagedMcpConfig",
+  {
+    defaultValue: () => () =>
+      managedMcpConfigAt(managedMcpConfigPath(HostProcess.Platform.defaultValue())),
+  },
+);
 /** A walled launch on a Claude Code that predates `onFailure`: the SDK refuses it, so the wall fails closed. */
 export class ClaudeCodeTooOldForWallError extends Schema.TaggedError<ClaudeCodeTooOldForWallError>()(
   "ClaudeCodeTooOldForWallError",
