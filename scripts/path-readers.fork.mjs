@@ -22,10 +22,17 @@ export function pathReaderTests(root, files) {
   const changed = new Set(files.filter((file) => CODE.test(file)));
   const names = [...new Set([...changed].map((file) => NodePath.posix.basename(file)))];
   if (names.length === 0) return [];
+  // The Ultra gate runs from an export of the tree, with no .git: there git greps the folder, minding its .gitignore files.
+  const top = NodeChildProcess.spawnSync("git", ["rev-parse", "--show-toplevel"], {
+    cwd: root,
+    encoding: "utf8",
+  }).stdout.trim();
+  const indexed = top !== "" && NodeFS.realpathSync(top) === NodeFS.realpathSync(root);
   const grep = NodeChildProcess.spawnSync(
     "git",
     [
       "grep",
+      ...(indexed ? [] : ["--no-index", "--exclude-standard"]),
       "-l",
       "-F",
       ...names.flatMap((name) => ["-e", name]),

@@ -200,6 +200,13 @@ export const make = Effect.gen(function* () {
           "Linked environments is off on this machine, so an agent step cannot run in another one. Turn it on in Settings → Labs.",
       });
     }
+    // Fork: a thread there can't be told which MCP servers it gets, and started anyway it would get them all.
+    if (input.launch?.mcpServers !== undefined) {
+      return yield* new WorkflowAgentError({
+        reason:
+          "An agent step's `mcpServers` sets the tools of a thread on this machine only: drop `environment` or `mcpServers`.",
+      });
+    }
     const outputSchema =
       input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema };
     if (input.thread !== undefined) {
