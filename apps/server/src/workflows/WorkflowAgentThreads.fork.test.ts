@@ -136,7 +136,9 @@ it.effect(
       assert.deepStrictEqual(launched[1]?.toolOverrides, walled);
       // Antigravity also loads MCP servers of its own: refused, and nothing launched for it.
       assert.isTrue(Exit.isFailure(refused));
-      assert.include(String(Exit.isFailure(refused) ? refused.cause : ""), "can't be enforced");
+      const why = String(Exit.isFailure(refused) ? refused.cause : "");
+      assert.include(why, "can't be enforced");
+      assert.include(why, "run the step on Invincible-Agent or Claude Code");
       assert.isFalse("toolOverrides" in (launched[2] ?? {}));
       assert.isTrue(Exit.isFailure(narrowed) && Exit.isFailure(claude) && Exit.isFailure(plain));
       // A step asked for again after its thread was accepted goes on to recover that turn, not to be refused.

@@ -249,13 +249,21 @@ export const isBotReport = isReport;
  * mode refuses MCP config of its own; Claude Code is walled by strict MCP config and a deny hook (claudeMcpWall.ts),
  * measured live. Antigravity and the rest load their own. Fails closed: an agent joins only once it's shown to hold.
  */
+const WALL_HOLDERS = [
+  {
+    name: "Invincible-Agent",
+    holds: (provider) =>
+      String(provider.driver) === "acpRegistry" && provider.acpAgentId === "invincible-agent",
+  },
+  { name: "Claude Code", holds: (provider) => String(provider.driver) === "claudeAgent" },
+];
+
 export function enforcesTools(provider) {
-  const driver = String(provider.driver);
-  return (
-    driver === "claudeAgent" ||
-    (driver === "acpRegistry" && provider.acpAgentId === "invincible-agent")
-  );
+  return WALL_HOLDERS.some((agent) => agent.holds(provider));
 }
+
+/** The agents `enforcesTools` lets hold a wall, for a refusal to name: "A or B". */
+export const WALL_HOLDER_NAMES = WALL_HOLDERS.map((agent) => agent.name).join(" or ");
 
 /** The plain reason a narrowed MCP list is refused on an agent that can't enforce it. */
 export function toolsRefusal(instanceId, driver, remedy) {
@@ -281,7 +289,7 @@ export function agentDriverProblems(bot, provider) {
       toolsRefusal(
         bot.agent.instanceId,
         driver,
-        "drop tools or run the bot on Invincible-Agent or Claude Code",
+        `drop tools or run the bot on ${WALL_HOLDER_NAMES}`,
       ),
     );
   }

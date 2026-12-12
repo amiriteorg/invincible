@@ -3,7 +3,11 @@ import { applyThreadToolOverrides as applyOverrides } from "@t3tools/shared/agen
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
-import { enforcesTools, toolsRefusal } from "../../../../fork/workflows/lib/bot.mjs";
+import {
+  enforcesTools,
+  toolsRefusal,
+  WALL_HOLDER_NAMES,
+} from "../../../../fork/workflows/lib/bot.mjs";
 import { loadCaller } from "../mcp/threadAccess.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -241,7 +245,7 @@ export function mcpServersRefusal(
     : toolsRefusal(
         instanceId,
         String(provider.driver),
-        "drop `mcpServers` or run the step on Invincible-Agent or Claude Code",
+        `drop \`mcpServers\` or run the step on ${WALL_HOLDER_NAMES}`,
       );
 }
 

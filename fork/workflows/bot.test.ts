@@ -1678,7 +1678,12 @@ NodeTest.test(
     ] as const) {
       const problems = agentDriverProblems(bot, provider);
       NodeAssert.ok(
-        problems.some((p) => /tools can't be enforced/.test(p) && p.includes(provider.driver)),
+        problems.some(
+          (p) =>
+            /tools can't be enforced/.test(p) &&
+            p.includes(provider.driver) &&
+            p.includes("run the bot on Invincible-Agent or Claude Code"),
+        ),
         `${provider.driver}: ${problems.join("; ")}`,
       );
     }
