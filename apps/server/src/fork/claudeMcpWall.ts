@@ -1,5 +1,6 @@
 import type { HookCallback, HookJSONOutput } from "@anthropic-ai/claude-agent-sdk";
 import type { ThreadToolOverrides } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 
 // Servers given to the query through its `mcpServers` option report these sources; anything else came from config.
 const PASSED_BY_T3 = new Set(["dynamic", "sdk"]);
@@ -54,4 +55,27 @@ export function claudeMcpWall(
   passed: Readonly<Record<string, unknown>> | undefined,
 ): ReadonlyArray<string> | undefined {
   return toolOverrides?.mcpServers === undefined ? undefined : Object.keys(passed ?? {});
+}
+
+/** A walled launch on a Claude Code that predates `onFailure`: the SDK refuses it, so the wall fails closed. */
+export class ClaudeCodeTooOldForWallError extends Schema.TaggedError<ClaudeCodeTooOldForWallError>()(
+  "ClaudeCodeTooOldForWallError",
+  { cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return "This thread's MCP servers are limited, and this Claude Code is too old to hold that limit. Update Claude Code, then send the message again.";
+  }
+}
+
+// The SDK's refusal (0.3.321, Query.initialize) ends by telling the host to drop `onFailure`, which a T3 user can't.
+// Matched by its opening words; if they change, the turn still fails closed, as "Provider turn failed."
+const ON_FAILURE_UNSUPPORTED = "The process answering initialize does not honor onFailure";
+
+/** The error a walled launch's failed message stream should carry, when Claude Code was too old to hold the wall. */
+export function claudeMcpWallStartFailure(
+  cause: unknown,
+): ClaudeCodeTooOldForWallError | undefined {
+  return cause instanceof Error && cause.message.startsWith(ON_FAILURE_UNSUPPORTED)
+    ? new ClaudeCodeTooOldForWallError({ cause })
+    : undefined;
 }
