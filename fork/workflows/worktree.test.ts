@@ -128,6 +128,35 @@ const stillRuns = (text: string) =>
     { env: { ...process.env, TEXT: text }, timeout: 5_000 },
   ).status !== 0;
 
+// Ends once the pid it's given has, by the kernel's word: a pidfd (Linux) or a kqueue's NOTE_EXIT (macOS), never
+// polled. One already gone has.
+const EXIT_WAITER = `import os, select, sys
+pid = int(sys.argv[1])
+try:
+    if hasattr(os, "pidfd_open"):
+        select.select([os.pidfd_open(pid)], [], [])
+    else:
+        exit = select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD, select.KQ_NOTE_EXIT)
+        select.kqueue().control([exit], 1, None)
+except ProcessLookupError:
+    pass
+`;
+
+/**
+ * Once the process `pid` has ended: gone, or a zombie not yet reaped. Killed, it can still be exiting (`E`) after what
+ * it held closes, longer under load. One that never ends fails its test at the test's timeout.
+ */
+const exited = (pid: number) =>
+  new Promise<void>((resolve, reject) => {
+    const waiter = NodeChildProcess.spawn("python3", ["-I", "-c", EXIT_WAITER, String(pid)], {
+      stdio: "ignore",
+    });
+    waiter.once("error", reject);
+    waiter.once("exit", (code) =>
+      code === 0 ? resolve() : reject(new Error(`the exit waiter ended ${code}`)),
+    );
+  });
+
 NodeTest.test(
   "what the workflows' git started ends at its deadline with it, though a FIFO holds it",
   { timeout: 30_000 },
@@ -1129,6 +1158,7 @@ NodeTest.test(
       );
       // The transport writes to git's stderr, so the push ends only once it has too: gone, or a zombie not yet reaped.
       const transport = Number(NodeFS.readFileSync(pidFile, "utf8"));
+      await exited(transport);
       const state = NodeChildProcess.spawnSync("ps", ["-o", "stat=", "-p", String(transport)], {
         encoding: "utf8",
       }).stdout.trim();
