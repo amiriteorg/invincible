@@ -1016,11 +1016,19 @@ const servedOverSsh = async (
   }
 };
 
-/** Whether the process `pid` has ended, waiting up to 5 s for a SIGKILL already sent to land. */
+/**
+ * Whether the process `pid` has ended, waiting up to 5 s for a SIGKILL already sent to land: a zombie has, though
+ * `kill -0` finds it (an init that reaps nothing keeps those).
+ */
 const ended = (pid: number) =>
   NodeChildProcess.spawnSync(
     "sh",
-    ["-c", 'while kill -0 "$1" 2>/dev/null; do sleep 0.05; done', "sh", String(pid)],
+    [
+      "-c",
+      `while ps -o stat= -p "$1" | awk '$1 !~ /^Z/ { found = 1 } END { exit !found }'; do sleep 0.05; done`,
+      "sh",
+      String(pid),
+    ],
     { timeout: 5_000 },
   ).status === 0;
 
