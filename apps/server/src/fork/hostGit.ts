@@ -119,11 +119,11 @@ function repositoryOf(at: string) {
 
 /**
  * The gitdir a `.git` file names, read as text: its `..` normalised, no link in or under any `.git` followed (the VM
- * writes a routed project's), only the folder holding that `.git` resolved. Null where it names none. On Linux it's read
- * only where it's in `root` as the kernel opened it: a folder on the way can be swapped for a link after a check.
+ * writes a routed project's), only the folder holding that `.git` resolved. Null where it names none. With `inside`, read
+ * only where it's in it as the kernel opened it: a folder on the way can be swapped for a link after a check.
  */
-function gitdirOf(root: string, platform: NodeJS.Platform) {
-  const file = small(NodePath.join(root, ".git"), 4096, platform === "linux" ? root : undefined);
+function gitdirOf(root: string, inside?: string) {
+  const file = small(NodePath.join(root, ".git"), 4096, inside);
   const named = /^gitdir: (.+)$/m.exec(file ?? "")?.[1]?.trim();
   if (named === undefined) return null;
   const parts = NodePath.resolve(root, named).split("/");
@@ -225,7 +225,7 @@ function worktreeOf(
     }
     return { gitDir: route.git };
   }
-  const gitdir = gitdirOf(root, platform);
+  const gitdir = gitdirOf(root, platform === "linux" ? root : undefined);
   if (gitdir === null || NodePath.dirname(gitdir) !== NodePath.join(route.git, "worktrees")) {
     return {
       refused: `${root}/.git names ${gitdir ?? "nothing"}, not one of ${route.project}'s worktrees`,
@@ -281,7 +281,9 @@ function placeOf(
   const byFolder = routes.find(
     ({ project, worktrees }) => inside(at, project) || inside(at, worktrees),
   );
-  const gitdir = repository?.kind === "file" ? gitdirOf(repository.root, platform) : null;
+  // Which route a worktree outside every route's folders is: the VM can't swap those folders, and a read it fails here
+  // would place the call unrouted. worktreeOf reads it again, checked, where a failure refuses.
+  const gitdir = repository?.kind === "file" ? gitdirOf(repository.root) : null;
   const route =
     byFolder ??
     routes.find(
