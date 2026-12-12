@@ -11,6 +11,7 @@ import {
   CheckpointRef,
   CheckpointScopeId,
   NodeId,
+  ProjectId,
   type OrchestrationV2CheckpointScope,
   ThreadId,
 } from "@t3tools/contracts";
@@ -2729,23 +2730,44 @@ describe("a routed baseline's 5 s, the checkpoint service's", () => {
           git(w.project, "worktree", "add", "-q", "-b", name, folder);
           return folder;
         };
-        const [one, two, three] = [worktree("one"), worktree("two"), worktree("three")];
+        const [one, two, three, four] = [
+          worktree("one"),
+          worktree("two"),
+          worktree("three"),
+          worktree("four"),
+        ];
+        // A task folder holding a checkout of the routed repository, `four`: itself no repository.
+        const task = NodePath.join(w.root, "task");
+        NodeFS.mkdirSync(task);
         const home = NodePath.join(w.root, "home");
         const gitDir = hostRepositoryPath(home, w.project);
         const made = new Set<string>();
         const holds = new Map<string, Duration.Input>();
         let holding = yield* Deferred.make<void>();
+        // Asked once its batch's own steps are done (folders, real I/O), before any capture turn: the clock waits for it.
+        const fourAsked = yield* Deferred.make<void>();
         const service = CheckpointService.layer.pipe(
           Layer.provide(
             Layer.mergeAll(
               IdAllocator.layer,
               NodeServices.layer,
               Layer.mock(WorkspaceFolders.WorkspaceFolders)({
-                forThread: () => Effect.succeed({ folders: [], extraRoots: [] }),
+                forThread: ({ worktreePath }) =>
+                  Effect.succeed({
+                    folders:
+                      worktreePath === task
+                        ? [{ name: "four", path: four, isGitRepository: true }]
+                        : [],
+                    extraRoots: [],
+                  }),
                 submodules: () => Effect.succeed([]),
               }),
               Layer.mock(CheckpointStore.CheckpointStore)({
-                isGitRepository: () => Effect.succeed(true),
+                isGitRepository: (cwd) => Effect.succeed(cwd !== task),
+                resolveCleanHead: (cwd) =>
+                  (cwd === four ? Deferred.succeed(fourAsked, undefined) : Effect.void).pipe(
+                    Effect.as(null),
+                  ),
                 hasCheckpointRef: ({ cwd, checkpointRef }) =>
                   Effect.sync(() => made.has(`${cwd} ${checkpointRef}`)),
                 // A routed capture's walk and import, in the turn captureWorkTree takes for them: `one`'s holds it long.
@@ -2863,7 +2885,24 @@ describe("a routed baseline's 5 s, the checkpoint service's", () => {
             result: (yield* Fiber.join(next))._tag,
             made: [...made].some((key) => key.startsWith(`${three} `)),
           };
-          return { waited, gaveUp, ordered, taken };
+          // A task folder's routed repository, baselined beside its thread's folder while a sibling's capture holds the
+          // turn: it gets its own 5 s once it has the turn, as a thread's folder does, so the batch's 5 s doesn't take it.
+          const behindIt = yield* holder(5, Duration.seconds(10));
+          const repository = yield* checkpoints
+            .captureBaseline({
+              scope: scopeOf(task),
+              ordinalWithinScope: 0,
+              thread: { projectId: ProjectId.make("project:web"), worktreePath: task },
+            })
+            .pipe(Effect.result, Effect.forkChild);
+          yield* Deferred.await(fourAsked);
+          yield* TestClock.adjust(Duration.seconds(90));
+          const repositoryBaseline = {
+            result: (yield* Fiber.join(repository))._tag,
+            sibling: (yield* Fiber.join(behindIt)).status,
+            made: [...made].some((key) => key.startsWith(`${four} `)),
+          };
+          return { waited, gaveUp, ordered, taken, repositoryBaseline };
         }).pipe(
           Effect.provide(service),
           Effect.provideService(HostProcess.Environment, {
@@ -2891,6 +2930,11 @@ describe("a routed baseline's 5 s, the checkpoint service's", () => {
           { result: "Failure", took: 30_000, sibling: "ready", made: false },
         );
         assert.deepStrictEqual(queued.taken, { result: "Success", made: true });
+        assert.deepStrictEqual(queued.repositoryBaseline, {
+          result: "Success",
+          sibling: "ready",
+          made: true,
+        });
         const why = gaveUp._tag === "Failure" ? gaveUp.failure.cause : undefined;
         assert.isFalse(
           Cause.isTimeoutError(why),
