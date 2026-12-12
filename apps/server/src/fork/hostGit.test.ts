@@ -1875,6 +1875,75 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
   );
 
   it.effect(
+    "a linked worktree's capture lists its own HEAD's files, its HEAD read as data and its commit the host's own",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const t1 = NodePath.join(w.projects, ".worktrees", "web", "t1");
+        git(w.project, "worktree", "add", "-q", "-b", "t1", t1);
+        // t1's own commit tracks a file an ignore names; the project's HEAD doesn't.
+        NodeFS.writeFileSync(NodePath.join(t1, ".gitignore"), "*.log\n");
+        NodeFS.writeFileSync(NodePath.join(t1, "own.log"), "own\n");
+        git(t1, "add", "--force", ".gitignore", "own.log");
+        git(t1, "commit", "-q", "-m", "own");
+        const own = git(t1, "rev-parse", "HEAD");
+        const vmGit = NodePath.join(w.project, ".git");
+        const head = NodePath.join(vmGit, "worktrees", "t1", "HEAD");
+        const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+        let n = 0;
+        const kept = () =>
+          Effect.gen(function* () {
+            const ref = CheckpointRef.make(`refs/t3/orchestration-v2/checkpoints/t/${++n}`);
+            yield* withCheckpoints(w.routeFile, (checkpoints) =>
+              checkpoints.captureCheckpoint({ cwd: t1, checkpointRef: ref }),
+            );
+            return git(w.root, "--git-dir", host, "ls-tree", "-r", "--name-only", ref)
+              .split("\n")
+              .includes("own.log");
+          });
+        const claims = (text: string) => {
+          NodeFS.rmSync(head, { force: true });
+          NodeFS.writeFileSync(head, text);
+        };
+        // Taken: its branch, a loose ref; its commit by its id; its branch packed, no loose ref left.
+        assert.isTrue(yield* kept(), "ref: refs/heads/t1");
+        claims(`${own}\n`);
+        assert.isTrue(yield* kept(), "its commit's id");
+        git(w.project, "pack-refs", "--all");
+        claims("ref: refs/heads/t1\n");
+        assert.isTrue(yield* kept(), "its branch, packed");
+        // Not taken, each: the project's HEAD's files are listed instead, as for no HEAD of its own.
+        NodeFS.mkdirSync(NodePath.join(vmGit, "refs", "notes"), { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(vmGit, "refs", "notes", "x"), `${own}\n`);
+        const unfetched = git(w.project, "commit-tree", `${own}^{tree}`, "-m", "never fetched");
+        for (const [what, set] of [
+          ["a malformed HEAD", () => claims(`ref: refs/heads/t1 ${own}\n`)],
+          ["a ref outside refs/heads", () => claims("ref: refs/notes/x\n")],
+          ["a branch named with ..", () => claims("ref: refs/heads/../notes/x\n")],
+          ["an id never fetched", () => claims(`${unfetched}\n`)],
+          [
+            "a link",
+            () => {
+              NodeFS.writeFileSync(NodePath.join(w.root, "elsewhere"), "ref: refs/heads/t1\n");
+              NodeFS.rmSync(head, { force: true });
+              NodeFS.symlinkSync(NodePath.join(w.root, "elsewhere"), head);
+            },
+          ],
+          [
+            "a FIFO, which a read would wait on",
+            () => {
+              NodeFS.rmSync(head, { force: true });
+              NodeChildProcess.execFileSync("mkfifo", [head]);
+            },
+          ],
+        ] as const) {
+          set();
+          assert.isFalse(yield* kept(), what);
+        }
+      }),
+  );
+
+  it.effect(
     "a fetch that never answers ends at its deadline, 2 s at a baseline, 30 s after a turn, and the capture goes on",
     () =>
       Effect.gen(function* () {

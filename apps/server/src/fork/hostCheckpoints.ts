@@ -25,7 +25,13 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import * as VcsDriver from "../vcs/VcsDriver.ts";
-import { CALL_DEADLINE_MS, gitVersionVerdict, isWorktreeOf, objectFormatOf } from "./hostGit.ts";
+import {
+  CALL_DEADLINE_MS,
+  gitVersionVerdict,
+  isWorktreeOf,
+  objectFormatOf,
+  worktreeAdminOf,
+} from "./hostGit.ts";
 import {
   captureWorkTree,
   durableWrite,
@@ -34,7 +40,14 @@ import {
   hostRepositoryPath,
   makeHostRepository,
 } from "./hostRepository.ts";
-import { helperRefusal, RouteOwner, RouteTop, routedProjectOf, type Routed } from "./vmScope.ts";
+import {
+  helperRefusal,
+  RouteOwner,
+  RouteTop,
+  routedProjectOf,
+  small,
+  type Routed,
+} from "./vmScope.ts";
 import type { WorkTreeBounds } from "./vmWorkTree.ts";
 
 const REFUSED = 78;
@@ -196,6 +209,46 @@ export const ListingMemory = Context.Reference<number>("t3/fork/HostCheckpoints/
   defaultValue: () => 1024 * 1024 * 1024,
 });
 
+// The most of the VM's packed-refs a worktree's branch is looked up in: a project's refs take far less.
+const PACKED_REFS_BYTES = 1024 * 1024;
+
+/** Whether `name`, after refs/heads/, is a branch's name as git takes one (check-ref-format): no `..` walks out of it. */
+const branchName = (name: string) =>
+  name !== "@" &&
+  !name.endsWith(".") &&
+  !/[\x00-\x20\x7f~^:?*[\\]|\.\.|@\{/.test(name) &&
+  name.split("/").every((part) => part !== "" && !part.startsWith(".") && !part.endsWith(".lock"));
+
+/**
+ * The commit a linked worktree's HEAD names, its admin folder `admin`'s, read as data: a full object id, or `ref:
+ * refs/heads/<name>` resolved from the loose ref in `common`, then its packed-refs, each bounded, no link followed. Null
+ * for anything else. The VM writes all of it: its caller takes the commit only where the host's repository has it.
+ */
+function claimedHead(admin: string, common: string, ids: RegExp) {
+  const head = small(NodePath.join(admin, "HEAD"))?.replace(/\n$/, "");
+  if (head === undefined) return null;
+  if (ids.test(head)) return head;
+  const branch = /^ref: refs\/heads\/(.+)$/.exec(head)?.[1];
+  if (branch === undefined || !branchName(branch)) return null;
+  const parts = ["refs", "heads", ...branch.split("/")];
+  for (let at = 1; at < parts.length; at++) {
+    const stat = NodeFS.lstatSync(NodePath.join(common, ...parts.slice(0, at)), {
+      throwIfNoEntry: false,
+    });
+    if (stat === undefined) break;
+    if (!stat.isDirectory()) return null;
+  }
+  const loose = small(NodePath.join(common, ...parts))?.replace(/\n$/, "");
+  if (loose !== undefined) return ids.test(loose) ? loose : null;
+  const packed = small(NodePath.join(common, "packed-refs"), PACKED_REFS_BYTES) ?? "";
+  const named = `refs/heads/${branch}`;
+  const id = packed
+    .split("\n")
+    .map((line) => line.split(" "))
+    .find(([, ref]) => ref === named)?.[0];
+  return id !== undefined && ids.test(id) ? id : null;
+}
+
 /** The first lines of what git said: a refusal shows a few of the names a VM chose, never all of them. */
 const firstLines = (said: string) => said.trim().split("\n").slice(0, 3).join("\n");
 
@@ -205,14 +258,16 @@ const UNREAD_RULES = /^warning: unable to access '.*': (.*)$/;
 const LINK_NOT_FOLLOWED = "Too many levels of symbolic links";
 
 /**
- * Which paths in `at`, a routed project's folder, a capture keeps, as `git add -A` would: tracked by the VM's HEAD as last
- * fetched (an index the host reads from it), or untracked and not ignored. The one git that reads the folder, never its
- * .git (fork/adr/0006). Past its deadline it's a timeout; past its bounds, or where git couldn't read a rule, refused.
+ * Which paths in `at`, a routed project's folder, a capture keeps, as `git add -A` would: tracked by `head`, a commit the
+ * host's repository has, or else by the VM's HEAD as last fetched (an index the host reads from it), or untracked and
+ * not ignored. The one git that reads the folder, never its .git (fork/adr/0006). Past its deadline it's a timeout; past
+ * its bounds, or where git couldn't read a rule, refused.
  */
 const keptIn = Effect.fnUntraced(function* (
   call: Call,
   gitDir: string,
   at: string,
+  head: string | null,
   memoryBytes: number | undefined,
   listingBytes: number,
 ) {
@@ -227,15 +282,18 @@ const keptIn = Effect.fnUntraced(function* (
       Effect.gen(function* () {
         // None before a fetch: then no file is tracked, and one an ignore names is left out with the rest. Asked by the
         // ref alone, as a ref whose tree is gone resolves no more than one that isn't there.
-        const head = yield* ran(call, gitDir, ["show-ref", "--verify", "--quiet", VM_HEAD]);
-        if (head.code !== 0 && head.code !== 1) {
+        const fetched =
+          head !== null
+            ? { code: 0, stderr: "" }
+            : yield* ran(call, gitDir, ["show-ref", "--verify", "--quiet", VM_HEAD]);
+        if (fetched.code !== 0 && fetched.code !== 1) {
           return {
             kind: "refused",
-            reason: `whether the VM's HEAD was fetched can't be told: ${firstLines(head.stderr)}`,
+            reason: `whether the VM's HEAD was fetched can't be told: ${firstLines(fetched.stderr)}`,
           } as const;
         }
-        if (head.code === 0) {
-          const read = yield* ran(call, gitDir, ["read-tree", `${VM_HEAD}^{tree}`], {
+        if (fetched.code === 0) {
+          const read = yield* ran(call, gitDir, ["read-tree", `${head ?? VM_HEAD}^{tree}`], {
             env: { GIT_INDEX_FILE: index },
             memoryBytes,
           });
@@ -568,8 +626,35 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
               },
             );
           }
+          // A worktree of the project's own: its HEAD's commit, as it names it, where the host's repository has it.
+          const admin = worktreeAdminOf(place.at, place.route);
+          const claimed =
+            admin === null
+              ? null
+              : claimedHead(
+                  admin,
+                  place.route.git,
+                  format === "sha1" ? /^[0-9a-f]{40}$/ : /^[0-9a-f]{64}$/,
+                );
+          const head =
+            claimed !== null &&
+            (yield* ran(call, place.gitDir, [
+              "cat-file",
+              "-e",
+              "--end-of-options",
+              `${claimed}^{commit}`,
+            ])).code === 0
+              ? claimed
+              : null;
           const ceiling = platform === "linux" ? yield* ListingMemory : undefined;
-          const kept = yield* keptIn(call, place.gitDir, place.at, ceiling, yield* ListingBytes);
+          const kept = yield* keptIn(
+            call,
+            place.gitDir,
+            place.at,
+            head,
+            ceiling,
+            yield* ListingBytes,
+          );
           if (kept.kind === "refused") return yield* refusal(operation, input.cwd, kept.reason);
           const previous =
             input.previousCheckpointRef === undefined

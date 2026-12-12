@@ -208,8 +208,8 @@ export function helperRefusal(client: string, owner: number, top: string): strin
   return "refused" in file ? file.refused : null;
 }
 
-/** A small file's text, or null where there is none to read. */
-export const small = (path: string) => {
+/** A small file's text, at most `bytes` of it, or null where there is none to read, or more. */
+export const small = (path: string, bytes = 4096) => {
   let fd: number;
   try {
     // Never waits: a FIFO opened so returns at once, and is no file to read.
@@ -223,9 +223,9 @@ export const small = (path: string) => {
   try {
     if (!NodeFS.fstatSync(fd).isFile()) return null;
     // At most a byte more than may be kept, whatever the file does after the check: more is none to read.
-    const buffer = Buffer.alloc(4097);
+    const buffer = Buffer.alloc(bytes + 1);
     const read = NodeFS.readSync(fd, buffer, 0, buffer.length, 0);
-    return read > 4096 ? null : buffer.toString("utf8", 0, read);
+    return read > bytes ? null : buffer.toString("utf8", 0, read);
   } catch {
     return null;
   } finally {

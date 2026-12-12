@@ -191,7 +191,9 @@ names. PR 1 pins each of these with a test.
   as the client is: 2 s at a baseline, within the checkpoint service's 5 s for it, and VcsProcess's 30 s after a turn,
   one fetch into a host repository at a time. One that fails or times out leaves the capture with the VM's `HEAD` as
   fetched last, said, so a tracked file an ignore names can be left out (none is tracked before a first fetch); a linked
-  worktree's are its project's `HEAD`'s, the one a fetch reads.
+  worktree's are its own `HEAD`'s, read as data from its admin folder: a full object id, or `ref: refs/heads/<name>`
+  from its loose ref, then the packed refs, each bounded, no link followed, its commit taken only where the host's
+  repository has it, and its project's `HEAD`'s otherwise.
 - A routed checkpoint is a whole worktree of the route's repository: a capture placed in a folder inside one (a project
   opened at a subfolder of a routed repository), or in a repository nested in the project (a nested checkout, which the
   checkpoint service captures apart), is unsupported, as its ignore listing's index and a diff's paths are the route's

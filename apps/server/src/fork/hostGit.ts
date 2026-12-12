@@ -237,6 +237,14 @@ function worktreeOf(root: string, kind: "link" | "folder" | "file", route: Route
   return { gitDir: gitdir };
 }
 
+/** The admin folder of `folder`, a worktree git made for `route`'s repository, as worktreeOf checks it: else null. */
+export function worktreeAdminOf(folder: string, route: Routed) {
+  const repository = repositoryOf(folder);
+  if (repository === null || repository.root !== folder || repository.kind !== "file") return null;
+  const worktree = worktreeOf(folder, repository.kind, route);
+  return "gitDir" in worktree ? worktree.gitDir : null;
+}
+
 /** Whether `folder` is the top of `route`'s project, or of a worktree git made for its repository. */
 export function isWorktreeOf(folder: string, route: Routed) {
   const repository = repositoryOf(folder);
