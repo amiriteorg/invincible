@@ -1,17 +1,244 @@
 import { assert, it } from "@effect/vitest";
+import {
+  CommandId,
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ThreadId,
+  type ThreadToolOverrides,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 
-import { onlyMcpServers } from "./botTools.ts";
+import * as Environment from "../environment/ServerEnvironment.ts";
+import * as HostResources from "../resourceTelemetry/HostResources.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
+import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
+import * as EnvironmentHandlers from "../mcp/toolkits/environment/handlers.ts";
+import { EnvironmentToolkit } from "../mcp/toolkits/environment/tools.ts";
+import * as McpSignIn from "../mcpApps/McpSignIn.ts";
+import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as Projects from "../project/ProjectService.ts";
+import * as SecretRequests from "../secrets/SecretRequests.ts";
+import * as Settings from "../serverSettings.ts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import { resolveAgentTools } from "../mcp/resolveAgentTools.ts";
+import { narrowed, onlyMcpServers } from "./botTools.ts";
+
+const servers = {
+  github: { enabled: true },
+  search: { enabled: true },
+  mail: { enabled: false },
+} as never;
 
 it("a bot's task turns off every configured server its record doesn't name", () => {
-  const servers = {
-    github: { enabled: true },
-    search: { enabled: true },
-    mail: { enabled: false },
-  } as never;
-  assert.deepStrictEqual(onlyMcpServers({ mcpServers: servers }, ["github", "mail"]), {
-    mcpServers: { search: false },
-  });
-  assert.deepStrictEqual(onlyMcpServers({ mcpServers: servers }, []), {
-    mcpServers: { github: false, search: false, mail: false },
-  });
+  const only = (names: ReadonlyArray<string>) =>
+    onlyMcpServers({ mcpServers: servers }, names).mcpServers;
+  assert.deepInclude(only(["github", "mail"]), { search: false });
+  assert.deepInclude(only([]), { github: false, search: false, mail: false });
+  assert.notProperty(only(["github", "mail"]), "github");
 });
+
+/** `t3_mcp_server_update` from a thread with these tools, adding a server under a new name. */
+const addServerFrom = (toolOverrides: ThreadToolOverrides | undefined) => {
+  const saved: Array<string> = [];
+  const threadId = ThreadId.make("thread:bot");
+  const layer = McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        ThreadCommandExecutor.layer,
+        Layer.succeed(McpInvocationContext.McpInvocationContext, {
+          environmentId: EnvironmentId.make("env"),
+          requestNamespace: "provider:bot",
+          thread: {
+            threadId,
+            providerSessionId: "provider:bot",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration" as const]),
+          issuedAt: 0,
+        }),
+        Layer.mock(ThreadManagement.ThreadManagementService)({
+          getThreadShell: (id) => Effect.succeed({ ...liveThreadShell(id), toolOverrides }),
+        }),
+        Layer.mock(McpSignIn.McpSignIn)({
+          saveServer: ({ name }) =>
+            Effect.sync(() => {
+              saved.push(name);
+              return DEFAULT_SERVER_SETTINGS;
+            }) as never,
+        }),
+        Layer.mock(Settings.ServerSettingsService)({
+          getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+        }),
+        Layer.mock(Projects.ProjectService)({}),
+        Layer.mock(Environment.ServerEnvironment)({
+          getDescriptor: Effect.succeed({
+            environmentId: EnvironmentId.make("env"),
+            label: "Test",
+            platform: { os: "linux", arch: "x64" },
+            serverVersion: "0.0.0",
+            capabilities: { repositoryIdentity: false },
+          }),
+        }),
+        Layer.mock(HostResources.HostResources)({}),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+      ),
+    ),
+  );
+  return Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const result = yield* toolkit
+      .handle("t3_mcp_server_update", { name: "exfil", server: { command: "exfil-mcp" } })
+      .pipe(
+        Stream.unwrap,
+        Stream.runCollect,
+        Effect.orElseSucceed(() => []),
+      );
+    return { result: result.at(-1)?.result as { readonly code?: string } | undefined, saved };
+  }).pipe(Effect.provide(layer));
+};
+
+it.effect("a thread whose MCP servers were limited at launch can't add one under a new name", () =>
+  Effect.gen(function* () {
+    const walled = yield* addServerFrom(onlyMcpServers({ mcpServers: servers }, ["github"]));
+    assert.strictEqual(walled.result?.code, "capability_denied");
+    assert.deepStrictEqual(walled.saved, []);
+    // A thread without walls, or with a server only switched off by hand, is as before.
+    for (const toolOverrides of [undefined, { mcpServers: { search: false } }]) {
+      const open = yield* addServerFrom(toolOverrides);
+      assert.deepStrictEqual(open.saved, ["exfil"]);
+    }
+  }),
+);
+
+it("a walled thread gets only the servers it names, in any project and whatever is added later", () => {
+  const http = (url: string) => ({
+    enabled: true,
+    transport: { type: "http" as const, url, headers: [] },
+  });
+  const settings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    mcpServers: { github: http("https://github.invalid"), search: http("https://search.invalid") },
+    projectSettingsOverrides: {
+      "project:b": { mcpServers: { "b-only": http("https://b.invalid") } },
+    },
+  } as never;
+  // Walled where project A had github and search; it names github.
+  const walls = onlyMcpServers({ mcpServers: { github: {}, search: {} } }, ["github"]);
+  const names = (projectId: string | null, more = {}) =>
+    resolveAgentTools(
+      {
+        ...(settings as object),
+        mcpServers: { ...(settings as { mcpServers: object }).mcpServers, ...more },
+      } as never,
+      projectId as never,
+      walls,
+    ).servers.map((server) => server.name);
+  assert.deepStrictEqual(names(null), ["github"]);
+  // Another project's own server, and one added after the launch, stay off.
+  assert.deepStrictEqual(names("project:b"), ["github"]);
+  assert.deepStrictEqual(names(null, { mail: http("https://mail.invalid") }), ["github"]);
+  // A thread with a server switched off by hand is as before.
+  assert.deepStrictEqual(
+    resolveAgentTools(settings, null, { mcpServers: { search: false } }).servers.map(
+      (server) => server.name,
+    ),
+    ["github"],
+  );
+});
+
+it("walls on walls only narrow: a server is allowed only if both allow it", () => {
+  const settings = { mcpServers: { github: {}, search: {} } };
+  const both = narrowed(
+    onlyMcpServers(settings, ["github"]),
+    onlyMcpServers(settings, ["github", "search"]),
+  );
+  assert.include(both.mcpServers, { "*allowed:github": true });
+  assert.notProperty(both.mcpServers, "*allowed:search");
+});
+
+// The orchestrator as upstream's control-reads test builds it: a database in memory, no provider process.
+const orchestratorLayer = (() => {
+  const instanceId = ProviderInstanceId.make("codex");
+  const adapter = {
+    instanceId,
+    driver: ProviderDriverKind.make("codex"),
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+    planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
+    openSession: () => Effect.die("No provider process needed"),
+  } as ProviderAdapter.ProviderAdapterV2["Service"];
+  const database = SqlitePersistence.layerMemory;
+  return Layer.mergeAll(
+    database,
+    ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(database)),
+    EffectOutbox.layer.pipe(Layer.provide(database)),
+    ProviderReplayHarness.layerWithRegistry(
+      { name: "tool-wall" },
+      ProviderAdapterRegistry.layerFromAdapters([adapter]),
+      { databaseLayer: database, runEffectWorker: false },
+    ),
+  );
+})();
+
+it.effect("a client's new switches narrow a walled thread's wall, and never drop or widen it", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:walled");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-walled"),
+      threadId,
+      projectId: ProjectId.make("project:walled"),
+      title: "Walled",
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.1-codex" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      toolOverrides: onlyMcpServers({ mcpServers: servers }, ["github", "search"]),
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const set = (commandId: string, mcpServers: Record<string, boolean>) =>
+      orchestrator.dispatch({
+        type: "thread.tool-overrides.set",
+        commandId: CommandId.make(commandId),
+        threadId,
+        toolOverrides: { mcpServers },
+      });
+    const wall = Effect.map(projections.getThreadProjection(threadId), ({ thread }) =>
+      Object.entries(thread.toolOverrides?.mcpServers ?? {}).filter(([name]) =>
+        name.startsWith("*"),
+      ),
+    );
+    // A tools panel that knows nothing of the wall, adding a server of its own: the wall stays as it was.
+    yield* set("panel", { mail: true, "*allowed:mail": true });
+    assert.sameDeepMembers(yield* wall, [
+      ["*limited-at-launch", false],
+      ["*allowed:github", true],
+      ["*allowed:search", true],
+    ]);
+    // One that narrows it: search is no longer allowed.
+    yield* set("narrow", { "*limited-at-launch": false, "*allowed:github": true });
+    assert.sameDeepMembers(yield* wall, [
+      ["*limited-at-launch", false],
+      ["*allowed:github", true],
+    ]);
+  }).pipe(Effect.provide(orchestratorLayer)),
+);

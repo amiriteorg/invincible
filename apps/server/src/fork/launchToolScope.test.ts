@@ -33,6 +33,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as Repositories from "../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import { LIMITED_AT_LAUNCH } from "./botTools.ts";
 import * as LaunchToolScope from "./launchToolScope.ts";
 
 const projectId = ProjectId.make("project:scoped");
@@ -59,8 +60,14 @@ const machine = (launched: Array<ThreadLaunch.ThreadLaunchInput>) =>
           getProviders: Effect.succeed([]),
           refreshWorkspaceSnapshot: () => Effect.succeed([]),
         }),
+        // A launch is a thread from then on, so a retry with its key replays it.
         Layer.mock(ThreadManagement.ThreadManagementService)({
-          getThreadShell: () => Effect.succeed(null),
+          getThreadShell: (id) =>
+            Effect.succeed(
+              (launched.find((one) => one.threadId === id) === undefined
+                ? null
+                : { ...launched.find((one) => one.threadId === id), id, deletedAt: null }) as never,
+            ),
         }),
         Layer.mock(ThreadLaunch.ThreadLaunchService)({
           checkWorktreeBase: () => Effect.void,
@@ -161,7 +168,9 @@ it.effect("a server only this machine has stays off; a named one follows its set
     );
     assert.isDefined(result.launched);
     assert.strictEqual(launched.length, 1);
-    assert.deepStrictEqual(launched[0]?.toolOverrides, { mcpServers: { mail: false, off: false } });
+    assert.deepStrictEqual(launched[0]?.toolOverrides, {
+      mcpServers: { mail: false, off: false, [LIMITED_AT_LAUNCH]: false, "*allowed:github": true },
+    });
     // The thread is stamped with the link, as a launch over a link is.
     assert.strictEqual(launched[0]?.linkOrigin?.sessionId, "link-session");
   }).pipe(Effect.provide(machine(launched)));
@@ -217,6 +226,14 @@ it.effect("whatever t3_thread_launch refuses, the scoped launch refuses the same
       args: { ...launch, scratch: true },
     },
     {
+      why: "a worktree outside the project",
+      scope: caller("full-access"),
+      args: {
+        ...launch,
+        workspaceStrategy: { type: "existing_worktree", worktreePath: "/elsewhere" },
+      },
+    },
+    {
       why: "an outputSchema without a message",
       scope: caller("full-access"),
       args: { projectId, title: "Audit", outputSchema: { type: "object" } },
@@ -230,6 +247,46 @@ it.effect("whatever t3_thread_launch refuses, the scoped launch refuses the same
       assert.deepStrictEqual(narrowed.refused, plain.refused, why);
     }
     assert.deepStrictEqual(launched, []);
+    // A retry with its first launch's key and another project.
+    const elsewhere = { projectId: ProjectId.make("project:other") };
+    yield* call(caller("full-access"), "t3_thread_launch", { ...launch, clientRequestId: "a" });
+    const plain = yield* call(caller("full-access"), "t3_thread_launch", {
+      ...launch,
+      ...elsewhere,
+      clientRequestId: "a",
+    });
+    const first = scoped({ ...launch, clientRequestId: "b" });
+    yield* call(caller("full-access"), LaunchToolScope.SCOPED_LAUNCH_TOOL, first);
+    const narrowed = yield* call(caller("full-access"), LaunchToolScope.SCOPED_LAUNCH_TOOL, {
+      ...first,
+      launch: { ...first.launch, ...elsewhere },
+    });
+    assert.isDefined(plain.refused);
+    assert.deepStrictEqual(narrowed.refused, plain.refused);
+  }).pipe(Effect.provide(machine(launched)));
+});
+
+it.effect("a scoped launch never replays a thread launched without its walls", () => {
+  const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+  const threadOf = (result: { readonly launched?: unknown }) =>
+    (result.launched as { readonly threadId: string } | undefined)?.threadId;
+  return Effect.gen(function* () {
+    const keyed = { ...launch, clientRequestId: "step-1" };
+    const plain = yield* call(caller("full-access"), "t3_thread_launch", keyed);
+    const walled = yield* call(
+      caller("full-access"),
+      LaunchToolScope.SCOPED_LAUNCH_TOOL,
+      scoped(keyed),
+    );
+    assert.notStrictEqual(threadOf(walled), threadOf(plain));
+    assert.deepStrictEqual(launched.at(-1)?.toolOverrides?.mcpServers?.mail, false);
+    // Its own retry replays its own thread.
+    const again = yield* call(
+      caller("full-access"),
+      LaunchToolScope.SCOPED_LAUNCH_TOOL,
+      scoped(keyed),
+    );
+    assert.strictEqual(threadOf(again), threadOf(walled));
   }).pipe(Effect.provide(machine(launched)));
 });
 

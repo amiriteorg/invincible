@@ -244,6 +244,7 @@ import { newGroupFor } from "./threadGroups.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
+import { keptWall } from "../fork/botTools.ts";
 
 const isMessageQuestionAnswer = Schema.is(
   Schema.Union([TrimmedNonEmptyString, Schema.NonEmptyArray(TrimmedNonEmptyString)]),
@@ -5576,7 +5577,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           };
         }
         case "thread.tool-overrides.set":
-          return { ...thread, toolOverrides: command.toolOverrides };
+          // Fork: a walled thread keeps its wall (apps/server/src/fork/botTools.ts).
+          return {
+            ...thread,
+            toolOverrides: keptWall(thread.toolOverrides, command.toolOverrides),
+          };
         case "thread.group.set":
           return { ...thread, group: command.group };
         case "thread.tag.set": {

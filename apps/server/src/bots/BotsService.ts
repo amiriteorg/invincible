@@ -236,13 +236,14 @@ const make = Effect.gen(function* () {
     return rows.map((row) => ({ key: row.key, value: parseJson(row.value_json) }));
   });
 
-  // A record's revision is a hash of its stored text: any writer's change moves it, whatever the clock says. It spots
-  // a change between opening and saving one record, so a 53-bit hash (cyrb53) is plenty; nothing here is a secret.
-  const revisionOf = (valueJson: string) => {
+  // A record's revision is a hash of its generation and stored text: any writer's change moves it, whatever the clock
+  // says, and a bot deleted and recreated alike is another bot. A 53-bit hash (cyrb53) is plenty; nothing is secret.
+  const revisionOf = (generationJson: string | undefined, valueJson: string) => {
+    const text = `${generationJson ?? ""}\n${valueJson}`;
     let h1 = 0xdeadbeef;
     let h2 = 0x41c6ce57;
-    for (let index = 0; index < valueJson.length; index++) {
-      const code = valueJson.charCodeAt(index);
+    for (let index = 0; index < text.length; index++) {
+      const code = text.charCodeAt(index);
       h1 = Math.imul(h1 ^ code, 2654435761);
       h2 = Math.imul(h2 ^ code, 1597334677);
     }
@@ -258,14 +259,15 @@ const make = Effect.gen(function* () {
       WHERE ${sql.and([
         sql`key >= ${BOTS_PREFIX}`,
         ...(BOTS_END === null ? [] : [sql`key < ${BOTS_END}`]),
-        sql`(key NOT LIKE 'bots/%/%' OR key LIKE ${todaySpendPattern})`,
+        sql`(key NOT LIKE 'bots/%/%' OR key LIKE ${todaySpendPattern} OR key LIKE 'bots/%/generation')`,
       ])}
       ORDER BY key
     `.pipe(Effect.orDie);
+    const generations = new Map(rows.map((row) => [row.key, row.value_json]));
     return rows.map((row) => ({
       key: row.key,
       value: parseJson(row.value_json),
-      revision: revisionOf(row.value_json),
+      revision: revisionOf(generations.get(`${row.key}/generation`), row.value_json),
     }));
   });
 
@@ -604,7 +606,9 @@ const make = Effect.gen(function* () {
         // An edit opened from a record that has since changed, or gone, would undo someone else's save.
         if (
           input.expectedRevision !== undefined &&
-          (stored === undefined || revisionOf(stored) !== input.expectedRevision)
+          (stored === undefined ||
+            revisionOf(yield* kvGet(botGenerationKey(normalized.name)), stored) !==
+              input.expectedRevision)
         ) {
           return STALE;
         }
