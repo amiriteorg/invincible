@@ -138,8 +138,7 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
     supported[0];
   const [draft, setDraftState] = useState<BotFormDraft | null>(null);
   // The list's revision of the bot when its edit began: a save after someone else's is refused, and offers a reload.
-  const listedRevision =
-    name === undefined ? undefined : list.data?.bots.find((item) => item.name === name)?.revision;
+  const listedRevision = formState.kind === "form" ? formState.revision : undefined;
   const [openedRevision, setOpenedRevision] = useState<string | undefined>(undefined);
   const [stale, setStale] = useState(false);
   // A bot being edited fills in once the list has it; a new one starts from the first capable agent.
