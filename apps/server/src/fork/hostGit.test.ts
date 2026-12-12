@@ -2720,7 +2720,7 @@ describe.runIf(LINUX)("a routed project's rewind is refused before it captures a
 
 describe("a routed baseline's 5 s, the checkpoint service's", () => {
   it.effect(
-    "starts once it has its host repository's capture turn: a sibling worktree's capture spends none of it, and its wait has a bound of its own",
+    "starts once it has its host repository's capture turn, taken after its folder's lock: a sibling worktree's capture spends none of it, and its wait has a bound of its own",
     () =>
       Effect.gen(function* () {
         const w = world();
@@ -2776,27 +2776,32 @@ describe("a routed baseline's 5 s, the checkpoint service's", () => {
           cwd,
           createdAt: DateTime.makeUnsafe(0),
         });
+        /** The capture after `cwd`'s thread's turn `ordinal`. */
+        const turnOf = (cwd: string, ordinal: number) => ({
+          scope: scopeOf(cwd),
+          runId: null,
+          nodeId: scopeOf(cwd).nodeId,
+          ordinalWithinScope: ordinal,
+          appRunOrdinal: null,
+          capturedAt: scopeOf(cwd).createdAt,
+        });
         const queued = yield* Effect.gen(function* () {
           const checkpoints = yield* CheckpointService.CheckpointServiceV2;
-          /** `one`'s capture after turn `ordinal`, holding the capture turn for `long`, and `cwd`'s baseline behind it. */
+          /** `one`'s capture after turn `ordinal`, holding the capture turn for `long`, once it holds it. */
+          const holder = Effect.fnUntraced(function* (ordinal: number, long: Duration.Input) {
+            holds.set(one, long);
+            holding = yield* Deferred.make<void>();
+            const sibling = yield* checkpoints.capture(turnOf(one, ordinal)).pipe(Effect.forkChild);
+            yield* Deferred.await(holding);
+            return sibling;
+          });
+          /** `cwd`'s baseline behind `one`'s capture after turn `ordinal`, which holds the capture turn for `long`. */
           const behind = Effect.fnUntraced(function* (
             ordinal: number,
             long: Duration.Input,
             cwd: string,
           ) {
-            holds.set(one, long);
-            holding = yield* Deferred.make<void>();
-            const sibling = yield* checkpoints
-              .capture({
-                scope: scopeOf(one),
-                runId: null,
-                nodeId: scopeOf(one).nodeId,
-                ordinalWithinScope: ordinal,
-                appRunOrdinal: null,
-                capturedAt: scopeOf(one).createdAt,
-              })
-              .pipe(Effect.forkChild);
-            yield* Deferred.await(holding);
+            const sibling = yield* holder(ordinal, long);
             const from = yield* Clock.currentTimeMillis;
             const baseline = yield* checkpoints
               .captureBaseline({ scope: scopeOf(cwd), ordinalWithinScope: 0 })
@@ -2811,10 +2816,34 @@ describe("a routed baseline's 5 s, the checkpoint service's", () => {
               made: [...made].some((key) => key.startsWith(`${cwd} `)),
             };
           });
-          return {
-            waited: yield* behind(1, Duration.seconds(10), two),
-            gaveUp: yield* behind(2, Duration.seconds(60), three),
+          const waited = yield* behind(1, Duration.seconds(10), two);
+          const gaveUp = yield* behind(2, Duration.seconds(60), three);
+          // A new thread's first turn in `two` while `two`'s capture after a turn waits too. Each takes `two`'s folder lock,
+          // then the capture turn, so neither holds what the other waits for: the turn taken first would deadlock them.
+          const sibling = yield* holder(3, Duration.seconds(10));
+          const fresh = {
+            ...scopeOf(two),
+            id: CheckpointScopeId.make("checkpoint-scope:two-fresh"),
           };
+          const baseline = yield* checkpoints
+            .captureBaseline({ scope: fresh, ordinalWithinScope: 0 })
+            .pipe(Effect.result, Effect.forkChild({ startImmediately: true }));
+          const capture = yield* checkpoints
+            .capture(turnOf(two, 1))
+            .pipe(Effect.forkChild({ startImmediately: true }));
+          yield* TestClock.adjust(Duration.seconds(90));
+          const first = baseline.pollUnsafe();
+          const ordered = {
+            sibling: sibling.pollUnsafe()?._tag ?? "waiting",
+            baseline:
+              first === undefined
+                ? "waiting"
+                : first._tag === "Success"
+                  ? first.value._tag
+                  : "died",
+            capture: capture.pollUnsafe()?._tag ?? "waiting",
+          };
+          return { waited, gaveUp, ordered };
         }).pipe(
           Effect.provide(service),
           Effect.provideService(HostProcess.Environment, {
@@ -2830,6 +2859,11 @@ describe("a routed baseline's 5 s, the checkpoint service's", () => {
           { ...queued.waited, result: queued.waited.result._tag },
           { result: "Success", took: 11_000, sibling: "ready", made: true },
         );
+        assert.deepStrictEqual(queued.ordered, {
+          sibling: "Success",
+          baseline: "Success",
+          capture: "Success",
+        });
         // A capture turn it never gets, it waits for at most 30 s: a timeout, as the checkpoint service counts one.
         const gaveUp = queued.gaveUp.result;
         assert.deepStrictEqual(
