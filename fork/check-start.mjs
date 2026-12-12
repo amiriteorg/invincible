@@ -20,6 +20,11 @@ const freePort = () =>
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// Ultra's deploy job runs check-dist with a zone's own variables set (INVAPP_HOME, INVAPP_ZONE, …): the server started
+// here must never take one, or it would run in, or as, that zone. PATH and the rest pass through.
+const outsideAnyZone = (env) =>
+  Object.fromEntries(Object.entries(env).filter(([name]) => !/^(?:INVAPP|T3CODE)_/.test(name)));
+
 /**
  * Whether the server in `dist` answers and is still running `settleMs` after it first did: `{ ok, said }`, where
  * `said` is why not and the end of what it printed.
@@ -43,7 +48,11 @@ export async function startsAndStaysUp(dist, { timeoutMs = 90_000, settleMs = 5_
       NodePath.join(scratch, "base"),
     ],
     {
-      env: { ...process.env, HOME: NodePath.join(scratch, "home"), DO_NOT_TRACK: "1" },
+      env: {
+        ...outsideAnyZone(process.env),
+        HOME: NodePath.join(scratch, "home"),
+        DO_NOT_TRACK: "1",
+      },
       stdio: ["ignore", "pipe", "pipe"],
       // Its own process group, so stopping it stops what it started.
       detached: true,

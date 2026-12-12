@@ -41,3 +41,29 @@ NodeTest.test("a server that answers, then exits, doesn't pass", async () => {
   NodeAssert.equal(ok, false);
   NodeAssert.match(said, /exited|stopped answering/);
 });
+
+// Ultra's deploy job runs check-dist with a zone's variables in its environment; the check's server must not see them.
+NodeTest.test(
+  "the server it starts sees no INVAPP_* or T3CODE_* variable it was run with",
+  async () => {
+    const sentinel = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "check-start-zone-"));
+    const saved = { invapp: process.env.INVAPP_HOME, t3code: process.env.T3CODE_HOME };
+    process.env.INVAPP_HOME = sentinel;
+    process.env.T3CODE_HOME = sentinel;
+    try {
+      const { ok } = await check(
+        `import * as NodeFS from "node:fs";\nfor (const home of [process.env.INVAPP_HOME, process.env.T3CODE_HOME]) if (home) NodeFS.writeFileSync(home + "/written", "");\n${serve}`,
+      );
+      NodeAssert.equal(ok, true);
+      NodeAssert.deepEqual(NodeFS.readdirSync(sentinel), []);
+    } finally {
+      for (const [name, value] of [
+        ["INVAPP_HOME", saved.invapp],
+        ["T3CODE_HOME", saved.t3code],
+      ] as const)
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      NodeFS.rmSync(sentinel, { recursive: true, force: true });
+    }
+  },
+);
