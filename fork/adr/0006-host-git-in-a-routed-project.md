@@ -187,9 +187,11 @@ names. PR 1 pins each of these with a test.
   still start with what was left at its placement. Before 2a neither counted. Counting the wait needs the deadline
   inside VcsProcess, an upstream file, so it's 2c's or later ([CodeRabbit on
   #213](https://github.com/amiriteorg/invincible/pull/213#pullrequestreview-6296993512)).
-- A routed capture tells which files are tracked by the VM's `HEAD` as the host last fetched it. Before the first
-  fetch (2c fetches) none is, so a tracked file an ignore names is left out; a linked worktree's are its project's
-  `HEAD`'s, the one a fetch reads.
+- A routed capture fetches the VM's commits first (2c), through 1a's remote, whose helper beside the client is checked
+  as the client is: 2 s at a baseline, within the checkpoint service's 5 s for it, and VcsProcess's 30 s after a turn,
+  one fetch into a host repository at a time. One that fails or times out leaves the capture with the VM's `HEAD` as
+  fetched last, said, so a tracked file an ignore names can be left out (none is tracked before a first fetch); a linked
+  worktree's are its project's `HEAD`'s, the one a fetch reads.
 - A routed checkpoint is a whole worktree of the route's repository: a capture placed in a folder inside one (a project
   opened at a subfolder of a routed repository), or in a repository nested in the project (a nested checkout, which the
   checkpoint service captures apart), is unsupported, as its ignore listing's index and a diff's paths are the route's

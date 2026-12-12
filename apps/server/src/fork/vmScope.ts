@@ -197,6 +197,17 @@ function rootsFile(
   }
 }
 
+/**
+ * Why git-remote-invz, beside the route's `client`, can't be the helper a capture fetches the VM's commits through, or
+ * null: as the client must be, root's alone, and every folder above it.
+ */
+export function helperRefusal(client: string, owner: number, top: string): string | null {
+  const helper = NodePath.join(NodePath.dirname(client), "git-remote-invz");
+  const file = rootsFile(helper, owner, "the remote helper", top);
+  if ("missing" in file) return `the remote helper ${helper} isn't there`;
+  return "refused" in file ? file.refused : null;
+}
+
 /** A small file's text, or null where there is none to read. */
 export const small = (path: string) => {
   let fd: number;

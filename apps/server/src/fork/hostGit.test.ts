@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
@@ -33,11 +34,45 @@ import type * as VcsDriver from "../vcs/VcsDriver.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as HostCheckpoints from "./hostCheckpoints.ts";
-import { gitVersionVerdict, routedRun } from "./hostGit.ts";
+import { CALL_DEADLINE_MS, gitVersionVerdict, routedRun } from "./hostGit.ts";
 import { hostRepositoryPath } from "./hostRepository.ts";
 import { RouteOwner, RouteTop } from "./vmScope.ts";
 
 const ME = process.getuid?.() ?? 0;
+// The tests' own git, found before any test puts a stand-in first on PATH: the one the VM's stand-in serves by.
+const REAL_GIT = NodeChildProcess.execFileSync("sh", ["-c", "command -v git"], {
+  encoding: "utf8",
+}).trim();
+
+/**
+ * client.py's stand-in, which git-remote-invz can't tell from it: the project's repository served by upload-pack, run
+ * here as the VM runs it, by the real git, so no stand-in a test puts first logs it as the host's.
+ */
+const SERVING_CLIENT = `import os, sys
+route_file, project, mode = sys.argv[1:4]
+if mode != "--git-upload-pack":
+    sys.exit(78)
+os.execv(${JSON.stringify(REAL_GIT)}, ["git", "upload-pack", "--strict", os.path.join(project, ".git")])
+`;
+
+/** One that tells the test, on the socket at `told`, that it runs, and never answers git. */
+const SILENT_CLIENT = (told: string) => `import os, signal, socket
+told = socket.socket(socket.AF_UNIX)
+told.connect(${JSON.stringify(told)})
+told.sendall(str(os.getpid()).encode())
+while True:
+    signal.pause()
+`;
+
+/** A socket at `path` the silent client tells it runs on: `running` once it has. */
+const toldAt = (path: string) => {
+  const server = NodeNet.createServer();
+  const running = new Promise<void>((resolve) =>
+    server.once("connection", (socket) => socket.once("data", () => resolve())),
+  );
+  server.listen(path);
+  return { running, close: () => server.close() };
+};
 // Whether this machine's temp volume takes a name in another case for the same one (APFS's default), as git's checkouts do.
 const CASE_FOLDS = (() => {
   const folder = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "host-git-case-"));
@@ -118,7 +153,15 @@ function world(gitAllow?: { worktreeConfig?: boolean; submodules?: ReadonlyArray
     git(one, "commit", "-q", "-m", "base");
   }
   const client = NodePath.join(root, "client.py");
-  NodeFS.writeFileSync(client, "# the broker's client\n", { mode: 0o644 });
+  // The VM's side of a capture's fetch: the zone's remote helper, beside its client, as installed.
+  NodeFS.writeFileSync(client, SERVING_CLIENT, { mode: 0o644 });
+  // Written, not copied: run as root, a copy keeps the source's owner (libuv's copyfile), and the helper must be root's.
+  const helper = NodePath.join(root, "git-remote-invz");
+  NodeFS.writeFileSync(
+    helper,
+    NodeFS.readFileSync(NodePath.join(REPO, "fork/ultra/vm/git-remote-invz")),
+  );
+  NodeFS.chmodSync(helper, 0o755);
   const routeFile = NodePath.join(root, "vm-route.json");
   NodeFS.writeFileSync(
     routeFile,
@@ -1809,6 +1852,68 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
   );
 
   it.effect(
+    "fetch the VM's commits first: a file its HEAD tracks, which an ignore names, is kept with no fetch before",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const at = (path: string) => NodePath.join(w.project, path);
+        NodeFS.writeFileSync(at(".gitignore"), "*.log\n");
+        NodeFS.writeFileSync(at("tracked.log"), "tracked\n");
+        git(w.project, "add", "--force", ".gitignore", "tracked.log");
+        git(w.project, "commit", "-q", "-m", "tracked");
+        NodeFS.writeFileSync(at("untracked.log"), "untracked\n");
+        const ref = CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1");
+        yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          checkpoints.captureCheckpoint({ cwd: w.project, checkpointRef: ref }),
+        );
+        const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+        assert.deepStrictEqual(
+          git(w.root, "--git-dir", host, "ls-tree", "-r", "--name-only", ref).split("\n"),
+          [".gitignore", "file.txt", "tracked.log"],
+        );
+      }),
+  );
+
+  it.effect(
+    "a fetch that never answers ends at its deadline, 2 s at a baseline, 30 s after a turn, and the capture goes on",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const told = NodePath.join(w.root, "told.sock");
+        NodeFS.writeFileSync(NodePath.join(w.root, "client.py"), SILENT_CLIENT(told));
+        const ref = (n: number) =>
+          CheckpointRef.make(`refs/t3/orchestration-v2/checkpoints/t/${n}`);
+        // A baseline is the capture with no previous checkpoint; one after a turn has one.
+        for (const [n, deadlineMs] of [
+          [1, 2_000],
+          [2, CALL_DEADLINE_MS],
+        ] as const) {
+          const vm = toldAt(told);
+          const capturing = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+            checkpoints.captureCheckpoint({
+              cwd: w.project,
+              checkpointRef: ref(n),
+              ...(n === 1 ? {} : { previousCheckpointRef: ref(1) }),
+            }),
+          ).pipe(Effect.forkChild({ startImmediately: true }));
+          yield* Effect.promise(() => vm.running);
+          if (deadlineMs > 2_000) {
+            yield* TestClock.adjust(Duration.millis(2_000));
+            assert.isUndefined(capturing.pollUnsafe(), "the fetch after a turn ended at 2 s");
+          }
+          yield* TestClock.adjust(Duration.millis(deadlineMs));
+          yield* Fiber.join(capturing);
+          vm.close();
+        }
+        const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+        assert.deepStrictEqual(
+          git(w.root, "--git-dir", host, "ls-tree", "-r", "--name-only", ref(2)).split("\n"),
+          ["file.txt"],
+        );
+      }),
+  );
+
+  it.effect(
     "keep what's tracked, or untracked and not ignored: an ignored file beside kept ones in a folder stays out",
     () =>
       Effect.gen(function* () {
@@ -2708,7 +2813,14 @@ describe.runIf(LINUX)("a routed project's rewind is refused before it captures a
         assert.deepStrictEqual(
           {
             warnings,
-            refs: git(w.root, "--git-dir", gitDir, "for-each-ref", "--format=%(refname)"),
+            refs: git(
+              w.root,
+              "--git-dir",
+              gitDir,
+              "for-each-ref",
+              "--format=%(refname)",
+              "refs/t3",
+            ),
           },
           { warnings: [], refs: turn },
         );
@@ -2866,6 +2978,31 @@ describe("a path that isn't the kernel's never makes a call in a routed zone unr
   );
 });
 
+describe("a routed capture fetches through the zone's remote helper alone", () => {
+  it.effect("one that isn't root's alone, or isn't there, refuses the capture", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const helper = NodePath.join(w.root, "git-remote-invz");
+      const capture = () =>
+        withCheckpoints(w.routeFile, (checkpoints) =>
+          Effect.exit(
+            checkpoints.captureCheckpoint({
+              cwd: w.project,
+              checkpointRef: CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1"),
+            }),
+          ),
+        );
+      NodeFS.chmodSync(helper, 0o775);
+      refusal(
+        yield* capture(),
+        /the remote helper .*git-remote-invz is root's, but others can write it/,
+      );
+      NodeFS.unlinkSync(helper);
+      refusal(yield* capture(), /the remote helper .*git-remote-invz isn't there/);
+    }),
+  );
+});
+
 describe("a routed capture never takes a fetch it can't read for none", () => {
   it.effect("the VM's HEAD, fetched, its tree gone: the capture is refused", () =>
     Effect.gen(function* () {
@@ -2888,6 +3025,8 @@ describe("a routed capture never takes a fetch it can't read for none", () => {
       }).trim();
       hostGit("update-ref", "refs/invz/vm/HEAD", hostGit("commit-tree", tree, "-m", "vm"));
       NodeFS.rmSync(NodePath.join(host, "objects", tree.slice(0, 2), tree.slice(2)));
+      // And a VM whose fetch now fails: the capture goes on with the HEAD fetched last.
+      NodeFS.writeFileSync(NodePath.join(w.root, "client.py"), "import sys\nsys.exit(78)\n");
       const exit = yield* withCheckpoints(w.routeFile, (checkpoints) =>
         Effect.exit(
           checkpoints.captureCheckpoint({

@@ -29,11 +29,12 @@ import { CALL_DEADLINE_MS, gitVersionVerdict, isWorktreeOf, objectFormatOf } fro
 import {
   captureWorkTree,
   durableWrite,
+  fetchFromVm,
   git,
   hostRepositoryPath,
   makeHostRepository,
 } from "./hostRepository.ts";
-import { routedProjectOf, type Routed } from "./vmScope.ts";
+import { helperRefusal, RouteOwner, RouteTop, routedProjectOf, type Routed } from "./vmScope.ts";
 import type { WorkTreeBounds } from "./vmWorkTree.ts";
 
 const REFUSED = 78;
@@ -45,6 +46,10 @@ const CAPTURE_BOUNDS: WorkTreeBounds = {
   totalBytes: 1024 * 1024 * 1024,
 };
 
+// A baseline's fetch has 2 s of the checkpoint service's 5 s for it (CheckpointService.ts); a capture after a turn has
+// VcsProcess's whole deadline. A baseline is the capture with no previous checkpoint.
+const BASELINE_FETCH_MS = 2_000;
+
 interface HostPlace {
   readonly route: Routed;
   /** The real folder the call names, as it was placed: the one git lists and the capture reads. */
@@ -53,6 +58,9 @@ interface HostPlace {
   readonly reachable: boolean;
   /** The host's own repository for the route's project. */
   readonly gitDir: string;
+  /** The zone's route file, and its client, beside which the remote helper a fetch runs is. */
+  readonly routeFile: string;
+  readonly client: string;
 }
 
 const refusal = (operation: string, cwd: string, reason: string) =>
@@ -490,6 +498,8 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
       at: place.at,
       reachable: place.reachable,
       gitDir: hostRepositoryPath(home, place.route.project),
+      routeFile: place.routeFile,
+      client: place.client,
     });
   });
 
@@ -535,6 +545,29 @@ export const routing = Effect.fn("HostCheckpoints.routing")(function* (
             return yield* refusal(operation, input.cwd, repository.reason);
           }
           const call = { operation, cwd: input.cwd };
+          // The VM's commits first, so the listing knows what its HEAD tracks now: one not fetched leaves the capture
+          // with what was fetched last, said.
+          const helper = helperRefusal(place.client, yield* RouteOwner, yield* RouteTop);
+          if (helper !== null) return yield* refusal(operation, input.cwd, helper);
+          const fetched = yield* fetchFromVm({
+            gitDir: place.gitDir,
+            project: place.route.project,
+            routeFile: place.routeFile,
+            helpers: NodePath.dirname(place.client),
+            deadline: Duration.millis(
+              input.previousCheckpointRef === undefined ? BASELINE_FETCH_MS : CALL_DEADLINE_MS,
+            ),
+            maxBytes: CAPTURE_BOUNDS.totalBytes,
+          });
+          if (fetched.kind === "refused") {
+            yield* Effect.logWarning(
+              "a routed capture goes on with the VM's commits as fetched last",
+              {
+                cwd: input.cwd,
+                reason: fetched.reason,
+              },
+            );
+          }
           const ceiling = platform === "linux" ? yield* ListingMemory : undefined;
           const kept = yield* keptIn(call, place.gitDir, place.at, ceiling, yield* ListingBytes);
           if (kept.kind === "refused") return yield* refusal(operation, input.cwd, kept.reason);
