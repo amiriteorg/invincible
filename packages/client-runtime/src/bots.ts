@@ -308,6 +308,16 @@ export function botsListRefreshSignature(live: {
  * Whether a failed `bots.list` means the server predates the Bots RPC. Its auth layer refuses an unknown method
  * before routing could, so both refusals mean "update the server", which no retry fixes.
  */
+/** A save `bots.set` refused because the bot changed, or was deleted, since the editor opened it: reload, don't retry. */
+export function isStaleBotSave(failure: unknown): boolean {
+  return (
+    typeof failure === "object" &&
+    failure !== null &&
+    (failure as { readonly _tag?: unknown })._tag === "BotsRequestError" &&
+    (failure as { readonly stale?: unknown }).stale === true
+  );
+}
+
 export function botsUnsupportedByServer(error: string): boolean {
   return /Unknown request tag: bots\.list|RPC method bots\.list has no declared authorization scope/u.test(
     error,
