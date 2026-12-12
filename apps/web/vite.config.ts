@@ -5,7 +5,11 @@ import react from "@vitejs/plugin-react";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import compression from "compression";
 import { playwright } from "vite-plus/test/browser-playwright";
-import { defineProject, type TestProjectInlineConfiguration } from "vite-plus/test/config";
+import {
+  configDefaults,
+  defineProject,
+  type TestProjectInlineConfiguration,
+} from "vite-plus/test/config";
 import "vite-plus/test/config";
 import { defineConfig, type Connect, type Plugin } from "vite-plus";
 import * as Hash from "effect/Hash";
@@ -19,6 +23,8 @@ import { loadRepoEnv } from "../../scripts/lib/public-config";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version";
 import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses";
 import { rebrandPlugin } from "../../fork/rebrand";
+import { testNamesPlugin } from "../../fork/test-names";
+import StalledTestReporter from "./test/stalledTestReporter";
 import { desktopFrontendPlugin } from "./vite/desktopFrontend";
 import { tailwindPlugins } from "./vite/tailwind";
 import { warmBundledDevPlugin } from "./vite/warmBundledDev";
@@ -117,6 +123,16 @@ const browserTestApiPort = 20_000 + ((Hash.string(import.meta.dirname) >>> 0) % 
 
 const browserTestProject = {
   extends: true,
+  // Modules tests reach lazily (a worker's graph, an import inside a test) are transformed on first
+  // request, inside the test's 15 s; under load that alone used most of it. Transform them at start.
+  server: {
+    warmup: {
+      clientFiles: [
+        "./src/components/files/office/*.worker.ts",
+        "./src/components/pullRequest/PullRequestDetailActions.tsx",
+      ],
+    },
+  },
   // Pre-bundle lazy browser and worker dependencies to avoid mid-run reloads.
   optimizeDeps: {
     include: [
@@ -416,6 +432,7 @@ export default defineConfig(({ command, mode }) => {
     assetsInclude: ["**/*.wasm"],
     plugins: [
       rebrandPlugin(),
+      testNamesPlugin(),
       bootstrapTitlePlugin(),
       devCompressionPlugin(),
       desktopFrontendPlugin(),
@@ -554,6 +571,8 @@ export default defineConfig(({ command, mode }) => {
     },
     worker: { format: "es", plugins: () => [wholeCjkFontsOnlyPlugin()] },
     test: {
+      // A test that blocks its tab never times out; this fails the run naming the file instead.
+      reporters: [...configDefaults.reporters, new StalledTestReporter()],
       projects: [
         ...(namesUnitTest === false ? [] : [defineProject(unitTestProject)]),
         ...(namesBrowserTest === false ? [] : [defineProject(browserTestProject)]),

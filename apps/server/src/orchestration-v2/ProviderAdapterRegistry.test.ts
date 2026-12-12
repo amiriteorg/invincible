@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import { AgentScope } from "@t3tools/shared/AgentScope";
 import type { ProviderAuthController } from "../provider/ProviderAuthService.ts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as ModelManifest from "../provider/ModelManifest.ts";
@@ -150,4 +151,41 @@ it.effect(
       assert.instanceOf(error, ProviderAdapter.ProviderAdapterOpenSessionError);
       assert.instanceOf(error.cause, ProviderSetupError);
     }),
+);
+
+it.effect("opens no session its agent scope refuses, whoever asks for it", () =>
+  Effect.gen(function* () {
+    const asked: Array<{ readonly threadId: string; readonly cwd: string | null }> = [];
+    let opened = 0;
+    const adapter = {
+      ...personalAdapter,
+      openSession: () => Effect.sync(() => (opened += 1) as never),
+    };
+    const scope = (answer: string | null) => ({
+      wrap: ({ command, args }: { command: string; args: ReadonlyArray<string> }) =>
+        Effect.succeed({ command, args }),
+      oomKilled: () => Effect.succeed(false),
+      stop: () => Effect.void,
+      kill: () => Effect.succeed(false),
+      controlGroups: Effect.undefined,
+      clear: () => Effect.void,
+      admit: (input: { threadId: string; cwd: string | null; driver: string }) =>
+        Effect.sync(() => {
+          asked.push({ threadId: input.threadId, cwd: input.cwd });
+          return input.driver === driver ? answer : "another driver";
+        }),
+    });
+    const refused = yield* openOn(makeInstance(personalId, adapter)).pipe(
+      Effect.provideService(AgentScope, scope("refused here")),
+    );
+    assert.isTrue(Exit.isFailure(refused));
+    assert.include(JSON.stringify(refused), "refused here");
+    assert.deepStrictEqual(asked, [{ threadId: "gated-thread", cwd: "/workspace" }]);
+    assert.equal(opened, 0);
+    const admitted = yield* openOn(makeInstance(personalId, adapter)).pipe(
+      Effect.provideService(AgentScope, scope(null)),
+    );
+    assert.isTrue(Exit.isSuccess(admitted));
+    assert.equal(opened, 1);
+  }),
 );

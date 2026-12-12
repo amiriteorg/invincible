@@ -24,6 +24,8 @@ export interface BotRecord {
   readonly deliver: "answer" | "branch" | "pr";
   readonly budget: BotBudgetRecord;
   readonly listen: boolean;
+  /** The MCP servers its tasks get, by name; absent, the project's own. */
+  readonly tools?: { readonly mcp: ReadonlyArray<string> };
 }
 
 export interface ReadBotResult {
@@ -81,6 +83,8 @@ export interface RoomSettleResult {
 export interface ResolvedBotProvider {
   readonly driver: string;
   readonly acpAgentId?: string | null | undefined;
+  /** Whether this server's host has administrator-managed Claude MCP config; Claude holds a wall only when false. */
+  readonly managedMcpConfig?: boolean | undefined;
 }
 
 export const MAX_QUESTIONS: number;
@@ -91,6 +95,15 @@ export const STALE_RPC_CLAIM_MS: number;
 export function isBotReport(text: string): boolean;
 export function normalizeProjectPath(project: string): string;
 export function sameProject(a: string, b: string): boolean;
+export function enforcesTools(provider: ResolvedBotProvider): boolean;
+export const WALL_HOLDER_NAMES: string;
+export function wallRefusalReason(provider: ResolvedBotProvider): string;
+export function toolsRefusal(
+  instanceId: string,
+  driver: string,
+  remedy: string,
+  reason?: string,
+): string;
 export function agentDriverProblems(
   bot: BotRecord,
   provider: ResolvedBotProvider | null | undefined,

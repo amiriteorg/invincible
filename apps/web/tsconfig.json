@@ -35,6 +35,7 @@
     "../../fork/attribution.ts",
     "../../fork/ids.ts",
     "../../fork/rebrand.ts",
+    "../../fork/test-names.ts",
     "vercel.ts",
     "gt.config.json",
     "test",

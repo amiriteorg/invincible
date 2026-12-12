@@ -100,6 +100,10 @@ RestartSec=30s
 # ports and CPU into the next gate): the runner gets SIGTERM, what's left SIGKILL. No live job is lost by it: this script
 # refuses while one runs, and a restart comes after the runner itself died, its job with it.
 KillMode=mixed
+# A gate that outgrows itself meets its own memory cgroup, never the machine's OOM killer (the gate peaked at 41 GB on 10 Dec):
+# reclaimed from 56G, its jobs' processes killed past 64G. runner-health.sh alerts while the cap isn't in place.
+MemoryHigh=56G
+MemoryMax=64G
 CONF
 # The runner's health (runner-health.sh): a runner down more than 10 minutes alerts the owner.
 stage 755 /usr/local/lib/invz/runner-health.sh < "$HERE/runner-health.sh"

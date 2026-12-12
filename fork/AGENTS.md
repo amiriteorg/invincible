@@ -18,9 +18,16 @@ still applies. Where it and this file differ, this file wins. The bar is the own
   reset or force-push a branch you have pushed, and never stash, clean or discard work that isn't yours.
 - **Baseline first.** Before changing anything, run the checks you will rely on (`fork/upstream-merge.sh --check` and the
   tests near your change) and record what already fails as pre-existing.
+- **Red on a Mac only.** Two of upstream's tests fail on macOS and pass on Linux, whose CI is authoritative; they're
+  upstream's, so they stay as they are. `GitVcsDriverCore.test.ts`'s "runs background Git in its own lane…": on darwin,
+  `resolveSpawnCommand` awaits real filesystem I/O before each spawn, which the test's `TestClock` doesn't wait for.
+  `GitVcsDriver.test.ts`'s three "checkpoint bulk staging cleans operation-owned packs…": darwin's durable writes add
+  `core.fsyncMethod=batch`, so git nests the bulk pack in `tmp_objdir-bulk-fsync-*`, not where the tests look.
 - **Smallest change, red first.** Fix the cause with the smallest change that does it. A change in behaviour comes with a
   test shown failing before it and passing after. Never skip, delete or loosen a test, or edit expected output, to get
   green.
+- **Cleanup in Effect tests.** In `Effect.gen`, a `finally` around a `yield*` that fails never runs (effect 4.2.0): a
+  test's cleanup goes in `Effect.acquireUseRelease` or `Effect.ensuring`, or a failed test leaves its mess to the next.
 - **Evidence.** Claim only what you ran, and quote the command and its result. A skipped, blocked or unavailable check is
   unverified, and the report says so. A compile, a build log or another agent's report is not proof.
 - **Private data.** The repository is public. Keys, tokens and credentials never enter it, its fixtures or its logs; if you
@@ -46,8 +53,8 @@ still applies. Where it and this file differ, this file wins. The bar is the own
   call site (`const FORK_RELEASE_LOOKUP: boolean = false`), so upstream's own tests of the module still run and a merge
   seldom meets it.
 - **FORK.md's table is the list.** Every file outside `fork/` that differs from upstream, whether edited, added or
-  removed, is a row of "Upstream files edited" saying why, FORK.md itself aside, and the count above the table is the
-  table's. A file you add
+  removed, is a row of "Upstream files edited" saying why, FORK.md itself aside. The table has no count above it: two
+  branches that each add a row would both change it, and git would merge the clash silently. A file you add
   in `fork/` goes in "The fork's own files".
 - **`fork/upstream-merge.sh --check` passes before you push.** It is the Fork check on every pull request: it holds the
   table to the edits, checks `.github/` against what a person has read, runs every `fork/**/*.test.ts` with

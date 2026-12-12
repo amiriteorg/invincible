@@ -32,6 +32,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as ServerConfig from "../config.ts";
+import * as PeerThreadUsage from "../fork/peerThreadUsage.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { watchDirectoryPath } from "../watchDirectoryReplacements.ts";
 import { engineTag, text, type WorkflowDefinition } from "./workflow.ts";
@@ -39,7 +40,6 @@ import type * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
 import * as WorkflowForge from "./WorkflowForge.ts";
 import * as WorkflowHome from "./WorkflowHome.ts";
-import * as WorkflowThreads from "./WorkflowThreads.ts";
 import * as Workflows from "./Workflows.ts";
 
 /** A folder of definition files, or one file, in place of the folder in the T3 home. */
@@ -1081,7 +1081,7 @@ export const layer = Layer.effectContext(
               .layer(definitions)
               .pipe(
                 Layer.provide(WorkflowAgentThreads.layer),
-                Layer.provide(WorkflowThreads.layer),
+                Layer.provide(PeerThreadUsage.layerWorkflowThreads),
                 Layer.provide(WorkflowHome.layer),
                 Layer.provide(forge),
               ),

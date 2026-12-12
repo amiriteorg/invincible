@@ -1,10 +1,12 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md) */
 import { useAtomValue } from "@effect/atom-react";
 import {
+  botsCeilingSignature,
   botDraftToRecordInput,
   botProviderSupport,
   draftFromBotRecord,
   emptyBotDraft,
+  isStaleBotSave,
   type BotFormDraft,
   type BotProviderSupportOptions,
 } from "@t3tools/client-runtime/bots";
@@ -17,7 +19,7 @@ import {
 } from "@t3tools/contracts";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { AsyncResult } from "effect/reactivity";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { View } from "react-native";
 
 import { AppBar } from "../../components/ui/AppBar";
@@ -98,6 +100,16 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
     serverEnvironment.botsList({ environmentId, input: { project } }),
   );
   const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  // bots.list's ceilingInstanceIds come from the server's provider config, so a change there makes the list stale.
+  const ceilingSignature = botsCeilingSignature(config);
+  const seenCeilingSignature = useRef(ceilingSignature);
+  const refreshList = list.refresh;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refetches bots.list when the server's provider config, which it derives ceilingInstanceIds from, changes
+  useEffect(() => {
+    if (seenCeilingSignature.current === ceilingSignature) return;
+    seenCeilingSignature.current = ceilingSignature;
+    refreshList();
+  }, [ceilingSignature, refreshList]);
   const providers = config?.providers ?? [];
   const canWriteSourceControl = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
   const setBot = useAtomCommand(serverEnvironment.setBot, { reportFailure: false });
@@ -125,6 +137,10 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
     supported.find((provider) => botProviderSupport(provider, supportOptions).holdsCeiling) ??
     supported[0];
   const [draft, setDraftState] = useState<BotFormDraft | null>(null);
+  // The list's revision of the bot when its edit began: a save after someone else's is refused, and offers a reload.
+  const listedRevision = formState.kind === "form" ? formState.revision : undefined;
+  const [openedRevision, setOpenedRevision] = useState<string | undefined>(undefined);
+  const [stale, setStale] = useState(false);
   // A bot being edited fills in once the list has it; a new one starts from the first capable agent.
   const current: BotFormDraft =
     draft ??
@@ -142,7 +158,15 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
   const [error, setError] = useState<string | null>(null);
   const update = (patch: Partial<BotFormDraft>) => {
     setError(null);
+    if (draft === null) setOpenedRevision(listedRevision);
     setDraftState({ ...current, ...patch });
+  };
+  const reload = () => {
+    setDraftState(null);
+    setOpenedRevision(undefined);
+    setStale(false);
+    setError(null);
+    list.refresh();
   };
   const selectedProvider = providers.find(
     (provider) => String(provider.instanceId) === current.instanceId,
@@ -167,18 +191,25 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
       return;
     }
     setSaving(true);
-    void setBot({ environmentId, input: { name: built.name, record: built.record } }).then(
-      (result) => {
-        setSaving(false);
-        if (AsyncResult.isFailure(result)) {
-          const failure = squashAtomCommandFailure(result);
-          setError(failure instanceof Error ? failure.message : String(failure));
-          return;
-        }
-        list.refresh();
-        close();
+    const expectedRevision = draft === null ? listedRevision : openedRevision;
+    void setBot({
+      environmentId,
+      input: {
+        name: built.name,
+        record: built.record,
+        ...(name === undefined || expectedRevision === undefined ? {} : { expectedRevision }),
       },
-    );
+    }).then((result) => {
+      setSaving(false);
+      if (AsyncResult.isFailure(result)) {
+        const failure = squashAtomCommandFailure(result);
+        setStale(isStaleBotSave(failure));
+        setError(failure instanceof Error ? failure.message : String(failure));
+        return;
+      }
+      list.refresh();
+      close();
+    });
   };
 
   const remove = () => {
@@ -224,6 +255,9 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
         automaticallyAdjustKeyboardInsets
+        // RN's keyboard handler clamps its scrollTo to contentInset, not the header's adjusted inset, which slid the
+        // form under the sheet's header (and its error with it) when a field took focus on iPad.
+        scrollToOverflowEnabled
       >
         {formState.kind === "loading" ? (
           <EmptyState variant="plain" title={`Loading @${name ?? "bot"}…`} detail="One moment." />
@@ -248,6 +282,11 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
             {error}
           </Text>
         )}
+        {stale && name !== undefined ? (
+          <ListSection>
+            <ListActionRow label={`Reload @${name}`} onPress={reload} />
+          </ListSection>
+        ) : null}
         {formState.kind !== "form" ? null : (
           <>
             {name === undefined ? (

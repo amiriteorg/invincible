@@ -1660,6 +1660,66 @@ NodeTest.test(
 );
 
 NodeTest.test(
+  "a bot's tools are refused on every agent but those whose MCP wall holds: Invincible-Agent, and Claude Code on a host without managed MCP config",
+  () => {
+    const withTools = (agent: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+      readBot("docs", record({ agent, tools: { mcp: [] }, ...extra })).bot!;
+    const capped = withTools({ instanceId: "work", model: "m", ceiling: true });
+    const uncapped = withTools({ instanceId: "work", model: "m" }, { budget: { taskUsd: "none" } });
+    NodeAssert.deepEqual(
+      agentDriverProblems(capped, { driver: "acpRegistry", acpAgentId: "invincible-agent" }),
+      [],
+    );
+    NodeAssert.deepEqual(
+      agentDriverProblems(capped, { driver: "claudeAgent", managedMcpConfig: false }),
+      [],
+    );
+    for (const [bot, provider] of [
+      [uncapped, { driver: "antigravity" }],
+      [uncapped, { driver: "acpRegistry", acpAgentId: "other-agent" }],
+      [uncapped, { driver: "opencode" }],
+    ] as const) {
+      const problems = agentDriverProblems(bot, provider);
+      NodeAssert.ok(
+        problems.some(
+          (p) =>
+            /tools can't be enforced/.test(p) &&
+            p.includes(provider.driver) &&
+            p.includes("run the bot on Invincible-Agent or Claude Code"),
+        ),
+        `${provider.driver}: ${problems.join("; ")}`,
+      );
+    }
+    // Claude holds it only where this server's host has no administrator-managed MCP config, which forbids strict.
+    const managed = agentDriverProblems(capped, { driver: "claudeAgent", managedMcpConfig: true });
+    NodeAssert.ok(
+      managed.some((p) => /tools can't be enforced/.test(p) && p.includes("managed-mcp.json")),
+      managed.join("; "),
+    );
+    // A host fact the caller didn't pass refuses Claude too; Invincible-Agent, which needs none, still holds it.
+    const untold = agentDriverProblems(capped, { driver: "claudeAgent" });
+    NodeAssert.ok(
+      untold.some((p) => /tools can't be enforced/.test(p) && p.includes("couldn't tell")),
+      untold.join("; "),
+    );
+    NodeAssert.deepEqual(
+      agentDriverProblems(capped, { driver: "acpRegistry", acpAgentId: "invincible-agent" }),
+      [],
+    );
+    // Without tools, nothing changes for those agents.
+    NodeAssert.deepEqual(
+      agentDriverProblems(
+        readBot("docs", record({ agent: { instanceId: "work", model: "m", ceiling: true } })).bot!,
+        {
+          driver: "claudeAgent",
+        },
+      ),
+      [],
+    );
+  },
+);
+
+NodeTest.test(
   "agentDriverProblems and keeperDriverProblem enforce driver rules independent of instanceId name",
   () => {
     const work = readBot(
@@ -1739,3 +1799,21 @@ NodeTest.test(
     NodeAssert.equal(roomThread(claimed.next), null);
   },
 );
+
+NodeTest.test("a bot's record may name the MCP servers its tasks get, and no other tools", () => {
+  const listed = readBot("docs", record({ tools: { mcp: ["github", "search"] } }));
+  NodeAssert.deepEqual(listed.problems, []);
+  NodeAssert.deepEqual(listed.bot?.tools, { mcp: ["github", "search"] });
+  NodeAssert.deepEqual(readBot("docs", record({ tools: { mcp: [] } })).bot?.tools, { mcp: [] });
+  NodeAssert.equal(readBot("docs", record()).bot?.tools, undefined);
+  for (const tools of [
+    "github",
+    { mcp: "github" },
+    { mcp: [""] },
+    { mcp: [1] },
+    { mcp: ["a", "a"] },
+    { send: [] },
+  ]) {
+    NodeAssert.notDeepEqual(readBot("docs", record({ tools })).problems, [], JSON.stringify(tools));
+  }
+});

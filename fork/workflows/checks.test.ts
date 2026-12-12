@@ -20,6 +20,7 @@ import {
   tailOf,
   UNCLEAN,
 } from "./lib/checks.mjs";
+import { routeOwnerForTests } from "./lib/host-git.mjs";
 import { readTree, runChecks } from "./lib/run-checks.mjs";
 
 NodeTest.test("a run that couldn't give a verdict is broken, never failed", () => {
@@ -291,3 +292,88 @@ NodeTest.test("an aborted run stops its command, children too", async () => {
   NodeAssert.equal(stopped.timedOut, false);
   NodeAssert.equal(classify(stopped).status, "broken");
 });
+
+NodeTest.test(
+  "in a routed project the checks run nothing on the host: its folder, a worktree of it anywhere, a folder in either, or with a route file that can't be read",
+  async () => {
+    const root = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-gate-routed-")),
+    );
+    const before = process.env.INVAPP_VM_ROUTE;
+    try {
+      const git = (cwd: string, ...args: ReadonlyArray<string>) =>
+        NodeChildProcess.execFileSync(
+          "git",
+          [
+            "-c",
+            "user.name=zz",
+            "-c",
+            "user.email=zz@localhost",
+            "-c",
+            "commit.gpgsign=false",
+            ...args,
+          ],
+          { cwd, encoding: "utf8" },
+        ).trim();
+      const project = NodePath.join(root, "projects", "web");
+      const other = NodePath.join(root, "projects", "other");
+      for (const repository of [project, other]) {
+        NodeFS.mkdirSync(repository, { recursive: true });
+        git(repository, "init", "-q");
+        git(repository, "commit", "-q", "--allow-empty", "-m", "zz");
+      }
+      NodeFS.mkdirSync(NodePath.join(project, "src"));
+      // A thread's worktree, under the server's home: the project's by its record.
+      const thread = NodePath.join(root, "home", "worktrees", "web", "t1");
+      git(project, "worktree", "add", "-q", "-b", "t1", thread);
+      NodeFS.mkdirSync(NodePath.join(thread, "pkg"));
+      const routeFile = NodePath.join(root, "vm-route.json");
+      const route = JSON.stringify({
+        client: "/usr/local/lib/invz/vm/client.py",
+        socket: "/run/invz-z/vm.sock",
+        routes: [{ project, argv: ["invincible-agent", "acp"] }],
+      });
+      NodeFS.writeFileSync(routeFile, route);
+      process.env.INVAPP_VM_ROUTE = routeFile;
+      // The test's user stands in for root, whose the route file is, and its folder for /.
+      routeOwnerForTests(process.getuid?.() ?? 0, root);
+      const marker = NodePath.join(root, "ran");
+      const check = (cwd: string) =>
+        runChecks({ command: `touch ${JSON.stringify(marker)}`, cwd, timeoutMs: 10_000 });
+
+      for (const cwd of [
+        project,
+        NodePath.join(project, "src"),
+        thread,
+        NodePath.join(thread, "pkg"),
+      ]) {
+        const ran = await check(cwd);
+        NodeAssert.match(
+          ran.error ?? "",
+          /^invz-vm: .* whose agents run in its microVM: its checks would run on the host/,
+          cwd,
+        );
+        NodeAssert.equal(classify(ran).status, "broken");
+        NodeAssert.ok(!NodeFS.existsSync(marker), `the checks ran in ${cwd}`);
+      }
+      // A route file that can't be read refuses them all.
+      NodeFS.writeFileSync(routeFile, "{ not json");
+      NodeAssert.match(
+        (await check(other)).error ?? "",
+        /^invz-vm: the route file .* can't be read/,
+      );
+      NodeAssert.ok(!NodeFS.existsSync(marker), "the checks ran with no route file to go by");
+      // Another project of the zone checks as before.
+      NodeFS.writeFileSync(routeFile, route);
+      const ran = await check(other);
+      NodeAssert.equal(ran.error, null);
+      NodeAssert.equal(ran.exitCode, 0);
+      NodeAssert.ok(NodeFS.existsSync(marker));
+    } finally {
+      routeOwnerForTests(0);
+      if (before === undefined) delete process.env.INVAPP_VM_ROUTE;
+      else process.env.INVAPP_VM_ROUTE = before;
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  },
+);

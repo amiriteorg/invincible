@@ -6,15 +6,21 @@ import { WorkflowThreadError, WorkflowThreads } from "./WorkflowThreads.ts";
 /** A thread as an agent step returned it. For inside `step` or `onEnd`. */
 export const threads = {
   /** The tokens its turns have used so far, and what those that can be priced cost. */
-  usage: (thread: { readonly threadId: string; readonly environment?: string | undefined }) =>
-    thread.environment === undefined
-      ? Effect.flatMap(WorkflowThreads, (all) => all.usage(thread.threadId))
-      : Effect.fail(
-          new WorkflowThreadError({
-            reason:
-              "A thread in a linked environment keeps its usage there, out of this server's reach.",
-          }),
-        ),
+  usage: (thread: { readonly threadId: string; readonly environment?: string | undefined }) => {
+    const environment = thread.environment;
+    return Effect.flatMap(WorkflowThreads, (all) =>
+      environment === undefined
+        ? all.usage(thread.threadId)
+        : all.peerUsage !== undefined
+          ? all.peerUsage(environment, thread.threadId)
+          : Effect.fail(
+              new WorkflowThreadError({
+                reason:
+                  "A thread in a linked environment keeps its usage there, out of this server's reach.",
+              }),
+            ),
+    );
+  },
   /** Append one run-less message to a local thread without starting an agent turn. Idempotent by `key`. */
   post: (input: {
     readonly thread: { readonly threadId: string; readonly environment?: string | undefined };
