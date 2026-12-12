@@ -272,7 +272,8 @@ without a word. `"mcp": []` is no servers at all. A walled thread changes no env
 them (MCP servers, projects and their clones, the theme and preferences, linked machines, running a scheduled task now)
 are refused there. Nor does it start work its wall can't follow: a scheduled task that starts a new thread (a saved task
 carries no wall) or changes to a saved task, a launch or task sent to a linked machine, and a move of the thread there. A
-task bound to the thread itself, and threads it starts here, keep the wall.
+task bound to the thread itself, and threads it starts here, keep the wall. And its work runs only on an agent that can
+hold the wall: a task, a new thread, a launch or a switch of its own agent onto any other is refused.
 Without `tools`, a task gets the project's servers, as before.
 
 `tools` governs the MCP servers in the project's settings only. Servers a provider loads from its own profile or config
