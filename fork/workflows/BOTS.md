@@ -309,7 +309,8 @@ agents). Nothing new leaves them.
   the reason.
 - **Auto:** a machine qualifies when it is reachable, has the project, has the record's agent instance, runs on
   `runsOn`'s platform when set, has no severe memory or disk pressure and at least 10 GB of disk free. A linked machine
-  must also hold a walled bot's MCP wall (`launchToolScope`) and count a capped task's spend (`linkThreadUsage`).
+  must also hold a walled bot's MCP wall (`launchToolScope`) and count a capped task's spend (`linkThreadUsage`), and
+  its room must be readable: one whose room can't be read gets no auto work (here, and a pinned machine, still do).
   Among those that qualify, the one with the fewest pressured axes, then the most free memory, then the most idle cores
   takes it; here on a tie. Cost isn't a signal: the agent's spend is the same anywhere, and the machines are your own.
 - **A branch or pull request** is pushed with that machine's forge account. A walled bot delivers one only from here
