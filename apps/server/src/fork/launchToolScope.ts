@@ -17,7 +17,7 @@ import { McpSchema, Tool, Toolkit } from "effect/ai";
 
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
-import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
+import { ThreadLaunchTool } from "../mcp/toolkits/project/tools.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as Project from "../project/ProjectService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -25,7 +25,8 @@ import { onlyMcpServers } from "./botTools.ts";
 
 export const SCOPED_LAUNCH_TOOL = "t3_thread_launch_scoped";
 
-const launchTool = ProjectToolkit.tools.t3_thread_launch;
+// By its binding, not its name: a build renames upstream's `t3_*` tools, never this file (fork/check-start.mjs).
+const launchTool = ThreadLaunchTool;
 
 /** What a linked environment sends: `t3_thread_launch`'s arguments, or the scoped tool's around them. */
 export const scopedArguments = (
