@@ -481,15 +481,49 @@ describe("BotsService", () => {
             github: { enabled: true, transport: { type: "stdio", command: "github-mcp" } },
             mail: { enabled: false, transport: { type: "stdio", command: "mail-mcp" } },
           } as never,
+          providers: [
+            {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              instanceId: ProviderInstanceId.make("claudeAgent"),
+              displayName: "Claude Code",
+              enabled: true,
+              installed: true,
+              status: "ready",
+              models: [{ slug: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" }],
+            } as never,
+            {
+              driver: ProviderDriverKind.make("acpRegistry"),
+              instanceId: ProviderInstanceId.make("my-inv"),
+              displayName: "Invincible-Agent",
+              enabled: true,
+              installed: true,
+              status: "ready",
+              models: [{ slug: "m1", name: "M1" }],
+            } as never,
+          ],
+          providerInstances: {
+            [ProviderInstanceId.make("my-inv")]: {
+              driver: ProviderDriverKind.make("acpRegistry"),
+              config: { agentId: "invincible-agent" },
+            },
+          },
         });
         yield* Effect.gen(function* () {
           const bots = yield* BotsService.BotsService;
-          const record = (mcp: ReadonlyArray<string>) => ({
+          const record = (mcp: ReadonlyArray<string>, instanceId = "my-inv", model = "m1") => ({
             project: PROJECT_A,
-            agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true },
+            agent: { instanceId, model, ceiling: true },
             instructions: "Keep the docs right.",
             tools: { mcp },
           });
+          // Claude Code also loads MCP servers of its own, so tools there would be a wall with a hole in it.
+          const claude = yield* Effect.flip(
+            bots.set({
+              name: "docs",
+              record: record(["github"], "claudeAgent", "claude-sonnet-4-5"),
+            }),
+          );
+          assert.include(claude.message, "tools can't be enforced");
           const unknown = yield* Effect.flip(bots.set({ name: "docs", record: record(["drive"]) }));
           assert.include(unknown.message, "drive");
           const off = yield* Effect.flip(bots.set({ name: "docs", record: record(["mail"]) }));
