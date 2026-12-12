@@ -88,6 +88,12 @@ describe("the MCP wall's hook", () => {
     );
   });
 
+  it("denies a call with off-wall provenance whatever its name, `mcp__*` or not", async () => {
+    assert.isTrue(denied(await call(hook, "search", { name: "mail", source: "dynamic" })));
+    assert.isTrue(denied(await call(hook, "search", { name: "github", source: "claudeai" })));
+    assert.isFalse(denied(await call(hook, "search", { name: "github", source: "dynamic" })));
+  });
+
   it("throws on input it can't read, which the matcher's onFailure turns into a block", async () => {
     const malformed = hook({ hook_event_name: "PreToolUse" } as unknown as HookInput, "use-1", {
       signal: new AbortController().signal,
