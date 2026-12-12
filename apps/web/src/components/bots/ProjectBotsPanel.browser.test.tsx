@@ -1,5 +1,6 @@
 import {
   AuthSourceControlWriteScope,
+  BotsRequestError,
   EnvironmentId,
   ProjectId,
   ProviderDriverKind,
@@ -91,6 +92,7 @@ const state = vi.hoisted(() => ({
   isPending: false,
   calls: [] as Array<{ readonly kind: string; readonly input: unknown }>,
   fail: null as string | null,
+  failWith: null as unknown,
   sendResponse: { runId: "run-room-1", kind: "message", posted: true } as {
     readonly runId: string;
     readonly kind: "message" | "stop" | "usage";
@@ -199,6 +201,9 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
       if (state.fail !== null) {
         return Promise.resolve(AsyncResult.failure(Cause.fail(new Error(state.fail))));
       }
+      if (state.failWith !== null) {
+        return Promise.resolve(AsyncResult.failure(Cause.fail(state.failWith)));
+      }
       if (kind === "sendBotMessage") {
         if (state.holdSend) {
           return new Promise((resolve) => {
@@ -234,6 +239,7 @@ function reset(list: BotsListResult | null) {
   state.isPending = false;
   state.calls = [];
   state.fail = null;
+  state.failWith = null;
   state.sendResponse = { runId: "run-room-1", kind: "message", posted: true };
   state.holdSend = false;
   state.deferSend = null;
@@ -490,6 +496,51 @@ describe("ProjectBotsPanel", () => {
     await screen.getByRole("option", { name: "Antigravity" }).click();
     await expect.element(screen.getByLabelText("Per-task cap (USD)")).toHaveValue("none");
     await screen.getByRole("button", { name: "Cancel" }).click();
+  });
+
+  it("sends the revision it opened, and on a stale refusal reloads the bot's newer record", async () => {
+    const lastSentRevision = () =>
+      (state.calls.at(-1)?.input as { readonly expectedRevision?: string } | undefined)
+        ?.expectedRevision;
+    const opened = populatedList.bots[0]!;
+    reset({ ...populatedList, bots: [{ ...opened, revision: "r1" }] });
+    state.failWith = new BotsRequestError({
+      message: "@docs changed since you opened it: reload it and make your edit again.",
+      stale: true,
+    });
+    await using _ = await desktop();
+    await using screen = await render(
+      <ProjectBotsPanel
+        environmentId={environmentId}
+        project={projectPath}
+        onSelectProject={vi.fn()}
+        onOpenRun={vi.fn()}
+        onOpenDefinitions={vi.fn()}
+      />,
+    );
+
+    await screen.getByRole("button", { name: "Edit" }).click();
+    await screen.getByRole("button", { name: "Save changes" }).click();
+    expect(lastSentRevision()).toBe("r1");
+    await expect.element(screen.getByText(/changed since you opened it/)).toBeVisible();
+
+    // Reload refreshes the list; the editor reopens on the newer record, which the next save is made from.
+    state.failWith = null;
+    state.refresh.mockImplementation(() => {
+      state.list = {
+        ...populatedList,
+        bots: [
+          { ...opened, revision: "r2", record: { ...opened.record!, instructions: "Theirs." } },
+        ],
+      };
+    });
+    await screen.getByRole("button", { name: "Reload @docs" }).click();
+    expect(state.refresh).toHaveBeenCalled();
+    await expect
+      .element(screen.getByRole("textbox", { name: "Instructions" }))
+      .toHaveValue("Theirs.");
+    await screen.getByRole("button", { name: "Save changes" }).click();
+    expect(lastSentRevision()).toBe("r2");
   });
 
   it("shows View run and a warning without restoring draft when room started but post failed", async () => {

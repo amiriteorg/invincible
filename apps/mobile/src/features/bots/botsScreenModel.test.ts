@@ -211,6 +211,18 @@ describe("the bot form's state", () => {
   };
   const base = { error: null, canOperate: true, connected: true };
 
+  it("edits a bot from the revision the list gave it, which a save sends so a stale one is refused", () => {
+    const revised: BotsListResult = {
+      ...withDocs,
+      bots: [{ ...withDocs.bots[0]!, revision: "r1" }],
+    };
+    expect(botFormState({ ...base, name: "docs", data: revised })).toMatchObject({
+      kind: "form",
+      existing: record,
+      revision: "r1",
+    });
+  });
+
   it("adds a bot only while it may change bots and is connected", () => {
     expect(botFormState({ ...base, name: undefined, data: list })).toEqual({
       kind: "form",
