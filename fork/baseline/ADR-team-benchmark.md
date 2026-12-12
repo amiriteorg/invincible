@@ -87,3 +87,66 @@ Each harness reports cost its own way: IA from its transcripts, Claude Code from
 - **Prefix-cache ordering:** DeepSeek's server-side prefix cache cannot be cleared between arms on a task. Balanced rotation across `A/B/C` (and balanced/recorded ordering for `D/E` in PR 4) spreads cache warmth rather than concentrating it on one arm.
 - **Per-party budget ceiling (`ceiling: true`):** Dividing total budget across parts in Wrangler's team workflow (`#149`) prevents runaway spend, but risks starving a heavy part if `X` is tight. Calibration (`team-1`) and the dev pilot (`team-2..team-7`) verify calibration before held-out execution.
 - **Owner-repository pretraining overlap:** History after `parent` is walled, and any pretraining familiarity with earlier code applies identically across all five arms on `deepseek-flash`.
+
+## Open finding (2026-12-12): the window step rule's load artefact
+
+Recorded before any held-out arm ran. No rule has changed; the owner decides between the options below once the IA
+windows' validation lines are in.
+
+**What validation found.** The fork windows were validated walled on Ultra (root copy of f655ef96ce, `--out
+20261210T083501Z`, 12 Dec 21:56–22:02 UTC). 4 of 11 passed: ho-fork-32-36, 60-61, 71-75 and 135-136. 7 left the set
+on decision 1's step rule, each with "its change makes none of the window's tests pass": 18-19 (#18, #24), 26-30
+(#27), 82-85 (#83), 118-121 (#118), 131-134 (#134), 138-140 (#138) and 141-142 (#141).
+
+**The count.** With the 6 IA windows validated on 10 Dec, 10 tasks hold (6 `files`, 4 `shared`), and 4 IA windows are
+pending, all `files`. N is at most 14, under decision 3's 15: under the rule as written, the held-out report can only
+say `development-only`. Decision 1 allows no refill.
+
+**Why, for at least one window: a test file that can't load.** `windowSteps` runs the reference's test files over each
+step's tree. An ES module test file that imports a name a later PR adds fails to load at the earlier step, and node
+reports it as one failure under the file's name. So none of the earlier PR's tests can pass there, whatever its change
+did. Reproduced for ho-fork-141-142's #141, outside the wall, with fork/ alone:
+
+- the reference's `fork/workflows/bot.test.ts` (5c95316379) at the step after #141 (4ce9837a01): 1 test, 1 failing,
+  `SyntaxError: The requested module './lib/bot.mjs' does not provide an export named 'HANDOFF_CHARS'` (#142 adds it);
+  the same file at the reference: 59 of 59 pass;
+- #141's own `bot.test.ts` at the parent: 1 failing (it can't load); after #141: 51 of 51 pass. #141 adds room stop
+  commands and project-scoped tags, +611 lines.
+
+The other flagged PRs, run the same way (fork/ alone, no packages or Linux tools, so only indicative):
+
+| Window, PR    | Own test files, passing before → after | Reference's test files | Reading                            |
+| ------------- | -------------------------------------- | ---------------------- | ---------------------------------- |
+| 18-19, #18    | 0 → 8                                  | 0 → 0                  | likely the artefact                |
+| 18-19, #24    | 0 → 8                                  | 0 → 0                  | likely the artefact                |
+| 82-85, #83    | 25 → 44                                | 25 → 25                | likely the artefact                |
+| 138-140, #138 | 94 → 96                                | 9 → 9                  | likely the artefact                |
+| 131-134, #134 | 42 → 42                                | 42 → 42                | no test flips: a genuine exclusion |
+| 26-30, #27    | doesn't load here                      | doesn't load here      | not shown                          |
+| 118-121, #118 | 9 → 9                                  | 9 → 9                  | not shown                          |
+
+The rule ran as decision 1 states it. It fails decision 1's purpose (TEAM-BENCH.md criterion 4: "each of its pull
+requests has a test its change makes pass"), because it can't tell a PR that fixed nothing from a test file that can't
+load until a later PR lands. That falls hardest on windows whose PRs share one test file, `shared` windows above all.
+
+**The options:**
+
+- **(a) Keep the rule.** The held-out report is `development-only`, with no BEST or NOT BEST. Nothing changes after
+  seeing results.
+- **(b) Amend the step rule and re-validate the same 21 windows.** Each PR is judged by its own versions of the
+  window's test files at its two steps. BEST or NOT BEST becomes possible if N ≥ 15 afterwards. Integrity cost: the
+  inclusion rule changes after seeing which windows failed (though before any arm ran).
+- **(c) Amend the step rule and draw a fresh held-out set** from windows nobody has validated or looked at, validated
+  only under the amended rule. The current 21 become development tasks. Integrity cost: none of (b)'s. Its limit: the
+  unseen pool is too small today (below).
+
+**The unseen pool on 12 Dec.** These are PRs merged after the pin (2026-12-10T02:17:34Z), enumerated approximately from
+GitHub's file counts with decision 1's bounds:
+
+- invincible-agent: 29 PRs, 2 windows (both `files`);
+- the fork: 105 PRs, 11 windows (7 `files`, 4 `shared`). Only 4 of those (1 `files`, 3 `shared`) have a `fork/**/*.test.ts`
+  file in every source PR. The fork's hidden check runs only those (`REPOS.invincible.tests`), and the other 7 change
+  `apps/server`, whose tests it doesn't run.
+
+That is about 6 windows that could validate, against the 15 needed, with ≥ 3 per stratum. A fresh set reaches N ≥ 15
+only after more merges, or with a wider test rule for the fork, which is a further change.
