@@ -279,9 +279,11 @@ const keptIn = Effect.fnUntraced(function* (
             memoryBytes,
           });
           if (read.code !== 0) {
+            const what =
+              head === null ? "the VM's HEAD, as last fetched," : `the worktree's HEAD, ${head},`;
             return {
               kind: "refused",
-              reason: `the VM's HEAD, as last fetched, can't be read: ${firstLines(read.stderr)}`,
+              reason: `${what} can't be read: ${firstLines(read.stderr)}`,
             } as const;
           }
         }

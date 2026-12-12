@@ -1971,6 +1971,48 @@ describe.runIf(LINUX)("a routed project's checkpoints", () => {
   );
 
   it.effect(
+    "a linked worktree's HEAD, its tree gone: the refusal names that commit, not the VM's HEAD",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        const t1 = NodePath.join(w.projects, ".worktrees", "web", "t1");
+        git(w.project, "worktree", "add", "-q", "-b", "t1", t1);
+        const host = hostRepositoryPath(NodePath.join(w.root, "home"), w.project);
+        git(w.root, "init", "-q", "--bare", host);
+        const hostGit = (...args: ReadonlyArray<string>) => git(w.root, "--git-dir", host, ...args);
+        // A commit in the host's repository whose tree it no longer has, which t1's HEAD names.
+        const blob = NodeChildProcess.execFileSync(
+          "git",
+          ["--git-dir", host, "hash-object", "-w", "--stdin"],
+          {
+            input: "tracked\n",
+            encoding: "utf8",
+          },
+        ).trim();
+        const tree = NodeChildProcess.execFileSync("git", ["--git-dir", host, "mktree"], {
+          input: `100644 blob ${blob}\ttracked.log\n`,
+          encoding: "utf8",
+        }).trim();
+        const gone = hostGit("commit-tree", tree, "-m", "gone");
+        NodeFS.rmSync(NodePath.join(host, "objects", tree.slice(0, 2), tree.slice(2)));
+        NodeFS.writeFileSync(
+          NodePath.join(w.project, ".git", "worktrees", "t1", "HEAD"),
+          `${gone}\n`,
+        );
+        NodeFS.writeFileSync(NodePath.join(w.root, "client.py"), "import sys\nsys.exit(78)\n");
+        const exit = yield* withCheckpoints(w.routeFile, (checkpoints) =>
+          Effect.exit(
+            checkpoints.captureCheckpoint({
+              cwd: t1,
+              checkpointRef: CheckpointRef.make("refs/t3/orchestration-v2/checkpoints/t/1"),
+            }),
+          ),
+        );
+        refusal(exit, new RegExp(`the worktree's HEAD, ${gone}, can't be read`));
+      }),
+  );
+
+  it.effect(
     "a fetch that never answers ends at its deadline, 2 s at a baseline, 30 s after a turn, and the capture goes on",
     () =>
       Effect.gen(function* () {
