@@ -436,7 +436,8 @@ describe("the host's own repository for a routed project", () => {
   );
 
   it("nothing on a held capture's path forks a fiber, which would inherit the turn it holds", () => {
-    // The routed capture's own modules, from baselineTurn down to the walk.
+    // The routed capture's own modules, from baselineTurn down to the walk. Lines are read whole, so a comment naming a
+    // fork fails it too: a false alarm, never a fork missed.
     const files = [
       "hostCheckpoints.ts",
       "hostRepository.ts",
@@ -444,14 +445,12 @@ describe("the host's own repository for a routed project", () => {
       "vmScope.ts",
       "hostGit.ts",
     ];
+    const fork =
+      /\b(?:Effect\.fork\w*|forkDaemon|forkIn|forkScoped|runFork\w*|Fiber(?:Set|Map|Handle)\.run\w*|Effect\.run(?:Promise|Sync|Fork)\w*)\b/;
     const forks = files.flatMap((file) =>
       NodeFS.readFileSync(NodePath.join(import.meta.dirname, file), "utf8")
         .split("\n")
-        .flatMap((line, at) =>
-          /\b(?:Effect\.fork\w*|forkDaemon|forkIn|forkScoped|runFork\w*)\b/.test(line)
-            ? [`${file}:${at + 1}`]
-            : [],
-        ),
+        .flatMap((line, at) => (fork.test(line) ? [`${file}:${at + 1}`] : [])),
     );
     assert.deepStrictEqual(forks, []);
   });
