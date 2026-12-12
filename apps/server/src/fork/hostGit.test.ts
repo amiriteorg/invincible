@@ -26,6 +26,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as Predicate from "effect/Predicate";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
@@ -2730,11 +2731,12 @@ describe("a routed baseline's 5 s, the checkpoint service's", () => {
           git(w.project, "worktree", "add", "-q", "-b", name, folder);
           return folder;
         };
-        const [one, two, three, four] = [
+        const [one, two, three, four, five] = [
           worktree("one"),
           worktree("two"),
           worktree("three"),
           worktree("four"),
+          worktree("five"),
         ];
         // A task folder holding a checkout of the routed repository, `four`: itself no repository.
         const task = NodePath.join(w.root, "task");
@@ -2745,7 +2747,12 @@ describe("a routed baseline's 5 s, the checkpoint service's", () => {
         const holds = new Map<string, Duration.Input>();
         let holding = yield* Deferred.make<void>();
         // Asked once its batch's own steps are done (folders, real I/O), before any capture turn: the clock waits for it.
-        const fourAsked = yield* Deferred.make<void>();
+        let fourAsked = yield* Deferred.make<void>();
+        // When its capture began, in the turn; captures that never end; how many each folder's began; what was warned.
+        let fourCapturing = yield* Deferred.make<number>();
+        const forever = new Set<string>();
+        const calls = new Map<string, number>();
+        const warnings: Array<unknown> = [];
         const service = CheckpointService.layer.pipe(
           Layer.provide(
             Layer.mergeAll(
@@ -2772,18 +2779,36 @@ describe("a routed baseline's 5 s, the checkpoint service's", () => {
                   Effect.sync(() => made.has(`${cwd} ${checkpointRef}`)),
                 // A routed capture's walk and import, in the turn captureWorkTree takes for them: `one`'s holds it long.
                 captureCheckpoint: ({ cwd, checkpointRef }) =>
-                  inCaptureTurn(gitDir)(
-                    Effect.gen(function* () {
-                      if (cwd === one) yield* Deferred.succeed(holding, undefined);
-                      yield* Effect.sleep(holds.get(cwd) ?? Duration.seconds(1));
-                      made.add(`${cwd} ${checkpointRef}`);
-                      return null;
-                    }),
+                  Effect.sync(() => calls.set(cwd, (calls.get(cwd) ?? 0) + 1)).pipe(
+                    Effect.andThen(
+                      inCaptureTurn(gitDir)(
+                        Effect.gen(function* () {
+                          if (cwd === one) yield* Deferred.succeed(holding, undefined);
+                          if (cwd === four)
+                            yield* Deferred.succeed(fourCapturing, yield* Clock.currentTimeMillis);
+                          if (forever.has(cwd)) return yield* Effect.never;
+                          yield* Effect.sleep(holds.get(cwd) ?? Duration.seconds(1));
+                          made.add(`${cwd} ${checkpointRef}`);
+                          return null;
+                        }),
+                      ),
+                    ),
                   ),
               }),
             ),
           ),
           Layer.provideMerge(NodeCrypto.layer),
+          Layer.provideMerge(
+            Logger.layer(
+              [
+                Logger.make(({ logLevel, message }) => {
+                  if (logLevel === "Warn")
+                    warnings.push(Array.isArray(message) ? message[0] : message);
+                }),
+              ],
+              { mergeWithExisting: false },
+            ),
+          ),
         );
         const scopeOf = (cwd: string): OrchestrationV2CheckpointScope => ({
           id: CheckpointScopeId.make(`checkpoint-scope:${NodePath.basename(cwd)}`),
@@ -2902,7 +2927,64 @@ describe("a routed baseline's 5 s, the checkpoint service's", () => {
             sibling: (yield* Fiber.join(behindIt)).status,
             made: [...made].some((key) => key.startsWith(`${four} `)),
           };
-          return { waited, gaveUp, ordered, taken, repositoryBaseline };
+          // Its capture never ends: its own 5 s, from the turn, ends it and the turn passes on. The batch logs the
+          // failure and carries on, so the thread's turn starts with no baseline of it, rather than failing.
+          forever.add(four);
+          fourAsked = yield* Deferred.make<void>();
+          fourCapturing = yield* Deferred.make<number>();
+          warnings.length = 0;
+          const ahead = yield* holder(6, Duration.seconds(10));
+          const from = yield* Clock.currentTimeMillis;
+          const stuck = yield* checkpoints
+            .captureBaseline({
+              scope: scopeOf(task),
+              ordinalWithinScope: 1,
+              thread: { projectId: ProjectId.make("project:web"), worktreePath: task },
+            })
+            .pipe(Effect.result, Effect.zip(Clock.currentTimeMillis), Effect.forkChild);
+          yield* Deferred.await(fourAsked);
+          yield* TestClock.adjust(Duration.seconds(10));
+          const turnAt = yield* Deferred.await(fourCapturing);
+          // The next capture of the host repository, queued behind it.
+          const following = yield* inCaptureTurn(gitDir)(Clock.currentTimeMillis).pipe(
+            Effect.forkChild({ startImmediately: true }),
+          );
+          yield* TestClock.adjust(Duration.seconds(80));
+          const [stuckWith, stuckTo] = yield* Fiber.join(stuck);
+          const endless = {
+            result: stuckWith._tag,
+            turn: turnAt - from,
+            ended: stuckTo - from,
+            next: (yield* Fiber.join(following)) - from,
+            ahead: (yield* Fiber.join(ahead)).status,
+            made: [...made].some((key) => key.startsWith(`${four} `) && key.endsWith("/ordinal/1")),
+            warnings: warnings.splice(0),
+          };
+          // Two baselines in `five` whose capture runs past its 5 s in the turn: each is the folder's own timeout, which
+          // the service counts, so the third is skipped and never captures.
+          holds.set(five, Duration.seconds(10));
+          const outcomes: Array<string> = [];
+          for (const _ of [1, 2, 3]) {
+            const baseline = yield* checkpoints
+              .captureBaseline({ scope: scopeOf(five), ordinalWithinScope: 0 })
+              .pipe(Effect.result, Effect.forkChild);
+            yield* TestClock.adjust(Duration.seconds(5));
+            const outcome = yield* Fiber.join(baseline);
+            const cause = outcome._tag === "Failure" ? outcome.failure.cause : undefined;
+            outcomes.push(
+              outcome._tag === "Success"
+                ? "Success"
+                : Predicate.hasProperty(cause, "_tag")
+                  ? String(cause._tag)
+                  : "failed",
+            );
+          }
+          const skipped = {
+            outcomes,
+            captures: calls.get(five) ?? 0,
+            warnings: warnings.splice(0),
+          };
+          return { waited, gaveUp, ordered, taken, repositoryBaseline, endless, skipped };
         }).pipe(
           Effect.provide(service),
           Effect.provideService(HostProcess.Environment, {
@@ -2934,6 +3016,23 @@ describe("a routed baseline's 5 s, the checkpoint service's", () => {
           result: "Success",
           sibling: "ready",
           made: true,
+        });
+        // The turn at 10 s, as the capture ahead let it go; ended at 15 s, well inside the batch's 35 s.
+        assert.deepStrictEqual(queued.endless, {
+          result: "Success",
+          turn: 10_000,
+          ended: 15_000,
+          next: 15_000,
+          ahead: "ready",
+          made: false,
+          warnings: ["orchestration V2 repository baseline capture failed"],
+        });
+        assert.deepStrictEqual(queued.skipped, {
+          outcomes: ["TimeoutError", "TimeoutError", "Success"],
+          captures: 2,
+          warnings: [
+            "orchestration V2 checkpoint baseline skipped after repeated capture timeouts",
+          ],
         });
         const why = gaveUp._tag === "Failure" ? gaveUp.failure.cause : undefined;
         assert.isFalse(
