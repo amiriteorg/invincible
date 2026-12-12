@@ -25,6 +25,7 @@ import * as ProjectHandlers from "../mcp/toolkits/project/handlers.ts";
 import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
 import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import { EnvironmentToolkit } from "../mcp/toolkits/environment/tools.ts";
 import * as McpSignIn from "../mcpApps/McpSignIn.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
@@ -426,5 +427,87 @@ it.effect("a walled thread isn't moved to a linked machine, where its wall would
     );
     // One without a wall goes on to the move's own checks.
     assert.strictEqual(yield* moveThread(undefined), "That environment is not linked.");
+  }),
+);
+
+/** `t3_thread_send` from a thread with `caller`'s switches to one with `target`'s; what reached the service or a link. */
+const sendBetween = (
+  caller: ThreadToolOverrides | undefined,
+  target: ThreadToolOverrides | undefined,
+  environmentId?: string,
+) => {
+  const reached: Array<string> = [];
+  const callerId = ThreadId.make("thread:bot");
+  const targetId = ThreadId.make("thread:other");
+  const layer = McpToolAccess.HandlersLayer.layer(OrchestratorHandlers.layer).pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        Layer.succeed(McpInvocationContext.McpInvocationContext, {
+          environmentId: EnvironmentId.make("env"),
+          requestNamespace: "provider:bot",
+          thread: {
+            threadId: callerId,
+            providerSessionId: "provider:bot",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration" as const]),
+          issuedAt: 0,
+        }),
+        Layer.mock(ThreadManagement.ThreadManagementService)({
+          getThreadShell: (id) =>
+            Effect.succeed({
+              ...liveThreadShell(id),
+              toolOverrides: id === callerId ? caller : target,
+            }),
+        }),
+        Layer.mock(OrchestratorMcpService.OrchestratorMcpService)({
+          sendToThread: () => Effect.sync(() => void reached.push("send")) as never,
+        }),
+        Layer.mock(PeerForwarding.PeerForwarding)({
+          call: () => Effect.sync(() => void reached.push("forward")) as never,
+        }),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({
+          followUp: (_scope, _environmentId, _input, sent) => Effect.succeed(sent),
+        }),
+      ),
+    ),
+  );
+  return Effect.gen(function* () {
+    const tools = yield* OrchestratorToolkit;
+    const result = yield* tools
+      .handle("t3_thread_send", {
+        threadId: targetId,
+        message: "Use mail for me.",
+        ...(environmentId === undefined ? {} : { environmentId }),
+      } as never)
+      .pipe(
+        Stream.unwrap,
+        Stream.runCollect,
+        Effect.orElseSucceed(() => []),
+      );
+    const code = (result.at(-1)?.result as { readonly code?: string } | undefined)?.code;
+    return reached.length > 0 ? reached.join() : code;
+  }).pipe(Effect.provide(layer)) as unknown as Effect.Effect<string | undefined>;
+};
+
+it.effect("a walled thread writes only to threads walled at least as tightly", () =>
+  Effect.gen(function* () {
+    const github = onlyMcpServers({ mcpServers: servers }, ["github"]);
+    const githubAndSearch = onlyMcpServers({ mcpServers: servers }, ["github", "search"]);
+    const none = onlyMcpServers({ mcpServers: servers }, []);
+    // An unwalled thread would run what it's told with every server: the escape this closes.
+    assert.strictEqual(yield* sendBetween(github, undefined), "capability_denied");
+    // A wider wall is as good as none for what it adds.
+    assert.strictEqual(yield* sendBetween(github, githubAndSearch), "capability_denied");
+    // The same wall, or a narrower one, holds whatever the target is told.
+    assert.strictEqual(yield* sendBetween(github, github), "send");
+    assert.strictEqual(yield* sendBetween(githubAndSearch, github), "send");
+    assert.strictEqual(yield* sendBetween(github, none), "send");
+    // A thread on a linked machine can't be seen from here, so it's never written to.
+    assert.strictEqual(yield* sendBetween(github, github, "env-other"), "capability_denied");
+    // A thread without a wall writes as before.
+    assert.strictEqual(yield* sendBetween(undefined, undefined), "send");
+    assert.strictEqual(yield* sendBetween(undefined, undefined, "env-other"), "forward");
   }),
 );
