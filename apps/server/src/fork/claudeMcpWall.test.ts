@@ -6,6 +6,7 @@ import { ProviderInstanceId, type ModelSelection } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 
 import * as ClaudeAdapterV2 from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { onlyMcpServers } from "./botTools.ts";
 import { claudeMcpWall, claudeMcpWallHook } from "./claudeMcpWall.ts";
 
 const call = (
@@ -119,14 +120,15 @@ describe("the MCP wall's hook", () => {
 describe("which Claude threads are walled", () => {
   const passed = { github: {}, orchestration: {} };
 
-  it("any MCP override walls the thread to the servers passed, a single switch-off too", () => {
-    // Accepted, safe direction: a per-server switch-off also drops the user's own project and user MCP config.
-    assert.deepStrictEqual(claudeMcpWall({ mcpServers: {} }, passed), ["github", "orchestration"]);
-    assert.deepStrictEqual(claudeMcpWall({ mcpServers: { mail: false } }, passed), [
-      "github",
-      "orchestration",
-    ]);
-    assert.deepStrictEqual(claudeMcpWall({ mcpServers: { mail: false } }, undefined), []);
+  it("a thread whose switches carry the launch wall's marker is walled to the servers passed", () => {
+    const walled = onlyMcpServers({ mcpServers: { github: {}, mail: {} } }, ["github"]);
+    assert.deepStrictEqual(claudeMcpWall(walled, passed), ["github", "orchestration"]);
+    assert.deepStrictEqual(claudeMcpWall(walled, undefined), []);
+  });
+
+  it("plain MCP switches are no wall, an empty map and a switch-off included", () => {
+    assert.isUndefined(claudeMcpWall({ mcpServers: {} }, passed));
+    assert.isUndefined(claudeMcpWall({ mcpServers: { mail: false } }, passed));
   });
 
   it("a thread without an MCP override isn't walled", () => {
