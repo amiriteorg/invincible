@@ -443,10 +443,21 @@ export const importEntries = Effect.fnUntraced(function* (
   );
 });
 
+// One capture into a host repository at a time: walks in slices would otherwise take turns with each other, each holding
+// all a capture's bounds allow.
+const captures = new Map<string, Semaphore.Semaphore>();
+const captureOf = (gitDir: string) => {
+  const known = captures.get(gitDir);
+  if (known !== undefined) return known;
+  const made = Semaphore.makeUnsafe(1);
+  captures.set(gitDir, made);
+  return made;
+};
+
 /**
  * The working tree of `project` captured into the host's own repository at `gitDir` as `ref`'s one commit: read as data
  * (vmWorkTree.ts), then imported, so git never reads the project itself. Its commit, tree and what was skipped, or why
- * not.
+ * not. Captures into one host repository take turns, walk and import.
  */
 export const captureWorkTree = Effect.fnUntraced(function* (input: {
   readonly gitDir: string;
@@ -457,21 +468,25 @@ export const captureWorkTree = Effect.fnUntraced(function* (input: {
   readonly when: number;
   readonly leaveOut?: (path: string, folder: boolean) => boolean;
 }) {
-  const walk = yield* inSlices(() =>
-    walkWorkTree(input.project, input.bounds, {
-      platform: input.platform,
-      ...(input.leaveOut === undefined ? {} : { leaveOut: input.leaveOut }),
+  return yield* captureOf(input.gitDir).withPermits(1)(
+    Effect.gen(function* () {
+      const walk = yield* inSlices(() =>
+        walkWorkTree(input.project, input.bounds, {
+          platform: input.platform,
+          ...(input.leaveOut === undefined ? {} : { leaveOut: input.leaveOut }),
+        }),
+      );
+      if (walk.kind === "refused") return walk;
+      const imported = yield* importEntries(input.gitDir, input.ref, walk.entries, input.when);
+      if (imported.kind === "refused") return imported;
+      return {
+        kind: "captured",
+        commit: imported.commit,
+        tree: imported.tree,
+        skipped: walk.skipped,
+      } as const;
     }),
   );
-  if (walk.kind === "refused") return walk;
-  const imported = yield* importEntries(input.gitDir, input.ref, walk.entries, input.when);
-  if (imported.kind === "refused") return imported;
-  return {
-    kind: "captured",
-    commit: imported.commit,
-    tree: imported.tree,
-    skipped: walk.skipped,
-  } as const;
 });
 
 // Over git's command line for a fetch from a VM: its helper the one protocol, and nothing a VM could send that the host

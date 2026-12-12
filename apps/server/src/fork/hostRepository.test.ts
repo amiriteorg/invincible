@@ -1179,6 +1179,44 @@ describe.runIf(LINUX)(
           assert.deepStrictEqual(heldIn(project), []);
         }),
     );
+
+    it.effect(
+      "two captures of one project take turns: one's walk ends before the other's starts",
+      () =>
+        Effect.gen(function* () {
+          const h = home();
+          const [project, other] = [NodePath.join(h, "project"), NodePath.join(h, "other")];
+          for (const folder of [project, other]) {
+            NodeFS.mkdirSync(folder);
+            for (let i = 0; i < 20; i++)
+              NodeFS.writeFileSync(NodePath.join(folder, `f${i}`), `${i}\n`);
+            yield* makeHostRepository(hostRepositoryPath(h, folder), "sha1");
+          }
+          const steps: Array<string> = [];
+          const capture = (name: string, folder: string) =>
+            captureWorkTree({
+              gitDir: hostRepositoryPath(h, folder),
+              project: folder,
+              ref: `refs/invz/captures/${name}`,
+              bounds: { fileBytes: 1 << 20, entries: 1000, totalBytes: 1 << 20 },
+              platform: "linux",
+              when: 0,
+              leaveOut: () => {
+                steps.push(name);
+                return false;
+              },
+            }).pipe(Effect.provideService(SliceMillis, 0));
+          yield* Effect.all([capture("a", project), capture("b", project), capture("c", other)], {
+            concurrency: "unbounded",
+          });
+          // All of one capture's steps, then all of the other's; another project's walk goes on beside them.
+          assert.match(
+            steps.filter((name) => name !== "c").join(""),
+            /^(?:a{20}b{20}|b{20}a{20})$/,
+          );
+          assert.notMatch(steps.join(""), /^(?:[ab]+c+|c+[ab]+)$/);
+        }),
+    );
   },
 );
 
