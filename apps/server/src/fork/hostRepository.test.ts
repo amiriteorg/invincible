@@ -21,6 +21,7 @@ import {
   FETCH,
   fetchFromArchive,
   fetchFromVm,
+  holdCaptureTurn,
   hostRepositoryPath,
   importEntries,
   makeHostRepository,
@@ -444,6 +445,43 @@ describe("the host's own repository for a routed project", () => {
       }
       assert.equal(git(gitDir, "for-each-ref").trim(), "");
     }),
+  );
+
+  it.effect(
+    "a capture held in another host repository's turn is refused, never a second turn",
+    () =>
+      Effect.gen(function* () {
+        const h = home();
+        const project = NodePath.join(h, "project");
+        NodeFS.mkdirSync(project);
+        NodeFS.writeFileSync(NodePath.join(project, "f"), "f\n");
+        const [gitDir, other] = [hostRepositoryPath(h, project), hostRepositoryPath(h, "/other")];
+        yield* makeHostRepository(gitDir, "sha1");
+        let walked = 0;
+        const captured = yield* holdCaptureTurn(
+          other,
+          Duration.seconds(1),
+        )(
+          captureWorkTree({
+            gitDir,
+            project,
+            ref: "refs/invz/captures/1",
+            bounds: { fileBytes: 1 << 20, entries: 100, totalBytes: 1 << 20 },
+            platform: HostProcess.Platform.defaultValue(),
+            when: 0,
+            leaveOut: () => {
+              walked += 1;
+              return false;
+            },
+          }),
+        );
+        assert.deepStrictEqual(captured, {
+          kind: "refused",
+          reason: `a capture into ${gitDir} can't run in ${other}'s capture turn`,
+        });
+        assert.equal(walked, 0, "entries the walk met");
+        assert.equal(git(gitDir, "for-each-ref").trim(), "");
+      }),
   );
 });
 

@@ -32,6 +32,7 @@ import { isGitImport, parseTurnDiffFilesFromNumstat } from "../checkpointing/Dif
 import type { CheckpointStoreError } from "../checkpointing/Errors.ts";
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as HostCheckpoints from "../fork/hostCheckpoints.ts";
 import { CHECKPOINT_REFS_PREFIX } from "../vcs/VcsDriver.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 
@@ -419,7 +420,13 @@ export const layer: Layer.Layer<
         const bounded: Effect.Effect<
           CheckpointStore.CheckpointRange | null,
           CheckpointStoreError | Cause.TimeoutError
-        > = baseline ? capture.pipe(Effect.timeout(BASELINE_CAPTURE_BUDGET)) : capture;
+        > = baseline
+          ? // A routed folder's 5 s starts once its host repository's capture turn is its own.
+            HostCheckpoints.baselineTurn(
+              input.cwd,
+              capture.pipe(Effect.timeout(BASELINE_CAPTURE_BUDGET)),
+            )
+          : capture;
         return yield* bounded.pipe(
           Effect.tap(() =>
             Effect.andThen(

@@ -214,6 +214,11 @@ names. PR 1 pins each of these with a test.
   but the walk's CPU is the main thread's. Stopped, by a deadline too, the walk closes every descriptor it holds, and
   captures into one host repository take turns. Between slices those descriptors stay open while other code runs, so a
   bug elsewhere that closed a descriptor it doesn't own could reach one, as with any walk that doesn't hold the loop.
+- Captures into one host repository take turns, so a baseline, the snapshot a thread's turn starts from, can queue
+  behind a sibling worktree's capture. Its 5 s, the checkpoint service's, starts once it has its capture turn
+  (`baselineTurn`), which it waits for at most 30 s: a routed thread's first turn can start that much later, as
+  upstream's baseline waits, with no bound, for a capture holding its folder's lock. Past 30 s the baseline times out,
+  and the thread's turn starts without one.
 - A routed checkpoint's diff reads no user config, as the host repository's git reads none: a user's `diff.context`
   or `diff.algorithm` shows in an unrouted project's diff, not in a routed one's.
 - A route turned on leaves the project's earlier checkpoints where they were, in its own `.git`, which a routed diff
