@@ -1739,3 +1739,21 @@ NodeTest.test(
     NodeAssert.equal(roomThread(claimed.next), null);
   },
 );
+
+NodeTest.test("a bot's record may name the MCP servers its tasks get, and no other tools", () => {
+  const listed = readBot("docs", record({ tools: { mcp: ["github", "search"] } }));
+  NodeAssert.deepEqual(listed.problems, []);
+  NodeAssert.deepEqual(listed.bot?.tools, { mcp: ["github", "search"] });
+  NodeAssert.deepEqual(readBot("docs", record({ tools: { mcp: [] } })).bot?.tools, { mcp: [] });
+  NodeAssert.equal(readBot("docs", record()).bot?.tools, undefined);
+  for (const tools of [
+    "github",
+    { mcp: "github" },
+    { mcp: [""] },
+    { mcp: [1] },
+    { mcp: ["a", "a"] },
+    { send: [] },
+  ]) {
+    NodeAssert.notDeepEqual(readBot("docs", record({ tools })).problems, [], JSON.stringify(tools));
+  }
+});

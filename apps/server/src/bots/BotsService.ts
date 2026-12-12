@@ -114,6 +114,7 @@ function toContractBotRecord(bot: NonNullable<ReturnType<typeof readBot>["bot"]>
       dayUsd: bot.budget.dayUsd,
     },
     listen: bot.listen,
+    ...(bot.tools === undefined ? {} : { tools: { mcp: [...bot.tools.mcp] } }),
   };
 }
 
@@ -134,6 +135,7 @@ function toStoredRecord(bot: BotRecord): Record<string, unknown> {
       dayUsd: bot.budget.dayUsd,
     },
     listen: bot.listen,
+    ...(bot.tools === undefined ? {} : { tools: { mcp: [...bot.tools.mcp] } }),
   };
 }
 
@@ -552,6 +554,20 @@ const make = Effect.gen(function* () {
     const driverProblems = agentDriverProblems(parsed.bot, provider);
     if (driverProblems.length > 0) {
       return yield* new BotsRequestError({ message: driverProblems.join("; ") });
+    }
+    // A server the project doesn't have, or has off, would be skipped at launch without a word: refused here instead.
+    if (parsed.bot.tools !== undefined) {
+      const currentSettings = yield* settings.getSettings.pipe(
+        Effect.mapError(() => new BotsRequestError({ message: "Could not read server settings." })),
+      );
+      const servers = resolveProjectSettings(currentSettings, project.id, project).settings
+        .mcpServers;
+      const unusable = parsed.bot.tools.mcp.filter((name) => servers[name]?.enabled !== true);
+      if (unusable.length > 0) {
+        return yield* new BotsRequestError({
+          message: `@${parsed.bot.name}'s tools name MCP servers this project doesn't have, or has turned off: ${unusable.join(", ")}`,
+        });
+      }
     }
     const normalized = toContractBotRecord(parsed.bot);
     const comparableProject = normalizeProjectPathForComparison(normalized.project);
