@@ -74,6 +74,20 @@ describe("the MCP wall's hook", () => {
     }
   });
 
+  it("judges a resource tool by its MCP provenance before the server it names", async () => {
+    // A resource tool naming a wall server, but served by an off-wall plugin server.
+    assert.isTrue(
+      denied(
+        await call(
+          hook,
+          "ReadMcpResourceTool",
+          { name: "mail", source: "plugin" },
+          { server: "github" },
+        ),
+      ),
+    );
+  });
+
   it("throws on input it can't read, which the matcher's onFailure turns into a block", async () => {
     const malformed = hook({ hook_event_name: "PreToolUse" } as unknown as HookInput, "use-1", {
       signal: new AbortController().signal,

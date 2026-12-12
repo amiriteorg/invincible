@@ -32,17 +32,16 @@ export function claudeMcpWallHook(wall: ReadonlyArray<string>): HookCallback {
   return async (input) => {
     if (input.hook_event_name !== "PreToolUse") return {};
     const tool: string = input.tool_name;
+    // Provenance first, whatever the tool's name: a call served by an MCP server is judged by that server alone.
+    const provenance = input.mcp_server;
+    if (provenance !== undefined) {
+      return allowed.has(provenance.name) && PASSED_BY_T3.has(provenance.source) ? {} : refuse;
+    }
     if (RESOURCE_TOOLS.has(tool)) {
       const server = (input.tool_input as { readonly server?: unknown } | null)?.server;
       return typeof server === "string" && allowed.has(server) ? {} : refuse;
     }
-    const provenance = input.mcp_server;
-    if (provenance === undefined && !tool.startsWith("mcp__")) return {};
-    return provenance !== undefined &&
-      allowed.has(provenance.name) &&
-      PASSED_BY_T3.has(provenance.source)
-      ? {}
-      : refuse;
+    return tool.startsWith("mcp__") ? refuse : {};
   };
 }
 
