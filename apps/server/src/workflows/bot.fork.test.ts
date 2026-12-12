@@ -154,6 +154,7 @@ const setup = Effect.fn("botForkTest.setup")(function* (
     readonly step: string;
     readonly thread?: string | undefined;
     readonly prompt: string;
+    readonly mcpServers?: ReadonlyArray<string> | undefined;
   }> = [];
   const threadPosts: Array<{
     readonly threadId: string;
@@ -177,6 +178,7 @@ const setup = Effect.fn("botForkTest.setup")(function* (
           step: input.origin.step,
           thread: input.thread,
           prompt: input.prompt,
+          mcpServers: input.launch?.mcpServers,
         });
         if (input.origin.workflow === "bot" && input.origin.step.startsWith("work/")) {
           workSteps.push({ runId: input.origin.runId, step: input.origin.step, threadId });
@@ -680,6 +682,46 @@ describe("bot follow-up budget gate", () => {
             .findLastIndex((one) => one.params.length === 1 && one.params[0] === "bots/docs");
           assert.isAbove(registrationRead, -1, "the registration was read first");
           assert.isTrue(sqlLog[registrationRead]!.inTransaction, "inside the memory's transaction");
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live(
+    "a bot whose record names its tool servers launches its task's thread with only those",
+    () =>
+      Effect.gen(function* () {
+        const { project, agentCalls, runtime } = yield* setup(
+          new Map(),
+          new Map([["ia", { driver: "acpRegistry", acpAgentId: "invincible-agent" }]]),
+        );
+        yield* Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          yield* workflows.storeSet("bots/docs", {
+            project,
+            agent: { instanceId: "ia", model: "m1", ceiling: true },
+            instructions: "Maintain docs.",
+            budget: { taskUsd: 1, dayUsd: 5 },
+            tools: { mcp: ["github"] },
+          });
+          const started = yield* workflows.start(
+            "bot",
+            { name: "docs", project, text: "audit docs" },
+            { idempotencyKey: "tools-1" },
+          );
+          yield* workflows.waitFor(
+            started.runId,
+            (run) =>
+              (run.status === "waiting" &&
+                run.detail !== null &&
+                !run.detail.startsWith("queue ") &&
+                !run.detail.startsWith("agent ")) ||
+              run.endedAt !== null ||
+              run.status === "paused",
+          );
+          const opened = agentCalls.find(
+            (call) => call.workflow === "bot" && call.step === "thread",
+          );
+          assert.deepStrictEqual(opened?.mcpServers, ["github"]);
         }).pipe(Effect.provide(runtime));
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );

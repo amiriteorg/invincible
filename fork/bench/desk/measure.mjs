@@ -330,4 +330,6 @@ try {
       err: result.error?.slice(0, 300),
     }),
   );
+  // A failed measurement fails the run, so run-baseline.sh stops before measuring a relaunch against it.
+  if (result.error !== undefined) process.exitCode = 1;
 }

@@ -4,6 +4,7 @@ import {
   botProviderSupport,
   draftFromBotRecord,
   emptyBotDraft,
+  isStaleBotSave,
   type BotFormDraft,
   type BotProviderSupportOptions,
 } from "@t3tools/client-runtime/bots";
@@ -116,16 +117,21 @@ export function BotFormDialog({
   providers,
   ceilingInstanceIds,
   existing,
+  existingRevision,
   onClose,
   onSaved,
+  onReload,
 }: {
   readonly environmentId: EnvironmentId;
   readonly project: string;
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly ceilingInstanceIds?: ReadonlyArray<string> | undefined;
   readonly existing: BotRecord | null;
+  /** The list's revision of `existing`: a save made after the bot changed is refused, and offers a reload. */
+  readonly existingRevision?: string | undefined;
   readonly onClose: () => void;
   readonly onSaved: () => void;
+  readonly onReload?: (() => void) | undefined;
 }) {
   const supportOptions: BotProviderSupportOptions | undefined =
     ceilingInstanceIds !== undefined ? { ceilingInstanceIds } : undefined;
@@ -143,6 +149,7 @@ export function BotFormDialog({
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [stale, setStale] = useState(false);
   const canWriteSourceControl = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
   const setBot = useAtomCommand(serverEnvironment.setBot);
 
@@ -199,12 +206,17 @@ export function BotFormDialog({
     setError(null);
     void setBot({
       environmentId,
-      input: { name: built.name, record: built.record },
+      input: {
+        name: built.name,
+        record: built.record,
+        ...(existingRevision === undefined ? {} : { expectedRevision: existingRevision }),
+      },
     }).then((result) => {
       setSaving(false);
       if (AsyncResult.isFailure(result)) {
         if (isAtomCommandInterrupted(result)) return;
         const failure = squashAtomCommandFailure(result);
+        setStale(isStaleBotSave(failure));
         setError(failure instanceof Error ? failure.message : String(failure));
         return;
       }
@@ -474,6 +486,13 @@ export function BotFormDialog({
             <Alert variant="error" size="compact">
               <AlertDescription>{error}</AlertDescription>
             </Alert>
+          </div>
+        ) : null}
+        {stale && onReload ? (
+          <div className="flex justify-end px-6 pb-3">
+            <Button type="button" variant="outline" size="sm" onClick={onReload}>
+              Reload {existing ? `@${existing.name}` : "bot"}
+            </Button>
           </div>
         ) : null}
         <DialogFooter>

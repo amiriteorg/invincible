@@ -72,6 +72,7 @@ const PROJECT_B = "/tmp/bots-service-project-b";
 
 const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
   readonly workflowsEnabled?: boolean;
+  readonly mcpServers?: ServerSettingsType["mcpServers"];
   readonly definitions?: ReadonlyArray<string>;
   readonly failOnDispatch?: (command: OrchestrationV2ServerCommand) => boolean;
   readonly onDispatch?: (command: OrchestrationV2ServerCommand) => Effect.Effect<void>;
@@ -322,6 +323,7 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
       ...(options?.providerInstances !== undefined
         ? { providerInstances: options.providerInstances }
         : {}),
+      ...(options?.mcpServers !== undefined ? { mcpServers: options.mcpServers } : {}),
     }),
   });
 
@@ -468,6 +470,123 @@ describe("BotsService", () => {
           assert.notStrictEqual(recreated, first, "a recreated bot is a new generation");
         }).pipe(Effect.provide(fullLayer));
       }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "bots.set refuses a tool server the project doesn't have, or has off, and keeps one it does",
+    () =>
+      Effect.gen(function* () {
+        const { fullLayer } = yield* setup({
+          mcpServers: {
+            github: { enabled: true, transport: { type: "stdio", command: "github-mcp" } },
+            mail: { enabled: false, transport: { type: "stdio", command: "mail-mcp" } },
+          } as never,
+          providers: [
+            {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              instanceId: ProviderInstanceId.make("claudeAgent"),
+              displayName: "Claude Code",
+              enabled: true,
+              installed: true,
+              status: "ready",
+              models: [{ slug: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" }],
+            } as never,
+            {
+              driver: ProviderDriverKind.make("acpRegistry"),
+              instanceId: ProviderInstanceId.make("my-inv"),
+              displayName: "Invincible-Agent",
+              enabled: true,
+              installed: true,
+              status: "ready",
+              models: [{ slug: "m1", name: "M1" }],
+            } as never,
+          ],
+          providerInstances: {
+            [ProviderInstanceId.make("my-inv")]: {
+              driver: ProviderDriverKind.make("acpRegistry"),
+              config: { agentId: "invincible-agent" },
+            },
+          },
+        });
+        yield* Effect.gen(function* () {
+          const bots = yield* BotsService.BotsService;
+          const record = (mcp: ReadonlyArray<string>, instanceId = "my-inv", model = "m1") => ({
+            project: PROJECT_A,
+            agent: { instanceId, model, ceiling: true },
+            instructions: "Keep the docs right.",
+            tools: { mcp },
+          });
+          // Claude Code also loads MCP servers of its own, so tools there would be a wall with a hole in it.
+          const claude = yield* Effect.flip(
+            bots.set({
+              name: "docs",
+              record: record(["github"], "claudeAgent", "claude-sonnet-4-5"),
+            }),
+          );
+          assert.include(claude.message, "tools can't be enforced");
+          const unknown = yield* Effect.flip(bots.set({ name: "docs", record: record(["drive"]) }));
+          assert.include(unknown.message, "drive");
+          const off = yield* Effect.flip(bots.set({ name: "docs", record: record(["mail"]) }));
+          assert.include(off.message, "mail");
+          const saved = yield* bots.set({ name: "docs", record: record(["github"]) });
+          assert.deepStrictEqual(saved.bot.tools, { mcp: ["github"] });
+          const listed = yield* bots.list({ project: PROJECT_A });
+          assert.deepStrictEqual(listed.bots[0]?.record?.tools, { mcp: ["github"] });
+        }).pipe(Effect.provide(fullLayer));
+      }),
+  );
+
+  it.effect(
+    "bots.set refuses an edit made from a revision the bot has moved past, and one with no revision still saves",
+    () =>
+      Effect.gen(function* () {
+        const { fullLayer } = yield* setup();
+        yield* Effect.gen(function* () {
+          const bots = yield* BotsService.BotsService;
+          const record = (instructions: string) => ({
+            project: PROJECT_A,
+            agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true },
+            instructions,
+          });
+          const revision = (listed: {
+            readonly bots: ReadonlyArray<{ readonly revision?: string | undefined }>;
+          }) => listed.bots[0]?.revision;
+          yield* bots.set({ name: "docs", record: record("First.") });
+          const opened = revision(yield* bots.list({ project: PROJECT_A }));
+          assert.isString(opened);
+
+          // Someone else saves first; the edit opened before it is refused, and theirs stays.
+          yield* bots.set({ name: "docs", record: record("Theirs."), expectedRevision: opened });
+          const stale = yield* Effect.flip(
+            bots.set({ name: "docs", record: record("Mine."), expectedRevision: opened }),
+          );
+          assert.include(stale.message, "changed since you opened it");
+          assert.strictEqual(stale.stale, true);
+          const after = yield* bots.list({ project: PROJECT_A });
+          assert.strictEqual(after.bots[0]?.record?.instructions, "Theirs.");
+          assert.notStrictEqual(revision(after), opened);
+
+          // A client that sends no revision (an older one) saves as before.
+          yield* bots.set({ name: "docs", record: record("Older client.") });
+          // A bot deleted since it was opened is refused too, rather than recreated.
+          const beforeDelete = revision(yield* bots.list({ project: PROJECT_A }));
+          yield* bots.delete({ project: PROJECT_A, name: "docs" });
+          const gone = yield* Effect.flip(
+            bots.set({ name: "docs", record: record("Mine."), expectedRevision: beforeDelete }),
+          );
+          assert.strictEqual(gone.stale, true);
+
+          // Recreated with the very same settings, it's still another bot: the old editor's revision doesn't fit it.
+          yield* bots.set({ name: "docs", record: record("Older client.") });
+          const recreated = revision(yield* bots.list({ project: PROJECT_A }));
+          assert.notStrictEqual(recreated, beforeDelete);
+          const otherBot = yield* Effect.flip(
+            bots.set({ name: "docs", record: record("Mine."), expectedRevision: beforeDelete }),
+          );
+          assert.strictEqual(otherBot.stale, true);
+          yield* bots.set({ name: "docs", record: record("Mine."), expectedRevision: recreated });
+        }).pipe(Effect.provide(fullLayer));
+      }),
   );
 
   it.effect("lists, sets, edits, and deletes bots with today's spend and active runs", () =>
@@ -2037,8 +2156,8 @@ describe("BotsService", () => {
               (${"bots/docs/memory"}, ${"{not-valid-json"}, ${"2026-12-09T00:00:00.000Z"}),
               (${"bots/docs/threads/old-run"}, ${"{not-valid-json"}, ${"2026-12-09T00:00:00.000Z"})
           `;
-          // SQL filtering (CodeRabbit r4866338819): bots.list reads the bot record and today's spend, bots.send the
-          // record alone; neither reads past spend, memory or thread rows, which the database must filter out.
+          // SQL filtering (CodeRabbit r4866338819): bots.list reads the bot record, its generation (for its revision) and
+          // today's spend, bots.send the record alone; neither reads past spend, memory or thread rows.
           yield* sql`
             INSERT INTO workflow_store (key, value_json, updated_at)
             VALUES (${`bots/docs/spent/${listed.day}`}, ${JSON.stringify({ pricedUsd: 0.1, unpriced: false, runs: [] })}, ${"2026-12-10T00:00:00.000Z"})
@@ -2047,7 +2166,7 @@ describe("BotsService", () => {
           yield* bots.list({ project: PROJECT_A });
           assert.deepStrictEqual(
             sqlRowKeys.filter((key) => key.startsWith("bots/")),
-            ["bots/docs", `bots/docs/spent/${listed.day}`],
+            ["bots/docs", "bots/docs/generation", `bots/docs/spent/${listed.day}`],
           );
           sqlRowKeys.length = 0;
           yield* bots.send({ project: PROJECT_A, text: "@docs hi" });

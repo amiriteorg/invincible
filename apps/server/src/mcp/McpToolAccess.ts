@@ -23,6 +23,7 @@ import {
   DispatchModeLimit,
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
+import { refuseLimitedForward, refuseLimitedThread } from "../fork/botTools.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as ToolFailures from "./ToolFailures.ts";
 import {
@@ -311,7 +312,11 @@ export const startsThreads = <P, A, E, R>(
         if (linked !== "stamped") yield* assertNotLinked(caller, linked.refused);
         return yield* handle(params, yield* started(caller, params));
       }),
-    (params: P) => Effect.flatMap(writingCaller, (caller) => started(caller, params)),
+    // Fork: a walled thread starts nothing on a linked machine, where its wall can't follow (fork/botTools.ts).
+    (params: P) =>
+      Effect.flatMap(writingCaller, (caller) =>
+        Effect.andThen(refuseLimitedForward(caller.caller), started(caller, params)),
+      ),
   );
 };
 
@@ -379,6 +384,8 @@ export const writesEnvironment = <P, A, E, R>(
     Effect.tap((caller) =>
       assertFullAccessNamingLink(caller, fullAccessRequired, changesEnvironment),
     ),
+    // Fork: a thread limited to named MCP servers can't widen them (apps/server/src/fork/botTools.ts).
+    Effect.tap((caller) => refuseLimitedThread(caller.caller)),
   );
   return declare(
     (params: P) => check.pipe(Effect.flatMap(() => handle(params, check))),
@@ -386,6 +393,7 @@ export const writesEnvironment = <P, A, E, R>(
     () =>
       orchestratingCaller.pipe(
         Effect.tap((caller) => assertFullAccess(caller, fullAccessRequired)),
+        Effect.tap((caller) => refuseLimitedThread(caller.caller)),
       ),
   );
 };

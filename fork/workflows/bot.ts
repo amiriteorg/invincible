@@ -122,6 +122,8 @@ const Bot = Schema.Struct({
     dayUsd: Schema.Number,
   }),
   listen: Schema.Boolean,
+  // The MCP servers its tasks get, by name; absent, the project's own (BOTS.md, "Tools").
+  tools: Schema.optionalKey(Schema.Struct({ mcp: Schema.Array(Schema.String) })),
 });
 const Spent = Schema.Struct({ pricedUsd: Schema.Number, unpriced: Schema.Boolean });
 const Day = Schema.Struct({
@@ -253,7 +255,7 @@ type Opened = { url: string } | { failed: string };
 const bot = workflow(
   "bot",
   {
-    version: 3,
+    version: 4,
     payload: BotPayload,
     returns: BotResult,
     asks: {
@@ -516,6 +518,7 @@ const bot = workflow(
       project: own.project,
       workspace: { type: "existing_worktree", worktreePath: path, branch },
       model: modelFor(own.agent, ceiling ?? undefined),
+      ...(own.tools === undefined ? {} : { mcpServers: own.tools.mcp }),
       retry: false,
       title: botTitle(name, payload.text, payload.from),
       brief: openerBrief(name),

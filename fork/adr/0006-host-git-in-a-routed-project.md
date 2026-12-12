@@ -217,9 +217,11 @@ names. PR 1 pins each of these with a test.
 - A routed capture names a path by its UTF-8 text, so it can't take a name that isn't UTF-8 as its bytes: one it would
   keep (a file, link or folder git takes) refuses the capture, which says how many there are, and one git ignores stays
   out, as git leaves it. Byte-exact names, from the walk through fast-import, come before PR 5 turns a route on.
-- A routed capture reads the folder synchronously, on the server's event loop (`readWorkTree`): while it reads, up to 1
-  GiB in 200,000 entries, and builds fast-import's input from them, the server answers nothing else. This must be fixed
-  before the PR 5 flip, in a PR of its own: a worker thread, or an asynchronous walk of the folder's descriptors.
+- A routed capture walks the folder on the server's event loop, in slices of at most 10 ms with a turn of the loop
+  between them (`walkWorkTree`, `inSlices`), and builds fast-import's input the same way: the server goes on answering,
+  but the walk's CPU is the main thread's. Stopped, by a deadline too, the walk closes every descriptor it holds, and
+  captures into one host repository take turns. Between slices those descriptors stay open while other code runs, so a
+  bug elsewhere that closed a descriptor it doesn't own could reach one, as with any walk that doesn't hold the loop.
 - A routed checkpoint's diff reads no user config, as the host repository's git reads none: a user's `diff.context`
   or `diff.algorithm` shows in an unrouted project's diff, not in a routed one's.
 - A route turned on leaves the project's earlier checkpoints where they were, in its own `.git`, which a routed diff

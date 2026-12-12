@@ -24,6 +24,8 @@ export interface BotRecord {
   readonly deliver: "answer" | "branch" | "pr";
   readonly budget: BotBudgetRecord;
   readonly listen: boolean;
+  /** The MCP servers its tasks get, by name; absent, the project's own. */
+  readonly tools?: { readonly mcp: ReadonlyArray<string> };
 }
 
 export interface ReadBotResult {
@@ -91,6 +93,8 @@ export const STALE_RPC_CLAIM_MS: number;
 export function isBotReport(text: string): boolean;
 export function normalizeProjectPath(project: string): string;
 export function sameProject(a: string, b: string): boolean;
+export function enforcesTools(provider: ResolvedBotProvider): boolean;
+export function toolsRefusal(instanceId: string, driver: string, remedy: string): string;
 export function agentDriverProblems(
   bot: BotRecord,
   provider: ResolvedBotProvider | null | undefined,

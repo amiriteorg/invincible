@@ -68,6 +68,7 @@ const encodeStoreJson = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.
 const BOT_RECORD_KEY = /^bots\/([^/]+)$/u;
 const ACTIVE_STATUSES = ["running", "waiting", "paused"] as const;
 const CODEX_INSTANCE = /^codex\b/iu;
+const STALE = Symbol("stale");
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -114,6 +115,7 @@ function toContractBotRecord(bot: NonNullable<ReturnType<typeof readBot>["bot"]>
       dayUsd: bot.budget.dayUsd,
     },
     listen: bot.listen,
+    ...(bot.tools === undefined ? {} : { tools: { mcp: [...bot.tools.mcp] } }),
   };
 }
 
@@ -134,6 +136,7 @@ function toStoredRecord(bot: BotRecord): Record<string, unknown> {
       dayUsd: bot.budget.dayUsd,
     },
     listen: bot.listen,
+    ...(bot.tools === undefined ? {} : { tools: { mcp: [...bot.tools.mcp] } }),
   };
 }
 
@@ -233,6 +236,22 @@ const make = Effect.gen(function* () {
     return rows.map((row) => ({ key: row.key, value: parseJson(row.value_json) }));
   });
 
+  // A record's revision is a hash of its generation and stored text: any writer's change moves it, whatever the clock
+  // says, and a bot deleted and recreated alike is another bot. A 53-bit hash (cyrb53) is plenty; nothing is secret.
+  const revisionOf = (generationJson: string | undefined, valueJson: string) => {
+    const text = `${generationJson ?? ""}\n${valueJson}`;
+    let h1 = 0xdeadbeef;
+    let h2 = 0x41c6ce57;
+    for (let index = 0; index < text.length; index++) {
+      const code = text.charCodeAt(index);
+      h1 = Math.imul(h1 ^ code, 2654435761);
+      h2 = Math.imul(h2 ^ code, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+  };
+
   const kvListBotsForDay = Effect.fnUntraced(function* (day: string) {
     const todaySpendPattern = `bots/%/spent/${day}`;
     const rows = yield* sql<{ readonly key: string; readonly value_json: string }>`
@@ -240,11 +259,16 @@ const make = Effect.gen(function* () {
       WHERE ${sql.and([
         sql`key >= ${BOTS_PREFIX}`,
         ...(BOTS_END === null ? [] : [sql`key < ${BOTS_END}`]),
-        sql`(key NOT LIKE 'bots/%/%' OR key LIKE ${todaySpendPattern})`,
+        sql`(key NOT LIKE 'bots/%/%' OR key LIKE ${todaySpendPattern} OR key LIKE 'bots/%/generation')`,
       ])}
       ORDER BY key
     `.pipe(Effect.orDie);
-    return rows.map((row) => ({ key: row.key, value: parseJson(row.value_json) }));
+    const generations = new Map(rows.map((row) => [row.key, row.value_json]));
+    return rows.map((row) => ({
+      key: row.key,
+      value: parseJson(row.value_json),
+      revision: revisionOf(generations.get(`${row.key}/generation`), row.value_json),
+    }));
   });
 
   const kvFindRoom = Effect.fnUntraced(function* (
@@ -467,7 +491,11 @@ const make = Effect.gen(function* () {
       .map((provider) => String(provider.instanceId));
 
     const spentByName = new Map<string, BotSpentDay>();
-    const rawBots: Array<{ readonly name: string; readonly value: unknown }> = [];
+    const rawBots: Array<{
+      readonly name: string;
+      readonly value: unknown;
+      readonly revision: string;
+    }> = [];
     for (const entry of entries) {
       const recordMatch = BOT_RECORD_KEY.exec(entry.key);
       if (recordMatch !== null) {
@@ -477,7 +505,7 @@ const make = Effect.gen(function* () {
           typeof entry.value.project === "string" &&
           normalizeProjectPathForComparison(entry.value.project) === comparableProject
         ) {
-          rawBots.push({ name: botName, value: entry.value });
+          rawBots.push({ name: botName, value: entry.value, revision: entry.revision });
         }
         continue;
       }
@@ -513,7 +541,7 @@ const make = Effect.gen(function* () {
       }
     }
 
-    const bots: Array<BotListItem> = rawBots.map(({ name, value }) => {
+    const bots: Array<BotListItem> = rawBots.map(({ name, value, revision }) => {
       const parsed = readBot(name, value);
       const record = parsed.bot === null ? null : toContractBotRecord(parsed.bot);
       const spentToday = spentByName.get(name) ?? null;
@@ -525,6 +553,7 @@ const make = Effect.gen(function* () {
         spentToday,
         dayReached: reached,
         activeRuns: activeByBot.get(name) ?? [],
+        revision,
       };
     });
 
@@ -553,13 +582,37 @@ const make = Effect.gen(function* () {
     if (driverProblems.length > 0) {
       return yield* new BotsRequestError({ message: driverProblems.join("; ") });
     }
+    // A server the project doesn't have, or has off, would be skipped at launch without a word: refused here instead.
+    if (parsed.bot.tools !== undefined) {
+      const currentSettings = yield* settings.getSettings.pipe(
+        Effect.mapError(() => new BotsRequestError({ message: "Could not read server settings." })),
+      );
+      const servers = resolveProjectSettings(currentSettings, project.id, project).settings
+        .mcpServers;
+      const unusable = parsed.bot.tools.mcp.filter((name) => servers[name]?.enabled !== true);
+      if (unusable.length > 0) {
+        return yield* new BotsRequestError({
+          message: `@${parsed.bot.name}'s tools name MCP servers this project doesn't have, or has turned off: ${unusable.join(", ")}`,
+        });
+      }
+    }
     const normalized = toContractBotRecord(parsed.bot);
     const comparableProject = normalizeProjectPathForComparison(normalized.project);
     const key = botKey(normalized.name);
     const newGeneration = yield* nextUuid();
     const conflict = yield* withStoreTransaction(
       Effect.gen(function* () {
-        const existing = parseJson(yield* kvGet(key));
+        const stored = yield* kvGet(key);
+        // An edit opened from a record that has since changed, or gone, would undo someone else's save.
+        if (
+          input.expectedRevision !== undefined &&
+          (stored === undefined ||
+            revisionOf(yield* kvGet(botGenerationKey(normalized.name)), stored) !==
+              input.expectedRevision)
+        ) {
+          return STALE;
+        }
+        const existing = parseJson(stored);
         if (
           isRecord(existing) &&
           typeof existing.project === "string" &&
@@ -572,6 +625,12 @@ const make = Effect.gen(function* () {
         return null;
       }),
     );
+    if (conflict === STALE) {
+      return yield* new BotsRequestError({
+        message: `@${normalized.name} changed since you opened it: reload it and make your edit again.`,
+        stale: true,
+      });
+    }
     if (conflict !== null) {
       return yield* new BotsRequestError({ message: conflict });
     }

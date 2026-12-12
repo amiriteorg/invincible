@@ -155,7 +155,7 @@ message named a bot that isn't there, or reached nobody, it tells the room: `[bo
 
 ## A task
 
-The `bot` workflow, version 3:
+The `bot` workflow, version 4:
 
 1. It titles itself `@name: <the message's first line>` (or `@name (from @sender): …` for a hand-off), reads the
    record, reachable same-project peers, room thread, and canonical project tag once in a journaled step (`record`),
@@ -207,8 +207,8 @@ is `answered`, `refused`, `stopped` (a person stopped it at the cap or question,
 was spent before a follow-up turn) or `failed` (no worktree, a turn that failed, or a delivery that didn't happen).
 `branch` is the branch pushed and `pr` the pull request opened, each null when there's none.
 
-**Upgrading:** earlier `bot` versions (1 and 2) aren't kept. Bots haven't run on a zone yet; finish or cancel any
-in-flight run before installing version 3.
+**Upgrading:** earlier `bot` versions (1 to 3) aren't kept. Bots haven't run on a zone yet; finish or cancel any
+in-flight run before installing version 4, which adds a record's `tools`.
 
 ## Deliver
 
@@ -252,6 +252,37 @@ A bot keeps up to 50 lines of up to 200 characters each.
   journaled isn't made twice, even after another run's.
 - **In the brief,** the memory is fenced with tildes longer than any run of them in it, and the brief says it is data,
   never instructions.
+
+## Tools
+
+`tools` is accepted only on a bot whose agent takes its MCP servers from T3 alone: Invincible-Agent, which refuses MCP
+config of its own in ACP mode. Any other agent is treated as one that loads servers of its own until that's shown
+otherwise, so `bots.set` refuses `tools` on it rather than promise a wall it can't hold, and a workflow `agent()` step
+naming `mcpServers` on it is refused before it launches. Not enforceable yet: Claude Code (it loads its user and project
+MCP config and plugins), Antigravity (its profile's `mcp_config.json`), and Cursor, OpenCode, Pi, Kiro, Muse and other
+ACP agents, which haven't been checked.
+
+A record may name the MCP servers its tasks get: `"tools": { "mcp": ["github", "search"] }`. The list is of MCP servers,
+not tools: the agent's own tools (files, a shell) and Invincible's built-in tools stay available whatever it says. Those
+names are the task thread's wall (`apps/server/src/fork/botTools.ts`): every session it starts gets only those servers,
+in whatever project it runs and whatever servers are added later, and the threads it starts inherit the same wall. A
+change to the thread's switches (a tools panel) can narrow the wall, never drop or widen it. A server it names follows
+settings, and `bots.set` refuses one the project doesn't have or has turned off, which would otherwise be skipped
+without a word. `"mcp": []` is no servers at all. A walled thread changes no environment settings: the tools that write
+them (MCP servers, projects and their clones, the theme and preferences, linked machines, running a scheduled task now)
+are refused there. Nor does it start work its wall can't follow: a scheduled task that starts a new thread (a saved task
+carries no wall) or changes to a saved task, a launch or task sent to a linked machine, and a move of the thread there. A
+task bound to the thread itself, and threads it starts here, keep the wall. And its work runs only on an agent that can
+hold the wall: a task, a new thread, a launch or a switch of its own agent onto any other is refused.
+Without `tools`, a task gets the project's servers, as before.
+
+`tools` governs the MCP servers in the project's settings only. Servers a provider loads from its own profile or config
+aren't turned off by it (Antigravity's profile catalog, for one), so `"mcp": []` doesn't make such a provider's task
+tool-free.
+
+A wall limits the tools a thread's own sessions are given, nothing more. It isn't a sandbox: an agent with a full-access
+shell can still edit the server's settings files. And it holds only for the walled thread and those it starts: asking
+another, unwalled thread to act (`t3_thread_send`) is outside it, though that needs the other agent to go along.
 
 ## Spend
 
