@@ -14938,8 +14938,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? {}
               : { allowedTools: queryPolicy.allowedTools }),
           });
-          // Fork: any MCP override walls the thread to the servers passed here (none if none), a per-server
-          // switch-off too, which also drops the user's own MCP config: accepted, the safe direction.
+          // Fork: a thread launched walled (its switches carry the wall's marker) is walled to the servers
+          // passed here, none if none; plain MCP switches are no wall.
           const mcpWall = claudeMcpWall(turnInput.appThread.toolOverrides, mcpOverrides.mcpServers);
           const walledOverrides =
             mcpWall === undefined ? mcpOverrides : { ...mcpOverrides, mcpWall };

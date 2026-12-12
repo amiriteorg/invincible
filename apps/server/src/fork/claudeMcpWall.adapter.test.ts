@@ -34,6 +34,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 import * as ClaudeAdapterV2 from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { onlyMcpServers } from "./botTools.ts";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => ({
   ...(await importOriginal<typeof ClaudeSdk>()),
@@ -222,9 +223,12 @@ const denies = (hook: ClaudeSdk.HookCallback, server: string) =>
   );
 
 describe("a Claude thread's MCP wall, through the adapter", () => {
-  it.effect("a thread whose overrides name MCP servers opens walled to the servers passed", () =>
+  it.effect("a thread launched walled opens walled to the servers passed", () =>
     Effect.gen(function* () {
-      const options = yield* openedQueryOptions("walled", { mcpServers: { mail: false } });
+      const options = yield* openedQueryOptions(
+        "walled",
+        onlyMcpServers({ mcpServers: { github: {}, mail: {} } }, ["github"]),
+      );
       assert.strictEqual(options?.strictMcpConfig, true);
       const matchers = options?.hooks?.PreToolUse ?? [];
       assert.deepStrictEqual(
@@ -235,6 +239,32 @@ describe("a Claude thread's MCP wall, through the adapter", () => {
       assert.isFalse(yield* Effect.promise(() => denies(hook, "github")));
       assert.isTrue(yield* Effect.promise(() => denies(hook, "mail")));
     }),
+  );
+
+  it.effect("a thread given plain MCP switches, an empty map or a switch-off, opens unwalled", () =>
+    Effect.gen(function* () {
+      for (const toolOverrides of [{ mcpServers: {} }, { mcpServers: { mail: false } }]) {
+        const options = yield* openedQueryOptions(
+          `plain-${Object.keys(toolOverrides.mcpServers).length}`,
+          toolOverrides,
+        );
+        assert.isDefined(options);
+        assert.isUndefined(options?.strictMcpConfig);
+        assert.isUndefined(options?.hooks?.PreToolUse);
+      }
+    }),
+  );
+
+  it.effect(
+    "an empty MCP map opens the same query as no override: same options, so the same reuse key",
+    () =>
+      Effect.gen(function* () {
+        const none = yield* openedQueryOptions("same-none", undefined);
+        const empty = yield* openedQueryOptions("same-empty", { mcpServers: {} });
+        assert.deepStrictEqual(Object.keys(empty ?? {}).sort(), Object.keys(none ?? {}).sort());
+        assert.deepStrictEqual(empty?.mcpServers, none?.mcpServers);
+        assert.deepStrictEqual(empty?.allowedTools, none?.allowedTools);
+      }),
   );
 
   it.effect("a thread without MCP overrides opens as before", () =>

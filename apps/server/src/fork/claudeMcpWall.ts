@@ -2,6 +2,8 @@ import type { HookCallback, HookJSONOutput } from "@anthropic-ai/claude-agent-sd
 import type { ThreadToolOverrides } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
+import { isLimitedAtLaunch } from "./botTools.ts";
+
 // Servers given to the query through its `mcpServers` option report these sources; anything else came from config.
 const PASSED_BY_T3 = new Set(["dynamic", "sdk"]);
 
@@ -47,14 +49,14 @@ export function claudeMcpWallHook(wall: ReadonlyArray<string>): HookCallback {
 }
 
 /**
- * The servers a Claude thread is walled to, or undefined when it isn't walled. Any `mcpServers` override walls it, a
- * single per-server switch-off too: accepted, as that drops the user's own MCP config, the safe direction.
+ * The servers a Claude thread is walled to, or undefined when it isn't walled: walled by the launch wall's marker
+ * (`isLimitedAtLaunch`), the one definition the fork's other checks use. Plain MCP switches, `{}` included, are no wall.
  */
 export function claudeMcpWall(
   toolOverrides: ThreadToolOverrides | undefined,
   passed: Readonly<Record<string, unknown>> | undefined,
 ): ReadonlyArray<string> | undefined {
-  return toolOverrides?.mcpServers === undefined ? undefined : Object.keys(passed ?? {});
+  return isLimitedAtLaunch(toolOverrides) ? Object.keys(passed ?? {}) : undefined;
 }
 
 /** A walled launch on a Claude Code that predates `onFailure`: the SDK refuses it, so the wall fails closed. */
