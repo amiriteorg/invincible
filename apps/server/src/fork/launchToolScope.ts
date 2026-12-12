@@ -22,8 +22,9 @@ import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import { ThreadLaunchTool } from "../mcp/toolkits/project/tools.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as Project from "../project/ProjectService.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { narrowed, onlyMcpServers } from "./botTools.ts";
+import { narrowed, onlyMcpServers, refuseLimitedAgent } from "./botTools.ts";
 
 export const SCOPED_LAUNCH_TOOL = "t3_thread_launch_scoped";
 const SCOPED_KEY = "scoped:";
@@ -63,14 +64,38 @@ const refuse = (message: string) =>
 /**
  * The tools `t3_thread_launch` gives a new thread: its caller's, as upstream's handler did, narrowed under a scoped
  * launch to the named servers, from this machine's settings for the project. A name it doesn't have, or has turned
- * off, refuses the launch rather than being skipped.
+ * off, refuses the launch rather than being skipped. A `scoped:` key is the scoped launch's own: a plain launch can't
+ * claim one ahead of it, which would make that launch's success replay a thread without its walls.
  */
 export const toolOverrides = Effect.fn("launchToolScope.toolOverrides")(function* (
   caller: ThreadToolOverrides | undefined,
   projectId: ProjectId,
+  agent: { readonly instanceId: string },
+  clientRequestId?: string,
+) {
+  const given = yield* switchesFor(caller, projectId, clientRequestId);
+  // A thread behind a wall runs only on an agent that holds it (apps/server/src/fork/botTools.ts).
+  yield* refuseLimitedAgent(
+    given.toolOverrides,
+    agent.instanceId,
+    yield* ProviderRegistry.ProviderRegistry.pipe(
+      Effect.flatMap((registry) => registry.getProviders),
+    ),
+    ServerSettings.ServerSettingsService.pipe(Effect.flatMap((service) => service.getSettings)),
+  );
+  return given;
+});
+
+const switchesFor = Effect.fn("launchToolScope.switchesFor")(function* (
+  caller: ThreadToolOverrides | undefined,
+  projectId: ProjectId,
+  clientRequestId: string | undefined,
 ) {
   const names = yield* RequestedMcpServers;
-  if (names === undefined) return caller === undefined ? {} : { toolOverrides: caller };
+  if (names === undefined && clientRequestId?.startsWith(SCOPED_KEY))
+    return yield* refuse(`A clientRequestId starting "${SCOPED_KEY}" is a scoped launch's own.`);
+  if (names === undefined)
+    return caller === undefined ? {} : { toolOverrides: caller as ThreadToolOverrides };
   const unavailable = () => refuse("This machine's settings or project can't be read.");
   const settings = yield* ServerSettings.ServerSettingsService.pipe(
     Effect.flatMap((service) => service.getSettings),

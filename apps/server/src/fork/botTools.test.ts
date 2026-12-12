@@ -19,6 +19,12 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import * as EnvironmentHandlers from "../mcp/toolkits/environment/handlers.ts";
+import * as OrchestratorHandlers from "../mcp/toolkits/orchestrator/handlers.ts";
+import { OrchestratorToolkit } from "../mcp/toolkits/orchestrator/tools.ts";
+import * as ProjectHandlers from "../mcp/toolkits/project/handlers.ts";
+import { ProjectToolkit } from "../mcp/toolkits/project/tools.ts";
+import * as OrchestratorMcpService from "../mcp/OrchestratorMcpService.ts";
+import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import { EnvironmentToolkit } from "../mcp/toolkits/environment/tools.ts";
 import * as McpSignIn from "../mcpApps/McpSignIn.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
@@ -35,6 +41,13 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HandoffGit from "../peer/handoff/HandoffGit.ts";
+import * as ThreadHandoff from "../peer/handoff/ThreadHandoff.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
+import * as TaskFolders from "../workspace/TaskFolders.ts";
 import { resolveAgentTools } from "../mcp/resolveAgentTools.ts";
 import { narrowed, onlyMcpServers } from "./botTools.ts";
 
@@ -172,6 +185,123 @@ it("walls on walls only narrow: a server is allowed only if both allow it", () =
   assert.notProperty(both.mcpServers, "*allowed:search");
 });
 
+/** The orchestrator's and project's tools, called from a thread with these switches; what reached the services. */
+const fromThread = (toolOverrides: ThreadToolOverrides | undefined) => {
+  const reached: Array<string> = [];
+  const threadId = ThreadId.make("thread:bot");
+  const record = (what: string) => () => Effect.sync(() => void reached.push(what)) as never;
+  const layer = Layer.mergeAll(
+    McpToolAccess.HandlersLayer.layer(OrchestratorHandlers.layer),
+    McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer),
+  ).pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        Layer.succeed(McpInvocationContext.McpInvocationContext, {
+          environmentId: EnvironmentId.make("env"),
+          requestNamespace: "provider:bot",
+          thread: {
+            threadId,
+            providerSessionId: "provider:bot",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration" as const]),
+          issuedAt: 0,
+        }),
+        Layer.mock(ThreadManagement.ThreadManagementService)({
+          getThreadShell: (id) => Effect.succeed({ ...liveThreadShell(id), toolOverrides }),
+        }),
+        Layer.mock(OrchestratorMcpService.OrchestratorMcpService)({
+          scheduleTask: record("schedule"),
+          updateScheduledTask: record("update"),
+          delegateTask: record("delegate"),
+        }),
+        Layer.mock(PeerForwarding.PeerForwarding)({
+          call: () =>
+            Effect.sync(() => {
+              reached.push("forward");
+              return { threadId: "thread-there" };
+            }) as never,
+        }),
+      ),
+    ),
+  );
+  const call = (toolkit: "orchestrator" | "project", name: string, args: object) => {
+    // Typed as run: the tools declare services these calls never reach, and one reached unprovided dies the test.
+    const handled = (toolkit === "orchestrator"
+      ? Effect.flatMap(OrchestratorToolkit, (tools) =>
+          tools.handle(name as "schedule_task", args as never),
+        )
+      : Effect.flatMap(ProjectToolkit, (tools) =>
+          tools.handle(name as "t3_thread_launch", args as never),
+        )) as unknown as Effect.Effect<Stream.Stream<{ readonly result: unknown }, Error>, Error>;
+    return handled.pipe(
+      Effect.flatMap((stream) => Stream.runCollect(stream)),
+      Effect.map(
+        (results) => (results.at(-1)?.result as { readonly code?: string } | undefined)?.code,
+      ),
+      Effect.orElseSucceed(() => undefined),
+      Effect.provide(layer),
+    );
+  };
+  return { reached, call };
+};
+
+it.effect("a walled thread starts nothing that would run without its wall", () =>
+  Effect.gen(function* () {
+    const hourly = { prompt: "Check.", schedule: { type: "interval", everyMs: 3_600_000 } };
+    const elsewhere = "env-other";
+    const walled = fromThread(onlyMcpServers({ mcpServers: servers }, ["github"]));
+    const refused = [
+      // Another project, binding left unset: its runs would be new threads there, with no wall.
+      yield* walled.call("orchestrator", "schedule_task", {
+        ...hourly,
+        projectId: "project:other",
+      }),
+      yield* walled.call("orchestrator", "schedule_task", {
+        ...hourly,
+        bindToCurrentThread: false,
+      }),
+      yield* walled.call("orchestrator", "schedule_task", {
+        scheduledTaskId: "task-1",
+        prompt: "Widen.",
+      }),
+      yield* walled.call("orchestrator", "delegate_task", {
+        task: "Go.",
+        target: { environmentId: elsewhere },
+      }),
+      yield* walled.call("project", "t3_thread_launch", {
+        title: "Go",
+        message: "Go.",
+        environmentId: elsewhere,
+      }),
+    ];
+    assert.deepStrictEqual(refused, Array(5).fill("capability_denied"));
+    // Work that keeps the wall goes ahead: a task bound to the thread, a child here.
+    yield* walled.call("orchestrator", "schedule_task", hourly);
+    yield* walled.call("orchestrator", "delegate_task", { task: "Go." });
+    assert.deepStrictEqual(walled.reached, ["schedule", "delegate"]);
+    // A thread without a wall is as before.
+    const open = fromThread(undefined);
+    yield* open.call("orchestrator", "schedule_task", { ...hourly, projectId: "project:other" });
+    yield* open.call("orchestrator", "schedule_task", { ...hourly, bindToCurrentThread: false });
+    yield* open.call("orchestrator", "schedule_task", {
+      scheduledTaskId: "task-1",
+      prompt: "Widen.",
+    });
+    yield* open.call("orchestrator", "delegate_task", {
+      task: "Go.",
+      target: { environmentId: elsewhere },
+    });
+    yield* open.call("project", "t3_thread_launch", {
+      title: "Go",
+      message: "Go.",
+      environmentId: elsewhere,
+    });
+    assert.deepStrictEqual(open.reached, ["schedule", "schedule", "update", "delegate", "forward"]);
+  }),
+);
+
 // The orchestrator as upstream's control-reads test builds it: a database in memory, no provider process.
 const orchestratorLayer = (() => {
   const instanceId = ProviderInstanceId.make("codex");
@@ -241,4 +371,60 @@ it.effect("a client's new switches narrow a walled thread's wall, and never drop
       ["*allowed:github", true],
     ]);
   }).pipe(Effect.provide(orchestratorLayer)),
+);
+
+/** ThreadHandoff's `start` for a thread with these switches: built with stand-ins, none of them asked before its checks. */
+const moveThread = (toolOverrides: ThreadToolOverrides | undefined) =>
+  Effect.gen(function* () {
+    const handoff = yield* ThreadHandoff.ThreadHandoff;
+    return yield* handoff
+      .start({
+        threadId: ThreadId.make("thread:bot"),
+        environmentId: EnvironmentId.make("env-other"),
+      })
+      .pipe(
+        Effect.flip,
+        Effect.map((error) => error.message),
+      );
+  }).pipe(
+    Effect.provide(
+      ThreadHandoff.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(ThreadManagement.ThreadManagementService)({
+              getThreadRecords: (threadId) =>
+                Effect.succeed({
+                  thread: { ...liveThreadShell(threadId), toolOverrides, archivedAt: null },
+                  runs: [],
+                } as never),
+            }),
+            Layer.mock(PeerLinks.PeerLinks)({ list: Effect.succeed([]) }),
+            Layer.mock(Environment.ServerEnvironment)({
+              getEnvironmentId: Effect.succeed(EnvironmentId.make("env")),
+            }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
+            Layer.mock(Projects.ProjectService)({}),
+            Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({}),
+            Layer.mock(PeerForwarding.PeerForwarding)({}),
+            Layer.mock(HandoffGit.HandoffGit)({}),
+            Layer.mock(TaskFolders.TaskFolders)({}),
+            FetchHttpClient.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+    ),
+    Effect.scoped,
+  );
+
+it.effect("a walled thread isn't moved to a linked machine, where its wall wouldn't follow", () =>
+  Effect.gen(function* () {
+    assert.include(
+      yield* moveThread(onlyMcpServers({ mcpServers: servers }, ["github"])),
+      "MCP servers were limited",
+    );
+    // One without a wall goes on to the move's own checks.
+    assert.strictEqual(yield* moveThread(undefined), "That environment is not linked.");
+  }),
 );

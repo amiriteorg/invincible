@@ -45,6 +45,7 @@ import * as TaskFolders from "../../workspace/TaskFolders.ts";
 import { projectFolders } from "../../workspace/WorkspaceFolders.ts";
 import * as PeerForwarding from "../PeerForwarding.ts";
 import * as PeerLinks from "../PeerLinks.ts";
+import { isLimitedAtLaunch, LIMITED_MOVE } from "../../fork/botTools.ts";
 import * as HandoffGit from "./HandoffGit.ts";
 
 /** What the thread there starts with, unless the move names its own. */
@@ -1005,6 +1006,10 @@ const make = Effect.gen(function* () {
       // Moving on over a broader link would shed the limit this thread arrived with.
       if (thread.linkOrigin !== undefined && linkOriginIsFenced(thread.linkOrigin)) {
         return yield* new ThreadHandoffError({ reason: "refused", message: STILL_FENCED });
+      }
+      // Fork: a walled thread's wall wouldn't travel with it (apps/server/src/fork/botTools.ts).
+      if (isLimitedAtLaunch(thread.toolOverrides)) {
+        return yield* new ThreadHandoffError({ reason: "refused", message: LIMITED_MOVE });
       }
       const current = thread.handoff?.state ?? null;
       if (current === "pending" || current === "departing" || current === "departed") {

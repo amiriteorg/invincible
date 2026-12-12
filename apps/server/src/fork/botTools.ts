@@ -1,8 +1,13 @@
 import { OrchestratorMcpFailure, type ThreadToolOverrides } from "@t3tools/contracts";
 import { applyThreadToolOverrides as applyOverrides } from "@t3tools/shared/agentTools";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import { enforcesTools, toolsRefusal } from "../../../../fork/workflows/lib/bot.mjs";
+import { loadCaller } from "../mcp/threadAccess.ts";
+import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as ServerSettings from "../serverSettings.ts";
 
 // A tool wall lives in a thread's own switches, under names no server can have (they start with a letter), so
 // upstream's resolution skips them and they travel with the switches to every thread that copies them.
@@ -12,6 +17,11 @@ const ALLOWED = "*allowed:";
 
 const isWalled = (overrides: ThreadToolOverrides | undefined) =>
   overrides?.mcpServers?.[LIMITED_AT_LAUNCH] === false;
+/** Whether a thread's switches carry a wall: for the checks outside this file that refuse it something. */
+export const isLimitedAtLaunch = isWalled;
+/** A move to a linked machine imports a thread without its switches, so a walled one isn't moved. */
+export const LIMITED_MOVE =
+  "This thread's MCP servers were limited when it started, and a move to another machine wouldn't carry that limit.";
 
 const allowedOf = (overrides: ThreadToolOverrides | undefined) =>
   new Set(
@@ -94,6 +104,57 @@ export const refuseLimitedThread = (
       )
     : Effect.void;
 
+const startsUnwalled = (what: string) =>
+  new OrchestratorMcpFailure({
+    code: "capability_denied",
+    message: `This thread's MCP servers were limited when it started, so it can't ${what}: that would run without its limit.`,
+  });
+
+/**
+ * `schedule_task` from a walled thread: only a task bound to the thread itself, which keeps its wall. A saved task
+ * carries no switches, so one that starts a new thread would start it unwalled. Changing a saved task is refused.
+ */
+export const refuseLimitedSchedule = Effect.fn("botTools.refuseLimitedSchedule")(function* (
+  input:
+    | {
+        readonly bindToCurrentThread?: boolean | undefined;
+        readonly projectId?: string | undefined;
+      }
+    | "update",
+) {
+  const { caller } = yield* loadCaller();
+  if (caller === undefined || !isWalled(caller.toolOverrides)) return;
+  if (
+    input === "update" ||
+    input.bindToCurrentThread === false ||
+    (input.projectId !== undefined && input.projectId !== caller.projectId)
+  )
+    return yield* startsUnwalled("schedule a task that starts a new thread or change one");
+});
+
+/** Work a walled thread sends to a linked machine starts there with no wall, so it isn't sent. */
+export const refuseLimitedRemote = Effect.fn("botTools.refuseLimitedRemote")(function* (
+  scope: McpInvocationContext.McpInvocationScope,
+  environmentId: string | undefined,
+) {
+  if (
+    environmentId === undefined ||
+    PeerForwarding.remoteTarget(scope, environmentId as never) === undefined
+  )
+    return;
+  const { caller } = yield* loadCaller();
+  if (caller !== undefined && isWalled(caller.toolOverrides))
+    return yield* startsUnwalled("start work on a linked machine");
+});
+
+/** A thread-starting call a walled thread would forward to a linked machine, refused before it leaves. */
+export const refuseLimitedForward = (
+  thread: { readonly toolOverrides?: ThreadToolOverrides | undefined } | undefined,
+) =>
+  isWalled(thread?.toolOverrides)
+    ? Effect.fail(startsUnwalled("start work on a linked machine"))
+    : Effect.void;
+
 /**
  * A walled thread's new switches, as `thread.tool-overrides.set` stores them: a client, such as a tools panel that knows
  * nothing of the wall, may narrow it (allowed names it leaves out, or switches off) but never drop or widen it.
@@ -146,3 +207,43 @@ export function mcpServersRefusal(
         "drop `mcpServers` or run the step on Invincible-Agent",
       );
 }
+
+/**
+ * A walled thread's work runs only on an agent that takes its MCP servers from T3 alone (`mcpServersRefusal`, which an
+ * agent it doesn't know fails too): on any other, the wall would have a hole in it. Settings that can't be read refuse.
+ */
+export const refuseLimitedAgent = Effect.fn("botTools.refuseLimitedAgent")(function* <E, R>(
+  overrides: ThreadToolOverrides | undefined,
+  instanceId: string,
+  providers: ReadonlyArray<{ readonly driver: string; readonly instanceId: string }>,
+  settings: Effect.Effect<{ readonly providerInstances: unknown }, E, R>,
+) {
+  if (!isWalled(overrides)) return;
+  const providerInstances = yield* settings.pipe(
+    Effect.map(
+      (current) => current.providerInstances as Record<string, { readonly config?: unknown }>,
+    ),
+    Effect.orElseSucceed(() => undefined),
+  );
+  const why =
+    providerInstances === undefined
+      ? "this server's settings can't be read"
+      : mcpServersRefusal(instanceId, providers, providerInstances);
+  if (why !== null)
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: `This thread's MCP servers were limited when it started, so its work can't run on that agent: ${why}.`,
+    });
+});
+
+/**
+ * This server's settings, from a tool handler whose tool doesn't declare them: a registration hands each call every
+ * service the server was built with. Not there, it fails, so `refuseLimitedAgent` refuses.
+ */
+export const settingsHere = Effect.flatMap(
+  Effect.serviceOption(ServerSettings.ServerSettingsService),
+  (service) =>
+    Option.isNone(service)
+      ? Effect.fail("no settings" as const)
+      : service.value.getSettings.pipe(Effect.mapError(() => "no settings" as const)),
+);
