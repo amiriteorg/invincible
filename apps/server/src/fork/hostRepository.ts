@@ -291,6 +291,11 @@ export const SliceMillis = Context.Reference<number>("t3/fork/hostRepository/Sli
   defaultValue: () => 10,
 });
 
+/** What a slice's time is read from (inSlices): the monotonic clock, but in tests one that counts its reads. */
+export const SliceClock = Context.Reference<() => number>("t3/fork/hostRepository/SliceClock", {
+  defaultValue: () => () => performance.now(),
+});
+
 /** A turn of the event loop: its timers and I/O run before this resumes. */
 const turn = Effect.callback<void>((resume) => {
   const immediate = setImmediate(() => resume(Effect.void));
@@ -309,11 +314,12 @@ const inSlices = <A>(steps: () => Iterator<void, A, void>) =>
     (run) =>
       Effect.gen(function* () {
         const slice = yield* SliceMillis;
+        const now = yield* SliceClock;
         for (;;) {
-          const until = performance.now() + slice;
+          const until = now() + slice;
           for (let step = run.next(); ; step = run.next()) {
             if (step.done) return step.value;
-            if (performance.now() >= until) break;
+            if (now() >= until) break;
           }
           yield* turn;
         }
