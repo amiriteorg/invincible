@@ -232,7 +232,13 @@ export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.E
         Effect.tap((caller) => assertNotLinked(caller, "start work here that is not its link's")),
         Effect.flatMap(() => handle(params)),
       ),
-    () => writingCaller,
+    // Fork: a linked machine's forge accounts aren't a walled thread's (apps/server/src/fork/botTools.ts).
+    () =>
+      writingCaller.pipe(
+        Effect.tap((caller) =>
+          refuseLimitedForward(caller.caller, "act through a linked machine's forge accounts"),
+        ),
+      ),
   );
 
 export const writesThreads = <P, A, E, R>(
