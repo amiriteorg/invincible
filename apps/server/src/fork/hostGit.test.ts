@@ -25,6 +25,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
 
 import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -43,6 +44,21 @@ import {
 } from "./hostGit.ts";
 import { hostRepositoryPath } from "./hostRepository.ts";
 import { loadRoutes, RouteOwner, RouteTop } from "./vmScope.ts";
+
+// Where /proc can't answer, as off Linux, the reads it checks fail: placement must refuse, never place unrouted.
+const proc = vi.hoisted(() => ({ answers: true }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    readlinkSync: (...args: Parameters<typeof actual.readlinkSync>) => {
+      if (!proc.answers && String(args[0]).startsWith("/proc/self/fd/")) {
+        throw Object.assign(new Error("no /proc here"), { code: "ENOENT" });
+      }
+      return actual.readlinkSync(...args);
+    },
+  };
+});
 
 const ME = process.getuid?.() ?? 0;
 // The tests' own git, found before any test puts a stand-in first on PATH: the one the VM's stand-in serves by.
@@ -3152,6 +3168,50 @@ describe("a path that isn't the kernel's never makes a call in a routed zone unr
         );
       }
     }),
+  );
+});
+
+describe("placement where /proc can't answer", () => {
+  it.effect(
+    "refuses an outside worktree, never places it unrouted: its route is told by its .git file, unchecked",
+    () =>
+      Effect.gen(function* () {
+        const w = world();
+        // A thread's worktree outside the route's folders: its route is found by the gitdir its .git file names.
+        const outside = NodePath.join(w.root, "elsewhere", "t1");
+        NodeFS.mkdirSync(NodePath.dirname(outside), { recursive: true });
+        git(w.project, "worktree", "add", "-q", "-b", "t1", outside);
+        const ran: Array<boolean> = [];
+        const exit = yield* Effect.acquireUseRelease(
+          Effect.sync(() => {
+            proc.answers = false;
+          }),
+          () =>
+            Effect.exit(
+              routedRun(
+                (input: VcsProcess.VcsProcessInput) =>
+                  Effect.sync(() => {
+                    ran.push(input.env !== undefined);
+                    return "ran";
+                  }),
+                {
+                  routeFile: w.routeFile,
+                  owner: ME,
+                  top: w.root,
+                  platform: "linux",
+                  configEnv: VcsProcess.gitConfigEnv,
+                },
+              )({ operation: "HostGit.test", command: "git", args: ["status"], cwd: outside }),
+            ),
+          () =>
+            Effect.sync(() => {
+              proc.answers = true;
+            }),
+        );
+        // Run neither unrouted nor at all: worktreeOf's checked read of its .git file refuses.
+        assert.deepStrictEqual(ran, []);
+        refusal(exit, /names nothing, not one of .*'s worktrees/);
+      }),
   );
 });
 
