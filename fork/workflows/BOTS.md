@@ -255,12 +255,15 @@ A bot keeps up to 50 lines of up to 200 characters each.
 
 ## Tools
 
-`tools` is accepted only on a bot whose agent takes its MCP servers from T3 alone: Invincible-Agent, which refuses MCP
-config of its own in ACP mode. Any other agent is treated as one that loads servers of its own until that's shown
-otherwise, so `bots.set` refuses `tools` on it rather than promise a wall it can't hold, and a workflow `agent()` step
-naming `mcpServers` on it is refused before it launches. Not enforceable yet: Claude Code (it loads its user and project
-MCP config and plugins), Antigravity (its profile's `mcp_config.json`), and Cursor, OpenCode, Pi, Kiro, Muse and other
-ACP agents, which haven't been checked.
+`tools` is accepted only on a bot whose agent holds the wall. Invincible-Agent refuses MCP config of its own in ACP
+mode. Claude Code holds it once walled (launched walled, so its switches carry the wall's marker): it opens with strict
+MCP config, so its user and project MCP config are dropped, and a hook that blocks on failure and denies any MCP call,
+plugin servers included, to a server T3 didn't pass it. Any other agent is treated as one that loads servers of its own
+until that's shown otherwise, so `bots.set` refuses `tools` on it rather than promise a wall it can't hold, and a
+workflow `agent()` step naming `mcpServers` on it is refused before it launches. Not enforceable yet: Antigravity (its
+profile's `mcp_config.json`), and Cursor, OpenCode, Pi, Kiro, Muse and other ACP agents, which haven't been checked.
+Plain MCP switches on a thread, an empty map or one server switched off, are no wall: the thread keeps its own MCP
+config, and none of a walled thread's refusals apply to it.
 
 A record may name the MCP servers its tasks get: `"tools": { "mcp": ["github", "search"] }`. The list is of MCP servers,
 not tools: the agent's own tools (files, a shell) and Invincible's built-in tools stay available whatever it says. Those
@@ -271,9 +274,13 @@ settings, and `bots.set` refuses one the project doesn't have or has turned off,
 without a word. `"mcp": []` is no servers at all. A walled thread changes no environment settings: the tools that write
 them (MCP servers, projects and their clones, the theme and preferences, linked machines, running a scheduled task now)
 are refused there. Nor does it start work its wall can't follow: a scheduled task that starts a new thread (a saved task
-carries no wall) or changes to a saved task, a launch or task sent to a linked machine, and a move of the thread there. A
+carries no wall) or changes to a saved task, a launch or task sent to a linked machine, and a move of the thread there.
+Nor does it send a forge write (a merge, a review, a comment) to a linked machine, which may be signed in to accounts it
+doesn't hold here. A
 task bound to the thread itself, and threads it starts here, keep the wall. And its work runs only on an agent that can
-hold the wall: a task, a new thread, a launch or a switch of its own agent onto any other is refused.
+hold the wall: a task, a new thread, a launch or a switch of its own agent onto any other is refused, by the tool and
+again by the orchestrator for any client's command (a queued message's edit included), and a wall isn't given to a
+thread on such an agent. A move to a linked machine asked for before the wall is refused as it leaves.
 Without `tools`, a task gets the project's servers, as before.
 
 `tools` governs the MCP servers in the project's settings only. Servers a provider loads from its own profile or config
@@ -282,9 +289,9 @@ tool-free.
 
 A walled thread writes only to threads its wall covers: those walled at least as tightly, whose allowed servers are all
 among its own (its own children are). A message, a queue edit, a switch of agent, an interrupt or any other write to an
-unwalled thread, a more widely walled one, or a thread on a linked machine is refused, since that thread would act on it
-with servers the walled one can't have. A wall isn't a sandbox, though: an agent with a full-access shell can still edit
-the server's settings files.
+unwalled thread, a more widely walled one, a thread on a linked machine, or one it can't find (gone or deleted) is
+refused, since that thread would act on it with servers the walled one can't have. Nor does it delete a saved task. A
+wall isn't a sandbox, though: an agent with a full-access shell can still edit the server's settings files.
 
 ## Spend
 

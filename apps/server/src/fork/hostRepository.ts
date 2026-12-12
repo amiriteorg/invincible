@@ -464,7 +464,9 @@ const captureOf = (gitDir: string) => {
   return made;
 };
 
-// The host repository whose capture turn the effect running holds (holdCaptureTurn): a capture there runs in it.
+// The host repository whose capture turn the effect running holds (holdCaptureTurn): a capture there runs in it. A fiber
+// forked inside that effect inherits it, so nothing on the held path may fork: a fiber outliving the effect would capture
+// as though it held a turn already let go (hostRepository.test.ts scans the path for forks).
 const HeldTurn = Context.Reference<string | null>("t3/fork/hostRepository/HeldTurn", {
   defaultValue: () => null,
 });
@@ -479,16 +481,17 @@ export const inCaptureTurn =
 
 /**
  * `effect` once it holds the capture turn of the host repository at `gitDir`, which it holds to its end, a capture there
- * running in it (inCaptureTurn). Waiting for the turn past `wait` is a timeout, and `effect` never starts.
+ * running in it (inCaptureTurn). Waiting for the turn past `wait` fails with `busy()`, never a timeout of `effect`'s own,
+ * and `effect` never starts.
  */
 export const holdCaptureTurn =
-  (gitDir: string, wait: Duration.Input) =>
+  <B>(gitDir: string, wait: Duration.Input, busy: () => B) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     Effect.scoped(
       captureOf(gitDir)
         .takeScoped(1)
         .pipe(
-          Effect.timeout(wait),
+          Effect.timeoutOrElse({ duration: wait, orElse: () => Effect.fail(busy()) }),
           Effect.andThen(Effect.provideService(effect, HeldTurn, gitDir)),
         ),
     );

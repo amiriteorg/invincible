@@ -232,7 +232,13 @@ export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.E
         Effect.tap((caller) => assertNotLinked(caller, "start work here that is not its link's")),
         Effect.flatMap(() => handle(params)),
       ),
-    () => writingCaller,
+    // Fork: a linked machine's forge accounts aren't a walled thread's (apps/server/src/fork/botTools.ts).
+    () =>
+      writingCaller.pipe(
+        Effect.tap((caller) =>
+          refuseLimitedForward(caller.caller, "act through a linked machine's forge accounts"),
+        ),
+      ),
   );
 
 export const writesThreads = <P, A, E, R>(
@@ -253,7 +259,7 @@ export const writesThreads = <P, A, E, R>(
             yield* assertSameLink(caller, target);
             // Fork: a walled thread writes only where its wall covers (apps/server/src/fork/botTools.ts).
             yield* refuseLessWalledTarget(caller.caller, target);
-          }
+          } else yield* refuseLessWalledTarget(caller.caller, null);
         }
         // Modes can rise after this check; the orchestrator rechecks under lock and records refusal before handlers wrap errors.
         const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);

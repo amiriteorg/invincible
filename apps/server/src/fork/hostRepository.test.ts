@@ -471,6 +471,26 @@ describe("the host's own repository for a routed project", () => {
       }),
   );
 
+  it("nothing on a held capture's path forks a fiber, which would inherit the turn it holds", () => {
+    // The routed capture's own modules, from baselineTurn down to the walk. Lines are read whole, so a comment naming a
+    // fork fails it too: a false alarm, never a fork missed.
+    const files = [
+      "hostCheckpoints.ts",
+      "hostRepository.ts",
+      "vmWorkTree.ts",
+      "vmScope.ts",
+      "hostGit.ts",
+    ];
+    const fork =
+      /\b(?:Effect\.fork\w*|forkDaemon|forkIn|forkScoped|runFork\w*|Fiber(?:Set|Map|Handle)\.run\w*|Effect\.run(?:Promise|Sync|Fork)\w*)\b/;
+    const forks = files.flatMap((file) =>
+      NodeFS.readFileSync(NodePath.join(import.meta.dirname, file), "utf8")
+        .split("\n")
+        .flatMap((line, at) => (fork.test(line) ? [`${file}:${at + 1}`] : [])),
+    );
+    assert.deepStrictEqual(forks, []);
+  });
+
   it.effect("a ref a capture may not write is refused, and nothing is made", () =>
     Effect.gen(function* () {
       const gitDir = hostRepositoryPath(home(), "/p");
@@ -497,6 +517,7 @@ describe("the host's own repository for a routed project", () => {
         const captured = yield* holdCaptureTurn(
           other,
           Duration.seconds(1),
+          () => "busy" as const,
         )(
           captureWorkTree({
             gitDir,
@@ -1393,6 +1414,7 @@ describe.runIf(LINUX)(
           const capturing = yield* holdCaptureTurn(
             gitDir,
             Duration.seconds(30),
+            () => "busy" as const,
           )(
             captureWorkTree({
               gitDir,

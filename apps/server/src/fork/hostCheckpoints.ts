@@ -514,6 +514,28 @@ const UNRESTORABLE =
 const BASELINE_TURN_WAIT = Duration.seconds(30);
 
 /**
+ * `capture` once it holds the capture turn of the host repository the routed `cwd` captures into, or null where `cwd` is
+ * no route's, or refused (which the routed capture says), or the zone's home isn't named.
+ */
+const inBaselineTurn = Effect.fnUntraced(function* <A, E, R>(
+  cwd: string,
+  capture: Effect.Effect<A, E, R>,
+) {
+  const place = yield* routedProjectOf(cwd);
+  const home = (yield* HostProcess.Environment).HOME;
+  if (place.kind !== "routed" || home === undefined || home === "") return null;
+  const gitDir = hostRepositoryPath(home, place.route.project);
+  // Refused, never a timeout: the checkpoint service counts a timeout as the folder's own capture being slow.
+  const busy = () =>
+    refusal(
+      "HostCheckpoints.baselineTurn",
+      cwd,
+      `the host repository's capture turn wasn't free within ${Duration.toSeconds(BASELINE_TURN_WAIT)} s: another capture of ${place.route.project} held it`,
+    );
+  return holdCaptureTurn(gitDir, BASELINE_TURN_WAIT, busy)(capture);
+});
+
+/**
  * `capture`, a baseline under the checkpoint service's deadline (CheckpointService.ts), once it holds the capture turn of
  * the host repository a routed `cwd` captures into, so another capture there spends none of that deadline. Elsewhere
  * `capture` as it is: where `cwd` is no route's, and where its place is refused, which the routed capture says.
@@ -522,12 +544,34 @@ export const baselineTurn = Effect.fn("HostCheckpoints.baselineTurn")(function* 
   cwd: string,
   capture: Effect.Effect<A, E, R>,
 ) {
-  const place = yield* routedProjectOf(cwd);
-  const home = (yield* HostProcess.Environment).HOME;
-  if (place.kind !== "routed" || home === undefined || home === "") return yield* capture;
-  const gitDir = hostRepositoryPath(home, place.route.project);
-  return yield* holdCaptureTurn(gitDir, BASELINE_TURN_WAIT)(capture);
+  return yield* (yield* inBaselineTurn(cwd, capture)) ?? capture;
 });
+
+/**
+ * A tracked repository's baseline, in the checkpoint service's batch for a thread's folders: where `cwd` is a routed
+ * project's, `capture` once it holds the capture turn, with `budget` of its own from then, as baselineTurn gives a
+ * thread's folder. Elsewhere `capture` as it is, under the batch's budget alone, as upstream runs it.
+ */
+export const repositoryBaselineTurn = Effect.fn("HostCheckpoints.repositoryBaselineTurn")(
+  function* <A, E, R>(cwd: string, capture: Effect.Effect<A, E, R>, budget: Duration.Input) {
+    return yield* (yield* inBaselineTurn(cwd, capture.pipe(Effect.timeout(budget)))) ?? capture;
+  },
+);
+
+/**
+ * The most a batch of repository baselines for `cwds` may take: `budget`, upstream's, but where one is a routed
+ * project's, its wait for the capture turn first (repositoryBaselineTurn), which a 5 s for all would cut short.
+ */
+export const repositoryBaselinesBudget = Effect.fn("HostCheckpoints.repositoryBaselinesBudget")(
+  function* (cwds: ReadonlyArray<string>, budget: Duration.Input) {
+    for (const cwd of cwds) {
+      const place = yield* routedProjectOf(cwd);
+      if (place.kind === "routed")
+        return Duration.sum(BASELINE_TURN_WAIT, Duration.fromInputUnsafe(budget));
+    }
+    return Duration.fromInputUnsafe(budget);
+  },
+);
 
 /** VcsDriver's checkpoint operations, a routed project's run against the host's own repository (fork/adr/0006). */
 export const routing = Effect.fn("HostCheckpoints.routing")(function* (

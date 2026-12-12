@@ -598,11 +598,16 @@ export const layer: Layer.Layer<
               ordinalWithinScope: input.ordinalWithinScope,
             });
             if (!(yield* checkpointStore.hasCheckpointRef({ cwd, checkpointRef }))) {
-              yield* checkpointStore.captureCheckpoint({
+              // A routed repository's own 5 s starts once its host repository's capture turn is its own.
+              yield* HostCheckpoints.repositoryBaselineTurn(
                 cwd,
-                checkpointRef,
-                ...(input.excludePaths === undefined ? {} : { excludePaths: input.excludePaths }),
-              });
+                checkpointStore.captureCheckpoint({
+                  cwd,
+                  checkpointRef,
+                  ...(input.excludePaths === undefined ? {} : { excludePaths: input.excludePaths }),
+                }),
+                BASELINE_CAPTURE_BUDGET,
+              );
             }
           }
           yield* noteRepositoryState(id, { ordinal: input.ordinalWithinScope, cleanHead });
@@ -1045,6 +1050,11 @@ export const layer: Layer.Layer<
         readonly ordinalWithinScope: number;
         readonly nested: NestedScopePaths;
       }) {
+        // Upstream's 5 s, but where a routed repository may first wait out its capture turn (fork/hostCheckpoints.ts).
+        const budget = yield* HostCheckpoints.repositoryBaselinesBudget(
+          input.scopes.map((scope) => scope.cwd),
+          BASELINE_CAPTURE_BUDGET,
+        );
         const captured = yield* Effect.forEach(
           input.scopes,
           (scope) =>
@@ -1064,7 +1074,7 @@ export const layer: Layer.Layer<
               ),
             ),
           { concurrency: REPOSITORY_SCOPE_CONCURRENCY, discard: true },
-        ).pipe(Effect.timeoutOption(BASELINE_CAPTURE_BUDGET));
+        ).pipe(Effect.timeoutOption(budget));
         if (Option.isNone(captured)) {
           yield* Effect.logWarning(
             "orchestration V2 repository baselines ran out of time; the rest start without one",

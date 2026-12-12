@@ -1,6 +1,6 @@
 // An agent step naming its MCP servers (`mcpServers`) launches its new thread with every other server the project has
-// turned off (apps/server/src/fork/botTools.ts), on an agent that takes its MCP servers from T3 alone; on any other it's
-// refused before launch. One that names none launches as before.
+// turned off (apps/server/src/fork/botTools.ts), on an agent whose MCP wall holds; on any other it's refused before
+// launch. One that names none launches as before.
 import {
   DEFAULT_SERVER_SETTINGS,
   ProjectId,
@@ -30,7 +30,7 @@ import { WorkflowForge, unavailable } from "./WorkflowForge.ts";
 const projectId = ProjectId.make("project-1");
 
 it.effect(
-  "a launch naming its MCP servers turns the project's others off on Invincible-Agent, is refused on Claude Code, and one naming none launches as before",
+  "a launch naming its MCP servers turns the project's others off on Invincible-Agent and Claude Code, is refused on Antigravity, and one naming none launches as before",
   () =>
     Effect.gen(function* () {
       const launched: Array<Record<string, unknown>> = [];
@@ -63,6 +63,10 @@ it.effect(
                 {
                   driver: ProviderDriverKind.make("acpRegistry"),
                   instanceId: ProviderInstanceId.make("ia"),
+                },
+                {
+                  driver: ProviderDriverKind.make("antigravity"),
+                  instanceId: ProviderInstanceId.make("antigravity"),
                 },
               ] as never),
             }),
@@ -107,37 +111,42 @@ it.effect(
             })
             .pipe(Effect.exit),
         );
-      const [narrowed, refused, plain, recovered] = yield* Effect.provide(
+      const [narrowed, claude, refused, plain, recovered] = yield* Effect.provide(
         Effect.all([
           start("run-1/thread/0", "ia", ["github"]),
           start("run-1/thread/1", "claudeAgent", ["github"]),
-          start("run-1/thread/2", "claudeAgent"),
+          start("run-1/thread/2", "antigravity", ["github"]),
+          start("run-1/thread/3", "claudeAgent"),
           Effect.suspend(() => {
             alreadyStarted = true;
-            return start("run-1/thread/3", "claudeAgent", ["github"]);
+            return start("run-1/thread/4", "antigravity", ["github"]);
           }),
         ]),
         layer,
       );
-      assert.deepStrictEqual(launched[0]?.toolOverrides, {
+      const walled = {
         mcpServers: {
           search: false,
           mail: false,
           [LIMITED_AT_LAUNCH]: false,
           "*allowed:github": true,
         },
-      });
-      // Claude Code also loads MCP servers of its own: refused, and nothing launched for it.
+      };
+      assert.deepStrictEqual(launched[0]?.toolOverrides, walled);
+      assert.deepStrictEqual(launched[1]?.toolOverrides, walled);
+      // Antigravity also loads MCP servers of its own: refused, and nothing launched for it.
       assert.isTrue(Exit.isFailure(refused));
-      assert.include(String(Exit.isFailure(refused) ? refused.cause : ""), "can't be enforced");
-      assert.isFalse("toolOverrides" in (launched[1] ?? {}));
-      assert.isTrue(Exit.isFailure(narrowed) && Exit.isFailure(plain));
+      const why = String(Exit.isFailure(refused) ? refused.cause : "");
+      assert.include(why, "can't be enforced");
+      assert.include(why, "run the step on Invincible-Agent or Claude Code");
+      assert.isFalse("toolOverrides" in (launched[2] ?? {}));
+      assert.isTrue(Exit.isFailure(narrowed) && Exit.isFailure(claude) && Exit.isFailure(plain));
       // A step asked for again after its thread was accepted goes on to recover that turn, not to be refused.
       assert.isTrue(Exit.isFailure(recovered));
       assert.notInclude(
         String(Exit.isFailure(recovered) ? recovered.cause : ""),
         "can't be enforced",
       );
-      assert.strictEqual(launched.length, 3);
+      assert.strictEqual(launched.length, 4);
     }),
 );

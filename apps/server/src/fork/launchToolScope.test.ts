@@ -74,7 +74,7 @@ const machine = (launched: Array<ThreadLaunch.ThreadLaunchInput>) =>
             mail: { enabled: true, transport: http },
             off: { enabled: false, transport: http },
           },
-          // Invincible-Agent takes its MCP servers from T3 alone, so a wall holds on it; Claude Code doesn't (yet).
+          // A wall holds on Invincible-Agent (its MCP servers are T3's alone); Antigravity loads servers of its own.
           providerInstances: {
             ia: { driver: "acpRegistry", config: { agentId: "invincible-agent" } },
           },
@@ -82,7 +82,7 @@ const machine = (launched: Array<ThreadLaunch.ThreadLaunchInput>) =>
         Layer.mock(ProviderRegistry.ProviderRegistry)({
           getProviders: Effect.succeed([
             agent("ia", "acpRegistry", "ia-model"),
-            agent("claudeAgent", "claudeAgent", "claude-opus"),
+            agent("antigravity", "antigravity", "gemini"),
           ]),
           refreshWorkspaceSnapshot: () => Effect.succeed([]),
         }),
@@ -189,7 +189,7 @@ const call = (
   );
 
 const model = { instanceId: ProviderInstanceId.make("ia"), model: "ia-model" };
-const claude = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-opus" };
+const antigravity = { instanceId: ProviderInstanceId.make("antigravity"), model: "gemini" };
 const launch = { projectId, title: "Audit", message: "Audit it.", modelSelection: model };
 const scoped = (args: Record<string, unknown>, names: ReadonlyArray<string> = ["github"]) => ({
   launch: args,
@@ -373,17 +373,17 @@ it.effect("a launch behind a wall runs only on an agent that holds it", () => {
     client: undefined,
   };
   return Effect.gen(function* () {
-    const scopedOnClaude = yield* call(
+    const scopedOnAntigravity = yield* call(
       caller("full-access"),
       LaunchToolScope.SCOPED_LAUNCH_TOOL,
-      scoped({ ...launch, modelSelection: claude }),
+      scoped({ ...launch, modelSelection: antigravity }),
     );
-    assert.strictEqual(scopedOnClaude.refused?.code, "capability_denied");
-    const childOnClaude = yield* call(fromWalledThread, "t3_thread_launch", {
+    assert.strictEqual(scopedOnAntigravity.refused?.code, "capability_denied");
+    const childOnAntigravity = yield* call(fromWalledThread, "t3_thread_launch", {
       ...launch,
-      modelSelection: claude,
+      modelSelection: antigravity,
     });
-    assert.strictEqual(childOnClaude.refused?.code, "capability_denied");
+    assert.strictEqual(childOnAntigravity.refused?.code, "capability_denied");
     assert.deepStrictEqual(launched, []);
     // On Invincible-Agent the child starts, behind its caller's wall.
     const child = yield* call(fromWalledThread, "t3_thread_launch", launch);

@@ -94,6 +94,7 @@ export function isBotReport(text: string): boolean;
 export function normalizeProjectPath(project: string): string;
 export function sameProject(a: string, b: string): boolean;
 export function enforcesTools(provider: ResolvedBotProvider): boolean;
+export const WALL_HOLDER_NAMES: string;
 export function toolsRefusal(instanceId: string, driver: string, remedy: string): string;
 export function agentDriverProblems(
   bot: BotRecord,

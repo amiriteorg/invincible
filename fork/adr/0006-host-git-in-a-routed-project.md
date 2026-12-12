@@ -178,7 +178,9 @@ names. PR 1 pins each of these with a test.
   4. **The workflows**: `host-git.mjs` fetches into the host's repository and pushes from it; worktrees and merges run
      in the VM, with checks (sandbox step 4). Their host git turns off each hook a config names, as T3's does
      ([CodeRabbit on #199](https://github.com/amiriteorg/invincible/pull/199#discussion_r4880713472)).
-  5. **The gate**: 2b's refusals narrowed to what the host still reads, and `HOST_HARDENED` set.
+  5. **The gate**: 2b's refusals narrowed to what the host still reads, and `HOST_HARDENED` set. It opens only once
+     #258's follow-up has merged: a routed repository's baseline in a thread's batch (a task folder's checkout) keeps
+     its own 5 s after its capture turn, which no route reaches until then.
 
 ## Known limits
 
@@ -228,8 +230,13 @@ names. PR 1 pins each of these with a test.
 - Captures into one host repository take turns, so a baseline, the snapshot a thread's turn starts from, can queue
   behind a sibling worktree's capture. Its 5 s, the checkpoint service's, starts once it has its capture turn
   (`baselineTurn`), which it waits for at most 30 s: a routed thread's first turn can start that much later, as
-  upstream's baseline waits, with no bound, for a capture holding its folder's lock. Past 30 s the baseline times out,
-  and the thread's turn starts without one.
+  upstream's baseline waits, with no bound, for a capture holding its folder's lock. Past 30 s the baseline is refused,
+  and the thread's turn starts without one. It's a refusal, not a timeout: the checkpoint service counts a timeout as
+  the folder's own capture being slow, and after two it skips the folder's baselines. As on any failure but a timeout,
+  the service resets that count on a refusal, so one between two timeouts puts the skip off: keeping the count would be
+  a third upstream edit, for a corner case. A routed repository baselined in a thread's batch (a task folder's
+  checkout) gets the same 5 s of its own after its turn (`repositoryBaselineTurn`), and that batch's budget grows by the
+  turn's 30 s wait: upstream's 5 s for all would cut it short while it queues.
 - A routed checkpoint's diff reads no user config, as the host repository's git reads none: a user's `diff.context`
   or `diff.algorithm` shows in an unrouted project's diff, not in a routed one's.
 - A route turned on leaves the project's earlier checkpoints where they were, in its own `.git`, which a routed diff
