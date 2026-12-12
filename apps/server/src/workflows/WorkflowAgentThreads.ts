@@ -32,6 +32,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { mcpServersRefusal, onlyMcpServers } from "../fork/botTools.ts";
+import { ClaudeManagedMcpConfig } from "../fork/claudeMcpWall.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 import {
@@ -243,6 +244,7 @@ const make = Effect.gen(function* () {
               modelSelection.instanceId,
               yield* providers.getProviders,
               defaults.providerInstances,
+              yield* ClaudeManagedMcpConfig,
             );
       if (refused !== null) {
         // A step asked for again after a crash finds the thread it started: the launch recovers that turn.

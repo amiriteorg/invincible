@@ -27,6 +27,7 @@ import * as TurnItemPositionStore from "../orchestration-v2/TurnItemPositionStor
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as UsageService from "../usage/UsageService.ts";
+import { ClaudeManagedMcpConfig } from "../fork/claudeMcpWall.ts";
 
 export const ThreadUsage = Schema.Struct({
   turns: Schema.Number,
@@ -63,6 +64,8 @@ export interface WorkflowThreadPostInput {
 export interface WorkflowProviderInfo {
   readonly driver: string;
   readonly acpAgentId: string | null;
+  /** Whether this server's host has administrator-managed Claude MCP config (`ClaudeManagedMcpConfig`). */
+  readonly managedMcpConfig?: boolean;
 }
 
 export class WorkflowThreads extends Context.Service<
@@ -355,7 +358,11 @@ export const make = Effect.gen(function* () {
           }
         }
       }
-      return { driver: match.driver, acpAgentId } satisfies WorkflowProviderInfo;
+      return {
+        driver: match.driver,
+        acpAgentId,
+        managedMcpConfig: yield* ClaudeManagedMcpConfig,
+      } satisfies WorkflowProviderInfo;
     }),
   });
 });

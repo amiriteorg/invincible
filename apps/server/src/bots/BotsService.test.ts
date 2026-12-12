@@ -43,6 +43,7 @@ import * as RpcTest from "effect/rpc/RpcTest";
 
 import { dayOf, projectTag } from "../../../../fork/workflows/lib/bot.mjs";
 import * as RpcAuthorization from "../auth/RpcAuthorization.ts";
+import { ClaudeManagedMcpConfig } from "../fork/claudeMcpWall.ts";
 import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -517,11 +518,20 @@ describe("BotsService", () => {
             tools: { mcp },
           });
           // Claude Code holds the wall too: strict MCP config and a hook that denies servers T3 didn't pass.
-          const claude = yield* bots.set({
+          const onClaude = {
             name: "docs",
             record: record(["github"], "claudeAgent", "claude-sonnet-4-5"),
-          });
+          };
+          const claude = yield* bots
+            .set(onClaude)
+            .pipe(Effect.provideService(ClaudeManagedMcpConfig, false));
           assert.deepStrictEqual(claude.bot.tools, { mcp: ["github"] });
+          // But not on a host whose administrator-managed MCP config forbids the strict config the wall needs.
+          const managed = yield* Effect.flip(
+            bots.set(onClaude).pipe(Effect.provideService(ClaudeManagedMcpConfig, true)),
+          );
+          assert.include(managed.message, "tools can't be enforced");
+          assert.include(managed.message, "managed-mcp.json");
           const unknown = yield* Effect.flip(bots.set({ name: "docs", record: record(["drive"]) }));
           assert.include(unknown.message, "drive");
           const off = yield* Effect.flip(bots.set({ name: "docs", record: record(["mail"]) }));

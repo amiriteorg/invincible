@@ -59,6 +59,7 @@ import * as WorkflowRuntime from "../workflows/WorkflowRuntime.ts";
 import { prefixUpperBound } from "../workflows/WorkflowStore.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import * as WorkflowThreads from "../workflows/WorkflowThreads.ts";
+import { ClaudeManagedMcpConfig } from "../fork/claudeMcpWall.ts";
 
 const BOTS_PREFIX = "bots/";
 const BOTS_END = prefixUpperBound(BOTS_PREFIX);
@@ -380,7 +381,7 @@ const make = Effect.gen(function* () {
         acpAgentId = trimmed.length > 0 ? trimmed : null;
       }
     }
-    return { driver: match.driver, acpAgentId };
+    return { driver: match.driver, acpAgentId, managedMcpConfig: yield* ClaudeManagedMcpConfig };
   });
 
   const resolveNonCodexModel = Effect.fn("BotsService.resolveNonCodexModel")(function* (

@@ -31,6 +31,7 @@ import * as TurnItemPositionStore from "../orchestration-v2/TurnItemPositionStor
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { ClaudeManagedMcpConfig } from "../fork/claudeMcpWall.ts";
 import * as UsageService from "../usage/UsageService.ts";
 import * as WorkflowThreads from "./WorkflowThreads.ts";
 
@@ -635,14 +636,22 @@ it.effect(
         );
 
         // provider() resolves managed acpRegistry agentId while treating local commands as unmanaged.
-        assert.deepStrictEqual(yield* service.provider("managed-inv"), {
+        const providerOn = (instanceId: string, managedMcpConfig: boolean) =>
+          service
+            .provider(instanceId)
+            .pipe(Effect.provideService(ClaudeManagedMcpConfig, managedMcpConfig));
+        assert.deepStrictEqual(yield* providerOn("managed-inv", false), {
           driver: "acpRegistry",
           acpAgentId: "invincible-agent",
+          managedMcpConfig: false,
         });
-        assert.deepStrictEqual(yield* service.provider("local-inv"), {
+        assert.deepStrictEqual(yield* providerOn("local-inv", false), {
           driver: "acpRegistry",
           acpAgentId: null,
+          managedMcpConfig: false,
         });
+        // It carries this server's host fact on administrator-managed Claude MCP config, which enforcesTools reads.
+        assert.strictEqual((yield* providerOn("managed-inv", true))?.managedMcpConfig, true);
         assert.strictEqual(yield* service.provider("missing"), null);
       }).pipe(Effect.provide(sinkLayer));
     }),

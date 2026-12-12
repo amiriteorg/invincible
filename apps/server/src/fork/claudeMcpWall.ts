@@ -1,5 +1,9 @@
+// @effect-diagnostics nodeBuiltinImport:off -- every wall check reads the host's managed MCP config without a service.
+import * as NodeFS from "node:fs";
 import type { HookCallback, HookJSONOutput } from "@anthropic-ai/claude-agent-sdk";
 import type { ThreadToolOverrides } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Context from "effect/Context";
 
 import { isLimitedAtLaunch } from "./botTools.ts";
 
@@ -57,3 +61,23 @@ export function claudeMcpWall(
 ): ReadonlyArray<string> | undefined {
   return isLimitedAtLaunch(toolOverrides) ? Object.keys(passed ?? {}) : undefined;
 }
+
+// Upstream's paths, as ClaudeHome.ts's hasClaudeManagedMcpConfig reads them.
+const managedMcpConfigPath = (platform: string) =>
+  platform === "darwin"
+    ? "/Library/Application Support/ClaudeCode/managed-mcp.json"
+    : platform === "win32"
+      ? "C:\\Program Files\\ClaudeCode\\managed-mcp.json"
+      : "/etc/claude-code/managed-mcp.json";
+
+/**
+ * Whether this server's host has administrator-managed Claude MCP config, which makes Claude reject the strict MCP
+ * config a wall needs: there, Claude holds no wall (`enforcesTools`). Read from the server's own host, never a client.
+ */
+export const ClaudeManagedMcpConfig = Context.Reference<boolean>(
+  "t3/fork/claudeMcpWall/ManagedMcpConfig",
+  {
+    defaultValue: () =>
+      NodeFS.existsSync(managedMcpConfigPath(HostProcess.Platform.defaultValue())),
+  },
+);

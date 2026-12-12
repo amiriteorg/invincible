@@ -23,6 +23,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { LIMITED_AT_LAUNCH } from "../fork/botTools.ts";
+import { ClaudeManagedMcpConfig } from "../fork/claudeMcpWall.ts";
 import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
 import { WorkflowAgents } from "./WorkflowAgents.ts";
 import { WorkflowForge, unavailable } from "./WorkflowForge.ts";
@@ -121,7 +122,15 @@ it.effect(
             alreadyStarted = true;
             return start("run-1/thread/4", "antigravity", ["github"]);
           }),
-        ]),
+        ]).pipe(Effect.provideService(ClaudeManagedMcpConfig, false)),
+        layer,
+      );
+      // On a host whose administrator-managed MCP config forbids strict, Claude holds no wall: refused.
+      alreadyStarted = false;
+      const managed = yield* Effect.provide(
+        start("run-1/thread/5", "claudeAgent", ["github"]).pipe(
+          Effect.provideService(ClaudeManagedMcpConfig, true),
+        ),
         layer,
       );
       const walled = {
@@ -147,6 +156,8 @@ it.effect(
         String(Exit.isFailure(recovered) ? recovered.cause : ""),
         "can't be enforced",
       );
+      assert.isTrue(Exit.isFailure(managed));
+      assert.include(String(Exit.isFailure(managed) ? managed.cause : ""), "managed-mcp.json");
       assert.strictEqual(launched.length, 4);
     }),
 );

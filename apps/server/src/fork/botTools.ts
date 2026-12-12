@@ -7,7 +7,9 @@ import {
   enforcesTools,
   toolsRefusal,
   WALL_HOLDER_NAMES,
+  wallRefusalReason,
 } from "../../../../fork/workflows/lib/bot.mjs";
+import { ClaudeManagedMcpConfig } from "./claudeMcpWall.ts";
 import { loadCaller } from "../mcp/threadAccess.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -223,12 +225,13 @@ export function keptWall(
   };
 }
 
-/** Whether the agent holds the wall (`enforcesTools`); its driver when it doesn't. */
+/** Whether the agent holds the wall (`enforcesTools`); its driver, and why not, when it doesn't. */
 function holding(
   instanceId: string,
   providers: ReadonlyArray<{ readonly driver: string; readonly instanceId: string }>,
   providerInstances: Readonly<Record<string, { readonly config?: unknown } | undefined>>,
-): "holds" | "unknown" | { readonly driver: string } {
+  managedMcpConfig: boolean,
+): "holds" | "unknown" | { readonly driver: string; readonly reason: string } {
   const provider = providers.find((candidate) => String(candidate.instanceId) === instanceId);
   if (provider === undefined) return "unknown";
   const config = providerInstances[instanceId]?.config as
@@ -240,9 +243,10 @@ function holding(
     typeof config?.agentId === "string"
       ? config.agentId.trim() || null
       : null;
-  return enforcesTools({ driver: provider.driver, acpAgentId })
+  const resolved = { driver: provider.driver, acpAgentId, managedMcpConfig };
+  return enforcesTools(resolved)
     ? "holds"
-    : { driver: String(provider.driver) };
+    : { driver: String(provider.driver), reason: wallRefusalReason(resolved) };
 }
 
 /**
@@ -253,14 +257,16 @@ export function mcpServersRefusal(
   instanceId: string,
   providers: ReadonlyArray<{ readonly driver: string; readonly instanceId: string }>,
   providerInstances: Readonly<Record<string, { readonly config?: unknown } | undefined>>,
+  managedMcpConfig: boolean,
 ): string | null {
-  const found = holding(instanceId, providers, providerInstances);
+  const found = holding(instanceId, providers, providerInstances, managedMcpConfig);
   if (found === "holds") return null;
   if (found === "unknown") return `agent "${instanceId}" is not configured on this server`;
   return toolsRefusal(
     instanceId,
     found.driver,
     `drop \`mcpServers\` or run the step on ${WALL_HOLDER_NAMES}`,
+    found.reason,
   );
 }
 
@@ -324,15 +330,18 @@ const limitedAgentRefusal = Effect.fn("botTools.limitedAgentRefusal")(function* 
     ),
     Effect.orElseSucceed(() => undefined),
   );
+  const managedMcpConfig = yield* ClaudeManagedMcpConfig;
   const found =
-    providerInstances === undefined ? "unread" : holding(instanceId, providers, providerInstances);
+    providerInstances === undefined
+      ? "unread"
+      : holding(instanceId, providers, providerInstances, managedMcpConfig);
   if (found === "holds") return null;
   const why =
     found === "unread"
       ? "this server's settings can't be read, so no agent can be shown to hold it"
       : found === "unknown"
         ? `agent "${instanceId}" isn't configured on this server`
-        : `agent "${instanceId}" (driver "${found.driver}") can load MCP servers of its own`;
+        : `agent "${instanceId}" (driver "${found.driver}"): ${found.reason}`;
   return `${LIMITED_AGENT_PREFIX}${WALL_HOLDER_NAMES} can hold that limit: ${why}. Run this thread's work on ${WALL_HOLDER_NAMES}.`;
 });
 
