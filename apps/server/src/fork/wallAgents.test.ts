@@ -208,11 +208,12 @@ it.effect(
     }),
 );
 
-// The orchestrator as upstream's control-reads test builds it: a database in memory, no provider process.
+// The orchestrator as upstream's control-reads test builds it: a database in memory, no provider process, and its
+// agent on Invincible-Agent, as a walled thread's must be.
 const orchestratorLayer = (() => {
   const adapter = {
-    instanceId: codex,
-    driver: ProviderDriverKind.make("codex"),
+    instanceId: ia,
+    driver: ProviderDriverKind.make("acpRegistry"),
     getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
     openSession: () => Effect.die("No provider process needed"),
@@ -225,7 +226,15 @@ const orchestratorLayer = (() => {
     ProviderReplayHarness.layerWithRegistry(
       { name: "wall-agents" },
       ProviderAdapterRegistry.layerFromAdapters([adapter]),
-      { databaseLayer: database, runEffectWorker: false },
+      {
+        databaseLayer: database,
+        runEffectWorker: false,
+        settings: {
+          providerInstances: {
+            ia: { driver: "acpRegistry", config: { agentId: "invincible-agent" } },
+          } as never,
+        },
+      },
     ),
   );
 })();
@@ -234,7 +243,7 @@ it.effect("a walled thread's delegated task runs behind the same wall", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
-    const modelSelection = { instanceId: codex, model: "gpt-5.1-codex" };
+    const modelSelection = { instanceId: ia, model: "model" };
     yield* orchestrator.dispatch({
       type: "thread.create",
       commandId: CommandId.make("create-walled-parent"),
