@@ -435,6 +435,27 @@ describe("the host's own repository for a routed project", () => {
       }),
   );
 
+  it("nothing on a held capture's path forks a fiber, which would inherit the turn it holds", () => {
+    // The routed capture's own modules, from baselineTurn down to the walk.
+    const files = [
+      "hostCheckpoints.ts",
+      "hostRepository.ts",
+      "vmWorkTree.ts",
+      "vmScope.ts",
+      "hostGit.ts",
+    ];
+    const forks = files.flatMap((file) =>
+      NodeFS.readFileSync(NodePath.join(import.meta.dirname, file), "utf8")
+        .split("\n")
+        .flatMap((line, at) =>
+          /\b(?:Effect\.fork\w*|forkDaemon|forkIn|forkScoped|runFork\w*)\b/.test(line)
+            ? [`${file}:${at + 1}`]
+            : [],
+        ),
+    );
+    assert.deepStrictEqual(forks, []);
+  });
+
   it.effect("a ref a capture may not write is refused, and nothing is made", () =>
     Effect.gen(function* () {
       const gitDir = hostRepositoryPath(home(), "/p");

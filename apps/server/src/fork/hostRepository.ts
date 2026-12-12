@@ -455,7 +455,9 @@ const captureOf = (gitDir: string) => {
   return made;
 };
 
-// The host repository whose capture turn the effect running holds (holdCaptureTurn): a capture there runs in it.
+// The host repository whose capture turn the effect running holds (holdCaptureTurn): a capture there runs in it. A fiber
+// forked inside that effect inherits it, so nothing on the held path may fork: a fiber outliving the effect would capture
+// as though it held a turn already let go (hostRepository.test.ts scans the path for forks).
 const HeldTurn = Context.Reference<string | null>("t3/fork/hostRepository/HeldTurn", {
   defaultValue: () => null,
 });
