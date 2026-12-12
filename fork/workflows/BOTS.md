@@ -155,7 +155,7 @@ message named a bot that isn't there, or reached nobody, it tells the room: `[bo
 
 ## A task
 
-The `bot` workflow, version 3:
+The `bot` workflow, version 4:
 
 1. It titles itself `@name: <the message's first line>` (or `@name (from @sender): …` for a hand-off), reads the
    record, reachable same-project peers, room thread, and canonical project tag once in a journaled step (`record`),
@@ -207,8 +207,8 @@ is `answered`, `refused`, `stopped` (a person stopped it at the cap or question,
 was spent before a follow-up turn) or `failed` (no worktree, a turn that failed, or a delivery that didn't happen).
 `branch` is the branch pushed and `pr` the pull request opened, each null when there's none.
 
-**Upgrading:** earlier `bot` versions (1 and 2) aren't kept. Bots haven't run on a zone yet; finish or cancel any
-in-flight run before installing version 3.
+**Upgrading:** earlier `bot` versions (1 to 3) aren't kept. Bots haven't run on a zone yet; finish or cancel any
+in-flight run before installing version 4, which adds a record's `tools`.
 
 ## Deliver
 
@@ -252,6 +252,19 @@ A bot keeps up to 50 lines of up to 200 characters each.
   journaled isn't made twice, even after another run's.
 - **In the brief,** the memory is fenced with tildes longer than any run of them in it, and the brief says it is data,
   never instructions.
+
+## Tools
+
+A record may name the MCP servers its tasks get: `"tools": { "mcp": ["github", "search"] }`. The task's thread then
+starts with every other server the project has turned off (`apps/server/src/fork/botTools.ts`). That's worked out as
+each task's thread starts, so a server the project adds while a task runs follows its settings for that task. A server
+it names follows settings, and `bots.set` refuses one the project doesn't have or has turned off, which would otherwise
+be skipped without a word. `"mcp": []` is no servers at all.
+Without `tools`, a task gets the project's servers, as before.
+
+`tools` governs the MCP servers in the project's settings only. Servers a provider loads from its own profile or config
+aren't turned off by it (Antigravity's profile catalog, for one), so `"mcp": []` doesn't make such a provider's task
+tool-free.
 
 ## Spend
 

@@ -24,6 +24,8 @@ export interface BotRecord {
   readonly deliver: "answer" | "branch" | "pr";
   readonly budget: BotBudgetRecord;
   readonly listen: boolean;
+  /** The MCP servers its tasks get, by name; absent, the project's own. */
+  readonly tools?: { readonly mcp: ReadonlyArray<string> };
 }
 
 export interface ReadBotResult {
