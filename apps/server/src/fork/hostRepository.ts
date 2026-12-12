@@ -440,6 +440,17 @@ export const FETCH = [
   ["fetch.fsckObjects", "true"],
 ] as const;
 
+// One fetch into a host repository at a time: its --atomic takes each ref's lock, which another fetch would find held.
+const fetches = new Map<string, Semaphore.Semaphore>();
+
+/** `effect`, once no other fetch into the host repository at `gitDir` runs: they take turns. */
+export const oneFetchAtATime = (gitDir: string) => {
+  const known = fetches.get(gitDir);
+  const turns = known ?? Semaphore.makeUnsafe(1);
+  if (known === undefined) fetches.set(gitDir, turns);
+  return turns.withPermits(1);
+};
+
 /**
  * The VM's branches and HEAD fetched into the host's own repository at `gitDir` (refs/invz/vm/), through
  * `invz::<project>` alone: git-remote-invz in `helpers`, which runs client.py with the route file `routeFile`.
@@ -455,32 +466,35 @@ export const fetchFromVm = Effect.fnUntraced(function* (input: {
   readonly maxBytes: number;
 }) {
   const deadline = Duration.fromInputUnsafe(input.deadline);
-  const run = yield* git(
-    input.gitDir,
-    [
-      ...FETCH.flatMap(([key, value]) => ["-c", `${key}=${value}`]),
-      "fetch",
-      "--quiet",
-      "--no-tags",
-      "--no-write-fetch-head",
-      "--no-recurse-submodules",
-      // The VM's refs as one fetch: all of them updated or none, and none left that it no longer has.
-      "--atomic",
-      "--prune",
-      `invz::${input.project}`,
-      "+refs/heads/*:refs/invz/vm/heads/*",
-      // HEAD where it's born: as a pattern it matches HEAD alone (upload-pack advertises HEAD and refs/ alone), and
-      // nothing where HEAD is unborn, which a fetch of HEAD itself fails on, heads and all.
-      "+HEAD*:refs/invz/vm/HEAD*",
-    ],
-    undefined,
-    {
-      PATH: [input.helpers, (yield* HostProcess.Environment).PATH ?? "/usr/bin:/bin"].join(
-        NodePath.delimiter,
-      ),
-      INVAPP_VM_ROUTE: input.routeFile,
-      INVAPP_VM_FETCH_MAX: String(input.maxBytes),
-    },
+  // Its deadline covers its wait for another fetch into the same repository.
+  const run = yield* oneFetchAtATime(input.gitDir)(
+    git(
+      input.gitDir,
+      [
+        ...FETCH.flatMap(([key, value]) => ["-c", `${key}=${value}`]),
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-write-fetch-head",
+        "--no-recurse-submodules",
+        // The VM's refs as one fetch: all of them updated or none, and none left that it no longer has.
+        "--atomic",
+        "--prune",
+        `invz::${input.project}`,
+        "+refs/heads/*:refs/invz/vm/heads/*",
+        // HEAD where it's born: as a pattern it matches HEAD alone (upload-pack advertises HEAD and refs/ alone), and
+        // nothing where HEAD is unborn, which a fetch of HEAD itself fails on, heads and all.
+        "+HEAD*:refs/invz/vm/HEAD*",
+      ],
+      undefined,
+      {
+        PATH: [input.helpers, (yield* HostProcess.Environment).PATH ?? "/usr/bin:/bin"].join(
+          NodePath.delimiter,
+        ),
+        INVAPP_VM_ROUTE: input.routeFile,
+        INVAPP_VM_FETCH_MAX: String(input.maxBytes),
+      },
+    ),
   ).pipe(Effect.timeoutOption(deadline));
   if (Option.isNone(run)) {
     return {

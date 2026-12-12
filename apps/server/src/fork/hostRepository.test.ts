@@ -8,6 +8,7 @@ import * as NodePath from "node:path";
 import { afterAll, assert, beforeAll, describe, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Duration from "effect/Duration";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
@@ -20,6 +21,7 @@ import {
   hostRepositoryPath,
   importEntries,
   makeHostRepository,
+  oneFetchAtATime,
 } from "./hostRepository.ts";
 import { CALL_DEADLINE_MS } from "./hostGit.ts";
 import { RouteOwner, RouteTop } from "./vmScope.ts";
@@ -426,6 +428,39 @@ describe("the host's own repository for a routed project", () => {
               deletion!.close();
             }),
         );
+      }),
+  );
+
+  it.effect(
+    "fetches into one repository take turns: a second starts once the first has ended",
+    () =>
+      Effect.gen(function* () {
+        const gitDir = hostRepositoryPath(home(), "/projects/p");
+        const said: Array<string> = [];
+        const release = yield* Deferred.make<void>();
+        const first = yield* oneFetchAtATime(gitDir)(
+          Effect.gen(function* () {
+            said.push("first runs");
+            yield* Deferred.await(release);
+            said.push("first ends");
+          }),
+        ).pipe(Effect.forkChild({ startImmediately: true }));
+        const second = yield* oneFetchAtATime(gitDir)(
+          Effect.sync(() => {
+            said.push("second runs");
+          }),
+        ).pipe(Effect.forkChild({ startImmediately: true }));
+        // Another repository's fetch waits for neither.
+        yield* oneFetchAtATime(hostRepositoryPath(home(), "/projects/q"))(
+          Effect.sync(() => {
+            said.push("another runs");
+          }),
+        );
+        assert.deepStrictEqual(said, ["first runs", "another runs"]);
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(first);
+        yield* Fiber.join(second);
+        assert.deepStrictEqual(said, ["first runs", "another runs", "first ends", "second runs"]);
       }),
   );
 
