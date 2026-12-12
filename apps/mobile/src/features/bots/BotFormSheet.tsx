@@ -6,6 +6,7 @@ import {
   botProviderSupport,
   draftFromBotRecord,
   emptyBotDraft,
+  isStaleBotSave,
   type BotFormDraft,
   type BotProviderSupportOptions,
 } from "@t3tools/client-runtime/bots";
@@ -136,6 +137,10 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
     supported.find((provider) => botProviderSupport(provider, supportOptions).holdsCeiling) ??
     supported[0];
   const [draft, setDraftState] = useState<BotFormDraft | null>(null);
+  // The list's revision of the bot when its edit began: a save after someone else's is refused, and offers a reload.
+  const listedRevision = formState.kind === "form" ? formState.revision : undefined;
+  const [openedRevision, setOpenedRevision] = useState<string | undefined>(undefined);
+  const [stale, setStale] = useState(false);
   // A bot being edited fills in once the list has it; a new one starts from the first capable agent.
   const current: BotFormDraft =
     draft ??
@@ -153,7 +158,15 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
   const [error, setError] = useState<string | null>(null);
   const update = (patch: Partial<BotFormDraft>) => {
     setError(null);
+    if (draft === null) setOpenedRevision(listedRevision);
     setDraftState({ ...current, ...patch });
+  };
+  const reload = () => {
+    setDraftState(null);
+    setOpenedRevision(undefined);
+    setStale(false);
+    setError(null);
+    list.refresh();
   };
   const selectedProvider = providers.find(
     (provider) => String(provider.instanceId) === current.instanceId,
@@ -178,18 +191,25 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
       return;
     }
     setSaving(true);
-    void setBot({ environmentId, input: { name: built.name, record: built.record } }).then(
-      (result) => {
-        setSaving(false);
-        if (AsyncResult.isFailure(result)) {
-          const failure = squashAtomCommandFailure(result);
-          setError(failure instanceof Error ? failure.message : String(failure));
-          return;
-        }
-        list.refresh();
-        close();
+    const expectedRevision = draft === null ? listedRevision : openedRevision;
+    void setBot({
+      environmentId,
+      input: {
+        name: built.name,
+        record: built.record,
+        ...(name === undefined || expectedRevision === undefined ? {} : { expectedRevision }),
       },
-    );
+    }).then((result) => {
+      setSaving(false);
+      if (AsyncResult.isFailure(result)) {
+        const failure = squashAtomCommandFailure(result);
+        setStale(isStaleBotSave(failure));
+        setError(failure instanceof Error ? failure.message : String(failure));
+        return;
+      }
+      list.refresh();
+      close();
+    });
   };
 
   const remove = () => {
@@ -262,6 +282,11 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
             {error}
           </Text>
         )}
+        {stale && name !== undefined ? (
+          <ListSection>
+            <ListActionRow label={`Reload @${name}`} onPress={reload} />
+          </ListSection>
+        ) : null}
         {formState.kind !== "form" ? null : (
           <>
             {name === undefined ? (

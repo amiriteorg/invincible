@@ -98,6 +98,8 @@ export type BotFormState =
       readonly existing: BotRecordOf | null;
       readonly canSave: boolean;
       readonly canDelete: boolean;
+      /** The list's revision of the bot being edited, which `bots.set` checks so a stale save is refused. */
+      readonly revision?: string;
     };
 
 /**
@@ -125,5 +127,11 @@ export function botFormState(input: {
     return { kind: "unavailable", message: `@${input.name} is no longer in this project.` };
   }
   if (bot.record === null) return { kind: "unavailable", message: bot.problems.join(" ") };
-  return { kind: "form", existing: bot.record, canSave: canChange, canDelete: canChange };
+  return {
+    kind: "form",
+    existing: bot.record,
+    canSave: canChange,
+    canDelete: canChange,
+    ...(bot.revision === undefined ? {} : { revision: bot.revision }),
+  };
 }
