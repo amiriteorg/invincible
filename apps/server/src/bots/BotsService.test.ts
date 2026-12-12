@@ -72,6 +72,7 @@ const PROJECT_B = "/tmp/bots-service-project-b";
 
 const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
   readonly workflowsEnabled?: boolean;
+  readonly mcpServers?: ServerSettingsType["mcpServers"];
   readonly definitions?: ReadonlyArray<string>;
   readonly failOnDispatch?: (command: OrchestrationV2ServerCommand) => boolean;
   readonly onDispatch?: (command: OrchestrationV2ServerCommand) => Effect.Effect<void>;
@@ -322,6 +323,7 @@ const setup = Effect.fn("botsServiceTest.setup")(function* (options?: {
       ...(options?.providerInstances !== undefined
         ? { providerInstances: options.providerInstances }
         : {}),
+      ...(options?.mcpServers !== undefined ? { mcpServers: options.mcpServers } : {}),
     }),
   });
 
@@ -468,6 +470,36 @@ describe("BotsService", () => {
           assert.notStrictEqual(recreated, first, "a recreated bot is a new generation");
         }).pipe(Effect.provide(fullLayer));
       }).pipe(Effect.scoped),
+  );
+
+  it.effect(
+    "bots.set refuses a tool server the project doesn't have, or has off, and keeps one it does",
+    () =>
+      Effect.gen(function* () {
+        const { fullLayer } = yield* setup({
+          mcpServers: {
+            github: { enabled: true, transport: { type: "stdio", command: "github-mcp" } },
+            mail: { enabled: false, transport: { type: "stdio", command: "mail-mcp" } },
+          } as never,
+        });
+        yield* Effect.gen(function* () {
+          const bots = yield* BotsService.BotsService;
+          const record = (mcp: ReadonlyArray<string>) => ({
+            project: PROJECT_A,
+            agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true },
+            instructions: "Keep the docs right.",
+            tools: { mcp },
+          });
+          const unknown = yield* Effect.flip(bots.set({ name: "docs", record: record(["drive"]) }));
+          assert.include(unknown.message, "drive");
+          const off = yield* Effect.flip(bots.set({ name: "docs", record: record(["mail"]) }));
+          assert.include(off.message, "mail");
+          const saved = yield* bots.set({ name: "docs", record: record(["github"]) });
+          assert.deepStrictEqual(saved.bot.tools, { mcp: ["github"] });
+          const listed = yield* bots.list({ project: PROJECT_A });
+          assert.deepStrictEqual(listed.bots[0]?.record?.tools, { mcp: ["github"] });
+        }).pipe(Effect.provide(fullLayer));
+      }),
   );
 
   it.effect("lists, sets, edits, and deletes bots with today's spend and active runs", () =>

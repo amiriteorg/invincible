@@ -14,7 +14,16 @@ import { cents, costLabel, isCodex } from "./team.mjs";
 const NAME = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/u;
 const RESERVED = new Set(["all"]);
 const RECORD_KEY = /^bots\/([^/]+)$/u;
-const FIELDS = new Set(["project", "agent", "instructions", "base", "deliver", "budget", "listen"]);
+const FIELDS = new Set([
+  "project",
+  "agent",
+  "instructions",
+  "base",
+  "deliver",
+  "budget",
+  "listen",
+  "tools",
+]);
 // A base git can't read as an option, or as a path out of refs: what `git fetch origin <base>` is given.
 const BASE = /^[A-Za-z0-9_][A-Za-z0-9._/-]*$/u;
 // A mention: an @ that no word, address or path runs into, and the name after it.
@@ -167,6 +176,20 @@ export function readBot(name, raw) {
   if (raw.listen !== undefined && typeof raw.listen !== "boolean") {
     problems.push("listen is true or false");
   }
+  // The MCP servers its tasks get, by name, and no other of the project's; absent, the project's own.
+  const tools = raw.tools;
+  if (
+    tools !== undefined &&
+    !(
+      isObject(tools) &&
+      Object.keys(tools).every((key) => key === "mcp") &&
+      Array.isArray(tools.mcp) &&
+      tools.mcp.every(nonBlank) &&
+      new Set(tools.mcp).size === tools.mcp.length
+    )
+  ) {
+    problems.push('tools is { "mcp": [the names of MCP servers, each once] }');
+  }
   if (problems.length > 0) return { bot: null, problems };
   return {
     bot: {
@@ -178,6 +201,7 @@ export function readBot(name, raw) {
       deliver: raw.deliver ?? "answer",
       budget: { ...DEFAULT_BUDGET, ...budget },
       listen: raw.listen ?? true,
+      ...(tools === undefined ? {} : { tools: { mcp: [...tools.mcp] } }),
     },
     problems: [],
   };

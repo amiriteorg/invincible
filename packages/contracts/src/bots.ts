@@ -108,6 +108,10 @@ export const BotBudget = Schema.Struct({
 });
 export type BotBudget = typeof BotBudget.Type;
 
+/** The MCP servers a bot's tasks get, by name, and no other of the project's. Absent, the project's own. */
+export const BotTools = Schema.Struct({ mcp: Schema.Array(TrimmedNonEmptyString) });
+export type BotTools = typeof BotTools.Type;
+
 export const BotRecordInput = refusingUnknownFields(
   Schema.Struct({
     project: BotProjectPath,
@@ -117,6 +121,7 @@ export const BotRecordInput = refusingUnknownFields(
     deliver: Schema.optional(BotDeliver),
     budget: Schema.optional(BotBudgetInput),
     listen: Schema.optional(Schema.Boolean),
+    tools: Schema.optional(refusingUnknownFields(BotTools)),
   }),
 );
 export type BotRecordInput = typeof BotRecordInput.Type;
@@ -130,6 +135,7 @@ export const BotRecord = Schema.Struct({
   deliver: BotDeliver,
   budget: BotBudget,
   listen: Schema.Boolean,
+  tools: Schema.optional(BotTools),
 });
 export type BotRecord = typeof BotRecord.Type;
 
