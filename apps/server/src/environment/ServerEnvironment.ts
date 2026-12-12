@@ -314,6 +314,7 @@ export const make = Effect.gen(function* () {
       threadImport: true,
       launchToolScope: true,
       runScopedThreadWait: true,
+      linkThreadUsage: true,
       mcpApprovalCodes: true,
       peerLinkPairingCodes: true,
       shellThreadFamilies: true,

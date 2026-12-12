@@ -216,6 +216,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** `t3_thread_wait` with `untilDelegatedWorkSettled` names the waited run's own answer as
       `resultRun`, never a run another send started or its restart. */
   runScopedThreadWait: Schema.optionalKey(Schema.Boolean),
+  /** Fork: answers `t3_thread_usage` to a link, so a linked workflow can price a thread here. */
+  linkThreadUsage: Schema.optionalKey(Schema.Boolean),
   /** Accepts `t3_thread_import`, for threads handed off here from a linked environment. */
   threadImport: Schema.optionalKey(Schema.Boolean),
   /** Fork: accepts `t3_thread_launch_scoped` from a link, which limits the thread's MCP servers by name. */

@@ -39,6 +39,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as LaunchToolScope from "../fork/launchToolScope.ts";
+import * as PeerThreadUsage from "../fork/peerThreadUsage.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
@@ -1978,8 +1979,14 @@ export const layerMilestoneEvents = Layer.effectDiscard(
   Layer.provide(layerWebhookTransport),
 );
 
+// Fork: outside layerTools, since only a linked environment is offered it (fork/peerThreadUsage.ts).
+const layerThreadUsageToolkit = toolkitRegistration(
+  PeerThreadUsage.ThreadUsageToolkit,
+  PeerThreadUsage.layerHandlers,
+);
+
 export const layer = layerMcpTransport(
-  Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents).pipe(
+  Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents, layerThreadUsageToolkit).pipe(
     Layer.provide(ToolFailures.layer),
   ),
 );
