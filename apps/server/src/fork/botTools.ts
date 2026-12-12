@@ -150,10 +150,37 @@ export const refuseLimitedRemote = Effect.fn("botTools.refuseLimitedRemote")(fun
 /** A thread-starting call a walled thread would forward to a linked machine, refused before it leaves. */
 export const refuseLimitedForward = (
   thread: { readonly toolOverrides?: ThreadToolOverrides | undefined } | undefined,
+  what = "start work on a linked machine",
+) => (isWalled(thread?.toolOverrides) ? Effect.fail(startsUnwalled(what)) : Effect.void);
+
+/**
+ * Whether a caller's wall covers a thread it writes to: always without a wall; with one, only a thread walled at least as
+ * tightly (its allowed servers all the caller's), since what it's told it runs with its own servers.
+ */
+export const wallCovers = (
+  caller: ThreadToolOverrides | undefined,
+  target: ThreadToolOverrides | undefined,
+) => {
+  if (!isWalled(caller)) return true;
+  if (!isWalled(target)) return false;
+  const allowed = allowedOf(caller);
+  return [...allowedOf(target)].every((name) => allowed.has(name));
+};
+
+/** A walled thread's write to another thread (a message, a queue edit, its agent, …) where its wall doesn't cover it. */
+export const refuseLessWalledTarget = (
+  caller: { readonly toolOverrides?: ThreadToolOverrides | undefined } | undefined,
+  target: { readonly toolOverrides?: ThreadToolOverrides | undefined },
 ) =>
-  isWalled(thread?.toolOverrides)
-    ? Effect.fail(startsUnwalled("start work on a linked machine"))
-    : Effect.void;
+  wallCovers(caller?.toolOverrides, target.toolOverrides)
+    ? Effect.void
+    : Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message:
+            "This thread's MCP servers are limited, and that thread's aren't limited as tightly, so this thread can't write to it: what it's told would run with servers this one can't have.",
+        }),
+      );
 
 /**
  * A walled thread's new switches, as `thread.tool-overrides.set` stores them: a client, such as a tools panel that knows
