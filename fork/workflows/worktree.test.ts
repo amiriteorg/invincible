@@ -128,34 +128,57 @@ const stillRuns = (text: string) =>
     { env: { ...process.env, TEXT: text }, timeout: 5_000 },
   ).status !== 0;
 
-// Ends once the pid it's given has, by the kernel's word: a pidfd (Linux) or a kqueue's NOTE_EXIT (macOS), never
-// polled. One already gone has.
+// Says "watching" once it watches the pid it's given, then ends once that process has, by the kernel's word, never
+// polled: at its exit by a pidfd (Linux); at its reap by a kqueue (macOS), whose NOTE_EXIT can come before it's a
+// zombie, and where one that has begun to exit can't be watched at all (ESRCH: exit 3).
 const EXIT_WAITER = `import os, select, sys
 pid = int(sys.argv[1])
-try:
-    if hasattr(os, "pidfd_open"):
-        select.select([os.pidfd_open(pid)], [], [])
-    else:
-        exit = select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD, select.KQ_NOTE_EXIT)
-        select.kqueue().control([exit], 1, None)
-except ProcessLookupError:
-    pass
+if hasattr(os, "pidfd_open"):
+    try:
+        fd = os.pidfd_open(pid)
+    except ProcessLookupError:
+        fd = None
+    print("watching", flush=True)
+    if fd is not None:
+        select.select([fd], [], [])
+else:
+    NOTE_REAP = 0x10000000
+    kq = select.kqueue()
+    try:
+        kq.control([select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD, select.KQ_NOTE_EXIT | NOTE_REAP)], 0, 0)
+    except ProcessLookupError:
+        sys.exit(3)
+    print("watching", flush=True)
+    while not any(event.fflags & NOTE_REAP for event in kq.control(None, 2, None)):
+        pass
 `;
 
 /**
- * Once the process `pid` has ended: gone, or a zombie not yet reaped. Killed, it can still be exiting (`E`) after what
- * it held closes, longer under load. One that never ends fails its test at the test's timeout.
+ * The process `pid` watched for its end (EXIT_WAITER): `watching` once it is, `ended` once it's gone or a zombie. On
+ * macOS it must be watched before it's killed. One that never ends fails its test at the test's timeout.
  */
-const exited = (pid: number) =>
-  new Promise<void>((resolve, reject) => {
-    const waiter = NodeChildProcess.spawn("python3", ["-I", "-c", EXIT_WAITER, String(pid)], {
-      stdio: "ignore",
-    });
+const watchExit = (pid: number) => {
+  const waiter = NodeChildProcess.spawn("python3", ["-I", "-c", EXIT_WAITER, String(pid)], {
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  const exit = new Promise<number | null>((resolve, reject) => {
     waiter.once("error", reject);
-    waiter.once("exit", (code) =>
-      code === 0 ? resolve() : reject(new Error(`the exit waiter ended ${code}`)),
+    waiter.once("exit", resolve);
+  });
+  const watching = new Promise<void>((resolve, reject) => {
+    waiter.stdout.once("data", () => resolve());
+    exit.then(
+      (code) => reject(new Error(`the exit waiter ended ${code} before it watched`)),
+      reject,
     );
   });
+  const ended = exit.then((code) => {
+    if (code === 3) throw new Error(`${pid} had begun to exit before it was watched`);
+    if (code !== 0) throw new Error(`the exit waiter ended ${code}`);
+  });
+  ended.catch(() => undefined);
+  return { watching, ended };
+};
 
 NodeTest.test(
   "what the workflows' git started ends at its deadline with it, though a FIFO holds it",
@@ -1100,6 +1123,7 @@ NodeTest.test(
   async () => {
     const { root, project, git, cleanup } = repository();
     const { PATH: path0, GIT_SSH_COMMAND: ssh0 } = process.env;
+    let told = "";
     try {
       const origin = NodePath.join(root, "origin.git");
       git(root, "clone", "-q", "--bare", project, origin);
@@ -1140,11 +1164,12 @@ NodeTest.test(
       NodeAssert.equal(git(origin, "rev-parse", `refs/heads/${branch}`), checked);
 
       // An origin that never answers: the push stops at its deadline, and the transport it started stops with it.
-      const pidFile = NodePath.join(root, "transport.pid");
+      told = NodePath.join(root, "transport.pid");
+      NodeChildProcess.execFileSync("mkfifo", [told]);
       const stall = NodePath.join(root, "stall.sh");
       NodeFS.writeFileSync(
         stall,
-        `#!/bin/sh\necho $$ > ${JSON.stringify(pidFile)}\nexec sleep 600\n`,
+        `#!/bin/sh\necho $$ > ${JSON.stringify(told)}\nexec sleep 600\n`,
         {
           mode: 0o755,
         },
@@ -1152,13 +1177,19 @@ NodeTest.test(
       git(project, "remote", "set-url", "origin", "ssh://origin.invalid/x.git");
       git(project, "update-ref", `refs/heads/${branch}`, later);
       process.env.GIT_SSH_COMMAND = stall;
-      await NodeAssert.rejects(
-        pushBranch({ project, branch, deadlineMs: 1_500 }),
-        /no answer from origin in 2 s/,
+      // The transport's pid as it writes it, watched before the deadline stops it: on macOS one exiting can't be watched.
+      const pid = NodeFS.promises.readFile(told, "utf8");
+      const pushed = NodeAssert.rejects(
+        pushBranch({ project, branch, deadlineMs: 5_000 }),
+        /no answer from origin in 5 s/,
       );
-      // The transport writes to git's stderr, so the push ends only once it has too: gone, or a zombie not yet reaped.
-      const transport = Number(NodeFS.readFileSync(pidFile, "utf8"));
-      await exited(transport);
+      const transport = Number(await pid);
+      const watched = watchExit(transport);
+      await watched.watching;
+      await pushed;
+      // The transport writes to git's stderr, so the push ends once it has closed that, before its exit has: gone, or a
+      // zombie not yet reaped, once its watch has ended.
+      await watched.ended;
       const state = NodeChildProcess.spawnSync("ps", ["-o", "stat=", "-p", String(transport)], {
         encoding: "utf8",
       }).stdout.trim();
@@ -1167,6 +1198,7 @@ NodeTest.test(
         `the transport ${transport} runs: ${state}`,
       );
     } finally {
+      release(told);
       process.env.PATH = path0;
       if (ssh0 === undefined) delete process.env.GIT_SSH_COMMAND;
       else process.env.GIT_SSH_COMMAND = ssh0;
