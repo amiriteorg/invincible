@@ -255,9 +255,11 @@ A bot keeps up to 50 lines of up to 200 characters each.
 
 ## Tools
 
-A record may name the MCP servers its tasks get: `"tools": { "mcp": ["github", "search"] }`. Those names are the task
-thread's wall (`apps/server/src/fork/botTools.ts`): every session it starts gets only them, in whatever project it runs
-and whatever servers are added later, and the threads it starts inherit the same wall. A server it names follows
+A record may name the MCP servers its tasks get: `"tools": { "mcp": ["github", "search"] }`. The list is of MCP servers,
+not tools: the agent's own tools (files, a shell) and Invincible's built-in tools stay available whatever it says. Those
+names are the task thread's wall (`apps/server/src/fork/botTools.ts`): every session it starts gets only those servers,
+in whatever project it runs and whatever servers are added later, and the threads it starts inherit the same wall. A
+change to the thread's switches (a tools panel) can narrow the wall, never drop or widen it. A server it names follows
 settings, and `bots.set` refuses one the project doesn't have or has turned off, which would otherwise be skipped
 without a word. `"mcp": []` is no servers at all. A walled thread changes no environment settings: the tools that write
 them (MCP servers, projects and their clones, the theme and preferences, linked machines, running a scheduled task now)
