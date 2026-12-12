@@ -7,6 +7,11 @@ const RULES = [
     "host",
     /[a-z0-9.-]*\bt3\.(?:codes|chat|tools)\b|ingest\.t3|api\.axiom\.co|posthog\.com|phc_[A-Za-z0-9]{20}|registry\.npmjs\.org\/t3\b|apps\.apple\.com\/[a-z/]*t3-code/g,
   ],
+  // Where analytics, crash and tracing SDKs send what they collect: a sync must not bring one in.
+  [
+    "host",
+    /\bingest\.(?:[a-z]+\.)?sentry\.io|\bapi(?:-js)?\.mixpanel\.com|\bapi2?\.amplitude\.com|\b(?:api|cdn)\.segment\.(?:io|com)|\b(?:notify|sessions)\.bugsnag\.com|browser-intake-datadoghq\.|google-analytics\.com|googletagmanager\.com/g,
+  ],
   ["repository", /pingdotgg/g],
   // Names the fork doesn't own, where code or a person would fetch what is behind them.
   ["stranger", /\binvincible\/app\b|\bnpx (?:-y )?(?:t3|invapp)\b|github\.com\/invincible\b/g],

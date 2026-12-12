@@ -13,6 +13,10 @@ import * as NodeTest from "node:test";
 const SCRIPT = NodePath.join(import.meta.dirname, "metrics.py");
 /** In every id and every text of the stand-in, so the output may never hold it. */
 const SECRET = "zz-secret";
+const ROOM = `bot-room:${SECRET}-room`;
+/** A bot room's id keeps its `bot-room:` prefix, which marks it; every other thread's starts with the secret. */
+const threadId = (thread: string) =>
+  thread.startsWith("bot-room:") ? thread : `${SECRET}-${thread}`;
 
 const SCHEMA = `
 CREATE TABLE orchestration_v2_projection_threads (
@@ -34,6 +38,12 @@ CREATE TABLE orchestration_v2_projection_provider_threads (
   provider_session_id TEXT, status TEXT NOT NULL, first_run_ordinal INTEGER, last_run_ordinal INTEGER,
   updated_at TEXT NOT NULL, payload_json TEXT NOT NULL);
 CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, created_at TEXT, name TEXT);
+CREATE TABLE workflow_runs (
+  run_id TEXT PRIMARY KEY, workflow TEXT NOT NULL, version INTEGER NOT NULL, engine_tag TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL, detail TEXT, result_json TEXT,
+  pauses INTEGER NOT NULL DEFAULT 0, started_at TEXT NOT NULL, updated_at TEXT NOT NULL, ended_at TEXT,
+  input_json TEXT, parent_run_id TEXT, parent_wait TEXT, held INTEGER NOT NULL DEFAULT 0, engine_pruned_at TEXT,
+  tags_json TEXT NOT NULL DEFAULT '[]');
 CREATE TABLE workflow_steps (
   run_id TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL,
   detail TEXT, thread_id TEXT, started_at TEXT NOT NULL, ended_at TEXT, environment_id TEXT, result_json TEXT,
@@ -96,13 +106,14 @@ function snapshot(options: { readonly drop?: string; readonly noCreatedBy?: bool
     { id: "t8", payload: `not json ${SECRET}` },
     { id: "t9" },
     { id: "t10" },
+    { id: ROOM },
   ];
   const insertThread = db.prepare(
     "INSERT INTO orchestration_v2_projection_threads VALUES (?, 'project', ?, ?, ?, NULL, ?, ?)",
   );
   for (const thread of threads) {
-    const id = `${SECRET}-${thread.id}`;
-    const root = `${SECRET}-${thread.root ?? thread.id}`;
+    const id = threadId(thread.id);
+    const root = threadId(thread.root ?? thread.id);
     const payload = {
       id,
       title: `${SECRET} thread title`,
@@ -144,7 +155,7 @@ function snapshot(options: { readonly drop?: string; readonly noCreatedBy?: bool
   ) =>
     insertMessage.run(
       id,
-      `${SECRET}-${thread}`,
+      threadId(thread),
       role,
       createdAt,
       createdAt,
@@ -178,6 +189,24 @@ function snapshot(options: { readonly drop?: string; readonly noCreatedBy?: bool
   message(`${SECRET}-m-t6-2`, "t6", at("12-02", "09:30"), "user", "web");
   message(`${SECRET}-m-t9-1`, "t9", at("12-06", "11:00"), "user", "web");
   message(`${SECRET}-m-t10-1`, "t10", at("12-04", "13:00"), "agent", "mcp");
+  // A keeper-less bot room: bots.send posts the owner's message run-lessly, recorded as room activity; a bot's report, a
+  // schedule's post and a custom workflow's user post to an ordinary thread (c1) aren't the owner's room messages.
+  message(`workflow-post:${SECRET}-r1`, ROOM, at("12-03", "09:00"), "user", "server");
+  message(`workflow-post:${SECRET}-r2`, ROOM, at("12-05", "15:00"), "user", "server");
+  message(`workflow-post:${SECRET}-r0`, ROOM, at("11-20", "09:00"), "user", "server");
+  message(
+    `workflow-post:${SECRET}-r3`,
+    ROOM,
+    at("12-03", "13:40"),
+    "agent",
+    "server",
+    {},
+    "assistant",
+  );
+  message(`workflow-post:${SECRET}-r4`, ROOM, at("12-04", "09:00"), "user", "server", {
+    scheduledTaskId: `${SECRET}-task`,
+  });
+  message(`workflow-post:${SECRET}-c1`, "t9", at("12-06", "11:30"), "user", "server");
   const insertRun = db.prepare(
     "INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, 1, 'acp', NULL, ?, ?, ?, ?)",
   );
@@ -429,6 +458,32 @@ function snapshot(options: { readonly drop?: string; readonly noCreatedBy?: bool
   step("w4", "split/5/ask", "ask", "completed", at("12-02", "13:00"), `not json ${SECRET}`);
   step("w5", "after/1", "ask", "completed", at("11-20", "11:00"), answered("retry"));
   step("w5", "after/1/note", "step", "completed", at("12-05", "11:00"), answered("retry"));
+  // Workflow runs: a bot's is a task of its own, its asks with it; the team's and the PR loop's are steps of a thread's.
+  const insertWorkflowRun = db.prepare(
+    "INSERT INTO workflow_runs (run_id, workflow, version, engine_tag, idempotency_key, title, status, started_at," +
+      " updated_at, ended_at, result_json, input_json) VALUES (?, ?, 1, 'v1', ?, ?, ?, ?, ?, ?, ?, ?)",
+  );
+  const workflowRun = (id: string, workflow: string, status: string, endedAt: string | null) =>
+    insertWorkflowRun.run(
+      `${SECRET}-${id}`,
+      workflow,
+      `${SECRET}-key-${id}`,
+      `${SECRET} run title`,
+      status,
+      at("12-01", "08:00"),
+      endedAt ?? at("12-01", "08:00"),
+      endedAt,
+      JSON.stringify({ answer: `${SECRET} answer` }),
+      JSON.stringify({ text: `${SECRET} prompt` }),
+    );
+  workflowRun("w1", "team", "completed", at("12-05", "12:30"));
+  workflowRun("w2", "pr-loop", "completed", at("12-04", "11:30"));
+  workflowRun("w3", "bot", "completed", at("12-03", "13:30"));
+  workflowRun("w4", "bot", "failed", at("12-02", "13:30"));
+  workflowRun("w6", "bot", "completed", at("12-05", "16:00"));
+  workflowRun("w7", "bot", "completed", at("11-20", "12:00"));
+  // A bot run ending after everything else leaves the window where the other numbers put it.
+  workflowRun("w8", "bot", "completed", at("12-07", "09:00"));
   const insertMigration = db.prepare("INSERT INTO effect_sql_migrations VALUES (?, ?, ?)");
   for (const id of [1, 2, 129]) insertMigration.run(id, at("11-01", "08:00"), `migration ${id}`);
   if (options.drop !== undefined) db.exec(options.drop);
@@ -459,6 +514,12 @@ NodeTest.test("prints the loop's numbers for the week to the snapshot's newest t
         "workflow asks that expired unanswered: 1",
         "interventions per completed task, A: 12 / 3 = 4.00",
         "interventions per completed task, B: 12 / 2 = 6.00",
+        "completed bot tasks (bot workflow runs that ended completed in the window): 2",
+        "answered asks of those bot tasks: 3",
+        "user posts to bot rooms (recorded room activity, the owner's or a workflow's; not counted as interventions): 2",
+        "user posts to bot rooms per bot task: 2 / 2 = 1.00",
+        "interventions per completed task, A with bot tasks: 12 / 5 = 2.40",
+        "interventions per completed task, B with bot tasks: 12 / 4 = 3.00",
         "agent minutes unattended: 265",
         "minutes unattended per intervention: 265 / 12 = 22.1",
         "automatic wakes from pull request watches: 1",

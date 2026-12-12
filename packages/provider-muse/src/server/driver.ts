@@ -161,7 +161,8 @@ export const MuseDriver: ProviderDriver<
         host.settings.get.pipe(
           Effect.orDie,
           Effect.flatMap((settings) =>
-            settings.enableProviderUpdateChecks
+            // Fork: Muse turned off asks Meta for no version.
+            settings.enableProviderUpdateChecks && effectiveConfig.enabled
               ? resolveMaintenance(options)
               : resolveInstallation(options),
           ),
