@@ -255,15 +255,15 @@ A bot keeps up to 50 lines of up to 200 characters each.
 
 ## Tools
 
-`tools` is accepted only on a bot whose agent takes its MCP servers from T3 alone: Invincible-Agent, which refuses MCP
-config of its own in ACP mode. Any other agent is treated as one that loads servers of its own until that's shown
-otherwise, so `bots.set` refuses `tools` on it rather than promise a wall it can't hold, and a workflow `agent()` step
-naming `mcpServers` on it is refused before it launches. Not enforceable yet: Claude Code (it loads its user and project
-MCP config and plugins), Antigravity (its profile's `mcp_config.json`), and Cursor, OpenCode, Pi, Kiro, Muse and other
-ACP agents, which haven't been checked. A walled Claude Code thread (one launched walled, so its switches carry the
-wall's marker) still opens with strict MCP config and a hook that denies MCP calls to servers T3 didn't pass it; `tools`
-stays refused on Claude until it joins the allowlist. Plain MCP switches on a thread, an empty map or one server
-switched off, are no wall: the thread keeps its own MCP config, and none of a walled thread's refusals apply to it.
+`tools` is accepted only on a bot whose agent holds the wall. Invincible-Agent refuses MCP config of its own in ACP
+mode. Claude Code holds it once walled (launched walled, so its switches carry the wall's marker): it opens with strict
+MCP config, so its user and project MCP config are dropped, and a hook that blocks on failure and denies any MCP call,
+plugin servers included, to a server T3 didn't pass it. Any other agent is treated as one that loads servers of its own
+until that's shown otherwise, so `bots.set` refuses `tools` on it rather than promise a wall it can't hold, and a
+workflow `agent()` step naming `mcpServers` on it is refused before it launches. Not enforceable yet: Antigravity (its
+profile's `mcp_config.json`), and Cursor, OpenCode, Pi, Kiro, Muse and other ACP agents, which haven't been checked.
+Plain MCP switches on a thread, an empty map or one server switched off, are no wall: the thread keeps its own MCP
+config, and none of a walled thread's refusals apply to it.
 
 A record may name the MCP servers its tasks get: `"tools": { "mcp": ["github", "search"] }`. The list is of MCP servers,
 not tools: the agent's own tools (files, a shell) and Invincible's built-in tools stay available whatever it says. Those

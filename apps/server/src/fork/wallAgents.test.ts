@@ -52,6 +52,8 @@ const parentThreadId = ThreadId.make("thread:walled-parent");
 const codex = ProviderInstanceId.make("codex");
 const ia = ProviderInstanceId.make("ia");
 const bare = ProviderInstanceId.make("bare");
+const claude = ProviderInstanceId.make("claudeAgent");
+const antigravity = ProviderInstanceId.make("antigravity");
 
 const provider = (instanceId: ProviderInstanceId, driver: string): ServerProvider => ({
   instanceId,
@@ -142,13 +144,18 @@ const service = (toolOverrides: ThreadToolOverrides | undefined) => {
           } as never),
         }),
         Layer.mock(ProviderRegistry.ProviderRegistry)({
-          getProviders: Effect.succeed([provider(codex, "codex"), provider(ia, "acpRegistry")]),
+          getProviders: Effect.succeed([
+            provider(codex, "codex"),
+            provider(ia, "acpRegistry"),
+            provider(claude, "claudeAgent"),
+            provider(antigravity, "antigravity"),
+          ]),
           refreshInstance: () => Effect.succeed([]),
         }),
         Layer.succeed(
           ProviderAdapterRegistry.ProviderAdapterRegistryV2,
           ProviderAdapterRegistry.ProviderAdapterRegistryV2.of({
-            list: () => Effect.succeed([codex, ia]),
+            list: () => Effect.succeed([codex, ia, claude, antigravity]),
             get: (instanceId) =>
               Effect.succeed({
                 instanceId,
@@ -197,11 +204,15 @@ it.effect(
   "a walled thread's task or new thread on an agent that can't enforce its wall is refused",
   () =>
     Effect.gen(function* () {
-      assert.strictEqual(yield* service(walls).delegate(codex), "capability_denied");
-      assert.strictEqual(yield* service(walls).create(codex), "capability_denied");
-      // On Invincible-Agent, which takes its MCP servers from T3 alone, the work goes ahead.
-      assert.strictEqual(yield* service(walls).delegate(ia), "dispatched");
-      assert.strictEqual(yield* service(walls).create(ia), "dispatched");
+      for (const refused of [codex, antigravity]) {
+        assert.strictEqual(yield* service(walls).delegate(refused), "capability_denied");
+        assert.strictEqual(yield* service(walls).create(refused), "capability_denied");
+      }
+      // On Invincible-Agent and Claude Code, which hold the wall, the work goes ahead.
+      for (const holder of [ia, claude]) {
+        assert.strictEqual(yield* service(walls).delegate(holder), "dispatched");
+        assert.strictEqual(yield* service(walls).create(holder), "dispatched");
+      }
       // A thread without a wall is as before.
       assert.strictEqual(yield* service(undefined).delegate(codex), "dispatched");
       assert.strictEqual(yield* service(undefined).create(codex), "dispatched");
@@ -344,6 +355,8 @@ const configure = (
                 provider(ia, "acpRegistry"),
                 // An ACP agent whose instance names no agent: nothing says it holds a wall.
                 provider(bare, "acpRegistry"),
+                provider(claude, "claudeAgent"),
+                provider(antigravity, "antigravity"),
               ]),
             }),
             options.settings === false
@@ -368,7 +381,9 @@ const configure = (
 it.effect("a walled thread isn't switched to an agent that can't enforce its wall", () =>
   Effect.gen(function* () {
     assert.strictEqual(yield* configure(walls, codex), "capability_denied");
+    assert.strictEqual(yield* configure(walls, antigravity), "capability_denied");
     assert.strictEqual(yield* configure(walls, ia), "dispatched");
+    assert.strictEqual(yield* configure(walls, claude), "dispatched");
     assert.strictEqual(yield* configure(undefined, codex), "dispatched");
   }),
 );

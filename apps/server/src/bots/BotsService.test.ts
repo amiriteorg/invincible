@@ -473,7 +473,7 @@ describe("BotsService", () => {
   );
 
   it.effect(
-    "bots.set refuses a tool server the project doesn't have, or has off, and keeps one it does",
+    "bots.set refuses a tool server the project doesn't have, or has off, and keeps one it does, on Claude Code too",
     () =>
       Effect.gen(function* () {
         const { fullLayer } = yield* setup({
@@ -516,14 +516,12 @@ describe("BotsService", () => {
             instructions: "Keep the docs right.",
             tools: { mcp },
           });
-          // Claude Code also loads MCP servers of its own, so tools there would be a wall with a hole in it.
-          const claude = yield* Effect.flip(
-            bots.set({
-              name: "docs",
-              record: record(["github"], "claudeAgent", "claude-sonnet-4-5"),
-            }),
-          );
-          assert.include(claude.message, "tools can't be enforced");
+          // Claude Code holds the wall too: strict MCP config and a hook that denies servers T3 didn't pass.
+          const claude = yield* bots.set({
+            name: "docs",
+            record: record(["github"], "claudeAgent", "claude-sonnet-4-5"),
+          });
+          assert.deepStrictEqual(claude.bot.tools, { mcp: ["github"] });
           const unknown = yield* Effect.flip(bots.set({ name: "docs", record: record(["drive"]) }));
           assert.include(unknown.message, "drive");
           const off = yield* Effect.flip(bots.set({ name: "docs", record: record(["mail"]) }));

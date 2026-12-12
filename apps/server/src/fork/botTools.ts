@@ -3,7 +3,11 @@ import { applyThreadToolOverrides as applyOverrides } from "@t3tools/shared/agen
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
-import { enforcesTools, toolsRefusal } from "../../../../fork/workflows/lib/bot.mjs";
+import {
+  enforcesTools,
+  toolsRefusal,
+  WALL_HOLDER_NAMES,
+} from "../../../../fork/workflows/lib/bot.mjs";
 import { loadCaller } from "../mcp/threadAccess.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -219,7 +223,7 @@ export function keptWall(
   };
 }
 
-/** Whether the agent takes its MCP servers from T3 alone (`enforcesTools`); its driver when it doesn't. */
+/** Whether the agent holds the wall (`enforcesTools`); its driver when it doesn't. */
 function holding(
   instanceId: string,
   providers: ReadonlyArray<{ readonly driver: string; readonly instanceId: string }>,
@@ -242,8 +246,8 @@ function holding(
 }
 
 /**
- * Why a launch naming its MCP servers can't run on this agent, or null when it can: the agent must take its MCP servers
- * from T3 alone (`enforcesTools`), or the narrowed list would be a wall with a hole in it.
+ * Why a launch naming its MCP servers can't run on this agent, or null when it can: the agent must hold the wall
+ * (`enforcesTools`), or the narrowed list would be a wall with a hole in it.
  */
 export function mcpServersRefusal(
   instanceId: string,
@@ -256,12 +260,12 @@ export function mcpServersRefusal(
   return toolsRefusal(
     instanceId,
     found.driver,
-    "drop `mcpServers` or run the step on Invincible-Agent",
+    `drop \`mcpServers\` or run the step on ${WALL_HOLDER_NAMES}`,
   );
 }
 
-const LIMITED_AGENT =
-  "This thread's MCP servers are limited, and only Invincible-Agent can hold that limit";
+/** How `limitedAgentRefusal` opens, before the agents it names, so a check can know it whichever agents those are. */
+export const LIMITED_AGENT_PREFIX = "This thread's MCP servers are limited, and only ";
 
 /**
  * Whether a dispatch failed on `limitedSwitchRefusal`. Settings it reads can change (an agent configured, settings read
@@ -269,7 +273,7 @@ const LIMITED_AGENT =
  */
 export const isLimitedAgentRefusal = (error: unknown) =>
   (error as { readonly _tag?: unknown })._tag === "OrchestratorDispatchError" &&
-  String((error as { readonly cause?: unknown }).cause).startsWith(LIMITED_AGENT);
+  String((error as { readonly cause?: unknown }).cause).startsWith(LIMITED_AGENT_PREFIX);
 
 /**
  * A message the server sends for a walled thread on its own (a delegated result sent again after the steer missed its
@@ -303,9 +307,9 @@ export const onOwnAgentIfLimited = <
 });
 
 /**
- * Why a walled thread's work can't run on this agent, or null when it can: only on one that takes its MCP servers from
- * T3 alone (`holding`, which an agent it doesn't know fails too) does the wall have no hole in it. Settings that can't
- * be read refuse. Said to whoever asked (an agent's tool call, a client's command), not as a workflow step's remedy.
+ * Why a walled thread's work can't run on this agent, or null when it can: only on one that holds the wall (`holding`,
+ * which an agent it doesn't know fails too) does the wall have no hole in it. Settings that can't be read refuse. Said
+ * to whoever asked (an agent's tool call, a client's command), not as a workflow step's remedy.
  */
 const limitedAgentRefusal = Effect.fn("botTools.limitedAgentRefusal")(function* <E, R>(
   overrides: ThreadToolOverrides | undefined,
@@ -329,7 +333,7 @@ const limitedAgentRefusal = Effect.fn("botTools.limitedAgentRefusal")(function* 
       : found === "unknown"
         ? `agent "${instanceId}" isn't configured on this server`
         : `agent "${instanceId}" (driver "${found.driver}") can load MCP servers of its own`;
-  return `${LIMITED_AGENT}: ${why}. Run this thread's work on Invincible-Agent.`;
+  return `${LIMITED_AGENT_PREFIX}${WALL_HOLDER_NAMES} can hold that limit: ${why}. Run this thread's work on ${WALL_HOLDER_NAMES}.`;
 });
 
 /** A walled thread's work, refused on an agent that can't hold its wall (`limitedAgentRefusal`). */
