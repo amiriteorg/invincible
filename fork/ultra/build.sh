@@ -32,7 +32,10 @@ node fork/icons.mjs
 # The desktop app's bundle builds the server and its web client first (t3#build). Its native helpers are the Mac build's
 # (fork/mini-build.sh): CI's bundle job leaves them out too.
 ELECTRON_SKIP_BINARY_DOWNLOAD=1 nice -n 10 pnpm exec vp run --filter @t3tools/desktop build:bundle
-node fork/check-dist.mjs apps/server/dist apps/desktop/dist-electron
+# Its start check asks the built server over loopback, whose ports the build user's egress rule refuses
+# (/etc/invapp-egress.nft): --own-loopback runs it in a bwrap network of its own, as tests.sh runs the suites that need
+# loopback, and fails where bwrap can't make one.
+node fork/check-dist.mjs --own-loopback apps/server/dist apps/desktop/dist-electron
 # The Node this was built on, the one pinned above, for deploy.sh to hold to the gate's and release.sh to the unit's;
 # written last, so a build cut short has none.
 "$NODE_HOME/bin/node" -v > .fork-node-version
