@@ -1,7 +1,7 @@
-// Fails a built server that doesn't start and stay up, run as a zone runs it (`bin.mjs serve` on loopback, no browser),
-// in a scratch home. A build can break where tests run from source can't see it: its wording renames upstream's
-// `t3_*` tools to `inv_*` but never touches a file under fork/ (fork/rebrand.ts), so a fork module that reaches an
-// upstream tool by its source name finds nothing, and the server exits as it loads. usage: node fork/check-start.mjs <dist>
+// Fails a built server that doesn't start and stay up, run as a zone runs it in a scratch home: a build can break where
+// source tests can't see (its wording renames upstream's `t3_*` tools, never a fork/ file). It needs loopback, which
+// Ultra's build user is walled off, so fork/ultra/build.sh runs check-dist in a bwrap network of its own, as tests.sh
+// does. usage: node fork/check-start.mjs <dist>
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
