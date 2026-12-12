@@ -42,3 +42,16 @@ it("outside a git checkout, as the Ultra gate's export of the tree is, it select
     NodeFS.rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("a path from the root into a dot folder is the root's, not the test's own folder's", () => {
+  assert.include(
+    pathReaderTests(ROOT, [".github/scripts/ci-changes.cjs"]),
+    "scripts/check-changed.test.ts",
+  );
+});
+
+it("a search git couldn't run is an error, not an empty selection", () => {
+  // A folder that isn't there: git can't start in it, checkout or not.
+  const missing = NodePath.join(NodeOS.tmpdir(), `path-readers-missing-${process.pid}`);
+  assert.throws(() => pathReaderTests(missing, ["apps/x/y.mjs"]), /git grep/);
+});
