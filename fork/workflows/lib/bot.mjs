@@ -244,6 +244,20 @@ export const isBotReport = isReport;
  * Checks a parsed bot record against its resolved server provider driver.
  * Enforces owner agent rules by real driver rather than user-chosen instanceId.
  */
+/**
+ * Whether an agent's MCP servers are T3's alone, so a narrowed list (a bot's `tools`, a step's `mcpServers`) is a wall.
+ * Invincible-Agent in ACP mode refuses MCP config of its own; Claude Code, Antigravity and the rest load servers from
+ * their own config too. Fails closed: an agent is added here only once it's shown to hold.
+ */
+export function enforcesTools(provider) {
+  return String(provider.driver) === "acpRegistry" && provider.acpAgentId === "invincible-agent";
+}
+
+/** The plain reason a narrowed MCP list is refused on an agent that can't enforce it. */
+export function toolsRefusal(instanceId, driver, remedy) {
+  return `tools can't be enforced for agent "${instanceId}" (driver "${driver}"): it can load MCP servers of its own beyond the project's; ${remedy}`;
+}
+
 export function agentDriverProblems(bot, provider) {
   const problems = [];
   if (provider === null || provider === undefined) {
@@ -258,14 +272,9 @@ export function agentDriverProblems(bot, provider) {
   const holdsCeiling =
     driver === "claudeAgent" ||
     (driver === "acpRegistry" && provider.acpAgentId === "invincible-agent");
-  // `tools` is a wall: only an agent whose MCP servers are T3's alone may take it. Invincible-Agent in ACP mode refuses
-  // MCP config of its own; Claude Code, Antigravity and the rest load servers from their own config too.
-  if (
-    bot.tools !== undefined &&
-    !(driver === "acpRegistry" && provider.acpAgentId === "invincible-agent")
-  ) {
+  if (bot.tools !== undefined && !enforcesTools(provider)) {
     problems.push(
-      `tools can't be enforced for agent "${bot.agent.instanceId}" (driver "${driver}"): it can load MCP servers of its own beyond the project's; drop tools or run the bot on Invincible-Agent`,
+      toolsRefusal(bot.agent.instanceId, driver, "drop tools or run the bot on Invincible-Agent"),
     );
   }
   if (driver === "antigravity") {

@@ -1,9 +1,16 @@
 // An agent step naming its MCP servers (`mcpServers`) launches its new thread with every other server the project has
-// turned off (apps/server/src/fork/botTools.ts); one that names none launches as before.
-import { DEFAULT_SERVER_SETTINGS, ProjectId } from "@t3tools/contracts";
+// turned off (apps/server/src/fork/botTools.ts), on an agent that takes its MCP servers from T3 alone; on any other it's
+// refused before launch. One that names none launches as before.
+import {
+  DEFAULT_SERVER_SETTINGS,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -22,7 +29,7 @@ import { WorkflowForge, unavailable } from "./WorkflowForge.ts";
 const projectId = ProjectId.make("project-1");
 
 it.effect(
-  "a launch naming its MCP servers turns the project's others off; one naming none doesn't",
+  "a launch naming its MCP servers turns the project's others off on Invincible-Agent, is refused on Claude Code, and one naming none launches as before",
   () =>
     Effect.gen(function* () {
       const launched: Array<Record<string, unknown>> = [];
@@ -41,7 +48,18 @@ it.effect(
               getByWorkspaceRoot: () => Effect.succeedSome({ id: projectId } as never),
               getById: () => Effect.succeedSome({ id: projectId } as never),
             }),
-            Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getProviders: Effect.succeed([
+                {
+                  driver: ProviderDriverKind.make("claudeAgent"),
+                  instanceId: ProviderInstanceId.make("claudeAgent"),
+                },
+                {
+                  driver: ProviderDriverKind.make("acpRegistry"),
+                  instanceId: ProviderInstanceId.make("ia"),
+                },
+              ] as never),
+            }),
             Layer.mock(ServerSettings.ServerSettingsService)({
               getSettings: Effect.succeed({
                 ...DEFAULT_SERVER_SETTINGS,
@@ -49,6 +67,9 @@ it.effect(
                   github: { enabled: true, transport: { type: "stdio", command: "github-mcp" } },
                   search: { enabled: true, transport: { type: "stdio", command: "search-mcp" } },
                   mail: { enabled: false, transport: { type: "stdio", command: "mail-mcp" } },
+                },
+                providerInstances: {
+                  ia: { driver: "acpRegistry", config: { agentId: "invincible-agent" } },
                 },
               } as never),
             }),
@@ -63,7 +84,7 @@ it.effect(
           ),
         ),
       );
-      const start = (key: string, mcpServers?: ReadonlyArray<string>) =>
+      const start = (key: string, instanceId: string, mcpServers?: ReadonlyArray<string>) =>
         Effect.flatMap(WorkflowAgents, (agents) =>
           agents
             .start({
@@ -72,7 +93,7 @@ it.effect(
               title: "@docs: audit",
               prompt: "Open.",
               outputSchema: undefined,
-              model: { instanceId: "claudeAgent", model: "claude-sonnet-4-5" },
+              model: { instanceId, model: "m" },
               project: "/work/app",
               environment: undefined,
               thread: undefined,
@@ -80,13 +101,22 @@ it.effect(
             })
             .pipe(Effect.exit),
         );
-      yield* Effect.provide(
-        Effect.all([start("run-1/thread/0", ["github"]), start("run-1/thread/1")]),
+      const [narrowed, refused, plain] = yield* Effect.provide(
+        Effect.all([
+          start("run-1/thread/0", "ia", ["github"]),
+          start("run-1/thread/1", "claudeAgent", ["github"]),
+          start("run-1/thread/2", "claudeAgent"),
+        ]),
         layer,
       );
       assert.deepStrictEqual(launched[0]?.toolOverrides, {
         mcpServers: { search: false, mail: false },
       });
+      // Claude Code also loads MCP servers of its own: refused, and nothing launched for it.
+      assert.isTrue(Exit.isFailure(refused));
+      assert.include(String(Exit.isFailure(refused) ? refused.cause : ""), "can't be enforced");
+      assert.strictEqual(launched.length, 2);
       assert.isFalse("toolOverrides" in (launched[1] ?? {}));
+      assert.isTrue(Exit.isFailure(narrowed) && Exit.isFailure(plain));
     }),
 );

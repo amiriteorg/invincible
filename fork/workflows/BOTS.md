@@ -256,8 +256,11 @@ A bot keeps up to 50 lines of up to 200 characters each.
 ## Tools
 
 `tools` is accepted only on a bot whose agent takes its MCP servers from T3 alone: Invincible-Agent, which refuses MCP
-config of its own in ACP mode. Claude Code, Antigravity and other agents also load servers from their own config, so
-`bots.set` refuses `tools` on them rather than promise a wall it can't hold.
+config of its own in ACP mode. Any other agent is treated as one that loads servers of its own until that's shown
+otherwise, so `bots.set` refuses `tools` on it rather than promise a wall it can't hold, and a workflow `agent()` step
+naming `mcpServers` on it is refused before it launches. Not enforceable yet: Claude Code (it loads its user and project
+MCP config and plugins), Antigravity (its profile's `mcp_config.json`), and Cursor, OpenCode, Pi, Kiro, Muse and other
+ACP agents, which haven't been checked.
 
 A record may name the MCP servers its tasks get: `"tools": { "mcp": ["github", "search"] }`. The task's thread then
 starts with every other server the project has turned off (`apps/server/src/fork/botTools.ts`). That's worked out as

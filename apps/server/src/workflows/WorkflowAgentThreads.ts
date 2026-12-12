@@ -31,7 +31,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import { onlyMcpServers } from "../fork/botTools.ts";
+import { mcpServersRefusal, onlyMcpServers } from "../fork/botTools.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 import {
@@ -235,6 +235,16 @@ const make = Effect.gen(function* () {
           reason: `Project ${input.project} has no default model. Give the agent step a \`model\`.`,
         });
       }
+      // Fork: a narrowed MCP list only on an agent that enforces it, refused before anything launches.
+      const refused =
+        input.launch?.mcpServers === undefined
+          ? null
+          : mcpServersRefusal(
+              modelSelection.instanceId,
+              yield* providers.getProviders,
+              defaults.providerInstances,
+            );
+      if (refused !== null) return yield* new WorkflowAgentError({ reason: refused });
       const launched = yield* launches
         .launch({
           commandId,

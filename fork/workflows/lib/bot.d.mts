@@ -93,6 +93,8 @@ export const STALE_RPC_CLAIM_MS: number;
 export function isBotReport(text: string): boolean;
 export function normalizeProjectPath(project: string): string;
 export function sameProject(a: string, b: string): boolean;
+export function enforcesTools(provider: ResolvedBotProvider): boolean;
+export function toolsRefusal(instanceId: string, driver: string, remedy: string): string;
 export function agentDriverProblems(
   bot: BotRecord,
   provider: ResolvedBotProvider | null | undefined,
