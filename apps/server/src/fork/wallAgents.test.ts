@@ -218,7 +218,7 @@ it.effect(
       assert.strictEqual(yield* service(undefined).delegate(codex), "dispatched");
       assert.strictEqual(yield* service(undefined).create(codex), "dispatched");
       // On a host whose administrator-managed MCP config forbids strict, Claude holds no wall.
-      const onManagedHost = Effect.provideService(ClaudeManagedMcpConfig, true);
+      const onManagedHost = Effect.provideService(ClaudeManagedMcpConfig, () => true);
       assert.strictEqual(
         yield* service(walls).delegate(claude).pipe(onManagedHost),
         "capability_denied",
@@ -227,7 +227,13 @@ it.effect(
         yield* service(walls).create(claude).pipe(onManagedHost),
         "capability_denied",
       );
-    }).pipe(Effect.provideService(ClaudeManagedMcpConfig, false)),
+      // Codex is refused there as anywhere, and Invincible-Agent, which needs no host fact, still holds it.
+      assert.strictEqual(
+        yield* service(walls).delegate(codex).pipe(onManagedHost),
+        "capability_denied",
+      );
+      assert.strictEqual(yield* service(walls).delegate(ia).pipe(onManagedHost), "dispatched");
+    }).pipe(Effect.provideService(ClaudeManagedMcpConfig, () => false)),
 );
 
 // The orchestrator as upstream's control-reads test builds it: a database in memory, no provider process, and its
@@ -397,10 +403,12 @@ it.effect("a walled thread isn't switched to an agent that can't enforce its wal
     assert.strictEqual(yield* configure(walls, claude), "dispatched");
     assert.strictEqual(yield* configure(undefined, codex), "dispatched");
     assert.strictEqual(
-      yield* configure(walls, claude).pipe(Effect.provideService(ClaudeManagedMcpConfig, true)),
+      yield* configure(walls, claude).pipe(
+        Effect.provideService(ClaudeManagedMcpConfig, () => true),
+      ),
       "capability_denied",
     );
-  }).pipe(Effect.provideService(ClaudeManagedMcpConfig, false)),
+  }).pipe(Effect.provideService(ClaudeManagedMcpConfig, () => false)),
 );
 
 it.effect("a walled thread's agent switch fails closed on what it can't show holds the wall", () =>

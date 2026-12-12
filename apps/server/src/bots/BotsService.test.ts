@@ -524,11 +524,11 @@ describe("BotsService", () => {
           };
           const claude = yield* bots
             .set(onClaude)
-            .pipe(Effect.provideService(ClaudeManagedMcpConfig, false));
+            .pipe(Effect.provideService(ClaudeManagedMcpConfig, () => false));
           assert.deepStrictEqual(claude.bot.tools, { mcp: ["github"] });
           // But not on a host whose administrator-managed MCP config forbids the strict config the wall needs.
           const managed = yield* Effect.flip(
-            bots.set(onClaude).pipe(Effect.provideService(ClaudeManagedMcpConfig, true)),
+            bots.set(onClaude).pipe(Effect.provideService(ClaudeManagedMcpConfig, () => true)),
           );
           assert.include(managed.message, "tools can't be enforced");
           assert.include(managed.message, "managed-mcp.json");

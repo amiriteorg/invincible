@@ -361,7 +361,7 @@ export const make = Effect.gen(function* () {
       return {
         driver: match.driver,
         acpAgentId,
-        managedMcpConfig: yield* ClaudeManagedMcpConfig,
+        managedMcpConfig: (yield* ClaudeManagedMcpConfig)(),
       } satisfies WorkflowProviderInfo;
     }),
   });

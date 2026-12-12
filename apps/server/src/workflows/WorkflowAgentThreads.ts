@@ -244,7 +244,7 @@ const make = Effect.gen(function* () {
               modelSelection.instanceId,
               yield* providers.getProviders,
               defaults.providerInstances,
-              yield* ClaudeManagedMcpConfig,
+              (yield* ClaudeManagedMcpConfig)(),
             );
       if (refused !== null) {
         // A step asked for again after a crash finds the thread it started: the launch recovers that turn.

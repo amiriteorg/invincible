@@ -639,7 +639,7 @@ it.effect(
         const providerOn = (instanceId: string, managedMcpConfig: boolean) =>
           service
             .provider(instanceId)
-            .pipe(Effect.provideService(ClaudeManagedMcpConfig, managedMcpConfig));
+            .pipe(Effect.provideService(ClaudeManagedMcpConfig, () => managedMcpConfig));
         assert.deepStrictEqual(yield* providerOn("managed-inv", false), {
           driver: "acpRegistry",
           acpAgentId: "invincible-agent",

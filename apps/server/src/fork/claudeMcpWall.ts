@@ -70,14 +70,26 @@ const managedMcpConfigPath = (platform: string) =>
       ? "C:\\Program Files\\ClaudeCode\\managed-mcp.json"
       : "/etc/claude-code/managed-mcp.json";
 
+/** Whether a managed MCP config is at `path`: only a path that's shown missing isn't, so one it can't read is. */
+export function managedMcpConfigAt(path: string): boolean {
+  try {
+    NodeFS.statSync(path);
+    return true;
+  } catch (error) {
+    const code = (error as { readonly code?: unknown }).code;
+    return code !== "ENOENT" && code !== "ENOTDIR";
+  }
+}
+
 /**
- * Whether this server's host has administrator-managed Claude MCP config, which makes Claude reject the strict MCP
- * config a wall needs: there, Claude holds no wall (`enforcesTools`). Read from the server's own host, never a client.
+ * Reads whether this server's host has administrator-managed Claude MCP config, which makes Claude reject the strict
+ * MCP config a wall needs: there, Claude holds no wall (`enforcesTools`). A function, so every check reads the host
+ * again (one stat) and a config added later counts; read on the server's own host, never a client's.
  */
-export const ClaudeManagedMcpConfig = Context.Reference<boolean>(
+export const ClaudeManagedMcpConfig = Context.Reference<() => boolean>(
   "t3/fork/claudeMcpWall/ManagedMcpConfig",
   {
-    defaultValue: () =>
-      NodeFS.existsSync(managedMcpConfigPath(HostProcess.Platform.defaultValue())),
+    defaultValue: () => () =>
+      managedMcpConfigAt(managedMcpConfigPath(HostProcess.Platform.defaultValue())),
   },
 );

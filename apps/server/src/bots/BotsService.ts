@@ -381,7 +381,11 @@ const make = Effect.gen(function* () {
         acpAgentId = trimmed.length > 0 ? trimmed : null;
       }
     }
-    return { driver: match.driver, acpAgentId, managedMcpConfig: yield* ClaudeManagedMcpConfig };
+    return {
+      driver: match.driver,
+      acpAgentId,
+      managedMcpConfig: (yield* ClaudeManagedMcpConfig)(),
+    };
   });
 
   const resolveNonCodexModel = Effect.fn("BotsService.resolveNonCodexModel")(function* (

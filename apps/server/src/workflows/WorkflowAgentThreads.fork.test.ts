@@ -69,6 +69,10 @@ it.effect(
                   driver: ProviderDriverKind.make("antigravity"),
                   instanceId: ProviderInstanceId.make("antigravity"),
                 },
+                {
+                  driver: ProviderDriverKind.make("codex"),
+                  instanceId: ProviderInstanceId.make("codex"),
+                },
               ] as never),
             }),
             Layer.mock(ServerSettings.ServerSettingsService)({
@@ -122,15 +126,24 @@ it.effect(
             alreadyStarted = true;
             return start("run-1/thread/4", "antigravity", ["github"]);
           }),
-        ]).pipe(Effect.provideService(ClaudeManagedMcpConfig, false)),
+        ]).pipe(Effect.provideService(ClaudeManagedMcpConfig, () => false)),
         layer,
       );
       // On a host whose administrator-managed MCP config forbids strict, Claude holds no wall: refused.
       alreadyStarted = false;
-      const managed = yield* Effect.provide(
-        start("run-1/thread/5", "claudeAgent", ["github"]).pipe(
-          Effect.provideService(ClaudeManagedMcpConfig, true),
-        ),
+      const [managed, codexManaged, codexPlain] = yield* Effect.provide(
+        Effect.all([
+          start("run-1/thread/5", "claudeAgent", ["github"]).pipe(
+            Effect.provideService(ClaudeManagedMcpConfig, () => true),
+          ),
+          // Codex is refused whatever the host's config.
+          start("run-1/thread/6", "codex", ["github"]).pipe(
+            Effect.provideService(ClaudeManagedMcpConfig, () => true),
+          ),
+          start("run-1/thread/7", "codex", ["github"]).pipe(
+            Effect.provideService(ClaudeManagedMcpConfig, () => false),
+          ),
+        ]),
         layer,
       );
       const walled = {
@@ -158,6 +171,12 @@ it.effect(
       );
       assert.isTrue(Exit.isFailure(managed));
       assert.include(String(Exit.isFailure(managed) ? managed.cause : ""), "managed-mcp.json");
+      for (const refusedCodex of [codexManaged, codexPlain]) {
+        assert.include(
+          String(Exit.isFailure(refusedCodex) ? refusedCodex.cause : ""),
+          "can't be enforced",
+        );
+      }
       assert.strictEqual(launched.length, 4);
     }),
 );

@@ -330,7 +330,7 @@ const limitedAgentRefusal = Effect.fn("botTools.limitedAgentRefusal")(function* 
     ),
     Effect.orElseSucceed(() => undefined),
   );
-  const managedMcpConfig = yield* ClaudeManagedMcpConfig;
+  const managedMcpConfig = (yield* ClaudeManagedMcpConfig)();
   const found =
     providerInstances === undefined
       ? "unread"

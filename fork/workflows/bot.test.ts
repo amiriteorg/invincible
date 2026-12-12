@@ -1696,11 +1696,15 @@ NodeTest.test(
       managed.some((p) => /tools can't be enforced/.test(p) && p.includes("managed-mcp.json")),
       managed.join("; "),
     );
-    // A host fact the caller didn't pass refuses too.
+    // A host fact the caller didn't pass refuses Claude too; Invincible-Agent, which needs none, still holds it.
     const untold = agentDriverProblems(capped, { driver: "claudeAgent" });
     NodeAssert.ok(
       untold.some((p) => /tools can't be enforced/.test(p) && p.includes("couldn't tell")),
       untold.join("; "),
+    );
+    NodeAssert.deepEqual(
+      agentDriverProblems(capped, { driver: "acpRegistry", acpAgentId: "invincible-agent" }),
+      [],
     );
     // Without tools, nothing changes for those agents.
     NodeAssert.deepEqual(
