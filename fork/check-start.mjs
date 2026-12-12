@@ -1,7 +1,7 @@
-// Fails a built server that doesn't start and stay up, run as a zone runs it in a scratch home: a build can break where
-// source tests can't see (its wording renames upstream's `t3_*` tools, never a fork/ file). It needs loopback, which
-// Ultra's build user is walled off, so its build asks check-dist for --own-loopback: this in a bwrap network of its own,
-// as tests.sh runs its suites. usage: node fork/check-start.mjs <dist>
+// Fails a built server that doesn't start and stay up in a scratch home, as a zone runs it: a build breaks where source
+// tests can't see (it renames upstream's `t3_*` tools, never a fork/ file). It needs loopback: Ultra's build passes
+// check-dist --own-loopback (a bwrap network of its own, as tests.sh). Locally, build apps/web first (`vp build`): with
+// no web client the server answers `/` with 503. usage: node fork/check-start.mjs <dist>
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";

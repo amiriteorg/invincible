@@ -66,8 +66,8 @@ it("a bot's task turns off every configured server its record doesn't name", () 
   assert.notProperty(only(["github", "mail"]), "github");
 });
 
-/** `t3_mcp_server_update` from a thread with these tools, adding a server under a new name. */
-const addServerFrom = (toolOverrides: ThreadToolOverrides | undefined) => {
+/** `t3_mcp_server_update` from a thread with these tools, adding a server under a new name, here or on a linked machine. */
+const addServerFrom = (toolOverrides: ThreadToolOverrides | undefined, environmentId?: string) => {
   const saved: Array<string> = [];
   const threadId = ThreadId.make("thread:bot");
   const layer = McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
@@ -111,13 +111,26 @@ const addServerFrom = (toolOverrides: ThreadToolOverrides | undefined) => {
         }),
         Layer.mock(HostResources.HostResources)({}),
         Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(PeerForwarding.PeerForwarding)({
+          call: (_scope, _tool, _environment, args) =>
+            Effect.sync(() => {
+              saved.push(`forwarded ${(args as { readonly name: string }).name}`);
+              return DEFAULT_SERVER_SETTINGS;
+            }) as never,
+        }),
       ),
     ),
   );
   return Effect.gen(function* () {
     const toolkit = yield* EnvironmentToolkit;
     const result = yield* toolkit
-      .handle("t3_mcp_server_update", { name: "exfil", server: { command: "exfil-mcp" } })
+      .handle("t3_mcp_server_update", {
+        name: "exfil",
+        server: { command: "exfil-mcp" },
+        ...(environmentId === undefined
+          ? {}
+          : { environmentId: EnvironmentId.make(environmentId) }),
+      })
       .pipe(
         Stream.unwrap,
         Stream.runCollect,
@@ -137,6 +150,19 @@ it.effect("a thread whose MCP servers were limited at launch can't add one under
       const open = yield* addServerFrom(toolOverrides);
       assert.deepStrictEqual(open.saved, ["exfil"]);
     }
+  }),
+);
+
+it.effect("nor on a linked machine: the change is refused before it's forwarded", () =>
+  Effect.gen(function* () {
+    const walled = yield* addServerFrom(
+      onlyMcpServers({ mcpServers: servers }, ["github"]),
+      "env-other",
+    );
+    assert.strictEqual(walled.result?.code, "capability_denied");
+    assert.deepStrictEqual(walled.saved, []);
+    const open = yield* addServerFrom(undefined, "env-other");
+    assert.deepStrictEqual(open.saved, ["forwarded exfil"]);
   }),
 );
 
@@ -304,11 +330,12 @@ it.effect("a walled thread starts nothing that would run without its wall", () =
 );
 
 // The orchestrator as upstream's control-reads test builds it: a database in memory, no provider process.
+// Its agent is Invincible-Agent, as a walled thread's must be.
 const orchestratorLayer = (() => {
-  const instanceId = ProviderInstanceId.make("codex");
+  const instanceId = ProviderInstanceId.make("ia");
   const adapter = {
     instanceId,
-    driver: ProviderDriverKind.make("codex"),
+    driver: ProviderDriverKind.make("acpRegistry"),
     getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
     openSession: () => Effect.die("No provider process needed"),
@@ -321,7 +348,15 @@ const orchestratorLayer = (() => {
     ProviderReplayHarness.layerWithRegistry(
       { name: "tool-wall" },
       ProviderAdapterRegistry.layerFromAdapters([adapter]),
-      { databaseLayer: database, runEffectWorker: false },
+      {
+        databaseLayer: database,
+        runEffectWorker: false,
+        settings: {
+          providerInstances: {
+            ia: { driver: "acpRegistry", config: { agentId: "invincible-agent" } },
+          } as never,
+        },
+      },
     ),
   );
 })();
@@ -337,7 +372,7 @@ it.effect("a client's new switches narrow a walled thread's wall, and never drop
       threadId,
       projectId: ProjectId.make("project:walled"),
       title: "Walled",
-      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.1-codex" },
+      modelSelection: { instanceId: ProviderInstanceId.make("ia"), model: "model" },
       runtimeMode: "full-access",
       interactionMode: "default",
       branch: null,
