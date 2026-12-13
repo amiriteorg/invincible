@@ -16,6 +16,16 @@ DROPIN=$SYSTEMD/invmeter.service.d/invz-meter-slice.conf
 CONFIG=$ROOT/etc/invmeter/meter.json
 BACKUP=$CONFIG.before-meter-route
 CONTROL=$ROOT/run/invmeter/control.sock
+# slice_cgroup <a-b-c.slice>: its cgroup path, as systemd nests a slice under one per dash of its name.
+slice_cgroup() {
+  local name=${1%.slice} part path="" prefix=""
+  for part in ${name//-/ }; do
+    prefix=${prefix:+$prefix-}$part
+    path=${path:+$path/}$prefix.slice
+  done
+  printf '%s\n' "$path"
+}
+CGROUP=$(slice_cgroup invz-meter-proxy.slice)
 
 quiet() {
   local runs
@@ -126,7 +136,7 @@ else
   plan="${changed}write $SYSTEMD/invz-meter.slice and $SYSTEMD/invz-meter-proxy.slice
 write $DROPIN: Slice=invz-meter-proxy.slice
 meter.json (kept as $BACKUP): maxInFlight $every -> 16, maxInFlightPerRun $run${rest:+ $rest} -> 8
-systemctl daemon-reload; restart invmeter.service; check it runs in /invz-meter.slice/invz-meter-proxy.slice and answers"
+systemctl daemon-reload; restart invmeter.service; check it runs in /$CGROUP and answers"
 fi
 if [ "$yes" = no ]; then
   printf 'a dry run: nothing changed. With --yes:\n%s\n' "$plan"
@@ -153,8 +163,8 @@ printf '# fork/baseline/meter-route.sh: a slice whose cgroup outlives the proxy'
 slots 16 8
 systemctl daemon-reload
 systemctl restart invmeter.service
-[ "$(systemctl show -p ControlGroup --value invmeter.service)" = /invz-meter.slice/invz-meter-proxy.slice/invmeter.service ] \
+[ "$(systemctl show -p ControlGroup --value invmeter.service)" = "/$CGROUP/invmeter.service" ] \
   || { echo "invmeter didn't start in its slice: see systemctl status invmeter; --rollback --yes puts it back" >&2; exit 1; }
 curl -sS --max-time 10 --unix-socket "$CONTROL" http://meter/status > /dev/null \
   || { echo "invmeter doesn't answer on its control socket after the move: --rollback --yes puts it back" >&2; exit 1; }
-echo "invmeter runs in invz-meter.slice/invz-meter-proxy.slice, 16 slots, 8 a run. Next: zone.sh walls --harness team --budget <X>"
+echo "invmeter runs in $CGROUP, 16 slots, 8 a run. Next: zone.sh walls --harness team --budget <X>"

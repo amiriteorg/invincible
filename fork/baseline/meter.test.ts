@@ -154,7 +154,7 @@ function route(
   stub("pgrep", driver ? `case "$*" in *'${driver}'*) exit 0 ;; esac; exit 1` : "exit 1");
   stub(
     "systemctl",
-    `case "$*" in *is-active*invz-baseline*) exit ${baseline ? 0 : 3} ;; *show*ControlGroup*) echo /invz-meter.slice/invz-meter-proxy.slice/invmeter.service ;; esac`,
+    `case "$*" in *is-active*invz-baseline*) exit ${baseline ? 0 : 3} ;; *show*ControlGroup*) echo /${sliceCgroup("invz-meter-proxy.slice")}/invmeter.service ;; esac`,
   );
   const ran = NodeChildProcess.spawnSync(
     "bash",
@@ -170,6 +170,20 @@ function route(
       : null;
   return { ...ran, root, read, calls: () => read("calls") ?? "" };
 }
+
+// systemd nests a slice under one per dash of its name: a-b-c.slice is a.slice/a-b.slice/a-b-c.slice.
+const sliceCgroup = (slice: string) => {
+  const parts = slice.replace(/\.slice$/u, "").split("-");
+  return parts.map((_, index) => `${parts.slice(0, index + 1).join("-")}.slice`).join("/");
+};
+
+NodeTest.test("a slice's cgroup path follows systemd's dash rule", () => {
+  NodeAssert.equal(
+    sliceCgroup("invz-meter-proxy.slice"),
+    "invz.slice/invz-meter.slice/invz-meter-proxy.slice",
+  );
+  NodeAssert.equal(sliceCgroup("system.slice"), "system.slice");
+});
 
 NodeTest.test("the meter's route: a dry run changes nothing and says what --yes would", (t) => {
   const dry = route(t, []);

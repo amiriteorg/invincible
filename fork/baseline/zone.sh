@@ -35,12 +35,21 @@ LAUNCHER=$ZONE_ETC/baseline-agent.sh
 WALLS_OK=$ZONE_ETC/baseline/walls.ok
 # Written last by a teardown that stopped everything; purge removes nothing without it.
 TEARDOWN_OK=$WORK/teardown.ok
+# slice_cgroup <a-b-c.slice>: its cgroup path, as systemd nests a slice under one per dash of its name.
+slice_cgroup() {
+  local name=${1%.slice} part path="" prefix=""
+  for part in ${name//-/ }; do
+    prefix=${prefix:+$prefix-}$part
+    path=${path:+$path/}$prefix.slice
+  done
+  printf '%s\n' "$path"
+}
 # One step at a time, the runner's whole run among them: its unit holds this lock for as long as it runs.
 LOCK=/run/invz-baseline.lock
 # The slice a headless task's unit runs in (fork/baseline/run.mjs SLICE), and its cgroup: the baseline's own table marks
 # its loopback connections and lets them land on its own listeners alone. There before the zone starts, which loads it.
 SLICE=invz-$INVAPP_ZONE-baseline.slice
-SLICE_CGROUP=invz.slice/invz-$INVAPP_ZONE.slice/invz-$INVAPP_ZONE-baseline.slice
+SLICE_CGROUP=$(slice_cgroup "$SLICE")
 # The baseline's own nft table: where the zone's agents run, what the zone's egress table doesn't wall by cgroup. It names the
 # tasks' slice's cgroup, so the zone's unit loads it as it starts, with the loopback rule; an egress reload leaves it.
 WALLED_RULE=$ZONE_ETC/baseline/walled.nft
@@ -49,7 +58,8 @@ WALLED_TABLE=invz_${INVAPP_ZONE}_baseline
 # (fork/baseline/meter-route.sh): a slice's cgroup outlives the proxy's restarts, its unit's doesn't, and nft resolves a
 # cgroup when the rule loads.
 METER_PORT=38787
-METER_CGROUP=invz-meter.slice/invz-meter-proxy.slice
+METER_SLICE=invz-meter-proxy.slice
+METER_CGROUP=$(slice_cgroup "$METER_SLICE")
 METER_RULE=$ZONE_ETC/baseline/meter.nft
 # The proxy's invincible-agent commit, as its install wrote it: what a team or rival batch's folder names as its meter.
 METER_COMMIT_FILE=/opt/invmeter/COMMIT
@@ -231,9 +241,10 @@ walled_rule() {
   printf '  }\n}\n'
 }
 
-# The metering proxy's listener as a match: its slice, its port.
+# The metering proxy's listener as a match: its slice, its port; the level is the path's depth.
 meter_match() {
-  printf 'socket cgroupv2 level 2 "%s" tcp dport %s accept' "$METER_CGROUP" "$METER_PORT"
+  printf 'socket cgroupv2 level %s "%s" tcp dport %s accept' "$(awk -F/ '{print NF}' <<< "$METER_CGROUP")" "$METER_CGROUP" \
+    "$METER_PORT"
 }
 
 # The zone's own loopback chain (fork/ultra/invz-loopback.nft, loaded anew at each start of the zone's unit) admits the
@@ -858,7 +869,7 @@ walls() {
   mv "$WALLED_RULE.new" "$WALLED_RULE"
   # A team batch's agents reach the metering proxy: its slice must be there (meter-route.sh), as nft resolves it on load.
   if [ "$harness" = team ]; then
-    systemctl is-active --quiet "$(basename "$METER_CGROUP")" \
+    systemctl is-active --quiet "$METER_SLICE" \
       || { echo "the metering proxy isn't in its slice ($METER_CGROUP): fork/baseline/meter-route.sh first" >&2; exit 1; }
     meter_rule "$(zone_mark "$ZONE_ETC/loopback.nft")" > "$METER_RULE.new" || exit 1
     /usr/local/sbin/invz-nft-load --validate "$METER_RULE.new" > /dev/null || exit 1
