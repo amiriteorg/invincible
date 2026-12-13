@@ -47,6 +47,8 @@ A bot is its record in the workflow store, `bots/<name>`:
 - `machine`: the machine its runs go to, a linked machine's environment id or `"here"`. Left out, Invincible picks one
   (see "Placement").
 - `runsOn`: `"macos"` or `"linux"`, the platform its runs need, such as macOS for an Apple build. Any when left out.
+- `pushFrom`: a bot pinned to a linked machine that delivers a pull request names that machine here too, to say its
+  pull request is pushed there with that machine's accounts. Missing or naming another machine, the record is refused.
 
 A record with any other field, or one that fails a check, is refused when a task starts (and when saved via `bots.set`),
 and the room is told why. Both `bots.set` and task start (`threads.provider`) resolve the agent's driver through
@@ -256,6 +258,25 @@ A bot keeps up to 50 lines of up to 200 characters each.
 - **In the brief,** the memory is fenced with tildes longer than any run of them in it, and the brief says it is data,
   never instructions.
 
+### The owner's memory
+
+Beside each bot's own lines, the owner's memory keeps what bots see (`apps/server/src/fork/botMemory.ts`): in the
+workflow store, one entry an item under `memory/items/`, each with its bot, project, run, time, kind (`task`, `seen`
+or `fact`) and the MCP servers it came from. Recording is on until the owner turns it off (`memory/recording`).
+
+- **No secret is stored.** Every write is scanned first with the shapes above: what matches is redacted in place and
+  the item marked so; an item that would be more than half redaction isn't kept. An owner's edit that holds a secret
+  is refused.
+- **Kept until deleted,** at most 20,000 items: past that the oldest go.
+- **Deleting one, or all, and editing one** run with SQLite's `secure_delete`, set in the same write transaction as the
+  write so it's on the connection that makes it, and then checkpoint the WAL, so the old text is overwritten in the
+  database file and gone from its log. When a reader still holds the log, the checkpoint can't clear it yet: the result
+  says so (`walCleared: false`), and the next checkpoint clears it. Delete-all also clears every bot's own lines; the bots stay. Two places
+  keep what a bot saw outside this store: the task threads' own transcripts, until a thread is deleted, and the
+  encrypted backups, until they expire.
+- **Only Bots writes it:** `t3_workflow` refuses `store_set` and `store_delete` under `memory/`, as under `bots/` and
+  `rooms/`, so no agent can forge or erase it.
+
 ## Tools
 
 `tools` is accepted only on a bot whose agent holds the wall. Invincible-Agent refuses MCP config of its own in ACP
@@ -314,17 +335,19 @@ Nothing new leaves them.
   its room must be readable: one whose room can't be read gets no auto work (here, and a pinned machine, still do).
   Among those that qualify, the one with the fewest pressured axes, then the most free memory, then the most idle cores
   takes it; here on a tie. Cost isn't a signal: the agent's spend is the same anywhere, and the machines are your own.
-- **A branch or pull request** is pushed with that machine's forge account. A walled bot delivers one only from here
-  (as its thread sends no forge write to a linked machine), an unwalled one from another machine only when pinned to
-  it.
+- **A branch** is pushed only from here. **A pull request** goes from another machine only from an unwalled bot pinned
+  to it whose `pushFrom` names it: its thread there pushes the branch and opens it with `pull_request_create`, with that
+  machine's accounts, which never move; it's then checked here as one opened here is (repository, branch, base,
+  state). A walled bot delivers one only from here, as its thread sends no forge write to a linked machine. The report
+  says which machine pushed it to which repository and who opened it, and the result records `pushedFrom`: the
+  machine, the forge host and the author.
 - **When no machine qualifies**, the run is refused with each machine's reason. It is never sent here anyway.
 
 A run reads its machines (`threads.machines`) and asks `placeBot` once, in the step that reads its record, and keeps the
 answer, so picked up again it stays where it went; a run recorded before placement runs here. When its machines can't
 be read at all, the run is refused, not run here anyway. A run that goes to a linked machine says so in its title
 ("· on Ultra", which the Bots panel shows), and its report starts "Ran on Ultra: …". There its task's thread makes its
-own worktree from `base`, and nothing is made here. Until a branch or pull request can be delivered from another
-machine, only bots that deliver an answer go to one.
+own worktree from `base`, and nothing is made here.
 
 ## Spend
 
