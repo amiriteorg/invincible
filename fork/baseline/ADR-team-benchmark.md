@@ -1,6 +1,6 @@
 # ADR: Team Benchmark Claim Design
 
-- **Status:** Accepted (2026-12-10, pre-committed before any paid team run)
+- **Status:** Accepted (2026-12-10, pre-committed before any paid team run); amended 2026-12-13 (amendment 1, before any held-out arm ran)
 - **Scope:** `fork/baseline/team-report.mjs`, `fork/baseline/splits/team-heldout.json` (PR 3), and rival harnesses D/E (PR 4)
 
 ## Context
@@ -22,7 +22,7 @@ This ADR freezes the held-out draw, the five-arm protocol, and the statistical `
   - 2–4 PRs that change source, contiguous on one repository's main, in one area: each source PR's area is the directory that holds most of its changed source lines (invincible-agent: its top level; the fork: its first two levels). Docs-only PRs, and invincible-agent's bench-only PRs, inside the window ride along.
   - At least `150` and at most `1500` changed source lines in all (tests, fixtures and Markdown left out; ride-alongs counted). A window that doesn't fit is left out, never trimmed. The minimum is TEAM-BENCH.md's criterion 3 ("more than one agent's sitting"), set after enumeration but before any seed existed. It dropped 8 of 29 windows: invincible-agent 27–28 (3 lines), 104–105 in the fork (15), the fork's 43–46 (46), invincible-agent 41–53 (50), 50–52 (53), 85–86 (95), 56–59 (133) and 64–68 (138).
   - No PR of `manifest.json` or `team-manifest.json`, and no two windows share a PR.
-  - Every source-changing PR has a test its change makes pass: validation runs the hidden check once at each step of the reference's chain (`windowSteps` in `run.mjs`, for a task marked `window: true`), and each PR not marked `rideAlong` needs a test of its `failToPass` that doesn't pass before it and passes after. A window that fails leaves the set. A test only a ride-along makes pass leaves `failToPass` for `rideAlong`: the statement doesn't ask for that work, so the check doesn't either.
+  - Every source-changing PR has a test its change makes pass, judged by its own versions of the window's test files (amendment 1, below): validation runs the hidden check at each PR's two steps (`windowSteps` in `run.mjs`, for a task marked `window: true`) with the window's test files as that PR left them, and each PR not marked `rideAlong` needs one of those tests, not found flaky, that doesn't pass before it and passes after. A window that fails leaves the set. A test of the window's `failToPass` only a ride-along makes pass leaves `failToPass` for `rideAlong`: the statement doesn't ask for that work, so the check doesn't either.
   - The parent is the first PR's merge's first parent. The reference is the real tree of the last merge, which the window's merges reproduce exactly because they are every commit on main's first-parent line between the two.
   - Windows are cut greedily in merge order: from each starting PR, the longest window that meets the bounds, else the next PR.
   - The split label is mechanical: `shared` when the two source files the window changes most hold at least 85% of its changed source lines, `files` otherwise. The rule matches the hand labels of the 8 development groups.
@@ -88,22 +88,32 @@ Each harness reports cost its own way: IA from its transcripts, Claude Code from
 - **Per-party budget ceiling (`ceiling: true`):** Dividing total budget across parts in Wrangler's team workflow (`#149`) prevents runaway spend, but risks starving a heavy part if `X` is tight. Calibration (`team-1`) and the dev pilot (`team-2..team-7`) verify calibration before held-out execution.
 - **Owner-repository pretraining overlap:** History after `parent` is walled, and any pretraining familiarity with earlier code applies identically across all five arms on `deepseek-flash`.
 
-## Open finding (2026-12-12): the window step rule's load artefact
+## Amendment 1 (2026-12-13): each PR judged by its own versions of the window's test files
 
-Recorded before any held-out arm ran. No rule has changed; the owner decides between the options below once the IA
-windows' validation lines are in.
+- **Decision:** the owner's, 2026-12-13 about 00:10 UTC, option (b) of the finding recorded 2026-12-12: fix the step
+  rule's measurement, then validate all 21 held-out windows again under it, in a fresh validation folder. No held-out
+  arm had run.
+- **The rule, as amended (decision 1):** each source PR is judged by its own versions of the window's test files at
+  its two steps, TEAM-BENCH.md's criterion 4 ("each of its pull requests has a test its change makes pass"): the files
+  as that PR left them, laid over the tree before it and after it, and one of their tests, not one validation found
+  flaky, must not pass before and pass after. A test file a later PR adds isn't that PR's. The window's
+  `failToPass`, the 3 + 3 runs at the parent and the reference, and the check every arm faces are unchanged.
+- **Why:** the rule as first written ran the window's last versions of the test files at every step. An ES module test
+  file that imports what a later PR adds can't load at an earlier step, and node reports it as one failure, so it
+  couldn't tell a PR that fixed nothing from one whose tests only load once a later PR lands.
+- **Integrity cost, plainly:** the inclusion rule changed after validation had shown which windows it excluded, though
+  before any arm ran. It applies to all 21 windows alike, the 14 that passed included, and the same draw stands.
+- **N is final:** whatever N the validation under this rule leaves is the held-out N. Under 15 tasks, or under 3 in a
+  stratum, the report is `development-only`, and no further rule change follows.
 
-**What validation found.** The fork windows were validated walled on Ultra (root copy of f655ef96ce, `--out
-20261210T083501Z`, 12 Dec 21:56–22:02 UTC). 4 of 11 passed: ho-fork-32-36, 60-61, 71-75 and 135-136. 7 left the set
-on decision 1's step rule, each with "its change makes none of the window's tests pass": 18-19 (#18, #24), 26-30
-(#27), 82-85 (#83), 118-121 (#118), 131-134 (#134), 138-140 (#138) and 141-142 (#141).
+**What validation under the first rule found** (root copy of f655ef96ce, `--out 20261210T083501Z`, the fork windows
+12 Dec 21:56–22:02 UTC, the IA windows after, 1 h 15): all 10 IA windows and 4 of 11 fork windows passed (ho-fork-32-36,
+60-61, 71-75 and 135-136), so N was 14 (10 `files`, 4 `shared`), under decision 3's 15. 7 fork windows left with "its
+change makes none of the window's tests pass": 18-19 (#18, #24), 26-30 (#27), 82-85 (#83), 118-121 (#118), 131-134
+(#134), 138-140 (#138) and 141-142 (#141).
 
-**The count.** With the 6 IA windows validated on 10 Dec, 10 tasks hold (6 `files`, 4 `shared`), and 4 IA windows are
-pending, all `files`. N is at most 14, under decision 3's 15: under the rule as written, the held-out report can only
-say `development-only`. Decision 1 allows no refill.
-
-**Why, for at least one window: a test file that can't load.** `windowSteps` runs the reference's test files over each
-step's tree. An ES module test file that imports a name a later PR adds fails to load at the earlier step, and node
+**Why, for at least one window: a test file that can't load.** Under the first rule, `windowSteps` ran the reference's
+test files over each step's tree. An ES module test file that imports a name a later PR adds fails to load at the earlier step, and node
 reports it as one failure under the file's name. So none of the earlier PR's tests can pass there, whatever its change
 did. Reproduced for ho-fork-141-142's #141, outside the wall, with fork/ alone:
 
@@ -129,24 +139,6 @@ The rule ran as decision 1 states it. It fails decision 1's purpose (TEAM-BENCH.
 requests has a test its change makes pass"), because it can't tell a PR that fixed nothing from a test file that can't
 load until a later PR lands. That falls hardest on windows whose PRs share one test file, `shared` windows above all.
 
-**The options:**
-
-- **(a) Keep the rule.** The held-out report is `development-only`, with no BEST or NOT BEST. Nothing changes after
-  seeing results.
-- **(b) Amend the step rule and re-validate the same 21 windows.** Each PR is judged by its own versions of the
-  window's test files at its two steps. BEST or NOT BEST becomes possible if N ≥ 15 afterwards. Integrity cost: the
-  inclusion rule changes after seeing which windows failed (though before any arm ran).
-- **(c) Amend the step rule and draw a fresh held-out set** from windows nobody has validated or looked at, validated
-  only under the amended rule. The current 21 become development tasks. Integrity cost: none of (b)'s. Its limit: the
-  unseen pool is too small today (below).
-
-**The unseen pool on 12 Dec.** These are PRs merged after the pin (2026-12-10T02:17:34Z), enumerated approximately from
-GitHub's file counts with decision 1's bounds:
-
-- invincible-agent: 29 PRs, 2 windows (both `files`);
-- the fork: 105 PRs, 11 windows (7 `files`, 4 `shared`). Only 4 of those (1 `files`, 3 `shared`) have a `fork/**/*.test.ts`
-  file in every source PR. The fork's hidden check runs only those (`REPOS.invincible.tests`), and the other 7 change
-  `apps/server`, whose tests it doesn't run.
-
-That is about 6 windows that could validate, against the 15 needed, with ≥ 3 per stratum. A fresh set reaches N ≥ 15
-only after more merges, or with a wider test rule for the fork, which is a further change.
+**The options weighed:** (a) keep the rule, the held-out report `development-only`; (b) amend it and validate the same
+21 windows again, chosen; (c) amend it and draw a fresh set from unseen windows, too few on 12 Dec: about 6 that could
+validate (2 invincible-agent, 4 fork) against 15.
