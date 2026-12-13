@@ -2220,20 +2220,39 @@ const NONE_WHEN_EMPTY = new Set([
   "IPAddressDeny",
 ]);
 
+/** Each "Name=Value" line of a unit as `systemctl cat` prints it (the unit file, then each drop-in), with its file. */
+export function unitFileLines(text) {
+  let file = null;
+  return String(text)
+    .split("\n")
+    .flatMap((line) => {
+      const header = /^# (\/\S+\.(?:service|conf))$/u.exec(line);
+      if (header !== null) file = header[1];
+      const match = /^([A-Z][A-Za-z]+)=(.*)$/u.exec(line);
+      return match === null ? [] : [{ file, name: match[1], value: match[2] }];
+    });
+}
+
+const BASELINE_DROPIN = `/etc/systemd/system/invz-${ZONE}.service.d/baseline.conf`;
+
 /**
  * The zone's confinement as systemd-run takes it, each "Name=Value" as systemd showed it: "[not set]" left to the default it
- * is, an empty list left out, and a value systemd can't print ("[unprintable]": LoadCredential) taken from the baseline
- * drop-in's own lines. An empty value of any other (CapabilityBoundingSet: none) is passed as empty. Throws where neither
- * can give one.
+ * is, an empty list left out. A value systemd can't print ("[unprintable]", even with none: LoadCredential) comes from the
+ * baseline drop-in's own lines, none where it has none; one elsewhere in the unit (`unit`, systemctl cat's) is the zone's
+ * own, never a task's, and stops the batch. An empty value of any other (CapabilityBoundingSet: none) is passed as empty.
  */
-export function sandboxCopy(shown, dropin) {
+export function sandboxCopy(shown, dropin, unit) {
   return [...shown].flatMap(([name, value]) => {
     if (value === "[not set]" || (value === "" && NONE_WHEN_EMPTY.has(name))) return [];
     if (value !== "[unprintable]") return [`${name}=${value}`];
-    const lines = dropin.get(name) ?? [];
-    if (lines.length === 0)
-      throw new BatchStop(`the zone's ${name} can't be read: not from systemd, nor the drop-in`);
-    return lines.map((line) => `${name}=${line}`);
+    const elsewhere = unitFileLines(unit).filter(
+      (line) => line.name === name && line.file !== BASELINE_DROPIN,
+    );
+    if (elsewhere.length > 0)
+      throw new BatchStop(
+        `the zone's unit has ${name} outside the baseline drop-in (${elsewhere[0].file}): a task's unit takes none of it`,
+      );
+    return (dropin.get(name) ?? []).map((line) => `${name}=${line}`);
   });
 }
 
@@ -2414,7 +2433,9 @@ function zoneSandbox() {
   }
   const dropin = readDropin();
   if (dropin === null) throw new BatchStop("the zone has no baseline drop-in: zone.sh walls");
-  return { shown, dropin, copy: sandboxCopy(shown, dropin) };
+  const unit = exec("systemctl", ["cat", `invz-${ZONE}.service`], { timeout: 30_000 });
+  if (unit.code !== 0) throw new BatchStop("the zone's unit can't be read (systemctl cat)");
+  return { shown, dropin, copy: sandboxCopy(shown, dropin, unit.stdout) };
 }
 
 /** The other CLIs' units: the zone's confinement, the installed agent hidden too (the bare agent and Wrangler run it). */

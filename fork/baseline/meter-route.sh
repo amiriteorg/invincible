@@ -42,6 +42,17 @@ quiet() {
   if systemctl is-active --quiet invz-baseline.service; then echo "a baseline batch runs: again when it's done" >&2; exit 1; fi
 }
 
+# answers: the control socket answers within 15 s of a restart, looked at twice a second. systemd counts the proxy started
+# before it listens, so a check straight after the restart can meet a socket that isn't there yet.
+answers() {
+  local look
+  for look in $(seq 30); do
+    curl -sS --max-time 2 --unix-socket "$CONTROL" http://meter/status > /dev/null 2>&1 && return 0
+    sleep 0.5
+  done
+  return 1
+}
+
 slots() {
   python3 -I - "$CONFIG" "$1" "$2" << 'PY'
 import json, os, sys
@@ -149,6 +160,7 @@ if [ "$rollback" = yes ]; then
   rm -f "$BACKUP"
   systemctl daemon-reload
   systemctl restart invmeter.service
+  answers || { echo "invmeter doesn't answer on its control socket after the rollback: see systemctl status invmeter" >&2; exit 1; }
   systemctl stop invz-meter-proxy.slice invz-meter.slice 2> /dev/null || true
   echo "invmeter is back in system.slice, its slots as before. Then, for each team zone: rm /etc/invz-<zone>/baseline/meter.nft and zone.sh walls for its next harness"
   exit 0
@@ -165,6 +177,6 @@ systemctl daemon-reload
 systemctl restart invmeter.service
 [ "$(systemctl show -p ControlGroup --value invmeter.service)" = "/$CGROUP/invmeter.service" ] \
   || { echo "invmeter didn't start in its slice: see systemctl status invmeter; --rollback --yes puts it back" >&2; exit 1; }
-curl -sS --max-time 10 --unix-socket "$CONTROL" http://meter/status > /dev/null \
+answers \
   || { echo "invmeter doesn't answer on its control socket after the move: --rollback --yes puts it back" >&2; exit 1; }
 echo "invmeter runs in $CGROUP, 16 slots, 8 a run. Next: zone.sh walls --harness team --budget <X>"
