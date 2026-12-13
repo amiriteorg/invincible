@@ -516,12 +516,49 @@ export function agentPatch(project, task, { enter = [], timeout = 300_000 } = {}
 }
 
 /** A batch's records so far, as its tasks/ folder holds them: the day cap counts their meter spend. */
-function batchRecords(out) {
+export function batchRecords(out) {
   const folder = NodePath.join(out, "tasks");
   if (!NodeFS.existsSync(folder)) return [];
+  // Attempts set aside spent too: the day's cap counts them (ADR amendment 2).
   return NodeFS.readdirSync(folder)
-    .filter((name) => name.endsWith(".json"))
+    .filter((name) => name.endsWith(".json") || name.endsWith(".json.aside"))
     .map((name) => JSON.parse(NodeFS.readFileSync(NodePath.join(folder, name), "utf8")));
+}
+
+/** How many times a team cell runs again after the infrastructure broke its run (ADR amendment 2). */
+export const MAX_RETRIES = 2;
+
+/**
+ * Why a team run's record goes aside for the cell to run again, from the record alone, or null: the runner's own failure,
+ * or a request the meter refused for want of a slot across runs (`busy`). Every agent outcome stands.
+ */
+export function retryCause(record) {
+  if (record?.dryRun === true) return null;
+  if (record?.outcome === "error") return "the runner's error";
+  if ((record?.meter?.refused?.busy ?? 0) > 0) return "the meter's slots were full";
+  return null;
+}
+
+/** A cell's attempts set aside so far, in its batch's tasks folder. */
+export function attemptsAside(folder, id) {
+  if (!NodeFS.existsSync(folder)) return 0;
+  return NodeFS.readdirSync(folder).filter(
+    (name) => name.startsWith(`${id}.attempt-`) && name.endsWith(".json.aside"),
+  ).length;
+}
+
+/** Sets a cell's record and files aside as its next attempt (`<id>.attempt-<n>.*`), and gives that name. */
+export function setAttemptAside(folder, id) {
+  const name = `${id}.attempt-${attemptsAside(folder, id) + 1}`;
+  for (const entry of NodeFS.readdirSync(folder)) {
+    if (!entry.startsWith(`${id}.`) || entry.startsWith(`${id}.attempt-`)) continue;
+    const rest = entry.slice(id.length + 1);
+    NodeFS.renameSync(
+      NodePath.join(folder, entry),
+      NodePath.join(folder, `${name}.${rest === "json" ? "json.aside" : rest}`),
+    );
+  }
+  return name;
 }
 
 /** Where the arm's agents read their run's meter token (agent-team.sh's --api-key-file, a rival's launch). */
@@ -3884,10 +3921,20 @@ async function run(out, options) {
   let lastRun = null;
   let lost = false;
   try {
-    for (const task of tasks) {
+    const taskFolder = NodePath.join(out, "tasks");
+    for (let index = 0; index < tasks.length; index += 1) {
+      const task = tasks[index];
       const recordFile = NodePath.join(out, "tasks", `${task.id}.json`);
       const dispatched = NodePath.join(out, "tasks", `${task.id}.dispatched`);
-      if (NodeFS.existsSync(recordFile)) continue;
+      if (NodeFS.existsSync(recordFile)) {
+        // A run the infrastructure broke goes aside and its cell runs again, at most twice (ADR amendment 2).
+        const cause =
+          team && !dry ? retryCause(JSON.parse(NodeFS.readFileSync(recordFile, "utf8"))) : null;
+        if (cause === null || attemptsAside(taskFolder, task.id) >= MAX_RETRIES) continue;
+        log(
+          `${task.id}: ${cause}; set aside as ${setAttemptAside(taskFolder, task.id)}, it runs again`,
+        );
+      }
       if (NodeFS.existsSync(dispatched)) {
         // The runner stopped while this task's thread ran: its outcome is unknown, its spend charged from the balance it
         // began with. Its record removed, it runs afresh.
@@ -3910,6 +3957,7 @@ async function run(out, options) {
           process.exitCode = 1;
           break;
         }
+        if (team && !dry && attemptsAside(taskFolder, task.id) < MAX_RETRIES) index -= 1;
         continue;
       }
       // The batch's start, before its first task that runs: whatever a run that stopped left in the zone goes, a headless
@@ -4303,6 +4351,13 @@ async function run(out, options) {
           ? `${task.id}: not dispatched, no record`
           : `${task.id}: ${record.outcome}, ${record.pass === true ? "pass" : record.pass === false ? "fail" : "no verdict"}, ${record.taint ?? "no taint scan"}`,
       );
+      // Straight after an attempt the infrastructure broke, its cell runs again on a fresh zone (ADR amendment 2).
+      const retry = team && !dry && !undispatched && stop === null ? retryCause(record) : null;
+      if (retry !== null && attemptsAside(taskFolder, task.id) < MAX_RETRIES) {
+        lastRun = setAttemptAside(taskFolder, task.id);
+        log(`${task.id}: ${retry}; set aside as ${lastRun}, it runs again`);
+        index -= 1;
+      }
       if (stop !== null) {
         log(`the batch stops: ${stop}`);
         write(stopped, `${stop}\n`);
@@ -4421,6 +4476,20 @@ function report(out) {
   const cutShort = records
     .filter((record) => typeof record.checkEnded === "string")
     .map((record) => `- ${record.id}: node ended: ${record.checkEnded}`);
+  const retries = NodeFS.readdirSync(NodePath.join(out, "tasks"))
+    .filter((name) => name.endsWith(".json.aside"))
+    .toSorted()
+    .map((name) => {
+      const record = JSON.parse(NodeFS.readFileSync(NodePath.join(out, "tasks", name), "utf8"));
+      return {
+        id: record.id,
+        arm: record.arm ?? null,
+        attempt: Number(/\.attempt-(\d+)\.json\.aside$/u.exec(name)?.[1] ?? 0),
+        cause: retryCause(record),
+        usd: typeof record.usd === "number" ? record.usd : null,
+        reason: record.reason ?? null,
+      };
+    });
   const stopped = NodeFS.existsSync(NodePath.join(out, "stopped.txt"))
     ? NodeFS.readFileSync(NodePath.join(out, "stopped.txt"), "utf8").trim()
     : null;
@@ -4483,6 +4552,15 @@ function report(out) {
     "",
     ...(cutShort.length > 0 ? cutShort : ["- none"]),
     "",
+    "## Runs the infrastructure broke, run again",
+    "",
+    ...(retries.length > 0
+      ? retries.map(
+          (one) =>
+            `- ${one.id}, attempt ${one.attempt}: ${one.cause ?? "no cause on record"}, ${one.usd === null ? "spend unknown" : `$${one.usd.toFixed(3)}`}`,
+        )
+      : ["- none"]),
+    "",
     // A team batch's runs each had a zone of their own: the zone's snapshot is none of theirs, and metrics.py isn't run.
     ...(teamBatch
       ? []
@@ -4500,7 +4578,7 @@ function report(out) {
         ]),
   ].join("\n");
   write(NodePath.join(out, "report.md"), text);
-  write(NodePath.join(out, "report.json"), { meta, summary, records });
+  write(NodePath.join(out, "report.json"), { meta, summary, records, retries });
   console.log(text);
 }
 

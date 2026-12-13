@@ -1714,3 +1714,43 @@ NodeTest.test(
     NodeAssert.ok(Math.abs(again.arms.A!.unattendedCleanSuccessRate.ci.lo - 0.8) < 1e-12);
   },
 );
+
+// ADR-team-benchmark.md, amendment 2: a harness that needed many runs again after the infrastructure broke them shows.
+NodeTest.test(
+  "the report counts each arm's runs set aside after the infrastructure broke them, apart from every score",
+  () => {
+    const manifest = makeManifest(4);
+    const source = (retries: ReadonlyArray<Record<string, unknown>>) => ({
+      label: "team-run",
+      meta: { harness: "team", budget: "2.5" },
+      records: manifest.tasks.flatMap((task) => [makeRecord(task, "A"), makeRecord(task, "B")]),
+      retries,
+    });
+    const attempts = [
+      {
+        id: `${manifest.tasks[0]!.id}-b`,
+        arm: "B",
+        attempt: 1,
+        cause: "the runner's error",
+        usd: 0.25,
+      },
+      {
+        id: `${manifest.tasks[0]!.id}-b`,
+        arm: "B",
+        attempt: 2,
+        cause: "the meter's slots were full",
+        usd: 0.1,
+      },
+    ];
+    const report = analyzeTeamReport({ manifest, sources: [source(attempts)], arms: ["A", "B"] });
+    NodeAssert.deepEqual(report.retries.perArm, { A: 0, B: 2 });
+    NodeAssert.deepEqual(report.retries.attempts, attempts);
+    NodeAssert.match(
+      formatMarkdown(report),
+      /- Runs again after the infrastructure broke them \(ADR amendment 2\): A 0, B 2\n/u,
+    );
+    // The same runs scored with no attempts set aside: no number but the retries' moves.
+    const plain = analyzeTeamReport({ manifest, sources: [source([])], arms: ["A", "B"] });
+    NodeAssert.deepEqual({ ...report, retries: null }, { ...plain, retries: null });
+  },
+);

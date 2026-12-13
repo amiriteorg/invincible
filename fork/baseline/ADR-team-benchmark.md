@@ -1,6 +1,6 @@
 # ADR: Team Benchmark Claim Design
 
-- **Status:** Accepted (2026-12-10, pre-committed before any paid team run); amended 2026-12-13 (amendment 1, before any held-out arm ran)
+- **Status:** Accepted (2026-12-10, pre-committed before any paid team run); amended 2026-12-13 (amendments 1 and 2, before any held-out arm ran)
 - **Scope:** `fork/baseline/team-report.mjs`, `fork/baseline/splits/team-heldout.json` (PR 3), and rival harnesses D/E (PR 4)
 
 ## Context
@@ -150,3 +150,27 @@ load until a later PR lands. That falls hardest on windows whose PRs share one t
 **The options weighed:** (a) keep the rule, the held-out report `development-only`; (b) amend it and validate the same
 21 windows again, chosen; (c) amend it and draw a fresh set from unseen windows, too few on 12 Dec: about 6 that could
 validate (2 invincible-agent, 4 fork) against 15.
+
+## Amendment 2 (2026-12-13): a run the infrastructure broke runs again, at most twice
+
+- **Decision:** the orchestrator's, 2026-12-13, adopted after the held-out validation (amendment 1) and before any arm
+  ran. It changes procedure, not inclusion: no task enters or leaves the set, and no verdict rule changes. It applies
+  to all five arms alike.
+- **Why:** with N = 15 the report needs all 75 cells, and a cell whose run the runner broke (`outcome: "error"`) is
+  never run again on a resume, so one infrastructure fault leaves the report `inconclusive` for good.
+- **What runs again,** judged from the run's record alone:
+  - `outcome: "error"`: the runner's own failure (a throw after dispatch, a run lost from sight, the patch that can't
+    be taken, the filter or resolver dying while it ran, the meter that won't close);
+  - a run the meter refused a request for want of a free slot of its own (`meter.refused.busy`): the proxy's
+    concurrency across runs, which no arm controls. A request refused for the run's own slots (`runBusy`, the arm's
+    own parallelism), the run's cap or the day's cap is the arm's, and stands.
+- **What never runs again:** every agent outcome, whatever caused it: a pass or a fail, `asked:*`, "needed a person",
+  "over the cap", a workflow ended `failed` or `broken`, a rival CLI's non-zero exit, and errors from the provider
+  that the agent sees. The meter doesn't record those upstream, so an outage inside a run is part of each harness's
+  robustness, the same for all five arms.
+- **How:** at most 2 runs again a cell (3 attempts), each on a fresh zone like any run, straight after the one that
+  failed, so its place in the order holds. A failed attempt's record and files stay beside the cell as
+  `<id>.attempt-<n>.*` (its record `<id>.attempt-<n>.json.aside`), read by neither the batch's records nor the
+  completeness gate. Its spend counts toward the day's cap and the balance stop, and the report lists every attempt
+  with its cause and spend, and each arm's count. A cell still broken after its third attempt stays `inconclusive`:
+  no replacement task, and no rule change.

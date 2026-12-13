@@ -3541,3 +3541,147 @@ NodeTest.test(
     );
   },
 );
+
+// ADR-team-benchmark.md, amendment 2: what runs again is judged from the record alone, the infrastructure's alone.
+NodeTest.test("a team run goes aside to run again only where the infrastructure broke it", () => {
+  const cause = (record: Record<string, unknown>) => Run.retryCause(record);
+  NodeAssert.equal(cause({ outcome: "error", pass: null }), "the runner's error");
+  NodeAssert.equal(
+    cause({
+      outcome: "finished",
+      pass: false,
+      meter: { refused: { busy: 2, runBusy: 0, runCap: 0, dayCap: 0 } },
+    }),
+    "the meter's slots were full",
+  );
+  // The arm's own: its parallelism, its budget, every outcome of its agents, and a dry run's.
+  for (const record of [
+    {
+      outcome: "finished",
+      pass: false,
+      meter: { refused: { busy: 0, runBusy: 5, runCap: 0, dayCap: 0 } },
+    },
+    {
+      outcome: "finished",
+      pass: true,
+      meter: { refused: { busy: 0, runBusy: 0, runCap: 3, dayCap: 1 } },
+    },
+    { outcome: "finished", pass: false, runStatus: "failed", runError: "exit 1" },
+    { outcome: "asked:checks", pass: false },
+    { outcome: "needed a person", pass: false },
+    { outcome: "over the cap", pass: true },
+    { outcome: "error", pass: null, dryRun: true },
+  ])
+    NodeAssert.equal(cause(record), null, JSON.stringify(record));
+  NodeAssert.equal(Run.MAX_RETRIES, 2);
+});
+
+NodeTest.test(
+  "a cell's attempt goes aside under its own name, its files with it, and the count says how many",
+  (t) => {
+    const folder = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-aside-"));
+    t.after(() => NodeFS.rmSync(folder, { recursive: true, force: true }));
+    for (const name of [
+      "ho-1-a.json",
+      "ho-1-a.patch",
+      "ho-1-a.transcript.jsonl",
+      "ho-1-ab.json",
+      "ho-1-b.json",
+    ])
+      NodeFS.writeFileSync(NodePath.join(folder, name), "{}");
+    NodeAssert.equal(Run.attemptsAside(folder, "ho-1-a"), 0);
+    NodeAssert.equal(Run.setAttemptAside(folder, "ho-1-a"), "ho-1-a.attempt-1");
+    NodeAssert.deepEqual(NodeFS.readdirSync(folder).toSorted(), [
+      "ho-1-a.attempt-1.json.aside",
+      "ho-1-a.attempt-1.patch",
+      "ho-1-a.attempt-1.transcript.jsonl",
+      "ho-1-ab.json",
+      "ho-1-b.json",
+    ]);
+    NodeFS.writeFileSync(NodePath.join(folder, "ho-1-a.json"), "{}");
+    NodeAssert.equal(Run.setAttemptAside(folder, "ho-1-a"), "ho-1-a.attempt-2");
+    NodeAssert.equal(Run.attemptsAside(folder, "ho-1-a"), 2);
+    NodeAssert.equal(Run.attemptsAside(folder, "ho-1-ab"), 0);
+  },
+);
+
+NodeTest.test(
+  "a team batch's report lists the hidden checks node didn't finish and the runs set aside",
+  (t) => {
+    const out = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-report-"));
+    t.after(() => NodeFS.rmSync(out, { recursive: true, force: true }));
+    NodeFS.mkdirSync(NodePath.join(out, "tasks"));
+    NodeFS.writeFileSync(
+      NodePath.join(out, "meta.json"),
+      JSON.stringify({ harness: "team", budget: "1.50" }),
+    );
+    const record = (id: string, fields: Record<string, unknown>) => ({
+      id,
+      task: "ho-1",
+      arm: id.slice(-1).toUpperCase(),
+      split: "files",
+      budget: "1.50",
+      harness: "team",
+      startedAt: "2026-12-21T00:00:00Z",
+      outcome: "finished",
+      runStatus: "completed",
+      result: { status: "tested", conflicts: 0 },
+      pass: true,
+      taint: "clean",
+      looks: [],
+      interventions: 0,
+      usd: 0.5,
+      wallMinutes: 10,
+      ...fields,
+    });
+    const put = (name: string, value: unknown) =>
+      NodeFS.writeFileSync(NodePath.join(out, "tasks", name), JSON.stringify(value));
+    put("ho-1-a.json", record("ho-1-a", { checkEnded: "signal SIGKILL", pass: false }));
+    put("ho-1-b.json", record("ho-1-b", {}));
+    put(
+      "ho-1-b.attempt-1.json.aside",
+      record("ho-1-b", { outcome: "error", pass: null, usd: 0.25 }),
+    );
+    const said = NodeChildProcess.spawnSync(
+      process.execPath,
+      [NodePath.join(import.meta.dirname, "run.mjs"), "report", out, "--harness", "team"],
+      { encoding: "utf8" },
+    );
+    NodeAssert.equal(said.status, 0, said.stderr);
+    const text = NodeFS.readFileSync(NodePath.join(out, "report.md"), "utf8");
+    NodeAssert.match(
+      text,
+      /## Hidden checks node didn't finish\n\n- ho-1-a: node ended: signal SIGKILL\n/u,
+    );
+    NodeAssert.match(
+      text,
+      /## Runs the infrastructure broke, run again\n\n- ho-1-b, attempt 1: the runner's error, \$0\.250\n/u,
+    );
+    const json = JSON.parse(NodeFS.readFileSync(NodePath.join(out, "report.json"), "utf8"));
+    NodeAssert.deepEqual(json.retries, [
+      { id: "ho-1-b", arm: "B", attempt: 1, cause: "the runner's error", usd: 0.25, reason: null },
+    ]);
+    NodeAssert.equal(json.records.length, 2, "the attempt set aside is no record of the batch's");
+  },
+);
+
+NodeTest.test("the day's cap counts an attempt set aside: it spent too", (t) => {
+  const out = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-records-"));
+  t.after(() => NodeFS.rmSync(out, { recursive: true, force: true }));
+  NodeFS.mkdirSync(NodePath.join(out, "tasks"));
+  NodeFS.writeFileSync(
+    NodePath.join(out, "tasks", "ho-1-a.json"),
+    JSON.stringify({ id: "ho-1-a" }),
+  );
+  NodeFS.writeFileSync(
+    NodePath.join(out, "tasks", "ho-1-a.attempt-1.json.aside"),
+    JSON.stringify({ id: "ho-1-a", outcome: "error" }),
+  );
+  NodeFS.writeFileSync(NodePath.join(out, "tasks", "ho-1-a.patch"), "diff");
+  NodeAssert.deepEqual(
+    Run.batchRecords(out)
+      .map((record: { outcome?: string }) => record.outcome ?? "kept")
+      .toSorted(),
+    ["error", "kept"],
+  );
+});
