@@ -41,6 +41,7 @@ import {
   projectBotTag,
   projectTag,
   questionAsk,
+  placeBot,
   readBot,
   releaseClaim,
   replyBrief,
@@ -133,6 +134,14 @@ const Day = Schema.Struct({
 });
 // A task's thread, listed with the day its spend goes to, from before its work starts until onEnd has counted it.
 const Listed = Schema.Struct({ day: Schema.String, thread: Thread });
+// Where a run goes: a machine ("here", or a linked one's environment id) and why, or why it can't go anywhere.
+const Placement = Schema.Struct({
+  machine: Schema.optional(Schema.String),
+  label: Schema.optional(Schema.String),
+  reason: Schema.optional(Schema.String),
+  refused: Schema.optional(Schema.String),
+  projectPath: Schema.optional(Schema.NullOr(Schema.String)),
+});
 const Memory = Schema.Array(Schema.String);
 const Merged = Schema.Struct({
   added: Schema.Number,
@@ -202,6 +211,29 @@ const readGeneration = (raw: Option.Option<unknown>) => {
 const dayKey = (name: string, day: string) => `bots/${name}/spent/${day}`;
 const listedKey = (name: string, runId: string) => `bots/${name}/threads/${runId}`;
 // A task's worktree, beside the workflows folder as the PR loop's and the team's are: in the home, by default.
+/** Where the bot's run goes, from the machines it could go to (BOTS.md, "Placement"): never here by default. */
+const placementOf = (bot: Parameters<typeof placeBot>[0], project: string) =>
+  (typeof threads.machines === "function"
+    ? threads.machines({ project, instanceId: bot.agent.instanceId })
+    : Effect.fail({ reason: "this server can't read its machines" })
+  ).pipe(
+    Effect.map((candidates) => {
+      // A pull request goes from a linked machine only pinned, unwalled and acknowledged (`pushFrom`).
+      const placed = placeBot(bot, candidates, { linkedDelivery: true });
+      if (placed.refused !== undefined) return { refused: placed.refused };
+      return {
+        machine: placed.machine,
+        label: placed.label,
+        reason: placed.reason,
+        projectPath:
+          candidates.find((candidate) => candidate.machine === placed.machine)?.projectPath ?? null,
+      };
+    }),
+    Effect.catch((error: { readonly reason: string }) =>
+      Effect.succeed({ refused: `@${bot.name}'s run has nowhere to go: ${error.reason}` }),
+    ),
+  );
+
 const botFolder = (runId: string) => NodePath.join(import.meta.dirname, "..", "bots", runId);
 // A thread whose usage can't be read is counted as unpriced, never as $0.
 const UNREAD = { pricedUsd: 0, costUsd: null };
@@ -244,6 +276,16 @@ const BotResult = Schema.Struct({
   questions: Schema.Number,
   /** Hand-off started or refused at the end of the task; null when none was requested. */
   handoff: Schema.NullOr(HandoffResult),
+  /** Where a pull request opened on a linked machine was pushed from, and by whom; absent in a result from before. */
+  pushedFrom: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        machine: Schema.String,
+        forgeHost: Schema.String,
+        author: Schema.NullOr(Schema.String),
+      }),
+    ),
+  ),
   /** Whether its report reached the room. */
   reported: Schema.Boolean,
 });
@@ -311,6 +353,8 @@ const bot = workflow(
           peers: Schema.Array(Schema.String),
           // Absent in a run recorded before generations; its memory then checks the project alone.
           generation: Schema.optionalKey(Schema.NullOr(Schema.String)),
+          // Where the run goes (BOTS.md, "Placement"), decided here once; absent in a run recorded before, which is here.
+          placement: Schema.optionalKey(Schema.NullOr(Placement)),
         }),
       },
       Effect.gen(function* () {
@@ -346,10 +390,18 @@ const bot = workflow(
           projectTag: projectTag(payload.project),
           peers: peersOf(entries, payload.project, name, chain),
           generation: readGeneration(yield* store.entry(generationKey(name), Schema.Unknown).get),
+          placement: botRecord === null ? null : yield* placementOf(botRecord, payload.project),
         };
       }),
     );
-    yield* tags(["bot", `bot:${name}`, read.projectTag, projectBotTag(read.projectTag, name)]);
+    yield* tags([
+      "bot",
+      `bot:${name}`,
+      read.projectTag,
+      projectBotTag(read.projectTag, name),
+      // Where it went (BOTS.md, "Placement"): "machine:here", or a linked machine's environment id.
+      ...(read.placement?.machine === undefined ? [] : [`machine:${read.placement.machine}`]),
+    ]);
     const report = (text: string) =>
       read.room === null
         ? Effect.succeed(false)
@@ -378,6 +430,8 @@ const bot = workflow(
     let listed: typeof Listed.Type | null = null;
     let cost: typeof Spent.Type | null = null;
     let ceiling: number | null = null;
+    // Where the run went, when that's a linked machine: said in every report it makes.
+    let placedNote: string | null = null;
     const counted = Effect.gen(function* () {
       if (listed === null || cost !== null) return cost;
       cost = yield* step("spent", { returns: Spent }, countSpent(name, run.id, listed));
@@ -394,6 +448,7 @@ const bot = workflow(
         pr?: string | null;
         questions?: number;
         handoff?: typeof HandoffResult.Type | null;
+        pushedFrom?: { machine: string; forgeHost: string; author: string | null } | null;
       } = {},
     ) =>
       Effect.gen(function* () {
@@ -401,6 +456,7 @@ const bot = workflow(
         const answer = more.answer ?? null;
         const memory = more.memory ?? null;
         const notes = [
+          ...(placedNote === null ? [] : [placedNote]),
           ...(more.notes ?? []).filter((note): note is string => note !== null),
           ...(memory === null ? [] : memoryNotes(memory)),
         ];
@@ -418,6 +474,7 @@ const bot = workflow(
           pr: more.pr ?? null,
           questions: more.questions ?? 0,
           handoff: more.handoff ?? null,
+          pushedFrom: more.pushedFrom ?? null,
           reported,
         };
       });
@@ -431,6 +488,17 @@ const bot = workflow(
     const lineageProblem = validateHandoffPayload({ name, from: payload.from, hop, chain });
     if (lineageProblem !== null) {
       return yield* finish("refused", lineageProblem, { notes: [fromNote] });
+    }
+    // Where it runs (BOTS.md, "Placement"); a run recorded before placement has none, and runs here.
+    const placement = read.placement ?? null;
+    if (placement?.refused !== undefined) {
+      return yield* finish("refused", placement.refused, { notes: [fromNote] });
+    }
+    const elsewhere =
+      placement?.machine !== undefined && placement.machine !== "here" ? placement : null;
+    if (elsewhere !== null) {
+      placedNote = `Ran on ${elsewhere.label}: ${elsewhere.reason}.`;
+      yield* title(`${botTitle(name, payload.text, payload.from)} · on ${elsewhere.label}`);
     }
 
     // The day's cap (BOTS.md, "Spend"): at or past it, or not known to be under it, the bot asks and waits.
@@ -466,19 +534,27 @@ const bot = workflow(
     // config, whose lock two of them would collide on; and one at a time a project, in the pool the PR loop's and the
     // team's worktrees are made in too, so neither fetches nor git's `worktree add` (which another git process can meet
     // half-made) race.
-    const made = yield* within(
-      worktreePool(own.project),
-      { limit: 1 },
-      step.try(
-        "worktree",
-        { returns: Schema.Boolean },
-        Effect.promise(() =>
-          addWorktree({ project: own.project, path, branch, base: own.base, track: false }).then(
-            () => true,
-          ),
-        ),
-      ),
-    );
+    const made =
+      // On a linked machine, the task's thread makes its worktree there.
+      elsewhere !== null
+        ? ({ outcome: "done" } as const)
+        : yield* within(
+            worktreePool(own.project),
+            { limit: 1 },
+            step.try(
+              "worktree",
+              { returns: Schema.Boolean },
+              Effect.promise(() =>
+                addWorktree({
+                  project: own.project,
+                  path,
+                  branch,
+                  base: own.base,
+                  track: false,
+                }).then(() => true),
+              ),
+            ),
+          );
     if (made.outcome === "failed") {
       return yield* finish("failed", `the worktree couldn't be made: ${made.reason}`, {
         notes: [fromNote, noCap],
@@ -491,7 +567,8 @@ const bot = workflow(
         "origin",
         { returns: Repository },
         Effect.promise(async () => {
-          const named = repositoryOf(await originOf(path));
+          // On a linked machine there's no worktree here: origin is the project's own.
+          const named = repositoryOf(await originOf(elsewhere === null ? path : own.project));
           if (named === null) throw new Error("its address names no repository on a host");
           return named;
         }),
@@ -515,8 +592,21 @@ const bot = workflow(
     // The task's thread opens with a short turn, and is listed before its work starts, so its spend reaches the day
     // however the run ends, a cancel included (onEnd). It is tried once: a retry would be a thread nothing lists.
     const opened = yield* agent.try("thread", {
-      project: own.project,
-      workspace: { type: "existing_worktree", worktreePath: path, branch },
+      ...(elsewhere === null
+        ? {
+            project: own.project,
+            workspace: { type: "existing_worktree" as const, worktreePath: path, branch },
+          }
+        : {
+            project: elsewhere.projectPath ?? own.project,
+            environment: elsewhere.machine,
+            workspace: {
+              type: "worktree" as const,
+              baseRef: own.base,
+              branch,
+              startFromOrigin: true,
+            },
+          }),
       model: modelFor(own.agent, ceiling ?? undefined),
       ...(own.tools === undefined ? {} : { mcpServers: own.tools.mcp }),
       retry: false,
@@ -688,7 +778,64 @@ const bot = workflow(
     let deliveryFailed = false;
     let deliveredBranch: string | null = null;
     let deliveredPr: string | null = null;
-    if (own.deliver !== "answer") {
+    let pushedFrom: { machine: string; forgeHost: string; author: string | null } | null = null;
+    if (own.deliver === "pr" && elsewhere !== null) {
+      // On a linked machine (BOTS.md, "Placement"): pull_request_create on its thread pushes the branch and opens the
+      // pull request there, with that machine's accounts, as its record's pushFrom says; it's checked here, as ever.
+      const asked = yield* agent.try("open", {
+        thread,
+        ...capped,
+        brief: prBrief({ name, branch, base: own.base, head: null, answer: work.answer }),
+        returns: Schema.Struct({ url: WebAddress }),
+        timeout: "1 hour",
+      });
+      let opened: { url: string } | { failed: string };
+      if (asked.outcome === "failed") {
+        opened = { failed: yield* failedTurn(`the agent couldn't open it: ${asked.reason}`) };
+      } else {
+        const url = asked.value.url;
+        const checked = yield* step.try(
+          "open/check",
+          {
+            returns: Schema.Struct({
+              refusal: Schema.NullOr(Schema.String),
+              author: Schema.NullOr(Schema.String),
+            }),
+          },
+          Effect.map(pullRequests.read({ project: own.project, url }), (detail) => ({
+            // Its head is what that machine pushed; its repository, branch, base and state are checked as here.
+            refusal: botPrRefusal(detail, {
+              branch,
+              base: own.base,
+              head: detail.headSha ?? "unknown",
+              origin: origin!,
+            }),
+            author: detail.author?.login ?? null,
+          })),
+        );
+        opened =
+          checked.outcome === "failed"
+            ? { failed: `${url} couldn't be read: ${checked.reason}` }
+            : checked.value.refusal !== null
+              ? { failed: `${url} isn't the task's: ${checked.value.refusal}` }
+              : { url };
+        if ("url" in opened) {
+          yield* subject(opened.url);
+          pushedFrom = {
+            machine: elsewhere.label ?? elsewhere.machine!,
+            forgeHost: origin!.host,
+            author: checked.outcome === "done" ? checked.value.author : null,
+          };
+        }
+      }
+      delivery =
+        "url" in opened
+          ? `Pushed ${branch} from ${pushedFrom!.machine} to ${origin!.host}/${origin!.repository}, with that machine's accounts, and ${pushedFrom!.author === null ? "opened" : `${pushedFrom!.author} opened`} ${opened.url} into ${own.base}, for a person to merge.`
+          : `Its pull request wasn't opened from ${elsewhere.label}: ${opened.failed}.`;
+      deliveryFailed = "failed" in opened;
+      deliveredBranch = "url" in opened ? branch : null;
+      deliveredPr = "url" in opened ? opened.url : null;
+    } else if (own.deliver !== "answer") {
       // A code task (BOTS.md, "Deliver"): the agent has ended, and the workflow pushes its branch, never forced, when it
       // holds a commit of its own. Nothing else is written outside the worktree, and nothing is ever merged.
       const push = yield* step.try(
@@ -812,6 +959,7 @@ const bot = workflow(
         pr: deliveredPr,
         questions: questionsAsked,
         handoff: handoffOutcome,
+        pushedFrom,
       },
     );
   }),
