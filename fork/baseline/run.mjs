@@ -50,7 +50,7 @@ import {
   validationLists,
   verdictOf,
 } from "./lib.mjs";
-import { meterClose, meterOpen, meterRunFor } from "./meter.mjs";
+import { meterClose, meterOpen, meterRunFor, meterStatus } from "./meter.mjs";
 
 const HERE = import.meta.dirname;
 const ZONE = process.env.INVAPP_ZONE ?? "inv2t";
@@ -522,6 +522,16 @@ function batchRecords(out) {
   return NodeFS.readdirSync(folder)
     .filter((name) => name.endsWith(".json"))
     .map((name) => JSON.parse(NodeFS.readFileSync(NodePath.join(folder, name), "utf8")));
+}
+
+/**
+ * A team run's own spend stop, before the meter's cap (1.5 X): the team's arms stop at X a session (agent-team.sh's
+ * --max-budget-usd); the rivals have none of their own, only the meter's.
+ */
+export function ownSpendStop(task, budget) {
+  return Object.hasOwn(RIVALS, task.arm)
+    ? null
+    : { usd: budget, by: "invincible-agent --max-budget-usd, a session" };
 }
 
 /** Where the arm's agents read their run's meter token (agent-team.sh's --api-key-file, a rival's launch). */
@@ -4014,14 +4024,19 @@ async function run(out, options) {
       if (team && !dry) {
         const capUsd = meterRunFor(task, budget).capUsd;
         const floor = balanceFloorStop(before, { capUsd });
+        // The meter's committed day, everything on it: a meter that can't say it starts no run.
+        const meterDay = floor === null ? await meterStatus().catch(() => null) : null;
         const day =
-          floor === null
-            ? dayCapStop(batchRecords(out), {
-                now: new Date(),
-                capUsd,
-                dayCapUsd: options.dayCapUsd,
-              })
-            : null;
+          floor !== null
+            ? null
+            : meterDay === null
+              ? "the meter's day can't be read, so the evals' day cap can't be held"
+              : dayCapStop(batchRecords(out), {
+                  now: new Date(),
+                  capUsd,
+                  dayCapUsd: options.dayCapUsd,
+                  meterCommittedUsd: meterDay.committedUsd,
+                });
         if (floor !== null || day !== null) {
           const halt =
             floor !== null
@@ -4069,18 +4084,20 @@ async function run(out, options) {
         if (team) record.harness = rival ?? "team";
         if (team && !dry) {
           meterRun = meterRunFor(task, budget);
-          try {
-            meterToken = await meterOpen(meterRun);
-            putToken(meterToken);
-          } catch (error) {
-            throw new Undispatched(`before ${task.id}'s dispatch: ${error.message}`);
-          }
+          // On record before the token goes anywhere: a run opened whose token can't be written still closes onto it.
           record.meter = {
             run: meterRun.run,
             client: meterRun.client,
             upstream: meterRun.upstreams[0],
             capUsd: meterRun.capUsd,
           };
+          record.ownSpendStop = ownSpendStop(task, budget);
+          try {
+            meterToken = await meterOpen(meterRun);
+            putToken(meterToken);
+          } catch (error) {
+            throw new Undispatched(`before ${task.id}'s dispatch: ${error.message}`);
+          }
         }
         write(dispatched, { startedAt: record.startedAt, before });
         const { entries: given, ...ran } =
@@ -4108,7 +4125,7 @@ async function run(out, options) {
         // The meter's own count, once the run's requests have ended (its agents stopped): the cost of record; the
         // harness's own estimate kept beside it, and the requests the meter refused for a slot or a cap.
         if (meterToken !== null) {
-          const closed = await meterClose(meterToken);
+          const closed = await meterClose(meterToken, { run: record.meter.run });
           meterToken = null;
           Object.assign(record.meter, closed);
         }
@@ -4274,7 +4291,7 @@ async function run(out, options) {
       // A run that threw still closes its meter run, so what it spent is read; its token goes either way.
       if (meterToken !== null) {
         try {
-          Object.assign(record.meter, await meterClose(meterToken));
+          Object.assign(record.meter, await meterClose(meterToken, { run: record.meter.run }));
           record.usd = typeof record.meter.spentUsd === "number" ? record.meter.spentUsd : null;
         } catch (error) {
           record.meter.closeError = String(error.message ?? error).slice(0, 300);
@@ -4417,6 +4434,16 @@ function report(out) {
   const flagged = records.flatMap((record) =>
     (record.flags ?? []).map((why) => `- ${record.id}: its patch ${why} (${record.id}.patch)`),
   );
+  const money = (usd) => (typeof usd === "number" ? `$${usd.toFixed(2)}` : "unknown");
+  const spendStops = records
+    .filter((record) => record.meter !== undefined)
+    .map((record) => {
+      const own = record.ownSpendStop;
+      const stopped = record.meter.stopped === true ? "; the meter stopped it" : "";
+      return own
+        ? `- ${record.id}: its own at ${money(own.usd)} (${own.by}), the meter's at ${money(record.meter.capUsd)}${stopped}`
+        : `- ${record.id}: the meter's alone at ${money(record.meter.capUsd)}${stopped}`;
+    });
   const cutShort = records
     .filter((record) => typeof record.checkEnded === "string")
     .map((record) => `- ${record.id}: node ended: ${record.checkEnded}`);
@@ -4478,6 +4505,7 @@ function report(out) {
     "",
     ...(flagged.length > 0 ? flagged : ["- none"]),
     "",
+    ...(spendStops.length > 0 ? ["## Spend stops", "", ...spendStops, ""] : []),
     "## Hidden checks node didn't finish",
     "",
     ...(cutShort.length > 0 ? cutShort : ["- none"]),

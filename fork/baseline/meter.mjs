@@ -78,10 +78,28 @@ export async function meterOpen(
   return json.token;
 }
 
-/** Closes the run once its requests have ended: what it spent by the provider's counts, its requests and refusals. */
-export async function meterClose(token, { socket = METER_CONTROL } = {}) {
+/**
+ * Closes the run once its requests have ended: what it spent by the provider's counts, its requests and refusals, and
+ * whether the meter stopped it (a reply at another speed or tier), which only an open run's listing says.
+ */
+export async function meterClose(token, { socket = METER_CONTROL, run } = {}) {
+  const listed = await control(socket, "GET", "/runs");
+  const open = Array.isArray(listed.json.runs) ? listed.json.runs : [];
+  const stopped = open.some((one) => one.run === run && one.stopped === true);
   const { status, json } = await control(socket, "DELETE", `/runs/${encodeURIComponent(token)}`);
   if (status !== 200)
     throw new Error(`the meter couldn't close the run (${status}): ${json.error ?? ""}`);
-  return { spentUsd: json.spentUsd, requests: json.requests, refused: json.refused };
+  return { spentUsd: json.spentUsd, requests: json.requests, refused: json.refused, stopped };
+}
+
+/** The meter's own day, everything on it: its UTC day, what it spent, and what it has committed (spend and open runs). */
+export async function meterStatus({ socket = METER_CONTROL } = {}) {
+  const { status, json } = await control(socket, "GET", "/status");
+  if (
+    status !== 200 ||
+    typeof json.committedUsd !== "number" ||
+    typeof json.spentTodayUsd !== "number"
+  )
+    throw new Error(`the meter's day can't be read (${status})`);
+  return { day: json.day, spentTodayUsd: json.spentTodayUsd, committedUsd: json.committedUsd };
 }

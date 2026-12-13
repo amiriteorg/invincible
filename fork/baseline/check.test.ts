@@ -3531,3 +3531,78 @@ NodeTest.test(
     );
   },
 );
+
+// A meter run opened and then a token that can't be written: the run is on record, so its close has where to land.
+NodeTest.test("a team run's meter is on its record before its token is handed over", () => {
+  const run = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "run.mjs"), "utf8");
+  const opened = run.indexOf("meterRun = meterRunFor(task, budget);");
+  const recorded = run.indexOf("record.meter = {", opened);
+  const handed = run.indexOf("putToken(meterToken);", opened);
+  NodeAssert.ok(
+    opened > 0 && recorded > opened && handed > recorded,
+    "record.meter, then putToken",
+  );
+});
+
+// The rivals stop only at the meter's cap (1.5 X); the team's arms at X a session first. The record and report say so.
+NodeTest.test(
+  "each arm's own spend stop is on its record, and the report shows it and the runs the meter stopped",
+  (t) => {
+    NodeAssert.deepEqual(Run.ownSpendStop({ arm: "A" }, 2), {
+      usd: 2,
+      by: "invincible-agent --max-budget-usd, a session",
+    });
+    NodeAssert.equal(Run.ownSpendStop({ arm: "D" }, 2), null);
+    const out = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-stops-"));
+    t.after(() => NodeFS.rmSync(out, { recursive: true, force: true }));
+    NodeFS.mkdirSync(NodePath.join(out, "tasks"));
+    NodeFS.writeFileSync(
+      NodePath.join(out, "meta.json"),
+      JSON.stringify({ harness: "team", budget: "2" }),
+    );
+    const record = (arm: string, meter: Record<string, unknown>, startedAt: string) => ({
+      id: `team-2-${arm.toLowerCase()}`,
+      task: "team-2",
+      arm,
+      split: "files",
+      budget: "2",
+      harness: arm === "D" ? "claude-code" : "team",
+      startedAt,
+      outcome: "finished",
+      runStatus: "completed",
+      pass: false,
+      taint: "clean",
+      looks: [],
+      interventions: 0,
+      usd: 3,
+      wallMinutes: 10,
+      ownSpendStop: Run.ownSpendStop({ arm }, 2),
+      meter: {
+        run: `team-benchmark/team-2-${arm.toLowerCase()}`,
+        capUsd: 3,
+        spentUsd: 3,
+        stopped: false,
+        ...meter,
+      },
+    });
+    NodeFS.writeFileSync(
+      NodePath.join(out, "tasks", "team-2-a.json"),
+      JSON.stringify(record("A", {}, "2026-12-21T00:00:00Z")),
+    );
+    NodeFS.writeFileSync(
+      NodePath.join(out, "tasks", "team-2-d.json"),
+      JSON.stringify(record("D", { stopped: true }, "2026-12-21T00:10:00Z")),
+    );
+    const said = NodeChildProcess.spawnSync(
+      process.execPath,
+      [NodePath.join(import.meta.dirname, "run.mjs"), "report", out, "--harness", "team"],
+      { encoding: "utf8" },
+    );
+    NodeAssert.equal(said.status, 0, said.stderr);
+    const text = NodeFS.readFileSync(NodePath.join(out, "report.md"), "utf8");
+    NodeAssert.match(
+      text,
+      /## Spend stops\n\n- team-2-a: its own at \$2\.00 \(invincible-agent --max-budget-usd, a session\), the meter's at \$3\.00\n- team-2-d: the meter's alone at \$3\.00; the meter stopped it\n/u,
+    );
+  },
+);
