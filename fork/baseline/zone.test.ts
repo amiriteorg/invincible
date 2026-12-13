@@ -314,8 +314,13 @@ NodeTest.test(
   "a team zone's agents and its rivals' tasks reach the meter's listener, through its slice alone; the guard takes both rules",
   (t) => {
     const dir = folder(t);
-    const meter =
-      'socket cgroupv2 level 2 "invz-meter.slice/invz-meter-proxy.slice" tcp dport 38787 accept';
+    // Where systemd puts the proxy's slice, one parent per dash of its name, and as deep as that path is.
+    const parts = ["invz", "meter", "proxy"];
+    const cgroup = parts
+      .map((_, index) => `${parts.slice(0, index + 1).join("-")}.slice`)
+      .join("/");
+    NodeAssert.equal(zone(dir, 'printf %s "$METER_CGROUP"').out, cgroup);
+    const meter = `socket cgroupv2 level ${parts.length} "${cgroup}" tcp dport 38787 accept`;
     const guard = (text: string, name: string) => {
       NodeFS.writeFileSync(NodePath.join(dir, name), text);
       return NodeChildProcess.spawnSync(
