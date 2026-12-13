@@ -2735,6 +2735,16 @@ NodeTest.test(
       "a new UTC day",
     );
     NodeAssert.match(dayCapStop([], { now, capUsd: 4.5, dayCapUsd: 4 }), /past \$4/u);
+    // The meter's own committed day, everything on it (other evals too), counts where it's more than this batch's.
+    NodeAssert.match(
+      dayCapStop(records, { now, capUsd: 4.5, meterCommittedUsd: 37 }),
+      /the day's evals cap: \$37\.00 committed on the meter on 2026-12-13 \(UTC\), and the next run may take \$4\.50, past \$40/u,
+    );
+    NodeAssert.equal(
+      dayCapStop(records, { now, capUsd: 4.5, meterCommittedUsd: 10 }),
+      null,
+      "the batch's own 24.50 stands where the meter shows less",
+    );
   },
 );
 

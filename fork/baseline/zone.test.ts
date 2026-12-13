@@ -403,6 +403,12 @@ NodeTest.test(
       zone(root, 'WALLS_HARNESS=$1; zone_dropin /r "$2" /h', harness, ranges).out;
     NodeAssert.doesNotMatch(dropin("team"), /LoadCredential/u);
     NodeAssert.match(dropin("opencode"), /^LoadCredential=deepseek:/mu);
+    // A team batch's checks run through the hide's bash wrapper, as its tool commands do; no other batch's.
+    NodeAssert.match(
+      dropin("team"),
+      /^Environment=INVAPP_CHECK_SHELL=\/etc\/invz-[a-z0-9]+\/baseline-hide\/bash$/mu,
+    );
+    NodeAssert.doesNotMatch(dropin("opencode"), /INVAPP_CHECK_SHELL/u);
   },
 );
 
@@ -2119,8 +2125,11 @@ NodeTest.test(
       NodeAssert.ok(!NodeFS.existsSync(marker), "the command never ran");
     }
     NodeAssert.match(run(agents).stderr, /landlock\.py <hidden> <hidden> <command>/u);
-    // Reads alone, stated: a native binary under a hidden folder still runs.
-    NodeAssert.match(NodeFS.readFileSync(helper, "utf8"), /handles reads alone, not EXECUTE/u);
+    // Every right, stated: nothing of the install can be read, changed, removed or run from a tool command.
+    NodeAssert.match(
+      NodeFS.readFileSync(helper, "utf8"),
+      /handles every file system right the kernel.s Landlock ABI has/u,
+    );
   },
 );
 
@@ -2368,5 +2377,64 @@ NodeTest.test(
       launcher,
       /^exec "\$@" "@AGENT@\/node_modules\/invincible-agent\/dist\/cli\.js" acp \\$/mu,
     );
+  },
+);
+
+// The hide handles every file system right the kernel's Landlock has, not reads alone: an arm can't write, truncate,
+// remove or run the installed agent's files, which later parts would load.
+NodeTest.test(
+  "the hide's helper handles every file system right of the kernel's Landlock ABI",
+  () => {
+    const helper = NodePath.join(import.meta.dirname, "hide/landlock.py");
+    const rights = (abi: number) =>
+      NodeChildProcess.spawnSync("python3", ["-I", helper, "--rights", String(abi)], {
+        encoding: "utf8",
+      });
+    const expected: Record<number, string> = {
+      1: "handled 0x1fff folder 0x1fff file 0x7",
+      2: "handled 0x3fff folder 0x3fff file 0x7",
+      3: "handled 0x7fff folder 0x7fff file 0x4007",
+      4: "handled 0x7fff folder 0x7fff file 0x4007",
+      5: "handled 0xffff folder 0xffff file 0xc007",
+    };
+    for (const [abi, line] of Object.entries(expected)) {
+      const said = rights(Number(abi));
+      NodeAssert.equal(said.status, 0, said.stderr);
+      NodeAssert.equal(said.stdout.trim(), line, `ABI ${abi}`);
+    }
+  },
+);
+
+// The hide's in-unit check asks what the review found it didn't: the cache read by a file in it (an empty cache passed),
+// writes and removals refused, copies of the install anywhere a tool command can write (the server's own /tmp among
+// them) by their bytes, and whether IA, its checks and its launcher still take the wrappers.
+NodeTest.test(
+  "the hide's check probes writes, removals, a real file in the cache, copies by bytes, and IA's own path to the wrappers",
+  () => {
+    const check = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "hide/check.sh"), "utf8");
+    for (const [what, pattern] of [
+      ["the cache, readable or not", /hidden "ls IA's cache" 'ls "\$cache"'/u],
+      ["a file in the cache", /hidden "read a file in IA's cache" 'cat "\$cache\/\.hide-canary"'/u],
+      [
+        "a file made in the agents folder",
+        /hidden "make a file in the agents folder" 'touch "\$agents\/\.hide-probe"'/u,
+      ],
+      ["the dist opened for writing", /hidden "open the dist for writing" ': >> "\$dist"'/u],
+      [
+        "a file of the install removed",
+        /hidden "remove a file of the install" 'rm "\$agents\/\.hide-canary"'/u,
+      ],
+      ["copies by their bytes", /sha256sum/u],
+      ["the server's own /tmp", /\/proc\/\$server\/root\/tmp/u],
+      ["the wrapper answers IA's shell probe", /"\$hide\/bash" -c 'echo \$BASH_VERSION'/u],
+      ["IA tries bash from the PATH first", /'"bash", "\/bin\/bash"'/u],
+      ["IA takes rg from the PATH", /'spawnSync\("rg"'/u],
+      ["the server runs checks under the hide", /INVAPP_CHECK_SHELL=\$hide\/bash/u],
+      [
+        "the zone's release takes the check shell",
+        /grep -qs "INVAPP_CHECK_SHELL" "\$release\/fork\/workflows\/lib\/run-checks\.mjs"/u,
+      ],
+    ] as const)
+      NodeAssert.match(check, pattern, what);
   },
 );

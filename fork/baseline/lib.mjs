@@ -2017,10 +2017,13 @@ export function dayCapOf(text) {
 
 /**
  * Whether a team run may start today within the day's cap: this batch's meter spend on this UTC day (a run its meter
- * didn't close counted at its whole cap) and this run's cap. Why not, or null. A stop over it is no arm's failure: the
- * batch stops before the run and goes on with --out the next day.
+ * didn't close counted at its whole cap), or the meter's own committed day where that is more, and this run's cap. Why
+ * not, or null. A stop over it is no arm's failure: the batch stops before the run and goes on with --out the next day.
  */
-export function dayCapStop(records, { now, capUsd, dayCapUsd = DAY_CAP_USD }) {
+export function dayCapStop(
+  records,
+  { now, capUsd, dayCapUsd = DAY_CAP_USD, meterCommittedUsd = 0 },
+) {
   // A cap that isn't one fails closed: no run starts on it.
   if (!dayCapValid(dayCapUsd))
     return `the day's cap ${String(dayCapUsd)} isn't a number of dollars above 0 and at most 200: no run starts`;
@@ -2035,8 +2038,11 @@ export function dayCapStop(records, { now, capUsd, dayCapUsd = DAY_CAP_USD }) {
       if (typeof meter?.capUsd === "number") return sum + meter.capUsd;
       return sum;
     }, 0);
-  return spent + capUsd > dayCapUsd + 1e-9
-    ? `the day's evals cap: $${spent.toFixed(2)} spent on ${day} (UTC), and the next run may take $${capUsd.toFixed(2)}, past $${dayCapUsd}: resume with --out on the next UTC day`
+  // The meter's own committed day holds everything on it, other evals too: it counts where it's more than this batch's.
+  const onMeter = meterCommittedUsd > spent;
+  const counted = onMeter ? meterCommittedUsd : spent;
+  return counted + capUsd > dayCapUsd + 1e-9
+    ? `the day's evals cap: $${counted.toFixed(2)} ${onMeter ? "committed on the meter" : "spent"} on ${day} (UTC), and the next run may take $${capUsd.toFixed(2)}, past $${dayCapUsd}: resume with --out on the next UTC day`
     : null;
 }
 

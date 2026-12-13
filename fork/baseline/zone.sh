@@ -567,6 +567,10 @@ key_line() {
 meter_line() {
   [ "${WALLS_HARNESS:-}" != team ] || echo "ExecStartPre=+/usr/local/sbin/invz-nft-load $METER_RULE"
 }
+# A team batch's task checks run an arm's code: through the hide's bash wrapper, as its tool commands do (run-checks.mjs).
+check_shell_line() {
+  [ "${WALLS_HARNESS:-}" != team ] || echo "Environment=INVAPP_CHECK_SHELL=$HIDE_DIR/bash"
+}
 key_note() {
   [ "${WALLS_HARNESS:-}" = team ] || echo " Its DeepSeek key, a credential only the zone's unit reads."
 }
@@ -595,6 +599,7 @@ InaccessiblePaths=${hide[*]}
 # whose loopback connections reach their own listeners alone, as the zone's unit reaches its own.
 ExecStartPre=+/usr/local/sbin/invz-nft-load $WALLED_RULE
 $(meter_line)
+$(check_shell_line)
 $(filter_dropin "$ranges")
 DROPIN
 }
