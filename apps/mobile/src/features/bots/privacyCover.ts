@@ -6,7 +6,7 @@ import { requireNativeModule } from "expo";
 import { useEffect, useState } from "react";
 import { AppState, Platform } from "react-native";
 
-import { coveredFor } from "./memoryScreenModel";
+import { coveredFor, secureWhileOpen } from "./memoryScreenModel";
 
 type SecureScreen = { setSecureScreen(on: boolean): Promise<void> };
 
@@ -16,8 +16,7 @@ export function usePrivacyCover(): boolean {
   useEffect(() => {
     if (Platform.OS === "android") {
       const controls = requireNativeModule<SecureScreen>("ForkSecure");
-      void controls.setSecureScreen(true);
-      return () => void controls.setSecureScreen(false);
+      return secureWhileOpen(Platform.OS, (on) => void controls.setSecureScreen(on));
     }
     const subscription = AppState.addEventListener("change", setState);
     return () => subscription.remove();

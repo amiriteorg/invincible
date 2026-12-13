@@ -117,3 +117,13 @@ export function deletedNote(walCleared: boolean): string | null {
 export function coveredFor(platform: string, appState: string): boolean {
   return platform === "ios" && appState !== "active";
 }
+
+/**
+ * Marks the window secure while the screen is open, on Android only (iOS is covered instead), and returns what turns
+ * it off again when the screen closes.
+ */
+export function secureWhileOpen(platform: string, setSecure: (on: boolean) => void): () => void {
+  if (platform !== "android") return () => {};
+  setSecure(true);
+  return () => setSecure(false);
+}

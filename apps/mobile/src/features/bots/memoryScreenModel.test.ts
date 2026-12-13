@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   coveredFor,
+  secureWhileOpen,
   deletedNote,
   memoryCountLabel,
   memoryEmptyCopy,
@@ -132,5 +133,19 @@ describe("the app switcher's snapshot", () => {
     expect(coveredFor("ios", "inactive")).toBe(true);
     expect(coveredFor("ios", "background")).toBe(true);
     expect(coveredFor("android", "background")).toBe(false);
+  });
+});
+
+describe("the secure window", () => {
+  it("is on while the screen is open on Android and off when it closes; iOS never touches it", () => {
+    const calls: Array<boolean> = [];
+    const close = secureWhileOpen("android", (on) => calls.push(on));
+    expect(calls).toEqual([true]);
+    close();
+    expect(calls).toEqual([true, false]);
+
+    const ios: Array<boolean> = [];
+    secureWhileOpen("ios", (on) => ios.push(on))();
+    expect(ios).toEqual([]);
   });
 });
