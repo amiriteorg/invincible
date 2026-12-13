@@ -1705,6 +1705,15 @@ const ConversationTimeline = memo(function ConversationTimeline({
   };
 
   const handleItemSizeChangedStable = useStableCallback(handleItemSizeChanged);
+  // Fork: a change during the list's first scroll can end it with the end-follow lost, short of the end: follow again.
+  const opensAtEnd = !findActive && citationRequest === null && rememberedPosition?.atEnd !== false;
+  const handleListReady = () => {
+    const list = listRef.current;
+    const state = list?.getState?.();
+    if (maintainScrollAtEnd !== false && opensAtEnd && list && state && !state.isFollowingEnd)
+      void list.scrollToEnd({ animated: false });
+  };
+  const handleListReadyStable = useStableCallback(handleListReady);
 
   if (showsEmptyState) {
     return (
@@ -1767,13 +1776,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
               getItemType={getItemType}
               renderItem={renderItem}
               estimatedItemSize={90}
-              initialScrollAtEnd={
-                !findActive && citationRequest === null && rememberedPosition?.atEnd !== false
-              }
+              initialScrollAtEnd={opensAtEnd}
               // Legend needs a data refresh to mount new pins without a scroll event.
               dataVersion={`${readyCitationRequest?.key ?? listIdentityKey}:${alwaysRenderKeys.join(",")}`}
               {...(alwaysRender ? { alwaysRender } : {})}
               onLoad={handleListLoad}
+              onReady={handleListReadyStable}
               {...(anchoredEndSpace ? { anchoredEndSpace } : {})}
               contentInsetEndAdjustment={anchoredEndSpace ? contentInsetEndAdjustment : 0}
               maintainScrollAtEnd={maintainScrollAtEnd}

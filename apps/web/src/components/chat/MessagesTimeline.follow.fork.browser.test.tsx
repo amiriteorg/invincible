@@ -202,3 +202,48 @@ describe("MessagesTimeline follow while working (fork)", () => {
     expect(behaviors(scrolls)).not.toContain("instant");
   });
 });
+
+// A streamed step that lands while the list's first scroll is still going can end that scroll with the end-follow lost:
+// the timeline follows again once the list is ready. The list's own reset to the top happens hidden, never shown.
+describe("MessagesTimeline's first scroll (fork)", () => {
+  it("ends at the end after a step during the first scroll, never showing the top", async () => {
+    const runId = RunId.make("first-scroll-run");
+    const props = { ...baseProps(), isWorking: true };
+    const container = document.createElement("div");
+    container.style.cssText =
+      "height: min(600px, 100vh); width: 900px; display: flex; flex-direction: column;";
+    const entries = [
+      ...Array.from({ length: 30 }, (_, index) =>
+        message(`Earlier context ${index}`, {}, `context-${index}`),
+      ),
+      message("Started", { role: "assistant", runId }, "started"),
+    ];
+    await using screen = await render(<MessagesTimeline {...props} timelineEntries={entries} />, {
+      container,
+    });
+    const viewport = props.listRef.current!.getScrollableNode()!;
+    const distance = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
+    const shownAtTop: string[] = [];
+    viewport.addEventListener("scroll", () => {
+      if (viewport.scrollTop !== 0) return;
+      const shown = [...viewport.querySelectorAll("p")].filter(
+        (node) =>
+          node.textContent?.startsWith("Earlier context") &&
+          node.checkVisibility({ opacityProperty: true }),
+      );
+      if (shown.length > 0) shownAtTop.push(shown[0]!.textContent ?? "");
+    });
+    await vi.waitFor(() => expect(distance()).toBeLessThan(2));
+    await screen.rerender(
+      <MessagesTimeline
+        {...props}
+        timelineEntries={[
+          ...entries,
+          message("One more line of the reply", { role: "assistant", runId }, "streamed"),
+        ]}
+      />,
+    );
+    await vi.waitFor(() => expect(distance()).toBeLessThan(2));
+    expect(shownAtTop, "the top shown while the list started").toEqual([]);
+  });
+});
