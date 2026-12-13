@@ -19,7 +19,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as HostResources from "../resourceTelemetry/HostResources.ts";
 
 /** How long one linked machine may take to answer, so a link that hangs doesn't hold a run up. */
-export const MACHINE_TIMEOUT = Duration.seconds(10);
+const MACHINE_TIMEOUT = Duration.seconds(10);
 
 // Reads: the narrowest modes, which the machine holds the call to as well as the link's own access.
 const READ_LIMITS = { runtimeMode: "approval-required", interactionMode: "default" } as const;
