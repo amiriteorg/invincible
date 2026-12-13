@@ -1485,6 +1485,9 @@ describe("bot owner's memory", () => {
       const harness = yield* setup(new Map());
       harness.setWorkHandler(answered);
       yield* seen(harness, "Seen before the restart.");
+      // Closing the first server takes 15 s: effect/cluster gives the run still holding the start its
+      // `entityTerminationTimeout` (read once per process from the environment) before interrupting it.
+      // A fixed timer the test waits out by event, well inside its 120 s timeout; it doesn't race.
       const reached = yield* Deferred.make<void>();
       harness.setHold({ start: "work/0", reached });
       const runId = yield* Effect.gen(function* () {
