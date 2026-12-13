@@ -2125,8 +2125,11 @@ NodeTest.test(
       NodeAssert.ok(!NodeFS.existsSync(marker), "the command never ran");
     }
     NodeAssert.match(run(agents).stderr, /landlock\.py <hidden> <hidden> <command>/u);
-    // Reads alone, stated: a native binary under a hidden folder still runs.
-    NodeAssert.match(NodeFS.readFileSync(helper, "utf8"), /handles reads alone, not EXECUTE/u);
+    // Every right, stated: nothing of the install can be read, changed, removed or run from a tool command.
+    NodeAssert.match(
+      NodeFS.readFileSync(helper, "utf8"),
+      /handles every file system right the kernel.s Landlock ABI has/u,
+    );
   },
 );
 
@@ -2374,5 +2377,30 @@ NodeTest.test(
       launcher,
       /^exec "\$@" "@AGENT@\/node_modules\/invincible-agent\/dist\/cli\.js" acp \\$/mu,
     );
+  },
+);
+
+// The hide handles every file system right the kernel's Landlock has, not reads alone: an arm can't write, truncate,
+// remove or run the installed agent's files, which later parts would load.
+NodeTest.test(
+  "the hide's helper handles every file system right of the kernel's Landlock ABI",
+  () => {
+    const helper = NodePath.join(import.meta.dirname, "hide/landlock.py");
+    const rights = (abi: number) =>
+      NodeChildProcess.spawnSync("python3", ["-I", helper, "--rights", String(abi)], {
+        encoding: "utf8",
+      });
+    const expected: Record<number, string> = {
+      1: "handled 0x1fff folder 0x1fff file 0x7",
+      2: "handled 0x3fff folder 0x3fff file 0x7",
+      3: "handled 0x7fff folder 0x7fff file 0x4007",
+      4: "handled 0x7fff folder 0x7fff file 0x4007",
+      5: "handled 0xffff folder 0xffff file 0xc007",
+    };
+    for (const [abi, line] of Object.entries(expected)) {
+      const said = rights(Number(abi));
+      NodeAssert.equal(said.status, 0, said.stderr);
+      NodeAssert.equal(said.stdout.trim(), line, `ABI ${abi}`);
+    }
   },
 );
