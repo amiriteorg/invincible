@@ -117,6 +117,9 @@ function toContractBotRecord(bot: NonNullable<ReturnType<typeof readBot>["bot"]>
     },
     listen: bot.listen,
     ...(bot.tools === undefined ? {} : { tools: { mcp: [...bot.tools.mcp] } }),
+    ...(bot.machine === undefined ? {} : { machine: bot.machine }),
+    ...(bot.runsOn === undefined ? {} : { runsOn: bot.runsOn }),
+    ...(bot.pushFrom === undefined ? {} : { pushFrom: bot.pushFrom }),
   };
 }
 
@@ -138,6 +141,9 @@ function toStoredRecord(bot: BotRecord): Record<string, unknown> {
     },
     listen: bot.listen,
     ...(bot.tools === undefined ? {} : { tools: { mcp: [...bot.tools.mcp] } }),
+    ...(bot.machine === undefined ? {} : { machine: bot.machine }),
+    ...(bot.runsOn === undefined ? {} : { runsOn: bot.runsOn }),
+    ...(bot.pushFrom === undefined ? {} : { pushFrom: bot.pushFrom }),
   };
 }
 
