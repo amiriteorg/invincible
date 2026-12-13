@@ -9,7 +9,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 
-import { METER_URL, meterClose, meterOpen, meterRunFor } from "./meter.mjs";
+import { METER_URL, meterClose, meterOpen, meterRunFor, meterStatus } from "./meter.mjs";
 
 NodeTest.test(
   "each arm's meter run: its harness's client, bound to its own upstream, at 1.5 X",
@@ -53,6 +53,20 @@ NodeTest.test(
               .end(JSON.stringify({ error: "the day's cap can't hold that run" }));
           return res.end(JSON.stringify({ token: "meter-abc" }));
         }
+        // The proxy says a run is stopped (a reply at another speed or tier) only while it's open.
+        if (req.method === "GET" && req.url === "/runs")
+          return res.end(
+            JSON.stringify({ runs: [{ run: "team-benchmark/held-1-d", stopped: true }] }),
+          );
+        if (req.method === "GET" && req.url === "/status")
+          return res.end(
+            JSON.stringify({
+              day: "2026-12-13",
+              dayCapUsd: 50,
+              spentTodayUsd: 9.5,
+              committedUsd: 12.75,
+            }),
+          );
         if (req.method === "DELETE" && req.url === "/runs/meter-abc")
           return res.end(
             JSON.stringify({
@@ -82,10 +96,17 @@ NodeTest.test(
         client: "claude-code",
       },
     });
-    NodeAssert.deepEqual(await meterClose("meter-abc", { socket }), {
+    NodeAssert.deepEqual(await meterClose("meter-abc", { socket, run: run.run }), {
       spentUsd: 1.25,
       requests: 40,
       refused: { runCap: 0, dayCap: 0, busy: 2, runBusy: 0 },
+      stopped: true,
+    });
+    // The meter's own day, everything on it: what the evals' day cap counts.
+    NodeAssert.deepEqual(await meterStatus({ socket }), {
+      day: "2026-12-13",
+      spentTodayUsd: 9.5,
+      committedUsd: 12.75,
     });
     // A run the meter won't open, or a close of a token it doesn't know: the runner's error, said as the meter says it.
     await NodeAssert.rejects(
@@ -93,7 +114,7 @@ NodeTest.test(
       /the meter refused the run \(402\): the day's cap can't hold that run/u,
     );
     await NodeAssert.rejects(
-      meterClose("meter-zzz", { socket }),
+      meterClose("meter-zzz", { socket, run: "team-benchmark/none" }),
       /the meter couldn't close the run \(404\): no open run with that token/u,
     );
     await NodeAssert.rejects(
