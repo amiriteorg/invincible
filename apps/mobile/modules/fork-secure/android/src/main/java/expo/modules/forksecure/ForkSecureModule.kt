@@ -1,4 +1,3 @@
-// A short path, so FORK.md's table of upstream files edited keeps its width; Kotlin takes the package from here.
 package expo.modules.forksecure
 
 import android.view.WindowManager
