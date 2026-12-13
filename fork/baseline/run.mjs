@@ -269,11 +269,16 @@ export function referenceOf(source, task) {
  * check leaves out. `known` holds results already run, by commit.
  */
 export function windowSteps(source, task, reference, failToPass, options) {
-  const { node, packages, wall, index, known = new Map() } = options;
-  const view = { ...task, merge: reference.commit };
-  const results = new Map(known);
-  const at = (commit) => {
-    if (!results.has(commit)) {
+  const { node, packages, wall, index, known = new Map(), flaky = [] } = options;
+  // Each PR is judged by its own versions of the window's test files (ADR amendment 1): a later version can import what
+  // a later PR adds, and an ES module that can't load fails as one test, whatever the earlier PR's change did.
+  const results = new Map(
+    [...known].map(([commit, found]) => [`${commit} ${reference.commit}`, found]),
+  );
+  const at = (commit, filesAt, files) => {
+    const key = `${commit} ${filesAt}`;
+    if (!results.has(key)) {
+      const view = { ...task, merge: filesAt, tests: { ...task.tests, files } };
       const patch =
         commit === task.parent
           ? Buffer.alloc(0)
@@ -288,22 +293,35 @@ export function windowSteps(source, task, reference, failToPass, options) {
         throw new Error(
           `at a step (${commit}), the check couldn't judge (exit ${checked.code}: ${checked.said})`,
         );
-      results.set(commit, checked.results);
+      results.set(key, checked.results);
     }
-    return results.get(commit);
+    return results.get(key);
   };
   const commits = [task.parent, ...reference.steps.map((step) => step.commit)];
   const without = [];
   const bySource = new Set();
   const byRideAlong = new Set();
   for (const [k, one] of task.prs.entries()) {
-    const before = at(commits[k]);
-    const after = at(commits[k + 1]);
-    const fixed = failToPass.filter((id) => before.get(id) !== "pass" && after.get(id) === "pass");
+    const filesAt = commits[k + 1];
+    // The window's test files as this PR left them: one a later PR adds isn't this PR's.
+    const files = task.tests.files.filter(
+      (file) => git(source, ["cat-file", "-e", `${filesAt}:${file}`]).code === 0,
+    );
+    const ran = testFilesToRun(files).length > 0;
+    const before = ran ? at(commits[k], filesAt, files) : new Map();
+    const after = ran ? at(filesAt, filesAt, files) : new Map();
+    const fixed = [...after.keys()].filter(
+      (id) => !flaky.includes(id) && before.get(id) !== "pass" && after.get(id) === "pass",
+    );
     for (const id of fixed) (one.rideAlong === true ? byRideAlong : bySource).add(id);
     if (one.rideAlong !== true && fixed.length === 0) without.push(one.pr);
   }
-  return { without, rideAlong: [...byRideAlong].filter((id) => !bySource.has(id)).toSorted() };
+  return {
+    without,
+    rideAlong: [...byRideAlong]
+      .filter((id) => failToPass.includes(id) && !bySource.has(id))
+      .toSorted(),
+  };
 }
 
 /** The lines a change adds outside its tests, `from` to `to`: what a statement mustn't hold (lib.mjs codeLeaks). */
@@ -3579,10 +3597,11 @@ async function validate(out, options) {
             [task.parent, runs.parent[0].results],
             [reference.commit, runs.merge[0].results],
           ]),
+          flaky: lists.flaky,
         });
         if (without.length > 0)
           throw new Error(
-            `${without.map((pr) => `#${pr}`).join(", ")}: its change makes none of the window's tests pass`,
+            `${without.map((pr) => `#${pr}`).join(", ")}: its change makes none of its own versions of the window's tests pass`,
           );
         // A ride-along's own tests are kept apart: the statement doesn't ask for its work.
         lists.failToPass = lists.failToPass.filter((id) => !rideAlong.includes(id));
