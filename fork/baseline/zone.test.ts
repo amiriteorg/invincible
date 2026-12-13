@@ -2404,3 +2404,37 @@ NodeTest.test(
     }
   },
 );
+
+// The hide's in-unit check asks what the review found it didn't: the cache read by a file in it (an empty cache passed),
+// writes and removals refused, copies of the install anywhere a tool command can write (the server's own /tmp among
+// them) by their bytes, and whether IA, its checks and its launcher still take the wrappers.
+NodeTest.test(
+  "the hide's check probes writes, removals, a real file in the cache, copies by bytes, and IA's own path to the wrappers",
+  () => {
+    const check = NodeFS.readFileSync(NodePath.join(import.meta.dirname, "hide/check.sh"), "utf8");
+    for (const [what, pattern] of [
+      ["the cache, readable or not", /hidden "ls IA's cache" 'ls "\$cache"'/u],
+      ["a file in the cache", /hidden "read a file in IA's cache" 'cat "\$cache\/\.hide-canary"'/u],
+      [
+        "a file made in the agents folder",
+        /hidden "make a file in the agents folder" 'touch "\$agents\/\.hide-probe"'/u,
+      ],
+      ["the dist opened for writing", /hidden "open the dist for writing" ': >> "\$dist"'/u],
+      [
+        "a file of the install removed",
+        /hidden "remove a file of the install" 'rm "\$agents\/\.hide-canary"'/u,
+      ],
+      ["copies by their bytes", /sha256sum/u],
+      ["the server's own /tmp", /\/proc\/\$server\/root\/tmp/u],
+      ["the wrapper answers IA's shell probe", /"\$hide\/bash" -c 'echo \$BASH_VERSION'/u],
+      ["IA tries bash from the PATH first", /'"bash", "\/bin\/bash"'/u],
+      ["IA takes rg from the PATH", /'spawnSync\("rg"'/u],
+      ["the server runs checks under the hide", /INVAPP_CHECK_SHELL=\$hide\/bash/u],
+      [
+        "the zone's release takes the check shell",
+        /grep -qs "INVAPP_CHECK_SHELL" "\$release\/fork\/workflows\/lib\/run-checks\.mjs"/u,
+      ],
+    ] as const)
+      NodeAssert.match(check, pattern, what);
+  },
+);
