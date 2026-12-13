@@ -1448,6 +1448,16 @@ const ZONE_SHOWN = [
   "Environment=PATH=/usr/bin LANG=C.UTF-8",
 ].join("\n");
 
+/** The zone's unit as `systemctl cat` gives it: no credential of its own, the drop-in's key. */
+const ZONE_CAT = [
+  "# /etc/systemd/system/invz-inv2t.service",
+  "[Service]",
+  "User=invz-inv2t",
+  "",
+  "# /etc/systemd/system/invz-inv2t.service.d/baseline.conf",
+  "LoadCredential=deepseek:/etc/invz-inv2t/baseline/deepseek.key",
+].join("\n");
+
 /** The baseline drop-in, as zone.sh walls writes it. */
 const DROPIN = [
   "# fork/baseline/zone.sh: the baseline's test zone alone.",
@@ -1464,7 +1474,7 @@ NodeTest.test(
   "the zone's confinement goes in as systemd takes it: unset and empty lists left out, the credential from the drop-in",
   () => {
     const shown = parseShow(ZONE_SHOWN, ZONE_SANDBOX);
-    const copy = sandboxCopy(shown, dropinLines(DROPIN));
+    const copy = sandboxCopy(shown, dropinLines(DROPIN), ZONE_CAT);
     NodeAssert.ok(copy.includes("LoadCredential=deepseek:/etc/invz-inv2t/baseline/deepseek.key"));
     NodeAssert.ok(
       copy.includes("CapabilityBoundingSet="),
@@ -1475,9 +1485,40 @@ NodeTest.test(
       NodeAssert.ok(!copy.some((property) => property.startsWith(left)), left);
     }
     NodeAssert.equal(copy.filter((property) => property.startsWith("LoadCredential=")).length, 1);
+  },
+);
+
+// systemd shows LoadCredential as [unprintable] even when the unit has none: a team zone's drop-in has no key (its agents
+// go through the meter), so the copy has none; a credential elsewhere in the zone's unit is never a task's.
+NodeTest.test(
+  "a credential systemd can't print comes from the drop-in alone: none anywhere is none, one outside the drop-in refused",
+  () => {
+    const shown = parseShow(`${ZONE_SHOWN}\nSetCredential=[unprintable]`, ZONE_SANDBOX);
+    const team = "# fork/baseline/zone.sh: the baseline's test zone alone.\n[Service]\nTemporaryFileSystem=/opt:ro";
+    const unit = (unitFile: string, dropin: string) =>
+      [
+        "# /etc/systemd/system/invz-inv2t.service",
+        "[Service]",
+        unitFile,
+        "",
+        "# /etc/systemd/system/invz-inv2t.service.d/baseline.conf",
+        dropin,
+      ].join("\n");
+    const copy = sandboxCopy(shown, dropinLines(team), unit("User=invz-inv2t", team));
+    NodeAssert.deepEqual(
+      copy.filter((property) => /^(?:Load|Set)Credential=/u.test(property)),
+      [],
+    );
+    const rival = sandboxCopy(shown, dropinLines(DROPIN), unit("User=invz-inv2t", DROPIN));
+    NodeAssert.ok(rival.includes("LoadCredential=deepseek:/etc/invz-inv2t/baseline/deepseek.key"));
     NodeAssert.throws(
-      () => sandboxCopy(shown, dropinLines("[Service]\nTemporaryFileSystem=/opt:ro")),
-      /the zone's LoadCredential can't be read: not from systemd, nor the drop-in/u,
+      () =>
+        sandboxCopy(
+          shown,
+          dropinLines(team),
+          unit("LoadCredential=server:/etc/invz-inv2t/server.key", team),
+        ),
+      /the zone's unit has LoadCredential outside the baseline drop-in/u,
     );
   },
 );
@@ -1528,7 +1569,7 @@ NodeTest.test(
       shown.get("BindReadOnlyPaths"),
       "/opt/invz-inv2t:/opt/invz-inv2t:rbind /opt/invz-inv2t/releases/abc:/opt/invz-inv2t/releases/abc:rbind",
     );
-    const copy = sandboxCopy(shown, dropinLines(DROPIN));
+    const copy = sandboxCopy(shown, dropinLines(DROPIN), ZONE_CAT);
     const argv = taskUnit("invz-baseline-task-agent-6-1", copy, {
       cwd: "/home/invz-inv2t/projects/baseline/agent-6",
       env: { HOME: "/home/invz-inv2t", BASELINE_KEY_VAR: "DEEPSEEK_API_KEY" },
