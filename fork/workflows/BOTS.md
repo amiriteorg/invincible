@@ -266,9 +266,10 @@ or `fact`) and the MCP servers it came from. Recording is on until the owner tur
   the item marked so; an item that would be more than half redaction isn't kept. An owner's edit that holds a secret
   is refused.
 - **Kept until deleted,** at most 20,000 items: past that the oldest go.
-- **Deleting one, or all,** runs with SQLite's `secure_delete`, set in the same write transaction as the delete so it's
-  on the connection that deletes, and then checkpoints the WAL, so the text is overwritten in the database file and
-  gone from its log. Delete-all also clears every bot's own lines; the bots stay. Two places
+- **Deleting one, or all, and editing one** run with SQLite's `secure_delete`, set in the same write transaction as the
+  write so it's on the connection that makes it, and then checkpoint the WAL, so the old text is overwritten in the
+  database file and gone from its log. When a reader still holds the log, the checkpoint can't clear it yet: the result
+  says so (`walCleared: false`), and the next checkpoint clears it. Delete-all also clears every bot's own lines; the bots stay. Two places
   keep what a bot saw outside this store: the task threads' own transcripts, until a thread is deleted, and the
   encrypted backups, until they expire.
 - **Only Bots writes it:** `t3_workflow` refuses `store_set` and `store_delete` under `memory/`, as under `bots/` and

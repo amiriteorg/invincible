@@ -56,21 +56,27 @@ const scan = (text: string) => {
 const inItems = (sql: SqlClient.SqlClient) =>
   sql.and([sql`key >= ${ITEMS}`, ...(ITEMS_END === null ? [] : [sql`key < ${ITEMS_END}`])]);
 
-/** Deletes with secure_delete on, then checkpoints the WAL, so what's deleted is overwritten in the file and its log. */
-const erase = Effect.fn("botMemory.erase")(function* <A, E, R>(remove: Effect.Effect<A, E, R>) {
+/**
+ * Deletes or replaces with secure_delete on, then checkpoints the WAL, so what's gone is overwritten in the file and its
+ * log. `walCleared` is false when a reader still held the log (the checkpoint answered busy): its old pages stay there
+ * until the next checkpoint, as SQLite's own runs do.
+ */
+const overwriting = Effect.fn("botMemory.overwriting")(function* <A, E, R>(
+  write: Effect.Effect<A, E, R>,
+) {
   const sql = yield* SqlClient.SqlClient;
-  // secure_delete is a connection's setting: one write transaction holds the writer for the pragma, the delete and its
-  // reset, so the delete runs on the connection the pragma set, and no other statement runs on it between them.
-  const removed = yield* sql.withTransaction(
+  // secure_delete is a connection's setting: one write transaction holds the writer for the pragma, the write and its
+  // reset, so the write runs on the connection the pragma set, and no other statement runs on it between them.
+  const value = yield* sql.withTransaction(
     Effect.gen(function* () {
       yield* sql`PRAGMA secure_delete = ON`;
-      return yield* remove.pipe(
+      return yield* write.pipe(
         Effect.ensuring(sql`PRAGMA secure_delete = OFF`.pipe(Effect.ignore)),
       );
     }),
   );
-  yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`;
-  return removed;
+  const checkpoint = yield* sql<{ readonly busy: number }>`PRAGMA wal_checkpoint(TRUNCATE)`;
+  return { value, walCleared: checkpoint[0]?.busy === 0 };
 });
 
 /** Whether what bots see is recorded: on until the owner turns it off. */
@@ -121,7 +127,7 @@ export const record = Effect.fn("botMemory.record")(function* (
     SELECT COUNT(*) AS count FROM workflow_store WHERE ${inItems(sql)}`;
   const count = counted[0]?.count ?? 0;
   if (count > cap) {
-    yield* erase(sql`
+    yield* overwriting(sql`
       DELETE FROM workflow_store WHERE key IN (
         SELECT key FROM workflow_store WHERE ${inItems(sql)} ORDER BY key LIMIT ${count - cap})`);
   }
@@ -184,24 +190,27 @@ export const update = Effect.fn("botMemory.update")(function* (key: string, text
   const edited: Item = { ...itemOf(current), text, redacted: false };
   const at = DateTime.formatIso(yield* DateTime.now);
   const { key: _key, ...stored } = edited;
-  yield* sql`UPDATE workflow_store SET value_json = ${encode(stored)}, updated_at = ${at} WHERE key = ${key}`;
-  return edited;
+  // An edit is often the owner taking something out: the old text is overwritten, as a delete's is.
+  const { walCleared } = yield* overwriting(
+    sql`UPDATE workflow_store SET value_json = ${encode(stored)}, updated_at = ${at} WHERE key = ${key}`,
+  );
+  return { item: edited, walCleared };
 });
 
 /** Deletes one item, leaving nothing of it in the file. */
 export const remove = Effect.fn("botMemory.remove")(function* (key: string) {
   const sql = yield* SqlClient.SqlClient;
-  const removed = yield* erase(
+  const { value: removed, walCleared } = yield* overwriting(
     sql<{ readonly key: string }>`
       DELETE FROM workflow_store WHERE key = ${key} AND ${inItems(sql)} RETURNING key`,
   );
-  return removed.length > 0;
+  return { removed: removed.length > 0, walCleared };
 });
 
 /** Deletes every item and every bot's own memory (`bots/<name>/memory`); the bots themselves stay. */
 export const removeAll = Effect.fn("botMemory.removeAll")(function* () {
   const sql = yield* SqlClient.SqlClient;
-  return yield* erase(
+  const { value, walCleared } = yield* overwriting(
     Effect.gen(function* () {
       const items = yield* sql<{ readonly key: string }>`
         DELETE FROM workflow_store WHERE ${inItems(sql)} RETURNING key`;
@@ -210,4 +219,5 @@ export const removeAll = Effect.fn("botMemory.removeAll")(function* () {
       return { items: items.length, botMemories: botMemories.length };
     }),
   );
+  return { ...value, walCleared };
 });

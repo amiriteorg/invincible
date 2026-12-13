@@ -6,7 +6,9 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { EnvironmentId } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
@@ -140,7 +142,7 @@ it.effect(
         const [key] = (yield* BotMemory.record([item("Standup is at 9.")])).keys;
         const refused = yield* Effect.flip(BotMemory.update(key!, `Standup is at 9. ${TOKEN}`));
         assert.include(refused.message, "secret");
-        const edited = yield* BotMemory.update(key!, "Standup is at 9:30.");
+        const { item: edited } = yield* BotMemory.update(key!, "Standup is at 9:30.");
         assert.strictEqual(edited.text, "Standup is at 9:30.");
         assert.isFalse(edited.redacted);
       }),
@@ -158,15 +160,20 @@ it.effect(
         yield* BotMemory.record([item("Kept for now.")]);
         yield* sql`INSERT INTO workflow_store VALUES ('bots/docs/memory', ${JSON.stringify({ lines: ["a bot's own note"] })}, 'now')`;
         yield* sql`INSERT INTO workflow_store VALUES ('bots/docs', ${JSON.stringify({ project: "/repos/app" })}, 'now')`;
-        assert.isTrue(yield* BotMemory.remove(key!));
+        assert.deepStrictEqual(yield* BotMemory.remove(key!), { removed: true, walCleared: true });
         const bytes = () =>
           [file, `${file}-wal`]
             .filter((path) => NodeFS.existsSync(path))
             .map((path) => NodeFS.readFileSync(path).toString("latin1"))
             .join("");
         assert.notInclude(bytes(), marker);
+        // An owner editing something out of an item: the old text goes from the file too.
+        const said = "acquisition talks with Northwind";
+        const [edited] = (yield* BotMemory.record([item(`Board meeting moved: ${said}.`)])).keys;
+        yield* BotMemory.update(edited!, "Board meeting moved.");
+        assert.notInclude(bytes(), said);
         const cleared = yield* BotMemory.removeAll();
-        assert.deepStrictEqual(cleared, { items: 1, botMemories: 1 });
+        assert.deepStrictEqual(cleared, { items: 2, botMemories: 1, walCleared: true });
         assert.strictEqual((yield* BotMemory.list({})).total, 0);
         assert.notInclude(bytes(), "a bot's own note");
         // The bot itself stays.
@@ -177,6 +184,41 @@ it.effect(
           kept.map((row) => row.key),
           ["bots/docs"],
         );
+      }),
+    ),
+);
+
+it.effect(
+  "a delete says when a reader still held the log, so its old pages weren't cleared yet",
+  () =>
+    withStore(() =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const [held, after] = (yield* BotMemory.record([item("First."), item("Second.")])).keys;
+        // A reader in the middle of a read, on a snapshot from before the delete.
+        const reading = yield* Deferred.make<void>();
+        const done = yield* Deferred.make<void>();
+        const reader = yield* NodeSqliteClient.readOnly(
+          sql.withTransaction(
+            Effect.gen(function* () {
+              yield* sql`SELECT COUNT(*) FROM workflow_store`;
+              yield* Deferred.succeed(reading, undefined);
+              yield* Deferred.await(done);
+            }),
+          ),
+        ).pipe(Effect.forkChild);
+        yield* Deferred.await(reading);
+        assert.deepStrictEqual(yield* BotMemory.remove(held!), {
+          removed: true,
+          walCleared: false,
+        });
+        yield* Deferred.succeed(done, undefined);
+        yield* Fiber.join(reader);
+        // Once it's done, the next one clears it.
+        assert.deepStrictEqual(yield* BotMemory.remove(after!), {
+          removed: true,
+          walCleared: true,
+        });
       }),
     ),
 );
