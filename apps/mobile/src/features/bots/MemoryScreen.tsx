@@ -70,41 +70,43 @@ function MemoryRow(props: {
       onLongPress={props.canDelete ? () => props.onDelete(item) : undefined}
       className="gap-2 border-b border-separator px-5 py-3"
     >
-      <View className="flex-row flex-wrap items-center gap-1.5">
-        <Text textRole="caption" className="font-t3-bold text-foreground">
-          {labels.kind}
-        </Text>
-        <Text textRole="caption" className="text-foreground">
-          {labels.bot}
-        </Text>
-        <Text textRole="caption" className="text-foreground-muted">
-          {labels.project}
-        </Text>
-        <Text textRole="caption" className="text-foreground-muted">
-          <RelativeTime timestamp={item.at} />
-        </Text>
-        {labels.sources.map((source) => (
-          <Chip
-            key={source.label}
-            size="small"
-            label={source.label}
-            accessibilityLabel={source.why ?? source.label}
-            onPress={source.why === null ? undefined : () => Dialog.alert("Any server", source.why)}
-          />
-        ))}
-        {labels.redacted === null ? null : (
-          <Text textRole="caption" className="text-warning">
-            {labels.redacted}
+      <View className="flex-row items-start gap-2">
+        <View className="flex-1 flex-row flex-wrap items-center gap-1.5">
+          <Text textRole="caption" className="font-t3-bold text-foreground">
+            {labels.kind}
           </Text>
-        )}
-        {props.canDelete ? (
-          <View className="ml-auto">
-            <IconButton
-              accessibilityLabel="Delete item"
-              icon="trash"
-              onPress={() => props.onDelete(item)}
+          <Text textRole="caption" className="text-foreground">
+            {labels.bot}
+          </Text>
+          <Text textRole="caption" className="text-foreground-muted">
+            {labels.project}
+          </Text>
+          <Text textRole="caption" className="text-foreground-muted">
+            <RelativeTime timestamp={item.at} />
+          </Text>
+          {labels.sources.map((source) => (
+            <Chip
+              key={source.label}
+              size="small"
+              label={source.label}
+              accessibilityLabel={source.why ?? source.label}
+              onPress={
+                source.why === null ? undefined : () => Dialog.alert("Any server", source.why)
+              }
             />
-          </View>
+          ))}
+          {labels.redacted === null ? null : (
+            <Text textRole="caption" className="font-t3-bold text-warning-foreground">
+              {labels.redacted}
+            </Text>
+          )}
+        </View>
+        {props.canDelete ? (
+          <IconButton
+            accessibilityLabel="Delete item"
+            icon="trash"
+            onPress={() => props.onDelete(item)}
+          />
         ) : null}
       </View>
       {/* Plain text: an item can quote mail and web pages, so it is never parsed as markdown. */}
@@ -299,6 +301,8 @@ export function MemoryScreen(props: StaticScreenProps<MemoryParams>) {
             keyExtractor={(item) => item.key}
             extraData={{ offline: state.offline, count: state.list.items.length }}
             estimatedItemSize={120}
+            // A row keeps whether it is expanded: remounted for another item, never reused.
+            recycleItems={false}
             className="flex-1"
             contentInsetAdjustmentBehavior="automatic"
             ListHeaderComponent={header ?? undefined}
