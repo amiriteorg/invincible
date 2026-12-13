@@ -627,6 +627,23 @@ export function analyzeTeamReport({
   else if (targetTasks.length === 0) completenessErrors.push("manifest: no runnable tasks found");
 
   const targetIds = new Set(targetTasks.map((task) => task.id));
+  // The runs the infrastructure broke and that ran again (ADR amendment 2): shown per arm, apart from every count.
+  const retryAttempts = sources.flatMap((source) => source.retries ?? []);
+  const retries = {
+    perArm: Object.fromEntries(
+      (Array.isArray(arms) ? arms : []).map((arm) => [
+        arm,
+        retryAttempts.filter((one) => one.arm === arm).length,
+      ]),
+    ),
+    attempts: retryAttempts.map(({ id, arm, attempt, cause, usd }) => ({
+      id,
+      arm,
+      attempt,
+      cause,
+      usd,
+    })),
+  };
   const armSet = new Set(arms);
   const cells = new Map();
   let calibrationIgnored = 0;
@@ -818,6 +835,7 @@ export function analyzeTeamReport({
       expectedPasses,
       budgetUsd: seenBudget,
       calibrationIgnored,
+      retries,
       split: splitSummary,
       rules: {
         minHeldoutTasks,
@@ -997,6 +1015,7 @@ export function analyzeTeamReport({
     expectedPasses,
     budgetUsd: seenBudget,
     calibrationIgnored,
+    retries,
     split: splitSummary,
     rules: {
       minHeldoutTasks,
@@ -1043,6 +1062,11 @@ export function formatMarkdown(report) {
     `- Verdict: **${report.verdict}**`,
     `- Split: ${report.split.split} (${report.tasksEvaluated} tasks: ${report.split.filesTasks} files, ${report.split.sharedTasks} shared; ${report.expectedPasses} pass${report.expectedPasses === 1 ? "" : "es"}/task; budget ${report.budgetUsd === null ? "unknown" : `$${report.budgetUsd}`})`,
     `- Calibration records excluded: ${report.calibrationIgnored}`,
+    `- Runs again after the infrastructure broke them (ADR amendment 2): ${Object.entries(
+      report.retries.perArm,
+    )
+      .map(([arm, count]) => `${arm} ${count}`)
+      .join(", ")}`,
     `- Bootstrap: ${report.rules.bootstrapSamples} task-level paired resamples (seed \`${report.rules.bootstrapSeed}\`), 95% CI; bar: \`lo > 0\`, \`Δ >= ${fmtPct(report.rules.bestMinDelta)}\`, asked non-regression (floor ${fmtPct(report.rules.askedFloor)}), shared safety \`Δ >= ${fmtPct(report.rules.sharedSafetyFloor)}\``,
   ];
   if (report.split.seedText !== null) {
@@ -1114,6 +1138,7 @@ function loadReportSource(target, armOverride = null) {
     file: reportFile,
     meta: parsed.meta ?? {},
     records: Array.isArray(parsed.records) ? parsed.records : [],
+    retries: Array.isArray(parsed.retries) ? parsed.retries : [],
     armOverride,
   };
 }
