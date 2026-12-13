@@ -28,6 +28,7 @@ import { WorkflowHome } from "./WorkflowHome.ts";
 import * as WorkflowRuntime from "./WorkflowRuntime.ts";
 import { threads as threadsApi } from "./threadsApi.ts";
 import * as BotMemory from "../fork/botMemory.ts";
+import * as BotSeen from "../fork/botSeen.ts";
 import type * as PlacementMachines from "../fork/placementMachines.ts";
 import {
   type ThreadUsage,
@@ -276,7 +277,8 @@ const setup = Effect.fn("botForkTest.setup")(function* (
         ? Effect.fail(new WorkflowThreadError({ reason: "no link answered" }))
         : Effect.succeed(read);
     },
-    memory,
+    // What a task saw isn't read here: no thread holds tool calls in this fake.
+    memory: { ...memory, record: BotSeen.withSeen(memory.record, () => Effect.succeed([])) },
   });
 
   const made = WorkflowRuntime.make(
