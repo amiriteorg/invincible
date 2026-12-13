@@ -96,7 +96,9 @@ Each harness reports cost its own way: IA from its transcripts, Claude Code from
 - **The rule, as amended (decision 1):** each source PR is judged by its own versions of the window's test files at
   its two steps, TEAM-BENCH.md's criterion 4 ("each of its pull requests has a test its change makes pass"): the files
   as that PR left them, laid over the tree before it and after it, and one of their tests, not one validation found
-  flaky, must not pass before and pass after. A test file a later PR adds isn't that PR's. The window's
+  flaky, must not pass before and pass after. A test file a later PR adds isn't that PR's. The test may be any of
+  the PR's own, not only one of the window's `failToPass`: that is criterion 4's wording, and it is looser than the
+  first rule for a test a later PR in the window renames or removes. The window's
   `failToPass`, the 3 + 3 runs at the parent and the reference, and the check every arm faces are unchanged.
 - **Why:** the rule as first written ran the window's last versions of the test files at every step. An ES module test
   file that imports what a later PR adds can't load at an earlier step, and node reports it as one failure, so it
