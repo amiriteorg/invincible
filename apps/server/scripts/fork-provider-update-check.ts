@@ -28,6 +28,7 @@ import {
   WsRpcGroup,
   type ServerProvider,
 } from "@t3tools/contracts";
+import { scrubFeedbackText } from "../src/feedback/scrubFeedback.ts";
 
 const { values } = NodeUtil.parseArgs({
   options: {
@@ -65,9 +66,16 @@ const exchanged = await fetch(`${origin}/oauth/token`, {
   }),
 });
 if (!exchanged.ok) {
-  console.error(
-    `${origin} refused the pairing link: ${exchanged.status} ${await exchanged.text()}`,
-  );
+  // Only the OAuth error, scrubbed and capped: an error body can echo the token it refused.
+  const body: unknown = await exchanged.json().catch(() => null);
+  const said =
+    typeof body === "object" && body !== null
+      ? [Reflect.get(body, "error"), Reflect.get(body, "error_description")].filter(
+          (part): part is string => typeof part === "string",
+        )
+      : [];
+  const reason = said.length > 0 ? scrubFeedbackText(said.join(": "), [token], 200).text : "";
+  console.error(`${origin} refused the pairing link: ${exchanged.status} ${reason}`.trimEnd());
   process.exit(1);
 }
 const { access_token } = Schema.decodeUnknownSync(Schema.Struct({ access_token: Schema.String }))(
