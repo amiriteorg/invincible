@@ -92,6 +92,23 @@ NodeTest.test(
   },
 );
 
+NodeTest.test(
+  "a process gone between its discovery and its start time's read is passed over, not the end of the sweep",
+  linux,
+  () => {
+    // end-left.sh's own started(), under its own shell options, for a PID with no process.
+    const started = /^started\(\) \{.*\}$/mu.exec(NodeFS.readFileSync(SCRIPT, "utf8"))?.[0];
+    NodeAssert.ok(started, "end-left.sh defines started");
+    const said = NodeChildProcess.spawnSync(
+      "bash",
+      ["-c", `set -euo pipefail\n${started}\nstart=$(started 999999999)\necho "read: [$start]"`],
+      { encoding: "utf8" },
+    );
+    NodeAssert.equal(said.status, 0, said.stderr);
+    NodeAssert.equal(said.stdout, "read: []\n");
+  },
+);
+
 NodeTest.test("end-left.sh takes one mode and an absolute folder", linux, () => {
   for (const args of [[], ["--gone"], ["--in", "relative"], ["--all", "/tmp"]])
     NodeAssert.equal(end(...args).status, 2, args.join(" "));
