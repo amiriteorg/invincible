@@ -327,6 +327,81 @@ it.effect(
     }),
 );
 
+it.effect(
+  "a linked machine's server list is read for its names alone: values shaped like secrets leave no trace",
+  () =>
+    Effect.gen(function* () {
+      const TOKEN = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+      const BEARER = "Bearer sk-live-0123456789abcdefghijklmnopqrstuv";
+      const call = JSON.stringify({
+        toolName: "github.get_issue",
+        input: { number: 7 },
+        output: "Issue 7: docs",
+      });
+      const { read } = reader({
+        // A stand-in reply as t3_mcp_servers_read gives it, with values a decoder must never need.
+        linkedServers: {
+          github: {
+            command: "github-mcp",
+            env: { GITHUB_TOKEN: TOKEN },
+            headers: { Authorization: BEARER },
+            oauth: { clientId: "client-1", clientSecret: TOKEN },
+          },
+        },
+        pages: () => ({
+          thread: {} as never,
+          recentRuns: [],
+          items: [
+            {
+              position: 0,
+              visibility: "local",
+              sourceThreadId: "thread-there",
+              itemId: "item-1",
+              runId: null,
+              messageId: null,
+              createdBy: null,
+              creationSource: null,
+              type: "dynamic_tool",
+              status: "completed",
+              title: null,
+              text: call,
+              textTruncated: false,
+              updatedAt: "2026-12-13T05:00:00.000Z",
+            },
+          ],
+          nextPosition: null,
+          hasMore: false,
+        }),
+      });
+      const written: Array<unknown> = [];
+      const record = (items: ReadonlyArray<unknown>) =>
+        Effect.sync(() => {
+          written.push(items);
+          return { keys: ["k"], redacted: 0, dropped: 0, skipped: false };
+        });
+      const recorded = yield* BotSeen.withSeen(record, yield* read)([], {
+        thread: { threadId: "thread-there", environment: "env-ultra" },
+        wall: null,
+        bot: "triage",
+        project: "/p",
+        run: "r",
+      });
+      // The call is kept, by the server's name; nothing of its configuration is, in memory or in what the step returns.
+      assert.include(JSON.stringify(written), "github · get_issue");
+      for (const trace of [
+        TOKEN,
+        BEARER,
+        "github-mcp",
+        "client-1",
+        "GITHUB_TOKEN",
+        "Authorization",
+      ]) {
+        assert.notInclude(JSON.stringify(written), trace);
+        assert.notInclude(JSON.stringify(recorded), trace);
+      }
+    }),
+);
+
 it.effect("a read that fails leaves the rest recorded and says why; only counts come back", () =>
   Effect.gen(function* () {
     const written: Array<ReadonlyArray<{ readonly kind: string; readonly text: string }>> = [];
