@@ -220,56 +220,71 @@ const setup = Effect.fn("botForkTest.setup")(function* (
           Effect.never,
         );
 
+  const plainAgents = WorkflowAgents.of({
+    start: (input) =>
+      Effect.sync(() => {
+        turnSeq += 1;
+        const threadId = input.thread ?? `thread-${turnSeq}`;
+        const turnId = `turn-${turnSeq}`;
+        turnSteps.set(turnId, input.origin.step);
+        agentCalls.push({
+          workflow: input.origin.workflow,
+          step: input.origin.step,
+          thread: input.thread,
+          prompt: input.prompt,
+          mcpServers: input.launch?.mcpServers,
+          environment: input.environment,
+          project: input.project,
+          workspace: input.launch?.workspace,
+        });
+        if (input.origin.workflow === "bot" && input.origin.step === "open") {
+          outputs.set(turnId, { url: "https://github.com/acme/app/pull/7" });
+        }
+        if (input.origin.workflow === "bot" && input.origin.step.startsWith("work/")) {
+          workSteps.push({ runId: input.origin.runId, step: input.origin.step, threadId });
+          outputs.set(
+            turnId,
+            customWorkHandler !== null
+              ? customWorkHandler({ step: input.origin.step, runId: input.origin.runId })
+              : input.origin.step === "work/0"
+                ? {
+                    answer: "",
+                    remember: [],
+                    forget: [],
+                    question: { text: "Should we target v1 or v2?", choices: ["v1", "v2"] },
+                    handoff: null,
+                  }
+                : {
+                    answer: "Updated for v2.",
+                    remember: [],
+                    forget: [],
+                    question: null,
+                    handoff: null,
+                  },
+          );
+        }
+        return { threadId, turnId };
+      }),
+    result: (turn) =>
+      Effect.sync(() => {
+        const output = outputs.get(turn.turnId);
+        return output === undefined
+          ? { ending: "completed" as const, detail: "", reply: "ready" }
+          : { ending: "completed" as const, detail: "", reply: "ok", output };
+      }),
+    interrupt: () => Effect.succeed("stopped" as const),
+  });
+
+  // A test may hold an agent step's start or result where it is, as a server that stops does.
   const fakeAgents = WorkflowAgents.of({
+    ...plainAgents,
     start: (input) =>
       Effect.andThen(
         Effect.suspend(() => {
           startAttempts.push({ step: input.origin.step, prompt: input.prompt });
           return held(hold.start === input.origin.step ? hold.start : undefined);
         }),
-        Effect.sync(() => {
-          turnSeq += 1;
-          const threadId = input.thread ?? `thread-${turnSeq}`;
-          const turnId = `turn-${turnSeq}`;
-          turnSteps.set(turnId, input.origin.step);
-          agentCalls.push({
-            workflow: input.origin.workflow,
-            step: input.origin.step,
-            thread: input.thread,
-            prompt: input.prompt,
-            mcpServers: input.launch?.mcpServers,
-            environment: input.environment,
-            project: input.project,
-            workspace: input.launch?.workspace,
-          });
-          if (input.origin.workflow === "bot" && input.origin.step === "open") {
-            outputs.set(turnId, { url: "https://github.com/acme/app/pull/7" });
-          }
-          if (input.origin.workflow === "bot" && input.origin.step.startsWith("work/")) {
-            workSteps.push({ runId: input.origin.runId, step: input.origin.step, threadId });
-            outputs.set(
-              turnId,
-              customWorkHandler !== null
-                ? customWorkHandler({ step: input.origin.step, runId: input.origin.runId })
-                : input.origin.step === "work/0"
-                  ? {
-                      answer: "",
-                      remember: [],
-                      forget: [],
-                      question: { text: "Should we target v1 or v2?", choices: ["v1", "v2"] },
-                      handoff: null,
-                    }
-                  : {
-                      answer: "Updated for v2.",
-                      remember: [],
-                      forget: [],
-                      question: null,
-                      handoff: null,
-                    },
-            );
-          }
-          return { threadId, turnId };
-        }),
+        plainAgents.start(input),
       ),
     result: (turn) =>
       Effect.andThen(
@@ -278,14 +293,8 @@ const setup = Effect.fn("botForkTest.setup")(function* (
           if (step !== undefined) resultAttempts.push(step);
           return held(step !== undefined && hold.result === step ? step : undefined);
         }),
-        Effect.sync(() => {
-          const output = outputs.get(turn.turnId);
-          return output === undefined
-            ? { ending: "completed" as const, detail: "", reply: "ready" }
-            : { ending: "completed" as const, detail: "", reply: "ok", output };
-        }),
+        plainAgents.result(turn),
       ),
-    interrupt: () => Effect.succeed("stopped" as const),
   });
 
   // The owner's memory is the real one, on the run's database.
