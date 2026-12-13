@@ -9,6 +9,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { claudeMcpToolPrefix } from "@t3tools/shared/mcpApp";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -222,7 +223,11 @@ export const makeReader = Effect.gen(function* () {
     return calls;
   });
 
-  return Effect.fn("botSeen.read")(function* (seenIn: SeenIn) {
+  /** `timeout` bounds a linked machine's whole read: one that doesn't answer in time is a failed read. */
+  return Effect.fn("botSeen.read")(function* (
+    seenIn: SeenIn,
+    timeout: Duration.Input = LINKED_READ,
+  ) {
     const { threadId, environment } = seenIn.thread;
     if (environment === undefined) {
       const servers =
@@ -239,7 +244,7 @@ export const makeReader = Effect.gen(function* () {
       return seenOf(yield* linked(environment, threadId), servers, seenIn.wall ?? [ANY_SERVER]);
     }).pipe(
       Effect.timeoutOrElse({
-        duration: LINKED_READ,
+        duration: timeout,
         orElse: () => Effect.fail(unreadable("the linked machine took too long")),
       }),
     );

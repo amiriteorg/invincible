@@ -2,7 +2,9 @@
 import { assert, it } from "@effect/vitest";
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
@@ -135,11 +137,13 @@ const reader = (services: {
                 ? undefined
                 : { servers: services.linkedServers }
               : services.pages?.(input.arguments);
-          return answer === undefined
-            ? Effect.fail(
-                new OrchestratorMcpFailure({ code: "orchestration_error", message: "no link" }),
-              )
-            : Effect.succeed(answer);
+          return answer === "never"
+            ? Effect.never
+            : answer === undefined
+              ? Effect.fail(
+                  new OrchestratorMcpFailure({ code: "orchestration_error", message: "no link" }),
+                )
+              : Effect.succeed(answer);
         },
       } as never),
     ),
@@ -399,6 +403,50 @@ it.effect(
         assert.notInclude(JSON.stringify(written), trace);
         assert.notInclude(JSON.stringify(recorded), trace);
       }
+    }),
+);
+
+it.effect(
+  "a linked machine that never answers is a failed read within the bound, and the rest is recorded",
+  () =>
+    Effect.gen(function* () {
+      const { read } = reader({ pages: () => "never" });
+      const seen = yield* read;
+      const written: Array<ReadonlyArray<unknown>> = [];
+      const record = (items: ReadonlyArray<unknown>) =>
+        Effect.sync(() => {
+          written.push(items);
+          return { keys: items.map((_, n) => `k${n}`), redacted: 0, dropped: 0, skipped: false };
+        });
+      const task = {
+        kind: "task" as const,
+        bot: "b",
+        project: "/p",
+        run: "r",
+        sources: [],
+        text: "Asked: x",
+      };
+      const recording = yield* BotSeen.withSeen(record, (seenIn) => seen(seenIn, "50 millis"))(
+        [task],
+        {
+          thread: { threadId: "thread-there", environment: "env-ultra" },
+          wall: ["github"],
+          bot: "b",
+          project: "/p",
+          run: "r",
+        },
+      ).pipe(Effect.forkChild);
+      yield* TestClock.adjust("50 millis");
+      const recorded = yield* Fiber.join(recording);
+      assert.deepStrictEqual(
+        { seen: recorded.seen, unseen: recorded.unseen, kept: recorded.keys.length },
+        {
+          seen: 0,
+          unseen: "What the task saw can't be read: the linked machine took too long",
+          kept: 1,
+        },
+      );
+      assert.deepStrictEqual(written, [[task]]);
     }),
 );
 
