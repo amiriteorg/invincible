@@ -381,7 +381,7 @@ NodeTest.test(
 // The team benchmark's zone names a shell that hides the installed agent (fork/baseline/zone.sh): a task's checks run
 // the arm's code, so they run through it as the arm's tool commands do. Elsewhere none is named, and sh runs them.
 NodeTest.test(
-  "checks run through the shell the zone names, and through sh where it names none it can run",
+  "checks run through the shell the zone names, through sh where it names none, and not at all where it can't run",
   async (t) => {
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "check-shell-"));
     const before = process.env.INVAPP_CHECK_SHELL;
@@ -399,8 +399,14 @@ NodeTest.test(
     NodeAssert.equal(hidden.exitCode, 0, hidden.error ?? "");
     NodeAssert.match(hidden.output, /checked/u);
     NodeAssert.ok(NodeFS.existsSync(NodePath.join(dir, "used")), "the named shell ran the check");
-    // Named but not there (walls took the hide's wrappers away): sh, so a development batch still checks.
-    process.env.INVAPP_CHECK_SHELL = NodePath.join(dir, "gone");
+    // Named but not runnable (walls took the hide's wrappers away): errored, never run unhidden.
+    const gone = NodePath.join(dir, "gone");
+    process.env.INVAPP_CHECK_SHELL = gone;
+    const refused = await runChecks({ command: `touch '${dir}/ran'`, cwd: dir, timeoutMs: 10_000 });
+    NodeAssert.equal(refused.exitCode, null);
+    NodeAssert.equal(refused.error, `the zone's check shell can't run: ${gone}`);
+    NodeAssert.ok(!NodeFS.existsSync(NodePath.join(dir, "ran")), "nothing ran");
+    delete process.env.INVAPP_CHECK_SHELL;
     const plain = await runChecks({ command: "echo checked", cwd: dir, timeoutMs: 10_000 });
     NodeAssert.equal(plain.exitCode, 0, plain.error ?? "");
     NodeAssert.match(plain.output, /checked/u);

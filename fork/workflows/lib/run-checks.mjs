@@ -33,7 +33,7 @@ export const environment = () =>
   );
 
 // A zone that keeps an installed agent from what its arms run (the team benchmark's, fork/baseline/zone.sh) names the
-// shell that does so: a check runs an arm's code. Named and not runnable (its wrappers taken away), or not named: sh.
+// shell that does so: a check runs an arm's code. Not named: sh. Named and not runnable: null, and no check runs unhidden.
 const checkShell = () => {
   const shell = process.env.INVAPP_CHECK_SHELL;
   if (!shell) return "sh";
@@ -41,7 +41,7 @@ const checkShell = () => {
     NodeFS.accessSync(shell, NodeFS.constants.X_OK);
     return shell;
   } catch {
-    return "sh";
+    return null;
   }
 };
 
@@ -87,6 +87,17 @@ export function runChecks({ command, cwd, timeoutMs, signal }) {
       durationMs: 0,
     });
   }
+  const shell = checkShell();
+  if (shell === null) {
+    return Promise.resolve({
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      error: `the zone's check shell can't run: ${process.env.INVAPP_CHECK_SHELL}`,
+      output: "",
+      durationMs: 0,
+    });
+  }
   return new Promise((resolve) => {
     const started = Date.now();
     let output = Buffer.alloc(0);
@@ -94,7 +105,7 @@ export function runChecks({ command, cwd, timeoutMs, signal }) {
     let done = false;
     let exited;
     let grace;
-    const child = NodeChildProcess.spawn("nice", ["-n", "10", checkShell(), "-c", command], {
+    const child = NodeChildProcess.spawn("nice", ["-n", "10", shell, "-c", command], {
       cwd,
       env: environment(),
       detached: true,
