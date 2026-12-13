@@ -3,13 +3,19 @@ import { ProviderInstanceId } from "@t3tools/contracts";
 
 import {
   botDraftToRecordInput,
+  botMachineChoices,
+  botPlacementForm,
+  botPlacementFromForm,
+  botPlacementNote,
   botProviderSupport,
   botsCeilingSignature,
   botsListRefreshSignature,
   botsUnsupportedByServer,
+  defaultRoomPrompt,
   draftFromBotRecord,
   emptyBotDraft,
   isStaleBotSave,
+  roomScheduleTitle,
 } from "./bots.ts";
 
 describe("client-runtime bots helpers", () => {
@@ -227,6 +233,51 @@ describe("client-runtime bots helpers", () => {
     expect(absent.ok && "tools" in absent.record).toBe(false);
   });
 
+  it("keeps a bot's machine pin, runsOn and pushFrom on Edit, and adds none to a bot without them", () => {
+    const saved = {
+      name: "ship",
+      project: "/repos/web",
+      agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true as const },
+      instructions: "Original instructions.",
+      base: "main",
+      deliver: "pr" as const,
+      budget: { taskUsd: 1, dayUsd: 5 },
+      listen: true,
+    };
+    const claude = { driver: "claudeAgent", instanceId: ProviderInstanceId.make("claudeAgent") };
+    const edited = (
+      record: typeof saved & {
+        readonly machine?: string;
+        readonly runsOn?: "macos" | "linux";
+        readonly pushFrom?: string;
+      },
+    ) =>
+      botDraftToRecordInput(
+        { ...draftFromBotRecord(record), instructions: "Updated instructions." },
+        "/repos/web",
+        claude,
+      );
+
+    const pinned = edited({
+      ...saved,
+      machine: "environment-ultra",
+      runsOn: "linux",
+      pushFrom: "environment-ultra",
+    });
+    expect(pinned.ok && pinned.record).toMatchObject({
+      instructions: "Updated instructions.",
+      machine: "environment-ultra",
+      runsOn: "linux",
+      pushFrom: "environment-ultra",
+    });
+    const here = edited({ ...saved, machine: "here", runsOn: "macos" });
+    expect(here.ok && [here.record.machine, here.record.runsOn]).toEqual(["here", "macos"]);
+    const auto = edited(saved);
+    expect(
+      auto.ok && ["machine", "runsOn", "pushFrom"].filter((field) => field in auto.record),
+    ).toEqual([]);
+  });
+
   it("tells a save refused because the bot changed since it was opened from any other failure", () => {
     expect(
       isStaleBotSave({ _tag: "BotsRequestError", message: "@docs changed", stale: true }),
@@ -314,5 +365,117 @@ describe("botsCeilingSignature", () => {
       }),
     ).not.toBe(base);
     expect(botsCeilingSignature(null)).toBe("");
+  });
+});
+
+describe("where a bot's runs go, in the form", () => {
+  const machines = [
+    { environmentId: "env-ultra", label: "Ultra" },
+    { environmentId: "env-mini", label: "mini" },
+  ];
+
+  it("offers the best machine, this server, each linked machine, and a pin no longer linked", () => {
+    expect(botMachineChoices(machines, undefined).map((choice) => choice.value)).toEqual([
+      "auto",
+      "here",
+      "env-ultra",
+      "env-mini",
+    ]);
+    expect(botMachineChoices(machines, "env-gone").at(-1)).toEqual({
+      value: "env-gone",
+      label: "env-gone (not linked now)",
+      linked: true,
+    });
+    expect(botMachineChoices(machines, "here")).toHaveLength(4);
+  });
+
+  it("reads a record's placement into the form and writes the form back, pushFrom naming only a linked pin", () => {
+    expect(botPlacementForm(undefined)).toEqual({
+      machine: "auto",
+      runsOn: "any",
+      pushFromPin: false,
+    });
+    const pinned = { machine: "env-ultra", runsOn: "linux" as const, pushFrom: "env-ultra" };
+    expect(botPlacementForm(pinned)).toEqual({
+      machine: "env-ultra",
+      runsOn: "linux",
+      pushFromPin: true,
+    });
+    expect(botPlacementFromForm(botPlacementForm(pinned))).toEqual(pinned);
+    expect(botPlacementFromForm({ machine: "auto", runsOn: "any", pushFromPin: true })).toEqual({});
+    expect(botPlacementFromForm({ machine: "here", runsOn: "macos", pushFromPin: true })).toEqual({
+      machine: "here",
+      runsOn: "macos",
+    });
+  });
+
+  it("says when the placement can't deliver what the bot is set to", () => {
+    const linked = { machine: "env-ultra", runsOn: "any" as const, pushFromPin: false };
+    expect(botPlacementNote(linked, "answer", false)).toBeNull();
+    expect(botPlacementNote({ ...linked, machine: "auto" }, "pr", false)).toBeNull();
+    expect(botPlacementNote(linked, "branch", false)).toMatch(/branch only from this server/);
+    expect(botPlacementNote(linked, "pr", true)).toMatch(/limited to some MCP servers/);
+    expect(botPlacementNote(linked, "pr", false)).toBeNull();
+  });
+
+  it("refuses to save a pull-request bot pinned to a linked machine until it says the push is that machine's", () => {
+    const saved = {
+      name: "ship",
+      project: "/repos/web",
+      agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true as const },
+      instructions: "Open pull requests.",
+      base: "main",
+      deliver: "pr" as const,
+      budget: { taskUsd: 1, dayUsd: 5 },
+      listen: true,
+    };
+    const claude = { driver: "claudeAgent", instanceId: ProviderInstanceId.make("claudeAgent") };
+    const draft = draftFromBotRecord(saved);
+    const unconfirmed = botDraftToRecordInput(
+      {
+        ...draft,
+        placement: botPlacementFromForm({
+          machine: "env-ultra",
+          runsOn: "any",
+          pushFromPin: false,
+        }),
+      },
+      "/repos/web",
+      claude,
+    );
+    expect(unconfirmed).toEqual({
+      ok: false,
+      error:
+        "This bot opens pull requests on the machine it's pinned to, with that machine's accounts: turn on “Open pull requests from” that machine to say so, or pin it here.",
+    });
+    const confirmed = botDraftToRecordInput(
+      {
+        ...draft,
+        placement: botPlacementFromForm({ machine: "env-ultra", runsOn: "any", pushFromPin: true }),
+      },
+      "/repos/web",
+      claude,
+    );
+    expect(confirmed.ok && [confirmed.record.machine, confirmed.record.pushFrom]).toEqual([
+      "env-ultra",
+      "env-ultra",
+    ]);
+  });
+});
+
+describe("a scheduled message to a room", () => {
+  it("starts from the only listening bot's mention, or every listening bot's", () => {
+    expect(defaultRoomPrompt(["docs"])).toBe("@docs ");
+    expect(defaultRoomPrompt(["docs", "ship"])).toBe("@all ");
+    expect(defaultRoomPrompt([])).toBe("");
+  });
+
+  it("is named Room: and its message's first line, cut to 60 characters", () => {
+    expect(roomScheduleTitle("@docs check the README")).toBe("Room: @docs check the README");
+    expect(roomScheduleTitle("  @all \n second line")).toBe("Room: @all");
+    expect(roomScheduleTitle("")).toBe("Room:");
+    const long = roomScheduleTitle(`@docs ${"a".repeat(80)}`);
+    expect(long).toBe(`Room: @docs ${"a".repeat(47)}…`);
+    expect(long).toHaveLength(60);
   });
 });
