@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.text.format.DateFormat
+import android.view.WindowManager
 import androidx.annotation.RequiresApi
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
@@ -35,6 +36,16 @@ class T3NativeControlsModule : Module() {
       val window = appContext.currentActivity?.window ?: return@AsyncFunction
       val controller = WindowCompat.getInsetsController(window, window.decorView)
       controller.isAppearanceLightNavigationBars = light
+    }.runOnQueue(Queues.MAIN)
+
+    // Fork: a screen that shows the owner's memory keeps its window out of Recents' snapshot and screenshots.
+    AsyncFunction("setSecureScreen") { on: Boolean ->
+      val window = appContext.currentActivity?.window ?: return@AsyncFunction
+      if (on) {
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+      } else {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+      }
     }.runOnQueue(Queues.MAIN)
 
     Function("is24HourFormat") {
