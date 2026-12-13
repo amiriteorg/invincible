@@ -31,7 +31,11 @@ const database = Effect.acquireRelease(
 ).pipe(
   Effect.map((dir) => {
     const file = NodePath.join(dir, "state.sqlite");
-    return { file, layer: NodeSqliteClient.layer({ filename: file }) };
+    // As the server opens it (persistence/Sqlite.ts): a writer and a pool of readers, each its own connection.
+    return {
+      file,
+      layer: NodeSqliteClient.layer({ filename: file, readerWorker: true, writerWorker: true }),
+    };
   }),
 );
 

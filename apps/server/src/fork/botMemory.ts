@@ -59,9 +59,15 @@ const inItems = (sql: SqlClient.SqlClient) =>
 /** Deletes with secure_delete on, then checkpoints the WAL, so what's deleted is overwritten in the file and its log. */
 const erase = Effect.fn("botMemory.erase")(function* <A, E, R>(remove: Effect.Effect<A, E, R>) {
   const sql = yield* SqlClient.SqlClient;
-  yield* sql`PRAGMA secure_delete = ON`;
-  const removed = yield* remove.pipe(
-    Effect.ensuring(sql`PRAGMA secure_delete = OFF`.pipe(Effect.ignore)),
+  // secure_delete is a connection's setting: one write transaction holds the writer for the pragma, the delete and its
+  // reset, so the delete runs on the connection the pragma set, and no other statement runs on it between them.
+  const removed = yield* sql.withTransaction(
+    Effect.gen(function* () {
+      yield* sql`PRAGMA secure_delete = ON`;
+      return yield* remove.pipe(
+        Effect.ensuring(sql`PRAGMA secure_delete = OFF`.pipe(Effect.ignore)),
+      );
+    }),
   );
   yield* sql`PRAGMA wal_checkpoint(TRUNCATE)`;
   return removed;
