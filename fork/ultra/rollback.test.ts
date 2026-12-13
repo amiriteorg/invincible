@@ -354,7 +354,8 @@ async function zone(releases: Readonly<Record<string, Behaviour>>) {
   // Out of the open zones only once stopped: one whose stop threw is stopped again after its test.
   const done = () => {
     if (!open.has(done)) return;
-    run('systemctl stop "$ZONE_UNIT"');
+    const stopped = run('systemctl stop "$ZONE_UNIT"');
+    NodeAssert.equal(stopped.status, 0, `the zone's stop failed: ${stopped.stderr}`);
     outlived.push(...runningIn(root));
     NodeFS.rmSync(root, { recursive: true, force: true });
     open.delete(done);
