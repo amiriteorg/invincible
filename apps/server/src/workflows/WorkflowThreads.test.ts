@@ -153,6 +153,39 @@ it.effect(
     }),
 );
 
+it.effect(
+  "counts a turn that ended without a token of model work, as when its agent couldn't sign in, as $0, known",
+  () =>
+    Effect.gen(function* () {
+      // As Claude Code records a turn the API refused (an invalid key): failed, no model, every count 0, "partial".
+      const refused = turn({
+        status: "failed",
+        turnTokenUsage: {
+          usageScope: "main_agent",
+          hasSubagents: false,
+          usageStatus: "partial",
+          inputTokens: 0,
+          outputTokens: 0,
+          cachedInputTokens: 0,
+          cacheCreationTokens: 0,
+          reasoningTokens: 0,
+        },
+      });
+      const alone = yield* WorkflowThreads.sumUsage([refused], price);
+      assert.include(alone, { incompleteTurns: 0, costUsd: 0, pricedUsd: 0, unpricedTokens: 0 });
+      const after = yield* WorkflowThreads.sumUsage(
+        [turn({ model: "priced", turnTokenUsage: used(30, 1) }), refused],
+        price,
+      );
+      assert.include(after, { incompleteTurns: 0, costUsd: 30 });
+      // Still running, it may yet spend; with no report at all, nothing says it didn't: both stay unknown.
+      const running = yield* WorkflowThreads.sumUsage([{ ...refused, status: "running" }], price);
+      assert.include(running, { incompleteTurns: 1, costUsd: null });
+      const unreported = yield* WorkflowThreads.sumUsage([turn({ status: "failed" })], price);
+      assert.include(unreported, { incompleteTurns: 1, costUsd: null });
+    }),
+);
+
 it.effect("reads a thread's turns through the server, and says so when it can't", () =>
   Effect.gen(function* () {
     const service = yield* WorkflowThreads.make;
