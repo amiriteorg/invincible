@@ -2646,6 +2646,38 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:bots:send",
       tag: WS_METHODS.botsSend,
     }),
+    // Fork: the owner's memory (fork/workflows/BOTS.md, "The owner's memory"). Reading it is guarded as writing is
+    // (it holds mail), so its list is a command a page runs, not a query any client may hold.
+    listBotMemory: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:memory:list",
+      tag: WS_METHODS.botsMemoryList,
+    }),
+    setBotMemoryRecording: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:memory:set-recording",
+      tag: WS_METHODS.botsMemorySetRecording,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
+    updateBotMemory: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:memory:update",
+      tag: WS_METHODS.botsMemoryUpdate,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.key]),
+      },
+    }),
+    deleteBotMemory: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:memory:delete",
+      tag: WS_METHODS.botsMemoryDelete,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.key]),
+      },
+    }),
+    deleteAllBotMemory: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:bots:memory:delete-all",
+      tag: WS_METHODS.botsMemoryDeleteAll,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
     createGuestShare: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:guest-share:create",
       tag: WS_METHODS.guestShareCreate,
