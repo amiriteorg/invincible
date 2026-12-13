@@ -1494,7 +1494,8 @@ NodeTest.test(
   "a credential systemd can't print comes from the drop-in alone: none anywhere is none, one outside the drop-in refused",
   () => {
     const shown = parseShow(`${ZONE_SHOWN}\nSetCredential=[unprintable]`, ZONE_SANDBOX);
-    const team = "# fork/baseline/zone.sh: the baseline's test zone alone.\n[Service]\nTemporaryFileSystem=/opt:ro";
+    const team =
+      "# fork/baseline/zone.sh: the baseline's test zone alone.\n[Service]\nTemporaryFileSystem=/opt:ro";
     const unit = (unitFile: string, dropin: string) =>
       [
         "# /etc/systemd/system/invz-inv2t.service",
