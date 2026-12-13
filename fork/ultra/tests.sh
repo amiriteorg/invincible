@@ -36,11 +36,14 @@ if [ "${2:-}" = --release ]; then
   [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "a release's tests are of a commit, in a folder made for it (fork/sync-ultra.sh --gate): .fork-tree says ${SHA:-nothing}" >&2; exit 1; }
   OUT=$CHECKOUT/gate-out/$SHA
   [ ! -e "$OUT" ] || { echo "$OUT is there already: a gate is run once" >&2; exit 1; }
+  RELEASE=1
 else
   OUT=$CHECKOUT/test-out
   rm -rf "$OUT"
 fi
 mkdir -p "$OUT"
+# What earlier gates' tests left running, their folders since deleted, ends first: it would load this gate's timed tests.
+[ ! -d "$HOME/gates" ] || bash fork/ultra/end-left.sh --gone "$HOME/gates" || echo "what earlier gates left couldn't be ended"
 NICE=${TESTS_NICE:-10} SHARDS=${TESTS_SHARDS:-12} WEB_WORKERS=${TESTS_WEB_WORKERS:-4}
 echo "node $(node -v), pnpm $(pnpm --version), $(nproc) cores, out $OUT"
 # The Node it ran on: a release of it runs only on that one (fork/ultra/runner/deploy.sh).
@@ -57,18 +60,39 @@ echo $? > "$OUT/ready.exit"; echo "ready exit $(cat "$OUT/ready.exit")"
 # own (bwrap, no privilege), where loopback is theirs and nothing reaches out. The others run on the machine's, as upstream's
 # CI runs all: in that namespace root's files are nobody's, and OpenCode's driver tests don't pass there on upstream's own
 # commit either. The same for a run of upstream's own commit (fork/sync-ultra.sh --baseline) and of the fork's.
-NET="bwrap --unshare-net --unshare-user --die-with-parent --bind / / --dev /dev --proc /proc --"
+NET="bwrap --unshare-net --unshare-user --unshare-pid --die-with-parent --bind / / --dev /dev --proc /proc --"
 $NET true || { echo "bwrap can't make a network of its own here" >&2; exit 1; }
 NET_SUITES="web pkg-packages-ssh server[0-9]*"
 # In that namespace root's files are nobody's, so /tmp is no folder a test can trust (Codex's token broker refuses it): the
 # run's temporary files are in one of the build user's own, short enough for a socket's path.
-TMPDIR=$(mktemp -d /tmp/inv2t-XXXXXX) && export TMPDIR && trap 'rm -rf "$TMPDIR"' EXIT
+TMPDIR=$(mktemp -d /tmp/inv2t-XXXXXX) && export TMPDIR
+# However this ends, a gate's own: nothing its tests started outlives it.
+teardown() {
+  [ "${RELEASE:-}" != 1 ] || bash fork/ultra/end-left.sh --in "$CHECKOUT" || echo "what this gate left couldn't be ended"
+  rm -rf "$TMPDIR"
+}
+trap teardown EXIT
+# Each suite in a process group of its own, its leader's PID written for end_suite: whatever of the suite outlives it is
+# ended by that group and said by the suite's name (timeout ends only its own child).
+LEAD='echo $$ > "$0"; exec "$@"'
+end_suite() { # <suite>
+  local suite=$1 group pid name
+  group=$(cat "$OUT/$suite.group" 2> /dev/null) && rm -f "$OUT/$suite.group" || return 0
+  [[ $group =~ ^[0-9]+$ ]] || return 0
+  while read -r pid name; do echo "left by $suite: $pid $name"; done < <(ps -eo pid=,pgid=,comm= | awk -v g="$group" '$2 == g {print $1, $3}')
+  kill -TERM -- "-$group" 2> /dev/null || return 0
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    ps -eo pgid= | grep -qx " *$group" || return 0
+    sleep 0.5
+  done
+  kill -KILL -- "-$group" 2> /dev/null || true
+}
 run() { # <suite> <folder> <command...>: Vitest's report beside its log.
   local suite=$1 dir=$2 code net= one; shift 2
   local -; set -f
   for one in $NET_SUITES; do [[ $suite == $one ]] && net=$NET; done
-  (cd "$dir" && timeout 2400 nice -n "$NICE" $net "$@" --reporter=default --reporter=json --outputFile.json="$OUT/$suite.json") > "$OUT/$suite.log" 2>&1
-  code=$?; echo "$code" > "$OUT/$suite.exit"; echo "$suite exit $code"
+  (cd "$dir" && timeout 2400 nice -n "$NICE" setsid --wait bash -c "$LEAD" "$OUT/$suite.group" $net "$@" --reporter=default --reporter=json --outputFile.json="$OUT/$suite.json") > "$OUT/$suite.log" 2>&1
+  code=$?; echo "$code" > "$OUT/$suite.exit"; end_suite "$suite"; echo "$suite exit $code"
 }
 
 # Every workspace with tests but those run on their own below, by its own test script (CI: vp run --parallel ... test).
@@ -89,7 +113,7 @@ mapfile -t workspaces < <(node -e '
     if (pkg.scripts?.test && !["t3", "@t3tools/web", "@t3tools/monorepo"].includes(pkg.name)) console.log(dir);
   }')
 [ ${#workspaces[@]} -gt 20 ] || { echo "only ${#workspaces[@]} workspaces with tests listed" >&2; exit 1; }
-export -f run; export OUT NICE NET NET_SUITES TMPDIR
+export -f run end_suite; export OUT NICE NET NET_SUITES TMPDIR LEAD
 # What is to run, before anything does: fork/ultra/gate.sh wants `complete` to list the same suites, so a suite that died before
 # writing its exit (a shard killed, say) fails the gate instead of going unlisted. Whole or not at all: a write that fails
 # partway stops here, and only a list written to the end is put in place. (Not inside an `if`: there `set -e` is off.)
@@ -117,12 +141,12 @@ printf '%s\n' "${workspaces[@]}" | xargs -P 4 -I{} bash -c 'run "pkg-$(echo {} |
 for n in $(seq 1 "$SHARDS"); do run "server$n" apps/server pnpm exec vp test run --shard="$n/$SHARDS" & done
 wait
 
-(timeout 2400 nice -n "$NICE" pnpm exec vp run -r --concurrency-limit 4 typecheck) > "$OUT/types.log" 2>&1
-echo $? > "$OUT/types.exit"; echo "types exit $(cat "$OUT/types.exit")"
+(timeout 2400 nice -n "$NICE" setsid --wait bash -c "$LEAD" "$OUT/types.group" pnpm exec vp run -r --concurrency-limit 4 typecheck) > "$OUT/types.log" 2>&1
+echo $? > "$OUT/types.exit"; end_suite types; echo "types exit $(cat "$OUT/types.exit")"
 
 mapfile -t files < <(find fork -name '*.test.ts' -not -path '*/node_modules/*' | sort)
-(timeout 900 nice -n "$NICE" node --test "${files[@]}") > "$OUT/fork.log" 2>&1
-echo $? > "$OUT/fork.exit"; echo "fork exit $(cat "$OUT/fork.exit") (${#files[@]} files)"
+(timeout 900 nice -n "$NICE" setsid --wait bash -c "$LEAD" "$OUT/fork.group" node --test "${files[@]}") > "$OUT/fork.log" 2>&1
+echo $? > "$OUT/fork.exit"; end_suite fork; echo "fork exit $(cat "$OUT/fork.exit") (${#files[@]} files)"
 
 bash fork/ultra/left.sh || echo "what was left running couldn't be listed"
 node fork/ultra/failures.mjs "$OUT" > "$OUT/failures.txt"; echo "$(wc -l < "$OUT/failures.txt") failing tests listed in failures.txt"
