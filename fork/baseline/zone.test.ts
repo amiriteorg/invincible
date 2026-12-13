@@ -403,6 +403,12 @@ NodeTest.test(
       zone(root, 'WALLS_HARNESS=$1; zone_dropin /r "$2" /h', harness, ranges).out;
     NodeAssert.doesNotMatch(dropin("team"), /LoadCredential/u);
     NodeAssert.match(dropin("opencode"), /^LoadCredential=deepseek:/mu);
+    // A team batch's checks run through the hide's bash wrapper, as its tool commands do; no other batch's.
+    NodeAssert.match(
+      dropin("team"),
+      /^Environment=INVAPP_CHECK_SHELL=\/etc\/invz-[a-z0-9]+\/baseline-hide\/bash$/mu,
+    );
+    NodeAssert.doesNotMatch(dropin("opencode"), /INVAPP_CHECK_SHELL/u);
   },
 );
 

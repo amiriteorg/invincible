@@ -3,6 +3,7 @@
 // The engine doesn't interrupt a step in flight, so a cancelled run's check runs on until it ends or times out. A
 // microVM replaces this file alone. It never throws: a command that can't start comes back with its error.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
 
 import { execGit, routedProject } from "./host-git.mjs";
 
@@ -30,6 +31,19 @@ export const environment = () =>
       ([name]) => !SECRET_NAME.test(name) && !GIT_CONFIG.test(name) && !GIT_LOCATION.has(name),
     ),
   );
+
+// A zone that keeps an installed agent from what its arms run (the team benchmark's, fork/baseline/zone.sh) names the
+// shell that does so: a check runs an arm's code. Named and not runnable (its wrappers taken away), or not named: sh.
+const checkShell = () => {
+  const shell = process.env.INVAPP_CHECK_SHELL;
+  if (!shell) return "sh";
+  try {
+    NodeFS.accessSync(shell, NodeFS.constants.X_OK);
+    return shell;
+  } catch {
+    return "sh";
+  }
+};
 
 /** What is checked: the commit, and whether the tree holds nothing beside it. A tree git can't read is no commit, unclean. */
 export function readTree(cwd) {
@@ -80,7 +94,7 @@ export function runChecks({ command, cwd, timeoutMs, signal }) {
     let done = false;
     let exited;
     let grace;
-    const child = NodeChildProcess.spawn("nice", ["-n", "10", "sh", "-c", command], {
+    const child = NodeChildProcess.spawn("nice", ["-n", "10", checkShell(), "-c", command], {
       cwd,
       env: environment(),
       detached: true,
