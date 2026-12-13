@@ -975,6 +975,7 @@ describe("bot follow-up budget gate", () => {
           assert.include(opened, { environment: "env-ultra", project: "/srv/app" });
           assert.deepInclude(opened?.workspace as object, { type: "worktree", baseRef: "main" });
           assert.include(run.title, "on Ultra");
+          assert.include(run.tags ?? [], "machine:env-ultra");
         }).pipe(Effect.provide(runtime));
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );

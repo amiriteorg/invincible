@@ -383,7 +383,14 @@ const bot = workflow(
         };
       }),
     );
-    yield* tags(["bot", `bot:${name}`, read.projectTag, projectBotTag(read.projectTag, name)]);
+    yield* tags([
+      "bot",
+      `bot:${name}`,
+      read.projectTag,
+      projectBotTag(read.projectTag, name),
+      // Where it went (BOTS.md, "Placement"): "machine:here", or a linked machine's environment id.
+      ...(read.placement?.machine === undefined ? [] : [`machine:${read.placement.machine}`]),
+    ]);
     const report = (text: string) =>
       read.room === null
         ? Effect.succeed(false)
