@@ -78,8 +78,13 @@ function work(id: string, entry: Record<string, unknown>): Entry {
   } as Entry;
 }
 
+// DO NOT MERGE: repeats the scenario and records legend-list's own state at a short stop, for CI's Linux runner.
+const REPEATS = 80;
+const stops: Array<Record<string, unknown>> = [];
+let finished = 0;
+
 describe("MessagesTimeline follow at the end (fork diagnostics)", () => {
-  it("keeps following a streaming turn after a heading is expanded at the bottom", async () => {
+  it.each(Array.from({ length: REPEATS }, (_, run) => run))("follow run %i", async (run) => {
     const props = { ...baseProps(), isWorking: true };
     const runId = RunId.make("live-run");
     const container = document.createElement("div");
@@ -98,41 +103,94 @@ describe("MessagesTimeline follow at the end (fork diagnostics)", () => {
     });
     const heading = screen.getByRole("button", { name: /^Worked for/ });
     await expect.element(heading).toHaveStyle({ pointerEvents: "auto" });
-    const viewport = props.listRef.current!.getScrollableNode()!;
+    const list = props.listRef.current!;
+    const viewport = list.getScrollableNode()!;
     const distanceFromEnd = () =>
       viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
-    // Attempts, not times: tests read no clock. Scroll events in the last attempts mean a slow scroll.
     let attempt = 0;
-    const scrollEvents: Array<{ readonly attempt: number; readonly top: number }> = [];
+    let phase = "initial";
+    const events: Array<string> = [];
     viewport.addEventListener("scroll", () =>
-      scrollEvents.push({ attempt, top: viewport.scrollTop }),
+      events.push(`${phase}#${attempt} scroll ${viewport.scrollTop.toFixed(1)}`),
     );
-    const waitUntilFollowingEnd = async () => {
-      attempt = 0;
-      scrollEvents.length = 0;
-      await vi.waitFor(() => {
-        attempt += 1;
-        const recent = scrollEvents
-          .slice(-5)
-          .map((event) => `attempt ${event.attempt} at ${event.top}`)
-          .join(", ");
-        expect(
-          distanceFromEnd(),
-          `scrollTop=${viewport.scrollTop} scrollHeight=${viewport.scrollHeight} clientHeight=${viewport.clientHeight} attempts=${attempt} scrollEvents=${scrollEvents.length} last=[${recent}]`,
-        ).toBeLessThan(2);
-      });
+    const unlisten = list
+      .getState()
+      .listen("isFollowingEnd", (value) => events.push(`${phase}#${attempt} following=${value}`));
+    const snapshot = () => {
+      const state = list.getState();
+      const keys = [...state.sizes.keys()].slice(-4);
+      return {
+        dom: {
+          scrollTop: viewport.scrollTop,
+          scrollHeight: viewport.scrollHeight,
+          clientHeight: viewport.clientHeight,
+          distance: distanceFromEnd(),
+        },
+        legend: {
+          distanceFromEnd: state.distanceFromEnd,
+          contentLength: state.contentLength,
+          scroll: state.scroll,
+          scrollLength: state.scrollLength,
+          isFollowingEnd: state.isFollowingEnd,
+          isAtEnd: state.isAtEnd,
+          isWithinThreshold: state.isWithinMaintainScrollAtEndThreshold,
+          end: state.end,
+          items: state.data.length,
+          lastSizes: keys.map((key) => `${key}=${state.sizes.get(key)}`),
+        },
+      };
     };
-    await waitUntilFollowingEnd();
-    await heading.click();
-    await screen.rerender(
-      <MessagesTimeline
-        {...props}
-        timelineEntries={[
-          ...entries,
-          message("Streamed reply\n\n".repeat(40), { role: "assistant", runId }, "streamed"),
-        ]}
-      />,
+    const reached = async () => {
+      attempt = 0;
+      try {
+        await vi.waitFor(() => {
+          attempt += 1;
+          expect(distanceFromEnd()).toBeLessThan(2);
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    try {
+      if (!(await reached())) {
+        stops.push({ run, phase, at: snapshot(), events: events.slice(-12) });
+        return;
+      }
+      await heading.click();
+      phase = "streamed";
+      await screen.rerender(
+        <MessagesTimeline
+          {...props}
+          timelineEntries={[
+            ...entries,
+            message("Streamed reply\n\n".repeat(40), { role: "assistant", runId }, "streamed"),
+          ]}
+        />,
+      );
+      if (!(await reached())) {
+        const at = snapshot();
+        phase = "after";
+        const recovered = await reached();
+        stops.push({
+          run,
+          phase: "streamed",
+          at,
+          recovered,
+          later: snapshot(),
+          events: events.slice(-16),
+        });
+      }
+    } finally {
+      unlisten();
+      finished += 1;
+    }
+  });
+
+  it("reports the short stops", () => {
+    console.log(
+      `follow diagnostics: ${finished} runs, ${stops.length} short: ${JSON.stringify(stops)}`,
     );
-    await waitUntilFollowingEnd();
+    expect(stops, JSON.stringify(stops, null, 1)).toEqual([]);
   });
 });
