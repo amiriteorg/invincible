@@ -35,6 +35,8 @@ import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useWorkflowSubjectOpener, workflowSubjectLine } from "./WorkflowSubject";
+import { BotsProjectLinks } from "../bots/BotsProjectLinks";
+import { useProjects } from "../../state/entities";
 
 const TABS = [
   {
@@ -223,6 +225,7 @@ const needsYouSources = (snapshots: ReadonlyArray<WorkflowRunsSnapshot>) =>
 /** The Workflows tab: what waits on you first, in every environment this device is connected to. */
 export function WorkflowsScreen() {
   const { environments, isReady } = useEnvironments();
+  const projects = useProjects();
   const [tab, setTab] = useState<WorkflowListTab | null>(null);
   const insets = useSafeAreaInsets();
   const gt = useGT();
@@ -351,6 +354,7 @@ export function WorkflowsScreen() {
           ))}
         </>
       )}
+      <BotsProjectLinks projects={projects} />
     </ScreenScrollView>
   );
 }

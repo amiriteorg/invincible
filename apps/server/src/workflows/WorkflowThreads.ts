@@ -27,6 +27,8 @@ import * as TurnItemPositionStore from "../orchestration-v2/TurnItemPositionStor
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as UsageService from "../usage/UsageService.ts";
+import { ClaudeManagedMcpConfig } from "../fork/claudeMcpWall.ts";
+import type * as PlacementMachines from "../fork/placementMachines.ts";
 
 export const ThreadUsage = Schema.Struct({
   turns: Schema.Number,
@@ -63,18 +65,30 @@ export interface WorkflowThreadPostInput {
 export interface WorkflowProviderInfo {
   readonly driver: string;
   readonly acpAgentId: string | null;
+  /** Whether this server's host has administrator-managed Claude MCP config (`ClaudeManagedMcpConfig`). */
+  readonly managedMcpConfig?: boolean;
 }
 
 export class WorkflowThreads extends Context.Service<
   WorkflowThreads,
   {
     readonly usage: (threadId: string) => Effect.Effect<ThreadUsage, WorkflowThreadError>;
+    /** A linked machine's thread, asked there (`fork/peerThreadUsage.ts`); absent where none is asked. */
+    readonly peerUsage?: (
+      environment: string,
+      threadId: string,
+    ) => Effect.Effect<ThreadUsage, WorkflowThreadError>;
     /** Append one run-less message to a local thread without starting an agent turn. Idempotent by `key`. */
     readonly post: (input: WorkflowThreadPostInput) => Effect.Effect<void, WorkflowThreadError>;
     /** Resolve a configured provider instance's driver and managed ACP agent id, or null if unknown. */
     readonly provider: (
       instanceId: string,
     ) => Effect.Effect<WorkflowProviderInfo | null, WorkflowThreadError>;
+    /** Here and each linked machine, as a bot's placement reads them (`fork/placementMachines.ts`). */
+    readonly machines?: (input: {
+      readonly project: string;
+      readonly instanceId: string;
+    }) => Effect.Effect<ReadonlyArray<PlacementMachines.Candidate>, WorkflowThreadError>;
   }
 >()("t3/workflows/WorkflowThreads") {}
 
@@ -350,7 +364,11 @@ export const make = Effect.gen(function* () {
           }
         }
       }
-      return { driver: match.driver, acpAgentId } satisfies WorkflowProviderInfo;
+      return {
+        driver: match.driver,
+        acpAgentId,
+        managedMcpConfig: (yield* ClaudeManagedMcpConfig)(),
+      } satisfies WorkflowProviderInfo;
     }),
   });
 });

@@ -76,6 +76,10 @@
       "types": "./src/bots.ts",
       "default": "./src/bots.ts"
     },
+    "./bot-room": {
+      "types": "./src/botRoom.ts",
+      "default": "./src/botRoom.ts"
+    },
     "./locales": {
       "types": "./src/locales.ts",
       "default": "./src/locales.ts"

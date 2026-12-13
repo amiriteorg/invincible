@@ -24,6 +24,7 @@ import type { SourceControlProcessInput } from "@t3tools/source-control-core/ser
 
 import { gitCommandDuration, gitCommandsTotal, withMetrics } from "../observability/Metrics.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as HostGit from "../fork/hostGit.ts";
 
 export interface VcsProcessInput {
   readonly operation: string;
@@ -446,4 +447,11 @@ export const make = Effect.gen(function* () {
   return VcsProcess.of({ run });
 });
 
-export const layer = Layer.effect(VcsProcess, make).pipe(Layer.provide(ProcessRunner.layer));
+export const layer = Layer.effect(
+  VcsProcess,
+  Effect.gen(function* () {
+    const { run } = yield* make;
+    // The fork's: in a repository whose agents run in its microVM, git hardened, or refused (fork/hostGit.ts).
+    return VcsProcess.of({ run: yield* HostGit.routing(run, gitConfigEnv) });
+  }),
+).pipe(Layer.provide(ProcessRunner.layer));

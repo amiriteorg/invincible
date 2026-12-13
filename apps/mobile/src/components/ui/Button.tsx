@@ -44,6 +44,8 @@ export function Button(props: ButtonProps) {
         props.size === "compact" ? "min-h-10 px-5" : "min-h-[44px] px-6 android:min-h-[48px]",
         props.fullWidth ? "w-full" : "self-start",
         disabled ? "bg-subtle-strong" : containerClassName,
+        // bg-subtle-strong matches secondary in every theme, so a disabled button needs the rows' dimming too.
+        props.disabled && !props.loading && "opacity-45",
       )}
     >
       {props.loading ? (

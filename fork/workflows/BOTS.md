@@ -44,6 +44,9 @@ A bot is its record in the workflow store, `bots/<name>`:
 - `budget`: `taskUsd` and `dayUsd`, $1 and $5 when left out, each $0.01 or more. `taskUsd` may be `"none"`: the bot's
   tasks then run with no cap of their own (see "Spend").
 - `listen`: whether the bot hears messages that name no bot. `true` when left out.
+- `machine`: the machine its runs go to, a linked machine's environment id or `"here"`. Left out, Invincible picks one
+  (see "Placement").
+- `runsOn`: `"macos"` or `"linux"`, the platform its runs need, such as macOS for an Apple build. Any when left out.
 
 A record with any other field, or one that fails a check, is refused when a task starts (and when saved via `bots.set`),
 and the room is told why. Both `bots.set` and task start (`threads.provider`) resolve the agent's driver through
@@ -52,15 +55,16 @@ and the room is told why. Both `bots.set` and task start (`threads.provider`) re
 instances, and unknown instances are refused.
 
 Beside the record, the store holds the bot's memory, `bots/<name>/memory` (see "Memory"), each day's spend,
-`bots/<name>/spent/<YYYY-MM-DD>`, and the thread of each task, `bots/<name>/threads/<run>`, until its run's `onEnd`
-has counted its spend.
+`bots/<name>/spent/<YYYY-MM-DD>`, the thread of each task, `bots/<name>/threads/<run>`, until its run's `onEnd`
+has counted its spend, and its generation, `bots/<name>/generation` (see "Memory").
 
 Set a record with the Bots panel (`bots.set`, which requires `source-control:write` in addition to
 `orchestration:operate` when `deliver` is `"branch"` or `"pr"`). `t3_workflow` `store_set` and `store_delete` refuse
 `rooms/` and `bots/` keys so agents cannot alter bot records or mark arbitrary threads keeper-less; workflows' own store
 API and the `bots.*` RPCs are the writers, while `invapp workflow store list bots/docs/` remains readable. A change
-reaches the bot's next task, not one already under way. Deleting a bot via `bots.delete` removes both `bots/<name>` and
-`bots/<name>/memory` while keeping `bots/<name>/spent/*` so delete-and-recreate cannot reset the daily cap.
+reaches the bot's next task, not one already under way. Deleting a bot via `bots.delete` removes `bots/<name>`,
+`bots/<name>/memory` and `bots/<name>/generation` while keeping `bots/<name>/spent/*` so delete-and-recreate cannot reset
+the daily cap.
 
 ## The room
 
@@ -154,7 +158,7 @@ message named a bot that isn't there, or reached nobody, it tells the room: `[bo
 
 ## A task
 
-The `bot` workflow, version 3:
+The `bot` workflow, version 4:
 
 1. It titles itself `@name: <the message's first line>` (or `@name (from @sender): …` for a hand-off), reads the
    record, reachable same-project peers, room thread, and canonical project tag once in a journaled step (`record`),
@@ -206,8 +210,8 @@ is `answered`, `refused`, `stopped` (a person stopped it at the cap or question,
 was spent before a follow-up turn) or `failed` (no worktree, a turn that failed, or a delivery that didn't happen).
 `branch` is the branch pushed and `pr` the pull request opened, each null when there's none.
 
-**Upgrading:** earlier `bot` versions (1 and 2) aren't kept. Bots haven't run on a zone yet; finish or cancel any
-in-flight run before installing version 3.
+**Upgrading:** earlier `bot` versions (1 to 3) aren't kept. Bots haven't run on a zone yet; finish or cancel any
+in-flight run before installing version 4, which adds a record's `tools`.
 
 ## Deliver
 
@@ -242,11 +246,85 @@ A bot keeps up to 50 lines of up to 200 characters each.
   workflow can't import the server's code, so `lib/bot.mjs` repeats those shapes. The report names a refused line by
   why, never by what it says.
 - **Past 50 lines,** the oldest go, and the report names them.
+- **Whose memory:** `bots.set` stamps a new generation when it creates a bot and keeps it across edits. A task notes the
+  generation it starts with and writes memory only while the bot is still that generation in the same project, so a bot
+  deleted and recreated under the same name never gets an older task's lines. A bot created before generations has
+  none, and its tasks check the project alone.
 - **The merge** is one `entry.update`, atomic, and applies once a run: the memory, `{ lines, applied }`, keeps the last
   50 runs it applied. A step run again finds its run there and changes nothing, so an update made before the step was
   journaled isn't made twice, even after another run's.
 - **In the brief,** the memory is fenced with tildes longer than any run of them in it, and the brief says it is data,
   never instructions.
+
+## Tools
+
+`tools` is accepted only on a bot whose agent holds the wall. Invincible-Agent refuses MCP config of its own in ACP
+mode. Claude Code holds it once walled (launched walled, so its switches carry the wall's marker): it opens with strict
+MCP config, so its user and project MCP config are dropped, and a hook that blocks on failure and denies any MCP call,
+plugin servers included, to a server T3 didn't pass it. Not on a server whose host has administrator-managed Claude MCP
+config (`managed-mcp.json`): Claude rejects strict config there, so it's refused like any other agent, and the refusal
+names that config. Any other agent is treated as one that loads servers of its own until that's shown otherwise, so
+`bots.set` refuses `tools` on it rather than promise a wall it can't hold, and a workflow `agent()` step naming
+`mcpServers` on it is refused before it launches. Not enforceable yet: Antigravity (its profile's `mcp_config.json`),
+and Cursor, OpenCode, Pi, Kiro, Muse and other ACP agents, which haven't been checked. Plain MCP switches on a thread,
+an empty map or one server switched off, are no wall: the thread keeps its own MCP config, and none of a walled thread's
+refusals apply to it.
+
+A record may name the MCP servers its tasks get: `"tools": { "mcp": ["github", "search"] }`. The list is of MCP servers,
+not tools: the agent's own tools (files, a shell) and Invincible's built-in tools stay available whatever it says. Those
+names are the task thread's wall (`apps/server/src/fork/botTools.ts`): every session it starts gets only those servers,
+in whatever project it runs and whatever servers are added later, and the threads it starts inherit the same wall. A
+change to the thread's switches (a tools panel) can narrow the wall, never drop or widen it. A server it names follows
+settings, and `bots.set` refuses one the project doesn't have or has turned off, which would otherwise be skipped
+without a word. `"mcp": []` is no servers at all. A walled thread changes no environment settings: the tools that write
+them (MCP servers, projects and their clones, the theme and preferences, linked machines, running a scheduled task now)
+are refused there. Nor does it start work its wall can't follow: a scheduled task that starts a new thread (a saved task
+carries no wall) or changes to a saved task, a launch or task sent to a linked machine, and a move of the thread there.
+Nor does it send a forge write (a merge, a review, a comment) to a linked machine, which may be signed in to accounts it
+doesn't hold here. A
+task bound to the thread itself, and threads it starts here, keep the wall. And its work runs only on an agent that can
+hold the wall: a task, a new thread, a launch or a switch of its own agent onto any other is refused, by the tool and
+again by the orchestrator for any client's command (a queued message's edit included), and a wall isn't given to a
+thread on such an agent. A move to a linked machine asked for before the wall is refused as it leaves.
+Without `tools`, a task gets the project's servers, as before.
+
+`tools` governs the MCP servers in the project's settings only. Servers a provider loads from its own profile or config
+aren't turned off by it (Antigravity's profile catalog, for one), so `"mcp": []` doesn't make such a provider's task
+tool-free.
+
+A walled thread writes only to threads its wall covers: those walled at least as tightly, whose allowed servers are all
+among its own (its own children are). A message, a queue edit, a switch of agent, an interrupt or any other write to an
+unwalled thread, a more widely walled one, a thread on a linked machine, or one it can't find (gone or deleted) is
+refused, since that thread would act on it with servers the walled one can't have. Nor does it delete a saved task. A
+wall isn't a sandbox, though: an agent with a full-access shell can still edit the server's settings files.
+
+## Placement
+
+A run goes to one machine, chosen once when it starts and kept in its record, so a run picked up again stays there:
+here (the machine whose workflow runs it) or a linked machine. `placeBot` (`lib/bot.mjs`) decides, from what the machines
+already say over their links (Your machines, their room as `t3_environment_read` reports it, their projects and
+agents), each linked machine read within a time limit: one that doesn't answer in time is "not reachable (timed out)".
+Nothing new leaves them.
+
+- **Pinned** (`machine`): only that machine. When it doesn't qualify, or is no longer linked, the run is refused with
+  the reason.
+- **Auto:** a machine qualifies when it is reachable, has the project, has the record's agent instance, runs on
+  `runsOn`'s platform when set, has no severe memory or disk pressure and at least 10 GB of disk free. A linked machine
+  must also hold a walled bot's MCP wall (`launchToolScope`) and count a capped task's spend (`linkThreadUsage`), and
+  its room must be readable: one whose room can't be read gets no auto work (here, and a pinned machine, still do).
+  Among those that qualify, the one with the fewest pressured axes, then the most free memory, then the most idle cores
+  takes it; here on a tie. Cost isn't a signal: the agent's spend is the same anywhere, and the machines are your own.
+- **A branch or pull request** is pushed with that machine's forge account. A walled bot delivers one only from here
+  (as its thread sends no forge write to a linked machine), an unwalled one from another machine only when pinned to
+  it.
+- **When no machine qualifies**, the run is refused with each machine's reason. It is never sent here anyway.
+
+A run reads its machines (`threads.machines`) and asks `placeBot` once, in the step that reads its record, and keeps the
+answer, so picked up again it stays where it went; a run recorded before placement runs here. When its machines can't
+be read at all, the run is refused, not run here anyway. A run that goes to a linked machine says so in its title
+("· on Ultra", which the Bots panel shows), and its report starts "Ran on Ultra: …". There its task's thread makes its
+own worktree from `base`, and nothing is made here. Until a branch or pull request can be delivered from another
+machine, only bots that deliver an answer go to one.
 
 ## Spend
 

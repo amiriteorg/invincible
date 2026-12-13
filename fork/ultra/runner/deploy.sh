@@ -14,6 +14,16 @@
 #      a whole install that is the release's now, goes.
 set -euo pipefail
 umask 022
+# In a unit of its own, never the CI runner's cgroup: a stop or restart of the runner (its KillMode=mixed) would SIGKILL
+# it mid-switch and leave the zone half-moved. Its output goes to the journal, not a pipe to the job (a job killed
+# mid-way would break the pipe and so the deploy); the job gets its exit code, and its log once it ends.
+if [ -z "${INVZ_OWN_UNIT:-}" ]; then
+  unit=invz-deploy-$(date +%s%N) rc=0
+  systemd-run --quiet --wait --collect --expand-environment=no --unit="$unit" --setenv=INVZ_OWN_UNIT=1 \
+    -p KillMode=control-group -p StandardOutput=journal -p StandardError=journal "$0" "$@" || rc=$?
+  journalctl -q -u "$unit" -o cat --no-pager || true
+  exit "$rc"
+fi
 [ "$(id -u)" = 0 ] || { echo "as root" >&2; exit 1; }
 ZONE=${1:?zone} SHA=${2:?commit}
 LIB=/usr/local/lib/invz REPO=https://github.com/amiriteorg/invincible.git

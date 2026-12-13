@@ -1,7 +1,7 @@
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { useAtomValue } from "@effect/atom-react";
 import { uuidv4 } from "../../lib/uuid";
-import { useNavigation } from "@react-navigation/native";
+import { StackActions, useNavigation } from "@react-navigation/native";
 import {
   claimThreadOpen,
   filterSearchableThreads,
@@ -416,6 +416,21 @@ export function CommandPalette(props: {
       ? projectByKey.get(scopedProjectKey(activeThread.environmentId, activeThread.projectId))
       : null;
     if (activeProject) {
+      // The fork's Bots screen for this thread's project (FORK.md), where its keeper-less room is.
+      actions.push({
+        key: "projectBots",
+        kind: "action",
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- the fork's Bots UI stays English until its words join the catalogs (FORK.md)
+        title: `Bots in ${activeProject.title}`,
+        searchTerms: ["bots", "room", "agents"],
+        run: () =>
+          navigation.dispatch(
+            StackActions.push("Bots", {
+              environmentId: activeProject.environmentId,
+              project: activeProject.workspaceRoot,
+            }),
+          ),
+      });
       actions.unshift({
         key: "newThread",
         kind: "action",

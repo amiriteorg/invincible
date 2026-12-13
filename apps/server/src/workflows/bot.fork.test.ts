@@ -27,7 +27,13 @@ import * as WorkflowEngine from "./WorkflowEngine.ts";
 import { WorkflowHome } from "./WorkflowHome.ts";
 import * as WorkflowRuntime from "./WorkflowRuntime.ts";
 import { threads as threadsApi } from "./threadsApi.ts";
-import { type ThreadUsage, type WorkflowProviderInfo, WorkflowThreads } from "./WorkflowThreads.ts";
+import type * as PlacementMachines from "../fork/placementMachines.ts";
+import {
+  type ThreadUsage,
+  type WorkflowProviderInfo,
+  WorkflowThreadError,
+  WorkflowThreads,
+} from "./WorkflowThreads.ts";
 import * as Workflows from "./Workflows.ts";
 
 const WORKFLOWS_SRC = NodePath.resolve(import.meta.dirname, "../../../../fork/workflows");
@@ -73,11 +79,36 @@ function makeUsage(
   };
 }
 
+type Candidate = PlacementMachines.Candidate;
+const roomOf = (memoryAvailableGb: number) => ({
+  pressure: { memory: "none", cpu: "none", io: "none", disk: "none" },
+  cpuCount: 8,
+  cpuUsedPercent: 10,
+  memoryAvailableGb,
+  diskFreeGb: 100,
+});
+/** Here as a bot's placement reads it: the project, the agent, some room. */
+const hereOf = (project: string, memoryAvailableGb = 8): Candidate => ({
+  machine: "here",
+  label: "here",
+  here: true,
+  reachable: true,
+  platform: { os: "darwin" },
+  capabilities: {},
+  hasProject: true,
+  hasAgent: true,
+  room: roomOf(memoryAvailableGb),
+  projectPath: project,
+});
+
 const setup = Effect.fn("botForkTest.setup")(function* (
   usageByThread: Map<string, ThreadUsage>,
   providersByInstance: ReadonlyMap<string, WorkflowProviderInfo> = new Map([
     ["claudeAgent", { driver: "claudeAgent", acpAgentId: null }],
   ]),
+  machinesOf: (project: string) => ReadonlyArray<Candidate> | "fails" = (project) => [
+    hereOf(project),
+  ],
 ) {
   const tmp = yield* Effect.acquireRelease(
     Effect.sync(() =>
@@ -154,6 +185,10 @@ const setup = Effect.fn("botForkTest.setup")(function* (
     readonly step: string;
     readonly thread?: string | undefined;
     readonly prompt: string;
+    readonly mcpServers?: ReadonlyArray<string> | undefined;
+    readonly environment?: string | undefined;
+    readonly project?: string | undefined;
+    readonly workspace?: unknown;
   }> = [];
   const threadPosts: Array<{
     readonly threadId: string;
@@ -177,6 +212,10 @@ const setup = Effect.fn("botForkTest.setup")(function* (
           step: input.origin.step,
           thread: input.thread,
           prompt: input.prompt,
+          mcpServers: input.launch?.mcpServers,
+          environment: input.environment,
+          project: input.project,
+          workspace: input.launch?.workspace,
         });
         if (input.origin.workflow === "bot" && input.origin.step.startsWith("work/")) {
           workSteps.push({ runId: input.origin.runId, step: input.origin.step, threadId });
@@ -220,6 +259,12 @@ const setup = Effect.fn("botForkTest.setup")(function* (
         threadPosts.push(input);
       }),
     provider: (instanceId) => Effect.succeed(providersByInstance.get(instanceId) ?? null),
+    machines: ({ project }) => {
+      const read = machinesOf(project);
+      return read === "fails"
+        ? Effect.fail(new WorkflowThreadError({ reason: "no link answered" }))
+        : Effect.succeed(read);
+    },
   });
 
   const made = WorkflowRuntime.make(
@@ -685,6 +730,46 @@ describe("bot follow-up budget gate", () => {
   );
 
   it.live(
+    "a bot whose record names its tool servers launches its task's thread with only those",
+    () =>
+      Effect.gen(function* () {
+        const { project, agentCalls, runtime } = yield* setup(
+          new Map(),
+          new Map([["ia", { driver: "acpRegistry", acpAgentId: "invincible-agent" }]]),
+        );
+        yield* Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          yield* workflows.storeSet("bots/docs", {
+            project,
+            agent: { instanceId: "ia", model: "m1", ceiling: true },
+            instructions: "Maintain docs.",
+            budget: { taskUsd: 1, dayUsd: 5 },
+            tools: { mcp: ["github"] },
+          });
+          const started = yield* workflows.start(
+            "bot",
+            { name: "docs", project, text: "audit docs" },
+            { idempotencyKey: "tools-1" },
+          );
+          yield* workflows.waitFor(
+            started.runId,
+            (run) =>
+              (run.status === "waiting" &&
+                run.detail !== null &&
+                !run.detail.startsWith("queue ") &&
+                !run.detail.startsWith("agent ")) ||
+              run.endedAt !== null ||
+              run.status === "paused",
+          );
+          const opened = agentCalls.find(
+            (call) => call.workflow === "bot" && call.step === "thread",
+          );
+          assert.deepStrictEqual(opened?.mcpServers, ["github"]);
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live(
     "does not write memory if the bot was deleted or reassigned to another project while a task was in flight",
     () =>
       Effect.gen(function* () {
@@ -762,5 +847,186 @@ describe("bot follow-up budget gate", () => {
           assert.deepEqual(memoryEntries, []);
         }).pipe(Effect.provide(runtime));
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+  it.live(
+    "does not write memory into a bot deleted and recreated in the same project while a task was in flight",
+    () =>
+      Effect.gen(function* () {
+        const usageByThread = new Map<string, ThreadUsage>();
+        const { project, workSteps, setWorkHandler, runtime } = yield* setup(usageByThread);
+        setWorkHandler(({ step }) =>
+          step === "work/0"
+            ? {
+                answer: "",
+                remember: [],
+                forget: [],
+                question: { text: "Keep going?", choices: ["Yes"] },
+                handoff: null,
+              }
+            : {
+                answer: "Done.",
+                remember: ["a note for the bot that was deleted"],
+                forget: [],
+                question: null,
+                handoff: null,
+              },
+        );
+
+        yield* Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          yield* workflows.storeSet("bots/docs", {
+            project,
+            agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true },
+            instructions: "Maintain docs.",
+            budget: { taskUsd: 1, dayUsd: 5 },
+          });
+          // BotsService stamps a generation when it creates a bot and keeps it across edits.
+          yield* workflows.storeSet("bots/docs/generation", "generation-1");
+
+          const started = yield* workflows.start(
+            "bot",
+            { name: "docs", project, text: "audit docs" },
+            { idempotencyKey: "mem-race-same-project" },
+          );
+          const waiting = yield* workflows.waitFor(
+            started.runId,
+            (run) =>
+              (run.status === "waiting" &&
+                run.detail !== null &&
+                !run.detail.startsWith("queue ") &&
+                !run.detail.startsWith("agent ")) ||
+              run.endedAt !== null ||
+              run.status === "paused",
+          );
+          assert.equal(waiting.status, "waiting");
+          const firstTurn = workSteps.find((s) => s.runId === started.runId && s.step === "work/0");
+          assert.isDefined(firstTurn);
+          usageByThread.set(firstTurn.threadId, makeUsage(0.1));
+
+          // While the task is paused, @docs is deleted and recreated in the same project: a new bot, a new generation.
+          yield* workflows.storeSet("bots/docs", {
+            project,
+            agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true },
+            instructions: "A different bot of the same name.",
+            budget: { taskUsd: 1, dayUsd: 5 },
+          });
+          yield* workflows.storeSet("bots/docs/generation", "generation-2");
+
+          yield* workflows.answer(started.runId, "ask/0", { choice: "Yes" });
+          const ended = yield* workflows.waitFor(started.runId, (run) => run.endedAt !== null);
+          assert.deepEqual(
+            workSteps.filter((s) => s.runId === started.runId).map((s) => s.step),
+            ["work/0", "work/1"],
+          );
+          const endedResult = ended.result as {
+            readonly status: string;
+            readonly memory: { readonly added: number } | null;
+          };
+          assert.equal(endedResult.status, "answered");
+          assert.equal(endedResult.memory?.added, 0);
+
+          const memoryEntries = yield* workflows.stored("bots/docs/memory");
+          assert.deepEqual(memoryEntries, []);
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live(
+    "an answer bot placed on a linked machine starts its task there, in a worktree of its base, and says so",
+    () =>
+      Effect.gen(function* () {
+        const ultra: Candidate = {
+          ...hereOf("/srv/app", 54),
+          machine: "env-ultra",
+          label: "Ultra",
+          here: false,
+          platform: { os: "linux" },
+          capabilities: { launchToolScope: true, linkThreadUsage: true },
+        };
+        const { project, agentCalls, runtime } = yield* setup(new Map(), undefined, (project) => [
+          hereOf(project, 4),
+          ultra,
+        ]);
+        yield* Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          yield* workflows.storeSet("bots/docs", {
+            project,
+            agent: { instanceId: "claudeAgent", model: "m1", ceiling: true },
+            instructions: "Maintain docs.",
+          });
+          const started = yield* workflows.start(
+            "bot",
+            { name: "docs", project, text: "audit docs" },
+            { idempotencyKey: "placed-1" },
+          );
+          const run = yield* workflows.waitFor(
+            started.runId,
+            (run) =>
+              (run.status === "waiting" &&
+                run.detail !== null &&
+                !run.detail.startsWith("queue ") &&
+                !run.detail.startsWith("agent ")) ||
+              run.endedAt !== null ||
+              run.status === "paused",
+          );
+          const opened = agentCalls.find(
+            (call) => call.workflow === "bot" && call.step === "thread",
+          );
+          assert.include(opened, { environment: "env-ultra", project: "/srv/app" });
+          assert.deepInclude(opened?.workspace as object, { type: "worktree", baseRef: "main" });
+          assert.include(run.title, "on Ultra");
+          assert.include(run.tags ?? [], "machine:env-ultra");
+        }).pipe(Effect.provide(runtime));
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("a run with nowhere to go is refused with each machine's reason, not run here", () =>
+    Effect.gen(function* () {
+      const { project, agentCalls, runtime } = yield* setup(new Map());
+      yield* Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        yield* workflows.storeSet("bots/docs", {
+          project,
+          agent: { instanceId: "claudeAgent", model: "m1", ceiling: true },
+          instructions: "Maintain docs.",
+          runsOn: "linux",
+        });
+        const started = yield* workflows.start(
+          "bot",
+          { name: "docs", project, text: "audit docs" },
+          { idempotencyKey: "nowhere-1" },
+        );
+        const end = yield* workflows.waitFor(started.runId, (run) => run.endedAt !== null);
+        const result = end.result as { readonly status: string; readonly reason: string };
+        assert.equal(result.status, "refused");
+        assert.include(result.reason, "no machine qualifies");
+        assert.include(result.reason, "here: not Linux");
+        assert.isUndefined(agentCalls.find((call) => call.step === "thread"));
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("a run whose machines can't be read is refused, not run here anyway", () =>
+    Effect.gen(function* () {
+      const { project, agentCalls, runtime } = yield* setup(new Map(), undefined, () => "fails");
+      yield* Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        yield* workflows.storeSet("bots/docs", {
+          project,
+          agent: { instanceId: "claudeAgent", model: "m1", ceiling: true },
+          instructions: "Maintain docs.",
+        });
+        const started = yield* workflows.start(
+          "bot",
+          { name: "docs", project, text: "audit docs" },
+          { idempotencyKey: "unread-1" },
+        );
+        const end = yield* workflows.waitFor(started.runId, (run) => run.endedAt !== null);
+        const result = end.result as { readonly status: string; readonly reason: string };
+        assert.equal(result.status, "refused");
+        assert.include(result.reason, "nowhere to go: no link answered");
+        assert.isUndefined(agentCalls.find((call) => call.step === "thread"));
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 });

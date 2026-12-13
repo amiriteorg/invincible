@@ -4,9 +4,12 @@ import { ProviderInstanceId } from "@t3tools/contracts";
 import {
   botDraftToRecordInput,
   botProviderSupport,
+  botsCeilingSignature,
   botsListRefreshSignature,
+  botsUnsupportedByServer,
   draftFromBotRecord,
   emptyBotDraft,
+  isStaleBotSave,
 } from "./bots.ts";
 
 describe("client-runtime bots helpers", () => {
@@ -195,6 +198,46 @@ describe("client-runtime bots helpers", () => {
     }
   });
 
+  it("keeps a bot's tools on Edit, an empty list as empty, and adds none to a bot without them", () => {
+    const saved = {
+      name: "docs",
+      project: "/repos/web",
+      agent: { instanceId: "claudeAgent", model: "claude-sonnet-4-5", ceiling: true as const },
+      instructions: "Original instructions.",
+      base: "main",
+      deliver: "answer" as const,
+      budget: { taskUsd: 1, dayUsd: 5 },
+      listen: true,
+    };
+    const claude = { driver: "claudeAgent", instanceId: ProviderInstanceId.make("claudeAgent") };
+    const edited = (
+      record: typeof saved & { readonly tools?: { readonly mcp: ReadonlyArray<string> } },
+    ) =>
+      botDraftToRecordInput(
+        { ...draftFromBotRecord(record), instructions: "Updated instructions." },
+        "/repos/web",
+        claude,
+      );
+
+    const none = edited({ ...saved, tools: { mcp: [] } });
+    expect(none.ok && none.record.tools).toEqual({ mcp: [] });
+    const some = edited({ ...saved, tools: { mcp: ["github"] } });
+    expect(some.ok && some.record.tools).toEqual({ mcp: ["github"] });
+    const absent = edited(saved);
+    expect(absent.ok && "tools" in absent.record).toBe(false);
+  });
+
+  it("tells a save refused because the bot changed since it was opened from any other failure", () => {
+    expect(
+      isStaleBotSave({ _tag: "BotsRequestError", message: "@docs changed", stale: true }),
+    ).toBe(true);
+    expect(
+      isStaleBotSave({ _tag: "BotsRequestError", message: "belongs to another project" }),
+    ).toBe(false);
+    expect(isStaleBotSave(new Error("network"))).toBe(false);
+    expect(isStaleBotSave(null)).toBe(false);
+  });
+
   it("changes botsListRefreshSignature when a cancelled bot run updates updatedAt after onEnd accounting", () => {
     const before = botsListRefreshSignature({
       definition: { revision: 3 },
@@ -221,5 +264,55 @@ describe("client-runtime bots helpers", () => {
       ],
     });
     expect(afterAccounting).not.toBe(before);
+  });
+});
+
+describe("botsUnsupportedByServer", () => {
+  it("reads both ways a server without bots.list refuses it as unsupported, and nothing else", () => {
+    // A server from before the Bots RPC: its auth layer has no scope for the method and refuses first.
+    expect(
+      botsUnsupportedByServer("RPC method bots.list has no declared authorization scope."),
+    ).toBe(true);
+    expect(botsUnsupportedByServer("Unknown request tag: bots.list")).toBe(true);
+    expect(
+      botsUnsupportedByServer("RPC method threads.list has no declared authorization scope."),
+    ).toBe(false);
+    expect(botsUnsupportedByServer("Server unreachable")).toBe(false);
+  });
+});
+
+describe("botsCeilingSignature", () => {
+  const config = (agentId: string, extra: Record<string, unknown> = {}) => ({
+    providers: [
+      { instanceId: "claude", driver: "claudeAgent", version: "1.0.0", ...extra },
+      { instanceId: "acp", driver: "acpRegistry", version: "1.0.0", ...extra },
+    ],
+    settings: {
+      providerInstances: {
+        acp: { driver: "acpRegistry", config: { source: "registry", agentId } },
+      },
+    },
+  });
+
+  it("changes when what bots.list derives ceilingInstanceIds from changes, and only then", () => {
+    const base = botsCeilingSignature(config("invincible-agent"));
+    // An ACP instance switching agents changes whether it holds the per-task ceiling.
+    expect(botsCeilingSignature(config("other-agent"))).not.toBe(base);
+    // Provider version and status churn don't.
+    expect(botsCeilingSignature(config("invincible-agent", { version: "2.0.0" }))).toBe(base);
+    // Order doesn't matter.
+    const reversed = config("invincible-agent");
+    expect(
+      botsCeilingSignature({ ...reversed, providers: [...reversed.providers].reverse() }),
+    ).toBe(base);
+    // A new provider does.
+    const added = config("invincible-agent");
+    expect(
+      botsCeilingSignature({
+        ...added,
+        providers: [...added.providers, { instanceId: "pi", driver: "pi", version: "1" }],
+      }),
+    ).not.toBe(base);
+    expect(botsCeilingSignature(null)).toBe("");
   });
 });

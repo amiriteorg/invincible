@@ -125,7 +125,7 @@ import {
   sendKeeperlessRoomDraft,
   validateBotRoomMessage,
   type PendingRoomSendKey,
-} from "../bots/botRoomComposer";
+} from "@t3tools/client-runtime/bot-room";
 import { threadEnvironment } from "../../state/threads";
 import { vcsEnvironment } from "../../state/vcs";
 import { runMobileComposerTransition } from "./draftHeroTransition";
@@ -2230,5 +2230,9 @@ export function useComposerSend(input: ComposerSendInput) {
   // No load-balancing refresh: it bails once the draft is no longer displayed, which is the
   // only time a detached send runs, so the draft keeps the environment it was dictated for.
   const captureDetachedSend = useStableCallback(() => onSend);
-  return { onSend: onSendWithRouting, captureDetachedSend };
+  return {
+    onSend: onSendWithRouting,
+    captureDetachedSend,
+    keeperlessRoom: roomRoute.kind === "keeperless",
+  };
 }

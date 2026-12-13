@@ -33,6 +33,7 @@ import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationServic
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { continueRestartedRun } from "./RestartContinuation.ts";
+import { onOwnAgentIfLimited } from "../fork/botTools.ts";
 
 const isProviderTurnControlError = Schema.is(ProviderTurnControlService.ProviderTurnControlError);
 
@@ -420,7 +421,8 @@ export const layerExecutor: Layer.Layer<
                       message.notification !== undefined ||
                       error.steerDeclined === true;
                     // Reuse message ids and receipts so retries cannot duplicate messages or follow-ups.
-                    yield* threads
+                    // Fork: a walled thread's message goes on its own agent (apps/server/src/fork/botTools.ts).
+                    yield* onOwnAgentIfLimited(threads)
                       .dispatch({
                         type: "message.dispatch",
                         commandId: CommandId.make(`command:steer-follow-up:${effect.id}`),

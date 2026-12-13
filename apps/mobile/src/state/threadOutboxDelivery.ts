@@ -61,6 +61,8 @@ import {
 } from "./pending-thread-creation";
 import { orchestrationEnvironment } from "./orchestration";
 import { environmentProjects } from "./projects";
+import { rerouteRejectedQueuedMessage } from "../features/bots/outboxReroute";
+import { draftHasNonText } from "../features/bots/roomSend";
 import { environmentServerConfigsAtom, serverEnvironment } from "./server";
 import { uploadComposerAttachmentShared } from "./composer-attachment-uploads";
 import { gitEnvironment } from "./git";
@@ -737,6 +739,64 @@ const deliveryCommand = <W, A, E>(
     }),
   );
 
+/** A send the server refused for a keeper-less room goes to its bots once (outboxReroute); the room's status reloads. */
+const rerouteToKeeperlessRoom = Effect.fn("ThreadOutbox.rerouteToKeeperlessRoom")(function* (
+  queuedMessage: QueuedThreadMessage,
+  thread: EnvironmentThreadShell,
+  error: unknown,
+) {
+  const project = appAtomRegistry
+    .get(environmentProjects.projectsAtom)
+    .find(
+      (candidate) =>
+        candidate.environmentId === queuedMessage.environmentId &&
+        candidate.id === thread.projectId,
+    );
+  if (project === undefined) return { kind: "not_keeperless" } as const;
+  const services = yield* Effect.context<never>();
+  const outcome = yield* Effect.promise(() =>
+    rerouteRejectedQueuedMessage({
+      error,
+      text: queuedMessage.text,
+      hasNonText: draftHasNonText(queuedMessage),
+      messageId: queuedMessage.messageId,
+      send: (text, idempotencyKey) =>
+        Effect.runPromiseWith(services)(
+          deliveryCommand(serverEnvironment.sendBotMessage, {
+            environmentId: queuedMessage.environmentId,
+            input: { project: project.workspaceRoot, text, idempotencyKey },
+          }).pipe(
+            Effect.map((result) =>
+              AsyncResult.isFailure(result)
+                ? {
+                    ok: false as const,
+                    error:
+                      errorDisplayMessage(Cause.squash(result.cause), m) ??
+                      m(msg("The message could not be sent.")),
+                  }
+                : {
+                    ok: true as const,
+                    runId: result.value.runId,
+                    ...(result.value.posted === false && result.value.postError !== undefined
+                      ? { postError: result.value.postError }
+                      : {}),
+                  },
+            ),
+          ),
+        ),
+    }),
+  );
+  if (outcome.kind !== "not_keeperless") {
+    appAtomRegistry.refresh(
+      serverEnvironment.botsList({
+        environmentId: queuedMessage.environmentId,
+        input: { project: project.workspaceRoot },
+      }),
+    );
+  }
+  return outcome;
+});
+
 function reportCommandFailure(
   queuedMessage: QueuedThreadMessage,
   commandResult: AtomCommandResult<unknown, unknown>,
@@ -1057,6 +1117,24 @@ export function createThreadOutboxDelivery(): {
     const failure = reportCommandFailure(queuedMessage, deliveryResult, "start-turn");
     if (failure?.action === "retry") {
       return yield* retryDelivery;
+    }
+    if (failure?.action === "restore" && AsyncResult.isFailure(deliveryResult)) {
+      const rerouted = yield* rerouteToKeeperlessRoom(
+        persistedMessage,
+        thread,
+        Cause.squash(deliveryResult.cause),
+      );
+      if (rerouted.kind === "restore") {
+        return yield* restoreQueuedMessage(persistedMessage, rerouted.message);
+      }
+      if (rerouted.kind === "rerouted") {
+        // The room run posts its own copy, so nothing waits for this message's id in the thread.
+        yield* removeAcknowledgedExistingThreadMessage(persistedMessage, new Set());
+        const threadKey = scopedThreadKey(queuedMessage.environmentId, queuedMessage.threadId);
+        clearThreadComposerError(threadKey, queuedMessage.messageId);
+        if (rerouted.warning !== undefined) setThreadComposerError(threadKey, rerouted.warning);
+        return;
+      }
     }
     if (failure?.action === "restore") {
       return yield* restoreQueuedMessage(persistedMessage, failure.message);

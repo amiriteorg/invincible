@@ -225,6 +225,12 @@ const managedVersion = Effect.gen(function* () {
   return managed;
 });
 
+/** The user turns agents' update checks on: the fork's servers start with them off (FORK.md). */
+const updateChecksOn = Effect.gen(function* () {
+  const hostSettings = yield* TestProviderHost.TestProviderHostSettings;
+  yield* hostSettings.set({ ...DEFAULT_SERVER_SETTINGS, enableProviderUpdateChecks: true });
+});
+
 const back = Effect.gen(function* () {
   const managed = yield* managedVersion;
   const { managedUpdate } = yield* managed.maintenance();
@@ -329,6 +335,13 @@ describe("Invincible-Agent in a server's agent catalog", () => {
             INVINCIBLE_AGENT_MODEL: "deepseek-flash",
             DEEPSEEK_API_KEY: "test-fake-key-not-real",
           });
+          // Its launch says whose it is, so a project's microVM route takes it, its executable overridden or not.
+          expect(resolved.spawn.agent).toBe(INVINCIBLE_AGENT_ID);
+          const overridden = yield* catalog
+            .resolve(settings({ commandPath: "node" }), "/workspace", agentEnvironment)
+            .pipe(Effect.scoped);
+          expect(overridden.spawn.args).toEqual(["acp"]);
+          expect(overridden.spawn.agent).toBe(INVINCIBLE_AGENT_ID);
           expect(yield* toolchain.npmCalls).toHaveLength(1);
         }).pipe(Effect.provide(catalogLayer(toolchain.environment)));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
@@ -657,6 +670,7 @@ describe("Invincible-Agent in a server's agent catalog", () => {
       const toolchain = yield* makeToolchain({ INVINCIBLE_AGENT_MODEL: "deepseek-flash" });
       yield* Effect.gen(function* () {
         const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
+        yield* updateChecksOn;
         const managed = yield* managedVersion;
         const offered = yield* managed.withVersionAdvisory(readySnapshot(INVINCIBLE_AGENT_VERSION));
         expect(offered.versionAdvisory).toMatchObject({
@@ -682,6 +696,52 @@ describe("Invincible-Agent in a server's agent catalog", () => {
         // Nothing installed the pin, which the agent no longer runs.
         expect(yield* toolchain.npmCalls).toHaveLength(1);
       }).pipe(Effect.provide(catalogLayer(toolchain.environment, undefined, npmLatest("0.3.0"))));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("asks npm for no newest version until the user turns update checks on", () =>
+    Effect.gen(function* () {
+      const toolchain = yield* makeToolchain({ INVINCIBLE_AGENT_MODEL: "deepseek-flash" });
+      let asked = 0;
+      const npm = () => {
+        asked += 1;
+        return npmLatest("0.3.0")();
+      };
+      yield* Effect.gen(function* () {
+        const managed = yield* managedVersion;
+        const offered = yield* managed.withVersionAdvisory(readySnapshot(INVINCIBLE_AGENT_VERSION));
+        expect(offered.versionAdvisory).toMatchObject({ latestVersion: null });
+        expect(asked).toBe(0);
+      }).pipe(Effect.provide(catalogLayer(toolchain.environment, undefined, npm)));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("with update checks off, offers the version a check the user asked for found", () =>
+    Effect.gen(function* () {
+      const toolchain = yield* makeToolchain({ INVINCIBLE_AGENT_MODEL: "deepseek-flash" });
+      let asked = 0;
+      const npm = () => {
+        asked += 1;
+        return npmLatest("0.3.0")();
+      };
+      yield* Effect.gen(function* () {
+        const managed = yield* managedVersion;
+        // The check, as the maintenance runner makes it: maintenance read afresh, then the lookup.
+        const maintenance = yield* managed.maintenance({ fresh: true });
+        expect(yield* maintenance.lookupLatestVersion!).toBe("0.3.0");
+        expect(asked).toBe(1);
+        const offered = yield* managed.withVersionAdvisory(readySnapshot(INVINCIBLE_AGENT_VERSION));
+        expect(offered.versionAdvisory).toMatchObject({
+          status: "behind_latest",
+          latestVersion: "0.3.0",
+          canUpdate: true,
+        });
+        // A later refresh reads maintenance afresh too, and still asks npm nothing.
+        yield* managed.maintenance({ fresh: true });
+        const later = yield* managed.withVersionAdvisory(readySnapshot(INVINCIBLE_AGENT_VERSION));
+        expect(later.versionAdvisory).toMatchObject({ latestVersion: "0.3.0" });
+        expect(asked).toBe(1);
+      }).pipe(Effect.provide(catalogLayer(toolchain.environment, undefined, npm)));
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -797,6 +857,7 @@ describe("Invincible-Agent in a server's agent catalog", () => {
       yield* Effect.gen(function* () {
         const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
         const fileSystem = yield* FileSystem.FileSystem;
+        yield* updateChecksOn;
         const managed = yield* managedVersion;
         const atPin = yield* managed.withVersionAdvisory(readySnapshot(INVINCIBLE_AGENT_VERSION));
         expect(overTheWire(atPin).versionAdvisory).not.toHaveProperty("releaseVersion");

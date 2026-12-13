@@ -48,6 +48,8 @@ export interface ComposerEditorProps {
   readonly models?: ReadonlyArray<SelectableMarkdownModel>;
   readonly selection?: ComposerEditorSelection;
   readonly placeholder?: string;
+  /** iOS: what VoiceOver calls the field; the placeholder when omitted. */
+  readonly fieldAccessibilityLabel?: string;
   readonly autoFocus?: boolean;
   readonly editable?: boolean;
   /** Blocks user edits while preserving focus, selection, and the software keyboard. */

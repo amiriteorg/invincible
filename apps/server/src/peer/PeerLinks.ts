@@ -5,6 +5,7 @@ import {
   EnvironmentHttpApi,
   EnvironmentId,
   type ExecutionEnvironmentCapabilities,
+  type ExecutionEnvironmentDescriptor,
   isManagedSettingPath,
   managedPolicyDeniedMessage,
   MCP_PEER_LINK_SOFTWARE_ID,
@@ -87,6 +88,8 @@ export interface ResolvedPeerLink {
   readonly token: string;
   /** What the peer said it can do when it answered. */
   readonly capabilities: ExecutionEnvironmentCapabilities;
+  /** All the peer said of itself when it answered (the fork's Your machines reads it). */
+  readonly descriptor?: ExecutionEnvironmentDescriptor;
 }
 
 /** What a link's session is called in the peer's Connections, before this environment's label. */
@@ -833,6 +836,7 @@ const make = Effect.gen(function* () {
         url,
         token: new TextDecoder().decode(stored.value),
         capabilities: peer.capabilities,
+        descriptor: peer,
       };
     },
   );

@@ -59,6 +59,7 @@ import * as WorkflowRuntime from "../workflows/WorkflowRuntime.ts";
 import { prefixUpperBound } from "../workflows/WorkflowStore.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import * as WorkflowThreads from "../workflows/WorkflowThreads.ts";
+import { ClaudeManagedMcpConfig } from "../fork/claudeMcpWall.ts";
 
 const BOTS_PREFIX = "bots/";
 const BOTS_END = prefixUpperBound(BOTS_PREFIX);
@@ -68,6 +69,7 @@ const encodeStoreJson = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.
 const BOT_RECORD_KEY = /^bots\/([^/]+)$/u;
 const ACTIVE_STATUSES = ["running", "waiting", "paused"] as const;
 const CODEX_INSTANCE = /^codex\b/iu;
+const STALE = Symbol("stale");
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -114,6 +116,9 @@ function toContractBotRecord(bot: NonNullable<ReturnType<typeof readBot>["bot"]>
       dayUsd: bot.budget.dayUsd,
     },
     listen: bot.listen,
+    ...(bot.tools === undefined ? {} : { tools: { mcp: [...bot.tools.mcp] } }),
+    ...(bot.machine === undefined ? {} : { machine: bot.machine }),
+    ...(bot.runsOn === undefined ? {} : { runsOn: bot.runsOn }),
   };
 }
 
@@ -134,6 +139,9 @@ function toStoredRecord(bot: BotRecord): Record<string, unknown> {
       dayUsd: bot.budget.dayUsd,
     },
     listen: bot.listen,
+    ...(bot.tools === undefined ? {} : { tools: { mcp: [...bot.tools.mcp] } }),
+    ...(bot.machine === undefined ? {} : { machine: bot.machine }),
+    ...(bot.runsOn === undefined ? {} : { runsOn: bot.runsOn }),
   };
 }
 
@@ -233,6 +241,22 @@ const make = Effect.gen(function* () {
     return rows.map((row) => ({ key: row.key, value: parseJson(row.value_json) }));
   });
 
+  // A record's revision is a hash of its generation and stored text: any writer's change moves it, whatever the clock
+  // says, and a bot deleted and recreated alike is another bot. A 53-bit hash (cyrb53) is plenty; nothing is secret.
+  const revisionOf = (generationJson: string | undefined, valueJson: string) => {
+    const text = `${generationJson ?? ""}\n${valueJson}`;
+    let h1 = 0xdeadbeef;
+    let h2 = 0x41c6ce57;
+    for (let index = 0; index < text.length; index++) {
+      const code = text.charCodeAt(index);
+      h1 = Math.imul(h1 ^ code, 2654435761);
+      h2 = Math.imul(h2 ^ code, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+  };
+
   const kvListBotsForDay = Effect.fnUntraced(function* (day: string) {
     const todaySpendPattern = `bots/%/spent/${day}`;
     const rows = yield* sql<{ readonly key: string; readonly value_json: string }>`
@@ -240,11 +264,16 @@ const make = Effect.gen(function* () {
       WHERE ${sql.and([
         sql`key >= ${BOTS_PREFIX}`,
         ...(BOTS_END === null ? [] : [sql`key < ${BOTS_END}`]),
-        sql`(key NOT LIKE 'bots/%/%' OR key LIKE ${todaySpendPattern})`,
+        sql`(key NOT LIKE 'bots/%/%' OR key LIKE ${todaySpendPattern} OR key LIKE 'bots/%/generation')`,
       ])}
       ORDER BY key
     `.pipe(Effect.orDie);
-    return rows.map((row) => ({ key: row.key, value: parseJson(row.value_json) }));
+    const generations = new Map(rows.map((row) => [row.key, row.value_json]));
+    return rows.map((row) => ({
+      key: row.key,
+      value: parseJson(row.value_json),
+      revision: revisionOf(generations.get(`${row.key}/generation`), row.value_json),
+    }));
   });
 
   const kvFindRoom = Effect.fnUntraced(function* (
@@ -288,6 +317,8 @@ const make = Effect.gen(function* () {
   const roomKey = (project: string) => `rooms/${project}`;
   const botKey = (name: string) => `bots/${name}`;
   const botMemoryKey = (name: string) => `bots/${name}/memory`;
+  // A bot's identity across edits: a task's memory lands only in the generation it ran for (fork/workflows/bot.ts).
+  const botGenerationKey = (name: string) => `bots/${name}/generation`;
 
   // Match caller-supplied project paths against the registered project list before any filesystem stat.
   const findRegisteredProjectShell = Effect.fn("BotsService.findRegisteredProjectShell")(function* (
@@ -354,7 +385,11 @@ const make = Effect.gen(function* () {
         acpAgentId = trimmed.length > 0 ? trimmed : null;
       }
     }
-    return { driver: match.driver, acpAgentId };
+    return {
+      driver: match.driver,
+      acpAgentId,
+      managedMcpConfig: (yield* ClaudeManagedMcpConfig)(),
+    };
   });
 
   const resolveNonCodexModel = Effect.fn("BotsService.resolveNonCodexModel")(function* (
@@ -465,7 +500,11 @@ const make = Effect.gen(function* () {
       .map((provider) => String(provider.instanceId));
 
     const spentByName = new Map<string, BotSpentDay>();
-    const rawBots: Array<{ readonly name: string; readonly value: unknown }> = [];
+    const rawBots: Array<{
+      readonly name: string;
+      readonly value: unknown;
+      readonly revision: string;
+    }> = [];
     for (const entry of entries) {
       const recordMatch = BOT_RECORD_KEY.exec(entry.key);
       if (recordMatch !== null) {
@@ -475,7 +514,7 @@ const make = Effect.gen(function* () {
           typeof entry.value.project === "string" &&
           normalizeProjectPathForComparison(entry.value.project) === comparableProject
         ) {
-          rawBots.push({ name: botName, value: entry.value });
+          rawBots.push({ name: botName, value: entry.value, revision: entry.revision });
         }
         continue;
       }
@@ -511,7 +550,7 @@ const make = Effect.gen(function* () {
       }
     }
 
-    const bots: Array<BotListItem> = rawBots.map(({ name, value }) => {
+    const bots: Array<BotListItem> = rawBots.map(({ name, value, revision }) => {
       const parsed = readBot(name, value);
       const record = parsed.bot === null ? null : toContractBotRecord(parsed.bot);
       const spentToday = spentByName.get(name) ?? null;
@@ -523,6 +562,7 @@ const make = Effect.gen(function* () {
         spentToday,
         dayReached: reached,
         activeRuns: activeByBot.get(name) ?? [],
+        revision,
       };
     });
 
@@ -551,12 +591,37 @@ const make = Effect.gen(function* () {
     if (driverProblems.length > 0) {
       return yield* new BotsRequestError({ message: driverProblems.join("; ") });
     }
+    // A server the project doesn't have, or has off, would be skipped at launch without a word: refused here instead.
+    if (parsed.bot.tools !== undefined) {
+      const currentSettings = yield* settings.getSettings.pipe(
+        Effect.mapError(() => new BotsRequestError({ message: "Could not read server settings." })),
+      );
+      const servers = resolveProjectSettings(currentSettings, project.id, project).settings
+        .mcpServers;
+      const unusable = parsed.bot.tools.mcp.filter((name) => servers[name]?.enabled !== true);
+      if (unusable.length > 0) {
+        return yield* new BotsRequestError({
+          message: `@${parsed.bot.name}'s tools name MCP servers this project doesn't have, or has turned off: ${unusable.join(", ")}`,
+        });
+      }
+    }
     const normalized = toContractBotRecord(parsed.bot);
     const comparableProject = normalizeProjectPathForComparison(normalized.project);
     const key = botKey(normalized.name);
+    const newGeneration = yield* nextUuid();
     const conflict = yield* withStoreTransaction(
       Effect.gen(function* () {
-        const existing = parseJson(yield* kvGet(key));
+        const stored = yield* kvGet(key);
+        // An edit opened from a record that has since changed, or gone, would undo someone else's save.
+        if (
+          input.expectedRevision !== undefined &&
+          (stored === undefined ||
+            revisionOf(yield* kvGet(botGenerationKey(normalized.name)), stored) !==
+              input.expectedRevision)
+        ) {
+          return STALE;
+        }
+        const existing = parseJson(stored);
         if (
           isRecord(existing) &&
           typeof existing.project === "string" &&
@@ -565,9 +630,16 @@ const make = Effect.gen(function* () {
           return `@${normalized.name} belongs to another project`;
         }
         yield* kvSet(key, toStoredRecord(normalized));
+        if (existing === null) yield* kvSet(botGenerationKey(normalized.name), newGeneration);
         return null;
       }),
     );
+    if (conflict === STALE) {
+      return yield* new BotsRequestError({
+        message: `@${normalized.name} changed since you opened it: reload it and make your edit again.`,
+        stale: true,
+      });
+    }
     if (conflict !== null) {
       return yield* new BotsRequestError({ message: conflict });
     }
@@ -594,6 +666,7 @@ const make = Effect.gen(function* () {
           yield* kvDelete(key);
           // Clear learned memory on delete so a recreated bot starts clean, while preserving spent/* daily caps.
           yield* kvDelete(botMemoryKey(input.name));
+          yield* kvDelete(botGenerationKey(input.name));
           return { deleted: true, conflict: null as string | null };
         }),
       );
@@ -643,18 +716,6 @@ const make = Effect.gen(function* () {
       let settled = false;
       let createdThreadId: ThreadId | null = null;
 
-      // A stale claim this open takes over may name its own Room thread, never settled because the server died
-      // mid-open; only that claim guards it. Delete it first, unused, so it never turns into an ordinary pinned thread.
-      const takeover = claimRoom(preFound.raw, claimId, claimOptions);
-      const orphaned =
-        takeover.go &&
-        isRecord(preFound.raw) &&
-        roomThread(preFound.raw) === null &&
-        typeof preFound.raw.pendingThreadId === "string"
-          ? ThreadId.make(preFound.raw.pendingThreadId)
-          : null;
-      if (orphaned !== null && orphaned !== threadId) yield* cleanupThread(orphaned);
-
       // The claim commits, with its release already attached, in one uninterruptible step: an interrupt between
       // the two would otherwise keep the claim until it expires.
       return yield* Effect.uninterruptibleMask((restore) =>
@@ -677,7 +738,17 @@ const make = Effect.gen(function* () {
                 }
                 yield* kvSet(key, result.next);
               }
-              return result;
+              // The stale claim this takes over may name its own unsettled Room thread, which only that claim
+              // guarded. Read in this transaction, so a room its opener settled first is never mistaken for it.
+              const displaced =
+                result.go &&
+                isRecord(current) &&
+                roomThread(current) === null &&
+                typeof current.pendingThreadId === "string" &&
+                current.pendingThreadId !== threadId
+                  ? ThreadId.make(current.pendingThreadId)
+                  : null;
+              return { ...result, displaced };
             }),
           );
           if (!claimed.go) {
@@ -687,6 +758,9 @@ const make = Effect.gen(function* () {
           }
           return yield* restore(
             Effect.gen(function* () {
+              // Deleted unused once the claim is ours, before the new thread, so it never becomes an ordinary pinned
+              // thread; its late opener can no longer settle it.
+              if (claimed.displaced !== null) yield* cleanupThread(claimed.displaced);
               const createCommandId = CommandId.make(`bot-room-create:${yield* nextUuid()}`);
               const pinCommandId = CommandId.make(`bot-room-pin:${yield* nextUuid()}`);
 

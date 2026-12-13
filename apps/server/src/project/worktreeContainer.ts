@@ -3,8 +3,13 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
+import * as HostGit from "../fork/hostGit.ts";
 import * as ProcessRunner from "../processRunner.ts";
-import { explicitBareRepositoryEnv, unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
+import {
+  explicitBareRepositoryEnv,
+  gitConfigEnv,
+  unsetInheritedRepositoryEnv,
+} from "../vcs/VcsProcess.ts";
 
 export const parseGitfileTarget = (contents: string): string | undefined => {
   const prefix = "gitdir: ";
@@ -25,7 +30,15 @@ export const makeIsWorktreeContainer = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const processRunner = yield* ProcessRunner.ProcessRunner;
+  // The fork's: in a repository whose agents run in its microVM, git hardened, or refused (fork/hostGit.ts).
+  const hostGit = yield* HostGit.routing(
+    (input: ProcessRunner.ProcessRunInput & { readonly operation: string; readonly cwd: string }) =>
+      processRunner.run(input),
+    gitConfigEnv,
+  );
   const platform = yield* HostProcess.Platform;
+  // git runs where it always has, in the server's folder: `-C` names the one it works in.
+  const spawnFolder = yield* HostProcess.WorkingDirectory;
   const env = {
     ...unsetInheritedRepositoryEnv(process.env, platform),
     ...explicitBareRepositoryEnv(process.env, platform),
@@ -55,17 +68,17 @@ export const makeIsWorktreeContainer = Effect.gen(function* () {
     if (!isInside(root.value, gitDir.value)) return false;
 
     const git = (args: ReadonlyArray<string>) =>
-      processRunner
-        .run({
-          command: "git",
-          args: ["-C", workspaceRoot, ...args],
-          env,
-          timeoutBehavior: "timedOutResult",
-        })
-        .pipe(
-          Effect.map((result) => (result.code === 0 && !result.timedOut ? result.stdout : null)),
-          Effect.orElseSucceed(() => null),
-        );
+      hostGit({
+        operation: "ProjectService.isWorktreeContainer",
+        cwd: spawnFolder,
+        command: "git",
+        args: ["-C", workspaceRoot, ...args],
+        env,
+        timeoutBehavior: "timedOutResult",
+      }).pipe(
+        Effect.map((result) => (result.code === 0 && !result.timedOut ? result.stdout : null)),
+        Effect.orElseSucceed(() => null),
+      );
 
     // Initializing Git in a bare container clears core.bare, so it is refused while still bare.
     const isBare = yield* git(["rev-parse", "--is-bare-repository"]);

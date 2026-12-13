@@ -10,6 +10,9 @@ import { sourceControlIcon } from "../../sourceControlPresentation";
 // Inline-level and selectable: triple-click selection stops at block-level and select-none boxes.
 const MARKDOWN_LINK_FAVICON_CLASS_NAME = "inline-block size-[14px] [vertical-align:-0.125em]";
 
+/** This fork asks no third party for a link's icon (FORK.md): Google's favicon service learned every host a chat named. */
+const FORK_LINK_FAVICONS: boolean = false;
+
 const failedFaviconHosts = new Set<string>();
 
 function sourceControlHostIcon(host: string): ReactNode {
@@ -22,7 +25,8 @@ function sourceControlHostIcon(host: string): ReactNode {
 const MarkdownLinkFavicon = memo(function MarkdownLinkFavicon({ host }: { host: string }) {
   const [failedHost, setFailedHost] = useState<string | null>(null);
   const brandIcon = sourceControlHostIcon(host);
-  const faviconUrl = brandIcon ? null : faviconUrlForOrigin(`https://${host}`);
+  const faviconUrl =
+    brandIcon || !FORK_LINK_FAVICONS ? null : faviconUrlForOrigin(`https://${host}`);
   return (
     <span className="ms-[0.25em] me-[0.2em]" aria-hidden>
       {brandIcon ? (

@@ -41,6 +41,7 @@ import { SettingsSection } from "./components/SettingsSection";
 import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActionRow";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { ProjectRepositoriesSection } from "./ProjectRepositoriesSection";
+import { BotsProjectLinks } from "../bots/BotsProjectLinks";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
 import { leaveSettingsPage } from "./settings-navigation";
@@ -439,6 +440,17 @@ function ProjectOverviewContent(props: {
           );
         })}
       </SettingsSection>
+      <BotsProjectLinks
+        projects={props.members}
+        label={() => "Bots and room"}
+        description={(member) =>
+          props.members.length > 1
+            ? props.environments.find((entry) => entry.environmentId === member.environmentId)
+                ?.label
+            : undefined
+        }
+        footer="This project's bots, and its room, where messages reach them."
+      />
       {props.members.map((member) => {
         const environment = props.environments.find(
           (entry) => entry.environmentId === member.environmentId,

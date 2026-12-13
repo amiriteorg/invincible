@@ -14,9 +14,14 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
+import * as HostGit from "../fork/hostGit.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
-import { explicitBareRepositoryEnv, unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
+import {
+  explicitBareRepositoryEnv,
+  gitConfigEnv,
+  unsetInheritedRepositoryEnv,
+} from "../vcs/VcsProcess.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 const DEFAULT_REPOSITORY_IDENTITY_CACHE_CAPACITY = 512;
@@ -270,9 +275,18 @@ const gitEnv = (platform: NodeJS.Platform): NodeJS.ProcessEnv => ({
 const resolveRepositoryIdentityCacheKey = Effect.fn("RepositoryIdentityResolver.resolveCacheKey")(
   function* (cwd: string) {
     const processRunner = yield* ProcessRunner.ProcessRunner;
+    // The fork's: in a repository whose agents run in its microVM, git hardened, or refused (fork/hostGit.ts).
+    const hostGit = yield* HostGit.routing(
+      (
+        input: ProcessRunner.ProcessRunInput & { readonly operation: string; readonly cwd: string },
+      ) => processRunner.run(input),
+      gitConfigEnv,
+    );
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const env = gitEnv(yield* HostProcess.Platform);
+    // git runs where it always has, in the server's folder: `-C` names the one it works in.
+    const spawnFolder = yield* HostProcess.WorkingDirectory;
 
     // `git -C` cannot enter a missing folder or a file, so every probe below would fail.
     const isFolder = yield* fileSystem.stat(cwd).pipe(
@@ -283,14 +297,14 @@ const resolveRepositoryIdentityCacheKey = Effect.fn("RepositoryIdentityResolver.
     if (!isFolder) return null;
 
     // git is always a real executable; cmd shell mode would split spaced paths on re-tokenization.
-    const topLevelResult = yield* processRunner
-      .run({
-        command: "git",
-        args: ["-C", cwd, "rev-parse", "--show-toplevel"],
-        env,
-        timeoutBehavior: "timedOutResult",
-      })
-      .pipe(Effect.option);
+    const topLevelResult = yield* hostGit({
+      operation: "RepositoryIdentityResolver.topLevel",
+      cwd: spawnFolder,
+      command: "git",
+      args: ["-C", cwd, "rev-parse", "--show-toplevel"],
+      env,
+      timeoutBehavior: "timedOutResult",
+    }).pipe(Effect.option);
     if (topLevelResult._tag === "None" || topLevelResult.value.timedOut) {
       return null;
     }
@@ -322,21 +336,21 @@ const resolveRepositoryIdentityCacheKey = Effect.fn("RepositoryIdentityResolver.
         Effect.orElseSucceed(() => true),
       );
       if (!hasEntry) continue;
-      const bareResult = yield* processRunner
-        .run({
-          command: "git",
-          args: [
-            "-C",
-            cwd,
-            `--git-dir=${gitDir}`,
-            "rev-parse",
-            "--is-bare-repository",
-            "--absolute-git-dir",
-          ],
-          env,
-          timeoutBehavior: "timedOutResult",
-        })
-        .pipe(Effect.option);
+      const bareResult = yield* hostGit({
+        operation: "RepositoryIdentityResolver.bare",
+        cwd: spawnFolder,
+        command: "git",
+        args: [
+          "-C",
+          cwd,
+          `--git-dir=${gitDir}`,
+          "rev-parse",
+          "--is-bare-repository",
+          "--absolute-git-dir",
+        ],
+        env,
+        timeoutBehavior: "timedOutResult",
+      }).pipe(Effect.option);
       if (bareResult._tag === "None" || bareResult.value.timedOut) return null;
       if (bareResult.value.code !== 0) continue;
 
@@ -357,16 +371,24 @@ const resolveRepositoryIdentityFromCacheKey = Effect.fn(
   cacheKey: RepositoryIdentityCacheKey,
 ): Effect.fn.Return<RepositoryIdentity | null, never, ProcessRunner.ProcessRunner> {
   const processRunner = yield* ProcessRunner.ProcessRunner;
+  // The fork's: in a repository whose agents run in its microVM, git hardened, or refused (fork/hostGit.ts).
+  const hostGit = yield* HostGit.routing(
+    (input: ProcessRunner.ProcessRunInput & { readonly operation: string; readonly cwd: string }) =>
+      processRunner.run(input),
+    gitConfigEnv,
+  );
   const env = gitEnv(yield* HostProcess.Platform);
+  // git runs where it always has, in the server's folder: `-C` names the one it works in.
+  const spawnFolder = yield* HostProcess.WorkingDirectory;
   const runGit = (args: ReadonlyArray<string>) =>
-    processRunner
-      .run({
-        command: "git",
-        args: ["-C", cacheKey.rootPath, ...(cacheKey.isBare ? ["--git-dir=."] : []), ...args],
-        env,
-        timeoutBehavior: "timedOutResult",
-      })
-      .pipe(Effect.option);
+    hostGit({
+      operation: "RepositoryIdentityResolver.remotes",
+      cwd: spawnFolder,
+      command: "git",
+      args: ["-C", cacheKey.rootPath, ...(cacheKey.isBare ? ["--git-dir=."] : []), ...args],
+      env,
+      timeoutBehavior: "timedOutResult",
+    }).pipe(Effect.option);
   const [remoteResult, configResult] = yield* Effect.all(
     [
       runGit(["remote", "-v"]),

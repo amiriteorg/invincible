@@ -48,6 +48,25 @@ function agents(t, folders) {
 }
 
 NodeTest.test(
+  "setup finds every microVM file setup.sh would put in place for every zone the installed one, before setup.sh runs",
+  () => {
+    const script = NodeFS.readFileSync(ZONE, "utf8");
+    const install = NodeFS.readFileSync(
+      NodePath.join(import.meta.dirname, "../ultra/vm/install.sh"),
+      "utf8",
+    );
+    const files = /^FILES="([^"]*)"/m
+      .exec(install)![1]!
+      .split(" ")
+      .map((entry) => entry.split(":")[0]);
+    NodeAssert.ok(files.length >= 5, install);
+    for (const name of files) {
+      NodeAssert.ok(script.includes(` vm/${name}:$INVZ_LIB/vm/${name}`), `${name} isn't compared`);
+    }
+  },
+);
+
+NodeTest.test(
   "the one installed agent is taken by its folder's exact name and its COMMIT, and anything else is refused",
   (t) => {
     const good = agents(t, { [GOOD]: `${COMMIT}\n` });
@@ -1776,3 +1795,20 @@ NodeTest.test(
     NodeAssert.deepEqual(busy.calls, []);
   },
 );
+
+// Walls records whether it proved the install hidden from the team's tool commands: "none" until a wrapper does it, so a
+// held-out batch is refused (run.mjs heldoutHide).
+NodeTest.test("walls records the install's hide, none until a wrapper proves it", () => {
+  NodeAssert.deepEqual(zone(import.meta.dirname, "hide_state"), {
+    code: 0,
+    out: "none\n",
+    err: "",
+  });
+  const text = NodeFS.readFileSync(ZONE, "utf8");
+  const state = text.slice(
+    text.indexOf("\nwalls_state() {"),
+    text.indexOf("\n}\n", text.indexOf("\nwalls_state() {")),
+  );
+  NodeAssert.match(state, /\\nhide %s\\n/u);
+  NodeAssert.match(state, /"\$\(hide_state\)"/u);
+});

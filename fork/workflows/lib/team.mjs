@@ -10,31 +10,54 @@ const whole = (value, fallback, low, high) =>
   Math.min(high, Math.max(low, Math.floor(Number.isFinite(value) ? value : fallback)));
 const aboveZero = (value) => (Number.isFinite(value) && value > 0 ? value : undefined);
 
-/** maxParts 1 to 5 (4), 1 being one part with no planner; rounds 1 to 5 (3); the budget's numbers, kept above 0. */
+/**
+ * A run's budget when its payload names none (TEAM.md): split among the default 4 parts and the integrator, about $1
+ * each, a bot's task cap (BOTS.md). `"none"` is no run budget.
+ */
+export const DEFAULT_TOTAL_USD = 5;
+const NO_BUDGET = "none";
+
+/**
+ * maxParts 1 to 5 (4), 1 being one part with no planner; rounds 1 to 5 (3); the budget's numbers, kept above 0, the
+ * run's $5 when left out.
+ */
 export function teamBounds(payload) {
+  const totalUsd = payload.budget?.totalUsd;
   return {
     maxParts: whole(payload.maxParts, 4, 1, 5),
     rounds: whole(payload.rounds, 3, 1, 5),
     budget: {
-      totalUsd: aboveZero(payload.budget?.totalUsd),
+      totalUsd:
+        totalUsd === undefined
+          ? DEFAULT_TOTAL_USD
+          : totalUsd === NO_BUDGET
+            ? undefined
+            : aboveZero(totalUsd),
       partUsd: aboveZero(payload.budget?.partUsd),
     },
   };
 }
 
 /**
- * Why a budget, as the payload gives it (before `teamBounds` drops what isn't above 0), can't run, or null: $0 or less
- * isn't no budget, which is the field left out; and a part's under a cent could never open a thread, as no answer to
- * add could give it one, a part's budget being no more than `partUsd`.
+ * Why a budget, as the payload gives it (before `teamBounds` drops what isn't above 0), can't run, or null: $0 or less,
+ * or a number that isn't finite (JSON's 1e999 is Infinity), isn't no budget, which is `"none"` for the run's and a part's
+ * left out; and a part's under a cent could never open a thread, a part's budget being no more than `partUsd`.
  */
 export function budgetProblem(budget = {}) {
-  for (const field of ["totalUsd", "partUsd"]) {
-    const usd = budget[field];
-    if (usd !== undefined && !(usd > 0)) {
-      return `budget.${field} is ${usd}: give more than $0, or leave it out for no budget`;
-    }
+  const { totalUsd, partUsd } = budget;
+  if (typeof totalUsd === "number" && !Number.isFinite(totalUsd)) {
+    return `budget.totalUsd is ${totalUsd}: give a finite number of dollars, more than $0; only "none" is no run budget`;
   }
-  return budget.partUsd !== undefined && budget.partUsd < 0.01
+  if (typeof partUsd === "number" && !Number.isFinite(partUsd)) {
+    return `budget.partUsd is ${partUsd}: give a finite number of dollars, more than $0, or leave it out for none`;
+  }
+  if (totalUsd !== undefined && totalUsd !== NO_BUDGET && !(totalUsd > 0)) {
+    return `budget.totalUsd is ${totalUsd}: give more than $0, leave it out for $${DEFAULT_TOTAL_USD}, or give "none" for no run budget`;
+  }
+  if (partUsd !== undefined && !(partUsd > 0)) {
+    return `budget.partUsd is ${partUsd}: give more than $0, or leave it out for none`;
+  }
+  return partUsd !== undefined && partUsd < 0.01
     ? "budget.partUsd is under a cent: a part couldn't open a thread on it; give at least $0.01"
     : null;
 }
@@ -157,6 +180,12 @@ export function planProblems(plan, { maxParts, files }) {
 /**
  * The integrator's routing by owner: a part's id, or `integration` for a failure across parts. An owner the plan
  * doesn't have goes to the integration, so no failure is dropped.
+ */
+/**
+ * @template {{ readonly owner: string }} F
+ * @param {ReadonlyArray<F>} failures
+ * @param {{ readonly parts: ReadonlyArray<{ readonly id: string }> }} plan
+ * @returns {Record<string, Array<F>>}
  */
 export function byOwner(failures, plan) {
   const ids = new Set(plan.parts.map((part) => part.id));
@@ -564,7 +593,11 @@ export function partFixBrief({ failures }) {
   ].join("\n");
 }
 
-/** Failures across the parts: the integrator fixes them, given the checks' output when no owner was named. */
+/**
+ * Failures across the parts: the integrator fixes them, given the checks' output when no owner was named.
+ * @param {{ readonly failures: ReadonlyArray<{ readonly owner: string, readonly summary: string, readonly files: ReadonlyArray<string> }>, readonly tail?: string | undefined }} input
+ * @returns {string}
+ */
 export function integrationFixBrief({ failures, tail }) {
   return [
     "The team's checks failed across the parts. Fix these failures in this worktree and commit.",

@@ -593,9 +593,9 @@ walls_verdict() {
 # hash, the harness it was checked for and whether the zone hides the agent (that harness's). walls_state <commit>
 # <release> <folder> <hash> <harness>; the runner reads release, folder and agent before each task.
 walls_state() {
-  printf 'dropin %s\nlauncher %s\nrelease %s\ncommit %s\nfolder %s\nagent %s\nharness %s\nagent-hidden %s\nwalled %s\n' \
+  printf 'dropin %s\nlauncher %s\nrelease %s\ncommit %s\nfolder %s\nagent %s\nharness %s\nagent-hidden %s\nwalled %s\nhide %s\n' \
     "$(sha256sum < "$DROPIN_DIR/baseline.conf" | cut -d' ' -f1)" "$(sha256sum < "$LAUNCHER" | cut -d' ' -f1)" "$2" "$1" "$3" "$4" \
-    "$5" "$(agent_hidden "$5")" "$(hash_of "$WALLED_RULE")"
+    "$5" "$(agent_hidden "$5")" "$(hash_of "$WALLED_RULE")" "$(hide_state)"
   # The filter and resolver walls made: their containers, the CA and their configs, GitHub's addresses as walls read them,
   # and the egress rule.
   printf 'filter %s\nresolver %s\nca %s\nconf %s\ncorefile %s\nranges %s\negress %s\n' \
@@ -604,6 +604,11 @@ walls_state() {
     "$(hash_of "$FILTER_DIR/nginx.conf")" "$(hash_of "$FILTER_DIR/Corefile")" "$(hash_of "$FILTER_DIR/ranges")" \
     "$(hash_of "$EGRESS_DROPIN_DIR/baseline.conf")-$(hash_of "$EGRESS_RULE")"
 }
+
+# Whether walls proved the installed agent hidden from the team's tool commands (TEAM-BENCH.md, "What is counted"):
+# "proven" only once a wrapper hides it and walls has checked that from the zone's confinement. No wrapper exists yet, so
+# "none", and a held-out batch is refused (run.mjs heldoutHide).
+hide_state() { echo none; }
 
 # A file's hash, or "none" without it.
 hash_of() {
@@ -645,7 +650,8 @@ setup() {
   local pair differs=0
   for pair in nft-load.sh:/usr/local/sbin/invz-nft-load zone-health.sh:$INVZ_LIB/zone-health.sh zone.sh:$INVZ_LIB/zone.sh \
     userdata.py:$INVZ_LIB/userdata.py metrics.py:$INVZ_LIB/metrics.py backup.sh:$INVZ_LIB/backup.sh \
-    vm/broker.py:$INVZ_LIB/vm/broker.py vm/sv.py:$INVZ_LIB/vm/sv.py; do
+    vm/broker.py:$INVZ_LIB/vm/broker.py vm/sv.py:$INVZ_LIB/vm/sv.py vm/client.py:$INVZ_LIB/vm/client.py \
+    vm/unroute.py:$INVZ_LIB/vm/unroute.py vm/git-remote-invz:$INVZ_LIB/vm/git-remote-invz; do
     cmp -s "$FORK/ultra/${pair%%:*}" "${pair#*:}" || { echo "${pair#*:} isn't this copy's ${pair%%:*}" >&2; differs=1; }
   done
   [ "$differs" = 0 ] || { echo "setup.sh would change files every zone uses: install them first, or use their commit" >&2; exit 1; }

@@ -33,6 +33,19 @@ NodeTest.after(() => NodeAssert.deepEqual(outlived, [], "no zone's process outli
 const A = sha(1);
 const B = sha(2);
 
+/** Whether `pid` still runs: a zombie doesn't, though `kill -0` finds it (an init that reaps nothing keeps those). */
+const running = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+  const state = NodeChildProcess.spawnSync("ps", ["-o", "stat=", "-p", String(pid)], {
+    encoding: "utf8",
+  }).stdout.trim();
+  return state !== "" && !state.startsWith("Z");
+};
+
 /**
  * systemctl for one unit: start runs the supervisor below in a process group of its own, stop ends that group. A start
  * replaces a supervisor still waiting to start its server again, as systemd's replaces a pending restart. Its start
@@ -42,7 +55,8 @@ const SYSTEMCTL = `#!/usr/bin/env node
 const fs = require("node:fs"), path = require("node:path"), { spawn } = require("node:child_process");
 const state = process.env.STATE, at = (name) => path.join(state, name);
 const read = (name) => (fs.existsSync(at(name)) ? fs.readFileSync(at(name), "utf8").trim() : "");
-const alive = (pid) => { try { return pid > 0 && (process.kill(pid, 0), true); } catch { return false; } };
+// A zombie isn't alive, though kill -0 finds it: an init that reaps nothing keeps those.
+const alive = (pid) => { try { if (!(pid > 0)) return false; process.kill(pid, 0); } catch { return false; } const stat = require("node:child_process").spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim(); return stat !== "" && !stat.startsWith("Z"); };
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.CALLS, "systemctl " + args.join(" ") + "\\n");
@@ -424,7 +438,7 @@ NodeTest.test(
         '. "$LIB/switch.sh"',
         "open_lock",
         "flock 9",
-        'roll_back "$NOW"',
+        'roll_back "$@"',
       ])
         NodeAssert.ok(rollback.split("\n").includes(line), line);
     } finally {
@@ -463,6 +477,60 @@ NodeTest.test(
     }
   },
 );
+
+// A deploy or rollback outlives its job, so a rollback whose answer was lost may be run again.
+NodeTest.test(
+  "a rollback run again goes back no further: the hold refuses it, and current stays",
+  host,
+  async () => {
+    const C = sha(3);
+    const z = await zone({ [A]: {}, [B]: {}, [C]: {} });
+    try {
+      z.live(A);
+      NodeAssert.equal(z.run(`switch_to ${B}`).status, 0);
+      NodeAssert.equal(z.run(`switch_to ${C}`).status, 0);
+      const back = z.run("roll_back --now");
+      NodeAssert.equal(back.status, 0, back.stdout + back.stderr);
+      NodeAssert.equal(z.read.current(), `releases/${B}`);
+      const again = z.run("roll_back --now");
+      NodeAssert.equal(again.status, 1, again.stdout + again.stderr);
+      NodeAssert.match(
+        again.stderr,
+        new RegExp(`already rolled back from ${C}; a person removes .*rollback\\.hold first`, "u"),
+      );
+      NodeAssert.equal(z.read.current(), `releases/${B}`);
+      NodeAssert.equal(z.read.started(), B);
+    } finally {
+      z.done();
+    }
+  },
+);
+
+NodeTest.test("roll_back --from <sha> goes back only from that release", host, async () => {
+  const z = await zone({ [A]: {}, [B]: {} });
+  try {
+    z.live(A);
+    NodeAssert.equal(z.run(`switch_to ${B}`).status, 0);
+    const wrong = z.run(`roll_back --now --from ${A}`);
+    NodeAssert.equal(wrong.status, 1, wrong.stdout + wrong.stderr);
+    NodeAssert.match(wrong.stderr, /current is 222222222222, not 111111111111 \(--from\)/u);
+    NodeAssert.equal(z.read.current(), `releases/${B}`);
+    NodeAssert.ok(!NodeFS.existsSync(z.at("opt", "rollback.hold")), "refused, it holds nothing");
+    NodeAssert.equal(z.run("roll_back --from main").status, 2);
+    // An empty or missing operand is refused, never read as no --from.
+    for (const args of ['--now --from ""', "--now --from"]) {
+      const empty = z.run(`roll_back ${args}`);
+      NodeAssert.equal(empty.status, 2, `${args}: ${empty.stdout}${empty.stderr}`);
+      NodeAssert.match(empty.stderr, /--from: a release's sha after it/u);
+    }
+    NodeAssert.equal(z.read.current(), `releases/${B}`);
+    const right = z.run(`roll_back --now --from ${B}`);
+    NodeAssert.equal(right.status, 0, right.stdout + right.stderr);
+    NodeAssert.equal(z.read.current(), `releases/${A}`);
+  } finally {
+    z.done();
+  }
+});
 
 NodeTest.test(
   "no rollback where the release before has no snapshot to put back or compare",
@@ -626,8 +694,12 @@ NodeTest.test(
       const back = z.run("roll_back");
       NodeAssert.equal(back.status, 0, back.stdout + back.stderr);
       NodeAssert.equal(z.read.current(), `releases/${A}`);
-      // And a rollback from A doesn't go to C, which was gone back from, nor to B.
+      // And a rollback from A doesn't go to C, which was gone back from, nor to B (the hold, which refuses first, set
+      // aside for it: the history's answer is what this asks).
+      const hold = z.at("opt", "rollback.hold");
+      NodeFS.renameSync(hold, `${hold}.aside`);
       const again = z.run("roll_back");
+      NodeFS.renameSync(`${hold}.aside`, hold);
       NodeAssert.equal(again.status, 1);
       NodeAssert.match(
         again.stderr,
@@ -1544,7 +1616,7 @@ NodeTest.test(
       waiting = Number(NodeFS.readFileSync(z.at("state/supervisor"), "utf8"));
       const started = z.run('systemctl start "$ZONE_UNIT" && answers');
       NodeAssert.equal(started.status, 0, started.stdout + started.stderr);
-      NodeAssert.throws(() => process.kill(waiting, 0), "the supervisor that waited is gone");
+      NodeAssert.ok(!running(waiting), "the supervisor that waited is gone");
     } finally {
       // Ended here too, so a failing run leaves nothing behind.
       if (waiting > 0) {

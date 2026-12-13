@@ -2,15 +2,8 @@
 // its pull request opened, its CI and reviews taken in rounds, each change checked before it is pushed, then a person
 // handed it to merge. It uses the globals a workflow file is handed (T3, Effect, Schema, Option), so only a workflow
 // imports it; loop.mjs holds the logic node --test reaches.
-import {
-  ciBrief,
-  failingChecks,
-  headRefusal,
-  openBrief,
-  prRefusal,
-  pushBrief,
-  reviewBrief,
-} from "./loop.mjs";
+import { ciBrief, failingChecks, headRefusal, openBrief, prRefusal, reviewBrief } from "./loop.mjs";
+import { pushBranch } from "./worktree.mjs";
 
 const ROUNDS = 3;
 
@@ -22,10 +15,15 @@ const WebAddress = Schema.String.check(
 );
 
 /**
- * Delivers `head`, which the checks passed, from `branch` into `base`: `thread`'s agent pushes and opens the pull
- * request in `origin`, with `body` if given, then takes its CI and reviews, `checks(n)` checking each change first.
+ * Delivers `head`, which the checks passed, from `branch` into `base`: the workflow pushes it and `thread`'s agent opens
+ * the pull request in `origin`, with `body` if given, then takes its CI and reviews, `checks(n)` checking each change.
  * `beforeTurn(turn, seen)` may refuse a turn, saying why; `seen` is what CI just failed. `retry` is for every turn. It
  * returns how it ended, the pull request, the head last tested, the rounds and the questions it asked.
+ */
+/**
+ * @param {{ project: string, branch: string, base: string, head: string, thread: WorkflowThread, origin: { readonly host: string, readonly repository: string }, reviewWaitMinutes: number, body?: string | undefined }} input
+ * @param {{ checks: (n: number) => Effect.Effect<{ readonly status: string, readonly reason: string, readonly head: string | null }, WorkflowFailure, WorkflowContext>, beforeTurn?: ((turn: string, seen?: Readonly<Record<string, ReadonlyArray<string>>>) => Effect.Effect<string | null, WorkflowFailure, WorkflowContext>) | undefined, retry?: boolean | undefined }} options
+ * @returns {Effect.Effect<{ status: "ready" | "failed" | "broken" | "closed", pr: string | null, head: string, rounds: number, asks: number, reason: string }, WorkflowFailure, WorkflowContext>}
  */
 export function deliver(
   { project, branch, base, head, thread, origin, reviewWaitMinutes, body },
@@ -50,8 +48,25 @@ export function deliver(
         ),
       );
 
+    // The workflow pushes each commit the checks passed, never forced: an agent in a project's microVM has no
+    // credentials to push with. A branch that holds no commit of its own has nothing to deliver.
+    const push = (name, commit) =>
+      Effect.gen(function* () {
+        const pushed = yield* step.try(
+          name,
+          { returns: Schema.NullOr(Schema.String) },
+          Effect.promise(() => pushBranch({ project, branch, commit })),
+        );
+        if (pushed.outcome === "failed") {
+          return end("broken", `the branch couldn't be pushed: ${pushed.reason}`);
+        }
+        return pushed.value === null ? end("failed", `${branch} holds no commit of its own`) : null;
+      });
+
     const notOpened = yield* refusal("open");
     if (notOpened !== null) return end("failed", notOpened);
+    const notPushed = yield* push("push", at);
+    if (notPushed !== null) return notPushed;
     const opened = yield* agent.try("open", {
       thread,
       ...once,
@@ -128,17 +143,8 @@ export function deliver(
       const verdict = yield* checks(rounds + 1);
       if (verdict.status !== "passed") return end(verdict.status, verdict.reason);
       at = verdict.head;
-      const notPushed = yield* refusal(`push/${rounds}`);
-      if (notPushed !== null) return end("failed", notPushed);
-      const pushed = yield* agent.try(`push/${rounds}`, {
-        thread,
-        ...once,
-        brief: pushBrief({ branch, head: at }),
-        timeout: "1 hour",
-      });
-      if (pushed.outcome === "failed") {
-        return end("broken", `the agent couldn't push: ${pushed.reason}`);
-      }
+      const unpushed = yield* push(`push/${rounds}`, at);
+      if (unpushed !== null) return unpushed;
       const pushing = yield* own(`push/${rounds}/check`, at);
       if (pushing.outcome === "failed") {
         return end("broken", `the pull request couldn't be read: ${pushing.reason}`);

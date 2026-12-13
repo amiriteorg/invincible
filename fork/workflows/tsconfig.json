@@ -1,0 +1,16 @@
+{
+  // The fork's workflows, which the server loads at runtime with its API as globals (types/globals.ts): checked here
+  // against the server's own types, by `fork/upstream-merge.sh --check`. Their JavaScript helpers in lib/ are read for
+  // their types (JSDoc where inference can't tell), not checked.
+  "extends": "../../apps/server/tsconfig.json",
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": false,
+    // No Effect language-service rules: they hold the server's own code to its style, and some can't apply to a file
+    // that is handed its API as globals and may import nothing of Effect's, such as FileSystem for node:fs.
+    "plugins": []
+  },
+  "include": ["*.ts", "lib/*.ts", "types/*.ts"],
+  // TODO: bot.ts joins the check once lib/bot.d.mts (#145's, for BotsService) declares all that bot.ts imports from it.
+  "exclude": ["*.test.ts", "bot.ts"]
+}

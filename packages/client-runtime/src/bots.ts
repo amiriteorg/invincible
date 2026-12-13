@@ -116,6 +116,8 @@ export interface BotFormDraft {
         readonly options?: BotRecord["agent"]["options"];
       }
     | undefined;
+  /** The record's tools, kept as they were: the form doesn't edit them, and an empty list means no servers. */
+  readonly tools?: BotRecord["tools"];
 }
 
 export function emptyBotDraft(initial: {
@@ -154,6 +156,7 @@ export function draftFromBotRecord(record: BotRecord): BotFormDraft {
       model: record.agent.model,
       ...(record.agent.options !== undefined ? { options: record.agent.options } : {}),
     },
+    ...(record.tools !== undefined ? { tools: record.tools } : {}),
   };
 }
 
@@ -253,6 +256,7 @@ export function botDraftToRecordInput(
       deliver: draft.deliver,
       budget: { taskUsd, dayUsd },
       listen: draft.listen,
+      ...(draft.tools !== undefined ? { tools: draft.tools } : {}),
     },
   };
 }
@@ -298,4 +302,53 @@ export function botsListRefreshSignature(live: {
     .map((run) => `${run.runId}:${run.status}:${run.endedAt ?? ""}:${run.updatedAt}`)
     .join("|");
   return `${live.definition?.revision ?? 0}:${activeSignature}`;
+}
+
+/**
+ * Whether a failed `bots.list` means the server predates the Bots RPC. Its auth layer refuses an unknown method
+ * before routing could, so both refusals mean "update the server", which no retry fixes.
+ */
+/** A save `bots.set` refused because the bot changed, or was deleted, since the editor opened it: reload, don't retry. */
+export function isStaleBotSave(failure: unknown): boolean {
+  return (
+    typeof failure === "object" &&
+    failure !== null &&
+    (failure as { readonly _tag?: unknown })._tag === "BotsRequestError" &&
+    (failure as { readonly stale?: unknown }).stale === true
+  );
+}
+
+export function botsUnsupportedByServer(error: string): boolean {
+  return /Unknown request tag: bots\.list|RPC method bots\.list has no declared authorization scope/u.test(
+    error,
+  );
+}
+
+/**
+ * What `bots.list` derives `ceilingInstanceIds` from: each provider's instance and driver, and an ACP instance's source
+ * and agent. A change means a fetched list's value is stale, so clients refresh `bots.list` when this changes.
+ */
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+export function botsCeilingSignature(
+  config: {
+    readonly providers: ReadonlyArray<{ readonly instanceId: string; readonly driver: string }>;
+    readonly settings: {
+      readonly providerInstances: Readonly<
+        Record<string, { readonly config?: unknown } | undefined>
+      >;
+    };
+  } | null,
+): string {
+  if (config === null) return "";
+  return [...config.providers]
+    .map((provider) => {
+      const instanceConfig = config.settings.providerInstances[provider.instanceId]?.config;
+      const source = isPlainRecord(instanceConfig) ? String(instanceConfig.source ?? "") : "";
+      const agentId = isPlainRecord(instanceConfig) ? String(instanceConfig.agentId ?? "") : "";
+      return `${provider.instanceId}:${provider.driver}:${source}:${agentId}`;
+    })
+    .sort()
+    .join("|");
 }

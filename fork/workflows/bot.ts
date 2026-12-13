@@ -41,6 +41,7 @@ import {
   projectBotTag,
   projectTag,
   questionAsk,
+  placeBot,
   readBot,
   releaseClaim,
   replyBrief,
@@ -122,6 +123,8 @@ const Bot = Schema.Struct({
     dayUsd: Schema.Number,
   }),
   listen: Schema.Boolean,
+  // The MCP servers its tasks get, by name; absent, the project's own (BOTS.md, "Tools").
+  tools: Schema.optionalKey(Schema.Struct({ mcp: Schema.Array(Schema.String) })),
 });
 const Spent = Schema.Struct({ pricedUsd: Schema.Number, unpriced: Schema.Boolean });
 const Day = Schema.Struct({
@@ -131,6 +134,14 @@ const Day = Schema.Struct({
 });
 // A task's thread, listed with the day its spend goes to, from before its work starts until onEnd has counted it.
 const Listed = Schema.Struct({ day: Schema.String, thread: Thread });
+// Where a run goes: a machine ("here", or a linked one's environment id) and why, or why it can't go anywhere.
+const Placement = Schema.Struct({
+  machine: Schema.optional(Schema.String),
+  label: Schema.optional(Schema.String),
+  reason: Schema.optional(Schema.String),
+  refused: Schema.optional(Schema.String),
+  projectPath: Schema.optional(Schema.NullOr(Schema.String)),
+});
 const Memory = Schema.Array(Schema.String);
 const Merged = Schema.Struct({
   added: Schema.Number,
@@ -191,9 +202,37 @@ const roomKey = (project: string) => `rooms/${project}`;
 const roomEntry = (project: string) => store.entry(roomKey(project), Schema.Unknown);
 const botKey = (name: string) => `bots/${name}`;
 const memoryKey = (name: string) => `bots/${name}/memory`;
+// Set by the server when it creates a bot and kept across edits: a recreated bot of the same name is a new generation.
+const generationKey = (name: string) => `bots/${name}/generation`;
+const readGeneration = (raw: Option.Option<unknown>) => {
+  const value = Option.getOrNull(raw);
+  return typeof value === "string" ? value : null;
+};
 const dayKey = (name: string, day: string) => `bots/${name}/spent/${day}`;
 const listedKey = (name: string, runId: string) => `bots/${name}/threads/${runId}`;
 // A task's worktree, beside the workflows folder as the PR loop's and the team's are: in the home, by default.
+/** Where the bot's run goes, from the machines it could go to (BOTS.md, "Placement"): never here by default. */
+const placementOf = (bot: Parameters<typeof placeBot>[0], project: string) =>
+  (typeof threads.machines === "function"
+    ? threads.machines({ project, instanceId: bot.agent.instanceId })
+    : Effect.fail({ reason: "this server can't read its machines" })
+  ).pipe(
+    Effect.map((candidates) => {
+      const placed = placeBot(bot, candidates);
+      if (placed.refused !== undefined) return { refused: placed.refused };
+      return {
+        machine: placed.machine,
+        label: placed.label,
+        reason: placed.reason,
+        projectPath:
+          candidates.find((candidate) => candidate.machine === placed.machine)?.projectPath ?? null,
+      };
+    }),
+    Effect.catch((error: { readonly reason: string }) =>
+      Effect.succeed({ refused: `@${bot.name}'s run has nowhere to go: ${error.reason}` }),
+    ),
+  );
+
 const botFolder = (runId: string) => NodePath.join(import.meta.dirname, "..", "bots", runId);
 // A thread whose usage can't be read is counted as unpriced, never as $0.
 const UNREAD = { pricedUsd: 0, costUsd: null };
@@ -247,7 +286,7 @@ type Opened = { url: string } | { failed: string };
 const bot = workflow(
   "bot",
   {
-    version: 3,
+    version: 4,
     payload: BotPayload,
     returns: BotResult,
     asks: {
@@ -301,6 +340,10 @@ const bot = workflow(
           room: Schema.NullOr(Thread),
           projectTag: Schema.String,
           peers: Schema.Array(Schema.String),
+          // Absent in a run recorded before generations; its memory then checks the project alone.
+          generation: Schema.optionalKey(Schema.NullOr(Schema.String)),
+          // Where the run goes (BOTS.md, "Placement"), decided here once; absent in a run recorded before, which is here.
+          placement: Schema.optionalKey(Schema.NullOr(Placement)),
         }),
       },
       Effect.gen(function* () {
@@ -335,10 +378,19 @@ const bot = workflow(
           room,
           projectTag: projectTag(payload.project),
           peers: peersOf(entries, payload.project, name, chain),
+          generation: readGeneration(yield* store.entry(generationKey(name), Schema.Unknown).get),
+          placement: botRecord === null ? null : yield* placementOf(botRecord, payload.project),
         };
       }),
     );
-    yield* tags(["bot", `bot:${name}`, read.projectTag, projectBotTag(read.projectTag, name)]);
+    yield* tags([
+      "bot",
+      `bot:${name}`,
+      read.projectTag,
+      projectBotTag(read.projectTag, name),
+      // Where it went (BOTS.md, "Placement"): "machine:here", or a linked machine's environment id.
+      ...(read.placement?.machine === undefined ? [] : [`machine:${read.placement.machine}`]),
+    ]);
     const report = (text: string) =>
       read.room === null
         ? Effect.succeed(false)
@@ -367,6 +419,8 @@ const bot = workflow(
     let listed: typeof Listed.Type | null = null;
     let cost: typeof Spent.Type | null = null;
     let ceiling: number | null = null;
+    // Where the run went, when that's a linked machine: said in every report it makes.
+    let placedNote: string | null = null;
     const counted = Effect.gen(function* () {
       if (listed === null || cost !== null) return cost;
       cost = yield* step("spent", { returns: Spent }, countSpent(name, run.id, listed));
@@ -390,6 +444,7 @@ const bot = workflow(
         const answer = more.answer ?? null;
         const memory = more.memory ?? null;
         const notes = [
+          ...(placedNote === null ? [] : [placedNote]),
           ...(more.notes ?? []).filter((note): note is string => note !== null),
           ...(memory === null ? [] : memoryNotes(memory)),
         ];
@@ -420,6 +475,17 @@ const bot = workflow(
     const lineageProblem = validateHandoffPayload({ name, from: payload.from, hop, chain });
     if (lineageProblem !== null) {
       return yield* finish("refused", lineageProblem, { notes: [fromNote] });
+    }
+    // Where it runs (BOTS.md, "Placement"); a run recorded before placement has none, and runs here.
+    const placement = read.placement ?? null;
+    if (placement?.refused !== undefined) {
+      return yield* finish("refused", placement.refused, { notes: [fromNote] });
+    }
+    const elsewhere =
+      placement?.machine !== undefined && placement.machine !== "here" ? placement : null;
+    if (elsewhere !== null) {
+      placedNote = `Ran on ${elsewhere.label}: ${elsewhere.reason}.`;
+      yield* title(`${botTitle(name, payload.text, payload.from)} · on ${elsewhere.label}`);
     }
 
     // The day's cap (BOTS.md, "Spend"): at or past it, or not known to be under it, the bot asks and waits.
@@ -455,19 +521,27 @@ const bot = workflow(
     // config, whose lock two of them would collide on; and one at a time a project, in the pool the PR loop's and the
     // team's worktrees are made in too, so neither fetches nor git's `worktree add` (which another git process can meet
     // half-made) race.
-    const made = yield* within(
-      worktreePool(own.project),
-      { limit: 1 },
-      step.try(
-        "worktree",
-        { returns: Schema.Boolean },
-        Effect.promise(() =>
-          addWorktree({ project: own.project, path, branch, base: own.base, track: false }).then(
-            () => true,
-          ),
-        ),
-      ),
-    );
+    const made =
+      // On a linked machine, the task's thread makes its worktree there.
+      elsewhere !== null
+        ? ({ outcome: "done" } as const)
+        : yield* within(
+            worktreePool(own.project),
+            { limit: 1 },
+            step.try(
+              "worktree",
+              { returns: Schema.Boolean },
+              Effect.promise(() =>
+                addWorktree({
+                  project: own.project,
+                  path,
+                  branch,
+                  base: own.base,
+                  track: false,
+                }).then(() => true),
+              ),
+            ),
+          );
     if (made.outcome === "failed") {
       return yield* finish("failed", `the worktree couldn't be made: ${made.reason}`, {
         notes: [fromNote, noCap],
@@ -504,9 +578,23 @@ const bot = workflow(
     // The task's thread opens with a short turn, and is listed before its work starts, so its spend reaches the day
     // however the run ends, a cancel included (onEnd). It is tried once: a retry would be a thread nothing lists.
     const opened = yield* agent.try("thread", {
-      project: own.project,
-      workspace: { type: "existing_worktree", worktreePath: path, branch },
+      ...(elsewhere === null
+        ? {
+            project: own.project,
+            workspace: { type: "existing_worktree" as const, worktreePath: path, branch },
+          }
+        : {
+            project: elsewhere.projectPath ?? own.project,
+            environment: elsewhere.machine,
+            workspace: {
+              type: "worktree" as const,
+              baseRef: own.base,
+              branch,
+              startFromOrigin: true,
+            },
+          }),
       model: modelFor(own.agent, ceiling ?? undefined),
+      ...(own.tools === undefined ? {} : { mcpServers: own.tools.mcp }),
       retry: false,
       title: botTitle(name, payload.text, payload.from),
       brief: openerBrief(name),
@@ -643,6 +731,14 @@ const bot = workflow(
               ? (liveRaw as { readonly project: string }).project
               : null;
           if (liveProject === null || !sameProject(liveProject, payload.project)) {
+            return { added: 0, forgotten: 0, dropped: [], refused: [] };
+          }
+          // A bot deleted and recreated under the same name and project is another bot: its generation differs.
+          if (
+            read.generation !== undefined &&
+            readGeneration(yield* store.entry(generationKey(name), Schema.Unknown).get) !==
+              read.generation
+          ) {
             return { added: 0, forgotten: 0, dropped: [], refused: [] };
           }
           // Applied once for the run: a step run again finds its run among those the memory applied (BOTS.md, "Memory").
