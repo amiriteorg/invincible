@@ -141,7 +141,8 @@ describe("MessagesTimeline follow at the end (fork diagnostics)", () => {
 // once) goes at once: a smooth scroll that far outlasts upstream's 1 s wait on CI's GPU-less Linux.
 describe("MessagesTimeline follow while working (fork)", () => {
   const setUp = async (runId: RunId) => {
-    const props = { ...baseProps(), isWorking: true };
+    const ready = Promise.withResolvers<void>();
+    const props = { ...baseProps(), isWorking: true, onListReady: () => ready.resolve() };
     const container = document.createElement("div");
     container.style.cssText =
       "height: min(600px, 100vh); width: 900px; display: flex; flex-direction: column;";
@@ -158,7 +159,10 @@ describe("MessagesTimeline follow while working (fork)", () => {
     );
     const viewport = props.listRef.current!.getScrollableNode()!;
     const distance = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
-    await vi.waitFor(() => expect(distance()).toBeLessThan(2));
+    // The list's first scroll done, and an end scroll of the test's own finished: a scroll the list started while
+    // mounting and never confirmed would otherwise take the measured step over at once.
+    await ready.promise;
+    await props.listRef.current!.scrollToEnd({ animated: false });
     const scrolls = vi.spyOn(viewport, "scrollTo");
     const add = (text: string) =>
       screen.rerender(

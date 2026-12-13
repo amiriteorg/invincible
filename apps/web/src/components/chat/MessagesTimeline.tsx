@@ -357,6 +357,8 @@ interface MessagesTimelineProps {
   onViewportAttach?: (viewport: TimelineViewport) => () => void;
   /** The footer's content grew, such as a new queued turn or status line. */
   onFooterGrow?: () => void;
+  /** Fork: the list's layout and first scroll are done (legend-list's onReady), each time the list starts afresh. */
+  onListReady?: () => void;
   findOpen?: boolean;
   hideEmptyPlaceholder?: boolean;
   keeperlessRoom?: boolean;
@@ -469,6 +471,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   liveFollowEnabled,
   onViewportAttach,
   onFooterGrow,
+  onListReady,
   hideEmptyPlaceholder = false,
   keeperlessRoom = false,
   emptyPlaceholderInset,
@@ -1712,6 +1715,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     const state = list?.getState?.();
     if (maintainScrollAtEnd !== false && opensAtEnd && list && state && !state.isFollowingEnd)
       void list.scrollToEnd({ animated: false });
+    onListReady?.();
   };
   const handleListReadyStable = useStableCallback(handleListReady);
 
