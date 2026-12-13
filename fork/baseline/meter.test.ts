@@ -128,7 +128,7 @@ NodeTest.test(
 function route(
   t: NodeTest.TestContext,
   args: string[],
-  { runs = "[]", driver = "", baseline = false, at = "" } = {},
+  { runs = "[]", driver = "", baseline = false, at = "", readyAfter = 0 } = {},
 ) {
   const root = at || NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "inv-meter-route-"));
   const bin = NodePath.join(root, "bin");
@@ -150,7 +150,14 @@ function route(
         mode: 0o755,
       },
     );
-  stub("curl", `case "$*" in *runs*) echo '{"runs": ${runs}}' ;; *) echo '{}' ;; esac`);
+  // The proxy as it restarts: its control socket answers a status call only after readyAfter refused ones.
+  const tries = NodePath.join(root, "status-tries");
+  NodeFS.writeFileSync(tries, "0");
+  stub(
+    "curl",
+    `case "$*" in *runs*) echo '{"runs": ${runs}}' ;; *status*) n=$(($(cat '${tries}') + 1)); echo $n > '${tries}'; [ $n -gt ${readyAfter} ] || { echo "curl: (7) Failed to connect" >&2; exit 7; }; echo '{}' ;; *) echo '{}' ;; esac`,
+  );
+  stub("sleep", "exit 0");
   stub("pgrep", driver ? `case "$*" in *'${driver}'*) exit 0 ;; esac; exit 1` : "exit 1");
   stub(
     "systemctl",
@@ -245,6 +252,22 @@ NodeTest.test(
       );
       NodeAssert.doesNotMatch(refused.calls(), /systemctl restart/u);
     }
+  },
+);
+
+// systemd counts the proxy started before it listens: a check straight after the restart met a socket not there yet.
+NodeTest.test(
+  "the meter's route waits for the proxy to answer after each restart, and fails if it never does",
+  (t) => {
+    const moved = route(t, ["--yes"], { readyAfter: 3 });
+    NodeAssert.equal(moved.status, 0, moved.stderr);
+    NodeAssert.equal(moved.calls().match(/^curl .*status$/gmu)?.length, 4);
+    const back = route(t, ["--rollback", "--yes"], { at: moved.root, readyAfter: 3 });
+    NodeAssert.equal(back.status, 0, back.stderr);
+    NodeAssert.equal(back.calls().match(/^curl .*status$/gmu)?.length, 8, "the rollback waits too");
+    const never = route(t, ["--yes"], { readyAfter: 1000 });
+    NodeAssert.equal(never.status, 1);
+    NodeAssert.match(never.stderr, /doesn't answer on its control socket/u);
   },
 );
 
