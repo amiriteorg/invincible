@@ -107,10 +107,16 @@ Each harness reports cost its own way: IA from its transcripts, Claude Code from
   before any arm ran. It applies to all 21 windows alike, the 14 that passed included, and the same draw stands.
 - **N is final:** whatever N the validation under this rule leaves is the held-out N. Under 15 tasks, or under 3 in a
   stratum, the report is `development-only`, and no further rule change follows.
+- **The outcome** (root copy of bce80816df, `--out 20261213T004545Z`, 13 Dec 00:45 UTC onwards): N = 15, 9 `files` and
+  6 `shared`, exactly decision 3's minimum. 19 windows passed the step rule; ho-fork-26-30 (#27) and ho-fork-131-134
+  (#134) didn't. Of the 19, four left on TEAM-BENCH.md's rule that a group's union must pass on the reference, each
+  with one test failing there walled in all three runs: ho-ia-76-82, ho-ia-102-108, ho-fork-32-36 and ho-fork-138-140.
+  The split lists all six under `excluded`, with validation's reasons.
 
 **What validation under the first rule found** (root copy of f655ef96ce, `--out 20261210T083501Z`, the fork windows
-12 Dec 21:56–22:02 UTC, the IA windows after, 1 h 15): all 10 IA windows and 4 of 11 fork windows passed (ho-fork-32-36,
-60-61, 71-75 and 135-136), so N was 14 (10 `files`, 4 `shared`), under decision 3's 15. 7 fork windows left with "its
+12 Dec 21:56–22:02 UTC, the IA windows after, 1 h 15): all 10 IA windows and 4 of 11 fork windows passed the step rule (ho-fork-32-36,
+60-61, 71-75 and 135-136). That was read as N = 14 at the time, but the reference rule (above) already left out
+ho-ia-76-82, ho-ia-102-108 and ho-fork-32-36, so N was 11 (7 `files`, 4 `shared`), under decision 3's 15 either way. 7 fork windows left with "its
 change makes none of the window's tests pass": 18-19 (#18, #24), 26-30 (#27), 82-85 (#83), 118-121 (#118), 131-134
 (#134), 138-140 (#138) and 141-142 (#141).
 

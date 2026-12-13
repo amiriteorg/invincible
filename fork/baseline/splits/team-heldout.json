@@ -185,7 +185,14 @@
       "top2": 0.986
     }
   ],
-  "excluded": {},
+  "excluded": {
+    "ho-ia-76-82": "1 of its tests fail on the reference, walled: test/traps.test.ts > the trap runner, end to end > runs an arm from a git ref as a worktree sharing node_modules, removed afterwards",
+    "ho-ia-102-108": "1 of its tests fail on the reference, walled: test/traps.test.ts > the trap runner, end to end > runs an arm from a git ref as a worktree sharing node_modules, removed afterwards",
+    "ho-fork-26-30": "#27: its change makes none of its own versions of the window's tests pass",
+    "ho-fork-32-36": "1 of its tests fail on the reference, walled: fork/rebrand.test.ts > the home link the brand makes is called by the name as it is shown, in English and in every catalog",
+    "ho-fork-131-134": "#134: its change makes none of its own versions of the window's tests pass",
+    "ho-fork-138-140": "1 of its tests fail on the reference, walled: fork/rebrand.test.ts > the home link the brand makes is called by the name as it is shown, in English and in every catalog"
+  },
   "excludedPrs": [
     "invincible#41",
     "invincible#42",
@@ -228,24 +235,18 @@
   ],
   "tasks": [
     "ho-fork-118-121",
-    "ho-fork-131-134",
     "ho-fork-135-136",
-    "ho-fork-138-140",
     "ho-fork-141-142",
     "ho-fork-18-19",
-    "ho-fork-26-30",
-    "ho-fork-32-36",
     "ho-fork-60-61",
     "ho-fork-71-75",
     "ho-fork-82-85",
-    "ho-ia-102-108",
     "ho-ia-11-12",
     "ho-ia-13-15",
     "ho-ia-38-37",
     "ho-ia-40-42",
     "ho-ia-48-47",
     "ho-ia-60-61",
-    "ho-ia-76-82",
     "ho-ia-87-97",
     "ho-ia-95-101"
   ]
