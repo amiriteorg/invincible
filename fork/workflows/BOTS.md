@@ -303,7 +303,8 @@ wall isn't a sandbox, though: an agent with a full-access shell can still edit t
 A run goes to one machine, chosen once when it starts and kept in its record, so a run picked up again stays there:
 here (the machine whose workflow runs it) or a linked machine. `placeBot` (`lib/bot.mjs`) decides, from what the machines
 already say over their links (Your machines, their room as `t3_environment_read` reports it, their projects and
-agents). Nothing new leaves them.
+agents), each linked machine read within a time limit: one that doesn't answer in time is "not reachable (timed out)".
+Nothing new leaves them.
 
 - **Pinned** (`machine`): only that machine. When it doesn't qualify, or is no longer linked, the run is refused with
   the reason.

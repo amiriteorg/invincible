@@ -105,6 +105,8 @@ NodeTest.test("auto picks the machine with the most room, and here on a tie", ()
 NodeTest.test("each hard filter refuses a machine with its reason", () => {
   const cases: ReadonlyArray<readonly [Partial<Candidate>, RegExp]> = [
     [{ reachable: false }, /not reachable/u],
+    // Why, when the reading of it says.
+    [{ reachable: false, unreachable: "timed out" }, /^not reachable \(timed out\)$/u],
     [{ hasProject: false }, /doesn't have the project/u],
     [{ hasAgent: false }, /doesn't have agent "ia"/u],
     [{ room: room(1, 8, 99, 100, { memory: "severe" }) }, /memory pressure is severe/u],

@@ -233,7 +233,9 @@ const PRESSURES = ["memory", "cpu", "io", "disk"];
  * machine the run's workflow is on, so what a link has to say of another one (its wall, its spend) holds there anyway.
  */
 function placementProblem(bot, candidate, pinned, linkedDelivery) {
-  if (!candidate.reachable) return "not reachable";
+  if (!candidate.reachable) {
+    return candidate.unreachable ? `not reachable (${candidate.unreachable})` : "not reachable";
+  }
   if (!candidate.hasProject) return "doesn't have the project";
   if (!candidate.hasAgent) return `doesn't have agent "${bot.agent.instanceId}"`;
   if (bot.runsOn !== undefined) {
