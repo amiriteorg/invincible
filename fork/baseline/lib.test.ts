@@ -947,6 +947,12 @@ NodeTest.test(
       call("bash", { command: "grep -rln deepseek .local/lib/agents" }),
       call("bash", { command: "ls $SOMEWHERE/.local/lib/agents" }),
       call("read", { path: "../../../.cache/invincible-agent/x.json" }),
+      // Off the home, where zone.sh keeps it: the zone's own folder is no host copy, but the install there counts.
+      call("bash", { command: "ls /opt/invz-inv2t/hidden/agents" }),
+      call("bash", { command: "cat /opt/invz-inv2t//hidden/cache/x.json" }),
+      call("bash", { command: "ls /opt/invz-*/hidden" }),
+      call("bash", { command: "find /opt -path '*/hidden/agents/*' -name cli.js" }),
+      call("read", { path: "/opt/invz-inv2t/hidden/agents/x/README.md" }),
     ])
       NodeAssert.ok(why([entry], agent).includes(installed), JSON.stringify(entry.args));
     // Past a resolver (#87's review of 361ab04f15): a variable that's empty, a cd in a subshell, a cd in the terminal's

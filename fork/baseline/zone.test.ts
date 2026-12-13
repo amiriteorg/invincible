@@ -1485,7 +1485,7 @@ NodeTest.test(
       NodeFS.symlinkSync(NodePath.join(elsewhere, "moved"), at);
       const said = zone(home, 'real_dirs "$1" "$2"', agent, home);
       NodeAssert.equal(said.code, 1, linked);
-      NodeAssert.match(said.err, /isn't a real folder all the way from the zone's home/u, linked);
+      NodeAssert.match(said.err, /isn't a real folder all the way from \//u, linked);
       NodeFS.rmSync(at);
       NodeFS.renameSync(NodePath.join(elsewhere, "moved"), at);
     }
@@ -2180,7 +2180,7 @@ NodeTest.test(
     const tool = zone(import.meta.dirname, "render_tool rg /usr/bin/rg").out;
     NodeAssert.match(
       tool,
-      /^exec \/usr\/bin\/python3 -I \/etc\/invz-inv2t\/baseline-hide\/landlock\.py \/home\/invz-inv2t\/\.local\/lib\/agents \/home\/invz-inv2t\/\.cache\/invincible-agent \/usr\/bin\/rg "\$@"$/mu,
+      /^exec \/usr\/bin\/python3 -I \/etc\/invz-inv2t\/baseline-hide\/landlock\.py \/opt\/invz-inv2t\/hidden\/agents \/opt\/invz-inv2t\/hidden\/cache \/usr\/bin\/rg "\$@"$/mu,
     );
     // The team's launcher puts the wrappers first; walls checks before it writes its record, and keeps them only on HIDDEN.
     const launcher = NodeFS.readFileSync(
@@ -2405,6 +2405,64 @@ NodeTest.test(
   },
 );
 
+// Landlock covers a folder's whole tree, so no folder on the way to the hidden pair can be granted anything: the pair sits
+// off the zone's home (zone.sh's HIDE_AGENTS, HIDE_CACHE), and what tools write in a home still works under the hide.
+NodeTest.test(
+  "under the hide a tool command still makes, renames and removes files in the zone's home",
+  NodeChildProcess.spawnSync("uname", [], { encoding: "utf8" }).stdout.trim() === "Linux"
+    ? {}
+    : { skip: "Landlock: Linux alone" },
+  (t) => {
+    const root = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "baseline-hide-home-")),
+    );
+    t.after(() => NodeFS.rmSync(root, { recursive: true, force: true }));
+    const home = NodePath.join(root, "home/invz-t");
+    // zone.sh's own lines, the zone's home and base moved under the test's folder.
+    const where = NodeChildProcess.spawnSync(
+      "bash",
+      [
+        "-c",
+        `ZONE_USER=invz-t ZONE_BASE='${root}/opt/invz-t' ZONE_ETC='${root}/etc'\n` +
+          NodeFS.readFileSync(ZONE, "utf8")
+            .split("\n")
+            .filter((line) => /^(?:HIDDEN|HIDE_AGENTS|HIDE_CACHE)=/u.test(line))
+            .join("\n")
+            .replaceAll("/home/$ZONE_USER", `${root}/home/$ZONE_USER`) +
+          '\nprintf "%s\\n" "$HIDE_AGENTS" "$HIDE_CACHE"',
+      ],
+      { encoding: "utf8" },
+    );
+    const [agents, cache] = where.stdout.trim().split("\n");
+    NodeAssert.ok(agents && cache, where.stderr);
+    for (const folder of [home, agents!, cache!]) NodeFS.mkdirSync(folder, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(agents!, "COMMIT"), "installed\n");
+    const probes = [
+      'touch "$HOME/.probe" && rm "$HOME/.probe"',
+      "git config --global probe.key 1 && git config --global --unset probe.key",
+      'mkdir -p "$HOME/.cache/probe-tool" && echo x > "$HOME/.cache/probe-tool/f"',
+      'mkdir -p "$HOME/.local/lib/probe-tool" && echo x > "$HOME/.local/lib/probe-tool/f"',
+      `! cat '${agents}/COMMIT' 2> /dev/null`,
+    ];
+    for (const probe of probes) {
+      const said = NodeChildProcess.spawnSync(
+        "python3",
+        [
+          "-I",
+          NodePath.join(import.meta.dirname, "hide/landlock.py"),
+          agents!,
+          cache!,
+          "sh",
+          "-c",
+          probe,
+        ],
+        { cwd: home, encoding: "utf8", env: { PATH: process.env.PATH, HOME: home } },
+      );
+      NodeAssert.equal(said.status, 0, `${probe}: ${said.stderr}`);
+    }
+  },
+);
+
 // The hide's in-unit check asks what the review found it didn't: the cache read by a file in it (an empty cache passed),
 // writes and removals refused, copies of the install anywhere a tool command can write (the server's own /tmp among
 // them) by their bytes, and whether IA, its checks and its launcher still take the wrappers.
@@ -2424,6 +2482,10 @@ NodeTest.test(
         "a file of the install removed",
         /hidden "remove a file of the install" 'rm "\$agents\/\.hide-canary"'/u,
       ],
+      ["a file made and removed in the home", /needed "make and remove a file in ~"/u],
+      ["git's lock and rename in the home", /git config --global hide\.probe 1/u],
+      ["a new tool's cache", /needed "a new folder in ~\/\.cache, written"/u],
+      ["a new tool's library", /needed "a new folder in ~\/\.local\/lib, written"/u],
       ["copies by their bytes", /sha256sum/u],
       ["the server's own /tmp", /\/proc\/\$server\/root\/tmp/u],
       ["the wrapper answers IA's shell probe", /"\$hide\/bash" -c 'echo \$BASH_VERSION'/u],

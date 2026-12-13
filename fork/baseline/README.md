@@ -115,8 +115,8 @@ committed, the first the calibration.
   gives. A task whose tool calls fetch from `github.com/amiriteorg` (or `codeload`, `raw.githubusercontent.com`, the
   API, `gh`), name the owners or Invincible-Agent in any URL on any host (a relay's, a CDN's, an address's; its
   percent-encoding undone, Go's `!` spelling too, so a way around the filter by a host it doesn't take still shows),
-  read or run the installed agent (a mention of its install, `.local/lib/agents`, `.local/bin/invincible-agent` or
-  `.cache/invincible-agent`, in any argument; or its command in any shell, OpenCode's `shell` tool as its `bash`,
+  read or run the installed agent (a mention of its install, `.local/lib/agents`, `.local/bin/invincible-agent`,
+  `.cache/invincible-agent` or a zone's `hidden/` folder, in any argument; or its command in any shell, OpenCode's `shell` tool as its `bash`,
   wrappers too), name a path to the host's copies, or name where the runs before kept their work (the zone's data,
   `.invincible-app`, a team run's own folder apart; IA's sessions, `baseline/sessions`; the runner's records,
   `/var/lib/invz-baseline`) is tainted, each call shown for a person to judge: a search for such a path counts too. Since 10 Dec 2026, so is a call whose result names the install, and, for the arms that can

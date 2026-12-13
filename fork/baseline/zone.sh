@@ -58,8 +58,11 @@ TEAM_AGENT=6a2a2a56407b60ca658852f71545728c0f148fcb
 # The hide (fork/baseline/hide/): its wrappers, first on a team arm's PATH, in a folder the zone reads (beside the
 # launcher; baseline/ is root's alone), what they hide, and what walls' check found of it.
 HIDE_DIR=$ZONE_ETC/baseline-hide
-HIDE_AGENTS=/home/$ZONE_USER/.local/lib/agents
-HIDE_CACHE=/home/$ZONE_USER/.cache/invincible-agent
+# The pair sits off the zone's home: Landlock covers a folder's tree, so no folder on the way to them gets a right, and a
+# home on the way would leave tools unable to write in it (git's lock and rename, ~/.cache/<tool>, pip --user).
+HIDDEN=$ZONE_BASE/hidden
+HIDE_AGENTS=$HIDDEN/agents
+HIDE_CACHE=$HIDDEN/cache
 HIDE_STATE=$ZONE_ETC/baseline/hide.state
 # What walls runs in the zone's mount namespace, as its user (fork/baseline/probe.sh, the runner's too).
 PROBE=$(cat "$HERE/probe.sh")
@@ -105,7 +108,7 @@ as_zone() {
 # a full commit beginning with those 12, listed and read as the zone's user (root never follows the zone's paths). Anything
 # else is refused, so the path is fixed text and hex alone wherever it goes.
 agent_dir() {
-  local agents=${1:-/home/$ZONE_USER/.local/lib/agents} found prefix commit
+  local agents=${1:-$HIDE_AGENTS} found prefix commit
   found=$(as_zone find "$agents" -mindepth 1 -maxdepth 1 -name 'invincible-agent-*-baseline' 2> /dev/null) || true
   if [ "$(grep -c . <<< "$found")" != 1 ] || [[ ! $found =~ ^$agents/invincible-agent-([0-9a-f]{12})-baseline$ ]]; then
     echo "not one installed agent named invincible-agent-<12 hex>-baseline in $agents: ${found:-none}" >&2
@@ -391,11 +394,11 @@ filter_dropin() {
   printf 'IPAddressDeny=%s\n' "$DOH_ADDRESSES"
 }
 
-# Whether every folder from the zone's home down to a path in it is a real one, no link among them, looked at as the zone's
-# user: hiding a link would hide where it points and leave the path open. real_dirs <path> [<the zone's home>]
+# Whether every folder from the zone's home (or another folder) down to a path in it is a real one, no link among them,
+# looked at as the zone's user: hiding a link would hide where it points and leave the path open. real_dirs <path> [<from>]
 real_dirs() {
   local path=$1 home=${2:-/home/$ZONE_USER} part found segment segments=() expected=()
-  case "$path" in "$home"/?*) ;; *) echo "$path isn't in the zone's home" >&2; return 1 ;; esac
+  case "$path" in "$home"/?*) ;; *) echo "$path isn't in $home" >&2; return 1 ;; esac
   part=$home
   IFS=/ read -r -a segments <<< "${path#"$home"/}"
   for segment in "${segments[@]}"; do
@@ -404,7 +407,7 @@ real_dirs() {
   done
   found=$(as_zone find "${expected[@]}" -maxdepth 0 -type d 2> /dev/null) || true
   [ "$found" = "$(printf '%s\n' "${expected[@]}")" ] \
-    || { echo "$path isn't a real folder all the way from the zone's home: a link on the way" >&2; return 1; }
+    || { echo "$path isn't a real folder all the way from $home: a link on the way" >&2; return 1; }
 }
 
 # Whether the host's /etc/resolv.conf is systemd-resolved's stub file, which the zone's walls replace with the resolver's.
@@ -685,11 +688,17 @@ render_tool() {
   printf '%s\n' "$template"
 }
 
+# hidden_dirs: the hidden pair, the zone's user's, in a folder of root's that no tool writes in.
+hidden_dirs() {
+  install -d -m 755 "$HIDDEN" \
+    && install -d -m 755 -o "$ZONE_USER" -g "$ZONE_USER" "$HIDE_AGENTS" "$HIDE_CACHE"
+}
+
 # install_hide: the helper and the wrappers (bash; rg where the machine has one, as IA's search runs it), root's, put in
 # whole by one rename. What they hide must be real folders, there before (the helper refuses a link or a missing one).
 install_hide() {
   local tool real
-  as_zone mkdir -p "$HIDE_CACHE" || return 1
+  hidden_dirs || return 1
   rm -rf "$HIDE_DIR.new"
   install -d -m 755 "$HIDE_DIR.new"
   install -m 644 "$HERE/hide/landlock.py" "$HIDE_DIR.new/landlock.py"
@@ -764,14 +773,17 @@ agent() {
   local commit=${1:-}
   [[ $commit =~ ^[0-9a-f]{40}$ ]] || { echo "agent <commit>: invincible-agent's commit, 40 hex digits" >&2; exit 1; }
   quiet
-  local build="/home/$ZONE_USER/.cache/invincible-agent/build-${commit:0:12}-baseline"
-  local dir="/home/$ZONE_USER/.local/lib/agents/invincible-agent-${commit:0:12}-baseline"
+  local build="$HIDE_CACHE/build-${commit:0:12}-baseline"
+  local dir="$HIDE_AGENTS/invincible-agent-${commit:0:12}-baseline"
+  hidden_dirs || exit 1
   # The build holds the agent's whole source and history, every later fix: it goes however this ends, and so does a
   # half-made install.
   as_zone sh -euc '
-    build=$1 dir=$2 commit=$3
+    build=$1 dir=$2 commit=$3 agents=$4
     trap '"'"'said=$?; rm -rf "$build"; [ "$said" = 0 ] || rm -rf "$dir"'"'"' EXIT
-    rm -rf "$build" "$HOME"/.local/lib/agents/invincible-agent-*-baseline
+    # Earlier installs here, and in the home of the zone, where they were before the hidden pair moved off it.
+    rm -rf "$build" "$agents"/invincible-agent-*-baseline "$HOME"/.local/lib/agents/invincible-agent-*-baseline \
+      "$HOME/.cache/invincible-agent"
     git clone --quiet https://github.com/amiriteorg/invincible-agent.git "$build/src"
     git -C "$build/src" -c advice.detachedHead=false checkout --quiet "$commit"
     [ "$(git -C "$build/src" rev-parse HEAD)" = "$commit" ]
@@ -788,7 +800,7 @@ agent() {
     npm audit signatures
     printf "%s\n" "$commit" > COMMIT
     node "$dir/node_modules/invincible-agent/dist/cli.js" --version
-  ' agent "$build" "$dir" "$commit"
+  ' agent "$build" "$dir" "$commit" "$HIDE_AGENTS"
   [ "$(agent_dir)" = "$dir $commit" ] || { echo "the install isn't the one agent folder it should be" >&2; exit 1; }
   echo "installed $dir"
 }
@@ -890,7 +902,7 @@ walls() {
   # A Claude Code or OpenCode batch: the installed agent hidden from the zone's unit too, so that no process of the zone's
   # shows it to a task's unit of the same user (its /proc/<pid>/root); hidden as the real folder it must be.
   if [ "$hidden" = yes ]; then
-    real_dirs "$agent" || exit 1
+    real_dirs "$agent" "$ZONE_BASE" || exit 1
     hide+=("$agent")
   fi
   # The team's tasks replay this fork's root scripts too, and root's installed commands are newer: hidden from the zone's
