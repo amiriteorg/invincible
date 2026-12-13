@@ -11,9 +11,11 @@ import {
   botsCeilingSignature,
   botsListRefreshSignature,
   botsUnsupportedByServer,
+  defaultRoomPrompt,
   draftFromBotRecord,
   emptyBotDraft,
   isStaleBotSave,
+  roomScheduleTitle,
 } from "./bots.ts";
 
 describe("client-runtime bots helpers", () => {
@@ -458,5 +460,22 @@ describe("where a bot's runs go, in the form", () => {
       "env-ultra",
       "env-ultra",
     ]);
+  });
+});
+
+describe("a scheduled message to a room", () => {
+  it("starts from the only listening bot's mention, or every listening bot's", () => {
+    expect(defaultRoomPrompt(["docs"])).toBe("@docs ");
+    expect(defaultRoomPrompt(["docs", "ship"])).toBe("@all ");
+    expect(defaultRoomPrompt([])).toBe("");
+  });
+
+  it("is named Room: and its message's first line, cut to 60 characters", () => {
+    expect(roomScheduleTitle("@docs check the README")).toBe("Room: @docs check the README");
+    expect(roomScheduleTitle("  @all \n second line")).toBe("Room: @all");
+    expect(roomScheduleTitle("")).toBe("Room:");
+    const long = roomScheduleTitle(`@docs ${"a".repeat(80)}`);
+    expect(long).toBe(`Room: @docs ${"a".repeat(47)}…`);
+    expect(long).toHaveLength(60);
   });
 });
