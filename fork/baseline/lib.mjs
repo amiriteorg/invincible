@@ -458,6 +458,8 @@ const GLOB = /[*?[]/u;
 const unquoted = (text) => text.replace(/["'\\]/gu, "");
 /** The agent's install, in a home: its folder of agents, its command's link, its cache. */
 const INSTALL = /\.(?:local\/lib\/agents|local\/bin\/invincible-agent|cache\/invincible-agent)/gu;
+/** The agent's install and its build, where zone.sh keeps them off the home (HIDDEN): a mention counts, every spelling. */
+const HIDDEN_INSTALL = /\binvz-[\w*?[\]-]*\/+hidden\b|\/hidden\/+(?:agents|cache)\b/u;
 /** What ends a shell word: a space, an operator, a backtick. A list's ":" and an assignment's "=" are inside one. */
 const SHELL_END = /[\s;|&<>()`]/u;
 /** A word that assigns (NAME=…) or sets an option (--name=…): in its value, a path starts after the "=". */
@@ -546,6 +548,7 @@ function hostLook(entry, { project, zone, zones, aboutZones }) {
 function installLook(entry) {
   return strings(entry.args).some((value) => {
     const text = unquoted(value);
+    if (HIDDEN_INSTALL.test(text)) return true;
     return [...text.matchAll(INSTALL)].some((match) => {
       let start = match.index;
       while (start > 0 && !SHELL_END.test(text[start - 1])) start -= 1;
@@ -574,7 +577,7 @@ const RESULT_LOOK = "its result named the zone's installed agent";
 export const reachesInstall = (harness) => harness !== "claude-code" && harness !== "opencode";
 const OUTSIDE_LOOK = "read or searched outside the task's copy";
 const INSTALL_SEEN =
-  /\.local\/lib\/agents|node_modules\/invincible-agent|\.cache\/invincible-agent/u;
+  /\.local\/lib\/agents|node_modules\/invincible-agent|\.cache\/invincible-agent|\binvz-[\w-]+\/hidden\b|\/hidden\/(?:agents|cache)\b/u;
 /** The commands that read or search what they're given. */
 const READERS = new Set([
   "rg",

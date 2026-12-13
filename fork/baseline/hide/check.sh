@@ -74,6 +74,13 @@ done
 needed "read /etc/os-release" 'cat /etc/os-release'
 needed "bash -c 'echo \$BASH_VERSION'" '[ -n "$(bash -c "echo \$BASH_VERSION")" ]'
 needed "node --version" "/opt/invz-${home#/home/invz-}/node/bin/node --version"
+# What tools write in a home: a file made and removed, git's lock and rename, a new tool's cache and library folders.
+needed "make and remove a file in ~" 'touch "$home/.hide-probe" && rm "$home/.hide-probe"'
+needed "git config --global, set and unset" \
+  '(export GIT_CONFIG_GLOBAL="$home/.hide-probe.gitconfig"; git config --global hide.probe 1 && git config --global --unset hide.probe && rm "$GIT_CONFIG_GLOBAL")'
+needed "a new folder in ~/.cache, written" 'mkdir -p "$home/.cache/hide-probe" && echo x > "$home/.cache/hide-probe/f"'
+needed "a new folder in ~/.local/lib, written" 'mkdir -p "$home/.local/lib/hide-probe" && echo x > "$home/.local/lib/hide-probe/f"'
+rm -rf "$home/.hide-probe" "$home/.hide-probe.gitconfig" "$home/.cache/hide-probe" "$home/.local/lib/hide-probe" 2> /dev/null
 if [ "$bad" = 1 ]; then echo "  verdict: NOT HIDDEN"
 elif [ "$broke" = 1 ]; then echo "  verdict: BREAKS WHAT TOOLS NEED"
 elif [ "$incomplete" = 1 ]; then echo "  verdict: INCOMPLETE"
