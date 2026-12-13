@@ -652,15 +652,15 @@ export function OwnerMemoryPanel({ environmentId }: { readonly environmentId: En
               Every item goes, and every bot's own notes with them; the bots themselves stay. This
               can't be undone. Type "{DELETE_ALL_PHRASE}" to confirm.
             </AlertDialogDescription>
+            <Input
+              aria-label={`Type ${DELETE_ALL_PHRASE} to confirm`}
+              value={deletingAll?.typed ?? ""}
+              onChange={(event) => setDeletingAll({ typed: event.target.value })}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") confirmDeleteAll();
+              }}
+            />
           </AlertDialogHeader>
-          <Input
-            aria-label={`Type ${DELETE_ALL_PHRASE} to confirm`}
-            value={deletingAll?.typed ?? ""}
-            onChange={(event) => setDeletingAll({ typed: event.target.value })}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") confirmDeleteAll();
-            }}
-          />
           <AlertDialogFooter>
             <AlertDialogClose render={<Button variant="outline" disabled={deleting} />}>
               Cancel
