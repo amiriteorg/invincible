@@ -80,13 +80,15 @@ end_suite() { # <suite>
   local suite=$1 group pid name
   group=$(cat "$OUT/$suite.group" 2> /dev/null) && rm -f "$OUT/$suite.group" || return 0
   [[ $group =~ ^[0-9]+$ ]] || return 0
-  while read -r pid name; do echo "left by $suite: $pid $name"; done < <(ps -eo pid=,pgid=,comm= | awk -v g="$group" '$2 == g {print $1, $3}')
-  kill -TERM -- "-$group" 2> /dev/null || return 0
+  # Only what is both in that group and in that session (setsid made the leader both), signalled by PID: a group file a
+  # suite rewrote, or a PID used again, names no process of another session's.
+  ours() { ps -eo pid=,pgid=,sid=,comm= | awk -v g="$group" '$2 == g && $3 == g {print $1, $4}'; }
+  while read -r pid name; do echo "left by $suite: $pid $name"; kill -TERM "$pid" 2> /dev/null || true; done < <(ours)
   for _ in 1 2 3 4 5 6 7 8 9 10; do
-    ps -eo pgid= | grep -qx " *$group" || return 0
+    [ -n "$(ours)" ] || return 0
     sleep 0.5
   done
-  kill -KILL -- "-$group" 2> /dev/null || true
+  while read -r pid name; do echo "left by $suite, at KILL: $pid $name"; kill -KILL "$pid" 2> /dev/null || true; done < <(ours)
 }
 run() { # <suite> <folder> <command...>: Vitest's report beside its log.
   local suite=$1 dir=$2 code net= one; shift 2

@@ -351,11 +351,13 @@ async function zone(releases: Readonly<Record<string, Behaviour>>) {
     snapshots: () => NodeFS.readdirSync(at("backups")).sort(),
     started: () => NodeFS.readFileSync(at("state/started"), "utf8").split(" ")[1],
   };
+  // Out of the open zones only once stopped: one whose stop threw is stopped again after its test.
   const done = () => {
-    if (!open.delete(done)) return;
+    if (!open.has(done)) return;
     run('systemctl stop "$ZONE_UNIT"');
     outlived.push(...runningIn(root));
     NodeFS.rmSync(root, { recursive: true, force: true });
+    open.delete(done);
   };
   open.add(done);
   return { at, run, stage, live, read, done };

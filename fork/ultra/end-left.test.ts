@@ -180,3 +180,34 @@ NodeTest.test(
     NodeAssert.equal(NodeFS.existsSync(temporary), false, "its temporary folder goes too");
   },
 );
+
+NodeTest.test(
+  "a process that ignores TERM is ended at KILL, and said so once it's gone",
+  linux,
+  (t) => {
+    const gate = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "gate-stubborn-"));
+    const left: number[] = [];
+    t.after(() => {
+      for (const pid of left) if (running(pid)) process.kill(pid, "SIGKILL");
+      NodeFS.rmSync(gate, { recursive: true, force: true });
+    });
+    const child = NodeChildProcess.spawn(
+      "bash",
+      ["-c", "trap '' TERM; while :; do sleep 1; done"],
+      {
+        cwd: gate,
+        detached: true,
+        stdio: "ignore",
+      },
+    );
+    child.unref();
+    left.push(child.pid!);
+    const said = end("--in", gate);
+    NodeAssert.equal(said.status, 0, said.stderr);
+    NodeAssert.match(
+      said.stdout,
+      new RegExp(`^ended, left by this run: ${child.pid} bash, in ${gate} \\(at KILL\\)$`, "mu"),
+    );
+    NodeAssert.equal(running(child.pid!), false);
+  },
+);
