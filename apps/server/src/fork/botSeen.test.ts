@@ -37,11 +37,21 @@ it("a call counts only when its name is one of the servers', as Claude, Codex or
     servers: ["my mail"],
     tool: "read",
   });
-  // When one name begins another, both could be the server: the longer is shown, and both are sources.
+  // When one name begins another, both could be the server: the longer is the label.
   assert.deepStrictEqual(BotSeen.mcpCallOf("mcp__a__b__tool", ["a", "a__b"]), {
     servers: ["a__b", "a"],
     tool: "tool",
   });
+  // A name that begins another's without its separator is another server.
+  assert.deepStrictEqual(BotSeen.mcpCallOf("mcp__github__list_issues", ["git", "github"]), {
+    servers: ["github"],
+    tool: "list_issues",
+  });
+  assert.deepStrictEqual(BotSeen.mcpCallOf("mcp__git__log", ["git", "github"]), {
+    servers: ["git"],
+    tool: "log",
+  });
+  assert.isNull(BotSeen.mcpCallOf("mcp__github__list_issues", ["git"]));
 });
 
 it("a task's calls become one line of arguments and a capped result each, sourced, its latest 20", () => {
@@ -55,10 +65,15 @@ it("a task's calls become one line of arguments and a capped result each, source
     { toolName: "github.get_issue", input: { number: 12 }, output: "x".repeat(2_100) },
     { toolName: "github.list_issues", input: "a".repeat(250) },
   ];
-  const seen = BotSeen.seenOf(calls, ["gmail", "github"]);
+  const seen = BotSeen.seenOf(calls, ["gmail", "github"], ["gmail", "github"]);
+  // Sourced to the task's reach, never the name the call was matched by.
   assert.deepStrictEqual(
     seen.map((one) => one.sources),
-    [["gmail"], ["github"], ["github"]],
+    [
+      ["gmail", "github"],
+      ["gmail", "github"],
+      ["gmail", "github"],
+    ],
   );
   const texts = seen.map((one) => one.text);
   assert.lengthOf(texts, 3);
@@ -73,7 +88,7 @@ it("a task's calls become one line of arguments and a capped result each, source
     input: { number: n },
     output: "ok",
   }));
-  const latest = BotSeen.seenOf(many, ["github"]).map((one) => one.text);
+  const latest = BotSeen.seenOf(many, ["github"], ["github"]).map((one) => one.text);
   assert.lengthOf(latest, BotSeen.SEEN_PER_TASK);
   assert.include(latest[0]!, '"number":5');
   assert.include(latest.at(-1)!, '"number":24');
@@ -124,6 +139,8 @@ it.effect(
           toolItem("mcp__gmail__search_threads", { query: "bank" }, "Your new card"),
           toolItem("Bash", { command: "ls" }, "README.md"),
           toolItem("mcp__drive__read", { id: 1 }, "a doc"),
+          // Codex's own dotted dynamic tool: no configured server is named `computer`.
+          toolItem("computer.click", { x: 1, y: 2 }, "clicked"),
         ],
         mcpServers: { gmail: {}, drive: {} },
       });
@@ -132,10 +149,14 @@ it.effect(
       assert.deepStrictEqual(walled, [
         { sources: ["gmail"], text: 'gmail · search_threads({"query":"bank"}): Your new card' },
       ]);
+      // Unwalled: this server's configured servers, sourced to any server; built-in tools never.
       const unwalled = yield* seen({ thread: { threadId: "thread-1" }, wall: null });
       assert.deepStrictEqual(
-        unwalled.map((one) => one.sources),
-        [["gmail"], ["drive"]],
+        unwalled.map(({ sources, text }) => [sources, text.split("(")[0]]),
+        [
+          [["*"], "gmail · search_threads"],
+          [["*"], "drive · read"],
+        ],
       );
       // A task on a linked machine leaves none yet.
       assert.deepStrictEqual(

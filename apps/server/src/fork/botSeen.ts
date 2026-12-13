@@ -1,12 +1,13 @@
 // What a bot's task saw through MCP servers (fork/workflows/BOTS.md, "The owner's memory"): its thread's calls to a
 // server it could reach, as `seen` items. A call counts only when its tool's name is such a server's as the agent writes
-// it (Claude `mcp__<server>__<tool>`, Codex and ACP `<server>.<tool>`), never T3's own. Its sources are that server, or
-// each one when overlapping names both match, so a walled bot recalls it only when its wall holds them all.
+// it (Claude `mcp__<server>__<tool>`, Codex and ACP `<server>.<tool>`), never T3's own. Its sources are the task's reach,
+// its wall or `ANY_SERVER`, never the parsed name: that is only the label in its text, so a misread name can't leak.
 import { ThreadId } from "@t3tools/contracts";
 import { claudeMcpToolPrefix } from "@t3tools/shared/mcpApp";
 import * as Effect from "effect/Effect";
 
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import { ANY_SERVER } from "../../../../fork/workflows/lib/bot.mjs";
 import type * as BotMemory from "./botMemory.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { WorkflowThreadError } from "../workflows/WorkflowThreads.ts";
@@ -61,10 +62,14 @@ const resultText = (output: unknown) => {
   return text.length > RESULT_CHARS ? `${text.slice(0, RESULT_CHARS)}…` : text;
 };
 
-/** A task's calls to `servers` as text and sources, the latest `SEEN_PER_TASK` of them, oldest first. */
+/**
+ * A task's calls to `servers` as text, each sourced to `reach` (the task's wall, or `ANY_SERVER`), the latest
+ * `SEEN_PER_TASK` of them, oldest first.
+ */
 export function seenOf(
   calls: ReadonlyArray<ToolCall>,
   servers: ReadonlyArray<string>,
+  reach: ReadonlyArray<string>,
 ): ReadonlyArray<{ readonly sources: ReadonlyArray<string>; readonly text: string }> {
   const seen = calls.flatMap((call) => {
     const mcp = mcpCallOf(call.toolName, servers);
@@ -72,7 +77,7 @@ export function seenOf(
       ? []
       : [
           {
-            sources: mcp.servers,
+            sources: [...reach],
             text: `${mcp.servers[0]} · ${mcp.tool}(${oneLine(call.input, ARGS_CHARS)}): ${resultText(call.output)}`,
           },
         ];
@@ -121,7 +126,7 @@ export const makeReader = Effect.gen(function* () {
     if (servers === null) return [];
     // A task on a linked machine keeps its calls there; reading them through the link comes next.
     if (environment !== undefined) return [];
-    return seenOf(yield* local(threadId), servers);
+    return seenOf(yield* local(threadId), servers, seenIn.wall ?? [ANY_SERVER]);
   });
 });
 
