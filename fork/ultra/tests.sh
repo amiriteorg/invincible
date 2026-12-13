@@ -36,7 +36,6 @@ if [ "${2:-}" = --release ]; then
   [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "a release's tests are of a commit, in a folder made for it (fork/sync-ultra.sh --gate): .fork-tree says ${SHA:-nothing}" >&2; exit 1; }
   OUT=$CHECKOUT/gate-out/$SHA
   [ ! -e "$OUT" ] || { echo "$OUT is there already: a gate is run once" >&2; exit 1; }
-  RELEASE=1
 else
   OUT=$CHECKOUT/test-out
   rm -rf "$OUT"
@@ -66,9 +65,11 @@ NET_SUITES="web pkg-packages-ssh server[0-9]*"
 # In that namespace root's files are nobody's, so /tmp is no folder a test can trust (Codex's token broker refuses it): the
 # run's temporary files are in one of the build user's own, short enough for a socket's path.
 TMPDIR=$(mktemp -d /tmp/inv2t-XXXXXX) && export TMPDIR
-# However this ends, a gate's own: nothing its tests started outlives it.
+# However this ends, and whichever run it is (a gate's, --tests', --baseline's: each a checkout of its own), nothing its
+# tests started outlives it. The runner's steps run from its own work folder, never this one, and this script's chain is
+# never ended (end-left.sh).
 teardown() {
-  [ "${RELEASE:-}" != 1 ] || bash fork/ultra/end-left.sh --in "$CHECKOUT" || echo "what this gate left couldn't be ended"
+  bash fork/ultra/end-left.sh --in "$CHECKOUT" || echo "what this run left couldn't be ended"
   rm -rf "$TMPDIR"
 }
 trap teardown EXIT

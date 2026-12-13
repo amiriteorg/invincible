@@ -83,7 +83,7 @@ NodeTest.test(
     NodeAssert.equal(said.status, 0, said.stderr);
     NodeAssert.match(
       said.stdout,
-      new RegExp(`^ended, left by this gate: ${inside} sleep, in ${gate}$`, "mu"),
+      new RegExp(`^ended, left by this run: ${inside} sleep, in ${gate}$`, "mu"),
     );
     NodeAssert.equal(running(inside), false);
     NodeAssert.equal(running(other), true);
@@ -146,5 +146,37 @@ NodeTest.test(
     NodeAssert.match(said.stdout, new RegExp(`^left by stub: ${pid} sleep$`, "mu"));
     NodeAssert.match(said.stdout, /^stub exit 0$/mu);
     NodeAssert.equal(running(pid), false, "the suite's leftover is ended");
+  },
+);
+
+NodeTest.test(
+  "a run's teardown ends what its tests left in its checkout, a gate's or not",
+  linux,
+  (t) => {
+    const checkout = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "checkout-"));
+    const temporary = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "run-tmp-"));
+    const left: number[] = [];
+    t.after(() => {
+      for (const pid of left) if (running(pid)) process.kill(pid, "SIGKILL");
+      NodeFS.rmSync(checkout, { recursive: true, force: true });
+      NodeFS.rmSync(temporary, { recursive: true, force: true });
+    });
+    const pid = leave(checkout);
+    left.push(pid);
+    // tests.sh's own teardown, as it defines it, in a run with no --release.
+    const teardown = /^teardown\(\) \{[\s\S]*?^\}$/mu.exec(NodeFS.readFileSync(TESTS, "utf8"))?.[0];
+    NodeAssert.ok(teardown, "tests.sh defines teardown");
+    const said = NodeChildProcess.spawnSync(
+      "bash",
+      ["-c", `${teardown}\nunset RELEASE; CHECKOUT='${checkout}' TMPDIR='${temporary}'; teardown`],
+      { cwd: NodePath.join(import.meta.dirname, "../.."), encoding: "utf8" },
+    );
+    NodeAssert.equal(said.status, 0, said.stderr);
+    NodeAssert.match(
+      said.stdout,
+      new RegExp(`^ended, left by this run: ${pid} sleep, in ${checkout}$`, "mu"),
+    );
+    NodeAssert.equal(running(pid), false);
+    NodeAssert.equal(NodeFS.existsSync(temporary), false, "its temporary folder goes too");
   },
 );

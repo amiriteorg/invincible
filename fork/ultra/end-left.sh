@@ -32,7 +32,7 @@ while read -r pid name; do
       ;;
     --in)
       case "$folder" in "$where" | "$where"/*) ;; *) continue ;; esac
-      by="this gate"
+      by="this run"
       ;;
   esac
   printf 'ended, left by %s: %s %s, in %s\n' "$by" "$pid" "$name" "$at"
