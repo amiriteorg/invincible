@@ -16,6 +16,7 @@ import {
 } from "@t3tools/contracts";
 import type { RelayDeviceRegistrationRequest } from "@t3tools/contracts/relay";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -29,7 +30,13 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 import * as OwnPush from "./OwnPush.ts";
-import { type PushOutcome, type PushQuestion, type PushTakes, pushSocket } from "./sender.ts";
+import {
+  type PushMessage,
+  type PushOutcome,
+  type PushQuestion,
+  type PushTakes,
+  pushSocket,
+} from "./sender.ts";
 
 const NOW = Date.parse("2026-12-07T12:00:00.000Z");
 const DAY = 24 * 60 * 60_000;
@@ -87,6 +94,11 @@ const keptPhones = (secrets: ReadonlyMap<string, Uint8Array>) => {
   };
   return kept.devices.map((device) => `${device.sessionId}:${device.registration.deviceId}`);
 };
+/** What was sent, as the question it has to be. */
+const sentQuestion = (message: PushMessage | undefined): PushQuestion | undefined => {
+  if (message !== undefined && message.kind !== "question") throw new Error(`a ${message.kind}`);
+  return message;
+};
 const CHECKS = question({
   name: "gate/1/after/1",
   kind: "checks",
@@ -96,17 +108,17 @@ const CHECKS = question({
 function setup(
   options: {
     readonly here?: boolean;
-    readonly answer?: (message: PushQuestion) => PushOutcome;
+    readonly answer?: (message: PushMessage) => PushOutcome;
   } = {},
 ) {
-  const sent: Array<PushQuestion> = [];
+  const sent: Array<PushMessage> = [];
   const secrets = new Map<string, Uint8Array>();
   const failing = { read: false, write: false, afterWrite: false, sessions: false };
   let sessions: ReadonlyArray<AuthSessionId> = [PHONE, OTHER, READER];
   let takes: PushTakes = "question";
   const sender = {
     isHere: () => options.here ?? true,
-    send: async (message: PushQuestion): Promise<PushOutcome> => {
+    send: async (message: PushMessage): Promise<PushOutcome> => {
       sent.push(message);
       return options.answer?.(message) ?? { ok: true };
     },
@@ -254,7 +266,10 @@ describe("own push", () => {
       const push = yield* t.service;
       assert.equal(yield* push.register(PHONE, registration(), true), "ok");
       yield* push.tell([question()]);
-      assert.equal(t.sent[0]?.title, "Ready for you to merge: https://github.com/acme/web/pull/7");
+      assert.equal(
+        sentQuestion(t.sent[0])?.title,
+        "Ready for you to merge: https://github.com/acme/web/pull/7",
+      );
     }).pipe(Effect.provide(t.layer));
   });
 
@@ -573,7 +588,7 @@ describe("own push", () => {
       );
       assert.deepEqual(keptPhones(t.secrets), ["session-phone:phone-1"]);
       yield* push.tell([question()]);
-      assert.equal(t.sent[0]?.title, undefined);
+      assert.equal(sentQuestion(t.sent[0])?.title, undefined);
       // A full session with another token, while the owner is signed in: refused.
       const elsewhere = registration({ pushToken: "cd".repeat(32) });
       assert.equal(yield* push.register(OTHER, elsewhere, false), "refused");
@@ -750,6 +765,131 @@ const UPDATES: ReadonlyArray<WorkflowRunsUpdate> = [
   { _tag: "changed", runs: [], removed: [], questions: [question()], closed: [] },
 ];
 
+/** A bot's report as the bot leaves it (OwnPush.REPORTS), posted at NOW unless said otherwise. */
+const notice = (over: { run?: string; line?: string; at?: number; bot?: string } = {}) => ({
+  key: `${OwnPush.REPORTS}${over.bot ?? "brief"}`,
+  value: {
+    run: over.run ?? "run-brief-1",
+    thread: "room-thread",
+    line: over.line ?? "2 pull requests wait on your review\nThen the rest, a line each.",
+    at: new Date(over.at ?? NOW).toISOString(),
+  },
+});
+
+describe("own push, a bot's report", () => {
+  it.effect(
+    "tells each phone once a run that the bot answered, opening its room, and no line without titles",
+    () => {
+      const t = setup();
+      t.takesAre("report");
+      return Effect.gen(function* () {
+        const push = yield* t.service;
+        assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+        assert.deepEqual(yield* push.tell([], [notice()]), { sent: 1, failed: 0 });
+        const [report] = t.sent;
+        const { collapse, ...rest } = report as PushMessage & { readonly collapse: string };
+        assert.deepEqual(rest, {
+          kind: "report",
+          token: TOKEN,
+          host: "production",
+          environment: "env",
+          thread: "room-thread",
+          bot: "brief",
+        });
+        assert.match(collapse, /^[\w-]{22}$/);
+        // Seen again on every pass while it stays in the store: told once.
+        yield* push.tell([], [notice()]);
+        assert.equal(t.sent.length, 1);
+        // The next run's report is told too, in the place of the one before.
+        yield* push.tell([], [notice({ run: "run-brief-2" })]);
+        assert.equal(t.sent.length, 2);
+        assert.equal((t.sent[1] as { readonly collapse?: string }).collapse, collapse);
+      }).pipe(Effect.provide(t.layer));
+    },
+  );
+
+  it.effect(
+    "gives the report's first line, cut to a hundred, only where the phone's owner said yes",
+    () => {
+      const t = setup();
+      t.takesAre("report");
+      return Effect.gen(function* () {
+        const push = yield* t.service;
+        assert.equal(yield* push.register(PHONE, registration(), true), "ok");
+        yield* push.tell([], [notice()]);
+        assert.equal(
+          (t.sent[0] as { readonly line?: string }).line,
+          "2 pull requests wait on your review",
+        );
+        yield* push.tell([], [notice({ run: "run-brief-2", line: `\n\n${"word ".repeat(40)}` })]);
+        const long = (t.sent[1] as { readonly line?: string }).line ?? "";
+        assert.equal(long.length, 100);
+        assert.isTrue(long.endsWith("…"));
+      }).pipe(Effect.provide(t.layer));
+    },
+  );
+
+  it.effect(
+    "tells nothing with no report left, and nothing of one stale, malformed, or turned off",
+    () => {
+      const t = setup();
+      t.takesAre("report");
+      return Effect.gen(function* () {
+        const push = yield* t.service;
+        assert.equal(yield* push.register(PHONE, registration(), true), "ok");
+        assert.deepEqual(yield* push.tell([], []), { sent: 0, failed: 0 });
+        yield* push.tell(
+          [],
+          [
+            notice({ at: NOW - 61 * 60_000 }),
+            notice({ bot: "Not A Bot" }),
+            { key: `${OwnPush.REPORTS}brief`, value: { run: "r", thread: "t" } },
+            { key: "bots/brief", value: notice().value },
+          ],
+        );
+        assert.deepEqual(t.sent, []);
+        // Completion alerts off on the phone: no report, though questions still come.
+        assert.equal(
+          yield* push.register(
+            PHONE,
+            registration({
+              preferences: { ...registration().preferences, notifyOnCompletion: false },
+            }),
+            true,
+          ),
+          "ok",
+        );
+        yield* push.tell([question()], [notice({ run: "run-brief-3" })]);
+        assert.deepEqual(
+          t.sent.map((sent) => sent.kind),
+          ["question"],
+        );
+      }).pipe(Effect.provide(t.layer));
+    },
+  );
+
+  it.effect("a program from before reports still gets the questions, and no report", () => {
+    const t = setup();
+    return Effect.gen(function* () {
+      const push = yield* t.service;
+      assert.equal(yield* push.register(PHONE, registration(), false), "ok");
+      assert.deepEqual(yield* push.tell([question()], [notice()]), { sent: 1, failed: 1 });
+      assert.deepEqual(
+        t.sent.map((sent) => sent.kind),
+        ["question"],
+      );
+      // Installed again, now with reports: the one held goes on its next try.
+      t.takesAre("report");
+      yield* TestClock.adjust("5 minutes");
+      yield* push.tell([]);
+      assert.deepEqual(
+        t.sent.map((sent) => sent.kind),
+        ["question", "report"],
+      );
+    }).pipe(Effect.provide(t.layer));
+  });
+});
+
 describe("own push, as the server runs it", () => {
   it.live("follows the questions as they are asked, to the zone's push socket", () =>
     Effect.gen(function* () {
@@ -817,6 +957,91 @@ describe("own push, as the server runs it", () => {
         ],
       );
     }).pipe(Effect.scoped),
+  );
+
+  it.live(
+    "reads the bots' reports from the store with the questions, and sends each to the socket",
+    () =>
+      Effect.gen(function* () {
+        const folder = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "own-push-"));
+        const socket = NodePath.join(folder, "push.sock");
+        const lines: Array<Record<string, unknown>> = [];
+        const { promise: reported, resolve } = Promise.withResolvers<void>();
+        const program = NodeNet.createServer((connection) => {
+          connection.setEncoding("utf8");
+          connection.on("error", () => {});
+          connection.once("data", (line: string) => {
+            const asked = JSON.parse(line) as Record<string, unknown>;
+            if (asked.kind === "takes")
+              return connection.end('{"ok":true,"takes":{"question":true,"report":true}}\n');
+            lines.push(asked);
+            if (asked.kind === "report") resolve();
+            connection.end('{"ok":true}\n');
+          });
+        }).listen(socket);
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            program.close();
+            NodeFS.rmSync(folder, { recursive: true });
+          }),
+        );
+        const kept = {
+          devices: [{ sessionId: PHONE, registration: registration(), titles: true }],
+          told: {},
+        };
+        const secrets = new Map<string, Uint8Array>([
+          ["own-push", new TextEncoder().encode(JSON.stringify(kept))],
+        ]);
+        const asked: Array<string> = [];
+        const postedAt = yield* Clock.currentTimeMillis;
+        const layer = OwnPush.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.mock(ServerSecretStore.ServerSecretStore)({
+                get: (name) => Effect.succeed(Option.fromNullishOr(secrets.get(name))),
+                set: (name, value) => Effect.sync(() => void secrets.set(name, value)),
+              }),
+              Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+                listSessions: () => Effect.succeed([listed(PHONE)]),
+              }),
+              Layer.mock(ServerEnvironment.ServerEnvironment)({
+                getEnvironmentId: Effect.succeed(EnvironmentId.make("env")),
+              }),
+              Layer.mock(Workflows.Workflows)({
+                watch: Stream.concat(Stream.fromIterable(UPDATES.slice(0, 1)), Stream.never),
+                questions: Effect.succeed([]),
+                stored: (prefix) =>
+                  Effect.sync(() => {
+                    asked.push(prefix);
+                    return [notice({ at: postedAt })];
+                  }),
+              }),
+            ),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          yield* OwnPush.OwnPush;
+          yield* Effect.promise(() => reported);
+        }).pipe(
+          Effect.provide(layer),
+          Effect.provideService(HostProcess.Environment, { T3CODE_PUSH_SOCKET: socket }),
+        );
+        assert.deepEqual(asked.slice(0, 1), [OwnPush.REPORTS]);
+        const report = lines.find((line) => line.kind === "report");
+        assert.deepEqual(
+          { ...report, token: undefined, collapse: undefined },
+          {
+            kind: "report",
+            token: undefined,
+            host: "production",
+            environment: "env",
+            thread: "room-thread",
+            bot: "brief",
+            line: "2 pull requests wait on your review",
+            collapse: undefined,
+          },
+        );
+      }).pipe(Effect.scoped),
   );
 
   it.effect("tells a question a failed read kept back on the next minute's pass, once", () => {

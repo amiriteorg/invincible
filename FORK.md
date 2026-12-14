@@ -340,9 +340,9 @@ One row each; `fork/upstream-merge.sh` fails where this table and the edits diff
 | `apps/server/src/orchestration-v2/testkit/ProviderReplayHarness.ts`             | Provides `KeeperlessRoomGuard.layer` backed by `layerDatabase` to `Orchestrator.layer` in replay tests; a test may add settings                                                                                                                                                                                                                                                |
 | `apps/server/src/os-jank.ts`                                                    | Home                                                                                                                                                                                                                                                                                                                                                                           |
 | `apps/server/src/ownPush/OwnPush.test.ts`                                       | Added: its test                                                                                                                                                                                                                                                                                                                                                                |
-| `apps/server/src/ownPush/OwnPush.ts`                                            | Added: the server's own push ([Push](#push)): the phones a paired session registers (`/api/push/devices`) are told of the questions a workflow asks of the kinds `checks`, `merge`, `conflict`, `spend`, `stall` and `question`, once each, through the zone's push sender; off where no socket is named                                                                       |
+| `apps/server/src/ownPush/OwnPush.ts`                                            | Added: the server's own push ([Push](#push)): the phones a paired session registers (`/api/push/devices`) are told of the questions a workflow asks of the kinds `checks`, `merge`, `conflict`, `spend`, `stall` and `question`, once each, through the zone's push sender; off where no socket is named; and of a bot's posted report (`push/reports/`), once a run           |
 | `apps/server/src/ownPush/sender.test.ts`                                        | Added: its test                                                                                                                                                                                                                                                                                                                                                                |
-| `apps/server/src/ownPush/sender.ts`                                             | Added: one line to the zone's push sender and one back, at the socket `T3CODE_PUSH_SOCKET` names (`INVAPP_PUSH_SOCKET` once built); no default                                                                                                                                                                                                                                 |
+| `apps/server/src/ownPush/sender.ts`                                             | Added: one line to the zone's push sender and one back, at the socket `T3CODE_PUSH_SOCKET` names (`INVAPP_PUSH_SOCKET` once built); no default; a report too, where the sender takes one                                                                                                                                                                                       |
 | `apps/server/src/peer/PeerLinks.ts`                                             | `resolve` also hands back the descriptor the peer answered with (optional `descriptor`), for Your machines (`fork/yourMachines.ts`)                                                                                                                                                                                                                                            |
 | `apps/server/src/peer/handoff/ThreadHandoff.ts`                                 | A thread whose MCP servers were limited at launch isn't moved to a linked machine, where the move wouldn't carry that limit, even one asked before the limit (`apps/server/src/fork/botTools.ts`)                                                                                                                                                                              |
 | `apps/server/src/project/AgentSessionScanner.test.ts`                           | Its test: a reftable worktree's branch in a routed project comes from the host's git as `fork/hostGit.ts` runs it there, and none where the worktree has a config of its own                                                                                                                                                                                                   |
@@ -916,8 +916,8 @@ an agent there reaches that project and nothing else of the zone: not its databa
 ## Push
 
 A zone's server tells the owner's phone of the questions its workflows wait on, the PR loop's and the team's `checks`,
-`stall` and `merge`, the team's `conflict` and `spend`, and the bots' `spend` and `question`, each once, as it is asked
-(`apps/server/src/ownPush/`). It
+`stall` and `merge`, the team's `conflict` and `spend`, and the bots' `spend` and `question`, each once, as it is asked,
+and that a bot answered, where its record asks for that (`apps/server/src/ownPush/`). It
 does so through the zone's push sender (`fork/push/`), the one program that reads the owner's Apple key: the server has
 no key and speaks to no host of Apple's.
 
@@ -949,12 +949,19 @@ no key and speaks to no host of Apple's.
   Activity is started. A server takes only the release app's registration (`sh.invincible.bot`), so a development build
   is answered 409. Android and the Nitro client get none: the sender speaks to Apple alone.
 - A question answered before the engine's next notice of it is never sent.
+- **A bot's report:** a bot whose record asks to be pushed leaves its posted report under `push/reports/<bot>` in the
+  workflows store (a report that didn't post leaves none). The phones that have completion alerts on are told
+  "@<bot> answered" once a run, and the push opens the room's thread. The report's first line, cut to 100 characters, is
+  the alert's body only where the phone said yes to titles; otherwise Apple gets the bot's name and nothing of the
+  report. A report not seen within an hour of being posted is not sent. A sender installed before reports takes no
+  `report` line: the server sends it questions still, and gives each report up as a question would be. Root installs the
+  sender again (`fork/push/setup.sh`) to take them. A phone from before reports opens the room by the link alone.
 
 ## Left out of inv2, for now
 
 The old fork's walls between projects, its keys program, agents' approvals and guards, the phone's and iPad's rewrites, group
 join, Git hosts, answers as they are written, chats, the rest of the server's own push (threads' approvals, questions and
-endings, the Live Activity and the badge: [Push](#push) has workflow questions alone), and the old fork's tests-off list. Each comes back, if it does, one at
+endings, the Live Activity and the badge: [Push](#push) has workflow questions and bots' reports alone), and the old fork's tests-off list. Each comes back, if it does, one at
 a time and only where it earns its place.
 
 ## Open items
