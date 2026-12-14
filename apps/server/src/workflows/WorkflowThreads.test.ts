@@ -34,6 +34,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { ClaudeManagedMcpConfig } from "../fork/claudeMcpWall.ts";
 import * as UsageService from "../usage/UsageService.ts";
 import * as WorkflowThreads from "./WorkflowThreads.ts";
+import { deriveProviderThread } from "@t3tools/provider-core/server/IdAllocator";
 
 let ordinal = 0;
 const turn = (over: Partial<OrchestrationV2ProviderTurn>): OrchestrationV2ProviderTurn => {
@@ -157,9 +158,15 @@ it.effect(
   "counts a turn that ended without a token of model work, as when its agent couldn't sign in, as $0, known",
   () =>
     Effect.gen(function* () {
-      // As Claude Code records a turn the API refused (an invalid key): failed, no model, every count 0, "partial".
+      // As Claude Code records a turn the API refused (an invalid key), here and on inv2a: failed, no model, every
+      // count 0, "partial", and its provider thread still pending, as no native session was ever established.
+      const pendingThread = deriveProviderThread({
+        driver: ProviderDriverKind.make("claudeAgent"),
+        nativeThreadId: "pending:run:thread:workflow:abc:ordinal:1",
+      });
       const refused = turn({
         status: "failed",
+        providerThreadId: pendingThread,
         turnTokenUsage: {
           usageScope: "main_agent",
           hasSubagents: false,
@@ -183,6 +190,20 @@ it.effect(
       assert.include(running, { incompleteTurns: 1, costUsd: null });
       const unreported = yield* WorkflowThreads.sumUsage([turn({ status: "failed" })], price);
       assert.include(unreported, { incompleteTurns: 1, costUsd: null });
+      // On a native session that was established, a turn that ran may have lost its usage: that stays unknown too.
+      const ranThenLost = yield* WorkflowThreads.sumUsage(
+        [
+          {
+            ...refused,
+            providerThreadId: deriveProviderThread({
+              driver: ProviderDriverKind.make("claudeAgent"),
+              nativeThreadId: "aa730fec-0bdb-40eb-a79b-151e1b012794",
+            }),
+          },
+        ],
+        price,
+      );
+      assert.include(ranThenLost, { incompleteTurns: 1, costUsd: null });
     }),
 );
 

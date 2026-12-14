@@ -120,16 +120,33 @@ const ENDED: ReadonlySet<OrchestrationV2ProviderTurn["status"]> = new Set([
   "cancelled",
 ]);
 
+const NATIVE_THREAD = ":native-thread:";
+
+/** Whether the turn's provider thread never got a native session: its native id is still the `pending:` placeholder. */
+const nativeThreadPending = (providerThreadId: string) => {
+  const at = providerThreadId.lastIndexOf(NATIVE_THREAD);
+  if (at === -1) return false;
+  try {
+    return decodeURIComponent(providerThreadId.slice(at + NATIVE_THREAD.length)).startsWith(
+      "pending:",
+    );
+  } catch {
+    return false;
+  }
+};
+
 /**
- * A turn that ended reporting no token of any kind did no model work, so it cost nothing: as Claude Code records a turn
- * the API refused before answering (a key it won't take, an account not signed in), "partial" with every count 0.
- * A turn still running, or one whose usage wasn't counted at all, stays unknown.
+ * A turn that ended without its native session ever being established, reporting no token of any kind, did no model
+ * work, so it cost nothing: as Claude Code records a turn the API refused before answering (a key it won't take, an
+ * account not signed in), "partial" with every count 0 on a provider thread still pending. A turn still running, one
+ * whose usage wasn't counted at all, or one on an established session (it may have run and lost its usage) stays unknown.
  */
 const endedWithoutModelWork = (
-  status: OrchestrationV2ProviderTurn["status"],
+  turn: Pick<OrchestrationV2ProviderTurn, "status" | "providerThreadId">,
   reported: NonNullable<OrchestrationV2ProviderTurn["turnTokenUsage"]>,
 ) =>
-  ENDED.has(status) &&
+  ENDED.has(turn.status) &&
+  nativeThreadPending(turn.providerThreadId) &&
   // Counted, and none: a usage the provider couldn't read ("unavailable", or no counts) says nothing either way.
   reported.usageStatus === "partial" &&
   reported.inputTokens === 0 &&
@@ -159,7 +176,7 @@ export const sumUsage = Effect.fn("WorkflowThreads.sumUsage")(function* (
     const reported = turn.turnTokenUsage;
     if (
       reported === undefined ||
-      (reported.usageStatus !== "complete" && !endedWithoutModelWork(turn.status, reported))
+      (reported.usageStatus !== "complete" && !endedWithoutModelWork(turn, reported))
     ) {
       usage.incompleteTurns += 1;
     }
