@@ -681,7 +681,7 @@ describe("Invincible-Agent in a server's agent catalog", () => {
         });
 
         expect(yield* update).toContain("Installing Invincible-Agent 0.5.0");
-        expect((yield* toolchain.npmCalls).at(-1)).toMatch(/ invincible-agent@0\.3\.0$/u);
+        expect((yield* toolchain.npmCalls).at(-1)).toMatch(/ invincible-agent@0\.5\.0$/u);
         expect(yield* catalog.inspect(settings())).toMatchObject({
           status: "ready",
           version: "0.5.0",
@@ -917,7 +917,7 @@ describe("Invincible-Agent in a server's agent catalog", () => {
   );
 
   it.effect.each([
-    { name: "back below the version it chose", latest: "0.2.5" },
+    { name: "back below the version it chose", latest: "0.4.5" },
     { name: "back to the release's pin", latest: INVINCIBLE_AGENT_VERSION },
   ])("refuses an update once npm's latest moves $name, and changes nothing", ({ latest: back }) =>
     Effect.gen(function* () {
