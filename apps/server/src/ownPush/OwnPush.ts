@@ -56,21 +56,70 @@ const ASKED: ReadonlySet<string> = new Set([
   "question",
 ]);
 /**
- * Where a bot leaves its posted report for the phones, one key a bot (`push/reports/<bot>`), the newest run's in place of
- * the one before (fork/workflows/BOTS.md, "The morning brief").
+ * Where a bot leaves word of its posted report for the phones, one key a bot (`push/reports/<bot>`), the newest run's in
+ * place of the one before (fork/workflows/BOTS.md, "The morning brief"). The word is the run alone: everything told is
+ * the server's own, from the bot's record, its room and its run (`verifiedReport`), never from what the key says.
  */
 export const REPORTS = "push/reports/";
-const Notice = Schema.Struct({
-  run: Schema.String,
-  thread: Schema.String,
-  line: Schema.optional(Schema.String),
-  at: Schema.String,
-});
+const Notice = Schema.Struct({ run: Schema.String });
 const decodeNotice = Schema.decodeUnknownOption(Notice);
 const BOT = /^[a-z](?:[a-z0-9-]{0,30}[a-z0-9])?$/u;
-/** A report is news for an hour: one older when first seen, after a restart or a long outage, isn't pushed. */
+/** A report is news for an hour from its run's end: one older when first seen isn't pushed, nor one ending ahead. */
 const REPORT_FRESH_MS = 60 * 60_000;
+const AHEAD_MS = 5 * 60_000;
+/** At most a few reports a pass, after its questions: a flood of them never stands in a question's way. */
+const REPORTS_PER_PASS = 4;
+/** A question the sender refused for rate is tried again soon, and costs it no try. */
+const RATED_AGAIN_MS = 30_000;
 const LINE = 100;
+
+/** A report the server vouches for: the bot's own room's thread, and its run's answer. */
+export interface VerifiedReport {
+  readonly thread: string;
+  /** Where the room's thread is, when another machine's. */
+  readonly environment?: string;
+  readonly line: string;
+  readonly endedAt: string;
+}
+/** A bot's report, vouched for; "not yet" while its run goes on or can't be read; null when it isn't one to tell. */
+export type VerifyReport = (
+  bot: string,
+  run: string,
+) => Effect.Effect<VerifiedReport | "not yet" | null>;
+
+const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+/**
+ * A bot's report is told only for a bot whose record asks for it (`notify`), in its project's room, from a run of the
+ * bot workflow tagged as that bot's that ended with its report posted.
+ */
+export const verifiedReport =
+  (workflows: Pick<Workflows.Workflows["Service"], "stored" | "get">): VerifyReport =>
+  (bot, run) =>
+    Effect.gen(function* () {
+      const at = (key: string) =>
+        Effect.map(
+          workflows.stored(key),
+          (entries) => entries.find((entry) => entry.key === key)?.value,
+        );
+      const record = yield* at(`bots/${bot}`);
+      if (!isRecord(record) || record.notify !== true || typeof record.project !== "string")
+        return null;
+      const room = yield* at(`rooms/${record.project}`);
+      if (!isRecord(room) || typeof room.threadId !== "string" || room.threadId === "") return null;
+      const { run: found } = yield* workflows.get(run);
+      if (found.workflow !== "bot" || !(found.tags ?? []).includes(`bot:${bot}`)) return null;
+      if (found.endedAt === null) return "not yet" as const;
+      const result = found.result;
+      if (found.status !== "completed" || !isRecord(result) || result.reported !== true)
+        return null;
+      return {
+        thread: room.threadId,
+        ...(typeof room.environment === "string" ? { environment: room.environment } : {}),
+        line: typeof result.answer === "string" ? result.answer : "",
+        endedAt: found.endedAt,
+      };
+    }).pipe(Effect.catchCause(() => Effect.succeed("not yet" as const)));
 /** A question is remembered past the longest the loop leaves one open (30 days), then forgotten. */
 const TOLD_FOR_MS = 31 * 24 * 60 * 60_000;
 /** A phone's first send of a question and three more, at least five minutes apart; then it is given up, with a line. */
@@ -105,6 +154,7 @@ const Told = Schema.Struct({
     Schema.Struct({
       bot: Schema.String,
       thread: Schema.String,
+      environment: Schema.optional(Schema.String),
       line: Schema.optional(Schema.String),
     }),
   ),
@@ -199,6 +249,8 @@ export const make = Effect.fn("OwnPush.make")(function* (
     readonly takes: () => Promise<PushTakes>;
   },
   environmentId: Effect.Effect<string>,
+  /** How a bot's report is vouched for; without it, no report is told. */
+  verify?: VerifyReport,
 ) {
   const secrets = yield* ServerSecretStore.ServerSecretStore;
   const auth = yield* EnvironmentAuth.EnvironmentAuth;
@@ -206,6 +258,8 @@ export const make = Effect.fn("OwnPush.make")(function* (
 
   const devices = new Map<string, Device>();
   const told = new Map<string, Told>();
+  // Reports looked at and not to be told: not looked at again until a restart.
+  const refused = new Set<string>();
   // Read before anything is kept: phones that can't be read aren't the same as none, and are never written over.
   let loaded = false;
   // What changed and isn't kept yet: kept on the next pass, so a restart never sends again what went.
@@ -386,7 +440,7 @@ export const make = Effect.fn("OwnPush.make")(function* (
   const due = (now: number) =>
     [...told].flatMap(([key, question]) =>
       Object.entries(question.pending)
-        .filter(([, pending]) => pending.attempts === 0 || now - pending.at >= RETRY_AFTER_MS)
+        .filter(([, pending]) => pending.at === 0 || now - pending.at >= RETRY_AFTER_MS)
         .map(([id]) => ({ key, question, id })),
     );
   const settle = (key: string, id: string, attempted: number | null, now: number) => {
@@ -402,8 +456,24 @@ export const make = Effect.fn("OwnPush.make")(function* (
     dirty = true;
   };
 
+  /** A question refused for rate: no try spent, and tried again in RATED_AGAIN_MS. */
+  const rated = (key: string, id: string, now: number) => {
+    const question = told.get(key);
+    const owed = question?.pending[id];
+    if (question === undefined || owed === undefined) return;
+    const at = now - RETRY_AFTER_MS + RATED_AGAIN_MS;
+    told.set(key, { ...question, pending: { ...question.pending, [id]: { ...owed, at } } });
+    dirty = true;
+  };
+
   const deliver = Effect.fnUntraced(function* (now: number) {
-    const ready = due(now);
+    const owed = due(now);
+    // Questions first, then a few reports; the rest wait for a later pass, untried.
+    const questionsDue = owed.filter(({ question }) => question.report === undefined);
+    const reportsDue = owed
+      .filter(({ question }) => question.report !== undefined)
+      .slice(0, REPORTS_PER_PASS);
+    const ready = [...questionsDue, ...reportsDue];
     if (ready.length === 0) return { sent: 0, failed: 0 };
     const tried = (attempts: number) => attempts + 1;
     const fail = Effect.fnUntraced(function* (why: string, these: typeof ready = ready) {
@@ -419,7 +489,7 @@ export const make = Effect.fn("OwnPush.make")(function* (
       return { sent: 0, failed: these.length };
     });
     if (!(yield* configured)) return yield* fail("no push program");
-    const reporting = ready.some(({ question }) => question.report !== undefined);
+    const reporting = reportsDue.length > 0;
     if ((takes !== "question" && takes !== "report") || (reporting && takes !== "report"))
       takes = yield* Effect.promise(() => sender.takes());
     if (takes !== "question" && takes !== "report") {
@@ -430,16 +500,15 @@ export const make = Effect.fn("OwnPush.make")(function* (
     let failed = 0;
     if (reporting && takes !== "report") {
       yield* Effect.logWarning("own push: the push program sends no reports", { takes });
-      failed += (yield* fail(
-        "no reports taken",
-        ready.filter(({ question }) => question.report !== undefined),
-      )).failed;
+      failed += (yield* fail("no reports taken", reportsDue)).failed;
     }
-    const sendable =
-      takes === "report" ? ready : ready.filter(({ question }) => question.report === undefined);
-    // Without the list of sessions nobody is known to be allowed still: nothing is sent.
+    const reportsSendable = takes === "report" ? reportsDue : [];
+    // Without the list of sessions nobody is known to be allowed still: nothing is sent. Reports held already count once.
     const sessions = yield* activeSessions;
-    if (sessions === null) return yield* fail("sessions unread");
+    if (sessions === null) {
+      const unread = yield* fail("sessions unread", [...questionsDue, ...reportsSendable]);
+      return { sent: 0, failed: failed + unread.failed };
+    }
     for (const [id, device] of devices)
       if (!sessions.active.has(device.sessionId)) {
         devices.delete(id);
@@ -447,74 +516,70 @@ export const make = Effect.fn("OwnPush.make")(function* (
       }
     const environment = yield* environmentId;
     let sent = 0;
-    yield* Effect.forEach(
-      sendable,
-      ({ key, question, id }) =>
-        Effect.gen(function* () {
-          const device = devices.get(id);
-          const token = device?.registration.pushToken;
-          // Owed to a token: a phone that took this one's place with another hears only of later questions.
-          if (
-            device === undefined ||
-            token === undefined ||
-            token !== question.pending[id]?.token ||
-            !wants(device, question.report !== undefined)
-          )
-            return settle(key, id, null, now);
-          const host = device.registration.apsEnvironment ?? "production";
-          const { report } = question;
-          // Words go to Apple only where the phone's owner said so: a question's title, a report's first line.
-          const message: PushMessage =
-            report === undefined
-              ? {
-                  kind: "question",
-                  token,
-                  host,
-                  environment,
-                  run: question.run,
-                  ...(device.titles === true && question.title !== undefined
-                    ? { title: question.title }
-                    : {}),
-                  collapse: collapseOf(environment, question.run),
-                }
-              : {
-                  kind: "report",
-                  token,
-                  host,
-                  environment,
-                  thread: report.thread,
-                  bot: report.bot,
-                  ...(device.titles === true && report.line !== undefined
-                    ? { line: report.line }
-                    : {}),
-                  // A bot's newest report takes the place of its last.
-                  collapse: collapseOf(environment, `report/${report.bot}`),
-                };
-          const outcome = yield* Effect.promise(() => sender.send(message));
-          if (outcome.ok) {
-            sent++;
-            return settle(key, id, null, now);
-          }
-          failed++;
-          if (outcome.why === "no push program" || outcome.why === "no answer") takes = "unknown";
-          // A token Apple says no phone has goes with its phone, which registers again when it has one.
-          if (outcome.gone) {
-            devices.delete(id);
-            return settle(key, id, null, now);
-          }
-          const attempts = tried(question.pending[id]?.attempts ?? 0);
-          settle(key, id, attempts, now);
-          yield* attempts >= ATTEMPTS
-            ? Effect.logWarning("own push: a question was given up on a phone", {
-                why: outcome.why,
-                attempts,
-              })
-            : Effect.logWarning("own push: a question wasn't sent, and will be tried again", {
-                why: outcome.why,
-              });
-        }),
-      { concurrency: 4, discard: true },
-    );
+    const sendOne = Effect.fnUntraced(function* ({ key, question, id }: (typeof ready)[number]) {
+      const device = devices.get(id);
+      const token = device?.registration.pushToken;
+      // Owed to a token: a phone that took this one's place with another hears only of later questions.
+      if (
+        device === undefined ||
+        token === undefined ||
+        token !== question.pending[id]?.token ||
+        !wants(device, question.report !== undefined)
+      )
+        return settle(key, id, null, now);
+      const host = device.registration.apsEnvironment ?? "production";
+      const { report } = question;
+      // Words go to Apple only where the phone's owner said so: a question's title, a report's first line.
+      const message: PushMessage =
+        report === undefined
+          ? {
+              kind: "question",
+              token,
+              host,
+              environment,
+              run: question.run,
+              ...(device.titles === true && question.title !== undefined
+                ? { title: question.title }
+                : {}),
+              collapse: collapseOf(environment, question.run),
+            }
+          : {
+              kind: "report",
+              token,
+              host,
+              environment: report.environment ?? environment,
+              thread: report.thread,
+              bot: report.bot,
+              ...(device.titles === true && report.line !== undefined ? { line: report.line } : {}),
+              // A bot's newest report takes the place of its last.
+              collapse: collapseOf(environment, `report/${report.bot}`),
+            };
+      const outcome = yield* Effect.promise(() => sender.send(message));
+      if (outcome.ok) {
+        sent++;
+        return settle(key, id, null, now);
+      }
+      failed++;
+      if (outcome.why === "too many" && report === undefined) return rated(key, id, now);
+      if (outcome.why === "no push program" || outcome.why === "no answer") takes = "unknown";
+      // A token Apple says no phone has goes with its phone, which registers again when it has one.
+      if (outcome.gone) {
+        devices.delete(id);
+        return settle(key, id, null, now);
+      }
+      const attempts = tried(question.pending[id]?.attempts ?? 0);
+      settle(key, id, attempts, now);
+      yield* attempts >= ATTEMPTS
+        ? Effect.logWarning("own push: a question was given up on a phone", {
+            why: outcome.why,
+            attempts,
+          })
+        : Effect.logWarning("own push: a question wasn't sent, and will be tried again", {
+            why: outcome.why,
+          });
+    });
+    yield* Effect.forEach(questionsDue, sendOne, { concurrency: 4, discard: true });
+    yield* Effect.forEach(reportsSendable, sendOne, { concurrency: 4, discard: true });
     return { sent, failed };
   });
 
@@ -543,19 +608,39 @@ export const make = Effect.fn("OwnPush.make")(function* (
           });
           dirty = true;
         }
-        // A report is told once a run, while it is news.
-        for (const { key, value } of reports) {
+        // A report is told once a run, while it is news, where the server vouches for it.
+        for (const { key, value } of verify === undefined ? [] : reports) {
           const bot = key.startsWith(REPORTS) ? key.slice(REPORTS.length) : "";
           const notice = decodeNotice(value);
           if (!BOT.test(bot) || Option.isNone(notice)) continue;
-          const { run, thread, line, at } = notice.value;
-          const when = Date.parse(at);
-          if (!Number.isFinite(when) || now - when > REPORT_FRESH_MS) continue;
-          if (told.has(`report/${run}`)) continue;
-          told.set(`report/${run}`, {
-            askedAt: at,
+          const { run } = notice.value;
+          const reportKey = `report/${run}`;
+          if (told.has(reportKey) || refused.has(reportKey)) continue;
+          const found = yield* verify!(bot, run);
+          if (found === "not yet") continue;
+          const ended = found === null ? Number.NaN : Date.parse(found.endedAt);
+          if (
+            found === null ||
+            !Number.isFinite(ended) ||
+            now - ended > REPORT_FRESH_MS ||
+            ended - now > AHEAD_MS
+          ) {
+            refused.add(reportKey);
+            continue;
+          }
+          // A bot's newest report takes the place of any of its own still owed.
+          for (const [other, entry] of told)
+            if (entry.report?.bot === bot && Object.keys(entry.pending).length > 0)
+              told.set(other, { ...entry, pending: {} });
+          told.set(reportKey, {
+            askedAt: found.endedAt,
             run,
-            report: { bot, thread, ...lineOf(line ?? "") },
+            report: {
+              bot,
+              thread: found.thread,
+              ...(found.environment === undefined ? {} : { environment: found.environment }),
+              ...lineOf(found.line),
+            },
             pending: listening(true),
           });
           dirty = true;
@@ -605,6 +690,7 @@ export const layer = Layer.effect(
         takes: () => (socket === null ? Promise.resolve("unknown") : askWhatItTakes(socket)),
       },
       environment.getEnvironmentId,
+      verifiedReport(yield* Workflows.Workflows),
     );
     if (socket !== null) {
       const workflows = yield* Workflows.Workflows;
