@@ -44,6 +44,7 @@ import {
   prBrief,
   projectBotTag,
   projectTag,
+  pushReportKey,
   questionAsk,
   placeBot,
   readBot,
@@ -127,6 +128,8 @@ const Bot = Schema.Struct({
     dayUsd: Schema.Number,
   }),
   listen: Schema.Boolean,
+  // Whether a posted answer pushes to the owner's phone (OwnPush, FORK.md "Push").
+  notify: Schema.optionalKey(Schema.Boolean),
   // The MCP servers its tasks get, by name; absent, the project's own (BOTS.md, "Tools").
   tools: Schema.optionalKey(Schema.Struct({ mcp: Schema.Array(Schema.String) })),
 });
@@ -478,6 +481,15 @@ const bot = workflow(
         const reported = yield* report(
           reportLine({ name, answer: answer ?? `${status}: ${reason}`, runId: run.id, notes }),
         );
+        // A bot asked to push its report leaves its run id for OwnPush (FORK.md, "Push"): never its text,
+        // and only once an answer posted to the room. A failed write never fails the task.
+        if (reported && status === "answered" && read.bot?.notify === true) {
+          yield* step.try(
+            "notify",
+            { returns: Schema.Boolean },
+            Effect.as(store.entry(pushReportKey(name), Schema.Unknown).set({ run: run.id }), true),
+          );
+        }
         return {
           status,
           answer,
