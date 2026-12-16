@@ -125,12 +125,12 @@ export function coveredFor(platform: string, appState: string): boolean {
 let secureScreenOwners = 0;
 
 /**
- * Marks the window secure while at least one screen is open, on Android only (iOS is covered instead), and returns an
- * idempotent cleanup that turns it off once the last open screen closes.
+ * Marks the window secure on each open on Android only (iOS is covered instead) so `FLAG_SECURE` is reasserted even if
+ * an earlier activity window wasn't ready, and returns an idempotent cleanup that clears it once the last screen closes.
  */
 export function secureWhileOpen(platform: string, setSecure: (on: boolean) => void): () => void {
   if (platform !== "android") return () => {};
-  if (secureScreenOwners === 0) setSecure(true);
+  setSecure(true);
   secureScreenOwners += 1;
   let closed = false;
   return () => {

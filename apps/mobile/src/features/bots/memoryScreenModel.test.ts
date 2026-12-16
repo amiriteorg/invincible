@@ -155,18 +155,18 @@ describe("the secure window", () => {
     expect(ios).toEqual([]);
   });
 
-  it("stays secure while overlapping Android screens remain open, and ignores repeat closes", () => {
+  it("reasserts secure on each Android open, keeps it until the last closes, and ignores repeat closes", () => {
     const calls: Array<boolean> = [];
     const closeFirst = secureWhileOpen("android", (on) => calls.push(on));
     const closeSecond = secureWhileOpen("android", (on) => calls.push(on));
-    expect(calls).toEqual([true]);
+    expect(calls).toEqual([true, true]);
 
     closeFirst();
     closeFirst();
-    expect(calls).toEqual([true]);
+    expect(calls).toEqual([true, true]);
 
     closeSecond();
     closeSecond();
-    expect(calls).toEqual([true, false]);
+    expect(calls).toEqual([true, true, false]);
   });
 });
