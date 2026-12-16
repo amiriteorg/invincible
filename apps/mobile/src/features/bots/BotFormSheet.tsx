@@ -191,16 +191,20 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
   const briefTemplate = isBrief
     ? morningBriefDraft({ ...initialAgent, servers: projectServers })
     : null;
-  const briefWallSummary =
-    briefTemplate !== null && briefTemplate.wallNote === null
-      ? morningBriefWallSummary(briefTemplate.draft.tools?.mcp ?? [])
-      : null;
   // A bot being edited fills in once the list has it; a new one starts from the brief template or the first capable agent.
   const current: BotFormDraft =
     draft ??
     (existing !== null
       ? draftFromBotRecord(existing)
       : (briefTemplate?.draft ?? emptyBotDraft(initialAgent)));
+  // Derive the brief wall notice from `current.tools` so live settings changes cannot drift the copy from what Save submits.
+  const currentBriefMcp = current.tools?.mcp ?? [];
+  const briefWallWarning =
+    briefTemplate !== null && currentBriefMcp.length === 0 ? briefTemplate.wallNote : null;
+  const briefWallSummary =
+    briefTemplate !== null && currentBriefMcp.length > 0
+      ? morningBriefWallSummary(currentBriefMcp)
+      : null;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const update = (patch: Partial<BotFormDraft>) => {
@@ -270,6 +274,10 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
       list.refresh();
       if (isBrief) {
         const room = list.data?.room ?? null;
+        const briefPrompt =
+          built.name === "brief"
+            ? MORNING_BRIEF_PROMPT
+            : MORNING_BRIEF_PROMPT.replace(/^@brief\b/u, `@${built.name}`);
         if (room !== null && projectEntry !== null) {
           scheduledTaskEditor.startEditor({
             environmentId,
@@ -277,7 +285,7 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
             draft: roomScheduleEditorDraft(scheduledTaskEditor.draftForEnvironment(environmentId), {
               threadId: ThreadId.make(room.threadId),
               projectId: projectEntry.id,
-              prompt: MORNING_BRIEF_PROMPT,
+              prompt: briefPrompt,
               dailyAt: "07:30",
             }),
           });
@@ -287,7 +295,7 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
         close();
         Dialog.alert(
           "Morning brief saved",
-          "@brief is saved. Open the room, then use Schedule a message to send it its morning message at 07:30.",
+          `@${built.name} is saved. Open the room, then use Schedule a message to send it its morning message at 07:30.`,
         );
         return;
       }
@@ -380,8 +388,8 @@ export function BotFormSheet({ route }: StaticScreenProps<BotFormParams>) {
                   @brief reads what changed overnight and answers in the room. Nothing is saved
                   until you press Save; then its 07:30 schedule opens for you to save too.
                 </Text>
-                {briefTemplate.wallNote !== null ? (
-                  <Text className="text-sm text-danger-foreground">{briefTemplate.wallNote}</Text>
+                {briefWallWarning !== null ? (
+                  <Text className="text-sm text-danger-foreground">{briefWallWarning}</Text>
                 ) : briefWallSummary !== null ? (
                   <Text className="text-sm text-foreground-muted">{briefWallSummary}</Text>
                 ) : null}
