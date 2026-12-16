@@ -16,6 +16,13 @@ owner ─► room thread ─► keeper ─► room workflow ─► one bot run a
 Three workflows, in `bot.ts`: `room-open`, `room` and `bot`. Their logic is in `lib/bot.mjs`, which `bot.test.ts`
 tests with `node --test`.
 
+**Installed by the server.** A release carries `fork/workflows` beside the server. With workflows on, at its start and
+whenever workflows are turned on, the server puts `bot.ts` and `lib/` into its workflows folder (the home's, or
+`T3CODE_WORKFLOWS`'s when that names a folder) and records what it put there in `.bundled-workflows.json`
+(`apps/server/src/fork/bundledWorkflows.ts`). A later release upgrades a file only while it is as the server left it: one
+someone edited stays theirs, and one they deleted stays gone. A copy put in by hand that matches the running release's is adopted, and upgraded from then on. The PR loop and team (`pr-loop.ts`, `team.ts`) share `lib/`: when they're in the folder they're upgraded with it, and they're never put in fresh. One someone edited holds back the set's upgrades, `lib/` and `bot.ts` included, so no file runs against a `lib/` it wasn't written for; the log names the file. The server's log says what happened to each file, one line apiece: installed, adopted, upgraded, kept as edited, or deleted and staying deleted. The Desk app's own server carries no `fork/workflows`, so
+it installs nothing.
+
 ## A bot
 
 A bot is its record in the workflow store, `bots/<name>`:
@@ -430,14 +437,29 @@ it would be refused. In a keeper room, the keeper passes it on like any other me
 no longer its project's room fails, saying to open the room again and point the task at it. Settle the room's thread,
 never archive it: a scheduled run fails on an archived thread.
 
+### The morning brief
+
+The Bots panel's **Morning brief** button fills in a bot and its schedule for you to check; it creates nothing itself.
+
+1. It opens the add-bot form as `@brief`: the project's Claude Code or Invincible-Agent instance with its ceiling, the
+   default caps, deliver "answer", not listening, and a brief that covers pull requests opened, merged or waiting on
+   your review, failed checks on main or on your pull requests, benchmark results that moved, and mail starred or
+   marked important since yesterday morning. It never replies, merges, labels or comments.
+2. Its wall is the project's own MCP servers whose names say GitHub or mail (Settings → the project → MCP servers),
+   turned on. With neither, the form says so and gives `@brief` no servers rather than an open wall: add one, then set
+   the brief up again.
+3. Nothing is saved until you press **Save**. Then the scheduled task form opens, bound to the room: "@brief your
+   morning brief, please", every day at 07:30 in the server's time zone, continuing the room's thread. That too waits
+   for its own **Save**. With no room open yet, the panel says to open it and schedule the message from there.
+
 ## Trying it on inv2a
 
 None of this has run on a zone yet: this is for a trial, by hand, watched, with Claude Code or Invincible-Agent bots
 (see "Limits").
 
 1. Turn workflows on in the zone (Settings → Labs → Workflows).
-2. Copy `bot.ts` and `lib/` into the zone's workflows folder, `/home/invz-inv2a/.invincible-app/workflows/`, as the
-   zone's user, as the PR loop and the team are installed. The server reloads the folder.
+2. Nothing to copy: the server installs `bot.ts` and `lib/` into the zone's workflows folder itself (see above).
+   `.bundled-workflows.json` there lists what it put in.
 3. Check that a thread's agent reaches the zone's command and Node: in a full-access thread of the project on inv2a,
    have it run `command -v invapp-inv2a node`.
 4. Write a bot: `invapp-inv2a workflow store set bots/docs '{"project":"/home/invz-inv2a/projects/web","agent":{…,"ceiling":true},"instructions":"…"}'`.
