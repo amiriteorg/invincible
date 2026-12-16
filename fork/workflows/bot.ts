@@ -482,12 +482,36 @@ const bot = workflow(
           reportLine({ name, answer: answer ?? `${status}: ${reason}`, runId: run.id, notes }),
         );
         // A bot asked to push its report leaves its run id for OwnPush (FORK.md, "Push"): never its text,
-        // and only once an answer posted to the room. A failed write never fails the task.
+        // and only once an answer posted to the room. Re-check live project, generation and notify inside
+        // the write transaction so a run of a deleted/recreated bot cannot notify the replacement.
         if (reported && status === "answered" && read.bot?.notify === true) {
           yield* step.try(
             "notify",
             { returns: Schema.Boolean },
-            Effect.as(store.entry(pushReportKey(name), Schema.Unknown).set({ run: run.id }), true),
+            store.transaction(
+              Effect.gen(function* () {
+                const liveRaw = Option.getOrNull(
+                  yield* store.entry(botKey(name), Schema.Unknown).get,
+                );
+                const live = readBot(name, liveRaw).bot;
+                if (
+                  live === null ||
+                  live.notify !== true ||
+                  !sameProject(live.project, payload.project)
+                ) {
+                  return false;
+                }
+                if (
+                  read.generation !== undefined &&
+                  readGeneration(yield* store.entry(generationKey(name), Schema.Unknown).get) !==
+                    read.generation
+                ) {
+                  return false;
+                }
+                yield* store.entry(pushReportKey(name), Schema.Unknown).set({ run: run.id });
+                return true;
+              }),
+            ),
           );
         }
         return {

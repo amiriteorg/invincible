@@ -1746,6 +1746,54 @@ describe("bot owner's memory", () => {
           );
           assert.equal((unpostedEnd.result as { readonly reported: boolean }).reported, false);
           assert.deepStrictEqual(yield* workflows.stored("push/reports/brief"), []);
+
+          // If the bot is deleted and recreated (new generation) mid-run, the old run cannot notify the replacement.
+          yield* workflows.storeSet(`rooms/${harness.project}`, {
+            threadId: "room-brief",
+            keeper: false,
+          });
+          yield* workflows.storeSet("bots/brief/generation", "gen-old");
+          harness.setWorkHandler(({ step }) =>
+            step === "work/0"
+              ? {
+                  answer: "",
+                  remember: [],
+                  forget: [],
+                  question: {
+                    text: "Should I post the brief?",
+                    choices: ["Yes", "No"],
+                  },
+                  handoff: null,
+                }
+              : {
+                  answer: "Stale generation brief.",
+                  remember: [],
+                  forget: [],
+                  question: null,
+                  handoff: null,
+                },
+          );
+          const staleRun = yield* workflows.start(
+            "bot",
+            { name: "brief", project: harness.project, text: "Stale generation?" },
+            { idempotencyKey: "notify-stale-gen" },
+          );
+          const staleWaiting = yield* workflows.waitFor(
+            staleRun.runId,
+            (run) =>
+              (run.status === "waiting" &&
+                run.detail !== null &&
+                !run.detail.startsWith("queue ") &&
+                !run.detail.startsWith("agent ")) ||
+              run.endedAt !== null,
+          );
+          assert.equal(staleWaiting.status, "waiting");
+          // Recreate @brief with a new generation while the run is paused.
+          yield* workflows.storeSet("bots/brief/generation", "gen-new");
+          yield* workflows.answer(staleRun.runId, "ask/0", { choice: "Yes" });
+          const staleEnd = yield* workflows.waitFor(staleRun.runId, (run) => run.endedAt !== null);
+          assert.equal((staleEnd.result as { readonly status: string }).status, "answered");
+          assert.deepStrictEqual(yield* workflows.stored("push/reports/brief"), []);
         }).pipe(Effect.provide(harness.runtime));
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
