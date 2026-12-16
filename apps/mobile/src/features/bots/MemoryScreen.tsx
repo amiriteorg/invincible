@@ -11,7 +11,7 @@ import {
 import { type BotMemoryItem, type BotsMemoryListResult, EnvironmentId } from "@t3tools/contracts";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { AsyncResult } from "effect/reactivity";
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { LegendList } from "@legendapp/list/react-native";
 import { Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -62,11 +62,7 @@ function MemoryRow(props: {
   const [open, setOpen] = useState(false);
   return (
     <Pressable
-      accessibilityLabel={`${labels.kind} from ${labels.bot}`}
-      accessibilityActions={props.canDelete ? [{ name: "delete", label: "Delete item" }] : []}
-      onAccessibilityAction={(event) => {
-        if (event.nativeEvent.actionName === "delete") props.onDelete(item);
-      }}
+      accessible={false}
       onLongPress={props.canDelete ? () => props.onDelete(item) : undefined}
       className="gap-2 border-b border-separator px-5 py-3"
     >
@@ -149,8 +145,10 @@ export function MemoryScreen(props: StaticScreenProps<MemoryParams>) {
   const [generation, setGeneration] = useState(0);
   const [list, setList] = useState<BotsMemoryListResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pageError, setPageError] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [switching, setSwitching] = useState(false);
+  const listVersionRef = useRef(0);
 
   const readFirst = useEffectEvent((_generation: number) => {
     void listBotMemory({ environmentId, input: { limit: PAGE } }).then((result) => {
@@ -158,7 +156,9 @@ export function MemoryScreen(props: StaticScreenProps<MemoryParams>) {
         if (!isAtomCommandInterrupted(result)) setError(failureText(result));
         return;
       }
+      listVersionRef.current += 1;
       setError(null);
+      setPageError(null);
       setList(result.value);
     });
   });
@@ -169,12 +169,15 @@ export function MemoryScreen(props: StaticScreenProps<MemoryParams>) {
 
   const loadMore = () => {
     if (list === null || list.next === null || loadingMore || !connected) return;
+    const version = listVersionRef.current;
     setLoadingMore(true);
+    setPageError(null);
     void listBotMemory({ environmentId, input: { before: list.next, limit: PAGE } }).then(
       (result) => {
         setLoadingMore(false);
+        if (listVersionRef.current !== version) return;
         if (AsyncResult.isFailure(result)) {
-          if (!isAtomCommandInterrupted(result)) setError(failureText(result));
+          if (!isAtomCommandInterrupted(result)) setPageError(failureText(result));
           return;
         }
         setList((was) => (was === null ? was : withNextPage(was, result.value)));
@@ -299,13 +302,27 @@ export function MemoryScreen(props: StaticScreenProps<MemoryParams>) {
             renderScrollComponent={NativeScrollView}
             data={state.list.items}
             keyExtractor={(item) => item.key}
-            extraData={{ offline: state.offline, count: state.list.items.length }}
+            extraData={{ offline: state.offline, count: state.list.items.length, pageError }}
             estimatedItemSize={120}
             // A row keeps whether it is expanded: remounted for another item, never reused.
             recycleItems={false}
             className="flex-1"
             contentInsetAdjustmentBehavior="automatic"
             ListHeaderComponent={header ?? undefined}
+            ListFooterComponent={
+              pageError === null ? undefined : (
+                <View className="items-start gap-2 px-5 py-3">
+                  <Text
+                    accessibilityRole="alert"
+                    textRole="caption"
+                    className="text-danger-foreground"
+                  >
+                    {pageError}
+                  </Text>
+                  <Button size="compact" label="Try again" onPress={loadMore} />
+                </View>
+              )
+            }
             ListEmptyComponent={
               <EmptyState variant="plain" {...memoryEmptyCopy(state.list.recording)} />
             }
