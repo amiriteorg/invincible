@@ -111,6 +111,26 @@ export const installBundledWorkflows = Effect.fn("BundledWorkflows.install")(fun
     const wanted = hash(yield* fs.readFile(path.join(from, file)));
     if (present !== wanted && recorded[file] !== present) heldBackBy.push(file);
   }
+  // Read-only copies left from a read-only release tree (0444 files or 0555 folders owned by this user) must be
+  // opened for owner writes before upgrading or adding new helpers beside them.
+  const ensureWritable = Effect.fn("BundledWorkflows.ensureWritable")(function* (target: string) {
+    if (!(yield* fs.exists(target))) return;
+    const info = yield* fs.stat(target);
+    if ((info.mode & 0o200) === 0) {
+      yield* fs.chmod(target, (info.mode & 0o777) | 0o200);
+    }
+  });
+  const writeManagedFile = Effect.fn("BundledWorkflows.writeManagedFile")(function* (
+    target: string,
+    bytes: Uint8Array,
+  ) {
+    const parent = path.dirname(target);
+    yield* ensureWritable(into);
+    yield* fs.makeDirectory(parent, { recursive: true });
+    yield* ensureWritable(parent);
+    yield* ensureWritable(target);
+    yield* fs.writeFile(target, bytes);
+  });
   for (const file of files) {
     const sharer = sharers.includes(file);
     const source = path.join(from, ...file.split("/"));
@@ -126,8 +146,7 @@ export const installBundledWorkflows = Effect.fn("BundledWorkflows.install")(fun
       }
       // The PR loop and team are the owner's to put in; the release only keeps them in step.
       if (sharer) continue;
-      yield* fs.makeDirectory(path.dirname(target), { recursive: true });
-      yield* fs.writeFile(target, bytes);
+      yield* writeManagedFile(target, bytes);
       next[file] = wanted;
       installed.push(file);
       continue;
@@ -138,7 +157,7 @@ export const installBundledWorkflows = Effect.fn("BundledWorkflows.install")(fun
       next[file] = wanted;
     } else if (recorded[file] === present) {
       if (heldBackBy.length > 0) continue;
-      yield* fs.writeFile(target, bytes);
+      yield* writeManagedFile(target, bytes);
       next[file] = wanted;
       upgraded.push(file);
     } else {
@@ -146,6 +165,8 @@ export const installBundledWorkflows = Effect.fn("BundledWorkflows.install")(fun
     }
   }
   yield* fs.makeDirectory(into, { recursive: true });
+  yield* ensureWritable(into);
+  yield* ensureWritable(recordPath);
   yield* fs.writeFileString(recordPath, yield* encodeRecord({ files: next }));
   return { installed, upgraded, kept, adopted, stillDeleted, heldBackBy } satisfies InstallReport;
 });
