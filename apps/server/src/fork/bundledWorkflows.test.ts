@@ -7,7 +7,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PlatformError from "effect/PlatformError";
 
 import { loadDefinitions } from "../workflows/WorkflowRuntime.ts";
 import {
@@ -172,6 +175,74 @@ it.live(
       assert.strictEqual(read(into, "bot.ts"), "// bot v2\n");
       assert.strictEqual(read(into, "lib/bot.mjs"), "// lib v2\n");
       assert.strictEqual(read(into, "lib/extra.mjs"), "// extra v2\n");
+      assert.deepStrictEqual(
+        NodeFS.readdirSync(into).filter((name) => name.endsWith(".tmp")),
+        [],
+      );
+      assert.deepStrictEqual(
+        NodeFS.readdirSync(NodePath.join(into, "lib")).filter((name) => name.endsWith(".tmp")),
+        [],
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.live(
+  "continues upgrading owned files when chmod is refused on a folder owned by another user",
+  () =>
+    Effect.gen(function* () {
+      const root = yield* tempFolder;
+      const release = NodePath.join(root, "release");
+      NodeFS.mkdirSync(NodePath.join(release, "lib"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(release, "bot.ts"), "// bot v1\n");
+      const into = NodePath.join(root, "workflows");
+      yield* installBundledWorkflows(release, into);
+      NodeFS.writeFileSync(NodePath.join(release, "bot.ts"), "// bot v2\n");
+
+      const baseFs = yield* FileSystem.FileSystem;
+      const foreignFolderFs = Layer.succeed(
+        FileSystem.FileSystem,
+        FileSystem.makeNoop({
+          ...baseFs,
+          stat: (target) =>
+            baseFs
+              .stat(target)
+              .pipe(
+                Effect.map((info) =>
+                  target === into ? { ...info, mode: info.mode & ~0o200 } : info,
+                ),
+              ),
+          chmod: (target, mode) =>
+            target === into
+              ? Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "PermissionDenied",
+                    module: "FileSystem",
+                    method: "chmod",
+                    pathOrDescriptor: target,
+                    description: "EPERM",
+                  }),
+                )
+              : baseFs.chmod(target, mode),
+          writeFile: (target, data, options) =>
+            NodePath.dirname(target) === into && target.endsWith(".tmp")
+              ? Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "PermissionDenied",
+                    module: "FileSystem",
+                    method: "writeFile",
+                    pathOrDescriptor: target,
+                    description: "EACCES",
+                  }),
+                )
+              : baseFs.writeFile(target, data, options),
+        }),
+      );
+
+      const report = yield* installBundledWorkflows(release, into).pipe(
+        Effect.provide(foreignFolderFs),
+      );
+      assert.deepStrictEqual(report.upgraded, ["bot.ts"]);
+      assert.strictEqual(read(into, "bot.ts"), "// bot v2\n");
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
