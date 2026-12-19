@@ -3964,7 +3964,11 @@ const layerWsRpc = (
                           ),
                           Effect.option,
                         )
-                    : Effect.option(peerUsage(environmentId, threadId)),
+                    : // A peer's tool call has no deadline of its own; one that hangs counts as unread.
+                      peerUsage(environmentId, threadId).pipe(
+                        Effect.timeout("10 seconds"),
+                        Effect.option,
+                      ),
                 ),
               ),
             ),

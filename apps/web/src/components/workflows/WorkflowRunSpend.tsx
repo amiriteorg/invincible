@@ -25,7 +25,7 @@ export function WorkflowRunSpend({
     <>
       <span aria-hidden>·</span>
       <Tooltip>
-        <TooltipTrigger render={<span tabIndex={0} aria-label={about} />}>
+        <TooltipTrigger render={<span tabIndex={0} aria-label={`cost: ${about}`} />}>
           cost {spent.estimate ? "~" : ""}
           {spent.text}
         </TooltipTrigger>
