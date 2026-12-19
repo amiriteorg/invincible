@@ -46,6 +46,7 @@ import * as Struct from "effect/Struct";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ServerConfig from "../config.ts";
+import * as GuardRules from "../fork/guardRules.ts";
 import {
   CLAUDE_PROVIDER,
   CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
@@ -494,6 +495,8 @@ export const layer: Layer.Layer<
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
+    // Fork: the latest run each thread started under guard rules' supervision, whether or not it showed the notice.
+    const guardRulesSupervisedRuns = new Map<string, number>();
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree(
       worktreeRestore.markSetupPending,
@@ -678,6 +681,10 @@ export const layer: Layer.Layer<
           | Pick<
               Extract<OrchestrationV2TurnItem, { type: "command_execution" }>,
               "type" | "title" | "input" | "output" | "exitCode"
+            >
+          | Pick<
+              Extract<OrchestrationV2TurnItem, { type: "system_notice" }>,
+              "type" | "title" | "message"
             >;
         readonly providerThreadUpdate?: OrchestrationV2ProviderThread;
         /** Checked right before the write; false leaves the run as it is. */
@@ -1616,6 +1623,43 @@ export const layer: Layer.Layer<
       }
       const session = sessionResult.success;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
+      // Fork: say when guard rules put an agent that can't check them in Supervised, unless the run before already did (FORK.md).
+      if (
+        !GuardRules.guardRulesSupervise(
+          projection.thread.runtimeMode,
+          resolvedRuntimePolicy.guardRules,
+          session.driver,
+        )
+      ) {
+        guardRulesSupervisedRuns.delete(projection.thread.id);
+      } else {
+        const previousRun = projection.runs.findLast(
+          (candidate) => candidate.ordinal < run.ordinal,
+        );
+        const signal = "guard-rules-supervised";
+        // A restart forgets the map, so the previous run's own notice also counts.
+        const alreadySaid =
+          previousRun !== undefined &&
+          (guardRulesSupervisedRuns.get(projection.thread.id) === previousRun.ordinal ||
+            (yield* projectionStore.getTurnItem({
+              threadId: projection.thread.id,
+              itemId: idAllocator.derive.runSignalTurnItem({ runId: previousRun.id, signal }),
+            })) !== null);
+        guardRulesSupervisedRuns.set(projection.thread.id, run.ordinal);
+        if (!alreadySaid)
+          yield* writeBeforeStart({
+            run,
+            rootNode,
+            attempt,
+            turnItems: projection.turnItems,
+            signal,
+            status: "starting",
+            now: yield* DateTime.now,
+            providerInstanceId: run.providerInstanceId,
+            itemProviderThreadId: providerThread.id,
+            item: GuardRules.GUARD_RULES_SUPERVISED_NOTICE,
+          });
+      }
       // A compaction carries no inline history, so with a full summary still pending the native
       // session holds none of the conversation: compacting it would summarize nothing.
       if (

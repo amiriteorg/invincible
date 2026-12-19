@@ -39,7 +39,7 @@ import {
   resolveWorkEntryToolPresentation,
   summarizeToolGroup,
   toolGroupAction,
-  workEntryFileAction,
+  workEntryHasFileLabel,
   workEntryFileLabel,
   toolGroupSummaryKind,
   contextCompactionTokenCounts,
@@ -2608,7 +2608,7 @@ export function deriveMessagesTimelineRows(
         ) {
           const singleEntry = visibleGroupedEntries[0]!;
           const displayLabel =
-            toolGroupAction(singleEntry) === "edit" && !workEntryFileAction(singleEntry)
+            toolGroupAction(singleEntry) === "edit" && !workEntryHasFileLabel(singleEntry)
               ? summarizeToolGroup(visibleGroupedEntries, resolve, input.locale).summary
               : singleToolCallLabel(singleEntry, resolve);
           nextRows.push({
