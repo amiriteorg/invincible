@@ -128,6 +128,7 @@ import {
   removeThreadFromGroup,
   ungroupThreadGroup,
 } from "./threadGroupActions";
+import { COMPARE_GROUP_MENU_ACTION } from "../../fork/compareGroupMenu";
 import {
   resolveThreadListSwipeActions,
   resolveThreadSwipeButtons,
@@ -770,6 +771,8 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
   const countLabel = `${heading.count}${heading.partial ? "+" : ""}`;
   const pullRequestLabel = `${heading.pullRequestCount}${heading.partial ? "+" : ""}`;
   const menuActions: MenuAction[] = [
+    // Fork: the group's threads side by side (FORK.md).
+    { ...COMPARE_GROUP_MENU_ACTION, attributes: { disabled: heading.count < 2 } },
     {
       id: GROUP_MENU_ACTION_IDS.edit,
       title: gt`Edit group`,
@@ -784,6 +787,8 @@ export const ThreadListGroupHeader = memo(function ThreadListGroupHeader(props: 
     },
   ];
   const onMenuAction = ({ nativeEvent }: { readonly nativeEvent: { readonly event: string } }) => {
+    if (nativeEvent.event === COMPARE_GROUP_MENU_ACTION.id)
+      navigation.navigate("ThreadGroupCompare", heading.group);
     if (nativeEvent.event === GROUP_MENU_ACTION_IDS.edit)
       navigation.navigate("ThreadGroupEdit", heading.group);
     if (nativeEvent.event === GROUP_MENU_ACTION_IDS.ungroup) ungroupThreadGroup(heading.group, m);

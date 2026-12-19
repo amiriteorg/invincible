@@ -96,6 +96,10 @@
       "types": "./src/threadSpend.ts",
       "default": "./src/threadSpend.ts"
     },
+    "./thread-compare": {
+      "types": "./src/threadCompare.ts",
+      "default": "./src/threadCompare.ts"
+    },
     "./bot-room": {
       "types": "./src/botRoom.ts",
       "default": "./src/botRoom.ts"

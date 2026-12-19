@@ -43,6 +43,7 @@ import {
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { ThreadGroupIcon } from "../ProjectFavicon";
+import { CompareThreadsMenuItem } from "./CompareThreadsDialog";
 import { projectIconTintClassName } from "../../projectIconColors";
 import {
   animateSidebarLayoutChanges,
@@ -584,6 +585,8 @@ export function SidebarThreadGroup(props: {
               </MenuSubPopup>
             </MenuSub>
           )}
+          {/* Fork: the group's threads side by side, such as the attempts one prompt fanned out to (FORK.md). */}
+          <CompareThreadsMenuItem group={group} members={members.length} />
           <MenuSeparator />
           <MenuItem disabled={!props.canEdit} onClick={() => props.onEdit("rename")}>
             <PencilIcon />
