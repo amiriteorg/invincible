@@ -57,6 +57,7 @@ import {
   type RpcScopeAuthorization,
   type ScheduledTaskListResult,
   WorkflowRequestError,
+  ThreadUsageReadError,
   AuthSessionId,
   ClientConnectionMethod,
   ClientDeviceType,
@@ -171,6 +172,7 @@ import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts"
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
+import * as WorkflowThreads from "./workflows/WorkflowThreads.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as BotsService from "./bots/BotsService.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
@@ -3421,6 +3423,7 @@ const layerWsRpc = (
                 Effect.orElseSucceed(() => null),
               );
         const usage = yield* UsageService.UsageService;
+        const threadRecords = yield* ThreadManagementService.ThreadManagementService;
         const worktreeSetupTracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
         const projectCloneTracker = yield* ProjectCloneTracker.ProjectCloneTracker;
         const repositoryIdentityResolver =
@@ -4390,6 +4393,21 @@ const layerWsRpc = (
           [WS_METHODS.serverGetProcessResourceHistory]: (input) =>
             processResourceMonitor.readHistory(input),
           [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
+          // Fork: one thread's spend, priced as a workflow step reads it (FORK.md).
+          [WS_METHODS.threadsGetUsage]: (input) =>
+            threadRecords.getThreadRecords(input.threadId, ["providerTurns"]).pipe(
+              Effect.flatMap(({ providerTurns }) =>
+                WorkflowThreads.sumUsage(providerTurns, (model, totals) =>
+                  usage.priceTokens({ model, totals }),
+                ),
+              ),
+              Effect.mapError(
+                (error) =>
+                  new ThreadUsageReadError({
+                    message: `The thread can't be read: ${error.message}`,
+                  }),
+              ),
+            ),
           [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,
           [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),
           [WS_METHODS.serverListTextGeneratorModels]: (input) => textGenerators.listModels(input),

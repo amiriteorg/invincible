@@ -87,6 +87,10 @@
       "types": "./src/workflowStart.ts",
       "default": "./src/workflowStart.ts"
     },
+    "./thread-spend": {
+      "types": "./src/threadSpend.ts",
+      "default": "./src/threadSpend.ts"
+    },
     "./bot-room": {
       "types": "./src/botRoom.ts",
       "default": "./src/botRoom.ts"

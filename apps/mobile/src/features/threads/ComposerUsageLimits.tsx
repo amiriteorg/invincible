@@ -1,20 +1,24 @@
 import { providerClients } from "@t3tools/client-runtime/provider-clients";
-import type { EnvironmentId, UsageLimitsReport } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId, UsageLimitsReport } from "@t3tools/contracts";
 import { T, useGT } from "gt-react-native";
 import { Pressable, ScrollView, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { ThreadSpendLine } from "../../fork/ThreadSpendLine";
 import { AccountLimits, ResetCredits } from "../usage/UsageLimitsSection";
 
 export function ComposerUsageLimits({
   report,
   environmentId,
+  threadId,
   maxHeight,
   onClose,
 }: {
   readonly report: UsageLimitsReport;
   readonly environmentId: EnvironmentId;
+  /** Fork: the thread whose spend shows under the limits (FORK.md). */
+  readonly threadId: ThreadId;
   readonly maxHeight: number;
   readonly onClose: () => void;
 }) {
@@ -93,6 +97,7 @@ export function ComposerUsageLimits({
             {notice}
           </Text>
         ))}
+        <ThreadSpendLine environmentId={environmentId} threadId={threadId} />
       </ScrollView>
     </View>
   );
