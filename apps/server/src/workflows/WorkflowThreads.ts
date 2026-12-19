@@ -8,6 +8,7 @@ import {
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2TurnItem,
   ThreadId,
+  type ThreadUsage,
   TurnItemId,
   type UsageTokenTotals,
 } from "@t3tools/contracts";
@@ -32,25 +33,7 @@ import type * as BotMemory from "../fork/botMemory.ts";
 import type * as BotSeen from "../fork/botSeen.ts";
 import type * as PlacementMachines from "../fork/placementMachines.ts";
 
-export const ThreadUsage = Schema.Struct({
-  turns: Schema.Number,
-  /** Input tokens, cache reads and cache writes apart from the rest. */
-  inputTokens: Schema.Number,
-  cachedInputTokens: Schema.Number,
-  cacheCreationTokens: Schema.Number,
-  /** Output tokens, reasoning among them. */
-  outputTokens: Schema.Number,
-  reasoningTokens: Schema.Number,
-  /** Turns whose tokens the provider gave only in part, or not at all. */
-  incompleteTurns: Schema.Number,
-  /** What the turns cost, in dollars: null unless every turn is complete and every token priced. */
-  costUsd: Schema.NullOr(Schema.Number),
-  /** What the priced tokens cost, in dollars: an estimate, not a floor; a long-context tier can overprice it. */
-  pricedUsd: Schema.Number,
-  /** Tokens nothing prices: a model without a rate, or usage reported with no model. */
-  unpricedTokens: Schema.Number,
-});
-export type ThreadUsage = typeof ThreadUsage.Type;
+export { ThreadUsage } from "@t3tools/contracts";
 
 export class WorkflowThreadError extends Schema.TaggedError<WorkflowThreadError>()(
   "WorkflowThreadError",
