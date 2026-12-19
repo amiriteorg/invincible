@@ -1,5 +1,5 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's words, in English until it translates them (FORK.md) */
-import { threadSpend } from "@t3tools/client-runtime/thread-spend";
+import { threadSpend, turnCount } from "@t3tools/client-runtime/thread-spend";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 
 import { AppText as Text } from "../components/ui/AppText";
@@ -21,7 +21,7 @@ export function ThreadSpendLine({
   ).data;
   const spent = threadSpend(spend, locale);
   if (spend === null || spent === null) return null;
-  const turns = `${spend.turns.toLocaleString(locale)} ${spend.turns === 1 ? "turn" : "turns"}`;
+  const turns = turnCount(spend.turns, locale);
   return (
     <Text className="border-t border-border-subtle px-4 py-3 text-xs text-foreground-muted">
       {spent.estimate

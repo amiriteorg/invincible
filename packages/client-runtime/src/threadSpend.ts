@@ -24,3 +24,8 @@ export function threadSpend(
   }).format(amount);
   return { text, estimate };
 }
+
+/** "1 turn", "12 turns": the fork's copy is English until it joins the catalogs. */
+export function turnCount(turns: number, locale?: string): string {
+  return `${turns.toLocaleString(locale)} ${turns === 1 ? "turn" : "turns"}`;
+}

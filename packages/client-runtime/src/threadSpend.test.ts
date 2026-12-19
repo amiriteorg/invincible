@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { threadSpend } from "./threadSpend.ts";
+import { threadSpend, turnCount } from "./threadSpend.ts";
 
 describe("threadSpend", () => {
   it("shows an exact cost as it is", () => {
@@ -28,5 +28,10 @@ describe("threadSpend", () => {
     expect(threadSpend({ turns: 0, costUsd: 0, pricedUsd: 0 })).toBeNull();
     expect(threadSpend({ turns: 2, costUsd: null, pricedUsd: 0 })).toBeNull();
     expect(threadSpend({ turns: 1, costUsd: 0, pricedUsd: 0 }, "en-US")?.text).toBe("$0.00");
+  });
+
+  it("counts one turn in the singular", () => {
+    expect(turnCount(1, "en-US")).toBe("1 turn");
+    expect(turnCount(1200, "en-US")).toBe("1,200 turns");
   });
 });

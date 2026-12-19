@@ -1,5 +1,5 @@
 /* oxlint-disable t3code/no-untranslated-copy -- the fork's words, in English until it translates them (FORK.md) */
-import { threadSpend } from "@t3tools/client-runtime/thread-spend";
+import { threadSpend, turnCount } from "@t3tools/client-runtime/thread-spend";
 import type { ThreadUsage } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 
@@ -15,9 +15,9 @@ export function ThreadSpendRow({ spend }: { readonly spend: ThreadUsage | null }
   if (spend === null || spent === null) return null;
   const tokens = (count: number) => formatContextWindowTokens(count, locale);
   const details = [
-    `${spend.turns.toLocaleString(locale)} turns · ${tokens(spend.inputTokens + spend.cachedInputTokens + spend.cacheCreationTokens)} in, ${tokens(spend.outputTokens)} out`,
+    `${turnCount(spend.turns, locale)} · ${tokens(spend.inputTokens + spend.cachedInputTokens + spend.cacheCreationTokens)} in, ${tokens(spend.outputTokens)} out`,
     ...(spend.incompleteTurns > 0
-      ? [`${spend.incompleteTurns.toLocaleString(locale)} turns reported their tokens only in part`]
+      ? [`${turnCount(spend.incompleteTurns, locale)} reported tokens only in part`]
       : []),
     ...(spend.unpricedTokens > 0
       ? [`${tokens(spend.unpricedTokens)} tokens have no known price`]
