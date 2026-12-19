@@ -472,17 +472,30 @@ export function workEntryFileAction(entry: WorkLogPresentationEntry) {
   return action === "create" || action === "edit" ? action : undefined;
 }
 
+/**
+ * Fork: whether a file change has a label of its own: a known operation, or one file a refusal stopped before it ran,
+ * which has no result to tell a create from an edit (FORK.md).
+ */
+export function workEntryHasFileLabel(entry: WorkLogPresentationEntry): boolean {
+  if (workEntryFileAction(entry)) return true;
+  const status = entry.toolLifecycleStatus;
+  return (
+    entry.structuredPayload?.type === "file_change" &&
+    entry.changedFiles?.length === 1 &&
+    (status === "failed" || status === "declined" || status === "stopped")
+  );
+}
+
 export function workEntryFileLabel(
   entry: WorkLogPresentationEntry,
   resolve: M,
   label = entry.changedFiles?.[0],
 ): string | undefined {
   const action = workEntryFileAction(entry);
-  if (!label) return undefined;
+  if (!label || !workEntryHasFileLabel(entry)) return undefined;
   const status = entry.toolLifecycleStatus;
   if (status === "declined") return resolve(msg`Declined · ${{ path: label }}`);
   if (status === "stopped") return resolve(msg`Stopped · ${{ path: label }}`);
-  // Fork: a write refused before it ran has no result to tell a create from an edit (FORK.md).
   if (status === "failed")
     return action === "create"
       ? resolve(msg`Failed to create ${{ label }}`)

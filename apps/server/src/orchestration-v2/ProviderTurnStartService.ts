@@ -495,6 +495,8 @@ export const layer: Layer.Layer<
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
+    // Fork: the latest run each thread started under guard rules' supervision, whether or not it showed the notice.
+    const guardRulesSupervisedRuns = new Map<string, number>();
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree(
       worktreeRestore.markSetupPending,
@@ -1623,22 +1625,27 @@ export const layer: Layer.Layer<
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       // Fork: say when guard rules put an agent that can't check them in Supervised, unless the run before already did (FORK.md).
       if (
-        GuardRules.guardRulesSupervise(
+        !GuardRules.guardRulesSupervise(
           projection.thread.runtimeMode,
           resolvedRuntimePolicy.guardRules,
           session.driver,
         )
       ) {
+        guardRulesSupervisedRuns.delete(projection.thread.id);
+      } else {
         const previousRun = projection.runs.findLast(
           (candidate) => candidate.ordinal < run.ordinal,
         );
         const signal = "guard-rules-supervised";
+        // A restart forgets the map, so the previous run's own notice also counts.
         const alreadySaid =
           previousRun !== undefined &&
-          (yield* projectionStore.getTurnItem({
-            threadId: projection.thread.id,
-            itemId: idAllocator.derive.runSignalTurnItem({ runId: previousRun.id, signal }),
-          })) !== null;
+          (guardRulesSupervisedRuns.get(projection.thread.id) === previousRun.ordinal ||
+            (yield* projectionStore.getTurnItem({
+              threadId: projection.thread.id,
+              itemId: idAllocator.derive.runSignalTurnItem({ runId: previousRun.id, signal }),
+            })) !== null);
+        guardRulesSupervisedRuns.set(projection.thread.id, run.ordinal);
         if (!alreadySaid)
           yield* writeBeforeStart({
             run,
