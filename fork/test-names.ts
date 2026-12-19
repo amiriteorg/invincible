@@ -30,6 +30,14 @@ const COMMAND: ReadonlyArray<Rule> = [
   [/(?<=["'`/])t3(?=["'`]|\.cmd\b|\.exe\b)/g, "invapp"],
   ["]t3\\.cmd$/", "]invapp\\.cmd$/"],
 ];
+/**
+ * The WSL runtime's own binary keeps upstream's `t3`: only the command the app puts on PATH is the fork's. Runs before
+ * COMMAND, spelling the runtime's name so that COMMAND passes it by; the path is the same.
+ */
+const WSL_RUNTIME: ReadonlyArray<Rule> = [
+  ['path.join(runtimes, id, "t3")', 'path.join(runtimes, id, "t" + "3")'],
+  ['"sha256-new", "t3")', '"sha256-new", "t" + "3")'],
+];
 const COOKIES: ReadonlyArray<Rule> = [
   ["t3_dev_session", "invapp_dev_session"],
   ["t3_session", "invapp_session"],
@@ -115,6 +123,7 @@ export const GROUPS = {
   DESKTOP_NAME,
   DESKTOP_SHOWN_NAME,
   COMMAND,
+  WSL_RUNTIME,
   COOKIES,
   DEV_PORTS,
   SERVER_PORT,
@@ -136,7 +145,7 @@ export const NAMES: Readonly<Record<string, ReadonlyArray<keyof typeof GROUPS>>>
     "DESKTOP_SHOWN_NAME",
   ],
   "apps/desktop/src/app/DesktopClerk.test.ts": ["PROFILE"],
-  "apps/desktop/src/app/DesktopCliCommand.test.ts": ["HOME", "COMMAND"],
+  "apps/desktop/src/app/DesktopCliCommand.test.ts": ["HOME", "WSL_RUNTIME", "COMMAND"],
   "apps/desktop/src/app/DesktopEnvironment.test.ts": ["HOME"],
   "apps/desktop/src/app/DesktopLinuxUrlHandler.test.ts": ["DESKTOP_SHOWN_NAME"],
   "apps/desktop/src/app/DesktopPreReadyPlatform.test.ts": ["DESKTOP_SHOWN_NAME"],

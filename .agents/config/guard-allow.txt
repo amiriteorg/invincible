@@ -4,3 +4,5 @@
 # tests/fixtures/fake-credentials.py
 # Upstream auto-generated Codex App Server Effect Schema (~2.47 MB, verified clean by gitleaks on 2026-12-17; owner: fork maintainers).
 packages/effect-codex-app-server/src/_generated/schema.gen.ts
+# Upstream test fixture: a token-shaped `gh auth token` answer of sequential digits (ghp_0123456789…), not a credential (reviewed 2026-12-19; owner: fork maintainers).
+packages/source-control-github/src/server/GitHubCredentials.test.ts
