@@ -119,10 +119,12 @@ function repositoryOf(at: string) {
 
 /**
  * The gitdir a `.git` file names, read as text: its `..` normalised, no link in or under any `.git` followed (the VM
- * writes a routed project's), only the folder holding that `.git` resolved. Null where it names none.
+ * writes a routed project's), only the folder holding that `.git` resolved. Null where it names none. With `inside`, read
+ * only where it's in it as the kernel opened it: a folder on the way can be swapped for a link after a check.
  */
-function gitdirOf(root: string) {
-  const named = /^gitdir: (.+)$/m.exec(small(NodePath.join(root, ".git")) ?? "")?.[1]?.trim();
+function gitdirOf(root: string, inside?: string) {
+  const file = small(NodePath.join(root, ".git"), 4096, inside);
+  const named = /^gitdir: (.+)$/m.exec(file ?? "")?.[1]?.trim();
   if (named === undefined) return null;
   const parts = NodePath.resolve(root, named).split("/");
   const index = parts.indexOf(".git");
@@ -210,7 +212,12 @@ function oddIn(git: string): string | null {
  * The git dir of `root`, whose `.git` is `kind`, as `route`'s project or a worktree git made for its repository: or why
  * it's neither.
  */
-function worktreeOf(root: string, kind: "link" | "folder" | "file", route: Routed) {
+function worktreeOf(
+  root: string,
+  kind: "link" | "folder" | "file",
+  route: Routed,
+  platform: NodeJS.Platform,
+) {
   if (kind === "link") return { refused: `${root}/.git is a symlink` };
   if (kind === "folder") {
     if (root !== route.project || NodePath.join(root, ".git") !== route.git) {
@@ -218,7 +225,7 @@ function worktreeOf(root: string, kind: "link" | "folder" | "file", route: Route
     }
     return { gitDir: route.git };
   }
-  const gitdir = gitdirOf(root);
+  const gitdir = gitdirOf(root, platform === "linux" ? root : undefined);
   if (gitdir === null || NodePath.dirname(gitdir) !== NodePath.join(route.git, "worktrees")) {
     return {
       refused: `${root}/.git names ${gitdir ?? "nothing"}, not one of ${route.project}'s worktrees`,
@@ -229,30 +236,53 @@ function worktreeOf(root: string, kind: "link" | "folder" | "file", route: Route
   if (linked !== null) return { refused: linked };
   // GIT_COMMON_DIR rules config and objects, but git (2.39 to 2.55) still takes refs from the commondir file: one
   // naming another repository, as text, is refused, not just outranked.
-  const common = small(NodePath.join(gitdir, "commondir"))?.trim();
-  const named = common === undefined ? null : NodePath.resolve(gitdir, common);
+  const named = commonDirOf(gitdir, route.git, platform);
   if (named !== route.git) {
     return { refused: `${gitdir}/commondir names ${named ?? "nothing"}, not ${route.git}` };
   }
   return { gitDir: gitdir };
 }
 
+/**
+ * What the commondir in `gitdir`, a worktree's admin folder, names, read as text. On Linux it's read only where it's in
+ * `routeGit` as the kernel opened it, as an admin folder can be swapped for a link after its check.
+ */
+export function commonDirOf(gitdir: string, routeGit: string, platform: NodeJS.Platform) {
+  const inside = platform === "linux" ? routeGit : undefined;
+  const common = small(NodePath.join(gitdir, "commondir"), 4096, inside)?.trim();
+  return common === undefined ? null : NodePath.resolve(gitdir, common);
+}
+
+/** The admin folder of `folder`, a worktree git made for `route`'s repository, as worktreeOf checks it: else null. */
+export function worktreeAdminOf(folder: string, route: Routed, platform: NodeJS.Platform) {
+  const repository = repositoryOf(folder);
+  if (repository === null || repository.root !== folder || repository.kind !== "file") return null;
+  const worktree = worktreeOf(folder, repository.kind, route, platform);
+  return "gitDir" in worktree ? worktree.gitDir : null;
+}
+
 /** Whether `folder` is the top of `route`'s project, or of a worktree git made for its repository. */
-export function isWorktreeOf(folder: string, route: Routed) {
+export function isWorktreeOf(folder: string, route: Routed, platform: NodeJS.Platform) {
   const repository = repositoryOf(folder);
   return (
     repository !== null &&
     repository.root === folder &&
-    "gitDir" in worktreeOf(folder, repository.kind, route)
+    "gitDir" in worktreeOf(folder, repository.kind, route, platform)
   );
 }
 
 /** Where `at`, a real path, is for the host's git: in no routed repository, refused, or the repository it checked. */
-function placeOf(at: string, routes: ReadonlyArray<Routed>): HostGitPlace {
+function placeOf(
+  at: string,
+  routes: ReadonlyArray<Routed>,
+  platform: NodeJS.Platform,
+): HostGitPlace {
   const repository = repositoryOf(at);
   const byFolder = routes.find(
     ({ project, worktrees }) => inside(at, project) || inside(at, worktrees),
   );
+  // Which route a worktree outside every route's folders is: the VM can't swap those folders, and a read it fails here
+  // would place the call unrouted. worktreeOf reads it again, checked, where a failure refuses.
   const gitdir = repository?.kind === "file" ? gitdirOf(repository.root) : null;
   const route =
     byFolder ??
@@ -285,7 +315,7 @@ function placeOf(at: string, routes: ReadonlyArray<Routed>): HostGitPlace {
   if (repository === null)
     return refused(`${at} is in ${route.project}'s folders but in none of its worktrees`);
   const { root } = repository;
-  const worktree = worktreeOf(root, repository.kind, route);
+  const worktree = worktreeOf(root, repository.kind, route, platform);
   if ("refused" in worktree) return refused(worktree.refused);
   const { gitDir } = worktree;
   if (!route.gitAllow.worktreeConfig) {
@@ -801,7 +831,9 @@ const placementOf = Effect.fnUntraced(function* (input: GitInput, options: Placi
     const linked = linkedIn(path, routes.routes);
     if (linked !== null) return refused(linked);
   }
-  const places = [folder, ...named].map((path) => placeOf(resolvedAt(path), routes.routes));
+  const places = [folder, ...named].map((path) =>
+    placeOf(resolvedAt(path), routes.routes, platform),
+  );
   const refusal = places.find((place) => place.kind === "refused");
   if (refusal?.kind === "refused") return refused(refusal.reason);
   const place = places.find((one) => one.kind === "routed");
