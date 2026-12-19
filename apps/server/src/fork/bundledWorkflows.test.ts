@@ -58,6 +58,9 @@ it.live("a fresh server's empty workflows folder gets the release's bots, and th
     assert.include(installLogLines(report), "bot.ts: installed");
     const names = (yield* loadDefinitions(NodePath.join(into, "bot.ts"))).map((one) => one.name);
     assert.deepStrictEqual([...names].sort(), ["bot", "room", "room-open"]);
+    assert.include(report.installed, "chain.ts");
+    const chain = (yield* loadDefinitions(NodePath.join(into, "chain.ts"))).map((one) => one.name);
+    assert.deepStrictEqual(chain, ["chain"]);
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
