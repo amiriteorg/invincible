@@ -37,7 +37,7 @@ import {
   workEntryIsFoldableTrailingActivity,
   liveActivityToolStatus,
   toolGroupAction,
-  workEntryFileAction,
+  workEntryHasFileLabel,
   workEntryFileLabel,
   resolveWorkEntryToolPresentation,
   summarizeToolGroup,
@@ -3144,7 +3144,7 @@ function appendToolGroupRows(
     : singleActivity !== null &&
         singleActivity.toolLike &&
         (toolGroupAction(singleActivity.workEntry) !== "edit" ||
-          workEntryFileAction(singleActivity.workEntry))
+          workEntryHasFileLabel(singleActivity.workEntry))
       ? singleToolCallLabel(singleActivity, expanded, resolve)
       : singleActivity !== null && !singleActivity.toolLike
         ? singleActivity.workEntry.label

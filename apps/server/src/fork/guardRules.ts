@@ -31,6 +31,27 @@ export function guardedRuntimeMode(
     : "approval-required";
 }
 
+/** Whether guard rules, not the thread's own mode, put this agent in Supervised. */
+export function guardRulesSupervise(
+  threadMode: RuntimeMode,
+  rules: GuardRules | undefined,
+  driverKind: ProviderDriverKind,
+): boolean {
+  return (
+    rules !== undefined &&
+    rules.length > 0 &&
+    threadMode !== "approval-required" &&
+    !ENFORCING_DRIVERS.has(driverKind)
+  );
+}
+
+export const GUARD_RULES_SUPERVISED_NOTICE = {
+  type: "system_notice",
+  title: "Guard rules switched this thread to Supervised",
+  message:
+    "This agent can't check guard rules itself, so it asks before every action while they apply.",
+} as const;
+
 const escapeRegExp = (text: string) => text.replace(/[.+^${}()|[\]\\]/g, "\\$&");
 
 // `**` crosses folders and `**/` may match none; `*` and `?` stay in one unless `anyChar`.
