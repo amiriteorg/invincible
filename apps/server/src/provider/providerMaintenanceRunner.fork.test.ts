@@ -65,6 +65,7 @@ const makeRegistry = Effect.gen(function* () {
     prepareUpdate: () => Effect.void,
     refreshAfterUpdate: () => refresh,
     refreshWorkspaceSnapshot: () => refresh,
+    rescanWorkspace: () => Effect.void,
     preloadAdapter: () => Effect.void,
     runtimeModeLimits: () => Effect.succeed([]),
     invalidateModelCaches: () => Effect.void,

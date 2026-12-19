@@ -20,6 +20,7 @@ import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import { liveThreadShell } from "../mcp/McpToolAccess.testkit.ts";
 import { IssuesToolkit } from "../mcp/toolkits/issues/tools.ts";
 import * as PullRequestsHandlers from "../mcp/toolkits/pullRequests/handlers.ts";
+import * as PullRequestSyncReactor from "../orchestration-v2/PullRequestSyncReactor.ts";
 import { PullRequestsToolkit } from "../mcp/toolkits/pullRequests/tools.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -76,7 +77,8 @@ const callFrom = (
         Layer.mock(Orchestrator.OrchestratorV2)({}),
         Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
         Layer.mock(PullRequestWatchService.PullRequestWatchService)({}),
-        Layer.mock(PullRequestService.PullRequestService)({}),
+        Layer.mock(PullRequestService.PullRequestService)({ pollsChecks: () => false }),
+        Layer.mock(PullRequestSyncReactor.PullRequestSyncReactor)({}),
         Layer.mock(GitManager.GitManager)({}),
         Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
         Layer.mock(ProjectService.ProjectService)({}),

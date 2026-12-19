@@ -51,6 +51,7 @@ import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as Projects from "../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import {
   isLimitedAgentRefusal,
@@ -373,6 +374,9 @@ const departWith = (toolOverrides: ThreadToolOverrides | undefined) => {
             }),
             Layer.mock(HandoffGit.HandoffGit)({}),
             Layer.mock(TaskFolders.TaskFolders)({}),
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/unused",
+            }),
             FetchHttpClient.layer,
             NodeServices.layer,
             NodeCrypto.layer,

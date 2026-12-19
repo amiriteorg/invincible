@@ -48,6 +48,7 @@ import * as HandoffGit from "../peer/handoff/HandoffGit.ts";
 import * as ThreadHandoff from "../peer/handoff/ThreadHandoff.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import { resolveAgentTools } from "../mcp/resolveAgentTools.ts";
 import { narrowed, onlyMcpServers } from "./botTools.ts";
@@ -444,6 +445,9 @@ const moveThread = (toolOverrides: ThreadToolOverrides | undefined) =>
             Layer.mock(PeerForwarding.PeerForwarding)({}),
             Layer.mock(HandoffGit.HandoffGit)({}),
             Layer.mock(TaskFolders.TaskFolders)({}),
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/unused",
+            }),
             FetchHttpClient.layer,
             NodeServices.layer,
             NodeCrypto.layer,

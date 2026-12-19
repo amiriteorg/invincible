@@ -32,6 +32,7 @@ import * as RuntimePolicy from "../orchestration-v2/RuntimePolicy.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceControlEnvironment.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as TextGenerators from "../textGeneration/TextGenerators.ts";
@@ -965,6 +966,7 @@ const policyFor = (
     Effect.provide(
       RuntimePolicy.layerFromProjectStore.pipe(
         Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(AgentSourceControlEnvironment.layerNone),
         Layer.provide(
           Layer.mock(WorkspaceFolders.WorkspaceFolders)({
             forThread: () =>

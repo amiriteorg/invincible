@@ -1459,6 +1459,10 @@ const NOT_ROUTED: ReadonlyArray<readonly [site: string, why: string]> = [
     "the replay test kit's fixture repository",
   ],
   [
+    "packages/source-control-github/src/server/gitHubAgentEnvironment.ts process.run(",
+    "sourceControlHost.process, split over two lines so the binding reads as `process`: the server's SourceControlHost, whose process is VcsProcess's (below)",
+  ],
+  [
     'packages/shared/src/shell.ts resolveExecutable("git"',
     "finds git's path on macOS; runs no git",
   ],
