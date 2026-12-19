@@ -312,6 +312,9 @@ const RPC_AGGREGATES = {
   [WS_METHODS.skillInstallsInstall]: "skillInstalls",
   [WS_METHODS.skillInstallsUpdate]: "skillInstalls",
   [WS_METHODS.skillInstallsRemove]: "skillInstalls",
+  [WS_METHODS.projectMemoryList]: "projectMemory",
+  [WS_METHODS.projectMemorySave]: "projectMemory",
+  [WS_METHODS.projectMemoryDelete]: "projectMemory",
 } as const satisfies Readonly<Record<WsRpcMethod, string>>;
 
 const RPC_SPAN_PREFIX = "ws.rpc";

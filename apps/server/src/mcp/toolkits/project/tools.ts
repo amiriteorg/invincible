@@ -25,6 +25,9 @@ import {
   SourceControlCloneRepositoryResult,
   OrchestratorMcpThreadImportInput,
   OrchestratorMcpThreadImportResult,
+  ProjectMemoryKind,
+  ProjectMemoryNote,
+  ProjectMemoryText,
 } from "@t3tools/contracts";
 import * as FileSystem from "effect/FileSystem";
 import * as DocumentText from "../../../provider/DocumentText.ts";
@@ -263,6 +266,28 @@ const ThreadImportTool = Tool.make("t3_thread_import", {
   // A linked environment's handoff calls this; nothing else is offered it.
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
 
+// Fork: a project's memory, shared by every agent working there (apps/server/src/fork/projectMemory.ts).
+const ProjectMemoryTool = Tool.make("t3_project_memory", {
+  ...shared,
+  description:
+    "This project's memory, shared by every agent working in it, on any provider. `list` reads its notes, newest first; `save` adds one (`id` replaces that one); `forget` removes `id`. Save facts, decisions and corrections a later agent should know, not secrets or what the code already shows. `projectId` defaults to your thread's.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    action: Schema.Literals(["list", "save", "forget"]),
+    projectId: Schema.optional(ProjectId),
+    id: Schema.optional(TrimmedNonEmptyString),
+    kind: Schema.optional(ProjectMemoryKind),
+    text: Schema.optional(ProjectMemoryText),
+  }),
+  success: Schema.Struct({
+    projectId: ProjectId,
+    notes: Schema.optional(Schema.Array(ProjectMemoryNote)),
+    /** Null when the text was mostly a secret, so nothing was kept. */
+    saved: Schema.optional(Schema.NullOr(ProjectMemoryNote)),
+    removed: Schema.optional(Schema.Boolean),
+  }),
+}).annotate(Tool.Destructive, true);
+
 export const ProjectToolkit = Toolkit.make(
   ThreadLaunchTool,
   ThreadImportTool,
@@ -272,4 +297,5 @@ export const ProjectToolkit = Toolkit.make(
   ProjectUpdateTool,
   ProjectDeleteTool,
   ProjectCloneTool,
+  ProjectMemoryTool,
 );

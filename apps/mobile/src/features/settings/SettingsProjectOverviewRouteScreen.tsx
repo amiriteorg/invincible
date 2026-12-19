@@ -45,6 +45,7 @@ import { SettingsSection } from "./components/SettingsSection";
 import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActionRow";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { ProjectRepositoriesSection } from "./ProjectRepositoriesSection";
+import { ProjectMemorySection } from "./ProjectMemorySection";
 import { BotsProjectLinks } from "../bots/BotsProjectLinks";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
@@ -477,6 +478,18 @@ function ProjectOverviewContent(props: {
                 ? gt`Repositories`
                 : gt`Repositories · ${{ environment: environment ?? gt`Environment` }}`
             }
+          />
+        );
+      })}
+      {props.members.map((member) => {
+        const environment = props.environments.find(
+          (entry) => entry.environmentId === member.environmentId,
+        )?.label;
+        return (
+          <ProjectMemorySection
+            key={`memory:${member.environmentId}:${member.id}`}
+            member={member}
+            environment={props.members.length === 1 ? undefined : (environment ?? "")}
           />
         );
       })}

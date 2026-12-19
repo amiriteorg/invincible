@@ -58,6 +58,7 @@ import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as LaunchToolScope from "../../../fork/launchToolScope.ts";
 import { withLaunchProfile } from "../../../fork/agentProfileLaunch.ts";
 import { limitedAgentRefusalMessage } from "../../../fork/botTools.ts";
+import * as ProjectMemory from "../../../fork/projectMemory.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
 import {
@@ -758,6 +759,48 @@ const launchesThread = McpToolAccess.startsThreads(
   "stamped",
 );
 
+// Fork: a project's memory (apps/server/src/fork/projectMemory.ts); the caller's project unless it names one.
+const projectMemoryCall = Effect.fn("ProjectToolkit.projectMemory")(function* (
+  input: Tool.Parameters<typeof ProjectToolkit.tools.t3_project_memory>,
+) {
+  const refuse = (message: string) =>
+    new OrchestratorMcpFailure({ code: "invalid_request", message });
+  const { caller, scope } = yield* readCaller();
+  const projectId = input.projectId ?? caller?.projectId;
+  if (projectId === undefined)
+    return yield* refuse("Name a projectId: this call comes from no thread.");
+  const found = yield* (yield* Project.ProjectService)
+    .getById(projectId)
+    .pipe(Effect.mapError(unavailable));
+  if (Option.isNone(found)) return yield* refuse("The project was not found.");
+  const service = yield* Effect.serviceOption(ProjectMemory.ProjectMemory);
+  if (Option.isNone(service))
+    return yield* refuse("Project memory isn't available on this server.");
+  const memory = service.value;
+  const failed = (error: { readonly message: string }) =>
+    new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message });
+  if (input.action === "list") {
+    const { notes } = yield* memory.list(projectId).pipe(Effect.mapError(failed));
+    return { projectId, notes };
+  }
+  if (input.action === "save") {
+    if (input.text === undefined) return yield* refuse("`save` needs `text`.");
+    const { note } = yield* memory
+      .save({
+        projectId,
+        kind: input.kind ?? "fact",
+        text: input.text,
+        ...(input.id === undefined ? {} : { id: input.id }),
+        threadId: scope.thread?.threadId ?? null,
+      })
+      .pipe(Effect.mapError(failed));
+    return { projectId, saved: note };
+  }
+  if (input.id === undefined) return yield* refuse("`forget` needs `id`.");
+  const { removed } = yield* memory.remove(projectId, input.id).pipe(Effect.mapError(failed));
+  return { projectId, removed };
+});
+
 export const layer = McpToolAccess.toLayer(ProjectToolkit, {
   t3_thread_launch: McpToolAccess.afterForwarding(
     launchesThread,
@@ -1040,5 +1083,12 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
       }),
     // An existing destination is never adopted.
     { linkedCallers: "allowed" },
+  ),
+  t3_project_memory: McpToolAccess.either(
+    (input) => input.action === "list",
+    McpToolAccess.reads(projectMemoryCall),
+    McpToolAccess.writes(projectMemoryCall, {
+      linkedCallers: { refused: "change this environment's project memory" },
+    }),
   ),
 });

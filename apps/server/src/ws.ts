@@ -3,6 +3,7 @@ import {
   GitCommandError,
   OrchestrationDispatchCommandError,
   SkillInstallError,
+  ProjectMemoryError,
 } from "@t3tools/contracts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
@@ -260,6 +261,7 @@ import * as ManagedProviders from "./policy/managedProviders.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import * as AgentProfiles from "./fork/agentProfiles.ts";
 import * as BotTools from "./fork/botTools.ts";
+import * as ProjectMemory from "./fork/projectMemory.ts";
 import { invalidateSettingsSecrets } from "./sourceControl/sourceControlHostSecrets.ts";
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
@@ -3404,6 +3406,20 @@ const layerWsRpc = (
                 new SkillInstallError({ message: "Skills can't be installed on this server." }),
               )
             : use(skillInstaller.value);
+        // Fork: a project's memory (fork/projectMemory.ts); optional, as servers built without it (tests) have none.
+        const projectMemory = yield* Effect.serviceOption(ProjectMemory.ProjectMemory);
+        const withProjectMemory = <A>(
+          use: (
+            memory: ProjectMemory.ProjectMemory["Service"],
+          ) => Effect.Effect<A, ProjectMemoryError>,
+        ) =>
+          Option.isNone(projectMemory)
+            ? Effect.fail(
+                new ProjectMemoryError({
+                  message: "Project memory isn't available on this server.",
+                }),
+              )
+            : use(projectMemory.value);
         // For yourMachines.list: upstream's handlers now build in a scope of their own.
         const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
         // The service's messages are built from its own attributes, so they are safe to send.
@@ -4070,6 +4086,12 @@ const layerWsRpc = (
             withSkillInstaller((installer) => installer.update(input.name)),
           [WS_METHODS.skillInstallsRemove]: (input) =>
             withSkillInstaller((installer) => installer.remove(input.name)),
+          [WS_METHODS.projectMemoryList]: (input) =>
+            withProjectMemory((memory) => memory.list(input.projectId)),
+          [WS_METHODS.projectMemorySave]: (input) =>
+            withProjectMemory((memory) => memory.save({ ...input, threadId: null })),
+          [WS_METHODS.projectMemoryDelete]: (input) =>
+            withProjectMemory((memory) => memory.remove(input.projectId, input.id)),
           [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
             scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
           [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),
