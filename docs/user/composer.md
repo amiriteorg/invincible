@@ -72,6 +72,15 @@ Mobile keeps local copies of draft attachments so you can preview them and queue
 }
 ```
 
+## Agent profiles
+
+An agent profile is a saved way to start a thread: an agent and model with its options, a permission mode, and optionally instructions and a limit on MCP servers.
+
+- **Save one**: Open the model picker in the web or desktop composer, choose what you want, and select **Save as profile**. Saving under a name you already use updates that profile. On your phone, a new task's **Profile** control can save the current choice too, once you have one profile.
+- **Use one**: On a new thread, pick it from **Profile** beside the model picker. It sets the model and permissions, which you can still change before you send. Agents and scripts can name a profile with `t3_thread_launch` or `thread start --profile`.
+- **Instructions**: Edit them in **Settings → Threads → Agent profiles**. Claude Code and Codex follow them; other agents don't get them yet. An edit reaches new threads. Codex threads already running pick it up on their next turn, but Claude Code threads keep the instructions they started with.
+- **MCP servers**: List names to give the thread only those servers. Only Claude Code can hold that limit, so a profile with one can start threads only on Claude Code.
+
 ## Quote an assistant response
 
 - **Web and desktop**: Select text in an assistant message or an expanded proposed plan and click **Cite** in the toolbar next to the selection. Click the pencil on the chip to add or edit a comment; click the chip to jump back to the source.

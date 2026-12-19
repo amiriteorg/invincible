@@ -123,6 +123,12 @@ import {
   type WorktreeRepositorySelection,
 } from "@t3tools/client-runtime/state/thread-repositories";
 import { useConnectionsReady, useWorkspaceEnvironments } from "../../state/workspace";
+import { agentProfileForDraft } from "../../fork/agentProfileDrafts";
+
+const agentProfileCreation = (draftKey: string) => {
+  const agentProfileId = agentProfileForDraft(draftKey);
+  return agentProfileId === undefined ? {} : { agentProfileId };
+};
 
 type WorkspaceMode = "local" | "worktree";
 
@@ -892,6 +898,8 @@ export function NewTaskFlowProvider(
           ? { startFromOrigin: true }
           : {}),
         ...(mode === "worktree" ? worktreeCreation(workspaceSelection.repositories) : {}),
+        // Fork: the draft's agent profile (apps/mobile/src/fork/agentProfileDrafts.ts).
+        ...agentProfileCreation(selectedProjectDraftKey),
       },
       createdAt: metadata.createdAt,
     };

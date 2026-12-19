@@ -256,6 +256,8 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as ManagedProviders from "./policy/managedProviders.ts";
 import * as ServerSettings from "./serverSettings.ts";
+import * as AgentProfiles from "./fork/agentProfiles.ts";
+import * as BotTools from "./fork/botTools.ts";
 import { invalidateSettingsSecrets } from "./sourceControl/sourceControlHostSecrets.ts";
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
@@ -3789,7 +3791,34 @@ const layerWsRpc = (
                         projectId: input.projectId,
                         workspaceStrategy,
                       });
+                      // Fork: a thread started with an agent profile carries it in its own switches (FORK.md).
+                      const profileId = input.agentProfileId;
+                      const toolOverrides =
+                        profileId === undefined
+                          ? undefined
+                          : AgentProfiles.launchToolOverrides(
+                              yield* serverSettings.getSettings.pipe(
+                                Effect.mapError(
+                                  (cause) =>
+                                    new OrchestrationV2ThreadLaunchError({
+                                      commandId: input.commandId,
+                                      projectId: input.projectId,
+                                      message: "Couldn't read the agent profiles.",
+                                      cause,
+                                    }),
+                                ),
+                              ),
+                              profileId,
+                            );
+                      if (profileId !== undefined && toolOverrides === undefined)
+                        return yield* new OrchestrationV2ThreadLaunchError({
+                          commandId: input.commandId,
+                          projectId: input.projectId,
+                          message:
+                            "That agent profile no longer exists. Pick another one and send again.",
+                        });
                       return yield* ThreadMessageIntake.launchThread({
+                        ...(toolOverrides === undefined ? {} : { toolOverrides }),
                         ...(projectCheckStartedAt && { projectCheckStartedAt }),
                         commandId: input.commandId,
                         ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
@@ -3860,7 +3889,10 @@ const layerWsRpc = (
                         new OrchestrationV2ThreadLaunchError({
                           commandId: input.commandId,
                           projectId: input.projectId,
-                          message: "Failed to launch thread",
+                          // Fork: an agent profile's MCP limit on an agent that can't hold it says why.
+                          message:
+                            BotTools.limitedAgentRefusalMessage(cause.cause) ??
+                            "Failed to launch thread",
                           cause,
                           ...(isOrchestratorThreadAlreadyExistsError(cause.cause)
                             ? { threadIdTaken: true as const }

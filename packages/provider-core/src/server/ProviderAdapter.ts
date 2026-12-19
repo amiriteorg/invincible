@@ -87,6 +87,8 @@ export const ProviderAdapterRuntimePolicy = Schema.Struct({
   environment: Schema.optional(Schema.Record(Schema.String, Schema.Redacted(Schema.String))),
   /** Fork: the thread's guard rules, for an adapter that checks each tool call against them. */
   guardRules: Schema.optional(GuardRules),
+  /** Fork: the instructions of the agent profile the thread started with, for an adapter to add to its prompt. */
+  instructions: Schema.optional(Schema.String),
 });
 export type ProviderAdapterRuntimePolicy = typeof ProviderAdapterRuntimePolicy.Type;
 

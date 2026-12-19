@@ -4,6 +4,7 @@ import type { ProviderInstanceEntry } from "../../providerInstances";
 import { type AppModelOption } from "../../modelSelection";
 import { useGT, useMessages } from "gt-react";
 import { CircleAlertIcon } from "lucide-react";
+import { AgentProfileMenu, SaveAgentProfile } from "./AgentProfileControls";
 import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
 import { ComposerControl } from "./ComposerControl";
 import {
@@ -233,7 +234,13 @@ export function ComposerControlsBar(props: {
           runtimeMode={compatibleRuntimeMode}
           runtimeModeOptions={compatibleRuntimeModeOptions}
           onRuntimeModeChange={handleRuntimeModeChange}
-        />
+        >
+          <SaveAgentProfile
+            environmentId={environmentId}
+            modelSelection={selectedModelSelection}
+            runtimeMode={compatibleRuntimeMode}
+          />
+        </ComposerPickerFooter>
       }
       terminalOpen={terminalOpen}
       open={modelPickerOpen}
@@ -268,6 +275,14 @@ export function ComposerControlsBar(props: {
     </ComposerControl>
   ) : (
     <>
+      {routeKind === "draft" && draftId ? (
+        <AgentProfileMenu
+          environmentId={environmentId}
+          draftId={draftId}
+          size={controlSize}
+          onRuntimeModeChange={handleRuntimeModeChange}
+        />
+      ) : null}
       {composerModelPicker}
 
       <>
