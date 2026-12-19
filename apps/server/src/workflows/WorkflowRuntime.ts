@@ -45,7 +45,7 @@ import { installBundledWorkflowsHere } from "../fork/bundledWorkflows.ts";
 import * as WorkflowTraces from "../fork/workflowTrace.ts";
 
 /** A folder of definition files, or one file, in place of the folder in the T3 home. */
-const definitionsOverride = Config.String("T3CODE_WORKFLOWS").pipe(Config.option);
+export const definitionsOverride = Config.String("T3CODE_WORKFLOWS").pipe(Config.option);
 
 // An editor saves in several writes, and a save from here is followed by its own file event.
 const RELOAD_SETTLE = "300 millis";

@@ -1,6 +1,5 @@
 // `workflow replay <run>` (FORK.md): replays a past run's trace with the workflow's code as it is now.
 // It reads files and runs nothing, so it needs no running server and changes nothing.
-import * as Config from "effect/Config";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -11,9 +10,8 @@ import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
 import { Argument, Command, Flag } from "effect/cli";
 
-import { projectLocationFlags } from "../cli/config.ts";
+import { projectLocationFlags, resolveCliAuthConfig } from "../cli/config.ts";
 import { jsonFlag, printJson, reportThreadErrors, ThreadUsageError } from "../cli/thread.ts";
-import { resolveBaseDir } from "../os-jank.ts";
 import type { WorkflowDefinition } from "../workflows/workflow.ts";
 import { TRACE_DIR } from "./workflowTrace.ts";
 
@@ -76,19 +74,23 @@ export const replayCommand = Command.make("replay", {
       const { readTrace, replay, reportLines, traceWorkflowName } = yield* Effect.promise(
         () => import("./workflowReplay.ts"),
       );
-      const path = yield* Path.Path;
-      const home = yield* Config.String("T3CODE_HOME").pipe(Config.option);
-      const baseDir = yield* resolveBaseDir(
-        Option.getOrUndefined(Option.orElse(flags.baseDir, () => home)),
+      const { definitionsOverride } = yield* Effect.promise(
+        () => import("../workflows/WorkflowRuntime.ts"),
       );
-      const trace = yield* readTrace(path.join(baseDir, TRACE_DIR), flags.run).pipe(
+      const path = yield* Path.Path;
+      // Upstream's reading of the home and its variables, which the build renames as it does the server's.
+      const config = yield* resolveCliAuthConfig({ baseDir: flags.baseDir }, Option.none(), {
+        quietLogs: true,
+        prepareDirectories: false,
+      });
+      const trace = yield* readTrace(path.join(config.baseDir, TRACE_DIR), flags.run).pipe(
         Effect.mapError((error) => new ThreadUsageError({ detail: error.message })),
       );
       const name = traceWorkflowName(trace);
-      const override = yield* Config.String("T3CODE_WORKFLOWS").pipe(Config.option);
+      const override = yield* definitionsOverride;
       const where = Option.match(flags.file, {
         onSome: (file) => path.resolve(file),
-        onNone: () => Option.getOrElse(override, () => path.join(baseDir, "workflows")),
+        onNone: () => Option.getOrElse(override, () => config.workflowsDir),
       });
       const definition = yield* definitionOf(name, yield* filesIn(where));
       if (definition === undefined) {
