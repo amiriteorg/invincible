@@ -21,7 +21,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { prefixUpperBound } from "../workflows/WorkflowStore.ts";
-import { overwriting, scan } from "./botMemory.ts";
+import { overwriting, scan } from "./memoryWrites.ts";
 
 /** How many notes a project keeps; past it the oldest go. */
 const CAP = 200;
