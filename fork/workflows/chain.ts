@@ -1,0 +1,134 @@
+// The chain: cards done one after another, each a thread in its own worktree, each starting when the one before ends.
+// A card that fails pauses the run there, so the cards after it wait; resuming runs it again (CHAIN.md).
+//   invapp workflow start chain --key <key> --input '{"project":"/…","cards":[{"task":"…"},{"task":"…"}]}'
+import * as NodePath from "node:path";
+
+import {
+  cardBranch,
+  cardBrief,
+  cardTitle,
+  chainCommitBrief,
+  chainTitle,
+  MAX_CARDS,
+} from "./lib/chain.mjs";
+import { readTree } from "./lib/run-checks.mjs";
+import { addWorktree, addWorktreeAt, branchHead, worktreePool } from "./lib/worktree.mjs";
+
+const { workflow, step, agent, title, within } = T3;
+
+const Card = Schema.Struct({
+  /** Its name in lists; the task's first line when left out. */
+  title: Schema.optional(Schema.String),
+  /** What its agent is to do. */
+  task: Schema.String.check(Schema.isPattern(/\S/)),
+});
+
+const ChainPayload = Schema.Struct({
+  /** The repository's root folder, a project of this server; the first card starts from `origin`'s `base`. */
+  project: Schema.String.check(Schema.isPattern(/^\//)),
+  cards: Schema.Array(Card).check(Schema.isMinLength(1), Schema.isMaxLength(MAX_CARDS)),
+  /** `origin`'s branch the first card starts from; `main`. */
+  base: Schema.optional(Schema.String),
+  /** Each card starts from the card before's last commit; `false` starts every card from `base`. */
+  stack: Schema.optional(Schema.Boolean),
+  branchPrefix: Schema.optional(Schema.String),
+  model: Schema.optional(Schema.Struct({ instanceId: Schema.String, model: Schema.String })),
+  /** How long one card's agent may take; 240 minutes. */
+  timeoutMinutes: Schema.optional(Schema.Number.check(Schema.isGreaterThan(0))),
+});
+
+const ChainResult = Schema.Struct({
+  /** Each card's branch, in order; with `stack`, the last holds all their work. */
+  branches: Schema.Array(Schema.String),
+});
+
+// Beside the workflows folder, not in it: a change there reloads them. They stay when the run ends, so each card's
+// thread keeps its files; the branches stay too.
+const HOME = NodePath.join(import.meta.dirname, "..");
+const worktreeOf = (runId: string, n: number) => NodePath.join(HOME, "chain", runId, String(n));
+
+export default workflow(
+  "chain",
+  { version: 1, payload: ChainPayload, returns: ChainResult },
+  Effect.fn(function* (payload, run) {
+    yield* title(chainTitle(payload.cards));
+    const project = payload.project;
+    const base = payload.base ?? "main";
+    const stack = payload.stack ?? true;
+    const total = payload.cards.length;
+    const branches: Array<string> = [];
+    let previous: { path: string; branch: string } | null = null;
+    for (const [index, card] of payload.cards.entries()) {
+      const n = index + 1;
+      const branch = cardBranch(payload.branchPrefix, run.id, n);
+      const path = worktreeOf(run.id, n);
+      const after = stack ? previous : null;
+      // One at a time a project, as every workflow makes its worktrees (worktreePool).
+      yield* within(
+        worktreePool(project),
+        { limit: 1 },
+        step(
+          `card/${n}/worktree`,
+          { returns: Schema.Boolean },
+          Effect.tryPromise({
+            try: async () => {
+              if (after === null) {
+                await addWorktree({ project, path, branch, base });
+                return true;
+              }
+              const commit = await branchHead({ path: after.path, branch: after.branch });
+              if (commit === null) throw new Error(`${after.branch} has no commit to start from`);
+              await addWorktreeAt({ project, path, branch, commit });
+              return true;
+            },
+            catch: (error) => `card ${n}'s worktree couldn't be made: ${String(error)}`,
+          }),
+        ),
+      );
+      const { thread } = yield* agent(`card/${n}`, {
+        project,
+        workspace: { type: "existing_worktree", worktreePath: path, branch },
+        title: cardTitle(card, n),
+        ...(payload.model === undefined ? {} : { model: payload.model }),
+        brief: cardBrief({
+          task: card.task,
+          n,
+          total,
+          branch,
+          from: after === null ? { base } : { previous: after.branch },
+        }),
+        timeout: `${payload.timeoutMinutes ?? 240} minutes`,
+      });
+      // The next card sees only commits: changes left in the tree go back to the agent once, then pause the run.
+      const clean = (name: string) =>
+        step(
+          name,
+          { returns: Schema.Boolean },
+          Effect.tryPromise({
+            try: () => readTree(path).then((read: { clean: boolean }) => read.clean),
+            catch: (error) => `card ${n}'s worktree couldn't be read: ${String(error)}`,
+          }),
+        );
+      if (!(yield* clean(`card/${n}/tree`))) {
+        yield* agent(`card/${n}/commit`, { thread, brief: chainCommitBrief(), timeout: "1 hour" });
+        yield* step(
+          `card/${n}/committed`,
+          { returns: Schema.Boolean },
+          Effect.tryPromise({
+            try: () => readTree(path).then((read: { clean: boolean }) => read.clean),
+            catch: (error) => `card ${n}'s worktree couldn't be read: ${String(error)}`,
+          }).pipe(
+            Effect.flatMap((committed: boolean) =>
+              committed
+                ? Effect.succeed(true)
+                : Effect.fail(`card ${n} left changes it didn't commit`),
+            ),
+          ),
+        );
+      }
+      branches.push(branch);
+      previous = { path, branch };
+    }
+    return { branches };
+  }),
+);
