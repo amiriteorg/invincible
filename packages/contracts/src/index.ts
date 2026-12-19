@@ -75,6 +75,7 @@ export * from "./milestones.ts";
 export * from "./workflow.ts";
 export * from "./bots.ts";
 export * from "./guardRules.ts";
+export * from "./agentProfiles.ts";
 export * from "./yourMachines.ts";
 export * from "./serverBuild.ts";
 export * from "./worktreeMcp.ts";

@@ -1334,6 +1334,9 @@ export function createThreadOutboxDelivery(): {
           ...(workspace.repositories === undefined
             ? {}
             : { worktreeRepositories: workspace.repositories }),
+          ...(creation.agentProfileId === undefined
+            ? {}
+            : { agentProfileId: creation.agentProfileId }),
         },
         m,
       ),

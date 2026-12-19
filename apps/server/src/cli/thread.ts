@@ -1144,6 +1144,13 @@ const threadStartCommand = Command.make("start", {
     Flag.optional,
   ),
   option: modelOptionFlag,
+  // Fork: an agent profile (apps/server/src/fork/agentProfiles.ts).
+  profile: Flag.String("profile").pipe(
+    Flag.withDescription(
+      "Agent profile name or id. Its model, permission mode, MCP limit and instructions apply; --provider and --model win.",
+    ),
+    Flag.optional,
+  ),
   worktree: Flag.String("worktree").pipe(
     Flag.withDescription(
       "Run in a new git worktree based on this branch, tag, or commit, instead of the project folder.",
@@ -1183,6 +1190,10 @@ const threadStartCommand = Command.make("start", {
               ...output,
               ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
               ...(modelSelection === undefined ? {} : { modelSelection }),
+              ...Option.match(flags.profile, {
+                onNone: () => ({}),
+                onSome: (profile) => ({ profile }),
+              }),
             },
             ThreadLaunchResult,
           );

@@ -236,6 +236,10 @@ export const isLimitedAgentRefusal = (error: unknown) =>
   (error as { readonly _tag?: unknown })._tag === "OrchestratorDispatchError" &&
   String((error as { readonly cause?: unknown }).cause).startsWith(LIMITED_AGENT_PREFIX);
 
+/** The refusal's words when a dispatch failed on `limitedSwitchRefusal`, for a caller to pass on. */
+export const limitedAgentRefusalMessage = (error: unknown): string | undefined =>
+  isLimitedAgentRefusal(error) ? String((error as { readonly cause?: unknown }).cause) : undefined;
+
 /**
  * A message the server sends for a walled thread on its own (a delegated result sent again after the steer missed its
  * turn), with the agent it names refused by `limitedSwitchRefusal`: sent on the thread's own agent instead, as any

@@ -21,6 +21,7 @@ import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceCont
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as VmScope from "../fork/vmScope.ts";
+import * as AgentProfiles from "../fork/agentProfiles.ts";
 import * as GuardRules from "../fork/guardRules.ts";
 
 export class RuntimePolicyResolveError extends Schema.TaggedError<RuntimePolicyResolveError>()(
@@ -184,19 +185,22 @@ export const layerFromProjectStore: Layer.Layer<
               }),
             ),
           ));
-        // Fork: the thread's guard rules; an agent that can't check them asks before every action (FORK.md).
-        const guardRules = GuardRules.projectGuardRules(
-          yield* serverSettings.getSettings.pipe(
-            Effect.mapError(
-              (cause) =>
-                new RuntimePolicyResolveError({
-                  projectId: input.thread.projectId,
-                  providerInstanceId: input.modelSelection.instanceId,
-                  cause,
-                }),
-            ),
+        const settings = yield* serverSettings.getSettings.pipe(
+          Effect.mapError(
+            (cause) =>
+              new RuntimePolicyResolveError({
+                projectId: input.thread.projectId,
+                providerInstanceId: input.modelSelection.instanceId,
+                cause,
+              }),
           ),
-          input.thread.projectId,
+        );
+        // Fork: the thread's guard rules; an agent that can't check them asks before every action (FORK.md).
+        const guardRules = GuardRules.projectGuardRules(settings, input.thread.projectId);
+        // Fork: the instructions of the agent profile the thread started with (FORK.md).
+        const instructions = AgentProfiles.threadProfileInstructions(
+          settings,
+          input.thread.toolOverrides,
         );
         const policy = {
           runtimeMode: GuardRules.guardedRuntimeMode(
@@ -208,6 +212,7 @@ export const layerFromProjectStore: Layer.Layer<
           cwd,
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
           ...(guardRules.length === 0 ? {} : { guardRules }),
+          ...(instructions === undefined ? {} : { instructions }),
         };
         if (input.includeWorkspace === false)
           return ProviderAdapter.ProviderAdapterRuntimePolicy.make(policy);

@@ -40,6 +40,8 @@ export interface ProjectThreadStartTurnSpec {
   readonly startFromOrigin: boolean;
   /** Tracked repositories a new worktree takes, by path; absent leaves the choice to the server. */
   readonly worktreeRepositories?: ReadonlyArray<string>;
+  /** Fork: the agent profile the new thread starts with, by id (FORK.md). */
+  readonly agentProfileId?: string;
 }
 
 export function buildProjectThreadStartTurnInput(
@@ -76,6 +78,7 @@ export function buildProjectThreadStartTurnInput(
         branch: spec.branch,
         worktreePath: isWorktree ? null : spec.worktreePath,
         createdAt: spec.createdAt,
+        ...(spec.agentProfileId === undefined ? {} : { agentProfileId: spec.agentProfileId }),
       },
       ...(isWorktree
         ? {

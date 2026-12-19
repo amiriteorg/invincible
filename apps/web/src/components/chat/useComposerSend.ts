@@ -1,4 +1,5 @@
 import * as Equal from "effect/Equal";
+import { useAgentProfileDraftStore } from "../../agentProfileDraftStore";
 import { AsyncResult } from "effect/reactivity";
 import { type M, useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -203,6 +204,13 @@ import type { useQueuedRunEdit } from "./useQueuedRunEdit";
 import type { useTimelineFollow } from "./useTimelineFollow";
 import type { useUsageLimitsPanel } from "./useUsageLimitsPanel";
 import type { useWorktreeSetup } from "./useWorktreeSetup";
+
+// Fork: the agent profile a new thread's draft starts with (apps/web/src/agentProfileDraftStore.ts).
+const draftAgentProfile = (draftKey: string | null) => {
+  const agentProfileId =
+    draftKey === null ? undefined : useAgentProfileDraftStore.getState().byDraft[draftKey];
+  return agentProfileId === undefined ? {} : { agentProfileId };
+};
 
 /** This fork never asks for a star on T3 Code's repository (FORK.md). */
 const FORK_STAR_PROMPT: boolean = false;
@@ -1843,6 +1851,9 @@ export function useComposerSend(input: ComposerSendInput) {
                       worktreePath: activeThread.worktreePath,
                       createdAt: activeThread.createdAt,
                       ...(sendGroup ? { group: sendGroup } : {}),
+                      ...draftAgentProfile(
+                        typeof composerDraftTarget === "string" ? composerDraftTarget : draftId,
+                      ),
                     },
                   }
                 : {

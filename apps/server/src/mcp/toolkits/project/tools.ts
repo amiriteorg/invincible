@@ -183,6 +183,12 @@ export const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     modelSelection: Schema.optional(OrchestratorMcpModelSelection),
     runtimeMode: Schema.optional(RuntimeMode),
     interactionMode: Schema.optional(ProviderInteractionMode),
+    profile: Schema.optional(
+      TrimmedNonEmptyString.annotate({
+        description:
+          "Agent profile name or id: its model, mode, MCP limit and instructions. Fields you pass win.",
+      }),
+    ),
     workspaceStrategy: Schema.optional(
       ThreadLaunchWorkspaceStrategy.annotate({
         description:
