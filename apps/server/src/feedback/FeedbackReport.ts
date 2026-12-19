@@ -189,6 +189,8 @@ const T3_CLI_COMMANDS: ReadonlyArray<string> = [
   "t3 workflow store list",
   "t3 workflow store set",
   "t3 workflow store delete",
+  // Fork: `workflow replay` (FORK.md).
+  "t3 workflow replay",
   "t3 up",
   "t3 status",
   "t3 service",

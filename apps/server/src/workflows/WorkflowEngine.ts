@@ -84,6 +84,7 @@ import {
   Workflows,
 } from "./Workflows.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
+import * as WorkflowTraces from "../fork/workflowTrace.ts";
 import { routineSpan, withoutRoutineSpans } from "@t3tools/shared/observability";
 
 const SWEEP_EVERY = Duration.seconds(15);
@@ -1729,6 +1730,8 @@ export const layer = (
             // stay in memory: the server ownership lock already keeps other processes off this
             // database, and a slow SQL lock refresh would otherwise interrupt every running step.
             Layer.provideMerge(SingleRunner.layer({ runnerStorage: "memory" })),
+            // Fork: each run's step results traced for `workflow replay` (FORK.md).
+            WorkflowTraces.recordTraces,
           ),
     ),
     Layer.provide(Layer.succeed(SqlClient.SafeIntegers, true)),
