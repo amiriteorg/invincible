@@ -9,6 +9,7 @@ import { Argument, Command, Flag } from "effect/cli";
 import * as Workflows from "../workflows/Workflows.ts";
 import { WorkflowRun, WorkflowStep } from "../workflows/WorkflowStore.ts";
 import { projectLocationFlags } from "./config.ts";
+import { replayCommand } from "../fork/workflowReplayCommand.ts";
 import {
   jsonFlag,
   printJson,
@@ -516,5 +517,7 @@ export const workflowCommand = Command.make("workflow").pipe(
     questionsCommand,
     hooksCommand,
     storeCommand,
+    // Fork: replays a past run's trace with the workflow's current code (FORK.md).
+    replayCommand,
   ]),
 );

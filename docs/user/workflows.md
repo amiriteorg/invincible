@@ -63,12 +63,14 @@ t3 workflow withdraw --run <run> --wait <name> [--reason '<why>']
 t3 workflow hooks
 t3 workflow store list
 t3 workflow store set <key> '<json>'
+t3 workflow replay <run> [--file <path>]
 ```
 
 - `--key` deduplicates starts across retries and version bumps.
 - `signal` answers an open question or wakes a channel wait (signals sent before a channel wait are buffered for 7 days by default).
 - `withdraw` cancels an open question so `ask` returns `None`.
 - `store` reads/writes shared state persisted between runs.
+- `replay` checks an edit to a workflow against a past run before it ships. It runs the workflow's code as it is now, answers every step and wait from what the run recorded, and says where the new code goes another way: a step the run never ran, a result that no longer fits its step, or a different end. Nothing runs, so no agent starts and nothing changes. It exits 1 when the code differs. Runs are recorded from this version on and kept for 30 days.
 
 ## Questions, tags, and subjects
 

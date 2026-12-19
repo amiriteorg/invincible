@@ -42,6 +42,7 @@ import * as WorkflowForge from "./WorkflowForge.ts";
 import * as WorkflowHome from "./WorkflowHome.ts";
 import * as Workflows from "./Workflows.ts";
 import { installBundledWorkflowsHere } from "../fork/bundledWorkflows.ts";
+import * as WorkflowTraces from "../fork/workflowTrace.ts";
 
 /** A folder of definition files, or one file, in place of the folder in the T3 home. */
 const definitionsOverride = Config.String("T3CODE_WORKFLOWS").pipe(Config.option);
@@ -1078,14 +1079,14 @@ export const layer = Layer.effectContext(
         Effect.map(
           Effect.promise((): Promise<typeof WorkflowEngine> => import("./WorkflowEngine.ts")),
           (engine) => (definitions) =>
-            engine
-              .layer(definitions)
-              .pipe(
-                Layer.provide(WorkflowAgentThreads.layer),
-                Layer.provide(PeerThreadUsage.layerWorkflowThreads),
-                Layer.provide(WorkflowHome.layer),
-                Layer.provide(forge),
-              ),
+            engine.layer(definitions).pipe(
+              Layer.provide(WorkflowAgentThreads.layer),
+              Layer.provide(PeerThreadUsage.layerWorkflowThreads),
+              Layer.provide(WorkflowHome.layer),
+              // Fork: runs traced for `workflow replay` (FORK.md).
+              Layer.provide(WorkflowTraces.layer),
+              Layer.provide(forge),
+            ),
         ),
         where,
         sql`SELECT 1 FROM workflow_runs LIMIT 1`.pipe(
