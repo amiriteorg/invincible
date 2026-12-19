@@ -1,8 +1,9 @@
 # MCP servers and skills
 
-T3 Code can add MCP servers to the agent sessions on an environment and hide skills from its
-agents. Add, edit and remove servers in **Settings → Tools**, or ask an agent to add one: it asks you
-for any key in a private card. Either way, a value marked **Secret** goes to T3 Code's secret store,
+T3 Code can add MCP servers to the agent sessions on an environment,
+[install skills](#install-a-skill-for-every-agent) for every agent, and hide skills from its agents.
+Add, edit and remove servers in **Settings → Tools**, or ask an agent to add one: it asks you for any
+key in a private card. Either way, a value marked **Secret** goes to T3 Code's secret store,
 never into settings.json. You can also edit the environment's `<t3-home>/userdata/settings.json`
 (`~/.t3/userdata/settings.json` by default) yourself. T3 Code reads the file as soon as it's saved.
 Agent sessions get the change when they next start.
@@ -81,6 +82,26 @@ them only when T3 Code starts the OpenCode server, not on one set by URL. Muse C
 supported yet.
 
 ## Skills
+
+### Install a skill for every agent
+
+In **Settings → Tools → Skills** (mobile: the environment's settings), paste where a skill lives and
+choose **Install**. Invincible copies it into each agent's own skills folder, so you install it once
+instead of once per agent:
+
+- **Where from**: a git URL, a GitHub link to a folder in a repository (such as
+  `https://github.com/<owner>/<repo>/tree/main/skills/pdf`), or a folder on the environment's machine.
+  A source that holds several skills, in it or in its `skills` folder, installs them all.
+- **Where to**: `~/.agents/skills`, which Codex, OpenCode, Pi, Grok Build and fx read; the `skills`
+  folder of each Claude home; and `~/.gemini/config/skills` for Antigravity. Kiro, Muse and agents from
+  the ACP registry don't get them.
+- **Your own skills stay yours**: if a folder already has a skill of that name that Invincible didn't
+  install, it's left alone and the skill shows as kept there. **Update** fetches the skill again from
+  its source, and **Remove** deletes only Invincible's copies.
+- **Check what you install**: a skill can include scripts an agent may run. Install skills only from
+  sources you trust.
+
+### Hide a skill
 
 `"disabledSkills": ["grill-me"]` hides those skills from agents on the environment. Use each skill's
 exact name. Only Claude, Codex and OpenCode apply it; other agents have no way to hide one skill, so they

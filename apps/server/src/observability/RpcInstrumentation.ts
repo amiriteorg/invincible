@@ -308,6 +308,10 @@ const RPC_AGGREGATES = {
   [WS_METHODS.botsMemorySetRecording]: "bots",
   [WS_METHODS.botsOpenRoom]: "bots",
   [WS_METHODS.botsSend]: "bots",
+  [WS_METHODS.skillInstallsList]: "skillInstalls",
+  [WS_METHODS.skillInstallsInstall]: "skillInstalls",
+  [WS_METHODS.skillInstallsUpdate]: "skillInstalls",
+  [WS_METHODS.skillInstallsRemove]: "skillInstalls",
 } as const satisfies Readonly<Record<WsRpcMethod, string>>;
 
 const RPC_SPAN_PREFIX = "ws.rpc";

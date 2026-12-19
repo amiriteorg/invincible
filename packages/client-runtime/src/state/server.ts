@@ -2253,6 +2253,31 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.botsMemoryDeleteAll,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
+    // Fork: skills installed once for every agent (apps/server/src/fork/skillInstaller.ts), a guarded read.
+    listSkillInstalls: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:skill-installs:list",
+      tag: WS_METHODS.skillInstallsList,
+    }),
+    installSkills: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:skill-installs:install",
+      tag: WS_METHODS.skillInstallsInstall,
+    }),
+    updateSkillInstall: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:skill-installs:update",
+      tag: WS_METHODS.skillInstallsUpdate,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.name]),
+      },
+    }),
+    removeSkillInstall: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:skill-installs:remove",
+      tag: WS_METHODS.skillInstallsRemove,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.name]),
+      },
+    }),
     createGuestShare: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:guest-share:create",
       tag: WS_METHODS.guestShareCreate,

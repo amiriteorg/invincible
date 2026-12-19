@@ -2,6 +2,7 @@ import {
   AgentToolsListError,
   GitCommandError,
   OrchestrationDispatchCommandError,
+  SkillInstallError,
 } from "@t3tools/contracts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
@@ -178,6 +179,7 @@ import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowThreads from "./workflows/WorkflowThreads.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as BotsService from "./bots/BotsService.ts";
+import * as SkillInstaller from "./fork/skillInstaller.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as FeedbackStore from "./feedback/FeedbackStore.ts";
 import * as GuestShareService from "./guest/GuestShareService.ts";
@@ -3389,6 +3391,19 @@ const layerWsRpc = (
           yield* Effect.serviceOption(BotsService.BotsService),
           () => BotsService.disabled,
         );
+        // Fork: skills installed for every agent (fork/skillInstaller.ts); optional, as servers built without it (tests)
+        // have none.
+        const skillInstaller = yield* Effect.serviceOption(SkillInstaller.SkillInstaller);
+        const withSkillInstaller = <A>(
+          use: (
+            installer: SkillInstaller.SkillInstaller["Service"],
+          ) => Effect.Effect<A, SkillInstallError>,
+        ) =>
+          Option.isNone(skillInstaller)
+            ? Effect.fail(
+                new SkillInstallError({ message: "Skills can't be installed on this server." }),
+              )
+            : use(skillInstaller.value);
         // For yourMachines.list: upstream's handlers now build in a scope of their own.
         const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
         // The service's messages are built from its own attributes, so they are safe to send.
@@ -4047,6 +4062,14 @@ const layerWsRpc = (
           [WS_METHODS.botsMemoryDelete]: (input) => bots.memoryDelete(input),
           [WS_METHODS.botsMemoryDeleteAll]: (input) => bots.memoryDeleteAll(input),
           [WS_METHODS.botsMemorySetRecording]: (input) => bots.memorySetRecording(input),
+          [WS_METHODS.skillInstallsList]: (_input) =>
+            withSkillInstaller((installer) => installer.list),
+          [WS_METHODS.skillInstallsInstall]: (input) =>
+            withSkillInstaller((installer) => installer.install(input)),
+          [WS_METHODS.skillInstallsUpdate]: (input) =>
+            withSkillInstaller((installer) => installer.update(input.name)),
+          [WS_METHODS.skillInstallsRemove]: (input) =>
+            withSkillInstaller((installer) => installer.remove(input.name)),
           [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
             scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
           [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),
