@@ -347,7 +347,14 @@ function UsageAccessRow({
 }
 
 /** The thread's context window. The bar fills as context is used; the tick marks auto-compaction. */
-export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowSnapshot }) {
+export function ThreadDetailsContext({
+  usage,
+  spendRow = null,
+}: {
+  readonly usage: ContextWindowSnapshot;
+  /** Fork: the thread's turns priced by the server, shown when the agent reports no cost of its own. */
+  readonly spendRow?: ReactNode;
+}) {
   const maxTokens = usage.maxTokens != null && usage.maxTokens > 0 ? usage.maxTokens : null;
   const used =
     maxTokens !== null && usage.usedPercentage !== null
@@ -432,6 +439,7 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
             }
           />
         ) : null}
+        {cost === null ? spendRow : null}
       </div>
     </ThreadDetailsSection>
   );

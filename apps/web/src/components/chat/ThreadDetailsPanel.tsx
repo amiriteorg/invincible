@@ -25,6 +25,7 @@ import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 import { ThreadRepositorySections } from "./ThreadRepositorySections";
 import { ThreadServersPanel } from "./ThreadServersPanel";
+import { ThreadSpendRow } from "./ThreadSpendRow";
 import {
   ThreadDetailsContext,
   ThreadDetailsUsage,
@@ -46,6 +47,7 @@ import { useClientSettings } from "../../hooks/useSettings";
 import { useProject } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { filesystemEnvironment } from "../../state/filesystem";
+import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
 import { ThreadDetailsThreadIssueRows } from "./ThreadDetailsIssueRows";
 import { ThreadDetailsThreadPrRows } from "./ThreadDetailsPrRows";
@@ -136,6 +138,15 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
       : null,
   );
   const taskFolder = taskFolderQuery.data?.taskFolder ?? null;
+  // Fork: what the thread's turns have cost, beside its context window (FORK.md).
+  const spendQuery = useEnvironmentQuery(
+    props.isServerThread && !props.draftId && visible.context
+      ? orchestrationEnvironment.threadUsage({
+          environmentId: props.environmentId,
+          input: { threadId: props.threadId },
+        })
+      : null,
+  );
   // A task folder's plain project directory can sit inside someone else's repository.
   const folderIsRepo = props.isGitRepo && taskFolder?.projectIsWorktree !== false;
   // A No project thread's folder sits inside the shared scratch root, so it must never get git.
@@ -351,7 +362,10 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           ) : null,
           context:
             visible.context && props.usage.contextWindow ? (
-              <ThreadDetailsContext usage={props.usage.contextWindow} />
+              <ThreadDetailsContext
+                usage={props.usage.contextWindow}
+                spendRow={<ThreadSpendRow spend={spendQuery.data} />}
+              />
             ) : null,
           machineLoad: visible.machineLoad ? (
             <ThreadDetailsMachineLoad environmentId={props.environmentId} />

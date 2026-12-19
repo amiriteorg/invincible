@@ -56,6 +56,7 @@ import { useFormattingLocale } from "../../i18n/I18nProvider";
 import { type MessageResolver } from "../../i18n/messages";
 import { useEnvironmentQuery } from "../../state/query";
 import { providersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/server";
+import { WorkflowRunSpend } from "./WorkflowRunSpend";
 import { useEnvironmentSessionId } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { textDirection } from "../../textDirection";
@@ -589,6 +590,7 @@ export function WorkflowRunFeed({
                 </span>
               </>
             ) : null}
+            <WorkflowRunSpend environmentId={environmentId} runId={run.runId} />
           </p>
           {references.length === 0 && referencesAfter === undefined ? null : (
             <div className="flex flex-wrap items-center gap-1.5 pt-1.5">

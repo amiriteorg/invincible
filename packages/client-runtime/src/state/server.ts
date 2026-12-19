@@ -1716,6 +1716,15 @@ export function createServerEnvironmentAtoms<R, E>(
       },
       isFinal: (detail) => detail.run.endedAt !== null,
     }),
+    // Fork: what a run's agent steps have cost, read again as the run moves (FORK.md).
+    workflowRunSpend: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:workflows:run-spend",
+      tag: WS_METHODS.workflowsGetSpend,
+      refreshTrigger: ({ environmentId, input }) => {
+        const snapshot = liveWorkflowSnapshot(environmentId);
+        return Atom.make((get) => workflowRunRefreshKey(snapshot(get), input.runId));
+      },
+    }),
     workflowRunsAbout,
     workflowRunsAboutEverywhere,
     // Read again whenever the server loads the files or finds them wrong, which `revision` says.
@@ -2150,6 +2159,15 @@ export function createServerEnvironmentAtoms<R, E>(
       concurrency: {
         mode: "singleFlight",
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input.runId, input.name]),
+      },
+    }),
+    // Fork: a run started by hand (FORK.md). One start per key at a time; the key makes a retry the same run.
+    startWorkflowRun: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:workflows:start",
+      tag: WS_METHODS.workflowsStart,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.idempotencyKey]),
       },
     }),
     resumeWorkflowRun: createEnvironmentRpcCommand(runtime, {

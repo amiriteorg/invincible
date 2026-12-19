@@ -447,6 +447,13 @@ import {
 } from "./providerUsageLimits.ts";
 import { UsagePricing, UsageReadError, UsageSummary, UsageSummaryInput } from "./usage.ts";
 import {
+  ThreadUsage,
+  ThreadUsageInput,
+  ThreadUsageReadError,
+  WorkflowRunSpend,
+  WorkflowRunSpendInput,
+} from "./threadUsage.ts";
+import {
   StorageCleanupReport,
   DatabaseReclaimError,
   DatabaseStorageStatus,
@@ -729,14 +736,20 @@ export const WS_METHODS = {
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
+  // Fork: what one thread's turns have cost, priced as the Usage page prices them (FORK.md).
+  threadsGetUsage: "threads.getUsage",
   serverRefreshUsageRates: "server.refreshUsageRates",
 
   workflowsSubscribe: "workflows.subscribe",
   workflowsCounts: "workflows.counts",
   workflowsGet: "workflows.get",
+  // Fork: what a run's agent steps have cost, their threads' usage summed (FORK.md).
+  workflowsGetSpend: "workflows.getSpend",
   workflowsAbout: "workflows.about",
   workflowsAnswer: "workflows.answer",
   workflowsResume: "workflows.resume",
+  // Fork: a person starts a run from a client, as the CLI and `t3_workflow` do (FORK.md).
+  workflowsStart: "workflows.start",
   workflowsCancel: "workflows.cancel",
   workflowsGetDefinition: "workflows.getDefinition",
   workflowsSaveDefinition: "workflows.saveDefinition",
@@ -1399,6 +1412,12 @@ const WsServerGetUsageSummaryRpc = Rpc.make(WS_METHODS.serverGetUsageSummary, {
   payload: UsageSummaryInput,
   success: UsageSummary,
   error: Schema.Union([EnvironmentAuthorizationError, UsageReadError]),
+});
+
+const WsThreadsGetUsageRpc = Rpc.make(WS_METHODS.threadsGetUsage, {
+  payload: ThreadUsageInput,
+  success: ThreadUsage,
+  error: Schema.Union([ThreadUsageReadError, EnvironmentAuthorizationError]),
 });
 
 const WsServerRefreshUsageRatesRpc = Rpc.make(WS_METHODS.serverRefreshUsageRates, {
@@ -2665,6 +2684,12 @@ const WsWorkflowsGetRpc = Rpc.make(WS_METHODS.workflowsGet, {
   error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsWorkflowsGetSpendRpc = Rpc.make(WS_METHODS.workflowsGetSpend, {
+  payload: WorkflowRunSpendInput,
+  success: WorkflowRunSpend,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsWorkflowsAboutRpc = Rpc.make(WS_METHODS.workflowsAbout, {
   payload: WorkflowRunsAboutInput,
   success: WorkflowRunsAbout,
@@ -2673,6 +2698,18 @@ const WsWorkflowsAboutRpc = Rpc.make(WS_METHODS.workflowsAbout, {
 
 const WsWorkflowsAnswerRpc = Rpc.make(WS_METHODS.workflowsAnswer, {
   payload: WorkflowAnswerInput,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkflowsStartRpc = Rpc.make(WS_METHODS.workflowsStart, {
+  payload: Schema.Struct({
+    workflow: TrimmedNonEmptyString,
+    /** The run's payload, checked against the workflow's own input schema. `{}` when absent. */
+    input: Schema.optional(Schema.Unknown),
+    /** A second start with the same key is the same run. */
+    idempotencyKey: TrimmedNonEmptyString,
+  }),
+  success: Schema.Struct({ runId: Schema.String }),
   error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
 });
 
@@ -2972,14 +3009,17 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerListTextGeneratorModelsRpc,
   WsServerPrepareTriageRpc,
   WsServerGetUsageSummaryRpc,
+  WsThreadsGetUsageRpc,
   WsServerRefreshUsageRatesRpc,
   WsServerSignalProcessRpc,
   WsWorkflowsSubscribeRpc,
   WsWorkflowsCountsRpc,
   WsWorkflowsGetRpc,
+  WsWorkflowsGetSpendRpc,
   WsWorkflowsAboutRpc,
   WsWorkflowsAnswerRpc,
   WsWorkflowsResumeRpc,
+  WsWorkflowsStartRpc,
   WsWorkflowsCancelRpc,
   WsWorkflowsGetDefinitionRpc,
   WsWorkflowsSaveDefinitionRpc,
