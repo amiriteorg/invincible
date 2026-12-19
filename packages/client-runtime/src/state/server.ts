@@ -1689,6 +1689,15 @@ export function createServerEnvironmentAtoms<R, E>(
       },
       isFinal: (detail) => detail.run.endedAt !== null,
     }),
+    // Fork: what a run's agent steps have cost, read again as the run moves (FORK.md).
+    workflowRunSpend: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:workflows:run-spend",
+      tag: WS_METHODS.workflowsGetSpend,
+      refreshTrigger: ({ environmentId, input }) => {
+        const snapshot = liveWorkflowSnapshot(environmentId);
+        return Atom.make((get) => workflowRunRefreshKey(snapshot(get), input.runId));
+      },
+    }),
     workflowRunsAbout,
     workflowRunsAboutEverywhere,
     // Read again whenever the server loads the files or finds them wrong, which `revision` says.

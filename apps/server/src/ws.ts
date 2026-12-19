@@ -22,7 +22,10 @@ import { CanRememberProjectApproval } from "./orchestration-v2/CommandPolicy.ts"
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
+import * as PeerMcpClient from "./peer/PeerMcpClient.ts";
 import * as YourMachines from "./fork/yourMachines.ts";
+import * as PeerThreadUsage from "./fork/peerThreadUsage.ts";
+import * as WorkflowRunSpend from "./fork/workflowRunSpend.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as ThreadHandoff from "./peer/handoff/ThreadHandoff.ts";
 
@@ -3459,6 +3462,7 @@ const layerWsRpc = (
         const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
         const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
         const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
+        const peerUsage = yield* PeerThreadUsage.makePeerUsage;
         const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
         const startup = yield* ServerRuntimeStartup.ServerRuntimeStartup;
         const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
@@ -3943,6 +3947,27 @@ const layerWsRpc = (
           [WS_METHODS.workflowsCounts]: (_input) => workflows.counts,
           [WS_METHODS.workflowsGet]: (input) =>
             workflows.get(input.runId).pipe(Effect.mapError(toWorkflowRequestError)),
+          // Fork: a run's spend, its threads' usage summed; a linked machine's is read there (FORK.md).
+          [WS_METHODS.workflowsGetSpend]: (input) =>
+            workflows.get(input.runId).pipe(
+              Effect.mapError(toWorkflowRequestError),
+              Effect.flatMap(({ steps }) =>
+                WorkflowRunSpend.sum(steps, (threadId, environmentId) =>
+                  environmentId === null
+                    ? threadRecords
+                        .getThreadRecords(ThreadId.make(threadId), ["providerTurns"])
+                        .pipe(
+                          Effect.flatMap(({ providerTurns }) =>
+                            WorkflowThreads.sumUsage(providerTurns, (model, totals) =>
+                              usage.priceTokens({ model, totals }),
+                            ),
+                          ),
+                          Effect.option,
+                        )
+                    : Effect.option(peerUsage(environmentId, threadId)),
+                ),
+              ),
+            ),
           [WS_METHODS.workflowsAbout]: (input) =>
             workflows.about(input).pipe(Effect.mapError(toWorkflowRequestError)),
           [WS_METHODS.workflowsAnswer]: (input) =>
@@ -5203,6 +5228,7 @@ export const layer = Layer.unwrap(
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
+    const peerMcpClient = yield* PeerMcpClient.PeerMcpClient;
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
     const sql = yield* SqlClient.SqlClient;
     return makeWsRoute((connection) =>
@@ -5253,6 +5279,7 @@ export const layer = Layer.unwrap(
               Layer.provide(Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests)),
               Layer.provide(Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay)),
               Layer.provide(Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing)),
+              Layer.provide(Layer.succeed(PeerMcpClient.PeerMcpClient, peerMcpClient)),
               Layer.provide(Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff)),
               Layer.provide(
                 SourceControlDiscovery.layer.pipe(

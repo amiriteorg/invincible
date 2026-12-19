@@ -20,6 +20,7 @@ import { Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { RelativeTime } from "../../components/RelativeTime";
+import { WorkflowRunSpendLine } from "../../fork/WorkflowRunSpendLine";
 import { AppBar } from "../../components/ui/AppBar";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -352,6 +353,7 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
             </Text>
           </Pressable>
         )}
+        <WorkflowRunSpendLine environmentId={environmentId} runId={run.runId} />
       </View>
       {feed === null ? (
         <>

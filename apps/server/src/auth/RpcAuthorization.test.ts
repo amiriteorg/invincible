@@ -110,6 +110,9 @@ describe("RPC authorization scopes", () => {
   it("lets readers inspect workflow runs and thread spend while keeping steering behind operate scope", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.workflowsGet)).toBe(AuthOrchestrationReadScope);
     expect(requiredScopeForRpcMethod(WS_METHODS.threadsGetUsage)).toBe(AuthOrchestrationReadScope);
+    expect(requiredScopeForRpcMethod(WS_METHODS.workflowsGetSpend)).toBe(
+      AuthOrchestrationReadScope,
+    );
     for (const method of [
       WS_METHODS.workflowsAnswer,
       WS_METHODS.workflowsResume,
