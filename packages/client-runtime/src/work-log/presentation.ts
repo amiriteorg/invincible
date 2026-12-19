@@ -478,14 +478,18 @@ export function workEntryFileLabel(
   label = entry.changedFiles?.[0],
 ): string | undefined {
   const action = workEntryFileAction(entry);
-  if (!action || !label) return undefined;
+  if (!label) return undefined;
   const status = entry.toolLifecycleStatus;
   if (status === "declined") return resolve(msg`Declined · ${{ path: label }}`);
   if (status === "stopped") return resolve(msg`Stopped · ${{ path: label }}`);
+  // Fork: a write refused before it ran has no result to tell a create from an edit (FORK.md).
   if (status === "failed")
     return action === "create"
       ? resolve(msg`Failed to create ${{ label }}`)
-      : resolve(msg`Failed to edit ${{ label }}`);
+      : action === "edit"
+        ? resolve(msg`Failed to edit ${{ label }}`)
+        : resolve(msg`Failed · ${{ label }}`);
+  if (!action) return undefined;
   if (status === "inProgress")
     return action === "create"
       ? resolve(msg`Creating ${{ label }}`)
