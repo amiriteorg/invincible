@@ -21,6 +21,7 @@ import * as AgentSourceControlEnvironment from "../sourceControl/AgentSourceCont
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as VmScope from "../fork/vmScope.ts";
+import * as GuardRules from "../fork/guardRules.ts";
 
 export class RuntimePolicyResolveError extends Schema.TaggedError<RuntimePolicyResolveError>()(
   "RuntimePolicyResolveError",
@@ -183,11 +184,30 @@ export const layerFromProjectStore: Layer.Layer<
               }),
             ),
           ));
+        // Fork: the thread's guard rules; an agent that can't check them asks before every action (FORK.md).
+        const guardRules = GuardRules.projectGuardRules(
+          yield* serverSettings.getSettings.pipe(
+            Effect.mapError(
+              (cause) =>
+                new RuntimePolicyResolveError({
+                  projectId: input.thread.projectId,
+                  providerInstanceId: input.modelSelection.instanceId,
+                  cause,
+                }),
+            ),
+          ),
+          input.thread.projectId,
+        );
         const policy = {
-          runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
+          runtimeMode: GuardRules.guardedRuntimeMode(
+            providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
+            guardRules,
+            instance?.driverKind,
+          ),
           interactionMode: input.thread.interactionMode,
           cwd,
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
+          ...(guardRules.length === 0 ? {} : { guardRules }),
         };
         if (input.includeWorkspace === false)
           return ProviderAdapter.ProviderAdapterRuntimePolicy.make(policy);
