@@ -30,3 +30,18 @@ export class ThreadUsageReadError extends Schema.TaggedError<ThreadUsageReadErro
   "ThreadUsageReadError",
   { message: Schema.String },
 ) {}
+
+/**
+ * What a workflow run's agent steps used: their threads' usage summed, each thread once. A thread this server
+ * can't read (a linked machine that doesn't report it, or one out of reach) counts in `unreadThreads` and
+ * leaves `usage.costUsd` null.
+ */
+export const WorkflowRunSpend = Schema.Struct({
+  usage: ThreadUsage,
+  threads: Schema.Number,
+  unreadThreads: Schema.Number,
+});
+export type WorkflowRunSpend = typeof WorkflowRunSpend.Type;
+
+export const WorkflowRunSpendInput = Schema.Struct({ runId: Schema.String });
+export type WorkflowRunSpendInput = typeof WorkflowRunSpendInput.Type;

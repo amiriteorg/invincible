@@ -444,7 +444,13 @@ import {
   ProviderConsumeResetCreditResult,
 } from "./providerUsageLimits.ts";
 import { UsagePricing, UsageReadError, UsageSummary, UsageSummaryInput } from "./usage.ts";
-import { ThreadUsage, ThreadUsageInput, ThreadUsageReadError } from "./threadUsage.ts";
+import {
+  ThreadUsage,
+  ThreadUsageInput,
+  ThreadUsageReadError,
+  WorkflowRunSpend,
+  WorkflowRunSpendInput,
+} from "./threadUsage.ts";
 import {
   StorageCleanupReport,
   DatabaseReclaimError,
@@ -730,6 +736,8 @@ export const WS_METHODS = {
   workflowsSubscribe: "workflows.subscribe",
   workflowsCounts: "workflows.counts",
   workflowsGet: "workflows.get",
+  // Fork: what a run's agent steps have cost, their threads' usage summed (FORK.md).
+  workflowsGetSpend: "workflows.getSpend",
   workflowsAbout: "workflows.about",
   workflowsAnswer: "workflows.answer",
   workflowsResume: "workflows.resume",
@@ -2658,6 +2666,12 @@ const WsWorkflowsGetRpc = Rpc.make(WS_METHODS.workflowsGet, {
   error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsWorkflowsGetSpendRpc = Rpc.make(WS_METHODS.workflowsGetSpend, {
+  payload: WorkflowRunSpendInput,
+  success: WorkflowRunSpend,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsWorkflowsAboutRpc = Rpc.make(WS_METHODS.workflowsAbout, {
   payload: WorkflowRunsAboutInput,
   success: WorkflowRunsAbout,
@@ -2977,6 +2991,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsSubscribeRpc,
   WsWorkflowsCountsRpc,
   WsWorkflowsGetRpc,
+  WsWorkflowsGetSpendRpc,
   WsWorkflowsAboutRpc,
   WsWorkflowsAnswerRpc,
   WsWorkflowsResumeRpc,
