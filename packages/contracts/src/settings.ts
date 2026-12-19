@@ -26,6 +26,7 @@ import {
   TrimmedString,
 } from "./baseSchemas.ts";
 import { canonicalJsonDigest } from "./canonicalDigest.ts";
+import { AgentProfiles } from "./agentProfiles.ts";
 import { GuardRules } from "./guardRules.ts";
 import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 import { UsageModelFilter } from "./usage.ts";
@@ -1776,6 +1777,8 @@ export const ServerSettings = Schema.Struct({
   disabledSkills: DisabledSkills.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   /** Fork: commands and file writes agents may not do, or must ask about first (fork/guardRules.ts). */
   guardRules: GuardRules.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /** Fork: named ways to start a thread (fork/agentProfiles.ts). */
+  agentProfiles: AgentProfiles.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
 });
 export type ServerSettings = typeof ServerSettings.Type;
 
@@ -2499,6 +2502,7 @@ export const ServerSettingsPatch = Schema.Struct({
   ),
   disabledSkills: Schema.optionalKey(DisabledSkills),
   guardRules: Schema.optionalKey(GuardRules),
+  agentProfiles: Schema.optionalKey(AgentProfiles),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 

@@ -4541,6 +4541,8 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   ]),
   /** The group a new thread starts in. Ignored for an existing thread or while Thread groups is off. */
   group: Schema.optional(ThreadGroup),
+  /** Fork: the agent profile a new thread starts with, by id; its other fields already carry its choices. */
+  agentProfileId: Schema.optional(TrimmedNonEmptyString),
   initialMessage: Schema.optional(
     Schema.Struct({
       messageId: Schema.optional(MessageId),

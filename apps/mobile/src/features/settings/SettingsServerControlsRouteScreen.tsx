@@ -34,6 +34,7 @@ import { IssueTrackerSection } from "./components/IssueTrackerSection";
 import { SourceControlProvidersSection } from "./components/SourceControlProvidersSection";
 import { SettingsProjectOverridesSection } from "./components/SettingsProjectOverridesSection";
 import { GuardRulesSection } from "./components/GuardRulesSection";
+import { AgentProfilesSection } from "./components/AgentProfilesSection";
 import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 import { useSettingsWriter } from "./useSettingsWriter";
 import {
@@ -401,6 +402,22 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                   disabled={disabledFor("guardRules")}
                   onChange={write}
                 />
+                {/* Fork: agent profiles belong to an environment, so a project selection hides them (FORK.md). */}
+                {projectSelected ? null : (
+                  <AgentProfilesSection
+                    profiles={
+                      displayTargets.every(
+                        (target) =>
+                          JSON.stringify(target.settings.agentProfiles) ===
+                          JSON.stringify(reference.settings.agentProfiles),
+                      )
+                        ? reference.settings.agentProfiles
+                        : null
+                    }
+                    disabled={disabledFor("agentProfiles")}
+                    onChange={write}
+                  />
+                )}
                 <SettingsSection
                   title={gt`Response streaming`}
                   footer={managed("responseStreamingMode")}

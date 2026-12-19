@@ -1,6 +1,7 @@
 // Through the real Claude adapter: a thread whose tool overrides name MCP servers opens its query walled (strict MCP
 // config and the wall's hook, which blocks on failure); a thread without them opens as before. A thread whose policy
-// carries guard rules opens with their hook beside the wall's (fork/guardRules.ts).
+// carries guard rules opens with their hook beside the wall's (fork/guardRules.ts); one whose agent profile has
+// instructions opens with them in its system prompt (fork/agentProfiles.ts).
 import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
 import { beforeEach, vi } from "vite-plus/test";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -319,6 +320,25 @@ describe("a Claude thread's MCP wall, through the adapter", () => {
       assert.isTrue(yield* Effect.promise(() => denies(walled![0]!.hooks[0]!, "mail")));
       assert.equal(yield* decision(walled![0]!.hooks[1]!, "rm -rf /"), "deny");
     }),
+  );
+
+  it.effect(
+    "a thread whose profile has instructions opens with them last in its system prompt",
+    () =>
+      Effect.gen(function* () {
+        const profiled = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+          ...runtimePolicy,
+          instructions: "Answer in French.",
+        });
+        const prompt = (yield* openedQueryOptions("profiled", undefined, profiled))?.systemPrompt;
+        const append = typeof prompt === "object" && "append" in prompt ? prompt.append : undefined;
+        assert.isTrue(append?.endsWith("\n\nAnswer in French."));
+        const plain = (yield* openedQueryOptions("unprofiled", undefined))?.systemPrompt;
+        assert.notInclude(
+          typeof plain === "object" && "append" in plain ? plain.append : "",
+          "Answer in French.",
+        );
+      }),
   );
 
   it.effect("a thread without MCP overrides opens as before", () =>

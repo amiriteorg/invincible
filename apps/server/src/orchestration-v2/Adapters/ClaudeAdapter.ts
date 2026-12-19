@@ -2763,6 +2763,8 @@ export function makeClaudeQueryOptions(input: {
   readonly mcpWall?: ReadonlyArray<string>;
   /** Fork: commands and writes a hook denies or asks about (fork/guardRules.ts). */
   readonly guardRules?: ProviderAdapter.ProviderAdapterRuntimePolicy["guardRules"];
+  /** Fork: the thread's agent profile instructions, appended to the system prompt (fork/agentProfiles.ts). */
+  readonly instructions?: string;
 }): ClaudeAgentSdkQueryOptions {
   const compiledSelection = compileClaudeModelSelection(input.modelSelection, input.modelCatalog);
   const maxBudgetUsd = spendCeilingUsd(input.modelSelection);
@@ -2932,6 +2934,7 @@ export function makeClaudeQueryOptions(input: {
                 ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
                 : "")),
         ...launchAppendSystemPrompt,
+        ...(input.instructions === undefined ? [] : [input.instructions]),
       ].join("\n\n"),
     },
     ...(input.mcpWall === undefined ? {} : { strictMcpConfig: true }),
@@ -4331,7 +4334,8 @@ export function claudeEffectiveQueryPolicyKey(
     mcpServers: mcpOverrides.mcpServers,
     // Skill switches load at process start, so a change reopens the query.
     sdkSettings: mcpOverrides.sdkSettings,
-    // Fork: strict MCP config and the wall's and guard rules' hooks are fixed at start too.
+    // Fork: strict MCP config and the wall's and guard rules' hooks are fixed at start too. Profile instructions
+    // are not keyed: a resumed Claude Code session keeps the system prompt it started with, so reopening can't apply them.
     mcpWall: mcpOverrides.mcpWall,
     guardRules: mcpOverrides.guardRules,
   });
@@ -15338,10 +15342,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           // passed here, none if none; plain MCP switches are no wall.
           const mcpWall = claudeMcpWall(turnInput.appThread.toolOverrides, mcpOverrides.mcpServers);
           const guardRules = turnInput.runtimePolicy.guardRules;
+          const instructions = turnInput.runtimePolicy.instructions;
           const walledOverrides = {
             ...mcpOverrides,
             ...(mcpWall === undefined ? {} : { mcpWall }),
             ...(guardRules === undefined ? {} : { guardRules }),
+            ...(instructions === undefined ? {} : { instructions }),
           };
           const environmentKey = ProviderAdapter.runtimePolicyEnvironmentKey(
             turnInput.runtimePolicy,
@@ -15620,6 +15626,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               : { mcpServers: mcpOverrides.mcpServers }),
             ...(mcpWall === undefined ? {} : { mcpWall }),
             ...(guardRules === undefined ? {} : { guardRules }),
+            ...(instructions === undefined ? {} : { instructions }),
             browserToolsAvailable: mcpSession?.capabilities?.has("preview") === true,
             deviceToolsAvailable: mcpSession?.capabilities?.has("device") === true,
             homeWidgetsAvailable: Option.exists(

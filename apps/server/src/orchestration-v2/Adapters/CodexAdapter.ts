@@ -1033,12 +1033,23 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapter.buildCodexTurnS
       workspaceInstructions === ""
         ? undefined
         : { t3_code_workspace: { kind: "application" as const, value: workspaceInstructions } };
+    // Fork: the thread's agent profile instructions, written by the environment's owner (fork/agentProfiles.ts).
+    const profileContext =
+      input.runtimePolicy.instructions === undefined
+        ? undefined
+        : {
+            t3_code_profile_instructions: {
+              kind: "application" as const,
+              value: input.runtimePolicy.instructions,
+            },
+          };
     const additionalContext =
       t3Context === undefined &&
       workspaceContext === undefined &&
+      profileContext === undefined &&
       Object.keys(appContext).length === 0
         ? undefined
-        : { ...t3Context, ...workspaceContext, ...appContext };
+        : { ...t3Context, ...workspaceContext, ...profileContext, ...appContext };
     return yield* decodeCodexTurnStartParams({
       threadId: input.nativeThreadId,
       input: input.codexInput,

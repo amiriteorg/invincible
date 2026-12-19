@@ -46,6 +46,7 @@ import { composerContextImportsAtom } from "../../state/use-composer-drafts";
 import { abortComposerDraftOperations } from "../../state/composerDraftOperations";
 import { composerContextSendBlockReason } from "../../lib/composerContext";
 import { ComposerInlineControl } from "../../components/ComposerToolbar";
+import { AgentProfileControl } from "../../fork/AgentProfileControl";
 
 import {
   composerAttachmentUploadBlockReason,
@@ -936,6 +937,8 @@ export function NewTaskDraftScreen(props: {
     startsNewWorktree && (flow.worktreeRepositoryChoices?.length ?? 0) > 0;
   const workspaceControls = (
     <View className="flex-row flex-wrap items-center gap-x-1 px-2">
+      {/* Fork: the task's agent profile, shown once the environment has one (FORK.md). */}
+      <AgentProfileControl disabled={isComposerInteractionLocked} />
       <ComposerInlineControl
         accessibilityHint={
           flow.workspaceMode === "local"
