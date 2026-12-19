@@ -8,8 +8,9 @@ import * as Random from "effect/Random";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import { ANY_SERVER, redactSecrets } from "../../../../fork/workflows/lib/bot.mjs";
+import { ANY_SERVER } from "../../../../fork/workflows/lib/bot.mjs";
 import { prefixUpperBound } from "../workflows/WorkflowStore.ts";
+import { overwriting, scan } from "./memoryWrites.ts";
 import { WorkflowThreadError } from "../workflows/WorkflowThreads.ts";
 
 export { ANY_SERVER };
@@ -52,37 +53,8 @@ export class BotMemoryError extends Schema.TaggedError<BotMemoryError>()("BotMem
   message: Schema.String,
 }) {}
 
-/** The text with its secrets redacted; dropped when the secrets are more than half of it. */
-const scan = (text: string) => {
-  const { text: kept, redactedChars } = redactSecrets(text);
-  return { text: kept, redacted: redactedChars > 0, dropped: redactedChars * 2 > text.length };
-};
-
 const inItems = (sql: SqlClient.SqlClient) =>
   sql.and([sql`key >= ${ITEMS}`, ...(ITEMS_END === null ? [] : [sql`key < ${ITEMS_END}`])]);
-
-/**
- * Deletes or replaces with secure_delete on, then checkpoints the WAL, so what's gone is overwritten in the file and its
- * log. `walCleared` is false when a reader still held the log (the checkpoint answered busy): its old pages stay there
- * until the next checkpoint, as SQLite's own runs do.
- */
-const overwriting = Effect.fn("botMemory.overwriting")(function* <A, E, R>(
-  write: Effect.Effect<A, E, R>,
-) {
-  const sql = yield* SqlClient.SqlClient;
-  // secure_delete is a connection's setting: one write transaction holds the writer for the pragma, the write and its
-  // reset, so the write runs on the connection the pragma set, and no other statement runs on it between them.
-  const value = yield* sql.withTransaction(
-    Effect.gen(function* () {
-      yield* sql`PRAGMA secure_delete = ON`;
-      return yield* write.pipe(
-        Effect.ensuring(sql`PRAGMA secure_delete = OFF`.pipe(Effect.ignore)),
-      );
-    }),
-  );
-  const checkpoint = yield* sql<{ readonly busy: number }>`PRAGMA wal_checkpoint(TRUNCATE)`;
-  return { value, walCleared: checkpoint[0]?.busy === 0 };
-});
 
 /** Whether what bots see is recorded: on until the owner turns it off. */
 export const recording = Effect.gen(function* () {

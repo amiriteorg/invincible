@@ -1,6 +1,6 @@
 // Agent profiles: a thread launched with one carries it in its own switches, walled to its MCP servers when it names
-// them, and its turns carry the profile's instructions while the profile has them. The Claude adapter's use of them is
-// in claudeMcpWall.adapter.test.ts.
+// them, and its turns carry the profile's instructions while the profile has them, then the project's memory. The
+// Claude adapter's use of them is in claudeMcpWall.adapter.test.ts.
 import { assert, describe, it } from "@effect/vitest";
 import {
   type AgentProfile,
@@ -31,6 +31,8 @@ import {
   threadProfileInstructions,
 } from "./agentProfiles.ts";
 import { applyThreadToolOverrides, isLimitedAtLaunch } from "./botTools.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProjectMemory from "./projectMemory.ts";
 
 const reviewer: AgentProfile = {
   id: "profile-reviewer",
@@ -132,6 +134,29 @@ it.layer(layer)("a profiled thread's turns", (it) => {
       const profiled = yield* resolve(launchToolOverrides({ ...settings }, reviewer.id));
       assert.equal(profiled.instructions, "Review only; change nothing.");
       assert.isUndefined((yield* resolve(undefined)).instructions);
+    }),
+  );
+});
+
+const remembering = layer.pipe(
+  Layer.provideMerge(ProjectMemory.layer.pipe(Layer.provide(SqlitePersistence.layerMemory))),
+);
+
+it.layer(remembering)("a thread in a project with memory", (it) => {
+  it.effect("carries the memory after its profile's instructions, or alone without a profile", () =>
+    Effect.gen(function* () {
+      const memory = yield* ProjectMemory.ProjectMemory;
+      yield* memory.save({
+        projectId,
+        kind: "fact",
+        text: "Tests run with vp test run.",
+        threadId: null,
+      });
+      const recalled = ProjectMemory.recallText((yield* memory.list(projectId)).notes)!;
+      assert.include(recalled, "- [fact] Tests run with vp test run.");
+      const profiled = yield* resolve(launchToolOverrides({ ...settings }, reviewer.id));
+      assert.equal(profiled.instructions, `Review only; change nothing.\n\n${recalled}`);
+      assert.equal((yield* resolve(undefined)).instructions, recalled);
     }),
   );
 });

@@ -2253,6 +2253,23 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.botsMemoryDeleteAll,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
+    // Fork: a project's memory (apps/server/src/fork/projectMemory.ts), read by the page that shows it.
+    listProjectMemory: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-memory:list",
+      tag: WS_METHODS.projectMemoryList,
+    }),
+    saveProjectMemory: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-memory:save",
+      tag: WS_METHODS.projectMemorySave,
+    }),
+    deleteProjectMemory: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-memory:delete",
+      tag: WS_METHODS.projectMemoryDelete,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.id]),
+      },
+    }),
     createGuestShare: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:guest-share:create",
       tag: WS_METHODS.guestShareCreate,

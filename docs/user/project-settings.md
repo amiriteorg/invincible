@@ -23,6 +23,16 @@ Use the **"Applying settings for …"** selector at the top of Settings (web/des
 - **Icons**: In **Settings → Projects**, set an icon, emoji, monogram, or image (applies across checkouts). Without one, T3 Code generates a two-character monogram (or single CJK character) from the project name.
 - **Multiple repositories**: See [Projects with several repositories](./multi-repo-projects.md).
 
+## Project memory
+
+A new thread, or a thread moved to another provider, doesn't know what earlier agents learned. Project memory keeps notes for a project that agents working in it share, on any provider.
+
+- **Agents save notes** with the `t3_project_memory` tool: facts, decisions, and corrections a later agent should know. You can ask an agent to remember or forget something.
+- **You manage them** in **Settings → Projects → Memory** (web, desktop, and mobile): add a note or remove one that's wrong. A project's checkout on each machine has its own memory.
+- **What agents get**: The newest 40 notes, up to about 6,000 characters, given as context from past work: your request and the code come first. A project keeps 200 notes; past that, the oldest go.
+- **Secrets**: A secret in a note is taken out before it's saved, and a note that is mostly a secret isn't kept.
+- **Which agents get them**: Claude Code and Codex get the notes with their instructions. Codex threads get the current notes every turn, but Claude Code threads keep the notes they started with. Other agents don't get them yet, but they can read them with the tool.
+
 ## Worktree settings
 
 Configure worktrees in **Settings → Worktrees** (environment default or project override):

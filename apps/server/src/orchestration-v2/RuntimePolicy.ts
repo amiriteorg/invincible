@@ -23,6 +23,7 @@ import * as ProjectStore from "./ProjectStore.ts";
 import * as VmScope from "../fork/vmScope.ts";
 import * as AgentProfiles from "../fork/agentProfiles.ts";
 import * as GuardRules from "../fork/guardRules.ts";
+import * as ProjectMemory from "../fork/projectMemory.ts";
 
 export class RuntimePolicyResolveError extends Schema.TaggedError<RuntimePolicyResolveError>()(
   "RuntimePolicyResolveError",
@@ -150,6 +151,8 @@ export const layerFromProjectStore: Layer.Layer<
     const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     // The same ceiling the orchestrator enforces, fixed for the server's life.
     const serverSettings = yield* ServerSettings.ServerSettingsService;
+    // Fork: optional, so policies built without it (tests) give no memory.
+    const projectMemory = yield* Effect.serviceOption(ProjectMemory.ProjectMemory);
     const { managedPolicy } = serverSettings;
     const maxRuntimeMode = managedPolicy?.limits?.maxRuntimeMode;
     return RuntimePolicyV2.of({
@@ -197,11 +200,16 @@ export const layerFromProjectStore: Layer.Layer<
         );
         // Fork: the thread's guard rules; an agent that can't check them asks before every action (FORK.md).
         const guardRules = GuardRules.projectGuardRules(settings, input.thread.projectId);
-        // Fork: the instructions of the agent profile the thread started with (FORK.md).
-        const instructions = AgentProfiles.threadProfileInstructions(
-          settings,
-          input.thread.toolOverrides,
-        );
+        // Fork: the instructions of the agent profile the thread started with, then the project's memory (FORK.md).
+        const memory = Option.isNone(projectMemory)
+          ? undefined
+          : yield* projectMemory.value
+              .recall(input.thread.projectId)
+              .pipe(Effect.orElseSucceed(() => undefined));
+        const instructions =
+          [AgentProfiles.threadProfileInstructions(settings, input.thread.toolOverrides), memory]
+            .filter((part) => part !== undefined)
+            .join("\n\n") || undefined;
         const policy = {
           runtimeMode: GuardRules.guardedRuntimeMode(
             providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
