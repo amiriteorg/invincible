@@ -13,6 +13,16 @@ Configure the default for new threads in **Settings → Threads → New threads 
 
 Permission modes never stop an agent from asking clarifying questions. Subagent approval requests appear in the parent conversation with the subagent's name so you can approve without switching threads.
 
+## Guard rules
+
+Guard rules block a command or file write, or make the agent ask you first, whatever the thread's mode. Add them in **Settings → Threads → Guard rules** for every project, or pick a project to give it its own rules, which replace the ones for every project. On the phone, they're under **Settings → Threads**.
+
+- A **command** rule matches each part of a shell line from its start: `git push --force` catches `npm test && git push --force origin main`, but not `git push origin main --force`; write `git push *--force*` for that. `*` matches anything.
+- A **file write** rule matches a file name anywhere (`.env*`, `*.pem`), a path from the project's folder (`src/**`; `../**` is anything outside the project), or a path from `/` or `~/`.
+- **Block** wins over **Ask first** when both match. The agent is told which rule stopped it and your reason, if you gave one.
+
+Claude checks every command and file write against the rules, in every mode. Other agents can't, so while any rule applies to a project their threads there run in **Supervised** and ask before each command and file change. Rules look at what a command says, not what it does: a script that runs `git push --force` itself isn't caught. Treat them as a guard against mistakes, not a sandbox.
+
 ## Remembering T3 Code tool approvals
 
 When Codex asks to run a built-in T3 Code tool, such as starting a delegate, choose **Always allow in this project** to remember your approval for that tool and Codex instance. New threads in the same project use the saved approval.

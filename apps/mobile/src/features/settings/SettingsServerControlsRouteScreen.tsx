@@ -33,6 +33,7 @@ import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { IssueTrackerSection } from "./components/IssueTrackerSection";
 import { SourceControlProvidersSection } from "./components/SourceControlProvidersSection";
 import { SettingsProjectOverridesSection } from "./components/SettingsProjectOverridesSection";
+import { GuardRulesSection } from "./components/GuardRulesSection";
 import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 import { useSettingsWriter } from "./useSettingsWriter";
 import {
@@ -70,6 +71,8 @@ const PAGE_PROJECT_KEYS: Record<SettingsPage, readonly ProjectScopedServerSettin
     "enableAgentBrowserAccess",
     "sidebarAutoSettleOnMerge",
     "sidebarAutoSettleAfterDays",
+    // Fork: guard rules (FORK.md).
+    "guardRules",
   ],
   "source-control": ["defaultAutoPull", "removeAgentCreditsOnMerge"],
   worktrees: [
@@ -383,6 +386,21 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     />
                   ))}
                 </SettingsSection>
+                {/* Fork: guard rules, compared by value since each target holds its own list (FORK.md). */}
+                <GuardRulesSection
+                  rules={
+                    displayTargets.every(
+                      (target) =>
+                        JSON.stringify(target.settings.guardRules) ===
+                        JSON.stringify(reference.settings.guardRules),
+                    )
+                      ? reference.settings.guardRules
+                      : null
+                  }
+                  projectSelected={projectSelected}
+                  disabled={disabledFor("guardRules")}
+                  onChange={write}
+                />
                 <SettingsSection
                   title={gt`Response streaming`}
                   footer={managed("responseStreamingMode")}

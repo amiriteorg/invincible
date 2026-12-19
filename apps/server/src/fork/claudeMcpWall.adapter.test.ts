@@ -1,5 +1,6 @@
 // Through the real Claude adapter: a thread whose tool overrides name MCP servers opens its query walled (strict MCP
-// config and the wall's hook, which blocks on failure); a thread without them opens as before.
+// config and the wall's hook, which blocks on failure); a thread without them opens as before. A thread whose policy
+// carries guard rules opens with their hook beside the wall's (fork/guardRules.ts).
 import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";
 import { beforeEach, vi } from "vite-plus/test";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -65,6 +66,7 @@ function turnInput(input: {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly now: DateTime.Utc;
   readonly toolOverrides: ThreadToolOverrides | undefined;
+  readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
 }): ProviderAdapter.ProviderAdapterTurnInput {
   const appThread: OrchestrationV2AppThread = {
     createdBy: "user",
@@ -107,12 +109,16 @@ function turnInput(input: {
       attachments: [],
     },
     modelSelection,
-    runtimePolicy,
+    runtimePolicy: input.runtimePolicy,
   };
 }
 
 // Opens one turn on a thread and returns the options its query was opened with.
-const openedQueryOptions = (name: string, toolOverrides: ThreadToolOverrides | undefined) =>
+const openedQueryOptions = (
+  name: string,
+  toolOverrides: ThreadToolOverrides | undefined,
+  policy: ProviderAdapter.ProviderAdapterRuntimePolicy = runtimePolicy,
+) =>
   Effect.scoped(
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
@@ -182,15 +188,21 @@ const openedQueryOptions = (name: string, toolOverrides: ThreadToolOverrides | u
         threadId,
         providerSessionId: ProviderSessionId.make(`provider-session-${name}`),
         modelSelection,
-        runtimePolicy,
+        runtimePolicy: policy,
       });
       const providerThread = yield* runtime.ensureThread({
         threadId,
         modelSelection,
-        runtimePolicy,
+        runtimePolicy: policy,
       });
       yield* runtime.startTurn(
-        turnInput({ threadId, providerThread, now: yield* DateTime.now, toolOverrides }),
+        turnInput({
+          threadId,
+          providerThread,
+          now: yield* DateTime.now,
+          toolOverrides,
+          runtimePolicy: policy,
+        }),
       );
       return opened;
     }),
@@ -262,6 +274,51 @@ describe("a Claude thread's MCP wall, through the adapter", () => {
         assert.deepStrictEqual(empty?.mcpServers, none?.mcpServers);
         assert.deepStrictEqual(empty?.allowedTools, none?.allowedTools);
       }),
+  );
+
+  it.effect("a thread with guard rules opens with their hook, after the wall's when walled", () =>
+    Effect.gen(function* () {
+      const guarded = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
+        ...runtimePolicy,
+        guardRules: [{ action: "deny", on: "command", pattern: "rm -rf" }],
+      });
+      const decision = (hook: ClaudeSdk.HookCallback, command: string) =>
+        Effect.promise(() =>
+          hook(
+            {
+              hook_event_name: "PreToolUse",
+              tool_name: "Bash",
+              tool_input: { command },
+              tool_use_id: "use-1",
+              cwd: "/workspace",
+            } as unknown as ClaudeSdk.HookInput,
+            "use-1",
+            { signal: new AbortController().signal },
+          ),
+        ).pipe(
+          Effect.map(
+            (output) =>
+              (output as { readonly hookSpecificOutput?: { readonly permissionDecision?: string } })
+                .hookSpecificOutput?.permissionDecision,
+          ),
+        );
+      const plain = (yield* openedQueryOptions("guarded", undefined, guarded))?.hooks?.PreToolUse;
+      assert.deepStrictEqual(
+        plain?.map((matcher) => [matcher.onFailure, matcher.hooks.length]),
+        [["block", 1]],
+      );
+      assert.equal(yield* decision(plain![0]!.hooks[0]!, "ls && rm -rf build"), "deny");
+      assert.isUndefined(yield* decision(plain![0]!.hooks[0]!, "ls"));
+
+      const walled = (yield* openedQueryOptions(
+        "guarded-walled",
+        onlyMcpServers({ mcpServers: { github: {} } }, ["github"]),
+        guarded,
+      ))?.hooks?.PreToolUse;
+      assert.equal(walled?.[0]?.hooks.length, 2);
+      assert.isTrue(yield* Effect.promise(() => denies(walled![0]!.hooks[0]!, "mail")));
+      assert.equal(yield* decision(walled![0]!.hooks[1]!, "rm -rf /"), "deny");
+    }),
   );
 
   it.effect("a thread without MCP overrides opens as before", () =>

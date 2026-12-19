@@ -5,6 +5,7 @@ import {
   claudeMcpWallHook,
   claudeMcpWallStartFailure,
 } from "../../fork/claudeMcpWall.ts";
+import { claudeGuardHook } from "../../fork/guardRules.ts";
 import {
   compactDynamicToolOutput,
   mcpToolResultOutput,
@@ -2760,6 +2761,8 @@ export function makeClaudeQueryOptions(input: {
   readonly claudeInChrome?: boolean;
   /** Fork: a narrowed thread's MCP servers, by the names passed here; strict MCP config and a hook hold it. */
   readonly mcpWall?: ReadonlyArray<string>;
+  /** Fork: commands and writes a hook denies or asks about (fork/guardRules.ts). */
+  readonly guardRules?: ProviderAdapter.ProviderAdapterRuntimePolicy["guardRules"];
 }): ClaudeAgentSdkQueryOptions {
   const compiledSelection = compileClaudeModelSelection(input.modelSelection, input.modelCatalog);
   const maxBudgetUsd = spendCeilingUsd(input.modelSelection);
@@ -2935,13 +2938,29 @@ export function makeClaudeQueryOptions(input: {
     ...(deviceInstructions ||
     browserInstructions ||
     input.onStop !== undefined ||
-    input.mcpWall !== undefined
+    input.mcpWall !== undefined ||
+    input.guardRules !== undefined
       ? {
           hooks: {
-            ...(input.mcpWall === undefined
+            ...(input.mcpWall === undefined && input.guardRules === undefined
               ? {}
               : {
-                  PreToolUse: [{ hooks: [claudeMcpWallHook(input.mcpWall)], onFailure: "block" }],
+                  PreToolUse: [
+                    {
+                      hooks: [
+                        ...(input.mcpWall === undefined ? [] : [claudeMcpWallHook(input.mcpWall)]),
+                        ...(input.guardRules === undefined
+                          ? []
+                          : [
+                              claudeGuardHook(input.guardRules, {
+                                cwd: input.cwd,
+                                extraRoots: input.workspace?.extraRoots ?? [],
+                              }),
+                            ]),
+                      ],
+                      onFailure: "block",
+                    },
+                  ],
                 }),
             ...(deviceInstructions || browserInstructions
               ? {
@@ -4293,6 +4312,7 @@ export function claudeEffectiveQueryPolicyKey(
     readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
     readonly sdkSettings?: ClaudeSdkSettings;
     readonly mcpWall?: ReadonlyArray<string>;
+    readonly guardRules?: ProviderAdapter.ProviderAdapterRuntimePolicy["guardRules"];
     /** `runtimePolicyEnvironmentKey`: a process keeps the variables it started with. */
     readonly environmentKey?: string;
   },
@@ -4311,8 +4331,9 @@ export function claudeEffectiveQueryPolicyKey(
     mcpServers: mcpOverrides.mcpServers,
     // Skill switches load at process start, so a change reopens the query.
     sdkSettings: mcpOverrides.sdkSettings,
-    // Fork: strict MCP config and the wall's hook are fixed at start too.
+    // Fork: strict MCP config and the wall's and guard rules' hooks are fixed at start too.
     mcpWall: mcpOverrides.mcpWall,
+    guardRules: mcpOverrides.guardRules,
   });
 }
 
@@ -15316,8 +15337,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           // Fork: a thread launched walled (its switches carry the wall's marker) is walled to the servers
           // passed here, none if none; plain MCP switches are no wall.
           const mcpWall = claudeMcpWall(turnInput.appThread.toolOverrides, mcpOverrides.mcpServers);
-          const walledOverrides =
-            mcpWall === undefined ? mcpOverrides : { ...mcpOverrides, mcpWall };
+          const guardRules = turnInput.runtimePolicy.guardRules;
+          const walledOverrides = {
+            ...mcpOverrides,
+            ...(mcpWall === undefined ? {} : { mcpWall }),
+            ...(guardRules === undefined ? {} : { guardRules }),
+          };
           const environmentKey = ProviderAdapter.runtimePolicyEnvironmentKey(
             turnInput.runtimePolicy,
           );
@@ -15594,6 +15619,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ? {}
               : { mcpServers: mcpOverrides.mcpServers }),
             ...(mcpWall === undefined ? {} : { mcpWall }),
+            ...(guardRules === undefined ? {} : { guardRules }),
             browserToolsAvailable: mcpSession?.capabilities?.has("preview") === true,
             deviceToolsAvailable: mcpSession?.capabilities?.has("device") === true,
             homeWidgetsAvailable: Option.exists(
