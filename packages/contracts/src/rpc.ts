@@ -488,6 +488,15 @@ import {
   BotsSetInput,
   BotsSetResult,
 } from "./bots.ts";
+import {
+  ProjectMemoryDeleteInput,
+  ProjectMemoryDeleteResult,
+  ProjectMemoryError,
+  ProjectMemoryListInput,
+  ProjectMemoryListResult,
+  ProjectMemorySaveInput,
+  ProjectMemorySaveResult,
+} from "./projectMemory.ts";
 import { YourMachinesListResult } from "./yourMachines.ts";
 import {
   WorkflowAnswerInput,
@@ -765,6 +774,10 @@ export const WS_METHODS = {
   botsMemoryDelete: "bots.memory.delete",
   botsMemoryDeleteAll: "bots.memory.deleteAll",
   botsMemorySetRecording: "bots.memory.setRecording",
+  // Fork: a project's memory, shared by its agents (fork/projectMemory.ts).
+  projectMemoryList: "projectMemory.list",
+  projectMemorySave: "projectMemory.save",
+  projectMemoryDelete: "projectMemory.delete",
 
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   homeWidgetsSubscribe: "homeWidgets.subscribe",
@@ -2783,6 +2796,24 @@ const WsBotsMemorySetRecordingRpc = Rpc.make(WS_METHODS.botsMemorySetRecording, 
   error: Schema.Union([BotsRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectMemoryListRpc = Rpc.make(WS_METHODS.projectMemoryList, {
+  payload: ProjectMemoryListInput,
+  success: ProjectMemoryListResult,
+  error: Schema.Union([ProjectMemoryError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectMemorySaveRpc = Rpc.make(WS_METHODS.projectMemorySave, {
+  payload: ProjectMemorySaveInput,
+  success: ProjectMemorySaveResult,
+  error: Schema.Union([ProjectMemoryError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectMemoryDeleteRpc = Rpc.make(WS_METHODS.projectMemoryDelete, {
+  payload: ProjectMemoryDeleteInput,
+  success: ProjectMemoryDeleteResult,
+  error: Schema.Union([ProjectMemoryError, EnvironmentAuthorizationError]),
+});
+
 const WsBotsDeleteRpc = Rpc.make(WS_METHODS.botsDelete, {
   payload: BotsDeleteInput,
   success: BotsDeleteResult,
@@ -3034,6 +3065,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsBotsMemoryDeleteRpc,
   WsBotsMemoryDeleteAllRpc,
   WsBotsMemorySetRecordingRpc,
+  WsProjectMemoryListRpc,
+  WsProjectMemorySaveRpc,
+  WsProjectMemoryDeleteRpc,
   WsScheduledTasksSubscribeRpc,
   WsHomeWidgetsSubscribeRpc,
   WsHomeWidgetsDeleteRpc,

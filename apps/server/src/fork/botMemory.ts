@@ -53,7 +53,7 @@ export class BotMemoryError extends Schema.TaggedError<BotMemoryError>()("BotMem
 }) {}
 
 /** The text with its secrets redacted; dropped when the secrets are more than half of it. */
-const scan = (text: string) => {
+export const scan = (text: string) => {
   const { text: kept, redactedChars } = redactSecrets(text);
   return { text: kept, redacted: redactedChars > 0, dropped: redactedChars * 2 > text.length };
 };
@@ -66,7 +66,7 @@ const inItems = (sql: SqlClient.SqlClient) =>
  * log. `walCleared` is false when a reader still held the log (the checkpoint answered busy): its old pages stay there
  * until the next checkpoint, as SQLite's own runs do.
  */
-const overwriting = Effect.fn("botMemory.overwriting")(function* <A, E, R>(
+export const overwriting = Effect.fn("botMemory.overwriting")(function* <A, E, R>(
   write: Effect.Effect<A, E, R>,
 ) {
   const sql = yield* SqlClient.SqlClient;
