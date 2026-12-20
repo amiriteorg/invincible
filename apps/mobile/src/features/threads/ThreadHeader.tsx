@@ -24,6 +24,7 @@ import { useNowAfter } from "../../lib/clock";
 import { useThreadListActions } from "../home/useThreadListActions";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import { useThreadListNow } from "./use-thread-list-now";
+import { useTurnCriticMenuItem } from "../../fork/turnCriticMenu";
 import { useAtomCommand } from "../../state/use-atom-command";
 
 import { AppBar } from "../../components/ui/AppBar";
@@ -124,6 +125,9 @@ export function ThreadHeader(props: {
     titleMenu.push({ id, ...action, onPress: () => void triage[id](thread) });
   }
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  // Fork: a second model reviews each finished turn (fork/turnCriticMenu.ts).
+  const criticItem = useTurnCriticMenuItem(environmentId, thread?.id ?? null, canOperate);
+  if (criticItem !== null) titleMenu.push(criticItem);
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
   const actions: AppBarAction[] = [];

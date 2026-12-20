@@ -34,6 +34,7 @@ import {
   buildCommitMessagePrompt,
   buildPrContentPrompt,
   buildThreadTitlePrompt,
+  buildTurnReviewPrompt,
 } from "@t3tools/provider-core/server/textGenerationPrompts";
 import {
   sanitizeCommitSubject,
@@ -395,6 +396,17 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
         modelSelection: input.modelSelection,
       });
     });
+  // Fork: a second model's review of a finished turn (apps/server/src/fork/turnCritic.ts).
+  const generateTurnReview: ProviderTextGeneration["generateTurnReview"] = Effect.fn(
+    "MuseTextGeneration.generateTurnReview",
+  )(function* (input) {
+    const generated = yield* runMuseJson({
+      operation: "generateTurnReview",
+      ...buildTurnReviewPrompt(input),
+      modelSelection: input.modelSelection,
+    });
+    return { verdict: generated.verdict, feedback: generated.feedback.trim() };
+  });
   const generateReviewGuide: ProviderTextGeneration["generateReviewGuide"] = () =>
     Effect.fail(investigationUnsupported("generateReviewGuide", "Muse Code"));
   return {
@@ -404,5 +416,6 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
     generateThreadTitle,
     generateReviewGuide,
     generateTranscriptionPostProcessing,
+    generateTurnReview,
   } satisfies ProviderTextGeneration;
 });

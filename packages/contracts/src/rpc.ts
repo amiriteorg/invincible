@@ -508,6 +508,15 @@ import {
   ProjectMemorySaveInput,
   ProjectMemorySaveResult,
 } from "./projectMemory.ts";
+import {
+  TurnCriticClearInput,
+  TurnCriticClearResult,
+  TurnCriticError,
+  TurnCriticGetInput,
+  TurnCriticGetResult,
+  TurnCriticSetInput,
+  TurnCriticSetResult,
+} from "./turnCritic.ts";
 import { YourMachinesListResult } from "./yourMachines.ts";
 import {
   WorkflowAnswerInput,
@@ -794,6 +803,10 @@ export const WS_METHODS = {
   projectMemoryList: "projectMemory.list",
   projectMemorySave: "projectMemory.save",
   projectMemoryDelete: "projectMemory.delete",
+  // Fork: a second model reviewing each finished turn of a thread (fork/turnCritic.ts).
+  turnCriticGet: "turnCritic.get",
+  turnCriticSet: "turnCritic.set",
+  turnCriticClear: "turnCritic.clear",
 
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   homeWidgetsSubscribe: "homeWidgets.subscribe",
@@ -2854,6 +2867,24 @@ const WsProjectMemoryDeleteRpc = Rpc.make(WS_METHODS.projectMemoryDelete, {
   error: Schema.Union([ProjectMemoryError, EnvironmentAuthorizationError]),
 });
 
+const WsTurnCriticGetRpc = Rpc.make(WS_METHODS.turnCriticGet, {
+  payload: TurnCriticGetInput,
+  success: TurnCriticGetResult,
+  error: Schema.Union([TurnCriticError, EnvironmentAuthorizationError]),
+});
+
+const WsTurnCriticSetRpc = Rpc.make(WS_METHODS.turnCriticSet, {
+  payload: TurnCriticSetInput,
+  success: TurnCriticSetResult,
+  error: Schema.Union([TurnCriticError, EnvironmentAuthorizationError]),
+});
+
+const WsTurnCriticClearRpc = Rpc.make(WS_METHODS.turnCriticClear, {
+  payload: TurnCriticClearInput,
+  success: TurnCriticClearResult,
+  error: Schema.Union([TurnCriticError, EnvironmentAuthorizationError]),
+});
+
 const WsBotsDeleteRpc = Rpc.make(WS_METHODS.botsDelete, {
   payload: BotsDeleteInput,
   success: BotsDeleteResult,
@@ -3112,6 +3143,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectMemoryListRpc,
   WsProjectMemorySaveRpc,
   WsProjectMemoryDeleteRpc,
+  WsTurnCriticGetRpc,
+  WsTurnCriticSetRpc,
+  WsTurnCriticClearRpc,
   WsScheduledTasksSubscribeRpc,
   WsHomeWidgetsSubscribeRpc,
   WsHomeWidgetsDeleteRpc,

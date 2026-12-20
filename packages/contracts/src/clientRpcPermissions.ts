@@ -123,6 +123,9 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // Fork: a project's memory is given to every agent there, so changing it is operating them.
   [WS_METHODS.projectMemorySave]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectMemoryDelete]: AuthOrchestrationOperateScope,
+  // Fork: a thread's critic sends its agent messages, so setting one is operating the thread.
+  [WS_METHODS.turnCriticSet]: AuthOrchestrationOperateScope,
+  [WS_METHODS.turnCriticClear]: AuthOrchestrationOperateScope,
   // Force stop kills agent processes, as Stop on a terminal does.
   [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: AuthOrchestrationOperateScope,
   // A guest link hands thread access to someone outside, like a pairing link.

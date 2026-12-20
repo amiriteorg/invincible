@@ -2295,6 +2295,27 @@ export function createServerEnvironmentAtoms<R, E>(
         key: ({ environmentId, input }) => JSON.stringify([environmentId, input.id]),
       },
     }),
+    // Fork: a thread's critic (apps/server/src/fork/turnCritic.ts).
+    getTurnCritic: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:turn-critic:get",
+      tag: WS_METHODS.turnCriticGet,
+    }),
+    setTurnCritic: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:turn-critic:set",
+      tag: WS_METHODS.turnCriticSet,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.threadId]),
+      },
+    }),
+    clearTurnCritic: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:turn-critic:clear",
+      tag: WS_METHODS.turnCriticClear,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.threadId]),
+      },
+    }),
     createGuestShare: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:guest-share:create",
       tag: WS_METHODS.guestShareCreate,

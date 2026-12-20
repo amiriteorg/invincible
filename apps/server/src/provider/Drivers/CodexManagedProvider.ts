@@ -394,6 +394,8 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
         "generateTranscriptionPostProcessing",
         nativeGeneration.generateTranscriptionPostProcessing(value),
       ),
+    generateTurnReview: (value) =>
+      protect("generateTurnReview", nativeGeneration.generateTurnReview(value)),
   };
   return {
     instanceId,
