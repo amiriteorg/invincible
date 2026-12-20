@@ -489,6 +489,17 @@ import {
   BotsSetResult,
 } from "./bots.ts";
 import {
+  SkillInstallError,
+  SkillInstallsInstallInput,
+  SkillInstallsInstallResult,
+  SkillInstallsListInput,
+  SkillInstallsListResult,
+  SkillInstallsRemoveInput,
+  SkillInstallsRemoveResult,
+  SkillInstallsUpdateInput,
+  SkillInstallsUpdateResult,
+} from "./skillInstalls.ts";
+import {
   ProjectMemoryDeleteInput,
   ProjectMemoryDeleteResult,
   ProjectMemoryError,
@@ -774,6 +785,11 @@ export const WS_METHODS = {
   botsMemoryDelete: "bots.memory.delete",
   botsMemoryDeleteAll: "bots.memory.deleteAll",
   botsMemorySetRecording: "bots.memory.setRecording",
+  // Fork: skills installed once for every agent (fork/skillInstaller.ts).
+  skillInstallsList: "skillInstalls.list",
+  skillInstallsInstall: "skillInstalls.install",
+  skillInstallsUpdate: "skillInstalls.update",
+  skillInstallsRemove: "skillInstalls.remove",
   // Fork: a project's memory, shared by its agents (fork/projectMemory.ts).
   projectMemoryList: "projectMemory.list",
   projectMemorySave: "projectMemory.save",
@@ -2796,6 +2812,30 @@ const WsBotsMemorySetRecordingRpc = Rpc.make(WS_METHODS.botsMemorySetRecording, 
   error: Schema.Union([BotsRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsSkillInstallsListRpc = Rpc.make(WS_METHODS.skillInstallsList, {
+  payload: SkillInstallsListInput,
+  success: SkillInstallsListResult,
+  error: Schema.Union([SkillInstallError, EnvironmentAuthorizationError]),
+});
+
+const WsSkillInstallsInstallRpc = Rpc.make(WS_METHODS.skillInstallsInstall, {
+  payload: SkillInstallsInstallInput,
+  success: SkillInstallsInstallResult,
+  error: Schema.Union([SkillInstallError, EnvironmentAuthorizationError]),
+});
+
+const WsSkillInstallsUpdateRpc = Rpc.make(WS_METHODS.skillInstallsUpdate, {
+  payload: SkillInstallsUpdateInput,
+  success: SkillInstallsUpdateResult,
+  error: Schema.Union([SkillInstallError, EnvironmentAuthorizationError]),
+});
+
+const WsSkillInstallsRemoveRpc = Rpc.make(WS_METHODS.skillInstallsRemove, {
+  payload: SkillInstallsRemoveInput,
+  success: SkillInstallsRemoveResult,
+  error: Schema.Union([SkillInstallError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectMemoryListRpc = Rpc.make(WS_METHODS.projectMemoryList, {
   payload: ProjectMemoryListInput,
   success: ProjectMemoryListResult,
@@ -3065,6 +3105,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsBotsMemoryDeleteRpc,
   WsBotsMemoryDeleteAllRpc,
   WsBotsMemorySetRecordingRpc,
+  WsSkillInstallsListRpc,
+  WsSkillInstallsInstallRpc,
+  WsSkillInstallsUpdateRpc,
+  WsSkillInstallsRemoveRpc,
   WsProjectMemoryListRpc,
   WsProjectMemorySaveRpc,
   WsProjectMemoryDeleteRpc,

@@ -114,6 +114,12 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.botsMemoryDelete]: AuthOrchestrationOperateScope,
   [WS_METHODS.botsMemoryDeleteAll]: AuthOrchestrationOperateScope,
   [WS_METHODS.botsMemorySetRecording]: AuthOrchestrationOperateScope,
+  // Fork: an installed skill is copied into every agent's own skills folder, as an MCP server is
+  // added to every agent; the list names folders in the server's home (fork/skillInstaller.ts).
+  [WS_METHODS.skillInstallsList]: AuthProvidersManageScope,
+  [WS_METHODS.skillInstallsInstall]: AuthProvidersManageScope,
+  [WS_METHODS.skillInstallsUpdate]: AuthProvidersManageScope,
+  [WS_METHODS.skillInstallsRemove]: AuthProvidersManageScope,
   // Fork: a project's memory is given to every agent there, so changing it is operating them.
   [WS_METHODS.projectMemorySave]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectMemoryDelete]: AuthOrchestrationOperateScope,
