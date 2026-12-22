@@ -32,21 +32,42 @@ import {
 
 const { workflow, agent, ask, title } = T3;
 
+// Each description is what the Start run form says under the field.
 const TriagePayload = Schema.Struct({
-  /** The repository's root folder, a project of this server; its remote is `origin`. */
-  project: Project,
-  /** What is broken: an alert, a stack trace, a log, a person's words. */
-  report: Text,
-  /** The repository's own checks, run on a fix. A pull request needs them. */
-  command: Schema.optional(Text),
-  /** `ask`, the default, asks a person whether to fix it; `never` ends with the cause; `always` doesn't ask. */
-  fix: Schema.optional(Schema.Literals(["ask", "never", "always"])),
-  base: Schema.optional(Schema.String),
-  branchPrefix: Schema.optional(Schema.String),
-  deliver: Schema.optional(Schema.Literals(["branch", "pr"])),
-  investigator: Schema.optional(Model),
-  /** Best another vendor's than the investigator. */
-  verifier: Schema.optional(Model),
+  project: Project.annotate({
+    description: "The repository to look in. Its remote is origin.",
+  }),
+  report: Text.annotate({
+    description: "What is broken: an alert, a stack trace, a log, or your own words.",
+  }),
+  fix: Schema.optional(
+    Schema.Literals(["ask", "never", "always"]).annotate({
+      description: "Whether to fix the cause once it's found. Asks you by default.",
+    }),
+  ),
+  command: Schema.optional(
+    Text.annotate({
+      description: "The repository's own checks, run on a fix. A pull request needs them.",
+    }),
+  ),
+  deliver: Schema.optional(
+    Schema.Literals(["branch", "pr"]).annotate({
+      description: "Where a fix goes: a local branch by default, or pr for a pull request.",
+    }),
+  ),
+  investigator: Schema.optional(Model.annotate({ description: "Finds the cause, and fixes it." })),
+  verifier: Schema.optional(
+    Model.annotate({
+      description:
+        "Tries to disprove the cause, then checks the fix. Best from another vendor than the investigator.",
+    }),
+  ),
+  base: Schema.optional(
+    Schema.String.annotate({ description: "The branch to start from. main by default." }),
+  ),
+  branchPrefix: Schema.optional(
+    Schema.String.annotate({ description: "How a fix's branch name starts. triage by default." }),
+  ),
 });
 
 const Findings = Schema.Struct({

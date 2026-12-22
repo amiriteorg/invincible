@@ -35,18 +35,32 @@ const Seat = Schema.Struct({
   model: Schema.optional(Model),
 });
 
+// Each description is what the Start run form says under the field.
 const DebatePayload = Schema.Struct({
-  /** The repository's root folder, a project of this server; its remote is `origin`. */
-  project: Project,
-  question: Text,
-  /** 2 to 6; a builder, a skeptic and a user when left out. */
-  seats: Schema.optional(Schema.Array(Seat).check(Schema.isMinLength(2), Schema.isMaxLength(6))),
-  /** The most rounds of answers to each other, 0 to 3; 2. It ends sooner when nobody changes their mind. */
-  rounds: Schema.optional(
-    Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0), Schema.isLessThan(4)),
+  project: Project.annotate({
+    description: "The repository the question is about. Its remote is origin.",
+  }),
+  question: Text.annotate({ description: "What to decide." }),
+  seats: Schema.optional(
+    Schema.Array(Seat).check(Schema.isMinLength(2), Schema.isMaxLength(6)).annotate({
+      description:
+        'Who argues, 2 to 6, such as [{"role": "Security lead"}, {"role": "Support lead"}]. A builder, a skeptic and a user by default.',
+    }),
   ),
-  judge: Schema.optional(Model),
-  base: Schema.optional(Schema.String),
+  rounds: Schema.optional(
+    Schema.Number.check(
+      Schema.isInt(),
+      Schema.isGreaterThanOrEqualTo(0),
+      Schema.isLessThan(4),
+    ).annotate({
+      description:
+        "The most rounds of answers to each other, 0 to 3. 2 by default, fewer when nobody changes their mind.",
+    }),
+  ),
+  judge: Schema.optional(Model.annotate({ description: "Writes the decision." })),
+  base: Schema.optional(
+    Schema.String.annotate({ description: "The branch to read. main by default." }),
+  ),
 });
 
 const OPINION = {

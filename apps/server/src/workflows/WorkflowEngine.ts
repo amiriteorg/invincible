@@ -84,6 +84,7 @@ import {
   Workflows,
 } from "./Workflows.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
+import { workflowFields } from "../fork/workflowFields.ts";
 import * as WorkflowTraces from "../fork/workflowTrace.ts";
 import { routineSpan, withoutRoutineSpans } from "@t3tools/shared/observability";
 
@@ -1085,6 +1086,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const summaries = [...new Set(registered.map(([definition]) => definition.name))].flatMap(
     (name) => {
       const found = latest(name);
+      const fields = found === undefined ? undefined : workflowFields(found[0].payload);
       return found === undefined
         ? []
         : [
@@ -1092,6 +1094,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
               name,
               version: found[0].version,
               triggers: found[0].triggers.map(triggerText),
+              ...(fields === undefined ? {} : { fields }),
               ...(Object.keys(found[0].asks).length === 0
                 ? {}
                 : {

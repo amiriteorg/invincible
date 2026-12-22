@@ -288,6 +288,8 @@ export function WorkflowsScreen() {
   return (
     <ScreenScrollView
       contentInsetAdjustmentBehavior="automatic"
+      automaticallyAdjustKeyboardInsets
+      keyboardShouldPersistTaps="handled"
       contentContainerStyle={{ paddingBottom: insets.bottom + 96 }}
     >
       {sections.flatMap(({ environment, snapshot, error }) =>

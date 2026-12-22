@@ -32,27 +32,51 @@ import {
 
 const { workflow, agent, ask, stop, title } = T3;
 
+// Each description is what the Start run form says under the field.
 const SpecPayload = Schema.Struct({
-  /** The repository's root folder, a project of this server; its remote is `origin`. */
-  project: Project,
-  /** What to build: the spec's text, or the path of its file or the link of its issue. */
-  spec: Text,
-  /** The repository's own checks, run before each verification. A pull request needs them. */
-  command: Schema.optional(Text),
-  base: Schema.optional(Schema.String),
-  branchPrefix: Schema.optional(Schema.String),
-  /** `false` builds the plan without asking a person. */
-  approve: Schema.optional(Schema.Boolean),
-  /** `branch`, the default, pushes nothing; `pr` opens a pull request once every criterion is met. */
-  deliver: Schema.optional(Schema.Literals(["branch", "pr"])),
-  /** How often unmet criteria go back to the agent; 2. */
-  rounds: Schema.optional(
-    Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0), Schema.isLessThan(6)),
+  project: Project.annotate({
+    description: "The repository to work in. Its remote is origin.",
+  }),
+  spec: Text.annotate({
+    description: "What to build: the spec itself, the path of its file, or a link to its issue.",
+  }),
+  command: Schema.optional(
+    Text.annotate({
+      description:
+        "The repository's own checks, run before each verification. A pull request needs them.",
+    }),
   ),
-  planner: Schema.optional(Model),
-  builder: Schema.optional(Model),
-  /** Best another vendor's than the builder. */
-  verifier: Schema.optional(Model),
+  approve: Schema.optional(
+    Schema.Boolean.annotate({ description: "Whether you approve the plan first. Yes by default." }),
+  ),
+  deliver: Schema.optional(
+    Schema.Literals(["branch", "pr"]).annotate({
+      description:
+        "A local branch by default. Choose pr to open a pull request once every criterion is met.",
+    }),
+  ),
+  planner: Schema.optional(Model.annotate({ description: "Plans the work." })),
+  builder: Schema.optional(Model.annotate({ description: "Builds each card." })),
+  verifier: Schema.optional(
+    Model.annotate({
+      description: "Checks every criterion. Best from another vendor than the builder.",
+    }),
+  ),
+  rounds: Schema.optional(
+    Schema.Number.check(
+      Schema.isInt(),
+      Schema.isGreaterThanOrEqualTo(0),
+      Schema.isLessThan(6),
+    ).annotate({
+      description: "How often unmet criteria go back to the agent, 0 to 5. 2 by default.",
+    }),
+  ),
+  base: Schema.optional(
+    Schema.String.annotate({ description: "The branch to start from. main by default." }),
+  ),
+  branchPrefix: Schema.optional(
+    Schema.String.annotate({ description: "How the new branch's name starts. spec by default." }),
+  ),
 });
 
 const Plan = Schema.Struct({
