@@ -413,7 +413,7 @@ describe("Invincible-Agent in a server's agent catalog", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  // The release's pin is 0.5.0; each choice was made under a release before it, pinned at 0.1.0.
+  // The release's pin is 0.5.1; each choice was made under a release before it, pinned at 0.1.0.
   it.effect.each([
     { name: "newer than the pin it moved to, is kept", chosen: "0.6.0", runs: "0.6.0" },
     { name: "the pin it moved to, is dropped", chosen: INVINCIBLE_AGENT_VERSION, runs: null },
@@ -450,7 +450,7 @@ describe("Invincible-Agent in a server's agent catalog", () => {
         const catalog = yield* AcpRegistrySupport.AcpRegistryCatalog;
         const unconfigured = yield* Effect.flip(catalog.inspect(settings()));
         expect(unconfigured.reason).toBe("agent_not_configured");
-        // The variables Invincible-Agent reads (0.2.0 to 0.5.0): its model, and one key per kind of endpoint.
+        // The variables Invincible-Agent reads (0.2.0 to 0.5.1): its model, and one key per kind of endpoint.
         for (const variable of [
           "INVINCIBLE_AGENT_MODEL",
           "DEEPSEEK_API_KEY",
