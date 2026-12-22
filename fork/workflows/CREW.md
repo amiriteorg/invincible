@@ -64,9 +64,11 @@ To start one from your monitoring, add a webhook in a workflow file of your own 
 its address):
 
 ```ts
-import triage from "./triage.ts";
+// The type only: importing the file itself would define triage a second time, and one of the two files wouldn't load.
+import type Triage from "./triage.ts";
 
 const { workflow, step, start, webhook, WebhookRequest } = T3;
+const triage = { name: "triage", version: 1 } as typeof Triage;
 
 export default workflow(
   "on-alert",
