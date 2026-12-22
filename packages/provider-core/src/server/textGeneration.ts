@@ -132,6 +132,10 @@ export interface TurnReviewGenerationInput {
   issues?: string | undefined;
   /** What a static analyzer found in the changes. */
   checks?: string | undefined;
+  /** What the reviewer asked for in earlier rounds on this request, oldest first. */
+  earlier?: ReadonlyArray<string> | undefined;
+  /** Asks for a lesson from the corrections; the notes the project already keeps, so it repeats none. */
+  learn?: { readonly notes: ReadonlyArray<string> } | undefined;
   modelSelection: ModelSelection;
   projectId?: ProjectId | null | undefined;
 }
@@ -139,6 +143,8 @@ export interface TurnReviewGenerationInput {
 export interface TurnReviewGenerationResult {
   verdict: "pass" | "revise";
   feedback: string;
+  /** One sentence for the project's memory; empty when there is none. */
+  lesson: string;
 }
 
 export interface ProviderTextGeneration {

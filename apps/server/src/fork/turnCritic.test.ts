@@ -34,6 +34,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import * as ProjectMemory from "./projectMemory.ts";
 import * as TurnCritic from "./turnCritic.ts";
 
 const threadId = ThreadId.make("thread-critic");
@@ -138,6 +139,7 @@ const harness = Effect.gen(function* () {
           Effect.as({
             verdict: world.verdicts.shift() ?? "pass",
             feedback: "Add the missing test.",
+            lesson: input.learn === undefined ? "" : "Totals round only in the invoice.",
           }),
         ),
     } as unknown as TextGeneration.TextGeneration["Service"]),
@@ -178,8 +180,13 @@ const harness = Effect.gen(function* () {
   }).pipe(Effect.provideContext(database));
   // Built in the test's scope, so the critic keeps watching finished turns until the test ends.
   const services = yield* Layer.build(
-    TurnCritic.layer.pipe(Layer.provide(fakes), Layer.provide(Layer.succeedContext(database))),
+    TurnCritic.layer.pipe(
+      Layer.provideMerge(ProjectMemory.layer),
+      Layer.provide(fakes),
+      Layer.provide(Layer.succeedContext(database)),
+    ),
   );
+  const memory = Context.get(services, ProjectMemory.ProjectMemory);
   const critic = Context.get(services, TurnCritic.TurnCritic);
 
   let ordinal = 0;
@@ -204,7 +211,7 @@ const harness = Effect.gen(function* () {
     );
     return Queue.offer(events, runEvent(`event-${ordinal}`, "run.updated", run));
   };
-  return { critic, world, finish, events, notices, sent, reviewed, commands };
+  return { critic, world, finish, events, notices, sent, reviewed, commands, memory };
 });
 
 it.layer(NodeServices.layer)("TurnCritic", (it) => {
@@ -318,6 +325,32 @@ it.layer(NodeServices.layer)("TurnCritic", (it) => {
         world.alchemi = null;
         yield* finish();
         assert.notInclude((yield* Queue.take(notices)).message, "Alchemi");
+      }),
+  );
+
+  it.effect(
+    "a corrected and passed request leaves its lesson in project memory; others don't",
+    () =>
+      Effect.gen(function* () {
+        const { critic, world, finish, notices, sent, reviewed, memory } = yield* harness;
+        yield* critic.set(threadId, { goal: "", maxRounds: 3, model: null, learn: true });
+        yield* finish();
+        yield* Queue.take(notices);
+        assert.isUndefined((yield* Queue.take(reviewed)).learn);
+        assert.deepStrictEqual((yield* memory.list(thread.projectId)).notes, []);
+
+        world.verdicts.push("revise");
+        yield* finish();
+        yield* Queue.take(notices);
+        yield* Queue.take(reviewed);
+        yield* finish((yield* Queue.take(sent)).messageId);
+        assert.include(
+          (yield* Queue.take(notices)).message,
+          "Saved to project memory: Totals round only in the invoice.",
+        );
+        assert.deepStrictEqual((yield* Queue.take(reviewed)).earlier, ["Add the missing test."]);
+        const [note] = (yield* memory.list(thread.projectId)).notes;
+        assert.deepInclude(note, { kind: "correction", threadId });
       }),
   );
 });

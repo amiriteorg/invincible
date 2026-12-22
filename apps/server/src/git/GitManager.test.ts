@@ -320,7 +320,7 @@ function createTextGeneration(
     generateReviewGuide: () => Effect.succeed({ stops: [] }),
     generateTranscriptionPostProcessing: () =>
       Effect.succeed({ transcription: "processed transcript" }),
-    generateTurnReview: () => Effect.succeed({ verdict: "pass", feedback: "" }),
+    generateTurnReview: () => Effect.succeed({ verdict: "pass", feedback: "", lesson: "" }),
     ...overrides,
   };
 

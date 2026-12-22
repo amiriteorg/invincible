@@ -18,6 +18,8 @@ export const TurnCriticConfig = Schema.Struct({
       Schema.isMaxLength(20),
     ),
   ),
+  /** Save what the agent had to be corrected on to the project's memory, once the critic passes the fix. */
+  learn: Schema.optional(Schema.Boolean),
 });
 export type TurnCriticConfig = typeof TurnCriticConfig.Type;
 

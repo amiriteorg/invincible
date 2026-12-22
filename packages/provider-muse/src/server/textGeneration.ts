@@ -405,7 +405,11 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
       ...buildTurnReviewPrompt(input),
       modelSelection: input.modelSelection,
     });
-    return { verdict: generated.verdict, feedback: generated.feedback.trim() };
+    return {
+      verdict: generated.verdict,
+      feedback: generated.feedback.trim(),
+      lesson: generated.lesson.trim(),
+    };
   });
   const generateReviewGuide: ProviderTextGeneration["generateReviewGuide"] = () =>
     Effect.fail(investigationUnsupported("generateReviewGuide", "Muse Code"));

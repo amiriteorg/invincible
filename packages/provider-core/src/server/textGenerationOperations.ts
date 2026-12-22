@@ -255,7 +255,11 @@ export function fromRunner(
       modelSelection: input.modelSelection,
       ...buildTurnReviewPrompt(input),
     });
-    return { verdict: generated.verdict, feedback: generated.feedback.trim() };
+    return {
+      verdict: generated.verdict,
+      feedback: generated.feedback.trim(),
+      lesson: generated.lesson.trim(),
+    };
   });
 
   return {
