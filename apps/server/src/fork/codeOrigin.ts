@@ -8,7 +8,7 @@ import * as Schema from "effect/Schema";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 
 /** Lines of the file as it is on disk that one commit last changed, and where they were in that commit. */
-export interface BlamedRange {
+interface BlamedRange {
   /** Null for lines not committed yet. */
   readonly sha: string | null;
   /** The file's path in that commit, which a rename since then changed. */
@@ -30,7 +30,7 @@ const UNCOMMITTED = /^0+$/;
 const HEADER = /^([0-9a-f]{40,64}) (\d+) \d+(?: \d+)?$/;
 
 /** `git blame --porcelain` as ranges, each unbroken in its commit, in the file's order. */
-export function parseBlame(porcelain: string): ReadonlyArray<BlamedRange> {
+function parseBlame(porcelain: string): ReadonlyArray<BlamedRange> {
   const paths = new Map<string, string>();
   const lines: Array<{ readonly sha: string; readonly line: number; path: string }> = [];
   for (const text of porcelain.split("\n")) {
@@ -69,7 +69,7 @@ export function parseBlame(porcelain: string): ReadonlyArray<BlamedRange> {
 // Each field ends in a NUL and each commit in a record separator: neither can be in a message.
 const FORMAT = "%H%x00%an%x00%cI%x00%s%x00%b%x00%x1e";
 
-export function parseCommits(output: string): ReadonlyArray<OriginCommit> {
+function parseCommits(output: string): ReadonlyArray<OriginCommit> {
   return output.split("\x1e").flatMap((record) => {
     const fields = record.trimStart().split("\0");
     // A record the output limit cut has fewer fields.
@@ -87,7 +87,7 @@ export function parseCommits(output: string): ReadonlyArray<OriginCommit> {
 }
 
 /** A message without its closing `Co-authored-by:` and `Signed-off-by:` lines, which say nothing of why. */
-export function withoutTrailers(body: string): string {
+function withoutTrailers(body: string): string {
   return body
     .split("\n")
     .filter((line) => !/^(?:co-authored-by|signed-off-by|reviewed-by|change-id):/i.test(line))
@@ -104,7 +104,7 @@ export function pullRequestNumberOf(subject: string): number | null {
   return found === null ? null : Number(found[1]);
 }
 
-export class CodeOriginError extends Schema.TaggedError<CodeOriginError>()("CodeOriginError", {
+class CodeOriginError extends Schema.TaggedError<CodeOriginError>()("CodeOriginError", {
   message: Schema.String,
   cause: Schema.optional(Schema.Defect()),
 }) {}
@@ -116,7 +116,7 @@ const TIMEOUT_MS = 20_000;
 const OUTPUT_BYTES = 2_000_000;
 const MERGES_TRIED = 5;
 
-export interface CodeOriginRequest {
+interface CodeOriginRequest {
   /** The file's own folder, so a repository inside the project's is the one read. */
   readonly folder: string;
   readonly file: string;
@@ -124,7 +124,7 @@ export interface CodeOriginRequest {
   readonly endLine: number;
 }
 
-export interface CodeOrigin {
+interface CodeOrigin {
   /** The repository's top folder. */
   readonly root: string;
   /** Newest first. `lines` is how many of the lines asked about a commit last changed: 0 for an earlier one. */
