@@ -28,6 +28,7 @@ import { AsyncResult } from "effect/reactivity";
 import { type ComponentProps, useState } from "react";
 import { Pressable, TextInput, View } from "react-native";
 
+import { SymbolView } from "../components/ui/AppSymbol";
 import { AppText as Text } from "../components/ui/AppText";
 import { ControlPill } from "../components/ui/ControlPill";
 import { Menu } from "../components/ui/Menu";
@@ -298,11 +299,17 @@ function WorkflowFieldRow(props: {
             accessibilityRole="button"
             accessibilityLabel={`${label}: ${picked}`}
             accessibilityHint={field.description}
-            className="min-h-[44px] justify-center rounded-xl border border-border-subtle px-3"
+            className="min-h-[44px] flex-row items-center gap-2 rounded-xl border border-border-subtle px-3"
           >
-            <Text className="text-sm text-foreground" numberOfLines={1}>
+            <Text className="min-w-0 flex-1 text-sm text-foreground" numberOfLines={1}>
               {picked}
             </Text>
+            <SymbolView
+              name="chevron.down"
+              size={12}
+              tintColorClassName="accent-icon-subtle"
+              type="monochrome"
+            />
           </View>
         </Menu>
       )}
