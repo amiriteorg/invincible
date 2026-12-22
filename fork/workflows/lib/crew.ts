@@ -11,7 +11,9 @@ import { readTree } from "./run-checks.mjs";
 import {
   addWorktree,
   attach,
+  currentBranch,
   isEmptyBranch,
+  isOnOrigin,
   originOf,
   removeEmptyBranch,
   removeWorktree,
@@ -119,7 +121,9 @@ export const putBack = (name: string, tree: Tree, commit: string) =>
     Effect.tryPromise({
       try: async () => {
         const { head, clean } = await readTree(tree.path);
-        if (clean && head === commit) return false;
+        if (clean && head === commit && (await currentBranch(tree.path)) === tree.branch) {
+          return false;
+        }
         await resetTo({ path: tree.path, commit, branch: tree.branch });
         return true;
       },
@@ -129,39 +133,37 @@ export const putBack = (name: string, tree: Tree, commit: string) =>
 
 /**
  * After a turn that did work: the commit it left on the run's branch. Changes left uncommitted go back to the agent
- * once; if some are still there the run pauses, so nothing is verified or delivered that the branch doesn't hold.
+ * once; if some are still there the run pauses, so nothing is verified or delivered that the branch doesn't hold. The
+ * step that pauses looks again when it is resumed, so a person who committed or dropped them there can go on.
  */
 export const committed = Effect.fn("crew.committed")(function* (
   name: string,
   tree: Tree,
   thread: WorkflowThread,
 ) {
+  const look = Effect.tryPromise({
+    try: async () => {
+      const { head, clean } = await readTree(tree.path);
+      if (head === null) throw new Error("it has no commit");
+      await attach({ path: tree.path, branch: tree.branch, commit: head });
+      return { head, clean };
+    },
+    catch: failing("the worktree couldn't be read"),
+  });
   const read = (at: string) =>
-    step(
-      at,
-      { returns: Schema.Struct({ head: Schema.String, clean: Schema.Boolean }) },
-      Effect.tryPromise({
-        try: async () => {
-          const { head, clean } = await readTree(tree.path);
-          if (head === null) throw new Error("it has no commit");
-          await attach({ path: tree.path, branch: tree.branch, commit: head });
-          return { head, clean };
-        },
-        catch: failing("the worktree couldn't be read"),
-      }),
-    );
+    step(at, { returns: Schema.Struct({ head: Schema.String, clean: Schema.Boolean }) }, look);
   const first = yield* read(`${name}/tree`);
   if (first.clean) return first.head;
   yield* agent(`${name}/commit`, { thread, brief: commitBrief(), timeout: "1 hour" });
   const second = yield* read(`${name}/committed`);
-  if (!second.clean) {
-    yield* step(
-      `${name}/uncommitted`,
-      { returns: Schema.Void },
-      Effect.fail("the agent left changes it didn't commit"),
-    );
-  }
-  return second.head;
+  if (second.clean) return second.head;
+  return yield* step(
+    `${name}/uncommitted`,
+    { returns: Schema.String },
+    Effect.flatMap(look, ({ head, clean }) =>
+      clean ? Effect.succeed(head) : Effect.fail("the agent left changes it didn't commit"),
+    ),
+  );
 });
 
 const Verified = Schema.Struct({
@@ -175,7 +177,8 @@ const Repository = Schema.Struct({ host: Schema.String, repository: Schema.Strin
 /**
  * The work on the run's branch taken to done: the repository's checks (`command`, if given) pass, then a fresh agent
  * that didn't write it verifies every criterion. What it finds unmet goes back to the worker, `rounds` times at most.
- * With `deliver: "pr"` the verified commit is then pushed and its pull request opened (lib/deliver.mjs).
+ * With `deliver: "pr"` the verified commit is then pushed and its pull request opened (lib/deliver.mjs). A change made
+ * for its CI or a review is verified the same way before it is pushed.
  */
 export const finishWork = Effect.fn("crew.finishWork")(function* (
   tree: Tree,
@@ -219,16 +222,10 @@ export const finishWork = Effect.fn("crew.finishWork")(function* (
           ),
           (gated) => gated.verdict,
         );
-  for (let round = 1; ; round += 1) {
-    const verdict = yield* checks(`checks/${round}/`);
-    if (verdict !== null) {
-      if (verdict.status !== "passed" || verdict.head === null) {
-        return end("failed", `the checks didn't pass: ${verdict.reason}`);
-      }
-      head = verdict.head;
-    }
-    const { value } = yield* agent(`verify/${round}`, {
-      ...seatIn(tree, `Verify, round ${round}`, input.verifier),
+  /** A fresh agent's word on every criterion at `head`: those it finds unmet. */
+  const verify = Effect.fnUntraced(function* (name: string, title: string) {
+    const { value } = yield* agent(name, {
+      ...seatIn(tree, title, input.verifier),
       brief: verifyBrief({
         task: input.task,
         criteria: input.criteria,
@@ -239,12 +236,23 @@ export const finishWork = Effect.fn("crew.finishWork")(function* (
       returns: Verified,
       timeout: "2 hours",
     });
-    yield* putBack(`verify/${round}/tree`, tree, head);
+    yield* putBack(`${name}/tree`, tree, head);
     const verified = unmetOf(input.criteria, value.criteria);
     criteria = verified.criteria;
-    if (verified.unmet.length === 0) break;
+    return verified.unmet;
+  });
+  for (let round = 1; ; round += 1) {
+    const verdict = yield* checks(`checks/${round}/`);
+    if (verdict !== null) {
+      if (verdict.status !== "passed" || verdict.head === null) {
+        return end("failed", `the checks didn't pass: ${verdict.reason}`);
+      }
+      head = verdict.head;
+    }
+    const unmet = yield* verify(`verify/${round}`, `Verify, round ${round}`);
+    if (unmet.length === 0) break;
     if (round > input.rounds) {
-      return end("unmet", `not met after ${round} verifications: ${verified.unmet.join(", ")}`);
+      return end("unmet", `not met after ${round} verifications: ${unmet.join(", ")}`);
     }
     yield* agent(`rework/${round}`, {
       thread,
@@ -266,6 +274,7 @@ export const finishWork = Effect.fn("crew.finishWork")(function* (
       catch: failing("origin can't be read"),
     }),
   );
+  let unmet: ReadonlyArray<string> = [];
   const delivered = yield* deliver(
     {
       project: tree.project,
@@ -278,28 +287,47 @@ export const finishWork = Effect.fn("crew.finishWork")(function* (
       body: input.body(criteria),
     },
     {
-      checks: (n) =>
-        Effect.map(
-          checks(`deliver/${n}/`),
-          (verdict) => verdict ?? { status: "broken", reason: "there are no checks", head: null },
-        ),
+      checks: Effect.fnUntraced(function* (n: number) {
+        const verdict = yield* checks(`deliver/${n}/`);
+        if (verdict === null)
+          return { status: "broken", reason: "there are no checks", head: null };
+        if (verdict.status !== "passed" || verdict.head === null || verdict.head === head) {
+          return verdict;
+        }
+        head = verdict.head;
+        unmet = yield* verify(`deliver/${n}/verify`, `Verify the change, round ${n}`);
+        return unmet.length === 0
+          ? verdict
+          : {
+              status: "failed",
+              reason: `a change made for its CI or a review left criteria unmet, and wasn't pushed: ${unmet.join(", ")}`,
+              head: null,
+            };
+      }),
     },
   );
+  if (unmet.length > 0) return end("unmet", delivered.reason, delivered.pr);
   head = delivered.head;
   return end(delivered.status === "ready" ? "done" : "failed", delivered.reason, delivered.pr);
 });
 
 /**
  * For `onEnd`: a worktree with nothing in it goes, and its branch with it. One that holds work stays when the run
- * completed, so its threads keep their files; when the run was stopped only changes nobody committed keep it.
+ * completed, so its threads keep their files; when the run was stopped only changes nobody committed keep it. Run
+ * again after it failed half way, it takes up where it was.
  */
 export const tidyUp = (tree: Tree, outcome: string) =>
   Effect.tryPromise({
     try: async () => {
-      if (!NodeFS.existsSync(tree.path) || !(await readTree(tree.path)).clean) return;
       const { project, path, branch } = tree;
-      if (outcome === "completed" && !(await isEmptyBranch({ project, branch }))) return;
-      await removeWorktree({ project, path });
+      if (NodeFS.existsSync(path)) {
+        if (!(await readTree(path)).clean) return;
+        // A branch this run pushed is on origin whole, and is still its work.
+        const empty =
+          (await isEmptyBranch({ project, branch })) && !(await isOnOrigin({ project, branch }));
+        if (outcome === "completed" && !empty) return;
+        await removeWorktree({ project, path });
+      }
       await removeEmptyBranch({ project, branch });
     },
     catch: String,

@@ -83,9 +83,11 @@ NodeTest.test("a debate is over when nobody changed their mind, and names no mod
       evidence: [],
       risks: [],
       confidence: "high",
+      answer: "The queue already exists",
     },
   ];
   const brief = rebuttalBrief({ others });
+  NodeAssert.match(brief, /The queue already exists/u);
   NodeAssert.match(brief, /Skeptic/u);
   NodeAssert.doesNotMatch(brief, /gpt-6|codex/u);
 });

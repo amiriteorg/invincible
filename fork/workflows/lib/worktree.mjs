@@ -375,6 +375,10 @@ export async function isEmptyBranch({ project, branch }) {
   return holders !== "";
 }
 
+/** Whether origin has a branch of the same name, as last fetched or pushed. */
+export const isOnOrigin = ({ project, branch }) =>
+  yes(project, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}`]);
+
 /**
  * `branch` deleted when it holds no commit of its own (`isEmptyBranch`). For a task that only answered (BOTS.md), once
  * its worktree has gone. Whether it went.

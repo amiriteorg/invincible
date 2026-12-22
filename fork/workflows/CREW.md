@@ -23,11 +23,14 @@ a value is the line under its field.
   looks at all of them again.
 - **A turn that is to read leaves nothing.** After planning, investigating, verifying, debating and judging, the
   worktree is put back at the commit it had, a commit the agent made included.
-- **Only commits count.** Work left uncommitted goes back to its agent once, then pauses the run.
+- **Only commits count.** Work left uncommitted goes back to its agent once, then pauses the run. Commit it or drop it in
+  the worktree and resume.
 - **Nothing leaves the machine** unless the run was started with `"deliver": "pr"`, which `spec` and `triage` take.
   Then the verified commit is pushed and its pull request opened and followed as the PR loop does (`lib/deliver.mjs`).
+  A change made for its CI or a review is verified again before it is pushed.
   That needs `command`, the repository's own checks.
-- **A run with nothing to show leaves nothing:** its worktree and branch go. One with work keeps both.
+- **A run with nothing to show leaves nothing:** its worktree and branch go. One that completed with work keeps both. One
+  that was stopped keeps its branch, and its worktree only while that holds changes nobody committed.
 
 Agents are given as `{ "instanceId": "…", "model": "…", "options"?: […] }`, the project's default when left out.
 
@@ -65,6 +68,8 @@ To start one from your monitoring, add a webhook in a workflow file of your own 
 its address):
 
 ```ts
+import triage from "./triage.ts";
+
 const { workflow, step, start, webhook, WebhookRequest } = T3;
 
 export default workflow(
@@ -75,7 +80,7 @@ export default workflow(
     yield* step(
       "triage",
       { returns: Schema.Struct({ runId: Schema.String }) },
-      start({ name: "triage", version: 1 }, input, { key: run.id }),
+      start(triage, input, { key: run.id }),
     );
   }),
 );

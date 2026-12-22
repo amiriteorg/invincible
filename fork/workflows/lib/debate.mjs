@@ -60,6 +60,7 @@ const opinion = (one) =>
       "Risks:",
       bullets(one.risks),
       `Confidence: ${one.confidence}`,
+      ...(one.answer ? ["Against the strongest point the other way:", one.answer] : []),
     ].join("\n"),
   );
 
