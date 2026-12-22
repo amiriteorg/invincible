@@ -7,23 +7,22 @@ const NodePath = require("node:path");
 
 const upstream = require("../../scripts/prepare-server-compile-cache.cjs");
 
-const WORKFLOW_FILES = ["bot.ts", "pr-loop.ts", "team.ts"];
-
 function bundleWorkflows(app) {
   const source = NodePath.join(__dirname, "../workflows");
   const destination = NodePath.join(app, "Contents/Resources/fork/workflows");
   NodeFS.rmSync(destination, { recursive: true, force: true });
   NodeFS.mkdirSync(NodePath.join(destination, "lib"), { recursive: true });
-  for (const file of WORKFLOW_FILES) {
-    NodeFS.copyFileSync(NodePath.join(source, file), NodePath.join(destination, file));
-  }
-  const libSource = NodePath.join(source, "lib");
-  for (const entry of NodeFS.readdirSync(libSource, { withFileTypes: true })) {
-    if (!entry.isFile() || /\.test\.[cm]?[jt]s$/u.test(entry.name)) continue;
-    NodeFS.copyFileSync(
-      NodePath.join(libSource, entry.name),
-      NodePath.join(destination, "lib", entry.name),
-    );
+  // Every one of them, as the server picks which to install: a list here would leave a new one out of the app.
+  for (const folder of ["", "lib"]) {
+    for (const entry of NodeFS.readdirSync(NodePath.join(source, folder), {
+      withFileTypes: true,
+    })) {
+      if (!entry.isFile() || !/(?<!\.test)\.[cm]?[jt]s$/u.test(entry.name)) continue;
+      NodeFS.copyFileSync(
+        NodePath.join(source, folder, entry.name),
+        NodePath.join(destination, folder, entry.name),
+      );
+    }
   }
 }
 

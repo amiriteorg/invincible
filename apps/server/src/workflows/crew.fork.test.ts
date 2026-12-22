@@ -49,6 +49,10 @@ const UNUSED: ThreadUsage = {
 
 const PULL_REQUEST = "https://github.com/acme/web/pull/1";
 
+// Either would be used before the repository's own core.sshCommand, and reach for the real GitHub.
+delete process.env.GIT_SSH_COMMAND;
+delete process.env.GIT_SSH;
+
 interface Turn {
   readonly tree: string;
   readonly brief: string;

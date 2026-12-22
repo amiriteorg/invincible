@@ -330,6 +330,30 @@ it.live(
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
+it.live("a workflow new in the release waits while a lib file is the owner's own", () =>
+  Effect.gen(function* () {
+    const root = yield* tempFolder;
+    const release = NodePath.join(root, "release");
+    const into = NodePath.join(root, "workflows");
+    writeRelease(release, "v1");
+    yield* installBundledWorkflows(release, into);
+    NodeFS.writeFileSync(NodePath.join(into, "lib", "loop.mjs"), "// my own lib\n");
+    writeRelease(release, "v2");
+    NodeFS.writeFileSync(NodePath.join(release, "spec.ts"), "// spec.ts v2\n");
+    const report = yield* installBundledWorkflows(release, into);
+    assert.isFalse(NodeFS.existsSync(NodePath.join(into, "spec.ts")));
+    assert.strictEqual(read(into, "lib/loop.mjs"), "// my own lib\n");
+    assert.include(installLogLines(report), "spec.ts: waits, as lib/ isn't this release's yet");
+
+    NodeFS.copyFileSync(
+      NodePath.join(release, "lib", "loop.mjs"),
+      NodePath.join(into, "lib", "loop.mjs"),
+    );
+    yield* installBundledWorkflows(release, into);
+    assert.strictEqual(read(into, "spec.ts"), "// spec.ts v2\n");
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
 it.live("the PR loop and team are never put in fresh, and one taken out stays out", () =>
   Effect.gen(function* () {
     const root = yield* tempFolder;
