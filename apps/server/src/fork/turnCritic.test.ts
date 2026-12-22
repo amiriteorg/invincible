@@ -63,6 +63,7 @@ interface World {
   readonly verdicts: Array<"pass" | "revise">;
   /** What Alchemi prints; null where it isn't installed. */
   alchemi: { readonly stdout: string; readonly stderr: string } | null;
+  duringReview?: () => void;
 }
 
 const harness = Effect.gen(function* () {
@@ -87,13 +88,13 @@ const harness = Effect.gen(function* () {
       getThreadRecords: (
         _threadId: ThreadId,
         _fields: unknown,
-        filter: { messageRunIds: [RunId] },
+        filter: { messageRunIds?: [RunId] },
       ) =>
         Effect.succeed({
           thread,
-          runs: world.runs,
+          runs: [...world.runs],
           messages: [...world.messages.values()].filter(
-            (message) => message.runId === filter.messageRunIds[0],
+            (message) => message.runId === filter.messageRunIds?.[0],
           ),
         }),
       getCheckpointContext: () =>
@@ -136,6 +137,7 @@ const harness = Effect.gen(function* () {
     Layer.succeed(TextGeneration.TextGeneration, {
       generateTurnReview: (input: TurnReviewGenerationInput) =>
         Queue.offer(reviewed, input).pipe(
+          Effect.tap(() => Effect.sync(() => world.duringReview?.())),
           Effect.as({
             verdict: world.verdicts.shift() ?? "pass",
             feedback: "Add the missing test.",
@@ -352,5 +354,21 @@ it.layer(NodeServices.layer)("TurnCritic", (it) => {
         const [note] = (yield* memory.list(thread.projectId)).notes;
         assert.deepInclude(note, { kind: "correction", threadId });
       }),
+  );
+
+  it.effect("feedback isn't sent when a newer message arrived during the review", () =>
+    Effect.gen(function* () {
+      const { critic, world, finish, notices, sent } = yield* harness;
+      yield* critic.set(threadId, { goal: "", maxRounds: 3, model: null });
+      world.verdicts.push("revise");
+      world.duringReview = () => {
+        world.runs.push(
+          makeRun(threadId, RunId.make("run-newer"), now, { ordinal: 9, status: "running" }),
+        );
+      };
+      yield* finish();
+      assert.strictEqual((yield* Queue.take(notices)).title, "Critic: changes suggested");
+      assert.strictEqual(yield* Queue.size(sent), 0);
+    }),
   );
 });

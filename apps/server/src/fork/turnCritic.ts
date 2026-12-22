@@ -436,8 +436,12 @@ const make = Effect.gen(function* () {
         );
         return;
       }
-      // The person may have sent something since: their message comes first.
-      const movedOn = records.runs.some((candidate) => candidate.ordinal > run.ordinal);
+      // The person may have sent something since: their message comes first. Read again, as a review takes minutes.
+      const latest = yield* projections.getThreadRecords(threadId, ["runs"], {
+        runStatuses: ["preparing", "starting", "running", "waiting"],
+        includeLatestRun: true,
+      });
+      const movedOn = latest.runs.some((candidate) => candidate.ordinal > run.ordinal);
       if (movedOn) {
         yield* notice(
           run,

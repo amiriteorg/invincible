@@ -402,6 +402,24 @@ export const make = Effect.gen(function* () {
             )
           : undefined;
 
+      // Fork: a failed run is no turn, but the state it left is where the turn after it began.
+      const checkpointBefore = (turnCount: number) => {
+        const next = projection.checkpoints.find(
+          (checkpoint) =>
+            checkpoint.status === "ready" &&
+            checkpoint.scopeId === toCheckpoint.scopeId &&
+            checkpoint.appRunOrdinal === turnCount,
+        );
+        return next === undefined
+          ? undefined
+          : projection.checkpoints.find(
+              (checkpoint) =>
+                checkpoint.status === "ready" &&
+                checkpoint.scopeId === next.scopeId &&
+                checkpoint.ordinalWithinScope === next.ordinalWithinScope - 1,
+            );
+      };
+
       const firstScope =
         input.fromTurnCount === 0
           ? projection.checkpointScopes.find((scope) => scope.kind === "root_run")
@@ -418,7 +436,8 @@ export const make = Effect.gen(function* () {
               parentCheckpoint ??
               readyCheckpoints.find(
                 (checkpoint) => checkpoint.appRunOrdinal === input.fromTurnCount,
-              )
+              ) ??
+              checkpointBefore(input.fromTurnCount + 1)
             )?.ref;
       if (fromCheckpointRef === undefined) {
         return yield* new CheckpointRefUnavailableError({
