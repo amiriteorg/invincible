@@ -128,6 +128,10 @@ export interface TurnReviewGenerationInput {
   goal?: string | undefined;
   reply: string;
   diff: string;
+  /** The text of the issues linked to the thread. */
+  issues?: string | undefined;
+  /** What a static analyzer found in the changes. */
+  checks?: string | undefined;
   modelSelection: ModelSelection;
   projectId?: ProjectId | null | undefined;
 }

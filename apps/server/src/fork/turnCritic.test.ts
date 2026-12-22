@@ -29,6 +29,8 @@ import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as IssueService from "../issue/IssueService.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -36,7 +38,12 @@ import * as TurnCritic from "./turnCritic.ts";
 
 const threadId = ThreadId.make("thread-critic");
 const now = DateTime.makeUnsafe(Date.parse("2026-12-20T09:00:00.000Z"));
-const thread = makeThread(threadId, now);
+const thread = {
+  ...makeThread(threadId, now),
+  issues: [
+    { projectId: "p", tracker: "github", host: "github.com", scope: "acme/app", key: "7" },
+  ].map((link) => ({ ...link, displayKey: "#7", title: "Round totals", url: "", source: "user" })),
+} as unknown as ReturnType<typeof makeThread>;
 
 const snapshot = (instanceId: string, driver: string) =>
   ({
@@ -53,6 +60,9 @@ interface World {
   readonly runs: Array<OrchestrationV2Run>;
   readonly messages: Map<string, ReturnType<typeof makeMessage>>;
   readonly verdicts: Array<"pass" | "revise">;
+  /** What Alchemi prints; null where it isn't installed. */
+  alchemi: { readonly stdout: string; readonly stderr: string } | null;
+  duringReview?: () => void;
 }
 
 const harness = Effect.gen(function* () {
@@ -60,7 +70,8 @@ const harness = Effect.gen(function* () {
   const notices = yield* Queue.unbounded<{ readonly title: string; readonly message: string }>();
   const sent = yield* Queue.unbounded<{ readonly messageId: string; readonly text: string }>();
   const reviewed = yield* Queue.unbounded<TurnReviewGenerationInput>();
-  const world: World = { runs: [], messages: new Map(), verdicts: [] };
+  const world: World = { runs: [], messages: new Map(), verdicts: [], alchemi: null };
+  const commands = yield* Queue.unbounded<ReadonlyArray<string>>();
 
   const fakes = Layer.mergeAll(
     Layer.succeed(Orchestrator.OrchestratorV2, {
@@ -76,14 +87,26 @@ const harness = Effect.gen(function* () {
       getThreadRecords: (
         _threadId: ThreadId,
         _fields: unknown,
-        filter: { messageRunIds: [RunId] },
+        filter: { messageRunIds?: [RunId] },
       ) =>
         Effect.succeed({
           thread,
-          runs: world.runs,
+          runs: [...world.runs],
           messages: [...world.messages.values()].filter(
-            (message) => message.runId === filter.messageRunIds[0],
+            (message) => message.runId === filter.messageRunIds?.[0],
           ),
+        }),
+      getCheckpointContext: () =>
+        Effect.succeed({
+          checkpoints: world.runs.map((run) => ({
+            runId: run.id,
+            scopeId: "scope-critic",
+            ordinalWithinScope: run.ordinal,
+            appRunOrdinal: run.ordinal,
+            status: "ready",
+            ref: `refs/checkpoints/${run.ordinal}`,
+          })),
+          checkpointScopes: [{ id: "scope-critic", cwd: "/tmp" }],
         }),
       getMessagesById: (_threadId: ThreadId, ids: ReadonlyArray<MessageId>) =>
         Effect.succeed(
@@ -107,17 +130,38 @@ const harness = Effect.gen(function* () {
         ).pipe(Effect.as([])),
     } as unknown as EventSink.EventSinkV2["Service"]),
     Layer.succeed(CheckpointDiffQuery.CheckpointDiffQuery, {
-      getTurnDiff: () => Effect.succeed({ diff: "+ a change\n" }),
+      getTurnDiff: (range: { readonly fromTurnCount: number; readonly toTurnCount: number }) =>
+        Effect.succeed({ diff: `+ turns ${range.fromTurnCount} to ${range.toTurnCount}\n` }),
     } as unknown as CheckpointDiffQuery.CheckpointDiffQuery["Service"]),
     Layer.succeed(TextGeneration.TextGeneration, {
       generateTurnReview: (input: TurnReviewGenerationInput) =>
         Queue.offer(reviewed, input).pipe(
+          Effect.tap(() => Effect.sync(() => world.duringReview?.())),
           Effect.as({
             verdict: world.verdicts.shift() ?? "pass",
             feedback: "Add the missing test.",
           }),
         ),
     } as unknown as TextGeneration.TextGeneration["Service"]),
+    Layer.succeed(ProcessRunner.ProcessRunner, {
+      run: (input: ProcessRunner.ProcessRunInput) =>
+        Queue.offer(commands, [input.command, ...input.args]).pipe(
+          Effect.andThen(
+            world.alchemi === null
+              ? Effect.fail(
+                  new ProcessRunner.ProcessSpawnError({
+                    command: input.command,
+                    argumentCount: input.args.length,
+                    cause: new Error("ENOENT"),
+                  }),
+                )
+              : Effect.succeed(world.alchemi),
+          ),
+        ),
+    } as unknown as ProcessRunner.ProcessRunner["Service"]),
+    Layer.succeed(IssueService.IssueService, {
+      detail: () => Effect.succeed({ title: "Round totals up", body: "Only in the invoice." }),
+    } as unknown as IssueService.IssueService["Service"]),
     Layer.succeed(ProviderRegistry.ProviderRegistry, {
       getProviders: Effect.succeed([
         snapshot("codex", "codex"),
@@ -126,6 +170,7 @@ const harness = Effect.gen(function* () {
     } as unknown as ProviderRegistry.ProviderRegistry["Service"]),
     ServerSettings.layerTest(),
     IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
+    NodeCrypto.layerDigest,
     NodeServices.layer,
   );
   const database = yield* Layer.build(NodeSqliteClient.layer({ filename: ":memory:" }));
@@ -161,7 +206,7 @@ const harness = Effect.gen(function* () {
     );
     return Queue.offer(events, runEvent(`event-${ordinal}`, "run.updated", run));
   };
-  return { critic, world, finish, events, notices, sent, reviewed };
+  return { critic, world, finish, events, notices, sent, reviewed, commands };
 });
 
 it.layer(NodeServices.layer)("TurnCritic", (it) => {
@@ -191,7 +236,10 @@ it.layer(NodeServices.layer)("TurnCritic", (it) => {
           (yield* Queue.take(notices)).title,
           "Critic: still not done after 1 round",
         );
-        assert.strictEqual((yield* Queue.take(reviewed)).request, "Request 1");
+        const again = yield* Queue.take(reviewed);
+        assert.strictEqual(again.request, "Request 1");
+        // Everything since that request, not only this round's changes.
+        assert.include(again.diff, "turns 0 to 2");
         assert.strictEqual(yield* Queue.size(sent), 0);
 
         world.verdicts.push("revise");
@@ -222,6 +270,72 @@ it.layer(NodeServices.layer)("TurnCritic", (it) => {
       assert.isTrue(yield* critic.clear(threadId));
       assert.isNull(yield* critic.get(threadId));
       assert.isFalse(yield* critic.clear(threadId));
+    }),
+  );
+
+  it.effect(
+    "the reviewer gets Alchemi's findings and the linked issue, and the notice counts them",
+    () =>
+      Effect.gen(function* () {
+        const { critic, world, finish, notices, reviewed, commands } = yield* harness;
+        yield* critic.set(threadId, { goal: "", maxRounds: 1, model: null, skipPaths: ["vendor"] });
+        const finding = {
+          priority: "blocker",
+          rule: "change.missing-module",
+          file: "src/a.ts",
+          line: 3,
+          title: "An import lost its local module",
+          evidence: "It resolved to src/b.ts.",
+          action: "Restore it.",
+        };
+        const report = {
+          findings: [finding],
+          unparsed: ["src/c.ts", "old.ts"],
+          impact: { changed: ["src/a.ts", "src/c.ts"] },
+        };
+        world.alchemi = { stdout: JSON.stringify(report), stderr: "" };
+        yield* finish();
+        assert.include(
+          (yield* Queue.take(notices)).message,
+          "Alchemi: 1 new finding in 2 changed source files, 1 of them unreadable to it.",
+        );
+        const input = yield* Queue.take(reviewed);
+        assert.include(input.checks, "[blocker] change.missing-module at src/a.ts:3");
+        assert.include(input.checks, "could not read: src/c.ts");
+        assert.notInclude(input.checks, "old.ts");
+        assert.include(input.issues, "#7: Round totals up\nOnly in the invoice.");
+        const command = yield* Queue.take(commands);
+        assert.include(command, "refs/checkpoints/1");
+        assert.include(command, "--exclude=vendor");
+
+        // No report: the review goes on, and the person learns why the checks are missing.
+        world.alchemi = { stdout: "", stderr: "alchemi: --exclude matches no file\n" };
+        yield* finish();
+        assert.include(
+          (yield* Queue.take(notices)).message,
+          "Alchemi's checks didn't run: --exclude matches no file.",
+        );
+        assert.isUndefined((yield* Queue.take(reviewed)).checks);
+
+        world.alchemi = null;
+        yield* finish();
+        assert.notInclude((yield* Queue.take(notices)).message, "Alchemi");
+      }),
+  );
+
+  it.effect("feedback isn't sent when a newer message arrived during the review", () =>
+    Effect.gen(function* () {
+      const { critic, world, finish, notices, sent } = yield* harness;
+      yield* critic.set(threadId, { goal: "", maxRounds: 3, model: null });
+      world.verdicts.push("revise");
+      world.duringReview = () => {
+        world.runs.push(
+          makeRun(threadId, RunId.make("run-newer"), now, { ordinal: 9, status: "running" }),
+        );
+      };
+      yield* finish();
+      assert.strictEqual((yield* Queue.take(notices)).title, "Critic: changes suggested");
+      assert.strictEqual(yield* Queue.size(sent), 0);
     }),
   );
 });

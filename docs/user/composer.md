@@ -202,7 +202,9 @@ A second model can check each finished turn and send the agent back when the wor
 - Turn it on from the thread's menu: click the thread title, right-click the thread in the sidebar, or use the command palette, then choose **Critic…**. On the phone, it's in the thread title's menu.
 - Optionally say what done means. Without it, the critic judges your request.
 - By default, a model from another vendor reviews the turn, such as Claude for a Codex thread. On the web you can pick the model instead.
-- The critic reads your request, the agent's final reply and the turn's changes. Its verdict appears in the thread. When it asks for changes, it sends its feedback to the agent, up to 3 times per message you send (you can choose 1 to 5 on the web).
+- The critic reads your request, the agent's final reply and the changes made since you asked. Its verdict appears in the thread. When it asks for changes, it sends its feedback to the agent, up to 3 times per message you send (you can choose 1 to 5 on the web).
+- It also reads the issues linked to the thread. Work that goes beyond what you and those issues asked for is a reason to send the agent back, as is a large amount of code that isn't needed.
+- If [Alchemi](https://alchemi.sh) is installed on the agent's machine, the critic gets its static checks of each turn, and the verdict says how many findings there were. Alchemi never runs your project, and it skips projects whose agents run in a microVM. If your repository holds vendored code, name those folders on the web, separated by commas, so Alchemi skips them.
 - A newer message of yours always goes first: feedback that arrives after it is shown, not sent.
 - Each review uses the reviewing model's provider, like commit messages and thread titles do.
 

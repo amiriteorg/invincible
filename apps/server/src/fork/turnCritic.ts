@@ -1,5 +1,5 @@
 // A thread's critic: after each finished turn, a second model, by default another vendor's, reviews the request, the
-// agent's final reply and the turn's diff. Its verdict is a notice in the thread; on "revise" its feedback goes back to
+// agent's final reply, the turn's diff, and what turnChecks.ts has on it. Its verdict is a notice in the thread; on "revise" its feedback goes back to
 // the agent as Invincible's message, up to the rounds set per message of the person's. Settings live in the workflow
 // store under `turn-critic/`, one entry a thread.
 import {
@@ -21,6 +21,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { fallbackTextGenerationModelSelection } from "@t3tools/shared/serverSettings";
 import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
@@ -33,14 +34,19 @@ import * as Stream from "effect/Stream";
 
 import * as CheckpointDiffQuery from "../checkpointing/CheckpointDiffQuery.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as IssueService from "../issue/IssueService.ts";
+import { checkpointRefForScopeOrdinal } from "../orchestration-v2/CheckpointService.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import { prefixUpperBound } from "../workflows/WorkflowStore.ts";
+import { linkedIssues, staticChecks } from "./turnChecks.ts";
+import { hostWorkRefusal } from "./vmScope.ts";
 
 const PREFIX = "turn-critic/";
 /** The critic's own messages to the agent; a run they start continues the person's request. */
@@ -51,10 +57,13 @@ const Stored = Schema.Struct({
     goal: Schema.String,
     maxRounds: Schema.Int,
     model: Schema.NullOr(Schema.Unknown),
+    skipPaths: Schema.optional(Schema.Array(Schema.String)),
   }),
   rounds: Schema.Int,
   /** The person's message the rounds count from, which the critic judges the agent against. */
   requestMessageId: Schema.NullOr(Schema.String),
+  /** The turn that message started. A round's changes count from there, as the request covers them all. */
+  requestOrdinal: Schema.optional(Schema.Int),
 });
 type Stored = typeof Stored.Type & { readonly config: TurnCriticConfig };
 const StoredJson = Schema.fromJsonString(Stored);
@@ -146,6 +155,9 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const providerRegistry = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const fileSystem = yield* FileSystem.FileSystem;
+  const processes = yield* ProcessRunner.ProcessRunner;
+  const digest = yield* Digest.Digest;
+  const issueService = yield* IssueService.IssueService;
 
   const withSql = <A, E>(use: Effect.Effect<A, E, SqlClient.SqlClient>) =>
     use.pipe(Effect.provideService(SqlClient.SqlClient, sql));
@@ -214,6 +226,40 @@ const make = Effect.gen(function* () {
     });
   });
 
+  /** Alchemi's checks of the run's own repository since `firstTurn` began; null where they don't apply. */
+  const checksOf = Effect.fn("TurnCritic.checksOf")(function* (
+    run: OrchestrationV2Run,
+    firstTurn: number,
+    skipPaths: ReadonlyArray<string>,
+  ) {
+    const context = yield* projections.getCheckpointContext(run.threadId);
+    // The thread's own folder; repositories inside it have scopes of their own.
+    const scopes = context.checkpointScopes.filter(
+      (candidate) => typeof candidate.repositoryPath !== "string",
+    );
+    const head = context.checkpoints.find(
+      (checkpoint) =>
+        checkpoint.runId === run.id &&
+        checkpoint.status === "ready" &&
+        scopes.some((candidate) => candidate.id === checkpoint.scopeId),
+    );
+    const scope = scopes.find((candidate) => candidate.id === head?.scopeId);
+    const first = context.checkpoints.find(
+      (checkpoint) =>
+        checkpoint.scopeId === head?.scopeId && checkpoint.appRunOrdinal === firstTurn,
+    );
+    if (head === undefined || first === undefined || scope === undefined) return null;
+    // A routed project's work stays in its microVM.
+    if ((yield* hostWorkRefusal(scope.cwd)) !== null) return null;
+    const base = yield* checkpointRefForScopeOrdinal({
+      scopeId: scope.id,
+      ordinalWithinScope: first.ordinalWithinScope - 1,
+    }).pipe(Effect.provideService(Digest.Digest, digest));
+    return yield* staticChecks({ root: scope.cwd, base, head: head.ref, skipPaths }).pipe(
+      Effect.provideService(ProcessRunner.ProcessRunner, processes),
+    );
+  });
+
   const review = Effect.fn("TurnCritic.review")(
     function* (run: OrchestrationV2Run) {
       const threadId = run.threadId;
@@ -237,7 +283,13 @@ const make = Effect.gen(function* () {
       const fromCritic = run.userMessageId.startsWith(MESSAGE_PREFIX);
       const state: Stored = fromCritic
         ? stored
-        : { ...stored, rounds: 0, requestMessageId: run.userMessageId };
+        : {
+            ...stored,
+            rounds: 0,
+            requestMessageId: run.userMessageId,
+            requestOrdinal: run.ordinal,
+          };
+      const firstTurn = state.requestOrdinal ?? run.ordinal;
       if (!fromCritic && (stored.rounds !== 0 || stored.requestMessageId !== run.userMessageId)) {
         yield* withSql(write(threadId, state));
       }
@@ -254,7 +306,7 @@ const make = Effect.gen(function* () {
           .at(-1)?.text ?? "";
 
       const turnDiff = yield* diffs
-        .getTurnDiff({ threadId, fromTurnCount: run.ordinal - 1, toTurnCount: run.ordinal })
+        .getTurnDiff({ threadId, fromTurnCount: firstTurn - 1, toTurnCount: run.ordinal })
         .pipe(Effect.option);
       const diff = Option.match(turnDiff, {
         onNone: () => "(The changes could not be read.)",
@@ -298,6 +350,20 @@ const make = Effect.gen(function* () {
           ? worktree
           : project.value.workspaceRoot;
 
+      const [checks, issues] = yield* Effect.all(
+        [
+          diff.trim() === ""
+            ? Effect.succeed(null)
+            : checksOf(run, firstTurn, state.config.skipPaths ?? []).pipe(
+                Effect.orElseSucceed(() => null),
+              ),
+          linkedIssues(thread.issues).pipe(
+            Effect.provideService(IssueService.IssueService, issueService),
+          ),
+        ],
+        { concurrency: "unbounded" },
+      );
+
       const reviewed = yield* textGeneration
         .generateTurnReview({
           cwd,
@@ -305,11 +371,13 @@ const make = Effect.gen(function* () {
           goal: state.config.goal,
           reply,
           diff,
+          ...(issues === null ? {} : { issues }),
+          ...(checks === null || checks.evidence === null ? {} : { checks: checks.evidence }),
           modelSelection,
           projectId: thread.projectId,
         })
         .pipe(Effect.result);
-      const by = `Reviewed by ${modelSelection.model}.`;
+      const by = `Reviewed by ${modelSelection.model}.${checks === null ? "" : ` ${checks.note}`}`;
       if (reviewed._tag === "Failure") {
         yield* notice(
           run,
@@ -335,8 +403,12 @@ const make = Effect.gen(function* () {
         );
         return;
       }
-      // The person may have sent something since: their message comes first.
-      const movedOn = records.runs.some((candidate) => candidate.ordinal > run.ordinal);
+      // The person may have sent something since: their message comes first. Read again, as a review takes minutes.
+      const latest = yield* projections.getThreadRecords(threadId, ["runs"], {
+        runStatuses: ["preparing", "starting", "running", "waiting"],
+        includeLatestRun: true,
+      });
+      const movedOn = latest.runs.some((candidate) => candidate.ordinal > run.ordinal);
       if (movedOn) {
         yield* notice(
           run,

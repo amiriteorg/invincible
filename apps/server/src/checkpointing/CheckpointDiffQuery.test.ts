@@ -263,6 +263,42 @@ it.effect.each([false, true])(
   },
 );
 
+it.effect("a range after a failed run begins where that run left the folder", () => {
+  const seed = makeStoppedRunSeed(false);
+  const calls: Array<CheckpointStore.DiffCheckpointsInput> = [];
+  const failed = RunId.make("run:checkpoint-diff-v2:1");
+  return Effect.gen(function* () {
+    yield* seedCheckpointThread({
+      ...seed,
+      runs: seed.runs.map((run) => ({
+        ...run,
+        status: run.id === failed ? ("failed" as const) : ("completed" as const),
+      })),
+      checkpoints: seed.checkpoints.map((checkpoint) =>
+        checkpoint.scopeId === firstScopeId && checkpoint.ordinalWithinScope === 2
+          ? { ...checkpoint, runId: secondRunId, appRunOrdinal: 2 }
+          : checkpoint,
+      ),
+    });
+    const query = yield* CheckpointDiffQuery.CheckpointDiffQuery;
+    yield* query.getTurnDiff({ threadId, fromTurnCount: 1, toTurnCount: 3 });
+    assert.deepEqual(
+      calls.map((input) => [input.fromCheckpointRef, input.toCheckpointRef]),
+      [["refs/t3/test/ordinal/1", "refs/t3/test/ordinal/3"]],
+    );
+  }).pipe(
+    Effect.provide(
+      queryLayer({
+        diffCheckpoints: (input) =>
+          Effect.sync(() => {
+            calls.push(input);
+            return "";
+          }),
+      }),
+    ),
+  );
+});
+
 it.effect("shares the turn and full-thread diff budget across real Git batches", () => {
   const layerVcsProcess = VcsProcess.layer.pipe(Layer.provide(NodeServices.layer));
   const layerStore = Layer.fresh(CheckpointStore.layer).pipe(

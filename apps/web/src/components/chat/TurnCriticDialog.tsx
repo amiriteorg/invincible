@@ -29,6 +29,7 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../ui/dialog";
+import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
@@ -66,6 +67,7 @@ function TurnCriticDialog({
   const [goal, setGoal] = useState("");
   const [model, setModel] = useState(AUTOMATIC);
   const [rounds, setRounds] = useState("3");
+  const [skip, setSkip] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -104,6 +106,7 @@ function TurnCriticDialog({
       if (state === null) return;
       setGoal(state.config.goal);
       setRounds(String(state.config.maxRounds));
+      setSkip((state.config.skipPaths ?? []).join(", "));
       setModel(
         state.config.model === null
           ? AUTOMATIC
@@ -121,11 +124,20 @@ function TurnCriticDialog({
       model === AUTOMATIC ? [null, null] : (JSON.parse(model) as [string, string]);
     const selection: ModelSelection | null =
       instanceId === null ? null : { instanceId: ProviderInstanceId.make(instanceId), model: slug };
+    const skipPaths = skip
+      .split(",")
+      .map((path) => path.trim())
+      .filter((path) => path !== "");
     void setCritic({
       environmentId,
       input: {
         threadId,
-        config: { goal: goal.trim(), maxRounds: Number(rounds), model: selection },
+        config: {
+          goal: goal.trim(),
+          maxRounds: Number(rounds),
+          model: selection,
+          ...(skipPaths.length === 0 ? {} : { skipPaths }),
+        },
       },
     }).then((result) => {
       setBusy(false);
@@ -231,6 +243,20 @@ function TurnCriticDialog({
                   ))}
                 </SelectPopup>
               </Select>
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="turn-critic-skip">Folders Alchemi skips (optional)</Label>
+              <Input
+                id="turn-critic-skip"
+                value={skip}
+                placeholder="vendor, src/schema.gen.ts"
+                onChange={(event) => setSkip(event.currentTarget.value)}
+                disabled={critic === undefined || busy}
+              />
+              <p className="text-muted-foreground text-xs">
+                With Alchemi installed on the agent&apos;s machine, its static checks of each turn
+                go to the critic too.
+              </p>
             </div>
             {error !== null ? (
               <p role="alert" className="text-destructive text-xs">
