@@ -1,13 +1,17 @@
 # Spec, triage and debate: workflows ready to start
 
 Three workflows for work one agent shouldn't judge alone. They ship with the release, as `bot.ts` and `chain.ts` do, and
-share `lib/crew.ts`. Start one from Workflows on the web or the phone (Start a run), or from a shell:
+share `lib/crew.ts`. Start one from Workflows on the web or the phone (Start a run), which asks for each value in a
+form, or from a shell:
 
 ```
 invapp workflow start spec   --key <key> --input '{"project":"/…","spec":"docs/export.md","command":"vp run check"}'
 invapp workflow start triage --key <key> --input '{"project":"/…","report":"TypeError: … at …"}'
 invapp workflow start debate --key <key> --input '{"project":"/…","question":"Do we need a queue here?"}'
 ```
+
+The form is read from the workflow's `payload`, so your own workflows get one too. `.annotate({ description: "…" })` on
+a value is the line under its field.
 
 `project` is the repository's root folder, a project of this server. Each run works in one worktree of its own, from
 `origin`'s `base` (`main` when left out), under `<home>/<workflow>/<run>`.

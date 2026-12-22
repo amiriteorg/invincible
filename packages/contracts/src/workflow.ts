@@ -127,6 +127,20 @@ export type WorkflowHook = typeof WorkflowHook.Type;
 
 /** What a client shows of workflows: recent runs, newest first, and the questions still open. */
 /** A workflow this server has registered, at its newest version, and what starts it. */
+/** Fork: one value a workflow takes, as a form asks for it. */
+export const WorkflowField = Schema.Struct({
+  name: Schema.String,
+  /**
+   * `project` (a project's folder), `text`, `number`, `boolean`, `choice` (one of `choices`), `model` or `json`. A string,
+   * so a kind added later doesn't fail an older client's whole list: treat an unknown one as `json`.
+   */
+  kind: Schema.String,
+  required: Schema.Boolean,
+  description: Schema.optional(Schema.String),
+  choices: Schema.optional(Schema.Array(Schema.String)),
+});
+export type WorkflowField = typeof WorkflowField.Type;
+
 export const WorkflowSummary = Schema.Struct({
   name: Schema.String,
   version: Schema.Number,
@@ -134,6 +148,8 @@ export const WorkflowSummary = Schema.Struct({
   triggers: Schema.Array(Schema.String),
   /** The kinds of question it declares, in that order, each with its label. Absent when none. */
   asks: Schema.optional(Schema.Array(Schema.Struct({ kind: Schema.String, label: Schema.String }))),
+  /** What a run takes, in the file's order. Absent when it isn't an object of named values, or from an older server. */
+  fields: Schema.optional(Schema.Array(WorkflowField)),
 });
 export type WorkflowSummary = typeof WorkflowSummary.Type;
 
