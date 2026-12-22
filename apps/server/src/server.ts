@@ -742,7 +742,13 @@ const layerIdleCompactionWorker = Layer.effectDiscard(
 // Fork: a thread's critic reviews its finished turns (fork/turnCritic.ts).
 const layerTurnCritic = TurnCritic.layer.pipe(
   Layer.provide(
-    Layer.mergeAll(ProjectionStoreV2.layer, RuntimeLayer.layerEventSink, IdAllocator.layer),
+    Layer.mergeAll(
+      ProjectionStoreV2.layer,
+      RuntimeLayer.layerEventSink,
+      IdAllocator.layer,
+      ProcessRunner.layer,
+      layerIssueService,
+    ),
   ),
 );
 

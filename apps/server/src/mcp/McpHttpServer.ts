@@ -41,6 +41,7 @@ import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
+import * as CodeOriginTool from "../fork/codeOriginTool.ts";
 import * as LaunchToolScope from "../fork/launchToolScope.ts";
 import * as PeerThreadUsage from "../fork/peerThreadUsage.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
@@ -1693,6 +1694,12 @@ export const layerPullRequestsToolkit = servedToolkitRegistration(
   PullRequestsHandlers.layer,
 ).pipe(Layer.provide(PullRequestWatchService.layer));
 
+// Fork: why lines of code exist (fork/codeOriginTool.ts).
+const layerCodeHistoryToolkit = servedToolkitRegistration(
+  CodeOriginTool.CodeHistoryToolkit,
+  CodeOriginTool.layer,
+);
+
 const layerIssuesToolkit = servedToolkitRegistration(IssuesToolkit, IssuesHandlers.layer);
 
 const layerDeviceStandardToolkitRegistration = servedToolkitRegistration(
@@ -1779,6 +1786,7 @@ export const layerTools = Layer.mergeAll(
   layerPreviewControlsRegistration,
   layerWorktreeToolkitRegistration,
   layerPullRequestsToolkit,
+  layerCodeHistoryToolkit,
   layerIssuesToolkit,
   layerDeviceToolkit,
   layerHtmlToolkit,
