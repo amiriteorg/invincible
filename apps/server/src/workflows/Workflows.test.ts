@@ -2381,11 +2381,17 @@ it.effect("a watcher is sent the runs again when one changes", () =>
           yield* Stream.runHead(Workflows.wholeLists(workflows.watch)),
         );
         assert.deepStrictEqual([first.runs, first.questions], [[], []]);
-        // What exists is listed before anything has run, with what starts it.
+        // What exists is listed before anything has run, with what starts it and what it takes.
         assert.deepInclude(first.workflows, {
           name: "inbound",
           version: 1,
           triggers: ["webhook push"],
+          fields: [
+            { name: "method", kind: "text", required: true },
+            { name: "headers", kind: "json", required: true },
+            { name: "query", kind: "text", required: true },
+            { name: "body", kind: "text", required: true },
+          ],
         });
         const { runId } = yield* workflows.start(
           "review",
