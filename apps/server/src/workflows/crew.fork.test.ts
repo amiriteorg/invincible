@@ -47,6 +47,8 @@ const UNUSED: ThreadUsage = {
   unpricedTokens: 0,
 };
 
+const PULL_REQUEST = "https://github.com/acme/web/pull/1";
+
 interface Turn {
   readonly tree: string;
   readonly brief: string;
@@ -67,10 +69,29 @@ const setup = Effect.fn("crewForkTest.setup")(function* (file: string, script: S
       cwd,
       encoding: "utf8",
     }).trim();
-  const origin = NodePath.join(home, "origin.git");
+  // origin is a GitHub address, as a delivery needs; its ssh reads the repository on this disk.
+  const served = NodePath.join(home, "served");
+  const origin = NodePath.join(served, "acme", "web.git");
+  NodeFS.mkdirSync(NodePath.dirname(origin), { recursive: true });
   git(home, "init", "-q", "--bare", "-b", "main", origin);
+  const ssh = NodePath.join(home, "ssh");
+  NodeFS.writeFileSync(
+    ssh,
+    `#!/bin/sh\nexec sh -c "$(printf '%s' "$2" | sed -e 's#^git-#git #' -e "s#'/#'${served}/#")"\n`,
+    { mode: 0o755 },
+  );
   const project = NodePath.join(home, "project");
-  git(home, "clone", "-q", origin, project);
+  git(
+    home,
+    "clone",
+    "-q",
+    "--config",
+    `core.sshCommand=${ssh}`,
+    "--config",
+    "ssh.variant=simple",
+    "ssh://git@github.com/acme/web.git",
+    project,
+  );
   git(project, "config", "user.name", "Test");
   git(project, "config", "user.email", "test@example.com");
   NodeFS.writeFileSync(NodePath.join(project, "README"), "web\n");
@@ -98,6 +119,37 @@ const setup = Effect.fn("crewForkTest.setup")(function* (file: string, script: S
     database,
   );
 
+  // The one pull request is the branch it was opened from, read live. Its CI fails on that first head alone.
+  let pull: { readonly branch: string; readonly failsOn: string } | null = null;
+  const headOf = (branch: string) => git(origin, "rev-parse", `refs/heads/${branch}`);
+  const forge = WorkflowForge.of({
+    ...unavailable,
+    pullRequests: {
+      ...unavailable.pullRequests,
+      read: () =>
+        Effect.sync(() => {
+          const headSha = headOf(pull!.branch);
+          return {
+            url: PULL_REQUEST,
+            repository: "acme/web",
+            number: 1,
+            state: "open",
+            headBranch: pull!.branch,
+            headSha,
+            mergeability: "mergeable",
+            checks: [
+              {
+                name: "ci",
+                status: headSha === pull!.failsOn ? "failure" : "success",
+                description: null,
+                url: null,
+              },
+            ],
+          } as never;
+        }),
+    },
+  });
+
   const steps: Array<{ readonly step: string; readonly thread: string }> = [];
   const trees = new Map<string, string>();
   const outputs = new Map<string, Schema.Json | "fail">();
@@ -114,6 +166,11 @@ const setup = Effect.fn("crewForkTest.setup")(function* (file: string, script: S
           trees.set(threadId, launch.workspace.worktreePath);
         }
         const tree = trees.get(threadId)!;
+        if (step === "open") {
+          const branch = git(tree, "branch", "--show-current");
+          pull = { branch, failsOn: headOf(branch) };
+          outputs.set(input.key, { url: PULL_REQUEST });
+        }
         const answer = script[step]?.({
           tree,
           brief: input.prompt,
@@ -144,7 +201,7 @@ const setup = Effect.fn("crewForkTest.setup")(function* (file: string, script: S
       Effect.succeed((definitions) =>
         WorkflowEngine.layer(definitions).pipe(
           Layer.provide(Layer.succeed(WorkflowAgents, agents)),
-          Layer.provide(Layer.succeed(WorkflowForge, WorkflowForge.of(unavailable))),
+          Layer.provide(Layer.succeed(WorkflowForge, forge)),
           Layer.provide(
             Layer.succeed(
               WorkflowThreads,
@@ -164,7 +221,7 @@ const setup = Effect.fn("crewForkTest.setup")(function* (file: string, script: S
       Effect.succeed(true),
     ),
   );
-  return { home, project, git, steps, runtime };
+  return { home, project, origin, git, steps, runtime };
 });
 
 const start = (workflow: string, payload: Schema.Json) =>
@@ -284,6 +341,84 @@ describe("the spec, triage and debate workflows in the engine", () => {
           assert.isTrue(NodeFS.existsSync(NodePath.join(home, "spec", runId)));
         }).pipe(Effect.provide(runtime));
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("work nobody committed pauses the run, and resuming takes it once a person has", () =>
+    Effect.gen(function* () {
+      const { home, project, git, runtime } = yield* setup("spec.ts", {
+        plan: () => PLAN,
+        "card/1": ({ commit }) => commit("one"),
+        "card/2": ({ tree }) => NodeFS.writeFileSync(NodePath.join(tree, "two"), "two\n"),
+        // A verifier that leaves the worktree on no branch, at the same commit.
+        "verify/1": ({ tree }) => {
+          NodeChildProcess.execFileSync("git", ["checkout", "-q", "--detach"], { cwd: tree });
+          return verdict(true, true);
+        },
+      });
+      yield* Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const runId = yield* start("spec", { project, spec: "One and two", approve: false });
+        const paused = yield* until(runId);
+        assert.equal(paused.status, "paused", `${paused.status}: ${String(paused.detail)}`);
+        const tree = NodePath.join(home, "spec", runId);
+        git(tree, "add", "two");
+        git(tree, "commit", "-qm", "two, by hand");
+        yield* workflows.resume(runId);
+        const run = yield* workflows.waitFor(runId, (one) => one.endedAt !== null);
+        const result = run.result as { status: string; branch: string };
+        assert.equal(result.status, "done", String(run.detail));
+        assert.equal(git(project, "log", "-1", "--format=%s", result.branch), "two, by hand");
+        assert.equal(git(tree, "branch", "--show-current"), result.branch);
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.live("a fix for a pull request's CI that breaks a criterion isn't pushed", () =>
+    Effect.gen(function* () {
+      const { home, project, origin, git, steps, runtime } = yield* setup("spec.ts", {
+        plan: () => PLAN,
+        "card/1": ({ commit }) => commit("one"),
+        "card/2": ({ commit }) => commit("two"),
+        "verify/1": () => verdict(true, true),
+        "ci/1/fix": ({ tree, commit }) => {
+          NodeFS.rmSync(NodePath.join(tree, "two"));
+          commit("ci-fix");
+        },
+        "deliver/2/verify": () => verdict(true, false),
+      });
+      yield* Effect.gen(function* () {
+        const runId = yield* start("spec", {
+          project,
+          spec: "One and two",
+          approve: false,
+          command: "test -f one",
+          deliver: "pr",
+        });
+        const run = yield* until(runId);
+        assert.equal(run.status, "completed", `${run.status}: ${String(run.detail)}`);
+        const result = run.result as {
+          status: string;
+          reason: string;
+          pr: string;
+          branch: string;
+          head: string;
+          criteria: ReadonlyArray<{ id: string; met: boolean }>;
+        };
+        assert.equal(result.status, "unmet");
+        assert.include(result.reason, "c2");
+        assert.equal(result.pr, PULL_REQUEST);
+        assert.equal(steps.at(-1)?.step, "deliver/2/verify");
+        // The answer is about the fix, which stayed here; the pull request has the commit that was verified.
+        assert.deepEqual(
+          result.criteria.map(({ met }) => met),
+          [true, false],
+        );
+        assert.equal(git(project, "log", "-1", "--format=%s", result.head), "ci-fix");
+        assert.equal(git(origin, "log", "-1", "--format=%s", result.branch), "two");
+        // Its branch is on origin, and it still holds the run's work: the threads keep their files.
+        assert.isTrue(NodeFS.existsSync(NodePath.join(home, "spec", runId)));
+      }).pipe(Effect.provide(runtime));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 
   it.live("criteria still unmet after the last round end the run as unmet, never as done", () =>

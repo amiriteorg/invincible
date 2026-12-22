@@ -309,7 +309,10 @@ it.live(
       yield* installBundledWorkflows(release, into);
       NodeFS.writeFileSync(NodePath.join(into, "pr-loop.ts"), "// my own loop\n");
       writeRelease(release, "v2");
+      // New in v2, and importing what v2's lib exports: it waits as well.
+      NodeFS.writeFileSync(NodePath.join(release, "spec.ts"), "// spec.ts v2\n");
       const report = yield* installBundledWorkflows(release, into);
+      assert.isFalse(NodeFS.existsSync(NodePath.join(into, "spec.ts")));
       assert.strictEqual(read(into, "lib/loop.mjs"), "// lib/loop.mjs v1\n");
       assert.strictEqual(read(into, "pr-loop.ts"), "// my own loop\n");
       // bot.ts imports the same lib: a new one on the old lib could fail to load, so it waits for the lib too.
@@ -323,6 +326,7 @@ it.live(
       assert.deepStrictEqual(after.heldBackBy, []);
       assert.strictEqual(read(into, "lib/loop.mjs"), "// lib/loop.mjs v2\n");
       assert.strictEqual(read(into, "bot.ts"), "// bot.ts v2\n");
+      assert.strictEqual(read(into, "spec.ts"), "// spec.ts v2\n");
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
